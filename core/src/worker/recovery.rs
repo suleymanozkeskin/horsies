@@ -428,7 +428,7 @@ impl DeadWorkerEntryReleaser for TaskEndDeadWorkerReleaser {
                                 {
                                     log_stale_running_task_failed(
                                         *task_run_id,
-                                        u32::try_from(entry.attempt).unwrap_or(1),
+                                        entry.attempt,
                                         None,
                                     );
                                 }
@@ -1196,7 +1196,7 @@ pub async fn run_death_watch_pass(
 
 /// Emits the structured attempt-scoped log event when recovery marks a stale
 /// running attempt as failed.
-pub(crate) fn log_stale_running_task_failed(task_id: Uuid, attempt: u32, trace_id: Option<Uuid>) {
+pub(crate) fn log_stale_running_task_failed(task_id: Uuid, attempt: i16, trace_id: Option<Uuid>) {
     tracing::info!(
         target: STALE_RUNNING_PASS,
         %task_id,

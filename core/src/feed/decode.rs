@@ -72,6 +72,8 @@ pub(crate) enum EventDecodeError {
     },
     #[error("the {registry} id {id} has no registry row")]
     NameNotRegistered { registry: &'static str, id: i64 },
+    #[error("a {kind:?} event of an end request has no operator reason")]
+    MissingReason { kind: FeedEventKind },
     #[error("the registered error code of {bytes} bytes is refused: {refusal}")]
     ErrorCodeRefused {
         bytes: usize,
@@ -822,10 +824,14 @@ fn decode_signal_received(
             expected: "12 bytes: reserved signal name id and end window time",
             bytes: event.data.len(),
         })?;
+        let reason = event
+            .reason
+            .clone()
+            .ok_or(EventDecodeError::MissingReason { kind: event.kind })?;
         return Ok(FeedEvent::WorkflowRun(WorkflowRunEvent::EndRequested {
             run,
             window_ends_at,
-            reason: event.reason.clone().unwrap_or_default(),
+            reason,
         }));
     }
     let delivery = match event.code {

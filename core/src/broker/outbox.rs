@@ -45,8 +45,8 @@ use chrono::{DateTime, Duration as ChronoDuration, TimeZone, Utc};
 use uuid::Uuid;
 
 use crate::broker::core_rows::{
-    checkout_batch, column, execute_in, one_row, query_in, query_on, roll_back, RowDecodeError,
-    StatementLog,
+    checkout_batch, column, execute_in, one_row, query_in, query_on, required_column, roll_back,
+    RowDecodeError, StatementLog,
 };
 use crate::broker::enqueue_task::UnknownRunEndCode;
 use crate::broker::enqueue_task::{
@@ -77,6 +77,7 @@ use crate::core::history::rerun::caller::{
     CallerColumn, CallerStatement, CallerStatementRefused, CallerTransactionId, CallerType,
     StatementValue,
 };
+use crate::core::width::item_index_i32;
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, PooledConnection, Transaction, TypedStatement,
     WorkDeadline,
@@ -2665,6 +2666,36 @@ pub fn app_outbox_insert_statement(
     Ok(stmt)
 }
 
+/// The range ids that the admission of a held call refused.
+///
+/// The insert statement writes the row exactly when no range is refused, so
+/// a refused insert lists at least one range id. Pure.
+///
+/// Errors: [`OutboxError::CorruptCommandRecord`] when the column is missing,
+/// lists no range id, or lists a text that is not a range id.
+pub(crate) fn refused_range_ids(not_open: Option<&str>) -> Result<Vec<i32>, OutboxError> {
+    let csv = not_open.ok_or_else(|| OutboxError::CorruptCommandRecord {
+        reason: "the held insert was refused and its not_open_ranges column is missing".to_owned(),
+    })?;
+    let ids = csv
+        .split(',')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            part.parse::<i32>()
+                .map_err(|err| OutboxError::CorruptCommandRecord {
+                    reason: format!("range admission listed {part:?}: {err}"),
+                })
+        })
+        .collect::<Result<Vec<i32>, OutboxError>>()?;
+    match ids.is_empty() {
+        true => Err(OutboxError::CorruptCommandRecord {
+            reason: "the held insert was refused and the admission listed no range id".to_owned(),
+        }),
+        false => Ok(ids),
+    }
+}
+
 /// Builds the single `CallerStatement` that admits any period ranges, inserts a
 /// held command (`state = 1`) into `horsies_caller_commands`, and owes a relay
 /// notice on the horsies database.
@@ -2852,9 +2883,7 @@ async fn call_answer_horsies_inline(
 ) -> Result<CallAnswerOutcome, OutboxError> {
     let entries = call.located_entries()?;
     let (first_run_id, first_class_id) = entries[0];
-    let item_indexes: Vec<i32> = (0..entries.len())
-        .map(|i| i32::try_from(i).unwrap_or(0))
-        .collect();
+    let item_indexes: Vec<i32> = (0..entries.len()).map(item_index_i32).collect();
     let class_ids: Vec<i16> = entries.iter().map(|(_, c)| *c).collect();
     let run_ids: Vec<Uuid> = entries.iter().map(|(id, _)| *id).collect();
 
@@ -2918,7 +2947,9 @@ async fn call_answer_horsies_inline(
                 }
             }
             CallerCommandKind::TaskSendBatch => {
-                let count = u32::try_from(entries.len()).unwrap_or(0);
+                // A batch holds at most `BATCH_ITEM_MAXIMUM` items.
+                let count = u32::try_from(entries.len())
+                    .unwrap_or_else(|_| panic!("the held batch holds {} items", entries.len()));
                 let items = entries
                     .iter()
                     .map(|(task_run_id, _)| BatchAppliedItem {
@@ -2951,9 +2982,7 @@ async fn call_answer_horsies_held(
     call: &DeferredCallRecord,
 ) -> Result<CallAnswerOutcome, OutboxError> {
     let entries = call.located_entries()?;
-    let item_indexes: Vec<i32> = (0..entries.len())
-        .map(|i| i32::try_from(i).unwrap_or(0))
-        .collect();
+    let item_indexes: Vec<i32> = (0..entries.len()).map(item_index_i32).collect();
     let class_ids: Vec<i16> = entries.iter().map(|(_, c)| *c).collect();
     let run_ids: Vec<Uuid> = entries.iter().map(|(id, _)| *id).collect();
 
@@ -3030,7 +3059,14 @@ async fn call_answer_horsies_held(
     let deleted_below: Option<DateTime<Utc>> =
         column(first_row, &PROBE_HORSIES_HELD_CALL, "deleted_below").map_err(BrokerError::from)?;
     let sweep_loss = if lost_to_sweep {
-        Some(deleted_below.unwrap_or_else(Utc::now))
+        Some(
+            required_column(
+                PROBE_HORSIES_HELD_CALL.name(),
+                "deleted_below",
+                deleted_below,
+            )
+            .map_err(BrokerError::RowDecode)?,
+        )
     } else {
         None
     };
@@ -3353,7 +3389,12 @@ pub(crate) async fn call_answer_outbox(
                 .map_err(BrokerError::from)?;
         return Ok(CallAnswerOutcome::OutcomeUnknowable(
             OutcomeUnknowableReason::SweptPastMark {
-                deleted_below: deleted_below.unwrap_or_else(Utc::now),
+                deleted_below: required_column(
+                    PROBE_HORSIES_CALLER_COMMAND_OUTBOX.name(),
+                    "deleted_below",
+                    deleted_below,
+                )
+                .map_err(BrokerError::RowDecode)?,
             },
         ));
     }

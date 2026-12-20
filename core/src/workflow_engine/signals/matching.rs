@@ -42,7 +42,7 @@ pub(crate) enum OpenWaitKind {
     /// A durable wait for first (step kind 13).
     WaitFirst,
     /// A durable wait for all (step kind 14) with early signal members.
-    WaitAll { remaining_members: i32 },
+    WaitAll { remaining_members: usize },
 }
 
 /// One signal member of a wait: a name and its match key digest.
@@ -113,8 +113,7 @@ impl OpenSignalWait {
             OpenWaitKind::GraphSignalWait => false,
             OpenWaitKind::WaitFirst => self.member_item_count(items) > 0,
             OpenWaitKind::WaitAll { remaining_members } => {
-                let remaining = usize::try_from(remaining_members).unwrap_or(0);
-                remaining > 0 && self.member_item_count(items) >= remaining
+                remaining_members > 0 && self.member_item_count(items) >= remaining_members
             }
         }
     }
@@ -229,7 +228,13 @@ fn decode_wait(row: &Row) -> Result<OpenSignalWait, RowDecodeError> {
     let kind = match (kind_code, remaining) {
         (6, _) => OpenWaitKind::GraphSignalWait,
         (13, _) => OpenWaitKind::WaitFirst,
-        (14, Some(remaining_members)) => OpenWaitKind::WaitAll { remaining_members },
+        (14, Some(remaining_members)) => OpenWaitKind::WaitAll {
+            remaining_members: usize::try_from(remaining_members).map_err(|_| {
+                shape(format!(
+                    "a wait for all has {remaining_members} remaining members, a count below zero"
+                ))
+            })?,
+        },
         (14, None) => return Err(shape("a wait for all has no remaining_members".to_owned())),
         (other, _) => return Err(shape(format!("open wait kind {other} takes no signal"))),
     };

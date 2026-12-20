@@ -181,17 +181,16 @@ impl SetMaxOpen {
             SetMaxOpenOutcome::AlreadyApplied {
                 run_limit_id,
                 new_max_open,
-                current_max_open,
                 ..
             } => (
                 run_limit_id,
-                new_max_open.unwrap_or(current_max_open),
+                new_max_open,
                 None,
                 CommandEffect::AlreadyApplied,
             ),
         };
         let holders_above = match over {
-            Some(count) => u64::try_from(count).unwrap_or(0),
+            Some(count) => holders_over_of(count)?,
             None => read_holders_over_maximum(pools.main(), log, run_limit_id, max_open)
                 .await
                 .map_err(|error| error.failure(&site))?,
@@ -209,14 +208,24 @@ impl SetMaxOpen {
 /// above 32 bits is a defect: the command committed, and no count of holders
 /// can pass the places of the keys of one limit.
 pub(super) fn holders_above_of(count: u64) -> Result<u32, Failure> {
-    u32::try_from(count).map_err(|_| {
-        defect(
-            DefectCause::StoredValueCorrupt {
-                what: crate::refusal::StoredWhat::RowShape,
-            },
-            CoreComponent::Conversion,
-        )
-    })
+    u32::try_from(count).map_err(|_| holders_count_defect())
+}
+
+/// The count of holders that the apply of a command counted above the new
+/// bound. A negative count is a defect, never zero holders. Pure.
+pub(super) fn holders_over_of(count: i64) -> Result<u64, Failure> {
+    u64::try_from(count).map_err(|_| holders_count_defect())
+}
+
+/// The defect of a count of holders that no count can be: negative, or above
+/// 32 bits. Pure.
+fn holders_count_defect() -> Failure {
+    defect(
+        DefectCause::StoredValueCorrupt {
+            what: crate::refusal::StoredWhat::RowShape,
+        },
+        CoreComponent::Conversion,
+    )
 }
 
 /// The stored bound as a [`MaxOpen`]: the table CHECK keeps it in range.

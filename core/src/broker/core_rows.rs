@@ -340,6 +340,46 @@ pub(crate) fn one_row(rows: Vec<Row>, statement: &TypedStatement) -> Result<Row,
     })
 }
 
+/// The value of a column that the schema requires in the state the reader
+/// has met.
+///
+/// A missing value is a row that breaks its table's rule, not a value to
+/// replace by a default: the caller propagates the error and the fact stays
+/// unknown. Pure.
+///
+/// Errors: [`RowDecodeError::Shape`] naming `statement` and `column` when
+/// `value` is `None`.
+pub(crate) fn required_column<T>(
+    statement: &'static str,
+    column: &'static str,
+    value: Option<T>,
+) -> Result<T, RowDecodeError> {
+    value.ok_or_else(|| RowDecodeError::Shape {
+        statement,
+        reason: format!("column `{column}` is missing where its table requires a value"),
+    })
+}
+
+/// A count or an index that a statement read, in the unsigned or narrower
+/// type of its reader.
+///
+/// No row count and no index is negative, so a negative value is a corrupt
+/// answer of the statement: it is refused and never read as zero. Pure.
+///
+/// Errors: [`RowDecodeError::Shape`] naming `statement` and `column` for a
+/// value below zero or above the range of `T`.
+pub(crate) fn count_column<T: TryFrom<i64>>(
+    statement: &'static str,
+    column: &'static str,
+    value: impl Into<i64>,
+) -> Result<T, RowDecodeError> {
+    let value: i64 = value.into();
+    T::try_from(value).map_err(|_| RowDecodeError::Shape {
+        statement,
+        reason: format!("column `{column}` holds {value}, which is no count of its reader"),
+    })
+}
+
 // Deferred to observability phase: `stored_worker_state` and `listed_worker_state_row`.
 
 #[cfg(test)]

@@ -303,6 +303,37 @@ pub struct LostInlineRecoveryReport {
 // Live inline step execution
 // ---------------------------------------------------------------------------
 
+/// The attempt number and the retry count that an inline step attempt reads
+/// from its stored facts. Pure.
+///
+/// Errors: [`StepAttemptFactsRefused`] when `attempt` is below 1 or
+/// `max_attempts` is below 1: the begin statement and the retry policy keep
+/// both inside their bounds, so a value outside them is a defect of the
+/// caller, never attempt 1 or zero retries.
+fn step_attempt_facts(
+    attempt: i16,
+    max_attempts: i16,
+) -> Result<(crate::events::AttemptNumber, crate::events::MaxRetries), StepAttemptFactsRefused> {
+    let attempt_number = u32::try_from(attempt)
+        .ok()
+        .and_then(|number| crate::events::AttemptNumber::try_from(number).ok())
+        .ok_or(StepAttemptFactsRefused::AttemptBelowOne { attempt })?;
+    let max_retries = u32::try_from(i32::from(max_attempts) - 1)
+        .ok()
+        .and_then(|retries| crate::events::MaxRetries::try_from(retries).ok())
+        .ok_or(StepAttemptFactsRefused::MaxAttemptsBelowOne { max_attempts })?;
+    Ok((attempt_number, max_retries))
+}
+
+/// Why the attempt facts of an inline step are refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+enum StepAttemptFactsRefused {
+    #[error("attempt {attempt} is below 1")]
+    AttemptBelowOne { attempt: i16 },
+    #[error("max attempts {max_attempts} is below 1")]
+    MaxAttemptsBelowOne { max_attempts: i16 },
+}
+
 /// Executes a durable inline step (`kind = 2`, `invocation = 2`) under
 /// `WakeUpPhase::InlineStep`, persisting the live begin facts BEFORE executing
 /// the body and writing the attempt end exclusively through
@@ -445,13 +476,10 @@ where
         } else {
             let _inline_phase = phase.enter(WakeUpPhase::InlineStep);
             let inline_signal = crate::worker::executor::child_host::RunCancelSignal::new();
-            let attempt_number =
-                crate::events::AttemptNumber::try_from(u32::try_from(attempt).unwrap_or(1))
-                    .unwrap_or(crate::events::AttemptNumber::SMALLEST);
-            let max_retries = crate::events::MaxRetries::try_from(
-                u32::try_from(max_attempts.saturating_sub(1)).unwrap_or(0),
-            )
-            .unwrap_or(crate::events::MaxRetries::SMALLEST);
+            let (attempt_number, max_retries) = step_attempt_facts(attempt, max_attempts)
+                .unwrap_or_else(|refused| {
+                    panic!("execute_inline_step: the attempt facts of step {task_run_id} break their bounds: {refused}")
+                });
             let raw_fut = body(
                 InlineAttemptFacts {
                     worker_id: req.worker_id,
@@ -2591,6 +2619,31 @@ mod claim_time_tests {
         assert_eq!(
             step_attempt_claimed_at(7, wake_up_claimed_at, began_at),
             began_at
+        );
+    }
+}
+
+#[cfg(test)]
+mod attempt_facts_tests {
+    use super::{step_attempt_facts, StepAttemptFactsRefused};
+
+    /// The attempt facts of a step read their stored numbers; a number below
+    /// its bound is refused, never read as attempt 1 or zero retries.
+    #[test]
+    fn the_attempt_facts_of_a_step_are_its_numbers_and_a_number_below_its_bound_is_refused() {
+        let (attempt, retries) = step_attempt_facts(3, 5).expect("in bounds");
+        assert_eq!((attempt.get(), retries.get()), (3, 4));
+        assert_eq!(
+            step_attempt_facts(0, 5).expect_err("attempt 0"),
+            StepAttemptFactsRefused::AttemptBelowOne { attempt: 0 }
+        );
+        assert_eq!(
+            step_attempt_facts(-4, 5).expect_err("a negative attempt"),
+            StepAttemptFactsRefused::AttemptBelowOne { attempt: -4 }
+        );
+        assert_eq!(
+            step_attempt_facts(1, 0).expect_err("no attempts allowed"),
+            StepAttemptFactsRefused::MaxAttemptsBelowOne { max_attempts: 0 }
         );
     }
 }

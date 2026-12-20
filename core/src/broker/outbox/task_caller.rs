@@ -28,9 +28,10 @@ use crate::broker::enqueue_task::{
 use crate::broker::outbox::{
     app_outbox_insert_statement, encode_task_rerun_command_payload,
     encode_task_send_batch_command_payload, encode_task_send_command_payload,
-    held_caller_command_statement, AppOutbox, CallerBatchOutcome, CallerCommandKind,
-    CallerSendOutcome, DeferredCallRecord, DeferredCallStorage, DeferredRunEntry, DeferredVerb,
-    HeldCallOrigin, Keying, OutboxError, RunDefinition, TaskRerunCommandPayload,
+    held_caller_command_statement, refused_range_ids, AppOutbox, CallerBatchOutcome,
+    CallerCommandKind, CallerSendOutcome, DeferredCallRecord, DeferredCallStorage,
+    DeferredRunEntry, DeferredVerb, HeldCallOrigin, Keying, OutboxError, RunDefinition,
+    TaskRerunCommandPayload,
 };
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::defaults::BATCH_ITEM_MAXIMUM;
@@ -119,11 +120,8 @@ async fn hold_command<T: CallerTransaction>(
         return Ok(CallerTransactionId::from_i64(xid));
     }
     let not_open: Option<String> = read_opt(&row, &statement, "not_open_ranges")?;
-    let not_open_set = not_open
-        .as_deref()
-        .unwrap_or("")
-        .split(',')
-        .filter_map(|part| part.trim().parse::<i32>().ok())
+    let not_open_set = refused_range_ids(not_open.as_deref())?
+        .into_iter()
         .collect();
     Err(crate::core::history::enqueue::resolve::range_not_open(
         items,

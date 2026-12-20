@@ -14,6 +14,7 @@ pub mod registry;
 pub mod task;
 pub mod types;
 pub mod value_codec;
+pub(crate) mod width;
 pub mod workflow;
 
 // Re-exports for convenience.

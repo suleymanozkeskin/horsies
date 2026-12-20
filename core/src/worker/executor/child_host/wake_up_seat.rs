@@ -161,10 +161,7 @@ impl ChildWakeUpCore {
         tap.take()
             .into_iter()
             .filter_map(|group| {
-                match NoticeBatch::new(
-                    usize::try_from(group.event_count).unwrap_or(0),
-                    group.packed,
-                ) {
+                match NoticeBatch::of_stored_count(group.event_count, group.packed) {
                     Ok(batch) => Some(ChildFrame::NoticeEvents(batch)),
                     Err(refused) => {
                         tracing::error!("a feed group of this child is not forwarded: {refused}");

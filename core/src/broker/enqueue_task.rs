@@ -41,8 +41,8 @@ pub(crate) use caller_tx::{
 
 use crate::broker::claims::load_classes_in;
 use crate::broker::core_rows::{
-    checkout_batch, column, execute_in, one_row, query_in, query_on, roll_back, RowDecodeError,
-    StatementLog,
+    checkout_batch, column, count_column, execute_in, one_row, query_in, query_on, roll_back,
+    RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::owed_notices::NoticePump;
@@ -1494,7 +1494,9 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
         for row in &range_rows {
             let item_idx_i32: i32 =
                 column(row, &RESOLVE_PERIOD_RANGES, "item_index").map_err(BrokerError::from)?;
-            let item_idx = usize::try_from(item_idx_i32).unwrap_or(0);
+            let item_idx: usize =
+                count_column(RESOLVE_PERIOD_RANGES.name(), "item_index", item_idx_i32)
+                    .map_err(BrokerError::from)?;
             let range_id: Option<i32> =
                 column(row, &RESOLVE_PERIOD_RANGES, "range_id").map_err(BrokerError::from)?;
             let Some(rid) = range_id else {

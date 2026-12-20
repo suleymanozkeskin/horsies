@@ -1551,7 +1551,13 @@ async fn resolve_stop_steps(
                 .is_some_and(|&mi| !state.steps[mi].state.is_ended())
         })
         .count();
-    let rem = i32::try_from(still_open).unwrap_or(0);
+    // A count that passes `i32` is a defect: zero would complete the wait.
+    let rem = i32::try_from(still_open).unwrap_or_else(|_| {
+        panic!(
+            "the stop steps of step {} have {still_open} open members",
+            state.steps[idx].step_seq
+        )
+    });
     if rem == 0 {
         complete_stop_steps(tx, cx, state, idx).await?;
         return Ok(true);

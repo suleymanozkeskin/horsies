@@ -28,7 +28,7 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::core_rows::{
-    column, execute_in, first_row, one_row, query_in, RowDecodeError, StatementLog,
+    column, count_column, execute_in, first_row, one_row, query_in, RowDecodeError, StatementLog,
 };
 use crate::broker::BrokerError;
 use crate::db::{
@@ -889,7 +889,8 @@ async fn return_permit_stripes_in_tx(
             .value(&returned)
             .finish();
         let _updated = execute_in(tx, log, &ret_bound, deadline).await?;
-        total_returned = total_returned.saturating_add(u64::try_from(returned).unwrap_or(0));
+        let returned: u64 = count_column(agg_stmt.name(), "returned", returned)?;
+        total_returned = total_returned.saturating_add(returned);
     }
     Ok(total_returned)
 }

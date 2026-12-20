@@ -41,7 +41,7 @@ use uuid::Uuid;
 use crate::broker::claims::{is_undefined_table, retention_leaf_name, RetentionClassMeta};
 use crate::broker::core_rows::{
     checkout_batch, column, execute_in, first_row, one_row, query_in, query_on, query_unnamed_in,
-    roll_back, RowDecodeError, StatementLog,
+    required_column, roll_back, RowDecodeError, StatementLog,
 };
 use crate::broker::enqueue_task::{
     apply_schedule_fire_item_on_tx, ScheduleFireLineage, SendItemOutcome, SendTaskError,
@@ -194,6 +194,20 @@ impl ScheduleOwner {
             _ => None,
         }
     }
+}
+
+/// The owner that a stored `horsies_schedule_definitions.owner` code names.
+///
+/// Errors: [`RowDecodeError::Shape`] for a code outside the owner codes; the
+/// table's CHECK admits no other value, so such a row is corrupt and the
+/// answer never names an owner that the row does not hold.
+fn owner_of_stored_code(code: i16) -> Result<ScheduleOwner, BrokerError> {
+    ScheduleOwner::from_db_code(code).ok_or_else(|| {
+        BrokerError::RowDecode(RowDecodeError::Shape {
+            statement: LOOKUP_SCHEDULE_OWNER.name(),
+            reason: format!("schedule owner code {code} is neither code nor data"),
+        })
+    })
 }
 
 /// Inline firing state stored on `horsies_schedule_state.firing_state`.
@@ -2105,7 +2119,12 @@ async fn probe_operator_command_in_tx(
                 .map_err(BrokerError::from)?;
         return Err(ScheduleError::RequestRecordLostToRetention {
             command_id,
-            deleted_below: deleted_below.unwrap_or(DateTime::<Utc>::MAX_UTC),
+            deleted_below: required_column(
+                PROBE_SCHEDULE_OPERATOR_COMMAND.name(),
+                "deleted_below",
+                deleted_below,
+            )
+            .map_err(BrokerError::RowDecode)?,
         });
     }
 
@@ -2849,8 +2868,7 @@ pub(crate) async fn create_data_schedule(
                 if let Some(owner_row) = first_row(owner_rows) {
                     let owner_code: i16 = column(&owner_row, &LOOKUP_SCHEDULE_OWNER, "owner")
                         .map_err(BrokerError::from)?;
-                    let existing_owner =
-                        ScheduleOwner::from_db_code(owner_code).unwrap_or(ScheduleOwner::Code);
+                    let existing_owner = owner_of_stored_code(owner_code)?;
                     return Err(ScheduleError::ScheduleNameTaken {
                         name: def.name.clone(),
                         existing_owner,

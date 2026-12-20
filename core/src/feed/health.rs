@@ -23,7 +23,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 
-use crate::broker::core_rows::{column, one_row, query_on, StatementLog};
+use crate::broker::core_rows::{column, count_column, one_row, query_on, StatementLog};
 use crate::db::{
     CheckoutClass, CorePool, NotSentCause, ParameterType, StatementFailure, TypedStatement,
 };
@@ -38,9 +38,9 @@ pub(crate) const READER_LIST_CAP: i64 = 1_000;
 /// How many groups are pending.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PendingGroups {
-    Exactly(i64),
+    Exactly(u64),
     /// At least [`PENDING_COUNT_CAP`]: the count stopped there.
-    AtLeast(i64),
+    AtLeast(u64),
 }
 
 /// The pending state of the feed at one read.
@@ -176,11 +176,12 @@ pub(crate) async fn read_pending(
         .map_err(FeedHealthError::Statement)?;
     let row = one_row(rows, &READ_PENDING)?;
     let groups: i64 = column(&row, &READ_PENDING, "groups")?;
+    let counted: u64 = count_column(READ_PENDING.name(), "groups", groups)?;
     let oldest_pending_xact_id: Option<i64> = column(&row, &READ_PENDING, "oldest_xact_id")?;
     Ok(PendingSnapshot {
         groups: match groups >= PENDING_COUNT_CAP {
-            true => PendingGroups::AtLeast(PENDING_COUNT_CAP),
-            false => PendingGroups::Exactly(groups),
+            true => PendingGroups::AtLeast(PENDING_COUNT_CAP.unsigned_abs()),
+            false => PendingGroups::Exactly(counted),
         },
         oldest_pending_xact_id,
     })

@@ -123,12 +123,13 @@ pub(super) struct HeldWork {
 /// the column have one source. A snapshot that read no child leaves the last
 /// gauge value. Pure.
 fn children_rss_of_row(resources: ResourceMetrics) -> ChildrenRss {
-    match resources.children_memory_bytes {
-        Some(bytes) => ChildrenRss::Summed {
-            bytes: u64::try_from(bytes).unwrap_or(0),
+    // A negative byte count is no reading: no child has a readable value.
+    match resources.children_memory_bytes.map(u64::try_from) {
+        Some(Ok(bytes)) => ChildrenRss::Summed {
+            bytes,
             unreadable: Vec::new(),
         },
-        None => ChildrenRss::NoReadableChild {
+        Some(Err(_)) | None => ChildrenRss::NoReadableChild {
             unreadable: Vec::new(),
         },
     }
@@ -225,15 +226,16 @@ impl SnapshotLoop {
             attempts: self.dispatched.attempts.counts_by_class(),
             wake_ups: self.dispatched.wake_ups.held_count(),
         };
-        let pid = Pid::from_u32(u32::try_from(self.facts.pid).unwrap_or(0));
+        // A process id below zero is no process: nothing is read for it.
+        let pid = u32::try_from(self.facts.pid).ok().map(Pid::from_u32);
         let child_pids: Vec<Pid> = board
             .children
             .iter()
             .filter_map(|child| u32::try_from(child.pid).ok().map(Pid::from_u32))
             .collect();
-        let resources = match system {
-            Some(system) => collect_resource_metrics(system, pid, &child_pids),
-            None => ResourceMetrics::default(),
+        let resources = match (system, pid) {
+            (Some(system), Some(pid)) => collect_resource_metrics(system, pid, &child_pids),
+            (Some(_), None) | (None, _) => ResourceMetrics::default(),
         };
         self.record_gauges(&board, held, resources);
         let evictions_now = self.pool_evictions.total();
@@ -296,7 +298,8 @@ impl SnapshotLoop {
             .held_rows_read(crate::telemetry::worker::SeatsInUse::Counted(held.attempts));
         self.telemetry
             .parent_rss_read(match resources.memory_bytes {
-                Some(bytes) => ParentRss::Bytes(u64::try_from(bytes).unwrap_or(0)),
+                // A negative byte count is no reading.
+                Some(bytes) => u64::try_from(bytes).map_or(ParentRss::Unreadable, ParentRss::Bytes),
                 None => ParentRss::Unreadable,
             });
         self.telemetry
@@ -312,6 +315,27 @@ mod tests {
 
     fn facts() -> StaticFacts {
         StaticFacts::of_process("default", vec![1, 2], Utc::now())
+    }
+
+    /// A negative byte count of the children is no reading: it is not the sum
+    /// of zero bytes.
+    #[test]
+    fn a_negative_children_byte_count_is_no_readable_child_and_never_zero_bytes() {
+        let read = |bytes| {
+            children_rss_of_row(ResourceMetrics {
+                children_memory_bytes: bytes,
+                ..ResourceMetrics::default()
+            })
+        };
+        assert!(matches!(
+            read(Some(4096)),
+            ChildrenRss::Summed { bytes: 4096, .. }
+        ));
+        assert!(matches!(
+            read(Some(-1)),
+            ChildrenRss::NoReadableChild { .. }
+        ));
+        assert!(matches!(read(None), ChildrenRss::NoReadableChild { .. }));
     }
 
     #[test]

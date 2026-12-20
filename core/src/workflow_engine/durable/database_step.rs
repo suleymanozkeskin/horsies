@@ -58,8 +58,8 @@ use uuid::Uuid;
 
 use crate::broker::claims::{is_undefined_table, load_retention_classes_on, retention_leaf_name};
 use crate::broker::core_rows::{
-    checkout_batch, column, execute_in, execute_unnamed_in, query_in, query_on, query_unnamed_in,
-    RowDecodeError, StatementLog,
+    checkout_batch, column, execute_in, execute_unnamed_in, one_row, query_in, query_on,
+    query_unnamed_in, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::outbox::task_caller::send_in_caller_with_origin;
@@ -682,11 +682,10 @@ pub(crate) async fn cancel_pg_backend(
         deadline,
     )
     .await?;
-    let cancelled: bool = rows
-        .first()
-        .map(|r| column(r, &CANCEL_PG_BACKEND_STMT, "cancelled"))
-        .transpose()?
-        .unwrap_or(false);
+    // The statement is a scalar select: it answers one row, and a missing row
+    // is a broken statement, not a backend that was not cancelled.
+    let row = one_row(rows, &CANCEL_PG_BACKEND_STMT)?;
+    let cancelled: bool = column(&row, &CANCEL_PG_BACKEND_STMT, "cancelled")?;
     Ok(cancelled)
 }
 

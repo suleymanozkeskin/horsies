@@ -347,15 +347,56 @@ fn task_status_of(statement: &'static str, state_code: i16) -> Result<LiveTaskSt
     }
 }
 
-fn waiting_count_of(counted: i64) -> WaitingCount {
+/// A count that a `count(*)` statement read, as the fleet reads it.
+///
+/// Errors: [`QueryFailed::Stored`] for a negative count: no row count is
+/// negative, so the answer is corrupt and is not read as zero. Pure.
+fn count_of(statement: &'static str, counted: i64) -> Result<u64, QueryFailed> {
+    u64::try_from(counted).map_err(|_| QueryFailed::Stored {
+        statement,
+        reason: format!("the count {counted} is negative"),
+    })
+}
+
+/// The occupant count of each child process of a worker snapshot, by mode.
+/// None when a count is negative: no seat count is, so the snapshot is
+/// corrupt and none of it is counted. Pure.
+fn occupants_of(
+    children: &[crate::broker::ops::worker_facts::ChildProcessFacts],
+) -> Option<Vec<(ExecutionMode, u64)>> {
+    children
+        .iter()
+        .map(|child| {
+            u64::try_from(child.occupants)
+                .ok()
+                .map(|count| (child.mode, count))
+        })
+        .collect()
+}
+
+fn waiting_count_of(statement: &'static str, counted: i64) -> Result<WaitingCount, QueryFailed> {
     match counted > FLEET_COUNT_LIMIT {
-        true => WaitingCount::PastLimit,
-        false => WaitingCount::Exactly(u64::try_from(counted).unwrap_or(0)),
+        true => Ok(WaitingCount::PastLimit),
+        false => count_of(statement, counted).map(WaitingCount::Exactly),
     }
 }
 
-fn age_of(seconds: f64) -> Duration {
-    Duration::try_from_secs_f64(seconds.max(0.0)).unwrap_or(Duration::ZERO)
+/// The age that a statement read in seconds. A negative age is the age of an
+/// entry that its client clock dated ahead of the database clock, within the
+/// allowed skew: it has age zero.
+///
+/// Errors: [`QueryFailed::Stored`] for an age that is not a number or does
+/// not fit a duration; it is not read as zero. Pure.
+fn age_of(statement: &'static str, seconds: f64) -> Result<Duration, QueryFailed> {
+    let refused = |cause: String| QueryFailed::Stored {
+        statement,
+        reason: format!("the age {seconds} seconds is no duration: {cause}"),
+    };
+    // `f64::max` answers the other side for a NaN, so a NaN is refused first.
+    if seconds.is_nan() {
+        return Err(refused("not a number".to_owned()));
+    }
+    Duration::try_from_secs_f64(seconds.max(0.0)).map_err(|error| refused(error.to_string()))
 }
 
 /// Runs `read`, and gives its outcome with its time.
@@ -420,7 +461,7 @@ async fn read_class_counts(
             execution: execution_of(statement.name(), column(row, statement, "mode")?)?,
         };
         let counted: i64 = column(row, statement, "counted")?;
-        counts.push((class, waiting_count_of(counted)));
+        counts.push((class, waiting_count_of(statement.name(), counted)?));
     }
     Ok(counts)
 }
@@ -437,7 +478,7 @@ async fn read_class_ages(
                 queue: column(row, statement, "queue")?,
                 execution: execution_of(statement.name(), column(row, statement, "mode")?)?,
             },
-            age: age_of(column(row, statement, "age_seconds")?),
+            age: age_of(statement.name(), column(row, statement, "age_seconds")?)?,
         });
     }
     Ok(ages)
@@ -455,7 +496,7 @@ async fn read_queue_tasks(pool: &CorePool) -> Result<QueueTasksRead, QueryFailed
         };
         let status = task_status_of(statement.name(), column(row, statement, "state")?)?;
         let counted: i64 = column(row, statement, "counted")?;
-        other.push((class, status, u64::try_from(counted).unwrap_or(0)));
+        other.push((class, status, count_of(statement.name(), counted)?));
     }
     Ok(QueueTasksRead { waiting, other })
 }
@@ -503,7 +544,7 @@ async fn read_open_workflows(
                 })
             }
         };
-        counts.push((status, u64::try_from(counted).unwrap_or(0)));
+        counts.push((status, count_of(statement.name(), counted)?));
     }
     Ok(counts)
 }
@@ -514,7 +555,7 @@ async fn read_schedule_runs(pool: &CorePool) -> Result<Vec<ScheduleRun>, QueryFa
     let mut runs = Vec::with_capacity(rows.len());
     let mut newest_data: Option<Duration> = None;
     for row in &rows {
-        let age = age_of(column(row, statement, "age_seconds")?);
+        let age = age_of(statement.name(), column(row, statement, "age_seconds")?)?;
         let owner: i16 = column(row, statement, "owner")?;
         match owner {
             1 => runs.push(ScheduleRun::OwnedByCode {
@@ -898,6 +939,13 @@ impl WorkerTotals {
         let Some(state) = worker_state_of(facts.state, facts.snapshot.seats.down) else {
             return;
         };
+        let Some(occupants) = occupants_of(&facts.snapshot.child_processes) else {
+            tracing::error!(
+                worker = %facts.worker_id,
+                "a worker snapshot holds a negative occupant count; the worker is not counted"
+            );
+            return;
+        };
         self.count_state(state);
         if facts.snapshot.telemetry == TelemetryState::Down {
             self.telemetry_down += 1.0;
@@ -907,13 +955,13 @@ impl WorkerTotals {
         for (index, count) in per_class.into_iter().enumerate() {
             self.seats[index] += u64::from(count);
         }
-        for child in &facts.snapshot.child_processes {
-            let index = match child.mode {
+        for (mode, count) in occupants {
+            let index = match mode {
                 ExecutionMode::Isolated => 0,
                 ExecutionMode::SharedAsync => 1,
                 ExecutionMode::SharedThread => 2,
             };
-            self.in_use[index] += u64::try_from(child.occupants).unwrap_or(0);
+            self.in_use[index] += count;
         }
         for queue in &facts.snapshot.queues {
             for (index, count) in per_class.into_iter().enumerate() {
@@ -1254,15 +1302,68 @@ mod tests {
     #[test]
     fn the_count_and_the_age_of_a_class_are_bounded_and_never_negative() {
         assert_eq!(
-            waiting_count_of(FLEET_COUNT_LIMIT),
+            waiting_count_of("probe", FLEET_COUNT_LIMIT).expect("a count"),
             WaitingCount::Exactly(100_000)
         );
         assert_eq!(
-            waiting_count_of(FLEET_COUNT_LIMIT + 1),
+            waiting_count_of("probe", FLEET_COUNT_LIMIT + 1).expect("past the limit"),
             WaitingCount::PastLimit
         );
-        assert_eq!(age_of(-3.0), Duration::ZERO);
-        assert_eq!(age_of(2.5), Duration::from_millis(2_500));
+        assert_eq!(age_of("probe", -3.0).expect("an age"), Duration::ZERO);
+        assert_eq!(
+            age_of("probe", 2.5).expect("an age"),
+            Duration::from_millis(2_500)
+        );
+    }
+
+    /// The occupants of a snapshot are summed by mode; a negative count makes
+    /// the whole snapshot unreadable, and no part of it counts as zero.
+    #[test]
+    fn a_negative_occupant_count_makes_the_snapshot_unreadable_and_never_zero() {
+        use crate::broker::ops::worker_facts::ChildProcessFacts;
+        use crate::worker::worker_state::ChildState;
+        let child = |mode, occupants| ChildProcessFacts {
+            pid: 1,
+            mode,
+            state: ChildState::Serving,
+            occupants,
+            stuck_occupants: 0,
+        };
+        assert_eq!(
+            occupants_of(&[
+                child(ExecutionMode::Isolated, 2),
+                child(ExecutionMode::SharedAsync, 0)
+            ]),
+            Some(vec![
+                (ExecutionMode::Isolated, 2),
+                (ExecutionMode::SharedAsync, 0)
+            ])
+        );
+        assert_eq!(occupants_of(&[child(ExecutionMode::Isolated, -1)]), None);
+    }
+
+    /// A negative count and an age that is no duration are corrupt answers
+    /// of their statement; neither reads as zero.
+    #[test]
+    fn a_negative_count_and_an_age_that_is_no_duration_are_refused_and_never_zero() {
+        assert!(matches!(
+            count_of("probe", -1),
+            Err(QueryFailed::Stored {
+                statement: "probe",
+                ..
+            })
+        ));
+        assert!(matches!(
+            waiting_count_of("probe", -5),
+            Err(QueryFailed::Stored { .. })
+        ));
+        assert_eq!(count_of("probe", 0).expect("zero"), 0);
+        for seconds in [f64::NAN, f64::INFINITY] {
+            assert!(
+                matches!(age_of("probe", seconds), Err(QueryFailed::Stored { .. })),
+                "{seconds}"
+            );
+        }
     }
 
     #[test]

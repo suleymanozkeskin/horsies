@@ -601,7 +601,11 @@ pub(super) fn open_signal_wait(
         step_seq,
         kind: match (stored.kind, remaining) {
             (StoredWaitKind::All, Some(remaining_members)) => {
-                OpenWaitKind::WaitAll { remaining_members }
+                OpenWaitKind::WaitAll {
+                    remaining_members: usize::try_from(remaining_members).unwrap_or_else(|_| {
+                        panic!("open_signal_wait: step {step_seq} has {remaining_members} remaining members")
+                    }),
+                }
             }
             (StoredWaitKind::All, None) | (StoredWaitKind::First, _) => OpenWaitKind::WaitFirst,
         },

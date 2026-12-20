@@ -22,7 +22,9 @@
 use chrono::{DateTime, Utc};
 
 use super::worker_facts::WORKER_FACTS_MAXIMUM;
-use crate::broker::core_rows::{checkout_batch, column, query_on, RowDecodeError, StatementLog};
+use crate::broker::core_rows::{
+    checkout_batch, column, count_column, query_on, RowDecodeError, StatementLog,
+};
 use crate::broker::error::BrokerError;
 use crate::catalog::ChildProcessExitKind;
 use crate::core::lifecycle::attempt::{ExitFacts, ExitFactsError};
@@ -130,7 +132,7 @@ fn decode_group(row: &crate::db::Row) -> Result<WorkerChildExits, ChildExitsErro
     Ok(WorkerChildExits {
         worker_id,
         latest_exit,
-        incidents: u64::try_from(incidents).unwrap_or(0),
+        incidents: count_column(statement.name(), "incidents", incidents).map_err(shape)?,
         latest_at,
     })
 }

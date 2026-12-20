@@ -302,7 +302,7 @@ fn settings(watch: &FeedSequencerWatch, ranges_required: u32) -> HealthReadSetti
     }
 }
 
-fn pending_group(oldest_xact_id: Option<i64>, groups: i64) -> PendingSnapshot {
+fn pending_group(oldest_xact_id: Option<i64>, groups: u64) -> PendingSnapshot {
     PendingSnapshot {
         groups: PendingGroups::Exactly(groups),
         oldest_pending_xact_id: oldest_xact_id,

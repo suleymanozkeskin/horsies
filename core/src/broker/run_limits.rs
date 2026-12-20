@@ -19,8 +19,8 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::core_rows::{
-    checkout_batch, checkout_reserved, column, execute_in, one_row, query_in, query_on,
-    query_unnamed_in, roll_back, RowDecodeError, StatementLog,
+    checkout_batch, checkout_reserved, column, count_column, execute_in, one_row, query_in,
+    query_on, query_unnamed_in, required_column, roll_back, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::registries::RunLimitWhenFull;
@@ -397,8 +397,8 @@ pub enum SetMaxOpenOutcome {
     AlreadyApplied {
         run_limit_id: i32,
         applied_at: DateTime<Utc>,
-        old_max_open: Option<i32>,
-        new_max_open: Option<i32>,
+        old_max_open: i32,
+        new_max_open: i32,
         current_max_open: i32,
     },
 }
@@ -831,16 +831,31 @@ fn encode_max_open_detail(old_max: i32, new_max: i32) -> Vec<u8> {
     detail
 }
 
-fn decode_max_open_detail(bytes: Option<&[u8]>) -> (Option<i32>, Option<i32>) {
-    let Some(raw) = bytes else {
-        return (None, None);
+/// The `(old, new)` maximum that an applied `set_max_open` command recorded
+/// in its answer detail. Pure.
+///
+/// The apply path always writes the 8-byte detail with the command, so a
+/// missing or short detail is a corrupt record and the result of the first
+/// call stays unknown; no live value stands in for it.
+///
+/// Errors: [`RowDecodeError::Shape`] for an absent detail or one that is not
+/// 8 bytes.
+fn decode_max_open_detail(bytes: Option<&[u8]>) -> Result<(i32, i32), RowDecodeError> {
+    let shape = |reason: String| RowDecodeError::Shape {
+        statement: PROBE_SET_MAX_OPEN_COMMAND.name(),
+        reason,
     };
-    if raw.len() != 8 {
-        return (None, None);
-    }
-    let old_max = i32::from_be_bytes([raw[0], raw[1], raw[2], raw[3]]);
-    let new_max = i32::from_be_bytes([raw[4], raw[5], raw[6], raw[7]]);
-    (Some(old_max), Some(new_max))
+    let raw = bytes.ok_or_else(|| shape("the applied command has no answer detail".to_owned()))?;
+    let [o0, o1, o2, o3, n0, n1, n2, n3] = *raw else {
+        return Err(shape(format!(
+            "the answer detail of the applied command holds {} bytes, not 8",
+            raw.len()
+        )));
+    };
+    Ok((
+        i32::from_be_bytes([o0, o1, o2, o3]),
+        i32::from_be_bytes([n0, n1, n2, n3]),
+    ))
 }
 
 /// Applies or repeats operator command `set_max_open` (kind 19) for a
@@ -930,7 +945,8 @@ pub async fn set_max_open(
         let answer_detail: Option<Vec<u8>> =
             column(&probe_row, &PROBE_SET_MAX_OPEN_COMMAND, "answer_detail")
                 .map_err(BrokerError::from)?;
-        let (recorded_old, recorded_new) = decode_max_open_detail(answer_detail.as_deref());
+        let (recorded_old, recorded_new) =
+            decode_max_open_detail(answer_detail.as_deref()).map_err(BrokerError::RowDecode)?;
 
         let _ = query_in(
             &mut tx,
@@ -960,7 +976,12 @@ pub async fn set_max_open(
         roll_back(tx, deadline).await?;
         return Err(RunLimitError::RequestRecordLostToRetention {
             command_id: request.command_id,
-            deleted_below: deleted_below.unwrap_or(DateTime::<Utc>::MAX_UTC),
+            deleted_below: required_column(
+                PROBE_SET_MAX_OPEN_COMMAND.name(),
+                "deleted_below",
+                deleted_below,
+            )
+            .map_err(BrokerError::RowDecode)?,
         });
     }
 
@@ -1121,7 +1142,8 @@ pub async fn run_grow_pass(
             let grown_row = one_row(grown_rows, &GROW_SINGLE_KEY)?;
             let promoted: i32 = column(&grown_row, &GROW_SINGLE_KEY, "promoted")?;
             report.keys_grown += 1;
-            report.waiters_promoted += usize::try_from(promoted.max(0)).unwrap_or(0);
+            let promoted: usize = count_column(GROW_SINGLE_KEY.name(), "promoted", promoted)?;
+            report.waiters_promoted += promoted;
         }
 
         if digests.len() < grow_batch {
@@ -1244,7 +1266,11 @@ pub(crate) async fn read_holders_over_maximum(
     let rows = query_on(&mut conn, log, &stmt, deadline).await?;
     let row = one_row(rows, &COUNT_HOLDERS_OVER_MAXIMUM)?;
     let over: i64 = column(&row, &COUNT_HOLDERS_OVER_MAXIMUM, "holders_over")?;
-    Ok(u64::try_from(over).unwrap_or(0))
+    Ok(count_column(
+        COUNT_HOLDERS_OVER_MAXIMUM.name(),
+        "holders_over",
+        over,
+    )?)
 }
 
 /// Reads live configuration and aggregate key occupancy for a registered run limit.
@@ -1344,6 +1370,32 @@ async fn lock_run_and_hook_limit_keys_in(
         .finish();
     let _locked = query_in(tx, log, &bound, deadline).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod detail_tests {
+    use super::{decode_max_open_detail, RowDecodeError};
+
+    /// The answer detail of an applied command holds both maxima; an absent
+    /// or short detail is a corrupt record, never the live bound.
+    #[test]
+    fn the_answer_detail_of_an_applied_command_holds_both_maxima_and_nothing_else_reads() {
+        let mut detail = 1_i32.to_be_bytes().to_vec();
+        detail.extend(2_i32.to_be_bytes());
+        assert_eq!(
+            decode_max_open_detail(Some(&detail)).expect("8 bytes"),
+            (1, 2)
+        );
+        for bad in [None, Some([].as_slice()), Some(&detail[..7])] {
+            assert!(
+                matches!(
+                    decode_max_open_detail(bad),
+                    Err(RowDecodeError::Shape { .. })
+                ),
+                "{bad:?}"
+            );
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1977,8 +2029,8 @@ mod tests {
         assert!(matches!(
             repeated,
             SetMaxOpenOutcome::AlreadyApplied {
-                old_max_open: Some(1),
-                new_max_open: Some(2),
+                old_max_open: 1,
+                new_max_open: 2,
                 current_max_open: 2,
                 ..
             }

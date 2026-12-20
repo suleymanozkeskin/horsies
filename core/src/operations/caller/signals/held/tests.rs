@@ -418,4 +418,23 @@ fn the_failures_of_a_held_write_convert_to_their_classes() {
     }
     .failure(&site);
     assert!(matches!(unreadable, Failure::Defect(_)));
+    let missing = SignalCallerError::RangeListMissing.failure(&site);
+    assert!(matches!(missing, Failure::Defect(_)));
+}
+
+/// The first refused range of a held signal insert is read from the list;
+/// an empty list and a text that is not a range id are refused, never read
+/// as "no range".
+#[test]
+fn the_first_refused_range_of_a_held_signal_insert_needs_a_readable_list() {
+    assert_eq!(first_refused_range(" 4,9").expect("a list"), 4);
+    for text in ["", " , ", "x,4"] {
+        assert!(
+            matches!(
+                first_refused_range(text),
+                Err(SignalCallerError::RangeListUnreadable { .. })
+            ),
+            "{text:?}"
+        );
+    }
 }

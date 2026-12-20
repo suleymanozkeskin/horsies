@@ -30,12 +30,14 @@ impl RefusalOf for SignalCallerError {
                 &detail,
             ),
             SignalCallerError::Tx(error) => error.failure(site),
-            SignalCallerError::RangeListUnreadable { .. } => defect(
-                DefectCause::StoredValueCorrupt {
-                    what: StoredWhat::RowShape,
-                },
-                CoreComponent::Conversion,
-            ),
+            SignalCallerError::RangeListUnreadable { .. } | SignalCallerError::RangeListMissing => {
+                defect(
+                    DefectCause::StoredValueCorrupt {
+                        what: StoredWhat::RowShape,
+                    },
+                    CoreComponent::Conversion,
+                )
+            }
         }
     }
 }

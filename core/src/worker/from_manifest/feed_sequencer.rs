@@ -38,7 +38,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use super::supervision::on_own_task;
-use crate::broker::core_rows::{column, query_on, RowDecodeError, StatementLog};
+use crate::broker::core_rows::{column, count_column, query_on, RowDecodeError, StatementLog};
 use crate::broker::pools::OpenPools;
 use crate::core::defaults::FEED_SEQUENCE_INTERVAL_MS;
 use crate::db::{
@@ -155,7 +155,7 @@ pub(super) async fn count_heads(
             code: column(row, &COUNT_HEADS, "code")?,
             detail: column(row, &COUNT_HEADS, "detail")?,
             state_after: column(row, &COUNT_HEADS, "state_after")?,
-            events: u64::try_from(events).unwrap_or(0),
+            events: count_column(COUNT_HEADS.name(), "events", events)?,
         });
     }
     Ok(FeedHeaderCounts::of(&heads))

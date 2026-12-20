@@ -29,6 +29,7 @@ use super::{TelemetryOn, WorkerTelemetry};
 use crate::catalog::{QuarantineReason, RunEndKind, WorkflowEventKind, WorkflowRunState};
 use crate::core::history::identity::uuid7::uuid_time_birth_at;
 use crate::core::history::purge::PinnedRange;
+use crate::core::width::u64_of_usize;
 use crate::feed::health::PendingGroups;
 use crate::feed::packed::FeedEventKind;
 use crate::telemetry::labels::RunFamily;
@@ -242,13 +243,23 @@ impl PinnedReading {
             .iter()
             .filter_map(|range| range.oldest_open_run)
             .filter_map(uuid_time_birth_at)
-            .map(|born| (now - born).to_std().unwrap_or(Duration::ZERO))
+            .map(|born| age_since(born, now))
             .max()
             .unwrap_or(Duration::ZERO);
         Self {
-            ranges: u64::try_from(ranges.len()).unwrap_or(u64::MAX),
+            ranges: u64_of_usize(ranges.len()),
             oldest_open_age,
         }
+    }
+}
+
+/// The age of a run born at `born`, read at `now`. A run id that a client
+/// clock dated ahead of the database clock (within the allowed skew) has age
+/// zero. Pure.
+fn age_since(born: DateTime<Utc>, now: DateTime<Utc>) -> Duration {
+    match (now - born).to_std() {
+        Ok(age) => age,
+        Err(_born_ahead_of_now) => Duration::ZERO,
     }
 }
 
@@ -256,9 +267,7 @@ impl PinnedReading {
 /// at its bound reads as the bound. Pure.
 pub(crate) fn pending_gauge_of(pending: PendingGroups) -> u64 {
     match pending {
-        PendingGroups::Exactly(groups) | PendingGroups::AtLeast(groups) => {
-            u64::try_from(groups).unwrap_or(0)
-        }
+        PendingGroups::Exactly(groups) | PendingGroups::AtLeast(groups) => groups,
     }
 }
 

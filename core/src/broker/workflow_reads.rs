@@ -26,8 +26,8 @@ use crate::broker::claims::{
     is_undefined_table, load_classes_in, retention_leaf_name, RetentionClassMeta,
 };
 use crate::broker::core_rows::{
-    checkout_batch, column, first_row, query_in, query_on, query_unnamed_in, roll_back,
-    RowDecodeError, StatementLog,
+    checkout_batch, column, first_row, query_in, query_on, query_unnamed_in, required_column,
+    roll_back, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::registries::RetentionFamily;
@@ -2966,8 +2966,10 @@ fn decode_workflow_step_row(
                     CodecRoot::workflow_run(root_workflow_run_id),
                 );
                 let data = Some(decode_value_with_erasure(codec, &raw, &ctx)?);
+                let code = required_column(stmt, "error_code", error_code_col)
+                    .map_err(BrokerError::RowDecode)?;
                 Some(WorkflowStepOutcomeRead::Failed {
-                    code: error_code_col.unwrap_or_else(|| "UNKNOWN_ERROR".to_owned()),
+                    code,
                     message: None,
                     data,
                     error_code_id: err_id,

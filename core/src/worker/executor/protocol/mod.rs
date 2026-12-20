@@ -274,7 +274,8 @@ pub use header::{
 };
 pub use metadata::{ExpectedType, MalformedFrame, ProtocolMismatch, ReceivedProtocol};
 pub use notice_frames::{
-    NoticeBatch, NoticeCountOutOfBounds, NoticeForwarding, WorkerEndedSpanFrame,
+    NoticeBatch, NoticeCountOutOfBounds, NoticeForwarding, StoredNoticeCountRefused,
+    WorkerEndedSpanFrame,
 };
 pub(crate) use parent_frames::is_carrier_object;
 pub use parent_frames::{

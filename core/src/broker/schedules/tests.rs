@@ -1972,3 +1972,23 @@ async fn a_deferred_schedule_fire_is_retried_when_the_id_range_opens() {
             if matches!(slots.as_slice(), [FireSlotOutcome::Fired { fire_time: fired_at, .. }] if *fired_at == *fire_time + ChronoDuration::seconds(60))
     ));
 }
+
+/// A stored owner code outside the two owner codes is a corrupt row: no
+/// owner is named for it (a refusal never tells the caller that the schedule
+/// belongs to code when the row does not say so).
+#[test]
+fn a_stored_owner_code_outside_the_two_owners_is_a_shape_error_and_names_no_owner() {
+    assert!(matches!(
+        owner_of_stored_code(SCHEDULE_OWNER_CODE),
+        Ok(ScheduleOwner::Code)
+    ));
+    assert!(matches!(
+        owner_of_stored_code(SCHEDULE_OWNER_DATA),
+        Ok(ScheduleOwner::Data)
+    ));
+    let refused = owner_of_stored_code(0).expect_err("0 is no owner");
+    assert!(matches!(
+        refused,
+        BrokerError::RowDecode(RowDecodeError::Shape { .. })
+    ));
+}

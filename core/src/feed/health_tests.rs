@@ -17,7 +17,7 @@ use crate::broker::core_rows::StatementLog;
 
 fn snapshot(oldest: Option<i64>) -> PendingSnapshot {
     PendingSnapshot {
-        groups: PendingGroups::Exactly(i64::from(oldest.is_some())),
+        groups: PendingGroups::Exactly(u64::from(oldest.is_some())),
         oldest_pending_xact_id: oldest,
     }
 }

@@ -25,7 +25,9 @@ use std::time::Duration;
 use super::child_exits::{read_child_exits, ChildExitsError, WorkerChildExits};
 use super::health_facts::{read_health_inputs, FeedSequencerWatch, HealthInputsError};
 use super::worker_facts::{read_worker_facts, WorkerFactsError, WorkerFactsRead, WorkerStateOfRow};
-use crate::broker::core_rows::{checkout_batch, column, one_row, query_on, StatementLog};
+use crate::broker::core_rows::{
+    checkout_batch, column, count_column, one_row, query_on, StatementLog,
+};
 use crate::broker::error::BrokerError;
 use crate::broker::migrations::chain::{classify_chain, ChainState, StoredMigration};
 use crate::broker::migrations::{expected_schema_version, shipped_chain, CATALOG_ROW_LIMIT};
@@ -643,8 +645,12 @@ async fn read_ending_facts(
     };
     Ok(EndingRunFacts {
         scan,
-        ending_runs: u64::try_from(ending_runs).unwrap_or(0),
+        ending_runs: count_column(READ_ENDING_FACTS.name(), "ending_runs", ending_runs)?,
         longest_ending: longest.map(|secs| Duration::from_secs_f64(secs.max(0.0))),
-        overdue_end_windows: u64::try_from(overdue).unwrap_or(0),
+        overdue_end_windows: count_column(
+            READ_ENDING_FACTS.name(),
+            "overdue_end_windows",
+            overdue,
+        )?,
     })
 }

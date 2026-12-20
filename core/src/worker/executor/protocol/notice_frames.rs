@@ -74,7 +74,27 @@ pub struct NoticeCountOutOfBounds {
     pub count: usize,
 }
 
+/// A stored event count that is no batch: below zero (no group holds a
+/// negative number of events), or outside the bounds of a batch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum StoredNoticeCountRefused {
+    #[error("a stored feed group holds {stored} events, a count below zero")]
+    Negative { stored: i16 },
+    #[error(transparent)]
+    OutOfBounds(#[from] NoticeCountOutOfBounds),
+}
+
 impl NoticeBatch {
+    /// The batch of a stored feed group of `stored` events in the bytes
+    /// `packed`. A negative count is refused as such, never read as zero.
+    ///
+    /// Errors: [`StoredNoticeCountRefused`].
+    pub fn of_stored_count(stored: i16, packed: Vec<u8>) -> Result<Self, StoredNoticeCountRefused> {
+        let count = usize::try_from(stored)
+            .map_err(|_negative| StoredNoticeCountRefused::Negative { stored })?;
+        Ok(Self::new(count, packed)?)
+    }
+
     /// The batch of `event_count` events in the bytes `packed`. The bytes
     /// are not read here: the parent decodes them and refuses a batch that
     /// does not decode.
