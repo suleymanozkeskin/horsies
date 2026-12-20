@@ -26,11 +26,11 @@ use crate::graph::{GraphBuilder, GraphEnd};
 use crate::outcomes::{MaybeSent, MaybeStarted};
 use crate::reasons::*;
 use crate::registry::{
-    CodeScheduleEntry, DatabaseStepEntry, DatabaseStepSpecData, DurableFunctionSpecData,
-    EndHookTargetData, ExecutionData, GraphSpecData, KeyFn, PatternData, Registry, RetryData,
-    RetryPolicy, RunLimitData, ScheduleTargetData, ScheduleTargetKind, ScopeData, SignalSpecData,
-    TaskCallOptions, TaskEntry, TaskSpecData, WaitTargetData, WorkflowCallOptions, WorkflowEntry,
-    WorkflowExecutionData, WorkflowKindEntry,
+    CodeScheduleEntry, DatabaseStepEntry, DatabaseStepSpecData, DeclaredRetention,
+    DurableFunctionSpecData, EndHookTargetData, ExecutionData, GraphSpecData, KeyFn, PatternData,
+    Registry, RetryData, RetryPolicy, RunLimitData, ScheduleTargetData, ScheduleTargetKind,
+    ScopeData, SignalSpecData, TaskCallOptions, TaskEntry, TaskSpecData, WaitTargetData,
+    WorkflowCallOptions, WorkflowEntry, WorkflowExecutionData, WorkflowKindEntry,
 };
 use crate::runs::{
     DurableRunRef, GraphRunRef, RunRef, TaskRunId, TaskRunRef, Timestamp, WorkflowRef,
@@ -2062,7 +2062,8 @@ impl Definitions {
     }
     pub fn task<D: Task>(mut self) -> Definitions {
         crate::error_codec::register_error::<D::Error>();
-        let resolved = D::spec().into_resolved(BodyForm::Async, self.registry.default_retention);
+        let resolved =
+            D::spec().into_resolved(BodyForm::Async, self.registry.default_retention.resolved());
         self.add_task_entry(
             TaskEntry {
                 name: D::NAME,
@@ -2079,7 +2080,10 @@ impl Definitions {
     }
     pub fn blocking_task<D: BlockingTask>(mut self) -> Definitions {
         crate::error_codec::register_error::<D::Error>();
-        let resolved = D::spec().into_resolved(BodyForm::Blocking, self.registry.default_retention);
+        let resolved = D::spec().into_resolved(
+            BodyForm::Blocking,
+            self.registry.default_retention.resolved(),
+        );
         self.add_task_entry(
             TaskEntry {
                 name: D::NAME,
@@ -2125,7 +2129,7 @@ impl Definitions {
     pub fn durable_function<D: DurableFunction>(mut self) -> Definitions {
         crate::error_codec::register_error::<D::Error>();
         let mut resolved =
-            D::spec().into_resolved(BodyForm::Async, self.registry.default_retention);
+            D::spec().into_resolved(BodyForm::Async, self.registry.default_retention.resolved());
         resolved.data.body_targets = D::BODY_FACTS.step_targets();
         resolved.data.body_unnamed_tasks = D::BODY_FACTS.unnamed_tasks();
         resolved.data.body_unnamed_children = D::BODY_FACTS.unnamed_children();
@@ -2149,8 +2153,10 @@ impl Definitions {
     }
     pub fn blocking_durable_function<D: BlockingDurableFunction>(mut self) -> Definitions {
         crate::error_codec::register_error::<D::Error>();
-        let mut resolved =
-            D::spec().into_resolved(BodyForm::Blocking, self.registry.default_retention);
+        let mut resolved = D::spec().into_resolved(
+            BodyForm::Blocking,
+            self.registry.default_retention.resolved(),
+        );
         resolved.data.body_targets = D::BODY_FACTS.step_targets();
         resolved.data.body_unnamed_tasks = D::BODY_FACTS.unnamed_tasks();
         resolved.data.body_unnamed_children = D::BODY_FACTS.unnamed_children();
@@ -2174,7 +2180,7 @@ impl Definitions {
     }
     pub fn graph<D: Graph>(mut self) -> Definitions {
         crate::error_codec::register_error::<NoError>();
-        let mut resolved = D::spec().into_resolved(self.registry.default_retention);
+        let mut resolved = D::spec().into_resolved(self.registry.default_retention.resolved());
         resolved.data.body_read = D::BODY_FACTS.read();
         self.add_workflow_entry(
             WorkflowEntry {
@@ -2199,15 +2205,16 @@ impl Definitions {
     }
     /// The retention of a definition that names none. No call: `Retention::days(7)`. `horsies::check` prints it.
     pub fn default_retention(mut self, retention: Retention) -> Definitions {
-        self.registry.default_retention = retention;
-        self.registry.default_retention_set = true;
+        self.registry.default_retention = DeclaredRetention::Set(retention);
         for defaulted in &self.defaulted {
             match *defaulted {
                 DefaultedRetention::Task(index) => {
-                    self.registry.tasks[index].spec.retention = retention;
+                    self.registry.tasks[index].spec.retention =
+                        DeclaredRetention::Default(retention);
                 }
                 DefaultedRetention::Workflow(index) => {
-                    self.registry.workflows[index].set_retention(retention);
+                    self.registry.workflows[index]
+                        .set_retention(DeclaredRetention::Default(retention));
                 }
             }
         }
@@ -2346,9 +2353,12 @@ impl TaskDraft {
                 Some(DEFAULT_CANCEL_GRACE)
             }
         };
-        let retention_set = self.retention.is_some();
+        let retention = match self.retention {
+            Some(retention) => DeclaredRetention::Set(retention),
+            None => DeclaredRetention::Default(default_retention),
+        };
         ResolvedSpec {
-            retention_is_default: !retention_set,
+            retention_is_default: matches!(retention, DeclaredRetention::Default(_)),
             data: TaskSpecData {
                 execution: ExecutionData {
                     queue: self.queue,
@@ -2362,8 +2372,7 @@ impl TaskDraft {
                 timeout: self.timeout,
                 retry: self.retry,
                 retry_set: self.retry_set,
-                retention: self.retention.unwrap_or(default_retention),
-                retention_set,
+                retention,
                 published: self.published,
                 run_limit: self.run_limit,
             },
@@ -2471,9 +2480,12 @@ impl DurableDraft {
         default_retention: Retention,
     ) -> ResolvedSpec<DurableFunctionSpecData> {
         let shared = self.shared;
-        let retention_set = shared.retention.is_some();
+        let retention = match shared.retention {
+            Some(retention) => DeclaredRetention::Set(retention),
+            None => DeclaredRetention::Default(default_retention),
+        };
         ResolvedSpec {
-            retention_is_default: !retention_set,
+            retention_is_default: matches!(retention, DeclaredRetention::Default(_)),
             data: DurableFunctionSpecData {
                 execution: WorkflowExecutionData {
                     queue: shared.queue,
@@ -2481,8 +2493,7 @@ impl DurableDraft {
                     kind: execution_kind_of(shared.execution, form),
                 },
                 deadline: shared.deadline_length(),
-                retention: shared.retention.unwrap_or(default_retention),
-                retention_set,
+                retention,
                 signals: shared.signals,
                 published: shared.published,
                 end_hooks: shared.end_hooks,
@@ -2521,9 +2532,12 @@ impl GraphDraft {
     /// A graph has no body form: its builder runs in the wake-up, so `Execution::Shared` is an async seat.
     fn resolve(self, default_retention: Retention) -> ResolvedSpec<GraphSpecData> {
         let shared = self.shared;
-        let retention_set = shared.retention.is_some();
+        let retention = match shared.retention {
+            Some(retention) => DeclaredRetention::Set(retention),
+            None => DeclaredRetention::Default(default_retention),
+        };
         ResolvedSpec {
-            retention_is_default: !retention_set,
+            retention_is_default: matches!(retention, DeclaredRetention::Default(_)),
             data: GraphSpecData {
                 execution: WorkflowExecutionData {
                     queue: shared.queue,
@@ -2531,8 +2545,7 @@ impl GraphDraft {
                     kind: execution_kind_of(shared.execution, BodyForm::Async),
                 },
                 deadline: shared.deadline_length(),
-                retention: shared.retention.unwrap_or(default_retention),
-                retention_set,
+                retention,
                 signals: shared.signals,
                 published: shared.published,
                 end_hooks: shared.end_hooks,
@@ -3211,7 +3224,7 @@ mod tests {
         assert_eq!(data.execution.kind, ExecutionKind::SharedAsync);
         assert_eq!(data.execution.cancel_grace, Some(Duration::from_secs(5)));
         assert_eq!(data.execution.queue.name(), "default");
-        assert_eq!(data.retention.period_days(), Some(7));
+        assert_eq!(data.retention.resolved().period_days(), Some(7));
         assert_eq!(data.timeout, Duration::from_secs(30));
         assert!(matches!(data.retry.policy, RetryPolicy::NoRetry));
     }
@@ -3245,7 +3258,7 @@ mod tests {
             resolved.data.execution.on_stop_request,
             OnStopRequest::LeaveToBody
         );
-        assert_eq!(resolved.data.retention.period_days(), None);
+        assert_eq!(resolved.data.retention.resolved().period_days(), None);
     }
 
     #[test]

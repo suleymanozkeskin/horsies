@@ -149,17 +149,13 @@ fn send_call_of<In: Value, T, E>(
             },
         }),
     };
-    let retention = match item.retention {
-        Some(retention) => retention,
-        None => wire::retention_wire(name, inner.specs.task_retention(call.task_name()))?,
-    };
     Ok(SendCall {
         task_run_id: None,
         task_name: wire::text(name, "task", call.task_name())?,
         queue_override: item.queue,
         priority: Small(priority),
         max_attempts: Small(max_attempts),
-        retention,
+        retention: item.retention,
         plain_input: item.input,
         due: due_of(item.due.0),
         deadline,
@@ -203,13 +199,6 @@ fn start_call_named<S: StartCall>(
             duration: wire::wire_span(name, "deadline", duration)?,
         },
     };
-    let retention = match item.retention {
-        Some(retention) => retention,
-        None => wire::retention_wire(
-            name,
-            inner.specs.workflow_retention(parts.name, parts.version),
-        )?,
-    };
     Ok(WireStartCall {
         workflow_run_id: None,
         workflow_name: wire::text(name, "workflow", parts.name)?,
@@ -220,7 +209,7 @@ fn start_call_named<S: StartCall>(
                 priority.get(),
             ))
         }),
-        retention,
+        retention: item.retention,
         plain_input: item.input,
         due: due_of(item.due.0),
         deadline,
@@ -848,7 +837,16 @@ pub(crate) async fn signal_or_start<
     let name = CallName::SignalOrStart;
     let invalid = reason_of_invalid::<RecordedSignalOrStartReason>;
     let start = start_call_named(inner, &call, Some(&key), name).map_err(invalid)?;
-    let retention = start.retention;
+    let retention = match start.retention {
+        Some(retention) => retention,
+        None => wire::retention_wire(
+            name,
+            inner
+                .specs
+                .workflow_retention(call.start_parts().name, call.start_parts().version),
+        )
+        .map_err(invalid)?,
+    };
     let signal = wire::signal_wire(name, signal).map_err(invalid)?;
     let wire_call = WireSignalOrStartCall {
         start,

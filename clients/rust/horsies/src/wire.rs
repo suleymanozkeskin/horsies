@@ -573,9 +573,7 @@ pub(crate) fn task_target_and_item<In: 'static, T, E>(
     let input = input_member(name_of_call, call.encoded_input())?;
     let (retention, run_limit) = match entry {
         Some(entry) => (
-            options
-                .retention
-                .or_else(|| entry.retention_set.then_some(entry.retention)),
+            options.retention.or_else(|| entry.retention.explicit()),
             run_limit_wire_of(
                 name_of_call,
                 "task",
@@ -685,9 +683,7 @@ pub(crate) fn workflow_target_and_item<S: StartCall>(
     let input = input_member(name_of_call, parts.encoded_input)?;
     let (retention, run_limit) = match entry {
         Some(entry) => (
-            options
-                .retention
-                .or_else(|| entry.retention_set.then_some(entry.retention)),
+            options.retention.or_else(|| entry.retention.explicit()),
             run_limit_wire_of(
                 name_of_call,
                 "workflow",
@@ -1066,8 +1062,7 @@ mod tests {
         CallSpecs {
             tasks: vec![TaskCallSpec {
                 name: "charge",
-                retention: Retention::days(14),
-                retention_set: true,
+                retention: crate::registry::DeclaredRetention::Set(Retention::days(14)),
                 run_limit: Some(crate::registry::RunLimitData {
                     name: "gateway",
                     initial_max_open: 2,
@@ -1086,8 +1081,7 @@ mod tests {
                 name: "order",
                 version: 2,
                 deadline: Some(Duration::from_secs(120)),
-                retention: Retention::days(30),
-                retention_set: true,
+                retention: crate::registry::DeclaredRetention::Set(Retention::days(30)),
                 run_limit: None,
             }],
             stored_value_limit: crate::registry::StoredValueLimit::Bytes(1 << 20),
@@ -1140,7 +1134,7 @@ mod tests {
     #[test]
     fn a_task_send_with_no_retention_set_on_definition_or_call_sends_none() {
         let mut s = specs();
-        s.tasks[0].retention_set = false;
+        s.tasks[0].retention = crate::registry::DeclaredRetention::Default(Retention::days(14));
         let (_, item) = task_target_and_item(&s, &charge(), None, CALL).expect("built");
         assert!(item.retention.is_none());
         let (_, item) =
