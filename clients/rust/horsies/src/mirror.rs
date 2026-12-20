@@ -366,6 +366,9 @@ pub(crate) fn deploy_code_to_core(value: DeployCode) -> horsies_core::catalog::D
         DeployCode::WorkerStoppedDuringCheck => {
             horsies_core::catalog::DeployCode::WorkerStoppedDuringCheck
         }
+        DeployCode::DatabaseServerVersionUnsupported => {
+            horsies_core::catalog::DeployCode::DatabaseServerVersionUnsupported
+        }
     }
 }
 
@@ -546,6 +549,9 @@ pub(crate) fn deploy_code_of_core(value: horsies_core::catalog::DeployCode) -> D
         horsies_core::catalog::DeployCode::WorkerStoppedDuringCheck => {
             DeployCode::WorkerStoppedDuringCheck
         }
+        horsies_core::catalog::DeployCode::DatabaseServerVersionUnsupported => {
+            DeployCode::DatabaseServerVersionUnsupported
+        }
     }
 }
 
@@ -676,7 +682,6 @@ pub(crate) fn invalid_call_code_to_core(
         InvalidCallCode::DurationNotWholeMicroseconds => {
             Some(horsies_core::catalog::InvalidCallCode::DurationNotWholeMicroseconds)
         }
-        InvalidCallCode::CallerTransactionNotOpen => None,
     }
 }
 
@@ -2978,6 +2983,9 @@ pub(crate) fn reason_code_to_core(value: ReasonCode) -> Option<horsies_core::ref
         ReasonCode::WorkerStoppedDuringCheck => {
             Some(horsies_core::refusal::RefusalCode::WorkerStoppedDuringCheck)
         }
+        ReasonCode::DatabaseServerVersionUnsupported => {
+            Some(horsies_core::refusal::RefusalCode::DatabaseServerVersionUnsupported)
+        }
         ReasonCode::InputRefused => Some(horsies_core::refusal::RefusalCode::InputRefused),
         ReasonCode::PayloadRefused => Some(horsies_core::refusal::RefusalCode::PayloadRefused),
         ReasonCode::ValueTooLarge => Some(horsies_core::refusal::RefusalCode::ValueTooLarge),
@@ -3002,7 +3010,6 @@ pub(crate) fn reason_code_to_core(value: ReasonCode) -> Option<horsies_core::ref
         ReasonCode::TextFormMalformed => {
             Some(horsies_core::refusal::RefusalCode::TextFormMalformed)
         }
-        ReasonCode::CallerTransactionNotOpen => None,
         ReasonCode::TextOfAnotherKind => {
             Some(horsies_core::refusal::RefusalCode::TextOfAnotherKind)
         }
@@ -3459,6 +3466,9 @@ pub(crate) fn reason_code_of_core(value: horsies_core::refusal::RefusalCode) -> 
         }
         horsies_core::refusal::RefusalCode::WorkerStoppedDuringCheck => {
             Some(ReasonCode::WorkerStoppedDuringCheck)
+        }
+        horsies_core::refusal::RefusalCode::DatabaseServerVersionUnsupported => {
+            Some(ReasonCode::DatabaseServerVersionUnsupported)
         }
         horsies_core::refusal::RefusalCode::InputRefused => Some(ReasonCode::InputRefused),
         horsies_core::refusal::RefusalCode::PayloadRefused => Some(ReasonCode::PayloadRefused),

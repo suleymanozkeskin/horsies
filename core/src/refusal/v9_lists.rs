@@ -12,7 +12,7 @@
 )]
 
 /// The members of the v9 `RefusalCode`, in the order of the stub.
-pub(crate) const V9_REFUSAL_CODES: [&str; 199] = [
+pub(crate) const V9_REFUSAL_CODES: [&str; 200] = [
     "DATABASE_UNREACHABLE",
     "DATABASE_CONNECTION_LOST",
     "DATABASE_POOL_WAIT_TIMED_OUT",
@@ -110,6 +110,7 @@ pub(crate) const V9_REFUSAL_CODES: [&str; 199] = [
     "DATABASE_INSTALLATION_NOT_RECORDED",
     "DATABASE_INSTALLATION_TABLE_MISSING",
     "WORKER_STOPPED_DURING_CHECK",
+    "DATABASE_SERVER_VERSION_UNSUPPORTED",
     "INPUT_REFUSED",
     "PAYLOAD_REFUSED",
     "VALUE_TOO_LARGE",
@@ -553,7 +554,7 @@ pub(crate) const V9_TRANSIENT_CODES: [&str; 30] = [
 ];
 
 /// The `DeployError` codes of the v9 `RefusalCode`.
-pub(crate) const V9_DEPLOY_CODES: [&str; 67] = [
+pub(crate) const V9_DEPLOY_CODES: [&str; 68] = [
     "DATABASE_SERVER_DISK_FULL",
     "DATABASE_AUTHENTICATION_REFUSED",
     "DATABASE_PERMISSION_DENIED",
@@ -621,6 +622,7 @@ pub(crate) const V9_DEPLOY_CODES: [&str; 67] = [
     "DATABASE_INSTALLATION_NOT_RECORDED",
     "DATABASE_INSTALLATION_TABLE_MISSING",
     "WORKER_STOPPED_DURING_CHECK",
+    "DATABASE_SERVER_VERSION_UNSUPPORTED",
 ];
 
 /// The `InvalidCall` codes of the v9 `RefusalCode`.

@@ -119,6 +119,7 @@ pub(super) const DEPLOY_CODES: &[RefusalCode] = &[
     RefusalCode::DatabaseInstallationNotRecorded,
     RefusalCode::DatabaseInstallationTableMissing,
     RefusalCode::WorkerStoppedDuringCheck,
+    RefusalCode::DatabaseServerVersionUnsupported,
 ];
 
 /// The codes of the class `InvalidCall`.

@@ -836,6 +836,7 @@ pub const fn deploy_code_number(code: DeployCode) -> u8 {
         DeployCode::DatabaseInstallationNotRecorded => 65,
         DeployCode::DatabaseInstallationTableMissing => 66,
         DeployCode::WorkerStoppedDuringCheck => 67,
+        DeployCode::DatabaseServerVersionUnsupported => 68,
     }
 }
 

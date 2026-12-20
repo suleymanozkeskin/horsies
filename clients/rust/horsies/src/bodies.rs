@@ -111,7 +111,7 @@ fn failed_outcome_returned_error(failure: &AttemptCallFailure) -> TaskError {
     };
     let cause = ReturnedOutcome::FailedOutcome(FailedOutcome {
         code: reason.code,
-        detail: Some(reason.detail.clone()),
+        detail: reason.detail.clone(),
     });
     returned_failed_outcome(
         &reason.subject,

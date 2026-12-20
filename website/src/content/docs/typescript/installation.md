@@ -17,7 +17,7 @@ The `horsies` package is TypeScript and JavaScript over a native addon that hold
 | Bun | 1.4 or later |
 | TypeScript | 6.0 or later, for the published types |
 | Platform | One row of [Platforms](#platforms) |
-| Database | PostgreSQL 14 or later. A database belongs to one client: the core refuses a database that the Python client or the Rust client installed |
+| Database | PostgreSQL 16 to 18. A database belongs to one client: the core refuses a database that the Python client or the Rust client installed |
 
 ## Install the Package
 

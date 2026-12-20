@@ -185,7 +185,8 @@ export type DeployCode =
   | "DATABASE_SCHEMA_MISSING"
   | "DATABASE_INSTALLATION_NOT_RECORDED"
   | "DATABASE_INSTALLATION_TABLE_MISSING"
-  | "WORKER_STOPPED_DURING_CHECK";
+  | "WORKER_STOPPED_DURING_CHECK"
+  | "DATABASE_SERVER_VERSION_UNSUPPORTED";
 
 /** The causes of `InvalidCall`: a value refused at the call boundary. Each call gives only the codes of its own set. */
 export type InvalidCallCode =
@@ -8668,7 +8669,8 @@ export type ServeDeploy =
   | "DATABASE_SCHEMA_MISSING"
   | "DATABASE_INSTALLATION_NOT_RECORDED"
   | "DATABASE_INSTALLATION_TABLE_MISSING"
-  | "WORKER_STOPPED_DURING_CHECK";
+  | "WORKER_STOPPED_DURING_CHECK"
+  | "DATABASE_SERVER_VERSION_UNSUPPORTED";
 export type ServeInvalid = "WORKER_CONFIG_MISSING" | "WORKER_ENTRY_NOT_RERUNNABLE";
 export type ServeFaults = TransientError<ServeTransient> | DeployError<ServeDeploy> | InvalidCall<ServeInvalid>;
 
@@ -8707,7 +8709,8 @@ export type TestCreateDeploy =
   | "DATABASE_FUNCTION_MISSING"
   | "DATABASE_SCHEMA_MISSING"
   | "DATABASE_INSTALLATION_NOT_RECORDED"
-  | "DATABASE_INSTALLATION_TABLE_MISSING";
+  | "DATABASE_INSTALLATION_TABLE_MISSING"
+  | "DATABASE_SERVER_VERSION_UNSUPPORTED";
 export type TestCreateInvalid = "TEST_DATABASE_IS_PRODUCTION" | "TEST_DATABASE_IN_USE" | "COUNT_OUT_OF_RANGE";
 export type TestCreateFaults =
   | TransientError<TestCreateTransient> | DeployError<TestCreateDeploy> | InvalidCall<TestCreateInvalid>;

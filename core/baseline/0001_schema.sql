@@ -1,5 +1,5 @@
 -- horsies 0.9.0 baseline PostgreSQL schema.
--- Target: PostgreSQL 14 to 18.
+-- Target: PostgreSQL 16 to 18.
 --
 -- Named constants represented as literals in CHECK constraints:
 --   HOOKS_PER_SUBJECT_MAXIMUM          = 8
@@ -487,6 +487,7 @@ CREATE TABLE horsies_route_priorities (
 -- greatest(1, ceil(period_days / 16)) (LEAVES_PER_PERIOD), so it keeps at most 16 leaves per period and fact table. A
 -- record lives at least its period and at most its period plus leaf_days (at most 1/16 of the period longer, or one
 -- day for a class of up to 16 days). The width is fixed when the class is written and never changes.
+-- One class per (family, period) and one forever class per family.
 CREATE TABLE horsies_retention_classes (
     retention_class_id smallint NOT NULL,
     family smallint NOT NULL,             -- 1 task (plain task runs), 2 workflow (workflow runs and all they own)
@@ -500,13 +501,9 @@ CREATE TABLE horsies_retention_classes (
         (kind = 1 AND period_days IS NOT NULL AND period_days BETWEEN 1 AND 18250
              AND leaf_days IS NOT NULL AND leaf_days = greatest(1, ceil(period_days / 16.0))::smallint)
         OR (kind = 2 AND period_days IS NULL AND leaf_days IS NULL)
-    )
+    ),
+    CONSTRAINT horsies_retention_classes_identity UNIQUE NULLS NOT DISTINCT (family, period_days)
 );
--- One class per (family, period) and one forever class per family (a NULL period is not equal to another NULL in a
--- UNIQUE constraint on PostgreSQL 14, so the forever class has its own index).
-CREATE UNIQUE INDEX horsies_retention_classes_period_identity ON horsies_retention_classes (family, period_days)
-    WHERE kind = 1;
-CREATE UNIQUE INDEX horsies_retention_classes_forever_identity ON horsies_retention_classes (family) WHERE kind = 2;
 
 -- One error code text. The engine writes the public names of its own codes; the declared codes of the app are
 -- registered beside them. A code is 1 to 64 bytes of A-Z, 0-9 and _ (API v9), so the wire form of a feed event
@@ -2941,8 +2938,9 @@ CREATE FUNCTION horsies_now() RETURNS timestamptz LANGUAGE sql STABLE PARALLEL S
 CREATE FUNCTION horsies_clock_timestamp() RETURNS timestamptz LANGUAGE sql VOLATILE PARALLEL SAFE
     AS 'SELECT clock_timestamp()';
 
--- Pure-SQL 48-bit UTC millisecond extractor for boundary UUIDs (v0), client UUID, and engine UUID
--- (compatible across PostgreSQL 14 to 18).
+-- Pure-SQL 48-bit UTC millisecond extractor for boundary UUIDs (v0), client UUID v7, and engine UUID v8.
+-- PostgreSQL 16 and 17 have no UUID timestamp extractor, and PostgreSQL 18's uuid_extract_timestamp returns NULL
+-- for the v0 boundary UUIDs and v8 engine UUIDs, so this form holds on every supported server (16 to 18).
 CREATE FUNCTION horsies_uuid_time(p_id uuid) RETURNS timestamptz
     LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
     AS $$

@@ -1329,7 +1329,7 @@ async fn begin_attempt_batch_group_b_workflow_states() {
     seed_wf_run(&core, &client, wf_quarantined, wf_version_id, wf_class, 3).await;
     seed_wf_run(&core, &client, wf_ending, wf_version_id, wf_class, 4).await;
 
-    // Seed 5 origin=4 task runs using database clock uuidv7() and enqueue them
+    // Seed 5 origin=4 task runs with the core id generator and enqueue them
     // into horsies_attempt_queue.
     async fn seed_step_task(
         client: &tokio_postgres::Client,
@@ -1348,17 +1348,18 @@ async fn begin_attempt_batch_group_b_workflow_states() {
             )
             .await
             .unwrap();
-        let task_id: Uuid = client
-            .query_one(
+        let task_id = mint_task_id().expect("mint a step task run id");
+        client
+            .execute(
                 "INSERT INTO horsies.horsies_task_runs ( \
                      id, workflow_run_id, request_digest, sent_at, due_at, \
                      task_name_id, route_id, options_id, step_seq, priority, \
                      max_attempts, retention_class_id, origin, invocation, input \
                  ) VALUES ( \
-                     uuidv7(), $1, NULL, horsies.horsies_now(), horsies.horsies_now(), \
+                     $7, $1, NULL, horsies.horsies_now(), horsies.horsies_now(), \
                      $2, $3, $4, $5, 50, \
                      1, $6, 4, 1, E'\\\\x7b7d'::bytea \
-                 ) RETURNING id",
+                 )",
                 &[
                     &wf_id,
                     &task_name_id,
@@ -1366,11 +1367,11 @@ async fn begin_attempt_batch_group_b_workflow_states() {
                     &options_id,
                     &step_seq,
                     &wf_class,
+                    &task_id,
                 ],
             )
             .await
-            .expect("insert step task run")
-            .get(0);
+            .expect("insert step task run");
         client
             .execute(
                 "INSERT INTO horsies.horsies_attempt_queue ( \

@@ -540,6 +540,9 @@ class RefusalCode(Enum):
     WORKER_STOPPED_DURING_CHECK = 'WORKER_STOPPED_DURING_CHECK'
     """The code of a `DeployError` refusal: the call is valid and the deployment is not ready."""
 
+    DATABASE_SERVER_VERSION_UNSUPPORTED = 'DATABASE_SERVER_VERSION_UNSUPPORTED'
+    """The code of a `DeployError` refusal: the call is valid and the deployment is not ready."""
+
     INPUT_REFUSED = 'INPUT_REFUSED'
     """Two workflow declarations have the same name. A workflow is declared once.
     The code of an `InvalidCall` refusal: a call argument failed its boundary check.

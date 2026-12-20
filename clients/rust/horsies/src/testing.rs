@@ -501,7 +501,7 @@ fn stand_in_result_of<T: serde::Serialize, E: HorsiesError>(
             };
             let cause = ReturnedOutcome::FailedOutcome(FailedOutcome {
                 code: reason.code,
-                detail: Some(reason.detail.clone()),
+                detail: reason.detail.clone(),
             });
             let data = crate::error_codec::returned_outcome_envelope_bytes(&cause);
             stand_in_failure(

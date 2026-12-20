@@ -713,11 +713,13 @@ pub(crate) fn decode_end<
     ) {
         EndResult::Outcome(outcome) => Ok(outcome),
         EndResult::Erased => Err(from_any(value_erased(subject))),
-        EndResult::Unreadable(detail) => Err(from_any(AnyRefusal::DeployError(DeployError {
-            code: DeployCode::RunValueUnreadable,
-            subject,
-            detail,
-        }))),
+        // The core writes a returned failed outcome only with a strict JSON cause envelope (it
+        // refuses any other at the write), and the reasons of `change_of.end` name no deployment
+        // code: an end that does not read is a defect of the stored record.
+        EndResult::Unreadable(detail) => crate::link::defect(
+            "ChangeOf::end".to_owned(),
+            format!("the stored end of {subject:?} does not read: {detail}"),
+        ),
     }
 }
 
@@ -1096,7 +1098,7 @@ mod tests {
     }
 
     #[test]
-    fn a_returned_failed_outcome_with_no_cause_data_is_not_read_and_does_not_panic() {
+    fn a_returned_failed_outcome_with_no_cause_data_is_a_defect_of_the_stored_end() {
         let kind = WaitMemberKind::ChangeEnd { run: task(6) };
         let failed = ChangeAnswer::Observed(ObservedFact::TaskEnded {
             outcome: TaskEndOutcome::Failed,
@@ -1112,13 +1114,19 @@ mod tests {
             }),
             stored_result: None,
         });
-        let reason = decode_end::<String, crate::NoError, TaskRunEndReason, ChangeOfTaskEndReason>(
-            &kind,
-            failed,
-            &ErasedCodec,
-        )
-        .expect_err("not read");
-        assert!(matches!(reason, ChangeOfTaskEndReason::DeployError(_)));
+        let defect = defect_of(move || {
+            let _ = decode_end::<String, crate::NoError, TaskRunEndReason, ChangeOfTaskEndReason>(
+                &kind,
+                failed,
+                &ErasedCodec,
+            );
+        });
+        assert_eq!(defect.subject, "ChangeOf::end");
+        assert!(
+            defect.cause.contains("holds no cause envelope"),
+            "{}",
+            defect.cause
+        );
     }
 
     #[test]

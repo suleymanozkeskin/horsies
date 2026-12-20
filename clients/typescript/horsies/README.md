@@ -14,7 +14,7 @@ A database belongs to one client. The core refuses a database that the Python cl
 | Node | 26 or later |
 | Bun | 1.4 or later |
 | TypeScript | 6.0 or later, for the published types |
-| Database | PostgreSQL 14 or later |
+| Database | PostgreSQL 16 to 18 |
 
 ## Install
 

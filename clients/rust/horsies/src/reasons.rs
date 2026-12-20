@@ -208,6 +208,8 @@ pub enum DeployCode {
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
     WorkerStoppedDuringCheck,
+    /// The PostgreSQL server is older than the minimum supported version, PostgreSQL 16.
+    DatabaseServerVersionUnsupported,
 }
 
 /// The causes of an [`InvalidCall`]: a value refused at the boundary. Nothing was written.
@@ -255,7 +257,6 @@ pub enum InvalidCallCode {
     TimeBeforeMinimum,
     TimeNotWholeMicroseconds,
     DurationNotWholeMicroseconds,
-    CallerTransactionNotOpen,
 }
 
 code_text!(
@@ -1248,7 +1249,7 @@ macro_rules! coded_end_reasons {
 
 /// The step or run failed with a cause that horsies wrote. A second try of the same work never helps by itself.
 /// `detail` is `None` when the core gave no message.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct SystemFailure<C = FailureCause> {
     pub code: C,

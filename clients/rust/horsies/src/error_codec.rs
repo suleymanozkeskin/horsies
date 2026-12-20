@@ -386,13 +386,13 @@ pub(crate) fn returned_outcome_from_bytes(bytes: &[u8]) -> Result<ReturnedOutcom
 pub(crate) fn returned_outcome_of_reason<R: Reason>(reason: &R) -> ReturnedOutcome {
     if let Some(cause) = reason.returned_outcome() {
         ReturnedOutcome::FailedOutcomeWithCause(FailedOutcomeWithCause {
-            detail: Some(reason.detail().to_owned()),
+            detail: reason.detail().map(str::to_owned),
             cause: Box::new(cause),
         })
     } else {
         ReturnedOutcome::FailedOutcome(FailedOutcome {
             code: reason.code(),
-            detail: Some(reason.detail().to_owned()),
+            detail: reason.detail().map(str::to_owned),
         })
     }
 }
@@ -1553,7 +1553,7 @@ mod tests {
         ] {
             let wire = || EndWire::SystemFailure {
                 cause,
-                detail: "boom".into(),
+                detail: Some("boom".into()),
                 ended_at: at(),
             };
             assert!(

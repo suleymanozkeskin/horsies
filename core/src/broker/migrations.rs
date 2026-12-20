@@ -95,6 +95,10 @@ pub const BASELINE_MIGRATION_VERSION: i64 = 1;
 /// works on a database that holds only the baseline.
 pub const BASELINE_MIN_COMPATIBLE_VERSION: i64 = 1;
 
+/// The lowest supported PostgreSQL server version, as `server_version_num`:
+/// PostgreSQL 16.0. The supported range is PostgreSQL 16 to 18.
+pub const MINIMUM_SERVER_VERSION_NUM: i32 = 160_000;
+
 /// The most live workers that a refusal of a migration names; the refusal
 /// also states the total.
 const LIVE_WORKERS_NAMED_MAXIMUM: i64 = 32;
@@ -423,6 +427,14 @@ pub(crate) enum InstallRan {
 static CONFIRM_READY_INSTALL: TypedStatement = TypedStatement::new(
     "confirm_ready_install",
     "SELECT horsies.horsies_commit_waits_for_replication()",
+    &[],
+);
+
+/// The PostgreSQL server version number (`server_version_num`), read before
+/// the install writes anything. One row, one column.
+static READ_SERVER_VERSION: TypedStatement = TypedStatement::new(
+    "read_server_version",
+    "SELECT current_setting('server_version_num')::integer AS server_version_num",
     &[],
 );
 
@@ -948,6 +960,32 @@ async fn read_state_on(
 
 // ---- Install orchestration ----
 
+/// Refuses a PostgreSQL server below the supported floor with
+/// [`SchemaRefusal::ServerVersionUnsupported`]. Pure.
+pub(crate) fn check_server_version(server_version_num: i32) -> Result<(), SchemaRefusal> {
+    match server_version_num < MINIMUM_SERVER_VERSION_NUM {
+        true => Err(SchemaRefusal::ServerVersionUnsupported {
+            found: server_version_num,
+            minimum: MINIMUM_SERVER_VERSION_NUM,
+        }),
+        false => Ok(()),
+    }
+}
+
+/// Reads `server_version_num` on `pool` before the install does anything
+/// else.
+async fn read_server_version_on(
+    pool: &CorePool,
+    log: StatementLog,
+) -> Result<i32, SchemaInstallError> {
+    let deadline = pool.caller_work_deadline();
+    let mut connection = checkout(pool, &READ_SERVER_VERSION, deadline).await?;
+    let statement = &READ_SERVER_VERSION;
+    let rows = query_on(&mut connection, log, &statement.bind().finish(), deadline).await?;
+    let row = one_row(rows, statement)?;
+    column(&row, statement, "server_version_num").map_err(SchemaInstallError::from)
+}
+
 enum RunFailure {
     LockWaitMet {
         version: i64,
@@ -1000,6 +1038,21 @@ async fn install_with_baseline_on(
     lock: InstallLockPlan,
     log: StatementLog,
 ) -> Result<InstallRan, SchemaInstallError> {
+    let server_version_num = read_server_version_on(pool, log).await?;
+    install_with_baseline_at_version_on(pool, baseline, own, lock, log, server_version_num).await
+}
+
+/// [`install_with_baseline_on`] with `server_version_num` already read (a
+/// test plants it to check the refusal without a PostgreSQL 15 server).
+async fn install_with_baseline_at_version_on(
+    pool: &CorePool,
+    baseline: &EmbeddedBaseline,
+    own: ClientFamily,
+    lock: InstallLockPlan,
+    log: StatementLog,
+    server_version_num: i32,
+) -> Result<InstallRan, SchemaInstallError> {
+    check_server_version(server_version_num).map_err(SchemaInstallError::Refused)?;
     for attempt in 1..=INSTALL_MAX_ATTEMPTS {
         match run_install_once(pool, baseline, own, lock, log).await {
             Ok(ran) => return Ok(ran),
@@ -1053,6 +1106,27 @@ pub(crate) async fn install_schema_with_later_on(
 ) -> Result<InstallRan, SchemaInstallError> {
     let baseline = EmbeddedBaseline::build_with(BaselineForm::Compact, later);
     install_with_baseline_on(pool, &baseline, own, lock, log).await
+}
+
+/// The default install with `server_version_num` planted, to test the server
+/// floor without a PostgreSQL server below 16.
+#[cfg(test)]
+pub(crate) async fn install_schema_with_planted_server_version_on(
+    pool: &CorePool,
+    own: ClientFamily,
+    lock: InstallLockPlan,
+    log: StatementLog,
+    server_version_num: i32,
+) -> Result<InstallRan, SchemaInstallError> {
+    install_with_baseline_at_version_on(
+        pool,
+        embedded_baseline(BaselineForm::Compact),
+        own,
+        lock,
+        log,
+        server_version_num,
+    )
+    .await
 }
 
 fn retry_backoff(attempt: u32) -> Duration {

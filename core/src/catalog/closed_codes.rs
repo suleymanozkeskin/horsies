@@ -920,7 +920,7 @@ impl TransientCode {
 impl_str_code_boilerplate!(TransientCode, "TransientCode");
 
 // ---------------------------------------------------------------------------
-// 7. DeployCode (59 variants)
+// 7. DeployCode (68 variants)
 // ---------------------------------------------------------------------------
 
 /// Causes of a deployment failure (retry after deployment change).
@@ -994,10 +994,11 @@ pub enum DeployCode {
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
     WorkerStoppedDuringCheck,
+    DatabaseServerVersionUnsupported,
 }
 
 impl DeployCode {
-    pub const ALL: [Self; 67] = [
+    pub const ALL: [Self; 68] = [
         Self::DatabaseServerDiskFull,
         Self::DatabaseAuthenticationRefused,
         Self::DatabasePermissionDenied,
@@ -1065,6 +1066,7 @@ impl DeployCode {
         Self::DatabaseInstallationNotRecorded,
         Self::DatabaseInstallationTableMissing,
         Self::WorkerStoppedDuringCheck,
+        Self::DatabaseServerVersionUnsupported,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -1142,6 +1144,7 @@ impl DeployCode {
             Self::DatabaseInstallationNotRecorded => "DATABASE_INSTALLATION_NOT_RECORDED",
             Self::DatabaseInstallationTableMissing => "DATABASE_INSTALLATION_TABLE_MISSING",
             Self::WorkerStoppedDuringCheck => "WORKER_STOPPED_DURING_CHECK",
+            Self::DatabaseServerVersionUnsupported => "DATABASE_SERVER_VERSION_UNSUPPORTED",
         }
     }
 
@@ -1224,6 +1227,7 @@ impl DeployCode {
             "DATABASE_INSTALLATION_NOT_RECORDED" => Some(Self::DatabaseInstallationNotRecorded),
             "DATABASE_INSTALLATION_TABLE_MISSING" => Some(Self::DatabaseInstallationTableMissing),
             "WORKER_STOPPED_DURING_CHECK" => Some(Self::WorkerStoppedDuringCheck),
+            "DATABASE_SERVER_VERSION_UNSUPPORTED" => Some(Self::DatabaseServerVersionUnsupported),
             _ => None,
         }
     }
@@ -3410,7 +3414,7 @@ mod tests {
         assert_eq!(DeadlineCause::ALL.len(), 6);
         assert_eq!(QuarantineReason::ALL.len(), 16);
         assert_eq!(TransientCode::ALL.len(), 30);
-        assert_eq!(DeployCode::ALL.len(), 67);
+        assert_eq!(DeployCode::ALL.len(), 68);
         assert_eq!(InvalidCallCode::ALL.len(), 42);
         assert_eq!(RetryCondition::ALL.len(), 9);
         assert_eq!(RunEndKind::ALL.len(), 4);

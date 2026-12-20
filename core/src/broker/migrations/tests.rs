@@ -27,6 +27,28 @@ fn the_chain_of_this_build_is_the_baseline_at_version_1() {
 }
 
 #[test]
+fn the_server_floor_is_postgresql_16_and_refuses_below_it_with_its_deploy_code() {
+    assert_eq!(MINIMUM_SERVER_VERSION_NUM, 160_000);
+    let refusal = check_server_version(150_000).expect_err("PostgreSQL 15 must be refused");
+    assert_eq!(
+        refusal,
+        SchemaRefusal::ServerVersionUnsupported {
+            found: 150_000,
+            minimum: 160_000,
+        }
+    );
+    assert_eq!(
+        refusal.deploy_code(),
+        crate::catalog::DeployCode::DatabaseServerVersionUnsupported
+    );
+    assert_eq!(refusal.schema_versions(), None);
+    let text = refusal.to_string();
+    assert!(text.contains("150000") && text.contains("160000"), "{text}");
+    assert!(check_server_version(160_000).is_ok());
+    assert!(check_server_version(180_007).is_ok());
+}
+
+#[test]
 fn embedded_baseline_files_match_core_baseline_directory() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("baseline");
     let mut on_disk: Vec<String> = std::fs::read_dir(&dir)
@@ -351,6 +373,13 @@ fn each_refusal_of_the_target_rule_has_its_deploy_code() {
                 content: SchemaContent::NoClientFamily,
             }),
             Some(DeployCode::DatabaseSchemaNotOwnChain),
+        ),
+        (
+            SchemaInstallError::Refused(SchemaRefusal::ServerVersionUnsupported {
+                found: 150_000,
+                minimum: 160_000,
+            }),
+            Some(DeployCode::DatabaseServerVersionUnsupported),
         ),
     ];
     for (error, code) in cases {
@@ -735,6 +764,50 @@ async fn checksum_mismatch_is_refused_without_modifying_database() {
         .get(0);
     assert_eq!(still_mutated, mutated);
 
+    pool.close();
+    database.drop().await;
+}
+
+/// A planted PostgreSQL 15 server version is refused before any install
+/// statement, and the install writes nothing.
+#[tokio::test]
+async fn a_planted_server_version_below_16_is_refused_with_server_version_unsupported_and_writes_nothing(
+) {
+    let database = TestDatabase::create_empty().await;
+    let pool = core_pool_for_test_url(database.url());
+    let error = install_schema_with_planted_server_version_on(
+        &pool,
+        ClientFamily::Rust,
+        InstallLockPlan::fleet(),
+        StatementLog::Off,
+        150_000,
+    )
+    .await
+    .expect_err("PostgreSQL 15 must be refused");
+    let SchemaInstallError::Refused(refusal) = &error else {
+        panic!("expected Refused, got {error:?}");
+    };
+    assert_eq!(
+        refusal,
+        &SchemaRefusal::ServerVersionUnsupported {
+            found: 150_000,
+            minimum: 160_000,
+        }
+    );
+    assert_eq!(
+        refusal.deploy_code(),
+        crate::catalog::DeployCode::DatabaseServerVersionUnsupported
+    );
+    assert!(!error.is_retryable());
+    let contents = horsies_schema_contents(&database).await;
+    assert!(
+        contents.0.is_empty(),
+        "the install wrote relations: {contents:?}"
+    );
+    assert!(
+        contents.1.is_empty(),
+        "the install wrote ledger rows: {contents:?}"
+    );
     pool.close();
     database.drop().await;
 }
@@ -1351,6 +1424,45 @@ async fn every_function_binds_its_search_path_or_names_the_schema_in_its_body() 
         .await
         .expect("the functions run with an empty search path");
 
+    pool.close();
+    database.drop().await;
+}
+
+/// `horsies_uuid_time` extracts the 48-bit UTC millisecond prefix for boundary
+/// UUIDs (version 0), client UUIDv7 and engine UUIDv8 on every supported server.
+/// PostgreSQL 18's `uuid_extract_timestamp` returns NULL for versions 0 and 8,
+/// and PostgreSQL 16 and 17 do not have it.
+#[tokio::test]
+async fn uuid_time_extracts_the_millisecond_prefix_of_boundary_client_and_engine_ids() {
+    let database = TestDatabase::create_empty().await;
+    let pool = core_pool_for_test_url(database.url());
+    install_schema_on(
+        &pool,
+        ClientFamily::Rust,
+        InstallLockPlan::fleet(),
+        StatementLog::Off,
+    )
+    .await
+    .expect("install baseline");
+    let client = database.client();
+    let timestamp_ms = 1_700_000_000_000_i64;
+    let expected = DateTime::from_timestamp_millis(timestamp_ms).expect("valid timestamp");
+    let prefix = (timestamp_ms as u128) << 80;
+    let boundary_v0 = Uuid::from_u128(prefix);
+    let client_v7 = Uuid::from_u128(prefix | (0x7_u128 << 76) | (0b10_u128 << 62));
+    let engine_v8 = Uuid::from_u128(prefix | (0x8_u128 << 76) | (0b10_u128 << 62));
+    for (name, id) in [
+        ("boundary_v0", boundary_v0),
+        ("client_v7", client_v7),
+        ("engine_v8", engine_v8),
+    ] {
+        let got: DateTime<Utc> = client
+            .query_one("SELECT horsies.horsies_uuid_time($1)", &[&id])
+            .await
+            .expect("read the uuid time")
+            .get(0);
+        assert_eq!(got, expected, "{name}");
+    }
     pool.close();
     database.drop().await;
 }

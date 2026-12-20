@@ -393,6 +393,15 @@ fn the_install_refusals_of_a_worker_connect_have_their_deploy_codes() {
             )),
             DeployCode::SchemaMigrationBlockedByOlderWorkers,
         ),
+        (
+            ProcessConnectError::SchemaInstall(SchemaInstallError::Refused(
+                SchemaRefusal::ServerVersionUnsupported {
+                    found: 150_000,
+                    minimum: 160_000,
+                },
+            )),
+            DeployCode::DatabaseServerVersionUnsupported,
+        ),
     ];
     for (error, code) in installs {
         assert_eq!(install_deploy_code_of(&error), Some(code), "{error}");

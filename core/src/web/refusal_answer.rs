@@ -257,7 +257,10 @@ macro_rules! deploy_answer_arms {
             | DeployCode::ChildStartHookFailed
             | DeployCode::ChildBootAttemptsExhausted
             | DeployCode::ChildSlotDefectsRepeated
-            | DeployCode::ChildBaselineOverLimit => (SERVER_ERROR, ApiCode::UnexpectedRefusal),
+            | DeployCode::ChildBaselineOverLimit
+            | DeployCode::DatabaseServerVersionUnsupported => {
+                (SERVER_ERROR, ApiCode::UnexpectedRefusal)
+            }
         }
     };
 }

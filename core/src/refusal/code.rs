@@ -230,6 +230,8 @@ pub enum RefusalCode {
     DatabaseInstallationTableMissing,
     /// The code of a `DeployError` refusal: the call is valid and the deployment is not ready.
     WorkerStoppedDuringCheck,
+    /// The code of a `DeployError` refusal: the call is valid and the deployment is not ready.
+    DatabaseServerVersionUnsupported,
     /// Two workflow declarations have the same name. A workflow is declared once.
     /// The code of an `InvalidCall` refusal: a call argument failed its boundary check.
     InputRefused,
@@ -571,6 +573,7 @@ macro_rules! deploy_code_arms {
             DeployCode::DatabaseInstallationNotRecorded => Self::DatabaseInstallationNotRecorded,
             DeployCode::DatabaseInstallationTableMissing => Self::DatabaseInstallationTableMissing,
             DeployCode::WorkerStoppedDuringCheck => Self::WorkerStoppedDuringCheck,
+            DeployCode::DatabaseServerVersionUnsupported => Self::DatabaseServerVersionUnsupported,
         }
     };
 }
