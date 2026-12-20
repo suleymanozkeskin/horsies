@@ -8,6 +8,7 @@ from horsies import DurableRunRef, GraphRunRef, NOT_KNOWN, NotKnown, Retention, 
 from horsies._catalog import wire_context as wc
 from horsies.core.codec import decode_parsed, to_json_native
 from horsies.core.durable import encode_ctx_location_retention, retention_of_ref
+from horsies.core.wire_sends import build_rerun_in_caller_call
 from horsies._outcomes import Ok
 
 
@@ -78,3 +79,20 @@ def test_of_id_refs_round_trip_through_codec_without_empty_string_or_zero() -> N
     assert isinstance(decoded_wf.value, DurableRunRef)
     assert decoded_wf.value.workflow_name is NOT_KNOWN
     assert decoded_wf.value.workflow_version is NOT_KNOWN
+
+
+def test_build_rerun_in_caller_call_accepts_of_id_refs_without_defect() -> None:
+    import json
+
+    task_ref = TaskRunRef.of_id(_TID)
+    wf_ref = DurableRunRef.of_id(_WID)
+
+    task_encoded = build_rerun_in_caller_call(None, task_ref, reason='retry', key=None)
+    wf_encoded = build_rerun_in_caller_call(None, wf_ref, reason='retry', key=None)
+    assert isinstance(task_encoded, tuple)
+    assert isinstance(wf_encoded, tuple)
+
+    task_meta = json.loads(task_encoded[0].decode('utf-8'))
+    wf_meta = json.loads(wf_encoded[0].decode('utf-8'))
+    assert 'task' not in task_meta['args']['call']
+    assert 'workflow' not in wf_meta['args']['call']
