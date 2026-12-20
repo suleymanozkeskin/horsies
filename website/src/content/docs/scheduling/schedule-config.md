@@ -141,6 +141,16 @@ horsies worker app:app
 
 ```text
 check passed: 5 definitions, 1 builders
+[DEFAULT] queue (task send_digest): default (priority 50)
+[DEFAULT] retry (task send_digest): none (at most one attempt)
+[DEFAULT] retention (task send_digest): 7 days
+[DEFAULT] cancel_grace (task send_digest): 5 s
+[DEFAULT] queue (task rollup_step): default (priority 50)
+[DEFAULT] retry (task rollup_step): none (at most one attempt)
+[DEFAULT] retention (task rollup_step): 7 days
+[DEFAULT] cancel_grace (task rollup_step): 5 s
+[DEFAULT] queue (workflow nightly_rollup version 1): default (priority 50)
+[DEFAULT] retention (workflow nightly_rollup version 1): 7 days
 ```
 
 The worker installs the schedules in the database, then fires `digest_every_2s` every 2 seconds. `rollup_daily` fires at 02:30 in `Europe/Berlin`.

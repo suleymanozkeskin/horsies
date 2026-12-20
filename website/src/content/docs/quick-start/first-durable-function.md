@@ -163,6 +163,16 @@ horsies worker app:app
 
 ```text
 check passed: 3 definitions, 0 builders
+[DEFAULT] queue (task create_account): default (priority 50)
+[DEFAULT] retry (task create_account): none (at most one attempt)
+[DEFAULT] retention (task create_account): 7 days
+[DEFAULT] cancel_grace (task create_account): 5 s
+[DEFAULT] queue (task send_welcome): default (priority 50)
+[DEFAULT] retry (task send_welcome): none (at most one attempt)
+[DEFAULT] retention (task send_welcome): 7 days
+[DEFAULT] cancel_grace (task send_welcome): 5 s
+[DEFAULT] queue (workflow signup version 1): default (priority 50)
+[DEFAULT] retention (workflow signup version 1): 7 days
 ```
 
 ## 3. Start the Run and Send the Signal

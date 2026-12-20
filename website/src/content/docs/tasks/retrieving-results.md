@@ -194,6 +194,10 @@ python producer.py
 
 ```text
 check passed: 1 definitions, 0 builders
+[DEFAULT] queue (task copy_files): default (priority 50)
+[DEFAULT] retry (task copy_files): none (at most one attempt)
+[DEFAULT] retention (task copy_files): 7 days
+[DEFAULT] cancel_grace (task copy_files): 5 s
 open
 last published percent: 100
 output: copied 1 copied 2 copied 3 copied 4

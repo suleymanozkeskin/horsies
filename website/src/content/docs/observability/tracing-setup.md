@@ -66,6 +66,14 @@ curl -s http://localhost:9464/metrics | grep handler_child
 
 ```text
 check passed: 2 definitions, 0 builders
+[DEFAULT] queue (task charge): default (priority 50)
+[DEFAULT] retry (task charge): none (at most one attempt)
+[DEFAULT] retention (task charge): 7 days
+[DEFAULT] cancel_grace (task charge): 5 s
+[DEFAULT] queue (task explode): default (priority 50)
+[DEFAULT] retry (task explode): none (at most one attempt)
+[DEFAULT] retention (task explode): 7 days
+[DEFAULT] cancel_grace (task explode): 5 s
 horsies_worker_memory_rss_bytes{process="handler_child"} 82608128
 ```
 

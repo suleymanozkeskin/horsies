@@ -204,6 +204,30 @@ python producer.py
 
 ```text
 check passed: 6 definitions, 0 builders
+[DEFAULT] queue (task echo): default (priority 50)
+[DEFAULT] retry (task echo): none (at most one attempt)
+[DEFAULT] retention (task echo): 7 days
+[DEFAULT] cancel_grace (task echo): 5 s
+[DEFAULT] queue (task careless): default (priority 50)
+[DEFAULT] retry (task careless): none (at most one attempt)
+[DEFAULT] retention (task careless): 7 days
+[DEFAULT] cancel_grace (task careless): 5 s
+[DEFAULT] queue (task forwarding): default (priority 50)
+[DEFAULT] retry (task forwarding): none (at most one attempt)
+[DEFAULT] retention (task forwarding): 7 days
+[DEFAULT] cancel_grace (task forwarding): 5 s
+[DEFAULT] queue (task deliberate): default (priority 50)
+[DEFAULT] retry (task deliberate): none (at most one attempt)
+[DEFAULT] retention (task deliberate): 7 days
+[DEFAULT] cancel_grace (task deliberate): 5 s
+[DEFAULT] queue (task slow): default (priority 50)
+[DEFAULT] retry (task slow): none (at most one attempt)
+[DEFAULT] retention (task slow): 7 days
+[DEFAULT] cancel_grace (task slow): 5 s
+[DEFAULT] queue (task until_stopped): default (priority 50)
+[DEFAULT] retry (task until_stopped): none (at most one attempt)
+[DEFAULT] retention (task until_stopped): 7 days
+[DEFAULT] cancel_grace (task until_stopped): 5 s
 careless: failed with UNHANDLED_FAILED_OUTCOME
 forwarding: failed with FAILED_OUTCOME_RETURNED
 deliberate: completed 'completed'

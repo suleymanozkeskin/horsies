@@ -208,6 +208,22 @@ python producer.py
 
 ```text
 check passed: 5 definitions, 0 builders
+[DEFAULT] queue (task add): default (priority 50)
+[DEFAULT] retry (task add): none (at most one attempt)
+[DEFAULT] retention (task add): 7 days
+[DEFAULT] cancel_grace (task add): 5 s
+[DEFAULT] queue (task slugify): default (priority 50)
+[DEFAULT] retry (task slugify): none (at most one attempt)
+[DEFAULT] retention (task slugify): 7 days
+[DEFAULT] retry (task render_report): none (at most one attempt)
+[DEFAULT] queue (task divide): default (priority 50)
+[DEFAULT] retry (task divide): none (at most one attempt)
+[DEFAULT] retention (task divide): 7 days
+[DEFAULT] cancel_grace (task divide): 5 s
+[DEFAULT] queue (task explode): default (priority 50)
+[DEFAULT] retry (task explode): none (at most one attempt)
+[DEFAULT] retention (task explode): 7 days
+[DEFAULT] cancel_grace (task explode): 5 s
 add: Completed(value=5)
 slugify: Completed(value='hello-world')
 render_report: Completed(value='report:q4:attempt-1')

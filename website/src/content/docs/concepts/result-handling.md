@@ -181,6 +181,10 @@ python producer.py
 
 ```text
 check passed: 1 definitions, 0 builders
+[DEFAULT] queue (task echo): default (priority 50)
+[DEFAULT] retry (task echo): none (at most one attempt)
+[DEFAULT] retention (task echo): 7 days
+[DEFAULT] cancel_grace (task echo): 5 s
 sent, already_sent: False
 completed: hello
 not sent: COUNT_OUT_OF_RANGE | AFTER_CALL_CHANGE | change the call

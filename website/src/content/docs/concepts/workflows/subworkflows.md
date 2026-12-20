@@ -323,6 +323,30 @@ python producer.py
 
 ```text
 check passed: 8 definitions, 2 builders
+[DEFAULT] queue (task square): default (priority 50)
+[DEFAULT] retry (task square): none (at most one attempt)
+[DEFAULT] retention (task square): 7 days
+[DEFAULT] cancel_grace (task square): 5 s
+[DEFAULT] queue (task total): default (priority 50)
+[DEFAULT] retry (task total): none (at most one attempt)
+[DEFAULT] retention (task total): 7 days
+[DEFAULT] cancel_grace (task total): 5 s
+[DEFAULT] queue (task audit_check): default (priority 50)
+[DEFAULT] retry (task audit_check): none (at most one attempt)
+[DEFAULT] retention (task audit_check): 7 days
+[DEFAULT] cancel_grace (task audit_check): 5 s
+[DEFAULT] queue (task summarize_pipeline): default (priority 50)
+[DEFAULT] retry (task summarize_pipeline): none (at most one attempt)
+[DEFAULT] retention (task summarize_pipeline): 7 days
+[DEFAULT] cancel_grace (task summarize_pipeline): 5 s
+[DEFAULT] queue (workflow square_all version 1): default (priority 50)
+[DEFAULT] retention (workflow square_all version 1): 7 days
+[DEFAULT] queue (workflow audit version 1): default (priority 50)
+[DEFAULT] retention (workflow audit version 1): 7 days
+[DEFAULT] queue (workflow onboard version 1): default (priority 50)
+[DEFAULT] retention (workflow onboard version 1): 7 days
+[DEFAULT] queue (workflow pipeline version 1): default (priority 50)
+[DEFAULT] retention (workflow pipeline version 1): 7 days
 onboard: OnboardReport(approved=2, rejected=1, squares_total=14)
 pipeline ok: ok audited, squares 14; squares 14
 pipeline bad-x: rejected bad-x; squares 14
