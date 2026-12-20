@@ -4,20 +4,21 @@ Proves ``pooler-support/cancel`` as two independent row verdicts so neither sub-
 - ``L28-peered``: runs two transaction-mode PgBouncer v1.24.1 instances with ``[peers]`` configured
   (``pgbouncer-peer-1`` / ``pgbouncer-peer-2``, proven via ``SHOW CONFIG`` / ``SHOW PEERS``) behind a
   deterministic wire-level ``PgBouncerCancelRouter`` routing 100% of query connections to peer 1 and
-  100% of ``CancelRequest`` packets to peer 2. Holds ``LOCK TABLE horsies_tasks IN ACCESS EXCLUSIVE
-  MODE``, verifies the blocked send reuses the warmed connection (``blocked_send_new_connections == 0``),
-  routes ``CancelRequest`` to peer 2, clears the backend waiter from ``pg_locks`` while the table lock
-  is still held, ends strictly within ``[P - 0.25s, P + CANCEL_GRACE - 1.0s]`` with retryable
-  ``TaskSendEnqueueFailed`` backed by ``CoreServerError(sqlstate='57014')``, commits zero rows for the
-  cancelled task, and discards the connection (``followup_new_connections >= 1`` on the same
-  ``pool_size=1, max_overflow=0`` client, preventing a late cancel from affecting the follow-up).
+  100% of ``CancelRequest`` packets to peer 2. Holds ``LOCK TABLE horsies.horsies_task_runs IN ACCESS
+  EXCLUSIVE MODE``, verifies the blocked send reuses the warmed connection
+  (``blocked_send_new_connections == 0``), routes ``CancelRequest`` to peer 2, clears the backend
+  waiter from ``pg_locks`` while the table lock is still held, ends strictly within
+  ``[P - 0.25s, P + CANCEL_GRACE - 1.0s]`` with retryable
+  ``NotSent(TransientError(DATABASE_STATEMENT_TIMED_OUT))``, commits zero rows for the cancelled
+  task, and discards the connection (``followup_new_connections >= 1`` on the same ``pool_size=1``
+  client, preventing a late cancel from affecting the follow-up).
 - ``L28-unpeered``: repeats against two unpeered transaction-mode PgBouncer v1.24.1 instances
   (``pgbouncer-nopeer-1`` / ``pgbouncer-nopeer-2``, ``peer_id=0`` and empty ``SHOW PEERS``). Verifies
   warm connection reuse (``blocked_send_new_connections == 0``), cross-peer cancel routing to unpeered
   peer 2, persistence of the ``pg_locks`` waiter after cancel, abandonment strictly within
   ``[P + CANCEL_GRACE - 0.25s, P + WORST_END_AFTER_DEADLINE + 2.0s]`` with retryable
-  ``TaskSendEnqueueFailed`` backed by ``CoreConnectionError`` (``OutcomeUnknown``), and connection
-  discard (``followup_new_connections >= 1``) with clean follow-up completion.
+  ``MaybeSent(LostReply(...))`` / ``NotSent(TransientError(DATABASE_CONNECTION_LOST | ...))``,
+  and connection discard (``followup_new_connections >= 1``) with clean follow-up completion.
 """
 
 from __future__ import annotations
@@ -26,19 +27,23 @@ import asyncio
 import http.client
 import json
 import time
+from datetime import timedelta
 from typing import Any, Final
 from uuid import UUID
 
 import psycopg
 import pytest
 
-from horsies import Err, Horsies, Ok, Result, Succeeded, TaskError, TaskSendEnqueueFailed, is_ok
+import horsies
 
-from faults.tier1.app.config import build_app_config
-from faults.tier1.app.instance import app
+from faults.tier1.app import instance as tier1_instance
+from faults.tier1.app.instance import app, fault_echo
+from faults.tier1.harness.compat_api import Succeeded, TaskHandle, is_ok
 from faults.tier1.harness.invariants import ExitExpectation
 from faults.tier1.harness.public_api import (
     MonitoringReadError,
+    db_uuid_of,
+    list_task_ids_by_name,
     read_task_detail,
     wait_task_detail,
 )
@@ -52,7 +57,7 @@ from faults.tier2.harness.verdicts import (
     L28PeeredObservation,
     L28SendErrorKind,
     L28UnpeeredObservation,
-    classify_l28_send_error,
+    classify_l28_send_outcome,
     decide_l28_peered_verdict,
     decide_l28_unpeered_verdict,
     derive_l28_cancel_bounds,
@@ -102,11 +107,11 @@ class _PreFaultSetupError(RuntimeError):
 
 
 def _acquire_tasks_exclusive_lock(db_url: str) -> psycopg.Connection[Any]:
-    """Open a dedicated transaction holding ``ACCESS EXCLUSIVE`` on ``horsies_tasks``."""
+    """Open a dedicated transaction holding ``ACCESS EXCLUSIVE`` on ``horsies.horsies_task_runs``."""
     conn = psycopg.connect(db_url, autocommit=False, connect_timeout=5)
     try:
         with conn.cursor() as cur:
-            cur.execute('LOCK TABLE horsies_tasks IN ACCESS EXCLUSIVE MODE')
+            cur.execute('LOCK TABLE horsies.horsies_task_runs IN ACCESS EXCLUSIVE MODE')
     except BaseException:
         conn.close()
         raise
@@ -131,7 +136,7 @@ def _release_lock_connection(
 
 
 def _count_tasks_lock_waiters(db_url: str) -> int:
-    """Count non-self PostgreSQL sessions currently waiting (``NOT granted``) on ``horsies_tasks``."""
+    """Count non-self PostgreSQL sessions currently waiting (``NOT granted``) on ``horsies.horsies_task_runs``."""
     with psycopg.connect(db_url, autocommit=True, connect_timeout=5) as conn:
         with conn.cursor() as cur:
             cur.execute(
@@ -139,7 +144,7 @@ def _count_tasks_lock_waiters(db_url: str) -> int:
                 SELECT count(*)
                 FROM pg_locks l
                 JOIN pg_stat_activity a ON a.pid = l.pid
-                WHERE l.relation = 'horsies_tasks'::regclass
+                WHERE l.relation = 'horsies.horsies_task_runs'::regclass
                   AND NOT l.granted
                   AND a.pid <> pg_backend_pid()
                 """,
@@ -149,10 +154,10 @@ def _count_tasks_lock_waiters(db_url: str) -> int:
 
 
 def _count_task_rows_by_id(db_url: str, task_id: UUID) -> int:
-    """Count live rows for ``task_id`` in ``horsies_tasks`` (read-only)."""
+    """Count live rows for ``task_id`` in ``horsies.horsies_task_runs`` (read-only)."""
     with psycopg.connect(db_url, autocommit=True, connect_timeout=5) as conn:
         with conn.cursor() as cur:
-            cur.execute('SELECT count(*) FROM horsies_tasks WHERE id = %s', (task_id,))
+            cur.execute('SELECT count(*) FROM horsies.horsies_task_runs WHERE id = %s', (task_id,))
             row = cur.fetchone()
     return int(row[0]) if row is not None and row[0] is not None else 0
 
@@ -163,27 +168,25 @@ def _build_pgbouncer_probe_app(
     session_db_url: str,
     pool_timeout_seconds: int,
     application_name: str,
-) -> tuple[Horsies, Any]:
-    """Build a single-connection transaction-mode PgBouncer producer app with ``fault_echo``."""
+) -> horsies.AsyncHorsies:
+    """Build a single-connection transaction-mode PgBouncer producer app with ``give_up_after=0``."""
     db_url = (
         f'postgresql://horsies:horsies@127.0.0.1:{router_port}/horsies_faults'
         f'?sslmode=disable&application_name={application_name}'
     )
-    cfg = build_app_config(
-        db_url=db_url,
-        session_db_url=session_db_url,
-        pool_size=1,
-        max_overflow=0,
-        pool_timeout_seconds=pool_timeout_seconds,
-        pgbouncer_transaction_mode=True,
+    created = horsies.AsyncHorsies.create(
+        tier1_instance.definitions,
+        database=horsies.Database(
+            url=db_url,
+            pool_size=1,
+            acquire_timeout=timedelta(seconds=pool_timeout_seconds),
+            pooler_session_url=session_db_url,
+        ),
+        give_up_after=timedelta(0),
     )
-    probe_app = Horsies(cfg)
-
-    @probe_app.task(name='fault_echo')
-    def _l28_probe_echo(*, label: str) -> Result[str, TaskError]:
-        return Ok(label)
-
-    return probe_app, _l28_probe_echo
+    if not isinstance(created, horsies.Ok):
+        raise RuntimeError(f'l28 probe_app create refused: {created.error}')
+    return created.value
 
 
 def _verify_peered_snapshots(
@@ -244,17 +247,17 @@ async def _wait_lock_waiters_cleared(
 
 
 async def _wait_task_completed_exact(
-    task_id: UUID,
+    ref: Any,
     expected_label: str,
 ) -> bool:
     detail = await wait_task_detail(
         app,
-        task_id,
+        ref,
         timeout_s=TASK_COMPLETE_TIMEOUT_S,
     )
     if detail.task_row.status != 'COMPLETED':
         return False
-    res = await app.get_result_async(task_id, wait_ms=5_000)
+    res = await TaskHandle(ref).get_async(wait_ms=5_000)
     return is_ok(res) and isinstance(res.ok_value, Succeeded) and res.ok_value.value == expected_label
 
 
@@ -355,7 +358,7 @@ async def test_l28_pgbouncer_cancel_peered(tier2_env: Tier2FaultEnv) -> None:
 
     peer1_snap: PgBouncerAdminSnapshot | None = None
     peer2_snap: PgBouncerAdminSnapshot | None = None
-    committed_tasks: list[tuple[UUID, str]] = []
+    committed_tasks: list[tuple[UUID, Any, str]] = []
     expected_task_ids: list[str] = []
     conns_after_warmup = 0
     conns_during_blocked = 0
@@ -367,7 +370,7 @@ async def test_l28_pgbouncer_cancel_peered(tier2_env: Tier2FaultEnv) -> None:
         cancel_host='pgbouncer-peer-2',
         cancel_port=PGBOUNCER_PORT,
     )
-    probe_app: Horsies | None = None
+    probe_app: horsies.AsyncHorsies | None = None
     lock_conn: psycopg.Connection[Any] | None = None
 
     try:
@@ -398,7 +401,7 @@ async def test_l28_pgbouncer_cancel_peered(tier2_env: Tier2FaultEnv) -> None:
             cfg_verified = _verify_peered_snapshots(peer1_snap, peer2_snap)
 
             router_port = await router.start()
-            probe_app, probe_echo = _build_pgbouncer_probe_app(
+            probe_app = _build_pgbouncer_probe_app(
                 router_port=router_port,
                 session_db_url=tier2_env.producer_proxy_db_url,
                 pool_timeout_seconds=bounds.send_deadline_s,
@@ -406,11 +409,12 @@ async def test_l28_pgbouncer_cancel_peered(tier2_env: Tier2FaultEnv) -> None:
             )
 
             warmup_label = f'{run_id}_warmup'
-            warmup_res = await probe_echo.send_async(label=warmup_label)
-            if is_ok(warmup_res):
+            warmup_res = await probe_app.send(fault_echo, {'label': warmup_label})
+            if isinstance(warmup_res, horsies.Sent):
                 warmup_send_ok = True
-                committed_tasks.append((warmup_res.ok_value.task_id, warmup_label))
+                committed_tasks.append((UUID(db_uuid_of(warmup_res.run)), warmup_res.run, warmup_label))
             conns_after_warmup = router.query_connections_opened
+            echo_ids_before_cancel = set(await list_task_ids_by_name(app, task_name='fault_echo'))
         except _OPERATIONAL_ERRORS as exc:
             raise _PreFaultSetupError(f'{type(exc).__name__}: {exc}') from exc
 
@@ -422,7 +426,7 @@ async def test_l28_pgbouncer_cancel_peered(tier2_env: Tier2FaultEnv) -> None:
         )
         t0 = time.monotonic()
         send_task = asyncio.create_task(
-            probe_echo.send_async(label=f'{run_id}_cancelled'),
+            probe_app.send(fault_echo, {'label': f'{run_id}_cancelled'}),
         )
         lock_waiter_observed = await _wait_lock_waiter_present(
             tier2_env.primary_direct_db_url,
@@ -463,30 +467,19 @@ async def test_l28_pgbouncer_cancel_peered(tier2_env: Tier2FaultEnv) -> None:
 
         cancelled_task_id: UUID | None = None
         if not send_timed_out_past_safety:
-            if isinstance(send_result, Err):
+            if isinstance(send_result, (horsies.NotSent, horsies.MaybeSent)):
                 send_returned_error = True
-                err_val = send_result.err_value
-                if isinstance(err_val, TaskSendEnqueueFailed):
-                    error_message_sample = err_val.message
-                    cancelled_task_id = err_val.task_id
-                    classified = classify_l28_send_error(
-                        is_enqueue_failed=True,
-                        retryable=bool(err_val.retryable),
-                        cause=err_val.cause,
-                    )
-                else:
-                    classified = classify_l28_send_error(
-                        is_enqueue_failed=False,
-                        retryable=False,
-                        cause=err_val,
-                    )
+                error_message_sample = getattr(send_result.reason, 'detail', repr(send_result.reason))
+                if isinstance(send_result, horsies.MaybeSent):
+                    cancelled_task_id = UUID(db_uuid_of(send_result.run))
+                classified = classify_l28_send_outcome(send_result)
                 send_error_kind = classified.kind
                 error_retryable = classified.retryable
                 cause_class = classified.cause_class
                 cause_sqlstate = classified.cause_sqlstate
-            elif is_ok(send_result):
-                cancelled_task_id = send_result.ok_value.task_id
-                committed_tasks.append((send_result.ok_value.task_id, f'{run_id}_cancelled'))
+            elif isinstance(send_result, horsies.Sent):
+                cancelled_task_id = UUID(db_uuid_of(send_result.run))
+                committed_tasks.append((cancelled_task_id, send_result.run, f'{run_id}_cancelled'))
 
             if cancelled_task_id is not None:
                 sql_count = await asyncio.to_thread(
@@ -497,21 +490,22 @@ async def test_l28_pgbouncer_cancel_peered(tier2_env: Tier2FaultEnv) -> None:
                 detail = await _read_task_detail_retry(cancelled_task_id)
                 committed_rows_for_cancelled_task = max(sql_count, 1 if detail is not None else 0)
             else:
-                committed_rows_for_cancelled_task = 0
+                echo_ids_after_cancel = set(await list_task_ids_by_name(app, task_name='fault_echo'))
+                committed_rows_for_cancelled_task = len(echo_ids_after_cancel - echo_ids_before_cancel)
 
             # Follow-up send on the exact same pool_size=1 client must open a fresh connection (discard proof).
             followup_label = f'{run_id}_followup'
-            followup_res = await probe_echo.send_async(label=followup_label)
-            if is_ok(followup_res):
+            followup_res = await probe_app.send(fault_echo, {'label': followup_label})
+            if isinstance(followup_res, horsies.Sent):
                 followup_send_ok = True
-                committed_tasks.append((followup_res.ok_value.task_id, followup_label))
+                committed_tasks.append((UUID(db_uuid_of(followup_res.run)), followup_res.run, followup_label))
             followup_new_connections = router.query_connections_opened - conns_during_blocked
 
             await tier2_env.start_worker_ready()
             all_done = True
-            for task_id, label in committed_tasks:
+            for task_id, ref, label in committed_tasks:
                 expected_task_ids.append(str(task_id))
-                ok = await _wait_task_completed_exact(task_id, label)
+                ok = await _wait_task_completed_exact(ref, label)
                 if not ok:
                     all_done = False
                 if label == followup_label:
@@ -533,7 +527,7 @@ async def test_l28_pgbouncer_cancel_peered(tier2_env: Tier2FaultEnv) -> None:
         )
         if probe_app is not None:
             try:
-                await probe_app.get_broker().close_async()
+                await probe_app.close()
             except CLEANUP_OPERATIONAL_ERRORS as exc:
                 cleanup_errors.append(f'L28-peered close probe_app: {type(exc).__name__}: {exc}')
         await router.stop()
@@ -706,7 +700,7 @@ async def test_l28_pgbouncer_cancel_unpeered(tier2_env: Tier2FaultEnv) -> None:
 
     nopeer1_snap: PgBouncerAdminSnapshot | None = None
     nopeer2_snap: PgBouncerAdminSnapshot | None = None
-    committed_tasks: list[tuple[UUID, str]] = []
+    committed_tasks: list[tuple[UUID, Any, str]] = []
     expected_task_ids: list[str] = []
     conns_after_warmup = 0
     conns_during_blocked = 0
@@ -718,7 +712,7 @@ async def test_l28_pgbouncer_cancel_unpeered(tier2_env: Tier2FaultEnv) -> None:
         cancel_host='pgbouncer-nopeer-2',
         cancel_port=PGBOUNCER_PORT,
     )
-    probe_app: Horsies | None = None
+    probe_app: horsies.AsyncHorsies | None = None
     lock_conn: psycopg.Connection[Any] | None = None
 
     try:
@@ -749,7 +743,7 @@ async def test_l28_pgbouncer_cancel_unpeered(tier2_env: Tier2FaultEnv) -> None:
             cfg_verified = _verify_unpeered_snapshots(nopeer1_snap, nopeer2_snap)
 
             router_port = await router.start()
-            probe_app, probe_echo = _build_pgbouncer_probe_app(
+            probe_app = _build_pgbouncer_probe_app(
                 router_port=router_port,
                 session_db_url=tier2_env.producer_proxy_db_url,
                 pool_timeout_seconds=bounds.send_deadline_s,
@@ -757,10 +751,10 @@ async def test_l28_pgbouncer_cancel_unpeered(tier2_env: Tier2FaultEnv) -> None:
             )
 
             warmup_label = f'{run_id}_warmup'
-            warmup_res = await probe_echo.send_async(label=warmup_label)
-            if is_ok(warmup_res):
+            warmup_res = await probe_app.send(fault_echo, {'label': warmup_label})
+            if isinstance(warmup_res, horsies.Sent):
                 warmup_send_ok = True
-                committed_tasks.append((warmup_res.ok_value.task_id, warmup_label))
+                committed_tasks.append((UUID(db_uuid_of(warmup_res.run)), warmup_res.run, warmup_label))
             conns_after_warmup = router.query_connections_opened
         except _OPERATIONAL_ERRORS as exc:
             raise _PreFaultSetupError(f'{type(exc).__name__}: {exc}') from exc
@@ -773,7 +767,7 @@ async def test_l28_pgbouncer_cancel_unpeered(tier2_env: Tier2FaultEnv) -> None:
         )
         t0 = time.monotonic()
         send_task = asyncio.create_task(
-            probe_echo.send_async(label=f'{run_id}_unknown'),
+            probe_app.send(fault_echo, {'label': f'{run_id}_unknown'}),
         )
         lock_waiter_observed = await _wait_lock_waiter_present(
             tier2_env.primary_direct_db_url,
@@ -821,44 +815,33 @@ async def test_l28_pgbouncer_cancel_unpeered(tier2_env: Tier2FaultEnv) -> None:
 
         unknown_task_id: UUID | None = None
         if not send_timed_out_past_safety:
-            if isinstance(send_result, Err):
+            if isinstance(send_result, (horsies.NotSent, horsies.MaybeSent)):
                 send_returned_error = True
-                err_val = send_result.err_value
-                if isinstance(err_val, TaskSendEnqueueFailed):
-                    error_message_sample = err_val.message
-                    unknown_task_id = err_val.task_id
-                    classified = classify_l28_send_error(
-                        is_enqueue_failed=True,
-                        retryable=bool(err_val.retryable),
-                        cause=err_val.cause,
-                    )
-                else:
-                    classified = classify_l28_send_error(
-                        is_enqueue_failed=False,
-                        retryable=False,
-                        cause=err_val,
-                    )
+                error_message_sample = getattr(send_result.reason, 'detail', repr(send_result.reason))
+                if isinstance(send_result, horsies.MaybeSent):
+                    unknown_task_id = UUID(db_uuid_of(send_result.run))
+                classified = classify_l28_send_outcome(send_result)
                 send_error_kind = classified.kind
                 error_retryable = classified.retryable
                 cause_class = classified.cause_class
                 cause_sqlstate = classified.cause_sqlstate
-            elif is_ok(send_result):
-                unknown_task_id = send_result.ok_value.task_id
-                committed_tasks.append((send_result.ok_value.task_id, f'{run_id}_unknown'))
+            elif isinstance(send_result, horsies.Sent):
+                unknown_task_id = UUID(db_uuid_of(send_result.run))
+                committed_tasks.append((unknown_task_id, send_result.run, f'{run_id}_unknown'))
 
             # Follow-up on the exact same pool_size=1 client must discard & open a fresh TCP connection.
             followup_label = f'{run_id}_followup'
-            followup_res = await probe_echo.send_async(label=followup_label)
-            if is_ok(followup_res):
+            followup_res = await probe_app.send(fault_echo, {'label': followup_label})
+            if isinstance(followup_res, horsies.Sent):
                 followup_send_ok = True
-                committed_tasks.append((followup_res.ok_value.task_id, followup_label))
+                committed_tasks.append((UUID(db_uuid_of(followup_res.run)), followup_res.run, followup_label))
             followup_new_connections = router.query_connections_opened - conns_during_blocked
 
             await tier2_env.start_worker_ready()
             all_done = True
-            for task_id, label in committed_tasks:
+            for task_id, ref, label in committed_tasks:
                 expected_task_ids.append(str(task_id))
-                ok = await _wait_task_completed_exact(task_id, label)
+                ok = await _wait_task_completed_exact(ref, label)
                 if not ok:
                     all_done = False
                 if label == followup_label:
@@ -897,7 +880,7 @@ async def test_l28_pgbouncer_cancel_unpeered(tier2_env: Tier2FaultEnv) -> None:
         )
         if probe_app is not None:
             try:
-                await probe_app.get_broker().close_async()
+                await probe_app.close()
             except CLEANUP_OPERATIONAL_ERRORS as exc:
                 cleanup_errors.append(f'L28-unpeered close probe_app: {type(exc).__name__}: {exc}')
         await router.stop()

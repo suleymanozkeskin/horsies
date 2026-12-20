@@ -22,7 +22,8 @@ from typing import Final, Literal, TypedDict, assert_never
 
 from faults.tier1.harness.metrics import WorkerMetricsClient
 
-HELD_ENDS_GAUGE: Final = 'horsies_finalize_held_ends'
+HELD_ENDS_GAUGE: Final = 'horsies_end_path_held_ends'
+LEGACY_HELD_ENDS_GAUGE: Final = 'horsies_finalize_held_ends'
 WORKER_INFO_GAUGE: Final = 'horsies_worker_info'
 # The longest line text that a refusal cause quotes.
 REFUSED_LINE_QUOTE_CHARS: Final = 120
@@ -37,7 +38,10 @@ HELD_ENDS_SCRAPE_ERRORS: Final[tuple[type[BaseException], ...]] = (
 )
 
 _HELD_ENDS_DECLARATION: Final = f'# TYPE {HELD_ENDS_GAUGE} gauge'
-_UNLABELED_HELD_ENDS_RE: Final = re.compile(rf'^{HELD_ENDS_GAUGE}\s+(\S+)(?:\s+-?\d+)?$')
+_LEGACY_HELD_ENDS_DECLARATION: Final = f'# TYPE {LEGACY_HELD_ENDS_GAUGE} gauge'
+_UNLABELED_HELD_ENDS_RE: Final = re.compile(
+    rf'^(?:{HELD_ENDS_GAUGE}|{LEGACY_HELD_ENDS_GAUGE})\s+(\S+)(?:\s+-?\d+)?$',
+)
 _LABELED_SAMPLE_RE: Final = re.compile(r'^[a-zA-Z_:][a-zA-Z0-9_:]*\{(.*)\}\s+\S+(?:\s+-?\d+)?$')
 _LABEL_PAIR_RE: Final = re.compile(r'([a-zA-Z_][a-zA-Z0-9_]*)="((?:\\.|[^"\\])*)"')
 
@@ -69,15 +73,16 @@ def _sample_lines(lines: Sequence[str], metric: str) -> list[str]:
 
 
 def _worker_id_of_line(line: str) -> str | ExpositionRefused:
-    """The ``worker_id`` label of one ``horsies_worker_info`` sample line. Pure."""
+    """The ``worker_id`` or ``profile`` label of one ``horsies_worker_info`` sample line. Pure."""
     labeled = _LABELED_SAMPLE_RE.match(line)
     if labeled is None:
         return ExpositionRefused(
             cause=f'unreadable {WORKER_INFO_GAUGE} line {line[:REFUSED_LINE_QUOTE_CHARS]!r}',
         )
-    worker_id = dict(_LABEL_PAIR_RE.findall(labeled.group(1))).get('worker_id', '')
+    labels = dict(_LABEL_PAIR_RE.findall(labeled.group(1)))
+    worker_id = labels.get('worker_id', '') or labels.get('profile', '')
     if not worker_id:
-        return ExpositionRefused(cause=f'{WORKER_INFO_GAUGE} has no worker_id label')
+        return ExpositionRefused(cause=f'{WORKER_INFO_GAUGE} has no worker_id or profile label')
     return worker_id
 
 
@@ -130,9 +135,13 @@ def parse_endpoint_held_ends(text: str) -> EndpointHeldEnds | ExpositionRefused:
     worker_id = _single_worker_id(lines)
     if isinstance(worker_id, ExpositionRefused):
         return worker_id
-    if _HELD_ENDS_DECLARATION not in lines:
+    if _HELD_ENDS_DECLARATION in lines:
+        gauge = HELD_ENDS_GAUGE
+    elif _LEGACY_HELD_ENDS_DECLARATION in lines:
+        gauge = LEGACY_HELD_ENDS_GAUGE
+    else:
         return ExpositionRefused(cause=f'{HELD_ENDS_GAUGE} is not declared')
-    held_lines = _sample_lines(lines, HELD_ENDS_GAUGE)
+    held_lines = _sample_lines(lines, gauge)
     match held_lines:
         case []:
             held: int | ExpositionRefused = 0

@@ -62,13 +62,15 @@ from uuid import UUID
 import psycopg
 import pytest
 
-from horsies import Execution, Horsies, Ok, Result, Succeeded, TaskError, TaskRuntime, is_ok
+import horsies
 
+from faults.tier1.harness.compat_api import Succeeded, TaskHandle, is_ok
 from faults.tier1.harness.docker_ctl import ContainerState
 from faults.tier1.harness.invariants import ExitExpectation
 from faults.tier1.harness.metrics import WorkerMetricsClient
 from faults.tier1.harness.public_api import (
     MonitoringReadError,
+    db_uuid_of,
     wait_task_detail,
     wait_worker_state_published,
 )
@@ -76,9 +78,7 @@ from faults.tier1.harness.report import RowRecord
 from faults.tier1.harness.verdicts import attempt_recorded_by_kind
 from faults.tier2.app.l49_profile import (
     L49_DEFAULT_HOLD_TIMEOUT_S,
-    L49_ECHO_TASK_TIMEOUT_MS,
     L49_PARENT_MEMORY_LOG_PREFIX,
-    L49_PAYLOAD_TASK_TIMEOUT_MS,
     L49_SEATS_PER_WORKER,
     L49_WORKER_COUNT,
     l49_parent_memory_log_name,
@@ -88,6 +88,8 @@ from faults.tier2.app.l49_worker_instance import (
     L49_ATTEMPT_ENDED_EVENTS_FILE,
     L49_SPAN_ENDED_EVENTS_FILE,
     build_l49_worker_app,
+    fault_l49_echo,
+    fault_l49_payload,
 )
 from faults.tier2.harness.l49_observe import (
     AttemptEndedRead,
@@ -624,33 +626,10 @@ async def _start_l49_stack(
 
     prod_app = build_l49_worker_app(
         db_url=tier2_env.producer_proxy_db_url,
-        session_db_url=tier2_env.producer_proxy_db_url,
+        session_db_url=None,
         pgbouncer_transaction_mode=False,
+        with_worker=False,
     )
-
-    @prod_app.task(
-        name='fault_l49_echo',
-        execution=Execution.SHARED_ASYNC,
-        timeout_ms=L49_ECHO_TASK_TIMEOUT_MS,
-    )
-    async def prod_echo(*, label: str) -> Result[str, TaskError]:
-        return Ok(label)
-
-    @prod_app.task(
-        name='fault_l49_payload',
-        execution=Execution.SHARED_ASYNC,
-        timeout_ms=L49_PAYLOAD_TASK_TIMEOUT_MS,
-    )
-    async def prod_payload(
-        runtime: TaskRuntime,
-        *,
-        run_id: str,
-        case_id: str,
-        gate_name: str,
-        payload_bytes: int,
-        hold_timeout_s: float = L49_DEFAULT_HOLD_TIMEOUT_S,
-    ) -> Result[str, TaskError]:
-        return Ok(f'{case_id}:')
 
     for svc in L49_WORKER_SERVICES:
         wid = await wait_worker_state_published(
@@ -661,10 +640,10 @@ async def _start_l49_stack(
         )
         await tier2_env.wait_worker_liveness_held(wid)
 
-    hc = await prod_echo.send_async(label='l49_warmup')
-    if not is_ok(hc):
+    hc = await prod_app.send(fault_l49_echo, {'label': 'l49_warmup'})
+    if not isinstance(hc, horsies.Sent):
         raise _PreFaultSetupError(f'L49 warmup send failed: {hc}')
-    await wait_task_detail(prod_app, hc.ok_value.task_id, timeout_s=WARMUP_TASK_TIMEOUT_S)
+    await wait_task_detail(prod_app, UUID(db_uuid_of(hc.run)), timeout_s=WARMUP_TASK_TIMEOUT_S)
 
     baselines: dict[str, L49WorkerMetricsSnapshot] = {}
     for svc in L49_WORKER_SERVICES:
@@ -673,18 +652,19 @@ async def _start_l49_stack(
             raise _PreFaultSetupError(f'Failed to scrape baseline metrics for {svc}')
         baselines[svc] = snap
 
-    return prod_app, prod_echo, prod_payload, worker_states, baselines
+    return prod_app, fault_l49_echo, fault_l49_payload, worker_states, baselines
 
 
 async def _occupy_all_64_seats(
     tier2_env: Tier2FaultEnv,
-    prod_payload: Any,
+    prod_app: horsies.AsyncHorsies,
     *,
     run_id: str,
     prefix: str,
     default_payload_bytes: int,
     hold_timeout_s: float,
     worker_states: dict[str, ContainerState],
+    ref_map: dict[UUID, Any] | None = None,
 ) -> tuple[bool, dict[str, list[tuple[UUID, str, str]]], list[str]]:
     """Enqueue 64 gated payload tasks and group them by worker service once all 64 start."""
     host_to_svc = {st.hostname: svc for svc, st in worker_states.items()}
@@ -695,16 +675,21 @@ async def _occupy_all_64_seats(
     for idx in range(total_tasks):
         case_id = f'{prefix}_{idx:02d}'
         gate_name = f'{case_id}_go'
-        res = await prod_payload.send_async(
-            run_id=run_id,
-            case_id=case_id,
-            gate_name=gate_name,
-            payload_bytes=default_payload_bytes,
-            hold_timeout_s=hold_timeout_s,
+        res = await prod_app.send(
+            fault_l49_payload,
+            {
+                'run_id': run_id,
+                'case_id': case_id,
+                'gate_name': gate_name,
+                'payload_bytes': default_payload_bytes,
+                'hold_timeout_s': hold_timeout_s,
+            },
         )
-        if not is_ok(res):
+        if not isinstance(res, horsies.Sent):
             raise _PreFaultSetupError(f'Failed to enqueue {case_id}: {res}')
-        tid = res.ok_value.task_id
+        tid = UUID(db_uuid_of(res.run))
+        if ref_map is not None:
+            ref_map[tid] = res.run
         sent_items.append((tid, case_id, gate_name))
         all_tids.append(str(tid))
 
@@ -740,7 +725,7 @@ def _write_gate_payload(tier2_env: Tier2FaultEnv, run_id: str, gate_name: str, t
 
 async def _cleanup_l49_stack(
     tier2_env: Tier2FaultEnv,
-    prod_app: Horsies | None,
+    prod_app: horsies.AsyncHorsies | None,
     run_id: str,
     all_gates: list[str],
 ) -> list[str]:
@@ -752,7 +737,7 @@ async def _cleanup_l49_stack(
             errs.append(f'release gate {g}: {type(exc).__name__}: {exc}')
     if prod_app is not None:
         try:
-            await prod_app.get_broker().close_async()
+            await prod_app.close()
         except CLEANUP_OPERATIONAL_ERRORS as exc:
             errs.append(f'close prod_app: {type(exc).__name__}: {exc}')
     for svc in (*L49_WORKER_SERVICES, *L49_INFRA_SERVICES, 'reaper'):
@@ -857,7 +842,8 @@ async def _run_short_failover_variant(
         results_per_worker=ends_per_worker,
     )
 
-    prod_app: Horsies | None = None
+    prod_app: horsies.AsyncHorsies | None = None
+    ref_map: dict[UUID, Any] = {}
     all_gates: list[str] = []
     expected_task_ids: list[str] = []
 
@@ -907,12 +893,13 @@ async def _run_short_failover_variant(
 
             all_64_occupied, by_svc, occupied_tids = await _occupy_all_64_seats(
                 tier2_env,
-                prod_payload,
+                prod_app,
                 run_id=run_id,
                 prefix=f'l49_{variant.value}',
                 default_payload_bytes=payload_bytes,
                 hold_timeout_s=hold_timeout_s,
                 worker_states=worker_states,
+                ref_map=ref_map,
             )
             expected_task_ids.extend(occupied_tids)
             for items in by_svc.values():
@@ -978,11 +965,12 @@ async def _run_short_failover_variant(
         probe_task_ids: list[UUID] = []
         if variant is L49Variant.BYTES_FILL and prod_repointed:
             for p_idx in range(L49_CLAIM_PROBE_COUNT):
-                p_res = await prod_echo.send_async(label=f'{run_id}_claim_probe_{p_idx:02d}')
-                if not is_ok(p_res):
+                p_res = await prod_app.send(fault_l49_echo, {'label': f'{run_id}_claim_probe_{p_idx:02d}'})
+                if not isinstance(p_res, horsies.Sent):
                     raise _L49ObservationError(f'claim probe {p_idx} send failed: {p_res}')
-                probe_task_ids.append(p_res.ok_value.task_id)
-                expected_task_ids.append(str(p_res.ok_value.task_id))
+                p_tid = UUID(db_uuid_of(p_res.run))
+                probe_task_ids.append(p_tid)
+                expected_task_ids.append(str(p_tid))
 
         target_restore_mono = t_outage_start + bounds.short_outage_s
         while time.monotonic() < target_restore_mono:
@@ -1032,15 +1020,14 @@ async def _run_short_failover_variant(
 
         for tid, case_id, _ in held_targets:
             detail = await wait_task_detail(prod_app, tid, timeout_s=TASK_COMPLETE_TIMEOUT_S)
-            res = await prod_app.get_result_async(tid, wait_ms=RESULT_WAIT_MS)
+            res = await prod_app.wait(ref_map[tid], max_wait=timedelta(milliseconds=RESULT_WAIT_MS))
             stored_once = (
                 detail.task_row.status == 'COMPLETED'
                 and len(detail.attempts) == 1
-                and is_ok(res)
-                and isinstance(res.ok_value, Succeeded)
-                and isinstance(res.ok_value.value, str)
-                and len(res.ok_value.value) == payload_bytes
-                and res.ok_value.value.startswith(f'{case_id}:')
+                and isinstance(res, horsies.Completed)
+                and isinstance(res.value, str)
+                and len(res.value) == payload_bytes
+                and res.value.startswith(f'{case_id}:')
             )
             if stored_once:
                 held_completed_exact += 1
@@ -1234,7 +1221,8 @@ async def test_l49_above_budget(tier2_env: Tier2FaultEnv) -> None:
         results_per_worker=1,
     )
 
-    prod_app: Horsies | None = None
+    prod_app: horsies.AsyncHorsies | None = None
+    ref_map: dict[UUID, Any] = {}
     all_gates: list[str] = []
     expected_task_ids: list[str] = []
 
@@ -1276,12 +1264,13 @@ async def test_l49_above_budget(tier2_env: Tier2FaultEnv) -> None:
 
             all_64_occupied, by_svc, occupied_tids = await _occupy_all_64_seats(
                 tier2_env,
-                prod_payload,
+                prod_app,
                 run_id=run_id,
                 prefix='l49_over',
                 default_payload_bytes=SMALL_BUSY_PAYLOAD_BYTES,
                 hold_timeout_s=hold_timeout_s,
                 worker_states=worker_states,
+                ref_map=ref_map,
             )
             expected_task_ids.extend(occupied_tids)
             for items in by_svc.values():
@@ -1529,7 +1518,8 @@ async def test_l49_past_span(tier2_env: Tier2FaultEnv) -> None:
         results_per_worker=L49_BYTES_VARIANT_ENDS_PER_WORKER,
     )
 
-    prod_app: Horsies | None = None
+    prod_app: horsies.AsyncHorsies | None = None
+    ref_map: dict[UUID, Any] = {}
     all_gates: list[str] = []
     expected_task_ids: list[str] = []
 
@@ -1573,12 +1563,13 @@ async def test_l49_past_span(tier2_env: Tier2FaultEnv) -> None:
 
             all_64, by_svc, occupied_tids = await _occupy_all_64_seats(
                 tier2_env,
-                prod_payload,
+                prod_app,
                 run_id=run_id,
                 prefix='l49_past',
                 default_payload_bytes=bounds.bytes_variant_payload_bytes,
                 hold_timeout_s=hold_timeout_s,
                 worker_states=worker_states,
+                ref_map=ref_map,
             )
             expected_task_ids.extend(occupied_tids)
             for items in by_svc.values():
@@ -1689,13 +1680,12 @@ async def test_l49_past_span(tier2_env: Tier2FaultEnv) -> None:
             detail = await wait_task_detail(prod_app, tid, timeout_s=rec_timeout_s)
             stored_once = False
             if detail.task_row.status == 'COMPLETED' and len(detail.attempts) == 1:
-                res = await prod_app.get_result_async(tid, wait_ms=RESULT_WAIT_MS)
+                res = await prod_app.wait(ref_map[tid], max_wait=timedelta(milliseconds=RESULT_WAIT_MS))
                 stored_once = (
-                    is_ok(res)
-                    and isinstance(res.ok_value, Succeeded)
-                    and isinstance(res.ok_value.value, str)
-                    and len(res.ok_value.value) == bounds.bytes_variant_payload_bytes
-                    and res.ok_value.value.startswith(f'{case_id}:')
+                    isinstance(res, horsies.Completed)
+                    and isinstance(res.value, str)
+                    and len(res.value) == bounds.bytes_variant_payload_bytes
+                    and res.value.startswith(f'{case_id}:')
                 )
             cut_reads.append(
                 HeldEndRead(

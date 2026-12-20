@@ -43,48 +43,38 @@ import json
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any, Final, assert_never
+from datetime import timedelta
+from typing import Any, Final
 from uuid import UUID
 
 import psycopg
 import pytest
 
-from horsies import (
-    Err,
-    Horsies,
-    Ok,
-    OnError,
-    ReadResult,
-    Result,
-    Succeeded,
-    TaskError,
-    TaskHandle,
-    TaskNode,
-    TaskSendEnqueueFailed,
-    WorkflowHandle,
-    WorkflowSpec,
-    is_ok,
-)
-from horsies.monitoring import (
-    MonitoringQueryDatabaseOperationFailed,
-    MonitoringQueryHistoryContractViolation,
-    TaskDetail,
-    WorkflowNodeDetail,
-    WorkflowRunDetail,
-    get_workflow_node,
-)
+import horsies
 
-from faults.tier1.app.config import build_app_config
+from faults.tier1.app import instance as tier1_instance
 from faults.tier1.app.instance import (
     app,
     fault_echo,
     fault_l36_wf_step_shared_async,
 )
+from faults.tier1.harness.compat_api import (
+    Ok,
+    ReadResult,
+    Succeeded,
+    TaskError,
+    TaskHandle,
+    WorkflowHandle,
+    is_ok,
+    send_task,
+)
 from faults.tier1.harness.invariants import ExitExpectation
 from faults.tier1.harness.metrics import WorkerMetricsClient
 from faults.tier1.harness.public_api import (
     MonitoringReadError,
-    MonitoringReadErrorKind,
+    TaskDetail,
+    WorkflowRunDetail,
+    db_uuid_of,
     read_task_detail,
     read_workflow_detail,
     wait_task_handle_detail,
@@ -92,6 +82,7 @@ from faults.tier1.harness.public_api import (
 )
 from faults.tier1.harness.report import RowRecord
 from faults.tier1.harness.verdicts import attempt_recorded_by_kind
+from faults.tier2.app import instance as tier2_instance
 from faults.tier2.harness.held_ends import (
     HeldEndsSample,
     HeldEndsScrapeFailed,
@@ -116,7 +107,7 @@ from faults.tier2.harness.verdicts import (
     L26FrozenStmtOutcomeKind,
     L26HeldEndsDuringPause,
     L26HeldEndsGatesNotWritten,
-    classify_l26_send_error,
+    classify_l26_send_outcome,
     decide_l26_frozen_primary_verdict,
     derive_l26_frozen_primary_bounds,
     derive_l26_held_ends_due_s,
@@ -196,48 +187,18 @@ class _FrozenProbeOutcome:
     cause_class: str | None
 
 
-def _l26_probe_echo_fn(*, label: str) -> Result[str, TaskError]:
-    return Ok(label)
-
-
-def _build_l26_workflow(
+def _build_l26_input(
     *,
     run_id: str,
     wf_label: str,
     step_b_gate: str,
     hold_timeout_s: float,
-) -> WorkflowSpec[str]:
-    node_a = TaskNode(
-        function=fault_l36_wf_step_shared_async,
-        kwargs={
-            'run_id': run_id,
-            'wf_label': wf_label,
-            'step': 'A',
-            'gate_name': '',
-            'sleep_ms': 0,
-            'hold_timeout_s': hold_timeout_s,
-        },
-        node_id='step_a',
-    )
-    node_b = TaskNode(
-        function=fault_l36_wf_step_shared_async,
-        kwargs={
-            'run_id': run_id,
-            'wf_label': wf_label,
-            'step': 'B',
-            'gate_name': step_b_gate,
-            'sleep_ms': 0,
-            'hold_timeout_s': hold_timeout_s,
-        },
-        waits_for=[node_a],
-        node_id='step_b',
-    )
-    return app.workflow(
-        name=f'fault_l26_wf_{wf_label}',
-        nodes=[node_a, node_b],
-        on_error=OnError.FAIL,
-        output=node_b,
-        definition_key=f'fault_l26_wf.{wf_label}.v1',
+) -> tier2_instance.L26PairInput:
+    return tier2_instance.L26PairInput(
+        run_id=run_id,
+        wf_label=wf_label,
+        step_b_gate=step_b_gate,
+        hold_timeout_s=hold_timeout_s,
     )
 
 
@@ -255,7 +216,7 @@ def _wait_standby_flushed_to_primary(
     return False
 
 
-async def _read_task_detail_retry(target_app: Horsies, task_id: UUID) -> TaskDetail | None:
+async def _read_task_detail_retry(target_app: horsies.AsyncHorsies, task_id: Any) -> TaskDetail | None:
     deadline = time.monotonic() + READ_RETRY_TIMEOUT_S
     last_err: BaseException | None = None
     while True:
@@ -268,7 +229,7 @@ async def _read_task_detail_retry(target_app: Horsies, task_id: UUID) -> TaskDet
             await asyncio.sleep(READ_RETRY_SLEEP_S)
 
 
-async def _read_wf_detail_retry(target_app: Horsies, workflow_id: UUID) -> WorkflowRunDetail | None:
+async def _read_wf_detail_retry(target_app: horsies.AsyncHorsies, workflow_id: Any) -> WorkflowRunDetail | None:
     deadline = time.monotonic() + READ_RETRY_TIMEOUT_S
     last_err: BaseException | None = None
     while True:
@@ -281,50 +242,9 @@ async def _read_wf_detail_retry(target_app: Horsies, workflow_id: UUID) -> Workf
             await asyncio.sleep(READ_RETRY_SLEEP_S)
 
 
-async def _read_workflow_node_detail_retry(
-    target_app: Horsies,
-    workflow_id: str,
-    node_index: int,
-) -> WorkflowNodeDetail | None:
-    """Read per-node detail and attempt history through ``horsies.monitoring.get_workflow_node``."""
-    deadline = time.monotonic() + READ_RETRY_TIMEOUT_S
-    last_err: BaseException | None = None
-    while True:
-        try:
-            result = await get_workflow_node(target_app, workflow_id, node_index)
-            match result:
-                case Ok(ok_value=detail):
-                    return detail
-                case Err(err_value=MonitoringQueryDatabaseOperationFailed() as err):
-                    raise MonitoringReadError(
-                        MonitoringReadErrorKind.DATABASE_OPERATION_FAILED,
-                        f'get_workflow_node({workflow_id}, {node_index}) database failure: {err.message}',
-                    )
-                case Err(err_value=MonitoringQueryHistoryContractViolation() as err):
-                    raise MonitoringReadError(
-                        MonitoringReadErrorKind.HISTORY_CONTRACT_VIOLATION,
-                        f'get_workflow_node({workflow_id}, {node_index}) history contract violation: '
-                        f'{err.message}',
-                    )
-                case _ as unreachable:
-                    assert_never(unreachable)
-        except MonitoringReadError as exc:
-            if exc.kind is MonitoringReadErrorKind.HISTORY_CONTRACT_VIOLATION:
-                raise
-            last_err = exc
-            if time.monotonic() >= deadline:
-                raise last_err
-            await asyncio.sleep(READ_RETRY_SLEEP_S)
-        except (OSError, TimeoutError) as exc:
-            last_err = exc
-            if time.monotonic() >= deadline:
-                raise last_err
-            await asyncio.sleep(READ_RETRY_SLEEP_S)
-
-
 @dataclass(frozen=True, slots=True)
 class InflightWorkflowOutcomeSummary:
-    """Summary extracted from ``WorkflowHandle.get_async``, ``WorkflowRunDetail``, and ``WorkflowNodeDetail``."""
+    """Summary extracted from ``WorkflowHandle.get_async``, ``WorkflowRunDetail``, and node task attempts."""
 
     completed: bool
     completed_nodes: int
@@ -333,11 +253,11 @@ class InflightWorkflowOutcomeSummary:
 
 
 async def summarize_inflight_workflow_outcome(
-    wf_read: ReadResult[Any, TaskError[Any]],
+    wf_read: ReadResult[Any, TaskError],
     wf_detail: WorkflowRunDetail,
     *,
     expected_output: str,
-    read_node_detail: Callable[[str, int], Awaitable[WorkflowNodeDetail | None]],
+    read_node_task: Callable[[str], Awaitable[TaskDetail | None]],
 ) -> InflightWorkflowOutcomeSummary:
     """Extract L26's in-flight workflow checks from public ``horsies`` workflow models."""
     completed = wf_detail.run.status == 'COMPLETED'
@@ -346,13 +266,15 @@ async def summarize_inflight_workflow_outcome(
     )
     duplicate_node_runs = 0
     for node in wf_detail.nodes:
-        node_detail = await read_node_detail(wf_detail.run.workflow_id, node.node_index)
-        if node_detail is None or len(node_detail.attempts) != 1:
+        if node.run_id is None:
+            duplicate_node_runs += 1
+            continue
+        node_task = await read_node_task(node.run_id)
+        if node_task is None or len(node_task.attempts) != 1:
             duplicate_node_runs += 1
     output_exact = (
-        isinstance(wf_read, Ok)
-        and isinstance(wf_read.ok_value, Succeeded)
-        and wf_read.ok_value.value == expected_output
+        isinstance(wf_read, horsies.Completed)
+        and wf_read.value == expected_output
     )
     return InflightWorkflowOutcomeSummary(
         completed=completed,
@@ -396,17 +318,16 @@ async def test_l26_frozen_old_primary_failover(tier2_env: Tier2FaultEnv) -> None
         timeout_s=METRICS_SCRAPE_TIMEOUT_S,
     )
 
-    probe_app: Horsies | None = None
-    probe_echo: Any = None
+    probe_app: horsies.AsyncHorsies | None = None
     worker_id = ''
     reaper_id = ''
     worker_restart_base = 0
     reaper_restart_base = 0
-    pre_completed_handle: TaskHandle[Any, Any] | None = None
-    pre_keyed_handle: TaskHandle[Any, Any] | None = None
-    pre_wf_handle: WorkflowHandle[str] | None = None
-    held_handles: dict[str, TaskHandle[Any, Any]] = {}
-    inflight_wf_handle: WorkflowHandle[str] | None = None
+    pre_completed_handle: TaskHandle | None = None
+    pre_keyed_handle: TaskHandle | None = None
+    pre_wf_handle: WorkflowHandle | None = None
+    held_handles: dict[str, TaskHandle] = {}
+    inflight_wf_handle: WorkflowHandle | None = None
 
     setup_error: str | None = None
     post_fault_error: str | None = None
@@ -513,7 +434,7 @@ async def test_l26_frozen_old_primary_failover(tier2_env: Tier2FaultEnv) -> None
             pre_reaper_generation = r_row.generation
 
             # 3. Complete pre-failover durable commits: plain task, keyed task, and 2-node workflow.
-            sent_plain = await fault_echo.send_async(label=f'l26_plain_{run_id[-6:]}')
+            sent_plain = await send_task(fault_echo, label=f'l26_plain_{run_id[-6:]}')
             if not is_ok(sent_plain):
                 raise _PreFaultSetupError(f'pre-failover plain send failed: {sent_plain}')
             pre_completed_handle = sent_plain.ok_value
@@ -525,12 +446,14 @@ async def test_l26_frozen_old_primary_failover(tier2_env: Tier2FaultEnv) -> None
             )
             pre_completed_task_ok = plain_detail.task_row.status == 'COMPLETED'
 
-            sent_keyed = await fault_echo.with_options(idempotency_key=pre_keyed_key).send_async(
-                label=pre_keyed_label,
+            sent_keyed = await app.send_keyed(
+                fault_echo,
+                {'label': pre_keyed_label},
+                key=horsies.Once(pre_keyed_key, keep=timedelta(hours=1)),
             )
-            if not is_ok(sent_keyed):
+            if not isinstance(sent_keyed, horsies.Sent):
                 raise _PreFaultSetupError(f'pre-failover keyed send failed: {sent_keyed}')
-            pre_keyed_handle = sent_keyed.ok_value
+            pre_keyed_handle = TaskHandle(sent_keyed.run)
             expected_task_ids.append(str(pre_keyed_handle.task_id))
             _, keyed_detail = await wait_task_handle_detail(
                 app,
@@ -540,19 +463,21 @@ async def test_l26_frozen_old_primary_failover(tier2_env: Tier2FaultEnv) -> None
             pre_keyed_send_ok = keyed_detail.task_row.status == 'COMPLETED'
 
             pre_wf_label = f'l26_prewf_{run_id[-6:]}'
-            pre_wf_spec = _build_l26_workflow(
-                run_id=run_id,
-                wf_label=pre_wf_label,
-                step_b_gate='',
-                hold_timeout_s=hold_timeout_s,
+            started_pre_wf = await tier2_instance.app.start(
+                tier2_instance.fault_l26_pair,
+                _build_l26_input(
+                    run_id=run_id,
+                    wf_label=pre_wf_label,
+                    step_b_gate='',
+                    hold_timeout_s=hold_timeout_s,
+                ),
             )
-            started_pre_wf = await pre_wf_spec.start_async()
-            if not is_ok(started_pre_wf):
+            if not isinstance(started_pre_wf, horsies.Started):
                 raise _PreFaultSetupError(f'pre-failover workflow start failed: {started_pre_wf}')
-            pre_wf_handle = started_pre_wf.ok_value
+            pre_wf_handle = WorkflowHandle(started_pre_wf.run)
             expected_workflow_ids.append(str(pre_wf_handle.workflow_id))
             _, pre_wf_detail = await wait_workflow_handle_detail(
-                app,
+                tier2_instance.app,
                 pre_wf_handle,
                 timeout_s=PRE_FAILOVER_WF_TIMEOUT_S,
             )
@@ -560,7 +485,8 @@ async def test_l26_frozen_old_primary_failover(tier2_env: Tier2FaultEnv) -> None
 
             # 4. Stage 2 gated SHARED_ASYNC held-end tasks + 1 gated 2-node workflow (step_b gated).
             for lbl in held_labels:
-                sent_h = await fault_l36_wf_step_shared_async.send_async(
+                sent_h = await send_task(
+                    fault_l36_wf_step_shared_async,
                     run_id=run_id,
                     wf_label=lbl,
                     step='H',
@@ -581,16 +507,18 @@ async def test_l26_frozen_old_primary_failover(tier2_env: Tier2FaultEnv) -> None
                 )
             held_tasks_started_before_fault = True
 
-            inflight_spec = _build_l26_workflow(
-                run_id=run_id,
-                wf_label=inflight_wf_label,
-                step_b_gate=inflight_wf_gate,
-                hold_timeout_s=hold_timeout_s,
+            started_inf = await tier2_instance.app.start(
+                tier2_instance.fault_l26_pair,
+                _build_l26_input(
+                    run_id=run_id,
+                    wf_label=inflight_wf_label,
+                    step_b_gate=inflight_wf_gate,
+                    hold_timeout_s=hold_timeout_s,
+                ),
             )
-            started_inf = await inflight_spec.start_async()
-            if not is_ok(started_inf):
+            if not isinstance(started_inf, horsies.Started):
                 raise _PreFaultSetupError(f'L26 inflight workflow start failed: {started_inf}')
-            inflight_wf_handle = started_inf.ok_value
+            inflight_wf_handle = WorkflowHandle(started_inf.run)
             expected_workflow_ids.append(str(inflight_wf_handle.workflow_id))
             await tier2_env.wait_marker_async(
                 run_id,
@@ -599,30 +527,25 @@ async def test_l26_frozen_old_primary_failover(tier2_env: Tier2FaultEnv) -> None
             )
             inflight_wf_started_before_fault = True
 
-            # 5. Build and warm a single-connection (pool_size=1, max_overflow=0,
-            #    pool_pre_ping=False) producer handle over producer-pg so it holds one
-            #    established TCP socket with cached prepared enqueue_task before pause,
-            #    and so Probe 2 cleanly separates connection discard from reuse without
-            #    idle-ping interference.
-            probe_cfg = build_app_config(
-                db_url=tier2_env.producer_proxy_db_url,
-                session_db_url=tier2_env.producer_proxy_db_url,
-                pool_pre_ping=False,
-                pool_size=1,
-                max_overflow=0,
-                pool_timeout_seconds=bounds.probe_pool_timeout_s,
+            # 5. Build and warm a single-connection (pool_size=1) producer handle over producer-pg
+            #    so it holds one established TCP socket before pause, and so Probe 2 cleanly
+            #    separates connection discard from reuse.
+            created_probe = horsies.AsyncHorsies.create(
+                tier1_instance.definitions,
+                database=horsies.Database(
+                    url=tier2_env.producer_proxy_db_url,
+                    pool_size=1,
+                    acquire_timeout=timedelta(seconds=bounds.probe_pool_timeout_s),
+                ),
+                give_up_after=timedelta(0),
             )
-            probe_app = Horsies(probe_cfg)
-            probe_echo = probe_app.task(name='fault_echo')(_l26_probe_echo_fn)
-            probe_schema = await probe_app.install_schema_async()
-            if not is_ok(probe_schema):
-                raise _PreFaultSetupError(f'probe_app install_schema_async failed: {probe_schema}')
-            # Send and complete one warmup task on the single pooled connection to establish
-            # the TCP socket and cache the prepared enqueue_task statement before pause.
-            warmup_send = await probe_echo.send_async(label=f'l26_warmup_{run_id[-6:]}')
-            if not is_ok(warmup_send):
+            if not isinstance(created_probe, horsies.Ok):
+                raise _PreFaultSetupError(f'probe_app create refused: {created_probe.error}')
+            probe_app = created_probe.value
+            warmup_send = await probe_app.send(fault_echo, {'label': f'l26_warmup_{run_id[-6:]}'})
+            if not isinstance(warmup_send, horsies.Sent):
                 raise _PreFaultSetupError(f'probe_app warmup send failed: {warmup_send}')
-            warmup_handle = warmup_send.ok_value
+            warmup_handle = TaskHandle(warmup_send.run)
             expected_task_ids.append(str(warmup_handle.task_id))
             _, warmup_detail = await wait_task_handle_detail(
                 app,
@@ -650,7 +573,7 @@ async def test_l26_frozen_old_primary_failover(tier2_env: Tier2FaultEnv) -> None
                 f'probe_timeout={bounds.probe_pool_timeout_s}s)',
             )
             try:
-                assert probe_app is not None and probe_echo is not None
+                assert probe_app is not None
                 assert pre_completed_handle is not None and pre_keyed_handle is not None
                 assert pre_wf_handle is not None and inflight_wf_handle is not None
 
@@ -673,13 +596,12 @@ async def test_l26_frozen_old_primary_failover(tier2_env: Tier2FaultEnv) -> None
 
                 # Launch Probe 1 (statement on warm frozen socket -> deadline + E) followed
                 # immediately by Probe 2 (pre-repoint discard proof on the exact same handle
-                # with pool_pre_ping=False -> reconnect times out near P) while producer-pg
-                # STILL points at paused pg-primary.
+                # -> reconnect times out near P) while producer-pg STILL points at paused pg-primary.
                 probe_safety_s = bounds.stmt_max_elapsed_s + PROBE_SAFETY_EXTRA_S
 
                 async def _run_single_probe(label: str) -> _FrozenProbeOutcome:
                     t0 = time.monotonic()
-                    send_task = asyncio.create_task(probe_echo.send_async(label=label))
+                    send_task = asyncio.create_task(probe_app.send(fault_echo, {'label': label}))
                     try:
                         res = await asyncio.wait_for(send_task, timeout=probe_safety_s)
                     except TimeoutError:
@@ -694,38 +616,25 @@ async def test_l26_frozen_old_primary_failover(tier2_env: Tier2FaultEnv) -> None
                             cause_class='TimeoutError',
                         )
                     elapsed = round(time.monotonic() - t0, 3)
-                    match res:
-                        case Ok(ok_value=handle):
-                            expected_task_ids.append(str(handle.task_id))
-                            return _FrozenProbeOutcome(
-                                elapsed_s=elapsed,
-                                timed_out=False,
-                                succeeded=True,
-                                failed_retryable=False,
-                                outcome_kind=None,
-                                cause_class=None,
-                            )
-                        case Err(err_value=send_err):
-                            if isinstance(send_err, TaskSendEnqueueFailed):
-                                cls = classify_l26_send_error(
-                                    is_enqueue_failed=True,
-                                    retryable=send_err.retryable,
-                                    cause=send_err.cause,
-                                )
-                            else:
-                                cls = classify_l26_send_error(
-                                    is_enqueue_failed=False,
-                                    retryable=False,
-                                    cause=send_err,
-                                )
-                            return _FrozenProbeOutcome(
-                                elapsed_s=elapsed,
-                                timed_out=False,
-                                succeeded=False,
-                                failed_retryable=cls.retryable,
-                                outcome_kind=cls.kind,
-                                cause_class=cls.cause_class,
-                            )
+                    if isinstance(res, horsies.Sent):
+                        expected_task_ids.append(db_uuid_of(res.run))
+                        return _FrozenProbeOutcome(
+                            elapsed_s=elapsed,
+                            timed_out=False,
+                            succeeded=True,
+                            failed_retryable=False,
+                            outcome_kind=None,
+                            cause_class=None,
+                        )
+                    cls = classify_l26_send_outcome(res)
+                    return _FrozenProbeOutcome(
+                        elapsed_s=elapsed,
+                        timed_out=False,
+                        succeeded=False,
+                        failed_retryable=cls.retryable,
+                        outcome_kind=cls.kind,
+                        cause_class=cls.cause_class,
+                    )
 
                 async def _run_frozen_probes() -> tuple[_FrozenProbeOutcome, _FrozenProbeOutcome | None]:
                     first = await _run_single_probe(f'l26_frozen_{run_id[-6:]}')
@@ -771,8 +680,6 @@ async def test_l26_frozen_old_primary_failover(tier2_env: Tier2FaultEnv) -> None
                         case HeldEndsScrapeFailed():
                             held_end_scrape_failures += 1
                             last_held_end_scrape_failure = describe_scrape_failure(held_read)
-                        case _ as unreachable:
-                            assert_never(unreachable)
                     rem = repoint_worker_at - time.monotonic()
                     if rem <= ZERO_SECONDS_S:
                         break
@@ -835,10 +742,10 @@ async def test_l26_frozen_old_primary_failover(tier2_env: Tier2FaultEnv) -> None
                 post_worker_generation = w_post.generation
                 post_reaper_generation = r_post.generation
 
-                post_send = await probe_echo.send_async(label=post_repoint_label)
-                if is_ok(post_send):
+                post_send = await probe_app.send(fault_echo, {'label': post_repoint_label})
+                if isinstance(post_send, horsies.Sent):
                     post_repoint_same_handle_send_ok = True
-                    post_handle = post_send.ok_value
+                    post_handle = TaskHandle(post_send.run)
                     expected_task_ids.append(str(post_handle.task_id))
                     post_read, post_detail = await wait_task_handle_detail(
                         app,
@@ -847,28 +754,29 @@ async def test_l26_frozen_old_primary_failover(tier2_env: Tier2FaultEnv) -> None
                     )
                     post_repoint_task_completed = post_detail.task_row.status == 'COMPLETED'
                     post_repoint_task_exact = (
-                        isinstance(post_read, Ok)
-                        and isinstance(post_read.ok_value, Succeeded)
-                        and post_read.ok_value.value == post_repoint_label
+                        isinstance(post_read, horsies.Completed)
+                        and post_read.value == post_repoint_label
                     )
 
                 # Verify pre-failover durable commits survived on promoted standby.
-                p_plain = await _read_task_detail_retry(app, pre_completed_handle.task_id)
+                p_plain = await _read_task_detail_retry(app, pre_completed_handle.ref)
                 pre_completed_task_preserved = p_plain is not None and p_plain.task_row.status == 'COMPLETED'
 
-                p_keyed = await _read_task_detail_retry(app, pre_keyed_handle.task_id)
-                replay_keyed = await fault_echo.with_options(idempotency_key=pre_keyed_key).send_async(
-                    label=pre_keyed_label,
+                p_keyed = await _read_task_detail_retry(app, pre_keyed_handle.ref)
+                replay_keyed = await app.send_keyed(
+                    fault_echo,
+                    {'label': pre_keyed_label},
+                    key=horsies.Once(pre_keyed_key, keep=timedelta(hours=1)),
                 )
                 pre_keyed_send_preserved = (
                     p_keyed is not None
                     and p_keyed.task_row.status == 'COMPLETED'
-                    and is_ok(replay_keyed)
-                    and str(replay_keyed.ok_value.task_id) == str(pre_keyed_handle.task_id)
+                    and isinstance(replay_keyed, horsies.Sent)
+                    and db_uuid_of(replay_keyed.run) == str(pre_keyed_handle.task_id)
                 )
                 tier2_env.register_keyed_send(pre_keyed_key, [str(pre_keyed_handle.task_id)])
 
-                p_wf = await _read_wf_detail_retry(app, pre_wf_handle.workflow_id)
+                p_wf = await _read_wf_detail_retry(tier2_instance.app, pre_wf_handle.ref)
                 pre_completed_workflow_preserved = (
                     p_wf is not None
                     and p_wf.run.status == 'COMPLETED'
@@ -889,9 +797,8 @@ async def test_l26_frozen_old_primary_failover(tier2_env: Tier2FaultEnv) -> None
                     if h_detail.task_row.status == 'COMPLETED':
                         held_tasks_completed_count += 1
                     if (
-                        isinstance(h_read, Ok)
-                        and isinstance(h_read.ok_value, Succeeded)
-                        and h_read.ok_value.value == f'{lbl}:H'
+                        isinstance(h_read, horsies.Completed)
+                        and h_read.value == f'{lbl}:H'
                     ):
                         held_tasks_exact_result_count += 1
                     if len(h_detail.attempts) == 1:
@@ -900,7 +807,7 @@ async def test_l26_frozen_old_primary_failover(tier2_env: Tier2FaultEnv) -> None
                         held_tasks_worker_recorded_count += 1
 
                 wf_read, wf_detail = await wait_workflow_handle_detail(
-                    app,
+                    tier2_instance.app,
                     inflight_wf_handle,
                     timeout_s=terminal_wait_s,
                 )
@@ -908,10 +815,9 @@ async def test_l26_frozen_old_primary_failover(tier2_env: Tier2FaultEnv) -> None
                     wf_read,
                     wf_detail,
                     expected_output=f'{inflight_wf_label}:B',
-                    read_node_detail=lambda wid, idx: _read_workflow_node_detail_retry(
+                    read_node_task=lambda rid: _read_task_detail_retry(
                         app,
-                        wid,
-                        idx,
+                        UUID(rid),
                     ),
                 )
                 inflight_wf_completed = wf_summary.completed
@@ -941,7 +847,7 @@ async def test_l26_frozen_old_primary_failover(tier2_env: Tier2FaultEnv) -> None
                 cleanup_errors.append(f'L26 gate {gate}: {type(exc).__name__}: {exc}')
         if probe_app is not None:
             try:
-                await probe_app.get_broker().close_async()
+                await probe_app.close()
             except CLEANUP_OPERATIONAL_ERRORS as exc:
                 cleanup_errors.append(f'L26 close probe_app: {type(exc).__name__}: {exc}')
         for svc in ('worker', 'reaper'):

@@ -36,9 +36,9 @@ from faults.tier1.harness.public_api import (
     read_task_detail,
 )
 
-FINALIZE_RETRIES_METRIC: Final = 'horsies_finalize_retries_total'
-FINALIZE_PHASE1_STAGE: Final = 'phase1_persist'
-FINALIZE_SPAN_ENDED_METRIC: Final = 'horsies_finalize_span_ended_total'
+FINALIZE_RETRIES_METRIC: Final = 'horsies_end_path_retries_total'
+FINALIZE_RESEND_CAUSE: Final = 'send_failed'
+FINALIZE_SPAN_ENDED_METRIC: Final = 'horsies_end_path_span_ended_total'
 
 DEFAULT_READ_RETRY_TIMEOUT_S: Final = 15.0
 DEFAULT_READ_RETRY_SLEEP_S: Final = 0.25
@@ -315,7 +315,7 @@ def parse_finalize_counters_text(text: str) -> FinalizeCountersRead:
                 parse_prometheus_counter_sum(
                     text,
                     FINALIZE_RETRIES_METRIC,
-                    labels={'stage': FINALIZE_PHASE1_STAGE},
+                    labels={'cause': FINALIZE_RESEND_CAUSE},
                 ),
             ),
         )
@@ -439,6 +439,12 @@ def classify_producer_send_result(
                 kind=ProducerSendOutcomeKind.NON_RETRYABLE_ENQUEUE_FAILED,
                 error_type=type(reason).__name__,
                 cause_class=str(reason.code),
+            )
+        case horsies.MaybeSent(reason=horsies.LostReply() as reason):
+            return ProducerSendClassification(
+                kind=ProducerSendOutcomeKind.RETRYABLE_ENQUEUE_FAILED,
+                error_type=type(reason).__name__,
+                cause_class=str(reason.retry),
             )
         case horsies.NotSent(reason=reason):
             return ProducerSendClassification(

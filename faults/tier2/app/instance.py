@@ -8,9 +8,12 @@ the in-process scheduler.
 
 from __future__ import annotations
 
+import json
 import os
 import time
+from dataclasses import dataclass
 from datetime import timedelta
+from pathlib import Path
 from typing import Any, Final
 from zoneinfo import ZoneInfo
 
@@ -18,6 +21,7 @@ import horsies
 
 from faults.tier1.app import instance as tier1_instance
 from faults.tier1.app.config import build_app_config
+from faults.tier1.harness.public_api import db_uuid_of
 from faults.tier2.harness.faketime import L19_SCHEDULE_INTERVAL_S
 
 L19_SCHEDULE_LATEST_NAME: Final = 'l19_clock_latest'
@@ -112,12 +116,129 @@ def l8_hold_echo(attempt: horsies.Attempt, payload: dict[str, Any]) -> horsies.T
     return horsies.Ok(str(payload['label']))
 
 
+@dataclass(frozen=True, slots=True)
+class L26PairInput:
+    """Input of the two-node L26 workflow (step_a -> step_b)."""
+
+    run_id: str
+    wf_label: str
+    step_b_gate: str
+    hold_timeout_s: float = 120.0
+
+
+_L26_CHECK_INPUT = L26PairInput(run_id='check', wf_label='check', step_b_gate='')
+
+
+@horsies.graph(
+    'fault_l26_pair',
+    version=1,
+    execution=horsies.Execution.SHARED,
+    deadline=timedelta(minutes=15),
+    check_inputs=(_L26_CHECK_INPUT,),
+)
+def fault_l26_pair(g: horsies.GraphBuilder, value: L26PairInput) -> horsies.GraphEnd[str]:
+    node_a = g.task(
+        'step_a',
+        tier1_instance.fault_l36_wf_step_shared_async,
+        {
+            'run_id': value.run_id,
+            'wf_label': value.wf_label,
+            'step': 'A',
+            'gate_name': '',
+            'sleep_ms': 0,
+            'hold_timeout_s': value.hold_timeout_s,
+        },
+    )
+    node_b = g.task(
+        'step_b',
+        tier1_instance.fault_l36_wf_step_shared_async,
+        {
+            'run_id': value.run_id,
+            'wf_label': value.wf_label,
+            'step': 'B',
+            'gate_name': value.step_b_gate,
+            'sleep_ms': 0,
+            'hold_timeout_s': value.hold_timeout_s,
+        },
+        waits_for=horsies.AllOf(node_a),
+    )
+    return g.end(output=node_b, completes_when=horsies.AllOf(node_b))
+
+
+@dataclass(frozen=True, slots=True)
+class L24DiamondInput:
+    """Input of the four-node isolated L24/L25 diamond workflow."""
+
+    run_id: str
+    wf_label: str
+    step_a_gate: str
+    hold_timeout_s: float = 120.0
+
+
+_L24_CHECK_INPUT = L24DiamondInput(run_id='check', wf_label='check', step_a_gate='')
+
+
+@horsies.graph(
+    'fault_l24_diamond',
+    version=1,
+    execution=horsies.Execution.SHARED,
+    deadline=timedelta(minutes=15),
+    check_inputs=(_L24_CHECK_INPUT,),
+)
+def fault_l24_diamond(g: horsies.GraphBuilder, value: L24DiamondInput) -> horsies.GraphEnd[str]:
+    node_a = g.task(
+        'step_a',
+        tier1_instance.fault_l36_wf_step_isolated,
+        {
+            'run_id': value.run_id,
+            'wf_label': value.wf_label,
+            'step': 'A',
+            'gate_name': value.step_a_gate,
+            'sleep_ms': 0,
+            'hold_timeout_s': value.hold_timeout_s,
+        },
+    )
+    node_b = g.task(
+        'step_b',
+        tier1_instance.fault_l36_wf_step_isolated,
+        {
+            'run_id': value.run_id,
+            'wf_label': value.wf_label,
+            'step': 'B',
+            'gate_name': '',
+            'sleep_ms': 0,
+            'hold_timeout_s': value.hold_timeout_s,
+        },
+        waits_for=horsies.AllOf(node_a),
+    )
+    node_c = g.task(
+        'step_c',
+        tier1_instance.fault_l36_wf_step_isolated,
+        {
+            'run_id': value.run_id,
+            'wf_label': value.wf_label,
+            'step': 'C',
+            'gate_name': '',
+            'sleep_ms': 0,
+            'hold_timeout_s': value.hold_timeout_s,
+        },
+        waits_for=horsies.AllOf(node_a),
+    )
+    node_d = g.task(
+        'step_d',
+        tier1_instance.fault_l36_wf_join,
+        {'wf_label': value.wf_label, 'left': node_b.outcome(), 'right': node_c.outcome()},
+        waits_for=horsies.AllOf(node_b, node_c),
+    )
+    return g.end(output=node_d, completes_when=horsies.AllOf(node_d))
+
+
 def build_definitions() -> horsies.Definitions:
-    """Tier 1 fault definitions with the L19 schedules added."""
+    """Tier 1 fault definitions with the L19 schedules and L24/L26 graphs added."""
     base = tier1_instance.definitions
     return horsies.Definitions(
         tasks=(*base._tasks, l46_marker, l8_retryable_echo, l8_hold_echo),  # pyright: ignore[reportPrivateUsage]
-        workflows=base._workflows,  # pyright: ignore[reportPrivateUsage]
+        workflows=(*base._workflows, fault_l26_pair, fault_l24_diamond),  # pyright: ignore[reportPrivateUsage]
         schedules=build_l19_schedules(),
         default_retention=base._default_retention,  # pyright: ignore[reportPrivateUsage]
     )
@@ -146,7 +267,26 @@ def _create(
     return created.value
 
 
+def _attach_attempt_completed_notice(target: horsies.AsyncHorsies) -> horsies.AsyncHorsies:
+    """Persist committed ``TaskRunEndedEvent`` notices to ``attempt_completed.jsonl`` for Tier 2 rows."""
+
+    def _on_notice(event: horsies.FeedEvent) -> None:
+        if not isinstance(event, horsies.TaskRunEndedEvent):
+            return
+        shared = Path(os.environ.get('FAULT_SHARED_DIR', '/fault-shared'))
+        events_dir = shared / tier1_instance.EVENTS_DIR_NAME
+        events_dir.mkdir(parents=True, exist_ok=True)
+        path = events_dir / tier1_instance.ATTEMPT_COMPLETED_EVENTS_FILE
+        line = json.dumps({'task_id': db_uuid_of(event.run), 'end': event.end.value}, sort_keys=True) + '\n'
+        with path.open('a', encoding='utf-8') as fh:
+            fh.write(line)
+            fh.flush()
+
+    target.ops.on_notice(_on_notice)
+    return target
+
+
 app = _create()
-worker_app = _create(worker=build_app_config().worker)
-reaper_app = _create(worker=build_app_config().reaper)
+worker_app = _attach_attempt_completed_notice(_create(worker=build_app_config().worker))
+reaper_app = _attach_attempt_completed_notice(_create(worker=build_app_config().reaper))
 scheduler_app = _create(worker=build_app_config().worker, with_scheduler=True)

@@ -2034,6 +2034,65 @@ def classify_l28_send_error(
     )
 
 
+def classify_l28_send_outcome(outcome: object) -> L28SendErrorClassification:
+    """Classify a 0.9.0 ``send()`` outcome without parsing English error text. Pure."""
+    from horsies import LostReply, MaybeSent, NotSent, RetryCondition, TransientError
+
+    if isinstance(outcome, NotSent):
+        reason = outcome.reason
+        if isinstance(reason, TransientError):
+            retryable = reason.retry is RetryCondition.LATER
+            code_name = reason.code.name
+            if code_name == 'DATABASE_STATEMENT_TIMED_OUT':
+                return L28SendErrorClassification(
+                    kind=L28SendErrorKind.SERVER_57014,
+                    retryable=retryable,
+                    cause_class=type(reason).__name__,
+                    cause_sqlstate=L28_PG_QUERY_CANCELED_SQLSTATE,
+                )
+            if code_name in (
+                'DATABASE_CONNECTION_LOST',
+                'DATABASE_CONNECTION_CLOSED',
+                'DATABASE_CONNECTION_DISCARDED',
+                'DATABASE_STATEMENT_COMPLETION_UNKNOWN',
+            ):
+                return L28SendErrorClassification(
+                    kind=L28SendErrorKind.CONNECTION_ERROR,
+                    retryable=retryable,
+                    cause_class=f'{type(reason).__name__}({code_name})',
+                )
+            return L28SendErrorClassification(
+                kind=L28SendErrorKind.OTHER_SERVER_ERROR,
+                retryable=retryable,
+                cause_class=f'{type(reason).__name__}({code_name})',
+            )
+        return L28SendErrorClassification(
+            kind=L28SendErrorKind.OTHER_SEND_ERROR,
+            retryable=False,
+            cause_class=type(reason).__name__,
+        )
+
+    if isinstance(outcome, MaybeSent):
+        reason = outcome.reason
+        if isinstance(reason, LostReply):
+            return L28SendErrorClassification(
+                kind=L28SendErrorKind.CONNECTION_ERROR,
+                retryable=True,
+                cause_class=f'{type(reason).__name__}({reason.retry.name})',
+            )
+        return L28SendErrorClassification(
+            kind=L28SendErrorKind.OTHER_ENQUEUE_ERROR,
+            retryable=False,
+            cause_class=type(reason).__name__,
+        )
+
+    return L28SendErrorClassification(
+        kind=L28SendErrorKind.NOT_AN_ERROR,
+        retryable=False,
+        cause_class=type(outcome).__name__,
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class L28CancelBounds:
     """Profile-derived timing bounds for L28 peered (57014) vs unpeered (OutcomeUnknown) cancel."""
@@ -3686,6 +3745,68 @@ def classify_l26_send_error(
         kind=L26FrozenStmtOutcomeKind.OTHER_ENQUEUE_ERROR,
         retryable=retryable,
         cause_class=cause_class,
+    )
+
+
+def classify_l26_send_outcome(outcome: object) -> L26SendErrorClassification:
+    """Classify a 0.9.0 ``send()`` outcome for L26 without parsing error text. Pure."""
+    from horsies import LostReply, MaybeSent, NotSent, RetryCondition, TransientError
+
+    if isinstance(outcome, NotSent):
+        reason = outcome.reason
+        if isinstance(reason, TransientError):
+            retryable = reason.retry is RetryCondition.LATER
+            code_name = reason.code.name
+            if code_name == 'DATABASE_STATEMENT_TIMED_OUT':
+                return L26SendErrorClassification(
+                    kind=L26FrozenStmtOutcomeKind.REFUSED_AFTER_CANCEL,
+                    retryable=retryable,
+                    cause_class=type(reason).__name__,
+                    cause_sqlstate='57014',
+                )
+            if code_name in (
+                'DATABASE_UNREACHABLE',
+                'DATABASE_CONNECTION_LOST',
+                'DATABASE_CONNECTION_CLOSED',
+                'DATABASE_CONNECTION_DISCARDED',
+                'DATABASE_CONNECTION_EXCEPTION',
+                'DATABASE_POOL_WAIT_TIMED_OUT',
+                'DATABASE_STATEMENT_COMPLETION_UNKNOWN',
+            ):
+                return L26SendErrorClassification(
+                    kind=L26FrozenStmtOutcomeKind.OUTCOME_UNKNOWN,
+                    retryable=retryable,
+                    cause_class=f'{type(reason).__name__}({code_name})',
+                )
+            return L26SendErrorClassification(
+                kind=L26FrozenStmtOutcomeKind.OTHER_SERVER_ERROR,
+                retryable=retryable,
+                cause_class=f'{type(reason).__name__}({code_name})',
+            )
+        return L26SendErrorClassification(
+            kind=L26FrozenStmtOutcomeKind.OTHER_SEND_ERROR,
+            retryable=False,
+            cause_class=type(reason).__name__,
+        )
+
+    if isinstance(outcome, MaybeSent):
+        reason = outcome.reason
+        if isinstance(reason, LostReply):
+            return L26SendErrorClassification(
+                kind=L26FrozenStmtOutcomeKind.OUTCOME_UNKNOWN,
+                retryable=True,
+                cause_class=f'{type(reason).__name__}({reason.retry.name})',
+            )
+        return L26SendErrorClassification(
+            kind=L26FrozenStmtOutcomeKind.OTHER_ENQUEUE_ERROR,
+            retryable=False,
+            cause_class=type(reason).__name__,
+        )
+
+    return L26SendErrorClassification(
+        kind=L26FrozenStmtOutcomeKind.OTHER_SEND_ERROR,
+        retryable=False,
+        cause_class=type(outcome).__name__,
     )
 
 
