@@ -200,14 +200,13 @@ NAMES: dict[str, str] = {
 SPLIT_NAMES: dict[str, str] = {
     "change_of.published:NotRead": "ChangeOfPublishedReason",
 }
-# Reason sets of values that no call of the model gives as a failure: the end of a child step as `app.step` reads it
-# (the model's `Found` value of app.step). The reasons and the profile follow the run_child calls.
-# The step read values of a child step carry the codes of profile child_end.
-VALUE_SETS: dict[str, tuple[tuple[str, ...], str]] = {
-    "ChildStepEndReason": (("SystemFailure", "Cancelled", "DeadlinePassed", "NodeSkipped", "ChildStepReleased"),
-                           "child_end"),
-    "GraphChildStepEndReason": (("SystemFailure", "Cancelled", "DeadlinePassed", "EndJoinNotMet", "NodeSkipped",
-                                 "ChildStepReleased"), "child_end"),
+# The Rust name of the reason set of each found value of the model (`found_value` in model/calls-reads.toml): the end
+# of a step as `app.step` reads it, by the kind of the definition. A task step has the set of a node
+# (`work_node.outcome:NotCompleted`).
+FOUND_VALUE_NAMES: dict[str, str] = {
+    "step_task": "NodeEndReason",
+    "step_durable_function": "ChildStepEndReason",
+    "step_graph": "GraphChildStepEndReason",
 }
 
 
@@ -345,9 +344,11 @@ def collect(model: model_module.Model) -> tuple[dict[str, CodeSet], list[ReasonS
         for use in uses:
             if len(use.reasons) > 1:
                 add(f"held.{verb}:{use.name}", use.reasons, {}, NAMES)
-    for name, (reasons, profile) in VALUE_SETS.items():
-        coded = {r: code_set_of(model, r, profile, code_sets) for r in reasons if r in CODED}
-        add(f"value.{name}", reasons, coded, {f"value.{name}": name})
+    for key, value in model.found_values.items():
+        name = FOUND_VALUE_NAMES[key]
+        coded = {r: code_set_of(model, r, profile_of(f"found_value.{key}", r, value.profiles, model), code_sets)
+                 for r in value.reasons if r in CODED}
+        add(f"value.{key}", value.reasons, coded, {f"value.{key}": name})
     for class_name in ("DeployError", "InvalidCall"):
         _ = code_set_of(model, class_name, "apply_refused", code_sets)
     names = [group.name for group in order]

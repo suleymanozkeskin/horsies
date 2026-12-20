@@ -14793,7 +14793,7 @@ impl FromAnyRefusal for ChangeOfReplyReason {
     }
 }
 
-/// The reasons of `work_node.outcome:NotCompleted`.
+/// The reasons of `work_node.outcome:NotCompleted`, `value.step_task`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum NodeEndReason {
     SystemFailure(SystemFailure<NodeEndFailure>),
@@ -15274,10 +15274,11 @@ impl FromAnyRefusal for HeldRerunReason {
     }
 }
 
-/// The reasons of `value.ChildStepEndReason`.
+/// The reasons of `value.step_durable_function`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ChildStepEndReason {
     SystemFailure(SystemFailure<ChildEndFailure>),
+    FailedOutcomeReturned(FailedOutcomeReturned),
     Cancelled(Cancelled<ChildEndCancel>),
     DeadlinePassed(DeadlinePassed<ChildEndDeadline>),
     NodeSkipped(NodeSkipped),
@@ -15286,18 +15287,20 @@ pub enum ChildStepEndReason {
 
 reason_set!(ChildStepEndReason {
     SystemFailure,
+    FailedOutcomeReturned,
     Cancelled,
     DeadlinePassed,
     NodeSkipped,
     ChildStepReleased
 });
 
-end_reason_wire! { ChildStepEndReason { SystemFailure, Cancelled, DeadlinePassed, NodeSkipped, ChildStepReleased } }
+end_reason_wire! { ChildStepEndReason { SystemFailure, FailedOutcomeReturned, Cancelled, DeadlinePassed, NodeSkipped, ChildStepReleased } }
 
-/// The reasons of `value.GraphChildStepEndReason`.
+/// The reasons of `value.step_graph`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum GraphChildStepEndReason {
     SystemFailure(SystemFailure<ChildEndFailure>),
+    FailedOutcomeReturned(FailedOutcomeReturned),
     Cancelled(Cancelled<ChildEndCancel>),
     DeadlinePassed(DeadlinePassed<ChildEndDeadline>),
     EndJoinNotMet(EndJoinNotMet),
@@ -15307,6 +15310,7 @@ pub enum GraphChildStepEndReason {
 
 reason_set!(GraphChildStepEndReason {
     SystemFailure,
+    FailedOutcomeReturned,
     Cancelled,
     DeadlinePassed,
     EndJoinNotMet,
@@ -15314,7 +15318,7 @@ reason_set!(GraphChildStepEndReason {
     ChildStepReleased
 });
 
-end_reason_wire! { GraphChildStepEndReason { SystemFailure, Cancelled, DeadlinePassed, EndJoinNotMet, NodeSkipped, ChildStepReleased } }
+end_reason_wire! { GraphChildStepEndReason { SystemFailure, FailedOutcomeReturned, Cancelled, DeadlinePassed, EndJoinNotMet, NodeSkipped, ChildStepReleased } }
 
 /// The reason set of each failure fact of the model, by name, with the keys of the calls that give it.
 pub(crate) const REASON_SET_USES: &[(&str, &[&str])] = &[
@@ -15676,7 +15680,10 @@ pub(crate) const REASON_SET_USES: &[(&str, &[&str])] = &[
     ),
     ("ChangeOfPublishedReason", &["change_of.published:NotRead"]),
     ("ChangeOfReplyReason", &["change_of.reply:NotRead"]),
-    ("NodeEndReason", &["work_node.outcome:NotCompleted"]),
+    (
+        "NodeEndReason",
+        &["work_node.outcome:NotCompleted", "value.step_task"],
+    ),
     (
         "GraphNodeEndReason",
         &["graph_child_node.outcome:NotCompleted"],
@@ -15719,11 +15726,8 @@ pub(crate) const REASON_SET_USES: &[(&str, &[&str])] = &[
         "HeldRerunReason",
         &["held.rerun:NotRerun", "held.rerun_keyed:NotRerun"],
     ),
-    ("ChildStepEndReason", &["value.ChildStepEndReason"]),
-    (
-        "GraphChildStepEndReason",
-        &["value.GraphChildStepEndReason"],
-    ),
+    ("ChildStepEndReason", &["value.step_durable_function"]),
+    ("GraphChildStepEndReason", &["value.step_graph"]),
 ];
 
 /// Every exact code set, by name, with its codes as reason codes.
