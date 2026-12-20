@@ -31,9 +31,11 @@ Per-cell manifest rows produced by this module:
   latency-``D`` sync commit probes (plain send, keyed send, task end, workflow advance) across a
   long failover past ``exit_upper_bound_s``.
 - ``L25-past-bound`` (``liveness-after-failover/past-bound``): proves worker holding only ended
-  bodies exits ``79`` inside derived ``[exit_lower_bound_s, exit_upper_bound_s]`` and peer
-  reaper recovers via ``OWNER_GONE`` strictly after worker exit ``79`` and strictly after
-  ``pg_promoted_epoch + owner_gone_span`` on the promoted standby's single PostgreSQL clock.
+  bodies self-stops with exit ``5`` inside derived ``[exit_lower_bound_s, exit_upper_bound_s]``
+  (from 0.9.0 ``self_stop_after`` and ``beat_interval``) and peer reaper declares it dead after
+  ``death_span`` and recovers both tasks as ``FAILED`` / ``ATTEMPT_LOST_WITH_WORKER`` strictly
+  after worker exit ``5`` and strictly after ``pg_promoted_epoch + death_span`` on the promoted
+  standby's single PostgreSQL clock.
 """
 
 from __future__ import annotations
@@ -3024,17 +3026,62 @@ async def test_l25_sync_failover_past_regain_bound(tier2_env: Tier2FaultEnv) -> 
 
                     evidence = classify_recovery_evidence(error_code, error_data)
                     evidence_kinds.append(evidence)
-                    if status == 'FAILED' and error_code in ('WORKER_CRASHED', 'ATTEMPT_LOST_WITH_WORKER'):
+                    if status == 'FAILED' and error_code == 'ATTEMPT_LOST_WITH_WORKER':
                         worker_crashed_count += 1
                     if attempts_count == 1:
                         single_attempt_tasks_count += 1
                     if attempts_count == 1 and rec_by == 'recovery':
                         recovery_recorded_tasks_count += 1
 
+                    # In 0.9.0 OwnerDeathTracker declares death via horsies_workers.dead_at after
+                    # death_span with unchanged beat_count and emits ATTEMPT_LOST_WITH_WORKER
+                    # (no liveness_lock_free_since field in TaskError.data and no beat-age path).
+                    dead_at_epoch: float | None = None
+                    if status == 'FAILED' and error_code == 'ATTEMPT_LOST_WITH_WORKER' and worker_id:
+                        try:
+                            with psycopg.connect(
+                                tier2_env.standby_direct_db_url,
+                                autocommit=True,
+                                connect_timeout=5,
+                            ) as dead_conn:
+                                with dead_conn.cursor() as dead_cur:
+                                    dead_cur.execute(
+                                        'SELECT EXTRACT(EPOCH FROM dead_at)::double precision '
+                                        'FROM horsies.horsies_workers WHERE worker_id = %s',
+                                        (worker_db_id_of(worker_id),),
+                                    )
+                                    dead_row = dead_cur.fetchone()
+                                    if dead_row is not None and dead_row[0] is not None:
+                                        dead_at_epoch = float(dead_row[0])
+                        except _STATS_PROBE_ERRORS:
+                            dead_at_epoch = None
+
                     lock_free_epoch: float | None = None
                     lock_free_to_terminal_s: float | None = None
                     promoted_to_terminal_s: float | None = None
-                    if evidence is RecoveryEvidenceKind.OWNER_GONE:
+                    if dead_at_epoch is not None and pg_promoted_epoch is not None:
+                        owner_gone_evidence_count += 1
+                        lock_free_epoch = pg_promoted_epoch
+                        owner_gone_lock_free_epochs_parsed_count += 1
+                        if term_epoch is not None and pg_worker_exit_epoch is not None:
+                            bounds = evaluate_l25_owner_gone_bounds(
+                                lock_free_epoch=lock_free_epoch,
+                                term_epoch=term_epoch,
+                                pg_promoted_epoch=pg_promoted_epoch,
+                                pg_worker_exit_epoch=pg_worker_exit_epoch,
+                                owner_gone_span_s=window.owner_gone_span_s,
+                            )
+                            lock_free_to_terminal_s = round(dead_at_epoch - pg_promoted_epoch, 3)
+                            promoted_to_terminal_s = round(term_epoch - pg_promoted_epoch, 3)
+                            if bounds.lock_free_after_promotion:
+                                owner_gone_lock_free_after_promotion_count += 1
+                            if bounds.eligible_after_exit:
+                                owner_gone_not_eligible_before_exit_count += 1
+                            if bounds.terminal_after_lock_free_span:
+                                owner_gone_terminal_after_span_count += 1
+                            if bounds.terminal_after_promotion_span:
+                                owner_gone_terminal_after_promotion_span_count += 1
+                    elif evidence is RecoveryEvidenceKind.OWNER_GONE:
                         owner_gone_evidence_count += 1
                         lock_free_epoch = parse_owner_gone_lock_free_epoch(error_data)
                         if lock_free_epoch is not None:
@@ -3445,9 +3492,10 @@ async def test_l25_sync_failover_past_regain_bound(tier2_env: Tier2FaultEnv) -> 
             f'{L25_HELD_TASK_COUNT} ISOLATED held ends only'
         ),
         invariant=(
-            'Worker exits 79 within derived [exit_lower, exit_upper]; repointed peer reaper '
-            'recovers both tasks as FAILED/WORKER_CRASHED via OWNER_GONE (1 attempt, recorded by '
-            'recovery) strictly after worker exit 79 and after pg_promoted_epoch + owner_gone_span'
+            'Worker self-stops with exit 5 within derived [exit_lower, exit_upper] (from 0.9.0 '
+            'self_stop_after and beat_interval); repointed peer reaper declares it dead after '
+            'death_span and recovers both tasks as FAILED/ATTEMPT_LOST_WITH_WORKER (1 attempt, '
+            'recorded by recovery) strictly after worker exit 5 and after pg_promoted_epoch + death_span'
         ),
         clients='Python',
         precondition=precondition_label,

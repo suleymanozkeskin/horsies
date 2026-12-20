@@ -67,7 +67,8 @@ L24_STATS_FLUSH_ALLOWANCE_S: Final = 10.5
 # Allowance for standby promotion + reaper reconnect before its unheld-owner probe window begins.
 L24_REAPER_CONNECT_ALLOWANCE_S: Final = 5.0
 
-# Named margins for L25 exit bounds and outage derivation from RB, probe interval, and watch interval.
+# Named margins for L25 exit bounds and outage derivation from 0.9.0 self_stop_after,
+# beat_interval, and watch interval.
 L25_LIVENESS_PROBE_INTERVAL_S: Final = LIVENESS_PROBE_INTERVAL_MS / 1_000.0
 L25_LIVENESS_WATCH_INTERVAL_S: Final = LIVENESS_WATCH_INTERVAL_MS / 1_000.0
 L25_EARLY_EXIT_MARGIN_S: Final = 1.0
@@ -352,15 +353,21 @@ def derive_l24_outage_window(timing: ProfileTiming) -> L24OutageWindow:
 
 
 def derive_l25_outage_window(timing: ProfileTiming) -> L25OutageWindow:
-    """Derive L25 exit bounds and worker partition duration strictly from profile RB. Pure."""
-    regain_bound_s = timing.liveness_regain_bound_s
-    owner_gone_span_s = timing.owner_gone_span_s
+    """Derive L25 exit bounds and worker partition duration from 0.9.0 recovery settings. Pure.
+
+    In 0.9.0 the worker self-stops with exit code 5 at ``self_stop_after`` after its last
+    landed beat (up to one ``beat_interval`` before the partition start), and the peer reaper
+    declares it dead via ``OwnerDeathTracker`` after ``death_span``
+    (``self_stop_after + beat_interval + child_kill_wait + liveness_margin``).
+    """
+    self_stop_after_s = timing.self_stop_after_s
+    owner_gone_span_s = timing.death_span_s
     exit_lower_bound_s = round(
-        max(0.0, regain_bound_s - L25_LIVENESS_PROBE_INTERVAL_S - L25_EARLY_EXIT_MARGIN_S),
+        max(0.0, self_stop_after_s - timing.runner_heartbeat_s - L25_EARLY_EXIT_MARGIN_S),
         2,
     )
     exit_upper_bound_s = round(
-        regain_bound_s
+        self_stop_after_s
         + L25_LIVENESS_WATCH_INTERVAL_S
         + L25_EXIT_POLL_LAG_BOUND_S
         + L25_EXIT_UPPER_MARGIN_S,
@@ -369,7 +376,7 @@ def derive_l25_outage_window(timing: ProfileTiming) -> L25OutageWindow:
     nominal_outage_s = round(exit_upper_bound_s + L25_OUTAGE_PAST_UPPER_BOUND_MARGIN_S, 2)
     exit_wait_cutoff_s = round(max(nominal_outage_s, exit_upper_bound_s + L25_EXIT_WAIT_EXTRA_S), 2)
     return L25OutageWindow(
-        regain_bound_s=regain_bound_s,
+        regain_bound_s=self_stop_after_s,
         owner_gone_span_s=owner_gone_span_s,
         exit_lower_bound_s=exit_lower_bound_s,
         exit_upper_bound_s=exit_upper_bound_s,
