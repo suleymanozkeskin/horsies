@@ -226,6 +226,8 @@ pub(crate) struct RunningTestAttempt {
 /// Configuration builder for [`GraphTestHarness`].
 pub(crate) struct HarnessConfig {
     pub(crate) tasks: Vec<(String, Option<RunLimitBinding>)>,
+    /// The stored task options text of each task that sets none: `{}`.
+    pub(crate) task_options: HashMap<String, Vec<u8>>,
     /// Database step tasks (kind 2: no queue, no mode, no run limit).
     pub(crate) database_step_tasks: Vec<String>,
     pub(crate) workflows: Vec<WorkflowSpecConfig>,
@@ -329,6 +331,7 @@ impl WorkflowSpecConfig {
 impl Default for HarnessConfig {
     fn default() -> Self {
         Self {
+            task_options: HashMap::new(),
             tasks: vec![
                 ("t.echo".to_owned(), None),
                 ("t.a".to_owned(), None),
@@ -376,6 +379,16 @@ impl HarnessConfig {
         self
     }
 
+    /// Sets the stored options text of the task `name`.
+    pub(crate) fn with_task_options(
+        mut self,
+        name: impl Into<String>,
+        options: impl Into<Vec<u8>>,
+    ) -> Self {
+        let _earlier = self.task_options.insert(name.into(), options.into());
+        self
+    }
+
     /// Registers a database step task.
     pub(crate) fn with_database_step_task(mut self, name: impl Into<String>) -> Self {
         self.database_step_tasks.push(name.into());
@@ -412,6 +425,29 @@ impl HarnessConfig {
         }
         self
     }
+}
+
+/// The stored task options of a task that retries the codes `retry_for`
+/// with `max_attempts` total attempts, a fixed 1 s delay and no timeout.
+pub(crate) fn retrying_task_options(max_attempts: u32, retry_for: &[&str]) -> Vec<u8> {
+    let max_retries = max_attempts.saturating_sub(1);
+    let intervals: Vec<u64> = vec![1_000_000; usize::try_from(max_retries).unwrap_or(0)];
+    serde_json::json!({
+        "retry_policy": {
+            "max_retries": max_retries,
+            "intervals_micros": intervals,
+            "backoff_strategy": "fixed",
+            "jitter_percent": 0,
+            "max_delay_micros": null,
+            "retry_for": retry_for,
+        },
+        "good_until": null,
+        "timeout_micros": null,
+        "execution": "SHARED_ASYNC",
+        "cancel_grace_micros": 1_000_000,
+    })
+    .to_string()
+    .into_bytes()
 }
 
 /// Summary returned by [`GraphTestHarness::drive_until_quiescent`].
@@ -474,18 +510,25 @@ fn registration_request(
         }
     }
 
+    let task_options = cfg.task_options;
     let mut tasks: Vec<TaskDeclaration> = cfg
         .tasks
         .into_iter()
-        .map(|(name, run_limit)| TaskDeclaration {
-            name,
-            placement: TaskPlacement::Queued {
-                queue_name: "default".to_owned(),
-                execution_mode: ExecutionMode::SharedAsync,
-                run_limit,
-            },
-            options: TaskOptionsSpec::from_encoded(b"{}".to_vec()),
-            published_value_names: Vec::new(),
+        .map(|(name, run_limit)| {
+            let options = task_options
+                .get(&name)
+                .cloned()
+                .unwrap_or_else(|| b"{}".to_vec());
+            TaskDeclaration {
+                name,
+                placement: TaskPlacement::Queued {
+                    queue_name: "default".to_owned(),
+                    execution_mode: ExecutionMode::SharedAsync,
+                    run_limit,
+                },
+                options: TaskOptionsSpec::from_encoded(options),
+                published_value_names: Vec::new(),
+            }
         })
         .collect();
     tasks.extend(

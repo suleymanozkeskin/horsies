@@ -17,7 +17,7 @@ use super::tests::{definitions, end_outcome, idle, runtime_with, ECHO};
 use super::*;
 use crate::check::{
     DeclaredCodeSchedule, DeclaredNumber, DeclaredQueue, DeclaredQueueCap, DeclaredRetention,
-    DeclaredScheduleTarget,
+    DeclaredScheduleTarget, DeclaredTargetRetention,
 };
 use crate::core::{IntervalSchedule, SchedulePattern};
 use crate::test_support::TestDatabase;
@@ -33,9 +33,9 @@ fn every_minute_schedule() -> DeclaredCodeSchedule {
             task_name: ECHO.to_owned(),
             priority: None,
             deadline_after_micros: None,
-            retention: DeclaredRetention::Days(14.into()),
+            retention: DeclaredTargetRetention::Resolved(DeclaredRetention::Days(14.into())),
         },
-        pattern: SchedulePattern::Interval(IntervalSchedule { every: ONE_MINUTE }),
+        pattern_text: r#"{"kind":"interval","every":"PT1M"}"#.to_owned(),
         time_zone: "UTC".to_owned(),
         catch_up: 1.into(),
         input: SCHEDULE_INPUT.to_vec(),
@@ -142,6 +142,7 @@ async fn a_queue_priority_outside_1_to_100_is_refused_by_create() {
         DeclaredNumber::Whole(i64::from(i16::MAX) + 1),
         DeclaredNumber::Whole(i64::MAX),
         DeclaredNumber::WholeOutside64Bits {
+            sign: crate::check::DeclaredSign::Positive,
             text: "18446744073709551616".to_owned(),
         },
         DeclaredNumber::NotWhole {

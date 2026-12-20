@@ -1030,7 +1030,10 @@ fn config_refuses_duplicate_app_database_and_sub_ms_relay_poll() {
             )),
     )
     .expect_err("duplicate app database name must fail");
-    assert!(has_code(&err, CheckProblemCode::ValueOutOfBound), "{err:?}");
+    assert!(
+        has_code(&err, CheckProblemCode::AppDatabaseNameRepeated),
+        "{err:?}"
+    );
 
     let err = Client::create(
         Definitions::new().task::<HighQueueTask>(),
@@ -2478,4 +2481,68 @@ fn a_duration_with_a_part_below_a_microsecond_is_one_core_problem() {
     for (definitions, expected) in cases {
         refused_with(definitions, &expected);
     }
+}
+
+#[test]
+fn a_relay_poll_interval_with_a_part_below_a_microsecond_is_duration_not_whole_microseconds() {
+    let err = Client::create(
+        Definitions::new().task::<HighQueueTask>(),
+        Config::new(Database::new(UNUSED_DB)).app_database(AppDatabase::new(
+            "submicro",
+            APP_DB_URL,
+            RelayWake::Poll(Duration::new(1, 1_500)),
+        )),
+    )
+    .expect_err("a sub-microsecond relay poll interval must fail");
+    assert!(
+        has_code(&err, CheckProblemCode::DurationNotWholeMicroseconds),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn a_schedule_of_an_unlisted_target_reports_its_code_and_its_other_problems() {
+    let bad_pattern = horsies::check(&Definitions::new().schedule(Schedule::new(
+        "unlisted_bad_pattern",
+        HighQueueTask::call(()),
+        SchedulePattern::cron("not a cron"),
+        Tz::UTC,
+        1,
+    )))
+    .expect_err("the unlisted target and the bad pattern are both refused");
+    assert!(
+        has_code(
+            &bad_pattern,
+            CheckProblemCode::DefinitionReferencedNotListed
+        ) && has_code(&bad_pattern, CheckProblemCode::CronExpressionMalformed),
+        "{bad_pattern:?}"
+    );
+    let bad_catch_up = horsies::check(&Definitions::new().schedule(Schedule::new(
+        "unlisted_catch_up",
+        HighQueueTask::call(()),
+        SchedulePattern::interval(Duration::from_secs(60)),
+        Tz::UTC,
+        0,
+    )))
+    .expect_err("the unlisted target and catch_up 0 are both refused");
+    assert!(
+        has_code(
+            &bad_catch_up,
+            CheckProblemCode::DefinitionReferencedNotListed
+        ) && has_code(&bad_catch_up, CheckProblemCode::ValueOutOfBound),
+        "{bad_catch_up:?}"
+    );
+}
+
+#[test]
+fn the_caller_transaction_adapter_docs_name_only_the_transaction_type() {
+    let page = include_str!("../.agents/skills/horsies/tasks.md");
+    let line = page
+        .lines()
+        .find(|line| line.starts_with("The adapters are Cargo features:"))
+        .expect("the caller transaction page lists the adapters");
+    assert_eq!(
+        line,
+        "The adapters are Cargo features: `tokio-postgres` (for `tokio_postgres::Transaction`) and `sqlx` (for `sqlx::Transaction`)."
+    );
 }

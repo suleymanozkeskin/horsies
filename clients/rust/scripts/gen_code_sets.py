@@ -259,21 +259,24 @@ def raw_profiles() -> dict[str, tuple[str, ...]]:
     return result
 
 
-def rust_gives(model: model_module.Model, code: str) -> bool:
-    """`False` for a client-only code of other languages (model catalog_client_only): `TEXT_NOT_UTF8`, which a Rust
-    `String` cannot hold, and `WORKER_ENTRY_NOT_RERUNNABLE`, which the Rust worker binary cannot meet."""
-    return "rust" in model.client_only.get(code, model_module.LANGUAGES)
+def rust_gives(model: model_module.Model, catalog: str, code: str) -> bool:
+    """`False` for a client-only code of other languages (model catalog_client_only, keyed per catalog): INVALID_CALL
+    `TEXT_NOT_UTF8`, which a Rust `String` cannot hold, and `WORKER_ENTRY_NOT_RERUNNABLE`, which the Rust worker binary
+    cannot meet. The check code `TEXT_NOT_UTF8` is in Rust: a worker command is an OS path."""
+    entries = model.client_only.get(catalog, {})
+    return "rust" in entries.get(code, model_module.LANGUAGES)
 
 
 def rust_catalog(model: model_module.Model, catalog: str) -> list[str]:
     """The codes of one catalog that Rust can give, in catalog order: a code that `rust_gives` refuses is in no Rust
-    type."""
-    return [code for code in model.catalogs[catalog] if rust_gives(model, code)]
+    type of that catalog."""
+    return [code for code in model.catalogs[catalog] if rust_gives(model, catalog, code)]
 
 
 def catalog_order(model: model_module.Model, class_name: str, codes: tuple[str, ...]) -> tuple[str, ...]:
     order = [code for catalog in MODEL_CATALOGS[class_name] for code in rust_catalog(model, catalog)]
-    missing = [code for code in codes if code not in order and rust_gives(model, code)]
+    missing = [code for code in codes if code not in order and any(
+        rust_gives(model, catalog, code) for catalog in MODEL_CATALOGS[class_name])]
     if missing:
         raise SystemExit(f"{class_name}: codes {missing} are in no catalog of the class")
     return tuple(code for code in order if code in codes)

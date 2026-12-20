@@ -102,13 +102,13 @@ impl RunLimitKeying {
 /// `horsies_task_names` in the deciding transaction: the name, the keying
 /// (with the key field of an input-field limit) and the key digest.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DeclaredRunLimit {
+pub struct DeclaredRunLimitBinding {
     pub limit_name: String,
     pub keying: RunLimitKeying,
     pub limit_key_digest: Uuid,
 }
 
-impl DeclaredRunLimit {
+impl DeclaredRunLimitBinding {
     /// Construct a whole-limit scope binding (`run_limit_scope = 1`).
     pub fn whole(limit_name: impl Into<String>) -> Self {
         let limit_name = limit_name.into();
@@ -186,7 +186,7 @@ pub struct TaskSendItem {
     /// Optional `Once(key, keep)` or `Once.forever(key)` idempotency key specification.
     pub once: Option<SendOnce>,
     /// Run limit declared on the caller's task definition, if any.
-    pub declared_run_limit: Option<DeclaredRunLimit>,
+    pub declared_run_limit: Option<DeclaredRunLimitBinding>,
     /// Optional producer trace context (`trace_carrier <= 4,096` UTF-8 bytes).
     pub trace: Option<TaskSendTrace>,
     /// Optional explicit send timestamp; defaults to the UUIDv7 birth timestamp.
@@ -290,7 +290,7 @@ pub struct PreparedTaskSend {
     pub due: TaskSendDue,
     pub deadline: Option<TaskSendDeadline>,
     pub once: Option<PreparedOnceKey>,
-    pub declared_run_limit: Option<DeclaredRunLimit>,
+    pub declared_run_limit: Option<DeclaredRunLimitBinding>,
     pub trace: Option<TaskSendTrace>,
 }
 

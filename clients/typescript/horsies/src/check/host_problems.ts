@@ -41,7 +41,8 @@ export type ClientCheckCode =
   | "PANIC_STRATEGY_IS_ABORT"
   | "PATCH_NOT_DECLARED"
   | "NEW_SEGMENT_OF_ANOTHER_WORKFLOW"
-  | "APP_IMPORT_RAISED";
+  | "APP_IMPORT_RAISED"
+  | "TEXT_NOT_UTF8";
 
 /** The wire object of a host problem. */
 export interface HostProblemDto {

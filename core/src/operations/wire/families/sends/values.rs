@@ -20,7 +20,7 @@ use uuid::Uuid;
 use crate::broker::registries::{REGISTRY_NAME_MAX_BYTES, RETENTION_PERIOD_MAXIMUM};
 use crate::catalog::InvalidCallCode;
 use crate::core::defaults::TRACE_CARRIER_MAXIMUM;
-pub use crate::core::history::enqueue::{DeclaredRunLimit, TaskSendDeadline, TaskSendDue};
+pub use crate::core::history::enqueue::{DeclaredRunLimitBinding, TaskSendDeadline, TaskSendDue};
 use crate::core::history::identity::keys::IDEMPOTENCY_KEY_MAX_BYTES;
 pub use crate::core::task::{DeadlineScope, SendOnce, SendOnceError};
 use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
@@ -487,16 +487,16 @@ pub enum RunLimitWire {
 impl RunLimitWire {
     /// The binding that the send or start carries. `creating_run` is the run
     /// that makes the call (none: the app).
-    pub fn declared(&self, creating_run: Option<Uuid>) -> DeclaredRunLimit {
+    pub fn declared(&self, creating_run: Option<Uuid>) -> DeclaredRunLimitBinding {
         match self {
-            Self::Whole { limit } => DeclaredRunLimit::whole(limit.as_str()),
+            Self::Whole { limit } => DeclaredRunLimitBinding::whole(limit.as_str()),
             Self::InputField {
                 limit,
                 field,
                 value,
-            } => DeclaredRunLimit::input_field(limit.as_str(), &field.0, &value.0),
+            } => DeclaredRunLimitBinding::input_field(limit.as_str(), &field.0, &value.0),
             Self::CreatingRun { limit } => {
-                DeclaredRunLimit::creating_run(limit.as_str(), creating_run)
+                DeclaredRunLimitBinding::creating_run(limit.as_str(), creating_run)
             }
         }
     }

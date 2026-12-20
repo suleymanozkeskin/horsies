@@ -28,6 +28,7 @@ use super::notice_frames::{NoticeForwarding, WorkerEndedSpanFrame};
 use super::run_workflow::{RunWorkflow, WorkflowNodeIndex};
 use super::values::{DispatchNumber, MemoryLimit, RefusalReason, TaskInputText};
 use super::PROTOCOL_VERSION;
+use crate::broker::registries::SegmentStepLimit;
 use crate::broker::registries::WorkflowForm;
 use crate::catalog::{BuiltInCode, SeatEndCode, WorkflowRunState};
 use crate::client::config::OtlpEndpointText;
@@ -573,6 +574,9 @@ pub struct WakeUpFrame {
     pub workflow_version: i16,
     /// The form of the workflow: the engine that the child runs.
     pub form: WorkflowForm,
+    /// The step limit of one segment of a durable function version, from its
+    /// checked declaration; `None` for a graph.
+    pub max_steps_per_segment: Option<SegmentStepLimit>,
     /// The facts that the begin of the wake-up read under the run's row lock.
     pub run_state: WorkflowRunState,
     pub wake_up_placement: i16,
@@ -753,6 +757,7 @@ enum ParentWire<'a> {
         workflow_name: &'a str,
         workflow_version: i16,
         form: &'static str,
+        max_steps_per_segment: Option<i32>,
         run_state: &'static str,
         wake_up_placement: i16,
         wake_up_crash_count: i16,
@@ -780,6 +785,7 @@ enum ParentWire<'a> {
         workflow_name: &'a str,
         workflow_version: i16,
         form: &'static str,
+        max_steps_per_segment: Option<i32>,
         run_state: &'static str,
         wake_up_placement: i16,
         wake_up_crash_count: i16,
@@ -1275,6 +1281,9 @@ pub fn encode_parent_frame(frame: &ParentFrame) -> Result<EncodedFrame<'_>, Fram
                 workflow_name: &wake_up.workflow_name,
                 workflow_version: wake_up.workflow_version,
                 form: workflow_form_text(wake_up.form),
+                max_steps_per_segment: wake_up.max_steps_per_segment.map(|limit| {
+                    i32::try_from(limit.get()).expect("the segment limit fits in an i32")
+                }),
                 run_state: wake_up.run_state.as_str(),
                 wake_up_placement: wake_up.wake_up_placement,
                 wake_up_crash_count: wake_up.wake_up_crash_count,
@@ -1309,6 +1318,9 @@ pub fn encode_parent_frame(frame: &ParentFrame) -> Result<EncodedFrame<'_>, Fram
                 workflow_name: &wake_up.workflow_name,
                 workflow_version: wake_up.workflow_version,
                 form: workflow_form_text(wake_up.form),
+                max_steps_per_segment: wake_up.max_steps_per_segment.map(|limit| {
+                    i32::try_from(limit.get()).expect("the segment limit fits in an i32")
+                }),
                 run_state: wake_up.run_state.as_str(),
                 wake_up_placement: wake_up.wake_up_placement,
                 wake_up_crash_count: wake_up.wake_up_crash_count,
@@ -2117,6 +2129,7 @@ fn decode_wake_up(fields: &Fields<'_>, with_dispatch: bool) -> Result<WakeUpFram
             "workflow_name",
             "workflow_version",
             "form",
+            "max_steps_per_segment",
             "run_state",
             "wake_up_placement",
             "wake_up_crash_count",
@@ -2145,6 +2158,7 @@ fn decode_wake_up(fields: &Fields<'_>, with_dispatch: bool) -> Result<WakeUpFram
             "workflow_name",
             "workflow_version",
             "form",
+            "max_steps_per_segment",
             "run_state",
             "wake_up_placement",
             "wake_up_crash_count",
@@ -2163,6 +2177,33 @@ fn decode_wake_up(fields: &Fields<'_>, with_dispatch: bool) -> Result<WakeUpFram
             "trace",
             "run_lease",
         ])?;
+    }
+    let max_steps_per_segment = match fields.optional_positive_i32("max_steps_per_segment")? {
+        Some(limit) => {
+            let whole =
+                u32::try_from(limit).map_err(|_| fields.out_of_bounds("max_steps_per_segment"))?;
+            Some(
+                SegmentStepLimit::new(whole)
+                    .map_err(|_| fields.out_of_bounds("max_steps_per_segment"))?,
+            )
+        }
+        None => None,
+    };
+    let form = decode_workflow_form(fields)?;
+    match (form, max_steps_per_segment.is_some()) {
+        (WorkflowForm::DurableFunction, false) => {
+            return Err(fields.broken_rule(
+                "max_steps_per_segment",
+                "a durable function wake-up needs its segment limit",
+            ));
+        }
+        (WorkflowForm::Graph, true) => {
+            return Err(fields.broken_rule(
+                "max_steps_per_segment",
+                "a graph wake-up has no segment limit",
+            ));
+        }
+        (WorkflowForm::DurableFunction, true) | (WorkflowForm::Graph, false) => {}
     }
     let wake_up_time_limit_micros = fields.whole("wake_up_time_limit_micros")?;
     let wake_up_time_slice_micros = fields.whole("wake_up_time_slice_micros")?;
@@ -2188,7 +2229,8 @@ fn decode_wake_up(fields: &Fields<'_>, with_dispatch: bool) -> Result<WakeUpFram
         pending_version_id: fields.optional_positive_i32("pending_version_id")?,
         workflow_name: fields.owned_text("workflow_name")?,
         workflow_version: fields.positive_i16("workflow_version")?,
-        form: decode_workflow_form(fields)?,
+        form,
+        max_steps_per_segment,
         run_state: decode_run_state(fields)?,
         wake_up_placement: fields.positive_i16("wake_up_placement")?,
         wake_up_crash_count: fields.non_negative_i16("wake_up_crash_count")?,

@@ -353,6 +353,7 @@ fn coordinator_of(
             Some((name, *route_id))
         })
         .collect();
+    let segment_limits = inputs.definitions.durable_segment_limits();
     let coordinator = WorkerCoordinator::new(
         pools.pools().main_shared(),
         pools.pools().session_work_shared(),
@@ -368,6 +369,7 @@ fn coordinator_of(
             wake_up_routes,
             wake_up_isolated_routes,
             registered_workflow_versions: versions,
+            segment_limits,
             wake_up_policy: Some(policy),
             claim_limit: crate::broker::claims::ClaimLimit::from_constant(CLAIM_LIMIT as u32),
             claim_lease: CLAIM_LEASE,

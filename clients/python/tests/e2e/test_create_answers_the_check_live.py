@@ -12,7 +12,7 @@ One cause, one code, every problem reported: a negative run deadline (`DURATION_
 two buffer limits on two versions (`SIGNAL_BUFFER_LIMIT_CONFLICT`; the client kept the first limit), two queues of one
 name with different priorities (`QUEUE_NAME_REPEATED`; the client kept the first queue), and a shared `def` task with a
 cancel grace (`CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`, from the core), an empty task name (`NAME_INVALID`; the bridge
-raised `ValueError`), each alone and all in one program, and a run limit name with a lone surrogate (`NAME_INVALID`; the
+raised `ValueError`), each alone and all in one program, and a run limit name with a lone surrogate (`TEXT_NOT_UTF8`; the
 bridge raised `UnicodeEncodeError`), alone: the core cannot read such a program, so the client answers its own problems
 only. A fixed retry
 policy with 2 waits has no Python form (`Retry.fixed` takes one `delay`): its code is pinned at the bridge in
@@ -322,7 +322,7 @@ def _run_limit_with_lone_surrogate() -> tuple[tuple[Any, ...], tuple[Any, ...], 
         _ = attempt
         return horsies.Ok(value.n)
 
-    return (body,), (), ('NAME_INVALID', f'run limit {name}', 'the name has a lone surrogate that UTF-8 cannot encode')
+    return (body,), (), ('TEXT_NOT_UTF8', 'run limit name', 'the run limit name has a lone surrogate that UTF-8 cannot encode')
 
 
 EVERY_CAUSE_PROGRAMS: Final = (

@@ -671,7 +671,11 @@ impl TestRuntime {
     ///
     /// Errors: the refusal of the call.
     pub async fn replay_test(&self, max_runs: u32) -> Result<ReplayReport, Refusal> {
-        let operation = ReplayTest::new(self.current_code(), max_runs);
+        let operation = ReplayTest::new(
+            self.current_code(),
+            Arc::clone(&self.shared.boot.definitions),
+            max_runs,
+        );
         self.app.run(operation, CallForm::Async).await
     }
 

@@ -44,7 +44,7 @@ use crate::broker::workflow_reads::{
 };
 use crate::catalog::{WorkflowOrigin, WorkflowRunState};
 use crate::core::defaults::OPERATOR_REASON_MAXIMUM;
-use crate::core::history::enqueue::{DeclaredRunLimit, RunLimitKeying};
+use crate::core::history::enqueue::{DeclaredRunLimitBinding, RunLimitKeying};
 use crate::core::history::identity::fingerprint::workflow_rerun_request_digest;
 use crate::core::history::identity::keys::no_creating_run_limit_key_digest;
 use crate::core::history::identity::uuid7::is_client_uuid7;
@@ -598,7 +598,7 @@ fn prepare_rerun_start(
             limit_name,
             keying,
             limit_key_digest,
-        } => Some(DeclaredRunLimit {
+        } => Some(DeclaredRunLimitBinding {
             limit_name: limit_name.clone(),
             keying: keying.clone(),
             limit_key_digest: rerun_limit_key(keying, *limit_key_digest),

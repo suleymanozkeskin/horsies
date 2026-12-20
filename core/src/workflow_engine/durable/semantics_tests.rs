@@ -117,6 +117,35 @@ async fn run_with_history(fx: &DurableFixture) -> Uuid {
     run
 }
 
+/// A task step starts with the attempts of the registered task's stored
+/// options: the step call carries no attempt count.
+#[tokio::test]
+async fn a_task_step_gets_its_attempts_from_the_registered_task_options() {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let first = wake_up!(&fx, &DurableRunOptions::for_test_url(fx.db.url()), |ctx| {
+        Box::pin(async move {
+            let _ = ctx
+                .run_task(DurableTaskRequest::new("work.retry", b"{}".to_vec()))
+                .await?;
+            Ok(DurableBodyResult::Completed(b"1".to_vec()))
+        })
+    });
+    assert!(matches!(first.outcome, DurableTurnOutcome::Suspend { .. }));
+    let task_run = task_run_of_kind(&fx, run, 1).await;
+    let max_attempts: i16 = fx
+        .db
+        .client()
+        .query_one(
+            "SELECT max_attempts FROM horsies.horsies_task_runs WHERE id = $1",
+            &[&task_run],
+        )
+        .await
+        .expect("read the task run")
+        .get(0);
+    assert_eq!(max_attempts, 3);
+}
+
 /// A patch added after a run recorded its history does not apply to that
 /// run: its replay answers false, consumes no recorded step, writes
 /// nothing, and the replay goes on to the recorded steps with no

@@ -2356,12 +2356,12 @@ async fn retired_b_v1(client: &mut tokio_postgres::Client) -> i16 {
 
 /// A start of a run of `wf.cyc_b` v1 by its explicit version.
 fn start_of_b_v1(class: i16) -> crate::workflow_engine::start::PreparedWorkflowStart {
-    use crate::core::history::enqueue::DeclaredRunLimit;
+    use crate::core::history::enqueue::DeclaredRunLimitBinding;
     use crate::workflow_engine::start::{
         prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartItem,
     };
     let mut item = WorkflowStartItem::new("wf.cyc_b", Some(1), class, b"{}".to_vec());
-    item.declared_run_limit = Some(DeclaredRunLimit::whole(CYCLE_LIMIT_OF_B));
+    item.declared_run_limit = Some(DeclaredRunLimitBinding::whole(CYCLE_LIMIT_OF_B));
     prepare_workflow_start(&item, &PrepareWorkflowStartConfig::default()).expect("a start")
 }
 

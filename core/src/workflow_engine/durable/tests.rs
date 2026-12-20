@@ -59,11 +59,14 @@ pub(super) use crate::test_runtime::INSTALL_TEST_CLOCK_SQL;
 
 /// The `step_definitions` of the children: every task of the fixture.
 pub(super) fn task_steps() -> Vec<WaitTarget> {
-    ["work.echo", "work.inline", "work.db"]
+    ["work.echo", "work.inline", "work.db", "work.retry"]
         .into_iter()
         .map(|name| WaitTarget::Task(name.to_owned()))
         .collect()
 }
+
+/// The stored options of `work.retry`: a retry policy of three attempts.
+const RETRY_ATTEMPTS_OPTIONS: &[u8] = br#"{"retry_policy":{"max_retries":2,"intervals_micros":[1000000],"backoff_strategy":"fixed","jitter_percent":0,"max_delay_micros":null,"retry_for":["APP_DECLARED_ERR"]}}"#;
 
 /// The `step_definitions` of `dur.parent`: every task and both children.
 pub(super) fn parent_steps() -> Vec<WaitTarget> {
@@ -175,6 +178,16 @@ impl DurableFixture {
                         name: "work.db".to_owned(),
                         placement: TaskPlacement::DatabaseStep,
                         options: TaskOptionsSpec::from_encoded(b"{}".to_vec()),
+                        published_value_names: vec![],
+                    },
+                    TaskDeclaration {
+                        name: "work.retry".to_owned(),
+                        placement: TaskPlacement::Queued {
+                            queue_name: "default".to_owned(),
+                            execution_mode: ExecutionMode::Isolated,
+                            run_limit: None,
+                        },
+                        options: TaskOptionsSpec::from_encoded(RETRY_ATTEMPTS_OPTIONS.to_vec()),
                         published_value_names: vec![],
                     },
                 ],

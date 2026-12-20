@@ -299,12 +299,14 @@ static LOOKUP_TASK_DISPATCH_META: TypedStatement = TypedStatement::new(
          tn.queue_id, \
          tn.execution_mode, \
          tn.options_id, \
+         o.options AS task_options, \
          tn.run_limit_id, \
          tn.run_limit_scope, \
          rl.name AS run_limit_name, \
          rl.key_field AS run_limit_key_field, \
          q.priority AS queue_priority \
      FROM horsies.horsies_task_names tn \
+     JOIN horsies.horsies_task_options o ON o.options_id = tn.options_id \
      LEFT JOIN horsies.horsies_run_limits rl ON rl.run_limit_id = tn.run_limit_id \
      LEFT JOIN horsies.horsies_queues q ON q.queue_id = tn.queue_id \
      WHERE tn.name = $1",
@@ -773,7 +775,6 @@ pub struct DurableTaskRequest {
     pub plain_input: Vec<u8>,
     pub queue_override: Option<String>,
     pub priority_override: Option<i16>,
-    pub max_attempts: i16,
     /// The plain canonical JSON of the key value of the target's run limit
     /// when the limit is keyed by an input field: the bytes that a send of
     /// the same input carries (`RunLimitWire::InputField.value`). `None` for
@@ -796,7 +797,6 @@ impl DurableTaskRequest {
             plain_input,
             queue_override: None,
             priority_override: None,
-            max_attempts: 1,
             limit_key_json: None,
             end_hooks: Vec::new(),
             deadline: None,
@@ -1341,7 +1341,6 @@ impl DurableContext {
         let end_hooks = self
             .step_end_hooks(step_seq, StepCallKind::RunStep, &req.end_hooks)
             .await?;
-        let max_attempts = req.max_attempts.clamp(1, 32_767);
         let task_run_id = mint_step_task_run_id(
             self.root_workflow_run_id,
             self.begun.workflow_run_id,
@@ -1383,6 +1382,18 @@ impl DurableContext {
                 ));
             };
             let task_name_id: i32 = column(tn_row, &LOOKUP_TASK_DISPATCH_META, "task_name_id")?;
+            let task_options: Vec<u8> =
+                column(tn_row, &LOOKUP_TASK_DISPATCH_META, "task_options")?;
+            let max_attempts =
+                crate::operations::wire::families::sends::resolve::max_attempts_of_options(
+                    &task_options,
+                )
+                .map_err(|failure| {
+                    BrokerError::HistoryReadContract(format!(
+                        "task {:?} stored options do not give its attempts: {failure:?}",
+                        req.task_name
+                    ))
+                })?;
             require_step_listed_in(
                 &mut tx,
                 self.log,

@@ -2188,7 +2188,7 @@ mod tests {
     use crate::broker::partition_maintenance::{close_eligible_ranges, drop_expired_ranges};
     use crate::core::history::commands::{CloseOptions, DropOptions};
     use crate::core::history::enqueue::{
-        prepare_task_send, prepare_task_send_batch, DeclaredRunLimit, PrepareSendConfig,
+        prepare_task_send, prepare_task_send_batch, DeclaredRunLimitBinding, PrepareSendConfig,
         TaskSendBatch, TaskSendItem,
     };
     use crate::core::history::identity::uuid7::mint_task_id_at;
@@ -2762,7 +2762,7 @@ mod tests {
         // Seed 1 run holding the single place on `refuse_whole` (max_open = 1).
         let mut seed_refuse =
             TaskSendItem::new("refuse_whole_task", fx.period_14d_class, b"{}".to_vec());
-        seed_refuse.declared_run_limit = Some(DeclaredRunLimit::whole("refuse_whole"));
+        seed_refuse.declared_run_limit = Some(DeclaredRunLimitBinding::whole("refuse_whole"));
         let prep_refuse = prepare_task_send(&seed_refuse, &cfg).unwrap();
         let _ = send_task(
             &fx.core,
@@ -2835,7 +2835,7 @@ mod tests {
             {
                 let mut w =
                     TaskSendItem::new("wait_whole_task", fx.period_14d_class, b"r2".to_vec());
-                w.declared_run_limit = Some(DeclaredRunLimit::whole("wait_whole"));
+                w.declared_run_limit = Some(DeclaredRunLimitBinding::whole("wait_whole"));
                 w
             },
             seed_refuse.clone(),

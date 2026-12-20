@@ -66,7 +66,7 @@ use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::config::{IntervalSchedule, SchedulePattern};
 use crate::core::defaults::END_BATCH_MAXIMUM;
 use crate::core::history::enqueue::{
-    prepare_task_send, prepare_task_send_batch, DeclaredRunLimit, PrepareSendConfig,
+    prepare_task_send, prepare_task_send_batch, DeclaredRunLimitBinding, PrepareSendConfig,
     PreparedTaskSend, TaskSendBatch, TaskSendDue, TaskSendItem,
 };
 use crate::core::history::identity::uuid7::mint_task_id;
@@ -539,7 +539,7 @@ async fn prepare_plain_send(
     max_attempts: i16,
     once: Option<SendOnce>,
     due: TaskSendDue,
-    run_limit: Option<DeclaredRunLimit>,
+    run_limit: Option<DeclaredRunLimitBinding>,
 ) -> PreparedTaskSend {
     let now = fx.db_now().await;
     let id = fx.mint_id_at_db_now().await;
@@ -1235,7 +1235,7 @@ async fn fault_lost_end_batch_reply_reset_peer_reconciles_once() {
 
     // Send 3 runs on `capped_limited_task` (capped queue + `wait_whole` max_open = 2):
     // 2 hold run-limit places + queue permits, 1 parks in state = 6 waiting for a place.
-    let whole_limit = DeclaredRunLimit::whole("wait_whole");
+    let whole_limit = DeclaredRunLimitBinding::whole("wait_whole");
     let mut limited_ids = Vec::new();
     for i in 0..3 {
         let p = prepare_plain_send(
@@ -2453,7 +2453,7 @@ async fn fault_run_limit_wait_refuse_concurrency_state7_arrival_and_grow_pass() 
             1,
             None,
             TaskSendDue::Immediate,
-            Some(DeclaredRunLimit::whole("refuse_whole")),
+            Some(DeclaredRunLimitBinding::whole("refuse_whole")),
         )
         .await;
         let pool = Arc::clone(&concurrent_pool);
@@ -2511,7 +2511,7 @@ async fn fault_run_limit_wait_refuse_concurrency_state7_arrival_and_grow_pass() 
             1,
             None,
             TaskSendDue::Immediate,
-            Some(DeclaredRunLimit::whole("wait_whole")),
+            Some(DeclaredRunLimitBinding::whole("wait_whole")),
         )
         .await;
         let pool = Arc::clone(&concurrent_pool);
@@ -2573,7 +2573,7 @@ async fn fault_run_limit_wait_refuse_concurrency_state7_arrival_and_grow_pass() 
             1,
             None,
             TaskSendDue::At(due_future),
-            Some(DeclaredRunLimit::whole("refuse_delayed")),
+            Some(DeclaredRunLimitBinding::whole("refuse_delayed")),
         )
         .await;
         let ans = send_task(
@@ -3219,6 +3219,7 @@ fn held_end_coordinator(
             wake_up_isolated_routes: std::collections::HashMap::new(),
             registered_workflow_versions:
                 crate::worker::claim_pass::RegisteredWorkflowVersions::default(),
+            segment_limits: std::collections::HashMap::new(),
             wake_up_policy: None,
             claim_limit: crate::broker::claims::ClaimLimit::from_constant(4),
             claim_lease: Duration::from_secs(60),

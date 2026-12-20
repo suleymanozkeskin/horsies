@@ -47,7 +47,6 @@ from horsies._runs import (
 from horsies.core.client_checks.bounds import definition_bounds
 from horsies.core.compile import (
     compile_check_inputs,
-    schedule_pattern_refusal,
     decode_config_problems,
     decode_invalid_config,
     host_findings,
@@ -577,9 +576,6 @@ def check(definitions: Definitions) -> Ok[CheckPassed] | Err[InvalidConfig]:
     A passed check carries its findings. `CheckPassed.findings` is the findings of the core, then the host findings
     that the scan cannot read. A host problem that blocks is in `InvalidConfig`.
     """
-    pattern_refusal = schedule_pattern_refusal(definitions, CallName.CHECK)
-    if pattern_refusal is not None:
-        return Err(pattern_refusal)
     bounds_read = definition_bounds(definitions)
     bounds = bounds_read.problems
     if not bounds_read.core_can_read:

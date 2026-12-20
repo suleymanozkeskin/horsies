@@ -1128,7 +1128,7 @@ async fn all_five_refused_fire_causes_feed_events_and_list_fires_pagination() {
     // --- Cause 2: RunLimitFull ---
     // Occupy the single place on `refuse_whole_task`.
     let mut blocker = TaskSendItem::new("refuse_whole_task", fx.period_14d_class, b"{}".to_vec());
-    blocker.declared_run_limit = Some(DeclaredRunLimit::whole("refuse_whole"));
+    blocker.declared_run_limit = Some(DeclaredRunLimitBinding::whole("refuse_whole"));
     let blocker_prep = prepare_task_send(&blocker, &PrepareSendConfig::default()).unwrap();
     let blocker_ans = send_task(
         &fx.core,

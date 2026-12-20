@@ -18,7 +18,7 @@ use crate::workflow_engine::graph_runtime::{
 };
 use crate::workflow_engine::lifecycle::{QuarantineId, WorkflowRunCommandAction};
 use crate::workflow_engine::port_tests::support::{
-    GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
+    retrying_task_options, GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
 
 #[tokio::test]
@@ -491,8 +491,12 @@ async fn a_child_task_that_spends_its_attempts_fails_the_child_and_the_parent() 
     use std::sync::Arc;
     use std::time::Duration;
 
-    const ATTEMPTS: i16 = 3;
-    let mut h = GraphTestHarness::default_harness().await;
+    const ATTEMPTS: u32 = 3;
+    let mut h = GraphTestHarness::new(
+        HarnessConfig::default()
+            .with_task_options("t.fail", retrying_task_options(ATTEMPTS, &["USER_ERR"])),
+    )
+    .await;
     let calls = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&calls);
     h.on_task("t.fail", move |_| {
@@ -500,10 +504,13 @@ async fn a_child_task_that_spends_its_attempts_fails_the_child_and_the_parent() 
         TaskHandlerOutcome::fail_retry("USER_ERR", "transient", Duration::ZERO)
     });
     h.register_builder("wf.child", 1, |_| {
-        let mut task = GraphTaskNodeSpec::new("t.fail");
-        task.max_attempts = ATTEMPTS;
         Ok(GraphBlueprint {
-            nodes: vec![GraphNodeSpec::task(1, "flaky", task, vec![])],
+            nodes: vec![GraphNodeSpec::task(
+                1,
+                "flaky",
+                GraphTaskNodeSpec::new("t.fail"),
+                vec![],
+            )],
             end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
         })
     });

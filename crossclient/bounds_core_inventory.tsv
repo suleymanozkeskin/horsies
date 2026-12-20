@@ -492,10 +492,10 @@ core/src/operations/commands/lost/read.rs	38	HEX_DIGIT_BITS	u32	4	no
 core/src/operations/commands/types.rs	135	MAXIMUM	u16	i16::MAX as u16	no
 core/src/operations/commands/types.rs	159	NANOSECONDS_PER_MICROSECOND	u32	1_000	no
 core/src/operations/ops/check_live.rs	65	LIVE_CHECK_BUILDERS_RUN	u32	0	no
-core/src/operations/ops/replay_test.rs	51	REPLAY_RUNS_MINIMUM	u32	1	no
-core/src/operations/ops/replay_test.rs	54	REPLAY_RUNS_MAXIMUM	u32	1_000_000	no
-core/src/operations/ops/replay_test.rs	57	REPLAY_GROUP_SAMPLE	usize	100	no
-core/src/operations/ops/replay_test.rs	60	LIVE_RUN_STATES	[i16; 2]	[1, 2]	no
+core/src/operations/ops/replay_test.rs	52	REPLAY_RUNS_MINIMUM	u32	1	no
+core/src/operations/ops/replay_test.rs	55	REPLAY_RUNS_MAXIMUM	u32	1_000_000	no
+core/src/operations/ops/replay_test.rs	58	REPLAY_GROUP_SAMPLE	usize	100	no
+core/src/operations/ops/replay_test.rs	61	LIVE_RUN_STATES	[i16; 2]	[1, 2]	no
 core/src/operations/reads/paging.rs	25	CURSOR_VERSION	u8	1	no
 core/src/operations/reads/paging.rs	43	HISTORY_CURSOR_TAG	u8	7	no
 core/src/operations/reads/task_wait.rs	407	OUTPUT_RETRY_PAUSE	Duration	Duration::from_millis(100)	no
@@ -765,11 +765,10 @@ core/src/worker/from_manifest/feed_sequencer.rs	57	PENDING_READ_INTERVAL	Duratio
 core/src/worker/from_manifest/serve.rs	113	CLAIM_STEP_ALLOWANCE	Duration	Duration::from_secs(60)	no
 core/src/worker/from_manifest/snapshots.rs	64	PINNED_READ_INTERVAL	Duration	Duration::from_secs(60)	no
 core/src/worker/from_manifest/test_child/app_relay_bodies.rs	41	DELAY_MICROS	i64	3_600_000_000	no
-core/src/worker/from_manifest/test_child/loss_bodies.rs	84	INLINE_STEP_OPTIONS	&[u8]	br#"{"retry_policy":{"max_retries":1,"intervals_micros":[1000000],"backoff_strategy":"fixed","jitter_percent":0,"max_delay_micros":null,"retry_for":["ATTEMPT_CRASHED_ITS_CHILD_PROCESS"]}}"#	no
-core/src/worker/from_manifest/test_child/loss_bodies.rs	88	STEP_ATTEMPTS	i16	2	no
-core/src/worker/from_manifest/test_child.rs	76	STEP_INPUT	&[u8]	br#"{"n":1}"#	no
-core/src/worker/from_manifest/test_child.rs	78	FLOW_SLEEP	Duration	Duration::from_secs(1)	no
-core/src/worker/from_manifest/test_child.rs	146	BOOT_FAILURE_EXIT_CODE	i32	3	no
+core/src/worker/from_manifest/test_child/loss_bodies.rs	81	INLINE_STEP_OPTIONS	&[u8]	br#"{"retry_policy":{"max_retries":1,"intervals_micros":[1000000],"backoff_strategy":"fixed","jitter_percent":0,"max_delay_micros":null,"retry_for":["ATTEMPT_CRASHED_ITS_CHILD_PROCESS"]}}"#	no
+core/src/worker/from_manifest/test_child.rs	75	STEP_INPUT	&[u8]	br#"{"n":1}"#	no
+core/src/worker/from_manifest/test_child.rs	77	FLOW_SLEEP	Duration	Duration::from_secs(1)	no
+core/src/worker/from_manifest/test_child.rs	145	BOOT_FAILURE_EXIT_CODE	i32	3	no
 core/src/worker/metrics_endpoint/serve.rs	34	PROBE_CONTENT_TYPE	&str	"text/plain; charset=utf-8"	no
 core/src/worker/probation.rs	44	MIN_INCIDENT_SUSPECTS	usize	2	no
 core/src/worker/probation.rs	47	MAX_INCIDENT_SUSPECTS	usize	1_000	no
@@ -816,13 +815,13 @@ core/src/workflow_engine/durable/recorded_calls.rs	73	DOMAIN_RECORDED_COMMAND_ID
 core/src/workflow_engine/durable/replay.rs	46	DURABLE_INPUT_DIGEST_DOMAIN	&[u8]	b"horsies:0.9:durable_input:v1"	no
 core/src/workflow_engine/durable/replay.rs	47	DURABLE_SLEEP_DIGEST_DOMAIN	&[u8]	b"horsies:0.9:durable_sleep:v1"	no
 core/src/workflow_engine/durable/step_definitions.rs	32	EDGE_KIND_STEP	i16	1	no
-core/src/workflow_engine/graph_blueprint_data.rs	67	GRAPH_BLUEPRINT_DATA_VERSION	u32	3	no
+core/src/workflow_engine/graph_blueprint_data.rs	67	GRAPH_BLUEPRINT_DATA_VERSION	u32	4	no
 core/src/workflow_engine/graph_blueprint_data.rs	73	GRAPH_BLUEPRINT_DATA_TEXT_MAXIMUM	usize	64 * 1024 * 1024	no
-core/src/workflow_engine/graph_runtime.rs	57	GRAPH_NODE_ID_MAX_BYTES	usize	255	no
-core/src/workflow_engine/graph_runtime.rs	60	DEFAULT_SHAPE_TRIES	usize	8	no
-core/src/workflow_engine/graph_runtime.rs	63	STEP_TASK_ID_DOMAIN	&[u8]	b"horsies:0.9:step_task"	no
-core/src/workflow_engine/graph_runtime.rs	66	CHILD_WORKFLOW_ID_DOMAIN	&[u8]	b"horsies:0.9:child_workflow"	no
-core/src/workflow_engine/graph_runtime.rs	69	GRAPH_SHAPE_DIGEST_DOMAIN	&[u8]	b"horsies:0.9:graph_shape:v2"	no
+core/src/workflow_engine/graph_runtime.rs	55	GRAPH_NODE_ID_MAX_BYTES	usize	255	no
+core/src/workflow_engine/graph_runtime.rs	58	DEFAULT_SHAPE_TRIES	usize	8	no
+core/src/workflow_engine/graph_runtime.rs	61	STEP_TASK_ID_DOMAIN	&[u8]	b"horsies:0.9:step_task"	no
+core/src/workflow_engine/graph_runtime.rs	64	CHILD_WORKFLOW_ID_DOMAIN	&[u8]	b"horsies:0.9:child_workflow"	no
+core/src/workflow_engine/graph_runtime.rs	67	GRAPH_SHAPE_DIGEST_DOMAIN	&[u8]	b"horsies:0.9:graph_shape:v2"	no
 core/src/workflow_engine/graph_step_definitions.rs	34	EDGE_KIND_STEP	i16	1	no
 core/src/workflow_engine/hooks/ids.rs	13	STEP_HOOK_TASK_RUN_DOMAIN	&[u8]	b"horsies:0.9:step_end_hook_task_run"	no
 core/src/workflow_engine/hooks/ids.rs	14	RUN_HOOK_TASK_RUN_DOMAIN	&[u8]	b"horsies:0.9:run_end_hook_task_run"	no
@@ -869,8 +868,8 @@ core/src/workflow_engine/stored_input.rs	35	FIRST_SEGMENT	i32	1	no
 clients/rust/horsies/src/caller_adapter.rs	180	HEX	&[u8; 16]	b"0123456789abcdef"	no
 clients/rust/horsies/src/child.rs	21	CHILD_REFUSED_EXIT_CODE	i32	2	no
 clients/rust/horsies/src/client.rs	162	DAY	Duration	Duration::from_secs(24 * 60 * 60)	no
-clients/rust/horsies/src/compile.rs	44	NANOS_PER_DAY	u128	86_400 * 1_000_000_000	no
-clients/rust/horsies/src/compile.rs	49	DAY_FRACTION_DIGITS	u32	14	no
+clients/rust/horsies/src/compile.rs	43	NANOS_PER_DAY	u128	86_400 * 1_000_000_000	no
+clients/rust/horsies/src/compile.rs	48	DAY_FRACTION_DIGITS	u32	14	no
 clients/rust/horsies/src/definitions.rs	2138	DEFAULT_CANCEL_GRACE	Duration	Duration::from_secs(5)	yes
 clients/rust/horsies/src/definitions.rs	2141	DEFAULT_MAX_STEPS_PER_SEGMENT	u32	1_000	yes
 clients/rust/horsies/src/error_codec.rs	751	END_HOOK_INPUT_VERSION	u8	2	no
@@ -909,13 +908,12 @@ clients/python/bridge/src/process_core.rs	60	ABORT_LOG_DRAIN_BOUND	std::time::Du
 clients/python/bridge/src/test_allocator.rs	21	HELD_BYTES	Cell<isize>	const { Cell::new(0) }	no
 clients/python/bridge/src/test_allocator.rs	23	PEAK_BYTES	Cell<isize>	const { Cell::new(0) }	no
 clients/python/bridge/src/test_allocator.rs	25	ALLOCATIONS	Cell<usize>	const { Cell::new(0) }	no
-clients/typescript/bridge/src/app_code.rs	50	TASK_BODY_QUEUE	usize	256	no
-clients/typescript/bridge/src/app_code.rs	51	DB_STEP_QUEUE	usize	128	no
-clients/typescript/bridge/src/app_code.rs	52	DURABLE_BODY_QUEUE	usize	256	no
-clients/typescript/bridge/src/app_code.rs	53	GRAPH_BUILDER_QUEUE	usize	64	no
-clients/typescript/bridge/src/app_code.rs	54	CHILD_HOOK_QUEUE	usize	32	no
-clients/typescript/bridge/src/app_code.rs	55	NOTICE_QUEUE	usize	256	no
-clients/typescript/bridge/src/app_code.rs	551	UNREAD_SEGMENT_LIMIT	SegmentStepLimit	match SegmentStepLimit::new(1_000) {	no
+clients/typescript/bridge/src/app_code.rs	49	TASK_BODY_QUEUE	usize	256	no
+clients/typescript/bridge/src/app_code.rs	50	DB_STEP_QUEUE	usize	128	no
+clients/typescript/bridge/src/app_code.rs	51	DURABLE_BODY_QUEUE	usize	256	no
+clients/typescript/bridge/src/app_code.rs	52	GRAPH_BUILDER_QUEUE	usize	64	no
+clients/typescript/bridge/src/app_code.rs	53	CHILD_HOOK_QUEUE	usize	32	no
+clients/typescript/bridge/src/app_code.rs	54	NOTICE_QUEUE	usize	256	no
 clients/typescript/bridge/src/call/callback.rs	65	MAX_PENDING_CALLBACKS	usize	65_536	no
 clients/typescript/bridge/src/call/callback.rs	368	NEXT_CALL_ID	AtomicU64	AtomicU64::new(1)	no
 clients/typescript/bridge/src/call/callback_probe.rs	19	PROBE_QUEUE_BOUND	usize	1	no
@@ -927,8 +925,8 @@ clients/typescript/bridge/src/child/exit.rs	48	CHILD_READY_TIMEOUT	Duration	Dura
 clients/typescript/bridge/src/child/exit.rs	52	CHILD_EXIT_BACKSTOP_MARGIN	Duration	Duration::from_secs(1)	no
 clients/typescript/bridge/src/child/exit.rs	56	MAX_CHILD_EXIT_FLUSH_BOUND	Duration	Duration::from_secs(8)	no
 clients/typescript/bridge/src/child/exit.rs	75	FIRST_DUPLICATE_DESCRIPTOR	RawFd	libc::STDERR_FILENO + 1	no
-clients/typescript/bridge/src/declared_number.rs	27	FLOAT_ABOVE_64_BITS	f64	9_223_372_036_854_775_808.0	no
-clients/typescript/bridge/src/declared_number.rs	32	JAVASCRIPT_FIXED_NOTATION	std::ops::Range<f64>	1e-6..1e21	no
+clients/typescript/bridge/src/declared_number.rs	26	FLOAT_ABOVE_64_BITS	f64	9_223_372_036_854_775_808.0	no
+clients/typescript/bridge/src/declared_number.rs	31	JAVASCRIPT_FIXED_NOTATION	std::ops::Range<f64>	1e-6..1e21	no
 clients/typescript/bridge/src/logging/bridge.rs	41	LOG_CHANNEL_CAPACITY	usize	8_192	no
 clients/typescript/bridge/src/logging/bridge.rs	45	HIGH_RECORD_WAIT	Duration	Duration::from_millis(100)	no
 clients/typescript/bridge/src/logging/bridge.rs	48	HIGH_RECORD_RETRY_PAUSE	Duration	Duration::from_millis(1)	no

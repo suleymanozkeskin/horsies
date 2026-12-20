@@ -10,7 +10,7 @@ use crate::broker::registries::{
 use crate::broker::repeat_signal::repeat_signal_or_start;
 use crate::catalog::{DeployCode, TransientCode};
 use crate::client::{Connected, FaultSeam};
-use crate::core::history::enqueue::DeclaredRunLimit;
+use crate::core::history::enqueue::DeclaredRunLimitBinding;
 use crate::core::task::send_types::SendOnce;
 use crate::db::{CancelRequestOutcome, StatementFailure, UnknownOutcomeCause};
 use crate::operations::{dispatch, CallMode, CallOrigin};
@@ -221,7 +221,7 @@ async fn a_full_run_limit_refuses_the_start_with_the_limit_and_its_capacity() {
     let on = Connected::for_test_url(h.db.url(), 4).await;
     let mut holder =
         WorkflowStartItem::new("dur.limited", Some(1), h.workflow_class_id, b"{}".to_vec());
-    holder.declared_run_limit = Some(DeclaredRunLimit::whole("sos.refuse"));
+    holder.declared_run_limit = Some(DeclaredRunLimitBinding::whole("sos.refuse"));
     let holder = prepare_workflow_start(&holder, &Default::default()).expect("holder");
     let _held = start_workflow(
         &h.pool,
@@ -233,7 +233,7 @@ async fn a_full_run_limit_refuses_the_start_with_the_limit_and_its_capacity() {
     .await
     .expect("the holder takes the place");
     let mut limited = keyed_item(&h, "dur.limited", "sos-4");
-    limited.declared_run_limit = Some(DeclaredRunLimit::whole("sos.refuse"));
+    limited.declared_run_limit = Some(DeclaredRunLimitBinding::whole("sos.refuse"));
     let refusal = run(&on, operation(&limited, b"1"), CallCopy::First)
         .await
         .expect_err("the limit is full");

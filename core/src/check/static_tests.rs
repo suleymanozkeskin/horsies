@@ -26,7 +26,7 @@ use crate::broker::registries::{
     RunLimitWhenFull, ScheduleTargetSpec, SignalDeclaration, TaskDeclaration, TaskKind,
     TaskOptionsSpec, TaskPlacement, WaitTarget, WorkflowDeclaration, WorkflowForm,
     WorkflowRunDeadline, WorkflowVersionBody, WorkflowVersionDeclaration,
-    RESERVED_END_REQUEST_SIGNAL, TEST_DURABLE_SEGMENT_STEPS,
+    RESERVED_END_REQUEST_SIGNAL,
 };
 use crate::catalog::BuiltInCode;
 use crate::client::SchedulerSettings;
@@ -223,7 +223,6 @@ fn code_of(defs: &AppDefinitions) -> AppCode {
         let _ = match declared.body.form() {
             WorkflowForm::DurableFunction => workflows.register_durable(
                 key(&declared.workflow_name),
-                crate::broker::registries::TEST_DURABLE_SEGMENT_STEPS,
                 Arc::new(|_context| -> DurableBodyFuture {
                     Box::pin(async {
                         Ok(DurableBodyResult::Failed {
@@ -2351,9 +2350,11 @@ fn numbers_outside_every_bound() -> Vec<DeclaredNumber> {
         DeclaredNumber::Whole(-1),
         DeclaredNumber::Whole(i64::MIN),
         DeclaredNumber::WholeOutside64Bits {
+            sign: crate::check::DeclaredSign::Positive,
             text: "18446744073709551616".to_owned(),
         },
         DeclaredNumber::WholeOutside64Bits {
+            sign: crate::check::DeclaredSign::Negative,
             text: "-9223372036854775809".to_owned(),
         },
         DeclaredNumber::NotWhole {
@@ -2989,6 +2990,7 @@ fn every_declared_deadline_length_is_one_problem_of_its_cause() {
         ),
         (
             DeclaredNumber::WholeOutside64Bits {
+                sign: crate::check::DeclaredSign::Negative,
                 text: "-18446744073709551616".to_owned(),
             },
             CheckProblemCode::DurationNotAboveZero,
@@ -3073,6 +3075,29 @@ fn refused_queues_or_database_settings_do_not_hide_a_worker_problem() {
     );
 }
 
+/// Refused queues of the definitions do not hide the refused settings of the
+/// claim section that the worker owns.
+#[test]
+fn refused_queues_do_not_hide_the_refusals_of_the_claim_section() {
+    let mut fixture = Fixture::clean();
+    fixture.defs.queues[0].priority = 0;
+    fixture.worker.prefetch_buffer = 2_147_483_648;
+    let Err(invalid) = fixture.checked() else {
+        panic!("the queue priority and the prefetch buffer are both refused");
+    };
+    let problems = invalid.problems.problems();
+    assert_eq!(problems.len(), 2, "{problems:?}");
+    assert!(problems
+        .iter()
+        .all(|problem| { problem.code == CheckProblemCode::ValueOutOfBound }));
+    assert!(problems
+        .iter()
+        .any(|problem| problem.subject.as_str() == "queue high"));
+    assert!(problems
+        .iter()
+        .any(|problem| problem.subject.as_str() == "worker"));
+}
+
 /// The refused settings of two sections of a worker are both reported, each
 /// with the code of its cause.
 #[test]
@@ -3091,14 +3116,85 @@ fn every_refused_worker_section_is_reported_with_the_code_of_its_cause() {
     );
 }
 
-/// A part of the launch command that is not UTF-8 text is
-/// `COMMAND_NOT_UTF8`, not a number out of its bound.
+/// Every refused setting inside one worker section is reported, not only
+/// the first: the profile, the recovery and the launch each give every one.
 #[test]
-fn a_command_part_that_is_not_utf8_is_command_not_utf8() {
+fn every_refused_setting_of_one_worker_section_is_reported() {
+    use std::os::unix::ffi::OsStringExt;
+    let mut fixture = Fixture::clean();
+    fixture.worker.isolated = IsolatedProcessesSettings::Processes {
+        count: 0,
+        recycle: RecycleSettings::NO_RECYCLE,
+    };
+    fixture.worker.shared_async =
+        SharedProcessesSettings::Processes(SharedProcessSettings::of_spec(0, 1, Duration::ZERO));
+    fixture.worker.beat_interval = Duration::ZERO;
+    fixture.worker.self_stop_after = Duration::ZERO;
+    fixture.worker.liveness_margin = Duration::ZERO;
+    fixture.worker.launch.command.args = vec![std::ffi::OsString::from_vec(vec![0xff, 0xfe])];
+    fixture.worker.child_process_start =
+        crate::client::ChildProcessStartSettings::Within(Duration::ZERO);
+    let codes = codes_of(fixture);
+    // Profile: isolated count, shared async count, shared async drain time.
+    // Recovery: beat interval, self stop, liveness margin.
+    // Launch: the command and the child start hook.
+    assert_eq!(codes.len(), 8, "{codes:?}");
+    assert_eq!(
+        codes
+            .iter()
+            .filter(|code| **code == CheckProblemCode::ValueOutOfBound)
+            .count(),
+        2
+    );
+    assert_eq!(
+        codes
+            .iter()
+            .filter(|code| **code == CheckProblemCode::DurationNotAboveZero)
+            .count(),
+        5
+    );
+    assert_eq!(
+        codes
+            .iter()
+            .filter(|code| **code == CheckProblemCode::TextNotUtf8)
+            .count(),
+        1
+    );
+}
+
+/// The sign of a whole number outside the signed 64-bit range is its typed
+/// field, not the first character of its text: a negative number writes
+/// `a negative int of N bits` with no leading `-` and is still not above zero.
+#[test]
+fn the_sign_of_a_whole_number_outside_64_bits_is_a_typed_field() {
+    let mut fixture = Fixture::clean();
+    fixture.declared_edits.push(Box::new(|d| {
+        d.tasks[0].timeout_micros = DeclaredNumber::WholeOutside64Bits {
+            sign: crate::check::DeclaredSign::Negative,
+            text: "a negative int of 5000 bits".to_owned(),
+        };
+    }));
+    assert_eq!(
+        codes_of(fixture),
+        vec![CheckProblemCode::DurationNotAboveZero]
+    );
+}
+
+/// A part of the launch command that is not UTF-8 text is
+/// `TEXT_NOT_UTF8`, not a number out of its bound, and its subject names
+/// the setting.
+#[test]
+fn a_command_part_that_is_not_utf8_is_text_not_utf8() {
     use std::os::unix::ffi::OsStringExt;
     let mut fixture = Fixture::clean();
     fixture.worker.launch.command.args = vec![std::ffi::OsString::from_vec(vec![0xff, 0xfe])];
-    assert_eq!(codes_of(fixture), vec![CheckProblemCode::CommandNotUtf8]);
+    let Err(invalid) = fixture.checked() else {
+        panic!("the command is refused");
+    };
+    let problems = invalid.problems.problems();
+    assert_eq!(problems.len(), 1);
+    assert_eq!(problems[0].code, CheckProblemCode::TextNotUtf8);
+    assert_eq!(problems[0].subject.as_str(), "worker launch.command");
 }
 
 /// A length of the database settings with a part below a microsecond is

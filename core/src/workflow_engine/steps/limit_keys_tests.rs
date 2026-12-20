@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use super::*;
 use crate::broker::registries::{RunLimitScope, WorkflowRunDeadline};
-use crate::core::history::enqueue::DeclaredRunLimit;
+use crate::core::history::enqueue::DeclaredRunLimitBinding;
 use crate::core::history::identity::keys::{creating_run_limit_key_digest, whole_limit_key_digest};
 use crate::workflow_engine::graph_runtime::{
     GraphChildNodeSpec, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
@@ -35,6 +35,7 @@ fn task_meta(scope: RunLimitScope, key_field: Option<&str>) -> TaskDispatchMeta 
         default_queue: None,
         execution_mode: Some(1),
         options_id: 1,
+        max_attempts: 1,
         run_limit_id: Some(LIMIT_ID),
         run_limit_scope: Some(scope.as_i16()),
         run_limit_name: Some(LIMIT_NAME.to_owned()),
@@ -105,7 +106,8 @@ fn problem_codes(detail: &QuarantineDetail) -> Vec<String> {
 /// and kept it only for the nodes that started at the build.
 #[test]
 fn a_keyed_task_node_and_a_keyed_child_node_take_the_key_of_a_send_of_the_same_value() {
-    let send_key = DeclaredRunLimit::input_field(LIMIT_NAME, KEY_FIELD, KEY_JSON).limit_key_digest;
+    let send_key =
+        DeclaredRunLimitBinding::input_field(LIMIT_NAME, KEY_FIELD, KEY_JSON).limit_key_digest;
     let mut child_spec = GraphChildNodeSpec::new(KEYED_CHILD);
     child_spec.version = Some(1);
     child_spec.run_limit_key_field = Some(KEY_FIELD.to_owned());

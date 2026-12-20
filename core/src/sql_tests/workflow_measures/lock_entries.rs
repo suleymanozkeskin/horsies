@@ -36,8 +36,8 @@ use crate::broker::workflow_start::{
 };
 use crate::catalog::{AttemptEndedBy, SeatEndCode};
 use crate::core::history::enqueue::{
-    prepare_task_send_batch, DeclaredRunLimit, PrepareSendConfig, TaskSendBatch, TaskSendDue,
-    TaskSendItem,
+    prepare_task_send_batch, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendBatch,
+    TaskSendDue, TaskSendItem,
 };
 use crate::core::lifecycle::attempt::AttemptFence;
 use crate::workflow_engine::port_tests::support::{
@@ -102,12 +102,12 @@ async fn keyed_fixture() -> GraphTestHarness {
 }
 
 /// The input of one item and its key: `{"tenant": "<key>"}`.
-fn keyed_input(key: &str) -> (Vec<u8>, DeclaredRunLimit) {
+fn keyed_input(key: &str) -> (Vec<u8>, DeclaredRunLimitBinding) {
     let field = format!("\"{key}\"");
     let input = format!("{{\"{KEY_FIELD}\":{field}}}").into_bytes();
     (
         input,
-        DeclaredRunLimit::input_field(PER_KEY, KEY_FIELD, field.as_bytes()),
+        DeclaredRunLimitBinding::input_field(PER_KEY, KEY_FIELD, field.as_bytes()),
     )
 }
 

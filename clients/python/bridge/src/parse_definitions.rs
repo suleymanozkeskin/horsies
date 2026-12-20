@@ -29,13 +29,14 @@ use horsies_core::check::{
     DeclaredClusterCap, DeclaredClusterSettings, DeclaredCodeSchedule, DeclaredDefinitions,
     DeclaredHookDeadline, DeclaredHookTarget, DeclaredMaxDelayMicros, DeclaredNumber,
     DeclaredQueue, DeclaredQueueCap, DeclaredRetention, DeclaredRetentionClass,
-    DeclaredRunDeadline, DeclaredRunLimit, DeclaredScheduleTarget, DeclaredSignal, DeclaredStripes,
-    DeclaredTask, DeclaredTaskPlacement, DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow,
-    DeclaredWorkflowVersion, DurableBodyScan, RetryCodeDeclaration,
+    DeclaredRunDeadline, DeclaredRunLimit, DeclaredScheduleTarget, DeclaredSign, DeclaredSignal,
+    DeclaredStripes, DeclaredTargetRetention, DeclaredTask, DeclaredTaskPlacement,
+    DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion,
+    DurableBodyScan, RetryCodeDeclaration,
 };
 use horsies_core::definitions::{
-    parse_schedule_pattern, ExecutionMode, RetentionFamily, RunLimitBinding, RunLimitScope,
-    RunLimitWhenFull, WaitTarget, WorkflowForm,
+    ExecutionMode, RetentionFamily, RunLimitBinding, RunLimitScope, RunLimitWhenFull, WaitTarget,
+    WorkflowForm,
 };
 use horsies_core::host::parse_graph_blueprint_data;
 use horsies_core::refusal::{CoreComponent, DefectCause, DefectSubject, HorsiesDefect, WirePath};
@@ -174,9 +175,8 @@ pub(crate) fn declared_number(value: &Bound<'_, PyAny>, key: &str) -> PyResult<D
     match int.extract::<i64>() {
         Ok(whole) => Ok(DeclaredNumber::Whole(whole)),
         Err(error) if error.is_instance_of::<PyOverflowError>(value.py()) => {
-            Ok(DeclaredNumber::WholeOutside64Bits {
-                text: outside_64_bits_text(int)?,
-            })
+            let (sign, text) = outside_64_bits_text(int)?;
+            Ok(DeclaredNumber::WholeOutside64Bits { sign, text })
         }
         Err(error) => Err(error),
     }
@@ -192,20 +192,25 @@ pub(crate) fn declared_number(value: &Bound<'_, PyAny>, key: &str) -> PyResult<D
 ///
 /// Errors: none for an `int`; a raise of the interpreter (out of memory) is
 /// passed on.
-fn outside_64_bits_text(int: &Bound<'_, PyInt>) -> PyResult<String> {
+fn outside_64_bits_text(int: &Bound<'_, PyInt>) -> PyResult<(DeclaredSign, String)> {
     let py = int.py();
     let plain = py.get_type::<PyInt>().call1((int,))?;
-    match plain.str() {
-        Ok(digits) => Ok(digits.to_str()?.to_owned()),
+    let sign = match plain.lt(0)? {
+        true => DeclaredSign::Negative,
+        false => DeclaredSign::Positive,
+    };
+    let text = match plain.str() {
+        Ok(digits) => digits.to_str()?.to_owned(),
         Err(error) if error.is_instance_of::<PyValueError>(py) => {
             let bits: u64 = plain.call_method0("bit_length")?.extract()?;
-            Ok(match plain.lt(0)? {
-                true => format!("a negative int of {bits} bits"),
-                false => format!("an int of {bits} bits"),
-            })
+            match sign {
+                DeclaredSign::Negative => format!("a negative int of {bits} bits"),
+                DeclaredSign::Positive => format!("an int of {bits} bits"),
+            }
         }
-        Err(error) => Err(error),
-    }
+        Err(error) => return Err(error),
+    };
+    Ok((sign, text))
 }
 
 /// Each item of `list` parsed by `parse`; every item is a dict.
@@ -386,6 +391,20 @@ pub fn check_problems_to_py<'py>(
     Ok(list)
 }
 
+/// The stored step-options text that the core writes from a declared retry
+/// policy and timeout, or none for no retry. Pure.
+pub(crate) fn stored_step_options(
+    retry: Option<&Bound<'_, PyDict>>,
+    timeout_micros: Option<i64>,
+) -> PyResult<Option<String>> {
+    let declared = parse_retry(retry)?;
+    let timeout = timeout_micros.map(DeclaredNumber::Whole);
+    Ok(horsies_core::check::stored_step_options_text(
+        &declared,
+        timeout.as_ref(),
+    ))
+}
+
 fn parse_retry_code_decl(dict: &Bound<'_, PyDict>) -> PyResult<RetryCodeDeclaration> {
     let kind = req_str(dict, "kind")?;
     let code = req_str(dict, "code")?;
@@ -514,7 +533,7 @@ fn parse_task(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredTask> {
 }
 
 /// The retry policy of a task: none for no retry.
-fn parse_retry(dict: Option<&Bound<'_, PyDict>>) -> PyResult<DeclaredTaskRetry> {
+pub(crate) fn parse_retry(dict: Option<&Bound<'_, PyDict>>) -> PyResult<DeclaredTaskRetry> {
     let Some(d) = dict else {
         return Ok(DeclaredTaskRetry::NoRetry);
     };
@@ -644,14 +663,10 @@ fn parse_wait_targets(list: &Bound<'_, PyList>) -> PyResult<Vec<WaitTarget>> {
 }
 
 fn parse_code_schedule(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredCodeSchedule> {
-    let pattern_json = req_str(dict, "pattern_json")?;
-    let pattern = parse_schedule_pattern(&pattern_json).map_err(|err| {
-        PyValueError::new_err(format!("invalid schedule pattern {pattern_json:?}: {err}"))
-    })?;
     Ok(DeclaredCodeSchedule {
         name: req_str(dict, "name")?,
         target: parse_schedule_target(&req_dict(dict, "target")?)?,
-        pattern,
+        pattern_text: req_str(dict, "pattern_json")?,
         time_zone: req_str(dict, "time_zone")?,
         catch_up: req_number(dict, "catch_up")?,
         input: req_bytes(dict, "input")?,
@@ -659,7 +674,8 @@ fn parse_code_schedule(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredCodeSchedul
 }
 
 fn parse_schedule_target(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredScheduleTarget> {
-    let retention = parse_retention(&req_dict(dict, "retention")?)?;
+    let retention =
+        DeclaredTargetRetention::Resolved(parse_retention(&req_dict(dict, "retention")?)?);
     match req_str(dict, "kind")?.as_str() {
         "TASK" => Ok(DeclaredScheduleTarget::Task {
             task_name: req_str(dict, "task_name")?,

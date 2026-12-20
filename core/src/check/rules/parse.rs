@@ -33,8 +33,8 @@ use crate::check::declared::{
     DeclaredClusterCap, DeclaredClusterSettings, DeclaredCodeSchedule, DeclaredDefinitions,
     DeclaredHookDeadline, DeclaredHookTarget, DeclaredNumber, DeclaredQueue, DeclaredQueueCap,
     DeclaredRetention, DeclaredRunDeadline, DeclaredRunLimit, DeclaredScheduleTarget,
-    DeclaredSignal, DeclaredStripes, DeclaredVersionBody, DeclaredWorkflow,
-    DeclaredWorkflowVersion,
+    DeclaredSignal, DeclaredStripes, DeclaredTargetRetention, DeclaredVersionBody,
+    DeclaredWorkflow, DeclaredWorkflowVersion,
 };
 use crate::check::CheckProblemCode;
 use crate::core::defaults::MAX_STEPS_PER_SEGMENT_MAXIMUM;
@@ -151,9 +151,9 @@ fn duration_refusal(
         DeclaredNumber::Whole(value) => {
             (!(minimum..=maximum).contains(value)).then_some(DurationRefusal::OutsideBound)
         }
-        DeclaredNumber::WholeOutside64Bits { text } => match text.starts_with('-') {
-            true => Some(DurationRefusal::NotAboveZero),
-            false => Some(DurationRefusal::OutsideBound),
+        DeclaredNumber::WholeOutside64Bits { sign, .. } => match sign {
+            crate::check::DeclaredSign::Negative => Some(DurationRefusal::NotAboveZero),
+            crate::check::DeclaredSign::Positive => Some(DurationRefusal::OutsideBound),
         },
         DeclaredNumber::NotWhole { text } => match text.parse::<f64>() {
             Ok(value) if value <= 0.0 => Some(DurationRefusal::NotAboveZero),
@@ -549,10 +549,19 @@ fn checked_schedule(
         CATCH_UP_BOUND,
     );
     let target = checked_schedule_target(found, &owner, &schedule.target);
+    let pattern = match crate::worker::scheduler::calculator::parse_schedule_pattern(
+        &schedule.pattern_text,
+    ) {
+        Ok(pattern) => Some(pattern),
+        Err(cause) => {
+            found.add(cause.check_code(), &owner, &cause.to_string());
+            None
+        }
+    };
     Some(CodeScheduleDeclaration {
         name: schedule.name.clone(),
         target: target?,
-        pattern: schedule.pattern.clone(),
+        pattern: pattern?,
         time_zone: schedule.time_zone.clone(),
         catch_up: catch_up?,
         input: schedule.input.clone(),
@@ -581,7 +590,12 @@ fn checked_schedule_target(
                 None => Some(None),
                 Some(micros) => deadline_length(found, (owner, "deadline_after"), micros).map(Some),
             };
-            let retention = checked_retention(found, owner, retention);
+            let retention = match retention {
+                DeclaredTargetRetention::Resolved(retention) => {
+                    checked_retention(found, owner, retention)
+                }
+                DeclaredTargetRetention::TargetNotListed => None,
+            };
             Some(ScheduleTargetSpec::Task {
                 task_name: task_name.clone(),
                 priority: priority?,
@@ -595,7 +609,12 @@ fn checked_schedule_target(
             retention,
         } => {
             let version = bounded(found, (owner, "version"), version, VERSION_BOUND);
-            let retention = checked_retention(found, owner, retention);
+            let retention = match retention {
+                DeclaredTargetRetention::Resolved(retention) => {
+                    checked_retention(found, owner, retention)
+                }
+                DeclaredTargetRetention::TargetNotListed => None,
+            };
             Some(ScheduleTargetSpec::Workflow {
                 workflow_name: workflow_name.clone(),
                 version: version?,

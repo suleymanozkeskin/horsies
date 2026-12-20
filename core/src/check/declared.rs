@@ -27,18 +27,31 @@ use crate::broker::registries::{
 };
 use crate::check::RetryCodeDeclaration;
 use crate::core::config::schedule::SchedulePattern;
+use crate::core::task::declared_options::{
+    check_declared_options, DeclaredMaxDelay, DeclaredMicroseconds, DeclaredRetry,
+    DeclaredTaskOptions, RetryCodeScope,
+};
 
 /// A whole number as a client declares it, before the check reads it against
 /// the bound of its field. Each client reads its own number into one of the
 /// variants; the check refuses a number outside the bound of its field with
 /// `VALUE_OUT_OF_BOUND`, whatever its variant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum DeclaredSign {
+    /// The number is below zero.
+    Negative,
+    /// The number is above zero.
+    Positive,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum DeclaredNumber {
     /// A whole number of the signed 64-bit range.
     Whole(i64),
     /// A whole number outside the signed 64-bit range (a Python `int`, or a
-    /// TypeScript number that is whole), as the client writes it.
-    WholeOutside64Bits { text: String },
+    /// TypeScript number that is whole), as the client writes it, with its
+    /// sign as a typed field.
+    WholeOutside64Bits { sign: DeclaredSign, text: String },
     /// A number that is not whole (a TypeScript number with a fraction), as
     /// the client writes it.
     NotWhole { text: String },
@@ -74,6 +87,7 @@ impl DeclaredNumber {
         match (nanos_below_a_micro, i64::try_from(micros)) {
             (0, Ok(whole)) => Self::Whole(whole),
             (0, Err(_)) => Self::WholeOutside64Bits {
+                sign: DeclaredSign::Positive,
                 text: micros.to_string(),
             },
             (fraction, Ok(_) | Err(_)) => Self::NotWhole {
@@ -87,7 +101,7 @@ impl fmt::Display for DeclaredNumber {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Whole(value) => write!(formatter, "{value}"),
-            Self::WholeOutside64Bits { text } | Self::NotWhole { text } => {
+            Self::WholeOutside64Bits { text, .. } | Self::NotWhole { text } => {
                 formatter.write_str(text)
             }
         }
@@ -251,6 +265,81 @@ pub enum DeclaredTaskRetry {
         jitter_percent: DeclaredNumber,
         backoff: DeclaredBackoff,
     },
+}
+
+/// The stored `task_options` text that the core writes from a declared retry
+/// policy and timeout, for the inline and database steps of a task; none for
+/// no retry policy and for a declaration that the core refuses. Pure.
+pub fn stored_step_options_text(
+    retry: &DeclaredTaskRetry,
+    timeout_micros: Option<&DeclaredNumber>,
+) -> Option<String> {
+    let DeclaredTaskRetry::RetryOn {
+        codes,
+        max_attempts,
+        jitter_percent,
+        backoff,
+    } = retry
+    else {
+        return None;
+    };
+    let duration_of = |number: &DeclaredNumber| -> Option<std::time::Duration> {
+        u64::try_from(number.whole()?)
+            .ok()
+            .map(std::time::Duration::from_micros)
+    };
+    let retry_for: Vec<String> = codes
+        .iter()
+        .map(|code| match code {
+            RetryCodeDeclaration::BuiltIn(built_in) => built_in.as_str().to_owned(),
+            RetryCodeDeclaration::Declared(text) => text.clone(),
+        })
+        .collect();
+    let declared_retry = match backoff {
+        DeclaredBackoff::Fixed { intervals_micros } => DeclaredRetry::Fixed {
+            intervals: intervals_micros
+                .iter()
+                .map(duration_of)
+                .collect::<Option<Vec<_>>>()?,
+            max_attempts: max_attempts.whole()?,
+            jitter_percent: u8::try_from(jitter_percent.whole()?).ok()?,
+            retry_for,
+        },
+        DeclaredBackoff::Exponential {
+            base_micros,
+            max_delay,
+        } => DeclaredRetry::Exponential {
+            base: duration_of(base_micros)?,
+            max_attempts: max_attempts.whole()?,
+            jitter_percent: u8::try_from(jitter_percent.whole()?).ok()?,
+            max_delay: match max_delay {
+                DeclaredMaxDelayMicros::NoCap => DeclaredMaxDelay::NoCap,
+                DeclaredMaxDelayMicros::AtMost(micros) => {
+                    DeclaredMaxDelay::Duration(duration_of(micros)?)
+                }
+            },
+            retry_for,
+        },
+    };
+    let timeout = match timeout_micros {
+        None => DeclaredMicroseconds::NotSet,
+        Some(number) => DeclaredMicroseconds::Set(u64::try_from(number.whole()?).ok()?),
+    };
+    let options = check_declared_options(DeclaredTaskOptions {
+        task_name: "step".to_owned(),
+        queue: "default".to_owned(),
+        execution: crate::broker::registries::ExecutionMode::Isolated,
+        timeout_micros: timeout,
+        cancel_grace_micros: DeclaredMicroseconds::NotSet,
+        retry: declared_retry,
+        retry_codes: RetryCodeScope::AnyCustomCode,
+    })
+    .ok()?;
+    Some(crate::core::task::options::stored_step_options_text(
+        options.retry_policy.as_ref(),
+        options.retry_for.as_deref(),
+        options.timeout_micros,
+    ))
 }
 
 /// One task as a client declares it: where it runs, its options as given,
@@ -464,6 +553,18 @@ impl DeclaredWorkflowVersion {
     }
 }
 
+/// The retention of a schedule target as the client could resolve it: the
+/// retention that the schedule declares, or the default retention of a target
+/// that the definitions list. The default of a target that the definitions do
+/// not list is unknown: the references rule reports the unlisted target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeclaredTargetRetention {
+    /// The retention of the runs that the schedule fires.
+    Resolved(DeclaredRetention),
+    /// The target is not listed and the schedule names no retention.
+    TargetNotListed,
+}
+
 /// The target of a code schedule, with the retention of the runs it fires.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeclaredScheduleTarget {
@@ -475,29 +576,44 @@ pub enum DeclaredScheduleTarget {
         /// microseconds: above 0, at most `DEADLINE_LENGTH_MAXIMUM`; none:
         /// no deadline.
         deadline_after_micros: Option<DeclaredNumber>,
-        retention: DeclaredRetention,
+        retention: DeclaredTargetRetention,
     },
     Workflow {
         workflow_name: String,
         /// The version that every fire starts: 1 to 32,767.
         version: DeclaredNumber,
-        retention: DeclaredRetention,
+        retention: DeclaredTargetRetention,
     },
 }
 
 impl DeclaredScheduleTarget {
     /// The retention class of the runs that the schedule fires: the
-    /// retention of the target, in the family of the target.
-    pub fn retention_class(&self) -> DeclaredRetentionClass {
+    /// retention of the target, in the family of the target; none when the
+    /// target is not listed and the schedule names no retention.
+    pub fn retention_class(&self) -> Option<DeclaredRetentionClass> {
         match self {
-            Self::Task { retention, .. } => DeclaredRetentionClass {
+            Self::Task {
+                retention: DeclaredTargetRetention::Resolved(retention),
+                ..
+            } => Some(DeclaredRetentionClass {
                 family: RetentionFamily::Task,
                 retention: retention.clone(),
-            },
-            Self::Workflow { retention, .. } => DeclaredRetentionClass {
+            }),
+            Self::Workflow {
+                retention: DeclaredTargetRetention::Resolved(retention),
+                ..
+            } => Some(DeclaredRetentionClass {
                 family: RetentionFamily::Workflow,
                 retention: retention.clone(),
-            },
+            }),
+            Self::Task {
+                retention: DeclaredTargetRetention::TargetNotListed,
+                ..
+            }
+            | Self::Workflow {
+                retention: DeclaredTargetRetention::TargetNotListed,
+                ..
+            } => None,
         }
     }
 }
@@ -507,7 +623,9 @@ impl DeclaredScheduleTarget {
 pub struct DeclaredCodeSchedule {
     pub name: String,
     pub target: DeclaredScheduleTarget,
-    pub pattern: SchedulePattern,
+    /// The declared pattern text: the canonical JSON of a pattern or a five-field cron text, as the client declares
+    /// it. The parse of the check reads it and refuses a text the core cannot parse with its code.
+    pub pattern_text: String,
     pub time_zone: String,
     /// The most missed fires that one pass fires: 1 to 2,147,483,647.
     pub catch_up: DeclaredNumber,
@@ -682,7 +800,7 @@ mod widened_for_tests {
                 task_name: task_name.clone(),
                 priority: priority.map(DeclaredNumber::from),
                 deadline_after_micros: deadline_after.map(DeclaredNumber::microseconds_of),
-                retention: retention_of(*retention),
+                retention: DeclaredTargetRetention::Resolved(retention_of(*retention)),
             },
             ScheduleTargetSpec::Workflow {
                 workflow_name,
@@ -691,13 +809,14 @@ mod widened_for_tests {
             } => DeclaredScheduleTarget::Workflow {
                 workflow_name: workflow_name.clone(),
                 version: (*version).into(),
-                retention: retention_of(*retention),
+                retention: DeclaredTargetRetention::Resolved(retention_of(*retention)),
             },
         };
         DeclaredCodeSchedule {
             name: schedule.name.clone(),
             target,
-            pattern: schedule.pattern.clone(),
+            pattern_text: serde_json::to_string(&schedule.pattern)
+                .expect("the pattern of a narrow schedule declaration encodes to JSON"),
             time_zone: schedule.time_zone.clone(),
             catch_up: schedule.catch_up.into(),
             input: schedule.input.clone(),

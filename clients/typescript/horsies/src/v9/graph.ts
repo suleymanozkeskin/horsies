@@ -533,13 +533,6 @@ export function encodeEndHooks(hooks: readonly unknown[] | undefined): readonly 
   });
 }
 
-function extractTaskMaxAttempts(task: TaskDefinition<unknown, unknown, unknown>): number {
-  // SAFETY: runtime check and wire contract guarantee this narrowed type.
-  const internal = task as unknown as { readonly _maxAttempts?: number | undefined };
-
-  return internal._maxAttempts ?? 1;
-}
-
 function extractRunLimitKeyField(def: unknown): string | null {
   // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const internal = def as { readonly _runLimitKeyField?: string | undefined };
@@ -634,7 +627,6 @@ export function buildGraphBlueprintJson<I, O>(
             task_name: task.name,
             queue_override: null,
             priority_override: null,
-            max_attempts: extractTaskMaxAttempts(/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ task as TaskDefinition<unknown, unknown, unknown>),
             static_input_json: staticInputJson,
             input_bindings: bindings,
             publish_as: options?.publishAs?.name ?? null,

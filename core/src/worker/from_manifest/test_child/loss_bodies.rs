@@ -17,7 +17,6 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 
-use crate::broker::registries::TEST_DURABLE_SEGMENT_STEPS;
 use crate::core::registry::task::TaskRegistry;
 use crate::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, TaskMetadata};
 use crate::core::task::{RawTaskResult, RegisteredTask, ResultBlocks};
@@ -50,15 +49,13 @@ pub(in crate::worker::from_manifest) const NEIGHBOUR_BLOCKING_TASK: &str =
 /// file and pauses for `ms`; else it returns its input at once.
 pub(in crate::worker::from_manifest) const TIMEOUT_ONCE_TASK: &str = "app.tasks.timeout_once";
 
-/// The durable function that runs a [`TIMEOUT_ONCE_TASK`] step of
-/// [`STEP_ATTEMPTS`] attempts with its own input and returns
-/// [`FLOW_OUTPUT`] when the step succeeded.
+/// The durable function that runs a [`TIMEOUT_ONCE_TASK`] step with its own
+/// input and returns [`FLOW_OUTPUT`] when the step succeeded.
 pub(in crate::worker::from_manifest) const TIMEOUT_ONCE_STEP_FLOW: &str =
     "app.flows.timeout_once_step";
 
-/// The durable function that runs an `ABORT_ONCE_TASK` step of
-/// [`STEP_ATTEMPTS`] attempts with its own input and returns
-/// [`FLOW_OUTPUT`] when the step succeeded.
+/// The durable function that runs an `ABORT_ONCE_TASK` step with its own
+/// input and returns [`FLOW_OUTPUT`] when the step succeeded.
 pub(in crate::worker::from_manifest) const ABORT_ONCE_STEP_FLOW: &str = "app.flows.abort_once_step";
 
 /// The task of the inline step of [`INLINE_ABORT_ONCE_FLOW`]: the flow
@@ -82,10 +79,6 @@ pub(in crate::worker::from_manifest) const STUCK_ONCE_FLOW: &str = "app.flows.st
 /// The stored options whose retry policy gives the inline step of
 /// [`INLINE_ABORT_ONCE_FLOW`] two attempts.
 const INLINE_STEP_OPTIONS: &[u8] = br#"{"retry_policy":{"max_retries":1,"intervals_micros":[1000000],"backoff_strategy":"fixed","jitter_percent":0,"max_delay_micros":null,"retry_for":["ATTEMPT_CRASHED_ITS_CHILD_PROCESS"]}}"#;
-
-/// The attempts of the queued steps of [`TIMEOUT_ONCE_STEP_FLOW`] and
-/// [`ABORT_ONCE_STEP_FLOW`].
-const STEP_ATTEMPTS: i16 = 2;
 
 /// Registers the tasks and the workflow bodies of this module in the app of
 /// the core test child.
@@ -122,18 +115,17 @@ pub(super) fn register(registry: &mut TaskRegistry, workflows: &mut WorkflowCode
         (STUCK_ONCE_FLOW, stuck_once_flow()),
     ];
     for (name, body) in bodies {
-        register_test_durable(workflows, name, TEST_DURABLE_SEGMENT_STEPS, body);
+        register_test_durable(workflows, name, body);
     }
 }
 
-/// A durable function that runs `task` as a queued step of
-/// [`STEP_ATTEMPTS`] attempts with the run's input and returns
-/// [`FLOW_OUTPUT`] when the step succeeded.
+/// A durable function that runs `task` as a queued step with the run's
+/// input and returns [`FLOW_OUTPUT`] when the step succeeded. The attempts of
+/// the step come from the task's stored options.
 fn retried_step_flow(task: &'static str) -> Arc<dyn DurableBody> {
     Arc::new(move |ctx: DurableContextHandle| -> DurableBodyFuture {
         Box::pin(async move {
-            let mut request = DurableTaskRequest::new(task, ctx.facts().input.clone());
-            request.max_attempts = STEP_ATTEMPTS;
+            let request = DurableTaskRequest::new(task, ctx.facts().input.clone());
             let step = ctx.run_step(request).await?;
             let _output = succeeded("the retried step", step)?;
             Ok(DurableBodyResult::Completed(FLOW_OUTPUT.to_vec()))

@@ -69,9 +69,7 @@ pub(crate) fn route_of(problem: &GraphValidationProblem) -> BlueprintProblemRout
             Code(C::GraphJoinMemberRepeated)
         }
         P::OutputNodeHasNoValue { .. } => Code(C::OutputNodeHasNoValue),
-        P::InvalidMaxAttempts { .. } | P::InvalidPriority { .. } | P::InvalidDeadline { .. } => {
-            Code(C::ValueOutOfBound)
-        }
+        P::InvalidPriority { .. } | P::InvalidDeadline { .. } => Code(C::ValueOutOfBound),
         P::JoinTreeTooDeep { .. } => Code(C::GraphJoinTreeTooDeep),
         P::JoinTreeTooLarge { .. } => Code(C::GraphJoinTreeTooLarge),
         P::TimerDurationNotPositive { .. } => Code(C::DurationNotAboveZero),

@@ -1474,7 +1474,7 @@ mod tests {
     };
     use crate::catalog::{QuarantineReason, SeatEndCode, WorkflowRunState};
     use crate::core::history::commands::CoverageOptions;
-    use crate::core::history::enqueue::{DeclaredRunLimit, RunLimitKeying};
+    use crate::core::history::enqueue::{DeclaredRunLimitBinding, RunLimitKeying};
     use crate::core::history::identity::uuid7::mint_task_id;
     use crate::db::{RefusalCause, StatementFailure};
     use crate::test_support::{raised_server_error, TestDatabase};
@@ -1737,7 +1737,7 @@ mod tests {
         _form: WorkflowForm,
         deadline: Option<Duration>,
         delay: Option<Duration>,
-        run_limit: Option<DeclaredRunLimit>,
+        run_limit: Option<DeclaredRunLimitBinding>,
     ) -> Uuid {
         let mut item =
             WorkflowStartItem::new(name, Some(1), fx.period_class_id, b"{\"k\":1}".to_vec());
@@ -3061,7 +3061,7 @@ mod tests {
     async fn state6_wake_up_deadline_pass_and_state7_arrival_pass() {
         let fx = setup_wake_up_fixture().await;
         let _ = fx.wait_limit_id;
-        let limit = DeclaredRunLimit {
+        let limit = DeclaredRunLimitBinding {
             limit_name: "wu.wait_one".to_owned(),
             keying: RunLimitKeying::WholeLimit,
             limit_key_digest: Uuid::nil(),

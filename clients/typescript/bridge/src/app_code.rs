@@ -11,7 +11,6 @@ use std::sync::Arc;
 use chrono::DateTime;
 use horsies_core::catalog::BuiltInCode;
 use horsies_core::client::{AttemptHandle, ClientFamily};
-use horsies_core::definitions::SegmentStepLimit;
 use horsies_core::events::{encode_event, AnyEvent, FeedNotice};
 use horsies_core::host::step_statements::run_step_statement;
 use horsies_core::host::{
@@ -40,7 +39,7 @@ use uuid::Uuid;
 
 use crate::attempt::{CoreAttempt, StopSlot};
 use crate::call::callback::{CallbackWait, JsCallback};
-use crate::declared_number::{code_key_version, segment_limit, WideNumber};
+use crate::declared_number::{code_key_version, WideNumber};
 use crate::durable_context::{workflow_origin_json, CoreDurableContext, CoreStepTx, StepTxMsg};
 use crate::value_codec::{
     JsStoredValueTypeCheck, JsStoredValueTypeChecker, JsValueCodec, NativeCodecArg,
@@ -77,14 +76,11 @@ pub struct CodeManifestDto {
     pub has_value_codec: bool,
 }
 
-/// A durable body of the app. The version and the segment limit are read wide,
-/// as the definitions bundle reads them: the check refuses a number outside
-/// its bound, never the code registration (see [`build_workflow_code`]).
+/// A durable body of the app; its version is read wide.
 #[derive(Debug, Deserialize)]
 pub struct DurableWorkflowEntryDto {
     pub name: String,
     pub version: WideNumber,
-    pub max_steps_per_segment: WideNumber,
 }
 
 /// A graph builder of the app; its version is read wide.
@@ -544,15 +540,6 @@ pub fn build_child_start_hooks(
     Ok(ChildStartHook::Run(hooks))
 }
 
-/// The segment limit under which the code of `check` alone registers every
-/// durable body (`pure.rs`): the code registry takes a limit with each body,
-/// and the code of `check` alone runs no body, so the value is never read and
-/// any limit inside the bound serves.
-pub const UNREAD_SEGMENT_LIMIT: SegmentStepLimit = match SegmentStepLimit::new(1_000) {
-    Ok(limit) => limit,
-    Err(_) => panic!("1,000 steps is inside the bound of a segment limit"),
-};
-
 /// The key of the code of a workflow version, or none when the code key
 /// cannot hold its name (empty, or above the bound of a registered name) or
 /// its version (outside 1 to 32,767). Pure.
@@ -599,15 +586,12 @@ pub fn build_workflow_code(
         let Some(key) = workflow_code_key(&entry.name, &entry.version) else {
             continue;
         };
-        let Some(limit) = segment_limit(&entry.max_steps_per_segment.0) else {
-            continue;
-        };
         let body = Arc::new(JsDurableBody {
             workflow_name: entry.name.clone(),
             version: key.version.get(),
             dispatcher: Arc::clone(dispatcher),
         });
-        match workflows.register_durable(key, limit, body) {
+        match workflows.register_durable(key, body) {
             Ok(()) | Err(CodeRegistrationRefused::WorkflowCodeRegistered { .. }) => {}
         }
     }

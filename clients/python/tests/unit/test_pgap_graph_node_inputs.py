@@ -171,8 +171,8 @@ def test_a_node_id_with_a_lone_surrogate_is_a_builder_refusal_of_the_check_that_
         return g.end(output=node, completes_when=AllOf(node))
 
     problems = _problems(_check(_graph('pgap_surrogate_id', build)))
-    assert [code for code, _subject, _detail in problems] == ['GRAPH_BUILDER_RAISED_ON_CHECK_INPUT']
-    assert 'surrogates not allowed' in problems[0][2], problems
+    assert [code for code, _subject, _detail in problems] == ['TEXT_NOT_UTF8']
+    assert 'node id' in problems[0][2]
 
 
 def test_a_graph_name_with_a_lone_surrogate_is_a_check_problem_and_not_a_raised_error() -> None:
@@ -184,7 +184,7 @@ def test_a_graph_name_with_a_lone_surrogate_is_a_check_problem_and_not_a_raised_
     assert isinstance(result, horsies.Err), result
     assert isinstance(result.error, horsies.InvalidConfig), result
     problems = [(p.code, p.subject.text) for p in result.error.problems]
-    assert problems == [(horsies.CheckProblemCode.NAME_INVALID, 'workflow pgap_surrogate_name\ud800')]
+    assert problems == [(horsies.CheckProblemCode.TEXT_NOT_UTF8, 'workflow name')]
 
 
 def test_a_schedule_name_with_a_lone_surrogate_is_a_check_problem_and_not_a_raised_error() -> None:
@@ -208,4 +208,4 @@ def test_a_schedule_name_with_a_lone_surrogate_is_a_check_problem_and_not_a_rais
     assert isinstance(result, horsies.Err), result
     assert isinstance(result.error, horsies.InvalidConfig), result
     problems = [(p.code, p.subject.text) for p in result.error.problems]
-    assert problems == [(horsies.CheckProblemCode.NAME_INVALID, 'schedule pgap_schedule\ud800')]
+    assert problems == [(horsies.CheckProblemCode.TEXT_NOT_UTF8, 'schedule name')]

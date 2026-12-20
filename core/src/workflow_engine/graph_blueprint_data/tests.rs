@@ -36,7 +36,6 @@ fn task_body() -> Value {
         "task_name": "fetch",
         "queue_override": "bulk",
         "priority_override": 7,
-        "max_attempts": 3,
         "static_input_json": "{\"day\":\"mon\"}",
         "input_bindings": [],
         "publish_as": "fetched",
@@ -141,7 +140,6 @@ fn assert_task_node(task: &GraphTaskNodeSpec) {
     assert_eq!(task.task_name, "fetch");
     assert_eq!(task.queue_override.as_deref(), Some("bulk"));
     assert_eq!(task.priority_override, Some(7));
-    assert_eq!(task.max_attempts, 3);
     assert_eq!(
         task.static_input,
         Some(encode_plain_json_bytes("{\"day\":\"mon\"}"))
@@ -373,9 +371,9 @@ fn a_missing_field_is_refused_with_its_path() {
 #[test]
 fn a_value_out_of_its_field_is_refused_without_the_value() {
     let mut text = every_kind();
-    text["nodes"][0]["body"]["TASK"]["max_attempts"] = json!(40_000);
+    text["nodes"][0]["body"]["TASK"]["priority_override"] = json!(40_000);
     let (path, cause) = refused_at(&text);
-    assert_eq!(path, "nodes[0].body.TASK.max_attempts");
+    assert_eq!(path, "nodes[0].body.TASK.priority_override");
     assert!(!cause.contains("40000"), "{cause}");
     let mut text = every_kind();
     text["nodes"][1]["body"]["SLEEP"]["target"]["AFTER_DURATION"]["duration_micros"] =
@@ -400,6 +398,26 @@ fn a_limit_key_that_is_not_strict_json_is_refused_without_the_key() {
         assert_eq!(path, "nodes[0].body.TASK.limit_key_json");
         assert!(!cause.contains("acme-secret"), "{cause}");
     }
+}
+
+/// A blueprint of the form before the task node lost `max_attempts` is
+/// refused: the member is unknown to the form, and the version number is
+/// not the one version this core reads.
+#[test]
+fn an_old_form_blueprint_with_max_attempts_is_refused() {
+    let mut text = every_kind();
+    text["nodes"][0]["body"]["TASK"]["max_attempts"] = json!(1);
+    assert_eq!(
+        refused_at(&text),
+        (
+            "nodes[0].body.TASK.max_attempts".to_owned(),
+            "the field is not part of the form".to_owned()
+        )
+    );
+    let mut old = every_kind();
+    old["data_version"] = json!(GRAPH_BLUEPRINT_DATA_VERSION - 1);
+    old["nodes"][0]["body"]["TASK"]["max_attempts"] = json!(1);
+    assert_eq!(refused_at(&old).0, "data_version");
 }
 
 /// A kind that the form does not name, and a version that is not the one

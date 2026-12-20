@@ -28,7 +28,7 @@ use crate::catalog::{DeployCode, InvalidCallCode, RetryCondition, TransientCode}
 use crate::client::{Connected, ConnectedScope, FaultSeam};
 use crate::core::history::commands::CloseOptions;
 use crate::core::history::enqueue::{
-    prepare_task_send, DeclaredRunLimit, PrepareSendConfig, TaskSendBatch, TaskSendItem,
+    prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendBatch, TaskSendItem,
 };
 use crate::core::history::rerun::{TaskRerunAnswer, TaskRerunRequest};
 use crate::core::value_codec::NoValueCodec;
@@ -201,7 +201,7 @@ async fn a_send_over_a_full_refuse_limit_is_refused_run_limit_full_with_its_max_
     let fixture = TaskSendFixture::new().await;
     let on = connected(&fixture).await;
     let mut limited = item(&fixture, "refuse_whole_task", b"{}");
-    limited.declared_run_limit = Some(DeclaredRunLimit::whole("refuse_whole"));
+    limited.declared_run_limit = Some(DeclaredRunLimitBinding::whole("refuse_whole"));
     let first = SendTask::prepare(&limited, &config()).expect("prepares");
     run_send(&on, first)
         .await
@@ -400,7 +400,7 @@ async fn a_send_batch_over_a_full_refuse_limit_names_the_item() {
     let fixture = TaskSendFixture::new().await;
     let on = connected(&fixture).await;
     let mut limited = item(&fixture, "refuse_whole_task", b"{}");
-    limited.declared_run_limit = Some(DeclaredRunLimit::whole("refuse_whole"));
+    limited.declared_run_limit = Some(DeclaredRunLimitBinding::whole("refuse_whole"));
     let batch = TaskSendBatch::new(vec![
         item(&fixture, "plain_task", b"{}"),
         limited.clone(),

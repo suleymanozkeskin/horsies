@@ -16,15 +16,14 @@ use horsies_core::check::{
     DeclaredCodeSchedule, DeclaredDefinitions, DeclaredHookDeadline, DeclaredHookTarget,
     DeclaredMaxDelayMicros, DeclaredNumber, DeclaredQueue, DeclaredQueueCap, DeclaredRetention,
     DeclaredRetentionClass, DeclaredRunDeadline, DeclaredRunLimit, DeclaredScheduleTarget,
-    DeclaredSignal, DeclaredStripes, DeclaredTask, DeclaredTaskPlacement, DeclaredTaskRetry,
-    DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion, RetryCodeDeclaration,
-    schedule_pattern_text_problems,
+    DeclaredSignal, DeclaredStripes, DeclaredTargetRetention, DeclaredTask, DeclaredTaskPlacement,
+    DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion,
+    RetryCodeDeclaration,
 };
 use horsies_core::definitions::{
     DeclaredDatabaseStepOptions, DeclaredMaxDelay, DeclaredMicroseconds, DeclaredRetry,
     DeclaredTaskOptions, ExecutionMode, RetentionFamily, RetryCodeScope, RunLimitBinding,
-    RunLimitScope, RunLimitWhenFull, SegmentStepLimit, TaskOptionsSpec, WaitTarget, WorkflowForm,
-    parse_schedule_pattern,
+    RunLimitScope, RunLimitWhenFull, TaskOptionsSpec, WaitTarget, WorkflowForm,
 };
 use horsies_core::host::{
     AppCodeParts, DatabaseStepBody, GraphNodeKind, StoredValueOwner, StoredValueTypeCheck,
@@ -96,6 +95,7 @@ fn declared_whole(value: u128) -> DeclaredNumber {
     match i64::try_from(value) {
         Ok(whole) => DeclaredNumber::Whole(whole),
         Err(_outside_64_bits) => DeclaredNumber::WholeOutside64Bits {
+            sign: horsies_core::check::DeclaredSign::Positive,
             text: value.to_string(),
         },
     }
@@ -748,9 +748,7 @@ fn build_check_inputs(
 
 /// The body of a workflow version as declared, with its code registered under its key and its step targets.
 ///
-/// A durable body is registered only with a segment limit inside its bound: the code holds the limit as a
-/// `SegmentStepLimit`. For a limit outside it, no body is registered and the check refuses the declared limit
-/// (`VALUE_OUT_OF_BOUND`); this client makes no limit up.
+/// The step limit of a durable body's segments is the checked declaration of the version; the code holds no copy.
 fn version_body(
     registry: &Registry,
     entry: &WorkflowEntry,
@@ -768,14 +766,11 @@ fn version_body(
             ..
         } => {
             push_unique_error_codes(out.error_codes, error_codes);
-            let limit = SegmentStepLimit::new(spec.max_steps_per_segment).ok();
-            if let (Some(key), Some(limit)) = (key, limit) {
+            if let Some(key) = key {
                 // A second body of one version is not registered: the core reports the version listed twice.
-                let _listed_twice = out.workflow_code.register_durable(
-                    key,
-                    limit,
-                    body(Arc::clone(out.specs), Arc::clone(out.core_codec)),
-                );
+                let _listed_twice = out
+                    .workflow_code
+                    .register_durable(key, body(Arc::clone(out.specs), Arc::clone(out.core_codec)));
             }
             let declared = DeclaredVersionBody::DurableFunction {
                 segment_limit: DeclaredNumber::from(spec.max_steps_per_segment),
@@ -860,24 +855,49 @@ fn compile_workflows(
 // Schedules, retention classes and the cluster
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// The target of a schedule as declared. A workflow target has no place for a deadline or a priority: an option of
-/// the schedule that its target does not take is a problem of this client (`schedule_option_problem`).
+/// The target of a schedule as declared, and the problem of a target that no definition of the registry declares:
+/// the retention of an unlisted target that the schedule names no retention for is unknown, so no retention is made
+/// up (`DeclaredTargetRetention::TargetNotListed`). The core reports an unlisted target of a schedule that it reads;
+/// the returned problem is for a schedule that its input or pattern keeps from the core. A workflow target has no
+/// place for a deadline or a priority: an option of the schedule that its target does not take is a problem of this
+/// client (`schedule_option_problem`).
 fn declared_schedule_target(
     entry: &CodeScheduleEntry,
     registry: &Registry,
-) -> DeclaredScheduleTarget {
+) -> (DeclaredScheduleTarget, Option<CheckProblem>) {
     match entry.target.kind {
         ScheduleTargetKind::Task => {
-            let retention = entry
-                .retention
-                .or_else(|| registry.task(entry.target.name).map(|e| e.spec.retention))
-                .unwrap_or_else(Retention::forever);
-            DeclaredScheduleTarget::Task {
-                task_name: entry.target.name.to_owned(),
-                priority: entry.priority.map(DeclaredNumber::from),
-                deadline_after_micros: entry.deadline_after.map(DeclaredNumber::microseconds_of),
-                retention: declared_retention(retention),
-            }
+            let target_entry = registry.task(entry.target.name);
+            let unlisted = target_entry.is_none().then(|| {
+                problem(
+                    CoreCheckCode::DefinitionReferencedNotListed,
+                    &format!("schedule {}", entry.name),
+                    format!(
+                        "task `{}` is named and is not in the definitions",
+                        entry.target.name
+                    ),
+                )
+            });
+            let retention = match (entry.retention, target_entry) {
+                (Some(retention), _) => {
+                    DeclaredTargetRetention::Resolved(declared_retention(retention))
+                }
+                (None, Some(target_entry)) => DeclaredTargetRetention::Resolved(
+                    declared_retention(target_entry.spec.retention),
+                ),
+                (None, None) => DeclaredTargetRetention::TargetNotListed,
+            };
+            (
+                DeclaredScheduleTarget::Task {
+                    task_name: entry.target.name.to_owned(),
+                    priority: entry.priority.map(DeclaredNumber::from),
+                    deadline_after_micros: entry
+                        .deadline_after
+                        .map(DeclaredNumber::microseconds_of),
+                    retention,
+                },
+                unlisted,
+            )
         }
         ScheduleTargetKind::Workflow => {
             let Some(version) = entry.target.workflow_version else {
@@ -887,19 +907,45 @@ fn declared_schedule_target(
                         .to_owned(),
                 )
             };
-            let retention = entry
-                .retention
-                .or_else(|| {
-                    registry
-                        .workflow(entry.target.name, version)
-                        .map(|e| e.retention())
-                })
-                .unwrap_or_else(Retention::forever);
-            DeclaredScheduleTarget::Workflow {
-                workflow_name: entry.target.name.to_owned(),
-                version: declared_version(version),
-                retention: declared_retention(retention),
-            }
+            let target_entry = registry.workflow(entry.target.name, version);
+            let unlisted = target_entry.is_none().then(|| {
+                if registry.latest_workflow(entry.target.name).is_none() {
+                    problem(
+                        CoreCheckCode::DefinitionReferencedNotListed,
+                        &format!("schedule {}", entry.name),
+                        format!(
+                            "workflow `{}` is named and is not in the definitions",
+                            entry.target.name
+                        ),
+                    )
+                } else {
+                    problem(
+                        CoreCheckCode::DefinitionReferencedNotListed,
+                        &format!("schedule {}", entry.name),
+                        format!(
+                            "workflow version `{} version {version}` is named and is not in the definitions",
+                            entry.target.name
+                        ),
+                    )
+                }
+            });
+            let retention = match (entry.retention, target_entry) {
+                (Some(retention), _) => {
+                    DeclaredTargetRetention::Resolved(declared_retention(retention))
+                }
+                (None, Some(target_entry)) => {
+                    DeclaredTargetRetention::Resolved(declared_retention(target_entry.retention()))
+                }
+                (None, None) => DeclaredTargetRetention::TargetNotListed,
+            };
+            (
+                DeclaredScheduleTarget::Workflow {
+                    workflow_name: entry.target.name.to_owned(),
+                    version: declared_version(version),
+                    retention,
+                },
+                unlisted,
+            )
         }
     }
 }
@@ -952,21 +998,11 @@ fn schedule_option_problem(entry: &CodeScheduleEntry) -> Option<ClientCheckProbl
 /// core's pattern parse refuses gives the core's code of its cause (`CRON_EXPRESSION_MALFORMED`,
 /// `DURATION_NOT_WHOLE_SECONDS` or `VALUE_OUT_OF_BOUND`, `schedule_pattern_text_problems`), and values that make no
 /// pattern (an hour above 23) are `VALUE_OUT_OF_BOUND`.
-fn schedule_pattern(
-    entry: &CodeScheduleEntry,
-    problems: &mut Vec<CheckProblem>,
-) -> Option<horsies_core::definitions::SchedulePattern> {
+fn schedule_pattern(entry: &CodeScheduleEntry, problems: &mut Vec<CheckProblem>) -> Option<String> {
     match &entry.pattern {
-        PatternData::Document(text) => match parse_schedule_pattern(text) {
-            Ok(pattern) => Some(pattern),
-            Err(_refused) => {
-                problems.extend(schedule_pattern_text_problems([(
-                    entry.name.clone(),
-                    text.clone(),
-                )]));
-                None
-            }
-        },
+        // The core check parses the declared pattern text and reports its code, beside
+        // the other problems of the schedule.
+        PatternData::Document(text) => Some(text.clone()),
         PatternData::Invalid(reason) => {
             problems.push(problem(
                 CoreCheckCode::ValueOutOfBound,
@@ -1001,14 +1037,16 @@ fn compile_code_schedule(
             None
         }
     };
-    let pattern = schedule_pattern(entry, problems);
-    let (Some(input), Some(pattern)) = (input, pattern) else {
+    let pattern_text = schedule_pattern(entry, problems);
+    let (target, unlisted) = declared_schedule_target(entry, registry);
+    let (Some(input), Some(pattern_text)) = (input, pattern_text) else {
+        problems.extend(unlisted);
         return None;
     };
     Some(DeclaredCodeSchedule {
         name: entry.name.to_owned(),
-        target: declared_schedule_target(entry, registry),
-        pattern,
+        target,
+        pattern_text,
         time_zone: entry.timezone.name().to_owned(),
         catch_up: DeclaredNumber::from(entry.catch_up),
         input,
@@ -1041,7 +1079,9 @@ fn retention_classes(
         push_retention_class(&mut classes, RetentionFamily::Workflow, retention);
     }
     for schedule in code_schedules {
-        let class = schedule.target.retention_class();
+        let Some(class) = schedule.target.retention_class() else {
+            continue;
+        };
         push_retention_class(&mut classes, class.family, class.retention);
     }
     classes

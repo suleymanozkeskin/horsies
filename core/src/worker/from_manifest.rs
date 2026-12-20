@@ -153,8 +153,8 @@ use crate::broker::pools::{CloseOutcome, PoolSettingsError};
 use crate::broker::process_listener::ChannelSubscriptionRefused;
 use crate::broker::registries::{
     ClusterSettingsDeclaration, CodeScheduleDeclaration, QueueDeclaration, RegistrationError,
-    RetentionClassDeclaration, RunLimitDeclaration, TaskDeclaration, WorkflowDeclaration,
-    WorkflowVersionDeclaration,
+    RetentionClassDeclaration, RunLimitDeclaration, SegmentStepLimit, TaskDeclaration,
+    WorkflowDeclaration, WorkflowVersionBody, WorkflowVersionDeclaration,
 };
 use crate::client::{AttemptApp, ConnectInputsRefused};
 use crate::core::config::worker_profile::ProfileSelectionRefused;
@@ -198,6 +198,42 @@ pub struct AppDefinitions {
     pub workflow_versions: Vec<WorkflowVersionDeclaration>,
     pub code_schedules: Vec<CodeScheduleDeclaration>,
     pub cluster_settings: ClusterSettingsDeclaration,
+}
+
+impl AppDefinitions {
+    /// The segment step limit of the durable function `name` version `version`,
+    /// from its checked declaration; none for a graph or an absent version.
+    pub fn durable_segment_limit(&self, name: &str, version: i16) -> Option<SegmentStepLimit> {
+        self.workflow_versions.iter().find_map(|declared| {
+            match (
+                &declared.body,
+                declared.workflow_name == name && declared.version == version,
+            ) {
+                (WorkflowVersionBody::DurableFunction { segment_limit, .. }, true) => {
+                    Some(*segment_limit)
+                }
+                (WorkflowVersionBody::DurableFunction { .. }, false)
+                | (WorkflowVersionBody::Graph, true | false) => None,
+            }
+        })
+    }
+
+    /// The segment step limit of each durable function version, by workflow
+    /// name and version.
+    pub fn durable_segment_limits(
+        &self,
+    ) -> std::collections::HashMap<(String, i16), SegmentStepLimit> {
+        self.workflow_versions
+            .iter()
+            .filter_map(|declared| match &declared.body {
+                WorkflowVersionBody::DurableFunction { segment_limit, .. } => Some((
+                    (declared.workflow_name.clone(), declared.version),
+                    *segment_limit,
+                )),
+                WorkflowVersionBody::Graph => None,
+            })
+            .collect()
+    }
 }
 
 /// How the app stores its values.

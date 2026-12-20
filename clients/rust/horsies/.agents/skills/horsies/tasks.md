@@ -464,7 +464,7 @@ pub async fn cancel_then_rerun(app: &Client, run: &TaskRunRef<ChargeInput, Recei
 An unkeyed send is written in that transaction. The run exists if and only if the caller commits.
 Horsies never commits or rolls back for the caller.
 
-The adapters are Cargo features: `tokio-postgres` (for `tokio_postgres::Transaction`) and `sqlx` (for `sqlx::PgConnection` and `sqlx::Transaction`).
+The adapters are Cargo features: `tokio-postgres` (for `tokio_postgres::Transaction`) and `sqlx` (for `sqlx::Transaction`).
 Any type that implements `CallerConnection` works.
 
 ```rust

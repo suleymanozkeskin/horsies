@@ -388,6 +388,25 @@ def test_a_negative_setting_is_refused_as_an_invalid_config_and_create_does_not_
     assert isinstance(created, horsies.Err) and isinstance(created.error, horsies.InvalidConfig), created
 
 
+def test_a_negative_worker_length_is_duration_not_above_zero_not_a_bound() -> None:
+    created = _create(worker=_shared_worker(beat_interval=timedelta(seconds=-1)))
+    code, _, detail = _only_problem(created)
+    assert code is horsies.CheckProblemCode.DURATION_NOT_ABOVE_ZERO
+    assert 'beat_interval_us' in detail and 'above zero' in detail
+
+
+def test_an_app_database_listed_twice_is_app_database_name_repeated() -> None:
+    database = horsies.AppDatabase('ledger', url='postgresql://u@h/ledger', relay_wake=horsies.RelayWake.listen_on_database_url())
+    created = horsies.AsyncHorsies.create(
+        DEFINITIONS,
+        database=horsies.Database(url=URL),
+        app_databases=(database, database),
+    )
+    code, subject, detail = _only_problem(created)
+    assert code is horsies.CheckProblemCode.APP_DATABASE_NAME_REPEATED
+    assert subject == 'config app_databases.ledger' and 'ledger' in detail
+
+
 @pytest.mark.parametrize('priority', [0, 101, -1])
 def test_a_queue_priority_outside_1_to_100_is_refused_at_create(priority: int) -> None:
     @horsies.task(
@@ -447,6 +466,17 @@ def test_a_shared_task_timeout_outside_1_second_to_49_days_or_a_cancel_grace_of_
 def test_a_scheduler_check_interval_outside_1_to_60_whole_seconds_is_refused_at_create(interval: timedelta) -> None:
     created = _create(scheduler=horsies.Scheduler(check_interval=interval))
     assert isinstance(created, horsies.Err), created
+
+
+def test_a_negative_scheduler_check_interval_is_one_duration_not_above_zero() -> None:
+    created = _create(scheduler=horsies.Scheduler(check_interval=timedelta(seconds=-1)))
+    assert _problems(created) == [
+        (
+            horsies.CheckProblemCode.DURATION_NOT_ABOVE_ZERO,
+            'config scheduler.check_interval',
+            'check_interval is -1 day, 23:59:59; a duration is above zero',
+        )
+    ]
 
 
 def test_a_scheduler_check_interval_of_one_and_of_sixty_seconds_is_accepted() -> None:

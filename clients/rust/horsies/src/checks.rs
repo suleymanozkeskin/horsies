@@ -143,7 +143,7 @@ pub(crate) fn check_config(
             return Err(invalid_config_of(
                 CallName::Create,
                 vec![ConfigProblem {
-                    code: CheckProblemCode::ValueOutOfBound,
+                    code: refused.code,
                     severity: CheckSeverity::Problem,
                     subject: CheckSubject {
                         text: refused.subject,

@@ -234,7 +234,7 @@ async fn build_args(
     Ok(args)
 }
 
-impl CallerConnection for PgConnection {
+impl CallerConnection for Transaction<'_, Postgres> {
     async fn execute(
         &mut self,
         statement: &str,
@@ -242,7 +242,7 @@ impl CallerConnection for PgConnection {
     ) -> Result<u64, CallerStatementError> {
         let args = build_args(self, statement, params).await?;
         let done = sqlx::query_with(AssertSqlSafe(statement.to_owned()), args)
-            .execute(&mut *self)
+            .execute(&mut **self)
             .await
             .map_err(sqlx_err)?;
         Ok(done.rows_affected())
@@ -255,7 +255,7 @@ impl CallerConnection for PgConnection {
     ) -> Result<Vec<Vec<Option<String>>>, CallerStatementError> {
         let args = build_args(self, statement, params).await?;
         let rows = sqlx::query_with(AssertSqlSafe(statement.to_owned()), args)
-            .fetch_all(&mut *self)
+            .fetch_all(&mut **self)
             .await
             .map_err(sqlx_err)?;
         let mut out = Vec::with_capacity(rows.len());
@@ -268,23 +268,5 @@ impl CallerConnection for PgConnection {
             out.push(cells);
         }
         Ok(out)
-    }
-}
-
-impl CallerConnection for Transaction<'_, Postgres> {
-    async fn execute(
-        &mut self,
-        statement: &str,
-        params: &[&str],
-    ) -> Result<u64, CallerStatementError> {
-        CallerConnection::execute(&mut **self, statement, params).await
-    }
-
-    async fn query(
-        &mut self,
-        statement: &str,
-        params: &[&str],
-    ) -> Result<Vec<Vec<Option<String>>>, CallerStatementError> {
-        CallerConnection::query(&mut **self, statement, params).await
     }
 }

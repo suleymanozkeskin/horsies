@@ -3,13 +3,12 @@
 // such definitions at all. `check`, `Horsies.create` and `TestRuntime.create` answer these problems before the core
 // check, as they answer a database URL or a worker name with a lone surrogate.
 //
-// The code of each problem is the code of the cause in the core: a name is `NAME_INVALID`, an error code text is
-// `ERROR_CODE_TEXT_INVALID`, a time zone is `TIME_ZONE_UNKNOWN`, a cron text is `CRON_EXPRESSION_MALFORMED` (a pattern
-// of the builder is JSON text, whose escapes are always UTF-8). The subject is the subject of the core's check for the
-// same declaration.
+// Every such text is `TEXT_NOT_UTF8`; the subject names which text (its owner and field, or the field when the owner
+// holds the bad text). The check of the core owns every other cause of a text: a name shape, an error code text, a
+// time zone, a cron text and a schedule pattern.
 
 import { checkSubject } from "../api/invalid_config.ts";
-import type { CheckProblemCode, ConfigProblem } from "../api/types.ts";
+import type { ConfigProblem } from "../api/types.ts";
 import type {
   DatabaseStepTaskDefinitionInternal,
   DefinitionsInternal,
@@ -28,18 +27,20 @@ import { retryCodeStrings } from "./serialize.ts";
 import { hasLoneSurrogate } from "./text_utf8.ts";
 import type { AnyErrorDefinition, Definitions } from "./types.ts";
 
-/** Adds the problem `code` of `subject` when `text` has a lone surrogate. `field` names the text in the detail. */
-type AddText = (code: CheckProblemCode, subject: string, field: string, text: string) => void;
+/** Adds a `TEXT_NOT_UTF8` problem when `text` has a lone surrogate. `field` names the text in the detail and the
+ * subject: the subject is `<owner> <field>` when the owner text is valid, and `<field>` when the owner itself holds
+ * the lone surrogate. */
+type AddText = (subject: string, field: string, text: string) => void;
 
 /** The texts of a queue and of a run limit that a task or a workflow names. */
 function queueAndLimitTexts(queue: QueueInternal, limit: RunLimitInternal | undefined, add: AddText): void {
-  add("NAME_INVALID", `queue ${queue.name}`, "queue name", queue.name);
+  add(`queue ${queue.name}`, "queue name", queue.name);
 
   if (limit !== undefined) {
-    add("NAME_INVALID", `run limit ${limit.name}`, "run limit name", limit.name);
+    add(`run limit ${limit.name}`, "run limit name", limit.name);
 
     if (limit._keyField !== undefined) {
-      add("NAME_INVALID", `run limit ${limit.name}`, "key field", limit._keyField);
+      add(`run limit ${limit.name}`, "key field", limit._keyField);
     }
   }
 }
@@ -54,7 +55,7 @@ function errorCodeTexts(
   const retryCodes = retry === undefined ? [] : retryCodeStrings(retry).strings;
 
   for (const code of [...errors.map((error) => error.code), ...retryCodes]) {
-    add("ERROR_CODE_TEXT_INVALID", `error code ${code}`, `error code of ${owner}`, code);
+    add(owner, "error code text", code);
   }
 }
 
@@ -62,7 +63,7 @@ function errorCodeTexts(
 function taskTexts(impl: TaskImplementationInternal, add: AddText): void {
   const subject = `task ${impl._definition.name}`;
 
-  add("NAME_INVALID", subject, "task name", impl._definition.name);
+  add(subject, "task name", impl._definition.name);
 
   if (impl._kind === "DATABASE_STEP") {
     // SAFETY: an implementation of kind DATABASE_STEP holds a database step task definition.
@@ -80,7 +81,7 @@ function taskTexts(impl: TaskImplementationInternal, add: AddText): void {
   queueAndLimitTexts(def._execution._queue, def._runLimit, add);
 
   for (const published of def._published) {
-    add("NAME_INVALID", subject, "published value name", published.name);
+    add(subject, "published value name", published.name);
   }
 }
 
@@ -92,19 +93,19 @@ function workflowTexts(impl: WorkflowImplementationInternal, add: AddText): void
   const owner = `workflow ${def.name}`;
   const version = `workflow ${def.name} version ${String(def.version)}`;
 
-  add("NAME_INVALID", owner, "workflow name", def.name);
+  add(owner, "workflow name", def.name);
   queueAndLimitTexts(def._execution._queue, def._runLimit, add);
 
   for (const signal of def._signals) {
-    add("NAME_INVALID", owner, "signal name", signal.name);
+    add(owner, "signal name", signal.name);
   }
 
   for (const published of def._published) {
-    add("NAME_INVALID", owner, "published value name", published.name);
+    add(owner, "published value name", published.name);
   }
 
   for (const target of def._waitsOn) {
-    add("NAME_INVALID", version, "wait target name", target.name);
+    add(version, "wait target name", target.name);
   }
 
   for (const hook of def._endHooks) {
@@ -112,7 +113,7 @@ function workflowTexts(impl: WorkflowImplementationInternal, add: AddText): void
     const target = hook._kind === "TASK" ? hook._taskName : hook._workflowName;
 
     if (target !== undefined) {
-      add("NAME_INVALID", version, "end hook target name", target);
+      add(version, "end hook target name", target);
     }
   }
 
@@ -128,10 +129,10 @@ function workflowTexts(impl: WorkflowImplementationInternal, add: AddText): void
 function scheduleTexts(schedule: ScheduleInternal, add: AddText): void {
   const subject = `schedule ${schedule.name}`;
 
-  add("NAME_INVALID", subject, "schedule name", schedule.name);
-  add("NAME_INVALID", subject, "target name", schedule._target.name);
-  add("TIME_ZONE_UNKNOWN", subject, "time zone", schedule._timeZone);
-  add("CRON_EXPRESSION_MALFORMED", subject, "pattern text", schedulePatternText(schedule._pattern));
+  add(subject, "schedule name", schedule.name);
+  add(subject, "schedule target name", schedule._target.name);
+  add(subject, "time zone", schedule._timeZone);
+  add(subject, "pattern text", schedulePatternText(schedule._pattern));
 }
 
 /** The problems of the texts of `definitions` that UTF-8 cannot encode, in the order of the declarations; one problem
@@ -142,14 +143,19 @@ export function definitionTextProblems(definitions: Definitions): readonly Confi
   const defs = definitions as DefinitionsInternal;
   const found = new Map<string, ConfigProblem>();
 
-  const add: AddText = (code, subject, field, text) => {
-    const key = JSON.stringify([code, subject, field, text]);
+  const add: AddText = (subject, field, text) => {
+    if (!hasLoneSurrogate(text)) {
+      return;
+    }
 
-    if (hasLoneSurrogate(text) && !found.has(key)) {
+    const named = hasLoneSurrogate(subject) ? field : `${subject} ${field}`;
+    const key = JSON.stringify(["TEXT_NOT_UTF8", named, field, text]);
+
+    if (!found.has(key)) {
       found.set(key, {
         severity: "PROBLEM",
-        code,
-        subject: checkSubject(subject),
+        code: "TEXT_NOT_UTF8",
+        subject: checkSubject(named),
         detail: `the ${field} ${JSON.stringify(text)} has a lone surrogate that UTF-8 cannot encode`,
       });
     }

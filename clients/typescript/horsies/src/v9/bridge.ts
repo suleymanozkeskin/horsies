@@ -554,6 +554,7 @@ export interface BridgeAddon {
     schedules: ReadonlyArray<NativeSchedulePatternText>,
   ): NativeEnvelope<ReadonlyArray<NativeCheckProblem>>;
   parseGraphBlueprintData(text: string): NativeEnvelope<NativeTextOutcome>;
+  storedStepOptions(retryJson: string, timeoutMicros: number): NativeEnvelope<NativeTextOutcome>;
   baselineSqlFileTexts(): NativeEnvelope<ReadonlyArray<string>>;
   resetInstallationAsync(
     databaseConfigJson: string,

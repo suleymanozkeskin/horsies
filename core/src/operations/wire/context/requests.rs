@@ -71,7 +71,6 @@ context_record! {
         plain_input: UserJson => Input,
         queue_override: Option<QueueText>,
         priority_override: Option<StepPriority> => Priority,
-        max_attempts: Small,
         /// The plain canonical JSON of the key value of a run limit keyed by
         /// an input field, as a send carries it; `null` for another limit.
         limit_key: Option<UserJson> => Input,
@@ -87,7 +86,6 @@ impl From<TaskStepCall> for DurableTaskRequest {
             plain_input: call.plain_input.0,
             queue_override: call.queue_override.map(String::from),
             priority_override: call.priority_override.map(|priority| priority.0),
-            max_attempts: call.max_attempts.0,
             limit_key_json: call.limit_key.map(UserJson::into_bytes),
             end_hooks: hook_specs(call.end_hooks),
             deadline: call.deadline.map(Into::into),

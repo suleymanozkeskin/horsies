@@ -26,7 +26,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 use chrono::DateTime;
 use horsies_core::check::{CheckText, DeclaredNumber};
 use horsies_core::client::{AttemptHandle, ClientFamily};
-use horsies_core::definitions::SegmentStepLimit;
 use horsies_core::events::{encode_event, AnyEvent, FeedNotice};
 use horsies_core::host::step_statements::run_step_statement;
 use horsies_core::host::HostLoop;
@@ -171,9 +170,9 @@ pub fn parse_app_code(
 
 /// Build `WorkflowCode` from Python's `workflows` dict (also used by `TestRuntime.deploy`).
 ///
-/// A version whose key (`workflow_code_key`) or step limit (`segment_limit_of`)
-/// the registry cannot hold is not registered: the check refuses its
-/// declaration (`NAME_INVALID`, `VALUE_OUT_OF_BOUND`), so no engine runs it.
+/// A version whose key (`workflow_code_key`) the registry cannot hold is not
+/// registered: the check refuses its declaration (`NAME_INVALID`,
+/// `VALUE_OUT_OF_BOUND`), so no engine runs it.
 pub fn parse_workflow_code(
     workflows_dict: &Bound<'_, PyDict>,
     loop_slot: &EventLoopSlot,
@@ -184,9 +183,7 @@ pub fn parse_workflow_code(
         let d = item
             .cast::<PyDict>()
             .map_err(|_| PyValueError::new_err("durable workflow entry must be dict"))?;
-        let key = workflow_code_key(d)?;
-        let limit = segment_limit_of(&req_number(d, "max_steps_per_segment")?);
-        let (Some(key), Some(limit)) = (key, limit) else {
+        let Some(key) = workflow_code_key(d)? else {
             continue;
         };
         let is_blocking = req_bool(d, "is_blocking")?;
@@ -197,7 +194,7 @@ pub fn parse_workflow_code(
             loop_slot: loop_slot.clone(),
         });
         wf_code
-            .register_durable(key, limit, body)
+            .register_durable(key, body)
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
     }
     let graphs = req_list(workflows_dict, "graphs")?;
@@ -330,15 +327,6 @@ fn workflow_code_key(d: &Bound<'_, PyDict>) -> PyResult<Option<WorkflowCodeKey>>
 fn registrable_version(version: &DeclaredNumber) -> Option<WorkflowVersionNumber> {
     let narrow = i16::try_from(version.whole()?).ok()?;
     WorkflowVersionNumber::new(narrow).ok()
-}
-
-/// The step limit of the segments of a declared durable function version
-/// when the registry can hold it (1 to `MAX_STEPS_PER_SEGMENT_MAXIMUM`);
-/// none otherwise: the check refuses the declaration with
-/// `VALUE_OUT_OF_BOUND` of `max_steps_per_segment`. Pure.
-fn segment_limit_of(limit: &DeclaredNumber) -> Option<SegmentStepLimit> {
-    let narrow = u32::try_from(limit.whole()?).ok()?;
-    SegmentStepLimit::new(narrow).ok()
 }
 
 /// The bodies of the queued tasks of the `tasks` dict, each under its name.

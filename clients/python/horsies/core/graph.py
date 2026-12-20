@@ -305,7 +305,6 @@ class GraphBuildState:
         static_json, bindings, key_field, key_json = self._compile_input_and_bindings(
             input_val, task._run_limit
         )
-        max_attempts = 1 if task._retry._kind == 'NONE' else task._retry._max_attempts
         seq = self._next_step_seq()
         if node_id not in self.step_by_node_id:
             self.step_by_node_id[node_id] = seq
@@ -319,7 +318,6 @@ class GraphBuildState:
                         'task_name': task.name,
                         'queue_override': None,
                         'priority_override': None,
-                        'max_attempts': max_attempts,
                         'static_input_json': static_json,
                         'input_bindings': bindings,
                         'publish_as': publish_as.name if publish_as is not None else None,

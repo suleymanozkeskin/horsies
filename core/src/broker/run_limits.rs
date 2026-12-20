@@ -1358,7 +1358,7 @@ mod tests {
         SendTaskError,
     };
     use crate::core::history::enqueue::{
-        prepare_task_send, prepare_task_send_batch, DeclaredRunLimit, PrepareSendConfig,
+        prepare_task_send, prepare_task_send_batch, DeclaredRunLimitBinding, PrepareSendConfig,
         TaskSendBatch, TaskSendDue, TaskSendItem,
     };
     use crate::core::history::identity::uuid7::mint_task_id;
@@ -1379,7 +1379,7 @@ mod tests {
                 fx.period_14d_class,
                 format!(r#"{{"i":{i}}}"#).into_bytes(),
             );
-            item.declared_run_limit = Some(DeclaredRunLimit::whole("wait_whole"));
+            item.declared_run_limit = Some(DeclaredRunLimitBinding::whole("wait_whole"));
             let prep = prepare_task_send(&item, &cfg).unwrap();
             let ans = send_task(
                 &fx.core,
@@ -1477,7 +1477,7 @@ mod tests {
             fx.period_14d_class,
             br#"{"tenant":"acme","org":"acme"}"#.to_vec(),
         );
-        item.declared_run_limit = Some(DeclaredRunLimit::input_field(
+        item.declared_run_limit = Some(DeclaredRunLimitBinding::input_field(
             "wait_per_field",
             "org",
             br#""acme""#,
@@ -1504,7 +1504,7 @@ mod tests {
             .unwrap();
         assert_eq!(run_count, 0, "a refused send writes no run");
 
-        item.declared_run_limit = Some(DeclaredRunLimit::input_field(
+        item.declared_run_limit = Some(DeclaredRunLimitBinding::input_field(
             "wait_per_field",
             "tenant",
             br#""acme""#,
@@ -1527,7 +1527,7 @@ mod tests {
         let cfg = PrepareSendConfig::default();
 
         let mut item = TaskSendItem::new("refuse_whole_task", fx.period_14d_class, b"a".to_vec());
-        item.declared_run_limit = Some(DeclaredRunLimit::whole("refuse_whole"));
+        item.declared_run_limit = Some(DeclaredRunLimitBinding::whole("refuse_whole"));
         let p1 = prepare_task_send(&item, &cfg).unwrap();
         let a1 = send_task(
             &fx.core,
@@ -1582,7 +1582,7 @@ mod tests {
         // --- WAIT limit with 60s place_reuse_after ---
         let mut wait_item =
             TaskSendItem::new("wait_reuse_task", fx.period_14d_class, b"w".to_vec());
-        wait_item.declared_run_limit = Some(DeclaredRunLimit::whole("wait_reuse"));
+        wait_item.declared_run_limit = Some(DeclaredRunLimitBinding::whole("wait_reuse"));
         let t0 = fx.db_now().await;
         let p1 = prepare_task_send(&wait_item, &cfg).unwrap();
         let a1 = send_task(
@@ -1672,7 +1672,7 @@ mod tests {
         // --- REFUSE limit with 60s place_reuse_after ---
         let mut ref_item =
             TaskSendItem::new("refuse_reuse_task", fx.period_14d_class, b"r".to_vec());
-        ref_item.declared_run_limit = Some(DeclaredRunLimit::whole("refuse_reuse"));
+        ref_item.declared_run_limit = Some(DeclaredRunLimitBinding::whole("refuse_reuse"));
         ref_item.task_run_id = Some(fx.mint_id_at_db_now().await);
         let pr1 = prepare_task_send(&ref_item, &cfg).unwrap();
         let ar1 = send_task(
@@ -1729,7 +1729,7 @@ mod tests {
         // --- Part A: Delayed REFUSE arrival when key is full ---
         let mut ref_direct =
             TaskSendItem::new("refuse_delayed_task", fx.period_14d_class, b"h".to_vec());
-        ref_direct.declared_run_limit = Some(DeclaredRunLimit::whole("refuse_delayed"));
+        ref_direct.declared_run_limit = Some(DeclaredRunLimitBinding::whole("refuse_delayed"));
         let _ = send_task(
             &fx.core,
             StatementLog::Off,
@@ -1794,7 +1794,7 @@ mod tests {
         // --- Part B: Direct send drains due state-7 entries of same key FIRST ---
         let mut wait_item =
             TaskSendItem::new("wait_delayed_task", fx.period_14d_class, b"w".to_vec());
-        wait_item.declared_run_limit = Some(DeclaredRunLimit::whole("wait_delayed"));
+        wait_item.declared_run_limit = Some(DeclaredRunLimitBinding::whole("wait_delayed"));
         wait_item.task_run_id = Some(fx.mint_id_at_db_now().await);
         let ans_h2 = send_task(
             &fx.core,
@@ -1919,7 +1919,8 @@ mod tests {
         let mut items = Vec::with_capacity(140);
         for key_idx in 0..70_u32 {
             let field_bytes = format!(r#""tenant-{key_idx:03}""#).into_bytes();
-            let limit = DeclaredRunLimit::input_field("wait_per_field", "tenant", &field_bytes);
+            let limit =
+                DeclaredRunLimitBinding::input_field("wait_per_field", "tenant", &field_bytes);
             for slot in 0..2 {
                 let mut item = TaskSendItem::new(
                     "wait_per_field_task",

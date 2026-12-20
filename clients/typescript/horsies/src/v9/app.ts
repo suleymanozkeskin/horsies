@@ -13,7 +13,6 @@ import { runLimitWireOf } from "./run_limit_key.ts";
 import { whileRunning } from "./detached_failures.ts";
 import { definitionTextProblems } from "./definition_texts.ts";
 import { configProblemOf, problemsOfRefusedCheck } from "./native_problems.ts";
-import { schedulePatternProblems } from "./schedule_checks.ts";
 import { deadlineFact, onceFact, retentionFact } from "./definitions.ts";
 import { CLIENT_DEFAULTS } from "../_catalog/defaults.ts";
 import {
@@ -421,9 +420,9 @@ function textProblemsOfConfig(
   if (workerName !== undefined && hasLoneSurrogate(workerName)) {
     found.push({
       severity: "PROBLEM",
-      code: "NAME_INVALID",
-      subject: checkSubject("worker.name"),
-      detail: "the worker name holds a lone surrogate, which is not text",
+      code: "TEXT_NOT_UTF8",
+      subject: checkSubject("worker name"),
+      detail: "the worker name holds a lone surrogate that UTF-8 cannot encode",
     });
   }
 
@@ -464,6 +463,88 @@ function launchCommandOfProcess(): { readonly program: string; readonly args: re
   }
 }
 
+/** The configuration problems the bridge cannot take as JSON: a length below zero (`DURATION_NOT_ABOVE_ZERO`), a
+ * number below zero (`VALUE_OUT_OF_BOUND`) other than the metrics port, and one app database name listed twice
+ * (`APP_DATABASE_NAME_REPEATED`). `config` is the configuration object of `Horsies.create`. Pure. */
+function configProblemsBeforeCore(config: object): readonly ConfigProblem[] {
+  const found: ConfigProblem[] = [];
+
+  const walk = (value: unknown, path: string): void => {
+    if (value === null || value === undefined || typeof value === "function") {
+      return;
+    }
+
+    if (typeof value === "number") {
+      if (value < 0 && !path.endsWith("metricsPort") && Number.isInteger(value)) {
+        found.push({
+          severity: "PROBLEM",
+          code: "VALUE_OUT_OF_BOUND",
+          subject: checkSubject(`config ${path}`),
+          detail: `config ${path} is ${String(value)}; it is 0 to 18446744073709551615`,
+        });
+      }
+
+      return;
+    }
+
+    if (typeof value !== "object") {
+      return;
+    }
+
+    // SAFETY: the object holds a `microseconds` member, which the `in` check reads; the second read checks its type.
+    if ("microseconds" in value && typeof (value as { readonly microseconds?: unknown }).microseconds === "number") {
+      // SAFETY: the branch checked that the `microseconds` member is a number.
+      const micros = (value as { readonly microseconds: number }).microseconds;
+
+      if (micros < 0) {
+        found.push({
+          severity: "PROBLEM",
+          code: "DURATION_NOT_ABOVE_ZERO",
+          subject: checkSubject(`config ${path}`),
+          detail: `config ${path} is ${String(micros)}; a duration is above zero`,
+        });
+      }
+
+      return;
+    }
+
+    if (Array.isArray(value)) {
+      value.forEach((item, index) => walk(item, `${path}[${String(index)}]`));
+
+      return;
+    }
+
+    // SAFETY: the value is a non-null, non-array object, so its entries are the key-value pairs of the walk.
+    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+      walk(item, path === "" ? key : `${path}.${key}`);
+    }
+  };
+
+  walk(config, "");
+
+  // SAFETY: the configuration of `Horsies.create` holds `appDatabases`, when set, as its list of database entries.
+  const databases = (config as { readonly appDatabases?: readonly { readonly name?: unknown }[] | undefined }).appDatabases;
+
+  if (databases !== undefined) {
+    const names = databases.map((entry) => (typeof entry.name === "string" ? entry.name : undefined));
+    const repeated = new Set<string>();
+
+    for (const name of names) {
+      if (name !== undefined && names.filter((other) => other === name).length > 1 && !repeated.has(name)) {
+        repeated.add(name);
+        found.push({
+          severity: "PROBLEM",
+          code: "APP_DATABASE_NAME_REPEATED",
+          subject: checkSubject(`config appDatabases.${name}`),
+          detail: `app database \`${name}\` is listed twice; each app database has one entry`,
+        });
+      }
+    }
+  }
+
+  return found;
+}
+
 /** The bound of `telemetry.metricsPort`: the TCP ports. */
 const METRICS_PORT_MINIMUM = 1;
 const METRICS_PORT_MAXIMUM = 65_535;
@@ -489,12 +570,12 @@ function metricsPortProblems(metricsPort: number | undefined): readonly [ConfigP
 }
 
 /**
- * The problems of the definitions that the core cannot read or parse, as a non-empty list, or `undefined` when it can:
- * the pattern texts that the core cannot parse, then the texts that UTF-8 cannot encode. `check`, `Horsies.create` and
- * `TestRuntime.create` answer them without the core check. Effects: one call of the addon; reads no database.
+ * The problems of the definitions that the core cannot read (the texts that UTF-8 cannot encode), as a non-empty list,
+ * or `undefined` when it can. `check`, `Horsies.create` and `TestRuntime.create` answer them without the core check.
+ * Every other problem, a schedule pattern text included, goes to the core check. Pure.
  */
 export function problemsBeforeCore(definitions: Definitions): readonly [ConfigProblem, ...ConfigProblem[]] | undefined {
-  const [first, ...rest] = [...schedulePatternProblems(definitions), ...definitionTextProblems(definitions)];
+  const [first, ...rest] = [...definitionTextProblems(definitions)];
 
   return first === undefined ? undefined : [first, ...rest];
 }
@@ -4601,16 +4682,25 @@ export const Horsies: HorsiesApi = Object.freeze({
       return makeErr(invalidConfig(refusedDefinitions, "CREATE"), undefined, "Horsies.create");
     }
 
+    const refusedConfigProblems: ConfigProblem[] = [];
     const refusedTexts = textProblemsOfConfig(config.database.url, config.worker?.name);
 
     if (refusedTexts !== undefined) {
-      return makeErr(invalidConfig(refusedTexts, "CREATE"), undefined, "Horsies.create");
+      refusedConfigProblems.push(...refusedTexts);
     }
 
     const refusedMetricsPort = metricsPortProblems(config.telemetry?.metricsPort);
 
     if (refusedMetricsPort !== undefined) {
-      return makeErr(invalidConfig(refusedMetricsPort, "CREATE"), undefined, "Horsies.create");
+      refusedConfigProblems.push(...refusedMetricsPort);
+    }
+
+    refusedConfigProblems.push(...configProblemsBeforeCore(config));
+
+    const firstConfig = refusedConfigProblems[0];
+
+    if (firstConfig !== undefined) {
+      return makeErr(invalidConfig([firstConfig, ...refusedConfigProblems.slice(1)], "CREATE"), undefined, "Horsies.create");
     }
 
     const giveUpAfterMicros = config.giveUpAfter === undefined ? null : wholeMicrosOrRefusal(config.giveUpAfter, "giveUpAfter");

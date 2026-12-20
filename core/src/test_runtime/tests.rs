@@ -530,7 +530,7 @@ fn register_version(code: &mut WorkflowCode, name: &str, version: i16, body: Arc
         name: RegisteredName::new(name.to_owned()).expect("a name"),
         version: crate::core::workflow::WorkflowVersionNumber::new(version).expect("a version"),
     };
-    code.register_durable(key, TEST_DURABLE_SEGMENT_STEPS, body)
+    code.register_durable(key, body)
         .expect("the durable function registers");
 }
 

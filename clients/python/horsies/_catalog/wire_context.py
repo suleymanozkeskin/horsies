@@ -1020,7 +1020,6 @@ class CtxRunStepReq:
     plain_input: bytes
     queue_override: str | None = None
     priority_override: int | None = None
-    max_attempts: int
     limit_key: bytes | None = None
     end_hooks: Sequence[CtxRunStepReqEndHooksItem]
     deadline: CtxRunStepReqDeadline | None = None
@@ -1105,7 +1104,6 @@ class CtxStartStepReq:
     plain_input: bytes
     queue_override: str | None = None
     priority_override: int | None = None
-    max_attempts: int
     limit_key: bytes | None = None
     end_hooks: Sequence[CtxStartStepReqEndHooksItem]
     deadline: CtxStartStepReqDeadline | None = None
@@ -5790,7 +5788,6 @@ def _enc_CtxRunStepReq(val: CtxRunStepReq, enc: WireEncoder) -> dict[str, object
         obj['queue_override'] = v
     if (v := val.priority_override) is not None:
         obj['priority_override'] = v
-    obj['max_attempts'] = val.max_attempts
     if (v := val.limit_key) is not None:
         obj['limit_key'] = enc.slot(v)
     obj['end_hooks'] = [_enc_CtxRunStepReqEndHooksItem(item_0, enc) for item_0 in val.end_hooks]
@@ -5967,7 +5964,6 @@ def _enc_CtxStartStepReq(val: CtxStartStepReq, enc: WireEncoder) -> dict[str, ob
         obj['queue_override'] = v
     if (v := val.priority_override) is not None:
         obj['priority_override'] = v
-    obj['max_attempts'] = val.max_attempts
     if (v := val.limit_key) is not None:
         obj['limit_key'] = enc.slot(v)
     obj['end_hooks'] = [_enc_CtxStartStepReqEndHooksItem(item_0, enc) for item_0 in val.end_hooks]

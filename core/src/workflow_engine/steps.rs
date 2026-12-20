@@ -272,12 +272,14 @@ static LOAD_TASK_DISPATCH_META: TypedStatement = TypedStatement::new(
          tn.queue_id, \
          tn.execution_mode, \
          tn.options_id, \
+         o.options AS task_options, \
          tn.run_limit_id, \
          tn.run_limit_scope, \
          rl.name AS run_limit_name, \
          rl.key_field AS run_limit_key_field, \
          q.priority AS queue_priority \
      FROM horsies.horsies_task_names tn \
+     JOIN horsies.horsies_task_options o ON o.options_id = tn.options_id \
      LEFT JOIN horsies.horsies_run_limits rl ON rl.run_limit_id = tn.run_limit_id \
      LEFT JOIN horsies.horsies_queues q ON q.queue_id = tn.queue_id \
      WHERE tn.name = ANY($1::text[])",
@@ -691,6 +693,9 @@ struct TaskDispatchMeta {
     default_queue: Option<DefaultQueue>,
     execution_mode: Option<i16>,
     options_id: i32,
+    /// The total attempts of the registered task, read from its stored
+    /// options (the same options that a send reads).
+    max_attempts: i16,
     run_limit_id: Option<i32>,
     run_limit_scope: Option<i16>,
     run_limit_name: Option<String>,
@@ -5036,6 +5041,16 @@ async fn load_registry_lookup_in(
                 column(row, &LOAD_TASK_DISPATCH_META, "queue_id")?,
                 q_prio,
             )?;
+            let task_options: Vec<u8> = column(row, &LOAD_TASK_DISPATCH_META, "task_options")?;
+            let max_attempts =
+                crate::operations::wire::families::sends::resolve::max_attempts_of_options(
+                    &task_options,
+                )
+                .map_err(|failure| {
+                    BrokerError::HistoryReadContract(format!(
+                        "task {name:?} stored options do not give its attempts: {failure:?}"
+                    ))
+                })?;
             reg.tasks.insert(
                 name,
                 TaskDispatchMeta {
@@ -5044,6 +5059,7 @@ async fn load_registry_lookup_in(
                     default_queue,
                     execution_mode: column(row, &LOAD_TASK_DISPATCH_META, "execution_mode")?,
                     options_id: column(row, &LOAD_TASK_DISPATCH_META, "options_id")?,
+                    max_attempts,
                     run_limit_id: column(row, &LOAD_TASK_DISPATCH_META, "run_limit_id")?,
                     run_limit_scope: column(row, &LOAD_TASK_DISPATCH_META, "run_limit_scope")?,
                     run_limit_name: column(row, &LOAD_TASK_DISPATCH_META, "run_limit_name")?,

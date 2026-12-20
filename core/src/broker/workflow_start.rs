@@ -46,7 +46,7 @@ mod tests {
     use crate::catalog::{GraphBuildStage, RunEndKind, WorkflowEventKind, WorkflowRunState};
     use crate::core::defaults::DEFAULT_MAX_STEPS_PER_SEGMENT;
     use crate::core::history::commands::CoverageOptions;
-    use crate::core::history::enqueue::DeclaredRunLimit;
+    use crate::core::history::enqueue::DeclaredRunLimitBinding;
     use crate::core::history::reads::DecodedValue;
     use crate::core::task::SendOnce;
     use crate::core::value_codec::{CodecContext, ValueCodec};
@@ -511,7 +511,7 @@ mod tests {
             fx.period_class_id,
             b"{\"hold\":1}".to_vec(),
         );
-        refuse_holder.declared_run_limit = Some(DeclaredRunLimit::whole("wf.refuse_limit"));
+        refuse_holder.declared_run_limit = Some(DeclaredRunLimitBinding::whole("wf.refuse_limit"));
 
         let durable_item = WorkflowStartItem::new(
             "wf.durable",
@@ -615,7 +615,7 @@ mod tests {
             fx.period_class_id,
             b"{\"hold\":2}".to_vec(),
         );
-        full_item.declared_run_limit = Some(DeclaredRunLimit::whole("wf.refuse_limit"));
+        full_item.declared_run_limit = Some(DeclaredRunLimitBinding::whole("wf.refuse_limit"));
         let full_batch = prepare_workflow_start_batch(
             &WorkflowStartBatch::new(vec![innocent2, full_item]),
             &cfg,
@@ -953,7 +953,7 @@ mod tests {
                 fx.period_class_id,
                 format!(r#"{{"i":{i}}}"#).into_bytes(),
             );
-            item.declared_run_limit = Some(DeclaredRunLimit::whole("wf.wait_limit"));
+            item.declared_run_limit = Some(DeclaredRunLimitBinding::whole("wf.wait_limit"));
             if i == 2 {
                 item.deadline = WorkflowStartDeadline::AfterDue(Duration::from_secs(600));
             }
@@ -1041,7 +1041,7 @@ mod tests {
             fx.period_class_id,
             b"{\"r\":1}".to_vec(),
         );
-        r1.declared_run_limit = Some(DeclaredRunLimit::whole("wf.refuse_limit"));
+        r1.declared_run_limit = Some(DeclaredRunLimitBinding::whole("wf.refuse_limit"));
         let r1_prep = prepare_workflow_start(&r1, &cfg).unwrap();
         let _ = start_workflow(
             &fx.pool,
@@ -1650,7 +1650,8 @@ mod tests {
             .unwrap();
         let mut start_item =
             WorkflowStartItem::new("wf.tree_parent", Some(1), class_id, b"{}".to_vec());
-        start_item.declared_run_limit = Some(DeclaredRunLimit::creating_run("lim.tree", None));
+        start_item.declared_run_limit =
+            Some(DeclaredRunLimitBinding::creating_run("lim.tree", None));
         let prep =
             prepare_workflow_start(&start_item, &PrepareWorkflowStartConfig::default()).unwrap();
         let started = start_workflow(

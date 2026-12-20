@@ -57,7 +57,7 @@ use crate::core::defaults::{
     OPERATOR_REASON_MAXIMUM, PAGE_MAXIMUM, STORED_VALUE_MAXIMUM,
 };
 use crate::core::history::enqueue::{
-    DeclaredRunLimit, PreparedTaskSend, TaskSendDeadline, TaskSendDue,
+    DeclaredRunLimitBinding, PreparedTaskSend, TaskSendDeadline, TaskSendDue,
 };
 use crate::core::history::identity::fingerprint::{
     schedule_codec_root, schedule_task_request_digest, schedule_workflow_request_digest,
@@ -3925,7 +3925,7 @@ struct TaskFireMetadata {
     task_name: String,
     queue_priority: i16,
     max_attempts: i16,
-    declared_run_limit: Option<DeclaredRunLimit>,
+    declared_run_limit: Option<DeclaredRunLimitBinding>,
 }
 
 async fn load_task_fire_metadata_in_tx(
@@ -3975,9 +3975,9 @@ async fn load_task_fire_metadata_in_tx(
 
     let declared_run_limit = match (run_limit_id, run_limit_scope, run_limit_name) {
         (None, None, None) => None,
-        (Some(_), Some(1), Some(limit_name)) => Some(DeclaredRunLimit::whole(limit_name)),
+        (Some(_), Some(1), Some(limit_name)) => Some(DeclaredRunLimitBinding::whole(limit_name)),
         (Some(_), Some(3), Some(limit_name)) => {
-            Some(DeclaredRunLimit::creating_run(limit_name, None))
+            Some(DeclaredRunLimitBinding::creating_run(limit_name, None))
         }
         (Some(_), Some(2), Some(_)) => {
             return Err(ScheduleError::InputFieldRunLimitNotSupported {

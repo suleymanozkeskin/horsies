@@ -457,6 +457,7 @@ mod tests {
             workflow_name: "app.flows.order".to_owned(),
             workflow_version: 1,
             form: WorkflowForm::DurableFunction,
+            max_steps_per_segment: Some(crate::broker::registries::TEST_DURABLE_SEGMENT_STEPS),
             run_state: WorkflowRunState::Active,
             wake_up_placement: 1,
             wake_up_crash_count: 0,

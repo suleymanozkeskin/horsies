@@ -27,7 +27,7 @@ use crate::catalog::{DeployCode, TransientCode};
 use crate::client::{Connected, ConnectedScope, FaultSeam};
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::history::enqueue::{
-    prepare_task_send, DeclaredRunLimit, PrepareSendConfig, TaskSendBatch, TaskSendItem,
+    prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendBatch, TaskSendItem,
 };
 use crate::core::history::rerun::caller::OwnTransaction;
 use crate::core::history::rerun::{
@@ -137,7 +137,7 @@ async fn an_inline_send_of_a_limited_task_waits_in_state_7_and_takes_no_limit_lo
     let fixture = TaskSendFixture::new().await;
     let on = connected(&fixture).await;
     let mut limited = item(&fixture, "wait_whole_task", b"{}");
-    limited.declared_run_limit = Some(DeclaredRunLimit::whole("wait_whole"));
+    limited.declared_run_limit = Some(DeclaredRunLimitBinding::whole("wait_whole"));
     let send = SendTask::prepare(&limited, &config()).expect("prepares");
     let id = send.task_run_id().uuid();
     let mut caller = TestCallerTransaction::begin(fixture.pool.url()).await;

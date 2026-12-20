@@ -234,7 +234,13 @@ impl WireOperation for ReplayTest {
     ) -> BuildFuture<'a, Self> {
         let operation = request
             .max_runs()
-            .map(|max_runs| ReplayTest::new(Arc::clone(context.checked.code()), max_runs))
+            .map(|max_runs| {
+                ReplayTest::new(
+                    Arc::clone(context.checked.code()),
+                    Arc::clone(context.checked.definitions()),
+                    max_runs,
+                )
+            })
             .map_err(BuildFailure::Failed);
         Box::pin(std::future::ready(operation))
     }

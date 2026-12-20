@@ -481,9 +481,6 @@ fn build_task_step_request<In: Value, T, E>(
         crate::wire::invalid_call(name, InvalidCallCode::InputRefused, "input", cause)
     })?;
     let spec = inner.specs.task(call.task_name());
-    let max_attempts = spec
-        .map(|spec| crate::link::narrowed::<u32, i16>("max_attempts", spec.max_attempts))
-        .unwrap_or(1);
     let limit_key_json = limit_key_json_of(
         name,
         spec.and_then(|spec| spec.run_limit.as_ref()),
@@ -494,7 +491,6 @@ fn build_task_step_request<In: Value, T, E>(
         plain_input,
         queue_override: None,
         priority_override: options.priority.map(i16::from),
-        max_attempts,
         limit_key_json,
         end_hooks: end_hooks_of(name, hooks)?,
         deadline: options

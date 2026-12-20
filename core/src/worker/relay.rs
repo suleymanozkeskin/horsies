@@ -909,7 +909,7 @@ mod tests {
     use crate::broker::pools::session_core_pool_for_test_url;
     use crate::core::config::app_databases::AppDatabaseName;
     use crate::core::history::enqueue::{
-        prepare_task_send, prepare_task_send_batch, DeclaredRunLimit, PrepareSendConfig,
+        prepare_task_send, prepare_task_send_batch, DeclaredRunLimitBinding, PrepareSendConfig,
         TaskSendBatch, TaskSendDue, TaskSendItem,
     };
     use crate::core::task::SendOnce;
@@ -1148,7 +1148,7 @@ mod tests {
         let fx = TaskSendFixture::new().await;
         let db_name = AppDatabaseName::parse("main").expect("valid db name");
         let now = fx.db_now().await;
-        let whole_limit = DeclaredRunLimit::whole("refuse_whole");
+        let whole_limit = DeclaredRunLimitBinding::whole("refuse_whole");
         let whole_key = whole_limit.limit_key_digest;
 
         // Seed an existing keyed run so a conflicting held send hits KeyConflict.
