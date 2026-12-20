@@ -1192,7 +1192,7 @@ export type StartWorkflowReqItemRunLimit =
 export interface StartWorkflowReqItem {
   readonly input: Uint8Array;
   readonly priority?: number | null | undefined;
-  readonly retention: StartWorkflowReqItemRetention;
+  readonly retention?: StartWorkflowReqItemRetention | null | undefined;
   readonly due: StartWorkflowReqItemDue;
   readonly deadline: StartWorkflowReqItemDeadline;
   readonly key?: StartWorkflowReqItemKey | null | undefined;
@@ -1418,7 +1418,7 @@ export type StartWorkflowBatchReqItemsItemRunLimit =
 export interface StartWorkflowBatchReqItemsItem {
   readonly input: Uint8Array;
   readonly priority?: number | null | undefined;
-  readonly retention: StartWorkflowBatchReqItemsItemRetention;
+  readonly retention?: StartWorkflowBatchReqItemsItemRetention | null | undefined;
   readonly due: StartWorkflowBatchReqItemsItemDue;
   readonly deadline: StartWorkflowBatchReqItemsItemDeadline;
   readonly key?: StartWorkflowBatchReqItemsItemKey | null | undefined;
@@ -1865,7 +1865,7 @@ export type SignalOrStartWorkflowReqItemRunLimit =
 export interface SignalOrStartWorkflowReqItem {
   readonly input: Uint8Array;
   readonly priority?: number | null | undefined;
-  readonly retention: SignalOrStartWorkflowReqItemRetention;
+  readonly retention?: SignalOrStartWorkflowReqItemRetention | null | undefined;
   readonly due: SignalOrStartWorkflowReqItemDue;
   readonly deadline: SignalOrStartWorkflowReqItemDeadline;
   readonly key?: SignalOrStartWorkflowReqItemKey | null | undefined;
@@ -4446,7 +4446,7 @@ export type StartWorkflowInCallerReqCallItemRunLimit =
 export interface StartWorkflowInCallerReqCallItem {
   readonly input: Uint8Array;
   readonly priority?: number | null | undefined;
-  readonly retention: StartWorkflowInCallerReqCallItemRetention;
+  readonly retention?: StartWorkflowInCallerReqCallItemRetention | null | undefined;
   readonly due: StartWorkflowInCallerReqCallItemDue;
   readonly deadline: StartWorkflowInCallerReqCallItemDeadline;
   readonly key?: StartWorkflowInCallerReqCallItemKey | null | undefined;
@@ -4912,7 +4912,7 @@ export type StartWorkflowBatchInCallerReqCallItemsItemRunLimit =
 export interface StartWorkflowBatchInCallerReqCallItemsItem {
   readonly input: Uint8Array;
   readonly priority?: number | null | undefined;
-  readonly retention: StartWorkflowBatchInCallerReqCallItemsItemRetention;
+  readonly retention?: StartWorkflowBatchInCallerReqCallItemsItemRetention | null | undefined;
   readonly due: StartWorkflowBatchInCallerReqCallItemsItemDue;
   readonly deadline: StartWorkflowBatchInCallerReqCallItemsItemDeadline;
   readonly key?: StartWorkflowBatchInCallerReqCallItemsItemKey | null | undefined;
@@ -6284,7 +6284,7 @@ export type SignalOrStartWorkflowInCallerReqCallItemRunLimit =
 export interface SignalOrStartWorkflowInCallerReqCallItem {
   readonly input: Uint8Array;
   readonly priority?: number | null | undefined;
-  readonly retention: SignalOrStartWorkflowInCallerReqCallItemRetention;
+  readonly retention?: SignalOrStartWorkflowInCallerReqCallItemRetention | null | undefined;
   readonly due: SignalOrStartWorkflowInCallerReqCallItemDue;
   readonly deadline: SignalOrStartWorkflowInCallerReqCallItemDeadline;
   readonly key?: SignalOrStartWorkflowInCallerReqCallItemKey | null | undefined;
@@ -13467,7 +13467,11 @@ function encStartWorkflowReqItem(val: StartWorkflowReqItem, enc: WireEncoder): R
     obj["priority"] = vPriority;
   }
 
-  obj["retention"] = encStartWorkflowReqItemRetention(val.retention, enc);
+  if (val.retention !== undefined && val.retention !== null) {
+    const vRetention = val.retention;
+    obj["retention"] = encStartWorkflowReqItemRetention(vRetention, enc);
+  }
+
   obj["due"] = encStartWorkflowReqItemDue(val.due, enc);
   obj["deadline"] = encStartWorkflowReqItemDeadline(val.deadline, enc);
 
@@ -13994,7 +13998,11 @@ function encStartWorkflowBatchReqItemsItem(val: StartWorkflowBatchReqItemsItem, 
     obj["priority"] = vPriority;
   }
 
-  obj["retention"] = encStartWorkflowBatchReqItemsItemRetention(val.retention, enc);
+  if (val.retention !== undefined && val.retention !== null) {
+    const vRetention = val.retention;
+    obj["retention"] = encStartWorkflowBatchReqItemsItemRetention(vRetention, enc);
+  }
+
   obj["due"] = encStartWorkflowBatchReqItemsItemDue(val.due, enc);
   obj["deadline"] = encStartWorkflowBatchReqItemsItemDeadline(val.deadline, enc);
 
@@ -15208,7 +15216,11 @@ function encSignalOrStartWorkflowReqItem(val: SignalOrStartWorkflowReqItem, enc:
     obj["priority"] = vPriority;
   }
 
-  obj["retention"] = encSignalOrStartWorkflowReqItemRetention(val.retention, enc);
+  if (val.retention !== undefined && val.retention !== null) {
+    const vRetention = val.retention;
+    obj["retention"] = encSignalOrStartWorkflowReqItemRetention(vRetention, enc);
+  }
+
   obj["due"] = encSignalOrStartWorkflowReqItemDue(val.due, enc);
   obj["deadline"] = encSignalOrStartWorkflowReqItemDeadline(val.deadline, enc);
 
@@ -22290,7 +22302,11 @@ function encStartWorkflowInCallerReqCallItem(val: StartWorkflowInCallerReqCallIt
     obj["priority"] = vPriority;
   }
 
-  obj["retention"] = encStartWorkflowInCallerReqCallItemRetention(val.retention, enc);
+  if (val.retention !== undefined && val.retention !== null) {
+    const vRetention = val.retention;
+    obj["retention"] = encStartWorkflowInCallerReqCallItemRetention(vRetention, enc);
+  }
+
   obj["due"] = encStartWorkflowInCallerReqCallItemDue(val.due, enc);
   obj["deadline"] = encStartWorkflowInCallerReqCallItemDeadline(val.deadline, enc);
 
@@ -23356,7 +23372,11 @@ function encStartWorkflowBatchInCallerReqCallItemsItem(val: StartWorkflowBatchIn
     obj["priority"] = vPriority;
   }
 
-  obj["retention"] = encStartWorkflowBatchInCallerReqCallItemsItemRetention(val.retention, enc);
+  if (val.retention !== undefined && val.retention !== null) {
+    const vRetention = val.retention;
+    obj["retention"] = encStartWorkflowBatchInCallerReqCallItemsItemRetention(vRetention, enc);
+  }
+
   obj["due"] = encStartWorkflowBatchInCallerReqCallItemsItemDue(val.due, enc);
   obj["deadline"] = encStartWorkflowBatchInCallerReqCallItemsItemDeadline(val.deadline, enc);
 
@@ -26728,7 +26748,11 @@ function encSignalOrStartWorkflowInCallerReqCallItem(val: SignalOrStartWorkflowI
     obj["priority"] = vPriority;
   }
 
-  obj["retention"] = encSignalOrStartWorkflowInCallerReqCallItemRetention(val.retention, enc);
+  if (val.retention !== undefined && val.retention !== null) {
+    const vRetention = val.retention;
+    obj["retention"] = encSignalOrStartWorkflowInCallerReqCallItemRetention(vRetention, enc);
+  }
+
   obj["due"] = encSignalOrStartWorkflowInCallerReqCallItemDue(val.due, enc);
   obj["deadline"] = encSignalOrStartWorkflowInCallerReqCallItemDeadline(val.deadline, enc);
 

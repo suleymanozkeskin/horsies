@@ -1413,11 +1413,11 @@ function getWorkflowRefMeta(ref: WorkflowRunRef<unknown, unknown, unknown>): {
 export function encodeRetentionOption(
   retention: Retention | undefined,
   fallback: RetentionInternal | undefined,
-): SendTaskReqItemRetention {
+): SendTaskReqItemRetention | null {
   const chosen = retention ?? fallback;
 
   if (chosen === undefined) {
-    throw new HorsiesDefect("Retention", "a send names no retention and no definition retention");
+    return null;
   }
 
   const fact = retentionFact(chosen);
@@ -2922,8 +2922,7 @@ export function createHorsiesApp(
     },
   }, ledger);
 
-  // SAFETY: public branded handle was constructed by this package with its internal metadata.
-  const defaultRetention = (definitions as unknown as DefinitionsInternal)._defaultRetention;
+  // SAFETY: call metadata only sends retention when the user set one on the call or on the definition; otherwise the core uses the registered class.
 
   const taskIdOf = (id: TaskRunId | WorkflowRunId): TaskRunId =>
     id.kind === "TASK_RUN_ID" ? id : failWrite("a key names a workflow run id where a task run id is due");
@@ -3009,7 +3008,7 @@ export function createHorsiesApp(
           queue: sendOptions?.queue?.name ?? null,
           retention: isDatabaseStep && sendOptions?.retention === undefined
             ? null
-            : encodeRetentionOption(sendOptions?.retention, def._retention ?? defaultRetention),
+            : encodeRetentionOption(sendOptions?.retention, def._retention),
           due: encodeDueOption(sendOptions?.delay),
           deadline: encodeTaskDeadlineOption(sendOptions?.deadline),
           key: encodeOnceOption(key),
@@ -3106,7 +3105,7 @@ export function createHorsiesApp(
         item: {
           input: inputBytes,
           priority: startOptions?.priority ?? null,
-          retention: encodeRetentionOption(startOptions?.retention, def._retention ?? defaultRetention),
+          retention: encodeRetentionOption(startOptions?.retention, def._retention),
           due: encodeDueOption(startOptions?.delay),
           deadline: encodeWorkflowDeadlineOption(startOptions?.deadline),
           key: encodeOnceOption(key),
@@ -3216,7 +3215,7 @@ export function createHorsiesApp(
           queue: item.queue?.name ?? null,
           retention: isDatabaseStep && item.retention === undefined
             ? null
-            : encodeRetentionOption(item.retention, def._retention ?? defaultRetention),
+            : encodeRetentionOption(item.retention, def._retention),
           due: encodeDueOption(item.delay),
           deadline: encodeTaskDeadlineOption(item.deadline),
           key: encodeOnceOption("key" in item ? item.key : undefined),
@@ -3313,7 +3312,7 @@ export function createHorsiesApp(
         wireItems.push({
           input: inputBytes,
           priority: item.priority ?? null,
-          retention: encodeRetentionOption(item.retention, def._retention ?? defaultRetention),
+          retention: encodeRetentionOption(item.retention, def._retention),
           due: encodeDueOption(item.delay),
           deadline: encodeWorkflowDeadlineOption(item.deadline),
           key: encodeOnceOption("key" in item ? item.key : undefined),
@@ -3511,7 +3510,7 @@ export function createHorsiesApp(
         item: {
           input: inputBytes,
           priority: sosOptions.priority ?? null,
-          retention: encodeRetentionOption(sosOptions.retention, wfDef._retention ?? defaultRetention),
+          retention: encodeRetentionOption(sosOptions.retention, wfDef._retention),
           due: encodeDueOption(sosOptions.delay),
           deadline: encodeWorkflowDeadlineOption(sosOptions.deadline),
           key: encodeOnceOption(sosOptions.key),
