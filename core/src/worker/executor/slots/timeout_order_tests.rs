@@ -69,8 +69,8 @@ fn the_leftover_backstop_is_the_longest_child_end_and_the_margin() {
     }
 }
 
-/// The times of the leftover backstop and its parts for the default 1 s grace
-/// and a declared 5 s grace.
+/// The times of the leftover backstop and its parts for the default 5 s grace
+/// and a declared 1 s grace.
 #[test]
 fn the_leftover_backstop_keeps_its_time() {
     use super::isolated::{isolated_leftover_backstop, longest_leftover_end};
@@ -79,23 +79,23 @@ fn the_leftover_backstop_keeps_its_time() {
     use crate::worker::executor::protocol::CancelGraceMicros;
 
     let default_grace = CancelGraceMicros::new(DEFAULT_CANCEL_GRACE_MICROS).unwrap();
-    let five_second_grace = CancelGraceMicros::new(5_000_000).unwrap();
+    let one_second_grace = CancelGraceMicros::new(1_000_000).unwrap();
     assert_eq!(SHARED_BACKSTOP_MARGIN, Duration::from_secs(10));
     assert_eq!(
         longest_leftover_end(default_grace),
-        Duration::from_millis(1_300)
-    );
-    assert_eq!(
-        isolated_leftover_backstop(default_grace),
-        Duration::from_millis(11_300)
-    );
-    assert_eq!(
-        longest_leftover_end(five_second_grace),
         Duration::from_millis(5_300)
     );
     assert_eq!(
-        isolated_leftover_backstop(five_second_grace),
+        isolated_leftover_backstop(default_grace),
         Duration::from_millis(15_300)
+    );
+    assert_eq!(
+        longest_leftover_end(one_second_grace),
+        Duration::from_millis(1_300)
+    );
+    assert_eq!(
+        isolated_leftover_backstop(one_second_grace),
+        Duration::from_millis(11_300)
     );
 }
 
