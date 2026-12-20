@@ -263,7 +263,7 @@ fn a_statement_of_the_registration_goes_through_the_database_failure_rule() {
     ));
     assert_eq!(
         kind_of(lost),
-        RefusalKind::Transient(TransientCode::DatabaseConnectionLost)
+        RefusalKind::Transient(TransientCode::DatabaseConnectionClosed)
     );
 }
 

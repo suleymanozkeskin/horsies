@@ -3292,8 +3292,10 @@ SELECT ddl_case('L', 'L12 worker snapshot: handler child state 5', 'REFUSE horsi
     replace(l_snapshot(), ', 0, 3, 1,' || chr(10), ', 0, 3, 5,' || chr(10)));
 SELECT ddl_case('L', 'L12 worker snapshot: handler child state 0', 'REFUSE horsies_worker_states_handler_child_known',
     replace(l_snapshot(), ', 0, 3, 1,' || chr(10), ', 0, 3, 0,' || chr(10)));
-SELECT ddl_case('L', 'L12 worker snapshot: a child state 4 (retired under solo-at-once probation)', 'REFUSE horsies_worker_states_child_list',
+SELECT ddl_case('L', 'L12 worker snapshot: a child state 4 (closing)', 'ACCEPT',
     replace(l_snapshot(), $x$'{2}', '{1}', '{3}'$x$, $x$'{2}', '{4}', '{3}'$x$));
+SELECT ddl_case('L', 'L12 worker snapshot: a child state 5', 'REFUSE horsies_worker_states_child_list',
+    replace(l_snapshot(), $x$'{2}', '{1}', '{3}'$x$, $x$'{2}', '{5}', '{3}'$x$));
 SELECT ddl_case('L', 'L12 worker snapshot: a child mode 4', 'REFUSE horsies_worker_states_child_list',
     replace(l_snapshot(), $x$'{2}', '{1}'$x$, $x$'{4}', '{1}'$x$));
 SELECT ddl_case('L', 'L12 worker snapshot: 1,001 seat occupants in one child process', 'REFUSE horsies_worker_states_child_list',
