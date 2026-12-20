@@ -77,15 +77,22 @@ impl TaskRunOrigin {
     /// Origins 7 (`SentByDurableFunction`) and 8 (`SentByTaskRun`) have lineage
     /// only and no workflow owner.
     pub const fn has_workflow_owner(self) -> bool {
-        matches!(self, Self::WorkflowStep | Self::StepHook | Self::RunHook)
+        match self {
+            Self::WorkflowStep | Self::StepHook | Self::RunHook => true,
+            Self::Send
+            | Self::ScheduleFire
+            | Self::Rerun
+            | Self::SentByDurableFunction
+            | Self::SentByTaskRun => false,
+        }
     }
 
     /// Origins permitted to carry an idempotency key (`1, 3, 7, 8`).
     pub const fn allows_idempotency_key(self) -> bool {
-        matches!(
-            self,
-            Self::Send | Self::Rerun | Self::SentByDurableFunction | Self::SentByTaskRun
-        )
+        match self {
+            Self::Send | Self::Rerun | Self::SentByDurableFunction | Self::SentByTaskRun => true,
+            Self::ScheduleFire | Self::WorkflowStep | Self::StepHook | Self::RunHook => false,
+        }
     }
 }
 
@@ -128,7 +135,10 @@ impl InvocationKind {
 
     /// Whether this invocation runs via `horsies_attempt_queue`.
     pub const fn uses_attempt_queue(self) -> bool {
-        matches!(self, Self::Queued)
+        match self {
+            Self::Queued => true,
+            Self::Inline | Self::DatabaseStep => false,
+        }
     }
 }
 

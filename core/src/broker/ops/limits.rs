@@ -496,10 +496,10 @@ async fn read_page(
         };
         let phase: i16 = column(row, statement, "phase")?;
         let ord: i64 = column(row, statement, "key_xact")?;
-        let standing = match phase {
-            1 => LimitStanding::HoldsPlace { place: ord },
-            _ => LimitStanding::WaitsForPlace { arrival_seq: ord },
-        };
+        let standing = limit_standing_of(phase, ord).map_err(|reason| RowDecodeError::Shape {
+            statement: statement.name(),
+            reason,
+        })?;
         runs.push(LimitedRun {
             summary,
             key_digest: column(row, statement, "key_digest")?,
@@ -517,6 +517,20 @@ async fn read_page(
         next,
         position: FeedPositionText::end_of_group(position),
     }))
+}
+
+/// The standing of a limit member from its stored `role` (1 holds a place, 2
+/// waits for one) and its order number `ord`. Pure.
+///
+/// Errors: the text of the shape error for a role that is neither.
+pub(super) fn limit_standing_of(role: i16, ord: i64) -> Result<LimitStanding, String> {
+    match role {
+        1 => Ok(LimitStanding::HoldsPlace { place: ord }),
+        2 => Ok(LimitStanding::WaitsForPlace { arrival_seq: ord }),
+        other => Err(format!(
+            "a limit member has the role {other}, which is not 1 (holds a place) or 2 (waits for one)"
+        )),
+    }
 }
 
 fn cursor_after(last: &LimitedRun) -> LimitRunsCursor {

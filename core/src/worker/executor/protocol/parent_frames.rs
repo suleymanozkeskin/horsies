@@ -37,7 +37,7 @@ use crate::core::config::socket::{TcpKeepalivesConfig, TcpUserTimeoutConfig};
 use crate::core::config::{PostgresConfig, PostgresConfigError, SessionDatabase};
 use crate::core::mask_database_url;
 use crate::core::task::fencing::{AttemptPlace, ClaimedPlace, TaskAttempt};
-use crate::core::task::AttemptLineage;
+use crate::core::task::{AttemptLineage, TaskRunOrigin};
 use crate::core::value_codec::CodecRoot;
 use crate::events::{AttemptNumber, EventValue, MaxRetries, QueueName, RunTrace, TraceCarrierText};
 use crate::worker_manifest::WorkerEndedSpans;
@@ -400,11 +400,8 @@ impl RunFrame {
     /// The typed codec root of this run's tree: workflow-owned origins (`4`,
     /// `5`, `6`) root at a workflow run; all other task origins root at a task
     /// run.
-    pub const fn codec_root(&self) -> CodecRoot {
-        match self.origin {
-            4..=6 => CodecRoot::workflow_run(self.tree_root),
-            _ => CodecRoot::task_run(self.tree_root),
-        }
+    pub fn codec_root(&self) -> CodecRoot {
+        codec_root_of_origin(self.origin, self.tree_root)
     }
 }
 
@@ -447,13 +444,26 @@ pub struct SharedRunFrame {
     pub input: TaskInputText,
 }
 
+/// The codec root of the tree `tree_root` of a task run whose origin has the
+/// stored code `origin`: a workflow-owned origin roots at a workflow run, any
+/// other origin at a task run. Pure.
+///
+/// Panics on a code outside `1..=8`: frame decode refuses such a code, so a
+/// frame that holds one was built wrong.
+pub(super) fn codec_root_of_origin(origin: i16, tree_root: Uuid) -> CodecRoot {
+    let Some(origin) = TaskRunOrigin::from_db_code(origin) else {
+        panic!("a run frame has the origin {origin}, outside 1 to 8");
+    };
+    match origin.has_workflow_owner() {
+        true => CodecRoot::workflow_run(tree_root),
+        false => CodecRoot::task_run(tree_root),
+    }
+}
+
 impl SharedRunFrame {
     /// The typed codec root of this run's tree: as [`RunFrame::codec_root`].
-    pub const fn codec_root(&self) -> CodecRoot {
-        match self.origin {
-            4..=6 => CodecRoot::workflow_run(self.tree_root),
-            _ => CodecRoot::task_run(self.tree_root),
-        }
+    pub fn codec_root(&self) -> CodecRoot {
+        codec_root_of_origin(self.origin, self.tree_root)
     }
 }
 

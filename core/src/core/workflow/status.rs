@@ -49,10 +49,10 @@ pub enum RunState {
 impl RunState {
     /// Whether this status represents a final state (no further transitions).
     pub fn is_terminal(self) -> bool {
-        matches!(
-            self,
-            Self::Completed | Self::Failed | Self::Cancelled | Self::Expired
-        )
+        match self {
+            Self::Completed | Self::Failed | Self::Cancelled | Self::Expired => true,
+            Self::Active | Self::Paused => false,
+        }
     }
 }
 
@@ -139,7 +139,10 @@ pub enum WorkflowNodeStatus {
 impl WorkflowNodeStatus {
     /// Whether this status represents a final state (no further transitions).
     pub fn is_terminal(self) -> bool {
-        matches!(self, Self::Completed | Self::Failed | Self::Skipped)
+        match self {
+            Self::Completed | Self::Failed | Self::Skipped => true,
+            Self::Pending | Self::Ready | Self::Enqueued | Self::Running => false,
+        }
     }
 }
 

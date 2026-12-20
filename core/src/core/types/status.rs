@@ -60,10 +60,10 @@ impl TaskStatus {
 
     /// Whether this status represents a final state (no further transitions).
     pub fn is_terminal(self) -> bool {
-        matches!(
-            self,
-            Self::Completed | Self::Failed | Self::Cancelled | Self::Expired
-        )
+        match self {
+            Self::Completed | Self::Failed | Self::Cancelled | Self::Expired => true,
+            Self::Pending | Self::Claimed | Self::Running => false,
+        }
     }
 }
 

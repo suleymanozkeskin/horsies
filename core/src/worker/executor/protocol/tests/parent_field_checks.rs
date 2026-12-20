@@ -889,3 +889,32 @@ fn an_init_a_run_and_a_stop_frame_come_whole_and_in_order_at_any_read_size() {
         assert_eq!(frames[2], ParentFrame::Stop, "read size {read_size}");
     }
 }
+
+/// The workflow-owned origins (4, 5, 6) root their tree at a workflow run, the
+/// other five at a task run. A code outside `1..=8` is a defect, never a task
+/// root.
+#[test]
+fn the_codec_root_of_a_run_frame_follows_the_owner_of_its_origin() {
+    use super::super::parent_frames::codec_root_of_origin;
+    use crate::core::value_codec::CodecRoot;
+
+    let tree = Uuid::from_u128(11);
+    for origin in [1, 2, 3, 7, 8] {
+        assert_eq!(
+            codec_root_of_origin(origin, tree),
+            CodecRoot::task_run(tree)
+        );
+    }
+    for origin in [4, 5, 6] {
+        assert_eq!(
+            codec_root_of_origin(origin, tree),
+            CodecRoot::workflow_run(tree)
+        );
+    }
+}
+
+#[test]
+#[should_panic(expected = "a run frame has the origin 9, outside 1 to 8")]
+fn the_codec_root_of_an_origin_outside_the_stored_codes_is_a_defect() {
+    let _root = super::super::parent_frames::codec_root_of_origin(9, Uuid::from_u128(11));
+}
