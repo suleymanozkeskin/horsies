@@ -176,6 +176,9 @@ macro_rules! reason_set {
             fn detail(&self) -> &str {
                 match self { $(Self::$variant(reason) => reason.detail(),)* }
             }
+            fn returned_outcome(&self) -> Option<crate::reasons::ReturnedOutcome> {
+                match self { $(Self::$variant(reason) => reason.returned_outcome(),)* }
+            }
         }
         impl std::fmt::Display for $name {
             fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

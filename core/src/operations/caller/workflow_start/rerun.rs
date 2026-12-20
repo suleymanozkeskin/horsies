@@ -15,6 +15,7 @@
     clippy::unused_result_ok
 )]
 
+use crate::broker::outbox::HeldCallOrigin;
 use crate::client::Connected;
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::history::rerun::{
@@ -40,6 +41,7 @@ pub struct RerunWorkflowRunInCaller {
     request: WorkflowRerunRequest,
     database: CallerDatabase,
     main_database: AppDatabaseName,
+    origin: HeldCallOrigin,
 }
 
 impl RerunWorkflowRunInCaller {
@@ -54,7 +56,14 @@ impl RerunWorkflowRunInCaller {
             request,
             database,
             main_database,
+            origin: HeldCallOrigin::Caller,
         }
+    }
+
+    /// This rerun with its held-call origin (a database step). Pure.
+    pub(crate) const fn with_origin(mut self, origin: HeldCallOrigin) -> Self {
+        self.origin = origin;
+        self
     }
 
     pub(crate) async fn apply_with_pool<T: CallerTransaction>(
@@ -81,6 +90,7 @@ impl RerunWorkflowRunInCaller {
             &self.request.key,
             &command,
             &definition,
+            self.origin,
         )
         .await
         .map_err(|error| write_failure(error, &transaction_site(Self::CALL)))

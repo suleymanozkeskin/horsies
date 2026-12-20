@@ -20,17 +20,16 @@ use crate::broker::core_rows::{
     checkout_batch, column, one_row, query_on, query_unnamed_on, RowDecodeError, StatementLog,
 };
 use crate::broker::enqueue_task::{
-    send_task_batch_with_lineage, NoticeDrain, ReplayedRunEnd, SendItemOutcome,
-    SendLimitDisposition, SendMode, SendTaskAnswer, SendTaskBatchAnswer, SendTaskError,
-    SendTaskLineage,
+    send_task_batch_with_lineage, NoticeDrain, ReplayedRunEnd, SendItemOutcome, SendMode,
+    SendTaskAnswer, SendTaskBatchAnswer, SendTaskError, SendTaskLineage, TaskAnswerFacts,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::registries::{RunLimitScope, WorkflowForm};
 use crate::broker::run_limits::RunLimitError;
 use crate::broker::workflow_start::{
-    PreparedWorkflowStart, PreparedWorkflowStartBatch, StartLimitDisposition, StartMode,
-    StartWorkflowAnswer, StartWorkflowBatchAnswer, StartWorkflowError, StartWorkflowItemOutcome,
-    WorkflowStartDeadline, WorkflowStartDue, WorkflowStartTrace, WorkflowStartValidationError,
+    PreparedWorkflowStart, PreparedWorkflowStartBatch, StartMode, StartWorkflowAnswer,
+    StartWorkflowBatchAnswer, StartWorkflowError, StartWorkflowItemOutcome, WorkflowStartDeadline,
+    WorkflowStartDue, WorkflowStartTrace, WorkflowStartValidationError,
 };
 use crate::broker::workflow_waits::{ChangeToken, ChangeTokenRefused};
 use crate::catalog::InvalidCallCode;
@@ -54,7 +53,10 @@ use crate::db::{
     WorkDeadline,
 };
 use crate::text_forms::LostCallSubtag;
-use crate::workflow_engine::start_statement::{start_workflow_batch_with_lineage, StartLineage};
+use crate::workflow_engine::start_statement::{
+    start_outcome_of_answer_facts, start_workflow_batch_with_lineage, StartAnswerFacts,
+    StartLineage,
+};
 
 /// Current binary envelope version for opaque text forms other than lost-call
 /// (`ou_`) tokens.
@@ -1660,14 +1662,7 @@ struct ReplayedKeyRow {
 
 struct ProbedTaskRun {
     request_digest: Option<Uuid>,
-    due_at: DateTime<Utc>,
-    deadline: Option<DateTime<Utc>>,
-    route_id: Option<i32>,
-    run_limit_id: Option<i32>,
-    queue_state: Option<i16>,
-    queue_due_at: Option<DateTime<Utc>>,
-    limit_wait_seq: Option<i64>,
-    arrives_at: Option<DateTime<Utc>>,
+    answer: TaskAnswerFacts,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -2070,16 +2065,14 @@ async fn probe_task_runs_by_leaf(
             "SELECT \
                  t.id, \
                  t.request_digest, \
-                 t.due_at, \
+                 t.answer_due_at, \
                  t.deadline, \
                  t.route_id, \
                  t.run_limit_id, \
-                 q.state AS queue_state, \
-                 q.due_at AS queue_due_at, \
-                 q.limit_wait_seq, \
-                 q.arrives_at \
+                 t.answer_limit_kind, \
+                 t.answer_limit_wait_seq, \
+                 t.answer_limit_arrives_at \
              FROM horsies.{leaf_name} t \
-             LEFT JOIN horsies.horsies_attempt_queue q ON q.task_run_id = t.id \
              WHERE t.id = ANY($1::uuid[]) \
                AND t.retention_class_id = $2"
         );
@@ -2119,77 +2112,65 @@ async fn probe_task_runs_by_leaf(
                     cause,
                 })
             })?;
-            let due_at: DateTime<Utc> = row.try_get("due_at").map_err(|cause| {
-                BrokerError::RowDecode(RowDecodeError::Column {
-                    statement: "repeat_probe_task_run_leaf",
-                    column: "due_at",
-                    cause,
-                })
-            })?;
-            let item_deadline: Option<DateTime<Utc>> =
-                row.try_get("deadline").map_err(|cause| {
+            let answer = TaskAnswerFacts {
+                answer_due_at: row.try_get("answer_due_at").map_err(|cause| {
+                    BrokerError::RowDecode(RowDecodeError::Column {
+                        statement: "repeat_probe_task_run_leaf",
+                        column: "answer_due_at",
+                        cause,
+                    })
+                })?,
+                deadline: row.try_get("deadline").map_err(|cause| {
                     BrokerError::RowDecode(RowDecodeError::Column {
                         statement: "repeat_probe_task_run_leaf",
                         column: "deadline",
                         cause,
                     })
-                })?;
-            let route_id: Option<i32> = row.try_get("route_id").map_err(|cause| {
-                BrokerError::RowDecode(RowDecodeError::Column {
-                    statement: "repeat_probe_task_run_leaf",
-                    column: "route_id",
-                    cause,
-                })
-            })?;
-            let run_limit_id: Option<i32> = row.try_get("run_limit_id").map_err(|cause| {
-                BrokerError::RowDecode(RowDecodeError::Column {
-                    statement: "repeat_probe_task_run_leaf",
-                    column: "run_limit_id",
-                    cause,
-                })
-            })?;
-            let queue_state: Option<i16> = row.try_get("queue_state").map_err(|cause| {
-                BrokerError::RowDecode(RowDecodeError::Column {
-                    statement: "repeat_probe_task_run_leaf",
-                    column: "queue_state",
-                    cause,
-                })
-            })?;
-            let queue_due_at: Option<DateTime<Utc>> =
-                row.try_get("queue_due_at").map_err(|cause| {
+                })?,
+                route_id: row.try_get("route_id").map_err(|cause| {
                     BrokerError::RowDecode(RowDecodeError::Column {
                         statement: "repeat_probe_task_run_leaf",
-                        column: "queue_due_at",
+                        column: "route_id",
                         cause,
                     })
-                })?;
-            let limit_wait_seq: Option<i64> = row.try_get("limit_wait_seq").map_err(|cause| {
-                BrokerError::RowDecode(RowDecodeError::Column {
-                    statement: "repeat_probe_task_run_leaf",
-                    column: "limit_wait_seq",
-                    cause,
-                })
-            })?;
-            let arrives_at: Option<DateTime<Utc>> = row.try_get("arrives_at").map_err(|cause| {
-                BrokerError::RowDecode(RowDecodeError::Column {
-                    statement: "repeat_probe_task_run_leaf",
-                    column: "arrives_at",
-                    cause,
-                })
-            })?;
+                })?,
+                run_limit_id: row.try_get("run_limit_id").map_err(|cause| {
+                    BrokerError::RowDecode(RowDecodeError::Column {
+                        statement: "repeat_probe_task_run_leaf",
+                        column: "run_limit_id",
+                        cause,
+                    })
+                })?,
+                answer_limit_kind: row.try_get("answer_limit_kind").map_err(|cause| {
+                    BrokerError::RowDecode(RowDecodeError::Column {
+                        statement: "repeat_probe_task_run_leaf",
+                        column: "answer_limit_kind",
+                        cause,
+                    })
+                })?,
+                answer_limit_wait_seq: row.try_get("answer_limit_wait_seq").map_err(|cause| {
+                    BrokerError::RowDecode(RowDecodeError::Column {
+                        statement: "repeat_probe_task_run_leaf",
+                        column: "answer_limit_wait_seq",
+                        cause,
+                    })
+                })?,
+                answer_limit_arrives_at: row.try_get("answer_limit_arrives_at").map_err(
+                    |cause| {
+                        BrokerError::RowDecode(RowDecodeError::Column {
+                            statement: "repeat_probe_task_run_leaf",
+                            column: "answer_limit_arrives_at",
+                            cause,
+                        })
+                    },
+                )?,
+            };
 
             found.insert(
                 id,
                 ProbedTaskRun {
                     request_digest,
-                    due_at,
-                    deadline: item_deadline,
-                    route_id,
-                    run_limit_id,
-                    queue_state,
-                    queue_due_at,
-                    limit_wait_seq,
-                    arrives_at,
+                    answer,
                 },
             );
         }
@@ -2263,31 +2244,18 @@ async fn reconstruct_committed_batch(
     let mut outcomes = Vec::with_capacity(items.len());
     for item in items {
         if let Some(row) = found.get(&item.task_run_id) {
-            let effective_due = row.queue_due_at.unwrap_or(row.due_at);
-            let limit = match row.run_limit_id {
-                None => SendLimitDisposition::Unlimited,
-                Some(run_limit_id) => match row.queue_state {
-                    Some(6) => SendLimitDisposition::WaitingForPlace {
-                        run_limit_id,
-                        wait_seq: row.limit_wait_seq.unwrap_or(0),
-                    },
-                    Some(7) => SendLimitDisposition::ArrivesWhenDue {
-                        run_limit_id,
-                        arrives_at: row.arrives_at.unwrap_or(row.due_at),
-                    },
-                    _ => SendLimitDisposition::HoldsPlace {
-                        run_limit_id,
-                        may_run_from: effective_due,
-                    },
+            outcomes.push(crate::broker::enqueue_task::send_outcome_of_answer_facts(
+                item.task_run_id,
+                TaskAnswerFacts {
+                    answer_due_at: row.answer.answer_due_at,
+                    deadline: row.answer.deadline,
+                    route_id: row.answer.route_id,
+                    run_limit_id: row.answer.run_limit_id,
+                    answer_limit_kind: row.answer.answer_limit_kind,
+                    answer_limit_wait_seq: row.answer.answer_limit_wait_seq,
+                    answer_limit_arrives_at: row.answer.answer_limit_arrives_at,
                 },
-            };
-            outcomes.push(SendItemOutcome::Sent {
-                task_run_id: item.task_run_id,
-                due_at: effective_due,
-                deadline: row.deadline,
-                route_id: row.route_id.unwrap_or(0),
-                limit,
-            });
+            )?);
         } else if let Some(once) = &item.once {
             let Some(rk) = replayed_keys.get(&once.key_digest) else {
                 return Err(BrokerError::HistoryReadContract(format!(
@@ -2440,14 +2408,7 @@ struct ProbedWorkflowRun {
     workflow_version_id: i32,
     version: i16,
     form: WorkflowForm,
-    due_at: DateTime<Utc>,
-    deadline: Option<DateTime<Utc>>,
-    route_id: i32,
-    run_limit_id: Option<i32>,
-    queue_state: Option<i16>,
-    queue_due_at: Option<DateTime<Utc>>,
-    limit_wait_seq: Option<i64>,
-    arrives_at: Option<DateTime<Utc>>,
+    answer: StartAnswerFacts,
 }
 
 /// Repeats a single prepared root workflow start after an `OutcomeUnknown` failure.
@@ -2768,21 +2729,15 @@ async fn probe_workflow_runs_by_leaf(
                  w.workflow_version_id, \
                  wv.version, \
                  w.form, \
-                 w.due_at, \
                  w.deadline, \
-                 coalesce(q.route_id, cr.route_id, 0) AS route_id, \
+                 w.answer_due_at, \
+                 w.answer_route_id, \
                  w.run_limit_id, \
-                 q.state AS queue_state, \
-                 q.due_at AS queue_due_at, \
-                 q.limit_wait_seq, \
-                 q.arrives_at \
+                 w.answer_limit_kind, \
+                 w.answer_limit_wait_seq, \
+                 w.answer_limit_arrives_at \
              FROM horsies.{leaf_name} w \
              JOIN horsies.horsies_workflow_versions wv ON wv.workflow_version_id = w.workflow_version_id \
-             LEFT JOIN horsies.horsies_wake_up_queue q ON q.workflow_run_id = w.id \
-             LEFT JOIN horsies.horsies_claim_routes cr \
-               ON cr.kind = 2 \
-              AND cr.workflow_version_id = w.workflow_version_id \
-              AND cr.execution_mode = wv.execution_mode \
              WHERE w.id = ANY($1::uuid[]) \
                AND w.retention_class_id = $2"
         );
@@ -2850,64 +2805,59 @@ async fn probe_workflow_runs_by_leaf(
                     .into());
                 }
             };
-            let due_at: DateTime<Utc> = row.try_get("due_at").map_err(|cause| {
-                BrokerError::RowDecode(RowDecodeError::Column {
-                    statement: "repeat_probe_workflow_run_leaf",
-                    column: "due_at",
-                    cause,
-                })
-            })?;
-            let item_deadline: Option<DateTime<Utc>> =
-                row.try_get("deadline").map_err(|cause| {
+            let answer = StartAnswerFacts {
+                answer_due_at: row.try_get("answer_due_at").map_err(|cause| {
+                    BrokerError::RowDecode(RowDecodeError::Column {
+                        statement: "repeat_probe_workflow_run_leaf",
+                        column: "answer_due_at",
+                        cause,
+                    })
+                })?,
+                answer_route_id: row.try_get("answer_route_id").map_err(|cause| {
+                    BrokerError::RowDecode(RowDecodeError::Column {
+                        statement: "repeat_probe_workflow_run_leaf",
+                        column: "answer_route_id",
+                        cause,
+                    })
+                })?,
+                deadline: row.try_get("deadline").map_err(|cause| {
                     BrokerError::RowDecode(RowDecodeError::Column {
                         statement: "repeat_probe_workflow_run_leaf",
                         column: "deadline",
                         cause,
                     })
-                })?;
-            let route_id: i32 = row.try_get("route_id").map_err(|cause| {
-                BrokerError::RowDecode(RowDecodeError::Column {
-                    statement: "repeat_probe_workflow_run_leaf",
-                    column: "route_id",
-                    cause,
-                })
-            })?;
-            let run_limit_id: Option<i32> = row.try_get("run_limit_id").map_err(|cause| {
-                BrokerError::RowDecode(RowDecodeError::Column {
-                    statement: "repeat_probe_workflow_run_leaf",
-                    column: "run_limit_id",
-                    cause,
-                })
-            })?;
-            let queue_state: Option<i16> = row.try_get("queue_state").map_err(|cause| {
-                BrokerError::RowDecode(RowDecodeError::Column {
-                    statement: "repeat_probe_workflow_run_leaf",
-                    column: "queue_state",
-                    cause,
-                })
-            })?;
-            let queue_due_at: Option<DateTime<Utc>> =
-                row.try_get("queue_due_at").map_err(|cause| {
+                })?,
+                run_limit_id: row.try_get("run_limit_id").map_err(|cause| {
                     BrokerError::RowDecode(RowDecodeError::Column {
                         statement: "repeat_probe_workflow_run_leaf",
-                        column: "queue_due_at",
+                        column: "run_limit_id",
                         cause,
                     })
-                })?;
-            let limit_wait_seq: Option<i64> = row.try_get("limit_wait_seq").map_err(|cause| {
-                BrokerError::RowDecode(RowDecodeError::Column {
-                    statement: "repeat_probe_workflow_run_leaf",
-                    column: "limit_wait_seq",
-                    cause,
-                })
-            })?;
-            let arrives_at: Option<DateTime<Utc>> = row.try_get("arrives_at").map_err(|cause| {
-                BrokerError::RowDecode(RowDecodeError::Column {
-                    statement: "repeat_probe_workflow_run_leaf",
-                    column: "arrives_at",
-                    cause,
-                })
-            })?;
+                })?,
+                answer_limit_kind: row.try_get("answer_limit_kind").map_err(|cause| {
+                    BrokerError::RowDecode(RowDecodeError::Column {
+                        statement: "repeat_probe_workflow_run_leaf",
+                        column: "answer_limit_kind",
+                        cause,
+                    })
+                })?,
+                answer_limit_wait_seq: row.try_get("answer_limit_wait_seq").map_err(|cause| {
+                    BrokerError::RowDecode(RowDecodeError::Column {
+                        statement: "repeat_probe_workflow_run_leaf",
+                        column: "answer_limit_wait_seq",
+                        cause,
+                    })
+                })?,
+                answer_limit_arrives_at: row.try_get("answer_limit_arrives_at").map_err(
+                    |cause| {
+                        BrokerError::RowDecode(RowDecodeError::Column {
+                            statement: "repeat_probe_workflow_run_leaf",
+                            column: "answer_limit_arrives_at",
+                            cause,
+                        })
+                    },
+                )?,
+            };
 
             found.insert(
                 id,
@@ -2916,14 +2866,7 @@ async fn probe_workflow_runs_by_leaf(
                     workflow_version_id,
                     version,
                     form,
-                    due_at,
-                    deadline: item_deadline,
-                    route_id,
-                    run_limit_id,
-                    queue_state,
-                    queue_due_at,
-                    limit_wait_seq,
-                    arrives_at,
+                    answer,
                 },
             );
         }
@@ -2996,34 +2939,21 @@ async fn reconstruct_committed_workflow_batch(
     let mut outcomes = Vec::with_capacity(items.len());
     for item in items {
         if let Some(row) = found.get(&item.workflow_run_id) {
-            let effective_due = row.queue_due_at.unwrap_or(row.due_at);
-            let limit = match row.run_limit_id {
-                None => StartLimitDisposition::Unlimited,
-                Some(run_limit_id) => match row.queue_state {
-                    Some(6) => StartLimitDisposition::WaitingForPlace {
-                        run_limit_id,
-                        wait_seq: row.limit_wait_seq.unwrap_or(0),
-                    },
-                    Some(7) => StartLimitDisposition::ArrivesWhenDue {
-                        run_limit_id,
-                        arrives_at: row.arrives_at.unwrap_or(row.due_at),
-                    },
-                    _ => StartLimitDisposition::HoldsPlace {
-                        run_limit_id,
-                        may_run_from: effective_due,
-                    },
+            outcomes.push(start_outcome_of_answer_facts(
+                item.workflow_run_id,
+                row.workflow_version_id,
+                row.version,
+                row.form,
+                StartAnswerFacts {
+                    answer_due_at: row.answer.answer_due_at,
+                    answer_route_id: row.answer.answer_route_id,
+                    deadline: row.answer.deadline,
+                    run_limit_id: row.answer.run_limit_id,
+                    answer_limit_kind: row.answer.answer_limit_kind,
+                    answer_limit_wait_seq: row.answer.answer_limit_wait_seq,
+                    answer_limit_arrives_at: row.answer.answer_limit_arrives_at,
                 },
-            };
-            outcomes.push(StartWorkflowItemOutcome::Started {
-                workflow_run_id: item.workflow_run_id,
-                workflow_version_id: row.workflow_version_id,
-                version: row.version,
-                form: row.form,
-                due_at: effective_due,
-                deadline: row.deadline,
-                route_id: row.route_id,
-                limit,
-            });
+            )?);
         } else if let Some(once) = &item.once {
             let Some(rk) = replayed_keys.get(&once.key_digest) else {
                 return Err(BrokerError::HistoryReadContract(format!(

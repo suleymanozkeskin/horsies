@@ -22,7 +22,7 @@ use super::*;
 use crate::broker::core_rows::{checkout_batch, roll_back, StatementLog};
 use crate::broker::outbox::{
     call_answer_horsies, call_answer_outbox, ensure_app_outbox_schema, AppOutbox,
-    AppliedCommandOutcome, CallAnswerOutcome,
+    AppliedCommandOutcome, CallAnswerOutcome, HeldCallOrigin,
 };
 use crate::broker::pools::{open_pools_for_test_url, session_core_pool_for_test_url};
 use crate::catalog::TransientCode;
@@ -134,6 +134,35 @@ async fn rows_of_run(h: &GraphTestHarness, run: Uuid) -> Option<(i16, i16, i16)>
         .await
         .expect("the run rows")
         .map(|row| (row.get(0), row.get(1), row.get(2)))
+}
+
+#[tokio::test]
+async fn a_workflow_rerun_in_a_database_step_carries_its_parent_run_and_step() {
+    let h = harness().await;
+    let on = connected(&h).await;
+    let source = failed_run(&h).await;
+    let parent = Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0abc);
+    let (op, run) = rerun_op(&h, source, RerunKey::Unkeyed);
+    let op = op.with_origin(HeldCallOrigin::database_step(parent, 7));
+    let outcome = run_driver(&h, &on, op, true).await.expect("written");
+    assert!(matches!(
+        outcome,
+        CallerWorkflowRerunOutcome::Written { workflow_run_id, .. } if workflow_run_id == run
+    ));
+    let client = crate::test_support::connect(h.db.url()).await;
+    let row = client
+        .query_one(
+            "SELECT origin, started_by_workflow_run_id, started_by_step_seq \
+             FROM horsies.horsies_workflow_runs WHERE id = $1",
+            &[&run],
+        )
+        .await
+        .expect("read the rerun lineage");
+    let origin: i16 = row.get(0);
+    let started_by: Option<Uuid> = row.get(1);
+    let step: Option<i32> = row.get(2);
+    assert_eq!((origin, started_by, step), (4, Some(parent), Some(7)));
+    h.teardown().await;
 }
 
 #[tokio::test]

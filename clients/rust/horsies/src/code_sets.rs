@@ -1354,7 +1354,6 @@ pub enum ChildEndFailure {
     RunLimitFull,
     ChildDepthLimitReached,
     UnhandledFailedOutcome,
-    FailedOutcomeReturned,
     UnhandledMaybeOutcome,
     FailedByOperator,
     FailedByRun,
@@ -1362,7 +1361,7 @@ pub enum ChildEndFailure {
 
 code_set!(ChildEndFailure => FailureCause {
     ResultTooLarge, StepInputRefused, RunLimitFull, ChildDepthLimitReached, UnhandledFailedOutcome,
-    FailedOutcomeReturned, UnhandledMaybeOutcome, FailedByOperator, FailedByRun,
+    UnhandledMaybeOutcome, FailedByOperator, FailedByRun,
 });
 
 /// The `DeployError` codes of the calls of profile `command`.
@@ -2081,7 +2080,6 @@ pub enum NodeEndFailure {
     RunLimitFull,
     ChildDepthLimitReached,
     UnhandledFailedOutcome,
-    FailedOutcomeReturned,
     UnhandledMaybeOutcome,
     FailedByOperator,
     FailedByRun,
@@ -2092,8 +2090,7 @@ code_set!(NodeEndFailure => FailureCause {
     TaskStuck, InlineStepStoppedByWakeUpTimeLimit, AttemptCrashedItsChildProcess, AttemptLostWithSharedChildProcess,
     AttemptLostWhenReusedChildProcessDied, AttemptLostWithWorker, AttemptLostAtWorkerShutdown,
     AttemptLostSeatLeaseExpired, AttemptLostSeatDefect, NeighbourBlockedLoop, NeighbourStuck, TaskBlockedEventLoop,
-    StepInputRefused, RunLimitFull, ChildDepthLimitReached, UnhandledFailedOutcome, FailedOutcomeReturned,
-    UnhandledMaybeOutcome, FailedByOperator, FailedByRun,
+    StepInputRefused, RunLimitFull, ChildDepthLimitReached, UnhandledFailedOutcome, UnhandledMaybeOutcome, FailedByOperator, FailedByRun,
 });
 
 /// The `DeployError` codes of the calls of profile `ops_drain`.
@@ -5470,7 +5467,6 @@ pub enum StepEndFailure {
     StepInputRefused,
     RunLimitFull,
     UnhandledFailedOutcome,
-    FailedOutcomeReturned,
     UnhandledMaybeOutcome,
 }
 
@@ -5479,7 +5475,7 @@ code_set!(StepEndFailure => FailureCause {
     TaskStuck, InlineStepStoppedByWakeUpTimeLimit, AttemptCrashedItsChildProcess, AttemptLostWithSharedChildProcess,
     AttemptLostWhenReusedChildProcessDied, AttemptLostWithWorker, AttemptLostAtWorkerShutdown,
     AttemptLostSeatLeaseExpired, AttemptLostSeatDefect, NeighbourBlockedLoop, NeighbourStuck, TaskBlockedEventLoop,
-    StepInputRefused, RunLimitFull, UnhandledFailedOutcome, FailedOutcomeReturned, UnhandledMaybeOutcome,
+    StepInputRefused, RunLimitFull, UnhandledFailedOutcome, UnhandledMaybeOutcome,
 });
 
 /// The `Cancelled` codes of the calls of profile `task_run_end`.
@@ -5529,7 +5525,6 @@ pub enum TaskRunEndFailure {
     NeighbourStuck,
     TaskBlockedEventLoop,
     UnhandledFailedOutcome,
-    FailedOutcomeReturned,
     UnhandledMaybeOutcome,
 }
 
@@ -5538,7 +5533,7 @@ code_set!(TaskRunEndFailure => FailureCause {
     TaskStuck, InlineStepStoppedByWakeUpTimeLimit, AttemptCrashedItsChildProcess, AttemptLostWithSharedChildProcess,
     AttemptLostWhenReusedChildProcessDied, AttemptLostWithWorker, AttemptLostAtWorkerShutdown,
     AttemptLostSeatLeaseExpired, AttemptLostSeatDefect, NeighbourBlockedLoop, NeighbourStuck, TaskBlockedEventLoop,
-    UnhandledFailedOutcome, FailedOutcomeReturned, UnhandledMaybeOutcome,
+    UnhandledFailedOutcome, UnhandledMaybeOutcome,
 });
 
 /// The `DeployError` codes of the calls of profile `test_clock_advance`.
@@ -7148,14 +7143,13 @@ code_set!(WorkflowRunEndDeadline => DeadlineCause {
 pub enum WorkflowRunEndFailure {
     ResultTooLarge,
     UnhandledFailedOutcome,
-    FailedOutcomeReturned,
     UnhandledMaybeOutcome,
     FailedByOperator,
     FailedByRun,
 }
 
 code_set!(WorkflowRunEndFailure => FailureCause {
-    ResultTooLarge, UnhandledFailedOutcome, FailedOutcomeReturned, UnhandledMaybeOutcome, FailedByOperator, FailedByRun,
+    ResultTooLarge, UnhandledFailedOutcome, UnhandledMaybeOutcome, FailedByOperator, FailedByRun,
 });
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -9473,17 +9467,19 @@ impl FromAnyRefusal for ListRunsReason {
 #[derive(Debug, Clone, PartialEq)]
 pub enum TaskRunEndReason {
     SystemFailure(SystemFailure<TaskRunEndFailure>),
+    FailedOutcomeReturned(FailedOutcomeReturned),
     Cancelled(Cancelled<TaskRunEndCancel>),
     DeadlinePassed(DeadlinePassed<TaskRunEndDeadline>),
 }
 
 reason_set!(TaskRunEndReason {
     SystemFailure,
+    FailedOutcomeReturned,
     Cancelled,
     DeadlinePassed
 });
 
-end_reason_wire! { TaskRunEndReason { SystemFailure, Cancelled, DeadlinePassed } }
+end_reason_wire! { TaskRunEndReason { SystemFailure, FailedOutcomeReturned, Cancelled, DeadlinePassed } }
 
 /// The reasons of `app.wait.task:NotRead`, `app.wait.durable:NotRead`, `app.wait.graph:NotRead`.
 #[derive(Debug, Clone, PartialEq)]
@@ -9544,22 +9540,25 @@ impl FromAnyRefusal for WaitReadReason {
 #[derive(Debug, Clone, PartialEq)]
 pub enum DurableRunEndReason {
     SystemFailure(SystemFailure<WorkflowRunEndFailure>),
+    FailedOutcomeReturned(FailedOutcomeReturned),
     Cancelled(Cancelled<WorkflowRunEndCancel>),
     DeadlinePassed(DeadlinePassed<WorkflowRunEndDeadline>),
 }
 
 reason_set!(DurableRunEndReason {
     SystemFailure,
+    FailedOutcomeReturned,
     Cancelled,
     DeadlinePassed
 });
 
-end_reason_wire! { DurableRunEndReason { SystemFailure, Cancelled, DeadlinePassed } }
+end_reason_wire! { DurableRunEndReason { SystemFailure, FailedOutcomeReturned, Cancelled, DeadlinePassed } }
 
 /// The reasons of `app.wait.graph:NotCompleted`, `change_of.end.graph:NotCompleted`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum GraphRunEndReason {
     SystemFailure(SystemFailure<WorkflowRunEndFailure>),
+    FailedOutcomeReturned(FailedOutcomeReturned),
     Cancelled(Cancelled<WorkflowRunEndCancel>),
     DeadlinePassed(DeadlinePassed<WorkflowRunEndDeadline>),
     EndJoinNotMet(EndJoinNotMet),
@@ -9567,12 +9566,13 @@ pub enum GraphRunEndReason {
 
 reason_set!(GraphRunEndReason {
     SystemFailure,
+    FailedOutcomeReturned,
     Cancelled,
     DeadlinePassed,
     EndJoinNotMet
 });
 
-end_reason_wire! { GraphRunEndReason { SystemFailure, Cancelled, DeadlinePassed, EndJoinNotMet } }
+end_reason_wire! { GraphRunEndReason { SystemFailure, FailedOutcomeReturned, Cancelled, DeadlinePassed, EndJoinNotMet } }
 
 /// The reasons of `app.wait_change:NotRead`.
 #[derive(Debug, Clone, PartialEq)]
@@ -11653,38 +11653,43 @@ impl FromAnyRefusal for AttemptReadReason {
 #[derive(Debug, Clone, PartialEq)]
 pub enum StepEndReason {
     SystemFailure(SystemFailure<StepEndFailure>),
+    FailedOutcomeReturned(FailedOutcomeReturned),
     Cancelled(Cancelled<StepEndCancel>),
     DeadlinePassed(DeadlinePassed<StepEndDeadline>),
 }
 
 reason_set!(StepEndReason {
     SystemFailure,
+    FailedOutcomeReturned,
     Cancelled,
     DeadlinePassed
 });
 
-end_reason_wire! { StepEndReason { SystemFailure, Cancelled, DeadlinePassed } }
+end_reason_wire! { StepEndReason { SystemFailure, FailedOutcomeReturned, Cancelled, DeadlinePassed } }
 
 /// The reasons of `workflow_context.run_child.durable:NotCompleted`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum DurableChildEndReason {
     SystemFailure(SystemFailure<ChildEndFailure>),
+    FailedOutcomeReturned(FailedOutcomeReturned),
     Cancelled(Cancelled<ChildEndCancel>),
     DeadlinePassed(DeadlinePassed<ChildEndDeadline>),
 }
 
 reason_set!(DurableChildEndReason {
     SystemFailure,
+    FailedOutcomeReturned,
     Cancelled,
     DeadlinePassed
 });
 
-end_reason_wire! { DurableChildEndReason { SystemFailure, Cancelled, DeadlinePassed } }
+end_reason_wire! { DurableChildEndReason { SystemFailure, FailedOutcomeReturned, Cancelled, DeadlinePassed } }
 
 /// The reasons of `workflow_context.run_child.graph:NotCompleted`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum GraphChildEndReason {
     SystemFailure(SystemFailure<ChildEndFailure>),
+    FailedOutcomeReturned(FailedOutcomeReturned),
     Cancelled(Cancelled<ChildEndCancel>),
     DeadlinePassed(DeadlinePassed<ChildEndDeadline>),
     EndJoinNotMet(EndJoinNotMet),
@@ -11692,12 +11697,13 @@ pub enum GraphChildEndReason {
 
 reason_set!(GraphChildEndReason {
     SystemFailure,
+    FailedOutcomeReturned,
     Cancelled,
     DeadlinePassed,
     EndJoinNotMet
 });
 
-end_reason_wire! { GraphChildEndReason { SystemFailure, Cancelled, DeadlinePassed, EndJoinNotMet } }
+end_reason_wire! { GraphChildEndReason { SystemFailure, FailedOutcomeReturned, Cancelled, DeadlinePassed, EndJoinNotMet } }
 
 /// The reasons of `workflow_context.send:NotSent`, `workflow_context.start:NotStarted`.
 #[derive(Debug, Clone, PartialEq)]
@@ -11947,6 +11953,7 @@ pub enum ChangeOfTaskEndReason {
     RunDroppedByRetention(RunDroppedByRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
+    DeployError(DeployError<WaitRunDeploy>),
     InvalidCall(InvalidCall<RecordedReadInvalid>),
 }
 
@@ -11957,6 +11964,7 @@ reason_set!(ChangeOfTaskEndReason {
     RunDroppedByRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
+    DeployError,
     InvalidCall
 });
 
@@ -11977,6 +11985,10 @@ impl FromAnyRefusal for ChangeOfTaskEndReason {
             AnyRefusal::RunOfAnotherDefinition(found) => {
                 Ok(ChangeOfTaskEndReason::RunOfAnotherDefinition(found))
             }
+            AnyRefusal::DeployError(found) => found
+                .narrow()
+                .map(ChangeOfTaskEndReason::DeployError)
+                .map_err(AnyRefusal::DeployError),
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
                 .map(ChangeOfTaskEndReason::InvalidCall)
@@ -11994,6 +12006,7 @@ pub enum ChangeOfWorkflowEndReason {
     RunDroppedByRetention(RunDroppedByRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
+    DeployError(DeployError<WaitRunDeploy>),
     InvalidCall(InvalidCall<RecordedReadInvalid>),
 }
 
@@ -12003,6 +12016,7 @@ reason_set!(ChangeOfWorkflowEndReason {
     RunDroppedByRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
+    DeployError,
     InvalidCall
 });
 
@@ -12020,6 +12034,10 @@ impl FromAnyRefusal for ChangeOfWorkflowEndReason {
             AnyRefusal::RunOfAnotherDefinition(found) => {
                 Ok(ChangeOfWorkflowEndReason::RunOfAnotherDefinition(found))
             }
+            AnyRefusal::DeployError(found) => found
+                .narrow()
+                .map(ChangeOfWorkflowEndReason::DeployError)
+                .map_err(AnyRefusal::DeployError),
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
                 .map(ChangeOfWorkflowEndReason::InvalidCall)
@@ -12203,6 +12221,7 @@ impl FromAnyRefusal for ChangeOfReplyReason {
 #[derive(Debug, Clone, PartialEq)]
 pub enum NodeEndReason {
     SystemFailure(SystemFailure<NodeEndFailure>),
+    FailedOutcomeReturned(FailedOutcomeReturned),
     Cancelled(Cancelled<NodeEndCancel>),
     DeadlinePassed(DeadlinePassed<NodeEndDeadline>),
     NodeSkipped(NodeSkipped),
@@ -12210,17 +12229,19 @@ pub enum NodeEndReason {
 
 reason_set!(NodeEndReason {
     SystemFailure,
+    FailedOutcomeReturned,
     Cancelled,
     DeadlinePassed,
     NodeSkipped
 });
 
-end_reason_wire! { NodeEndReason { SystemFailure, Cancelled, DeadlinePassed, NodeSkipped } }
+end_reason_wire! { NodeEndReason { SystemFailure, FailedOutcomeReturned, Cancelled, DeadlinePassed, NodeSkipped } }
 
 /// The reasons of `graph_child_node.outcome:NotCompleted`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum GraphNodeEndReason {
     SystemFailure(SystemFailure<NodeEndFailure>),
+    FailedOutcomeReturned(FailedOutcomeReturned),
     Cancelled(Cancelled<NodeEndCancel>),
     DeadlinePassed(DeadlinePassed<NodeEndDeadline>),
     NodeSkipped(NodeSkipped),
@@ -12229,13 +12250,14 @@ pub enum GraphNodeEndReason {
 
 reason_set!(GraphNodeEndReason {
     SystemFailure,
+    FailedOutcomeReturned,
     Cancelled,
     DeadlinePassed,
     NodeSkipped,
     EndJoinNotMet
 });
 
-end_reason_wire! { GraphNodeEndReason { SystemFailure, Cancelled, DeadlinePassed, NodeSkipped, EndJoinNotMet } }
+end_reason_wire! { GraphNodeEndReason { SystemFailure, FailedOutcomeReturned, Cancelled, DeadlinePassed, NodeSkipped, EndJoinNotMet } }
 
 /// The reasons of `app.serve:Err`.
 #[derive(Debug, Clone, PartialEq)]
@@ -12680,6 +12702,7 @@ impl FromAnyRefusal for HeldRerunReason {
 #[derive(Debug, Clone, PartialEq)]
 pub enum ChildStepEndReason {
     SystemFailure(SystemFailure<ChildEndFailure>),
+    FailedOutcomeReturned(FailedOutcomeReturned),
     Cancelled(Cancelled<ChildEndCancel>),
     DeadlinePassed(DeadlinePassed<ChildEndDeadline>),
     NodeSkipped(NodeSkipped),
@@ -12688,18 +12711,20 @@ pub enum ChildStepEndReason {
 
 reason_set!(ChildStepEndReason {
     SystemFailure,
+    FailedOutcomeReturned,
     Cancelled,
     DeadlinePassed,
     NodeSkipped,
     ChildStepReleased
 });
 
-end_reason_wire! { ChildStepEndReason { SystemFailure, Cancelled, DeadlinePassed, NodeSkipped, ChildStepReleased } }
+end_reason_wire! { ChildStepEndReason { SystemFailure, FailedOutcomeReturned, Cancelled, DeadlinePassed, NodeSkipped, ChildStepReleased } }
 
 /// The reasons of `value.GraphChildStepEndReason`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum GraphChildStepEndReason {
     SystemFailure(SystemFailure<ChildEndFailure>),
+    FailedOutcomeReturned(FailedOutcomeReturned),
     Cancelled(Cancelled<ChildEndCancel>),
     DeadlinePassed(DeadlinePassed<ChildEndDeadline>),
     EndJoinNotMet(EndJoinNotMet),
@@ -12709,6 +12734,7 @@ pub enum GraphChildStepEndReason {
 
 reason_set!(GraphChildStepEndReason {
     SystemFailure,
+    FailedOutcomeReturned,
     Cancelled,
     DeadlinePassed,
     EndJoinNotMet,
@@ -12716,7 +12742,7 @@ reason_set!(GraphChildStepEndReason {
     ChildStepReleased
 });
 
-end_reason_wire! { GraphChildStepEndReason { SystemFailure, Cancelled, DeadlinePassed, EndJoinNotMet, NodeSkipped, ChildStepReleased } }
+end_reason_wire! { GraphChildStepEndReason { SystemFailure, FailedOutcomeReturned, Cancelled, DeadlinePassed, EndJoinNotMet, NodeSkipped, ChildStepReleased } }
 
 /// The reason set of each failure fact of the model, by name, with the keys of the calls that give it.
 pub(crate) const REASON_SET_USES: &[(&str, &[&str])] = &[

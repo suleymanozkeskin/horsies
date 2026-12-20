@@ -165,6 +165,7 @@ Every `Not...` and `NotRead` outcome carries a reason with the facts `code`, `re
 | `WorkerAlreadyDeclaredDead` | `WORKER_ALREADY_DECLARED_DEAD` | `NEVER` | The worker was declared dead; recovery took over its work. |
 | `StepLimitReached` | `STEP_LIMIT_REACHED` | `AFTER_CALL_CHANGE` | Test runtime: run_until_idle ran max_steps steps and work is still due. |
 | `SystemFailure` | from a call catalog | `NEVER` | The run failed with a horsies cause. |
+| `FailedOutcomeReturned` | `FAILED_OUTCOME_RETURNED` | `NEVER` | The body returned the failed outcome of one of its calls. |
 | `Cancelled` | from a call catalog | `NEVER` | The run ended cancelled. Work done before stays done. |
 | `DeadlinePassed` | from a call catalog | `NEVER` | The deadline of the run passed before it ended. |
 | `EndJoinNotMet` | `END_JOIN_NOT_MET` | `NEVER` | Graph run: every node ended and completes_when did not hold. |

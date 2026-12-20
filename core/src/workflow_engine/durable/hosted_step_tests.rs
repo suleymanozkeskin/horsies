@@ -826,7 +826,7 @@ async fn database_step_run_caller_commits_and_rolls_back_send_start_and_signal()
         Arc::new(TypedCallerDbStep { target_wf_run }),
     );
     let code = app_with(TaskRegistry::new(), steps);
-    let task_sql = "SELECT count(*) FROM horsies.horsies_task_runs WHERE origin = 1";
+    let task_sql = "SELECT count(*) FROM horsies.horsies_task_runs WHERE origin = 7";
     let cmd_sql = "SELECT count(*) FROM horsies.horsies_caller_commands";
     let tasks_before = count_rows(&fx, task_sql).await;
     let cmds_before = count_rows(&fx, cmd_sql).await;
@@ -990,7 +990,7 @@ async fn step_connection_and_context_handle_run_caller_wire_atomically() {
     );
     let code = app_with(TaskRegistry::new(), steps);
     let _run = fx.start_parent(b"{\"wire_step\":true}").await;
-    let task_sql = "SELECT count(*) FROM horsies.horsies_task_runs WHERE origin = 1";
+    let task_sql = "SELECT count(*) FROM horsies.horsies_task_runs WHERE origin = 7";
     let cmd_sql = "SELECT count(*) FROM horsies.horsies_caller_commands";
     let tasks_before = count_rows(&fx, task_sql).await;
     let cmds_before = count_rows(&fx, cmd_sql).await;

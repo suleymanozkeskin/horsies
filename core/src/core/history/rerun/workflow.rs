@@ -737,6 +737,10 @@ fn rerun_root(lineage: StartLineage) -> Uuid {
         StartLineage::RerunOf {
             rerun_root_workflow_run_id,
             ..
+        }
+        | StartLineage::RerunByDurableRun {
+            rerun_root_workflow_run_id,
+            ..
         } => rerun_root_workflow_run_id,
         StartLineage::Caller
         | StartLineage::ScheduleFire(_)

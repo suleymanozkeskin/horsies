@@ -120,7 +120,7 @@ import type {
   WaitTaskRunAnsEndedEnd,
   WaitWorkflowRunAnsEndedDetail,
 } from "../_catalog/wire_ops.ts";
-import { bodyOutcomeEndAnswer, judgeBodyEnd, thrownEndText } from "./body_end.ts";
+import { bodyOutcomeEndAnswer, encodeReturnedFailedOutcomeCause, judgeBodyEnd, thrownEndText } from "./body_end.ts";
 import { LOOP_MARKS_OFF } from "./loop_marks.ts";
 import type { LoopMarks } from "./loop_marks.ts";
 import { createAttempt, registerNoWaitAppFactory } from "./attempt.ts";
@@ -216,8 +216,8 @@ import {
   notCompleted,
   reviveDeclaredOrSystemError,
 } from "./schema.ts";
-import { parseStoredJson } from "./json_text.ts";
-import { schemaOk } from "./schema.ts";
+import { parseJsonText } from "./json_text.ts";
+import { schemaFailed, schemaOk } from "./schema.ts";
 import type { SchemaFailure, SchemaResult } from "./schema.ts";
 import { serializeDatabaseConfig, serializeDefinitions } from "./serialize.ts";
 import {
@@ -719,6 +719,12 @@ export function encodeTaskResultToNativeAnswer(
 ): NativeTaskAnswer {
   const verdict = judgeBodyEnd(result, ledger);
 
+  if (verdict.kind === "RETURNED_FAILED_OUTCOME") {
+    const errorData = encodeReturnedFailedOutcomeCause(result);
+
+    return { ...bodyOutcomeEndAnswer(verdict), ...(errorData !== null ? { errorData } : {}) };
+  }
+
   if (verdict.kind !== "CLEAN") {
     return bodyOutcomeEndAnswer(verdict);
   }
@@ -771,6 +777,12 @@ export function encodeDurableResultToNativeAnswer(
   ledger: OutcomeLedger,
 ): NativeDurableAnswer {
   const verdict = judgeBodyEnd(result, ledger);
+
+  if (verdict.kind === "RETURNED_FAILED_OUTCOME") {
+    const errorData = encodeReturnedFailedOutcomeCause(result);
+
+    return { ...bodyOutcomeEndAnswer(verdict), ...(errorData !== null ? { errorData } : {}) };
+  }
 
   if (verdict.kind !== "CLEAN") {
     return bodyOutcomeEndAnswer(verdict);
@@ -1615,17 +1627,24 @@ function stillOpen<S extends TaskRunStateCode | WorkflowRunStateCode>(state: S, 
   return makeOutcome("STILL_OPEN", { state }, ledger, call);
 }
 
-function parseErrorData(dataBytes: Uint8Array | null): unknown {
+function parseErrorData(dataBytes: Uint8Array | null): SchemaResult<unknown> {
   if (dataBytes === null || dataBytes.byteLength === 0) {
-    return undefined;
+    return schemaOk(undefined);
   }
 
-  return parseStoredJson(UTF8_DECODER.decode(dataBytes), "error data");
+  const text = UTF8_DECODER.decode(dataBytes);
+  const parsed = parseJsonText(text);
+
+  if (!parsed.ok) {
+    return schemaFailed({ kind: "BYTES_NOT_JSON", message: `the error data is not strict JSON: ${parsed.message}` });
+  }
+
+  return schemaOk(parsed.value);
 }
 
 /** A declared error of the run (flat, its code is its `kind`), an encoded error (an untyped ref), or `NOT_COMPLETED`
  * with a `SYSTEM_FAILURE` of the code. */
-function decodeDeclaredOrSystemErrorOutcome(
+export function decodeDeclaredOrSystemErrorOutcome(
   code: string,
   message: string | null,
   dataBytes: Uint8Array | null,
@@ -1635,11 +1654,33 @@ function decodeDeclaredOrSystemErrorOutcome(
   call: CallName,
   ledger: LedgerSlot,
 ): SchemaResult<unknown> {
+  if (code === "FAILED_OUTCOME_RETURNED") {
+    return reviveFromErrorData(code, message ?? undefined, dataBytes, declaredErrors, endedAt, ledger, call);
+  }
+
   if (isUntyped) {
     return decodedEncodedErrorV9(code, dataBytes);
   }
 
-  return reviveDeclaredOrSystemError(code, message ?? undefined, parseErrorData(dataBytes), declaredErrors, endedAt, ledger, call);
+  return reviveFromErrorData(code, message ?? undefined, dataBytes, declaredErrors, endedAt, ledger, call);
+}
+
+function reviveFromErrorData(
+  code: string,
+  message: string | undefined,
+  dataBytes: Uint8Array | null,
+  declaredErrors: readonly AnyErrorDefinition[],
+  endedAt: Date,
+  ledger: LedgerSlot,
+  call: CallName,
+): SchemaResult<unknown> {
+  const parsed = parseErrorData(dataBytes);
+
+  if (!parsed.ok) {
+    return parsed;
+  }
+
+  return reviveDeclaredOrSystemError(code, message, parsed.value, declaredErrors, endedAt, ledger, call);
 }
 
 /** `NOT_COMPLETED` of a run that ended with a reason of horsies. */
@@ -1663,8 +1704,11 @@ function endedWithSystemFailure(
   call: CallName,
   ledger: LedgerSlot,
 ): unknown {
-  // SAFETY: the core writes only catalog codes for a failure that is not declared.
-  return notCompleted(endReason("SYSTEM_FAILURE", code as BuiltInCode | WorkflowFailureCause, detail, endedAt, call), ledger);
+  // SAFETY: the core writes only catalog codes for a failure that is not declared, and FAILED_OUTCOME_RETURNED is read as a FailedOutcomeReturned reason.
+  return notCompleted(
+    endReason("SYSTEM_FAILURE", code as Exclude<BuiltInCode, "FAILED_OUTCOME_RETURNED"> | WorkflowFailureCause, detail, endedAt, call),
+    ledger,
+  );
 }
 
 function decodeTaskWaitEnd(
@@ -1721,6 +1765,14 @@ function decodeTaskWaitEnd(
   }
 
   if (end.cause.kind === "built_in") {
+    if (end.cause.code === "FAILED_OUTCOME_RETURNED") {
+      return outcomeOrUnreadable(
+        reviveFromErrorData(end.cause.code, end.errorMessage ?? undefined, dataBytes, declaredErrors, endedAt, ledger, "WAIT"),
+        "WAIT",
+        ledger,
+      );
+    }
+
     return endedWithSystemFailure(end.cause.code, end.errorMessage ?? undefined, endedAt, "WAIT", ledger);
   }
 

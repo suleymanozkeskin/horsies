@@ -134,7 +134,7 @@ async fn a_signal_or_start_is_held_through_a_driver_adapter_and_survives_only_it
         .expect("committed row");
     let decoded =
         decode_held_signal_payload(HeldSignalKind::SignalOrStart, &stored).expect("payload");
-    assert!(matches!(decoded, HeldSignalCommand::SignalOrStart { .. }));
+    assert!(matches!(decoded.0, HeldSignalCommand::SignalOrStart { .. }));
     h.teardown().await;
 }
 

@@ -841,12 +841,59 @@ export type RunEndKind = "COMPLETED" | "FAILED" | "CANCELLED" | "DEADLINE_PASSED
  * released the child run of the step, which keeps running). */
 export type StepEndKind = RunEndKind | "CHILD_RELEASED";
 
-/** The run failed with a cause that horsies wrote. `C`: the codes of this end. */
-export interface SystemFailure<C extends BuiltInCode | WorkflowFailureCause = BuiltInCode | WorkflowFailureCause>
-  extends Omit<ReasonShape<"SYSTEM_FAILURE", C, "NEVER">, "detail"> {
+/** The code of any reason. Each reason narrows it to its own closed list. */
+export type AnyReasonCode =
+  | TransientCode
+  | DeployCode
+  | CallerTransactionCode
+  | InvalidCallCode
+  | ReasonCode
+  | BuiltInCode
+  | WorkflowFailureCause
+  | CancelCause
+  | DeadlineCause;
+/** A declared error that a body returned, left encoded: its code and its encoded data. */
+export interface ReturnedDeclaredError {
+  readonly kind: "DECLARED_ERROR";
+  readonly code: string;
+  readonly data: EncodedValue;
+}
+/** A failed outcome that a body returned: the reason code of the failed outcome (never FAILED_OUTCOME_RETURNED) and
+ * the text of the reason. */
+export interface FailedOutcome {
+  readonly kind: "FAILED_OUTCOME";
+  readonly code: AnyReasonCode;
+  /** Text of the reason (absent: the core gave no message). */
+  readonly detail?: string | undefined;
+}
+/** A failed outcome whose own code is FAILED_OUTCOME_RETURNED: its text and the nested returned outcome. */
+export interface FailedOutcomeWithCause {
+  readonly kind: "FAILED_OUTCOME_RETURNED";
+  /** Text of the reason (absent: the core gave no message). */
+  readonly detail?: string | undefined;
+  readonly cause: ReturnedOutcome;
+}
+/** The outcome that a body returned in a FAILED_OUTCOME_RETURNED end. */
+export type ReturnedOutcome = ReturnedDeclaredError | FailedOutcome | FailedOutcomeWithCause;
+
+/** The run failed with a cause that horsies wrote. `C`: the codes of this end. Its code is never
+ * `FAILED_OUTCOME_RETURNED`: that code is `FailedOutcomeReturned`. */
+export interface SystemFailure<
+  C extends Exclude<BuiltInCode, "FAILED_OUTCOME_RETURNED"> | WorkflowFailureCause =
+    Exclude<BuiltInCode, "FAILED_OUTCOME_RETURNED"> | WorkflowFailureCause,
+> extends Omit<ReasonShape<"SYSTEM_FAILURE", C, "NEVER">, "detail"> {
   /** Text for a log line (absent: the core gave no message). */
   readonly detail?: string | undefined;
   readonly endedAt: Date;
+}
+/** The body returned the failed outcome of one of its calls. Its fixed code is `FAILED_OUTCOME_RETURNED` and
+ * `cause` is the typed returned outcome. No other reason has this field. */
+export interface FailedOutcomeReturned
+  extends Omit<ReasonShape<"FAILED_OUTCOME_RETURNED", "FAILED_OUTCOME_RETURNED", "NEVER">, "detail"> {
+  /** Text for a log line (absent: the core gave no message). */
+  readonly detail?: string | undefined;
+  readonly endedAt: Date;
+  readonly cause: ReturnedOutcome;
 }
 /** The run ended cancelled. Work done before the stop stays done; horsies undoes nothing. */
 export interface Cancelled<C extends CancelCause = CancelCause> extends ReasonShape<"CANCELLED", C, "NEVER"> {
@@ -876,6 +923,7 @@ export interface ChildStepReleased extends FlatReason<"CHILD_STEP_RELEASED", "NE
 /** Every reason of `NOT_COMPLETED`. */
 export type RunEndReason =
   | SystemFailure
+  | FailedOutcomeReturned
   | Cancelled
   | DeadlinePassed
   | EndJoinNotMet
@@ -7105,7 +7153,7 @@ export type RecordedValueFaults = InvalidCall<RecordedValueInvalid>;
 
 // profile task_run_end
 export type TaskRunEndFailure =
-  | "UNHANDLED_EXCEPTION" | "UNHANDLED_FAILED_OUTCOME" | "FAILED_OUTCOME_RETURNED" | "UNHANDLED_MAYBE_OUTCOME" | "RETURN_TYPE_MISMATCH"
+  | "UNHANDLED_EXCEPTION" | "UNHANDLED_FAILED_OUTCOME" | "UNHANDLED_MAYBE_OUTCOME" | "RETURN_TYPE_MISMATCH"
   | "RETURN_NOT_A_TASK_RESULT" | "STORED_INPUT_UNREADABLE" | "RESULT_TOO_LARGE" | "TASK_TIMEOUT" | "TASK_STUCK"
   | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS"
   | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS" | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED"
@@ -7117,11 +7165,11 @@ export type TaskRunEndCancel =
 export type TaskRunEndDeadline =
   | "DEADLINE_PASSED_BEFORE_ATTEMPT" | "DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE" | "DEADLINE_PASSED_WHILE_QUEUE_PAUSED";
 export type TaskRunEndReason =
-  | SystemFailure<TaskRunEndFailure> | Cancelled<TaskRunEndCancel> | DeadlinePassed<TaskRunEndDeadline>;
+  | SystemFailure<TaskRunEndFailure> | FailedOutcomeReturned | Cancelled<TaskRunEndCancel> | DeadlinePassed<TaskRunEndDeadline>;
 
 // profile step_end
 export type StepEndFailure =
-  | "UNHANDLED_EXCEPTION" | "UNHANDLED_FAILED_OUTCOME" | "FAILED_OUTCOME_RETURNED" | "UNHANDLED_MAYBE_OUTCOME" | "RETURN_TYPE_MISMATCH"
+  | "UNHANDLED_EXCEPTION" | "UNHANDLED_FAILED_OUTCOME" | "UNHANDLED_MAYBE_OUTCOME" | "RETURN_TYPE_MISMATCH"
   | "RETURN_NOT_A_TASK_RESULT" | "STORED_INPUT_UNREADABLE" | "RESULT_TOO_LARGE" | "TASK_TIMEOUT" | "TASK_STUCK"
   | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS"
   | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS" | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED"
@@ -7133,11 +7181,12 @@ export type StepEndCancel =
   | "REFUSED_BY_RUN_LIMIT";
 export type StepEndDeadline =
   | "DEADLINE_PASSED_BEFORE_ATTEMPT" | "DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE" | "DEADLINE_PASSED_WHILE_QUEUE_PAUSED";
-export type StepEndReason = SystemFailure<StepEndFailure> | Cancelled<StepEndCancel> | DeadlinePassed<StepEndDeadline>;
+export type StepEndReason =
+  | SystemFailure<StepEndFailure> | FailedOutcomeReturned | Cancelled<StepEndCancel> | DeadlinePassed<StepEndDeadline>;
 
 // profile workflow_run_end
 export type WorkflowRunEndFailure =
-  | "RESULT_TOO_LARGE" | "UNHANDLED_FAILED_OUTCOME" | "FAILED_OUTCOME_RETURNED" | "UNHANDLED_MAYBE_OUTCOME" | "FAILED_BY_OPERATOR" | "FAILED_BY_RUN";
+  | "RESULT_TOO_LARGE" | "UNHANDLED_FAILED_OUTCOME" | "UNHANDLED_MAYBE_OUTCOME" | "FAILED_BY_OPERATOR" | "FAILED_BY_RUN";
 export type WorkflowRunEndCancel =
   | "CANCELLED_BY_OPERATOR" | "CANCELLED_BY_RUN" | "CANCELLED_BY_PARENT" | "END_REQUEST_ACCEPTED_BY_CODE"
   | "END_WINDOW_PASSED" | "END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE" | "END_WINDOW_PASSED_WHILE_QUEUE_PAUSED"
@@ -7146,11 +7195,12 @@ export type WorkflowRunEndDeadline =
   | "WORKFLOW_RUN_DEADLINE_PASSED" | "WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE"
   | "WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED";
 export type WorkflowRunEndReason =
-  | SystemFailure<WorkflowRunEndFailure> | Cancelled<WorkflowRunEndCancel> | DeadlinePassed<WorkflowRunEndDeadline>;
+  | SystemFailure<WorkflowRunEndFailure> | FailedOutcomeReturned | Cancelled<WorkflowRunEndCancel>
+  | DeadlinePassed<WorkflowRunEndDeadline>;
 
 // profile child_end
 export type ChildEndFailure =
-  | "RESULT_TOO_LARGE" | "UNHANDLED_FAILED_OUTCOME" | "FAILED_OUTCOME_RETURNED" | "UNHANDLED_MAYBE_OUTCOME" | "FAILED_BY_OPERATOR" | "FAILED_BY_RUN"
+  | "RESULT_TOO_LARGE" | "UNHANDLED_FAILED_OUTCOME" | "UNHANDLED_MAYBE_OUTCOME" | "FAILED_BY_OPERATOR" | "FAILED_BY_RUN"
   | "STEP_INPUT_REFUSED" | "RUN_LIMIT_FULL" | "CHILD_DEPTH_LIMIT_REACHED";
 export type ChildEndCancel =
   | "CANCELLED_BY_OPERATOR" | "CANCELLED_BY_RUN" | "CANCELLED_BY_PARENT" | "END_REQUEST_ACCEPTED_BY_CODE"
@@ -7160,11 +7210,11 @@ export type ChildEndDeadline =
   | "WORKFLOW_RUN_DEADLINE_PASSED" | "WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE"
   | "WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED";
 export type ChildEndReason =
-  | SystemFailure<ChildEndFailure> | Cancelled<ChildEndCancel> | DeadlinePassed<ChildEndDeadline>;
+  | SystemFailure<ChildEndFailure> | FailedOutcomeReturned | Cancelled<ChildEndCancel> | DeadlinePassed<ChildEndDeadline>;
 
 // profile node_end
 export type NodeEndFailure =
-  | "UNHANDLED_EXCEPTION" | "UNHANDLED_FAILED_OUTCOME" | "FAILED_OUTCOME_RETURNED" | "UNHANDLED_MAYBE_OUTCOME" | "RETURN_TYPE_MISMATCH"
+  | "UNHANDLED_EXCEPTION" | "UNHANDLED_FAILED_OUTCOME" | "UNHANDLED_MAYBE_OUTCOME" | "RETURN_TYPE_MISMATCH"
   | "RETURN_NOT_A_TASK_RESULT" | "STORED_INPUT_UNREADABLE" | "RESULT_TOO_LARGE" | "TASK_TIMEOUT" | "TASK_STUCK"
   | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS"
   | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS" | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED"
@@ -7180,7 +7230,8 @@ export type NodeEndDeadline =
   | "DEADLINE_PASSED_BEFORE_ATTEMPT" | "DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE" | "DEADLINE_PASSED_WHILE_QUEUE_PAUSED"
   | "WORKFLOW_RUN_DEADLINE_PASSED" | "WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE"
   | "WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED";
-export type NodeEndReason = SystemFailure<NodeEndFailure> | Cancelled<NodeEndCancel> | DeadlinePassed<NodeEndDeadline>;//?? 
+export type NodeEndReason =
+  | SystemFailure<NodeEndFailure> | FailedOutcomeReturned | Cancelled<NodeEndCancel> | DeadlinePassed<NodeEndDeadline>;//??
 
 export {};
 // The types of the functions of the surface (one alias per function, one signature per overload).

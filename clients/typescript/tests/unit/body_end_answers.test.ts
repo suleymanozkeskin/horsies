@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { OutcomeLedger } from "../../horsies/src/api/outcomes.ts";
+import { makeDeclaredError, OutcomeLedger } from "../../horsies/src/api/outcomes.ts";
 import { encodeTaskResultToNativeAnswer, storedInputUnreadableAnswer } from "../../horsies/src/v9/app.ts";
 import { err, ok } from "../../horsies/src/v9/results.ts";
 import { h } from "../../horsies/src/v9/schema.ts";
@@ -52,6 +52,52 @@ describe("the answer for the end of a task body", () => {
       assert.equal(answer.kind, "DECLARED_ERROR");
       assert.equal(answer.errorCode, "RETURN_NOT_A_TASK_RESULT");
     }
+  });
+
+  it("a malformed returned failed outcome without a valid reason is refused, not sent without a cause", () => {
+    const answer = encodeTaskResultToNativeAnswer({ kind: "NOT_SENT" }, h.int(), [], new OutcomeLedger());
+
+    assert.equal(answer.kind, "DECLARED_ERROR");
+    assert.equal(answer.errorCode, "RETURN_NOT_A_TASK_RESULT");
+  });
+
+  it("a declared error object returned directly is a returned declared-error cause", () => {
+    const ledger = new OutcomeLedger();
+    const declared = makeDeclaredError("WHY", { secret: "hidden" }, ledger, "STEP");
+    const answer = encodeTaskResultToNativeAnswer(declared, h.int(), [], ledger);
+
+    assert.equal(answer.kind, "FAILED_OUTCOME_RETURNED");
+    assert.equal(answer.reasonCode, "WHY");
+    const data = answer.kind === "FAILED_OUTCOME_RETURNED" ? answer.errorData : undefined;
+    assert.ok(data !== undefined && data !== null);
+    const envelope = JSON.parse(new TextDecoder().decode(data)) as Record<string, unknown>;
+    assert.equal(envelope["kind"], "DECLARED_ERROR");
+    assert.equal(envelope["code"], "WHY");
+    assert.match(String(envelope["data_text"]), /hidden/);
+  });
+
+  it("a returned failed outcome whose cause nests deeper than the stored JSON bound is refused", () => {
+    let cause: Record<string, unknown> = { kind: "FAILED_OUTCOME", code: "NOT_SENT", detail: "innermost" };
+
+    for (let level = 0; level < 400; level += 1) {
+      cause = { kind: "FAILED_OUTCOME_RETURNED", detail: "nested", cause };
+    }
+
+    const returned = {
+      kind: "NOT_SENT",
+      reason: {
+        kind: "NOT_SENT",
+        retry: "NO",
+        subject: { call: "SEND" },
+        code: "FAILED_OUTCOME_RETURNED",
+        cause,
+      },
+    };
+
+    assert.throws(
+      () => encodeTaskResultToNativeAnswer(returned, h.int(), [], new OutcomeLedger()),
+      /nests deeper than 300 levels/,
+    );
   });
 
   it("a stored input that does not decode is STORED_INPUT_UNREADABLE", () => {

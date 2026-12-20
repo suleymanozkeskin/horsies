@@ -20,7 +20,7 @@ use super::*;
 use crate::broker::core_rows::{checkout_batch, roll_back, StatementLog};
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
 use crate::broker::outbox::{
-    ensure_app_outbox_schema, AppOutbox, CallerBatchOutcome, CallerSendOutcome,
+    ensure_app_outbox_schema, AppOutbox, CallerBatchOutcome, CallerSendOutcome, HeldCallOrigin,
 };
 use crate::broker::pools::{open_pools_for_test_url, session_core_pool_for_test_url};
 use crate::catalog::{DeployCode, TransientCode};
@@ -561,6 +561,47 @@ async fn a_rerun_in_the_callers_transaction_writes_the_new_run_inline_with_its_l
             .await
             .expect("read the origin");
     assert_eq!(origin, 3);
+}
+
+#[tokio::test]
+async fn a_rerun_in_a_database_step_carries_its_parent_run_and_step() {
+    let fixture = TaskSendFixture::new().await;
+    let on = connected(&fixture).await;
+    let source = failed_source(&fixture).await;
+    let rerun = RerunTaskRun::prepare(
+        TaskRerunRequest::new(source, fixture.period_14d_class, "retry step"),
+        "billing_task".to_owned(),
+    )
+    .expect("prepares");
+    let new_id = rerun.new_run().uuid();
+    let parent = Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0abc);
+    let mut caller = TestCallerTransaction::begin(fixture.pool.url()).await;
+    let outcome = dispatch_caller(
+        &on,
+        RerunTaskRunInCaller::new(rerun, horsies(), name())
+            .with_origin(HeldCallOrigin::database_step(parent, 7)),
+        &mut caller,
+        &FaultSeam::Production,
+    )
+    .await
+    .expect("the rerun is written");
+    assert!(matches!(
+        outcome,
+        CallerRerunAnswer::Horsies(CallerRerunOutcome::Written { .. })
+    ));
+    caller.commit().await;
+    let row = sql::query(
+        "SELECT origin, sent_by_workflow_run_id, sent_by_step_seq \
+         FROM horsies.horsies_task_runs WHERE id = $1",
+    )
+    .bind(new_id)
+    .fetch_one(&fixture.pool)
+    .await
+    .expect("read the rerun lineage");
+    let origin: i16 = row.get("origin");
+    let sent_by: Option<Uuid> = row.get("sent_by_workflow_run_id");
+    let step: Option<i32> = row.get("sent_by_step_seq");
+    assert_eq!((origin, sent_by, step), (3, Some(parent), Some(7)));
 }
 
 #[tokio::test]

@@ -299,6 +299,13 @@ pub enum StartLineage {
         /// The first run of the source's rerun chain.
         rerun_root_workflow_run_id: Uuid,
     },
+    /// A rerun of `rerun_of_workflow_run_id` that a database step recorded.
+    RerunByDurableRun {
+        rerun_of_workflow_run_id: Uuid,
+        rerun_root_workflow_run_id: Uuid,
+        started_by_workflow_run_id: Uuid,
+        started_by_step_seq: i32,
+    },
 }
 
 impl StartLineage {
@@ -317,6 +324,15 @@ impl StartLineage {
             ),
             Self::StartedByTaskRun { task_run_id } => (7, Some(task_run_id), None),
             Self::RerunOf { .. } => (4, None, None),
+            Self::RerunByDurableRun {
+                started_by_workflow_run_id,
+                started_by_step_seq,
+                ..
+            } => (
+                4,
+                Some(started_by_workflow_run_id),
+                Some(started_by_step_seq),
+            ),
         }
     }
 
@@ -326,6 +342,11 @@ impl StartLineage {
             Self::RerunOf {
                 rerun_of_workflow_run_id,
                 rerun_root_workflow_run_id,
+            }
+            | Self::RerunByDurableRun {
+                rerun_of_workflow_run_id,
+                rerun_root_workflow_run_id,
+                ..
             } => (
                 Some(rerun_of_workflow_run_id),
                 Some(rerun_root_workflow_run_id),
@@ -350,7 +371,8 @@ impl StartLineage {
             Self::Caller
             | Self::StartedByDurableRun { .. }
             | Self::StartedByTaskRun { .. }
-            | Self::RerunOf { .. } => (None, None, None, None),
+            | Self::RerunOf { .. }
+            | Self::RerunByDurableRun { .. } => (None, None, None, None),
         }
     }
 
@@ -361,7 +383,8 @@ impl StartLineage {
             Self::Caller
             | Self::StartedByDurableRun { .. }
             | Self::StartedByTaskRun { .. }
-            | Self::RerunOf { .. } => None,
+            | Self::RerunOf { .. }
+            | Self::RerunByDurableRun { .. } => None,
         }
     }
 }
@@ -406,6 +429,87 @@ pub enum StartWorkflowItemOutcome {
         end_kind: ReplayedRunEnd,
         kept_until: Option<DateTime<Utc>>,
     },
+}
+
+/// The stored first-answer facts of a workflow run, as the root-start insert
+/// wrote them.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct StartAnswerFacts {
+    pub(crate) answer_due_at: Option<DateTime<Utc>>,
+    pub(crate) answer_route_id: Option<i32>,
+    pub(crate) deadline: Option<DateTime<Utc>>,
+    pub(crate) run_limit_id: Option<i32>,
+    pub(crate) answer_limit_kind: Option<i16>,
+    pub(crate) answer_limit_wait_seq: Option<i64>,
+    pub(crate) answer_limit_arrives_at: Option<DateTime<Utc>>,
+}
+
+/// The first `Started` answer of a workflow run from its stored answer facts.
+///
+/// Errors: [`StartWorkflowError::Broker`] with
+/// [`BrokerError::HistoryReadContract`] when the answer facts are absent or
+/// outside their closed shape. A missing fact is never rebuilt from mutable
+/// queue state.
+pub(crate) fn start_outcome_of_answer_facts(
+    workflow_run_id: Uuid,
+    workflow_version_id: i32,
+    version: i16,
+    form: WorkflowForm,
+    facts: StartAnswerFacts,
+) -> Result<StartWorkflowItemOutcome, StartWorkflowError> {
+    let missing = |what: &str| {
+        StartWorkflowError::Broker(BrokerError::HistoryReadContract(format!(
+            "workflow run {workflow_run_id} has no stored first-answer {what}"
+        )))
+    };
+    let due_at = facts.answer_due_at.ok_or_else(|| missing("due time"))?;
+    let route_id = facts.answer_route_id.ok_or_else(|| missing("route id"))?;
+    let kind = facts
+        .answer_limit_kind
+        .ok_or_else(|| missing("limit kind"))?;
+    let limit = match (kind, facts.run_limit_id) {
+        (1, None) => StartLimitDisposition::Unlimited,
+        (2, Some(run_limit_id)) => StartLimitDisposition::HoldsPlace {
+            run_limit_id,
+            may_run_from: due_at,
+        },
+        (3, Some(run_limit_id)) => {
+            let wait_seq = facts
+                .answer_limit_wait_seq
+                .ok_or_else(|| missing("wait sequence"))?;
+            StartLimitDisposition::WaitingForPlace {
+                run_limit_id,
+                wait_seq,
+            }
+        }
+        (4, Some(run_limit_id)) => {
+            let arrives_at = facts
+                .answer_limit_arrives_at
+                .ok_or_else(|| missing("arrival time"))?;
+            StartLimitDisposition::ArrivesWhenDue {
+                run_limit_id,
+                arrives_at,
+            }
+        }
+        _ => {
+            return Err(StartWorkflowError::Broker(BrokerError::HistoryReadContract(
+                format!(
+                    "workflow run {workflow_run_id} has first-answer limit kind {kind} with run limit {:?}",
+                    facts.run_limit_id
+                ),
+            )))
+        }
+    };
+    Ok(StartWorkflowItemOutcome::Started {
+        workflow_run_id,
+        workflow_version_id,
+        version,
+        form,
+        due_at,
+        deadline: facts.deadline,
+        route_id,
+        limit,
+    })
 }
 
 /// Answer returned by [`start_workflow`].

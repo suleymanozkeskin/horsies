@@ -13,6 +13,10 @@
 
 import { HorsiesDefect } from "../defect.ts";
 
+/** The most levels of a stored JSON text: `STORED_JSON_NESTING_MAXIMUM`, the core `MAX_JSON_DEPTH`
+ * (core/src/core/codec/strict_read.rs). */
+export const MAX_STORED_JSON_DEPTH = 300;
+
 /** The key order of an object that has a key which `Object.keys` would move: the keys in the order of the text. */
 export const KEY_ORDER: unique symbol = Symbol("horsies.keyOrder");
 

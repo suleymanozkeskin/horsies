@@ -23,7 +23,7 @@ use crate::core::history::identity::uuid7::is_client_uuid7;
 use crate::text_forms::LostCallSubtag;
 use crate::workflow_engine::signals::{
     prepare_match_key, validate_signal_name, HeldSignalParts, PreparedMatchKey, PreparedSignal,
-    SignalMatchKey, SignalNameKind, SignalTargetKnowledge,
+    SignalMatchKey, SignalNameKind, SignalSender, SignalTargetKnowledge,
 };
 
 /// The text form of a lost signal.
@@ -96,19 +96,22 @@ pub(crate) fn read_prepared_signal(
     if !is_client_uuid7(request_id) {
         return Err(malformed("request id is not a client UUIDv7"));
     }
-    Ok(PreparedSignal::from_held(HeldSignalParts {
-        target: WorkflowRunLocation {
-            workflow_run_id,
-            retention_class_id,
+    Ok(PreparedSignal::from_held(
+        HeldSignalParts {
+            target: WorkflowRunLocation {
+                workflow_run_id,
+                retention_class_id,
+            },
+            target_knowledge: SignalTargetKnowledge::Located,
+            expected_workflow_name,
+            signal_name,
+            payload_plain,
+            match_key,
+            dedup_digest,
+            request_id,
         },
-        target_knowledge: SignalTargetKnowledge::Located,
-        expected_workflow_name,
-        signal_name,
-        payload_plain,
-        match_key,
-        dedup_digest,
-        request_id,
-    }))
+        SignalSender::Caller,
+    ))
 }
 
 impl OutcomeUnknownSignal {

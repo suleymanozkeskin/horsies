@@ -1195,6 +1195,13 @@ impl BodyOutcomeEnd {
         }
     }
 
+    fn error_data(&self) -> Option<&[u8]> {
+        match self {
+            Self::NeverLookedAt(_) | Self::MaybeNeverLookedAt(_) => None,
+            Self::Returned(end) => end.error_data(),
+        }
+    }
+
     fn into_task_error(self) -> TaskError {
         match self {
             Self::NeverLookedAt(end) => end.into_task_error(),
@@ -1229,13 +1236,21 @@ fn parse_body_outcome_end(kind: &str, d: &Bound<'_, PyDict>) -> Result<BodyOutco
         )
         .map(BodyOutcomeEnd::MaybeNeverLookedAt)
         .map_err(|refused| refused.to_string()),
-        "FAILED_OUTCOME_RETURNED" => ReturnedFailedOutcome::new(
-            &req_str(d, "call").unwrap_or_default(),
-            &req_str(d, "outcome").unwrap_or_default(),
-            &req_str(d, "reason_code").unwrap_or_default(),
-        )
-        .map(BodyOutcomeEnd::Returned)
-        .map_err(|refused| refused.to_string()),
+        "FAILED_OUTCOME_RETURNED" => {
+            let returned = ReturnedFailedOutcome::new(
+                &req_str(d, "call").unwrap_or_default(),
+                &req_str(d, "outcome").unwrap_or_default(),
+                &req_str(d, "reason_code").unwrap_or_default(),
+            )
+            .map_err(|refused| refused.to_string())?;
+            let returned = match opt_py_bytes(d, "error_data") {
+                Some(data) => returned
+                    .with_error_data(data)
+                    .map_err(|refused| refused.to_string())?,
+                None => returned,
+            };
+            Ok(BodyOutcomeEnd::Returned(returned))
+        }
         other => Err(format!("{other:?} is not the kind of a body outcome end")),
     }
 }
@@ -1339,7 +1354,7 @@ fn decode_stand_in_result(py: Python<'_>, obj: &Py<PyAny>) -> StandInResult {
             Ok(end) => StandInResult::Failed(StandInFailure {
                 error_code: end.code().as_str().to_owned(),
                 error_message: Some(end.message()),
-                error_data: None,
+                error_data: end.error_data().map(|b| b.to_vec()),
             }),
             Err(refused) => stand_in_unhandled(&refused),
         },
@@ -1397,7 +1412,7 @@ fn decode_db_step_result(
             Ok(end) => Err(DatabaseStepBodyError::Declared {
                 error_code: end.code().as_str().to_owned(),
                 error_message: Some(end.message()),
-                error_data: None,
+                error_data: end.error_data().map(|b| b.to_vec()),
             }),
             Err(refused) => Err(DatabaseStepBodyError::Unhandled(refused)),
         },

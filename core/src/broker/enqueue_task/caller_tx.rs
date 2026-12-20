@@ -29,6 +29,7 @@ use super::{
     LOAD_RETENTION_CLASSES, LOAD_TASK_REGISTRATIONS, READ_CLOCK_AND_SETTINGS,
     RESOLVE_PERIOD_RANGES,
 };
+use crate::broker::outbox::HeldCallOrigin;
 use crate::broker::outbox::OutboxError;
 use crate::core::defaults::BATCH_ITEM_MAXIMUM;
 use crate::core::history::enqueue::resolve::{
@@ -51,6 +52,8 @@ use crate::workflow_engine::limit_keying::{RegisteredLimitColumns, RegisteredRun
 const ORIGIN_RERUN: i16 = 3;
 /// The origin of a task run that an app sends.
 const ORIGIN_SEND: i16 = 1;
+/// The origin of a task run that a durable run's recorded send makes.
+const ORIGIN_SENT_BY_RUN: i16 = 7;
 
 static CLOCK_COLUMNS: &[CallerColumn] = &[
     column("db_now", CallerType::Timestamptz),
@@ -105,16 +108,19 @@ static CALLER_INSERT_TASK_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
              sent_at, due_at, deadline, task_name_id, route_id, \
              options_id, step_seq, sent_by_step_seq, run_limit_id, schedule_name_id, \
              skipped_before, priority, max_attempts, retention_class_id, origin, \
-             hook_index, fired_by, deadline_scope, invocation, input, \
+             hook_index, fired_by, deadline_scope, answer_due_at, answer_limit_kind, \
+             answer_limit_wait_seq, answer_limit_arrives_at, invocation, input, \
              trace_carrier, key_text, rerun_epoch \
          ) \
          SELECT \
-             u.id, NULL, NULL, CASE WHEN u.limited = 1 THEN u.limit_key_digest END, u.request_digest, \
+             u.id, NULL, $24::uuid, CASE WHEN u.limited = 1 THEN u.limit_key_digest END, CASE WHEN $21::smallint = 7 THEN NULL ELSE u.request_digest END, \
              NULL, $22::uuid, $23::uuid, NULL, CASE WHEN u.traced = 1 THEN u.trace_id END, \
              u.sent_at, u.due_at, CASE WHEN u.has_deadline = 1 THEN u.deadline END, u.task_name_id, u.route_id, \
-             u.options_id, NULL, NULL, CASE WHEN u.limited = 1 THEN u.run_limit_id END, NULL, \
+             u.options_id, NULL, $25::integer, CASE WHEN u.limited = 1 THEN u.run_limit_id END, NULL, \
              NULL, u.priority, u.max_attempts, u.retention_class_id, $21::smallint, \
-             NULL, NULL, CASE WHEN u.has_deadline = 1 THEN u.deadline_scope END, 1::smallint, u.input, \
+             NULL, NULL, CASE WHEN u.has_deadline = 1 THEN u.deadline_scope END, \
+             u.due_at, CASE WHEN u.limited = 1 THEN 4::smallint ELSE 1::smallint END, NULL, \
+             CASE WHEN u.limited = 1 THEN u.due_at END, 1::smallint, u.input, \
              CASE WHEN u.traced = 1 THEN u.trace_carrier END, NULL, \
              CASE WHEN $21::smallint = 3 THEN nextval('horsies.horsies_rerun_epoch')::integer END \
          FROM unnest( \
@@ -130,7 +136,7 @@ static CALLER_INSERT_TASK_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
          ) \
          ORDER BY u.id \
          RETURNING id, origin, invocation, task_name_id, sent_at, \
-                   rerun_of_task_run_id, sent_by_workflow_run_id \
+                   rerun_of_task_run_id, sent_by_workflow_run_id, sent_by_step_seq \
      ) \
      INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
      SELECT \
@@ -141,7 +147,10 @@ static CALLER_INSERT_TASK_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
              horsies.horsies_feed_event( \
                  1::smallint, i.id, i.sent_by_workflow_run_id, i.origin, i.invocation, \
                  i.task_name_id::bigint, i.sent_at, \
-                 CASE i.origin WHEN 3 THEN uuid_send(i.rerun_of_task_run_id) END, \
+                 CASE i.origin \
+                     WHEN 3 THEN uuid_send(i.rerun_of_task_run_id) \
+                     WHEN 7 THEN int4send(i.sent_by_step_seq) \
+                 END, \
                  NULL::text \
              ), \
              ''::bytea ORDER BY i.id \
@@ -172,6 +181,8 @@ static CALLER_INSERT_TASK_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
         ParameterType::Int2,
         ParameterType::Uuid,
         ParameterType::Uuid,
+        ParameterType::Uuid,
+        ParameterType::Int4,
     ],
 );
 
@@ -563,6 +574,7 @@ async fn insert_rows<T: CallerTransaction>(
     columns: InsertColumns,
     origin: i16,
     lineage: Option<RerunLineage>,
+    durable_sender: Option<crate::broker::enqueue_task::DurableSendLineage>,
     db_now: DateTime<Utc>,
 ) -> Result<(), CallerCallError> {
     let queue_values = vec![
@@ -604,6 +616,8 @@ async fn insert_rows<T: CallerTransaction>(
         param(origin),
         param_opt(lineage.map(|l| l.rerun_of_task_run_id)),
         param_opt(lineage.map(|l| l.rerun_root_task_run_id)),
+        param_opt(durable_sender.map(|d| d.sent_by_workflow_run_id)),
+        param_opt(durable_sender.map(|d| d.sent_by_step_seq)),
     ];
     let runs = CallerStatement::with_shape(
         &CALLER_INSERT_TASK_RUNS_AND_FEED,
@@ -710,6 +724,7 @@ pub(crate) async fn apply_send_in_caller<T: CallerTransaction>(
     items: &[PreparedTaskSend],
     lineage: Option<RerunLineage>,
     mode: SendMode,
+    origin: HeldCallOrigin,
 ) -> Result<CallerCommit<AppliedSendBatch>, CallerCallError> {
     check_inline_items(items)?;
     if items.iter().any(|item| item.once.is_some()) {
@@ -727,12 +742,18 @@ pub(crate) async fn apply_send_in_caller<T: CallerTransaction>(
     let (prelim, pairs) = bind_registrations(items, &task_map, &queue_map)?;
     let route_map = load_route_map(run, &pairs).await?;
     let resolved = bind_routes(items, timings, prelim, &route_map)?;
-    let origin = lineage.map_or(ORIGIN_SEND, |_| ORIGIN_RERUN);
+    let durable_sender = origin.durable_send_lineage();
+    let origin_code = match (lineage, durable_sender) {
+        (Some(_), _) => ORIGIN_RERUN,
+        (None, Some(_)) => ORIGIN_SENT_BY_RUN,
+        (None, None) => ORIGIN_SEND,
+    };
     insert_rows(
         run,
         InsertColumns::of(items, &resolved),
-        origin,
+        origin_code,
         lineage,
+        durable_sender,
         db_now,
     )
     .await?;

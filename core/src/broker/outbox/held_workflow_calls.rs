@@ -38,9 +38,10 @@ use super::{
     format_range_ids_csv, read_opt_timestamp_detail, read_replayed_end_detail, read_u32_detail,
     read_u8_detail, read_uuid_detail, write_opt_i16, write_opt_timestamp, AppOutbox,
     AppliedCommandOutcome, CallAnswerOutcome, CallerCommandAnswerCode, CallerCommandKind,
-    DeferredCallRecord, DeferredCallStorage, DeferredRunEntry, DeferredVerb, Keying, OutboxError,
-    RunDefinition, WorkflowBatchAppliedItem, ANSWER_DETAIL_VERSION, CALLER_COMMAND_PAYLOAD_MAXIMUM,
-    COMMAND_PAYLOAD_VERSION, HELD_CALLER_COMMAND_INSERT, MAX_INLINE_BATCH_ANSWER_ITEMS,
+    DeferredCallRecord, DeferredCallStorage, DeferredRunEntry, DeferredVerb, HeldCallOrigin,
+    Keying, OutboxError, RunDefinition, WorkflowBatchAppliedItem, ANSWER_DETAIL_VERSION,
+    CALLER_COMMAND_PAYLOAD_MAXIMUM, COMMAND_PAYLOAD_VERSION, HELD_CALLER_COMMAND_INSERT,
+    MAX_INLINE_BATCH_ANSWER_ITEMS,
 };
 use crate::broker::core_rows::{column, one_row, query_in, StatementLog};
 use crate::broker::error::BrokerError;
@@ -184,8 +185,12 @@ fn payload_over(bytes: usize) -> OutboxError {
 }
 
 /// The payload of a held start (kind 1).
-pub(crate) fn encode_start_payload(item: &PreparedWorkflowStart) -> Result<Vec<u8>, OutboxError> {
+pub(crate) fn encode_start_payload(
+    item: &PreparedWorkflowStart,
+    origin: HeldCallOrigin,
+) -> Result<Vec<u8>, OutboxError> {
     let mut buf = payload_header(HeldWorkflowKind::Start);
+    origin.write(&mut buf);
     write_prepared_workflow_start(&mut buf, item).map_err(|_| payload_over(item.stored_bytes()))?;
     bounded_payload(buf)
 }
@@ -193,9 +198,11 @@ pub(crate) fn encode_start_payload(item: &PreparedWorkflowStart) -> Result<Vec<u
 /// The payload of a held start batch (kind 6): every item in one row.
 pub(crate) fn encode_start_batch_payload(
     batch: &PreparedWorkflowStartBatch,
+    origin: HeldCallOrigin,
 ) -> Result<Vec<u8>, OutboxError> {
     let count = batch_count(batch.items.len())?;
     let mut buf = payload_header(HeldWorkflowKind::StartBatch);
+    origin.write(&mut buf);
     buf.extend_from_slice(&count.to_be_bytes());
     for item in &batch.items {
         write_prepared_workflow_start(&mut buf, item)
@@ -231,12 +238,13 @@ fn malformed(reason: &'static str) -> OutboxError {
 pub(crate) fn decode_held_workflow_payload(
     kind: HeldWorkflowKind,
     bytes: &[u8],
-) -> Result<HeldWorkflowCommand, OutboxError> {
+) -> Result<(HeldWorkflowCommand, HeldCallOrigin), OutboxError> {
     let header = payload_header(kind);
     let body = bytes
         .strip_prefix(header.as_slice())
         .ok_or_else(|| malformed("held workflow payload header does not match its kind"))?;
     let mut reader = BinaryReader::new(body, TextFormKind::OutcomeUnknown);
+    let origin = HeldCallOrigin::read(&mut reader)?;
     let command = match kind {
         HeldWorkflowKind::Start => HeldWorkflowCommand::Start(Box::new(
             read_prepared_workflow_start(&mut reader)
@@ -249,7 +257,7 @@ pub(crate) fn decode_held_workflow_payload(
     reader
         .finish()
         .map_err(|_| malformed("trailing bytes in held workflow payload"))?;
-    Ok(command)
+    Ok((command, origin))
 }
 
 fn read_start_batch(
@@ -443,7 +451,7 @@ pub(crate) async fn start_in_caller_tx(
     item: &PreparedWorkflowStart,
     deadline: WorkDeadline,
 ) -> Result<HeldWorkflowCall, OutboxError> {
-    let payload = encode_start_payload(item)?;
+    let payload = encode_start_payload(item, HeldCallOrigin::Caller)?;
     let held = HeldWrite {
         command_id: item.workflow_run_id,
         verb: DeferredVerb::of(
@@ -469,7 +477,7 @@ pub(crate) async fn start_batch_in_caller_tx(
     explicit_command_id: Option<Uuid>,
     deadline: WorkDeadline,
 ) -> Result<HeldWorkflowCall, OutboxError> {
-    let payload = encode_start_batch_payload(batch)?;
+    let payload = encode_start_batch_payload(batch, HeldCallOrigin::Caller)?;
     let first = batch.items.first().map(|item| item.workflow_run_id);
     let Some(command_id) = explicit_command_id.or(first) else {
         return Err(
@@ -536,6 +544,7 @@ async fn hold_workflow_command(
             storage: DeferredCallStorage::SameDbHeld,
             verb: held.verb,
             command_id: held.command_id,
+            caller_transaction: Some(caller_transaction),
             run_entries: run_entries_of(items),
             definition: held.definition.clone(),
         },
@@ -855,7 +864,7 @@ pub(crate) async fn outbox_start_in_tx(
     item: &PreparedWorkflowStart,
     deadline: WorkDeadline,
 ) -> Result<DeferredCallRecord, OutboxError> {
-    let payload = encode_start_payload(item)?;
+    let payload = encode_start_payload(item, HeldCallOrigin::Caller)?;
     let held = HeldWrite {
         command_id: item.workflow_run_id,
         verb: DeferredVerb::of(
@@ -881,7 +890,7 @@ pub(crate) async fn outbox_start_batch_in_tx(
     explicit_command_id: Option<Uuid>,
     deadline: WorkDeadline,
 ) -> Result<DeferredCallRecord, OutboxError> {
-    let payload = encode_start_batch_payload(batch)?;
+    let payload = encode_start_batch_payload(batch, HeldCallOrigin::Caller)?;
     let first = batch.items.first().map(|item| item.workflow_run_id);
     let Some(command_id) = explicit_command_id.or(first) else {
         return Err(
@@ -931,6 +940,7 @@ pub(super) async fn write_outbox_row(
         storage: DeferredCallStorage::SeparateAppOutbox,
         verb: held.verb,
         command_id: held.command_id,
+        caller_transaction: None,
         run_entries,
         definition: held.definition.clone(),
     })
@@ -1176,6 +1186,7 @@ pub(crate) async fn write_outbox_row_in_caller<T: CallerTransaction>(
         storage: DeferredCallStorage::SeparateAppOutbox,
         verb: held.verb,
         command_id: held.command_id,
+        caller_transaction: None,
         run_entries,
         definition: held.definition.clone(),
     })
@@ -1206,18 +1217,38 @@ mod pure_tests {
     #[test]
     fn a_held_start_and_a_held_start_batch_payload_round_trip_and_a_wrong_kind_is_malformed() {
         let single = prepared(7);
-        let bytes = encode_start_payload(&single).expect("encode");
+        let bytes = encode_start_payload(&single, HeldCallOrigin::Caller).expect("encode");
         let decoded =
             decode_held_workflow_payload(HeldWorkflowKind::Start, &bytes).expect("decode");
-        assert_eq!(decoded, HeldWorkflowCommand::Start(Box::new(single)));
+        assert_eq!(decoded.0, HeldWorkflowCommand::Start(Box::new(single)));
+        assert_eq!(decoded.1, HeldCallOrigin::Caller);
         assert!(decode_held_workflow_payload(HeldWorkflowKind::StartBatch, &bytes).is_err());
         let batch = PreparedWorkflowStartBatch {
             items: vec![prepared(9), prepared(11)],
             total_stored_bytes: 4,
         };
-        let bytes = encode_start_batch_payload(&batch).expect("encode batch");
+        let bytes =
+            encode_start_batch_payload(&batch, HeldCallOrigin::Caller).expect("encode batch");
         let decoded =
             decode_held_workflow_payload(HeldWorkflowKind::StartBatch, &bytes).expect("decode");
-        assert_eq!(decoded.items(), batch.items.as_slice());
+        assert_eq!(decoded.0.items(), batch.items.as_slice());
+    }
+
+    #[test]
+    fn a_held_start_origin_round_trips_the_database_step_lineage() {
+        let single = prepared(7);
+        let workflow_run_id = Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0044);
+        let origin = HeldCallOrigin::database_step(workflow_run_id, 5);
+        let bytes = encode_start_payload(&single, origin).expect("encode");
+        let (_, decoded) =
+            decode_held_workflow_payload(HeldWorkflowKind::Start, &bytes).expect("decode");
+        assert_eq!(decoded, origin);
+        assert_eq!(
+            decoded.start_lineage(),
+            crate::workflow_engine::start_statement::StartLineage::StartedByDurableRun {
+                started_by_workflow_run_id: workflow_run_id,
+                started_by_step_seq: 5,
+            }
+        );
     }
 }

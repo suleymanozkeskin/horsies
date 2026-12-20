@@ -137,6 +137,8 @@ reason = "The nesting that the boundary accepts in a stored JSON text: the user 
 reason_source = "core/src/core/codec/user_value.rs (MAX_ENGINE_LEVELS and the assert that 200 + 16 <= 300)"
 uses = [
   { language = "core", file = "core/src/core/codec/strict_read.rs", name = "MAX_JSON_DEPTH", expr = "300" },
+  { language = "python", file = "clients/python/horsies/core/codec.py", name = "MAX_STORED_JSON_DEPTH", expr = "300" },
+  { language = "typescript", file = "clients/typescript/horsies/src/v9/json_text.ts", name = "MAX_STORED_JSON_DEPTH", expr = "300" },
 ]
 
 [[bound]]
@@ -834,6 +836,13 @@ uses = [
 # ---------------------------------------------------------------------------------------------------------------------
 
 [[structural]]
+language = "typescript"
+file = "clients/typescript/horsies/src/v9/body_end.ts"
+scopes = ["reasonExtraDataText", "endedAtMicros"]
+values = [1000]
+reason = "Unit factor: microseconds per millisecond."
+
+[[structural]]
 language = "python"
 file = "clients/python/horsies/_app.py"
 scopes = ["decode_serve_outcome"]
@@ -920,7 +929,7 @@ reason = "The largest value of one byte."
 [[structural]]
 language = "python"
 file = "clients/python/horsies/core/codec.py"
-scopes = ["to_json_native"]
+scopes = ["to_json_native", "_reason_extra_data_text", "encode_failed_outcome_error_data", "_decode_returned_outcome_envelope"]
 values = [86400, 1000000]
 reason = "Unit factors: seconds per day, microseconds per second."
 

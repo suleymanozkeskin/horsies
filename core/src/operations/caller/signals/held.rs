@@ -422,6 +422,7 @@ pub async fn hold_signal_on_horsies<T: CallerTransaction>(
         (prepared.target, prepared.target_knowledge),
         expected_workflow_name,
         &values,
+        prepared.held_origin(),
     )?;
     let admission = admission_of(run, prepared).await?;
     let caller_transaction = insert_held_row(run, &admission, payload).await?;
@@ -431,6 +432,7 @@ pub async fn hold_signal_on_horsies<T: CallerTransaction>(
             storage: DeferredCallStorage::SameDbHeld,
             verb: DeferredVerb::Signal,
             command_id,
+            caller_transaction: Some(caller_transaction),
             run_entries: DeferredRunEntry::in_classes(&admission.entries),
             definition: RunDefinition::SignalTarget,
         },
@@ -470,6 +472,7 @@ pub async fn hold_signal_in_outbox<T: CallerTransaction>(
         (prepared.target, prepared.target_knowledge),
         expected_workflow_name,
         &values,
+        prepared.held_origin(),
     )?;
     let statement =
         app_outbox_insert_statement(outbox, command_id, CallerCommandKind::Signal, payload)
@@ -480,6 +483,7 @@ pub async fn hold_signal_in_outbox<T: CallerTransaction>(
         storage: DeferredCallStorage::SeparateAppOutbox,
         verb: DeferredVerb::Signal,
         command_id,
+        caller_transaction: None,
         run_entries: vec![outbox_entry_of(prepared, command_id)],
         definition: RunDefinition::SignalTarget,
     })

@@ -30,8 +30,8 @@ use super::{
     classify_absent_partition_ranges, read_uuid_detail, wait_for_replication_on, write_opt_i16,
     write_opt_timestamp, AppOutbox, AppliedCommandOutcome, CallAnswerOutcome,
     CallerCommandAnswerCode, CallerCommandKind, DeferredCallRecord, DeferredCallStorage,
-    DeferredRunEntry, OutboxError, ANSWER_DETAIL_VERSION, CALLER_COMMAND_PAYLOAD_MAXIMUM,
-    COMMAND_PAYLOAD_VERSION,
+    DeferredRunEntry, HeldCallOrigin, OutboxError, ANSWER_DETAIL_VERSION,
+    CALLER_COMMAND_PAYLOAD_MAXIMUM, COMMAND_PAYLOAD_VERSION,
 };
 use crate::broker::core_rows::{checkout_batch, column, query_on, StatementLog};
 use crate::broker::error::BrokerError;
@@ -112,9 +112,11 @@ fn malformed(reason: &'static str) -> OutboxError {
 /// id and class, the chain root, then the prepared start.
 pub(crate) fn encode_workflow_rerun_payload(
     command: &WorkflowRerunCommand,
+    origin: HeldCallOrigin,
 ) -> Result<Vec<u8>, OutboxError> {
     let [_, kind_byte] = CallerCommandKind::WorkflowRerun.to_db_code().to_be_bytes();
     let mut buf = vec![COMMAND_PAYLOAD_VERSION, kind_byte];
+    origin.write(&mut buf);
     buf.extend_from_slice(command.source.workflow_run_id.as_bytes());
     buf.extend_from_slice(&command.source.retention_class_id.to_be_bytes());
     buf.extend_from_slice(command.rerun_root_workflow_run_id.as_bytes());
@@ -135,12 +137,13 @@ pub(crate) fn encode_workflow_rerun_payload(
 /// Decodes the payload of a kind 8 command. Pure.
 pub(crate) fn decode_workflow_rerun_payload(
     bytes: &[u8],
-) -> Result<WorkflowRerunCommand, OutboxError> {
+) -> Result<(WorkflowRerunCommand, HeldCallOrigin), OutboxError> {
     let [_, kind_byte] = CallerCommandKind::WorkflowRerun.to_db_code().to_be_bytes();
     let body = bytes
         .strip_prefix([COMMAND_PAYLOAD_VERSION, kind_byte].as_slice())
         .ok_or_else(|| malformed("workflow rerun payload header does not match its kind"))?;
     let mut reader = BinaryReader::new(body, TextFormKind::OutcomeUnknown);
+    let origin = HeldCallOrigin::read(&mut reader)?;
     let truncated = |_| malformed("truncated workflow rerun payload");
     let workflow_run_id = reader.read_uuid().map_err(truncated)?;
     let retention_class_id = reader.read_i16().map_err(truncated)?;
@@ -150,14 +153,17 @@ pub(crate) fn decode_workflow_rerun_payload(
     reader
         .finish()
         .map_err(|_| malformed("trailing bytes in workflow rerun payload"))?;
-    Ok(WorkflowRerunCommand {
-        source: WorkflowRunLocation {
-            workflow_run_id,
-            retention_class_id,
+    Ok((
+        WorkflowRerunCommand {
+            source: WorkflowRunLocation {
+                workflow_run_id,
+                retention_class_id,
+            },
+            rerun_root_workflow_run_id,
+            start,
         },
-        rerun_root_workflow_run_id,
-        start,
-    })
+        origin,
+    ))
 }
 
 /// The stored answer of an applied kind 8 command: the new run with its
@@ -295,9 +301,10 @@ mod pure_tests {
     #[test]
     fn a_workflow_rerun_payload_round_trips_and_another_kinds_header_is_malformed() {
         let original = command();
-        let bytes = encode_workflow_rerun_payload(&original).expect("encode");
+        let bytes =
+            encode_workflow_rerun_payload(&original, HeldCallOrigin::Caller).expect("encode");
         assert_eq!(
-            decode_workflow_rerun_payload(&bytes).expect("decode"),
+            decode_workflow_rerun_payload(&bytes).expect("decode").0,
             original
         );
         let mut start_kind = bytes.clone();

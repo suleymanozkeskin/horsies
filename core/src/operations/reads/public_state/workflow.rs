@@ -275,49 +275,65 @@ impl PublicWorkflowRunEnd {
     }
 }
 
+/// The typed end of a failed workflow run from its stored failure envelope.
+fn failed_end_of_failure(
+    failure: &crate::broker::workflow_reads::WorkflowRunFailureRead,
+    ended_at: DateTime<Utc>,
+) -> PublicWorkflowRunEnd {
+    match &failure.cause {
+        WorkflowRunFailureCause::Declared(_) => PublicWorkflowRunEnd::Failed {
+            code: failure.code.clone(),
+            message: failure.message.clone(),
+            data: failure.data.clone(),
+            ended_at,
+        },
+        WorkflowRunFailureCause::BuiltIn(crate::catalog::BuiltInCode::FailedOutcomeReturned) => {
+            PublicWorkflowRunEnd::Failed {
+                code: failure.code.clone(),
+                message: failure.message.clone(),
+                data: failure.data.clone(),
+                ended_at,
+            }
+        }
+        WorkflowRunFailureCause::BuiltIn(code) => PublicWorkflowRunEnd::SystemFailure {
+            code: StepFailureCode::BuiltIn(*code),
+            message: failure.message.clone(),
+            ended_at,
+        },
+        WorkflowRunFailureCause::FailedByOperator => PublicWorkflowRunEnd::SystemFailure {
+            code: StepFailureCode::Workflow(WorkflowFailureCause::FailedByOperator),
+            message: failure.message.clone(),
+            ended_at,
+        },
+        WorkflowRunFailureCause::FailedByRun => PublicWorkflowRunEnd::SystemFailure {
+            code: StepFailureCode::Workflow(WorkflowFailureCause::FailedByRun),
+            message: failure.message.clone(),
+            ended_at,
+        },
+        WorkflowRunFailureCause::EndJoinNotMet {
+            not_completed,
+            total,
+        } => PublicWorkflowRunEnd::EndJoinNotMet {
+            not_completed: not_completed.clone(),
+            total: *total,
+            ended_at,
+        },
+        WorkflowRunFailureCause::EndJoinNotMetErased(erased) => {
+            PublicWorkflowRunEnd::EndJoinNotMetErased {
+                erased: *erased,
+                ended_at,
+            }
+        }
+    }
+}
+
 /// Builds the typed end of a failed workflow run.
 fn failed_end_of(
     detail: &WorkflowRunDetail,
     ended_at: DateTime<Utc>,
 ) -> Result<PublicWorkflowRunEnd, &'static str> {
     if let Some(failure) = &detail.failure {
-        return Ok(match &failure.cause {
-            WorkflowRunFailureCause::Declared(_) => PublicWorkflowRunEnd::Failed {
-                code: failure.code.clone(),
-                message: failure.message.clone(),
-                data: failure.data.clone(),
-                ended_at,
-            },
-            WorkflowRunFailureCause::BuiltIn(code) => PublicWorkflowRunEnd::SystemFailure {
-                code: StepFailureCode::BuiltIn(*code),
-                message: failure.message.clone(),
-                ended_at,
-            },
-            WorkflowRunFailureCause::FailedByOperator => PublicWorkflowRunEnd::SystemFailure {
-                code: StepFailureCode::Workflow(WorkflowFailureCause::FailedByOperator),
-                message: failure.message.clone(),
-                ended_at,
-            },
-            WorkflowRunFailureCause::FailedByRun => PublicWorkflowRunEnd::SystemFailure {
-                code: StepFailureCode::Workflow(WorkflowFailureCause::FailedByRun),
-                message: failure.message.clone(),
-                ended_at,
-            },
-            WorkflowRunFailureCause::EndJoinNotMet {
-                not_completed,
-                total,
-            } => PublicWorkflowRunEnd::EndJoinNotMet {
-                not_completed: not_completed.clone(),
-                total: *total,
-                ended_at,
-            },
-            WorkflowRunFailureCause::EndJoinNotMetErased(erased) => {
-                PublicWorkflowRunEnd::EndJoinNotMetErased {
-                    erased: *erased,
-                    ended_at,
-                }
-            }
-        });
+        return Ok(failed_end_of_failure(failure, ended_at));
     }
     if let Some(ResolvedEndCause::FailedByCommand { issuer, reason }) = &detail.end_cause {
         return Ok(PublicWorkflowRunEnd::SystemFailure {
@@ -339,5 +355,31 @@ impl TryFrom<&WorkflowRunDetail> for PublicWorkflowRunState {
             live_wake_up: detail.live_wake_up.as_ref().map(PublicLiveWakeUp::from),
             end,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::broker::workflow_reads::{WorkflowRunFailureCause, WorkflowRunFailureRead};
+
+    #[test]
+    fn a_failed_outcome_returned_end_with_no_data_is_failed_not_a_system_failure() {
+        let end = failed_end_of_failure(
+            &WorkflowRunFailureRead {
+                code: "FAILED_OUTCOME_RETURNED".to_owned(),
+                cause: WorkflowRunFailureCause::BuiltIn(
+                    crate::catalog::BuiltInCode::FailedOutcomeReturned,
+                ),
+                message: Some("outer".to_owned()),
+                data: None,
+            },
+            Utc::now(),
+        );
+        assert!(matches!(
+            end,
+            PublicWorkflowRunEnd::Failed { ref code, data: None, .. }
+                if code == "FAILED_OUTCOME_RETURNED"
+        ));
     }
 }

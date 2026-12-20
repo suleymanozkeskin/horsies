@@ -981,6 +981,18 @@ def _decode_task_wait_end(
                     CallName.WAIT,
                 )
             if isinstance(end.cause, wo.WaitTaskRunAnsEndedEndCauseBuiltIn):
+                if end.cause.code == BuiltInCode.FAILED_OUTCOME_RETURNED.value:
+                    return _outcome_or_unreadable(
+                        decode_error_outcome(
+                            end.cause.code,
+                            end.error_message,
+                            data_bytes,
+                            error_map,
+                            ended_at=end.ended_at,
+                            return_encoded=return_encoded,
+                        ),
+                        CallName.WAIT,
+                    )
                 return system_failure_end(BuiltInCode(end.cause.code), end.error_message, end.ended_at)
             raise HorsiesDefect('wire.wait', f'core fact missing: the failed task run {end.task_run_id} has neither a declared error nor a built-in code')
 

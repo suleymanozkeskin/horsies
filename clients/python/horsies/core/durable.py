@@ -125,6 +125,7 @@ from horsies.core.codec import (
     decode_bytes,
     decode_error_outcome,
     deadline_passed_end,
+    encode_failed_outcome_error_data,
     encode_value,
     extract_declared_error_payload,
     extract_signal_reply_type,
@@ -2181,12 +2182,16 @@ def encode_durable_end(result: object, ledger: LookedAtLedger) -> BridgeDict:
         case UnhandledFailedOutcome(call=call, outcome_type=outcome_type):
             return {'kind': 'UNHANDLED_FAILED_OUTCOME', 'call': call, 'outcome': outcome_type}
         case FailedOutcomeReturned(call=call, outcome_type=outcome_type, reason_code=reason_code):
-            return {
+            data = encode_failed_outcome_error_data(result)
+            out: BridgeDict = {
                 'kind': 'FAILED_OUTCOME_RETURNED',
                 'call': call,
                 'outcome': outcome_type,
                 'reason_code': reason_code,
             }
+            if data is not None:
+                out['error_data'] = data
+            return out
         case BodyEndClean():
             return encode_durable_return_dict(result)
 

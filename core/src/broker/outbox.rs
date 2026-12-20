@@ -53,6 +53,7 @@ use crate::broker::enqueue_task::{
     apply_rerun_item_on_tx, apply_send_items_on_tx, ensure_route_priorities_for_items,
     ReplayedRunEnd, RerunLineage, SendItemOutcome, SendMode, SendTaskBatchAnswer, SendTaskError,
 };
+use crate::broker::enqueue_task::{DurableSendLineage, SendTaskLineage};
 use crate::broker::error::BrokerError;
 use crate::broker::installation::{
     read_installation_on, InstallationId, InstallationQueryFailure, RecordedInstallation,
@@ -80,8 +81,8 @@ use crate::db::{
     CorePool, IsolationLevel, ParameterType, PooledConnection, Transaction, TypedStatement,
     WorkDeadline,
 };
-use crate::workflow_engine::signals::{SignalDelivery, SignalSendAnswer};
-use crate::workflow_engine::start_statement::StartWorkflowError;
+use crate::workflow_engine::signals::{SignalDelivery, SignalSendAnswer, SignalSender};
+use crate::workflow_engine::start_statement::{StartLineage, StartWorkflowError};
 
 pub(crate) use crate::broker::enqueue_task::ensure_route_priorities_for_items as pre_insert_route_priorities;
 
@@ -151,9 +152,9 @@ pub const CALLER_COMMAND_PAYLOAD_MAXIMUM: usize =
 /// `horsies_sweep_marks.record_kind` for applied `horsies_caller_commands`.
 pub const SWEEP_MARK_CALLER_COMMANDS: i16 = 1;
 
-const COMMAND_PAYLOAD_VERSION: u8 = 1;
+const COMMAND_PAYLOAD_VERSION: u8 = 2;
 const ANSWER_DETAIL_VERSION: u8 = 1;
-const DEFERRED_CALL_VERSION: u8 = 4;
+const DEFERRED_CALL_VERSION: u8 = 5;
 
 /// The tag of a [`RunDefinition::Task`] in the text form.
 const DEFINITION_TAG_TASK: u8 = 1;
@@ -366,6 +367,13 @@ static PROBE_HORSIES_HELD_CALL: TypedStatement = TypedStatement::new(
         ParameterType::Int2Array,
         ParameterType::UuidArray,
     ],
+);
+
+/// The status of one caller's transaction, as `pg_xact_status` reads it.
+static CALLER_TRANSACTION_STATUS: TypedStatement = TypedStatement::new(
+    "outbox_caller_transaction_status",
+    "SELECT pg_xact_status(($1::text)::xid8) AS status",
+    &[ParameterType::Int8],
 );
 
 static PROBE_HORSIES_INLINE_CALL: TypedStatement = TypedStatement::new(
@@ -856,6 +864,12 @@ pub enum OutcomeUnknowableReason {
         retention_class_id: i16,
         range_id: i32,
     },
+    /// `pg_xact_status` gave no status for the caller transaction id: it is
+    /// older than the commit log that the server keeps.
+    CallerTransactionStatusUnknown { transaction: CallerTransactionId },
+    /// The caller transaction committed, and its held command row is absent
+    /// from the open range that still covers the call id.
+    CallerTransactionCommittedRecordAbsent { transaction: CallerTransactionId },
 }
 
 /// Complete state-machine result returned by [`call_answer_horsies`] and
@@ -901,6 +915,147 @@ impl DeferredCallStorage {
             2 => Some(Self::SameDbHeld),
             3 => Some(Self::SeparateAppOutbox),
             _ => None,
+        }
+    }
+}
+
+/// Who made a held call: a caller, or a database step of a workflow run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HeldCallOrigin {
+    Caller,
+    DurableRun {
+        workflow_run_id: Uuid,
+        step_seq: i32,
+    },
+}
+
+impl HeldCallOrigin {
+    /// The origin of a call made by the database step `step_seq` of the run
+    /// `workflow_run_id`. Pure.
+    pub(crate) const fn database_step(workflow_run_id: Uuid, step_seq: i32) -> Self {
+        Self::DurableRun {
+            workflow_run_id,
+            step_seq,
+        }
+    }
+
+    /// The start lineage of the runs that this origin creates. Pure.
+    pub(crate) const fn start_lineage(self) -> StartLineage {
+        match self {
+            Self::Caller => StartLineage::Caller,
+            Self::DurableRun {
+                workflow_run_id,
+                step_seq,
+            } => StartLineage::StartedByDurableRun {
+                started_by_workflow_run_id: workflow_run_id,
+                started_by_step_seq: step_seq,
+            },
+        }
+    }
+
+    /// The durable sender of an inline task send, or `None` for a caller. Pure.
+    pub(crate) const fn durable_send_lineage(self) -> Option<DurableSendLineage> {
+        match self {
+            Self::Caller => None,
+            Self::DurableRun {
+                workflow_run_id,
+                step_seq,
+            } => Some(DurableSendLineage {
+                sent_by_workflow_run_id: workflow_run_id,
+                sent_by_step_seq: step_seq,
+            }),
+        }
+    }
+
+    /// The task-send lineage of a held command, or `None` for a caller. Pure.
+    pub(crate) fn send_lineage(self) -> Option<SendTaskLineage> {
+        self.durable_send_lineage()
+            .map(SendTaskLineage::SentByDurableRun)
+    }
+
+    /// The task-rerun lineage of this origin. Pure.
+    pub(crate) const fn rerun_send_lineage(self, rerun: RerunLineage) -> SendTaskLineage {
+        match self.durable_send_lineage() {
+            None => SendTaskLineage::Rerun(rerun),
+            Some(sent_by) => SendTaskLineage::RerunByDurableRun { rerun, sent_by },
+        }
+    }
+
+    /// The workflow-rerun start lineage of this origin. Pure.
+    pub(crate) const fn rerun_start_lineage(
+        self,
+        rerun_of_workflow_run_id: Uuid,
+        rerun_root_workflow_run_id: Uuid,
+    ) -> StartLineage {
+        match self {
+            Self::Caller => StartLineage::RerunOf {
+                rerun_of_workflow_run_id,
+                rerun_root_workflow_run_id,
+            },
+            Self::DurableRun {
+                workflow_run_id,
+                step_seq,
+            } => StartLineage::RerunByDurableRun {
+                rerun_of_workflow_run_id,
+                rerun_root_workflow_run_id,
+                started_by_workflow_run_id: workflow_run_id,
+                started_by_step_seq: step_seq,
+            },
+        }
+    }
+
+    /// The signal sender of a held signal or signal-or-start. Pure.
+    pub(crate) const fn signal_sender(self) -> SignalSender {
+        match self {
+            Self::Caller => SignalSender::Caller,
+            Self::DurableRun {
+                workflow_run_id,
+                step_seq,
+            } => SignalSender::DurableRun {
+                workflow_run_id,
+                step_seq,
+            },
+        }
+    }
+
+    /// Writes the origin into a payload buffer: tag `0` caller, tag `2` a
+    /// database step (run id and step sequence). Pure.
+    pub(crate) fn write(self, buf: &mut Vec<u8>) {
+        match self {
+            Self::Caller => buf.push(0),
+            Self::DurableRun {
+                workflow_run_id,
+                step_seq,
+            } => {
+                buf.push(2);
+                buf.extend_from_slice(workflow_run_id.as_bytes());
+                buf.extend_from_slice(&step_seq.to_be_bytes());
+            }
+        }
+    }
+
+    /// Reads the origin of a held payload. Errors: [`OutboxError::MalformedPayload`]
+    /// for a tag that no origin has, or a truncated one.
+    pub(crate) fn read(reader: &mut BinaryReader<'_>) -> Result<Self, OutboxError> {
+        let malformed = |reason: &'static str| OutboxError::MalformedPayload { reason };
+        match reader
+            .read_u8()
+            .map_err(|_| malformed("truncated held call origin tag"))?
+        {
+            0 => Ok(Self::Caller),
+            2 => {
+                let workflow_run_id = reader
+                    .read_uuid()
+                    .map_err(|_| malformed("truncated held call origin run id"))?;
+                let step_seq = reader
+                    .read_i32()
+                    .map_err(|_| malformed("truncated held call origin step"))?;
+                Ok(Self::DurableRun {
+                    workflow_run_id,
+                    step_seq,
+                })
+            }
+            _ => Err(malformed("unknown held call origin tag")),
         }
     }
 }
@@ -1047,9 +1202,11 @@ impl RunDefinition {
 /// Portable, payload-free reference to one caller-transaction call, encoded in
 /// the `dc_...` [`DeferredCallText`] opaque text form (`<= 32 KiB`).
 ///
-/// Text form, version 4, after the `dc_` frame: one version byte (`4`), one
+/// Text form, version 5, after the `dc_` frame: one version byte (`5`), one
 /// storage byte, the verb (one byte, [`DeferredVerb`]), the app database name
-/// (`u32` length and bytes), the command id (16 bytes), the entry count
+/// (`u32` length and bytes), the command id (16 bytes), the caller's
+/// transaction id (one presence byte; `1` then its `i64` big-endian value, or
+/// `0` absent), the entry count
 /// (`u16`, `1..=1,000`), then each entry as a tag byte and its members: tag
 /// `1` (in a class) holds the run id (16 bytes) and the retention class
 /// (`i16`); tag `2` (not yet found) holds the call id (16 bytes) and no class;
@@ -1063,6 +1220,9 @@ pub struct DeferredCallRecord {
     pub storage: DeferredCallStorage,
     pub verb: DeferredVerb,
     pub command_id: Uuid,
+    /// The caller's transaction id for a same-database held call; `None` for
+    /// an inline or separate-outbox call.
+    pub(crate) caller_transaction: Option<CallerTransactionId>,
     /// The runs that the call names (`1..=1,000`).
     pub run_entries: Vec<DeferredRunEntry>,
     /// What every run of the call is.
@@ -1087,6 +1247,13 @@ impl DeferredCallRecord {
         buf.push(self.verb.to_byte());
         write_len_prefixed(&mut buf, self.app_database.as_str().as_bytes())?;
         buf.extend_from_slice(self.command_id.as_bytes());
+        match self.caller_transaction {
+            None => buf.push(0),
+            Some(xid) => {
+                buf.push(1);
+                buf.extend_from_slice(&xid.as_i64().to_be_bytes());
+            }
+        }
         let count =
             u16::try_from(self.run_entries.len()).map_err(|_| TextFormError::Malformed {
                 expected: TextFormKind::DeferredCall,
@@ -1160,6 +1327,16 @@ impl DeferredCallRecord {
                 reason: "command_id is not a client UUIDv7",
             });
         }
+        let caller_transaction = match reader.read_u8()? {
+            0 => None,
+            1 => Some(CallerTransactionId::from_i64(reader.read_i64()?)),
+            _ => {
+                return Err(TextFormError::Malformed {
+                    expected: TextFormKind::DeferredCall,
+                    reason: "unknown deferred call caller transaction tag",
+                })
+            }
+        };
         let count = usize::from(reader.read_u16()?);
         if count == 0 || count > BATCH_ITEM_MAXIMUM {
             return Err(TextFormError::Malformed {
@@ -1192,6 +1369,7 @@ impl DeferredCallRecord {
             storage,
             verb,
             command_id,
+            caller_transaction,
             run_entries,
             definition,
         })
@@ -1598,10 +1776,12 @@ pub(crate) async fn verify_separate_app_database(
 
 pub(crate) fn encode_task_send_command_payload(
     item: &PreparedTaskSend,
+    origin: HeldCallOrigin,
 ) -> Result<Vec<u8>, OutboxError> {
-    let mut buf = Vec::with_capacity(item.encoded_input.len() + 128);
+    let mut buf = Vec::with_capacity(item.encoded_input.len() + 160);
     buf.push(COMMAND_PAYLOAD_VERSION);
     buf.push(CallerCommandKind::TaskSend.to_db_code() as u8);
+    origin.write(&mut buf);
     write_prepared_task_send(&mut buf, item).map_err(|_| OutboxError::PayloadOverMaximum {
         actual_bytes: item.encoded_input.len(),
         limit_bytes: CALLER_COMMAND_PAYLOAD_MAXIMUM,
@@ -1617,10 +1797,12 @@ pub(crate) fn encode_task_send_command_payload(
 
 pub(crate) fn encode_task_rerun_command_payload(
     rerun: &TaskRerunCommandPayload,
+    origin: HeldCallOrigin,
 ) -> Result<Vec<u8>, OutboxError> {
-    let mut buf = Vec::with_capacity(rerun.send.encoded_input.len() + 192);
+    let mut buf = Vec::with_capacity(rerun.send.encoded_input.len() + 224);
     buf.push(COMMAND_PAYLOAD_VERSION);
     buf.push(CallerCommandKind::TaskRerun.to_db_code() as u8);
+    origin.write(&mut buf);
     buf.extend_from_slice(rerun.source_task_run_id.as_bytes());
     write_opt_i16(&mut buf, rerun.source_retention_class_id);
     buf.extend_from_slice(rerun.rerun_root_task_run_id.as_bytes());
@@ -1641,6 +1823,7 @@ pub(crate) fn encode_task_rerun_command_payload(
 
 pub(crate) fn encode_task_send_batch_command_payload(
     batch: &PreparedTaskSendBatch,
+    origin: HeldCallOrigin,
 ) -> Result<Vec<u8>, OutboxError> {
     if batch.items.is_empty() {
         return Err(SendValidationError::BatchEmpty.into());
@@ -1652,9 +1835,10 @@ pub(crate) fn encode_task_send_batch_command_payload(
         }
         .into());
     }
-    let mut buf = Vec::with_capacity(batch.total_stored_bytes + batch.items.len() * 128);
+    let mut buf = Vec::with_capacity(batch.total_stored_bytes + batch.items.len() * 160);
     buf.push(COMMAND_PAYLOAD_VERSION);
     buf.push(CallerCommandKind::TaskSendBatch.to_db_code() as u8);
+    origin.write(&mut buf);
     let count = u32::try_from(batch.items.len()).map_err(|_| OutboxError::PayloadOverMaximum {
         actual_bytes: batch.items.len(),
         limit_bytes: BATCH_ITEM_MAXIMUM,
@@ -1678,7 +1862,7 @@ pub(crate) fn encode_task_send_batch_command_payload(
 pub(crate) fn decode_caller_command_payload(
     kind: CallerCommandKind,
     bytes: &[u8],
-) -> Result<DecodedCallerCommand, OutboxError> {
+) -> Result<(DecodedCallerCommand, HeldCallOrigin), OutboxError> {
     let mut reader = BinaryReader::new(bytes, TextFormKind::OutcomeUnknown);
     let version = reader
         .read_u8()
@@ -1700,109 +1884,110 @@ pub(crate) fn decode_caller_command_payload(
             reason: "payload kind does not match command row kind",
         });
     }
+    let origin = HeldCallOrigin::read(&mut reader)?;
 
-    match kind {
-        CallerCommandKind::TaskSend => {
-            let send = read_prepared_task_send(&mut reader).map_err(|_| {
-                OutboxError::MalformedPayload {
-                    reason: "invalid PreparedTaskSend payload",
-                }
-            })?;
-            reader.finish().map_err(|_| OutboxError::MalformedPayload {
-                reason: "trailing bytes in TaskSend payload",
-            })?;
-            Ok(DecodedCallerCommand::TaskSend(Box::new(send)))
-        }
-        CallerCommandKind::TaskRerun => {
-            let source_task_run_id =
-                reader
-                    .read_uuid()
-                    .map_err(|_| OutboxError::MalformedPayload {
-                        reason: "truncated source_task_run_id in TaskRerun payload",
-                    })?;
-            let has_source_class = reader
-                .read_u8()
-                .map_err(|_| OutboxError::MalformedPayload {
-                    reason: "truncated source_retention_class_id flag in TaskRerun payload",
+    let command =
+        match kind {
+            CallerCommandKind::TaskSend => {
+                let send = read_prepared_task_send(&mut reader).map_err(|_| {
+                    OutboxError::MalformedPayload {
+                        reason: "invalid PreparedTaskSend payload",
+                    }
                 })?;
-            let source_retention_class_id = match has_source_class {
-                0 => None,
-                1 => Some(
+                reader.finish().map_err(|_| OutboxError::MalformedPayload {
+                    reason: "trailing bytes in TaskSend payload",
+                })?;
+                DecodedCallerCommand::TaskSend(Box::new(send))
+            }
+            CallerCommandKind::TaskRerun => {
+                let source_task_run_id =
                     reader
-                        .read_i16()
+                        .read_uuid()
                         .map_err(|_| OutboxError::MalformedPayload {
-                            reason: "truncated source_retention_class_id in TaskRerun payload",
-                        })?,
-                ),
-                _ => {
-                    return Err(OutboxError::MalformedPayload {
-                        reason: "invalid source_retention_class_id flag in TaskRerun payload",
-                    });
-                }
-            };
-            let rerun_root_task_run_id =
-                reader
-                    .read_uuid()
-                    .map_err(|_| OutboxError::MalformedPayload {
-                        reason: "truncated rerun_root_task_run_id in TaskRerun payload",
-                    })?;
-            let send = read_prepared_task_send(&mut reader).map_err(|_| {
-                OutboxError::MalformedPayload {
-                    reason: "invalid PreparedTaskSend in TaskRerun payload",
-                }
-            })?;
-            reader.finish().map_err(|_| OutboxError::MalformedPayload {
-                reason: "trailing bytes in TaskRerun payload",
-            })?;
-            Ok(DecodedCallerCommand::TaskRerun(Box::new(
-                TaskRerunCommandPayload {
+                            reason: "truncated source_task_run_id in TaskRerun payload",
+                        })?;
+                let has_source_class =
+                    reader
+                        .read_u8()
+                        .map_err(|_| OutboxError::MalformedPayload {
+                            reason: "truncated source_retention_class_id flag in TaskRerun payload",
+                        })?;
+                let source_retention_class_id = match has_source_class {
+                    0 => None,
+                    1 => Some(
+                        reader
+                            .read_i16()
+                            .map_err(|_| OutboxError::MalformedPayload {
+                                reason: "truncated source_retention_class_id in TaskRerun payload",
+                            })?,
+                    ),
+                    _ => {
+                        return Err(OutboxError::MalformedPayload {
+                            reason: "invalid source_retention_class_id flag in TaskRerun payload",
+                        });
+                    }
+                };
+                let rerun_root_task_run_id =
+                    reader
+                        .read_uuid()
+                        .map_err(|_| OutboxError::MalformedPayload {
+                            reason: "truncated rerun_root_task_run_id in TaskRerun payload",
+                        })?;
+                let send = read_prepared_task_send(&mut reader).map_err(|_| {
+                    OutboxError::MalformedPayload {
+                        reason: "invalid PreparedTaskSend in TaskRerun payload",
+                    }
+                })?;
+                reader.finish().map_err(|_| OutboxError::MalformedPayload {
+                    reason: "trailing bytes in TaskRerun payload",
+                })?;
+                DecodedCallerCommand::TaskRerun(Box::new(TaskRerunCommandPayload {
                     source_task_run_id,
                     source_retention_class_id,
                     rerun_root_task_run_id,
                     send,
-                },
-            )))
-        }
-        CallerCommandKind::TaskSendBatch => {
-            let count =
-                usize::try_from(
-                    reader
-                        .read_u32()
-                        .map_err(|_| OutboxError::MalformedPayload {
-                            reason: "truncated TaskSendBatch item count",
-                        })?,
-                )
+                }))
+            }
+            CallerCommandKind::TaskSendBatch => {
+                let count = usize::try_from(reader.read_u32().map_err(|_| {
+                    OutboxError::MalformedPayload {
+                        reason: "truncated TaskSendBatch item count",
+                    }
+                })?)
                 .map_err(|_| OutboxError::MalformedPayload {
                     reason: "TaskSendBatch item count overflow",
                 })?;
-            if count == 0 || count > BATCH_ITEM_MAXIMUM {
-                return Err(OutboxError::MalformedPayload {
-                    reason: "TaskSendBatch item count out of range",
-                });
-            }
-            let mut items = Vec::with_capacity(count);
-            let mut total_stored_bytes: usize = 0;
-            for _ in 0..count {
-                let item = read_prepared_task_send(&mut reader).map_err(|_| {
-                    OutboxError::MalformedPayload {
-                        reason: "invalid item in TaskSendBatch payload",
-                    }
+                if count == 0 || count > BATCH_ITEM_MAXIMUM {
+                    return Err(OutboxError::MalformedPayload {
+                        reason: "TaskSendBatch item count out of range",
+                    });
+                }
+                let mut items = Vec::with_capacity(count);
+                let mut total_stored_bytes: usize = 0;
+                for _ in 0..count {
+                    let item = read_prepared_task_send(&mut reader).map_err(|_| {
+                        OutboxError::MalformedPayload {
+                            reason: "invalid item in TaskSendBatch payload",
+                        }
+                    })?;
+                    total_stored_bytes = total_stored_bytes.saturating_add(item.stored_bytes());
+                    items.push(item);
+                }
+                reader.finish().map_err(|_| OutboxError::MalformedPayload {
+                    reason: "trailing bytes in TaskSendBatch payload",
                 })?;
-                total_stored_bytes = total_stored_bytes.saturating_add(item.stored_bytes());
-                items.push(item);
+                DecodedCallerCommand::TaskSendBatch(PreparedTaskSendBatch {
+                    items,
+                    total_stored_bytes,
+                })
             }
-            reader.finish().map_err(|_| OutboxError::MalformedPayload {
-                reason: "trailing bytes in TaskSendBatch payload",
-            })?;
-            Ok(DecodedCallerCommand::TaskSendBatch(PreparedTaskSendBatch {
-                items,
-                total_stored_bytes,
-            }))
-        }
-        _ => Err(OutboxError::MalformedPayload {
-            reason: "unsupported caller command kind for task payload decoder",
-        }),
-    }
+            _ => {
+                return Err(OutboxError::MalformedPayload {
+                    reason: "unsupported caller command kind for task payload decoder",
+                })
+            }
+        };
+    Ok((command, origin))
 }
 
 pub(crate) fn encode_applied_answer(
@@ -2807,7 +2992,67 @@ async fn call_answer_horsies_held(
         None
     };
 
+    if let Some(transaction) = call.caller_transaction {
+        let status = caller_transaction_status(&mut conn, log, transaction, deadline).await?;
+        match status {
+            CallerTransactionStatus::Aborted => return Ok(CallAnswerOutcome::NotCommitted),
+            CallerTransactionStatus::Unknown => {
+                return Ok(CallAnswerOutcome::OutcomeUnknowable(
+                    OutcomeUnknowableReason::CallerTransactionStatusUnknown { transaction },
+                ))
+            }
+            CallerTransactionStatus::Committed => {
+                return Ok(CallAnswerOutcome::OutcomeUnknowable(
+                    OutcomeUnknowableReason::CallerTransactionCommittedRecordAbsent { transaction },
+                ))
+            }
+            CallerTransactionStatus::InProgress => {}
+        }
+    }
     classify_absent_partition_ranges(&rows, &PROBE_HORSIES_HELD_CALL, sweep_loss)
+}
+
+/// The status that `pg_xact_status` gives for one caller transaction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CallerTransactionStatus {
+    Committed,
+    Aborted,
+    InProgress,
+    /// NULL: the transaction is older than the commit log that the server keeps.
+    Unknown,
+}
+
+/// Reads the status of `transaction` with `pg_xact_status`. Reads only.
+///
+/// Errors: [`OutboxError::Broker`] for a failed statement or row decode, and
+/// [`OutboxError::CorruptCommandRecord`] for a status that `pg_xact_status`
+/// does not give.
+async fn caller_transaction_status(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    transaction: CallerTransactionId,
+    deadline: WorkDeadline,
+) -> Result<CallerTransactionStatus, OutboxError> {
+    let transaction_id = transaction.as_i64();
+    let bound = CALLER_TRANSACTION_STATUS
+        .bind()
+        .value(&transaction_id)
+        .finish();
+    let rows = query_on(conn, log, &bound, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+    let row = one_row(rows, &CALLER_TRANSACTION_STATUS).map_err(BrokerError::from)?;
+    let status: Option<String> =
+        column(&row, &CALLER_TRANSACTION_STATUS, "status").map_err(BrokerError::from)?;
+    match status.as_deref() {
+        Some("committed") => Ok(CallerTransactionStatus::Committed),
+        Some("aborted") => Ok(CallerTransactionStatus::Aborted),
+        Some("in progress") => Ok(CallerTransactionStatus::InProgress),
+        None => Ok(CallerTransactionStatus::Unknown),
+        Some(other) => Err(OutboxError::CorruptCommandRecord {
+            reason: format!("pg_xact_status gave the unknown status {other:?}"),
+        }),
+    }
 }
 
 fn classify_absent_partition_ranges(
@@ -3139,6 +3384,47 @@ mod tests {
     }
 
     #[test]
+    fn a_database_step_origin_gives_the_rerun_lineages_with_its_parent_run_and_step() {
+        use crate::broker::enqueue_task::{DurableSendLineage, RerunLineage};
+        let rerun = RerunLineage {
+            rerun_of_task_run_id: Uuid::from_u128(1),
+            rerun_root_task_run_id: Uuid::from_u128(2),
+        };
+        let parent = Uuid::from_u128(3);
+        assert_eq!(
+            HeldCallOrigin::Caller.rerun_send_lineage(rerun),
+            SendTaskLineage::Rerun(rerun)
+        );
+        assert_eq!(
+            HeldCallOrigin::database_step(parent, 7).rerun_send_lineage(rerun),
+            SendTaskLineage::RerunByDurableRun {
+                rerun,
+                sent_by: DurableSendLineage {
+                    sent_by_workflow_run_id: parent,
+                    sent_by_step_seq: 7,
+                },
+            }
+        );
+        assert_eq!(
+            HeldCallOrigin::database_step(parent, 7)
+                .rerun_start_lineage(Uuid::from_u128(1), Uuid::from_u128(2)),
+            StartLineage::RerunByDurableRun {
+                rerun_of_workflow_run_id: Uuid::from_u128(1),
+                rerun_root_workflow_run_id: Uuid::from_u128(2),
+                started_by_workflow_run_id: parent,
+                started_by_step_seq: 7,
+            }
+        );
+        assert_eq!(
+            HeldCallOrigin::Caller.rerun_start_lineage(Uuid::from_u128(1), Uuid::from_u128(2)),
+            StartLineage::RerunOf {
+                rerun_of_workflow_run_id: Uuid::from_u128(1),
+                rerun_root_workflow_run_id: Uuid::from_u128(2),
+            }
+        );
+    }
+
+    #[test]
     fn a_held_task_answer_that_replayed_a_key_reads_back_its_closed_end_kind() {
         let mut ends = vec![ReplayedRunEnd::NotEnded];
         ends.extend(RunEndKind::ALL.map(ReplayedRunEnd::Ended));
@@ -3222,6 +3508,7 @@ mod tests {
             storage: DeferredCallStorage::SeparateAppOutbox,
             verb: DeferredVerb::of(CallerCommandKind::TaskSendBatch, Keying::Unkeyed),
             command_id: cmd_id,
+            caller_transaction: None,
             run_entries: entries,
             definition: RunDefinition::Task {
                 task_name: "billing_task".to_owned(),
@@ -3255,6 +3542,7 @@ mod tests {
             storage: DeferredCallStorage::SeparateAppOutbox,
             verb: DeferredVerb::of(CallerCommandKind::Signal, Keying::Unkeyed),
             command_id: Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0001),
+            caller_transaction: None,
             run_entries: entries,
             definition: RunDefinition::SignalTarget,
         }
@@ -3357,6 +3645,7 @@ mod tests {
         expected.push(DeferredVerb::Signal.to_byte());
         write_len_prefixed(&mut expected, b"billing").expect("a short name");
         expected.extend_from_slice(record.command_id.as_bytes());
+        expected.push(0);
         expected.extend_from_slice(&2_u16.to_be_bytes());
         expected.push(1);
         expected.extend_from_slice(in_class.as_bytes());
@@ -3364,11 +3653,11 @@ mod tests {
         expected.push(2);
         expected.extend_from_slice(not_found.as_bytes());
         expected.push(DEFINITION_TAG_SIGNAL_TARGET);
-        assert_eq!(DEFERRED_CALL_VERSION, 4);
+        assert_eq!(DEFERRED_CALL_VERSION, 5);
         assert_eq!(
             record.to_text().expect("encode"),
             DeferredCallText(expected).to_text().expect("frame"),
-            "version 4: tag 1 holds a run id and a class, tag 2 holds a call id, then the definition"
+            "version 5: a caller transaction presence byte, tag 1 holds a run id and a class, tag 2 holds a call id, then the definition"
         );
         let parsed = DeferredCallRecord::parse(&record.to_text().expect("encode"))
             .expect("the text form parses");
@@ -3455,8 +3744,8 @@ mod tests {
             Err(TextFormError::Malformed { .. })
         ));
         assert!(matches!(
-            reframed(&|edited| edited[0] = 5),
-            Err(TextFormError::NewerFormat { version: 5, .. })
+            reframed(&|edited| edited[0] = 6),
+            Err(TextFormError::NewerFormat { version: 6, .. })
         ));
         let tag_at = bytes.len() - 18;
         assert_eq!(bytes[tag_at], 2);
@@ -3964,8 +4253,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn same_db_held_call_blocks_range_close_and_reports_not_committed_after_close_and_unknowable_after_drop(
-    ) {
+    async fn same_db_held_call_blocks_range_close_and_reports_not_committed_after_close_and_drop() {
         let fx = TaskSendFixture::new().await;
         let db_name = AppDatabaseName::parse("main").expect("valid db name");
         let now = fx.db_now().await;
@@ -4023,8 +4311,15 @@ mod tests {
             CallAnswerOutcome::NotCommittedYet
         );
 
-        // Roll back caller tx -> range can now close -> call_answer proves NotCommitted!
+        // Roll back caller tx -> the caller transaction aborted, so call_answer
+        // reads NotCommitted at once, while the id range is still open.
         tx.rollback(deadline).await;
+        assert_eq!(
+            call_answer_horsies(&fx.core, StatementLog::Off, &db_name, &call)
+                .await
+                .expect("call_answer after rollback"),
+            CallAnswerOutcome::NotCommitted
+        );
         let close_after_rollback =
             close_eligible_ranges(&fx.core, StatementLog::Off, &CloseOptions::default())
                 .await
@@ -4037,8 +4332,8 @@ mod tests {
             CallAnswerOutcome::NotCommitted
         );
 
-        // Drop the closed range -> call_answer MUST report OutcomeUnknowable
-        // (never NotCommitted after state transitions to dropped = 4!).
+        // The caller transaction status is read first: after the rollback the
+        // answer stays NotCommitted even after the range is dropped.
         let _ = fx.advance_clock(Duration::from_secs(15 * 86_400)).await;
         let drop_report = drop_expired_ranges(&fx.core, StatementLog::Off, &DropOptions::default())
             .await
@@ -4047,15 +4342,96 @@ mod tests {
             .fact_outcomes
             .iter()
             .any(|o| matches!(o, RangeDropOutcome::Dropped { .. })));
-        assert!(matches!(
+        assert_eq!(
             call_answer_horsies(&fx.core, StatementLog::Off, &db_name, &call)
                 .await
                 .expect("call_answer after drop"),
-            CallAnswerOutcome::OutcomeUnknowable(OutcomeUnknowableReason::PartitionRangeLost {
-                state: 4,
-                ..
-            })
-        ));
+            CallAnswerOutcome::NotCommitted
+        );
+    }
+
+    #[tokio::test]
+    async fn a_rolled_back_held_call_reads_not_committed_before_range_loss_and_an_old_xid_is_unknowable(
+    ) {
+        let fx = TaskSendFixture::new().await;
+        let db_name = AppDatabaseName::parse("main").expect("valid db name");
+        let now = fx.db_now().await;
+
+        let cmd_id = fx.mint_id_at_db_now().await;
+        let mut spec = make_item(
+            "plain_task",
+            cmd_id,
+            fx.period_14d_class,
+            b"{\"held\":true,\"loss\":1}",
+            now,
+        );
+        spec.once = Some(SendOnce::forever("held-loss-test").expect("valid key"));
+        let item = prepare_one(&spec);
+
+        let deadline = fx.core.caller_work_deadline();
+        let mut conn = checkout_batch(&fx.core, &READ_CLOCK_AND_SETTINGS, deadline)
+            .await
+            .expect("checkout");
+        let mut tx = conn
+            .begin(IsolationLevel::ReadCommitted, deadline)
+            .await
+            .expect("begin");
+        let deferred = send_in_caller_tx(
+            &mut tx,
+            StatementLog::Off,
+            db_name.clone(),
+            &item,
+            SendMode::Fresh,
+            deadline,
+        )
+        .await
+        .expect("held keyed send");
+        let call = match deferred {
+            CallerSendOutcome::Deferred { call, .. } => call,
+            CallerSendOutcome::Written { .. } => panic!("keyed send must be held"),
+        };
+        tx.rollback(deadline).await;
+
+        // Scenario A: a sweep mark past the command id and a dropped range
+        // must not hide the aborted caller transaction.
+        let future_mark = now + ChronoDuration::hours(2);
+        let _ = sql::query(
+            "UPDATE horsies.horsies_sweep_marks SET deleted_below = $1 WHERE record_kind = 1",
+        )
+        .bind(future_mark)
+        .execute(&fx.pool)
+        .await
+        .expect("raise caller command sweep mark");
+        assert_eq!(
+            call_answer_horsies(&fx.core, StatementLog::Off, &db_name, &call)
+                .await
+                .expect("call_answer of rolled back call past sweep mark"),
+            CallAnswerOutcome::NotCommitted
+        );
+
+        // Scenario B: a caller transaction id older than the commit log that
+        // pg_xact_status cannot know (NULL) answers OutcomeUnknowable.
+        let old_id = fx.mint_id_at_db_now().await;
+        let old_call = DeferredCallRecord {
+            app_database: db_name.clone(),
+            storage: DeferredCallStorage::SameDbHeld,
+            verb: DeferredVerb::of(CallerCommandKind::TaskSend, Keying::Keyed),
+            command_id: old_id,
+            caller_transaction: Some(CallerTransactionId::for_test(3)),
+            run_entries: vec![DeferredRunEntry::in_class(old_id, fx.period_14d_class)],
+            definition: RunDefinition::Task {
+                task_name: "plain_task".to_owned(),
+            },
+        };
+        let answer = call_answer_horsies(&fx.core, StatementLog::Off, &db_name, &old_call)
+            .await
+            .expect("call_answer of old transaction id");
+        match answer {
+            CallAnswerOutcome::OutcomeUnknowable(
+                OutcomeUnknowableReason::CallerTransactionStatusUnknown { transaction },
+            ) => assert_eq!(transaction.as_i64(), 3),
+            other => panic!("expected CallerTransactionStatusUnknown, got {other:?}"),
+        }
     }
 
     #[tokio::test]
@@ -4073,6 +4449,7 @@ mod tests {
             storage: DeferredCallStorage::SameDbInline,
             verb: DeferredVerb::of(CallerCommandKind::TaskSend, Keying::Unkeyed),
             command_id: inline_id,
+            caller_transaction: None,
             run_entries: vec![DeferredRunEntry::in_class(inline_id, fx.period_14d_class)],
             definition: RunDefinition::Task {
                 task_name: "billing_task".to_owned(),
@@ -4083,6 +4460,7 @@ mod tests {
             storage: DeferredCallStorage::SameDbHeld,
             verb: DeferredVerb::of(CallerCommandKind::TaskSend, Keying::Unkeyed),
             command_id: held_id,
+            caller_transaction: None,
             run_entries: vec![DeferredRunEntry::in_class(held_id, fx.period_14d_class)],
             definition: RunDefinition::Task {
                 task_name: "billing_task".to_owned(),

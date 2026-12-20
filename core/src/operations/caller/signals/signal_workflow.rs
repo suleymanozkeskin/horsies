@@ -15,7 +15,7 @@
     clippy::unused_result_ok
 )]
 
-use crate::broker::outbox::{AppOutbox, DeferredCallRecord};
+use crate::broker::outbox::{AppOutbox, DeferredCallRecord, HeldCallOrigin};
 use crate::client::Connected;
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::history::rerun::caller::OwedAtCommit;
@@ -48,6 +48,7 @@ enum Storage {
 pub struct SignalWorkflowInCaller {
     prepared: PreparedSignal,
     storage: Storage,
+    origin: HeldCallOrigin,
 }
 
 /// What a signal in the caller's transaction wrote.
@@ -76,6 +77,13 @@ fn prepared_for(
 }
 
 impl SignalWorkflowInCaller {
+    /// This signal with its held-call origin (a database step). Pure.
+    pub(crate) fn with_origin(mut self, origin: HeldCallOrigin) -> Self {
+        self.origin = origin;
+        self.prepared.sender = origin.signal_sender();
+        self
+    }
+
     pub(crate) async fn apply_with_codec<T: CallerTransaction>(
         self,
         codec: &dyn crate::core::value_codec::ValueCodec,
@@ -122,6 +130,7 @@ impl SignalWorkflowInCaller {
         Ok(Self {
             prepared: prepared_for(request, knowledge)?,
             storage: Storage::Horsies { app_database },
+            origin: HeldCallOrigin::Caller,
         })
     }
 
@@ -137,6 +146,7 @@ impl SignalWorkflowInCaller {
         Ok(Self {
             prepared: prepared_for(request, knowledge)?,
             storage: Storage::Outbox(outbox),
+            origin: HeldCallOrigin::Caller,
         })
     }
 }

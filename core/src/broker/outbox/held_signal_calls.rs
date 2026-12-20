@@ -38,8 +38,9 @@ use super::held_workflow_calls::{
     StoredValueLimit,
 };
 use super::{
-    AppOutbox, CallerCommandKind, DeferredCallRecord, DeferredCallStorage, HeldWorkflowCall,
-    HeldWriteError, OutboxError, CALLER_COMMAND_PAYLOAD_MAXIMUM, COMMAND_PAYLOAD_VERSION,
+    AppOutbox, CallerCommandKind, DeferredCallRecord, DeferredCallStorage, HeldCallOrigin,
+    HeldWorkflowCall, HeldWriteError, OutboxError, CALLER_COMMAND_PAYLOAD_MAXIMUM,
+    COMMAND_PAYLOAD_VERSION,
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::repeat::{
@@ -386,8 +387,10 @@ pub(crate) fn encode_signal_payload(
     (target, target_knowledge): (WorkflowRunLocation, SignalTargetKnowledge),
     expected_workflow_name: &str,
     values: &HeldSignalValues,
+    origin: HeldCallOrigin,
 ) -> Result<Vec<u8>, HeldPayloadTooLarge> {
     let mut buf = payload_header(HeldSignalKind::Signal).to_vec();
+    origin.write(&mut buf);
     buf.extend_from_slice(target.workflow_run_id.as_bytes());
     buf.extend_from_slice(&target.retention_class_id.to_be_bytes());
     buf.push(match target_knowledge {
@@ -403,8 +406,10 @@ pub(crate) fn encode_signal_payload(
 pub(crate) fn encode_signal_or_start_payload(
     start: &PreparedWorkflowStart,
     values: &HeldSignalValues,
+    origin: HeldCallOrigin,
 ) -> Result<Vec<u8>, HeldPayloadTooLarge> {
     let mut buf = payload_header(HeldSignalKind::SignalOrStart).to_vec();
+    origin.write(&mut buf);
     write_prepared_workflow_start(&mut buf, start)
         .map_err(|_| payload_over(start.stored_bytes()))?;
     write_values(&mut buf, values)?;
@@ -415,12 +420,13 @@ pub(crate) fn encode_signal_or_start_payload(
 pub(crate) fn decode_held_signal_payload(
     kind: HeldSignalKind,
     bytes: &[u8],
-) -> Result<HeldSignalCommand, OutboxError> {
+) -> Result<(HeldSignalCommand, HeldCallOrigin), OutboxError> {
     let header = payload_header(kind);
     let body = bytes
         .strip_prefix(header.as_slice())
         .ok_or_else(|| malformed("held signal payload header does not match its kind"))?;
     let mut reader = BinaryReader::new(body, TextFormKind::OutcomeUnknown);
+    let origin = HeldCallOrigin::read(&mut reader)?;
     let command = match kind {
         HeldSignalKind::Signal => {
             let workflow_run_id = reader
@@ -462,7 +468,7 @@ pub(crate) fn decode_held_signal_payload(
     reader
         .finish()
         .map_err(|_| malformed("trailing bytes in held signal payload"))?;
-    Ok(command)
+    Ok((command, origin))
 }
 
 fn read_values(reader: &mut BinaryReader<'_>) -> Result<HeldSignalValues, OutboxError> {
@@ -680,11 +686,12 @@ mod pure_tests {
             (prepared.target, prepared.target_knowledge),
             "wf.held",
             &values,
+            HeldCallOrigin::Caller,
         )
         .expect("encode");
         let decoded = decode_held_signal_payload(HeldSignalKind::Signal, &bytes).expect("decode");
         assert_eq!(
-            decoded,
+            decoded.0,
             HeldSignalCommand::Signal {
                 target: prepared.target,
                 target_knowledge: SignalTargetKnowledge::Located,
@@ -705,6 +712,7 @@ mod pure_tests {
             (prepared.target, prepared.target_knowledge),
             "wf.held",
             &values,
+            HeldCallOrigin::Caller,
         )
         .expect("encode");
         let decoded = decode_held_signal_payload(HeldSignalKind::Signal, &bytes).expect("decode");
@@ -712,7 +720,7 @@ mod pure_tests {
             target,
             target_knowledge,
             ..
-        } = decoded
+        } = decoded.0
         else {
             panic!("a held signal");
         };

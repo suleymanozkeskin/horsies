@@ -1565,6 +1565,7 @@ macro_rules! call_failure {
             fn retry(&self) -> RetryCondition { match self { $(Self::$variant(reason) => reason.retry(),)* } }
             fn subject(&self) -> &ReasonSubject { match self { $(Self::$variant(reason) => reason.subject(),)* } }
             fn detail(&self) -> &str { match self { $(Self::$variant(reason) => reason.detail(),)* } }
+            fn returned_outcome(&self) -> Option<ReturnedOutcome> { match self { $(Self::$variant(reason) => reason.returned_outcome(),)* } }
         }
         impl CallFailure {
             /// The name of the call family that gave the failed outcome.
@@ -2399,7 +2400,8 @@ impl<In, T, E> RunEndHookInput<In, T, E> {
             Ok(_) => RunEndKind::Completed,
             Err(StepError::Failed(_)) => RunEndKind::Failed,
             Err(StepError::NotCompleted(not_completed)) => match &not_completed.reason {
-                DurableRunEndReason::SystemFailure(_) => RunEndKind::Failed,
+                DurableRunEndReason::SystemFailure(_)
+                | DurableRunEndReason::FailedOutcomeReturned(_) => RunEndKind::Failed,
                 DurableRunEndReason::Cancelled(_) => RunEndKind::Cancelled,
                 DurableRunEndReason::DeadlinePassed(_) => RunEndKind::DeadlinePassed,
             },
@@ -2414,9 +2416,9 @@ impl<In, T> GraphRunEndHookInput<In, T> {
             Ok(_) => RunEndKind::Completed,
             Err(StepError::Failed(never)) => match *never {},
             Err(StepError::NotCompleted(not_completed)) => match &not_completed.reason {
-                GraphRunEndReason::SystemFailure(_) | GraphRunEndReason::EndJoinNotMet(_) => {
-                    RunEndKind::Failed
-                }
+                GraphRunEndReason::SystemFailure(_)
+                | GraphRunEndReason::FailedOutcomeReturned(_)
+                | GraphRunEndReason::EndJoinNotMet(_) => RunEndKind::Failed,
                 GraphRunEndReason::Cancelled(_) => RunEndKind::Cancelled,
                 GraphRunEndReason::DeadlinePassed(_) => RunEndKind::DeadlinePassed,
             },
@@ -2434,9 +2436,9 @@ impl<In, T, E, N: crate::error_codec::EndReasonWire> StepEndHookInput<In, T, E, 
             StepEnd::Ended(Err(StepError::Failed(_))) => StepEndKind::Failed,
             StepEnd::Ended(Err(StepError::NotCompleted(not_completed))) => {
                 match not_completed.reason.to_wire() {
-                    EndWire::SystemFailure { .. } | EndWire::EndJoinNotMet { .. } => {
-                        StepEndKind::Failed
-                    }
+                    EndWire::SystemFailure { .. }
+                    | EndWire::FailedOutcomeReturned { .. }
+                    | EndWire::EndJoinNotMet { .. } => StepEndKind::Failed,
                     EndWire::Cancelled { .. } => StepEndKind::Cancelled,
                     EndWire::DeadlinePassed { .. } => StepEndKind::DeadlinePassed,
                     EndWire::ChildStepReleased { .. } => StepEndKind::ChildReleased,

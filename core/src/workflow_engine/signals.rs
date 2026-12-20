@@ -357,9 +357,9 @@ pub(crate) struct HeldSignalParts {
 }
 
 impl PreparedSignal {
-    /// The signal of a held call, sent by a caller. The payload digest is made
+    /// The signal of a held call, sent by `sender`. The payload digest is made
     /// again from the plain payload. Pure.
-    pub(crate) fn from_held(parts: HeldSignalParts) -> Self {
+    pub(crate) fn from_held(parts: HeldSignalParts, held_sender: SignalSender) -> Self {
         Self {
             target: parts.target,
             target_knowledge: parts.target_knowledge,
@@ -370,7 +370,23 @@ impl PreparedSignal {
             match_key: parts.match_key,
             dedup_digest: parts.dedup_digest,
             request_id: parts.request_id,
-            sender: SignalSender::Caller,
+            sender: held_sender,
+        }
+    }
+
+    /// Who sent the signal, as a held-call origin. Pure.
+    pub(crate) const fn held_origin(&self) -> crate::broker::outbox::HeldCallOrigin {
+        match self.sender {
+            SignalSender::DurableRun {
+                workflow_run_id,
+                step_seq,
+            } => crate::broker::outbox::HeldCallOrigin::DurableRun {
+                workflow_run_id,
+                step_seq,
+            },
+            SignalSender::Caller | SignalSender::TaskRun { .. } => {
+                crate::broker::outbox::HeldCallOrigin::Caller
+            }
         }
     }
 }

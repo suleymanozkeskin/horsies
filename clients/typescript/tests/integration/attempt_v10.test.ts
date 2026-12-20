@@ -174,14 +174,23 @@ describe("task body on the test runtime", () => {
     assert.match((await runMode("ignored")).text, /"value":5/);
   });
 
-  test("a returned failed outcome ends the run as FAILED_OUTCOME_RETURNED", async () => {
+  test("a returned failed outcome ends the run as FAILED_OUTCOME_RETURNED with the typed cause", async () => {
     const result = await runMode("returned");
 
     assert.equal(result.kind, "NOT_COMPLETED");
-    const failure = failureOf(result.text);
 
-    assert.equal(failure.code, "FAILED_OUTCOME_RETURNED", result.text);
-    assert.match(failure.detail, /^the code returned the failed outcome NOT_SENT \([A-Z_]+\) of the call app\.send$/);
+    const answer = JSON.parse(result.text) as {
+      readonly reason: {
+        readonly kind: string;
+        readonly detail?: string;
+        readonly cause: { readonly kind: string; readonly code: string };
+      };
+    };
+
+    assert.equal(answer.reason.kind, "FAILED_OUTCOME_RETURNED", result.text);
+    assert.match(String(answer.reason.detail), /^the code returned the failed outcome NOT_SENT \([A-Z_]+\) of the call app\.send$/);
+    assert.equal(answer.reason.cause.kind, "FAILED_OUTCOME");
+    assert.equal(answer.reason.cause.code, "INPUT_REFUSED");
   });
 
   test("an attempt of the test runtime names the test runtime as its worker", async () => {

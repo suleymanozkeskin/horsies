@@ -45,7 +45,9 @@ static INSERT_WORKFLOW_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
              wake_up_generation, wake_up_began_at, workflow_version_id, shape_id, \
              parent_step_seq, open_steps, failed_steps, next_ended_rank, segment, \
              segment_first_seq, wake_up_worker_id, pending_version_id, run_limit_id, \
-             started_by_step_seq, hook_of_step_seq, schedule_name_id, skipped_before, state, \
+             started_by_step_seq, hook_of_step_seq, schedule_name_id, skipped_before, \
+             answer_due_at, answer_route_id, answer_limit_kind, answer_limit_wait_seq, \
+             answer_limit_arrives_at, state, \
              pause_reason, quarantine_reason, intended_end, form, depth, wake_up_state, \
              wake_up_crash_count, wake_up_suspect_count, wake_up_placement, build_stage, \
              origin, hook_index, fired_by, ending_task_policy, ending_cause, retention_class_id, input, \
@@ -62,7 +64,11 @@ static INSERT_WORKFLOW_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
              CASE WHEN u.form = 2 THEN 1 ELSE NULL END, \
              CASE WHEN u.form = 2 THEN 0 ELSE NULL END, \
              NULL, NULL, u.run_limit_id, \
-             u.started_by_step_seq, NULL, u.schedule_name_id, u.skipped_before, 1::smallint, \
+             u.started_by_step_seq, NULL, u.schedule_name_id, u.skipped_before, \
+             u.answer_due_at, u.answer_route_id, u.answer_limit_kind, \
+             CASE WHEN u.answer_limit_kind = 3 THEN u.answer_limit_wait_seq END, \
+             CASE WHEN u.answer_limit_kind = 4 THEN u.answer_limit_arrives_at END, \
+             1::smallint, \
              NULL, NULL, NULL, u.form, 0::smallint, 1::smallint, \
              0::smallint, 0::smallint, 1::smallint, \
              CASE WHEN u.form = 1 THEN 2::smallint ELSE NULL END, \
@@ -93,14 +99,17 @@ static INSERT_WORKFLOW_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
              CASE WHEN r.nulls & 2048 = 0 THEN r.schedule_name_id END AS schedule_name_id, \
              CASE WHEN r.nulls & 4096 = 0 THEN r.fired_by END AS fired_by, \
              CASE WHEN r.nulls & 8192 = 0 THEN r.fire_command_id END AS fire_command_id, \
-             CASE WHEN r.nulls & 16384 = 0 THEN r.skipped_before END AS skipped_before \
+             CASE WHEN r.nulls & 16384 = 0 THEN r.skipped_before END AS skipped_before, \
+             r.answer_due_at, r.answer_route_id, r.answer_limit_kind, \
+             r.answer_limit_wait_seq, r.answer_limit_arrives_at \
              FROM unnest( \
                  $1::uuid[], $2::uuid[], $3::uuid[], $4::uuid[], $5::uuid[], \
                  $6::timestamptz[], $7::timestamptz[], $8::timestamptz[], \
                  $9::integer[], $10::integer[], $11::smallint[], $12::smallint[], \
                  $13::bytea[], $14::bytea[], $15::text[], \
                  $16::smallint[], $17::uuid[], $18::integer[], $19::uuid[], $20::uuid[], \
-                 $21::integer[], $22::smallint[], $23::uuid[], $24::integer[], $26::integer[] \
+                 $21::integer[], $22::smallint[], $23::uuid[], $24::integer[], $26::integer[], \
+                 $27::timestamptz[], $28::integer[], $29::smallint[], $30::bigint[], $31::timestamptz[] \
              ) AS r( \
                  id, request_digest, key_digest, limit_key_digest, trace_id, \
                  started_at, due_at, deadline, \
@@ -108,7 +117,9 @@ static INSERT_WORKFLOW_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
                  input, key_text, trace_carrier, \
                  origin, started_by_workflow_run_id, started_by_step_seq, \
                  rerun_of_workflow_run_id, rerun_root_workflow_run_id, \
-                 schedule_name_id, fired_by, fire_command_id, skipped_before, nulls \
+                 schedule_name_id, fired_by, fire_command_id, skipped_before, nulls, \
+                 answer_due_at, answer_route_id, answer_limit_kind, \
+                 answer_limit_wait_seq, answer_limit_arrives_at \
              ) \
          ) AS u \
          ORDER BY u.id \
@@ -166,6 +177,11 @@ static INSERT_WORKFLOW_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
         ParameterType::Int4Array,
         ParameterType::Timestamptz,
         ParameterType::Int4Array,
+        ParameterType::TimestamptzArray,
+        ParameterType::Int4Array,
+        ParameterType::Int2Array,
+        ParameterType::Int8Array,
+        ParameterType::TimestamptzArray,
     ],
 );
 
@@ -285,6 +301,11 @@ struct RunRow {
     fired_by: Option<i16>,
     fire_command_id: Option<Uuid>,
     skipped_before: Option<i32>,
+    answer_due_at: DateTime<Utc>,
+    answer_route_id: i32,
+    answer_limit_kind: i16,
+    answer_limit_wait_seq: i64,
+    answer_limit_arrives_at: DateTime<Utc>,
 }
 
 impl RunRow {
@@ -319,11 +340,25 @@ impl RunRow {
 fn run_row(
     item: &PreparedWorkflowStart,
     meta: &ResolvedWorkflowItem,
+    row: &PreparedInsertRow,
     lineage: StartLineage,
 ) -> RunRow {
     let (origin, started_by_run, started_by_step) = lineage.columns();
     let (rerun_of, rerun_root) = lineage.rerun_columns();
     let (schedule_name_id, fired_by, fire_command_id, skipped_before) = lineage.fire_columns();
+    let (answer_limit_kind, answer_limit_wait_seq, answer_limit_arrives_at) = match row.disposition
+    {
+        super::StartLimitDisposition::Unlimited => (1_i16, 0_i64, DateTime::<Utc>::UNIX_EPOCH),
+        super::StartLimitDisposition::HoldsPlace { .. } => {
+            (2_i16, 0_i64, DateTime::<Utc>::UNIX_EPOCH)
+        }
+        super::StartLimitDisposition::WaitingForPlace { wait_seq, .. } => {
+            (3_i16, wait_seq, DateTime::<Utc>::UNIX_EPOCH)
+        }
+        super::StartLimitDisposition::ArrivesWhenDue { arrives_at, .. } => {
+            (4_i16, 0_i64, arrives_at)
+        }
+    };
     RunRow {
         id: item.workflow_run_id,
         request_digest: item.request_digest,
@@ -349,6 +384,11 @@ fn run_row(
         fired_by,
         fire_command_id,
         skipped_before,
+        answer_due_at: row.entry_due_at,
+        answer_route_id: meta.route_id,
+        answer_limit_kind,
+        answer_limit_wait_seq,
+        answer_limit_arrives_at,
     }
 }
 
@@ -363,7 +403,7 @@ fn run_values(rows: &[RunRow], fire_time: Option<DateTime<Utc>>) -> Vec<Statemen
     let times = |column: fn(&RunRow) -> DateTime<Utc>| {
         StatementValue::TimestamptzArray(rows.iter().map(column).collect())
     };
-    vec![
+    let mut values = vec![
         StatementValue::UuidArray(rows.iter().map(|row| row.id).collect()),
         StatementValue::UuidArray(rows.iter().map(|row| row.request_digest).collect()),
         uuids(|row| row.key_digest),
@@ -421,6 +461,21 @@ fn run_values(rows: &[RunRow], fire_time: Option<DateTime<Utc>>) -> Vec<Statemen
             None => StatementValue::Null(CallerType::Timestamptz),
         },
         StatementValue::Int4Array(rows.iter().map(RunRow::null_mask).collect()),
+    ];
+    values.extend(answer_values(rows));
+    values
+}
+
+/// The first-answer column arrays of the run rows, in statement order.
+fn answer_values(rows: &[RunRow]) -> [StatementValue; 5] {
+    [
+        StatementValue::TimestamptzArray(rows.iter().map(|row| row.answer_due_at).collect()),
+        StatementValue::Int4Array(rows.iter().map(|row| row.answer_route_id).collect()),
+        StatementValue::Int2Array(rows.iter().map(|row| row.answer_limit_kind).collect()),
+        StatementValue::Int8Array(rows.iter().map(|row| row.answer_limit_wait_seq).collect()),
+        StatementValue::TimestamptzArray(
+            rows.iter().map(|row| row.answer_limit_arrives_at).collect(),
+        ),
     ]
 }
 
@@ -547,7 +602,14 @@ pub(super) fn insert_statements(
 ) -> Result<InsertStatements, CallerStatementRefused> {
     let run_rows: Vec<RunRow> = rows
         .iter()
-        .map(|row| run_row(&items[row.item_index], &resolved[row.item_index], lineage))
+        .map(|row| {
+            run_row(
+                &items[row.item_index],
+                &resolved[row.item_index],
+                row,
+                lineage,
+            )
+        })
         .collect();
     let runs = CallerStatement::with_shape(
         &INSERT_WORKFLOW_RUNS_AND_FEED,

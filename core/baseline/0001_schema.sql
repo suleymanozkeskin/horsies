@@ -1260,6 +1260,11 @@ CREATE TABLE horsies_task_runs (
     fired_by smallint NULL,               -- origin 2: 1 the scheduler, 2 a fire_slot command
     deadline_scope smallint NULL,         -- with deadline: 1 before the first attempt (the begin of attempt 1 clears
                                           -- the entry's deadline), 2 before every attempt
+    answer_due_at timestamptz NULL,       -- the first `Sent` answer of the send that made the run: its due_at
+    answer_limit_kind smallint NULL,      -- the first `Sent` answer of the send that made the run: 1 unlimited,
+                                          -- 2 holds place, 3 waiting for place, 4 arrives when due
+    answer_limit_wait_seq bigint NULL,    -- answer_limit_kind 3: the wait place sequence of the first answer
+    answer_limit_arrives_at timestamptz NULL, -- answer_limit_kind 4: the arrival time of the first answer
     invocation smallint NOT NULL,         -- how the body is invoked: 1 queued (its own queue entry and seat), 2
                                           -- inline (on the wake-up's seat), 3 database step (inside a wake-up
                                           -- transaction); called this column placement
@@ -1291,13 +1296,24 @@ CREATE TABLE horsies_task_runs (
     CONSTRAINT horsies_task_runs_invocation_by_origin CHECK (invocation = 1 OR origin = 4),
     CONSTRAINT horsies_task_runs_request_by_origin CHECK ((origin IN (1, 2, 3, 8)) = (request_digest IS NOT NULL)),
     CONSTRAINT horsies_task_runs_key_by_origin CHECK (key_digest IS NULL OR origin IN (1, 3, 7, 8)),
-    -- a task run sent by a durable function names its sender run and step; one sent by a task run names its sender run
+    -- a task run sent by a durable function names its sender run and step; one sent by a task run names its sender
+    -- run; a rerun by a database step names its sender run and step
     CONSTRAINT horsies_task_runs_sent_by_shape CHECK (
-        (origin IN (7, 8)) = (sent_by_workflow_run_id IS NOT NULL)
-        AND (origin = 7) = (sent_by_step_seq IS NOT NULL)
+        (origin = 7 AND sent_by_workflow_run_id IS NOT NULL AND sent_by_step_seq IS NOT NULL)
+        OR (origin = 8 AND sent_by_workflow_run_id IS NOT NULL AND sent_by_step_seq IS NULL)
+        OR (origin = 3 AND (sent_by_workflow_run_id IS NULL) = (sent_by_step_seq IS NULL))
+        OR (origin IN (1, 2, 4, 5, 6) AND sent_by_workflow_run_id IS NULL AND sent_by_step_seq IS NULL)
     ),
     -- the limit facts of a member: both or neither
     CONSTRAINT horsies_task_runs_limit_pair CHECK ((run_limit_id IS NULL) = (limit_key_digest IS NULL)),
+    -- the first answer's limit disposition, when the run was made by a send
+    CONSTRAINT horsies_task_runs_answer_limit_shape CHECK (
+        answer_limit_kind IS NULL
+        OR (answer_limit_kind IN (1, 2, 3, 4)
+            AND (answer_limit_kind = 1) = (run_limit_id IS NULL)
+            AND (answer_limit_kind = 3) = (answer_limit_wait_seq IS NOT NULL)
+            AND (answer_limit_kind = 4) = (answer_limit_arrives_at IS NOT NULL))
+    ),
     CONSTRAINT horsies_task_runs_rerun_pair CHECK (
         (origin = 3) = (rerun_of_task_run_id IS NOT NULL)
         AND (rerun_of_task_run_id IS NULL) = (rerun_root_task_run_id IS NULL)
@@ -1628,6 +1644,12 @@ CREATE TABLE horsies_workflow_runs (
     schedule_name_id integer NULL,        -- origin 2: the schedule of the fire (horsies_schedule_names)
     skipped_before integer NULL,          -- origin 2: the fire times that the schedule skipped since its previous
                                           -- fire
+    answer_due_at timestamptz NULL,       -- the first `Started` answer of the start that made the run: its due_at
+    answer_route_id integer NULL,         -- the first `Started` answer of the start that made the run: its route id
+    answer_limit_kind smallint NULL,      -- the first `Started` answer of the start that made the run: 1 unlimited,
+                                          -- 2 holds place, 3 waiting for place, 4 arrives when due
+    answer_limit_wait_seq bigint NULL,    -- answer_limit_kind 3: the wait place sequence of the first answer
+    answer_limit_arrives_at timestamptz NULL, -- answer_limit_kind 4: the arrival time of the first answer
     state smallint NOT NULL,
     state_change_seq integer NOT NULL, -- 1 at the start (each insert names it); + 1 in the statement of each state change
                                           -- (and in no other statement): the token of a state wait
@@ -1803,8 +1825,10 @@ CREATE TABLE horsies_workflow_runs (
         AND (origin <> 2 OR key_digest IS NULL)
         AND (origin = 4) = (rerun_of_workflow_run_id IS NOT NULL)
         AND (rerun_of_workflow_run_id IS NULL) = (rerun_root_workflow_run_id IS NULL)
-        AND (origin IN (5, 7)) = (started_by_workflow_run_id IS NOT NULL)
-        AND (origin = 5) = (started_by_step_seq IS NOT NULL)
+        AND ((origin = 5 AND started_by_workflow_run_id IS NOT NULL AND started_by_step_seq IS NOT NULL)
+             OR (origin = 4 AND (started_by_workflow_run_id IS NULL) = (started_by_step_seq IS NULL))
+             OR (origin = 7 AND started_by_workflow_run_id IS NOT NULL AND started_by_step_seq IS NULL)
+             OR (origin NOT IN (4, 5, 7) AND started_by_workflow_run_id IS NULL AND started_by_step_seq IS NULL))
         AND (origin = 6) = (hook_of_workflow_run_id IS NOT NULL)
         AND (origin = 6) = (hook_index IS NOT NULL)
         AND (hook_of_step_seq IS NULL OR origin = 6)
@@ -1816,6 +1840,14 @@ CREATE TABLE horsies_workflow_runs (
     ),
     -- the limit facts of a member: both or neither
     CONSTRAINT horsies_workflow_runs_limit_pair CHECK ((run_limit_id IS NULL) = (limit_key_digest IS NULL)),
+    -- the first answer's limit disposition, when the run was made by a root start
+    CONSTRAINT horsies_workflow_runs_answer_limit_shape CHECK (
+        answer_limit_kind IS NULL
+        OR (answer_limit_kind IN (1, 2, 3, 4)
+            AND (answer_limit_kind = 1) = (run_limit_id IS NULL)
+            AND (answer_limit_kind = 3) = (answer_limit_wait_seq IS NOT NULL)
+            AND (answer_limit_kind = 4) = (answer_limit_arrives_at IS NOT NULL))
+    ),
     -- the trace facts of the span that started the run; TRACE_CARRIER_MAXIMUM
     CONSTRAINT horsies_workflow_runs_trace_pair CHECK ((trace_carrier IS NULL) = (trace_id IS NULL)),
     CONSTRAINT horsies_workflow_runs_trace_carrier_length CHECK (octet_length(trace_carrier) <= 4096),

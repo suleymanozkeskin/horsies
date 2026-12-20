@@ -970,6 +970,14 @@ impl BodyOutcomeEnd {
         }
     }
 
+    fn error_data(&self) -> Option<Vec<u8>> {
+        match self {
+            Self::NeverLookedAt(_) => None,
+            Self::MaybeNeverLookedAt(_) => None,
+            Self::Returned(end) => end.error_data().map(|bytes| bytes.to_vec()),
+        }
+    }
+
     fn into_task_error(self) -> TaskError {
         match self {
             Self::NeverLookedAt(end) => end.into_task_error(),
@@ -992,6 +1000,8 @@ struct BodyOutcomeNames {
     call: Option<String>,
     outcome: Option<String>,
     reason_code: Option<String>,
+    /// The encoded cause data of a returned failed outcome. Absent for every other kind.
+    error_data: Option<Vec<u8>>,
 }
 
 /// Reads a body end of kind `UNHANDLED_FAILED_OUTCOME`, `UNHANDLED_MAYBE_OUTCOME` or
@@ -1008,9 +1018,19 @@ fn body_outcome_end(kind: &str, names: BodyOutcomeNames) -> Result<BodyOutcomeEn
             .map(BodyOutcomeEnd::MaybeNeverLookedAt)
             .map_err(|refused| refused.to_string()),
         "FAILED_OUTCOME_RETURNED" => {
-            ReturnedFailedOutcome::new(&call, &outcome, names.reason_code.as_deref().unwrap_or(""))
-                .map(BodyOutcomeEnd::Returned)
-                .map_err(|refused| refused.to_string())
+            let end = ReturnedFailedOutcome::new(
+                &call,
+                &outcome,
+                names.reason_code.as_deref().unwrap_or(""),
+            )
+            .map_err(|refused| refused.to_string())?;
+            let end = match names.error_data {
+                Some(bytes) => end
+                    .with_error_data(bytes)
+                    .map_err(|refused| refused.to_string())?,
+                None => end,
+            };
+            Ok(BodyOutcomeEnd::Returned(end))
         }
         other => Err(format!("{other:?} is not the kind of a body outcome end")),
     }
@@ -1083,6 +1103,7 @@ fn decode_raw_task_answer(ans: NativeTaskAnswer) -> RawTaskResult {
                 call: ans.call,
                 outcome: ans.outcome,
                 reason_code: ans.reason_code,
+                error_data: ans.error_data.map(|b| b.to_vec()),
             };
             match body_outcome_end(outcome_end, names) {
                 Ok(end) => RawTaskResult::Err(end.into_task_error()),
@@ -1117,12 +1138,13 @@ fn decode_stand_in_answer(ans: NativeTaskAnswer) -> StandInResult {
                 call: ans.call,
                 outcome: ans.outcome,
                 reason_code: ans.reason_code,
+                error_data: ans.error_data.map(|b| b.to_vec()),
             };
             match body_outcome_end(outcome_end, names) {
                 Ok(end) => StandInResult::Failed(StandInFailure {
                     error_code: end.code().as_str().to_owned(),
                     error_message: Some(end.message()),
-                    error_data: None,
+                    error_data: end.error_data(),
                 }),
                 Err(refused) => stand_in_unhandled(&refused),
             }
@@ -1159,12 +1181,13 @@ fn decode_db_step_answer(ans: NativeTaskAnswer) -> Result<Vec<u8>, DatabaseStepB
                 call: ans.call,
                 outcome: ans.outcome,
                 reason_code: ans.reason_code,
+                error_data: ans.error_data.map(|b| b.to_vec()),
             };
             match body_outcome_end(outcome_end, names) {
                 Ok(end) => Err(DatabaseStepBodyError::Declared {
                     error_code: end.code().as_str().to_owned(),
                     error_message: Some(end.message()),
-                    error_data: None,
+                    error_data: end.error_data(),
                 }),
                 Err(refused) => Err(DatabaseStepBodyError::Unhandled(refused)),
             }
@@ -1222,6 +1245,7 @@ fn decode_durable_answer(ans: NativeDurableAnswer) -> HostBodyEnd {
                 call: ans.call,
                 outcome: ans.outcome,
                 reason_code: ans.reason_code,
+                error_data: ans.error_data.map(|b| b.to_vec()),
             };
             match body_outcome_end(outcome_end, names) {
                 Ok(end) => HostBodyEnd::Returned(end.into_body_result()),
