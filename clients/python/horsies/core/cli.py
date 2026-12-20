@@ -53,58 +53,86 @@ WORKER_EXIT_MODULE_IMPORT_FAILED: Final[int] = WORKER_EXIT_CODE_NUMBERS[WorkerEx
 type ServeResult = Ok[WorkerStopped] | Err[InvalidCall | DeployError | TransientError]
 
 
-def _print_problems(problems: tuple[ConfigProblem, ...]) -> None:
-    for p in problems:
-        sys.stderr.write(f'[{p.severity}] {p.code.value} ({p.subject.text}): {p.detail}\n')
-
-
-def _exit_of_listed(problems: tuple[ConfigProblem, ...]) -> int:
-    """The exit code of a list of problems and findings, from the core: a problem (2), findings only (1), none (0)."""
-    blocking = sum(1 for problem in problems if problem.severity == 'PROBLEM')
-    return _core.check_exit_code_of_listed(blocking, len(problems) - blocking)
-
-
-def _default_lines(passed: CheckPassed) -> list[str]:
-    """One line for each default that a definition uses: `[DEFAULT] queue (task charge): default (priority 50)`. The
-    three clients print the same line."""
+def _problem_dicts(problems: tuple[ConfigProblem, ...]) -> list[dict[str, str]]:
     return [
-        f'[DEFAULT] {used.option.value.lower()} ({definition.subject.text}): {used.value}\n'
-        for definition in passed.defaults
-        for used in definition.used
+        {
+            'code': p.code.value,
+            'severity': p.severity,
+            'subject': p.subject.text,
+            'detail': p.detail,
+        }
+        for p in problems
     ]
 
 
+def _default_dicts(passed: CheckPassed) -> list[dict[str, object]]:
+    return [
+        {
+            'subject': definition.subject.text,
+            'used': [{'option': used.option.value, 'value': used.value} for used in definition.used],
+        }
+        for definition in passed.defaults
+    ]
+
+
+def _write_check_report(report: dict[str, object]) -> int:
+    """Writes a core-rendered check report verbatim and returns its exit code."""
+    lines = report['lines']
+    assert isinstance(lines, list)
+    for item in lines:
+        stream, text = item
+        if stream == 'STDOUT':
+            sys.stdout.write(f'{text}\n')
+        else:
+            sys.stderr.write(f'{text}\n')
+    exit_code = report['exit_code']
+    assert isinstance(exit_code, int)
+    return exit_code
+
+
 def _report_static_check(res: Ok[CheckPassed] | Err[InvalidConfig]) -> int:
-    """Prints the result of the static check; the exit code says problems (2), findings only (1) or none (0)."""
+    """Prints the result of the static check via the core renderer; exit code is problems (2), findings (1) or 0."""
     match res:
         case Err(error):
-            _print_problems(error.problems)
-            return _exit_of_listed(error.problems)
+            return _write_check_report(
+                _core.render_static_check_report(False, 0, 0, _problem_dicts(error.problems), [])
+            )
         case Ok(passed):
-            _print_problems(passed.findings)
-            sys.stdout.write(f'check passed: {passed.definitions} definitions, {passed.builders_run} builders\n')
-            sys.stdout.writelines(_default_lines(passed))
-            return _exit_of_listed(passed.findings)
+            return _write_check_report(
+                _core.render_static_check_report(
+                    True,
+                    passed.definitions,
+                    passed.builders_run,
+                    _problem_dicts(passed.findings),
+                    _default_dicts(passed),
+                )
+            )
 
 
-def _report_live_check(res: LiveCheckOutcome) -> int:
-    """Prints the result of the live check; the exit code says problems (2), findings only (1), none (0) or a transient
-    fault (3)."""
+def _report_live_check(res: LiveCheckOutcome, static_findings: tuple[ConfigProblem, ...] = ()) -> int:
+    """Prints the result of the live check via the core renderer, carrying static findings."""
+    static_dicts = _problem_dicts(static_findings)
     match res:
         case LiveCheckPassed(installation=installation):
-            sys.stdout.write(f'installation id: {installation}\n')
-            sys.stdout.write('live check passed\n')
-            return EXIT_OK
+            return _write_check_report(
+                _core.render_live_check_report('PASSED', installation, static_dicts, [])
+            )
         case LiveCheckFoundProblems(problems=problems, installation=installation):
-            sys.stdout.write(f'installation id: {installation}\n')
-            _print_problems(problems)
-            return _exit_of_listed(problems)
+            return _write_check_report(
+                _core.render_live_check_report('FOUND_PROBLEMS', installation, static_dicts, _problem_dicts(problems))
+            )
         case NotChecked(reason=TransientError() as reason):
-            sys.stderr.write(f'transient error ({reason.code.value}): {reason.detail}\n')
-            return _core.check_exit_code_of_not_run('TRANSIENT_FAULT')
+            return _write_check_report(
+                _core.render_live_check_report(
+                    'TRANSIENT_FAULT', None, static_dicts, [], reason.code.value, reason.detail
+                )
+            )
         case NotChecked(reason=reason):
-            sys.stderr.write(f'deploy error ({reason.code.value}): {reason.detail}\n')
-            return _core.check_exit_code_of_not_run('DEPLOY_REFUSAL')
+            return _write_check_report(
+                _core.render_live_check_report(
+                    'DEPLOY_REFUSAL', None, static_dicts, [], reason.code.value, reason.detail
+                )
+            )
         case _:
             assert_never(res)
 
@@ -140,7 +168,7 @@ def _cmd_check(locator: str, *, live: bool) -> int:
                 return await app.ops.check_live()
 
         live_res = asyncio.run(_run_live(obj))
-    return _report_live_check(live_res)
+    return _report_live_check(live_res, static_res.value.findings)
 
 
 def _cmd_worker(locator: str) -> int:

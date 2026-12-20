@@ -95,6 +95,137 @@ def test_a_default_retention_of_the_definitions_is_the_retention_that_check_list
     assert UsedDefault(DefaultedOption.RETENTION, '14 days') in listed[0].used
 
 
+def test_explicit_default_values_are_not_listed_and_isolated_leave_to_body_has_no_grace() -> None:
+    @horsies.task(
+        'explicit_defaults',
+        execution=Execution.SHARED,
+        timeout=10 * SECOND,
+        queue=Queue.DEFAULT,
+        retry=Retry.none(),
+        retention=Retention.days(7),
+        cancel_grace=5 * SECOND,
+    )
+    async def explicit_defaults(attempt: AsyncAttempt, value: int) -> TaskResult[int]:
+        _ = attempt
+        return Ok(value)
+
+    @horsies.task('iso_default', execution=Execution.ISOLATED, timeout=10 * SECOND)
+    def iso_default(attempt: horsies.Attempt, value: int) -> TaskResult[int]:
+        _ = attempt
+        return Ok(value)
+
+    @horsies.task(
+        'iso_leave',
+        execution=Execution.ISOLATED,
+        timeout=10 * SECOND,
+        on_stop_request=horsies.OnStopRequest.LEAVE_TO_BODY,
+    )
+    def iso_leave(attempt: horsies.Attempt, value: int) -> TaskResult[int]:
+        _ = attempt
+        return Ok(value)
+
+    passed = _passed(Definitions(tasks=(explicit_defaults, iso_default, iso_leave)))
+    by_subject = {entry.subject.text: entry.used for entry in passed.defaults}
+    assert 'task explicit_defaults' not in by_subject
+    assert UsedDefault(DefaultedOption.CANCEL_GRACE, '5 s') in by_subject['task iso_default']
+    assert all(u.option is not DefaultedOption.CANCEL_GRACE for u in by_subject['task iso_leave'])
+
+
+def test_live_check_carries_static_findings_into_output_and_exit_code(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from horsies._app import CheckSubject, ConfigProblem
+    from horsies._outcomes import LiveCheckFoundProblems, LiveCheckPassed, NotChecked
+    from horsies._reasons import CallName, CheckProblemCode, DeployError, ReasonSubject, TransientError
+
+    static_finding = ConfigProblem(
+        code=CheckProblemCode.BODY_SOURCE_NOT_AVAILABLE,
+        severity='FINDING',
+        subject=CheckSubject(text='workflow f version 1'),
+        detail='no source',
+    )
+    live_finding = ConfigProblem(
+        code=CheckProblemCode.SYNCHRONOUS_REPLICATION_OFF,
+        severity='FINDING',
+        subject=CheckSubject(text='database'),
+        detail='off',
+    )
+    live_problem = ConfigProblem(
+        code=CheckProblemCode.IDLE_TRANSACTION_TIMEOUT_OFF,
+        severity='PROBLEM',
+        subject=CheckSubject(text='database'),
+        detail='off',
+    )
+
+    assert cli_mod._report_live_check(LiveCheckPassed(installation='inst-1'), (static_finding,)) == 1
+    out = capsys.readouterr()
+    assert out.out == 'installation id: inst-1\nlive check passed\n'
+    assert out.err == '[FINDING] BODY_SOURCE_NOT_AVAILABLE (workflow f version 1): no source\n'
+
+    assert (
+        cli_mod._report_live_check(
+            LiveCheckFoundProblems(problems=(live_finding,), installation='inst-1'),
+            (static_finding,),
+        )
+        == 1
+    )
+    out = capsys.readouterr()
+    assert out.out == 'installation id: inst-1\n'
+    assert out.err == (
+        '[FINDING] BODY_SOURCE_NOT_AVAILABLE (workflow f version 1): no source\n'
+        '[FINDING] SYNCHRONOUS_REPLICATION_OFF (database): off\n'
+    )
+
+    assert (
+        cli_mod._report_live_check(
+            LiveCheckFoundProblems(problems=(live_problem,), installation='inst-1'),
+            (static_finding,),
+        )
+        == 2
+    )
+    out = capsys.readouterr()
+    assert out.out == 'installation id: inst-1\n'
+    assert out.err == (
+        '[FINDING] BODY_SOURCE_NOT_AVAILABLE (workflow f version 1): no source\n'
+        '[PROBLEM] IDLE_TRANSACTION_TIMEOUT_OFF (database): off\n'
+    )
+
+    subj = ReasonSubject(call=CallName.CHECK_LIVE, target=None)
+    assert (
+        cli_mod._report_live_check(
+            NotChecked(
+                reason=TransientError(
+                    code=horsies.TransientCode.DATABASE_UNREACHABLE, subject=subj, detail='no route'
+                )
+            ),
+            (static_finding,),
+        )
+        == 3
+    )
+    out = capsys.readouterr()
+    assert out.err == (
+        '[FINDING] BODY_SOURCE_NOT_AVAILABLE (workflow f version 1): no source\n'
+        'transient error (DATABASE_UNREACHABLE): no route\n'
+    )
+
+    assert (
+        cli_mod._report_live_check(
+            NotChecked(
+                reason=DeployError(
+                    code=horsies.DeployCode.DATABASE_SCHEMA_OBJECT_MISSING, subject=subj, detail='no schema'
+                )
+            ),
+            (static_finding,),
+        )
+        == 2
+    )
+    out = capsys.readouterr()
+    assert out.err == (
+        '[FINDING] BODY_SOURCE_NOT_AVAILABLE (workflow f version 1): no source\n'
+        'deploy error (DATABASE_SCHEMA_OBJECT_MISSING): no schema\n'
+    )
+
+
 def _install(monkeypatch: pytest.MonkeyPatch, definitions: Definitions) -> str:
     module = types.ModuleType('_horsies_check_defaults_mod')
     # kein-slop: ignore[no-dynamic-getattr] -- the fake module holds one attribute with a fixed name

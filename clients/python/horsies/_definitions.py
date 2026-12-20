@@ -254,16 +254,36 @@ class Execution(Enum):
     """Alone in its own child process (an `async def` or a `def` body)."""
 
 
+class _NotSetType(Enum):
+    """Named marker for an omitted decorator or registry option so the core can tell 'not set' from an explicit value."""
+
+    NOT_SET = 'NOT_SET'
+
+
+_NOT_SET: Final = _NotSetType.NOT_SET
+
+
 @final
 class ResolvedExecution:
     """What a definition runs on, after the word and the body form are read: its `queue`, the kind of seat and, for a
     task, the cancel grace and the stop request choice."""
 
-    __slots__ = ('_queue', '_kind', '_cancel_grace', '_on_stop_request')
+    __slots__ = (
+        '_queue',
+        '_kind',
+        '_cancel_grace',
+        '_on_stop_request',
+        '_queue_is_set',
+        '_cancel_grace_is_set',
+        '_on_stop_request_is_set',
+    )
     _queue: Queue
     _kind: ExecutionKind
     _cancel_grace: timedelta | None
     _on_stop_request: OnStopRequest | None
+    _queue_is_set: bool
+    _cancel_grace_is_set: bool
+    _on_stop_request_is_set: bool
 
     def __init__(
         self,
@@ -272,11 +292,17 @@ class ResolvedExecution:
         *,
         cancel_grace: timedelta | None = None,
         on_stop_request: OnStopRequest | None = None,
+        queue_is_set: bool = True,
+        cancel_grace_is_set: bool = False,
+        on_stop_request_is_set: bool = False,
     ) -> None:
         self._queue = queue
         self._kind = kind
         self._cancel_grace = cancel_grace
         self._on_stop_request = on_stop_request
+        self._queue_is_set = queue_is_set
+        self._cancel_grace_is_set = cancel_grace_is_set
+        self._on_stop_request_is_set = on_stop_request_is_set
 
     @property
     def queue(self) -> Queue:
@@ -295,6 +321,9 @@ def resolve_execution(
     *,
     cancel_grace: timedelta | None = None,
     on_stop_request: OnStopRequest | None = None,
+    queue_is_set: bool = True,
+    cancel_grace_is_set: bool = False,
+    on_stop_request_is_set: bool = False,
 ) -> ResolvedExecution:
     """The seat kind of a body: `SHARED` with an `async def` is `SHARED_ASYNC`, with a `def` it is `SHARED_THREAD`."""
     match word:
@@ -304,24 +333,30 @@ def resolve_execution(
             kind = ExecutionKind.ISOLATED
         case _:
             raise HorsiesDefect('horsies.task', f'execution is {word!r}; it is Execution.SHARED or Execution.ISOLATED')
-    # A thread seat cannot be cancelled: its task keeps no grace unless the author wrote one (that is a check problem).
-    resolved_grace = cancel_grace
-    if resolved_grace is None and kind is not ExecutionKind.SHARED_THREAD:
-        resolved_grace = DEFAULT_CANCEL_GRACE
-    return ResolvedExecution(queue, kind, cancel_grace=resolved_grace, on_stop_request=on_stop_request)
+    return ResolvedExecution(
+        queue,
+        kind,
+        cancel_grace=cancel_grace,
+        on_stop_request=on_stop_request,
+        queue_is_set=queue_is_set,
+        cancel_grace_is_set=cancel_grace_is_set,
+        on_stop_request_is_set=on_stop_request_is_set,
+    )
 
 
 @final
 class ResolvedWorkflowExecution:
     """Where the wake-ups of a workflow run: the queue and the kind of seat."""
 
-    __slots__ = ('_queue', '_kind')
+    __slots__ = ('_queue', '_kind', '_queue_is_set')
     _queue: Queue
     _kind: ExecutionKind
+    _queue_is_set: bool
 
-    def __init__(self, queue: Queue, kind: ExecutionKind) -> None:
+    def __init__(self, queue: Queue, kind: ExecutionKind, *, queue_is_set: bool = True) -> None:
         self._queue = queue
         self._kind = kind
+        self._queue_is_set = queue_is_set
 
     @property
     def queue(self) -> Queue:
@@ -333,13 +368,15 @@ class ResolvedWorkflowExecution:
 
 
 # SAFETY: the function only asks whether the body is `async def`; the typed overloads of the decorator check the rest.
-def resolve_workflow_execution(word: Execution, body: Callable[..., Any], queue: Queue) -> ResolvedWorkflowExecution:
+def resolve_workflow_execution(
+    word: Execution, body: Callable[..., Any], queue: Queue, *, queue_is_set: bool = True
+) -> ResolvedWorkflowExecution:
     """The seat kind of a workflow body: as for a task (`SHARED` with `async def` is `SHARED_ASYNC`)."""
-    resolved = resolve_execution(word, body, queue)
-    return ResolvedWorkflowExecution(queue, resolved.kind)
+    resolved = resolve_execution(word, body, queue, queue_is_set=queue_is_set)
+    return ResolvedWorkflowExecution(queue, resolved.kind, queue_is_set=queue_is_set)
 
 
-def resolve_graph_execution(word: Execution, queue: Queue) -> ResolvedWorkflowExecution:
+def resolve_graph_execution(word: Execution, queue: Queue, *, queue_is_set: bool = True) -> ResolvedWorkflowExecution:
     """The seat kind of a graph: `SHARED` is `SHARED_ASYNC`, `ISOLATED` is `ISOLATED`.
 
     A graph builder is always a plain `def` that only builds the graph (it does not block or call out), so the
@@ -347,9 +384,9 @@ def resolve_graph_execution(word: Execution, queue: Queue) -> ResolvedWorkflowEx
     """
     match word:
         case Execution.SHARED:
-            return ResolvedWorkflowExecution(queue, ExecutionKind.SHARED_ASYNC)
+            return ResolvedWorkflowExecution(queue, ExecutionKind.SHARED_ASYNC, queue_is_set=queue_is_set)
         case Execution.ISOLATED:
-            return ResolvedWorkflowExecution(queue, ExecutionKind.ISOLATED)
+            return ResolvedWorkflowExecution(queue, ExecutionKind.ISOLATED, queue_is_set=queue_is_set)
 
 
 @final
@@ -647,7 +684,9 @@ class Task[In, T, E](AnyTask):
         '_execution',
         '_timeout',
         '_retry',
+        '_retry_is_set',
         '_retention',
+        '_retention_is_set',
         '_published',
         '_run_limit',
         '_input_type',
@@ -660,7 +699,9 @@ class Task[In, T, E](AnyTask):
     _execution: ResolvedExecution
     _timeout: timedelta
     _retry: Retry
+    _retry_is_set: bool
     _retention: Retention | None
+    _retention_is_set: bool
     _published: tuple[AnyPublishedValue, ...]
     _run_limit: RunLimit | KeyedRunLimit | None
     _input_type: object
@@ -678,7 +719,9 @@ class Task[In, T, E](AnyTask):
         execution: ResolvedExecution,
         timeout: timedelta,
         retry: Retry,
+        retry_is_set: bool = True,
         retention: Retention | None,
+        retention_is_set: bool | None = None,
         published: tuple[AnyPublishedValue, ...],
         run_limit: RunLimit | KeyedRunLimit | None,
     ) -> None:
@@ -687,7 +730,9 @@ class Task[In, T, E](AnyTask):
         self._execution = execution
         self._timeout = timeout
         self._retry = retry
+        self._retry_is_set = retry_is_set
         self._retention = retention
+        self._retention_is_set = (retention is not None) if retention_is_set is None else retention_is_set
         self._published = tuple(published)
         self._run_limit = run_limit
         in_tp, ok_tp, err_tp, is_async = extract_callable_types(body)
@@ -740,6 +785,7 @@ class _WorkflowBase(AnyWorkflow):
         '_execution',
         '_deadline',
         '_retention',
+        '_retention_is_set',
         '_signals',
         '_published',
         '_end_hooks',
@@ -753,6 +799,7 @@ class _WorkflowBase(AnyWorkflow):
     _execution: ResolvedWorkflowExecution
     _deadline: timedelta | None
     _retention: Retention | None
+    _retention_is_set: bool
     _signals: tuple[type[AnySignal], ...]
     _published: tuple[AnyPublishedValue, ...]
     _end_hooks: tuple[EndHook, ...]
@@ -771,6 +818,7 @@ class _WorkflowBase(AnyWorkflow):
         execution: ResolvedWorkflowExecution,
         deadline: timedelta | None,
         retention: Retention | None,
+        retention_is_set: bool | None = None,
         signals: tuple[type[AnySignal], ...],
         published: tuple[AnyPublishedValue, ...],
         end_hooks: tuple[EndHook, ...],
@@ -787,6 +835,7 @@ class _WorkflowBase(AnyWorkflow):
         self._execution = execution
         self._deadline = deadline
         self._retention = retention
+        self._retention_is_set = (retention is not None) if retention_is_set is None else retention_is_set
         self._signals = tuple(signals)
         self._published = tuple(published)
         self._end_hooks = tuple(end_hooks)
@@ -818,6 +867,7 @@ class DurableFunction[In, T, E](_WorkflowBase):
         execution: ResolvedWorkflowExecution,
         deadline: timedelta | None,
         retention: Retention | None,
+        retention_is_set: bool | None = None,
         signals: tuple[type[AnySignal], ...],
         published: tuple[AnyPublishedValue, ...],
         end_hooks: tuple[EndHook, ...],
@@ -833,6 +883,7 @@ class DurableFunction[In, T, E](_WorkflowBase):
             execution=execution,
             deadline=deadline,
             retention=retention,
+            retention_is_set=retention_is_set,
             signals=signals,
             published=published,
             end_hooks=end_hooks,
@@ -881,6 +932,7 @@ class Graph[In, T](_WorkflowBase):
         execution: ResolvedWorkflowExecution,
         deadline: timedelta | None,
         retention: Retention | None,
+        retention_is_set: bool | None = None,
         check_inputs: tuple[In, ...],
         signals: tuple[type[AnySignal], ...],
         published: tuple[AnyPublishedValue, ...],
@@ -895,6 +947,7 @@ class Graph[In, T](_WorkflowBase):
             execution=execution,
             deadline=deadline,
             retention=retention,
+            retention_is_set=retention_is_set,
             signals=signals,
             published=published,
             end_hooks=end_hooks,
@@ -975,22 +1028,32 @@ class TaskDecorator:
         '_name',
         '_execution_word',
         '_queue',
+        '_queue_is_set',
         '_timeout',
         '_retry',
+        '_retry_is_set',
         '_retention',
+        '_retention_is_set',
         '_cancel_grace',
+        '_cancel_grace_is_set',
         '_on_stop_request',
+        '_on_stop_request_is_set',
         '_published',
         '_run_limit',
     )
     _name: str
     _execution_word: Execution
     _queue: Queue
+    _queue_is_set: bool
     _timeout: timedelta
     _retry: Retry
+    _retry_is_set: bool
     _retention: Retention | None
+    _retention_is_set: bool
     _cancel_grace: timedelta | None
+    _cancel_grace_is_set: bool
     _on_stop_request: OnStopRequest | None
+    _on_stop_request_is_set: bool
     _published: tuple[AnyPublishedValue, ...]
     _run_limit: RunLimit | KeyedRunLimit | None
 
@@ -1000,23 +1063,33 @@ class TaskDecorator:
         *,
         execution: Execution,
         queue: Queue,
+        queue_is_set: bool,
         timeout: timedelta,
         retry: Retry,
+        retry_is_set: bool,
         retention: Retention | None,
+        retention_is_set: bool,
         cancel_grace: timedelta | None,
+        cancel_grace_is_set: bool,
         on_stop_request: OnStopRequest | None,
+        on_stop_request_is_set: bool,
         published: tuple[AnyPublishedValue, ...],
         run_limit: RunLimit | KeyedRunLimit | None,
     ) -> None:
         self._name = name
         self._execution_word = execution
         self._queue = queue
+        self._queue_is_set = queue_is_set
         self._timeout = timeout
         self._retry = retry
+        self._retry_is_set = retry_is_set
         self._retention = retention
+        self._retention_is_set = retention_is_set
         self._cancel_grace = cancel_grace
+        self._cancel_grace_is_set = cancel_grace_is_set
         self._on_stop_request = on_stop_request
-        self._published = published
+        self._on_stop_request_is_set = on_stop_request_is_set
+        self._published = tuple(published)
         self._run_limit = run_limit
 
     @overload
@@ -1038,10 +1111,15 @@ class TaskDecorator:
                 self._queue,
                 cancel_grace=self._cancel_grace,
                 on_stop_request=self._on_stop_request,
+                queue_is_set=self._queue_is_set,
+                cancel_grace_is_set=self._cancel_grace_is_set,
+                on_stop_request_is_set=self._on_stop_request_is_set,
             ),
             timeout=self._timeout,
             retry=self._retry,
+            retry_is_set=self._retry_is_set,
             retention=self._retention,
+            retention_is_set=self._retention_is_set,
             published=self._published,
             run_limit=self._run_limit,
         )
@@ -1087,23 +1165,33 @@ def task(
     *,
     execution: Execution,
     timeout: timedelta,
-    queue: Queue = Queue.DEFAULT,
-    retry: Retry | None = None,
-    retention: Retention | None = None,
-    cancel_grace: timedelta | None = None,
-    on_stop_request: OnStopRequest | None = None,
+    queue: Queue | _NotSetType = _NOT_SET,
+    retry: Retry | None | _NotSetType = _NOT_SET,
+    retention: Retention | None | _NotSetType = _NOT_SET,
+    cancel_grace: timedelta | None | _NotSetType = _NOT_SET,
+    on_stop_request: OnStopRequest | None | _NotSetType = _NOT_SET,
     published: tuple[AnyPublishedValue, ...] = (),
     run_limit: RunLimit | KeyedRunLimit | None = None,
 ) -> TaskDecorator:
+    queue_is_set = queue is not _NOT_SET
+    retry_is_set = retry is not _NOT_SET and retry is not None
+    retention_is_set = retention is not _NOT_SET and retention is not None
+    cancel_grace_is_set = cancel_grace is not _NOT_SET and cancel_grace is not None
+    on_stop_request_is_set = on_stop_request is not _NOT_SET and on_stop_request is not None
     return TaskDecorator(
         name,
         execution=execution,
-        queue=queue,
+        queue=Queue.DEFAULT if isinstance(queue, _NotSetType) else queue,
+        queue_is_set=queue_is_set,
         timeout=timeout,
-        retry=retry if retry is not None else Retry.none(),
-        retention=retention,
-        cancel_grace=cancel_grace,
-        on_stop_request=on_stop_request,
+        retry=Retry.none() if isinstance(retry, _NotSetType) or retry is None else retry,
+        retry_is_set=retry_is_set,
+        retention=None if isinstance(retention, _NotSetType) else retention,
+        retention_is_set=retention_is_set,
+        cancel_grace=None if isinstance(cancel_grace, _NotSetType) else cancel_grace,
+        cancel_grace_is_set=cancel_grace_is_set,
+        on_stop_request=None if isinstance(on_stop_request, _NotSetType) else on_stop_request,
+        on_stop_request_is_set=on_stop_request_is_set,
         published=published,
         run_limit=run_limit,
     )
@@ -1116,8 +1204,10 @@ class DurableFunctionDecorator:
         '_version',
         '_execution_word',
         '_queue',
+        '_queue_is_set',
         '_deadline',
         '_retention',
+        '_retention_is_set',
         '_signals',
         '_published',
         '_end_hooks',
@@ -1130,8 +1220,10 @@ class DurableFunctionDecorator:
     _version: int
     _execution_word: Execution
     _queue: Queue
+    _queue_is_set: bool
     _deadline: timedelta | None
     _retention: Retention | None
+    _retention_is_set: bool
     _signals: tuple[type[AnySignal], ...]
     _published: tuple[AnyPublishedValue, ...]
     _end_hooks: tuple[EndHook, ...]
@@ -1147,8 +1239,10 @@ class DurableFunctionDecorator:
         version: int,
         execution: Execution,
         queue: Queue,
+        queue_is_set: bool = True,
         deadline: timedelta | None,
         retention: Retention | None,
+        retention_is_set: bool | None = None,
         signals: tuple[type[AnySignal], ...],
         published: tuple[AnyPublishedValue, ...],
         end_hooks: tuple[EndHook, ...],
@@ -1161,8 +1255,10 @@ class DurableFunctionDecorator:
         self._version = version
         self._execution_word = execution
         self._queue = queue
+        self._queue_is_set = queue_is_set
         self._deadline = deadline
         self._retention = retention
+        self._retention_is_set = (retention is not None) if retention_is_set is None else retention_is_set
         self._signals = signals
         self._published = published
         self._end_hooks = end_hooks
@@ -1187,9 +1283,10 @@ class DurableFunctionDecorator:
             name=self._name,
             version=self._version,
             body=body,
-            execution=resolve_workflow_execution(self._execution_word, body, self._queue),
+            execution=resolve_workflow_execution(self._execution_word, body, self._queue, queue_is_set=self._queue_is_set),
             deadline=self._deadline,
             retention=self._retention,
+            retention_is_set=self._retention_is_set,
             signals=self._signals,
             published=self._published,
             end_hooks=self._end_hooks,
@@ -1208,6 +1305,7 @@ class DatabaseStepTask[In, T, E](AnyTask):
         '_body',
         '_timeout',
         '_retry',
+        '_retry_is_set',
         '_input_type',
         '_ok_type',
         '_err_type',
@@ -1217,6 +1315,7 @@ class DatabaseStepTask[In, T, E](AnyTask):
     _body: Callable[..., Any]
     _timeout: timedelta
     _retry: Retry | None
+    _retry_is_set: bool
     _input_type: object
     _ok_type: object
     _err_type: object
@@ -1231,11 +1330,13 @@ class DatabaseStepTask[In, T, E](AnyTask):
         body: Callable[..., Any],
         timeout: timedelta,
         retry: Retry | None,
+        retry_is_set: bool | None = None,
     ) -> None:
         super().__init__(name)
         self._body = body
         self._timeout = timeout
         self._retry = retry
+        self._retry_is_set = (retry is not None) if retry_is_set is None else retry_is_set
         in_tp, ok_tp, err_tp, is_async = extract_callable_types(body)
         self._input_type = in_tp
         self._ok_type = ok_tp
@@ -1250,15 +1351,17 @@ class DatabaseStepTask[In, T, E](AnyTask):
 
 @final
 class DatabaseStepTaskDecorator:
-    __slots__ = ('_name', '_timeout', '_retry')
+    __slots__ = ('_name', '_timeout', '_retry', '_retry_is_set')
     _name: str
     _timeout: timedelta
     _retry: Retry | None
+    _retry_is_set: bool
 
-    def __init__(self, name: str, *, timeout: timedelta, retry: Retry | None) -> None:
+    def __init__(self, name: str, *, timeout: timedelta, retry: Retry | None, retry_is_set: bool = False) -> None:
         self._name = name
         self._timeout = timeout
         self._retry = retry
+        self._retry_is_set = retry_is_set
 
     @overload
     def __call__[In, T, E: Error](
@@ -1272,12 +1375,22 @@ class DatabaseStepTaskDecorator:
 
     # SAFETY: the body of an author has any parameters and any return type; the typed overloads of the decorator check them.
     def __call__(self, body: Callable[..., Any]) -> DatabaseStepTask[Any, Any, Any]:
-        return DatabaseStepTask(name=self._name, body=body, timeout=self._timeout, retry=self._retry)
+        return DatabaseStepTask(
+            name=self._name, body=body, timeout=self._timeout, retry=self._retry, retry_is_set=self._retry_is_set
+        )
 
 
-def database_step_task(name: str, *, timeout: timedelta, retry: Retry | None = None) -> DatabaseStepTaskDecorator:
+def database_step_task(
+    name: str, *, timeout: timedelta, retry: Retry | None | _NotSetType = _NOT_SET
+) -> DatabaseStepTaskDecorator:
     """Declares a database step task."""
-    return DatabaseStepTaskDecorator(name, timeout=timeout, retry=retry)
+    retry_is_set = retry is not _NOT_SET and retry is not None
+    return DatabaseStepTaskDecorator(
+        name,
+        timeout=timeout,
+        retry=None if isinstance(retry, _NotSetType) else retry,
+        retry_is_set=retry_is_set,
+    )
 
 
 def durable_function[B](
@@ -1286,8 +1399,8 @@ def durable_function[B](
     version: int,
     execution: Execution,
     deadline: timedelta | None,
-    queue: Queue = Queue.DEFAULT,
-    retention: Retention | None = None,
+    queue: Queue | _NotSetType = _NOT_SET,
+    retention: Retention | None | _NotSetType = _NOT_SET,
     signals: tuple[type[AnySignal], ...] = (),
     published: tuple[AnyPublishedValue, ...] = (),
     end_hooks: tuple[EndHook, ...] = (),
@@ -1299,13 +1412,17 @@ def durable_function[B](
     """Declares a durable function (4 required arguments; `version` 1 to 32,767; `deadline=None` is a written choice;
     a `WhenFull.WAIT` run limit needs a finite deadline, `LIMITED_WORKFLOW_WITHOUT_DEADLINE`). It has no cancel grace:
     cleanup time belongs on the tasks that do the work. `end_hooks` 0 to 8; `max_steps_per_segment` 1 to 10,000."""
+    queue_is_set = queue is not _NOT_SET
+    retention_is_set = retention is not _NOT_SET and retention is not None
     return DurableFunctionDecorator(
         name,
         version=version,
         execution=execution,
-        queue=queue,
+        queue=Queue.DEFAULT if isinstance(queue, _NotSetType) else queue,
+        queue_is_set=queue_is_set,
         deadline=deadline,
-        retention=retention,
+        retention=None if isinstance(retention, _NotSetType) else retention,
+        retention_is_set=retention_is_set,
         signals=signals,
         published=published,
         end_hooks=end_hooks,
@@ -1323,8 +1440,10 @@ class GraphDecorator[In]:
         '_version',
         '_execution_word',
         '_queue',
+        '_queue_is_set',
         '_deadline',
         '_retention',
+        '_retention_is_set',
         '_check_inputs',
         '_signals',
         '_published',
@@ -1336,8 +1455,10 @@ class GraphDecorator[In]:
     _version: int
     _execution_word: Execution
     _queue: Queue
+    _queue_is_set: bool
     _deadline: timedelta | None
     _retention: Retention | None
+    _retention_is_set: bool
     _check_inputs: tuple[In, ...]
     _signals: tuple[type[Signal[Never]], ...]
     _published: tuple[AnyPublishedValue, ...]
@@ -1352,8 +1473,10 @@ class GraphDecorator[In]:
         version: int,
         execution: Execution,
         queue: Queue,
+        queue_is_set: bool = True,
         deadline: timedelta | None,
         retention: Retention | None,
+        retention_is_set: bool | None = None,
         check_inputs: tuple[In, ...],
         signals: tuple[type[Signal[Never]], ...],
         published: tuple[AnyPublishedValue, ...],
@@ -1365,8 +1488,10 @@ class GraphDecorator[In]:
         self._version = version
         self._execution_word = execution
         self._queue = queue
+        self._queue_is_set = queue_is_set
         self._deadline = deadline
         self._retention = retention
+        self._retention_is_set = (retention is not None) if retention_is_set is None else retention_is_set
         self._check_inputs = check_inputs
         self._signals = signals
         self._published = published
@@ -1379,9 +1504,10 @@ class GraphDecorator[In]:
             name=self._name,
             version=self._version,
             builder=builder,
-            execution=resolve_graph_execution(self._execution_word, self._queue),
+            execution=resolve_graph_execution(self._execution_word, self._queue, queue_is_set=self._queue_is_set),
             deadline=self._deadline,
             retention=self._retention,
+            retention_is_set=self._retention_is_set,
             check_inputs=self._check_inputs,
             signals=self._signals,
             published=self._published,
@@ -1398,8 +1524,8 @@ def graph[In](
     execution: Execution,
     deadline: timedelta | None,
     check_inputs: tuple[In, *tuple[In, ...]],
-    queue: Queue = Queue.DEFAULT,
-    retention: Retention | None = None,
+    queue: Queue | _NotSetType = _NOT_SET,
+    retention: Retention | None | _NotSetType = _NOT_SET,
     signals: tuple[type[Signal[Never]], ...] = (),
     published: tuple[AnyPublishedValue, ...] = (),
     end_hooks: tuple[EndHook, ...] = (),
@@ -1408,13 +1534,17 @@ def graph[In](
 ) -> GraphDecorator[In]:
     """Declares a graph (5 required arguments). `horsies check` validates the graphs of the `check_inputs` (1 to 100).
     Graph signals take no reply."""
+    queue_is_set = queue is not _NOT_SET
+    retention_is_set = retention is not _NOT_SET and retention is not None
     return GraphDecorator(
         name,
         version=version,
         execution=execution,
-        queue=queue,
+        queue=Queue.DEFAULT if isinstance(queue, _NotSetType) else queue,
+        queue_is_set=queue_is_set,
         deadline=deadline,
-        retention=retention,
+        retention=None if isinstance(retention, _NotSetType) else retention,
+        retention_is_set=retention_is_set,
         check_inputs=check_inputs,
         signals=signals,
         published=published,
@@ -1647,11 +1777,12 @@ class Definitions:
     with no database. Queues, run limits, signals and published values come from the definitions that name them.
     `default_retention` (7 days by default) is the retention of a definition that names none."""
 
-    __slots__ = ('_tasks', '_workflows', '_schedules', '_default_retention')
+    __slots__ = ('_tasks', '_workflows', '_schedules', '_default_retention', '_default_retention_is_set')
     _tasks: tuple[AnyTask, ...]
     _workflows: tuple[AnyWorkflow, ...]
     _schedules: tuple[Schedule, ...]
     _default_retention: Retention
+    _default_retention_is_set: bool
 
     def __init__(
         self,
@@ -1659,15 +1790,17 @@ class Definitions:
         tasks: tuple[AnyTask, ...] = (),
         workflows: tuple[AnyWorkflow, ...] = (),
         schedules: tuple[Schedule, ...] = (),
-        default_retention: Retention = Retention.days(DEFAULT_RETENTION_DAYS),
+        default_retention: Retention | _NotSetType = _NOT_SET,
     ) -> None:
         self._tasks = tuple(tasks)
         self._workflows = tuple(workflows)
         self._schedules = tuple(schedules)
-        self._default_retention = default_retention
+        self._default_retention_is_set = not isinstance(default_retention, _NotSetType)
+        resolved = Retention.days(DEFAULT_RETENTION_DAYS) if isinstance(default_retention, _NotSetType) else default_retention
+        self._default_retention = resolved
         for item in (*self._tasks, *self._workflows):
             if isinstance(item, (Task, _WorkflowBase)) and item._retention is None:
-                item._retention = default_retention
+                item._retention = resolved
 
 
 __all__ = [

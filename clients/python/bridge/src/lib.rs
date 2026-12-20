@@ -139,6 +139,11 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
         module
     )?)?;
     module.add_function(wrap_pyfunction!(client::check_exit_code_named, module)?)?;
+    module.add_function(wrap_pyfunction!(
+        client::render_static_check_report,
+        module
+    )?)?;
+    module.add_function(wrap_pyfunction!(client::render_live_check_report, module)?)?;
     module.add_function(wrap_pyfunction!(client::schedule_pattern_problems, module)?)?;
     module.add_function(wrap_pyfunction!(client::stored_step_options, module)?)?;
     module.add_function(wrap_pyfunction!(child::serve_child_blocking, module)?)?;
