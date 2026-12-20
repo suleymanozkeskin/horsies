@@ -327,23 +327,36 @@ def ledger_json(url: str) -> JsonObject:
 
 def _stop_views(case: Case, runs: dict[str, JsonObject], works: dict[str, JsonObject]) -> None:
     """A `StopSteps` records no view in its body: the call gives none. The views are the final views of the stopped
-    steps, as the observer reads them (the model records the same facts)."""
-    for path, run in runs.items():
-        spec = _durable_spec(case.program, path)
+    steps, as the observer reads them (the model records the same facts). Every completed end value that is the summary
+    of a durable run gets them: the end value of the durable run itself, and the end value of a graph that repeats it
+    as its output."""
+    for run in runs.values():
         end = run['end']
         assert isinstance(end, dict)
-        if spec is None or end.get('end') != 'COMPLETED':
+        if end.get('end') != 'COMPLETED':
             continue
         value = end['value']
-        assert isinstance(value, dict)
-        last_body = durable_bodies(spec)[-1]
-        label_to_path = {s.label: s.work.path for s in last_body if isinstance(s, StartStep)}
-        for entry in value['entries']:
-            assert isinstance(entry, dict)
-            index = int(entry['i'])
-            stmt = last_body[index] if index < len(last_body) else None
-            if isinstance(stmt, StopSteps):
-                entry['views'] = [works[label_to_path[label]]['view'] for label in stmt.labels]
+        if isinstance(value, dict) and 'entries' in value:
+            _fill_summary_stop_views(case, value, works)
+
+
+def _fill_summary_stop_views(case: Case, summary: JsonObject, works: dict[str, JsonObject]) -> None:
+    """Sets `views` on the `StopSteps` entries of the durable run summary `summary`, named by its `path`."""
+    path = summary['path']
+    assert isinstance(path, str)
+    spec = _durable_spec(case.program, path)
+    if spec is None:
+        return
+    last_body = durable_bodies(spec)[-1]
+    label_to_path = {s.label: s.work.path for s in last_body if isinstance(s, StartStep)}
+    entries = summary['entries']
+    assert isinstance(entries, list)
+    for entry in entries:
+        assert isinstance(entry, dict)
+        index = int(entry['i'])
+        stmt = last_body[index] if index < len(last_body) else None
+        if isinstance(stmt, StopSteps):
+            entry['views'] = [works[label_to_path[label]]['view'] for label in stmt.labels]
 
 
 def _durable_spec(program: Run, path: str) -> Durable | None:
