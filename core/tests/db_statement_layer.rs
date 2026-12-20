@@ -16,8 +16,6 @@
 //! `synchronous_standby_names` names a standby that is not connected, so
 //! every commit with `synchronous_commit = on` waits for it.
 
-#![allow(clippy::wildcard_enum_match_arm)]
-
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;

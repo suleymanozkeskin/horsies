@@ -16,8 +16,6 @@
 //! `SET` list is made in one function and the statement in another). The scan
 //! names its file as a unit and requires the same two facts of the whole file.
 
-#![allow(clippy::wildcard_enum_match_arm)]
-
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};

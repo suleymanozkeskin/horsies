@@ -49,8 +49,6 @@
 //! [`SCAN_FILE`], the fixtures of [`OTHER_GUARD_FILES`], and the embedded SQL
 //! verification suites under [`SQL_TESTS_DIR`] are excluded.
 
-#![allow(clippy::wildcard_enum_match_arm)]
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
