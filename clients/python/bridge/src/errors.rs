@@ -76,7 +76,7 @@ create_exception!(
 
 /// The advice of `ForkedAfterCoreStart`.
 pub const FORK_ADVICE: &str =
-    "use the 'spawn' or 'forkserver' start method for child processes that call horsies";
+    "start child processes that call horsies with exec: use the 'spawn' or 'forkserver' start method";
 
 /// The Python error of a call that cannot use the core.
 pub fn refusal_error(refusal: CallRefusal) -> PyErr {

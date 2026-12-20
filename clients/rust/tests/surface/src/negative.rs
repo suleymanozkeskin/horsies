@@ -577,6 +577,16 @@ pub mod t42 {
     }
 }
 
+#[cfg(feature = "t43_database_step_call_as_send")]
+pub mod t43 {
+    use crate::fixtures::*;
+    use horsies::{Client, DatabaseStepTask};
+    /// A database step task is not a queued task, so `app.send` takes only a `TaskCall` (E0308).
+    pub async fn case(app: &Client, order: Order) {
+        let _ = app.send(Ledger::call(order)).await;
+    }
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // The v9 negative cases that still apply, reshaped to v10
 // ---------------------------------------------------------------------------------------------------------------------

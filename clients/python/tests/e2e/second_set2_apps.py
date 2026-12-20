@@ -184,12 +184,14 @@ def _left_tasks(kind: str) -> tuple[Any, Any, Any, Any, Any]:
         _ = attempt
         loop = asyncio.get_running_loop()
 
+        # Both sleeps together (0.6 s) stay well under the isolated child's
+        # fixed 1 s leftover grace (`ISOLATED_LEFTOVER_GRACE`); 0.5 + 0.5 raced it.
         async def inner() -> None:
-            await asyncio.sleep(0.5)
+            await asyncio.sleep(0.3)
             append_line(value.path, f'{value.label}:inner_done')
 
         async def outer() -> None:
-            await asyncio.sleep(0.5)
+            await asyncio.sleep(0.3)
             loop.create_task(inner())
             append_line(value.path, f'{value.label}:outer_done')
 

@@ -6,7 +6,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Any, Final, Literal, Protocol, cast, runtime_checkable
+from typing import TYPE_CHECKING, Any, Final, Literal, Protocol, assert_never, cast, runtime_checkable
 
 from horsies._catalog import wire_ops as wo
 from horsies._outcomes import (
@@ -56,7 +56,7 @@ from horsies._runs import (
     WorkflowRunId,
 )
 from horsies._class_markers import signal_name_of
-from horsies._definitions import retention_of
+from horsies._definitions import DEFAULT_RETENTION_DAYS, DatabaseStepTask, Retention, Task, retention_of
 from horsies.core.codec import (
     decode_bytes,
     encode_value,
@@ -87,10 +87,8 @@ if TYPE_CHECKING:
         Once,
         PublishedValue,
         Queue,
-        Retention,
         RunLimit,
         Signal,
-        Task,
         WorkflowDefinition,
     )
 
@@ -298,6 +296,35 @@ def _as_workflow_run(run: TaskRunId | WorkflowRunId) -> WorkflowRunId:
     raise HorsiesDefect('wire.refusal', 'a key conflict of a workflow call named a task run')
 
 
+type SentTask = Task[Any, Any, Any] | DatabaseStepTask[Any, Any, Any]
+"""What a send call can hold as its task. The public signature takes `Task` only; a caller that gets past the type check
+with a `DatabaseStepTask` is answered by the core, which refuses a task that is not a queued task."""
+
+
+def _run_limit_to_send(task: SentTask) -> RunLimit | KeyedRunLimit | None:
+    """The run limit that a send names for `task`. A database step task has none: the core refuses its send before any
+    limit is read."""
+    match task:
+        case Task():
+            return task._run_limit
+        case DatabaseStepTask():
+            return None
+        case _:
+            assert_never(task)
+
+
+def _retention_to_send(task: SentTask) -> Retention:
+    """The retention that a send gives a run of `task` when the call names none. A database step task has no
+    retention of its own: the core refuses its send before any retention is read."""
+    match task:
+        case Task():
+            return retention_of(task)
+        case DatabaseStepTask():
+            return Retention.days(DEFAULT_RETENTION_DAYS)
+        case _:
+            assert_never(task)
+
+
 def _core_fact_missing(call: str, what: str) -> HorsiesDefect:
     """A defect for a fact that the v10 answer needs and the core does not give yet."""
     return HorsiesDefect(call, f'core fact missing: {what}')
@@ -331,7 +358,7 @@ def _build_signal_obj(
 
 # SAFETY: `input_val` is the caller's input of any type; `_encoded` refuses a value that cannot cross the wire before the call is built.
 def build_send_task_call(
-    task: Task[Any, Any, Any],
+    task: SentTask,
     input_val: object,
     *,
     key: Once | None,
@@ -351,7 +378,7 @@ def build_send_task_call(
     if refused_key is not None:
         return refused_key
     rl = encode_run_limit(
-        task._run_limit,
+        _run_limit_to_send(task),
         input_val,
         wo.SendTaskReqItemRunLimitWhole,
         wo.SendTaskReqItemRunLimitInputField,
@@ -361,7 +388,7 @@ def build_send_task_call(
     )
     if isinstance(rl, InvalidCall):
         return rl
-    ret = retention if retention is not None else retention_of(task)
+    ret = retention if retention is not None else _retention_to_send(task)
     req = wo.SendTaskReq(
         task=wo.SendTaskReqTask(name=task.name),
         trace=trace_of(wo.SendTaskReqTrace),
@@ -399,7 +426,7 @@ def decode_send_task_reply(
     return Sent(task.ref(TaskRunId._from_uuid(item.run)), True)
 
 
-def build_send_batch_call(task: Task[Any, Any, Any], items: Sequence[SendItem[Any] | KeyedSendItem[Any]]) -> tuple[bytes, bytes] | InvalidCall:
+def build_send_batch_call(task: SentTask, items: Sequence[SendItem[Any] | KeyedSendItem[Any]]) -> tuple[bytes, bytes] | InvalidCall:
     wire_items: list[wo.SendTaskBatchReqItemsItem] = []
     for it in items:
         plain_input = _encoded(it._input, CallName.SEND_BATCH, 'items', declared=task._input_type)
@@ -412,7 +439,7 @@ def build_send_batch_call(task: Task[Any, Any, Any], items: Sequence[SendItem[An
         if refused_key is not None:
             return refused_key
         rl = encode_run_limit(
-            task._run_limit,
+            _run_limit_to_send(task),
             it._input,
             wo.SendTaskBatchReqItemsItemRunLimitWhole,
             wo.SendTaskBatchReqItemsItemRunLimitInputField,
@@ -422,7 +449,7 @@ def build_send_batch_call(task: Task[Any, Any, Any], items: Sequence[SendItem[An
         )
         if isinstance(rl, InvalidCall):
             return rl
-        ret = it._retention if it._retention is not None else retention_of(task)
+        ret = it._retention if it._retention is not None else _retention_to_send(task)
         wire_items.append(
             wo.SendTaskBatchReqItemsItem(
                 input=plain_input,
@@ -958,7 +985,7 @@ def _encode_db[H, A](database: str | None, horsies_cls: type[H], app_cls: Callab
 # SAFETY: `input_val` is the caller's input of any type; `_encoded` refuses a value that cannot cross the wire before the call is built.
 def build_send_in_caller_call(
     database: str | None,
-    task: Task[Any, Any, Any],
+    task: SentTask,
     input_val: object,
     *,
     key: Once | None,
@@ -978,7 +1005,7 @@ def build_send_in_caller_call(
     if refused_key is not None:
         return refused_key
     rl = encode_run_limit(
-        task._run_limit,
+        _run_limit_to_send(task),
         input_val,
         wo.SendTaskInCallerReqCallItemRunLimitWhole,
         wo.SendTaskInCallerReqCallItemRunLimitInputField,
@@ -988,7 +1015,7 @@ def build_send_in_caller_call(
     )
     if isinstance(rl, InvalidCall):
         return rl
-    ret = retention if retention is not None else retention_of(task)
+    ret = retention if retention is not None else _retention_to_send(task)
     req = wo.SendTaskInCallerReq(
         database=_encode_db(database, wo.SendTaskInCallerReqDatabaseHorsies, wo.SendTaskInCallerReqDatabaseApp),
         call=wo.SendTaskInCallerReqCall(
@@ -1010,7 +1037,7 @@ def build_send_in_caller_call(
 
 
 def build_send_batch_in_caller_call(
-    database: str | None, task: Task[Any, Any, Any], items: Sequence[SendItem[Any] | KeyedSendItem[Any]]
+    database: str | None, task: SentTask, items: Sequence[SendItem[Any] | KeyedSendItem[Any]]
 ) -> tuple[bytes, bytes] | InvalidCall:
     wire_items: list[wo.SendTaskBatchInCallerReqCallItemsItem] = []
     for it in items:
@@ -1024,7 +1051,7 @@ def build_send_batch_in_caller_call(
         if refused_key is not None:
             return refused_key
         rl = encode_run_limit(
-            task._run_limit,
+            _run_limit_to_send(task),
             it._input,
             wo.SendTaskBatchInCallerReqCallItemsItemRunLimitWhole,
             wo.SendTaskBatchInCallerReqCallItemsItemRunLimitInputField,
@@ -1034,7 +1061,7 @@ def build_send_batch_in_caller_call(
         )
         if isinstance(rl, InvalidCall):
             return rl
-        ret = it._retention if it._retention is not None else retention_of(task)
+        ret = it._retention if it._retention is not None else _retention_to_send(task)
         wire_items.append(
             wo.SendTaskBatchInCallerReqCallItemsItem(
                 input=plain_input,

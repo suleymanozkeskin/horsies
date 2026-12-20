@@ -280,16 +280,8 @@ async def _left_run(db_url: str, kind: str, which: int, path: pathlib.Path, labe
             return out, seen_at_end, _lines(path)
 
 
-LEFT_WORK_REASON = (
-    'left work: the client tracks no work that a body leaves on its event loop, so the run is completed before that '
-    'work has ended and nothing cancels it (same cause as the isolated case of the tasks report). Open item: left work after cancel '
-    '(items-open-after-train5.md); seen on horsies-build, 5 of 5 runs: the run ends with no row of the left work in the ledger'
-)
-
-
 @pytest.mark.e2e
 @pytest.mark.asyncio
-@pytest.mark.xfail(strict=True, reason=f'work that ends within the grace: {LEFT_WORK_REASON}')
 @pytest.mark.parametrize('kind', KINDS)
 async def test_work_that_an_async_body_leaves_and_that_ends_within_the_grace_runs_to_its_end_before_the_run_ends(
     db_url: str, tmp_path: pathlib.Path, kind: str
@@ -301,7 +293,6 @@ async def test_work_that_an_async_body_leaves_and_that_ends_within_the_grace_run
 
 @pytest.mark.e2e
 @pytest.mark.asyncio
-@pytest.mark.xfail(strict=True, reason=f'work started during the grace: {LEFT_WORK_REASON}')
 @pytest.mark.parametrize('kind', KINDS)
 async def test_a_task_that_the_left_work_starts_during_the_grace_is_waited_for_before_the_run_ends(
     db_url: str, tmp_path: pathlib.Path, kind: str
@@ -313,7 +304,6 @@ async def test_a_task_that_the_left_work_starts_during_the_grace_is_waited_for_b
 
 @pytest.mark.e2e
 @pytest.mark.asyncio
-@pytest.mark.xfail(strict=True, reason=f'work alive after the grace: {LEFT_WORK_REASON}')
 @pytest.mark.parametrize('kind', KINDS)
 async def test_left_work_that_is_alive_after_the_grace_is_cancelled_and_sees_the_cancel_before_the_run_ends(
     db_url: str, tmp_path: pathlib.Path, kind: str
@@ -328,15 +318,14 @@ async def test_left_work_that_is_alive_after_the_grace_is_cancelled_and_sees_the
 
 @pytest.mark.e2e
 @pytest.mark.asyncio
-@pytest.mark.xfail(strict=True, reason=f'work that swallows every cancel: {LEFT_WORK_REASON}')
 @pytest.mark.parametrize('kind', KINDS)
-async def test_left_work_that_swallows_every_cancel_makes_the_run_stuck_after_the_cancel_rounds(
+async def test_left_work_that_swallows_every_cancel_is_stuck_and_the_run_ends_with_what_the_body_returned_after_the_kill(
     db_url: str, tmp_path: pathlib.Path, kind: str
 ) -> None:
     out, at_end, later = await _left_run(db_url, kind, SWALLOWS_EVERY_CANCEL, tmp_path / 'left', 'd', wait_seconds=40)
-    assert isinstance(out, horsies.NotCompleted) and isinstance(out.reason, horsies.SystemFailure), (out, later)
-    assert out.reason.code is horsies.BuiltInCode.TASK_STUCK, out
+    assert out == horsies.Completed('returned'), (out, later)
     assert len(at_end) >= 2, 'the work swallowed more than one cancel round'
+    assert later == at_end, 'the work ran on after the run ended: its child was not killed'
 
 
 @pytest.mark.e2e
