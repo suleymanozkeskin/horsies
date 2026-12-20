@@ -35,12 +35,12 @@ export interface NativeTextOutcome {
 /** The runs that a lost call text names and what they are runs of; `form` says which of the other fields are set. */
 export interface NativeLostCallRunsOutcome {
   readonly ok: boolean;
-  readonly form?: "TASK" | "WORKFLOW" | "SIGNAL_TARGET" | null;
+  readonly form?: string | null;
   readonly runs?: readonly string[] | null;
   readonly taskName?: string | null;
   readonly workflowName?: string | null;
   readonly workflowVersion?: number | null;
-  readonly workflowForm?: "GRAPH" | "DURABLE_FUNCTION" | null;
+  readonly workflowForm?: string | null;
   readonly code?: string | null;
   readonly detail?: string | null;
 }
@@ -48,12 +48,12 @@ export interface NativeLostCallRunsOutcome {
 /** The facts of a held call text: its verb and what its runs are; `form` says which of the other fields are set. */
 export interface NativeDeferredCallOutcome {
   readonly ok: boolean;
-  readonly verb?: DeferredVerbName | null;
-  readonly form?: "TASK" | "WORKFLOW" | "SIGNAL_TARGET" | null;
+  readonly verb?: string | null;
+  readonly form?: string | null;
   readonly taskName?: string | null;
   readonly workflowName?: string | null;
   readonly workflowVersion?: number | null;
-  readonly workflowForm?: "GRAPH" | "DURABLE_FUNCTION" | null;
+  readonly workflowForm?: string | null;
   readonly code?: string | null;
   readonly detail?: string | null;
 }
