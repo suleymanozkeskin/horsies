@@ -372,6 +372,8 @@ pub(crate) struct TaskCallSpec {
     pub(crate) stored_options: Option<String>,
     /// The priority of the queue of the task, 1 (highest) to 100.
     pub(crate) queue_priority: u8,
+    /// The name of the queue of the task.
+    pub(crate) queue_name: &'static str,
 }
 
 /// Lightweight, body-free call metadata for a database step task.
@@ -565,6 +567,7 @@ impl Registry {
                 timeout: entry.spec.timeout,
                 stored_options: task_options.get(entry.name).cloned(),
                 queue_priority: entry.spec.execution.queue.priority(),
+                queue_name: entry.spec.execution.queue.name(),
             })
             .collect();
         let database_steps = self
