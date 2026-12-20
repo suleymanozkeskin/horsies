@@ -364,6 +364,21 @@ impl GraphBuilderInner {
             .collect()
     }
 
+    /// The one whole-value rule shared by Python, TypeScript and Rust graph
+    /// builders: no static input, and exactly one binding which is a
+    /// `NODE_VALUE` binding with an empty field.
+    pub(crate) fn is_whole_value_input(
+        static_input: Option<&[u8]>,
+        bindings: &[NodeInputBinding],
+    ) -> bool {
+        static_input.is_none()
+            && bindings.len() == 1
+            && matches!(
+                &bindings[0],
+                NodeInputBinding::NodeValue { field, .. } if field.is_empty()
+            )
+    }
+
     /// The key field of the node's run limit when the limit is keyed by an input field, and the plain canonical JSON
     /// of the key value that its key function gives for the node's input. A key field that a node binds has no key at
     /// the build: the core refuses such a graph (`RUN_LIMIT_FIELD_IS_NODE_REFERENCE`). A whole-value node has no key
@@ -373,6 +388,7 @@ impl GraphBuilderInner {
         &mut self,
         limit: Option<&RunLimitData>,
         input: &dyn Any,
+        static_input: Option<&[u8]>,
         bindings: &[NodeInputBinding],
     ) -> (Option<String>, Option<Vec<u8>>) {
         let Some(limit) = limit else {
@@ -382,9 +398,8 @@ impl GraphBuilderInner {
             return (None, None);
         };
         let field_name = (*field).to_owned();
-        if bindings
-            .iter()
-            .any(|b| b.field() == *field || b.field().is_empty())
+        if Self::is_whole_value_input(static_input, bindings)
+            || bindings.iter().any(|b| b.field() == *field)
         {
             return (Some(field_name), None);
         }
@@ -418,8 +433,12 @@ impl GraphBuilderInner {
             .map(|spec| crate::link::narrowed::<_, i16>("graph_build.rs", spec.max_attempts))
             .unwrap_or(1);
         let run_limit = task_spec.and_then(|spec| spec.run_limit.clone());
-        let (run_limit_key_field, limit_key_json) =
-            self.limit_fields_of(run_limit.as_ref(), call.input(), &input_bindings);
+        let (run_limit_key_field, limit_key_json) = self.limit_fields_of(
+            run_limit.as_ref(),
+            call.input(),
+            static_input.as_deref(),
+            &input_bindings,
+        );
 
         let opts = call.options();
         if opts.delay.is_some() {
@@ -490,8 +509,12 @@ impl GraphBuilderInner {
         };
         let wf_spec = self.specs.workflow(parts.name, parts.version);
         let run_limit = wf_spec.and_then(|spec| spec.run_limit.clone());
-        let (run_limit_key_field, limit_key_json) =
-            self.limit_fields_of(run_limit.as_ref(), parts.input, &input_bindings);
+        let (run_limit_key_field, limit_key_json) = self.limit_fields_of(
+            run_limit.as_ref(),
+            parts.input,
+            static_input.as_deref(),
+            &input_bindings,
+        );
 
         let opts = parts.options;
         if opts.delay.is_some() {
@@ -905,10 +928,92 @@ mod tests {
             field: String::new(),
             source_step_seq: 1,
         }];
-        let (field, key) = g.inner.limit_fields_of(Some(&limit), &(), &bindings);
+        let (field, key) = g.inner.limit_fields_of(Some(&limit), &(), None, &bindings);
         assert_eq!(field.as_deref(), Some("tenant"));
         assert!(key.is_none());
         assert!(!called.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn a_mixed_binding_list_with_an_empty_field_is_not_whole_value() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        use crate::definitions::WhenFull;
+        use crate::registry::{KeyFn, RunLimitData, ScopeData};
+
+        let mut g = builder();
+        let called = Arc::new(AtomicBool::new(false));
+        let called_flag = Arc::clone(&called);
+        let limit = RunLimitData {
+            name: "mixed_whole_value",
+            initial_max_open: 5,
+            when_full: WhenFull::Wait,
+            place_reuse_delay: None,
+            scope: ScopeData::InputField {
+                field: "tenant",
+                key: KeyFn::Text(Arc::new(move |_| {
+                    called_flag.store(true, Ordering::SeqCst);
+                    Some("acme".to_owned())
+                })),
+            },
+        };
+        let bindings = [
+            NodeInputBinding::NodeValue {
+                field: String::new(),
+                source_step_seq: 1,
+            },
+            NodeInputBinding::NodeValue {
+                field: "other".to_owned(),
+                source_step_seq: 2,
+            },
+        ];
+        let (field, key) = g.inner.limit_fields_of(Some(&limit), &(), None, &bindings);
+        assert_eq!(field.as_deref(), Some("tenant"));
+        assert_eq!(key.as_deref(), Some(&br#""acme""#[..]));
+        assert!(called.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn whole_value_rule_matches_shared_vectors() {
+        let text = include_str!("../../../../core/tests/fixtures/whole_value/vectors.json");
+        let parsed: serde_json::Value = serde_json::from_str(text).expect("vectors json");
+        let vectors = parsed["vectors"].as_array().expect("vectors array");
+        for vector in vectors {
+            let name = vector["name"].as_str().expect("name");
+            let static_input = vector["static_input"].as_str().map(str::as_bytes);
+            let bindings: Vec<NodeInputBinding> = vector["bindings"]
+                .as_array()
+                .expect("bindings")
+                .iter()
+                .enumerate()
+                .map(|(idx, item)| {
+                    let kind = item["kind"].as_str().expect("kind");
+                    let field = item["field"].as_str().expect("field").to_owned();
+                    let seq = (idx as i32) + 1;
+                    match kind {
+                        "NODE_VALUE" => NodeInputBinding::NodeValue {
+                            field,
+                            source_step_seq: seq,
+                        },
+                        "NODE_OUTCOME" => NodeInputBinding::NodeOutcome {
+                            field,
+                            source_step_seq: seq,
+                        },
+                        "VALUES_OF" => NodeInputBinding::ValuesOf {
+                            field,
+                            source_step_seqs: vec![seq],
+                        },
+                        other => panic!("unexpected vector binding kind: {other}"),
+                    }
+                })
+                .collect();
+            let expected = vector["whole_value"].as_bool().expect("whole_value");
+            assert_eq!(
+                GraphBuilderInner::is_whole_value_input(static_input, &bindings),
+                expected,
+                "{name}"
+            );
+        }
     }
 
     #[test]

@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
 
 import {
   AllOf,
@@ -22,7 +24,7 @@ import {
   valuesOf,
 } from "../../horsies/src/index.ts";
 import { getAddon, unwrapSync } from "../../horsies/src/v9/bridge.ts";
-import { buildGraphBlueprintJson } from "../../horsies/src/v9/graph.ts";
+import { buildGraphBlueprintJson, isWholeValueInput } from "../../horsies/src/v9/graph.ts";
 import { GRAPH_BLUEPRINT_DATA_VERSION } from "../../horsies/src/_catalog/defaults.ts";
 import type { Origin, WorkNode } from "../../horsies/src/index.ts";
 
@@ -503,5 +505,33 @@ describe("buildGraphBlueprintJson v2 blueprint encoding", () => {
       },
     ]);
     assert.equal(bp.end.output_step_seq, 5);
+  });
+
+  it("matches the shared whole-value vectors", () => {
+    const fixtureUrl = new URL(
+      "../../../../core/tests/fixtures/whole_value/vectors.json",
+      import.meta.url,
+    );
+
+    const data = JSON.parse(readFileSync(fileURLToPath(fixtureUrl), "utf8")) as {
+      readonly vectors: readonly {
+        readonly name: string;
+        readonly static_input: string | null;
+        readonly bindings: readonly { readonly kind: string; readonly field: string }[];
+        readonly whole_value: boolean;
+      }[];
+    };
+
+    for (const vector of data.vectors) {
+      const bindings = vector.bindings.map((item, index) => ({
+        [item.kind]: { field: item.field, source_step_seq: index + 1 },
+      }));
+
+      assert.equal(
+        isWholeValueInput(vector.static_input, bindings),
+        vector.whole_value,
+        vector.name,
+      );
+    }
   });
 });
