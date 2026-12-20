@@ -6,7 +6,7 @@
 import { pathToFileURL } from "node:url";
 
 import { HorsiesDefect } from "./results.ts";
-import { readSeatMarker, readSeatTarget, type SeatTarget } from "./seat_marker.ts";
+import { readSeatArgv, readSeatMarker, readSeatTarget, type SeatTarget } from "./seat_marker.ts";
 
 interface ServingApp {
   serve(): Promise<unknown>;
@@ -58,5 +58,14 @@ const target = readSeatTarget();
 if (target === undefined) {
   throw new HorsiesDefect("seatWorkerEntry", "a seat worker thread has no load target");
 }
+
+const argv = readSeatArgv();
+
+if (argv === undefined) {
+  throw new HorsiesDefect("seatWorkerEntry", "a seat worker thread has no arguments of its child");
+}
+
+// The user module and the user program read their arguments from `process.argv`: give them the arguments of the child.
+process.argv = [...argv];
 
 await loadSeatTarget(target);

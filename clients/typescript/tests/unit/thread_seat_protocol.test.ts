@@ -5,6 +5,8 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
 import {
+  SEAT_ARGV_KEY,
+  seatArgvOfWorkerData,
   seatMarkerOfWorkerData,
   seatTargetOfWorkerData,
   SEAT_MARKER_KEY,
@@ -142,11 +144,27 @@ describe("the message protocol of a seat worker", () => {
     const reply = parseMainToSeat({
       kind: "wireReply",
       protocol: SEAT_PROTOCOL_VERSION,
+      jobId: 1,
       id: 2,
       envelope: { kind: "value", value: {} },
     });
 
     assert.equal(reply.kind, "wireReply");
+    assert.equal(reply.kind === "wireReply" ? reply.jobId : -1, 1);
+
+    const wireError = parseMainToSeat({
+      kind: "wireError",
+      protocol: SEAT_PROTOCOL_VERSION,
+      jobId: 5,
+      id: 2,
+      message: "refused",
+    });
+
+    assert.equal(wireError.kind === "wireError" ? wireError.jobId : -1, 5);
+    assert.throws(
+      () => parseMainToSeat({ kind: "wireError", protocol: SEAT_PROTOCOL_VERSION, id: 2, message: "no job" }),
+      HorsiesDefect,
+    );
 
     assert.throws(
       () => parseMainToSeat({ kind: "other", protocol: SEAT_PROTOCOL_VERSION }),
@@ -167,6 +185,7 @@ describe("the message protocol of a seat worker", () => {
     const wire = parseSeatToMain({
       kind: "wire",
       protocol: SEAT_PROTOCOL_VERSION,
+      jobId: 3,
       id: 4,
       meta: new Uint8Array([1]),
       values: new Uint8Array([2]),
@@ -175,9 +194,27 @@ describe("the message protocol of a seat worker", () => {
     assert.equal(ready.kind, "ready");
     assert.equal(result.kind, "result");
     assert.equal(wire.kind, "wire");
+    assert.equal(wire.kind === "wire" ? wire.jobId : -1, 3);
     assert.throws(
       () => parseSeatToMain({ kind: "ready", protocol: SEAT_PROTOCOL_VERSION + 1, seatIndex: 0 }),
       HorsiesDefect,
     );
+  });
+});
+
+describe("the arguments of the child in workerData", () => {
+  test("are undefined on a thread that is not a seat worker, and a list of texts on a seat worker", () => {
+    assert.equal(seatArgvOfWorkerData(null), undefined);
+    assert.equal(seatArgvOfWorkerData({ other: 1 }), undefined);
+    assert.deepEqual(seatArgvOfWorkerData({ [SEAT_ARGV_KEY]: ["/bin/node", "/program.ts", "--flag"] }), [
+      "/bin/node",
+      "/program.ts",
+      "--flag",
+    ]);
+  });
+
+  test("refuses arguments that are not a list of texts", () => {
+    assert.throws(() => seatArgvOfWorkerData({ [SEAT_ARGV_KEY]: "node program.ts" }), HorsiesDefect);
+    assert.throws(() => seatArgvOfWorkerData({ [SEAT_ARGV_KEY]: ["node", 1] }), HorsiesDefect);
   });
 });

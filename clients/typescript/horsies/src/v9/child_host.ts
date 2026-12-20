@@ -138,12 +138,15 @@ export async function serveChildProcess(options: {
   // The serve below makes the loop of this process before any body runs, so the run marks are on.
   const loopMarks = loopMarksOn(addon, runtimeCulpritMethod());
 
+  // The seat target is read when the first thread seat starts: a child with no thread task needs no script argument.
+  const seats = createSeatRunner(() => options.seatTarget ?? programScriptSeatTarget());
+
   const callbacks = createHostCallbacks(
     options.definitions,
     loopMarks,
     options.valueCodec,
     options.childProcessStart,
-    createSeatRunner(options.seatTarget ?? programScriptSeatTarget()),
+    seats.run,
   );
 
   const noticeHandlerNames: string[] =
@@ -201,5 +204,6 @@ export async function serveChildProcess(options: {
     );
   } finally {
     clearInterval(timer);
+    seats.close();
   }
 }

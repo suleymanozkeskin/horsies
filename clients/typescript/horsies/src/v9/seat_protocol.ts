@@ -25,12 +25,14 @@ export type MainToSeat =
   | {
       readonly kind: "wireReply";
       readonly protocol: typeof SEAT_PROTOCOL_VERSION;
+      readonly jobId: number;
       readonly id: number;
       readonly envelope: NativeEnvelope<NativeWireReply>;
     }
   | {
       readonly kind: "wireError";
       readonly protocol: typeof SEAT_PROTOCOL_VERSION;
+      readonly jobId: number;
       readonly id: number;
       readonly message: string;
     };
@@ -47,6 +49,7 @@ export type SeatToMain =
   | {
       readonly kind: "wire";
       readonly protocol: typeof SEAT_PROTOCOL_VERSION;
+      readonly jobId: number;
       readonly id: number;
       readonly meta: Uint8Array;
       readonly values: Uint8Array;
@@ -134,6 +137,7 @@ export function parseSeatToMain(raw: unknown): SeatToMain {
       return {
         kind,
         protocol: SEAT_PROTOCOL_VERSION,
+        jobId: numberField(record, "jobId", subject),
         id: numberField(record, "id", subject),
         meta: bytesField(record, "meta", subject),
         values: bytesField(record, "values", subject),
@@ -174,6 +178,7 @@ export function parseMainToSeat(raw: unknown): MainToSeat {
       return {
         kind,
         protocol: SEAT_PROTOCOL_VERSION,
+        jobId: numberField(record, "jobId", subject),
         id: numberField(record, "id", subject),
         envelope: envelope as unknown as NativeEnvelope<NativeWireReply>,
       };
@@ -183,6 +188,7 @@ export function parseMainToSeat(raw: unknown): MainToSeat {
       return {
         kind,
         protocol: SEAT_PROTOCOL_VERSION,
+        jobId: numberField(record, "jobId", subject),
         id: numberField(record, "id", subject),
         message: textOf(record, "message", subject),
       };
