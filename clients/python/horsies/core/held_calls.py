@@ -249,7 +249,19 @@ class SignalTargetRunsOf:
     """The held call is a signal: it makes no run and records no definition of the run that it signals."""
 
 
-type RunsOf = TaskRunsOf | WorkflowRunsOf | SignalTargetRunsOf
+@dataclass(frozen=True, slots=True)
+class TaskByIdRunsOf:
+    """The held call is a task rerun of an id-only ref: the relay locates the source task by id."""
+
+
+@dataclass(frozen=True, slots=True)
+class WorkflowByIdRunsOf:
+    """The held call is a workflow rerun of an id-only ref: `form` comes from the ref's type and the relay locates by id."""
+
+    form: Literal['GRAPH', 'DURABLE_FUNCTION']
+
+
+type RunsOf = TaskRunsOf | WorkflowRunsOf | SignalTargetRunsOf | TaskByIdRunsOf | WorkflowByIdRunsOf
 
 
 @dataclass(frozen=True, slots=True)
@@ -297,6 +309,17 @@ def _runs_of_wire(definition: Any, subject: str) -> RunsOf:
             return WorkflowRunsOf(definition.workflow_name, definition.version, form)
         case 'SignalTarget':
             return SignalTargetRunsOf()
+        case 'TaskById':
+            return TaskByIdRunsOf()
+        case 'WorkflowById':
+            match _wire_suffix(definition.form, 'Form', subject):
+                case 'Graph':
+                    form_by_id: Literal['GRAPH', 'DURABLE_FUNCTION'] = 'GRAPH'
+                case 'DurableFunction':
+                    form_by_id = 'DURABLE_FUNCTION'
+                case other:
+                    raise HorsiesDefect(subject, f'the core named the workflow form {other}, which this client does not know')
+            return WorkflowByIdRunsOf(form_by_id)
         case other:
             raise HorsiesDefect(subject, f'the core named the definition {other}, which this client does not know')
 
@@ -531,7 +554,13 @@ def _workflow_ref_made(
 
 
 def _encoded_ref_maker(
-    facts: _core.DeferredTaskFacts | _core.DeferredWorkflowFacts | _core.DeferredSignalFacts,
+    facts: (
+        _core.DeferredTaskFacts
+        | _core.DeferredWorkflowFacts
+        | _core.DeferredSignalFacts
+        | _core.DeferredTaskByIdFacts
+        | _core.DeferredWorkflowByIdFacts
+    ),
 ) -> Callable[[uuid.UUID], AnyRunRef]:
     match facts['kind']:
         case 'TASK':
@@ -542,6 +571,15 @@ def _encoded_ref_maker(
             return lambda run: _workflow_ref_made(run, name, version, form, None)
         case 'SIGNAL_TARGET':
             return _no_ref
+        case 'TASK_BY_ID':
+            return lambda run: TaskRunRef.of_id(TaskRunId._from_uuid(run))
+        case 'WORKFLOW_BY_ID':
+            form_by_id = facts['form']
+            return lambda run: (
+                GraphRunRef.of_id(WorkflowRunId._from_uuid(run))
+                if form_by_id == 'GRAPH'
+                else DurableRunRef.of_id(WorkflowRunId._from_uuid(run))
+            )
         case _:
             assert_never(facts['kind'])
 
@@ -790,11 +828,14 @@ def decode_rerun_in_caller_reply(
 
 def _rerun_task_ref_maker(source: TaskRunRef[Any, Any, Any], facts: HeldCallFacts) -> Callable[[uuid.UUID], AnyTaskRunRef]:
     """The refs of the runs of a task rerun: of the task that the core recorded. A source made from an id has no name,
-    so it takes the recorded one; a source with a name must be a run of the recorded task."""
+    so it takes the recorded one when present or stays id-only (`NOT_KNOWN`); a source with a name must be a run of the
+    recorded task."""
     match facts.runs_of:
         case TaskRunsOf(task_name=name) if source._task_name in (None, '', name):
             definition = source._definition
             return lambda made: _task_ref_made(made, name, definition)
+        case TaskByIdRunsOf() if source._task_name is None:
+            return lambda made: TaskRunRef.of_id(TaskRunId._from_uuid(made))
         case _:
             raise HorsiesDefect(
                 'rerun', f'the source is a run of task {source.task_name!r}, and the core held runs of {facts.runs_of}'
@@ -803,9 +844,9 @@ def _rerun_task_ref_maker(source: TaskRunRef[Any, Any, Any], facts: HeldCallFact
 
 def _rerun_workflow_ref_maker(source: AnyWorkflowRunRef, facts: HeldCallFacts) -> Callable[[uuid.UUID], AnyWorkflowRunRef]:
     """The refs of the runs of a workflow rerun: of the workflow version and form that the core recorded. A source made
-    from an id has no name, so it takes the recorded facts; a source with a name must be a run of the recorded
-    workflow."""
-    source_form = 'GRAPH' if isinstance(source, GraphRunRef) else 'DURABLE_FUNCTION'
+    from an id has no name, so it takes the recorded facts when present or stays id-only (`NOT_KNOWN`) with its form; a
+    source with a name must be a run of the recorded workflow."""
+    source_form: Literal['GRAPH', 'DURABLE_FUNCTION'] = 'GRAPH' if isinstance(source, GraphRunRef) else 'DURABLE_FUNCTION'
     match facts.runs_of:
         case WorkflowRunsOf(workflow_name=name, version=version, form=form) if (
             source._workflow_name in (None, '')
@@ -813,6 +854,12 @@ def _rerun_workflow_ref_maker(source: AnyWorkflowRunRef, facts: HeldCallFacts) -
         ):
             definition = source._definition
             return lambda made: _workflow_ref_made(made, name, version, form, definition)
+        case WorkflowByIdRunsOf(form=form) if source._workflow_name is None and source_form == form:
+            return lambda made: (
+                GraphRunRef.of_id(WorkflowRunId._from_uuid(made))
+                if form == 'GRAPH'
+                else DurableRunRef.of_id(WorkflowRunId._from_uuid(made))
+            )
         case _:
             raise HorsiesDefect(
                 'rerun',

@@ -199,6 +199,17 @@ fn set_definition(answer: &Bound<'_, PyDict>, definition: &RunDefinition) -> PyR
             )?;
         }
         RunDefinition::SignalTarget => answer.set_item("kind", "SIGNAL_TARGET")?,
+        RunDefinition::TaskById => answer.set_item("kind", "TASK_BY_ID")?,
+        RunDefinition::WorkflowById { form } => {
+            answer.set_item("kind", "WORKFLOW_BY_ID")?;
+            answer.set_item(
+                "form",
+                match form {
+                    WorkflowForm::Graph => "GRAPH",
+                    WorkflowForm::DurableFunction => "DURABLE_FUNCTION",
+                },
+            )?;
+        }
     }
     Ok(())
 }

@@ -114,9 +114,22 @@ DeferredWorkflowFacts = TypedDict(
     },
 )
 DeferredSignalFacts = TypedDict('DeferredSignalFacts', {'verb': DeferredVerbName, 'kind': Literal['SIGNAL_TARGET']})
+DeferredTaskByIdFacts = TypedDict('DeferredTaskByIdFacts', {'verb': DeferredVerbName, 'kind': Literal['TASK_BY_ID']})
+DeferredWorkflowByIdFacts = TypedDict(
+    'DeferredWorkflowByIdFacts',
+    {'verb': DeferredVerbName, 'kind': Literal['WORKFLOW_BY_ID'], 'form': Literal['GRAPH', 'DURABLE_FUNCTION']},
+)
 
 
-def parse_deferred_call(text: str) -> DeferredTaskFacts | DeferredWorkflowFacts | DeferredSignalFacts: ...
+def parse_deferred_call(
+    text: str,
+) -> (
+    DeferredTaskFacts
+    | DeferredWorkflowFacts
+    | DeferredSignalFacts
+    | DeferredTaskByIdFacts
+    | DeferredWorkflowByIdFacts
+): ...
 def lost_call_subtag(text: str) -> str: ...
 LostTaskRuns = TypedDict('LostTaskRuns', {'kind': Literal['TASK'], 'runs': list[uuid.UUID], 'task_name': str})
 LostWorkflowRuns = TypedDict(
