@@ -15,12 +15,12 @@ use horsies_core::check::{
     BodyKind, BuiltBlueprint, CheckSubject, ClientCheckCode, ClientCheckCodeRefused,
     ClientCheckProblem, DeclaredBackoff, DeclaredCancelGrace, DeclaredClusterCap,
     DeclaredClusterSettings, DeclaredCodeSchedule, DeclaredDefinitions, DeclaredHookDeadline,
-    DeclaredHookTarget, DeclaredMaxDelayMicros, DeclaredQueue, DeclaredQueueCap, DeclaredRetention,
-    DeclaredRetentionClass, DeclaredRunDeadline, DeclaredRunLimit, DeclaredScheduleTarget,
-    DeclaredSignal, DeclaredStripes, DeclaredTargetRetention, DeclaredTask, DeclaredTaskPlacement,
-    DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion,
-    DurableBodyScan, RecordLiteralField, RecordMemberShape, RecordUnionDeclaration,
-    RetryCodeDeclaration,
+    DeclaredHookTarget, DeclaredMaxDelayMicros, DeclaredOnStopRequest, DeclaredQueue,
+    DeclaredQueueCap, DeclaredRetention, DeclaredRetentionClass, DeclaredRunDeadline,
+    DeclaredRunLimit, DeclaredScheduleTarget, DeclaredSignal, DeclaredStripes,
+    DeclaredTargetRetention, DeclaredTask, DeclaredTaskPlacement, DeclaredTaskRetry,
+    DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion, DurableBodyScan,
+    RecordLiteralField, RecordMemberShape, RecordUnionDeclaration, RetryCodeDeclaration,
 };
 use horsies_core::definitions::{
     ExecutionMode, RetentionFamily, RunLimitBinding, RunLimitScope, RunLimitWhenFull, WaitTarget,
@@ -100,7 +100,7 @@ pub struct ParsedDefinitionsBundle {
 pub struct DeclaredDefinitionsDto {
     pub queues: Vec<QueueDto>,
     pub retention_classes: Vec<RetentionClassDto>,
-    pub default_retention: RetentionDto,
+    pub default_retention: Option<RetentionDto>,
     pub error_codes: Vec<String>,
     pub run_limits: Vec<RunLimitDto>,
     pub tasks: Vec<TaskDto>,
@@ -166,17 +166,19 @@ pub struct RunLimitBindingDto {
     pub scope: String,
 }
 
-/// Where a task runs. `cancel_grace_micros`: `null` when the task names none.
+/// Where a task runs. `null` / `NOT_SET` options are filled by the core check.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", deny_unknown_fields)]
 pub enum TaskPlacementDto {
     #[serde(rename = "QUEUED")]
     Queued {
-        queue_name: String,
+        queue_name: Option<String>,
         execution_mode: String,
         run_limit: Option<RunLimitBindingDto>,
         cancel_grace_micros: Option<WideNumber>,
-        retention: RetentionDto,
+        #[serde(default)]
+        on_stop_request: Option<String>,
+        retention: Option<RetentionDto>,
     },
     #[serde(rename = "DATABASE_STEP")]
     DatabaseStep,
@@ -208,6 +210,8 @@ pub enum BackoffDto {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", deny_unknown_fields)]
 pub enum TaskRetryDto {
+    #[serde(rename = "NOT_SET")]
+    NotSet,
     #[serde(rename = "NO_RETRY")]
     NoRetry,
     #[serde(rename = "RETRY_ON")]
@@ -265,11 +269,11 @@ pub enum VersionBodyDto {
 pub struct WorkflowVersionDto {
     pub workflow_name: String,
     pub version: WideNumber,
-    pub wake_up_queue: String,
-    pub wake_up_priority: WideNumber,
+    pub wake_up_queue: Option<String>,
+    pub wake_up_priority: Option<WideNumber>,
     pub execution_mode: String,
     pub run_limit: Option<RunLimitBindingDto>,
-    pub retention: RetentionDto,
+    pub retention: Option<RetentionDto>,
     pub run_deadline_us: Option<WideNumber>,
     pub body: VersionBodyDto,
     pub run_hooks: Vec<HookTargetDto>,
@@ -493,7 +497,7 @@ fn convert_definitions(dto: DeclaredDefinitionsDto) -> Result<DeclaredDefinition
     Ok(DeclaredDefinitions {
         queues: dto.queues.into_iter().map(convert_queue).collect(),
         retention_classes,
-        default_retention: convert_retention(dto.default_retention),
+        default_retention: dto.default_retention.map(convert_retention),
         error_codes: dto.error_codes,
         run_limits,
         tasks,
@@ -598,6 +602,15 @@ fn parse_execution_mode(text: &str) -> Result<ExecutionMode, String> {
     }
 }
 
+fn parse_on_stop_request(text: Option<&str>) -> Result<DeclaredOnStopRequest, String> {
+    match text {
+        None | Some("NOT_SET") => Ok(DeclaredOnStopRequest::NotSet),
+        Some("KILL_AFTER_GRACE") => Ok(DeclaredOnStopRequest::KillAfterGrace),
+        Some("LEAVE_TO_BODY") => Ok(DeclaredOnStopRequest::LeaveToBody),
+        Some(other) => Err(format!("unknown on_stop_request {other:?}")),
+    }
+}
+
 fn convert_task(dto: TaskDto) -> Result<DeclaredTask, String> {
     let placement = match dto.placement {
         TaskPlacementDto::Queued {
@@ -605,6 +618,7 @@ fn convert_task(dto: TaskDto) -> Result<DeclaredTask, String> {
             execution_mode,
             run_limit,
             cancel_grace_micros,
+            on_stop_request,
             retention,
         } => DeclaredTaskPlacement::Queued {
             queue_name,
@@ -614,7 +628,8 @@ fn convert_task(dto: TaskDto) -> Result<DeclaredTask, String> {
                 Some(micros) => DeclaredCancelGrace::Microseconds(micros.declared()),
                 None => DeclaredCancelGrace::NotSet,
             },
-            retention: convert_retention(retention),
+            on_stop_request: parse_on_stop_request(on_stop_request.as_deref())?,
+            retention: retention.map(convert_retention),
         },
         TaskPlacementDto::DatabaseStep => DeclaredTaskPlacement::DatabaseStep,
     };
@@ -646,6 +661,7 @@ pub(crate) fn stored_step_options(
 
 fn convert_task_retry(dto: TaskRetryDto) -> Result<DeclaredTaskRetry, String> {
     let (codes, max_attempts, jitter_percent, backoff) = match dto {
+        TaskRetryDto::NotSet => return Ok(DeclaredTaskRetry::NotSet),
         TaskRetryDto::NoRetry => return Ok(DeclaredTaskRetry::NoRetry),
         TaskRetryDto::RetryOn {
             codes,
@@ -741,10 +757,10 @@ fn convert_workflow_version(dto: WorkflowVersionDto) -> Result<DeclaredWorkflowV
         workflow_name: dto.workflow_name,
         version: dto.version.declared(),
         wake_up_queue: dto.wake_up_queue,
-        wake_up_priority: dto.wake_up_priority.declared(),
+        wake_up_priority: dto.wake_up_priority.map(WideNumber::declared),
         execution_mode: parse_execution_mode(&dto.execution_mode)?,
         run_limit: convert_run_limit_binding(dto.run_limit)?,
-        retention: convert_retention(dto.retention),
+        retention: dto.retention.map(convert_retention),
         run_deadline,
         body,
         run_hooks: dto.run_hooks.into_iter().map(convert_hook_target).collect(),

@@ -120,11 +120,67 @@ describe("native addon exports and pure helpers", () => {
 });
 
 describe("CLI horsies/src/tools/bin.ts subprocess execution", () => {
-  it("prints usage and exits 0 on --help", () => {
-    const res = runCli(["--help"]);
+  it("prints usage and exits 0 on --help and -h, and exits 64 on no command, without loading the native addon", () => {
+    const tmpDir = mkdtempSync(path.join(os.tmpdir(), "horsies-no-addon-"));
 
-    assert.equal(res.status, 0);
-    assert.match(res.stderr, /Usage:/);
+    try {
+      const hook = path.join(tmpDir, typeof Bun !== "undefined" ? "forbid-addon.ts" : "forbid-addon.cjs");
+
+      writeFileSync(
+        hook,
+        typeof Bun !== "undefined"
+          ? [
+              "Bun.plugin({",
+              "  name: 'forbid-native-addon',",
+              "  setup(build) {",
+              "    build.onResolve({ filter: /(load\\.ts$|child_host\\.ts$|check-exit\\.ts$|\\.node$|@horsies\\/native-)/ }, (args) => {",
+              "      throw new Error('native addon load forbidden: ' + args.path);",
+              "    });",
+              "  },",
+              "});",
+              "",
+            ].join("\n")
+          : [
+              "const Module = require('node:module');",
+              "const origLoad = Module._load;",
+              "Module._load = function (request, parent, isMain) {",
+              "  const text = String(request);",
+              "  if (text.endsWith('.node') || text.includes('@horsies/native-')) {",
+              "    throw new Error('native addon load forbidden: ' + text);",
+              "  }",
+              "  return origLoad.apply(this, arguments);",
+              "};",
+              "process.dlopen = function (mod, filename) {",
+              "  throw new Error('native addon load forbidden: ' + String(filename));",
+              "};",
+              "",
+            ].join("\n"),
+        "utf8",
+      );
+
+      const preloadFlag = typeof Bun !== "undefined" ? "--preload" : "--require";
+
+      for (const [args, expected] of [
+        [["--help"], 0],
+        [["-h"], 0],
+        [["check", "--help"], 0],
+        [["worker", "--help"], 0],
+        [[], 64],
+        [["--help", "extra"], 64],
+      ] as const) {
+        const res = spawnSync(process.execPath, [preloadFlag, hook, BIN_PATH, ...args], {
+          cwd: TS_ROOT,
+          encoding: "utf8",
+          timeout: 15_000,
+        });
+
+        assert.equal(res.status, expected, `${args.join(" ")}: ${res.stderr}`);
+        assert.match(res.stderr, /Usage:/);
+        assert.doesNotMatch(res.stderr, /native addon load forbidden/);
+      }
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 
   it("exits 64 (USAGE_INVALID, EX_USAGE of sysexits.h) when the module path is missing", () => {
@@ -191,7 +247,7 @@ describe("CLI horsies/src/tools/bin.ts subprocess execution", () => {
       const okRes = runCli(["check", validMod]);
 
       assert.equal(okRes.status, 0, okRes.stderr);
-      assert.match(okRes.stdout, /horsies check passed/);
+      assert.match(okRes.stdout, /check passed: 1 definitions, 0 builders/);
 
       const invalidRes = runCli(["check", invalidMod]);
 

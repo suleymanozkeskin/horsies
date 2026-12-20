@@ -297,6 +297,14 @@ function exponentialBaseOf(retry: RetryInternal<AnyErrorDefinition>): Duration {
 
 /** The retry policy of a task as declared: its codes (typed built-in or declared), its attempts, its jitter and its
  * waits as given. The check refuses each number outside its bound. */
+function serializeDeclaredRetry(retry: RetryInternal<AnyErrorDefinition> | undefined, isSet: boolean): unknown {
+  if (!isSet) {
+    return { kind: "NOT_SET" };
+  }
+
+  return serializeRetry(retry);
+}
+
 function serializeRetry(retry: RetryInternal<AnyErrorDefinition> | undefined): unknown {
   if (retry === undefined || retry._kind === "NONE") {
     return { kind: "NO_RETRY" };
@@ -573,20 +581,26 @@ export function serializeDefinitions(
         errorCodes.add(code);
       }
 
-      const cancelGraceMicros = cancelGraceOf(def._execution);
+      const cancelGraceMicros = def._execution._graceIsSet ? cancelGraceOf(def._execution) : null;
+
+      const onStopRequest =
+        def._execution._onStopRequestIsSet && def._execution._onStopRequest !== undefined
+          ? def._execution._onStopRequest
+          : "NOT_SET";
 
       tasksDto.push({
         name: def.name,
         placement: {
           kind: "QUEUED",
-          queue_name: def._execution._queue.name,
+          queue_name: def._execution._queueIsSet ? def._execution._queue.name : null,
           execution_mode: def._execution._mode,
           run_limit: serializeRunLimitBinding(def._runLimit),
           cancel_grace_micros: cancelGraceMicros,
-          retention: serializeRetention(def._retention ?? defs._defaultRetention),
+          on_stop_request: onStopRequest,
+          retention: def._retention !== undefined ? serializeRetention(def._retention) : null,
         },
         timeout_micros: declaredMicros(def._timeout, "timeout"),
-        retry: serializeRetry(def._retry),
+        retry: serializeDeclaredRetry(def._retry, def._retryIsSet === true),
         declared_error_codes: declaredErrors,
         published_value_names: def._published.map((p) => p.name),
       });
@@ -616,7 +630,7 @@ export function serializeDefinitions(
       name: def.name,
       placement: { kind: "DATABASE_STEP" },
       timeout_micros: declaredMicros(def._timeout, "timeout"),
-      retry: serializeRetry(def._retry),
+      retry: serializeDeclaredRetry(def._retry, def._retryIsSet === true),
       declared_error_codes: declaredErrors,
       published_value_names: [],
     });
@@ -771,11 +785,11 @@ export function serializeDefinitions(
       workflowVersionsDto.push({
         workflow_name: durDef.name,
         version: durDef.version,
-        wake_up_queue: durDef._execution._queue.name,
-        wake_up_priority: durDef._execution._queue._priority,
+        wake_up_queue: durDef._execution._queueIsSet ? durDef._execution._queue.name : null,
+        wake_up_priority: durDef._execution._queueIsSet ? durDef._execution._queue._priority : null,
         execution_mode: durDef._execution._mode,
         run_limit: serializeRunLimitBinding(durDef._runLimit),
-        retention: serializeRetention(durDef._retention ?? defs._defaultRetention),
+        retention: durDef._retention !== undefined ? serializeRetention(durDef._retention) : null,
         run_deadline_us: durDef._deadline !== null ? declaredMicros(durDef._deadline, "deadline") : null,
         body: {
           kind: "DURABLE_FUNCTION",
@@ -916,11 +930,11 @@ export function serializeDefinitions(
       workflowVersionsDto.push({
         workflow_name: graphDef.name,
         version: graphDef.version,
-        wake_up_queue: graphDef._execution._queue.name,
-        wake_up_priority: graphDef._execution._queue._priority,
+        wake_up_queue: graphDef._execution._queueIsSet ? graphDef._execution._queue.name : null,
+        wake_up_priority: graphDef._execution._queueIsSet ? graphDef._execution._queue._priority : null,
         execution_mode: graphDef._execution._mode,
         run_limit: serializeRunLimitBinding(graphDef._runLimit),
-        retention: serializeRetention(graphDef._retention ?? defs._defaultRetention),
+        retention: graphDef._retention !== undefined ? serializeRetention(graphDef._retention) : null,
         run_deadline_us: graphDef._deadline !== null ? declaredMicros(graphDef._deadline, "deadline") : null,
         body: { kind: "GRAPH" },
         run_hooks: graphDef._endHooks.map(serializeHookTarget),
@@ -1009,7 +1023,7 @@ export function serializeDefinitions(
     definitions: {
       queues: queuesDto,
       retention_classes: [...retentionMap.values()],
-      default_retention: serializeRetention(defs._defaultRetention),
+      default_retention: defs._defaultRetentionIsSet ? serializeRetention(defs._defaultRetention) : null,
       error_codes: [...errorCodes],
       run_limits: [...runLimitMap.values()],
       tasks: tasksDto,
