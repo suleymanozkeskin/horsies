@@ -32,9 +32,10 @@ use crate::operations::wire::families::sends::requests::{
     StartWorkflowRequest, TaskItem, TaskTarget, WorkflowItem, WorkflowTarget,
 };
 use crate::operations::wire::families::sends::resolve::{
-    build_site, holding_class_of_workflow_calls, id_source, mint_failure, retention_class_id,
-    retention_class_ids, send_config, start_config, task_rerun_source, task_send_defaults,
-    workflow_definition, workflow_location, IdSource, TaskSendDefaults,
+    build_site, holding_class_of_workflow_calls, id_source, mint_failure, require_batch_retentions,
+    require_retention, retention_class_id, retention_class_ids, send_config, start_config,
+    task_rerun_source, task_send_defaults, workflow_definition, workflow_location, IdSource,
+    TaskSendDefaults,
 };
 use crate::operations::wire::families::sends::values::TraceWire;
 use crate::operations::wire::operation::{BuildContext, BuildFailure};
@@ -175,14 +176,6 @@ pub(crate) async fn task_send(
 ) -> Result<SendTask, BuildFailure> {
     let call = CallName::Send;
     let ids = id_source(context, call).await?;
-    let class = retention_class_id(
-        context.connected,
-        call,
-        RetentionFamily::Task,
-        request.item.retention,
-    )
-    .await?;
-    let run = item_id(ids, request.item.run.map(|run| run.uuid()), call)?;
     let queues: Vec<&str> = request
         .item
         .queue
@@ -191,6 +184,10 @@ pub(crate) async fn task_send(
         .collect();
     let defaults =
         task_send_defaults(context.connected, call, request.task.name.as_str(), &queues).await?;
+    let retention = require_retention(call, request.item.retention, "args.item.retention")?;
+    let class =
+        retention_class_id(context.connected, call, RetentionFamily::Task, retention).await?;
+    let run = item_id(ids, request.item.run.map(|run| run.uuid()), call)?;
     let item = task_send_item(
         &request.task,
         request.trace.as_ref(),
@@ -212,9 +209,6 @@ pub(crate) async fn task_send_batch(
 ) -> Result<SendTaskBatch, BuildFailure> {
     let call = CallName::SendBatch;
     let ids = id_source(context, call).await?;
-    let retentions: Vec<_> = request.items.0.iter().map(|item| item.retention).collect();
-    let classes =
-        retention_class_ids(context.connected, call, RetentionFamily::Task, &retentions).await?;
     let queues: Vec<&str> = request
         .items
         .0
@@ -223,6 +217,9 @@ pub(crate) async fn task_send_batch(
         .collect();
     let defaults =
         task_send_defaults(context.connected, call, request.task.name.as_str(), &queues).await?;
+    let retentions = require_batch_retentions(call, request.items.0.iter().map(|i| i.retention))?;
+    let classes =
+        retention_class_ids(context.connected, call, RetentionFamily::Task, &retentions).await?;
     let mut items = Vec::with_capacity(classes.len());
     for (item, class) in request.items.0.into_iter().zip(classes) {
         let run = item_id(ids, item.run.map(|run| run.uuid()), call)?;

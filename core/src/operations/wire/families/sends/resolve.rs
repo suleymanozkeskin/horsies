@@ -41,11 +41,12 @@ use crate::core::history::rerun::TaskRerunError;
 use crate::db::{ParameterType, TypedStatement};
 use crate::operations::wire::families::sends::values::RetentionWire;
 use crate::operations::wire::operation::BuildContext;
+use crate::operations::wire::read::ShapeCause;
 use crate::operations::{CallName, CallSite, LostReplyRepair, StatementAccess};
 use crate::refusal::convert::database::defect;
 use crate::refusal::{
     ContractDefect, CoreComponent, DefectCause, DefectSubject, Failure, HorsiesDefect, RefusalKind,
-    RefusalOf, StoredWhat, WorkflowRunId,
+    RefusalOf, StoredWhat, WirePath, WorkflowRunId,
 };
 use crate::worker::retry::stored_max_retries;
 use crate::workflow_engine::start::PrepareWorkflowStartConfig;
@@ -179,14 +180,50 @@ impl TaskSendDefaults {
     }
 }
 
+/// The defect of a queued task send that carries no retention.
+pub(crate) fn missing_retention(call: CallName, path: &str) -> Failure {
+    Failure::Defect(HorsiesDefect {
+        subject: DefectSubject::Call(call),
+        cause: DefectCause::CallShapeRefused {
+            path: WirePath::new(&format!("{path} ({})", ShapeCause::MemberMissing.words())),
+        },
+    })
+}
+
+/// Requires a retention on a single queued task send.
+pub(crate) fn require_retention(
+    call: CallName,
+    retention: Option<RetentionWire>,
+    path: &str,
+) -> Result<RetentionWire, Failure> {
+    retention.ok_or_else(|| missing_retention(call, path))
+}
+
+/// Requires a retention on every item of a queued task send batch.
+pub(crate) fn require_batch_retentions(
+    call: CallName,
+    retentions: impl IntoIterator<Item = Option<RetentionWire>>,
+) -> Result<Vec<RetentionWire>, Failure> {
+    let mut out = Vec::new();
+    for (idx, retention) in retentions.into_iter().enumerate() {
+        out.push(require_retention(
+            call,
+            retention,
+            &format!("args.items[{idx}].retention"),
+        )?);
+    }
+    Ok(out)
+}
+
 /// The defaults of a send of the task `task_name`, with the queues `queues`
 /// that its items name.
 ///
 /// Errors: `DeployError(TASK_NOT_REGISTERED)` for a task that is not
-/// registered or has no queue; `DeployError(QUEUE_NOT_REGISTERED)` for a queue
-/// that is not registered, as the apply of the send answers; the failure of
-/// the reads. A stored retry policy that does not read is a defect: the
-/// registration refuses it.
+/// registered; `DeployError(TASK_NOT_QUEUED)` for a task that is registered
+/// without a queue (such as a database step task);
+/// `DeployError(QUEUE_NOT_REGISTERED)` for a queue that is not registered, as
+/// the apply of the send answers; the failure of the reads. A stored retry
+/// policy that does not read is a defect: the registration refuses it.
 pub(crate) async fn task_send_defaults(
     on: &Connected,
     call: CallName,
@@ -205,16 +242,20 @@ pub(crate) async fn task_send_defaults(
     let rows = query_on(&mut connection, on.statement_log(), &bound, deadline)
         .await
         .map_err(|error| error.failure(&site))?;
-    let not_queued = || {
+    let row = first_row(rows).ok_or_else(|| {
         Failure::refused(
             RefusalKind::Deploy(DeployCode::TaskNotRegistered),
-            &format!("task {task_name} is not registered as a queued task"),
+            &format!("task {task_name} is not registered"),
         )
-    };
-    let row = first_row(rows).ok_or_else(not_queued)?;
+    })?;
     let queue_priority: Option<i16> =
         column(&row, &TASK_DEFAULTS, "queue_priority").map_err(|error| error.failure(&site))?;
-    let task_queue_priority = queue_priority.ok_or_else(not_queued)?;
+    let task_queue_priority = queue_priority.ok_or_else(|| {
+        Failure::refused(
+            RefusalKind::Deploy(DeployCode::TaskNotQueued),
+            &format!("task {task_name} is not a queued task"),
+        )
+    })?;
     let options: Vec<u8> =
         column(&row, &TASK_DEFAULTS, "task_options").map_err(|error| error.failure(&site))?;
     let max_attempts = max_attempts_of_options(&options)?;

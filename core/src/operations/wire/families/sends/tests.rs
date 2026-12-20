@@ -535,7 +535,7 @@ async fn a_typed_build_failure_of_a_missing_task_names_its_subject_target() {
             input: UserJson(b"{}".to_vec()),
             priority: Some(Int(50)),
             queue: None,
-            retention: RetentionWire::Days(SmallInt(14)),
+            retention: Some(RetentionWire::Days(SmallInt(14))),
             due: DueWire(TaskSendDue::Immediate),
             deadline: None,
             key: None,
@@ -714,5 +714,37 @@ async fn a_send_and_a_rerun_name_their_task_and_their_run_when_the_database_does
     assert_eq!(
         rerun,
         json!({"kind": "run", "run": {"kind": "task", "id": source}})
+    );
+}
+
+#[tokio::test]
+async fn a_send_of_a_database_step_task_is_refused_task_not_queued_before_retention_lookup() {
+    let fixture = TaskSendFixture::new().await;
+    let client = client_on(fixture.pool.url());
+    let input = b"{}";
+    let mut item_unreg = task_item(whole(input));
+    // TaskSendFixture registers 14d, 30d and forever — not 7d.
+    item_unreg["retention"] = json!({ "kind": "days", "days": 7 });
+    let single = json!({ "task": task("db_step_task"), "item": item_unreg });
+    assert_eq!(
+        refused(call(&client, "send_task", single, input).await)["code"],
+        "TASK_NOT_QUEUED"
+    );
+    let batch = json!({ "task": task("db_step_task"), "items": [item_unreg] });
+    assert_eq!(
+        refused(call(&client, "send_task_batch", batch, input).await)["code"],
+        "TASK_NOT_QUEUED"
+    );
+    let mut item_unset = task_item(whole(input));
+    item_unset["retention"] = Value::Null;
+    let single_unset = json!({ "task": task("db_step_task"), "item": item_unset });
+    assert_eq!(
+        refused(call(&client, "send_task", single_unset, input).await)["code"],
+        "TASK_NOT_QUEUED"
+    );
+    let batch_unset = json!({ "task": task("db_step_task"), "items": [item_unset] });
+    assert_eq!(
+        refused(call(&client, "send_task_batch", batch_unset, input).await)["code"],
+        "TASK_NOT_QUEUED"
     );
 }

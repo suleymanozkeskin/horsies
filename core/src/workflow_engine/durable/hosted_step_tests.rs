@@ -707,7 +707,9 @@ fn caller_send_request(
                 input: UserJson::new(input.to_owned()).expect("valid json"),
                 priority: Some(Int::new(50).expect("valid priority")),
                 queue: None,
-                retention: RetentionWire::Days(SmallInt::new(retention_days).expect("valid days")),
+                retention: Some(RetentionWire::Days(
+                    SmallInt::new(retention_days).expect("valid days"),
+                )),
                 due: DueWire(crate::core::history::enqueue::TaskSendDue::Immediate),
                 deadline: None,
                 key: None,

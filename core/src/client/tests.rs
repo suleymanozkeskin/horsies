@@ -369,7 +369,7 @@ fn echo_send(priority: i64) -> crate::operations::wire::families::sends::request
             input: UserJson(b"{}".to_vec()),
             priority: Some(Int(priority)),
             queue: None,
-            retention: RetentionWire::Days(SmallInt(14)),
+            retention: Some(RetentionWire::Days(SmallInt(14))),
             due: DueWire(TaskSendDue::Immediate),
             deadline: None,
             key: None,
