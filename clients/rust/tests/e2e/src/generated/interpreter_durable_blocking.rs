@@ -455,7 +455,7 @@ pub fn interpret_durable_blocking(
     ops: &PaletteOps,
     ctx: blocking::WorkflowContext,
     input: RunIn,
-) -> Result<PaletteNodeValue, RunStop<GenError>> {
+) -> Result<PaletteNodeValue, Box<RunStop<GenError>>> {
     let run = crate::generated::case_model::parse_run(&input.text)
         .unwrap_or_else(|cause| panic!("durable input is not a run: {cause}"));
     let Run::Durable {
@@ -474,7 +474,7 @@ pub fn interpret_durable_blocking(
     for (index, stmt) in body.iter().enumerate() {
         match execute_blocking(ops, &ctx, &mut state, index, stmt, &path) {
             Flow::Continue => {}
-            Flow::Stop(stop) => return Err(stop),
+            Flow::Stop(stop) => return Err(Box::new(stop)),
         }
     }
     match ending {
@@ -482,11 +482,11 @@ pub fn interpret_durable_blocking(
             path: path.clone(),
             entries: trail_of(&state.entries),
         }),
-        Ending::ReturnErr { code } => Err(RunStop::Failed(GenError::new(
+        Ending::ReturnErr { code } => Err(Box::new(RunStop::Failed(GenError::new(
             code,
             path.clone(),
             trail_of(&state.entries),
-        ))),
+        )))),
         Ending::BodyRaises {} => {
             panic!("{path}: the body raises after its last statement")
         }
@@ -505,7 +505,7 @@ pub fn interpret_durable_blocking(
                 text: canonical_run(&next_run),
             };
             match (ops.blocking_new_segment)(&ctx, version, next_input) {
-                Ok(segment) => Err(RunStop::NewSegment(segment)),
+                Ok(segment) => Err(Box::new(RunStop::NewSegment(segment))),
                 Err(refused) => panic!("{path}: new_segment refused: {refused:?}"),
             }
         }

@@ -601,7 +601,7 @@ macro_rules! define_durable {
                 ctx: blocking::WorkflowContext,
                 input: RunIn,
             ) -> Result<PaletteNodeValue, RunStop<GenError>> {
-                crate::generated::interpreter::interpret_durable_blocking(&OPS, ctx, input)
+                crate::generated::interpreter::interpret_durable_blocking(&OPS, ctx, input).map_err(|stop| *stop)
             }
         }
     };
