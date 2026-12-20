@@ -393,6 +393,7 @@ describe("definition constructors and SchedulePattern.fireTimes", () => {
 
     assert.equal(invertedRange.kind, "ERR");
     assert.equal(invertedRange.error.kind, "INVALID_CALL");
+    assert.equal(invertedRange.error.code, "WINDOW_ENDS_BEFORE_START");
 
     const zeroLimit = SchedulePattern.hourly({ minute: 0 }).fireTimes({
       timezone: "UTC",

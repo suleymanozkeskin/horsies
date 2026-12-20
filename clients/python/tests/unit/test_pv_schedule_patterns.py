@@ -33,6 +33,12 @@ def _refused(pattern: horsies.SchedulePattern) -> str:
     return result.error.detail
 
 
+def test_a_window_that_ends_before_it_starts_is_refused_with_its_own_code_and_not_a_duration_code() -> None:
+    result = horsies.SchedulePattern.daily(hour=1, minute=0).fire_times(UTC, END, START, 8)
+    assert isinstance(result, horsies.Err) and isinstance(result.error, horsies.InvalidCall), result
+    assert result.error.code is horsies.InvalidCallCode.WINDOW_ENDS_BEFORE_START, result.error
+
+
 # --- cron -----------------------------------------------------------------------------------------------------------
 
 

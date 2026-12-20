@@ -110,6 +110,20 @@ async def test_a_send_with_an_argument_out_of_its_range_is_refused_with_the_code
 
 @pytest.mark.integration
 @pytest.mark.asyncio
+async def test_a_send_batch_of_no_item_is_refused_as_batch_empty_and_writes_nothing(db_url: str) -> None:
+    runtime = await _open(db_url)
+    async with runtime:
+        refused = await runtime.app.send_batch(_const, [])
+        written = await table_count(db_url, 'horsies_task_runs')
+    assert isinstance(refused, horsies.NotSent) and isinstance(refused.reason, horsies.InvalidCall), refused
+    assert refused.reason.code is horsies.InvalidCallCode.BATCH_EMPTY, refused
+    assert refused.reason.retry is horsies.RetryCondition.AFTER_CALL_CHANGE, refused
+    assert refused.reason.subject.call is horsies.CallName.SEND_BATCH, refused
+    assert written == 0
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ('key', 'keep', 'code', 'field_name'),
     [
