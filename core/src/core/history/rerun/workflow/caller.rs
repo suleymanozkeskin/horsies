@@ -33,7 +33,7 @@ use uuid::Uuid;
 
 use super::{
     eligible_source, prepare_rerun_start, read_rerun_source, rerun_root_of, source_plain_input,
-    validate_rerun, RerunKey, WorkflowRerunError, WorkflowRerunRequest,
+    validate_rerun, RerunKey, WorkflowRerunError, WorkflowRerunRefusal, WorkflowRerunRequest,
 };
 use crate::broker::core_rows::{checkout_batch, query_on, StatementLog};
 use crate::broker::error::BrokerError;
@@ -141,6 +141,52 @@ pub(crate) async fn prepare_workflow_rerun_in_caller(
         }
         (CallerDatabase::Horsies, RerunKey::Keyed(_)) | (CallerDatabase::App(_), _) => {}
     }
+    Ok((command, definition))
+}
+
+/// Reads the source and prepares the rerun command of a workflow rerun from
+/// the outbox at the relay: the source run is read on the horsies database
+/// when the relay applies the row. Reads only; writes nothing.
+pub(crate) async fn prepare_workflow_rerun_for_relay(
+    horsies_pool: &CorePool,
+    log: StatementLog,
+    codec: Option<&dyn ValueCodec>,
+    close_id: Uuid,
+    source_run_id: Uuid,
+    operator_reason: &str,
+    key: RerunKey,
+    trace: Option<crate::workflow_engine::start::WorkflowStartTrace>,
+) -> Result<(WorkflowRerunCommand, RunDefinition), WorkflowRerunError> {
+    use crate::broker::workflow_reads::{locate_workflow_run, WorkflowReadOutcome};
+    let located = locate_workflow_run(horsies_pool, log, source_run_id)
+        .await
+        .map_err(|error| WorkflowRerunError::Broker(error.into_broker()))?;
+    let location = match located {
+        WorkflowReadOutcome::Found(location) => location,
+        WorkflowReadOutcome::Absent(reason) => {
+            return Err(WorkflowRerunError::Refused(
+                WorkflowRerunRefusal::SourceAbsent(reason),
+            ))
+        }
+    };
+    let request = WorkflowRerunRequest {
+        command_id: close_id,
+        source: location,
+        operator_reason: operator_reason.to_owned(),
+        key,
+        trace,
+    };
+    validate_rerun(&request)?;
+    let source = read_rerun_source(horsies_pool, log, request.source).await?;
+    let source = eligible_source(source).map_err(WorkflowRerunError::Refused)?;
+    let plain_input = source_plain_input(horsies_pool, log, codec, &source).await?;
+    let start = prepare_rerun_start(&request, &source, &plain_input, codec)?;
+    let definition = source.definition();
+    let command = WorkflowRerunCommand {
+        source: source.location,
+        rerun_root_workflow_run_id: rerun_root_of(&source),
+        start,
+    };
     Ok((command, definition))
 }
 

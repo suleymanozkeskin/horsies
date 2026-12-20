@@ -348,6 +348,10 @@ __all__ = [
     'RerunWorkflowRunReqKeyKeep',
     'RerunWorkflowRunReqKey',
     'RerunWorkflowRunReqTrace',
+    'RerunWorkflowRunReqWorkflowFormGraph',
+    'RerunWorkflowRunReqWorkflowFormDurableFunction',
+    'RerunWorkflowRunReqWorkflowForm',
+    'RerunWorkflowRunReqWorkflow',
     'RerunWorkflowRunReq',
     'RerunWorkflowRunAnsAnswerStartedLimitUnlimited',
     'RerunWorkflowRunAnsAnswerStartedLimitHoldsPlace',
@@ -1080,6 +1084,10 @@ __all__ = [
     'RerunWorkflowRunInCallerReqCallKeyKeep',
     'RerunWorkflowRunInCallerReqCallKey',
     'RerunWorkflowRunInCallerReqCallTrace',
+    'RerunWorkflowRunInCallerReqCallWorkflowFormGraph',
+    'RerunWorkflowRunInCallerReqCallWorkflowFormDurableFunction',
+    'RerunWorkflowRunInCallerReqCallWorkflowForm',
+    'RerunWorkflowRunInCallerReqCallWorkflow',
     'RerunWorkflowRunInCallerReqCall',
     'RerunWorkflowRunInCallerReq',
     'RerunWorkflowRunInCallerAnsWrittenLimitUnlimited',
@@ -3332,6 +3340,7 @@ class RerunTaskRunReq:
     key: RerunTaskRunReqKey | None = None
     trace: RerunTaskRunReqTrace | None = None
     run: uuid.UUID | None = None
+    task: str | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -3878,12 +3887,33 @@ class RerunWorkflowRunReqTrace:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class RerunWorkflowRunReqWorkflowFormGraph:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RerunWorkflowRunReqWorkflowFormDurableFunction:
+    pass
+
+
+type RerunWorkflowRunReqWorkflowForm = RerunWorkflowRunReqWorkflowFormGraph | RerunWorkflowRunReqWorkflowFormDurableFunction
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RerunWorkflowRunReqWorkflow:
+    name: str
+    version: int
+    form: RerunWorkflowRunReqWorkflowForm
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class RerunWorkflowRunReq:
     source: uuid.UUID
     reason: str
     key: RerunWorkflowRunReqKey | None = None
     trace: RerunWorkflowRunReqTrace | None = None
     run: uuid.UUID | None = None
+    workflow: RerunWorkflowRunReqWorkflow | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -6115,6 +6145,7 @@ class RerunTaskRunInCallerReqCall:
     key: RerunTaskRunInCallerReqCallKey | None = None
     trace: RerunTaskRunInCallerReqCallTrace | None = None
     run: uuid.UUID | None = None
+    task: str | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -7650,12 +7681,33 @@ class RerunWorkflowRunInCallerReqCallTrace:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class RerunWorkflowRunInCallerReqCallWorkflowFormGraph:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RerunWorkflowRunInCallerReqCallWorkflowFormDurableFunction:
+    pass
+
+
+type RerunWorkflowRunInCallerReqCallWorkflowForm = RerunWorkflowRunInCallerReqCallWorkflowFormGraph | RerunWorkflowRunInCallerReqCallWorkflowFormDurableFunction
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RerunWorkflowRunInCallerReqCallWorkflow:
+    name: str
+    version: int
+    form: RerunWorkflowRunInCallerReqCallWorkflowForm
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class RerunWorkflowRunInCallerReqCall:
     source: uuid.UUID
     reason: str
     key: RerunWorkflowRunInCallerReqCallKey | None = None
     trace: RerunWorkflowRunInCallerReqCallTrace | None = None
     run: uuid.UUID | None = None
+    workflow: RerunWorkflowRunInCallerReqCallWorkflow | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -15147,6 +15199,8 @@ def _enc_RerunTaskRunReq(val: RerunTaskRunReq, enc: WireEncoder) -> dict[str, ob
         obj['trace'] = _enc_RerunTaskRunReqTrace(v, enc)
     if (v := val.run) is not None:
         obj['run'] = str(v)
+    if (v := val.task) is not None:
+        obj['task'] = v
     return obj
 
 
@@ -16281,6 +16335,38 @@ def _enc_RerunWorkflowRunReqTrace(val: RerunWorkflowRunReqTrace, enc: WireEncode
     return obj
 
 
+def _enc_RerunWorkflowRunReqWorkflowFormGraph(val: RerunWorkflowRunReqWorkflowFormGraph, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    return obj
+
+
+def _enc_RerunWorkflowRunReqWorkflowFormDurableFunction(val: RerunWorkflowRunReqWorkflowFormDurableFunction, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    return obj
+
+
+def _enc_RerunWorkflowRunReqWorkflowForm(val: RerunWorkflowRunReqWorkflowForm, enc: WireEncoder) -> dict[str, object]:
+    match val:
+        case RerunWorkflowRunReqWorkflowFormGraph():
+            obj = _enc_RerunWorkflowRunReqWorkflowFormGraph(val, enc)
+            obj['kind'] = 'graph'
+            return obj
+        case RerunWorkflowRunReqWorkflowFormDurableFunction():
+            obj = _enc_RerunWorkflowRunReqWorkflowFormDurableFunction(val, enc)
+            obj['kind'] = 'durable_function'
+            return obj
+        case _:
+            raise WireEncodeError(f'unexpected variant for RerunWorkflowRunReqWorkflowForm: {type(val).__name__}')
+
+
+def _enc_RerunWorkflowRunReqWorkflow(val: RerunWorkflowRunReqWorkflow, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    obj['name'] = val.name
+    obj['version'] = val.version
+    obj['form'] = _enc_RerunWorkflowRunReqWorkflowForm(val.form, enc)
+    return obj
+
+
 def _enc_RerunWorkflowRunReq(val: RerunWorkflowRunReq, enc: WireEncoder) -> dict[str, object]:
     obj: dict[str, object] = {}
     obj['source'] = str(val.source)
@@ -16291,6 +16377,8 @@ def _enc_RerunWorkflowRunReq(val: RerunWorkflowRunReq, enc: WireEncoder) -> dict
         obj['trace'] = _enc_RerunWorkflowRunReqTrace(v, enc)
     if (v := val.run) is not None:
         obj['run'] = str(v)
+    if (v := val.workflow) is not None:
+        obj['workflow'] = _enc_RerunWorkflowRunReqWorkflow(v, enc)
     return obj
 
 
@@ -20939,6 +21027,8 @@ def _enc_RerunTaskRunInCallerReqCall(val: RerunTaskRunInCallerReqCall, enc: Wire
         obj['trace'] = _enc_RerunTaskRunInCallerReqCallTrace(v, enc)
     if (v := val.run) is not None:
         obj['run'] = str(v)
+    if (v := val.task) is not None:
+        obj['task'] = v
     return obj
 
 
@@ -23874,6 +23964,38 @@ def _enc_RerunWorkflowRunInCallerReqCallTrace(val: RerunWorkflowRunInCallerReqCa
     return obj
 
 
+def _enc_RerunWorkflowRunInCallerReqCallWorkflowFormGraph(val: RerunWorkflowRunInCallerReqCallWorkflowFormGraph, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    return obj
+
+
+def _enc_RerunWorkflowRunInCallerReqCallWorkflowFormDurableFunction(val: RerunWorkflowRunInCallerReqCallWorkflowFormDurableFunction, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    return obj
+
+
+def _enc_RerunWorkflowRunInCallerReqCallWorkflowForm(val: RerunWorkflowRunInCallerReqCallWorkflowForm, enc: WireEncoder) -> dict[str, object]:
+    match val:
+        case RerunWorkflowRunInCallerReqCallWorkflowFormGraph():
+            obj = _enc_RerunWorkflowRunInCallerReqCallWorkflowFormGraph(val, enc)
+            obj['kind'] = 'graph'
+            return obj
+        case RerunWorkflowRunInCallerReqCallWorkflowFormDurableFunction():
+            obj = _enc_RerunWorkflowRunInCallerReqCallWorkflowFormDurableFunction(val, enc)
+            obj['kind'] = 'durable_function'
+            return obj
+        case _:
+            raise WireEncodeError(f'unexpected variant for RerunWorkflowRunInCallerReqCallWorkflowForm: {type(val).__name__}')
+
+
+def _enc_RerunWorkflowRunInCallerReqCallWorkflow(val: RerunWorkflowRunInCallerReqCallWorkflow, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    obj['name'] = val.name
+    obj['version'] = val.version
+    obj['form'] = _enc_RerunWorkflowRunInCallerReqCallWorkflowForm(val.form, enc)
+    return obj
+
+
 def _enc_RerunWorkflowRunInCallerReqCall(val: RerunWorkflowRunInCallerReqCall, enc: WireEncoder) -> dict[str, object]:
     obj: dict[str, object] = {}
     obj['source'] = str(val.source)
@@ -23884,6 +24006,8 @@ def _enc_RerunWorkflowRunInCallerReqCall(val: RerunWorkflowRunInCallerReqCall, e
         obj['trace'] = _enc_RerunWorkflowRunInCallerReqCallTrace(v, enc)
     if (v := val.run) is not None:
         obj['run'] = str(v)
+    if (v := val.workflow) is not None:
+        obj['workflow'] = _enc_RerunWorkflowRunInCallerReqCallWorkflow(v, enc)
     return obj
 
 

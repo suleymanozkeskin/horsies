@@ -87,6 +87,7 @@ use crate::workflow_engine::start_statement::{StartLineage, StartWorkflowError};
 pub(crate) use crate::broker::enqueue_task::ensure_route_priorities_for_items as pre_insert_route_priorities;
 
 mod app_outbox;
+pub(crate) mod call_names;
 mod held_signal_answers;
 mod held_signal_calls;
 mod held_workflow_calls;
@@ -110,8 +111,8 @@ pub(crate) use held_signal_answers::{
 };
 pub use held_signal_calls::HeldSignalCallError;
 pub(crate) use held_signal_calls::{
-    check_call_id_skew, declared_signal_of, encode_held_values, encode_signal_or_start_payload,
-    encode_signal_payload, HeldPayloadTooLarge, PayloadBound,
+    check_call_id_skew, declared_signal_of, encode_held_values, encode_outbox_signal_payload,
+    encode_signal_or_start_payload, encode_signal_payload, HeldPayloadTooLarge, PayloadBound,
 };
 pub(crate) use held_signal_calls::{
     decode_held_signal_payload, outbox_signal_in_tx, signal_in_caller_tx, HeldMatchKey,
@@ -191,6 +192,7 @@ const REFUSAL_TAG_WORKFLOW_RUN_ID_CONFLICT: u8 = 14;
 const REFUSAL_TAG_RUN_NOT_FOUND_MAY_STILL_COMMIT: u8 = 15;
 const REFUSAL_TAG_RUN_OF_ANOTHER_DEFINITION: u8 = 16;
 const REFUSAL_TAG_SIGNAL: u8 = 17;
+const REFUSAL_TAG_RERUN_SOURCE_IS_CHILD: u8 = 18;
 
 /// Maximum per-item outcome entries of a batch `answer_detail`: the largest
 /// batch. A batch answer of `BATCH_ITEM_MAXIMUM` items is
@@ -809,6 +811,9 @@ pub enum CallRefusedAtApply {
     },
     RerunSourceNotEnded {
         source_task_run_id: Uuid,
+    },
+    RerunSourceIsChild {
+        root_workflow_run_id: Uuid,
     },
     RunNotFound {
         target_id: Uuid,
@@ -2203,6 +2208,12 @@ pub(crate) fn encode_refused_answer(
             buf.push(REFUSAL_TAG_SIGNAL);
             held_signal_answers::write_signal_refusal(&mut buf, refusal);
         }
+        CallRefusedAtApply::RerunSourceIsChild {
+            root_workflow_run_id,
+        } => {
+            buf.push(REFUSAL_TAG_RERUN_SOURCE_IS_CHILD);
+            buf.extend_from_slice(root_workflow_run_id.as_bytes());
+        }
         CallRefusedAtApply::WorkflowKeyConflict {
             item_index,
             key_digest,
@@ -2405,6 +2416,9 @@ pub(crate) fn decode_command_answer(
                 },
                 REFUSAL_TAG_RERUN_SOURCE_NOT_ENDED => CallRefusedAtApply::RerunSourceNotEnded {
                     source_task_run_id: read_uuid_detail(&mut reader)?,
+                },
+                REFUSAL_TAG_RERUN_SOURCE_IS_CHILD => CallRefusedAtApply::RerunSourceIsChild {
+                    root_workflow_run_id: read_uuid_detail(&mut reader)?,
                 },
                 REFUSAL_TAG_RUN_NOT_FOUND => CallRefusedAtApply::RunNotFound {
                     target_id: read_uuid_detail(&mut reader)?,

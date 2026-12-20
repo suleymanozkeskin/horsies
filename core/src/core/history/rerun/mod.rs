@@ -30,7 +30,10 @@ pub use steps::{
     prepare_task_rerun_from_source, validate_operator_reason, PrepareTaskRerunOutcome,
     PreparedTaskRerun, RerunSourceSnapshot, TaskRerunError, TaskRerunRefusal, TaskRerunRequest,
 };
-pub(crate) use workflow::{prepare_workflow_rerun_in_caller, write_workflow_rerun_in_caller};
+pub(crate) use workflow::{
+    prepare_workflow_rerun_for_relay, prepare_workflow_rerun_in_caller,
+    write_workflow_rerun_in_caller,
+};
 pub use workflow::{
     rerun_workflow_run, validate_rerun, CallerRerunWriteError, CallerWorkflowRerunOutcome,
     RerunKey, WorkflowRerunAnswer, WorkflowRerunError, WorkflowRerunRefusal, WorkflowRerunRequest,

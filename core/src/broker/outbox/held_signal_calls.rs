@@ -354,7 +354,10 @@ fn write_bytes(buf: &mut Vec<u8>, bytes: &[u8]) -> Result<(), HeldPayloadTooLarg
     write_len_prefixed(buf, bytes).map_err(|_| payload_over(bytes.len()))
 }
 
-fn write_values(buf: &mut Vec<u8>, values: &HeldSignalValues) -> Result<(), HeldPayloadTooLarge> {
+pub(super) fn write_values(
+    buf: &mut Vec<u8>,
+    values: &HeldSignalValues,
+) -> Result<(), HeldPayloadTooLarge> {
     write_bytes(buf, values.signal_name.as_bytes())?;
     buf.extend_from_slice(values.dedup_digest.as_bytes());
     write_bytes(buf, &values.stored_payload)?;
@@ -409,6 +412,25 @@ pub(crate) fn encode_signal_payload(
     bounded_payload(buf)
 }
 
+/// The payload of a signal in the outbox of a separate app database (kind 2):
+/// version 2, the target run and the values, with the target class 0 and the
+/// target flag not yet located. The relay locates the target when it applies
+/// the row.
+pub(crate) fn encode_outbox_signal_payload(
+    target_run_id: Uuid,
+    expected_workflow_name: &str,
+    values: &HeldSignalValues,
+) -> Result<Vec<u8>, HeldPayloadTooLarge> {
+    let [_, kind_byte] = CallerCommandKind::Signal.to_db_code().to_be_bytes();
+    let mut buf = vec![super::call_names::OUTBOX_PAYLOAD_VERSION, kind_byte];
+    buf.extend_from_slice(target_run_id.as_bytes());
+    buf.extend_from_slice(&0_i16.to_be_bytes());
+    buf.push(TARGET_NOT_YET_LOCATED);
+    write_bytes(&mut buf, expected_workflow_name.as_bytes())?;
+    write_values(&mut buf, values)?;
+    bounded_payload(buf)
+}
+
 /// The payload of a held signal-or-start (kind 5).
 pub(crate) fn encode_signal_or_start_payload(
     start: &PreparedWorkflowStart,
@@ -429,9 +451,22 @@ pub(crate) fn decode_held_signal_payload(
     bytes: &[u8],
 ) -> Result<(HeldSignalCommand, HeldCallOrigin), OutboxError> {
     let header = payload_header(kind);
-    let body = bytes
-        .strip_prefix(header.as_slice())
-        .ok_or_else(|| malformed("held signal payload header does not match its kind"))?;
+    let version_two = {
+        let [_, kind_byte] = kind.command_kind().to_db_code().to_be_bytes();
+        match kind {
+            HeldSignalKind::Signal => [super::call_names::OUTBOX_PAYLOAD_VERSION, kind_byte],
+            HeldSignalKind::SignalOrStart => header,
+        }
+    };
+    let body = if let Some(body) = bytes.strip_prefix(header.as_slice()) {
+        body
+    } else if let Some(body) = bytes.strip_prefix(version_two.as_slice()) {
+        body
+    } else {
+        return Err(malformed(
+            "held signal payload header does not match its kind",
+        ));
+    };
     let mut reader = BinaryReader::new(body, TextFormKind::OutcomeUnknown);
     let origin = HeldCallOrigin::read(&mut reader)?;
     let command = match kind {
@@ -487,7 +522,7 @@ pub(crate) fn decode_held_signal_payload(
     Ok((command, origin))
 }
 
-fn read_values(reader: &mut BinaryReader<'_>) -> Result<HeldSignalValues, OutboxError> {
+pub(super) fn read_values(reader: &mut BinaryReader<'_>) -> Result<HeldSignalValues, OutboxError> {
     let signal_name = reader
         .read_string()
         .map_err(|_| malformed("invalid held signal name"))?;

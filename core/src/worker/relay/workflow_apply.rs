@@ -30,7 +30,7 @@ use crate::broker::error::BrokerError;
 use crate::broker::outbox::{
     decode_held_workflow_payload, decode_workflow_rerun_payload, encode_refused_answer,
     encode_workflow_applied_answer, encode_workflow_rerun_answer, CallRefusedAtApply,
-    HeldWorkflowKind,
+    HeldCallOrigin, HeldWorkflowKind,
 };
 use crate::db::{Transaction, WorkDeadline};
 use crate::operations::CallName;
@@ -61,6 +61,19 @@ pub(super) async fn apply_held_workflow_command(
     let Ok((command, origin)) = decode_held_workflow_payload(kind, payload) else {
         return refused(&CallRefusedAtApply::PayloadMalformed);
     };
+    apply_held_workflow_items(tx, log, kind, command.items(), origin, deadline).await
+}
+
+/// Applies prepared workflow start items of `kind` (the decoded held command,
+/// or the items that the relay resolved from an outbox row's names).
+pub(super) async fn apply_held_workflow_items(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    kind: HeldWorkflowKind,
+    items: &[crate::workflow_engine::start::PreparedWorkflowStart],
+    origin: HeldCallOrigin,
+    deadline: WorkDeadline,
+) -> Result<InnerTxApplyResult, RelayError> {
     log.log_script(&SAVEPOINT_RELAY_APPLY);
     tx.run_script(&SAVEPOINT_RELAY_APPLY, deadline)
         .await
@@ -68,7 +81,7 @@ pub(super) async fn apply_held_workflow_command(
     let applied = apply_start_items_with_lineage_on_tx(
         tx,
         log,
-        command.items(),
+        items,
         origin.start_lineage(),
         StartMode::Repeat,
         deadline,
@@ -112,6 +125,18 @@ pub(super) async fn apply_held_workflow_rerun(
     let Ok((command, origin)) = decode_workflow_rerun_payload(payload) else {
         return refused(&CallRefusedAtApply::PayloadMalformed);
     };
+    apply_workflow_rerun_command(tx, log, &command, origin, deadline).await
+}
+
+/// Applies one prepared workflow rerun command (the decoded held command, or
+/// the command that the relay resolved from an outbox row's names).
+pub(super) async fn apply_workflow_rerun_command(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    command: &crate::broker::outbox::WorkflowRerunCommand,
+    origin: HeldCallOrigin,
+    deadline: WorkDeadline,
+) -> Result<InnerTxApplyResult, RelayError> {
     let lineage = origin.rerun_start_lineage(
         command.source.workflow_run_id,
         command.rerun_root_workflow_run_id,
@@ -133,7 +158,7 @@ pub(super) async fn apply_held_workflow_rerun(
                     command.start.workflow_run_id
                 );
             };
-            let (answer_code, answer_detail) = encode_workflow_rerun_answer(&command, outcome);
+            let (answer_code, answer_detail) = encode_workflow_rerun_answer(command, outcome);
             Ok(InnerTxApplyResult::Applied {
                 answer_code,
                 answer_detail,

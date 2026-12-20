@@ -1269,9 +1269,15 @@ def build_rerun_in_caller_call(
                 reason=reason,
                 key=_encode_once(key, wo.RerunTaskRunInCallerReqCallKey, wo.RerunTaskRunInCallerReqCallKeyKeepWindow, wo.RerunTaskRunInCallerReqCallKeyKeepForever),
                 trace=trace_of(wo.RerunTaskRunInCallerReqCallTrace),
+                task=source.task_name or None,
             ),
         )
         return wo.encode_rerun_task_run_in_caller(req)
+    workflow_form = (
+        wo.RerunWorkflowRunInCallerReqCallWorkflowFormGraph()
+        if isinstance(source, GraphRunRef)
+        else wo.RerunWorkflowRunInCallerReqCallWorkflowFormDurableFunction()
+    )
     wf_req = wo.RerunWorkflowRunInCallerReq(
         database=_encode_db(database, wo.RerunWorkflowRunInCallerReqDatabaseHorsies, wo.RerunWorkflowRunInCallerReqDatabaseApp),
         call=wo.RerunWorkflowRunInCallerReqCall(
@@ -1279,6 +1285,11 @@ def build_rerun_in_caller_call(
             reason=reason,
             key=_encode_once(key, wo.RerunWorkflowRunInCallerReqCallKey, wo.RerunWorkflowRunInCallerReqCallKeyKeepWindow, wo.RerunWorkflowRunInCallerReqCallKeyKeepForever),
             trace=trace_of(wo.RerunWorkflowRunInCallerReqCallTrace),
+            workflow=wo.RerunWorkflowRunInCallerReqCallWorkflow(
+                name=source.workflow_name,
+                version=source.workflow_version,
+                form=workflow_form,
+            ),
         ),
     )
     return wo.encode_rerun_workflow_run_in_caller(wf_req)

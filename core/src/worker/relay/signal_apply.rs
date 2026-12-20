@@ -39,8 +39,8 @@ use crate::broker::error::BrokerError;
 use crate::broker::outbox::{
     decode_held_signal_payload, encode_refused_answer, encode_run_started_with_signal_answer,
     encode_signal_sent_answer, encode_signaled_open_run_answer, CallRefusedAtApply,
-    CallerCommandAnswerCode, HeldMatchKey, HeldSignalCommand, HeldSignalKind, HeldSignalValues,
-    SignalRefusedAtApply,
+    CallerCommandAnswerCode, HeldCallOrigin, HeldMatchKey, HeldSignalCommand, HeldSignalKind,
+    HeldSignalValues, SignalRefusedAtApply,
 };
 use crate::broker::workflow_reads::{
     locate_workflow_run_in, WorkflowAbsenceReason, WorkflowReadOutcome, WorkflowRunLocation,
@@ -100,6 +100,17 @@ pub(super) async fn apply_held_signal_command(
     let Ok((command, origin)) = decode_held_signal_payload(apply.kind, payload) else {
         return refused(&CallRefusedAtApply::PayloadMalformed);
     };
+    apply_signal_command(tx, apply, command, origin).await
+}
+
+/// Applies one decoded held signal command (the payload of the held row, or
+/// the command that the relay resolved from an outbox row's names).
+pub(super) async fn apply_signal_command(
+    tx: &mut Transaction<'_>,
+    apply: &HeldSignalApply<'_>,
+    command: HeldSignalCommand,
+    origin: HeldCallOrigin,
+) -> Result<InnerTxApplyResult, RelayError> {
     let call = match plain_call(apply.codec, apply.command_id, command, origin) {
         Ok(call) => call,
         Err(refusal) => return refused(&refusal),

@@ -862,16 +862,21 @@ pub(crate) fn rerun_task_request(
     source: &TaskRunId,
     key: Option<&Once>,
     reason: &str,
+    task: Option<&str>,
 ) -> Result<RerunTaskRunRequest, InvalidCall> {
     let call = CallName::Rerun;
     let reason = text(call, "reason", reason)?;
     let key = key.map(|key| once_wire(call, key)).transpose()?;
+    let task = task
+        .map(|name| registered_name(call, "task", name))
+        .transpose()?;
     Ok(RerunTaskRunRequest {
         source: source.to_core(),
         reason,
         key,
         trace: None,
         run: None,
+        task,
     })
 }
 
@@ -880,16 +885,26 @@ pub(crate) fn rerun_workflow_request(
     source: &WorkflowRunId,
     key: Option<&Once>,
     reason: &str,
+    workflow: Option<(&str, u16, horsies_core::definitions::WorkflowForm)>,
 ) -> Result<RerunWorkflowRunRequest, InvalidCall> {
     let call = CallName::Rerun;
     let reason = text(call, "reason", reason)?;
     let key = key.map(|key| once_wire(call, key)).transpose()?;
+    let workflow = match workflow {
+        None => None,
+        Some((name, version, form)) => Some(WorkflowTarget {
+            name: registered_name(call, "workflow", name)?,
+            version: int(call, "workflow", i64::from(version))?,
+            form,
+        }),
+    };
     Ok(RerunWorkflowRunRequest {
         source: source.to_core(),
         reason,
         key,
         trace: None,
         run: None,
+        workflow,
     })
 }
 
@@ -1273,18 +1288,23 @@ mod tests {
         let task = TaskRunId::of_core(horsies_core::refusal::TaskRunId::new(
             uuid::Uuid::from_u128(1),
         ));
-        let request = rerun_task_request(&task, Some(&Once::forever("again")), "gateway was down")
-            .expect("built");
+        let request = rerun_task_request(
+            &task,
+            Some(&Once::forever("again")),
+            "gateway was down",
+            Some("charge"),
+        )
+        .expect("built");
         assert_eq!(request.reason.as_str(), "gateway was down");
         assert!(request.key.is_some());
         let workflow = WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(
             uuid::Uuid::from_u128(2),
         ));
-        let request = rerun_workflow_request(&workflow, None, "retry").expect("built");
+        let request = rerun_workflow_request(&workflow, None, "retry", None).expect("built");
         assert!(request.key.is_none());
         let long = "x".repeat(100_000);
         assert_eq!(
-            code_of(rerun_task_request(&task, None, &long).map(|_| ())),
+            code_of(rerun_task_request(&task, None, &long, None).map(|_| ())),
             InvalidCallCode::TextSizeOutOfRange
         );
     }

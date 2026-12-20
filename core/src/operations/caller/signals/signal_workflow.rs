@@ -15,6 +15,7 @@
     clippy::unused_result_ok
 )]
 
+use crate::broker::outbox::call_names::OutboxRow;
 use crate::broker::outbox::{AppOutbox, DeferredCallRecord, HeldCallOrigin};
 use crate::client::Connected;
 use crate::core::config::app_databases::AppDatabaseName;
@@ -24,6 +25,7 @@ use crate::operations::caller::runner::CallerRun;
 use crate::operations::caller::signals::held::{
     hold_signal_in_outbox, hold_signal_on_horsies, HeldSignal,
 };
+use crate::operations::caller::workflow_start::answer::held_failure;
 use crate::operations::refusal_sets::{DEPLOY_CODES, INVALID_CALL_CODES, TRANSIENT_CODES};
 use crate::operations::sends::signals::SignalWorkflow;
 use crate::operations::{
@@ -39,14 +41,19 @@ enum Storage {
     /// Held in `horsies_caller_commands`; `app_database` names the app in the
     /// deferred call that `call_answer` reads.
     Horsies { app_database: AppDatabaseName },
-    /// Outboxed on the separate app database.
+    /// Outboxed on the separate app database from a prepared call.
     Outbox(AppOutbox),
+    /// The outbox row written at the call with names and encoded values.
+    OutboxRow {
+        row: OutboxRow,
+        target_run_id: uuid::Uuid,
+    },
 }
 
 /// One signal in the caller's transaction.
 #[derive(Debug, Clone)]
 pub struct SignalWorkflowInCaller {
-    prepared: PreparedSignal,
+    prepared: Option<PreparedSignal>,
     storage: Storage,
     origin: HeldCallOrigin,
 }
@@ -80,7 +87,14 @@ impl SignalWorkflowInCaller {
     /// This signal with its held-call origin (a database step). Pure.
     pub(crate) fn with_origin(mut self, origin: HeldCallOrigin) -> Self {
         self.origin = origin;
-        self.prepared.sender = origin.signal_sender();
+        match self.prepared.as_mut() {
+            Some(prepared) => prepared.sender = origin.signal_sender(),
+            None => assert!(
+                matches!(origin, HeldCallOrigin::Caller),
+                "a signal of an outbox row is a call of the caller's own transaction, never of a \
+                 database step"
+            ),
+        }
         self
     }
 
@@ -97,15 +111,24 @@ impl SignalWorkflowInCaller {
         let mut run = CallerRun::new(caller);
         match &self.storage {
             Storage::Horsies { app_database } => {
-                hold_signal_on_horsies(&mut run, Some(codec), &self.prepared, app_database.clone())
+                let prepared = self
+                    .prepared
+                    .as_ref()
+                    .expect("a horsies signal carries its prepared call");
+                hold_signal_on_horsies(&mut run, Some(codec), prepared, app_database.clone())
                     .await
                     .map(|held| {
                         let owed = OwedAtCommit::Notices(held.caller_transaction);
                         CallerCommit::new(SignalInCallerAnswer::Held(held), owed)
                     })
+                    .map_err(|error| error.failure(&site))
             }
             Storage::Outbox(outbox) => {
-                hold_signal_in_outbox(&mut run, Some(codec), &self.prepared, outbox)
+                let prepared = self
+                    .prepared
+                    .as_ref()
+                    .expect("a prepared outbox signal carries its prepared call");
+                hold_signal_in_outbox(&mut run, Some(codec), prepared, outbox)
                     .await
                     .map(|call| {
                         CallerCommit::new(
@@ -113,9 +136,29 @@ impl SignalWorkflowInCaller {
                             OwedAtCommit::Nothing,
                         )
                     })
+                    .map_err(|error| error.failure(&site))
             }
+            Storage::OutboxRow { row, .. } => row
+                .clone()
+                .write(&mut run)
+                .await
+                .map(|call| {
+                    CallerCommit::new(
+                        SignalInCallerAnswer::Outboxed { call },
+                        OwedAtCommit::Nothing,
+                    )
+                })
+                .map_err(|error| held_failure(error, &site)),
         }
-        .map_err(|error| error.failure(&site))
+    }
+
+    /// The outbox call `row` with its target run id, written at the call. Pure.
+    pub(crate) fn outbox(row: OutboxRow, target_run_id: uuid::Uuid) -> Self {
+        Self {
+            prepared: None,
+            storage: Storage::OutboxRow { row, target_run_id },
+            origin: HeldCallOrigin::Caller,
+        }
     }
 
     /// The signal of `request`, held on the horsies database of the caller's
@@ -128,7 +171,7 @@ impl SignalWorkflowInCaller {
         app_database: AppDatabaseName,
     ) -> Result<Self, Refusal> {
         Ok(Self {
-            prepared: prepared_for(request, knowledge)?,
+            prepared: Some(prepared_for(request, knowledge)?),
             storage: Storage::Horsies { app_database },
             origin: HeldCallOrigin::Caller,
         })
@@ -144,7 +187,7 @@ impl SignalWorkflowInCaller {
         outbox: AppOutbox,
     ) -> Result<Self, Refusal> {
         Ok(Self {
-            prepared: prepared_for(request, knowledge)?,
+            prepared: Some(prepared_for(request, knowledge)?),
             storage: Storage::Outbox(outbox),
             origin: HeldCallOrigin::Caller,
         })
@@ -172,9 +215,21 @@ impl CallerOperation for SignalWorkflowInCaller {
     type Answer = SignalInCallerAnswer;
 
     fn target(&self) -> SubjectTarget {
-        SubjectTarget::Run(RunId::Workflow(WorkflowRunId::new(
-            self.prepared.target().workflow_run_id,
-        )))
+        let run_id = match &self.storage {
+            Storage::OutboxRow { target_run_id, .. } => *target_run_id,
+            Storage::Horsies { .. } | Storage::Outbox(_) => {
+                self.prepared
+                    .as_ref()
+                    .expect("a prepared signal carries its target")
+                    .target()
+                    .workflow_run_id
+            }
+        };
+        SubjectTarget::Run(RunId::Workflow(WorkflowRunId::new(run_id)))
+    }
+
+    fn is_outbox_call(&self) -> bool {
+        matches!(self.storage, Storage::OutboxRow { .. } | Storage::Outbox(_))
     }
 
     fn apply<'a, T: CallerTransaction>(

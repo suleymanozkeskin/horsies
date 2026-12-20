@@ -643,7 +643,7 @@ pub(crate) fn mint_failure(error: Uuid7Error, call: CallName) -> Failure {
 }
 
 /// The stored value limit of the checked definitions, in bytes.
-fn stored_value_limit(checked: &CheckedClient) -> usize {
+pub(crate) fn stored_value_limit(checked: &CheckedClient) -> usize {
     let limit = checked.definitions().cluster_settings.stored_value_limit;
     match usize::try_from(limit) {
         Ok(bytes) => bytes,
