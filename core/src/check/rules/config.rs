@@ -18,9 +18,10 @@ use crate::client::config::{CheckedWorker, DurationSettingRefused};
 use crate::client::{ClientConfigData, ConnectInputs, ConnectInputsRefused, WorkerChoice};
 use crate::core::PostgresConfigError;
 use crate::worker_manifest::{
-    ClaimSection, ClusterWideCap, CustomQueueManifest, Isolated, Queues, RecoveryManifest,
-    SharedAsync, SharedThread, WakeUpCrashLimitChoice, WorkerClaimManifest, WorkerManifest,
-    WorkerManifestParts, WorkerProfileManifest, WorkerSections, WorkerSettingCause,
+    scheduler_refusals, ClaimSection, ClusterWideCap, CustomQueueManifest, Isolated, Queues,
+    RecoveryManifest, SharedAsync, SharedThread, WakeUpCrashLimitChoice, WorkerClaimManifest,
+    WorkerManifest, WorkerManifestParts, WorkerProfileManifest, WorkerSections, WorkerSettingCause,
+    WorkerSettingField, WorkerSettingRefused,
 };
 
 /// The code of a refusal of the database settings. A URL that cannot be parsed
@@ -82,9 +83,41 @@ const fn worker_setting_code(cause: WorkerSettingCause) -> CheckProblemCode {
     }
 }
 
+/// The subject of the problem of a refused setting: the scheduler for its
+/// check interval, else the worker, or for a non-UTF-8 text the worker and the
+/// setting that holds the text. Pure.
+fn setting_subject(refused: &WorkerSettingRefused) -> String {
+    let is_scheduler = matches!(refused.field, WorkerSettingField::SchedulerCheckInterval);
+    match (is_scheduler, refused.cause) {
+        (true, _) => "scheduler".to_owned(),
+        (false, WorkerSettingCause::NotUtf8) => format!("worker {}", refused.field),
+        (
+            false,
+            WorkerSettingCause::OutsideBound { .. }
+            | WorkerSettingCause::NotWholeSeconds
+            | WorkerSettingCause::NotWholeMicroseconds
+            | WorkerSettingCause::NotAboveZero,
+        ) => "worker".to_owned(),
+    }
+}
+
+/// Adds to `found` one problem for each refused setting in `refusals`, with the
+/// code of its cause. Pure but for `found`.
+fn add_setting_problems(refusals: &[WorkerSettingRefused], found: &mut Found) {
+    for refused in refusals {
+        found.add(
+            worker_setting_code(refused.cause),
+            &setting_subject(refused),
+            &refused.to_string(),
+        );
+    }
+}
+
 /// The worker of the config with the manifest that its settings give, and
 /// the problems of its settings. A process with no worker has none: the
-/// definitions are shared by every process of an app.
+/// definitions are shared by every process of an app. Its scheduler is still
+/// checked: the check interval is refused outside whole seconds from 1 to 60
+/// with or without a worker.
 ///
 /// Every section of the settings is built on its own and its rules run on
 /// it, so a refused section, refused database settings (`connect` is none)
@@ -105,6 +138,7 @@ pub(crate) fn worker_problems(
     found: &mut Found,
 ) -> Option<CheckedWorker> {
     let WorkerChoice::Worker(settings) = &config.worker else {
+        add_setting_problems(&scheduler_refusals(&config.scheduler), found);
         return Some(CheckedWorker::NoWorker);
     };
     // The definitions rules parse the same queues and cluster settings and
@@ -119,21 +153,7 @@ pub(crate) fn worker_problems(
     let definitions = queues.as_deref().zip(cluster.as_ref());
     let sections = WorkerSections::of(settings, &config.scheduler, definitions);
     let refusals = sections.refusals();
-    for refused in &refusals {
-        // The subject of a non-UTF-8 text names the text (its setting).
-        let subject = match refused.cause {
-            WorkerSettingCause::NotUtf8 => format!("worker {}", refused.field),
-            WorkerSettingCause::OutsideBound { .. }
-            | WorkerSettingCause::NotWholeSeconds
-            | WorkerSettingCause::NotWholeMicroseconds
-            | WorkerSettingCause::NotAboveZero => "worker".to_owned(),
-        };
-        found.add(
-            worker_setting_code(refused.cause),
-            &subject,
-            &refused.to_string(),
-        );
-    }
+    add_setting_problems(&refusals, found);
     section_problems(&settings.name, &sections, defs, found);
     let (Some(connect), Some((queues, cluster)), true) =
         (connect, definitions, refusals.is_empty())
