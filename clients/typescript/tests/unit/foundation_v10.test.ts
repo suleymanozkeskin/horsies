@@ -145,7 +145,7 @@ describe("reasons of the wire", () => {
   });
 
   it("OUTCOME_UNKNOWN decodes to a lost reply that only app.repeat repairs", () => {
-    const reason = refusalFromRecord(record({ code: "OUTCOME_UNKNOWN", payload: { lost_call: { text: "t", new_runs: [] } } }));
+    const reason = refusalFromRecord(record({ code: "OUTCOME_UNKNOWN", payload: { lost_call: { keying: "UNKEYED", text: "t", new_runs: [] } } }));
 
     assert.equal(reason.kind, "LOST_REPLY");
     assert.equal("retry" in reason ? reason.retry : "", "ONLY_AS_REPEAT");

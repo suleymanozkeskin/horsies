@@ -1043,8 +1043,39 @@ impl<K> LostReply<K> {
         }
     }
 
-    /// The same lost reply with another repair marker (a signal call chooses its marker by its dedup key).
-    pub(crate) fn retyped<K2>(self) -> LostReply<K2> {
+    /// The lost reply of an unkeyed command: only `app.repeat` repairs it.
+    /// A lost reply that the core recorded as keyed is a defect here.
+    pub(crate) fn only_as_repeat(self, subject: &str) -> LostReply<RepairByRepeat> {
+        if self.retry != RetryCondition::OnlyAsRepeat {
+            crate::link::defect(
+                subject.to_owned(),
+                format!(
+                    "expected a lost reply with retry ONLY_AS_REPEAT, got {:?}",
+                    self.retry
+                ),
+            );
+        }
+        LostReply {
+            subject: self.subject,
+            detail: self.detail,
+            retry: RetryCondition::OnlyAsRepeat,
+            lost_text: self.lost_text,
+            repair: std::marker::PhantomData,
+        }
+    }
+
+    /// The same lost reply with another repair marker, checked against the marker's expected retry condition.
+    pub(crate) fn retyped_checked<K2: LostReplyRepair>(self, subject: &str) -> LostReply<K2> {
+        if self.retry != K2::RETRY {
+            crate::link::defect(
+                subject.to_owned(),
+                format!(
+                    "expected a lost reply with retry {:?}, got {:?}",
+                    K2::RETRY,
+                    self.retry
+                ),
+            );
+        }
         LostReply {
             subject: self.subject,
             detail: self.detail,
@@ -1059,17 +1090,22 @@ impl<K> LostReply<K> {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RepairByRepeat;
 
-/// The repair of a lost keyed write (a signal with a dedup key too), command, schedule write or feed write: the same
-/// call again.
+/// The repair of a lost keyed write (a signal with a dedup key too) or feed write: the same call again.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RepairBySameCall;
 
 /// The two repairs of a lost write: [`RepairByRepeat`] and [`RepairBySameCall`]. Sealed.
-pub trait LostReplyRepair: fmt::Debug + crate::sealed::Sealed {}
+pub trait LostReplyRepair: fmt::Debug + crate::sealed::Sealed {
+    const RETRY: RetryCondition;
+}
 impl crate::sealed::Sealed for RepairByRepeat {}
 impl crate::sealed::Sealed for RepairBySameCall {}
-impl LostReplyRepair for RepairByRepeat {}
-impl LostReplyRepair for RepairBySameCall {}
+impl LostReplyRepair for RepairByRepeat {
+    const RETRY: RetryCondition = RetryCondition::OnlyAsRepeat;
+}
+impl LostReplyRepair for RepairBySameCall {
+    const RETRY: RetryCondition = RetryCondition::SameCallAgain;
+}
 
 impl<K: fmt::Debug> Reason for LostReply<K> {
     fn code(&self) -> ReasonCode {

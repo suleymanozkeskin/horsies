@@ -22,7 +22,7 @@ use crate::definitions::{
 use crate::durable_calls::{self, DurableInner, StartCallRunTypes, SuspendMode};
 use crate::outcomes::{
     BatchSendOutcome, BatchStartOutcome, CommandApplied, CommandOutcome, EndRequestAnswer,
-    EndRequestOutcome, KeyedSendOutcome, KeyedSent, KeyedStartOutcome, KeyedStarted, MaybeApplied,
+    EndRequestOutcome, KeyedSendOutcome, KeyedSent, KeyedStartOutcome, KeyedStarted,
     MaybeBatchSent, MaybeBatchStarted, MaybeSent, MaybeSignaled, MaybeSignaledOrStarted,
     MaybeStarted, NotCompleted, OutcomeKind, PublishedAnswer, Repeatable, ReplyNotComing,
     SendOutcome, Sent, SignalOrStartOutcome, SignalOutcome, Signaled, SignaledOrStarted,
@@ -186,7 +186,7 @@ impl NoWaitApp {
         call: S,
         key: Once,
         signal: SignalCall<P, R, K>,
-    ) -> SignalOrStartOutcome<S::Run, R> {
+    ) -> SignalOrStartOutcome<S::Run, R, SignalOrStartReason, LostReply<K>> {
         crate::calls::signal_or_start(&self.runner, &self.specs, call, key, signal).await
     }
     pub async fn state<R: RunRef>(&self, run: &R) -> Result<R::State, ReadReason> {
@@ -1768,16 +1768,6 @@ impl<E, W: WorkflowRef, R> From<MaybeSignaledOrStarted<W, R, LostReply<RepairByS
         AttemptStop::CallFailed(AttemptCallFailure::Maybe {
             outcome: OutcomeKind::MaybeSignaledOrStarted,
             runs: vec![maybe.run.to_run_id()],
-            reason: ReasonFacts::of(&maybe.reason),
-        })
-    }
-}
-
-impl<E> From<MaybeApplied> for AttemptStop<E> {
-    fn from(maybe: MaybeApplied) -> AttemptStop<E> {
-        AttemptStop::CallFailed(AttemptCallFailure::Maybe {
-            outcome: OutcomeKind::MaybeApplied,
-            runs: Vec::new(),
             reason: ReasonFacts::of(&maybe.reason),
         })
     }

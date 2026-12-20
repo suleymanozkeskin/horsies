@@ -3450,7 +3450,7 @@ export function createHorsiesApp(
     const spec = specWithPlan(
       {
         kinds: { not: "NOT_SIGNALED_OR_STARTED", maybe: "MAYBE_SIGNALED_OR_STARTED" },
-        keyed: true,
+        keyed: sosOptions.dedupKey !== undefined,
         subject,
         ledger,
         maybeFields: (runs) => ({ run: refs.workflow(onlyRun(runs, subject)) }),

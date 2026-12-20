@@ -173,11 +173,21 @@ pub(crate) async fn schedule_create(
 /// THE PLACE of `MaybeCreated` (and of the fact `ScheduleNameTaken`): the core refusal of a schedule create as the
 /// outcome of `create`.
 fn create_result(refusal: horsies_core::refusal::Refusal) -> ScheduleCreateOutcome {
-    match any_refusal(refusal) {
+    create_result_of(any_refusal(refusal))
+}
+
+fn create_result_of(any: AnyRefusal) -> ScheduleCreateOutcome {
+    match any {
         AnyRefusal::ScheduleNameTaken => ScheduleCreateOutcome::ScheduleNameTaken,
-        AnyRefusal::LostReplySameCall(reply) => {
-            ScheduleCreateOutcome::MaybeCreated(MaybeCreated { reason: reply })
+        AnyRefusal::LostReplyRepeatable { reply, .. } => {
+            ScheduleCreateOutcome::MaybeCreated(MaybeCreated {
+                reason: reply.only_as_repeat("schedules.create"),
+            })
         }
+        AnyRefusal::LostReplySameCall(_) => crate::link::defect(
+            "schedules.create".to_owned(),
+            "expected a lost reply with retry ONLY_AS_REPEAT, got SAME_CALL_AGAIN".to_owned(),
+        ),
         other => ScheduleCreateOutcome::NotCreated(from_any(other)),
     }
 }
@@ -347,10 +357,18 @@ fn workflow_version_of(version: i16) -> u16 {
 
 /// THE PLACE of `MaybeFired`: the core refusal of a manual fire as the outcome of `fire`.
 fn fire_failure(refusal: horsies_core::refusal::Refusal) -> FireOutcome {
-    match any_refusal(refusal) {
-        AnyRefusal::LostReplySameCall(reply) => {
-            FireOutcome::MaybeFired(MaybeFired { reason: reply })
-        }
+    fire_failure_of(any_refusal(refusal))
+}
+
+fn fire_failure_of(any: AnyRefusal) -> FireOutcome {
+    match any {
+        AnyRefusal::LostReplyRepeatable { reply, .. } => FireOutcome::MaybeFired(MaybeFired {
+            reason: reply.only_as_repeat("schedules.fire"),
+        }),
+        AnyRefusal::LostReplySameCall(_) => crate::link::defect(
+            "schedules.fire".to_owned(),
+            "expected a lost reply with retry ONLY_AS_REPEAT, got SAME_CALL_AGAIN".to_owned(),
+        ),
         other => FireOutcome::NotFired(from_any(other)),
     }
 }
@@ -1031,10 +1049,21 @@ pub(crate) async fn feed_register(
 
 /// THE PLACE of `MaybeRegistered`: the core refusal of a feed register as the outcome of `register`.
 fn register_failure(refusal: horsies_core::refusal::Refusal) -> RegisterOutcome {
-    match any_refusal(refusal) {
+    register_failure_of(any_refusal(refusal))
+}
+
+fn register_failure_of(any: AnyRefusal) -> RegisterOutcome {
+    match any {
         AnyRefusal::LostReplySameCall(reply) => {
             RegisterOutcome::MaybeRegistered(MaybeRegistered { reason: reply })
         }
+        AnyRefusal::LostReplyRepeatable { reply, .. } => crate::link::defect(
+            "feed.register".to_owned(),
+            format!(
+                "expected a lost reply with retry SAME_CALL_AGAIN, got {:?}",
+                reply.retry()
+            ),
+        ),
         other => RegisterOutcome::NotRegistered(from_any(other)),
     }
 }
@@ -1061,10 +1090,21 @@ pub(crate) async fn feed_unregister(shared: &ClientShared, name: &str) -> Unregi
 
 /// THE PLACE of `MaybeRemoved`: the core refusal of a feed unregister as the outcome of `unregister`.
 fn unregister_failure(refusal: horsies_core::refusal::Refusal) -> UnregisterOutcome {
-    match any_refusal(refusal) {
+    unregister_failure_of(any_refusal(refusal))
+}
+
+fn unregister_failure_of(any: AnyRefusal) -> UnregisterOutcome {
+    match any {
         AnyRefusal::LostReplySameCall(reply) => {
             UnregisterOutcome::MaybeRemoved(MaybeRemoved { reason: reply })
         }
+        AnyRefusal::LostReplyRepeatable { reply, .. } => crate::link::defect(
+            "feed.unregister".to_owned(),
+            format!(
+                "expected a lost reply with retry SAME_CALL_AGAIN, got {:?}",
+                reply.retry()
+            ),
+        ),
         other => UnregisterOutcome::NotRemoved(from_any(other)),
     }
 }
@@ -1117,10 +1157,21 @@ pub(crate) async fn feed_read(
 
 /// THE PLACE of `MaybeRead`: the core refusal of a feed read as the outcome of `read`.
 fn feed_read_failure(refusal: horsies_core::refusal::Refusal) -> FeedReadOutcome {
-    match any_refusal(refusal) {
+    feed_read_failure_of(any_refusal(refusal))
+}
+
+fn feed_read_failure_of(any: AnyRefusal) -> FeedReadOutcome {
+    match any {
         AnyRefusal::LostReplySameCall(reply) => {
             FeedReadOutcome::MaybeRead(MaybeRead { reason: reply })
         }
+        AnyRefusal::LostReplyRepeatable { reply, .. } => crate::link::defect(
+            "feed.read".to_owned(),
+            format!(
+                "expected a lost reply with retry SAME_CALL_AGAIN, got {:?}",
+                reply.retry()
+            ),
+        ),
         other => FeedReadOutcome::NotRead(from_any(other)),
     }
 }
@@ -1620,5 +1671,133 @@ mod drain_clock_tests {
             }
             DrainClock::NoDrainClock => panic!("a running clock read as no clock"),
         }
+    }
+}
+
+#[cfg(test)]
+mod lost_reply_reason_tests {
+    use super::*;
+    use crate::refusal_map::any_refusal_parts;
+    use horsies_core::operations::{
+        CallName as CoreCallName, LostCallKeying, LostCallRecord, LostCallText,
+    };
+    use horsies_core::refusal::{BoundedRunIds, RefusalKind, RefusalSubject, SubjectTarget};
+
+    fn lost_repeat(call: CoreCallName, keying: LostCallKeying) -> AnyRefusal {
+        let subject = RefusalSubject {
+            call,
+            target: SubjectTarget::NoTarget,
+        };
+        any_refusal_parts(
+            RefusalKind::OutcomeUnknown {
+                lost_call: LostCallRecord::new(
+                    call,
+                    BoundedRunIds::new(Vec::new()).expect("empty runs"),
+                    LostCallText::new("text".to_owned()).expect("short text"),
+                    keying,
+                ),
+            },
+            &subject,
+            "lost",
+        )
+    }
+
+    fn lost_call_again(call: CoreCallName) -> AnyRefusal {
+        let subject = RefusalSubject {
+            call,
+            target: SubjectTarget::NoTarget,
+        };
+        any_refusal_parts(RefusalKind::OutcomeUnknownCallAgain, &subject, "lost")
+    }
+
+    fn assert_defect(subject: &str, run: impl FnOnce() + std::panic::UnwindSafe) {
+        let defect = std::panic::catch_unwind(run)
+            .expect_err("expected a HorsiesDefect")
+            .downcast::<crate::HorsiesDefect>()
+            .expect("expected HorsiesDefect");
+        assert!(
+            defect.subject.contains(subject),
+            "subject={} cause={}",
+            defect.subject,
+            defect.cause
+        );
+    }
+
+    #[test]
+    fn schedule_and_feed_lost_replies_match_core_and_reject_mismatches() {
+        match create_result_of(lost_repeat(
+            CoreCallName::CreateSchedule,
+            LostCallKeying::Unkeyed,
+        )) {
+            ScheduleCreateOutcome::MaybeCreated(maybe) => {
+                assert_eq!(maybe.reason.retry(), RetryCondition::OnlyAsRepeat);
+            }
+            other => panic!("unexpected create outcome: {other:?}"),
+        }
+        assert_defect("schedules.create", || {
+            let _ = create_result_of(lost_call_again(CoreCallName::CreateSchedule));
+        });
+        assert_defect("schedules.create", || {
+            let _ = create_result_of(lost_repeat(
+                CoreCallName::CreateSchedule,
+                LostCallKeying::Keyed,
+            ));
+        });
+
+        match fire_failure_of(lost_repeat(
+            CoreCallName::FireSchedule,
+            LostCallKeying::Unkeyed,
+        )) {
+            FireOutcome::MaybeFired(maybe) => {
+                assert_eq!(maybe.reason.retry(), RetryCondition::OnlyAsRepeat);
+            }
+            other => panic!("unexpected fire outcome: {other:?}"),
+        }
+        assert_defect("schedules.fire", || {
+            let _ = fire_failure_of(lost_call_again(CoreCallName::FireSchedule));
+        });
+        assert_defect("schedules.fire", || {
+            let _ = fire_failure_of(lost_repeat(
+                CoreCallName::FireSchedule,
+                LostCallKeying::Keyed,
+            ));
+        });
+
+        match register_failure_of(lost_call_again(CoreCallName::RegisterFeedReader)) {
+            RegisterOutcome::MaybeRegistered(maybe) => {
+                assert_eq!(maybe.reason.retry(), RetryCondition::SameCallAgain);
+            }
+            other => panic!("unexpected register outcome: {other:?}"),
+        }
+        assert_defect("feed.register", || {
+            let _ = register_failure_of(lost_repeat(
+                CoreCallName::RegisterFeedReader,
+                LostCallKeying::Unkeyed,
+            ));
+        });
+
+        match unregister_failure_of(lost_call_again(CoreCallName::UnregisterFeedReader)) {
+            UnregisterOutcome::MaybeRemoved(maybe) => {
+                assert_eq!(maybe.reason.retry(), RetryCondition::SameCallAgain);
+            }
+            other => panic!("unexpected unregister outcome: {other:?}"),
+        }
+        assert_defect("feed.unregister", || {
+            let _ = unregister_failure_of(lost_repeat(
+                CoreCallName::UnregisterFeedReader,
+                LostCallKeying::Unkeyed,
+            ));
+        });
+
+        match feed_read_failure_of(lost_call_again(CoreCallName::ReadFeed)) {
+            FeedReadOutcome::MaybeRead(maybe) => {
+                assert_eq!(maybe.reason.retry(), RetryCondition::SameCallAgain);
+            }
+            other => panic!("unexpected feed read outcome: {other:?}"),
+        }
+        assert_defect("feed.read", || {
+            let _ =
+                feed_read_failure_of(lost_repeat(CoreCallName::ReadFeed, LostCallKeying::Unkeyed));
+        });
     }
 }

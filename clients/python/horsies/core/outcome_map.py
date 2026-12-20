@@ -44,7 +44,9 @@ from horsies._reasons import (
     HorsiesDefect,
     LostReply,
     LostReplyCallAgain,
+    LostReplyOnlyAsRepeat,
     MaybeReason,
+    OutcomeUnknowable,
     Reason,
     ReasonSubject,
     RetryCondition,
@@ -102,7 +104,7 @@ class WriteVerb(Enum):
     FEED_READ = 'FEED_READ'
 
 
-def lost_reply_of(lost: LostWriteWire) -> LostReply:
+def lost_reply_of(lost: LostWriteWire) -> LostReplyCallAgain | LostReplyOnlyAsRepeat:
     """The reason of a lost reply. `retry` is the value that the core gives in `lost_call.keying`."""
     match lost.retry:
         case RetryCondition.SAME_CALL_AGAIN:
@@ -151,9 +153,33 @@ def not_written[R: Reason](
             raise HorsiesDefect('not_written', 'feed.read gives NotRead, which the caller builds')
 
 
+def _same_call_only(
+    reason: LostReplyCallAgain | LostReplyOnlyAsRepeat | OutcomeUnknowable,
+    verb: WriteVerb,
+) -> LostReplyCallAgain:
+    if not isinstance(reason, OutcomeUnknowable) and reason.retry is RetryCondition.SAME_CALL_AGAIN:
+        return LostReply(retry=RetryCondition.SAME_CALL_AGAIN, subject=reason.subject, detail=reason.detail)
+    raise HorsiesDefect(
+        f'outcome_map.{verb.value}',
+        f'expected a lost reply with retry SAME_CALL_AGAIN, got {reason.retry.value}',
+    )
+
+
+def _repeat_only(
+    reason: LostReplyCallAgain | LostReplyOnlyAsRepeat | OutcomeUnknowable,
+    verb: WriteVerb,
+) -> LostReplyOnlyAsRepeat:
+    if not isinstance(reason, OutcomeUnknowable) and reason.retry is RetryCondition.ONLY_AS_REPEAT:
+        return LostReply(retry=RetryCondition.ONLY_AS_REPEAT, subject=reason.subject, detail=reason.detail)
+    raise HorsiesDefect(
+        f'outcome_map.{verb.value}',
+        f'expected a lost reply with retry ONLY_AS_REPEAT, got {reason.retry.value}',
+    )
+
+
 def maybe_written[R: Reason](
     verb: WriteVerb,
-    reason: Reason,
+    reason: LostReplyCallAgain | LostReplyOnlyAsRepeat | OutcomeUnknowable,
     *,
     decoder: ReasonDecoder[R],
     runs: tuple[AnyRunRef, ...],
@@ -163,8 +189,6 @@ def maybe_written[R: Reason](
     """The `Maybe...` outcome of `verb`. `runs` are the typed refs of the runs that the write would have made."""
     # SAFETY: the call's own reason decoder narrows the wire reason to a MaybeReason of its verb.
     narrowed = cast('MaybeReason', decoder(reason))
-    # SAFETY: a command, schedule, reader or feed write has a key, so its lost reply retries the same call again.
-    keyed = cast('LostReplyCallAgain', narrowed)
     match verb:
         case WriteVerb.SEND:
             # SAFETY: the caller passes task run refs for a send.
@@ -186,17 +210,17 @@ def maybe_written[R: Reason](
         case WriteVerb.RERUN:
             return MaybeRerun(reason=narrowed, run=_first(runs, verb), _text=text, _decoder=lost_decoder)
         case WriteVerb.APPLY:
-            return MaybeApplied(keyed)
+            return MaybeApplied(_repeat_only(reason, verb))
         case WriteVerb.CREATE_SCHEDULE:
-            return MaybeCreated(keyed)
+            return MaybeCreated(_repeat_only(reason, verb))
         case WriteVerb.FIRE_SCHEDULE:
-            return MaybeFired(keyed)
+            return MaybeFired(_repeat_only(reason, verb))
         case WriteVerb.REGISTER_READER:
-            return MaybeRegistered(keyed)
+            return MaybeRegistered(_same_call_only(reason, verb))
         case WriteVerb.REMOVE:
-            return MaybeRemoved(keyed)
+            return MaybeRemoved(_same_call_only(reason, verb))
         case WriteVerb.FEED_READ:
-            return MaybeRead(keyed)
+            return MaybeRead(_same_call_only(reason, verb))
 
 
 def failed_write[R: Reason](

@@ -855,7 +855,7 @@ impl Client {
         call: S,
         key: Once,
         signal: SignalCall<P, R, K>,
-    ) -> SignalOrStartOutcome<S::Run, R> {
+    ) -> SignalOrStartOutcome<S::Run, R, SignalOrStartReason, LostReply<K>> {
         self.runtime.run(
             "Client::signal_or_start",
             self.inner.signal_or_start(call, key, signal),
@@ -1245,7 +1245,7 @@ impl NoWaitApp {
         call: S,
         key: Once,
         signal: SignalCall<P, R, K>,
-    ) -> SignalOrStartOutcome<S::Run, R> {
+    ) -> SignalOrStartOutcome<S::Run, R, SignalOrStartReason, LostReply<K>> {
         self.runtime.run(
             "NoWaitApp::signal_or_start",
             self.inner.signal_or_start(call, key, signal),

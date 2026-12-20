@@ -606,9 +606,9 @@ class NotApplied[R: Reason = Reason](metaclass=FailedOutcomeKind):
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True)
 class MaybeApplied(metaclass=MaybeOutcomeKind):
-    """The command may have been applied. The same command again is safe (`retry` is `SAME_CALL_AGAIN`)."""
+    """The command may have been applied. Only `app.repeat` is safe (`retry` is `ONLY_AS_REPEAT`)."""
     __match_args__ = ('reason',)
-    reason: LostReplyCallAgain
+    reason: LostReplyOnlyAsRepeat
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True)
@@ -664,9 +664,9 @@ class NotCreated[R: Reason = Reason]:
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True)
 class MaybeCreated:
-    """The create may have committed. The name is a key, so the same call again is safe."""
+    """The create may have committed. Only `app.repeat` is safe (`retry` is `ONLY_AS_REPEAT`)."""
     __match_args__ = ('reason',)
-    reason: LostReplyCallAgain
+    reason: LostReplyOnlyAsRepeat
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True)
@@ -698,9 +698,9 @@ class NotFired[R: Reason = Reason]:
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True)
 class MaybeFired:
-    """The fire may have committed. The name and the fire time make the same call again safe."""
+    """The fire may have committed. Only `app.repeat` is safe (`retry` is `ONLY_AS_REPEAT`)."""
     __match_args__ = ('reason',)
-    reason: LostReplyCallAgain
+    reason: LostReplyOnlyAsRepeat
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True)
@@ -1135,7 +1135,9 @@ type SignalOutcome[S] = Signaled[S] | _SignalTarget | NotSignaled[InvalidCall[Si
 
 type DedupSignalOutcome[S] = Signaled[S] | _SignalTarget | NotSignaled[InvalidCall[SignalInvalid]] | NotSignaled[DeployError[SignalDeploy]] | NotSignaled[TransientError[SignalTransient]] | MaybeSignaled[S, LostReplyCallAgain]
 
-type SignalOrStartOutcome[R, S] = SignaledOpenRun[R, S] | StartedWithSignal[R, S] | KeyConflict[R] | NotSignaledOrStarted[KeyRunEnding] | NotSignaledOrStarted[KeyRunEndedInsideWindow] | NotSignaledOrStarted[KeyRunEndedKeyKeptForever] | NotSignaledOrStarted[RunLimitFull] | NotSignaledOrStarted[SignalBufferFull] | NotSignaledOrStarted[SignalDedupKeyConflict] | NotSignaledOrStarted[InvalidCall[SignalOrStartInvalid]] | NotSignaledOrStarted[DeployError[SignalOrStartDeploy]] | NotSignaledOrStarted[TransientError[SignalOrStartTransient]] | MaybeSignaledOrStarted[R, S, LostReplyCallAgain]
+type SignalOrStartOutcome[R, S] = SignaledOpenRun[R, S] | StartedWithSignal[R, S] | KeyConflict[R] | NotSignaledOrStarted[KeyRunEnding] | NotSignaledOrStarted[KeyRunEndedInsideWindow] | NotSignaledOrStarted[KeyRunEndedKeyKeptForever] | NotSignaledOrStarted[RunLimitFull] | NotSignaledOrStarted[SignalBufferFull] | NotSignaledOrStarted[SignalDedupKeyConflict] | NotSignaledOrStarted[InvalidCall[SignalOrStartInvalid]] | NotSignaledOrStarted[DeployError[SignalOrStartDeploy]] | NotSignaledOrStarted[TransientError[SignalOrStartTransient]] | MaybeSignaledOrStarted[R, S, LostReplyOnlyAsRepeat]
+
+type DedupSignalOrStartOutcome[R, S] = SignaledOpenRun[R, S] | StartedWithSignal[R, S] | KeyConflict[R] | NotSignaledOrStarted[KeyRunEnding] | NotSignaledOrStarted[KeyRunEndedInsideWindow] | NotSignaledOrStarted[KeyRunEndedKeyKeptForever] | NotSignaledOrStarted[RunLimitFull] | NotSignaledOrStarted[SignalBufferFull] | NotSignaledOrStarted[SignalDedupKeyConflict] | NotSignaledOrStarted[InvalidCall[SignalOrStartInvalid]] | NotSignaledOrStarted[DeployError[SignalOrStartDeploy]] | NotSignaledOrStarted[TransientError[SignalOrStartTransient]] | MaybeSignaledOrStarted[R, S, LostReplyCallAgain]
 
 type TaskRerunOutcome[R] = Rerun[R] | _RerunSource | NotRerun[RunLimitFull] | NotRerun[InvalidCall[RerunTaskInvalid]] | NotRerun[DeployError[RerunTaskDeploy]] | NotRerun[TransientError[RerunTaskTransient]] | MaybeRerun[R, LostReplyOnlyAsRepeat]
 
@@ -1436,7 +1438,7 @@ type PublishedChange[V] = Seen[V] | NotRead[TokenOfAnotherRun] | NotRead[WaitTar
 
 type ReplyChange[V] = Replied[V] | ReplyNotComing | NotRead[RunDroppedByRetention] | NotRead[ValueErased]
 
-type AttemptCallFailure = NotSent | NotStarted | NotSignaled | NotSignaledOrStarted | NotApplied | NotRead | MaybeSent[AnyTaskRunRef, LostReplyCallAgain] | MaybeBatchSent[AnyTaskRunRef, LostReplyCallAgain] | MaybeStarted[AnyWorkflowRunRef, LostReplyCallAgain] | MaybeBatchStarted[AnyWorkflowRunRef, LostReplyCallAgain] | MaybeSignaled[SignalSent, LostReplyCallAgain] | MaybeSignaledOrStarted[AnyWorkflowRunRef, SignalSent, LostReplyCallAgain] | MaybeApplied
+type AttemptCallFailure = NotSent | NotStarted | NotSignaled | NotSignaledOrStarted | NotApplied | NotRead | MaybeSent[AnyTaskRunRef, LostReplyCallAgain] | MaybeBatchSent[AnyTaskRunRef, LostReplyCallAgain] | MaybeStarted[AnyWorkflowRunRef, LostReplyCallAgain] | MaybeBatchStarted[AnyWorkflowRunRef, LostReplyCallAgain] | MaybeSignaled[SignalSent, LostReplyCallAgain] | MaybeSignaledOrStarted[AnyWorkflowRunRef, SignalSent, LostReplyCallAgain]
 
 'A failed outcome of an `attempt` call that the next attempt can safely repeat: a `Not...` outcome (nothing was\nwritten), or the `Maybe...` of a KEYED call (`LostReplyCallAgain`: the same call again is safe). A task body may\nreturn it: the attempt fails with that cause (`FAILED_OUTCOME_RETURNED`), and the retry policy decides. The `Maybe...`\nof an unkeyed call (`LostReplyOnlyAsRepeat`: a repeat would write twice) and `OutcomeUnknowable` are not in it, so\nreturning one is a type error. A body that never looks at one ends with `UNHANDLED_MAYBE_OUTCOME`.'
 
