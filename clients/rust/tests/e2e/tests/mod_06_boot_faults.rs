@@ -279,8 +279,7 @@ async fn scenario(mode: Mode) {
     let lines = log_lines(&mut scenario, worker);
     assert!(alive, "loop1: the worker stopped: {lines:?}");
     assert_eq!(read_budget(&budget), "0", "loop1: the loop did not fail");
-    // The e2e worker installs no tracing subscriber, so the core's "Child boot attempt" log lines are not written to
-    // the log file; the budget file shows that exactly one boot failed.
+    // The budget file shows that exactly one boot failed.
     let _previous = pairs.insert("loop1".to_owned(), pair);
     drain_worker(scenario.workers.get(worker));
 
@@ -443,7 +442,7 @@ async fn scenario_loop_cause(mode: Mode) {
     let _ = wait_for_exit(&mut scenario, worker).await;
     let boots: Vec<String> = log_lines(&mut scenario, worker)
         .into_iter()
-        .filter(|line| line.starts_with("Child boot attempt"))
+        .filter(|line| line.contains("Child boot attempt"))
         .collect();
     assert_eq!(boots.len(), CHILD_BOOT_ATTEMPTS as usize, "{boots:?}");
     let causes = ["EMFILE", "event loop for async tasks"];
@@ -472,12 +471,13 @@ scenario_per_mode!(
     ]
 );
 
-// Python strict xfail: a child that cannot create its event loop at boot reports its cause. The Rust e2e worker
-// installs no tracing subscriber (its log file holds no core log lines) and has no event loop failure hook; the loop
-// fault ends the child through the start hook before it is ready.
+// Python strict xfail: a child that cannot create its event loop at boot reports its cause. The worker log holds the
+// core's boot lines ("Child boot attempt N/3 failed on slot 0: the child ended before it was ready: child died: exit
+// code 1"), but none names EMFILE or the event loop: the loop fault ends the child through the start hook before it
+// is ready (open item: Python item 7 of items-open-after-train5.md, the same cause in the three clients).
 horsies_e2e::scenario_per_mode_ignored!(
     scenario_loop_cause,
-    ignore = "the Rust e2e worker has no log subscriber and no child event loop failure hook: the boot line does not name the loop cause",
+    ignore = "the three boot lines (Child boot attempt N/3 failed on slot 0: ... child died: exit code 1) do not name EMFILE or the event loop: the child ends through the start hook before it is ready; open item: Python item 7 of items-open-after-train5.md",
     [
         Isolated => mod_06_bug_child_that_cannot_create_its_loop_reports_the_loop_as_the_cause_isolated,
         SharedAsync => mod_06_bug_child_that_cannot_create_its_loop_reports_the_loop_as_the_cause_shared_async,
