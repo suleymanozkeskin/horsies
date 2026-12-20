@@ -288,6 +288,8 @@ async function sendChargeOnce(app: Horsies, orderId: string): Promise<string> {
 
 - While the run is open, and for `keep` after it ends, the same request gives the existing run with `alreadySent: true`.
   Another request with the same key gives `KEY_CONFLICT`. `Once.forever(key)` keeps the key with no end.
+- A call is identified by its pre-assigned run id: two calls with the same run id are the same call by definition, and
+  the repaired same call answers `SENT` with `alreadySent: false`.
 - A lost reply of a keyed send is repaired by the same call again.
 - `app.runForKey(task, "key-text")` reads the run that a key names (`FOUND`, `NO_RUN_FOR_KEY` or `NOT_READ`).
 

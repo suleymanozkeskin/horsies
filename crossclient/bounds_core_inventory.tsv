@@ -6,8 +6,9 @@ core/src/broker/class_coverage_reads.rs	27	PENDING_STREAM_LIMIT	usize	3_000	no
 core/src/broker/class_coverage_reads.rs	29	LIVE_WINDOW_SECONDS	f64	WORKER_STATE_LIVE_WINDOW_SECONDS as f64	no
 core/src/broker/class_coverage_reads.rs	30	LIVE_SNAPSHOT_READ_LIMIT	i64	LIVE_SNAPSHOT_ROW_LIMIT as i64 + 1	no
 core/src/broker/class_coverage_reads.rs	31	PENDING_STREAM_READ_LIMIT	i64	PENDING_STREAM_LIMIT as i64 + 1	no
-core/src/broker/enqueue_task/caller_tx.rs	50	ORIGIN_RERUN	i16	3	no
-core/src/broker/enqueue_task/caller_tx.rs	52	ORIGIN_SEND	i16	1	no
+core/src/broker/enqueue_task/caller_tx.rs	51	ORIGIN_RERUN	i16	3	no
+core/src/broker/enqueue_task/caller_tx.rs	53	ORIGIN_SEND	i16	1	no
+core/src/broker/enqueue_task/caller_tx.rs	55	ORIGIN_SENT_BY_RUN	i16	7	no
 core/src/broker/history_reads/step_values.rs	41	OUTCOME_KIND_SUCCEEDED	i16	1	no
 core/src/broker/history_reads/step_values.rs	44	OUTCOME_KIND_FAILED	i16	2	no
 core/src/broker/history_reads.rs	340	MAX_DRAIN_RELEASES_PER_RUN	usize	32_767	no
@@ -46,9 +47,9 @@ core/src/broker/outbox/held_signal_answers.rs	38	SIGNAL_REFUSAL_BUFFER_FULL	u8	3
 core/src/broker/outbox/held_signal_answers.rs	39	SIGNAL_REFUSAL_DEDUP_KEY_CONFLICT	u8	4	no
 core/src/broker/outbox/held_signal_answers.rs	40	SIGNAL_REFUSAL_KEY_RUN_ENDING	u8	5	no
 core/src/broker/outbox/held_signal_answers.rs	41	SIGNAL_REFUSAL_KEY_RUN_ENDED_INSIDE_WINDOW	u8	6	no
-core/src/broker/outbox/held_workflow_calls.rs	73	ANSWER_TAG_WORKFLOW_STARTED	u8	6	no
-core/src/broker/outbox/held_workflow_calls.rs	74	ANSWER_TAG_WORKFLOW_KEY_REPLAYED	u8	7	no
-core/src/broker/outbox/held_workflow_calls.rs	75	ANSWER_TAG_WORKFLOW_BATCH_APPLIED	u8	8	no
+core/src/broker/outbox/held_workflow_calls.rs	74	ANSWER_TAG_WORKFLOW_STARTED	u8	6	no
+core/src/broker/outbox/held_workflow_calls.rs	75	ANSWER_TAG_WORKFLOW_KEY_REPLAYED	u8	7	no
+core/src/broker/outbox/held_workflow_calls.rs	76	ANSWER_TAG_WORKFLOW_BATCH_APPLIED	u8	8	no
 core/src/broker/outbox/held_workflow_reruns.rs	47	ANSWER_TAG_WORKFLOW_RERUN_STARTED	u8	12	no
 core/src/broker/outbox/held_workflow_reruns.rs	50	ANSWER_TAG_WORKFLOW_KEY_REPLAYED	u8	7	no
 core/src/broker/owed_notices.rs	50	DRAIN_MEMORY_BOUND_BYTES	usize	8 * 1024 * 1024	no
@@ -64,15 +65,15 @@ core/src/broker/queue_pauses.rs	45	OPERATOR_COMMAND_QUEUE_PAUSE	i16	17	no
 core/src/broker/queue_pauses.rs	48	OPERATOR_COMMAND_QUEUE_RESUME	i16	18	no
 core/src/broker/queue_pauses.rs	51	OPERATOR_COMMAND_ANSWER_APPLIED	i16	1	no
 core/src/broker/queue_pauses.rs	54	SWEEP_MARK_OPERATOR_COMMANDS	i16	2	no
-core/src/broker/repeat.rs	61	TEXT_FORM_FORMAT_VERSION	u8	1	no
-core/src/broker/repeat.rs	67	OUTCOME_UNKNOWN_FORMAT_VERSION	u8	3	no
-core/src/broker/repeat.rs	69	CHECKSUM_DOMAIN	&[u8]	b"horsies.text_form.v1\0"	no
-core/src/broker/repeat.rs	70	CHECKSUM_LEN	usize	4	no
-core/src/broker/repeat.rs	71	ENVELOPE_HEADER_LEN	usize	2; // version_u8 + kind_u8	no
-core/src/broker/repeat.rs	72	PREFIX_LEN	usize	3	no
-core/src/broker/repeat.rs	602	FEED_POSITION_TAG_EVENT	u8	1	no
-core/src/broker/repeat.rs	604	FEED_POSITION_TAG_END_OF_GROUP	u8	2	no
-core/src/broker/repeat.rs	606	FEED_POSITION_PAYLOAD_BYTES	usize	11	no
+core/src/broker/repeat.rs	63	TEXT_FORM_FORMAT_VERSION	u8	1	no
+core/src/broker/repeat.rs	69	OUTCOME_UNKNOWN_FORMAT_VERSION	u8	3	no
+core/src/broker/repeat.rs	71	CHECKSUM_DOMAIN	&[u8]	b"horsies.text_form.v1\0"	no
+core/src/broker/repeat.rs	72	CHECKSUM_LEN	usize	4	no
+core/src/broker/repeat.rs	73	ENVELOPE_HEADER_LEN	usize	2; // version_u8 + kind_u8	no
+core/src/broker/repeat.rs	74	PREFIX_LEN	usize	3	no
+core/src/broker/repeat.rs	604	FEED_POSITION_TAG_EVENT	u8	1	no
+core/src/broker/repeat.rs	606	FEED_POSITION_TAG_END_OF_GROUP	u8	2	no
+core/src/broker/repeat.rs	608	FEED_POSITION_PAYLOAD_BYTES	usize	11	no
 core/src/broker/run_limits.rs	46	OPERATOR_COMMAND_SET_MAX_OPEN	i16	19	no
 core/src/broker/run_limits.rs	49	OPERATOR_COMMAND_ANSWER_APPLIED	i16	1	no
 core/src/broker/run_limits.rs	52	SWEEP_MARK_OPERATOR_COMMANDS	i16	2	no
@@ -371,7 +372,7 @@ core/src/core/history/rerun/operations.rs	35	OPERATOR_COMMAND_TASK_RERUN	i16	10	
 core/src/core/history/rerun/operations.rs	38	OPERATOR_ANSWER_RUN_CREATED	i16	3	no
 core/src/core/history/rerun/operations.rs	40	RERUN_OPERATOR_DETAIL_VERSION	u8	1	no
 core/src/core/history/rerun/workflow.rs	78	OPERATOR_COMMAND_WORKFLOW_RERUN	i16	12	no
-core/src/core/history/rerun/workflow.rs	882	RERUN_DETAIL_BYTES	usize	34	no
+core/src/core/history/rerun/workflow.rs	886	RERUN_DETAIL_BYTES	usize	34	no
 core/src/core/length.rs	9	MICROS_PER_MILLI	u64	1_000	no
 core/src/core/lifecycle/attempt.rs	12	MAX_TASK_ATTEMPTS	i16	32_767	no
 core/src/core/lifecycle/attempt.rs	15	MAX_SUSPECT_COUNT	u8	2	no
@@ -809,7 +810,7 @@ core/src/worker_manifest.rs	72	MAX_QUEUE_PRIORITY	u32	100	no
 core/src/worker_manifest.rs	675	MAX_DRAIN_TIME_MICROS	u64	u64::MAX	no
 core/src/worker_manifest.rs	971	MAX_CHILD_START_HOOK_MICROS	u64	u64::MAX	no
 core/src/workflow_engine/args_merge.rs	33	STEP_ERROR_ENVELOPE_MAGIC	&[u8; 5]	b"HSTE\x01"	no
-core/src/workflow_engine/durable/database_step.rs	1062	STATEMENT_TIMEOUT_MAXIMUM_MS	u64	i32::MAX as u64	no
+core/src/workflow_engine/durable/database_step.rs	1075	STATEMENT_TIMEOUT_MAXIMUM_MS	u64	i32::MAX as u64	no
 core/src/workflow_engine/durable/frontier/dry_replay.rs	52	DRY_REPLAY_TIME_LIMIT	std::time::Duration	std::time::Duration::from_secs(60)	no
 core/src/workflow_engine/durable/linger.rs	87	READ_LINGER_CHECKOUT	TypedStatement	TypedStatement::new(READ_LINGER, "SELECT 1", &[])	no
 core/src/workflow_engine/durable/observed_definitions.rs	41	EDGE_KIND_OBSERVED	i16	2	no
@@ -873,7 +874,7 @@ clients/rust/horsies/src/client.rs	155	DAY	Duration	Duration::from_secs(24 * 60 
 clients/rust/horsies/src/compile.rs	962	DAY	u64	24 * 60 * 60	no
 clients/rust/horsies/src/definitions.rs	2136	DEFAULT_CANCEL_GRACE	Duration	Duration::from_secs(5)	yes
 clients/rust/horsies/src/definitions.rs	2139	DEFAULT_MAX_STEPS_PER_SEGMENT	u32	1_000	yes
-clients/rust/horsies/src/error_codec.rs	698	END_HOOK_INPUT_VERSION	u8	2	no
+clients/rust/horsies/src/error_codec.rs	891	END_HOOK_INPUT_VERSION	u8	2	no
 clients/rust/horsies/src/graph_build.rs	39	NEXT_BUILDER_ID	AtomicU64	AtomicU64::new(1)	no
 clients/rust/horsies/src/step_connection.rs	23	CONNECTION_FAILURE_SQLSTATE	&str	"08006"	no
 clients/rust/horsies/src/step_connection.rs	26	QUERY_CANCELED_SQLSTATE	&str	"57014"	no
@@ -909,12 +910,12 @@ clients/python/bridge/src/process_core.rs	60	ABORT_LOG_DRAIN_BOUND	std::time::Du
 clients/python/bridge/src/test_allocator.rs	21	HELD_BYTES	Cell<isize>	const { Cell::new(0) }	no
 clients/python/bridge/src/test_allocator.rs	23	PEAK_BYTES	Cell<isize>	const { Cell::new(0) }	no
 clients/python/bridge/src/test_allocator.rs	25	ALLOCATIONS	Cell<usize>	const { Cell::new(0) }	no
-clients/typescript/bridge/src/app_code.rs	48	TASK_BODY_QUEUE	usize	256	no
-clients/typescript/bridge/src/app_code.rs	49	DB_STEP_QUEUE	usize	128	no
-clients/typescript/bridge/src/app_code.rs	50	DURABLE_BODY_QUEUE	usize	256	no
-clients/typescript/bridge/src/app_code.rs	51	GRAPH_BUILDER_QUEUE	usize	64	no
-clients/typescript/bridge/src/app_code.rs	52	CHILD_HOOK_QUEUE	usize	32	no
-clients/typescript/bridge/src/app_code.rs	53	NOTICE_QUEUE	usize	256	no
+clients/typescript/bridge/src/app_code.rs	49	TASK_BODY_QUEUE	usize	256	no
+clients/typescript/bridge/src/app_code.rs	50	DB_STEP_QUEUE	usize	128	no
+clients/typescript/bridge/src/app_code.rs	51	DURABLE_BODY_QUEUE	usize	256	no
+clients/typescript/bridge/src/app_code.rs	52	GRAPH_BUILDER_QUEUE	usize	64	no
+clients/typescript/bridge/src/app_code.rs	53	CHILD_HOOK_QUEUE	usize	32	no
+clients/typescript/bridge/src/app_code.rs	54	NOTICE_QUEUE	usize	256	no
 clients/typescript/bridge/src/call/callback.rs	65	MAX_PENDING_CALLBACKS	usize	65_536	no
 clients/typescript/bridge/src/call/callback.rs	368	NEXT_CALL_ID	AtomicU64	AtomicU64::new(1)	no
 clients/typescript/bridge/src/call/callback_probe.rs	19	PROBE_QUEUE_BOUND	usize	1	no

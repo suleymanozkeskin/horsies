@@ -341,6 +341,8 @@ pub async fn send_charge_once(app: &Client, order_id: &str) -> String {
 
 - While the run is open, and for `keep` after it ends, the same request gives the existing run with `already_sent: true`.
   Another request with the same key gives `KeyConflict`. `Once::forever(key)` keeps the key with no end.
+- A call is identified by its pre-assigned run id: two calls with the same run id are the same call by definition, and
+  the repaired same call answers `Sent` with `already_sent: false`.
 - A lost reply of a keyed send is repaired by the same call again. `app.repeat` does not take a keyed maybe: it does not compile.
 - `app.run_for_key(ChargeCard::definition(), "key-text")` reads the run that a key names (`RunForKeyAnswer::Found(KeyedRun::Open(..) | KeyedRun::Ended(..))` or `NoRunForKey`).
 

@@ -254,6 +254,8 @@ async def send_charge_once(app: AsyncHorsies, order_id: str) -> str:
 
 - While the run is open, and for `keep` after it ends, the same request gives the existing run with `already_sent=True`.
   Another request with the same key gives `KeyConflict`. `Once.forever(key)` keeps the key with no end.
+- A call is identified by its pre-assigned run id: two calls with the same run id are the same call by definition, and
+  the repaired same call answers `Sent(run, already_sent=False)`.
 - A lost reply of a keyed send is repaired by the same call again.
 - `app.run_for_key(task, 'key-text')` reads the run that a key names.
 

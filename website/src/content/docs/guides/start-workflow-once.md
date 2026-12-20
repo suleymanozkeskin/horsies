@@ -228,7 +228,7 @@ key holds an ended run: COMPLETED
 `Once(key, keep=)` has two parts.
 
 - `key` is text of 1 to 255 bytes. Build it from the entity and the workflow: `onboard-{customer_id}`. horsies does not know your entity. It knows only the key.
-- `keep` is how long the key stays after the run ends. While the run is open, and for `keep` after its end, the same request gives the existing run (`already_started=True`), and another request gives `KeyConflict`. `keep=timedelta(0)` frees the key when the run ends: a start after the end makes a new run. `Once.forever(key)` never frees it.
+- `keep` is how long the key stays after the run ends. While the run is open, and for `keep` after its end, the same request gives the existing run (`already_started=True`), and another request gives `KeyConflict`. A call is identified by its pre-assigned run id: two calls with the same run id are the same call by definition, and the repaired same call answers `Started` with `already_started=False`. `keep=timedelta(0)` frees the key when the run ends: a start after the end makes a new run. `Once.forever(key)` never frees it.
 
 The key names a run for `keep` after the end, so a repeat of an old request is still answered with the old run. After that, the key is free.
 
