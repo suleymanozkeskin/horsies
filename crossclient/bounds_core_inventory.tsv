@@ -543,6 +543,7 @@ core/src/process_exit.rs	42	EXIT_DRAIN_BOUND	Duration	Duration::from_secs(2)	no
 core/src/process_exit.rs	46	LATER_EXIT_MARGIN	Duration	Duration::from_secs(1)	no
 core/src/process_runtime.rs	33	PRODUCER_WORKER_THREADS	NonZeroUsize	match NonZeroUsize::new(2) {	no
 core/src/process_runtime.rs	40	PRODUCER_MAX_BLOCKING_THREADS	NonZeroUsize	match NonZeroUsize::new(16) {	yes
+core/src/process_runtime.rs	53	RUNTIME_THREAD_STACK_BYTES	usize	8 * 1024 * 1024	no
 core/src/refusal/convert/database.rs	194	STATEMENT_COMPLETION_UNKNOWN	&str	"40003"	no
 core/src/refusal/convert/database.rs	196	TRANSACTION_RESOLUTION_UNKNOWN	&str	"08007"	no
 core/src/refusal/text.rs	16	REFUSAL_DETAIL_MAXIMUM_BYTES	usize	1_024	no
