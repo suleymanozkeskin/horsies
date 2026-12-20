@@ -91,6 +91,14 @@ export function failedWrite(wire: WireRefusal, spec: FailedWriteSpec): object {
   if (isLostReply(wire)) {
     const facts = lostCallOf(wire);
     const text = spec.lostText ?? facts.text;
+    const expected = spec.keyed ? "SAME_CALL_AGAIN" : "ONLY_AS_REPEAT";
+
+    if (wire.retry !== expected) {
+      throw new HorsiesDefect(
+        spec.subject,
+        `expected a lost reply with retry ${expected}, got ${wire.retry}`,
+      );
+    }
 
     const reason: LostReply = spec.keyed
       ? makeLostReply(wire.subject, wire.detail, { keyed: true, text, runs: facts.runs })
@@ -148,10 +156,14 @@ export function onlyRun(runs: readonly (TaskRunId | WorkflowRunId)[], subject: s
 /** `Applied`, `AlreadyInTargetState` of a command, or the failed outcome of the command. */
 export function failedCommand(wire: WireRefusal, subject: string, ledger: LedgerSlot): object {
   if (isLostReply(wire)) {
-    const facts = lostCallOf(wire);
-    const reason = makeLostReply(wire.subject, wire.detail, { keyed: true, text: facts.text, runs: facts.runs });
+    if (wire.retry !== "ONLY_AS_REPEAT") {
+      throw new HorsiesDefect(
+        subject,
+        `expected a lost reply with retry ONLY_AS_REPEAT for MAYBE_APPLIED, got ${wire.retry}`,
+      );
+    }
 
-    return makeOutcome("MAYBE_APPLIED", { reason }, ledger, subject);
+    return makeOutcome("MAYBE_APPLIED", { reason: wire }, ledger, subject);
   }
 
   if (isUnknowable(wire)) {

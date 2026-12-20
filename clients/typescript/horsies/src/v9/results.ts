@@ -1008,12 +1008,21 @@ export function refusalFromRecord(record: RefusalRecord): WireRefusal {
 
     case "OUTCOME_UNKNOWN": {
       const rawLostCall = recordObject(p, "lost_call");
+      const rawKeying = recordText(rawLostCall, "keying");
+      const text = recordText(rawLostCall, "text");
+      const runs = parseRunIdList(rawLostCall["new_runs"], "new_runs");
 
-      return makeLostReply(subject, detail, {
-        keyed: false,
-        text: recordText(rawLostCall, "text"),
-        runs: parseRunIdList(rawLostCall["new_runs"], "new_runs"),
-      });
+      switch (rawKeying) {
+        case "KEYED":
+          return makeLostReply(subject, detail, { keyed: true, text, runs });
+        case "UNKEYED":
+          return makeLostReply(subject, detail, { keyed: false, text, runs });
+        default:
+          throw new HorsiesDefect(
+            REFUSAL_SUBJECT,
+            `core fact unknown: the lost call keying ${rawKeying} is neither KEYED nor UNKEYED`,
+          );
+      }
     }
 
     case "OUTCOME_UNKNOWN_CALL_AGAIN":

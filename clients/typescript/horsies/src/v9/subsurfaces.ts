@@ -106,7 +106,7 @@ import {
 import { makeOutcome } from "../api/outcomes.ts";
 import type { LedgerSlot } from "../api/outcomes.ts";
 import { firstTextNotUtf8 } from "./text_utf8.ts";
-import { HorsiesDefect, isWireReason, makeInvalidCall, makeLostReply, refusalFromWireMeta } from "./results.ts";
+import { HorsiesDefect, isWireReason, makeInvalidCall, refusalFromWireMeta } from "./results.ts";
 import type { WireRefusal } from "./results.ts";
 import { encodeSchemaBytes } from "./schema.ts";
 import { DurationNotWholeMicroseconds, wholeMicrosOrRefusal } from "./units.ts";
@@ -457,9 +457,29 @@ export function appliedOutcome(
 }
 
 /**
+ * The expected `LostReply.retry` value for a subsurface `MAYBE_...` outcome.
+ * Commands and schedule create/fire use the core's unkeyed command record (`ONLY_AS_REPEAT`);
+ * feed writes use `OutcomeUnknownCallAgain` (`SAME_CALL_AGAIN`).
+ */
+function expectedMaybeRetry(maybeKind: string, subject: string): "ONLY_AS_REPEAT" | "SAME_CALL_AGAIN" {
+  switch (maybeKind) {
+    case "MAYBE_APPLIED":
+    case "MAYBE_CREATED":
+    case "MAYBE_FIRED":
+      return "ONLY_AS_REPEAT";
+    case "MAYBE_REGISTERED":
+    case "MAYBE_REMOVED":
+    case "MAYBE_READ":
+      return "SAME_CALL_AGAIN";
+    default:
+      throw new HorsiesDefect(subject, `unknown maybe outcome kind ${maybeKind}`);
+  }
+}
+
+/**
  * The outcome of a call that the core refused or whose reply was lost. `notKind` is the `NOT_...` kind of the call and
- * `maybeKind` its `MAYBE_...` kind (`undefined`: the call writes nothing, so it has none). A lost reply of a call of
- * these surfaces repeats by the same call (a name or a command is its own key), so its retry is `SAME_CALL_AGAIN`.
+ * `maybeKind` its `MAYBE_...` kind (`undefined`: the call writes nothing, so it has none). A lost reply must carry
+ * the exact retry value the core sends for that outcome; any other value is a defect.
  * A wire answer that v10 gives no outcome (a key conflict, a defect code) is a defect of the client.
  */
 export function failedOutcome(
@@ -485,10 +505,17 @@ export function failedOutcome(
       throw new HorsiesDefect(subject, "the core lost the reply of a call that writes nothing");
     }
 
-    const reason = makeLostReply(refusal.subject, refusal.detail, { keyed: true });
+    const expected = expectedMaybeRetry(maybeKind, subject);
+
+    if (refusal.retry !== expected) {
+      throw new HorsiesDefect(
+        subject,
+        `expected a lost reply with retry ${expected} for ${maybeKind}, got ${refusal.retry}`,
+      );
+    }
 
     // SAFETY: the kind and the reason field are those of the `MAYBE_...` outcome of this call.
-    return makeOutcome(maybeKind, { reason }, ledger, subject) as never;
+    return makeOutcome(maybeKind, { reason: refusal }, ledger, subject) as never;
   }
 
   // SAFETY: the remaining wire refusals are v10 reasons of the call.

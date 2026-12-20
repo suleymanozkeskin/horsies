@@ -1951,7 +1951,7 @@ export interface EventAtPosition<E> {
 export interface Repeatable<O> {
   readonly reason: LostReply<"ONLY_AS_REPEAT">;
   toText(): string;
-  readonly [repeatOutcome]?: O;
+  readonly [repeatOutcome]: O;
 }
 
 // ── send, sendKeyed, sendBatch, sendBatchKeyed ───────────────────────────────────────────────────────────────────────
@@ -1972,7 +1972,7 @@ export interface MaybeSent<R = AnyTaskRunRef, Why extends MaybeReason = MaybeRea
   readonly run: R;
   readonly reason: Why;
   toText(): string;
-  readonly [repeatOutcome]?: Rep;
+  readonly [repeatOutcome]: Rep;
 }
 /** (keyed calls only) The key names a run made from another request. `run` is that run. */
 export interface KeyConflict<R = AnyRunRef> extends Outcome<"KEY_CONFLICT"> {
@@ -2000,7 +2000,7 @@ export interface MaybeStarted<R = AnyWorkflowRunRef, Why extends MaybeReason = M
   readonly run: R;
   readonly reason: Why;
   toText(): string;
-  readonly [repeatOutcome]?: Rep;
+  readonly [repeatOutcome]: Rep;
 }
 /** Every item of the batch committed in one transaction: one `Started` per item, in input order. */
 export interface BatchStarted<R = AnyWorkflowRunRef> extends Outcome<"BATCH_STARTED"> {
@@ -2040,7 +2040,7 @@ export interface MaybeSignaled<S = SignalSent, Why extends MaybeReason = MaybeRe
   readonly reason: Why;
   toText(): string;
   readonly [phantom]?: (sent: S) => S;
-  readonly [repeatOutcome]?: Rep;
+  readonly [repeatOutcome]: Rep;
 }
 
 // ── signalOrStart ────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -2086,7 +2086,7 @@ export interface MaybeRerun<R = AnyRunRef, Why extends MaybeReason = MaybeReason
   readonly run: R;
   readonly reason: Why;
   toText(): string;
-  readonly [repeatOutcome]?: Rep;
+  readonly [repeatOutcome]: Rep;
 }
 
 // ── caller transactions: written with the transaction, or held and applied after its commit ─────────────────────────
@@ -2258,8 +2258,9 @@ export interface NotApplied<Why extends Reason = NotAppliedReason> extends Outco
   readonly reason: Why;
 }
 /** The command may have been applied. A command sets a state, so the same command again is safe. */
+/** The command may have been applied. Only `app.repeat` repairs a lost command (`retry` is `"ONLY_AS_REPEAT"`). */
 export interface MaybeApplied extends Outcome<"MAYBE_APPLIED"> {
-  readonly reason: LostReply<"SAME_CALL_AGAIN">;
+  readonly reason: LostReply<"ONLY_AS_REPEAT">;
 }
 /** (`requestEnd`) The end request is recorded; a run still open at `windowEndsAt` ends cancelled
  * (`END_WINDOW_PASSED`). */
@@ -2300,8 +2301,9 @@ export interface NotCreated<Why extends Reason = ScheduleCreateReason> extends O
   readonly reason: Why;
 }
 /** The create may have committed. The name is a key, so the same call again is safe. */
+/** The create may have committed. Only `app.repeat` repairs a lost create (`retry` is `"ONLY_AS_REPEAT"`). */
 export interface MaybeCreated extends Outcome<"MAYBE_CREATED"> {
-  readonly reason: LostReply<"SAME_CALL_AGAIN">;
+  readonly reason: LostReply<"ONLY_AS_REPEAT">;
 }
 /** The fire time made a run. `run` is the typed ref of the schedule's target; `skippedBefore`: fire times skipped
  * before it (beyond the catch-up). */
@@ -2320,8 +2322,9 @@ export interface NotFired<Why extends Reason = ScheduleFireReason> extends Outco
   readonly reason: Why;
 }
 /** The fire may have committed. The schedule name and the fire time make the same call again safe. */
+/** The fire may have committed. Only `app.repeat` repairs a lost fire (`retry` is `"ONLY_AS_REPEAT"`). */
 export interface MaybeFired extends Outcome<"MAYBE_FIRED"> {
-  readonly reason: LostReply<"SAME_CALL_AGAIN">;
+  readonly reason: LostReply<"ONLY_AS_REPEAT">;
 }
 
 // ── the feed ─────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -2622,7 +2625,7 @@ export interface MaybeBatchSent<R = AnyTaskRunRef, Why extends MaybeReason = May
   readonly runs: readonly R[];
   readonly reason: Why;
   toText(): string;
-  readonly [repeatOutcome]?: Rep;
+  readonly [repeatOutcome]: Rep;
 }
 
 export type SendOutcome<R = AnyTaskRunRef> =
@@ -2739,7 +2742,7 @@ export interface MaybeBatchStarted<
   readonly runs: readonly R[];
   readonly reason: Why;
   toText(): string;
-  readonly [repeatOutcome]?: Rep;
+  readonly [repeatOutcome]: Rep;
 }
 
 export type StartOutcome<R = AnyWorkflowRunRef> =
@@ -2886,12 +2889,12 @@ export type HeldSignalOrStartReason =
   | ValueErased
   | ApplyRefused<ApplyRefusedFaults>;
 
-export type SignalOrStartOutcome<R = AnyWorkflowRunRef, S = SignalSent> =
+export type SignalOrStartOutcome<R = AnyWorkflowRunRef, S = SignalSent, L extends LostReply = LostReply> =
   | SignaledOpenRun<R, S>
   | StartedWithSignal<R, S>
   | KeyConflict<R>
   | NotSignaledOrStarted<SignalOrStartReason>
-  | MaybeSignaledOrStarted<R, S, LostReply<"SAME_CALL_AGAIN">>;
+  | MaybeSignaledOrStarted<R, S, L>;
 export type RecordedSignalOrStartOutcome<R = AnyWorkflowRunRef, S = SignalSent> =
   | SignaledOpenRun<R, S>
   | StartedWithSignal<R, S>
@@ -3180,7 +3183,6 @@ export type AttemptCallFailure =
   | NotSignaledOrStarted
   | MaybeSignaledOrStarted<AnyWorkflowRunRef, unknown, LostReply<"SAME_CALL_AGAIN">>
   | NotApplied
-  | MaybeApplied
   | NotRead;
 /** What a task body returns: its value, a declared error (`E`, absent: none), the failure of one of its calls, or the
  * `StopRequested` that `attempt.stopRequest()` gave it (the clean end after a stop request). The end of a returned
@@ -4144,21 +4146,22 @@ export interface WriteCalls {
     payload: NoInfer<P>,
     options?: Opt,
   ): Promise<SignalOutcome<SentAnswer<R>, SignalLostReply<Opt>>>;
-  /** In one transaction: signals the open run of the key, or starts a run with the key and the signal. */
-  signalOrStart<I, O, E, N extends string, P, R>(
+  /** In one transaction: signals the open run of the key, or starts a run with the key and the signal. The lost reply
+   * follows the dedup key. */
+  signalOrStart<I, O, E, N extends string, P, R, const Opt extends SignalOrStartOptions = SignalOrStartOptions>(
     workflow: DurableFunctionDefinition<I, O, E>,
     input: NoInfer<I>,
     signal: SignalDefinition<N, P, R>,
     payload: NoInfer<P>,
-    options: SignalOrStartOptions,
-  ): Promise<SignalOrStartOutcome<DurableRunRef<I, O, E>, SentAnswer<R>>>;
-  signalOrStart<I, O, N extends string, P>(
+    options: Opt,
+  ): Promise<SignalOrStartOutcome<DurableRunRef<I, O, E>, SentAnswer<R>, SignalLostReply<Opt>>>;
+  signalOrStart<I, O, N extends string, P, const Opt extends SignalOrStartOptions = SignalOrStartOptions>(
     workflow: GraphDefinition<I, O>,
     input: NoInfer<I>,
     signal: SignalDefinition<N, P, never>,
     payload: NoInfer<P>,
-    options: SignalOrStartOptions,
-  ): Promise<SignalOrStartOutcome<GraphRunRef<I, O>, SignalSent>>;
+    options: Opt,
+  ): Promise<SignalOrStartOutcome<GraphRunRef<I, O>, SignalSent, SignalLostReply<Opt>>>;
   /** One read of the state of another run (not for polling loops in a task body). */
   state(run: AnyTaskRunRef): Promise<StateOutcome<TaskRunState>>;
   state(run: AnyWorkflowRunRef): Promise<StateOutcome<WorkflowRunState>>;
