@@ -66,8 +66,8 @@ horsies.task.claims.released
   kind: counter
   unit: 1
   recorder: worker
-  help: Claimed tasks that the worker released before they ran, by reason.
-  label reason (horsies.reason): "pool_stopping" "pool_failed" "queue_full" "no_child_of_its_kind" "runner_beats_failed_closed"
+  help: Claimed tasks that the worker released or dropped before they ran, by reason.
+  label reason (horsies.reason): "pool_stopping" "pool_failed" "queue_full" "no_child_of_its_kind" "runner_beats_failed_closed" "source_state_conflict" "task_absent"
 horsies.end_path.retries
   prometheus: horsies_end_path_retries_total
   kind: counter

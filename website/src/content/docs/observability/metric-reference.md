@@ -27,7 +27,7 @@ This page lists the 65 metrics of the metric catalog of the core, in catalog ord
 
 ## Series Bounds
 
-A series exists from its first sample. The 38 worker metrics whose labels are all closed sets hold at most 269 series together. The other worker metrics have labels whose values the app declares, so the app decides their count:
+A series exists from its first sample. The 38 worker metrics whose labels are all closed sets hold at most 271 series together. The other worker metrics have labels whose values the app declares, so the app decides their count:
 
 - [`horsies.task.attempts`](#horsiestaskattempts): `task`, `error_code`
 - [`horsies.task.attempts.end_not_known`](#horsiestaskattemptsend_not_known): `task`, `queue`
@@ -106,7 +106,7 @@ Attempts that ended with a known outcome, by task, execution class, outcome and 
 | `task` / `horsies.task.name` | the declared task names; any other value is `(unregistered)` |
 | `execution` / `horsies.task.execution` | `ISOLATED`, `SHARED_ASYNC`, `SHARED_THREAD` |
 | `outcome` / `horsies.task.outcome` | `COMPLETED`, `FAILED`, `WORKER_FAILURE`, `CANCELLED` |
-| `error_code` / `error.type` | `""`, `UNHANDLED_EXCEPTION`, `RETURN_TYPE_MISMATCH`, `RETURN_NOT_A_TASK_RESULT`, `STORED_INPUT_UNREADABLE`, `RESULT_TOO_LARGE`, `TASK_TIMEOUT`, `TASK_STUCK`, `INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT`, `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`, `ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED`, `ATTEMPT_LOST_WITH_WORKER`, `ATTEMPT_LOST_AT_WORKER_SHUTDOWN`, `ATTEMPT_LOST_SEAT_LEASE_EXPIRED`, `ATTEMPT_LOST_SEAT_DEFECT`, `NEIGHBOUR_BLOCKED_LOOP`, `NEIGHBOUR_STUCK`, `TASK_BLOCKED_EVENT_LOOP`, `DEADLINE_PASSED_BEFORE_ATTEMPT`, `DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE`, `DEADLINE_PASSED_WHILE_QUEUE_PAUSED`, `STEP_INPUT_REFUSED`, `RUN_LIMIT_FULL`, `CHILD_DEPTH_LIMIT_REACHED`, `SIGNAL_WAIT_TIMED_OUT`, `UNHANDLED_FAILED_OUTCOME`, `FAILED_OUTCOME_RETURNED`, `UNHANDLED_MAYBE_OUTCOME`, then the declared custom error codes; any other value is `undeclared` |
+| `error_code` / `error.type` | `""`, `UNHANDLED_EXCEPTION`, `RETURN_TYPE_MISMATCH`, `RETURN_NOT_A_TASK_RESULT`, `STORED_INPUT_UNREADABLE`, `RESULT_TOO_LARGE`, `TASK_TIMEOUT`, `TASK_STUCK`, `INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT`, `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`, `ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED`, `ATTEMPT_LOST_WITH_WORKER`, `ATTEMPT_LOST_AT_WORKER_SHUTDOWN`, `ATTEMPT_LOST_SEAT_LEASE_EXPIRED`, `ATTEMPT_LOST_SEAT_DEFECT`, `NEIGHBOUR_BLOCKED_LOOP`, `NEIGHBOUR_STUCK`, `TASK_BLOCKED_EVENT_LOOP`, `STEP_INPUT_REFUSED`, `RUN_LIMIT_FULL`, `CHILD_DEPTH_LIMIT_REACHED`, `SIGNAL_WAIT_TIMED_OUT`, `UNHANDLED_FAILED_OUTCOME`, `FAILED_OUTCOME_RETURNED`, `UNHANDLED_MAYBE_OUTCOME`, `TASK_EXCEPTION`, `WORKER_CRASHED`, `DATABASE_ERROR`, `WORKER_RESOLUTION_ERROR`, `WORKER_SERIALIZATION_ERROR`, `RESULT_DESERIALIZATION_ERROR`, `RUN_ENQUEUE_FAILED`, `CHILD_GRAPH_LOAD_FAILED`, `RUN_RECOVERY_LIMIT_REACHED`, `CHILD_GRAPH_DEPTH_LIMIT_REACHED`, `TASK_BLOCKED_LOOP`, `RUN_START_INCOMPLETE`, `START_REFUSED`, `GRAPH_CONTEXT_MISSING_ID`, `NODE_NOT_IN_CONTEXT`, `NO_TYPE_AVAILABLE`, `WAIT_TIMEOUT`, `TASK_NOT_FOUND`, `RUN_NOT_FOUND`, `NODE_NOT_FOUND`, `RESULT_NOT_AVAILABLE`, `RESULT_NOT_READY`, `ASYNC_CONTEXT`, `INVALID_INPUT`, `WAIT_INSIDE_TASK`, `UNKNOWN_CUSTOM_CODE`, `TASK_CANCELLED`, `TASK_EXPIRED`, `RUN_EXPIRED`, `RUN_FAILED`, `RUN_CANCELLED`, `CHILD_RUN_FAILED`, `RUN_SUCCESS_CASE_NOT_MET`, `RUN_OUTPUT_SKIPPED`, `VALUE_TOO_LARGE_TO_RECORD`, `VALUE_TOO_LARGE_TO_PUBLISH`, then the declared custom error codes; any other value is `undeclared` |
 
 ### horsies.task.attempts.end_not_known
 
@@ -203,22 +203,22 @@ Attempts whose outcome write scheduled a retry, by the error code that ended the
 | ------------------- | ------ |
 | `task` / `horsies.task.name` | the declared task names; any other value is `(unregistered)` |
 | `queue` / `horsies.queue` | the declared queue names; any other value is `(unknown)` |
-| `error_code` / `error.type` | `UNHANDLED_EXCEPTION`, `RETURN_TYPE_MISMATCH`, `RETURN_NOT_A_TASK_RESULT`, `STORED_INPUT_UNREADABLE`, `RESULT_TOO_LARGE`, `TASK_TIMEOUT`, `TASK_STUCK`, `INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT`, `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`, `ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED`, `ATTEMPT_LOST_WITH_WORKER`, `ATTEMPT_LOST_AT_WORKER_SHUTDOWN`, `ATTEMPT_LOST_SEAT_LEASE_EXPIRED`, `ATTEMPT_LOST_SEAT_DEFECT`, `NEIGHBOUR_BLOCKED_LOOP`, `NEIGHBOUR_STUCK`, `TASK_BLOCKED_EVENT_LOOP`, `DEADLINE_PASSED_BEFORE_ATTEMPT`, `DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE`, `DEADLINE_PASSED_WHILE_QUEUE_PAUSED`, `STEP_INPUT_REFUSED`, `RUN_LIMIT_FULL`, `CHILD_DEPTH_LIMIT_REACHED`, `SIGNAL_WAIT_TIMED_OUT`, `UNHANDLED_FAILED_OUTCOME`, `FAILED_OUTCOME_RETURNED`, `UNHANDLED_MAYBE_OUTCOME`, then the declared custom error codes; any other value is `undeclared` |
+| `error_code` / `error.type` | `UNHANDLED_EXCEPTION`, `RETURN_TYPE_MISMATCH`, `RETURN_NOT_A_TASK_RESULT`, `STORED_INPUT_UNREADABLE`, `RESULT_TOO_LARGE`, `TASK_TIMEOUT`, `TASK_STUCK`, `INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT`, `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`, `ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED`, `ATTEMPT_LOST_WITH_WORKER`, `ATTEMPT_LOST_AT_WORKER_SHUTDOWN`, `ATTEMPT_LOST_SEAT_LEASE_EXPIRED`, `ATTEMPT_LOST_SEAT_DEFECT`, `NEIGHBOUR_BLOCKED_LOOP`, `NEIGHBOUR_STUCK`, `TASK_BLOCKED_EVENT_LOOP`, `STEP_INPUT_REFUSED`, `RUN_LIMIT_FULL`, `CHILD_DEPTH_LIMIT_REACHED`, `SIGNAL_WAIT_TIMED_OUT`, `UNHANDLED_FAILED_OUTCOME`, `FAILED_OUTCOME_RETURNED`, `UNHANDLED_MAYBE_OUTCOME`, `TASK_EXCEPTION`, `WORKER_CRASHED`, `DATABASE_ERROR`, `WORKER_RESOLUTION_ERROR`, `WORKER_SERIALIZATION_ERROR`, `RESULT_DESERIALIZATION_ERROR`, `RUN_ENQUEUE_FAILED`, `CHILD_GRAPH_LOAD_FAILED`, `RUN_RECOVERY_LIMIT_REACHED`, `CHILD_GRAPH_DEPTH_LIMIT_REACHED`, `TASK_BLOCKED_LOOP`, `RUN_START_INCOMPLETE`, `START_REFUSED`, `GRAPH_CONTEXT_MISSING_ID`, `NODE_NOT_IN_CONTEXT`, `NO_TYPE_AVAILABLE`, `WAIT_TIMEOUT`, `TASK_NOT_FOUND`, `RUN_NOT_FOUND`, `NODE_NOT_FOUND`, `RESULT_NOT_AVAILABLE`, `RESULT_NOT_READY`, `ASYNC_CONTEXT`, `INVALID_INPUT`, `WAIT_INSIDE_TASK`, `UNKNOWN_CUSTOM_CODE`, `TASK_CANCELLED`, `TASK_EXPIRED`, `RUN_EXPIRED`, `RUN_FAILED`, `RUN_CANCELLED`, `CHILD_RUN_FAILED`, `RUN_SUCCESS_CASE_NOT_MET`, `RUN_OUTPUT_SKIPPED`, `VALUE_TOO_LARGE_TO_RECORD`, `VALUE_TOO_LARGE_TO_PUBLISH`, then the declared custom error codes; any other value is `undeclared` |
 
 ### horsies.task.claims.released
 
-Claimed tasks that the worker released before they ran, by reason.
+Claimed tasks that the worker released or dropped before they ran, by reason.
 
 | Item | Value |
 | ---- | ----- |
 | Prometheus name | `horsies_task_claims_released_total` |
 | Kind | counter |
 | Unit | `1` (a count) |
-| Series | At most 5 |
+| Series | At most 7 |
 
 | Label and attribute | Values |
 | ------------------- | ------ |
-| `reason` / `horsies.reason` | `pool_stopping`, `pool_failed`, `queue_full`, `no_child_of_its_kind`, `runner_beats_failed_closed` |
+| `reason` / `horsies.reason` | `pool_stopping`, `pool_failed`, `queue_full`, `no_child_of_its_kind`, `runner_beats_failed_closed`, `source_state_conflict`, `task_absent` |
 
 ### horsies.end_path.retries
 
