@@ -1349,8 +1349,10 @@ async fn begin_attempt_batch_group_b_workflow_states() {
             )
             .await
             .unwrap();
+        // The step task runs take the workflow class: its range covers the task fact tables too.
         let _covered =
-            crate::test_support::partitions::covered_task_range(core, wf_class, Utc::now()).await;
+            crate::test_support::partitions::covered_workflow_range(core, wf_class, Utc::now())
+                .await;
         let task_id = mint_task_id().expect("mint a step task run id");
         client
             .execute(
