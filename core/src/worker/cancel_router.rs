@@ -1007,6 +1007,15 @@ impl LiveWakeUps {
         self.signal_all(|_| true, WakeUpSignal::LingerWake)
     }
 
+    /// Whether this worker currently holds any wake-up on a seat of `budget`.
+    pub fn has_of(&self, budget: ExecutionMode) -> bool {
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.entries.values().any(|entry| entry.budget == budget)
+    }
+
     /// Routes `SuspendLingerNow` to every held wake-up of the budget
     /// `budget`: an attempt of that budget waits on this worker for a seat,
     /// so a lingering wake-up suspends at once and frees its seat, and a

@@ -75,6 +75,7 @@ use fresh_rule_walk::{walk_back, FreshRuleWalk, OlderRows};
 pub use replaced_wake_ups::{read_replaced_wake_ups, ReplacedWakeUpKey, ReplacedWakeUpRead};
 pub(crate) use take::claim_attempts;
 pub use take::claim_wake_ups;
+pub(crate) use take::has_due_unclaimed_attempt;
 
 /// Maximum skipped task name ids forwarded in one claim statement.
 pub const MAX_SKIPPED_TASK_NAME_IDS: usize = MONITORING_LIST_CAP;

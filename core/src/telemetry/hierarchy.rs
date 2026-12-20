@@ -876,7 +876,7 @@ mod tests {
         assert_eq!(opening_wake_up_span_id, first_wake_up_span_id);
         assert_ne!(first_wake_up_span_id, second_wake_up_span_id);
 
-        let spans = captured.lock().expect("capture").clone();
+        let spans = spans_of_trace(&captured, trace);
         let run_span = spans
             .iter()
             .find(|span| span.span_id == run_span_id)

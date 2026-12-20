@@ -24,7 +24,7 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use super::boot::{plan_of, registration_of};
-use super::serve::{claim_ahead_room, Doorbell, NeedsASeat, SeatDemand};
+use super::serve::{claim_ahead_room, Doorbell, NeedsASeat, SeatDemand, UnclaimedDue};
 use super::serve_tests::RunningWorker;
 use super::tests::{
     definitions, ended_run, parsed, registered_class, task_class, until, worker_document_on,
@@ -528,24 +528,46 @@ fn the_registration_declares_every_engine_written_code_once() {
 /// The claim takes up to its claim-ahead option past the free seats, less
 /// the tasks that already wait past them, and never less than none.
 /// A budget needs the seat of a lingering wake-up when attempts wait in
-/// its pool past its free seats, or when it had no free seat and a
-/// doorbell of one of its task routes rang (the claim of that route found
-/// no seat); a free seat, or no doorbell, leaves the linger alone.
+/// its pool past its free seats, or when it had no free seat, a
+/// doorbell of one of its task routes rang, and a due attempt of the
+/// budget is still unclaimed after the claim turn; a late doorbell with
+/// no unclaimed due attempt, a free seat, or no doorbell leaves the
+/// linger alone.
 #[test]
 fn a_full_budget_whose_task_doorbell_rang_needs_the_seat_of_a_lingering_wake_up() {
-    let demand = |waiting_past_free, open_seats, doorbell| {
+    let demand = |waiting_past_free, open_seats, doorbell, unclaimed_due| {
         SeatDemand {
             waiting_past_free,
             open_seats,
             doorbell,
+            unclaimed_due,
         }
         .needs_a_seat()
     };
-    assert_eq!(demand(0, 0, Doorbell::Rang), NeedsASeat::Yes);
-    assert_eq!(demand(0, 0, Doorbell::Quiet), NeedsASeat::No);
-    assert_eq!(demand(0, 1, Doorbell::Rang), NeedsASeat::No);
-    assert_eq!(demand(1, 0, Doorbell::Quiet), NeedsASeat::Yes);
-    assert_eq!(demand(2, 3, Doorbell::Quiet), NeedsASeat::Yes);
+    assert_eq!(
+        demand(0, 0, Doorbell::Rang, UnclaimedDue::Some),
+        NeedsASeat::Yes
+    );
+    assert_eq!(
+        demand(0, 0, Doorbell::Rang, UnclaimedDue::None),
+        NeedsASeat::No
+    );
+    assert_eq!(
+        demand(0, 0, Doorbell::Quiet, UnclaimedDue::Some),
+        NeedsASeat::No
+    );
+    assert_eq!(
+        demand(0, 1, Doorbell::Rang, UnclaimedDue::Some),
+        NeedsASeat::No
+    );
+    assert_eq!(
+        demand(1, 0, Doorbell::Quiet, UnclaimedDue::None),
+        NeedsASeat::Yes
+    );
+    assert_eq!(
+        demand(2, 3, Doorbell::Quiet, UnclaimedDue::None),
+        NeedsASeat::Yes
+    );
 }
 
 #[test]

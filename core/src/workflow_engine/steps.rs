@@ -6297,6 +6297,26 @@ mod trace_end_tests {
         let harness =
             crate::workflow_engine::port_tests::support::GraphTestHarness::default_harness().await;
         let run = harness.start_graph("wf.main", 1, b"{}").await;
+        let run_row = harness
+            .db
+            .client()
+            .query_one(
+                "SELECT run_trace_id, run_span_id FROM horsies.horsies_workflow_runs WHERE id = $1",
+                &[&run],
+            )
+            .await
+            .expect("run row");
+        let run_trace_id: Uuid = run_row.get(0);
+        let run_span_id: i64 = run_row.get(1);
+        let spans_of_run = || {
+            captured
+                .lock()
+                .expect("capture")
+                .iter()
+                .filter(|span| span.trace_id == run_trace_id)
+                .cloned()
+                .collect::<Vec<_>>()
+        };
         let begun = harness.begin_next_wake_up_of("wf.main").await;
         let first = finish_end_workflow_run(
             &harness.pool,
@@ -6312,7 +6332,7 @@ mod trace_end_tests {
         .await
         .expect("the first end");
         assert!(matches!(first, GraphWakeUpOutcome::Completed { .. }));
-        let after_first = captured.lock().expect("capture").clone();
+        let after_first = spans_of_run();
         let second = finish_end_workflow_run(
             &harness.pool,
             StatementLog::Off,
@@ -6327,22 +6347,12 @@ mod trace_end_tests {
         .await
         .expect("the second end");
         assert!(matches!(second, GraphWakeUpOutcome::AlreadyEnded { .. }));
-        let after_second = captured.lock().expect("capture").clone();
+        let after_second = spans_of_run();
         assert_eq!(
             after_second.len(),
             after_first.len(),
             "an already ended run emits no second span"
         );
-        let run_span_id: i64 = harness
-            .db
-            .client()
-            .query_one(
-                "SELECT run_span_id FROM horsies.horsies_workflow_runs WHERE id = $1",
-                &[&run],
-            )
-            .await
-            .expect("run row")
-            .get(0);
         assert_eq!(
             after_second
                 .iter()
