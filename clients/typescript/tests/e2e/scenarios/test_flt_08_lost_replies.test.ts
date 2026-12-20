@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import { performance } from "node:perf_hooks";
-import { describe, test } from "bun:test";
+import { describe, test } from "node:test";
 
 import * as H from "../../../horsies/src/index.ts";
 
@@ -141,7 +141,7 @@ function assertUniqueIds(ids: readonly H.TaskRunId[]): void {
 }
 
 describe("FLT-08 lost replies", () => {
-  test("flt_08_a_reply_lost_once_is_repaired_in_the_call_and_each_call_makes_one_run", async () => {
+  test("flt_08_a_reply_lost_once_is_repaired_in_the_call_and_each_call_makes_one_run", { timeout: 120_000 }, async () => {
     const prog = program();
 
     await harness.withScenario("flt08_reply", async ({ url }) => {
@@ -309,9 +309,9 @@ describe("FLT-08 lost replies", () => {
         await invariants.checkNoStuckRun(app);
       });
     });
-  }, 120_000);
+  });
 
-  test("flt_08_a_lost_reply_after_the_commit_gives_the_maybe_outcome_and_the_repair_keeps_the_run", async () => {
+  test("flt_08_a_lost_reply_after_the_commit_gives_the_maybe_outcome_and_the_repair_keeps_the_run", { timeout: 120_000 }, async () => {
     const prog = program();
 
     await harness.withScenario("flt08_maybe", async ({ url }) => {
@@ -482,11 +482,11 @@ describe("FLT-08 lost replies", () => {
         await invariants.checkNoStuckRun(app);
       });
     });
-  }, 120_000);
+  });
 
   // The app is created with the client setting `giveUpAfter` of 2 s: the Maybe outcome comes when that bound passes,
   // not at the 5 s default of the client.
-  test("flt_08_repro_a_reply_lost_until_give_up_gives_the_maybe_outcome", async () => {
+  test("flt_08_repro_a_reply_lost_until_give_up_gives_the_maybe_outcome", { timeout: 120_000 }, async () => {
     const prog = program();
 
     await harness.withScenario("flt08_give_up", async ({ url }) => {
@@ -512,9 +512,9 @@ describe("FLT-08 lost replies", () => {
         { giveUpAfter: H.Duration.seconds(2) },
       );
     });
-  }, 120_000);
+  });
 
-  test("flt_08_repro_the_stored_text_of_a_send_reads_back_and_repeats_with_the_same_run", async () => {
+  test("flt_08_repro_the_stored_text_of_a_send_reads_back_and_repeats_with_the_same_run", { timeout: 120_000 }, async () => {
     const prog = program();
 
     await harness.withScenario("flt08_parse_send", async ({ url }) => {
@@ -545,9 +545,9 @@ describe("FLT-08 lost replies", () => {
         }
       });
     });
-  }, 120_000);
+  });
 
-  test("flt_08_repro_the_stored_text_of_a_start_durable_reads_back_and_repeats_with_the_same_run", async () => {
+  test("flt_08_repro_the_stored_text_of_a_start_durable_reads_back_and_repeats_with_the_same_run", { timeout: 120_000 }, async () => {
     const prog = program();
 
     await harness.withScenario("flt08_parse_durable", async ({ url }) => {
@@ -578,9 +578,9 @@ describe("FLT-08 lost replies", () => {
         }
       });
     });
-  }, 120_000);
+  });
 
-  test("flt_08_repro_the_stored_text_of_a_start_graph_reads_back_and_repeats_with_the_same_run", async () => {
+  test("flt_08_repro_the_stored_text_of_a_start_graph_reads_back_and_repeats_with_the_same_run", { timeout: 120_000 }, async () => {
     const prog = program();
 
     await harness.withScenario("flt08_parse_graph", async ({ url }) => {
@@ -611,5 +611,5 @@ describe("FLT-08 lost replies", () => {
         }
       });
     });
-  }, 120_000);
+  });
 });

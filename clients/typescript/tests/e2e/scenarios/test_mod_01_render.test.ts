@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
-import { describe, test } from "bun:test";
+import { describe, test } from "node:test";
 
 import * as H from "../../../horsies/src/index.ts";
 
@@ -135,7 +135,7 @@ function checkFirstAttemptEnd(
 
 describe("MOD-01 render jobs", () => {
   for (const mode of MODES) {
-    test(`mod_01_a_page_that_kills_its_child_process_costs_its_neighbours_only_on_a_shared_seat [${mode}]`, async () => {
+    test(`mod_01_a_page_that_kills_its_child_process_costs_its_neighbours_only_on_a_shared_seat [${mode}]`, { timeout: 180_000 }, async () => {
       await harness.withScenario(`mod01_${mode}`, async ({ url, workers }) => {
         const prog = program(mode);
         const helpersFolder = path.join(workers.logFolder, "helpers");
@@ -306,6 +306,6 @@ describe("MOD-01 render jobs", () => {
           await invariants.checkNoStuckRun(app);
         });
       });
-    }, 180_000);
+    });
   }
 });

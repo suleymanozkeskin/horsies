@@ -2,7 +2,7 @@
 // lets a step's deadline pass, a queue cap over wake-ups and steps, a cluster cap, and the queue of a child graph's tasks.
 
 import assert from "node:assert/strict";
-import { describe, test } from "bun:test";
+import { describe, test } from "node:test";
 
 import * as H from "../../../horsies/src/index.ts";
 
@@ -558,7 +558,7 @@ async function runQueues(app: H.Horsies, prog: Program, url: string, managed: ha
 
 describe("QUE-01 queues claim by priority pause past a deadline and cap wake-ups steps and the cluster", () => {
   for (const mode of MODES) {
-    test(`que_01_queues_claim_by_priority_pause_past_a_deadline_and_cap_wake_ups_steps_and_the_cluster [${mode}]`, async () => {
+    test(`que_01_queues_claim_by_priority_pause_past_a_deadline_and_cap_wake_ups_steps_and_the_cluster [${mode}]`, { timeout: 420_000 }, async () => {
       await harness.withScenario("que01_queues", async ({ url, workers }) => {
         const prog = program(mode);
 
@@ -566,6 +566,6 @@ describe("QUE-01 queues claim by priority pause past a deadline and cap wake-ups
           await runQueues(app, prog, url, workers, mode);
         });
       });
-    }, 420_000);
+    });
   }
 });

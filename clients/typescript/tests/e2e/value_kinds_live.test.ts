@@ -9,7 +9,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { describe, test } from "bun:test";
+import { describe, test } from "node:test";
 
 import { Duration, Horsies, Instant } from "../../horsies/src/index.ts";
 import { HORSIES_INDEX_URL, spawnWorker, TS_ROOT, untilLive } from "../support/cli_worker.ts";
@@ -136,7 +136,7 @@ async function untilSent<O extends { readonly kind: string }>(send: () => Promis
 }
 
 describe("every value kind through a live worker", () => {
-  test("a task on a shared async seat and a task on an isolated child process return every kind exactly", async () => {
+  test("a task on a shared async seat and a task on an isolated child process return every kind exactly", { timeout: TIMEOUT_MS }, async () => {
     await withLiveWorker("kinds_live_tasks", async (client) => {
       for (const task of [ECHO_ASYNC, ECHO_ISOLATED]) {
         for (const input of [SEED, EDGE]) {
@@ -146,9 +146,9 @@ describe("every value kind through a live worker", () => {
         }
       }
     });
-  }, TIMEOUT_MS);
+  });
 
-  test("a value that the worker cannot write back ends RETURN_TYPE_MISMATCH on each execution kind and the worker serves on", async () => {
+  test("a value that the worker cannot write back ends RETURN_TYPE_MISMATCH on each execution kind and the worker serves on", { timeout: TIMEOUT_MS }, async () => {
     await withLiveWorker("kinds_live_overflow", async (client) => {
       for (const task of [ECHO_ASYNC, ECHO_ISOLATED]) {
         const sent = assertOk(await untilSent(() => client.send(task, { ...SEED, big: INT64_MAXIMUM })));
@@ -162,9 +162,9 @@ describe("every value kind through a live worker", () => {
 
       assert.deepStrictEqual(present(assertOk(await client.wait(after.run, WAIT))), present(change(SEED)));
     });
-  }, TIMEOUT_MS);
+  });
 
-  test("a durable function passes every kind through a step on each execution kind, and reads the kinds of a declared error", async () => {
+  test("a durable function passes every kind through a step on each execution kind, and reads the kinds of a declared error", { timeout: TIMEOUT_MS }, async () => {
     await withLiveWorker("kinds_live_durable", async (client) => {
       const started = assertOk(await untilSent(() => client.start(KINDS_DURABLE, SEED)));
 
@@ -180,9 +180,9 @@ describe("every value kind through a live worker", () => {
 
       assert.deepStrictEqual(assertOk(await client.wait(reading.run, WAIT)), { big: SEED.big, at: SEED.at, tally: SEED.tally, blob: SEED.blob });
     });
-  }, TIMEOUT_MS);
+  });
 
-  test("a graph passes every kind through a static input, a bound node value and a mixed input across both execution kinds", async () => {
+  test("a graph passes every kind through a static input, a bound node value and a mixed input across both execution kinds", { timeout: TIMEOUT_MS }, async () => {
     await withLiveWorker("kinds_live_graph", async (client) => {
       for (const seed of [SEED, GRAPH_EDGE]) {
         const started = assertOk(await untilSent(() => client.start(KINDS_GRAPH, { seed })));
@@ -198,5 +198,5 @@ describe("every value kind through a live worker", () => {
         });
       }
     });
-  }, TIMEOUT_MS);
+  });
 });

@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { describe, test } from "bun:test";
+import { describe, test } from "node:test";
 
 import { Client } from "pg";
 
@@ -53,7 +53,7 @@ async function openBodies(pg: Client): Promise<number> {
 }
 
 describe("a graph run failed with STOP_RUNNING_STEPS", () => {
-  test("its running step is stopped after the cancel grace, not when its body ends", async () => {
+  test("its running step is stopped after the cancel grace, not when its body ends", { timeout: TIMEOUT_MS }, async () => {
     const directory = mkdtempSync(path.join(tmpdir(), "horsies-cli-stop-steps-"));
 
     try {
@@ -112,5 +112,5 @@ describe("a graph run failed with STOP_RUNNING_STEPS", () => {
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
-  }, TIMEOUT_MS);
+  });
 });
