@@ -1,0 +1,144 @@
+# pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false, reportPrivateUsage=false
+"""A send or start carries a retention only when the user set one on the call or on the definition; otherwise it
+sends none and the core takes the registered definition's retention class."""
+
+from __future__ import annotations
+
+import json
+from datetime import timedelta
+
+import psycopg
+import pytest
+
+import horsies
+from horsies.core.wire_sends import build_send_task_call, build_start_workflow_call
+from tests.flow_support import Num, open_runtime
+
+
+@horsies.task(
+    'sr_default_task',
+    execution=horsies.Execution.SHARED,
+    timeout=timedelta(seconds=10),
+    cancel_grace=timedelta(seconds=1),
+    retry=horsies.Retry.none(),
+)
+async def _default_task(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult[int]:
+    _ = attempt
+    return horsies.Ok(value.n)
+
+
+@horsies.task(
+    'sr_forever_task',
+    execution=horsies.Execution.SHARED,
+    timeout=timedelta(seconds=10),
+    cancel_grace=timedelta(seconds=1),
+    retry=horsies.Retry.none(),
+    retention=horsies.Retention.forever(),
+)
+async def _forever_task(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult[int]:
+    _ = attempt
+    return horsies.Ok(value.n)
+
+
+@horsies.durable_function(
+    'sr_default_wf',
+    version=1,
+    execution=horsies.Execution.SHARED,
+    deadline=timedelta(minutes=2),
+)
+async def _default_wf(ctx: horsies.AsyncWorkflowContext, value: Num) -> horsies.WorkflowResult[int]:
+    _ = ctx
+    return horsies.Ok(value.n)
+
+
+@horsies.durable_function(
+    'sr_forever_wf',
+    version=1,
+    execution=horsies.Execution.SHARED,
+    deadline=timedelta(minutes=2),
+    retention=horsies.Retention.forever(),
+)
+async def _forever_wf(ctx: horsies.AsyncWorkflowContext, value: Num) -> horsies.WorkflowResult[int]:
+    _ = ctx
+    return horsies.Ok(value.n)
+
+
+DEFINITIONS = horsies.Definitions(
+    tasks=(_default_task, _forever_task),
+    workflows=(_default_wf, _forever_wf),
+    default_retention=horsies.Retention.days(30),
+)
+
+
+def _class_of_task_run(db_url: str, run_id: object) -> tuple[int, int | None]:
+    with psycopg.connect(db_url) as conn, conn.cursor() as cur:
+        cur.execute(
+            'SELECT c.kind, c.period_days FROM horsies.horsies_task_runs r '
+            'JOIN horsies.horsies_retention_classes c ON c.retention_class_id = r.retention_class_id '
+            'WHERE r.id = %s',
+            (run_id,),
+        )
+        row = cur.fetchone()
+        assert row is not None
+        return (int(row[0]), None if row[1] is None else int(row[1]))
+
+
+def _class_of_workflow_run(db_url: str, run_id: object) -> tuple[int, int | None]:
+    with psycopg.connect(db_url) as conn, conn.cursor() as cur:
+        cur.execute(
+            'SELECT c.kind, c.period_days FROM horsies.horsies_workflow_runs r '
+            'JOIN horsies.horsies_retention_classes c ON c.retention_class_id = r.retention_class_id '
+            'WHERE r.id = %s',
+            (run_id,),
+        )
+        row = cur.fetchone()
+        assert row is not None
+        return (int(row[0]), None if row[1] is None else int(row[1]))
+
+
+def test_send_wire_omits_retention_when_neither_call_nor_definition_sets_one() -> None:
+    built = build_send_task_call(
+        _default_task,
+        Num(1),
+        key=None,
+        deadline=None,
+        delay=None,
+        priority=None,
+        retention=None,
+        queue=None,
+    )
+    assert isinstance(built, tuple), built
+    payload = json.loads(built[0].decode('utf-8'))
+    assert 'retention' not in payload['args']['item'], payload
+
+    wf_built = build_start_workflow_call(
+        _default_wf,
+        Num(1),
+        key=None,
+        deadline=None,
+        delay=None,
+        priority=None,
+        retention=None,
+    )
+    assert isinstance(wf_built, tuple), wf_built
+    wf_payload = json.loads(wf_built[0].decode('utf-8'))
+    assert 'retention' not in wf_payload['args']['item'], wf_payload
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_send_and_start_land_in_registered_default_retention_class(db_url: str) -> None:
+    runtime = await open_runtime(DEFINITIONS, db_url)
+    async with runtime:
+        sent_default = await runtime.app.send(_default_task, Num(1))
+        assert isinstance(sent_default, horsies.Sent), sent_default
+        sent_explicit = await runtime.app.send(_default_task, Num(2), retention=horsies.Retention.forever())
+        assert isinstance(sent_explicit, horsies.Sent), sent_explicit
+        started_default = await runtime.app.start(_default_wf, Num(3))
+        assert isinstance(started_default, horsies.Started), started_default
+        started_explicit = await runtime.app.start(_default_wf, Num(4), retention=horsies.Retention.forever())
+        assert isinstance(started_explicit, horsies.Started), started_explicit
+        assert _class_of_task_run(db_url, sent_default.run.id._uuid) == (1, 30)
+        assert _class_of_task_run(db_url, sent_explicit.run.id._uuid) == (2, None)
+        assert _class_of_workflow_run(db_url, started_default.run.id._uuid) == (1, 30)
+        assert _class_of_workflow_run(db_url, started_explicit.run.id._uuid) == (2, None)
