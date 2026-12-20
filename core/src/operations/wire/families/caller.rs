@@ -136,15 +136,11 @@ impl WireCallerOperation for SendTaskInCaller {
             match &on.database {
                 CallerDatabase::Horsies => {
                     let send = build::task_send(request.call, context).await?;
-                    Ok(SendTaskInCaller::new(send, on.database, on.record_name))
+                    Ok(SendTaskInCaller::new(send, on.record_name))
                 }
                 CallerDatabase::App(outbox) => {
                     let row = outbox::send(&request.call, context, outbox)?;
-                    Ok(SendTaskInCaller::new_outbox(
-                        row,
-                        on.database,
-                        on.record_name,
-                    ))
+                    Ok(SendTaskInCaller::new_outbox(row, on.record_name))
                 }
             }
         })
@@ -180,19 +176,11 @@ impl WireCallerOperation for SendTaskBatchInCaller {
             match &on.database {
                 CallerDatabase::Horsies => {
                     let batch = build::task_send_batch(request.call, context).await?;
-                    Ok(SendTaskBatchInCaller::new(
-                        batch,
-                        on.database,
-                        on.record_name,
-                    ))
+                    Ok(SendTaskBatchInCaller::new(batch, on.record_name))
                 }
                 CallerDatabase::App(outbox) => {
                     let row = outbox::send_batch(&request.call, context, outbox)?;
-                    Ok(SendTaskBatchInCaller::new_outbox(
-                        row,
-                        on.database,
-                        on.record_name,
-                    ))
+                    Ok(SendTaskBatchInCaller::new_outbox(row, on.record_name))
                 }
             }
         })
@@ -283,18 +271,12 @@ impl WireCallerOperation for StartWorkflowInCaller {
                     Ok(StartWorkflowInCaller::new(
                         prepared,
                         definition,
-                        on.database,
                         on.record_name,
                     ))
                 }
                 CallerDatabase::App(outbox) => {
                     let row = outbox::start(&request.call, context, outbox)?;
-                    Ok(StartWorkflowInCaller::new_outbox(
-                        row,
-                        definition,
-                        on.database,
-                        on.record_name,
-                    ))
+                    Ok(StartWorkflowInCaller::new_outbox(row))
                 }
             }
         })
@@ -336,18 +318,12 @@ impl WireCallerOperation for StartWorkflowBatchInCaller {
                     Ok(StartWorkflowBatchInCaller::new(
                         prepared,
                         definition,
-                        on.database,
                         on.record_name,
                     ))
                 }
                 CallerDatabase::App(outbox) => {
                     let row = outbox::start_batch(&request.call, context, outbox)?;
-                    Ok(StartWorkflowBatchInCaller::new_outbox(
-                        row,
-                        definition,
-                        on.database,
-                        on.record_name,
-                    ))
+                    Ok(StartWorkflowBatchInCaller::new_outbox(row))
                 }
             }
         })

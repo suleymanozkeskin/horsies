@@ -25,7 +25,9 @@ use serde_json::{json, Value};
 
 use super::support::print_measure;
 use crate::broker::core_rows::{checkout_batch, StatementLog};
-use crate::broker::outbox::{ensure_app_outbox_schema, outbox_send_in_tx, AppOutbox};
+use crate::broker::outbox::{
+    ensure_app_outbox_schema, outbox_send_in_tx, AppOutbox, FIXTURE_RETENTION,
+};
 use crate::broker::pools::{core_pool_for_test_url, session_core_pool_for_test_url};
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::defaults::RELAY_BATCH;
@@ -111,9 +113,16 @@ async fn queue_rows(fx: &TaskSendFixture, relay: &Relay, outbox: &AppOutbox) {
         );
         item.task_run_id = Some(mint_task_id_at(base_ms + offset).expect("a task run id"));
         let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).expect("a send");
-        let _call = outbox_send_in_tx(&mut tx, StatementLog::Off, outbox, &prepared, deadline)
-            .await
-            .expect("an outbox row");
+        let _call = outbox_send_in_tx(
+            &mut tx,
+            StatementLog::Off,
+            outbox,
+            &prepared,
+            FIXTURE_RETENTION,
+            deadline,
+        )
+        .await
+        .expect("an outbox row");
     }
     tx.commit(deadline).await.expect("commit the outbox rows");
 }

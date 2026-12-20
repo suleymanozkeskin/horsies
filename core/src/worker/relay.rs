@@ -1046,7 +1046,7 @@ mod tests {
         call_answer_horsies, call_answer_outbox, ensure_app_outbox_schema, outbox_send_batch_in_tx,
         outbox_send_in_tx, send_batch_in_caller_tx, send_in_caller_tx, AppOutbox,
         AppliedCommandOutcome, BatchAppliedItem, CallAnswerOutcome, CallerBatchOutcome,
-        CallerSendOutcome,
+        CallerSendOutcome, FIXTURE_RETENTION,
     };
     use crate::broker::pools::session_core_pool_for_test_url;
     use crate::core::config::app_databases::AppDatabaseName;
@@ -1518,6 +1518,7 @@ mod tests {
             StatementLog::Off,
             &outbox,
             &item1,
+            FIXTURE_RETENTION,
             app_deadline,
         )
         .await
@@ -1527,6 +1528,7 @@ mod tests {
             StatementLog::Off,
             &outbox,
             &item2,
+            FIXTURE_RETENTION,
             app_deadline,
         )
         .await
@@ -1537,6 +1539,7 @@ mod tests {
             &outbox,
             &batch3,
             None,
+            FIXTURE_RETENTION,
             app_deadline,
         )
         .await
@@ -1705,6 +1708,7 @@ mod tests {
             StatementLog::Off,
             &outbox,
             &conflict_item,
+            FIXTURE_RETENTION,
             app_deadline,
         )
         .await

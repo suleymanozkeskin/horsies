@@ -10,9 +10,7 @@ use uuid::Uuid;
 
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::SendMode;
-use crate::broker::outbox::task_caller::{
-    outbox_rerun, outbox_send, outbox_send_batch, send_batch_in_caller, send_in_caller,
-};
+use crate::broker::outbox::task_caller::{outbox_rerun, send_batch_in_caller, send_in_caller};
 use crate::broker::outbox::{
     AppOutbox, CallerBatchOutcome, CallerSendOutcome, DeferredCallRecord, OutboxError,
     TaskRerunCommandPayload,
@@ -75,38 +73,6 @@ pub(crate) async fn send_batch_in_caller_tx(
     send_batch_in_caller(&mut run, app_database, batch, explicit_command_id, mode)
         .await
         .map(left_to_the_test)
-        .map_err(outbox_error_of)
-}
-
-/// One task send into the outbox of a separate app database, in the open
-/// transaction `app_tx` there.
-pub(crate) async fn outbox_send_in_tx(
-    app_tx: &mut Transaction<'_>,
-    _log: StatementLog,
-    outbox: &AppOutbox,
-    item: &PreparedTaskSend,
-    deadline: WorkDeadline,
-) -> Result<DeferredCallRecord, OutboxError> {
-    let mut own = OwnTransaction::new(app_tx, deadline);
-    let mut run = CallerRun::new(&mut own);
-    outbox_send(&mut run, outbox, item)
-        .await
-        .map_err(outbox_error_of)
-}
-
-/// One task send batch into the outbox of a separate app database.
-pub(crate) async fn outbox_send_batch_in_tx(
-    app_tx: &mut Transaction<'_>,
-    _log: StatementLog,
-    outbox: &AppOutbox,
-    batch: &PreparedTaskSendBatch,
-    explicit_command_id: Option<Uuid>,
-    deadline: WorkDeadline,
-) -> Result<DeferredCallRecord, OutboxError> {
-    let mut own = OwnTransaction::new(app_tx, deadline);
-    let mut run = CallerRun::new(&mut own);
-    outbox_send_batch(&mut run, outbox, batch, explicit_command_id)
-        .await
         .map_err(outbox_error_of)
 }
 

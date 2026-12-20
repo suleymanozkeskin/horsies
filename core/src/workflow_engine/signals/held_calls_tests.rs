@@ -913,10 +913,10 @@ async fn write_outbox_calls(
     let signal_or_start = signal_or_start_call(&item, b"1", SignalDedup::ByRequestId);
     let retention = outbox_retention_of_class(h.db.url(), h.workflow_class_id).await;
     let calls = vec![
-        outbox_start_in_tx(&mut tx, log, &outbox, &start, deadline)
+        outbox_start_in_tx(&mut tx, log, &outbox, &start, retention, deadline)
             .await
             .expect("start"),
-        outbox_start_batch_in_tx(&mut tx, log, &outbox, &batch, None, deadline)
+        outbox_start_batch_in_tx(&mut tx, log, &outbox, &batch, None, retention, deadline)
             .await
             .expect("batch"),
         outbox_signal_in_tx(&mut tx, log, &outbox, with(codec), &signal, deadline)
