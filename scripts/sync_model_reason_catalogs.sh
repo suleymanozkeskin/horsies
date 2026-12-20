@@ -1,18 +1,20 @@
 #!/bin/sh
 # Copies the nine reason catalogs of the API model into the fixture of the TypeScript code generator.
 #
-# Usage: scripts/sync_model_reason_catalogs.sh [path to model/catalog.toml]
+# Usage: scripts/sync_model_reason_catalogs.sh <path to model/catalog.toml>
 #
-# With no argument the file is read from the roadmap folder of the main checkout (the folder is not part of a
-# worktree). The fixture `clients/typescript/codegen/model/reason-catalogs.toml` is the one source of
+# The model file is not part of the repository, so the path is a required argument.
+# The fixture `clients/typescript/codegen/model/reason-catalogs.toml` is the one source of
 # `ANY_REASON_CODES` (`horsies/src/v9/reason_codes.ts`): `horsies-typescript-codegen` renders the module from it.
 # The nine catalogs are the members of `AnyReasonCode`, in the order of the model. A code that the model lists in
 # `catalog_client_only` for the catalog without `typescript` is left out: the TypeScript client holds no such code.
 set -eu
 repo_root=$(git rev-parse --show-toplevel)
-main_checkout=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
-default_source="$main_checkout/roadmap/durable-execution/redesign/api/v10/model/catalog.toml"
-source_path=${1:-$default_source}
+if [ "$#" -ne 1 ]; then
+    echo "sync_model_reason_catalogs: usage: scripts/sync_model_reason_catalogs.sh <path to model/catalog.toml>" >&2
+    exit 2
+fi
+source_path=$1
 if [ ! -f "$source_path" ]; then
     echo "sync_model_reason_catalogs: no file at $source_path" >&2
     exit 1

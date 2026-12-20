@@ -51,6 +51,14 @@ def otlp_endpoint() -> str:
     return os.environ['HORSIES_OTLP_ENDPOINT']
 
 
+def api_v10_directory_or_none() -> str | None:
+    """Return `HORSIES_API_V10_DIR`, the folder of the frozen v10 specification, or None when it is not set or is empty."""
+    named = os.environ.get('HORSIES_API_V10_DIR')
+    if not named:
+        return None
+    return named
+
+
 def required_variable(name: str) -> str:
     """Return the environment variable `name`; a missing variable raises `KeyError`, as `os.environ[name]` does."""
     return os.environ[name]

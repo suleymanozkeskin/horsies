@@ -1,28 +1,26 @@
-"""Repository-relative locator for the frozen `api/v10` specification directory.
+"""Locator for the frozen v10 specification folder.
 
-`roadmap/durable-execution/redesign/api/v10` is not tracked inside the git repository; it lives
-beside the main checkout (4 levels up from `clients/python/tests`) or beside a worktree under
-`artifacts/wt-*` (6 levels up). This matches the lookup in TypeScript's
-`tests/integration/v10_programs.test.ts`.
+The folder is not part of the repository. `HORSIES_API_V10_DIR` names it; a test that needs the folder fails with
+the variable name when the variable is not set or names a folder that does not exist.
 """
 
 from __future__ import annotations
 
 import pathlib
 
-_TESTS_DIR = pathlib.Path(__file__).resolve().parent
-_CANDIDATES: tuple[pathlib.Path, ...] = (
-    (_TESTS_DIR / '../../../../../roadmap/durable-execution/redesign/api/v10').resolve(),
-    (_TESTS_DIR / '../../../roadmap/durable-execution/redesign/api/v10').resolve(),
-)
+from tests import environment
+
+V10_DIRECTORY_VARIABLE = 'HORSIES_API_V10_DIR'
 
 
 def find_v10_root() -> pathlib.Path:
-    for candidate in _CANDIDATES:
-        if candidate.is_dir():
-            return candidate
-    checked = ', '.join(str(path) for path in _CANDIDATES)
-    raise FileNotFoundError(f'could not locate frozen api/v10 spec; checked: {checked}')
+    named = environment.api_v10_directory_or_none()
+    if named is None:
+        raise FileNotFoundError(f'the frozen v10 specification folder is not named: set {V10_DIRECTORY_VARIABLE}')
+    root = pathlib.Path(named)
+    if not root.is_dir():
+        raise FileNotFoundError(f'{V10_DIRECTORY_VARIABLE} names {named}, which is not a folder')
+    return root
 
 
-V10_ROOT: pathlib.Path = _CANDIDATES[0] if _CANDIDATES[0].is_dir() else _CANDIDATES[1]
+V10_ROOT: pathlib.Path = find_v10_root()
