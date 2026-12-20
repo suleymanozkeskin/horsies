@@ -154,7 +154,7 @@ async def test_dur_01_orders_pay_cool_off_and_ship_through_a_kill_with_compensat
         assert ends['B'] == ShippingFailed(order_id='B'), ends['B']
         assert ends['C'] == PaymentExpired(order_id='C'), ends['C']
         lost = ends['D']
-        assert isinstance(lost, horsies.NotCompleted) and isinstance(lost.reason, horsies.SystemFailure), lost
+        assert isinstance(lost, horsies.NotCompleted) and isinstance(lost.reason, horsies.FailedOutcomeReturned), lost
         assert lost.reason.code is horsies.BuiltInCode.FAILED_OUTCOME_RETURNED, lost
         assert lost.reason.detail is not None and 'ATTEMPT_LOST_WITH_WORKER' in lost.reason.detail, lost.reason.detail
 

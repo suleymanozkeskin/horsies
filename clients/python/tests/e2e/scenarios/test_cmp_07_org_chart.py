@@ -64,7 +64,7 @@ async def test_cmp_07_a_recursive_family_unwinds_typed_at_the_depth_limit_and_an
         for level, run in enumerate(walk_runs):
             waited = await app.wait(run, max_wait=timedelta(0))
             assert isinstance(waited, horsies.NotCompleted), (level, waited)
-            assert isinstance(waited.reason, horsies.SystemFailure), (level, waited)
+            assert isinstance(waited.reason, horsies.FailedOutcomeReturned), (level, waited)
             assert waited.reason.code is horsies.BuiltInCode.FAILED_OUTCOME_RETURNED, (level, waited)
             await inv.check_workflow_end(app, run, horsies.RunEndKind.FAILED, waited)
             if level == TREE_DEPTH_LIMIT:
