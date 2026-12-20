@@ -22,6 +22,7 @@ pub mod inputs;
 pub mod merge;
 pub mod origin;
 pub mod problem_code;
+pub mod report;
 pub(crate) mod rules;
 pub mod types;
 
@@ -33,13 +34,16 @@ pub use client_problem::{
 pub use declared::{
     stored_step_options_text, DeclaredBackoff, DeclaredCancelGrace, DeclaredClusterCap,
     DeclaredClusterSettings, DeclaredCodeSchedule, DeclaredDefinitions, DeclaredHookDeadline,
-    DeclaredHookTarget, DeclaredMaxDelayMicros, DeclaredNumber, DeclaredQueue, DeclaredQueueCap,
-    DeclaredRetention, DeclaredRetentionClass, DeclaredRunDeadline, DeclaredRunLimit,
-    DeclaredScheduleTarget, DeclaredSign, DeclaredSignal, DeclaredStripes, DeclaredTargetRetention,
-    DeclaredTask, DeclaredTaskPlacement, DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow,
-    DeclaredWorkflowVersion,
+    DeclaredHookTarget, DeclaredMaxDelayMicros, DeclaredNumber, DeclaredOnStopRequest,
+    DeclaredQueue, DeclaredQueueCap, DeclaredRetention, DeclaredRetentionClass,
+    DeclaredRunDeadline, DeclaredRunLimit, DeclaredScheduleTarget, DeclaredSign, DeclaredSignal,
+    DeclaredStripes, DeclaredTargetRetention, DeclaredTask, DeclaredTaskPlacement,
+    DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion,
 };
-pub use defaults::{used_defaults, DefaultedOption, DefinitionDefaults, UsedDefault};
+pub use defaults::{
+    used_defaults, DefaultedOption, DefinitionDefaults, UsedDefault,
+    DEFAULT_DEFINITION_RETENTION_DAYS,
+};
 pub use exit_code::{CheckExitCode, NotRunCause};
 pub use inputs::{
     BodyKind, DurableBodyScan, RecordLiteralField, RecordMemberShape, RecordUnionDeclaration,
@@ -49,6 +53,11 @@ pub use inputs::{
 pub use merge::merge_problems;
 pub use origin::CheckOrigin;
 pub use problem_code::CheckProblemCode;
+pub use report::{
+    format_default_line, format_problem_line, render_live_check_found_problems,
+    render_live_check_not_run, render_live_check_passed, render_static_check_passed,
+    render_static_check_refused, CheckReport, CheckReportLine, CheckStream,
+};
 pub use rules::schedule_pattern_text_problems;
 pub use types::{
     CheckPassed, CheckProblem, CheckSeverity, CheckText, CheckedClient, ClientInputs,
