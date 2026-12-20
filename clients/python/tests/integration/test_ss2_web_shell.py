@@ -37,12 +37,12 @@ async def _raw(asgi: Any, method: str, path: str, *, body: bytes = b'', headers:
     chunks: list[bytes] = []
     sent = False
 
-    async def receive() -> dict[str, Any]:
+    async def receive() -> dict[str, Any]:  # SAFETY: the ASGI protocol types the message and the scope as dicts of any value
         nonlocal sent
         first, sent = not sent, True
         return {'type': 'http.request', 'body': body if first else b'', 'more_body': False}
 
-    async def send(message: dict[str, Any]) -> None:
+    async def send(message: dict[str, Any]) -> None:  # SAFETY: the ASGI protocol types the message and the scope as dicts of any value
         nonlocal status
         if message['type'] == 'http.response.start':
             status = int(message['status'])

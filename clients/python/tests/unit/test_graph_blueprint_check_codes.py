@@ -16,14 +16,14 @@ from tests.unit.test_pt_graph_check import _check, _graph, _problems
 SLEEP: timedelta = timedelta(seconds=1)
 
 
-def _codes(result: Any) -> list[str]:
+def _codes(result: horsies.Ok[horsies.CheckPassed] | horsies.Err[horsies.InvalidConfig]) -> list[str]:
     return [code for code, _subject, _detail in _problems(result)]
 
 
 def test_a_join_node_without_members_is_graph_join_without_members() -> None:
     def build(g: GraphBuilder, data: _StepIn) -> GraphEnd[int]:
         a = g.task('a', _g_step, data)
-        empty = g.join('j', AllOf())  # pyright: ignore[reportCallIssue] -- the empty join that the type refuses
+        empty = g.join('j', AllOf())  # pyright: ignore[reportCallIssue] -- the empty join that the type refuses  # SAFETY: the empty join that the type refuses, built on purpose
         return g.end(output=a, completes_when=AllOf(a, empty))
 
     assert _codes(_check(_graph('ccc_empty_join_node', build))) == ['GRAPH_JOIN_WITHOUT_MEMBERS']
@@ -59,7 +59,7 @@ def test_an_output_node_without_a_value_is_output_node_has_no_value() -> None:
     def build(g: GraphBuilder, data: _StepIn) -> GraphEnd[int]:
         a = g.task('a', _g_step, data)
         pause = g.sleep('s', SLEEP, waits_for=AllOf(a))
-        return g.end(output=pause, completes_when=AllOf(pause))  # pyright: ignore[reportArgumentType,reportReturnType] -- a sleep as the output
+        return g.end(output=pause, completes_when=AllOf(pause))  # pyright: ignore[reportArgumentType,reportReturnType] -- a sleep as the output  # SAFETY: a sleep as the output of a graph, which the type refuses; built on purpose
 
     assert _codes(_check(_graph('ccc_output_sleep', build))) == ['OUTPUT_NODE_HAS_NO_VALUE']
 
@@ -68,7 +68,7 @@ def test_a_node_value_of_a_node_without_a_value_is_node_value_of_node_without_va
     def build(g: GraphBuilder, data: _StepIn) -> GraphEnd[int]:
         a = g.task('a', _g_step, data)
         pause = g.sleep('s', SLEEP, waits_for=AllOf(a))
-        reader = g.task('r', _g_sum, _ListIn(items=values_of([pause])), waits_for=AllOf(pause))  # pyright: ignore[reportArgumentType] -- the value of a sleep
+        reader = g.task('r', _g_sum, _ListIn(items=values_of([pause])), waits_for=AllOf(pause))  # pyright: ignore[reportArgumentType] -- the value of a sleep  # SAFETY: the value of a sleep as an input, which the type refuses; built on purpose
         return g.end(output=reader, completes_when=AllOf(reader))
 
     assert _codes(_check(_graph('ccc_value_of_sleep', build))) == ['NODE_VALUE_OF_NODE_WITHOUT_VALUE']

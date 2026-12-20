@@ -31,19 +31,19 @@ def _task(name: str) -> Any:
 @_task('pt_returns_text')
 async def _returns_text(attempt: horsies.AsyncAttempt, value: str) -> horsies.TaskResult[str]:
     _ = (attempt, value)
-    return _SECRET  # type: ignore[return-value]
+    return _SECRET  # type: ignore[return-value]  # SAFETY: the body returns a value that is no `TaskResult` on purpose: the test checks how the worker ends such a run
 
 
 @_task('pt_returns_error_object')
 async def _returns_error_object(attempt: horsies.AsyncAttempt, value: str) -> horsies.TaskResult[str, _Why]:
     _ = (attempt, value)
-    return _Why(reason=_SECRET)  # type: ignore[return-value]
+    return _Why(reason=_SECRET)  # type: ignore[return-value]  # SAFETY: the body returns a value that is no `TaskResult` on purpose: the test checks how the worker ends such a run
 
 
 @_task('pt_returns_wrong_type')
 async def _returns_wrong_type(attempt: horsies.AsyncAttempt, value: str) -> horsies.TaskResult[int]:
     _ = (attempt, value)
-    return horsies.Ok(_SECRET)  # type: ignore[arg-type]
+    return horsies.Ok(_SECRET)  # type: ignore[arg-type]  # SAFETY: the body returns a value that is no `TaskResult` on purpose: the test checks how the worker ends such a run
 
 
 DEFS = horsies.Definitions(tasks=(_returns_text, _returns_error_object, _returns_wrong_type))

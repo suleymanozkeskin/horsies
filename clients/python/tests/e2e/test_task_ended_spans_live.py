@@ -346,7 +346,7 @@ async def test_a_task_that_its_child_completed_has_one_span_in_the_trace_of_its_
     ],
 )
 async def test_a_task_that_its_child_failed_has_one_span_with_its_error_code(
-    db_url: str, task: Any, task_name: str, argument: object, error_type: str, ended_as: type[Any]
+    db_url: str, task: Any, task_name: str, argument: object, error_type: str, ended_as: type[Any]  # SAFETY: `argument` is the input of the task, of any type, and `ended_as` is the outcome class of the case
 ) -> None:
     server, collector = _start_collector()
     try:

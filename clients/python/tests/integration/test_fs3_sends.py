@@ -161,7 +161,7 @@ async def test_a_send_to_a_queue_that_no_definition_registers_is_refused_as_queu
     ],
 )
 async def test_a_blocking_send_on_a_thread_that_runs_an_event_loop_raises_a_defect_that_names_the_loop_and_writes_nothing(
-    db_url: str, arguments: dict[str, Any]
+    db_url: str, arguments: dict[str, Any]  # SAFETY: the arguments of the send are keyword arguments of different types
 ) -> None:
     runtime = await _open(db_url)
     async with runtime:

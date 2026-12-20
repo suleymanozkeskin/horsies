@@ -62,7 +62,7 @@ def _write_snapshot(
 ) -> None:
     with psycopg.connect(db_url, autocommit=True) as connection:
         connection.execute(
-            _SNAPSHOT,  # pyright: ignore[reportArgumentType]
+            _SNAPSHOT,  # pyright: ignore[reportArgumentType]  # SAFETY: psycopg types the query as a literal string; the query here is a constant of this test
             (age, seats_isolated, seats_shared_async, seats_down, [QUEUE_ID_OF_DEFAULT]),
         )
 

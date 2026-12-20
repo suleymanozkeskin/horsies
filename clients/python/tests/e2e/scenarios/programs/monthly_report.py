@@ -13,7 +13,6 @@ the environment variable `HORSIES_E2E_VER04_BUILD` when its module loads:
 from __future__ import annotations
 
 import functools
-import os
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Final
@@ -21,6 +20,7 @@ from typing import Any, Final
 import horsies
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import BODY_TIMEOUT, Mode, facts_of, mixed_worker, worker_app
+from tests import environment
 
 BUILD_VARIABLE: Final = 'HORSIES_E2E_VER04_BUILD'
 THREE_SECTIONS_BUILD: Final = 1
@@ -149,7 +149,7 @@ def program(mode: Mode, build: int) -> Program:
 
 def _app(mode: Mode) -> horsies.AsyncHorsies:
     worker = mixed_worker(f'ver04-{mode.value}', isolated=ISOLATED_PROCESSES, shared_seats=SEATS_PER_SHARED_PROCESS)
-    return worker_app(program(mode, int(os.environ[BUILD_VARIABLE])).definitions, worker)
+    return worker_app(program(mode, int(environment.required_variable(BUILD_VARIABLE))).definitions, worker)
 
 
 def __getattr__(name: str) -> horsies.AsyncHorsies:

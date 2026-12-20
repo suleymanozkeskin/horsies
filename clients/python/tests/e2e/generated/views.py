@@ -35,12 +35,12 @@ GEN_ERROR_CODE: Final = 'GEN_ERROR'
 """The code of `GenError` (`palette_types`), as an encoded declared error carries it."""
 
 
-def unmodelled(what: object) -> JsonObject:
+def unmodelled(what: object) -> JsonObject:  # SAFETY: `what` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
     """A form that the model does not have: the type name and the text, so that the difference is readable."""
     return {'class': 'unmodelled', 'type': type(what).__name__, 'text': repr(what)}
 
 
-def view_of_outcome(outcome: object) -> JsonObject:
+def view_of_outcome(outcome: object) -> JsonObject:  # SAFETY: `outcome` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
     """The view of a step, child or node outcome."""
     match outcome:
         case horsies.Completed():
@@ -64,7 +64,7 @@ def _error_code_of_text(text: str) -> str:
     return code
 
 
-def view_of_reason(reason: object) -> JsonObject:
+def view_of_reason(reason: object) -> JsonObject:  # SAFETY: `reason` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
     """The view of the reason of a `NotCompleted`."""
     match reason:
         case horsies.FailedOutcomeReturned(detail=str() as detail):
@@ -114,7 +114,7 @@ def view_of_returned_code(detail: str) -> JsonObject:
     return {'class': 'unmodelled', 'text': detail}
 
 
-def value_json(value: object) -> object:
+def value_json(value: object) -> object:  # SAFETY: `value` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
     """The JSON form of a node value: the model's `node_value`."""
     match value:
         case horsies.EncodedValue(text=text):
@@ -131,7 +131,7 @@ def value_json(value: object) -> object:
             return unmodelled(value)
 
 
-def outcome_json(outcome: object) -> JsonObject:
+def outcome_json(outcome: object) -> JsonObject:  # SAFETY: the value is an outcome of the app, of any class; the function reads it by class
     """The bound outcome of a node: its view."""
     return view_of_outcome(outcome)
 

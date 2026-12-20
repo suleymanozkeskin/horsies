@@ -78,11 +78,8 @@ def test_the_lost_write_bound_is_a_client_setting_only() -> None:
     for create in (horsies.AsyncHorsies.create, horsies.Horsies.create):
         assert 'give_up_after' in inspect.signature(create).parameters
     for cls in (horsies.AsyncHorsies, horsies.AsyncNoWaitApp, horsies.Horsies, horsies.NoWaitApp):
-        for name in dir(cls):
+        for name, member in inspect.getmembers(cls, callable):
             if name.startswith('_') or name == 'create':
-                continue
-            member = getattr(cls, name)
-            if not callable(member):
                 continue
             assert 'give_up_after' not in inspect.signature(member).parameters, f'{cls.__name__}.{name}'
 

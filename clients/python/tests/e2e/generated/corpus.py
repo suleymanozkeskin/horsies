@@ -55,17 +55,17 @@ def signature_json(signature: Signature) -> JsonValue:
     }
 
 
-def signature_from(data: object, where: str) -> Signature:
+def signature_from(data: object, where: str) -> Signature:  # SAFETY: the value is read from a corpus file (JSON data of any type); the function checks its type before it reads it
     if not isinstance(data, dict):
         raise ValueError(f'{where}: a signature is an object')
-    fields = cast('dict[str, object]', data)
+    fields = cast('dict[str, object]', data)  # SAFETY: the value is read from a corpus file (JSON data of any type); the function checks its type before it reads it
     invariant, kind = fields['invariant'], fields['subject_kind']
     code, difference = fields['engine_code'], fields['difference']
     if not isinstance(invariant, str) or not isinstance(kind, str):
         raise ValueError(f'{where}: a signature has an invariant and a subject kind as text')
     if not (code is None or isinstance(code, str)) or not (difference is None or isinstance(difference, str)):
         raise ValueError(f'{where}: the engine code and the difference are text or null')
-    return Signature(cast('InvariantName', invariant), kind, code, difference)
+    return Signature(cast('InvariantName', invariant), kind, code, difference)  # SAFETY: the corpus file stores the invariant by its name; the cast gives the name its closed type
 
 
 def entry_text(entry: CorpusEntry) -> str:
@@ -90,7 +90,7 @@ def parse_entry(path: pathlib.Path) -> CorpusEntry:
         raise CorpusFileError(path, f'cannot be read: {failure}') from failure
     if not isinstance(data, dict):
         raise CorpusFileError(path, 'is not a JSON object')
-    fields = cast('dict[str, object]', data)
+    fields = cast('dict[str, object]', data)  # SAFETY: the value is read from a corpus file (JSON data of any type); the function checks its type before it reads it
     try:
         name, status, saved_on, reason = fields['name'], fields['status'], fields['saved_on'], fields['reason']
         known = fields['known']
@@ -105,7 +105,7 @@ def parse_entry(path: pathlib.Path) -> CorpusEntry:
             name=name,
             case=case,
             target=signature_from(fields['target'], 'target'),
-            known=tuple(signature_from(k, 'known') for k in cast('list[object]', known)),
+            known=tuple(signature_from(k, 'known') for k in cast('list[object]', known)),  # SAFETY: the value is read from a corpus file (JSON data of any type); the function checks its type before it reads it
             reason=reason,
             saved_on=date.fromisoformat(saved_on),
             status=status,

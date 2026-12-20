@@ -37,7 +37,7 @@ async def _until_visible(app: horsies.AsyncHorsies, *, seconds: float = 30) -> N
     raise AssertionError(f'no worker became visible in {seconds}s')
 
 
-async def _sent(app: horsies.AsyncHorsies, task: Any, value: object) -> Any:
+async def _sent(app: horsies.AsyncHorsies, task: Any, value: object) -> Any:  # SAFETY: `value` is the input of the task, of any type; the send call checks it against the input type of the task
     deadline = time.monotonic() + 20
     while True:
         sent = await app.send(task, value)

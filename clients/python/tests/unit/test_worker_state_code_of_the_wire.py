@@ -9,7 +9,7 @@ import pytest
 
 import horsies
 from horsies._catalog import wire_ops as wo
-from horsies.core.wire_reads import _worker_state_code  # pyright: ignore[reportPrivateUsage]
+from horsies.core.wire_reads import _worker_state_code  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
 
 _AT = datetime(2026, 12, 18, tzinfo=timezone.utc)
 

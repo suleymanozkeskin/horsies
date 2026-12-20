@@ -308,7 +308,7 @@ def build_workflows(
             case Graph():
                 return ctx.start_child(gen_graph, run_input(child), when_parent_ends=at_parent_end)
 
-    def after_failure(on_fail: OnFail, outcome: object, path: str, state: RunState) -> Any:
+    def after_failure(on_fail: OnFail, outcome: object, path: str, state: RunState) -> Any:  # SAFETY: `outcome` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
         """What the body returns after a step or child: `None` to go on, or the end of the body."""
         if isinstance(outcome, horsies.Completed):
             return None
@@ -368,7 +368,7 @@ def build_workflows(
             case 'patch_applies':
                 return str(ctx.patch_applies(GEN_PATCH))
 
-    def execute(ctx: horsies.WorkflowContext, state: RunState, index: int, stmt: object, path: str) -> Any:
+    def execute(ctx: horsies.WorkflowContext, state: RunState, index: int, stmt: object, path: str) -> Any:  # SAFETY: `stmt` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
         """Runs one statement. Gives `None` to go on, or the end of the body."""
         entry: JsonEntry = {'i': index}
         match stmt:
@@ -464,7 +464,7 @@ def build_workflows(
             case BodyRaises():
                 raise BodyRaised(f'{spec.path}: the body raises after its last statement')
 
-    def join_of(join: Join, nodes: dict[str, Any]) -> Any:
+    def join_of(join: Join, nodes: dict[str, Any]) -> Any:  # SAFETY: `nodes` maps a node name to the node that the graph builder returned: task, child and signal nodes of different types
         members = [nodes[ref.node].ended() if ref.ended else nodes[ref.node] for ref in join.refs]
         match join:
             case AllOf():
@@ -474,10 +474,10 @@ def build_workflows(
             case QuorumOf(k=k):
                 return horsies.QuorumOf(k, *members)
 
-    def waits_for_of(join: Join | None, nodes: dict[str, Any]) -> Any:
+    def waits_for_of(join: Join | None, nodes: dict[str, Any]) -> Any:  # SAFETY: `nodes` maps a node name to the node that the graph builder returned: task, child and signal nodes of different types
         return None if join is None else join_of(join, nodes)
 
-    def task_node_input(node: TaskNode, nodes: dict[str, Any]) -> WorkIn:
+    def task_node_input(node: TaskNode, nodes: dict[str, Any]) -> WorkIn:  # SAFETY: `nodes` maps a node name to the node that the graph builder returned: task, child and signal nodes of different types
         base = work_input(node.work, 'queued')
         value_nodes = [nodes[b.node] for b in node.bind if isinstance(b, ValueOf)]
         outcome_nodes = [nodes[b.node] for b in node.bind if not isinstance(b, ValueOf)]
@@ -491,7 +491,7 @@ def build_workflows(
             outcomes=horsies.outcomes_of(outcome_nodes),
         )
 
-    def add_task_node(g: horsies.GraphBuilder, node: TaskNode, nodes: dict[str, Any]) -> Any:
+    def add_task_node(g: horsies.GraphBuilder, node: TaskNode, nodes: dict[str, Any]) -> Any:  # SAFETY: `nodes` maps a node name to the node that the graph builder returned: task, child and signal nodes of different types
         step_in = task_node_input(node, nodes)
         waits_for = waits_for_of(node.waits_for, nodes)
         match node.work.palette_task:
@@ -510,7 +510,7 @@ def build_workflows(
             case _:
                 raise AssertionError(f'{node.id}: {node.work.palette_task} is no queued task')
 
-    def add_child_node(g: horsies.GraphBuilder, node: ChildNode, nodes: dict[str, Any]) -> Any:
+    def add_child_node(g: horsies.GraphBuilder, node: ChildNode, nodes: dict[str, Any]) -> Any:  # SAFETY: `nodes` maps a node name to the node that the graph builder returned: task, child and signal nodes of different types
         waits_for = waits_for_of(node.waits_for, nodes)
         match node.child:
             case Durable(version=version):
@@ -518,7 +518,7 @@ def build_workflows(
             case Graph():
                 return g.child(node.id, gen_graph, run_input(node.child), waits_for=waits_for)
 
-    def add_signal_node(g: horsies.GraphBuilder, node: SignalWaitNode, nodes: dict[str, Any]) -> Any:
+    def add_signal_node(g: horsies.GraphBuilder, node: SignalWaitNode, nodes: dict[str, Any]) -> Any:  # SAFETY: `nodes` maps a node name to the node that the graph builder returned: task, child and signal nodes of different types
         waits_for = waits_for_of(node.waits_for, nodes)
         match node.signal:
             case 'GenNote':
@@ -528,7 +528,7 @@ def build_workflows(
             case _:
                 raise AssertionError(f'{node.id}: a graph takes no {node.signal} signal')
 
-    def add_node(g: horsies.GraphBuilder, node: Node, nodes: dict[str, Any]) -> Any:
+    def add_node(g: horsies.GraphBuilder, node: Node, nodes: dict[str, Any]) -> Any:  # SAFETY: `nodes` maps a node name to the node that the graph builder returned: task, child and signal nodes of different types
         match node:
             case TaskNode():
                 return add_task_node(g, node, nodes)
@@ -543,7 +543,7 @@ def build_workflows(
 
     def build_graph(g: horsies.GraphBuilder, value: RunIn) -> Any:
         spec = parse_graph(value.text)
-        nodes: dict[str, Any] = {}
+        nodes: dict[str, Any] = {}  # SAFETY: `nodes` maps a node name to the node that the graph builder returned: task, child and signal nodes of different types
         for node in spec.nodes:
             nodes[node.id] = add_node(g, node, nodes)
         return g.end(output=nodes[spec.end.output], completes_when=join_of(spec.end.completes_when, nodes))

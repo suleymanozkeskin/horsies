@@ -597,7 +597,7 @@ class QuorumOf(Join):
 def outcomes_of[T, E](nodes: Sequence[WorkNode[T, E]]) -> tuple[NodeOutcome[T, E], ...]: ...
 @overload
 def outcomes_of[T](nodes: Sequence[GraphChildNode[T]]) -> tuple[GraphChildNodeOutcome[T], ...]: ...
-def outcomes_of(nodes: Sequence[WorkNode[Any, Any]] | Sequence[GraphChildNode[Any]]) -> tuple[Any, ...]:
+def outcomes_of(nodes: Sequence[WorkNode[Any, Any]] | Sequence[GraphChildNode[Any]]) -> tuple[object, ...]:
     """Placeholder for the outcomes of `nodes` in order, for use in a downstream node's input. The nodes are all
     task or durable function nodes, or all child graph nodes."""
     builder_id = nodes[0]._builder_id if nodes else 0
@@ -608,7 +608,7 @@ def outcomes_of(nodes: Sequence[WorkNode[Any, Any]] | Sequence[GraphChildNode[An
             )
     # SAFETY: a placeholder; the core binds a tuple of the stored outcomes of `nodes`, in order, before the task runs.
     return cast(
-        'tuple[Any, ...]',
+        'tuple[object, ...]',
         NodeBindingPlaceholder(
             kind='OUTCOMES_OF',
             builder_id=builder_id,
@@ -621,7 +621,7 @@ def outcomes_of(nodes: Sequence[WorkNode[Any, Any]] | Sequence[GraphChildNode[An
 def values_of[T](nodes: Sequence[WorkNode[T, object]]) -> tuple[T, ...]: ...
 @overload
 def values_of[T](nodes: Sequence[GraphChildNode[T]]) -> tuple[T, ...]: ...
-def values_of(nodes: Sequence[WorkNode[Any, object]] | Sequence[GraphChildNode[Any]]) -> tuple[Any, ...]:
+def values_of(nodes: Sequence[WorkNode[Any, object]] | Sequence[GraphChildNode[Any]]) -> tuple[object, ...]:
     """Placeholder for the values of `nodes` in order, for use in a downstream node's input. The nodes are all task or
     durable function nodes, or all child graph nodes."""
     builder_id = nodes[0]._builder_id if nodes else 0
@@ -632,7 +632,7 @@ def values_of(nodes: Sequence[WorkNode[Any, object]] | Sequence[GraphChildNode[A
             )
     # SAFETY: a placeholder; the core binds a tuple of the stored values of `nodes`, in order, before the task runs.
     return cast(
-        'tuple[Any, ...]',
+        'tuple[object, ...]',
         NodeBindingPlaceholder(
             kind='VALUES_OF',
             builder_id=builder_id,

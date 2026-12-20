@@ -4,7 +4,6 @@ listed, and the values of the mapping are values of the real catalog."""
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +33,7 @@ from tests.e2e.generated.coverage import (
     retry_values,
 )
 from tests.e2e.generated.palette_spec import CRASH_POINTS
+from tests import environment
 
 MINI_CATALOG = """
 [dimensions.edge.values]
@@ -100,7 +100,7 @@ CASE = Case(
 )
 
 
-def _observation() -> dict[str, Any]:
+def _observation() -> dict[str, Any]:  # SAFETY: an observation is a JSON object: text keys, values of any JSON type
     """What a run of CASE shows: the step fails with ERR_A once and completes on attempt 2."""
     return {
         'faults': [],
@@ -249,7 +249,7 @@ def test_child_end_of_names_each_end() -> None:
 
 
 def _real_catalog_path() -> Path | None:
-    named = os.environ.get('HORSIES_E2E_CATALOG')
+    named = environment.optional_variable('HORSIES_E2E_CATALOG')
     return Path(named) if named else None
 
 

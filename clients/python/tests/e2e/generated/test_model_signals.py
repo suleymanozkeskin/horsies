@@ -183,7 +183,7 @@ def test_g66_a_signal_to_a_run_that_never_existed_is_not_sent() -> None:
 
 
 def _cancel(window: int, path: str, steps: str = 'STOP_RUNNING_STEPS') -> Event:
-    return Event(window, CancelRun(path, steps))  # type: ignore[arg-type]
+    return Event(window, CancelRun(path, steps))  # type: ignore[arg-type]  # SAFETY: the test builds the case from plain values; the checker cannot match them to the closed types of the case
 
 
 def test_g71_an_outside_cancel_ends_the_run_cancelled_by_the_operator() -> None:
@@ -214,7 +214,7 @@ def test_g73_a_cancel_of_the_parent_cancels_a_cancel_child_and_not_a_keep_runnin
     assert found.runs['r'].end == EndCancelled('operator')
     assert found.runs['r.s0'].end == EndCancelled('parent_ended')
     assert found.runs['r.s0'].end_window == 1
-    assert found.runs['r.s1'].end == EndCompleted(found.runs['r.s1'].end.value)  # type: ignore[union-attr]
+    assert found.runs['r.s1'].end == EndCompleted(found.runs['r.s1'].end.value)  # type: ignore[union-attr]  # SAFETY: the observation is a JSON object whose shape this test knows; its type does not declare the shape
     assert found.runs['r.s1'].end_window == 3
 
 
@@ -268,7 +268,7 @@ def test_g78_a_cancel_child_whose_timer_is_due_in_the_cancel_window_may_have_run
     program = Durable('r', 1, (RunChild(child, OnFailContinue()),), ReturnOk())
     case = case_of(program, _cancel(1, 'r'))
     taken = result(case, Choices(picks={'cancel_race:r.s0': 'natural'}))
-    assert taken.runs['r.s0'].end == EndCompleted({'path': 'r.s0', 'entries': taken.runs['r.s0'].end.value['entries']})  # type: ignore[union-attr, index]
+    assert taken.runs['r.s0'].end == EndCompleted({'path': 'r.s0', 'entries': taken.runs['r.s0'].end.value['entries']})  # type: ignore[union-attr, index]  # SAFETY: the observation is a JSON object whose shape this test knows; its type does not declare the shape
     cancelled = result(case, Choices(picks={'cancel_race:r.s0': 'cancelled'}))
     assert cancelled.runs['r.s0'].end == EndCancelled('parent_ended')
     race = next(c for c in cancelled.choice_points if isinstance(c, PickChoice) and c.key == 'cancel_race:r.s0')

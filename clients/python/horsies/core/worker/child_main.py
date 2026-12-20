@@ -88,13 +88,9 @@ def _boot_failure_cause(error: BaseException) -> tuple[str, str | None]:
     return ('TASK_LOOP_CREATE_FAILED', None)
 
 
-def _report_boot_failure(socket_fd: int, error: BaseException) -> NoReturn:
-    """Write the core's `boot_failed` frame of an error before the child host starts, then exit with the boot
-    failed exit code."""
-    cause, shortage = _boot_failure_cause(error)
-    error_name = type(error).__name__
-    detail = f'{error_name}: {error}'
-    frame = _core.encode_boot_failed_frame(cause, shortage, error_name, detail)
+def _write_frame(socket_fd: int, frame: bytes) -> OSError | None:
+    """Writes `frame` to `socket_fd` until it is written or the write gives no byte. `None` when the loop ended;
+    the `OSError` of the write when it failed (the bytes written before it stay written). Nothing is retried."""
     view = memoryview(frame)
     try:
         while view:
@@ -102,8 +98,23 @@ def _report_boot_failure(socket_fd: int, error: BaseException) -> NoReturn:
             if written <= 0:
                 break
             view = view[written:]
-    except OSError:
-        pass
+    except OSError as error:
+        return error
+    return None
+
+
+def _report_boot_failure(socket_fd: int, error: BaseException) -> NoReturn:
+    """Write the core's `boot_failed` frame of an error before the child host starts, then exit with the boot
+    failed exit code."""
+    cause, shortage = _boot_failure_cause(error)
+    error_name = type(error).__name__
+    detail = f'{error_name}: {error}'
+    frame = _core.encode_boot_failed_frame(cause, shortage, error_name, detail)
+    # The worker also learns the failure from the exit code below, so a failed write is reported on stderr and stops there.
+    failure = _write_frame(socket_fd, frame)
+    if failure is not None:
+        sys.stderr.write(f'horsies child: cannot write the boot_failed frame: {failure}\n')
+        sys.stderr.flush()
     os._exit(_core.protocol_numbers().boot_failed_exit_code)
 
 
@@ -196,14 +207,19 @@ def run_child_with_app(socket_fd: int, worker_pid: int, app_obj: object) -> int:
     return result_box[0]
 
 
+def write_bad_arguments_line(cause: str) -> None:
+    """Writes the one stderr line of a child that cannot read its command line. Effects: stderr only; no exit."""
+    sys.stderr.write(f'horsies child: bad arguments: {cause}\n')
+    sys.stderr.flush()
+
+
 def main(argv: list[str] | None = None) -> None:
     """CLI entry point invoked by the worker supervisor to start a child process."""
     install_child_signal_handlers()
     nums = _core.protocol_numbers()
     parsed = parse_process_arguments(sys.argv[1:] if argv is None else argv)
     if isinstance(parsed, BadArguments):
-        sys.stderr.write(f'horsies child: bad arguments: {parsed.cause}\n')
-        sys.stderr.flush()
+        write_bad_arguments_line(parsed.cause)
         os._exit(nums.bad_arguments_exit_code)
     app_locator, socket_fd, worker_pid = parsed.app_locator, parsed.socket_fd, parsed.worker_pid
     if not app_locator:

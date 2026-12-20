@@ -298,7 +298,7 @@ async def test_a_blocking_send_stores_the_retention_class_of_its_task_for_seven_
         assert all(isinstance(s, horsies.Sent) for s in sent), sent
         with psycopg.connect(db_url) as connection:
             rows = connection.execute(
-                'SELECT r.id, c.period_days FROM horsies.horsies_task_runs r '  # pyright: ignore[reportArgumentType]
+                'SELECT r.id, c.period_days FROM horsies.horsies_task_runs r '  # pyright: ignore[reportArgumentType]  # SAFETY: psycopg types the query as a literal string; the query here is built by the test (a constant or a formatted text)
                 'JOIN horsies.horsies_retention_classes c USING (retention_class_id) ORDER BY r.sent_at'
             ).fetchall()
     assert [row[1] for row in rows] == [7, 14, None], rows
@@ -344,7 +344,7 @@ async def test_a_blocking_read_of_a_run_that_does_not_exist_is_not_read_and_late
                 with psycopg.connect(db_url) as connection:
                     with pytest.raises(RuntimeError):
                         with connection.transaction():
-                            ghost = sync_app.transaction(connection).send(_double, 1)  # type: ignore[arg-type]  # pyright: ignore[reportArgumentType]
+                            ghost = sync_app.transaction(connection).send(_double, 1)  # type: ignore[arg-type]  # pyright: ignore[reportArgumentType]  # SAFETY: the test calls the send of a transaction the way an application does; the checker cannot match the driver connection or the task to the declared parameter types
                             assert isinstance(ghost, horsies.SentOnCommit), ghost
                             raise RuntimeError('roll back: the run never exists')
                 kept: Any = sync_app.send(_double, 2)

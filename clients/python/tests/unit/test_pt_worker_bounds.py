@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import sys
 from datetime import timedelta
+from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -72,23 +73,23 @@ _KINDS = [
 ]
 
 
-def _isolated_kwargs(kwargs: dict[str, Any]) -> dict[str, Any]:
+def _isolated_kwargs(kwargs: dict[str, Any]) -> dict[str, Any]:  # SAFETY: the options of `horsies.Worker` are keyword arguments of different types; the cases override single options
     kwargs = dict(kwargs)
     kwargs.setdefault('count', 1)
     return kwargs
 
 
-def _create(worker: horsies.Worker, definitions: horsies.Definitions) -> Any:
+def _create(worker: horsies.Worker, definitions: horsies.Definitions) -> horsies.Ok[horsies.AsyncHorsies] | horsies.Err[horsies.InvalidConfig]:
     return horsies.AsyncHorsies.create(definitions, database=horsies.Database(url='postgresql://u@h/d'), worker=worker)
 
 
-def _only_problem(created: Any) -> tuple[horsies.CheckProblemCode, str, str]:
+def _only_problem(created: horsies.Ok[horsies.AsyncHorsies] | horsies.Err[horsies.InvalidConfig]) -> tuple[horsies.CheckProblemCode, str, str]:
     assert isinstance(created, horsies.Err) and isinstance(created.error, horsies.InvalidConfig), created
     (problem,) = created.error.problems
     return problem.code, problem.subject.text, problem.detail
 
 
-def _refused_setting(created: Any, setting: str, bound: str) -> None:
+def _refused_setting(created: horsies.Ok[horsies.AsyncHorsies] | horsies.Err[horsies.InvalidConfig], setting: str, bound: str) -> None:
     code, subject, detail = _only_problem(created)
     assert code is horsies.CheckProblemCode.VALUE_OUT_OF_BOUND and subject == 'worker', (code, subject, detail)
     assert f'the worker setting `{setting}` is refused: it is outside {bound}' == detail, detail
@@ -99,7 +100,7 @@ def _refused_setting(created: Any, setting: str, bound: str) -> None:
 
 @pytest.mark.parametrize(('build', 'definitions', 'kind'), _KINDS)
 def test_a_recycle_count_of_one_and_of_the_largest_value_is_accepted_and_zero_and_one_more_are_refused(
-    build: Any, definitions: horsies.Definitions, kind: str
+    build: Callable[..., horsies.Worker], definitions: horsies.Definitions, kind: str
 ) -> None:
     for accepted in (1, 2, MAX_RECYCLE_COUNT):
         assert isinstance(_create(build(**_isolated_kwargs({'recycle_after_count': accepted})), definitions), horsies.Ok)
@@ -110,7 +111,7 @@ def test_a_recycle_count_of_one_and_of_the_largest_value_is_accepted_and_zero_an
 
 @pytest.mark.parametrize(('build', 'definitions', 'kind'), _KINDS)
 def test_a_memory_limit_of_one_byte_and_of_the_largest_value_is_accepted_and_zero_and_one_more_are_refused(
-    build: Any, definitions: horsies.Definitions, kind: str
+    build: Callable[..., horsies.Worker], definitions: horsies.Definitions, kind: str
 ) -> None:
     for accepted in (1, 512 * 1024 * 1024 + 1, MAX_MEMORY_BYTES):
         assert isinstance(
@@ -139,7 +140,7 @@ def test_a_count_of_isolated_processes_of_one_four_and_1024_is_accepted_and_zero
     ],
 )
 def test_the_count_and_the_seats_of_a_shared_process_are_accepted_at_their_bounds_and_refused_outside_them(
-    build: Any, definitions: horsies.Definitions, kind: str, seat_limit: int
+    build: Callable[..., horsies.Worker], definitions: horsies.Definitions, kind: str, seat_limit: int
 ) -> None:
     assert isinstance(_create(build(count=1024, seats_per_process=seat_limit), definitions), horsies.Ok)
     assert isinstance(_create(build(count=1, seats_per_process=1), definitions), horsies.Ok)
@@ -156,13 +157,13 @@ def test_the_count_and_the_seats_of_a_shared_process_are_accepted_at_their_bound
     [horsies.IsolatedProcesses, horsies.SharedAsyncProcesses, horsies.SharedThreadProcesses],
     ids=['isolated', 'shared_async', 'shared_thread'],
 )
-def test_the_count_of_the_processes_is_required(constructor: Any) -> None:
+def test_the_count_of_the_processes_is_required(constructor: Callable[..., object]) -> None:
     with pytest.raises(TypeError, match='count'):
         constructor()
 
 
 @pytest.mark.parametrize('constructor', [horsies.SharedAsyncProcesses, horsies.SharedThreadProcesses], ids=['shared_async', 'shared_thread'])
-def test_the_seats_of_a_shared_process_are_required(constructor: Any) -> None:
+def test_the_seats_of_a_shared_process_are_required(constructor: Callable[..., object]) -> None:
     with pytest.raises(TypeError, match='seats_per_process'):
         constructor(count=1, max_drain_time=SECOND)
 
@@ -170,7 +171,7 @@ def test_the_seats_of_a_shared_process_are_required(constructor: Any) -> None:
 # --- queue priority ------------------------------------------------------------------------------------------------
 
 
-def _queue_task(priority: int) -> Any:
+def _queue_task(priority: int) -> horsies.AnyTask:
     @horsies.task(
         'pt_queue_priority',
         execution=horsies.Execution.SHARED,
@@ -187,12 +188,12 @@ def _queue_task(priority: int) -> Any:
     return task
 
 
-def _problem_pairs(created: Any) -> list[tuple[horsies.CheckProblemCode, str]]:
+def _problem_pairs(created: horsies.Ok[horsies.AsyncHorsies] | horsies.Err[horsies.InvalidConfig]) -> list[tuple[horsies.CheckProblemCode, str]]:
     assert isinstance(created, horsies.Err) and isinstance(created.error, horsies.InvalidConfig), created
     return [(problem.code, problem.subject.text) for problem in created.error.problems]
 
 
-def _producer_only(definitions: horsies.Definitions) -> Any:
+def _producer_only(definitions: horsies.Definitions) -> horsies.Ok[horsies.AsyncHorsies] | horsies.Err[horsies.InvalidConfig]:
     return horsies.AsyncHorsies.create(definitions, database=horsies.Database(url='postgresql://u@h/d'))
 
 
@@ -222,6 +223,7 @@ def test_a_queue_priority_of_any_width_is_refused_once_as_the_queue_naming_the_p
     assert _problem_pairs(_producer_only(definitions)) == expected
     with_worker = _create(_async_processes(), definitions)
     assert _problem_pairs(with_worker) == expected
+    assert isinstance(with_worker, horsies.Err)
     (problem,) = with_worker.error.problems
     assert problem.detail == f'`priority` is {refused}; the bound is {QUEUE_PRIORITY_BOUND}', problem.detail
 
@@ -289,7 +291,7 @@ def test_a_child_is_started_with_the_interpreter_of_the_parent_and_the_child_mod
     }
 
 
-def _compiled_worker(worker: horsies.Worker, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+def _compiled_worker(worker: horsies.Worker, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:  # SAFETY: the compiled worker settings are a plain dict of settings of different types
     monkeypatch.setenv('HORSIES_APP_LOCATOR', 'package.module:app')
     config = compile_mod.compile_client_config(
         database=horsies.Database(url='postgresql://u@h/d'),
@@ -299,7 +301,7 @@ def _compiled_worker(worker: horsies.Worker, monkeypatch: pytest.MonkeyPatch) ->
         telemetry=horsies.Telemetry(),
         refuse_sends_and_starts=False,
     )
-    return config['worker']  # pyright: ignore[reportReturnType]
+    return config['worker']  # pyright: ignore[reportReturnType]  # SAFETY: the compiled app config is a plain dict whose `worker` entry the type does not declare
 
 
 def test_the_compiled_worker_holds_the_child_launch(monkeypatch: pytest.MonkeyPatch) -> None:

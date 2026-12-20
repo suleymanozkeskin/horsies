@@ -384,12 +384,12 @@ def hook_task(name: str) -> horsies.AnyTask:
 
 def nine_end_hooks() -> Extra:
     hook = hook_task('inv_hook')
-    workflow = make_workflow('inv_flow', plain_body, end_hooks=tuple(EndHook.task(hook) for _ in range(9)))  # pyright: ignore[reportArgumentType]
+    workflow = make_workflow('inv_flow', plain_body, end_hooks=tuple(EndHook.task(hook) for _ in range(9)))  # pyright: ignore[reportArgumentType]  # SAFETY: the definition is invalid on purpose: the test gives it to the check, which must refuse it
     return Extra(tasks=(hook,), workflows=(workflow,))
 
 
 def end_hook_target_not_listed() -> Extra:
-    return one_workflow(make_workflow('inv_flow', plain_body, end_hooks=(EndHook.task(hook_task('inv_hook')),)))  # pyright: ignore[reportArgumentType]
+    return one_workflow(make_workflow('inv_flow', plain_body, end_hooks=(EndHook.task(hook_task('inv_hook')),)))  # pyright: ignore[reportArgumentType]  # SAFETY: the definition is invalid on purpose: the test gives it to the check, which must refuse it
 
 
 def end_hook_input_of_another_type() -> Extra:
@@ -407,7 +407,7 @@ def end_hook_target_is_a_database_step() -> Extra:
         _ = (tx, ended)
         return Ok(None)
 
-    workflow = make_workflow('inv_flow', plain_body, end_hooks=(EndHook.task(step),))  # pyright: ignore[reportArgumentType]
+    workflow = make_workflow('inv_flow', plain_body, end_hooks=(EndHook.task(step),))  # pyright: ignore[reportArgumentType]  # SAFETY: the definition is invalid on purpose: the test gives it to the check, which must refuse it
     return Extra(tasks=(step,), workflows=(workflow,))
 
 
@@ -687,7 +687,7 @@ def graph_waits_for_a_node_of_another_builder() -> Extra:
 
     @horsies.graph('inv_thief', version=1, execution=Execution.SHARED, deadline=WORKFLOW_DEADLINE, check_inputs=(1,))
     def thief(g: GraphBuilder, value: int) -> GraphEnd[int]:
-        node = g.task('m', task, value, waits_for=AllOf(donated[0]))  # pyright: ignore[reportArgumentType]
+        node = g.task('m', task, value, waits_for=AllOf(donated[0]))  # pyright: ignore[reportArgumentType]  # SAFETY: the definition is invalid on purpose: the test gives it to the check, which must refuse it
         return g.end(output=node, completes_when=AllOf(node))
 
     return Extra(tasks=(task,), workflows=(donor, thief))
@@ -696,10 +696,10 @@ def graph_waits_for_a_node_of_another_builder() -> Extra:
 # --- Schedules, inline steps, check inputs, findings ---------------------------------------------------------------------
 
 
-def make_schedule(name: str, target: horsies.AnyTask, value: object) -> Schedule:
-    return Schedule(  # pyright: ignore[reportCallIssue]
+def make_schedule(name: str, target: horsies.AnyTask, value: object) -> Schedule:  # SAFETY: the target and the value of the schedule are of any type on purpose: the check must refuse a schedule whose input does not fit its target
+    return Schedule(  # pyright: ignore[reportCallIssue]  # SAFETY: the definition is invalid on purpose: the test gives it to the check, which must refuse it
         name,
-        target=target,  # pyright: ignore[reportArgumentType]
+        target=target,  # pyright: ignore[reportArgumentType]  # SAFETY: the definition is invalid on purpose: the test gives it to the check, which must refuse it
         input=value,
         pattern=SchedulePattern.daily(hour=3, minute=0),
         timezone=ZoneInfo('UTC'),
@@ -762,10 +762,10 @@ def graph_check_input_that_does_not_encode() -> Extra:
 
     task = make_task('inv_task', Retry.none())
 
-    @horsies.graph(  # pyright: ignore[reportArgumentType]
+    @horsies.graph(  # pyright: ignore[reportArgumentType]  # SAFETY: the definition is invalid on purpose: the test gives it to the check, which must refuse it
         'inv_graph', version=1, execution=Execution.SHARED, deadline=WORKFLOW_DEADLINE, check_inputs=(1, NotJson()), waits_on=(task,)
     )
-    def graph(g: GraphBuilder, value: int) -> GraphEnd[int]:  # pyright: ignore[reportArgumentType]
+    def graph(g: GraphBuilder, value: int) -> GraphEnd[int]:  # pyright: ignore[reportArgumentType]  # SAFETY: the definition is invalid on purpose: the test gives it to the check, which must refuse it
         node = g.task('n', task, value)
         return g.end(output=node, completes_when=AllOf(node))
 
@@ -783,11 +783,11 @@ def body_discards_an_outcome() -> Extra:
 
 
 def body_without_a_source() -> Extra:
-    namespace: dict[str, object] = {'Ok': Ok}
+    namespace: dict[str, object] = {'Ok': Ok}  # SAFETY: the namespace of a generated program text: names of different kinds that `exec` reads
     exec('async def body(ctx, value):\n    return Ok(value)\n', namespace)  # noqa: S102
     # SAFETY: the exec above defines `body` as an async function of (ctx, value) that returns Ok(value).
     body = cast('WorkflowBody', namespace['body'])
-    body.__annotations__ = {'ctx': AsyncWorkflowContext, 'value': int, 'return': WorkflowResult[int]}  # pyright: ignore[reportFunctionMemberAccess]
+    body.__annotations__ = {'ctx': AsyncWorkflowContext, 'value': int, 'return': WorkflowResult[int]}  # pyright: ignore[reportFunctionMemberAccess]  # SAFETY: `__annotations__` of a function is set on purpose: the test builds a body whose annotations the decorator must read
     return Extra((), (make_workflow('inv_flow', body),))
 
 

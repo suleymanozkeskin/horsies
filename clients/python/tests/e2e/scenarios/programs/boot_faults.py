@@ -17,7 +17,6 @@ from __future__ import annotations
 import asyncio
 import errno
 import functools
-import os
 import pathlib
 import sys
 import time
@@ -30,6 +29,7 @@ import horsies
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import BODY_TIMEOUT, Mode, facts_of, worker_app
 from tests.e2e.scenarios.programs.seats import SharedSeats, build_worker
+from tests import environment
 
 FAULT_VARIABLE: Final = 'E2E_BOOT_FAULT'
 BUDGET_VARIABLE: Final = 'E2E_BOOT_BUDGET'
@@ -108,7 +108,7 @@ def program(mode: Mode) -> Program:
 
 def _start_hook(fault: BootFault) -> horsies.ChildProcessStart | None:
     """The child start hook of a fault that the hook injects; None for the faults that it does not."""
-    budget_path = os.environ.get(BUDGET_VARIABLE, '')
+    budget_path = environment.variable_or(BUDGET_VARIABLE, '')
     match fault:
         case BootFault.RAISE:
 
@@ -142,9 +142,9 @@ def _patch_loop_creation(budget_path: str) -> None:
 
 
 def _app(mode: Mode) -> horsies.AsyncHorsies:
-    fault = BootFault(os.environ.get(FAULT_VARIABLE, BootFault.NONE.value))
+    fault = BootFault(environment.variable_or(FAULT_VARIABLE, BootFault.NONE.value))
     if fault is BootFault.LOOP and pathlib.Path(sys.argv[0]).stem == CHILD_PROGRAM:
-        _patch_loop_creation(os.environ[BUDGET_VARIABLE])
+        _patch_loop_creation(environment.required_variable(BUDGET_VARIABLE))
     policy = horsies.WorkflowPolicy(wake_up_crash_limit=WAKE_UP_CRASH_LIMIT)
     start_hook = _start_hook(fault)
     match mode:

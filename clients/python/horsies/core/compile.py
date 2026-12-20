@@ -227,6 +227,7 @@ def compile_app_definitions(
             entry['family'] = family
             retention_classes.append(entry)
 
+    # SAFETY: `err_type` is a Python type expression (class, alias, generic, `Annotated`, union): the standard library has no type for it, and the function reads it only through `declared_error_classes`.
     def _add_error_codes(err_type: object) -> None:
         for cls in declared_error_classes(err_type):
             code = error_code_of(cls)
@@ -867,8 +868,7 @@ def compile_client_config(
         }
 
     sched_dict = None if scheduler is None else {'check_interval_us': td_us(scheduler._check_interval)}
-    # SAFETY: `_logs` is typed `LogFormat`, but an untyped caller can pass any value; the bound check refuses a value
-    # outside the enum, so the config carries the value as it was given.
+    # SAFETY: `_logs` is typed `LogFormat`, but an untyped caller can pass any value; the bound check refuses a value outside the enum, so the config carries the value as it was given.
     logs = cast('object', telemetry._logs)
     tel_dict: BridgeDict = {
         'logs': logs.value if isinstance(logs, LogFormat) else logs,
@@ -945,23 +945,28 @@ def _blueprint_targets(raw_json: str, key: tuple[str, int]) -> list[tuple[str, s
         raise HorsiesDefect(subject, f'the blueprint JSON that the core returned is not JSON: {error}') from error
     if not isinstance(parsed, dict):
         raise HorsiesDefect(subject, f'core fact broken: the blueprint JSON is {type(parsed).__name__}, not an object')
+    # SAFETY: the isinstance above proves a dict; the keys of a JSON object are text.
     raw_nodes = required_field(cast('Mapping[str, object]', parsed), 'nodes', subject)
     if not isinstance(raw_nodes, list):
         raise HorsiesDefect(subject, f'core fact broken: the blueprint member nodes is {type(raw_nodes).__name__}, not a list')
     found_targets: list[tuple[str, str]] = []
+    # SAFETY: the isinstance above proves a list.
     for raw_node in cast('list[object]', raw_nodes):
         if not isinstance(raw_node, dict):
             raise HorsiesDefect(subject, f'core fact broken: a blueprint node is {type(raw_node).__name__}, not an object')
+        # SAFETY: the isinstance above proves a dict; the keys of a JSON object are text.
         raw_body = required_field(cast('Mapping[str, object]', raw_node), 'body', subject)
         if isinstance(raw_body, str):
             continue
         if not isinstance(raw_body, dict):
             raise HorsiesDefect(subject, f'core fact broken: a blueprint node body is {type(raw_body).__name__}, neither an object nor a text')
+        # SAFETY: the isinstance above proves a dict; the keys of a JSON object are text.
         body = cast('Mapping[str, object]', raw_body)
         if 'TASK' in body:
             task = body['TASK']
             if not isinstance(task, dict):
                 raise HorsiesDefect(subject, f'core fact broken: a blueprint TASK body is {type(task).__name__}, not an object')
+            # SAFETY: the isinstance above proves a dict; the keys of a JSON object are text.
             name = required_field(cast('Mapping[str, object]', task), 'task_name', subject)
             if not isinstance(name, str):
                 raise HorsiesDefect(subject, f'core fact broken: a blueprint TASK task_name is {name!r}, not text')
@@ -970,6 +975,7 @@ def _blueprint_targets(raw_json: str, key: tuple[str, int]) -> list[tuple[str, s
             child = body['CHILD_WORKFLOW']
             if not isinstance(child, dict):
                 raise HorsiesDefect(subject, f'core fact broken: a blueprint CHILD_WORKFLOW body is {type(child).__name__}, not an object')
+            # SAFETY: the isinstance above proves a dict; the keys of a JSON object are text.
             child_name = required_field(cast('Mapping[str, object]', child), 'workflow_name', subject)
             if not isinstance(child_name, str):
                 raise HorsiesDefect(subject, f'core fact broken: a blueprint CHILD_WORKFLOW workflow_name is {child_name!r}, not text')
@@ -1233,6 +1239,7 @@ class ClientSettings:
     names that the caller listed more than once (a mapping keeps one entry per name). The cluster settings are part of
     the definitions, whose bounds the core checks."""
 
+    # SAFETY: the compiled client config maps each section name to the settings of that section; `config_bound_problems` reads each section by its own type.
     config: Mapping[str, object]
     duplicate_app_databases: tuple[str, ...] = ()
 

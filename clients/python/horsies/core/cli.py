@@ -270,7 +270,7 @@ def _cmd_get_docs(output: str, *, use_main_branch: bool) -> int:
 
 
 def _core_version() -> str:
-    return str(getattr(horsies, '__version__'))
+    return str(horsies.__version__)
 
 
 def _build_parser() -> argparse.ArgumentParser:

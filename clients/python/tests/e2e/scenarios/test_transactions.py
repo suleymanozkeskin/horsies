@@ -211,7 +211,7 @@ def _producer_with_app_database(prog: storefront.Program, horsies_url: str, app_
 
 def _hold_outbox_deletes(app_url: str) -> None:
     with psycopg.connect(app_url, autocommit=True) as setup:
-        setup.execute(HOLD_OUTBOX_DELETE)  # type: ignore[arg-type]
+        setup.execute(HOLD_OUTBOX_DELETE)  # type: ignore[arg-type]  # SAFETY: psycopg types the query as a literal string; the query here is a constant of this test
 
 
 def _release_outbox_deletes(app_url: str) -> None:
@@ -278,7 +278,7 @@ async def test_txn_02_storefront_on_its_own_database(scenario: Scenario) -> None
     listen: Any = None
     try:
         with psycopg.connect(app_db_url, autocommit=True) as setup:
-            setup.execute('CREATE TABLE e2e_carts (cart_id text PRIMARY KEY)')  # type: ignore[arg-type]
+            setup.execute('CREATE TABLE e2e_carts (cart_id text PRIMARY KEY)')  # type: ignore[arg-type]  # SAFETY: psycopg types the query as a literal string; the query here is a constant of this test
         async with _producer_with_app_database(prog, scenario.url, app_db_url) as app:
             # A short worker with no app database installs the horsies schema (and opens today's id range), so the
             # application can install the outbox table before its worker starts.

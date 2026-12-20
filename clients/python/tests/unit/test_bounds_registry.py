@@ -123,22 +123,22 @@ class FoundLiteral:
     constant_text: str | None
 
 
-def _text(row: dict[str, object], key: str) -> str:
+def _text(row: dict[str, object], key: str) -> str:  # SAFETY: a row of the bounds registry is a TOML table: text keys, values of the types that `_text`, `_rows` and the loader check one by one
     value = row.get(key, '')
     assert isinstance(value, str), f'{key} of {row} is not text'
     return value
 
 
-def _rows(row: dict[str, object], key: str) -> list[dict[str, object]]:
+def _rows(row: dict[str, object], key: str) -> list[dict[str, object]]:  # SAFETY: a row of the bounds registry is a TOML table: text keys, values of the types that `_text`, `_rows` and the loader check one by one
     value = row.get(key, [])
     assert isinstance(value, list), f'{key} of {row} is not a list'
-    return cast('list[dict[str, object]]', value)
+    return cast('list[dict[str, object]]', value)  # SAFETY: a TOML array of tables, as `tomllib` parses it; the registry file declares its shape
 
 
 def load_registry() -> Registry:
-    parsed = cast('dict[str, object]', tomllib.loads(REGISTRY_PATH.read_text(encoding='utf-8')))
+    parsed = cast('dict[str, object]', tomllib.loads(REGISTRY_PATH.read_text(encoding='utf-8')))  # SAFETY: `tomllib.loads` gives a table: a dict with text keys
     bounds: list[Bound] = []
-    for raw in cast('list[dict[str, object]]', parsed['bound']):
+    for raw in cast('list[dict[str, object]]', parsed['bound']):  # SAFETY: a TOML array of tables, as `tomllib` parses it; the registry file declares its shape
         uses = tuple(
             Use(
                 language=_text(use, 'language'),
@@ -169,11 +169,11 @@ def load_registry() -> Registry:
         Structural(
             language=_text(raw, 'language'),
             file=_text(raw, 'file'),
-            scopes=tuple(cast('list[str]', raw['scopes'])),
-            values=tuple(cast('list[Scalar]', raw['values'])),
+            scopes=tuple(cast('list[str]', raw['scopes'])),  # SAFETY: `scopes` is a TOML array of texts in the registry file
+            values=tuple(cast('list[Scalar]', raw['values'])),  # SAFETY: `values` is a TOML array of numbers in the registry file
             reason=_text(raw, 'reason'),
         )
-        for raw in cast('list[dict[str, object]]', parsed['structural'])
+        for raw in cast('list[dict[str, object]]', parsed['structural'])  # SAFETY: a TOML array of tables, as `tomllib` parses it; the registry file declares its shape
     )
     return Registry(bounds=tuple(bounds), structural=structural)
 
@@ -213,7 +213,7 @@ def _constant_of(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> tuple[str | 
     return None, None
 
 
-def _is_plain(value: object) -> bool:
+def _is_plain(value: object) -> bool:  # SAFETY: `value` is a literal that the scan read from a source file, of any type; the function accepts only the plain numbers
     if isinstance(value, bool):
         return True
     if isinstance(value, int):

@@ -149,7 +149,7 @@ class Go(horsies.Signal[Never]):
     build: str
 
 
-def describe(outcome: object) -> str:
+def describe(outcome: object) -> str:  # SAFETY: `outcome` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
     """The end text of one node outcome: its kind and exact code. A member that has not ended reads as `NOT_ENDED`
     (the type `NodeNotEnded`, matched by name)."""
     if type(outcome).__name__ == 'NodeNotEnded':
@@ -372,7 +372,7 @@ def program(mode: Mode) -> Program:
         held = g.child('held', build_hold, BuildIn(name='held'))
         first = g.task(
             'first', probe_note_task,
-            ProbeNoteIn(train_id=value.train_id, outcomes=horsies.outcomes_of([fast, held])),  # pyright: ignore[reportArgumentType]
+            ProbeNoteIn(train_id=value.train_id, outcomes=horsies.outcomes_of([fast, held])),  # pyright: ignore[reportArgumentType]  # SAFETY: the placeholder of `values_of`, `outcomes_of` or `outcome()` stands for the values that the core binds before the task runs; the input record declares the type of those values, which the checker cannot relate to the placeholder
             waits_for=horsies.AnyOf(fast, held),
         )
         return g.end(output=first, completes_when=horsies.AllOf(first, held.ended()))
@@ -387,7 +387,7 @@ def program(mode: Mode) -> Program:
         build_c = g.child('build_c', build_fail, BuildIn(name='c'), waits_for=horsies.AllOf(build_a))
         first_build = g.task(
             'first_build', note_task,
-            NoteIn(train_id=value.train_id, outcomes=horsies.outcomes_of([build_a])),  # pyright: ignore[reportArgumentType]
+            NoteIn(train_id=value.train_id, outcomes=horsies.outcomes_of([build_a])),  # pyright: ignore[reportArgumentType]  # SAFETY: the placeholder of `values_of`, `outcomes_of` or `outcome()` stands for the values that the core binds before the task runs; the input record declares the type of those values, which the checker cannot relate to the placeholder
             waits_for=horsies.AnyOf(build_a, build_b, build_c),
         )
         test_x = g.child('test_x', run_test, TestIn(name='x'))
@@ -395,7 +395,7 @@ def program(mode: Mode) -> Program:
         test_z = g.child('test_z', run_test, TestIn(name='z'))
         quorum = g.task(
             'quorum', quorum_task,
-            QuorumIn(train_id=value.train_id, outcomes=horsies.outcomes_of([test_x, test_y, test_z])),  # pyright: ignore[reportArgumentType]
+            QuorumIn(train_id=value.train_id, outcomes=horsies.outcomes_of([test_x, test_y, test_z])),  # pyright: ignore[reportArgumentType]  # SAFETY: the placeholder of `values_of`, `outcomes_of` or `outcome()` stands for the values that the core binds before the task runs; the input record declares the type of those values, which the checker cannot relate to the placeholder
             waits_for=horsies.QuorumOf(2, test_x, test_y, test_z),
         )
         lint = g.task('lint', lint_task, LintIn(train_id=value.train_id))
@@ -409,8 +409,8 @@ def program(mode: Mode) -> Program:
         audit = g.task(
             'audit', audit_task,
             AuditIn(
-                train_id=value.train_id, lint=lint.outcome(),  # pyright: ignore[reportArgumentType]
-                docs=docs.outcome(),  # pyright: ignore[reportArgumentType]
+                train_id=value.train_id, lint=lint.outcome(),  # pyright: ignore[reportArgumentType]  # SAFETY: the placeholder of `values_of`, `outcomes_of` or `outcome()` stands for the values that the core binds before the task runs; the input record declares the type of those values, which the checker cannot relate to the placeholder
+                docs=docs.outcome(),  # pyright: ignore[reportArgumentType]  # SAFETY: the placeholder of `values_of`, `outcomes_of` or `outcome()` stands for the values that the core binds before the task runs; the input record declares the type of those values, which the checker cannot relate to the placeholder
             ),
             waits_for=horsies.AllOf(lint.ended(), docs.ended()),
         )

@@ -72,7 +72,7 @@ async def wait_starts(url: str, body: str, count: int, what: str) -> None:
     await wait_until(read, bound=STEP_BOUND, what=what)
 
 
-def deadline_code(outcome: object) -> str:
+def deadline_code(outcome: object) -> str:  # SAFETY: `outcome` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
     """The code of a deadline end, whichever reason class carries it (see the bug of GRF-02)."""
     assert isinstance(outcome, horsies.NotCompleted), outcome
     return str(outcome.reason.code.value)
@@ -202,7 +202,7 @@ async def test_lim_02_wait_limits_keep_arrival_order_and_honour_deadlines_bounds
         assert await holders(app, DOCK_NAME, horsies.LimitPlace.HOLDS_PLACE) == []
 
         # limit_where per_key|caller_start: door A twice and door B: B and the first A run, the second A waits.
-        doors: dict[str, Any] = {}
+        doors: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         for door, number in (('A', 1), ('A', 2), ('B', 1)):
             started = await app.start(prog.door_session, DoorIn(door=door, number=number))
             assert isinstance(started, horsies.Started), started
@@ -222,7 +222,7 @@ async def test_lim_02_wait_limits_keep_arrival_order_and_honour_deadlines_bounds
         assert await place_of(app, doors['A:2']) is horsies.LimitPlace.HOLDS_PLACE
         ledger.open_gate(scenario.url, door_gate('A', 2))
         ledger.open_gate(scenario.url, door_gate('B', 1))
-        door_ends: dict[str, object] = {}
+        door_ends: dict[str, object] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         for label, run in doors.items():
             door, number = label.split(':')
             door_end = await wait_for_end(app, run, bound=STEP_BOUND)
@@ -307,8 +307,8 @@ async def test_lim_02_wait_limits_keep_arrival_order_and_honour_deadlines_bounds
 
         # history_matches_effects: the task run of every unload, session, door and cool body has one completed attempt,
         # its origin, and its effect; the late unload and sessions have no attempt.
-        task_runs: dict[tuple[str, str], Any] = {}
-        task_origins: dict[tuple[str, str], Any] = {}
+        task_runs: dict[tuple[str, str], Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
+        task_origins: dict[tuple[str, str], Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         task_reads: list[tuple[Any, object]] = []
         for number, run in enumerate(unloads, start=1):
             attempts = await inv.attempts(app, run)

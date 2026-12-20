@@ -13,6 +13,7 @@ if TYPE_CHECKING:
 
 def deadline_first_attempt_only(deadline: Deadline, subject: str) -> bool:
     """`True` for `FIRST_ATTEMPT`, `False` for `EVERY_ATTEMPT`; any other scope is a defect. Effects: none."""
+    # SAFETY: `_scope` is typed as the two scopes; the cast to `str` lets the last branch refuse any other text.
     scope = cast('str', deadline._scope)
     if scope == 'FIRST_ATTEMPT':
         return True

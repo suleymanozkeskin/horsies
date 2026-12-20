@@ -18,14 +18,14 @@ STEP_BOUND: Final = timedelta(seconds=60)
 """How long a gated step, a node, a state change or a run end may take to show on a loaded machine."""
 
 
-async def start_workflow(app: horsies.AsyncHorsies, workflow: Any, value: object, **options: Any) -> Any:
+async def start_workflow(app: horsies.AsyncHorsies, workflow: Any, value: object, **options: Any) -> Any:  # SAFETY: `value` is the input of the workflow, of any type; the start call checks it against the input type of the workflow
     """Start a workflow run (the transient ID_RANGE_NOT_OPEN of a fresh database is retried); gives its ref."""
     started = await when_range_open(lambda: app.start(workflow, value, **options))
     assert isinstance(started, horsies.Started), started
     return started.run
 
 
-async def wait_state(app: horsies.AsyncHorsies, run: Any, wanted: object, what: str) -> None:
+async def wait_state(app: horsies.AsyncHorsies, run: Any, wanted: object, what: str) -> None:  # SAFETY: `wanted` is the state that the run must reach, a state class or a state code of any kind
     """Wait until the state of `run` equals `wanted`."""
 
     async def read() -> bool | None:

@@ -123,7 +123,7 @@ class Catalog:
     cells: tuple[CatalogCell, ...]
 
 
-def _table(data: Mapping[str, Any], key: str, where: str) -> Any:
+def _table(data: Mapping[str, Any], key: str, where: str) -> Any:  # SAFETY: an observation or a coverage record: a JSON object with text keys and values of any JSON type that the functions read by key
     if key not in data:
         raise CatalogReadError(where, f'has no `{key}`')
     return data[key]
@@ -133,7 +133,7 @@ def load_catalog(path: Path) -> Catalog:
     """Reads the dimensions, the rule cells and the higher-order cells. Raises `CatalogReadError`."""
     try:
         with path.open('rb') as handle:
-            data: dict[str, Any] = tomllib.load(handle)
+            data: dict[str, Any] = tomllib.load(handle)  # SAFETY: an observation or a coverage record: a JSON object with text keys and values of any JSON type that the functions read by key
     except (OSError, tomllib.TOMLDecodeError) as failure:
         raise CatalogReadError(str(path), f'cannot be read: {failure}') from failure
     dimensions = {name: frozenset(_table(spec, 'values', f'dimension {name}')) for name, spec in _table(data, 'dimensions', str(path)).items()}
@@ -182,7 +182,7 @@ class Exercise:
 # --- Reading one observation ----------------------------------------------------------------------------------
 
 
-def child_end_of(end: Mapping[str, Any]) -> str | None:
+def child_end_of(end: Mapping[str, Any]) -> str | None:  # SAFETY: an observation or a coverage record: a JSON object with text keys and values of any JSON type that the functions read by key
     """The catalog value `child_end` of an end in the form of `model.end_json`; `None` while the run is open."""
     match end['end']:
         case 'COMPLETED':
@@ -213,7 +213,7 @@ def _child_end_of_view(view_class: str) -> str | None:
             return None
 
 
-def retry_values(palette_task: PaletteTask, attempts: Sequence[Mapping[str, Any]]) -> frozenset[str]:
+def retry_values(palette_task: PaletteTask, attempts: Sequence[Mapping[str, Any]]) -> frozenset[str]:  # SAFETY: an observation or a coverage record: a JSON object with text keys and values of any JSON type that the functions read by key
     """The catalog values `retry` that the attempts of one task run show. `attempts` is in attempt order."""
     spec = RETRY_SPECS[palette_task]
     if not attempts:
@@ -249,7 +249,7 @@ def _case_wide(case: Case, observation: Observation) -> Site:
 
 
 def _depth_site(case: Case, observation: Observation) -> Site:
-    runs: Mapping[str, Any] = observation['runs']
+    runs: Mapping[str, Any] = observation['runs']  # SAFETY: an observation or a coverage record: a JSON object with text keys and values of any JSON type that the functions read by key
     deepest = max((depth for run, depth in iter_runs(case.program) if run.path in runs), default=1)
     values = [name for floor, name in ((2, 'd1'), (3, 'd2'), (4, 'd3'), (ENGINE_RUN_DEPTH_LIMIT, 'limit')) if deepest >= floor]
     return _pairs('depth', values)
@@ -268,22 +268,22 @@ class _Context:
     def site(self, *parts: frozenset[Pair]) -> Site:
         return frozenset().union(self.wide, *parts)
 
-    def run(self, path: str) -> Mapping[str, Any] | None:
+    def run(self, path: str) -> Mapping[str, Any] | None:  # SAFETY: an observation or a coverage record: a JSON object with text keys and values of any JSON type that the functions read by key
         return self.observation['runs'].get(path)
 
-    def work(self, path: str) -> Mapping[str, Any] | None:
+    def work(self, path: str) -> Mapping[str, Any] | None:  # SAFETY: an observation or a coverage record: a JSON object with text keys and values of any JSON type that the functions read by key
         return self.observation['works'].get(path)
 
 
-def _step_kinds(run: Mapping[str, Any]) -> frozenset[str]:
+def _step_kinds(run: Mapping[str, Any]) -> frozenset[str]:  # SAFETY: an observation or a coverage record: a JSON object with text keys and values of any JSON type that the functions read by key
     return frozenset(str(event['kind']) for event in run['steps'] or [] if 'kind' in event)
 
 
-def _skipped_nodes(run: Mapping[str, Any]) -> frozenset[str]:
+def _skipped_nodes(run: Mapping[str, Any]) -> frozenset[str]:  # SAFETY: an observation or a coverage record: a JSON object with text keys and values of any JSON type that the functions read by key
     return frozenset(str(event['node']) for event in run['steps'] or [] if event['event'] == 'StepSkipped')
 
 
-def _end_pairs(end: Mapping[str, Any]) -> frozenset[Pair]:
+def _end_pairs(end: Mapping[str, Any]) -> frozenset[Pair]:  # SAFETY: an observation or a coverage record: a JSON object with text keys and values of any JSON type that the functions read by key
     value = child_end_of(end)
     return frozenset() if value is None else frozenset({('child_end', value)})
 
@@ -303,7 +303,7 @@ def _work_site(ctx: _Context, work: Work, edge: str, placement: str, kind: str, 
     )
 
 
-def _stopped_pairs(record: Mapping[str, Any]) -> frozenset[Pair]:
+def _stopped_pairs(record: Mapping[str, Any]) -> frozenset[Pair]:  # SAFETY: an observation or a coverage record: a JSON object with text keys and values of any JSON type that the functions read by key
     view = record['view']
     return frozenset({('control', 'stop_steps')}) if view == {'class': 'cancelled', 'cause': 'stopped'} else frozenset()
 
@@ -376,7 +376,7 @@ def _wait_value(kind: Literal['step', 'list', 'child']) -> str:
     return 'child_end' if kind == 'child' else 'pending_step'
 
 
-def _durable_step_sites(ctx: _Context, run: Durable, record: Mapping[str, Any]) -> list[Site]:
+def _durable_step_sites(ctx: _Context, run: Durable, record: Mapping[str, Any]) -> list[Site]:  # SAFETY: an observation or a coverage record: a JSON object with text keys and values of any JSON type that the functions read by key
     """One site per journal step of the durable run that the engine recorded and the body makes. The recorded kind says that
     the run reached a step of this kind; the statements of that type give their waits."""
     kinds = _step_kinds(record)
@@ -401,7 +401,7 @@ def _durable_step_sites(ctx: _Context, run: Durable, record: Mapping[str, Any]) 
     return sites
 
 
-def _graph_step_sites(ctx: _Context, run: Graph, record: Mapping[str, Any]) -> list[Site]:
+def _graph_step_sites(ctx: _Context, run: Graph, record: Mapping[str, Any]) -> list[Site]:  # SAFETY: an observation or a coverage record: a JSON object with text keys and values of any JSON type that the functions read by key
     kinds = _step_kinds(record)
     base = frozenset({('form', 'graph')})
     sites: list[Site] = []
@@ -416,7 +416,7 @@ def _graph_step_sites(ctx: _Context, run: Graph, record: Mapping[str, Any]) -> l
 Link = Literal['root', 'node', 'waited', 'start_cancel', 'start_keep']
 
 
-def _released_open(parent: Mapping[str, Any], child: Mapping[str, Any], link: Link) -> bool:
+def _released_open(parent: Mapping[str, Any], child: Mapping[str, Any], link: Link) -> bool:  # SAFETY: an observation or a coverage record: a JSON object with text keys and values of any JSON type that the functions read by key
     """The parent returned while this started child was open: a cancelled child that the parent's end cancelled, or a child that
     the parent's history says it released."""
     match link:
@@ -428,7 +428,7 @@ def _released_open(parent: Mapping[str, Any], child: Mapping[str, Any], link: Li
             return False
 
 
-def _run_site(ctx: _Context, run: Run, link: Link, parent: Run | None, parent_record: Mapping[str, Any] | None) -> Site | None:
+def _run_site(ctx: _Context, run: Run, link: Link, parent: Run | None, parent_record: Mapping[str, Any] | None) -> Site | None:  # SAFETY: an observation or a coverage record: a JSON object with text keys and values of any JSON type that the functions read by key
     record = ctx.run(run.path)
     if record is None:
         return None
@@ -463,7 +463,7 @@ def _child_links(run: Run) -> list[tuple[Run, Link]]:
             return [(n.child, 'node') for n in nodes if isinstance(n, ChildNode)]
 
 
-def _tree_sites(ctx: _Context, run: Run, link: Link, parent: Run | None, parent_record: Mapping[str, Any] | None) -> list[Site]:
+def _tree_sites(ctx: _Context, run: Run, link: Link, parent: Run | None, parent_record: Mapping[str, Any] | None) -> list[Site]:  # SAFETY: an observation or a coverage record: a JSON object with text keys and values of any JSON type that the functions read by key
     record = ctx.run(run.path)
     if record is None:
         return []
@@ -529,7 +529,7 @@ def exercised(case: Case, observation: Observation) -> Exercise:
     ctx = _Context(observation, wide)
     sites = _tree_sites(ctx, case.program, 'root', None, None) + _event_sites(ctx, case)
     sites.append(ctx.site(_depth_site(case, observation)))
-    faults: list[Mapping[str, Any]] = list(observation['faults'])
+    faults: list[Mapping[str, Any]] = list(observation['faults'])  # SAFETY: an observation or a coverage record: a JSON object with text keys and values of any JSON type that the functions read by key
     return Exercise(
         tuple(sites),
         tuple(f['point'] for f in faults if f['armed_at_step'] is not None),

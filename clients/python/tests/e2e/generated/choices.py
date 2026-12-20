@@ -57,7 +57,7 @@ SIGNAL_WAIT_STEP_KIND: Final = 'SIGNAL_WAIT'
 """The kind that `app.steps` gives to a graph node that waits for a signal."""
 
 
-def _object(value: object) -> JsonObject:
+def _object(value: object) -> JsonObject:  # SAFETY: the value is read from an observation (JSON data of any type); the function checks its type before it reads it
     assert isinstance(value, dict), value
     return value
 

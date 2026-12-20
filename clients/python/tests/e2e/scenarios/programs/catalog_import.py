@@ -19,7 +19,6 @@ sku, and waits for both).
 from __future__ import annotations
 
 import functools
-import os
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Final
@@ -27,11 +26,12 @@ from typing import Any, Final
 import horsies
 from tests.e2e.scenarios.helpers_e import effect_core, sync_task
 from tests.e2e.scenarios.programs.common import Mode, mixed_worker, worker_app
+from tests import environment
 
 BUILD_VARIABLE: Final = 'HORSIES_E2E_CMP05_BUILD'
 BUILD_WITH_BUG: Final = '1'
 BUILD_FIXED: Final = '2'
-BUG_IN_THIS_PROCESS: Final = os.environ.get(BUILD_VARIABLE, BUILD_FIXED) == BUILD_WITH_BUG
+BUG_IN_THIS_PROCESS: Final = environment.variable_or(BUILD_VARIABLE, BUILD_FIXED) == BUILD_WITH_BUG
 """True in a worker of build 1. Read once at import, as a deployed build is fixed for the life of its process."""
 BUGGY_SHARD_COUNT: Final = 3
 BUGGY_SKU_PREFIX: Final = 'X'
@@ -196,7 +196,7 @@ def program(mode: Mode) -> Program:
         report = g.task(
             'report', report_task,
             ReportIn(
-                catalog_id=value.catalog_id, items=horsies.values_of(items),  # pyright: ignore[reportArgumentType]
+                catalog_id=value.catalog_id, items=horsies.values_of(items),  # pyright: ignore[reportArgumentType]  # SAFETY: the placeholder of `values_of`, `outcomes_of` or `outcome()` stands for the values that the core binds before the task runs; the input record declares the type of those values, which the checker cannot relate to the placeholder
                 sharded=shards.value(),
             ),
             waits_for=horsies.AllOf(*items, shards),

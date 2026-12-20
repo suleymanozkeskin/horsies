@@ -53,7 +53,7 @@ EXPECTED_NOTE: Final = (('a', 'COMPLETED'),)
 EXPECTED_AUDIT: Final = Audit(train_id=TRAIN_ID, lint='DECLARED LINT_FAILED', docs='SKIPPED')
 
 
-def node_definitions(prog: Program) -> dict[str, Any]:
+def node_definitions(prog: Program) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     """The definition that each child node of the train runs."""
     return {
         'build_a': prog.build_ok, 'build_b': prog.build_hold, 'build_c': prog.build_fail, 'test_x': prog.run_test,
@@ -62,7 +62,7 @@ def node_definitions(prog: Program) -> dict[str, Any]:
     }
 
 
-def text_of(outcome: object) -> str:
+def text_of(outcome: object) -> str:  # SAFETY: `outcome` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
     """The end text of a child outcome as a reader of `app.step` or `app.wait` states it."""
     match outcome:
         case horsies.Completed():
@@ -94,7 +94,7 @@ async def test_cmp_08_release_train_joins_skips_and_nested_failures_through_a_wo
         started = await when_range_open(lambda: app.start(prog.release_train, Train(train_id=TRAIN_ID)))
         assert isinstance(started, horsies.Started), started
         root = started.run
-        children: dict[str, Any] = {}
+        children: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         for node in ('build_a', 'build_b', 'build_c', 'test_x', 'test_y', 'test_z', 'deep'):
             children[node] = await child_run(app, root, node, definitions[node], what=f'the run of node {node}')
 
@@ -197,9 +197,9 @@ async def test_cmp_08_release_train_joins_skips_and_nested_failures_through_a_wo
             },
         )
         # history_matches_effects: every task run of the train has its attempts, its origin and its effect.
-        task_runs: dict[tuple[str, str], Any] = {}
-        task_origins: dict[tuple[str, str], Any] = {}
-        def _task_ref(key: tuple[str, str], definition: Any, run_id: Any, origin: object) -> Any:
+        task_runs: dict[tuple[str, str], Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
+        task_origins: dict[tuple[str, str], Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
+        def _task_ref(key: tuple[str, str], definition: Any, run_id: Any, origin: object) -> Any:  # SAFETY: `origin` is the origin of a run, of any origin class; the function stores it with the ref of the run
             ref = definition.ref(run_id)
             task_runs[key] = ref
             task_origins[key] = origin

@@ -6,6 +6,8 @@ import importlib
 import json
 import time
 import uuid
+from dataclasses import dataclass
+from types import ModuleType
 from typing import Any, Protocol, TypeVar
 
 from horsies._catalog import producer_metrics as pm
@@ -55,17 +57,31 @@ class _ContextWireTrace(Protocol):
 _ContextTraceT = TypeVar('_ContextTraceT', bound=_ContextWireTrace)
 
 
+@dataclass(frozen=True, slots=True)
+class _OpenTelemetryNotInstalled:
+    """OpenTelemetry cannot be imported: `cause` is the text of the import error."""
+
+    cause: str
+
+
+def _load_opentelemetry() -> tuple[ModuleType, ModuleType] | _OpenTelemetryNotInstalled:
+    """The modules `opentelemetry.trace` and `opentelemetry.propagate`, or `_OpenTelemetryNotInstalled`."""
+    try:
+        return importlib.import_module('opentelemetry.trace'), importlib.import_module('opentelemetry.propagate')
+    except ImportError as error:
+        return _OpenTelemetryNotInstalled(str(error))
+
+
 def _active_trace() -> tuple[uuid.UUID, str] | None:
     """The trace id and the carrier text of the active OpenTelemetry span, or None when there is none.
 
     None: OpenTelemetry is not installed, no span is active, or the propagator writes nothing.
     The carrier is one JSON object of texts with sorted keys, as the core stores it.
     """
-    try:
-        trace_api: Any = importlib.import_module('opentelemetry.trace')
-        propagate: Any = importlib.import_module('opentelemetry.propagate')
-    except ImportError:
+    loaded = _load_opentelemetry()
+    if isinstance(loaded, _OpenTelemetryNotInstalled):
         return None
+    trace_api, propagate = loaded
     span_context = trace_api.get_current_span().get_span_context()
     if not span_context.is_valid:
         return None

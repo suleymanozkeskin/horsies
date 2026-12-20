@@ -727,7 +727,7 @@ def _check_bindings(
 
 
 def _check_graph_end(
-    run: Graph, by_id: Mapping[str, object], has_value: set[str], depended: set[str], found: list[Violation]
+    run: Graph, by_id: Mapping[str, object], has_value: set[str], depended: set[str], found: list[Violation]  # SAFETY: the nodes of the graph by id, of the different node classes of the case
 ) -> None:
     end = run.end
     subject = f'{run.path}.end'

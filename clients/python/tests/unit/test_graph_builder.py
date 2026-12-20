@@ -256,7 +256,7 @@ def test_graph_values_of_and_outcomes_of_non_empty_and_empty() -> None:
 def test_graph_whole_value_node_with_a_keyed_limit_does_not_call_its_key_function_on_the_stand_in() -> None:
     """A whole-value node's limit key comes from the real upstream value, so the build stores no key and calls no key function."""
 
-    def refuse_key(_input: object) -> str:
+    def refuse_key(_input: object) -> str:  # SAFETY: the graph builder passes the input of the check to the key function; this function ignores it
         raise RuntimeError('the key function must not run on the whole-value stand-in')
 
     @horsies.task(

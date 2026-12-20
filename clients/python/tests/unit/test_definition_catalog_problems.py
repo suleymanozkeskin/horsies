@@ -69,7 +69,7 @@ def _async_workflow(name: str, *, version: int = 1, max_steps_per_segment: int =
     return body
 
 
-def _codes(result: object) -> list[horsies.CheckProblemCode]:
+def _codes(result: object) -> list[horsies.CheckProblemCode]:  # SAFETY: `result` is the outcome of `check` or `create`; the asserts below narrow it to an `Err` with an `InvalidConfig`
     assert isinstance(result, horsies.Err), result
     assert isinstance(result.error, horsies.InvalidConfig), result.error
     return [problem.code for problem in result.error.problems]

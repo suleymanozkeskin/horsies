@@ -300,7 +300,7 @@ def program(mode: Mode) -> Program:
         ]
         smoke = g.task(
             'smoke', smoke_test,
-            SmokeIn(tenant_id=value.tenant_id, ready=horsies.values_of(services)),  # pyright: ignore[reportArgumentType]
+            SmokeIn(tenant_id=value.tenant_id, ready=horsies.values_of(services)),  # pyright: ignore[reportArgumentType]  # SAFETY: the placeholder of `values_of`, `outcomes_of` or `outcome()` stands for the values that the core binds before the task runs; the input record declares the type of those values, which the checker cannot relate to the placeholder
             waits_for=horsies.AllOf(*services),
         )
         return g.end(output=smoke, completes_when=horsies.AllOf(smoke))

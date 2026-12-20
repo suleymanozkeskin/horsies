@@ -98,7 +98,7 @@ _OUT_OF_RANGE: list[Any] = [
 @pytest.mark.asyncio
 @pytest.mark.parametrize(('arguments', 'code', 'field_name'), _OUT_OF_RANGE)
 async def test_a_send_with_an_argument_out_of_its_range_is_refused_with_the_code_and_the_name_of_the_argument_and_writes_nothing(
-    db_url: str, arguments: dict[str, Any], code: horsies.InvalidCallCode, field_name: str
+    db_url: str, arguments: dict[str, Any], code: horsies.InvalidCallCode, field_name: str  # SAFETY: the arguments of the send are keyword arguments of different types
 ) -> None:
     runtime = await _open(db_url)
     async with runtime:
@@ -149,7 +149,7 @@ async def test_a_keyed_send_with_a_key_or_a_keep_out_of_its_range_is_refused_wit
 async def test_an_input_that_cannot_be_encoded_is_refused_as_input_refused_and_writes_nothing(db_url: str) -> None:
     runtime = await _open(db_url)
     async with runtime:
-        refused = await runtime.app.send(_const, object())  # pyright: ignore[reportArgumentType]
+        refused = await runtime.app.send(_const, object())  # pyright: ignore[reportArgumentType]  # SAFETY: the input holds a value that the wire refuses on purpose: the test sends it to see the refusal
         written = await table_count(db_url, 'horsies_task_runs')
     assert isinstance(refused, horsies.NotSent) and isinstance(refused.reason, horsies.InvalidCall), refused
     assert refused.reason.code is horsies.InvalidCallCode.INPUT_REFUSED
@@ -172,7 +172,7 @@ async def test_an_input_that_cannot_be_encoded_is_refused_as_input_refused_and_w
     ],
 )
 async def test_a_send_with_a_time_that_has_no_time_zone_is_refused_as_time_zone_missing_and_does_not_raise(
-    db_url: str, arguments: dict[str, Any]
+    db_url: str, arguments: dict[str, Any]  # SAFETY: the arguments of the send are keyword arguments of different types
 ) -> None:
     runtime = await _open(db_url)
     async with runtime:
@@ -356,5 +356,5 @@ async def test_a_call_on_an_app_that_was_closed_raises_a_defect_that_names_the_c
     app = created.value
     await app.close()
     with pytest.raises(horsies.HorsiesDefect) as raised:
-        await app.state(horsies.TaskRunRef.of_id(horsies.TaskRunId.parse('tr_AQEBoohxocGD9ZKJmlmEbqGyGMSE6w').value))  # pyright: ignore[reportAttributeAccessIssue]
+        await app.state(horsies.TaskRunRef.of_id(horsies.TaskRunId.parse('tr_AQEBoohxocGD9ZKJmlmEbqGyGMSE6w').value))  # pyright: ignore[reportAttributeAccessIssue]  # SAFETY: `parse` gives an `Ok` or an `Err`; the text here is a valid run id
     assert 'close' in str(raised.value).lower(), str(raised.value)

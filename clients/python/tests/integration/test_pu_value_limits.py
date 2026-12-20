@@ -358,7 +358,7 @@ async def test_an_input_nested_200_levels_deep_is_sent_and_one_level_more_is_ref
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_a_dict_that_holds_itself_is_refused_as_an_input_and_nothing_is_written(db_url: str) -> None:
-    looped: dict[str, Any] = {}
+    looped: dict[str, Any] = {}  # SAFETY: a dict that holds itself: the test builds a loop on purpose
     looped['self'] = looped
     runtime = await _open(db_url)
     async with runtime:

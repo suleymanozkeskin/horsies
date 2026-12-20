@@ -122,8 +122,8 @@ async def test_flt_01_a_graph_that_loses_its_worker_with_two_slow_nodes_in_fligh
         await check_fresh_app_reads(prog.definitions, scenario.url, [(root, end)])
 
 
-async def task_run(app: horsies.AsyncHorsies, root: object, node_id: str, definition: object) -> object:
+async def task_run(app: horsies.AsyncHorsies, root: object, node_id: str, definition: object) -> object:  # SAFETY: `root` and `definition` are a run ref and a task or workflow definition of any kind; every definition has a `ref` that makes the ref of a child
     """The task run of the node `node_id`, as a ref of its definition."""
     made = await inv.step_run_id(app, root, node_id, definition)
     assert made is not None, f'node {node_id} made no run'
-    return definition.ref(made)  # type: ignore[attr-defined]
+    return definition.ref(made)  # type: ignore[attr-defined]  # SAFETY: every task and workflow definition has a `ref` method; the checker does not know the class of `definition` here

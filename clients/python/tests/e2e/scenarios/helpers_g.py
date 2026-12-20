@@ -6,7 +6,6 @@ These helpers add to `harness.py`, `invariants.py` and `helpers_a.py` without ch
 
 from __future__ import annotations
 
-import os
 from datetime import datetime, timedelta
 from typing import Any, Final
 from zoneinfo import ZoneInfo
@@ -16,6 +15,7 @@ from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.harness import WorkerProcess, wait_until
 from tests.e2e.scenarios.helpers_a import STEP_BOUND
+from tests import environment
 
 
 def max_overlap(intervals: list[tuple[datetime, datetime]]) -> int:
@@ -71,7 +71,7 @@ def worker_app_with_scheduler(definitions: horsies.Definitions, worker: horsies.
     """The async worker app of a scenario that also runs the scheduler (`Scheduler`), on the database of the scenario."""
     created = horsies.AsyncHorsies.create(
         definitions,
-        database=horsies.Database(url=os.environ[ledger.DATABASE_URL_VARIABLE]),
+        database=horsies.Database(url=environment.required_variable(ledger.DATABASE_URL_VARIABLE)),
         worker=worker,
         scheduler=horsies.Scheduler(check_interval=SCHEDULER_CHECK_INTERVAL),
     )

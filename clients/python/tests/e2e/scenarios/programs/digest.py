@@ -14,7 +14,6 @@ app (locator `tests.e2e.scenarios.programs.digest:app_<mode>`).
 from __future__ import annotations
 
 import functools
-import os
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Final
@@ -31,6 +30,7 @@ from tests.e2e.scenarios.programs.common import (
     mixed_worker,
     worker_app,
 )
+from tests import environment
 
 DIGEST_GATE: Final = 'digest'
 WORKFLOW_DEADLINE: Final = timedelta(minutes=15)
@@ -136,14 +136,14 @@ def program(mode: Mode) -> Program:
     def _outer_app() -> horsies.Horsies:
         """An app that the body keeps: a full app of the same definitions on the scenario database."""
         created = horsies.Horsies.create(
-            definitions_holder[0], database=horsies.Database(url=os.environ[ledger.DATABASE_URL_VARIABLE])
+            definitions_holder[0], database=horsies.Database(url=environment.required_variable(ledger.DATABASE_URL_VARIABLE))
         )
         assert isinstance(created, horsies.Ok), created
         return created.value
 
     def _outer_async_app() -> horsies.AsyncHorsies:
         created = horsies.AsyncHorsies.create(
-            definitions_holder[0], database=horsies.Database(url=os.environ[ledger.DATABASE_URL_VARIABLE])
+            definitions_holder[0], database=horsies.Database(url=environment.required_variable(ledger.DATABASE_URL_VARIABLE))
         )
         assert isinstance(created, horsies.Ok), created
         return created.value

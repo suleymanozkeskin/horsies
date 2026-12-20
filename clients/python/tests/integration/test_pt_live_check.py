@@ -36,7 +36,7 @@ async def _check_live(db_url: str, worker: horsies.Worker | None = None) -> Any:
 
 def _set_idle_timeout(db_url: str, setting: str) -> None:
     with psycopg.connect(db_url, autocommit=True) as conn:
-        conn.execute(f'ALTER DATABASE "{_database_name(db_url)}" SET idle_in_transaction_session_timeout = {setting}')  # pyright: ignore[reportArgumentType, reportCallIssue]
+        conn.execute(f'ALTER DATABASE "{_database_name(db_url)}" SET idle_in_transaction_session_timeout = {setting}')  # pyright: ignore[reportArgumentType, reportCallIssue]  # SAFETY: psycopg types the query as a literal string; the query here is built by the test (a constant or a formatted text)
 
 
 @pytest.mark.integration
@@ -65,7 +65,7 @@ async def test_the_problem_of_the_idle_timeout_is_gone_when_the_server_setting_i
 
 def _server_connection_limit(db_url: str) -> int:
     with psycopg.connect(db_url) as conn:
-        row = conn.execute('SHOW max_connections').fetchone()  # pyright: ignore[reportArgumentType, reportCallIssue]
+        row = conn.execute('SHOW max_connections').fetchone()  # pyright: ignore[reportArgumentType, reportCallIssue]  # SAFETY: psycopg types the query as a literal string; the query here is built by the test (a constant or a formatted text)
     assert row is not None
     return int(row[0])
 

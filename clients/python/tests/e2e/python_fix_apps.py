@@ -19,6 +19,7 @@ from typing import Any, ClassVar, Literal, TypedDict, cast
 import pydantic
 
 import horsies
+from tests import environment
 
 SECOND = timedelta(seconds=1)
 HOLD_QUEUE = horsies.Queue('fix_hold', priority=3)
@@ -59,8 +60,8 @@ class Echo:
     text: str
 
 
-def _options(execution: horsies.Execution) -> dict[str, Any]:
-    options: dict[str, Any] = {
+def _options(execution: horsies.Execution) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
+    options: dict[str, Any] = {  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         'execution': execution,
         'queue': HOLD_QUEUE,
         'timeout': 10 * SECOND,
@@ -125,17 +126,17 @@ async def echo(attempt: horsies.AsyncAttempt, value: Echo) -> horsies.TaskResult
 
 @horsies.task('fix_wrong_type_async', **_options(horsies.Execution.SHARED))
 async def wrong_type_async(attempt: horsies.AsyncAttempt, value: Echo) -> horsies.TaskResult[int]:
-    return cast('horsies.TaskResult[int]', horsies.Ok(value.text))
+    return cast('horsies.TaskResult[int]', horsies.Ok(value.text))  # SAFETY: the body returns the text of the input where the declared result is an `int`, on purpose: the fix under test refuses a result of the wrong type
 
 
 @horsies.task('fix_wrong_type_thread', **_options(horsies.Execution.SHARED))
 def wrong_type_thread(attempt: horsies.Attempt, value: Echo) -> horsies.TaskResult[int]:
-    return cast('horsies.TaskResult[int]', horsies.Ok(value.text))
+    return cast('horsies.TaskResult[int]', horsies.Ok(value.text))  # SAFETY: the body returns the text of the input where the declared result is an `int`, on purpose: the fix under test refuses a result of the wrong type
 
 
 @horsies.task('fix_wrong_type_isolated', **_options(horsies.Execution.ISOLATED))
 def wrong_type_isolated(attempt: horsies.Attempt, value: Echo) -> horsies.TaskResult[int]:
-    return cast('horsies.TaskResult[int]', horsies.Ok(value.text))
+    return cast('horsies.TaskResult[int]', horsies.Ok(value.text))  # SAFETY: the body returns the text of the input where the declared result is an `int`, on purpose: the fix under test refuses a result of the wrong type
 
 
 @horsies.task('fix_nan_async', **_options(horsies.Execution.SHARED))
@@ -266,7 +267,7 @@ def _build() -> horsies.AsyncHorsies:
         workflows=horsies.WorkflowPolicy(wake_up_crash_limit=2),
     )
     created = horsies.AsyncHorsies.create(
-        DEFINITIONS, database=horsies.Database(url=os.environ['DATABASE_URL']), worker=worker
+        DEFINITIONS, database=horsies.Database(url=environment.required_variable('DATABASE_URL')), worker=worker
     )
     assert isinstance(created, horsies.Ok), created
     return created.value

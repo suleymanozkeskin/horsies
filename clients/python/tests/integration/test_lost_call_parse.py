@@ -104,7 +104,7 @@ def _with_format_version(text: str, version: int) -> str:
     return f'{prefix}_' + base64.urlsafe_b64encode(bytes(content) + digest).decode().rstrip('=')
 
 
-def _lost[T](outcome: object, kind: type[T]) -> T:
+def _lost[T](outcome: object, kind: type[T]) -> T:  # SAFETY: `outcome` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
     assert isinstance(outcome, kind), outcome
     return outcome
 

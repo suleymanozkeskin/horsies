@@ -126,7 +126,7 @@ class Program:
     probe: horsies.Task[ProbeIn, Probe, Any]
 
 
-def _answer_index(answer: object) -> int:
+def _answer_index(answer: object) -> int:  # SAFETY: `answer` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
     """The position of the member that a `wait_first` answer names (First is 0, Second is 1, ...)."""
     for index, kind in enumerate(
         (horsies.First, horsies.Second, horsies.Third, horsies.Fourth, horsies.Fifth, horsies.Sixth)

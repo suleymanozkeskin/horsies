@@ -15,7 +15,7 @@ class CodecError(Exception):
     """The codec answered `Err`; the message is the text of the failure."""
 
 
-def encode_value(value: object) -> bytes:
+def encode_value(value: object) -> bytes:  # SAFETY: `value` is a user value of any type, as `encode_value` of the library takes it
     match codec.encode_value(value):
         case _outcomes.Ok(encoded):
             return encoded

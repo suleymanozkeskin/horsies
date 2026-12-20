@@ -97,7 +97,7 @@ async def wait_process_exit(worker: WorkerProcess, *, bound: timedelta) -> int:
     return await wait_until(read, bound=bound, what=f'the exit of worker {worker.name}')
 
 
-async def check_step_attempts(app: horsies.AsyncHorsies, step_runs: dict[str, Any], *, w1: horsies.WorkerId, w2: horsies.WorkerId) -> None:
+async def check_step_attempts(app: horsies.AsyncHorsies, step_runs: dict[str, Any], *, w1: horsies.WorkerId, w2: horsies.WorkerId) -> None:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     for key, run in step_runs.items():
         facts = await inv.attempts(app, run)
         assert len(facts) == 2, (key, facts)
@@ -111,7 +111,7 @@ async def check_step_attempts(app: horsies.AsyncHorsies, step_runs: dict[str, An
         assert isinstance(second.end, horsies.AttemptCompleted), (key, second)
 
 
-async def task_snapshot(app: horsies.AsyncHorsies, step_runs: dict[str, Any]) -> dict[str, tuple[Any, ...]]:
+async def task_snapshot(app: horsies.AsyncHorsies, step_runs: dict[str, Any]) -> dict[str, tuple[Any, ...]]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     return {key: await inv.attempts(app, run) for key, run in step_runs.items()}
 
 

@@ -148,9 +148,9 @@ async def drive(rt: horsies.TestRuntime, prog: Program, root: Any) -> Any:
     raise AssertionError(f'the batch is not ended after {DRIVE_ROUNDS} rounds')
 
 
-async def task_runs_of(app: horsies.AsyncHorsies, prog: Program, root: Any) -> dict[str, Any]:
+async def task_runs_of(app: horsies.AsyncHorsies, prog: Program, root: Any) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     """The task run of every body of the program, by `<body>:<key>`."""
-    runs: dict[str, Any] = {}
+    runs: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
 
     async def add(label: str, run_id: Any, definition: Any) -> None:
         assert run_id is not None, f'{label}: no run'
@@ -174,7 +174,7 @@ async def task_runs_of(app: horsies.AsyncHorsies, prog: Program, root: Any) -> d
 
 
 async def count_lost_attempts(
-    app: horsies.AsyncHorsies, runs: dict[str, Any], *, expected_code: horsies.BuiltInCode,
+    app: horsies.AsyncHorsies, runs: dict[str, Any], *, expected_code: horsies.BuiltInCode,  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     expected_ended_by: horsies.EndedBy,
 ) -> tuple[int, dict[str, set[int]]]:
     """history_matches_effects: every attempt before the last of a run ended by the exact expected loss code and

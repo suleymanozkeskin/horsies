@@ -16,7 +16,6 @@ task that the version already names, not a call of a new task.
 from __future__ import annotations
 
 import functools
-import os
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Final
@@ -25,6 +24,7 @@ import horsies
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.helpers_e import effect_core, sync_task
 from tests.e2e.scenarios.programs.common import Mode, mixed_worker, worker_app
+from tests import environment
 
 BUILD_VARIABLE: Final = 'HORSIES_E2E_VER01_BUILD'
 UNPATCHED_BUILD: Final = 1
@@ -107,7 +107,7 @@ def program(mode: Mode, build: int) -> Program:
             case horsies.NotCompleted() as failure:
                 return failure
 
-    settings: dict[str, Any] = {
+    settings: dict[str, Any] = {  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         'version': 1, 'execution': execution, 'deadline': WORKFLOW_DEADLINE, 'signals': (Approval,),
     }
     if build == UNPATCHED_BUILD:
@@ -147,7 +147,7 @@ def program(mode: Mode, build: int) -> Program:
 
 def _app(mode: Mode) -> horsies.AsyncHorsies:
     worker = mixed_worker(f'ver01-{mode.value}', isolated=ISOLATED_PROCESSES, shared_seats=SEATS_PER_SHARED_PROCESS)
-    return worker_app(program(mode, int(os.environ[BUILD_VARIABLE])).definitions, worker)
+    return worker_app(program(mode, int(environment.required_variable(BUILD_VARIABLE))).definitions, worker)
 
 
 def __getattr__(name: str) -> horsies.AsyncHorsies:

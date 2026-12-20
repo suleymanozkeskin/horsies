@@ -81,7 +81,7 @@ class Hold(horsies.Signal[Never]):
     reason: str
 
 
-def describe(outcome: object) -> str:
+def describe(outcome: object) -> str:  # SAFETY: `outcome` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
     """The end text of one child: the end kind and its exact code (a declared error shows its own code and reason)."""
     match outcome:
         case horsies.Completed():

@@ -58,7 +58,7 @@ def observation_text(observation: JsonObject) -> str:
     return json.dumps(observation, sort_keys=True, separators=(',', ':'), ensure_ascii=True)
 
 
-def end_of_outcome(outcome: object) -> JsonObject:
+def end_of_outcome(outcome: object) -> JsonObject:  # SAFETY: the value is an outcome or an event of the app, of any class; the function checks its class before it reads it
     """The form of `model.end_json` for the answer of `app.wait`, or `{'end': 'OPEN'}` while the run is open."""
     match outcome:
         case horsies.Completed(value=value):
@@ -74,7 +74,7 @@ def end_of_outcome(outcome: object) -> JsonObject:
             return {'end': 'FAILED', 'view': view_of_outcome(outcome)}
 
 
-def _scalar(value: object) -> tuple[bool, object]:
+def _scalar(value: object) -> tuple[bool, object]:  # SAFETY: the value is an outcome or an event of the app, of any class; the function checks its class before it reads it
     """Whether an event field is kept, and its JSON form. Ids and times are dropped; an enum is its value."""
     match value:
         case None | bool() | int() | str():
@@ -90,7 +90,7 @@ def _scalar(value: object) -> tuple[bool, object]:
             return text not in {'WorkflowRunId', 'TaskRunId', 'WorkerId'}, repr(value)
 
 
-def event_json(event: object) -> JsonObject:
+def event_json(event: object) -> JsonObject:  # SAFETY: the value is an outcome or an event of the app, of any class; the function checks its class before it reads it
     """One history event without its ids, times and makers."""
     assert dataclasses.is_dataclass(event) and not isinstance(event, type), event
     found: JsonObject = {'event': type(event).__name__.removesuffix('Event')}
@@ -103,7 +103,7 @@ def event_json(event: object) -> JsonObject:
     return found
 
 
-def _state_json(read: object) -> JsonObject:
+def _state_json(read: object) -> JsonObject:  # SAFETY: the value is an outcome or an event of the app, of any class; the function checks its class before it reads it
     if not isinstance(read, horsies.Found):
         return {'state': 'UNREADABLE', 'text': repr(read)}
     state = read.value.state
@@ -169,7 +169,7 @@ async def _steps(
     return EngineFailure('app.steps', f'more than {PAGE_BOUND} pages')
 
 
-def _attempt_json(attempt: horsies.AttemptEnded | object) -> JsonObject:
+def _attempt_json(attempt: horsies.AttemptEnded | object) -> JsonObject:  # SAFETY: the value is an outcome or an event of the app, of any class; the function checks its class before it reads it
     """One attempt: its number and how it ended. Workers, times and exit facts are dropped."""
     number = getattr(attempt, 'number', None)
     end = getattr(attempt, 'end', None)

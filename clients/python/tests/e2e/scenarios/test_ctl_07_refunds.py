@@ -34,9 +34,9 @@ async def check_origin_of(app: horsies.AsyncHorsies, run: Any, source: Any) -> N
     await inv.check_origin(app, run, horsies.RerunOf(source=source.id))
 
 
-async def run_sources(app: horsies.AsyncHorsies, prog: Any, url: str, *, with_task: bool, with_workflows: bool) -> dict[str, Any]:
+async def run_sources(app: horsies.AsyncHorsies, prog: Any, url: str, *, with_task: bool, with_workflows: bool) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     """Run the sources to their ends: a task that declines, a graph that fails at its node, a flow that is cancelled."""
-    runs: dict[str, Any] = {}
+    runs: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     if with_task:
         sent = await when_range_open(lambda: app.send(prog.refund_task, Label(label=TASK)))
         assert isinstance(sent, horsies.Sent), sent

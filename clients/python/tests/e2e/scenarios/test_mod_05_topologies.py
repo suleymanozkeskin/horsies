@@ -23,9 +23,9 @@ from tests.e2e.scenarios.programs.topologies import HOLD_GATE, Done, Family, Job
 LOCATOR: Final = 'tests.e2e.scenarios.programs.topologies:app_'
 UNSERVED_ISOLATED_ROUTE: Final = 'queue default ISOLATED'
 """The subject that `ops.check_live` gives a waiting route of the isolated class on the default queue."""
-async def send_family(app: horsies.AsyncHorsies, family: Family, tag: str, *, hold: bool) -> dict[str, Any]:
+async def send_family(app: horsies.AsyncHorsies, family: Family, tag: str, *, hold: bool) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     """Send the task of the family, start its durable function and its graph, each with a key of its own."""
-    runs: dict[str, Any] = {}
+    runs: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     key = f'{family.mode.value}-{tag}-task'
     runs[key] = await send_task(app, family.task, Job(key=key, hold=hold))
     key = f'{family.mode.value}-{tag}-durable'
@@ -35,7 +35,7 @@ async def send_family(app: horsies.AsyncHorsies, family: Family, tag: str, *, ho
     return runs
 
 
-async def check_all_completed(app: horsies.AsyncHorsies, runs: dict[str, Any]) -> list[tuple[Any, object]]:
+async def check_all_completed(app: horsies.AsyncHorsies, runs: dict[str, Any]) -> list[tuple[Any, object]]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     """Every run ended Completed(Done(key)); gives `(run, outcome)` pairs for the fresh-app read."""
     read: list[tuple[Any, object]] = []
     for key, run in runs.items():
@@ -73,7 +73,7 @@ async def test_mod_05_each_topology_serves_the_routes_its_children_serve_and_a_m
             horsies.ExecutionKind.SHARED_ASYNC, horsies.ExecutionKind.SHARED_THREAD
         }
         runs = await send_family(app, family, 'b', hold=False)
-        waiting: dict[str, Any] = {}
+        waiting: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         match mode:
             case Mode.SHARED_ASYNC | Mode.SHARED_THREAD:
                 outcomes += await check_all_completed(app, runs)
@@ -106,7 +106,7 @@ async def test_mod_05_each_topology_serves_the_routes_its_children_serve_and_a_m
         }
         outcomes += await check_all_completed(app, waiting)
         expected_effects[body_name(mode)] |= set(waiting)
-        held: dict[str, Any] = {}
+        held: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         for index in range(3):
             key = f'{mode.value}-held-{index}'
             held[key] = await send_task(app, family.task, Job(key=key, hold=True))

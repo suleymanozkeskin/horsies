@@ -57,7 +57,7 @@ async def _const(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResul
     return horsies.Ok(value.n)
 
 
-def _graph_options(name: str) -> dict[str, Any]:
+def _graph_options(name: str) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     return {
         'name': name,
         'version': 1,

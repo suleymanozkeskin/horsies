@@ -38,22 +38,22 @@ EXPECTED_OK: Final = (
 EXPECTED_BOOM: Final = {f'{QUORUM}:p1', f'{QUORUM}:p2', f'{ANY}:a1', f'{ANY}:a2', f'{ANY}:a3', f'{END_ANY}:a', f'{END_QUORUM}:a'}
 
 
-def is_skipped(outcome: object) -> bool:
+def is_skipped(outcome: object) -> bool:  # SAFETY: `outcome` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
     return isinstance(outcome, horsies.NotCompleted) and isinstance(outcome.reason, horsies.NodeSkipped)
 
 
-def is_end_join_not_met(outcome: object) -> bool:
+def is_end_join_not_met(outcome: object) -> bool:  # SAFETY: `outcome` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
     return isinstance(outcome, horsies.NotCompleted) and isinstance(outcome.reason, horsies.EndJoinNotMet)
 
 
-def assert_end_join_names(outcome: object, expected: tuple[str, ...]) -> None:
+def assert_end_join_names(outcome: object, expected: tuple[str, ...]) -> None:  # SAFETY: `outcome` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
     assert is_end_join_not_met(outcome), outcome
     assert isinstance(outcome, horsies.NotCompleted) and isinstance(outcome.reason, horsies.EndJoinNotMet), outcome
     assert outcome.reason.not_completed == expected, outcome.reason
     assert outcome.reason.total == len(expected), outcome.reason
 
 
-def is_unhandled_exception(outcome: object) -> bool:
+def is_unhandled_exception(outcome: object) -> bool:  # SAFETY: `outcome` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
     return (
         isinstance(outcome, horsies.NotCompleted) and isinstance(outcome.reason, horsies.SystemFailure)
         and outcome.reason.code is horsies.BuiltInCode.UNHANDLED_EXCEPTION

@@ -19,7 +19,7 @@ def included_paths(config_file: Path) -> list[str]:
     config = json.loads(config_file.read_text(encoding='utf-8'))
     included = config['include']
     assert isinstance(included, list)
-    return [str(path) for path in included]  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
+    return [str(path) for path in included]  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]  # SAFETY: the included paths come from untyped config data
 
 
 def missing_paths(config_file: Path) -> list[str]:

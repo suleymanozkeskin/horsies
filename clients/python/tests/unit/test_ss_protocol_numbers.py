@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from horsies import _core  # pyright: ignore[reportPrivateUsage]
+from horsies import _core  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
 
 
 def test_the_run_lease_exit_code_is_83_and_every_exit_code_of_a_child_is_a_different_number() -> None:

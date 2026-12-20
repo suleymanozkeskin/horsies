@@ -4,8 +4,9 @@ in one report, a graph that is its own child, and a lone surrogate in the input 
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from collections.abc import Callable
 from datetime import timedelta
-from typing import Any
 
 import horsies
 from horsies import AllOf, CheckPassed, GraphBuilder, GraphEnd, InvalidConfig
@@ -22,7 +23,11 @@ from tests.unit.test_graph_builder import (
 )
 
 
-def _graph(name: str, builder: Any, check_inputs: tuple[Any, ...] = (_StepIn(label='x', value=1),)) -> Any:
+def _graph(
+    name: str,
+    builder: Callable[[GraphBuilder, _StepIn], GraphEnd[int]],
+    check_inputs: tuple[_StepIn, *tuple[_StepIn, ...]] = (_StepIn(label='x', value=1),),
+) -> horsies.Graph[_StepIn, int]:
     builder.__annotations__ = {'g': GraphBuilder, 'data': _StepIn, 'return': GraphEnd[int]}
     return horsies.graph(
         name,
@@ -34,7 +39,7 @@ def _graph(name: str, builder: Any, check_inputs: tuple[Any, ...] = (_StepIn(lab
     )(builder)
 
 
-def _check(*graphs: Any) -> Any:
+def _check(*graphs: horsies.AnyWorkflow) -> horsies.Ok[horsies.CheckPassed] | horsies.Err[horsies.InvalidConfig]:
     definitions = horsies.Definitions(
         tasks=(_g_step, _g_sum, _g_collect, _g_step_hook, _g_run_hook),
         workflows=(_g_child, *graphs),
@@ -42,7 +47,7 @@ def _check(*graphs: Any) -> Any:
     return horsies.check(definitions)
 
 
-def _problems(result: Any) -> list[tuple[str, str, str]]:
+def _problems(result: horsies.Ok[horsies.CheckPassed] | horsies.Err[horsies.InvalidConfig]) -> list[tuple[str, str, str]]:
     assert isinstance(result, horsies.Err), result
     assert isinstance(result.error, InvalidConfig), result
     return [(p.code.value, p.subject.text, p.detail) for p in result.error.problems]
@@ -79,7 +84,7 @@ def test_the_problems_of_several_graphs_are_all_in_one_report() -> None:
 
 
 def test_a_graph_that_is_its_own_child_is_one_problem_and_the_check_ends() -> None:
-    holder: dict[str, Any] = {}
+    holder: dict[str, horsies.Graph[_StepIn, int]] = {}
 
     def nests_itself(g: GraphBuilder, data: _StepIn) -> GraphEnd[int]:
         inner = g.child('inner', holder['self'], data)

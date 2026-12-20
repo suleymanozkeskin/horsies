@@ -78,7 +78,7 @@ def open_stage_gates(url: str, label: str) -> None:
         ledger.open_gate(url, gate_name(stage, label))
 
 
-async def wait_state(app: horsies.AsyncHorsies, run: Any, wanted: object, what: str) -> None:
+async def wait_state(app: horsies.AsyncHorsies, run: Any, wanted: object, what: str) -> None:  # SAFETY: `wanted` is the state that the run must reach, a state class or a state code of any kind
     async def read() -> bool | None:
         state = await app.state(run)
         assert isinstance(state, horsies.Found), state
@@ -126,7 +126,7 @@ async def check_lineage(app: horsies.AsyncHorsies, url: str, prog: pipeline.Prog
         (tree.load, 1, prog.load_step, 'load'),
         (tree.root, 'publish', prog.publish, 'publish'),
     )
-    task_runs: dict[tuple[str, str], Any] = {}
+    task_runs: dict[tuple[str, str], Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     for parent, node_id, definition, body in task_specs:
         step = await app.step(parent, node_id, definition)
         assert isinstance(step, horsies.Found), (tree.label, node_id, step)
@@ -615,7 +615,7 @@ async def test_ctl_05_a_paused_durable_run_takes_signals_timers_and_ends_but_sta
         starts = {(stage, label): 1 for stage in ('assess', 'verify') for label in ('C1', 'C2', 'C3')}
         starts[('settle', 'C1')] = 1
         inv.check_body_starts(url, starts)
-        task_runs: dict[tuple[str, str], Any] = {}
+        task_runs: dict[tuple[str, str], Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         for label, run in (('C1', c1), ('C2', c2), ('C3', c3)):
             await inv.check_origin(app, run, horsies.SentByCaller())
             assess_step = (await step_facts(app, run, horsies.StepKind.TASK))[0]

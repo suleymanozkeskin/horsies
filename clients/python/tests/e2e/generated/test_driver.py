@@ -39,7 +39,7 @@ from tests.e2e.generated.views import JsonObject
 
 
 def _durable_case(body: tuple[object, ...], events: tuple[Event, ...] = (), faults: tuple[Fault, ...] = ()) -> Case:
-    program = Durable(path='r', version=1, body=body, ending=ReturnOk())  # type: ignore[arg-type]
+    program = Durable(path='r', version=1, body=body, ending=ReturnOk())  # type: ignore[arg-type]  # SAFETY: the test builds the case from plain values; the checker cannot match them to the closed types of the case
     return Case(GEN_VERSION, '00000000000000ff', 'test_runtime', 'shared_async', program, events, faults)
 
 

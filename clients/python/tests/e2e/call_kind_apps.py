@@ -3,12 +3,12 @@
 
 from __future__ import annotations
 
-import os
 import time
 from datetime import timedelta
 from typing import Any
 
 import horsies
+from tests import environment
 
 Q_LOWEST = horsies.Queue('cck_lowest', priority=1)
 Q_HIGHEST = horsies.Queue('cck_highest', priority=100)
@@ -70,7 +70,7 @@ def definitions_with_queue_priority(priority: int) -> horsies.Definitions:
 def worker_app(name: str, definitions: horsies.Definitions) -> horsies.AsyncHorsies:
     created = horsies.AsyncHorsies.create(
         definitions,
-        database=horsies.Database(url=os.environ['DATABASE_URL']),
+        database=horsies.Database(url=environment.required_variable('DATABASE_URL')),
         worker=horsies.Worker(
             name,
             isolated=horsies.IsolatedProcesses(count=1),
@@ -88,6 +88,6 @@ def __getattr__(name: str) -> Any:
         case 'cck_app':
             return worker_app('cck', CCK_DEFS)
         case 'cck_bad_priority_app':
-            return worker_app('cck-bad', definitions_with_queue_priority(int(os.environ['CCK_PRIORITY'])))
+            return worker_app('cck-bad', definitions_with_queue_priority(int(environment.required_variable('CCK_PRIORITY'))))
         case _:
             raise AttributeError(name)

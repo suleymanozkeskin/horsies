@@ -183,7 +183,7 @@ class _InlineStepEngine:
         self.call: object = None
         self.named_as: str | None = None
 
-    def encode_run_inline_step(self, task: object, input: object, end_hooks: object) -> tuple[bytes, bytes]:
+    def encode_run_inline_step(self, task: object, input: object, end_hooks: object) -> tuple[bytes, bytes]:  # SAFETY: the stand-in engine takes the call as the context passes it: the test records it
         _ = (task, input, end_hooks)
         return (b'meta', b'values')
 
@@ -193,7 +193,7 @@ class _InlineStepEngine:
         values: bytes,
         decode: Callable[[bytes, bytes], object],
         *,
-        call: object,
+        call: object,  # SAFETY: the stand-in engine takes the call as the context passes it: the test records it
         named_as: str | None = None,
     ) -> object:
         _ = (meta, values, decode)
@@ -207,7 +207,7 @@ class _InlineStepEngine:
         values: bytes,
         decode: Callable[[bytes, bytes], object],
         *,
-        call: object,
+        call: object,  # SAFETY: the stand-in engine takes the call as the context passes it: the test records it
         named_as: str | None = None,
     ) -> object:
         _ = (meta, values, decode)
@@ -218,14 +218,14 @@ class _InlineStepEngine:
 
 def test_a_durable_context_inline_step_names_its_call_ctx_run_inline_step() -> None:
     async_engine = _InlineStepEngine()
-    async_ctx = horsies.AsyncWorkflowContext(cast('Any', async_engine))
-    asyncio.run(async_ctx.run_inline_step(cast('Any', SimpleNamespace()), None))
+    async_ctx = horsies.AsyncWorkflowContext(cast('Any', async_engine))  # SAFETY: a stand-in engine or task takes the place of the real one: the test reads only the call that reaches it
+    asyncio.run(async_ctx.run_inline_step(cast('Any', SimpleNamespace()), None))  # SAFETY: a stand-in engine or task takes the place of the real one: the test reads only the call that reaches it
     assert async_engine.named_as == 'ctx.run_inline_step'
     assert async_engine.call is CallName.SEND
 
     blocking_engine = _InlineStepEngine()
-    blocking_ctx = horsies.WorkflowContext(cast('Any', blocking_engine))
-    blocking_ctx.run_inline_step(cast('Any', SimpleNamespace()), None)
+    blocking_ctx = horsies.WorkflowContext(cast('Any', blocking_engine))  # SAFETY: a stand-in engine or task takes the place of the real one: the test reads only the call that reaches it
+    blocking_ctx.run_inline_step(cast('Any', SimpleNamespace()), None)  # SAFETY: a stand-in engine or task takes the place of the real one: the test reads only the call that reaches it
     assert blocking_engine.named_as == 'ctx.run_inline_step'
     assert blocking_engine.call is CallName.SEND
 
