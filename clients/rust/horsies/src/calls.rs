@@ -728,14 +728,14 @@ pub(crate) fn signal_delivery_of(delivery: horsies_core::host::SignalDelivery) -
 pub(crate) fn signaled_of<R>(answer: horsies_core::host::SignalSendAnswer) -> Signaled<R> {
     signaled_with_retention(
         answer,
-        horsies_core::operations::wire::families::sends::values::RetentionWire::Forever,
+        horsies_core::operations::wire::families::sends::values::LocationRetentionWire::Forever,
     )
 }
 
 /// The answer of a signal send, with the retention of the receiving run (a reply wait names its leaves by it).
 pub(crate) fn signaled_with_retention<R>(
     answer: horsies_core::host::SignalSendAnswer,
-    retention: horsies_core::operations::wire::families::sends::values::RetentionWire,
+    retention: horsies_core::operations::wire::families::sends::values::LocationRetentionWire,
 ) -> Signaled<R> {
     use horsies_core::host::SignalSendAnswer as Core;
     match answer {
@@ -832,7 +832,7 @@ fn signal_or_start_of<S: StartCall, R>(
             let buffered = matches!(delivery, SignalDelivery::Buffered).then_some(buffered);
             SignaledOrStarted::StartedWithSignal(StartedWithSignal {
                 run: run_of(workflow_run_id),
-                sent: Signaled::of_core(sent, delivery, buffered, retention),
+                sent: Signaled::of_core(sent, delivery, buffered, retention.into()),
             })
         }
         Core::SignaledOpenRun {

@@ -1759,7 +1759,7 @@ mod tests {
         assert_eq!(back.end.expect("completed"), 12);
         assert_eq!(
             (back.run.workflow_name(), back.run.workflow_version()),
-            ("order", 3)
+            (crate::RefFact::Known("order"), crate::RefFact::Known(3))
         );
         assert_eq!(back.run.id().to_string(), run_id().to_string());
         assert_eq!(back.input, OrderInput { order: 9 });

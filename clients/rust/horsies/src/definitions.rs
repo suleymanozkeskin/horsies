@@ -3567,13 +3567,22 @@ mod tests {
         let id = uuid::Uuid::from_u128(7);
         let task = DefinitionRef::<TaskRunRef<Order, (), Declined>>::of_task("charge");
         assert_eq!((task.name(), task.version()), ("charge", None));
-        assert_eq!(task.make_ref(id).task_name(), "charge");
+        assert_eq!(
+            task.make_ref(id).task_name(),
+            crate::RefFact::Known("charge")
+        );
         let durable = DefinitionRef::<DurableRunRef<Order, (), Declined>>::of_durable("order", 4);
         assert_eq!(durable.version(), Some(4));
         let run = durable.make_ref(id);
-        assert_eq!((run.workflow_name(), run.workflow_version()), ("order", 4));
+        assert_eq!(
+            (run.workflow_name(), run.workflow_version()),
+            (crate::RefFact::Known("order"), crate::RefFact::Known(4))
+        );
         let graph = DefinitionRef::<GraphRunRef<Order, ()>>::of_graph("nightly", 2);
-        assert_eq!(graph.make_ref(id).workflow_version(), 2);
+        assert_eq!(
+            graph.make_ref(id).workflow_version(),
+            crate::RefFact::Known(2)
+        );
     }
 
     #[test]

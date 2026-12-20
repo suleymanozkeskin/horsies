@@ -229,7 +229,7 @@ pub struct Signaled<R> {
     pub buffered: Option<u32>,
     pub(crate) sent: horsies_core::operations::reads::SentSignalRef,
     pub(crate) receiver_retention:
-        horsies_core::operations::wire::families::sends::values::RetentionWire,
+        horsies_core::operations::wire::families::sends::values::LocationRetentionWire,
     pub(crate) reply: PhantomData<fn() -> R>,
 }
 
@@ -238,7 +238,7 @@ impl<R> Signaled<R> {
         sent: horsies_core::operations::reads::SentSignalRef,
         delivery: SignalDelivery,
         buffered: Option<u32>,
-        receiver_retention: horsies_core::operations::wire::families::sends::values::RetentionWire,
+        receiver_retention: horsies_core::operations::wire::families::sends::values::LocationRetentionWire,
     ) -> Signaled<R> {
         Signaled {
             run: WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(

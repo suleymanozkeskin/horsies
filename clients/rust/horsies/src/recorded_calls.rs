@@ -455,8 +455,8 @@ impl OtherRun {
     pub(crate) fn of_durable<In, T, E>(run: &DurableRunRef<In, T, E>) -> OtherRun {
         OtherRun {
             id: run.run_id(),
-            name: run.workflow_name().to_owned(),
-            version: Some(run.workflow_version()),
+            name: run.workflow_name_str().to_owned(),
+            version: run.workflow_version_opt(),
         }
     }
 
@@ -496,16 +496,20 @@ impl OtherRun {
         specs: &CallSpecs,
         call: CallName,
     ) -> Result<RunLocationWire, InvalidCall> {
-        let Some(version) = self.version else {
-            crate::link::defect(
-                "recorded call".to_owned(),
-                "a workflow ref with no version has no retention class".to_owned(),
-            )
+        let retention = match self.version {
+            None => horsies_core::operations::wire::families::sends::values::LocationRetentionWire::NotKnown,
+            Some(version) if self.name.is_empty() => {
+                let _ = version;
+                horsies_core::operations::wire::families::sends::values::LocationRetentionWire::NotKnown
+            }
+            Some(version) => {
+                let retention = specs.workflow_retention(&self.name, version);
+                wire::retention_wire(call, retention)?.into()
+            }
         };
-        let retention = specs.workflow_retention(&self.name, version);
         Ok(RunLocationWire {
             workflow_run_id: self.uuid(),
-            retention: wire::retention_wire(call, retention)?,
+            retention,
         })
     }
 
@@ -514,10 +518,15 @@ impl OtherRun {
         specs: &CallSpecs,
         call: CallName,
     ) -> Result<TaskLocationWire, InvalidCall> {
-        let retention = specs.task_retention(&self.name);
+        let retention = if self.name.is_empty() {
+            horsies_core::operations::wire::families::sends::values::LocationRetentionWire::NotKnown
+        } else {
+            let retention = specs.task_retention(&self.name);
+            wire::retention_wire(call, retention)?.into()
+        };
         Ok(TaskLocationWire {
             task_run_id: self.uuid(),
-            retention: wire::retention_wire(call, retention)?,
+            retention,
         })
     }
 }
@@ -873,7 +882,7 @@ pub(crate) async fn signal_or_start<
             let buffered = matches!(delivery, SignalDelivery::Buffered).then_some(buffered);
             Ok(SignaledOrStarted::StartedWithSignal(StartedWithSignal {
                 run: run_of(workflow_run_id),
-                sent: Signaled::of_core(sent, delivery, buffered, retention),
+                sent: Signaled::of_core(sent, delivery, buffered, retention.into()),
             }))
         }
         ContextAnswer::SignalOrStarted(RecordedSignalOrStart::SignaledOpenRun {
@@ -882,7 +891,7 @@ pub(crate) async fn signal_or_start<
             ..
         }) => Ok(SignaledOrStarted::SignaledOpenRun(SignaledOpenRun {
             run: run_of(workflow_run_id),
-            sent: crate::calls::signaled_with_retention(answer, retention),
+            sent: crate::calls::signaled_with_retention(answer, retention.into()),
         })),
         ContextAnswer::SignalOrStarted(RecordedSignalOrStart::Refused(refusal)) => {
             match signal_or_start_refusal_any(name, call.start_parts().name, refusal) {

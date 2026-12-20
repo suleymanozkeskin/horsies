@@ -1,0 +1,159 @@
+//! Live PostgreSQL (`TestRuntime`) test for item 97: a durable body signals
+//! an id-only ref (`DurableRunRef::of_id`, sending `not_known` retention) to a
+//! run whose retention class (`days(30)`) differs from the 14-day default, and
+//! waits for its reply through the same `not_known` location.
+
+use std::time::Duration;
+
+use horsies::{
+    ChangeOf, Definitions, DurableFunction, DurableFunctionSpec, DurableRunRef, Execution,
+    FirstOf1, NoError, RefFact, ReplyAnswer, Retention, RunStop, Signal, TestRuntime,
+    TestRuntimeReason, TestSettings, WaitAnswer, WorkflowContext, WorkflowRunId,
+};
+
+const DAY: Duration = Duration::from_secs(86_400);
+const GREET: Signal<String, String> = Signal::new("not_known_greet", 4);
+
+struct ScratchDatabase {
+    admin_url: String,
+    psql: String,
+    name: String,
+    url: String,
+}
+
+impl ScratchDatabase {
+    fn create(suffix: &str) -> ScratchDatabase {
+        let admin_url = std::env::var("HORSIES_TEST_DATABASE_URL")
+            .or_else(|_| std::env::var("HORSIES_TEST_PG_URL"))
+            .expect("HORSIES_TEST_DATABASE_URL or HORSIES_TEST_PG_URL must be set");
+        let psql = std::env::var("HORSIES_TEST_PSQL").unwrap_or_else(|_| "psql".to_owned());
+        let prefix = std::env::var("HORSIES_TEST_DATABASE_PREFIX")
+            .or_else(|_| std::env::var("HORSIES_TEST_DB_PREFIX"))
+            .unwrap_or_else(|_| "horsies_notknown_".to_owned());
+        let name = format!("{prefix}{suffix}");
+        let (server, _) = admin_url
+            .rsplit_once('/')
+            .expect("the URL ends with a database name");
+        let scratch = ScratchDatabase {
+            url: format!("{server}/{name}"),
+            admin_url,
+            psql,
+            name,
+        };
+        scratch.statement(&format!("DROP DATABASE IF EXISTS {}", scratch.name));
+        scratch.statement(&format!("CREATE DATABASE {}", scratch.name));
+        scratch
+    }
+
+    fn statement(&self, sql: &str) {
+        let status = std::process::Command::new(&self.psql)
+            .args([self.admin_url.as_str(), "-v", "ON_ERROR_STOP=1", "-qc", sql])
+            .status()
+            .expect("psql starts");
+        assert!(status.success(), "{sql} failed");
+    }
+}
+
+impl Drop for ScratchDatabase {
+    fn drop(&mut self) {
+        self.statement(&format!("DROP DATABASE IF EXISTS {}", self.name));
+    }
+}
+
+struct Target;
+
+#[horsies::workflow]
+impl DurableFunction for Target {
+    const NAME: &'static str = "not_known_target";
+    const VERSION: u16 = 1;
+    type Input = String;
+    type Output = String;
+    type Error = NoError;
+
+    fn spec() -> DurableFunctionSpec<Self> {
+        DurableFunctionSpec::new(Execution::Shared, DAY)
+            .retention(Retention::days(30))
+            .signal(GREET)
+    }
+
+    async fn run(ctx: WorkflowContext, _input: String) -> Result<String, RunStop<NoError>> {
+        let FirstOf1::First(received) = ctx.wait_first((GREET.arrival(),), DAY).await else {
+            return Ok("no signal".to_owned());
+        };
+        let payload = received.payload.clone();
+        ctx.reply(&received, format!("ack:{payload}")).await;
+        Ok(payload)
+    }
+}
+
+struct SenderById;
+
+#[horsies::workflow]
+impl DurableFunction for SenderById {
+    const NAME: &'static str = "not_known_sender_by_id";
+    const VERSION: u16 = 1;
+    type Input = String;
+    type Output = String;
+    type Error = NoError;
+
+    fn spec() -> DurableFunctionSpec<Self> {
+        DurableFunctionSpec::new(Execution::Shared, DAY)
+            .retention(Retention::days(7))
+            .waits_on(Target::definition())
+    }
+
+    async fn run(ctx: WorkflowContext, input: String) -> Result<String, RunStop<NoError>> {
+        let id: WorkflowRunId = input.parse().expect("valid workflow run id");
+        let by_id = DurableRunRef::of_id(id);
+        assert_eq!(by_id.workflow_name(), RefFact::NotKnown);
+        assert_eq!(by_id.workflow_version(), RefFact::NotKnown);
+        let signaled = ctx
+            .signal(&by_id, GREET.with("from-of-id".to_owned()))
+            .await
+            .expect("signal id-only ref in 30-day class");
+        match ctx.wait_first((ChangeOf::reply(&signaled),), DAY).await {
+            FirstOf1::First(Ok(ReplyAnswer::Replied(reply))) => Ok(reply),
+            other => Ok(format!("unexpected reply wait: {other:?}")),
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn durable_body_signals_and_awaits_reply_from_id_only_ref_in_other_retention_class() {
+    let database = ScratchDatabase::create("rust_live_sig");
+    let defs = Definitions::new()
+        .durable_function::<Target>()
+        .durable_function::<SenderById>();
+    let result: Result<String, TestRuntimeReason> = TestRuntime::run(
+        defs,
+        TestSettings::new(database.url.clone()),
+        async |runtime| {
+            let app = runtime.app();
+            let target = match app.start(Target::call("t".to_owned())).await {
+                horsies::StartOutcome::Started(s) => s,
+                other => panic!("start target: {other:?}"),
+            };
+            runtime
+                .run_until_idle(100)
+                .await
+                .expect("idle with target waiting");
+            let sender = match app
+                .start(SenderById::call(target.run.id().to_string()))
+                .await
+            {
+                horsies::StartOutcome::Started(s) => s,
+                other => panic!("start sender: {other:?}"),
+            };
+            runtime
+                .run_until_idle(100)
+                .await
+                .expect("idle after sender runs");
+            match app.wait(&sender.run, Duration::from_secs(30)).await {
+                Ok(WaitAnswer::Completed(reply)) => Ok(reply),
+                other => panic!("unexpected sender outcome: {other:?}"),
+            }
+        },
+    )
+    .await;
+    assert_eq!(result.expect("runtime"), "ack:from-of-id");
+}

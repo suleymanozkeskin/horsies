@@ -62,11 +62,16 @@ pub fn refs(task_run: TaskRunId, workflow_run: WorkflowRunId) -> (String, String
         by_id.task_name(),
         workflow_by_id.workflow_name(),
     );
-    (
-        charge.task_name().to_string(),
-        fulfill.workflow_name().to_string(),
-        batch.workflow_version(),
-    )
+    let horsies::RefFact::Known(task_name) = charge.task_name() else {
+        panic!("task ref from definition carries its name");
+    };
+    let horsies::RefFact::Known(workflow_name) = fulfill.workflow_name() else {
+        panic!("durable ref from definition carries its name");
+    };
+    let horsies::RefFact::Known(workflow_version) = batch.workflow_version() else {
+        panic!("graph ref from definition carries its version");
+    };
+    (task_name.to_string(), workflow_name.to_string(), workflow_version)
 }
 
 pub fn codes(code: RefusalCode, retry: RetryCondition, run: RunId) -> String {

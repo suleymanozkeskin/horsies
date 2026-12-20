@@ -268,7 +268,7 @@ macro_rules! run_ops_impl {
 run_ops_impl!(
     TaskRunRef<In, T, E>,
     bounds: [In: serde::de::DeserializeOwned, T: serde::de::DeserializeOwned, E: StoredError],
-    name: task_name,
+    name: task_name_str,
     version: |_: &Self| None,
     in: In, out: T, fail: E, end: TaskRunEndReason, code: TaskRunStateCode, state: TaskRunState,
     how: CancelScope, cancel: TaskCancelReason, change_end: ChangeOfTaskEndReason, step: Result<T, StepError<E, NodeEndReason>>,
@@ -283,8 +283,8 @@ run_ops_impl!(
 run_ops_impl!(
     DurableRunRef<In, T, E>,
     bounds: [In: serde::de::DeserializeOwned, T: serde::de::DeserializeOwned, E: StoredError],
-    name: workflow_name,
-    version: |this: &Self| Some(this.workflow_version()),
+    name: workflow_name_str,
+    version: |this: &Self| this.workflow_version_opt(),
     in: In, out: T, fail: E, end: DurableRunEndReason, code: WorkflowRunStateCode, state: WorkflowRunState,
     how: RunningSteps, cancel: WorkflowCommandReason, change_end: ChangeOfWorkflowEndReason, step: Result<T, StepError<E, ChildStepEndReason>>,
     wait: reads::wait_workflow::<T, E, DurableRunEndReason>, state_fn: reads::state_workflow, input: reads::input_workflow::<In>,
@@ -298,8 +298,8 @@ run_ops_impl!(
 run_ops_impl!(
     GraphRunRef<In, T>,
     bounds: [In: serde::de::DeserializeOwned, T: serde::de::DeserializeOwned],
-    name: workflow_name,
-    version: |this: &Self| Some(this.workflow_version()),
+    name: workflow_name_str,
+    version: |this: &Self| this.workflow_version_opt(),
     in: In, out: T, fail: NoError, end: GraphRunEndReason, code: WorkflowRunStateCode, state: WorkflowRunState,
     how: RunningSteps, cancel: WorkflowCommandReason, change_end: ChangeOfWorkflowEndReason, step: Result<T, StepError<NoError, GraphChildStepEndReason>>,
     wait: reads::wait_workflow::<T, NoError, GraphRunEndReason>, state_fn: reads::state_workflow, input: reads::input_workflow::<In>,
@@ -390,7 +390,7 @@ mod tests {
             None => panic!("the step has an outcome"),
         }
         assert_eq!(rebuilt.id(), made.id());
-        assert_eq!(rebuilt.task_name(), "echo");
+        assert_eq!(rebuilt.task_name(), RefFact::Known("echo"));
     }
 
     #[test]
