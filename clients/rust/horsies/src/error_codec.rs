@@ -127,33 +127,9 @@ pub(crate) fn encode_any_error<E: Send + Sync + 'static>(
     (entry.encode)(err)
 }
 
-/// The declared error `E` of a stored code and data. `Ok(None)`: `E` is not registered, or does not declare `code`.
-pub(crate) fn decode_any_error<E: Send + Sync + 'static>(
-    code: &str,
-    data: Option<&serde_json::Value>,
-) -> Result<Option<E>, String> {
-    let text = match data {
-        Some(value) => Some(serde_json::to_string(value).map_err(|cause| cause.to_string())?),
-        None => None,
-    };
-    let table = registry()
-        .read()
-        .map_err(|_| "error codec registry lock poisoned".to_owned())?;
-    let Some(entry) = table.get(&TypeId::of::<E>()) else {
-        return Ok(None);
-    };
-    if !(entry.is_declared_code)(code) {
-        return Ok(None);
-    }
-    let boxed = (entry.decode)(code, text.as_deref())?;
-    let err = *boxed
-        .downcast::<E>()
-        .map_err(|_| "internal downcast failure for registered error".to_owned())?;
-    Ok(Some(err))
-}
-
-/// The declared error `E` of a stored code and raw JSON data, without a `serde_json::Value` intermediate.
-fn decode_any_error_raw<E: Send + Sync + 'static>(
+/// The declared error `E` of a stored code and its raw JSON data, without a `serde_json::Value` intermediate (every
+/// digit of a wide integer stays). `Ok(None)`: `E` is not registered, or does not declare `code`.
+pub(crate) fn decode_any_error_raw<E: Send + Sync + 'static>(
     code: &str,
     data: Option<&RawValue>,
 ) -> Result<Option<E>, String> {
@@ -907,7 +883,7 @@ pub(crate) fn end_wire_of_err<Er: de::Error>(
         let cause = returned_outcome_from_bytes(data.get().as_bytes()).map_err(Er::custom)?;
         return Ok(EndWire::FailedOutcomeReturned {
             cause,
-            detail: message.unwrap_or_default(),
+            detail: need(message, "FAILED_OUTCOME_RETURNED message")?,
             ended_at: need(ended_at, "ended_at")?,
         });
     }
@@ -2171,6 +2147,7 @@ mod tests {
     // The `data` of a returned failed outcome is its `error_data` envelope (`returned_outcome_envelope`): here the
     // `FailedOutcome` of the step that did not complete, with no detail.
     const STORED_FAILED_OUTCOME_RETURNED: &str = r#"{"kind":"err","code":"FAILED_OUTCOME_RETURNED","message":"the code returned the failed outcome StepNotCompleted (UNHANDLED_EXCEPTION) of the call Step","data":{"cause":null,"code":"UNHANDLED_EXCEPTION","data_text":null,"ended_at_micros":null,"kind":"FAILED_OUTCOME","message":null,"outcome":"FailedOutcome","v":1},"ended_at":"2026-12-19T08:22:19.302828Z","cancel_cause":null,"deadline_cause":null}"#;
+    const STORED_FAILED_OUTCOME_RETURNED_NO_MESSAGE: &str = r#"{"kind":"err","code":"FAILED_OUTCOME_RETURNED","message":null,"data":{"cause":null,"code":"UNHANDLED_EXCEPTION","data_text":null,"ended_at_micros":null,"kind":"FAILED_OUTCOME","message":null,"outcome":"FailedOutcome","v":1},"ended_at":"2026-12-19T08:22:19.302828Z","cancel_cause":null,"deadline_cause":null}"#;
     const STORED_CANCELLED: &str = r#"{"kind":"err","code":"CANCELLED_BY_OPERATOR","message":null,"data":null,"ended_at":"2026-12-19T08:22:19.278221Z","cancel_cause":"CANCELLED_BY_OPERATOR","deadline_cause":null}"#;
 
     #[test]
@@ -2367,6 +2344,19 @@ mod tests {
             );
         }
         assert!(returned_outcome_from_bytes(nested.as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn a_stored_returned_failed_outcome_with_no_message_is_refused_not_given_an_empty_message() {
+        let refused =
+            serde_json::from_str::<DurableChildOutcome>(STORED_FAILED_OUTCOME_RETURNED_NO_MESSAGE)
+                .expect_err("the stored end has no message");
+        assert!(
+            refused
+                .to_string()
+                .contains("no FAILED_OUTCOME_RETURNED message"),
+            "{refused}"
+        );
     }
 
     #[test]

@@ -273,11 +273,16 @@ fn returned_failed_outcome_end(
         Some(DecodedValue::Erased(_)) => EndRead::Erased,
         Some(DecodedValue::Decoded(bytes)) => {
             match crate::error_codec::returned_outcome_from_bytes(bytes) {
-                Ok(cause) => EndRead::Other(EndWire::FailedOutcomeReturned {
-                    cause,
-                    detail: message.unwrap_or_default().to_owned(),
-                    ended_at,
-                }),
+                Ok(cause) => match message {
+                    Some(detail) => EndRead::Other(EndWire::FailedOutcomeReturned {
+                        cause,
+                        detail: detail.to_owned(),
+                        ended_at,
+                    }),
+                    None => EndRead::Unreadable(
+                        "a FAILED_OUTCOME_RETURNED end holds no message".to_owned(),
+                    ),
+                },
                 Err(cause) => EndRead::Unreadable(format!(
                     "the returned failed outcome has no valid cause envelope: {cause}"
                 )),
@@ -970,6 +975,17 @@ mod attempt_tests {
             horsies_core::catalog::BuiltInCode::TaskStuck,
         )));
         assert_eq!(ended.to_string(), "ENDED BY_HORSIES TASK_STUCK");
+    }
+
+    #[test]
+    fn a_returned_failed_outcome_end_with_no_message_is_unreadable_not_an_empty_message() {
+        let envelope = DecodedValue::Decoded(
+            br#"{"v":1,"kind":"FAILED_OUTCOME","outcome":"FailedOutcome","code":"UNHANDLED_EXCEPTION","message":null,"data_text":null,"ended_at_micros":null,"cause":null}"#.to_vec(),
+        );
+        assert!(matches!(
+            returned_failed_outcome_end("step", None, Some(&envelope), chrono::Utc::now()),
+            EndRead::Unreadable(_)
+        ));
     }
 
     #[test]
