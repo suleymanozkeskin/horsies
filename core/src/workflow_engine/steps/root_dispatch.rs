@@ -36,24 +36,32 @@ use uuid::Uuid;
 use super::limit_keys::{step_limit_key, StepLimitKey};
 use super::{
     build_upstream_outcome_map, child_entry_deadline, load_signal_payload_in,
-    record_immediate_step_failure_in, ChildVersionDispatchMeta, DispatchStepResult, RegistryLookup,
-    StepOutcomeRow, StepRow, TaskDispatchMeta, WorkflowRunLeafRow, CALL_RUN_LIMIT_ARRIVE_LOCKED,
+    record_immediate_step_failure_in, ChildVersionDispatchMeta, DispatchStepResult, InboxRow,
+    RegistryLookup, StepOutcomeRow, StepRow, TaskDispatchMeta, WorkflowRunLeafRow,
+    CALL_RUN_LIMIT_ARRIVE_LOCKED,
 };
 use crate::broker::core_rows::{column, execute_in, one_row, query_in, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::catalog::{BuiltInCode, CancelCause, DeployCode, InvalidCallCode};
 use crate::core::defaults::{FEED_GROUP_EVENTS_MAXIMUM, WORKFLOW_TREE_DEPTH_MAXIMUM};
 use crate::core::history::identity::fingerprint::workflow_request_digest;
+use crate::core::history::identity::key_text::{canonical_key_text_of_value, CanonicalKeyText};
+use crate::core::history::identity::keys::input_field_limit_key_digest;
+use crate::core::value_codec::{
+    decode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec,
+};
 use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
-use crate::workflow_engine::args_merge::{assemble_step_input, NodeInputBinding};
+use crate::workflow_engine::args_merge::{
+    assemble_step_input, whole_value_source, NodeInputBinding, StepInputEncoding,
+};
 use crate::workflow_engine::durable::step_deadline::{
     resolve_child_deadline, resolve_step_deadline,
 };
 use crate::workflow_engine::graph_runtime::{
     mint_child_workflow_run_id, mint_step_task_run_id, DecodedGraphShape, GraphChildNodeSpec,
-    GraphTaskNodeSpec,
+    GraphNodeKind, GraphTaskNodeSpec, ShapeNodeMeta,
 };
-use crate::workflow_engine::limit_keying::TargetRunLimit;
+use crate::workflow_engine::limit_keying::{LimitKeying, TargetRunLimit};
 use crate::workflow_engine::quarantine::{
     DetailProblem, QuarantineDetail, StepCallKind, UnreadableRecord,
 };
@@ -511,6 +519,10 @@ pub(super) struct RootStartContext<'a> {
     pub(super) db_now: DateTime<Utc>,
     pub(super) stored_value_limit: usize,
     pub(super) deadline: WorkDeadline,
+    /// The app codec that decodes an upstream result and encodes a node input.
+    pub(super) codec: Option<&'a dyn ValueCodec>,
+    /// The root workflow run of the tree of these steps.
+    pub(super) root_workflow_run_id: Uuid,
     /// The trace of the run that starts these roots.
     pub(super) trace_id: Option<Uuid>,
     pub(super) trace_carrier: Option<String>,
@@ -661,11 +673,20 @@ async fn assemble_root_input_in(
     let static_input = steps
         .get(&spec.step_seq)
         .and_then(|s| s.static_input.as_deref());
+    let upstream_role = whole_value_source(static_input, spec.bindings)
+        .map(|source| upstream_value_role(ctx.shape, source))
+        .unwrap_or(CodecRole::Output);
+    let encoding = StepInputEncoding {
+        codec: ctx.codec,
+        target_root: CodecRoot::workflow_run(ctx.root_workflow_run_id),
+        upstream_role,
+    };
     Ok(assemble_step_input(
         static_input,
         spec.bindings,
         &upstream,
         ctx.stored_value_limit,
+        encoding,
     )
     .map_err(|cause| {
         QuarantineDetail::record_unreadable(
@@ -676,6 +697,320 @@ async fn assemble_root_input_in(
             ),
         )
     }))
+}
+
+/// The codec role of a succeeded value of the step `step_seq`: a signal wait
+/// stores its payload under `SignalPayload`; every other produced value is an
+/// output under `Output`.
+fn upstream_value_role(shape: &DecodedGraphShape, step_seq: i32) -> CodecRole {
+    match shape.node(step_seq).map(|node| &node.kind) {
+        Some(GraphNodeKind::SignalWait(_)) => CodecRole::SignalPayload,
+        Some(
+            GraphNodeKind::Task(_)
+            | GraphNodeKind::ChildWorkflow(_)
+            | GraphNodeKind::Sleep(_)
+            | GraphNodeKind::Join,
+        )
+        | None => CodecRole::Output,
+    }
+}
+
+/// The key text of the top-level field `key_field` of the plain JSON text
+/// `plain`, or the quarantine detail that the node `step_seq` answers for a
+/// value without that field (`RUN_LIMIT_KEY_MISSING`) or with a field value
+/// that is not a canonical key text (`INPUT_REFUSED`). Pure.
+fn whole_value_key_text(
+    step_seq: i32,
+    plain: &[u8],
+    key_field: &str,
+) -> Result<CanonicalKeyText, QuarantineDetail> {
+    let parsed: Result<serde_json::Value, _> = serde_json::from_slice(plain);
+    let Ok(value) = parsed else {
+        return Err(QuarantineDetail::graph_build_refused(std::iter::once(
+            DetailProblem::new(
+                InvalidCallCode::InputRefused.as_str(),
+                &format!("step {step_seq} whole input is not JSON"),
+            ),
+        )));
+    };
+    let Some(field_value) = value.get(key_field) else {
+        return Err(QuarantineDetail::graph_build_refused(std::iter::once(
+            DetailProblem::new(
+                InvalidCallCode::RunLimitKeyMissing.as_str(),
+                &format!(
+                    "step {step_seq} has a whole-value input without the run limit key field \
+                     {key_field:?}"
+                ),
+            ),
+        )));
+    };
+    canonical_key_text_of_value(field_value).map_err(|refused| {
+        QuarantineDetail::graph_build_refused(std::iter::once(DetailProblem::new(
+            InvalidCallCode::InputRefused.as_str(),
+            &format!(
+                "step {step_seq} whole-value input field {key_field:?}: the run limit key value: \
+                 {refused}"
+            ),
+        )))
+    })
+}
+
+/// The whole-value source step, the limit name and the key field of `node`
+/// when it is a whole-value node of a target keyed by an input field that
+/// still has no stored key and gives no key value at the build. `None` for
+/// every other node.
+///
+/// Errors: the registry contract errors of the run limit of the target.
+fn whole_value_keyed_node(
+    node: &ShapeNodeMeta,
+    reg: &RegistryLookup,
+    steps: &BTreeMap<i32, StepRow>,
+) -> Result<Option<(i32, String, String)>, BrokerError> {
+    let (bindings, static_input, node_field, node_key_json) = match &node.kind {
+        GraphNodeKind::Task(spec) => (
+            spec.input_bindings.as_slice(),
+            spec.static_input.as_deref(),
+            spec.run_limit_key_field.as_deref(),
+            spec.limit_key_json.as_deref(),
+        ),
+        GraphNodeKind::ChildWorkflow(spec) => (
+            spec.input_bindings.as_slice(),
+            spec.static_input.as_deref(),
+            spec.run_limit_key_field.as_deref(),
+            spec.limit_key_json.as_deref(),
+        ),
+        GraphNodeKind::Sleep(_) | GraphNodeKind::SignalWait(_) | GraphNodeKind::Join => {
+            return Ok(None)
+        }
+    };
+    let Some(source_seq) = whole_value_source(static_input, bindings) else {
+        return Ok(None);
+    };
+    if node_key_json.is_some()
+        || steps
+            .get(&node.step_seq)
+            .is_none_or(|step| step.limit_key_digest.is_some())
+    {
+        return Ok(None);
+    }
+    let limit = match &node.kind {
+        GraphNodeKind::Task(spec) => match reg.tasks.get(&spec.task_name) {
+            Some(meta) => meta.run_limit(&spec.task_name)?,
+            None => None,
+        },
+        GraphNodeKind::ChildWorkflow(spec) => {
+            match reg.resolve_child_version(&spec.workflow_name, spec.version) {
+                Some(meta) => meta.run_limit(&spec.workflow_name)?,
+                None => None,
+            }
+        }
+        GraphNodeKind::Sleep(_) | GraphNodeKind::SignalWait(_) | GraphNodeKind::Join => None,
+    };
+    Ok(match limit.map(|limit| (limit.limit_name, limit.keying)) {
+        Some((limit_name, LimitKeying::InputField { key_field }))
+            if node_field == Some(key_field) =>
+        {
+            Some((source_seq, limit_name.to_owned(), key_field.to_owned()))
+        }
+        Some(_) | None => None,
+    })
+}
+
+/// The plain value of the step `source_seq` when it succeeded before this
+/// slice or succeeds in it from `inbox`, decoded for its role. `None` while
+/// the value is not ready or does not decode (the node start answers then).
+///
+/// Errors: the broker errors of the read of a signal payload.
+async fn ready_upstream_plain_value_in(
+    tx: &mut Transaction<'_>,
+    ctx: &RootStartContext<'_>,
+    shape: &DecodedGraphShape,
+    steps: &BTreeMap<i32, StepRow>,
+    outcomes: &HashMap<i32, StepOutcomeRow>,
+    inbox: &[InboxRow],
+    source_seq: i32,
+    deadline: WorkDeadline,
+) -> Result<Option<Vec<u8>>, BrokerError> {
+    let succeeded_now = steps.get(&source_seq).is_some_and(|source| {
+        source.state == 4
+            || inbox.iter().any(|item| {
+                item.kind == 1 && item.step_seq == Some(source_seq) && item.outcome_kind == Some(1)
+            })
+    });
+    let Some(outcome) = outcomes.get(&source_seq).filter(|_| succeeded_now) else {
+        return Ok(None);
+    };
+    let stored = match outcome.signal_seq {
+        Some(signal_seq) => {
+            load_signal_payload_in(
+                tx,
+                ctx.log,
+                ctx.signals_leaf,
+                ctx.begun.workflow_run_id,
+                ctx.begun.retention_class_id,
+                signal_seq,
+                deadline,
+            )
+            .await?
+        }
+        None => outcome.envelope.clone(),
+    };
+    let Some(stored) = stored else {
+        return Ok(None);
+    };
+    let context = CodecContext::new(
+        upstream_value_role(shape, source_seq),
+        CodecRoot::workflow_run(ctx.root_workflow_run_id),
+    );
+    Ok(decode_stored_bytes(ctx.codec, &stored, &context).ok())
+}
+
+/// Fills the stored limit key of every whole-value node of `shape` whose
+/// upstream step already succeeded or succeeds in this slice from `inbox`, so
+/// the prelock takes its real key lock in ascending order and the node start
+/// uses the key of the real upstream value. A node whose key cannot be derived
+/// yet stays without a key and answers the quarantine when it starts.
+pub(super) async fn derive_whole_value_limit_keys_in(
+    tx: &mut Transaction<'_>,
+    ctx: &RootStartContext<'_>,
+    shape: &DecodedGraphShape,
+    reg: &RegistryLookup,
+    steps: &mut BTreeMap<i32, StepRow>,
+    outcomes: &HashMap<i32, StepOutcomeRow>,
+    inbox: &[InboxRow],
+    deadline: WorkDeadline,
+) -> Result<(), BrokerError> {
+    for node in &shape.nodes {
+        let Some((source_seq, limit_name, key_field)) = whole_value_keyed_node(node, reg, steps)?
+        else {
+            continue;
+        };
+        let Some(plain) = ready_upstream_plain_value_in(
+            tx, ctx, shape, steps, outcomes, inbox, source_seq, deadline,
+        )
+        .await?
+        else {
+            continue;
+        };
+        let Ok(key_text) = whole_value_key_text(node.step_seq, &plain, &key_field) else {
+            continue;
+        };
+        let digest = input_field_limit_key_digest(&limit_name, &key_field, key_text.as_bytes());
+        if let Some(step) = steps.get_mut(&node.step_seq) {
+            step.limit_key_digest = Some(digest);
+        }
+    }
+    Ok(())
+}
+
+/// The key of a whole-value node start whose prepass left no stored key: the
+/// real assembled input bytes are decoded for the `Input` role and the key
+/// field is read from their plain JSON text. Pure.
+fn whole_value_key_digest_of_input(
+    ctx: &RootStartContext<'_>,
+    step_seq: i32,
+    input: &[u8],
+    limit_name: &str,
+    key_field: &str,
+) -> Result<uuid::Uuid, QuarantineDetail> {
+    let context = CodecContext::new(
+        CodecRole::Input,
+        CodecRoot::workflow_run(ctx.root_workflow_run_id),
+    );
+    let plain = decode_stored_bytes(ctx.codec, input, &context).map_err(|error| {
+        QuarantineDetail::record_unreadable(
+            UnreadableRecord::StepInput,
+            &format!("step {step_seq} whole-value input: {error}"),
+        )
+    })?;
+    let key_text = whole_value_key_text(step_seq, &plain, key_field)?;
+    Ok(input_field_limit_key_digest(
+        limit_name,
+        key_field,
+        key_text.as_bytes(),
+    ))
+}
+
+/// Sets the stored limit key of whole-value task node `step_seq` from the
+/// assembled input `input` when the prepass did not fill it yet. A refused
+/// value answers the quarantine detail of the node start.
+fn fill_whole_value_task_key(
+    ctx: &RootStartContext<'_>,
+    steps: &mut BTreeMap<i32, StepRow>,
+    step_seq: i32,
+    spec: &GraphTaskNodeSpec,
+    meta: &TaskDispatchMeta,
+    input: &[u8],
+) -> Result<Result<(), QuarantineDetail>, BrokerError> {
+    if whole_value_source(spec.static_input.as_deref(), &spec.input_bindings).is_none() {
+        return Ok(Ok(()));
+    }
+    let Some(limit) = meta.run_limit(&spec.task_name)? else {
+        return Ok(Ok(()));
+    };
+    fill_whole_value_limit_key(
+        ctx,
+        steps,
+        step_seq,
+        limit,
+        spec.run_limit_key_field.as_deref(),
+        input,
+    )
+}
+
+/// Sets the stored limit key of whole-value child node `step_seq` from the
+/// assembled input `input` when the prepass did not fill it yet.
+fn fill_whole_value_child_key(
+    ctx: &RootStartContext<'_>,
+    steps: &mut BTreeMap<i32, StepRow>,
+    step_seq: i32,
+    spec: &GraphChildNodeSpec,
+    meta: &ChildVersionDispatchMeta,
+    input: &[u8],
+) -> Result<Result<(), QuarantineDetail>, BrokerError> {
+    if whole_value_source(spec.static_input.as_deref(), &spec.input_bindings).is_none() {
+        return Ok(Ok(()));
+    }
+    let Some(limit) = meta.run_limit(&spec.workflow_name)? else {
+        return Ok(Ok(()));
+    };
+    fill_whole_value_limit_key(
+        ctx,
+        steps,
+        step_seq,
+        limit,
+        spec.run_limit_key_field.as_deref(),
+        input,
+    )
+}
+
+fn fill_whole_value_limit_key(
+    ctx: &RootStartContext<'_>,
+    steps: &mut BTreeMap<i32, StepRow>,
+    step_seq: i32,
+    limit: TargetRunLimit<'_>,
+    node_field: Option<&str>,
+    input: &[u8],
+) -> Result<Result<(), QuarantineDetail>, BrokerError> {
+    let LimitKeying::InputField { key_field } = limit.keying else {
+        return Ok(Ok(()));
+    };
+    if node_field != Some(key_field)
+        || steps
+            .get(&step_seq)
+            .is_none_or(|step| step.limit_key_digest.is_some())
+    {
+        return Ok(Ok(()));
+    }
+    match whole_value_key_digest_of_input(ctx, step_seq, input, limit.limit_name, key_field) {
+        Ok(digest) => {
+            if let Some(step) = steps.get_mut(&step_seq) {
+                step.limit_key_digest = Some(digest);
+            }
+            Ok(Ok(()))
+        }
+        Err(detail) => Ok(Err(detail)),
+    }
 }
 
 /// The arrival of a root at its run limit, or its free placement without one.
@@ -917,6 +1252,10 @@ pub(super) async fn prepare_task_root_in(
         let message = "task step deadline passed before dispatch";
         return fail_deadline_passed_in(tx, ctx, run, steps, outcomes, step_seq, message).await;
     };
+    match fill_whole_value_task_key(ctx, steps, step_seq, spec, meta, &input)? {
+        Ok(()) => {}
+        Err(detail) => return Ok(DispatchStepResult::Quarantine(detail)),
+    }
     let limited = limited_task(meta, spec, steps.get(&step_seq), task_run_id)?;
     let placement = match arrive_in(tx, ctx, run, step_seq, limited).await? {
         Arrival::Placed(placement) => placement,
@@ -1085,6 +1424,10 @@ pub(super) async fn prepare_child_root_in(
         let message = "child workflow step deadline passed before dispatch";
         return fail_deadline_passed_in(tx, ctx, run, steps, outcomes, step_seq, message).await;
     };
+    match fill_whole_value_child_key(ctx, steps, step_seq, spec, meta, &input)? {
+        Ok(()) => {}
+        Err(detail) => return Ok(DispatchStepResult::Quarantine(detail)),
+    }
     let limited = limited_child(meta, spec, steps.get(&step_seq), child_run_id)?;
     let placement = match arrive_in(tx, ctx, run, step_seq, limited).await? {
         Arrival::Placed(placement) => placement,

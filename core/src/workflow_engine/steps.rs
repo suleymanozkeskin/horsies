@@ -1223,6 +1223,7 @@ pub async fn execute_graph_wake_up(
                 &blueprint,
                 &encoded_shape,
                 options,
+                codec,
                 deadline,
             ))
             .await
@@ -1284,6 +1285,7 @@ pub async fn execute_graph_wake_up(
             begun,
             &version_meta,
             options,
+            codec,
             deadline,
         ))
         .await
@@ -1497,6 +1499,7 @@ async fn commit_stage2_build_and_dispatch_in(
     blueprint: &GraphBlueprint,
     encoded_shape: &crate::workflow_engine::graph_runtime::EncodedGraphShape,
     options: GraphWakeUpOptions,
+    codec: Option<&dyn ValueCodec>,
     deadline: WorkDeadline,
 ) -> Result<(PostSliceAction, Vec<ChildCascadeAction>, bool), BrokerError> {
     // 1. Lock workflow run leaf row FOR UPDATE + X(R).
@@ -1693,6 +1696,7 @@ async fn commit_stage2_build_and_dispatch_in(
         db_now,
         stored_value_limit,
         options,
+        codec,
         deadline,
     ))
     .await?;
@@ -1712,6 +1716,7 @@ async fn execute_stage1_slice_in(
     begun: &BegunWakeUp,
     version_meta: &WorkflowVersionMeta,
     options: GraphWakeUpOptions,
+    codec: Option<&dyn ValueCodec>,
     deadline: WorkDeadline,
 ) -> Result<(PostSliceAction, Vec<ChildCascadeAction>, bool), BrokerError> {
     // 1. Lock workflow run leaf row FOR UPDATE + X(R).
@@ -1837,6 +1842,37 @@ async fn execute_stage1_slice_in(
     let hook_lists = graph_step_hook_lists(&shape, &open_with_work);
     let step_hooks = StepHookPlan::read_in(tx, log, hook_owner, hook_lists, deadline).await?;
     extra_limit_keys.extend(step_hooks.limit_keys());
+
+    // The real key of every whole-value node whose upstream value is ready is
+    // stored before the prelock so its lock joins the ascending order.
+    {
+        let key_context = RootStartContext {
+            log,
+            outcomes_leaf,
+            signals_leaf,
+            begun,
+            shape: &shape,
+            reg: &reg,
+            db_now,
+            stored_value_limit,
+            deadline,
+            codec,
+            root_workflow_run_id: run.root_workflow_run_id,
+            trace_id: run.trace_id,
+            trace_carrier: run.trace_carrier.clone(),
+        };
+        root_dispatch::derive_whole_value_limit_keys_in(
+            tx,
+            &key_context,
+            &shape,
+            &reg,
+            &mut steps,
+            &outcomes,
+            &inbox,
+            deadline,
+        )
+        .await?;
+    }
 
     // 3. Acquire ALL 1213354828 limit key locks in ascending order BEFORE writing any in-flight row.
     prelock_dispatch_limit_keys_in(
@@ -2579,6 +2615,7 @@ async fn execute_stage1_slice_in(
         db_now,
         stored_value_limit,
         options,
+        codec,
         deadline,
     ))
     .await?;
@@ -2810,6 +2847,7 @@ async fn advance_graph_state_in(
     db_now: DateTime<Utc>,
     stored_value_limit: usize,
     options: GraphWakeUpOptions,
+    codec: Option<&dyn ValueCodec>,
     deadline: WorkDeadline,
 ) -> Result<PostSliceAction, BrokerError> {
     let mut started_this_slice: usize = 0;
@@ -2824,6 +2862,8 @@ async fn advance_graph_state_in(
         db_now,
         stored_value_limit,
         deadline,
+        codec,
+        root_workflow_run_id: run.root_workflow_run_id,
         trace_id: run.trace_id,
         trace_carrier: run.trace_carrier.clone(),
     };

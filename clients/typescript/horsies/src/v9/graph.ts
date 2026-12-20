@@ -559,11 +559,11 @@ function boundFieldsOf(bindings: readonly BindingDataJson[]): ReadonlySet<string
 
 /**
  * The plain canonical JSON text of the key value of a node's run limit keyed by an input field: the bytes that a send of
- * the node's input carries. `null` for a target whose limit has another scope or that names no limit, and for a key
- * field that the node binds (the core refuses that graph: `RUN_LIMIT_FIELD_IS_NODE_REFERENCE`). A key function that
- * throws throws out of the graph body.
+ * the node's input carries. `null` for a target whose limit has another scope or that names no limit, for a key
+ * field that the node binds (the core refuses that graph: `RUN_LIMIT_FIELD_IS_NODE_REFERENCE`), and for a whole-value
+ * node (the core keys it from the real upstream value). A key function that throws throws out of the graph body.
  */
-function nodeLimitKeyJson(def: unknown, input: unknown, boundFields: ReadonlySet<string>): string | null {
+function nodeLimitKeyJson(def: unknown, input: unknown, boundFields: ReadonlySet<string>, wholeValueInput: boolean): string | null {
   // SAFETY: every definition built by `defineTask`, `defineGraph` or `defineDurableFunction` holds `_runLimit`.
   const limit = (def as { readonly _runLimit?: RunLimitInternal | undefined })._runLimit;
 
@@ -571,7 +571,7 @@ function nodeLimitKeyJson(def: unknown, input: unknown, boundFields: ReadonlySet
     return null;
   }
 
-  if (limit._keyField !== undefined && boundFields.has(limit._keyField)) {
+  if (wholeValueInput || (limit._keyField !== undefined && boundFields.has(limit._keyField))) {
     return null;
   }
 
@@ -618,7 +618,8 @@ export function buildGraphBlueprintJson<I, O>(
       const stepSeq = nextStepSeq++;
       const { staticInputJson, bindings } = splitInputAndBindings(inputSchemaOf(task), taskInput, builderId);
       const runLimitKeyField = extractRunLimitKeyField(task);
-      const limitKeyJsonText = nodeLimitKeyJson(task, taskInput, boundFieldsOf(bindings));
+      const wholeValueInput = bindings.length === 1 && bindings[0]!.NODE_VALUE?.field === "";
+      const limitKeyJsonText = nodeLimitKeyJson(task, taskInput, boundFieldsOf(bindings), wholeValueInput);
 
       nodes.push({
         step_seq: stepSeq,
@@ -669,7 +670,8 @@ export function buildGraphBlueprintJson<I, O>(
       const stepSeq = nextStepSeq++;
       const { staticInputJson, bindings } = splitInputAndBindings(inputSchemaOf(workflow), childInput, builderId);
       const runLimitKeyField = extractRunLimitKeyField(workflow);
-      const limitKeyJsonText = nodeLimitKeyJson(workflow, childInput, boundFieldsOf(bindings));
+      const wholeValueInput = bindings.length === 1 && bindings[0]!.NODE_VALUE?.field === "";
+      const limitKeyJsonText = nodeLimitKeyJson(workflow, childInput, boundFieldsOf(bindings), wholeValueInput);
 
       nodes.push({
         step_seq: stepSeq,

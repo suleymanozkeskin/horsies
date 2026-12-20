@@ -28,7 +28,7 @@ use crate::broker::registries::{
 use crate::core::history::enqueue::{
     prepare_task_send, DeclaredRunLimit, PrepareSendConfig, TaskSendItem,
 };
-use crate::workflow_engine::args_merge::encode_plain_json_bytes;
+use crate::workflow_engine::args_merge::{encode_plain_json_bytes, NodeInputBinding};
 use crate::workflow_engine::durable::{
     DurableBodyError, DurableBodyResult, DurableChildRequest, DurableContext, DurableTaskRequest,
     DurableTurnOutcome,
@@ -38,7 +38,7 @@ use crate::workflow_engine::graph_runtime::{
 };
 use crate::workflow_engine::port_tests::run_end_support::{durable_spec, queue_entry_of};
 use crate::workflow_engine::port_tests::support::{
-    GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
+    GraphTestHarness, HarnessConfig, TaskExecContext, TaskHandlerOutcome, WorkflowSpecConfig,
 };
 
 const LIMIT: &str = "lim.tenant";
@@ -112,6 +112,48 @@ fn plain_then_keyed() -> GraphBlueprint {
         ],
         end: GraphEndRule::all_of(Some(2), vec![GraphEdge::succeeded(2)]),
     }
+}
+
+/// A whole-value node of a keyed task takes the key of its real upstream
+/// value: the graph build stores no key and the node start hashes the
+/// top-level key field of the upstream output, not a build-time stand-in.
+#[tokio::test]
+async fn a_whole_value_keyed_node_takes_the_key_of_the_real_upstream_value() {
+    let mut h = harness().await;
+    h.register_builder(GRAPH, 1, |_| {
+        let mut consumer = GraphTaskNodeSpec::new(KEYED_TASK);
+        consumer.run_limit_key_field = Some(KEY_FIELD.to_owned());
+        consumer.input_bindings.push(NodeInputBinding::NodeValue {
+            field: String::new(),
+            source_step_seq: 1,
+        });
+        Ok(GraphBlueprint {
+            nodes: vec![
+                GraphNodeSpec::task(1, "plain", GraphTaskNodeSpec::new(PLAIN_TASK), vec![]),
+                GraphNodeSpec::task(2, "keyed", consumer, vec![GraphEdge::succeeded(1)]),
+            ],
+            end: GraphEndRule::all_of(Some(2), vec![GraphEdge::succeeded(2)]),
+        })
+    });
+    h.on_task(PLAIN_TASK, |_| {
+        TaskHandlerOutcome::ok_bytes(br#"{"tenant":"globex"}"#.to_vec())
+    });
+    h.on_task(KEYED_TASK, |ctx: &TaskExecContext| {
+        TaskHandlerOutcome::ok_bytes(ctx.raw_input.clone())
+    });
+    let run = h.start_graph(GRAPH, 1, b"{}").await;
+    let _ = h.drive_until_quiescent(None, 50).await;
+    let detail = h.read_run(run, None).await;
+    assert_eq!(
+        detail.run.state,
+        crate::catalog::WorkflowRunState::Completed
+    );
+    let keyed = step_task_run(&h, run, 2).await;
+    assert_eq!(
+        stored_key(&h, RunSubject::TaskRun(keyed)).await,
+        DeclaredRunLimit::input_field(LIMIT, KEY_FIELD, br#""globex""#).limit_key_digest
+    );
+    h.teardown().await;
 }
 
 /// Sends the keyed task with the run limit as a client declares it.
