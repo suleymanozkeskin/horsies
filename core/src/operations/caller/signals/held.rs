@@ -422,6 +422,7 @@ pub async fn hold_signal_on_horsies<T: CallerTransaction>(
         (prepared.target, prepared.target_knowledge),
         expected_workflow_name,
         &values,
+        prepared.held_origin(),
     )?;
     let admission = admission_of(run, prepared).await?;
     let caller_transaction = insert_held_row(run, &admission, payload).await?;
@@ -431,6 +432,7 @@ pub async fn hold_signal_on_horsies<T: CallerTransaction>(
             storage: DeferredCallStorage::SameDbHeld,
             verb: DeferredVerb::Signal,
             command_id,
+            caller_transaction: Some(caller_transaction),
             run_entries: DeferredRunEntry::in_classes(&admission.entries),
             definition: RunDefinition::SignalTarget,
         },
@@ -470,6 +472,7 @@ pub async fn hold_signal_in_outbox<T: CallerTransaction>(
         (prepared.target, prepared.target_knowledge),
         expected_workflow_name,
         &values,
+        prepared.held_origin(),
     )?;
     let statement =
         app_outbox_insert_statement(outbox, command_id, CallerCommandKind::Signal, payload)
@@ -480,9 +483,29 @@ pub async fn hold_signal_in_outbox<T: CallerTransaction>(
         storage: DeferredCallStorage::SeparateAppOutbox,
         verb: DeferredVerb::Signal,
         command_id,
+        caller_transaction: None,
         run_entries: vec![outbox_entry_of(prepared, command_id)],
         definition: RunDefinition::SignalTarget,
     })
+}
+
+#[cfg(test)]
+/// The caller statements of the held signal, for the declared-column check
+/// of the test adapter.
+pub(crate) fn caller_statements_for_column_check() -> Vec<CallerStatement> {
+    let build = |statement: &TypedStatement, columns: &'static [CallerColumn], shape: RowShape| {
+        crate::core::history::rerun::caller::with_ignored_parameters(statement, columns, shape)
+            .unwrap_or_else(|refused| panic!("statement `{}` builds: {refused}", statement.name()))
+    };
+    vec![
+        build(&READ_CLOCK_AND_LIMIT, CLOCK_COLUMNS, RowShape::One),
+        build(&RESOLVE_WORKFLOW_RANGE, RANGE_COLUMNS, RowShape::One),
+        build(
+            &RESOLVE_WORKFLOW_CLASS_RANGES,
+            CLASS_RANGE_COLUMNS,
+            RowShape::AtMost(RowBound::new(BATCH_ITEM_MAXIMUM).expect("the batch bound")),
+        ),
+    ]
 }
 
 #[cfg(test)]

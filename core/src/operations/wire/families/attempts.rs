@@ -200,7 +200,7 @@ async fn run_attempt_one<O>(
 where
     O: WireOperation<Request = O> + NoWaitOperation + ReadWire,
 {
-    let operation: O = read_request(O::CALL, args, area, O::REFUSALS)?;
+    let operation: O = read_request(O::CALL, SubjectTarget::NoTarget, args, area, O::REFUSALS)?;
     let answer = handle.run_here(operation).await?;
     Ok(encode_answer(&answer))
 }

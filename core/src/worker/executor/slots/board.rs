@@ -7,8 +7,9 @@
 //! child serves" and "every other slot is down" look at all of them.
 //!
 //! Each slot has the phase of the child that it serves. A shared slot also
-//! has at most one draining child beside it ([`DrainingChild`]): each child
-//! has its own entry, so an update of one never changes the other.
+//! has the closed children that drain beside it ([`DrainingChild`]), each in
+//! its own task: each child has its own entry, so an update of one never
+//! changes the others.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::Range;
@@ -89,7 +90,7 @@ pub enum PoolFailure {
 impl std::fmt::Display for PoolFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::ChildHookFailed => f.write_str("an on_child_start hook failed"),
+            Self::ChildHookFailed => f.write_str("the child_process_start hook failed"),
             Self::BootAttemptsExhausted { attempts, last } => {
                 write!(
                     f,
@@ -170,8 +171,8 @@ struct BoardSlot {
     booted: BootedOnce,
     /// The last reading of the child of `phase`.
     rss: LastRss,
-    /// The child that drains beside the child of `phase`.
-    draining: DrainingEntry,
+    /// The closed children that drain beside the child of `phase`.
+    draining: Vec<DrainingEntry>,
 }
 
 /// The last RSS reading of a child, for the worker snapshot.
@@ -197,53 +198,88 @@ fn reading_of(rss: LastRss, pid: ProcessId) -> LastRss {
 /// The child of a slot that drains beside the child of the slot's phase,
 /// as the board keeps it.
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum DrainingEntry {
-    NoDrainingChild,
-    /// The child `pid` drains with `runs` occupants; `rss` is its last
-    /// reading, taken over from the slot at the hand-off.
-    Draining {
-        pid: ProcessId,
-        runs: u32,
-        rss: LastRss,
-    },
+struct DrainingEntry {
+    /// The child that drains.
+    pid: ProcessId,
+    /// Its occupants now.
+    runs: u32,
+    /// Its last reading, taken over from the slot at the hand-off.
+    rss: LastRss,
+    /// Its stuck occupants now: a count above zero means its drain clock runs.
+    stuck: u32,
 }
 
-/// The child of a shared slot that drains beside the child of the slot's
-/// phase, in its own task: it takes no new occupant, its occupants go on to
-/// their own ends, and the worker kills it when only stuck occupants remain
-/// in it or at its `max_drain_time`. Its slot boots and serves a
-/// replacement meanwhile.
+/// A closed child of a shared slot that drains beside the child of the
+/// slot's phase, in its own task. It takes no new occupant and its
+/// occupants go on to their own ends: a child with no stuck occupant is
+/// `Closing` (no drain clock); once an occupant is stuck the child is
+/// `Draining`, with its drain clock and its `max_drain_time` deadline, and
+/// the worker kills it when only stuck occupants remain or at that deadline.
+/// Its slot boots and serves a replacement meanwhile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DrainingChild {
     /// No child of the slot drains beside the child of its phase.
-    NoDrainingChild,
-    /// The child `pid` drains with `runs` occupants.
-    Draining { pid: ProcessId, runs: u32 },
+    NoChild,
+    /// The child `pid` is closed and its `runs` occupants are finishing: no
+    /// drain clock runs.
+    Closing { pid: ProcessId, runs: u32 },
+    /// The child `pid` is closed, has `runs` occupants and `stuck` stuck
+    /// occupants: its drain clock runs to its `max_drain_time` deadline.
+    Draining {
+        pid: ProcessId,
+        runs: u32,
+        stuck: u32,
+    },
 }
 
 impl DrainingChild {
     /// The seats of the draining child, for the claim budget.
     pub fn seats(&self) -> DrainingSeats {
         match self {
-            Self::NoDrainingChild => DrainingSeats::NoDrainingChild,
-            Self::Draining { runs, .. } => DrainingSeats::Draining { runs: *runs },
+            Self::NoChild => DrainingSeats::NoDrainingChild,
+            Self::Closing { runs, .. } | Self::Draining { runs, .. } => {
+                DrainingSeats::Draining { runs: *runs }
+            }
         }
     }
 
-    fn of(entry: DrainingEntry) -> Self {
-        match entry {
-            DrainingEntry::NoDrainingChild => Self::NoDrainingChild,
-            DrainingEntry::Draining { pid, runs, .. } => Self::Draining { pid, runs },
+    fn of(entry: &DrainingEntry) -> Self {
+        match (entry.stuck, entry.runs) {
+            (0, runs) => Self::Closing {
+                pid: entry.pid,
+                runs,
+            },
+            (stuck, runs) => Self::Draining {
+                pid: entry.pid,
+                runs,
+                stuck,
+            },
         }
     }
 }
 
 /// The children of one shared slot, read under one lock: the phase of the
-/// child that it serves, and the child that drains beside it.
+/// child that it serves, and the closed children that drain beside it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SharedSlotChildren {
     pub phase: SlotPhase,
-    pub draining: DrainingChild,
+    pub draining: Vec<DrainingChild>,
+}
+
+impl SharedSlotChildren {
+    /// The seats that all closed children of the slot hold, for the claim
+    /// budget: none when no child drains.
+    pub fn draining_seats(&self) -> DrainingSeats {
+        match self.draining.iter().fold(0_u32, |sum, child| match child {
+            DrainingChild::NoChild => sum,
+            DrainingChild::Closing { runs, .. } | DrainingChild::Draining { runs, .. } => {
+                sum.saturating_add(*runs)
+            }
+        }) {
+            0 => DrainingSeats::NoDrainingChild,
+            runs => DrainingSeats::Draining { runs },
+        }
+    }
 }
 
 /// The process id of the child that a slot in `phase` serves: `Serving` and
@@ -367,7 +403,7 @@ impl PoolBoard {
                 phase: SlotPhase::Booting,
                 booted: BootedOnce::No,
                 rss: LastRss::NoChild,
-                draining: DrainingEntry::NoDrainingChild,
+                draining: Vec::new(),
             })
             .collect();
         Self {
@@ -593,67 +629,63 @@ impl PoolBoard {
     }
 
     #[cfg(test)]
-    /// The child that drains beside the child of slot `index`.
+    /// The child that drains beside the child of slot `index`: the first one,
+    /// when children drain beside it.
     pub fn draining_child(&self, index: usize) -> DrainingChild {
-        DrainingChild::of(self.lock().slots[index].draining)
+        self.lock().slots[index]
+            .draining
+            .first()
+            .map_or(DrainingChild::NoChild, DrainingChild::of)
     }
 
-    /// The child `pid`, which slot `index` serves with `runs` occupants,
-    /// begins to drain beside the slot's next child: under one lock, it
-    /// becomes the draining child of the slot with its last reading, and the
-    /// slot boots its replacement.
-    ///
-    /// # Panics
-    ///
-    /// When a child of the slot drains already: the slot task hands a child
-    /// off only while its drain is free, so a second one is a defect.
-    pub fn hand_off_to_drain(&self, index: usize, pid: ProcessId, runs: u32) {
+    #[cfg(test)]
+    /// Every closed child that drains beside the child of slot `index`, in
+    /// hand-off order.
+    pub fn draining_children(&self, index: usize) -> Vec<DrainingChild> {
+        self.lock().slots[index]
+            .draining
+            .iter()
+            .map(DrainingChild::of)
+            .collect()
+    }
+
+    /// The child `pid`, which slot `index` serves with `runs` occupants and
+    /// `stuck` stuck occupants, begins to drain beside the slot's next child:
+    /// under one lock, it becomes a draining child of the slot with its last
+    /// reading and the slot boots its replacement. A slot holds any number of
+    /// draining children beside the one child it serves.
+    pub fn hand_off_to_drain(&self, index: usize, pid: ProcessId, runs: u32, stuck: u32) {
         let mut slots = self.lock();
         let slot = &mut slots.slots[index];
-        if let DrainingEntry::Draining { pid: earlier, .. } = slot.draining {
-            panic!(
-                "slot {index} handed off its child {} while its child {} drained: a slot holds at \
-                 most one draining child",
-                pid.get(),
-                earlier.get()
-            );
-        }
-        slot.draining = DrainingEntry::Draining {
+        let rss = reading_of(slot.rss, pid);
+        slot.draining.push(DrainingEntry {
             pid,
             runs,
-            rss: reading_of(slot.rss, pid),
-        };
+            rss,
+            stuck,
+        });
         slot.phase = SlotPhase::Booting;
         slot.rss = LastRss::NoChild;
     }
 
-    /// The draining child `pid` of slot `index` holds `runs` occupants now.
-    /// A slot whose draining child is not `pid` keeps its entry.
-    pub fn set_draining_runs(&self, index: usize, pid: ProcessId, runs: u32) {
+    /// The draining child `pid` of slot `index` holds `runs` occupants and
+    /// `stuck` stuck occupants now. A slot whose draining child is not `pid`
+    /// keeps its entries.
+    pub fn set_draining_runs(&self, index: usize, pid: ProcessId, runs: u32, stuck: u32) {
         let mut slots = self.lock();
         let slot = &mut slots.slots[index];
-        match &mut slot.draining {
-            DrainingEntry::Draining {
-                pid: draining,
-                runs: held,
-                ..
-            } if *draining == pid => *held = runs,
-            DrainingEntry::Draining { .. } | DrainingEntry::NoDrainingChild => {}
+        if let Some(entry) = slot.draining.iter_mut().find(|entry| entry.pid == pid) {
+            entry.runs = runs;
+            entry.stuck = stuck;
         }
     }
 
-    /// The draining child `pid` of slot `index` ended: the slot has no
-    /// draining child. A slot whose draining child is not `pid` keeps its
-    /// entry.
+    /// The draining child `pid` of slot `index` ended: the slot drops its
+    /// entry. A slot whose draining child is not `pid` keeps its entries.
     pub fn end_drain(&self, index: usize, pid: ProcessId) {
         let mut slots = self.lock();
         let slot = &mut slots.slots[index];
-        match slot.draining {
-            DrainingEntry::Draining { pid: draining, .. } if draining == pid => {
-                slot.draining = DrainingEntry::NoDrainingChild;
-            }
-            DrainingEntry::Draining { .. } | DrainingEntry::NoDrainingChild => {}
-        }
+        slot.draining.retain(|entry| entry.pid != pid);
     }
 
     /// The child `pid` of slot `index` reported `rss` in a result frame: it
@@ -667,13 +699,8 @@ impl PoolBoard {
             Some(child) if child == pid => slot.rss = LastRss::Read { pid, rss },
             Some(_) | None => {}
         }
-        match &mut slot.draining {
-            DrainingEntry::Draining {
-                pid: draining,
-                rss: last,
-                ..
-            } if *draining == pid => *last = LastRss::Read { pid, rss },
-            DrainingEntry::Draining { .. } | DrainingEntry::NoDrainingChild => {}
+        if let Some(entry) = slot.draining.iter_mut().find(|entry| entry.pid == pid) {
+            entry.rss = LastRss::Read { pid, rss };
         }
     }
 
@@ -697,10 +724,10 @@ impl PoolBoard {
             .iter()
             .enumerate()
             .flat_map(|(slot, entry)| {
-                let draining = match entry.draining {
-                    DrainingEntry::Draining { rss, .. } => read(slot, entry.class, rss),
-                    DrainingEntry::NoDrainingChild => None,
-                };
+                let draining = entry
+                    .draining
+                    .iter()
+                    .filter_map(move |draining| read(slot, entry.class, draining.rss));
                 read(slot, entry.class, entry.rss)
                     .into_iter()
                     .chain(draining)
@@ -734,7 +761,7 @@ impl PoolBoard {
             .filter(|slot| slot.class == class)
             .map(|slot| SharedSlotChildren {
                 phase: slot.phase.clone(),
-                draining: DrainingChild::of(slot.draining),
+                draining: slot.draining.iter().map(DrainingChild::of).collect(),
             })
             .collect()
     }
@@ -794,7 +821,7 @@ impl PoolBoard {
             matches!(
                 slot.phase,
                 SlotPhase::Serving { .. } | SlotPhase::Closing { .. }
-            ) || matches!(slot.draining, DrainingEntry::Draining { .. })
+            ) || !slot.draining.is_empty()
         };
         PoolAtFailure {
             first_generation_in: slots.first_generation == FirstGeneration::In,
@@ -859,5 +886,19 @@ impl PoolBoard {
     /// Whether a slot may not take a task: the pools stop or failed.
     pub fn not_serving(&self) -> bool {
         self.stop.is_cancelled() || self.failed.is_cancelled()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A child hook failure on the board names the current start hook, never
+    /// the removed `on_child_start` name.
+    #[test]
+    fn the_board_child_hook_failure_names_the_child_process_start_hook() {
+        let displayed = PoolFailure::ChildHookFailed.to_string();
+        assert!(displayed.contains("child_process_start"), "{displayed}");
+        assert!(!displayed.contains("on_child_start"), "{displayed}");
     }
 }

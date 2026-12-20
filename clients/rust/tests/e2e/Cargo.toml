@@ -1,0 +1,49 @@
+[package]
+name = "horsies-e2e"
+version = "0.9.0"
+edition = "2024"
+rust-version = "1.91"
+publish = false
+description = "The end-to-end scenarios of the Rust client: live worker processes, a ledger of what the bodies did, and the invariant checks. The scenarios port the Python scenarios of clients/python/tests/e2e/scenarios."
+
+# An empty workspace table keeps this crate out of any enclosing workspace.
+[workspace]
+
+[lib]
+name = "horsies_e2e"
+
+[[bin]]
+name = "e2e-worker"
+path = "src/bin/e2e_worker.rs"
+
+[[bin]]
+name = "generated-driver"
+path = "src/bin/generated_driver.rs"
+
+[[bin]]
+name = "generated-worker"
+path = "src/bin/generated_worker.rs"
+
+[dependencies]
+horsies = { path = "../../horsies", features = ["tokio-postgres"] }
+# The scratch databases of the scenarios (one database per scenario, dropped with its value).
+horsies-program-test-support = { path = "../program-support" }
+horsies-core = { path = "../../../../core" }
+chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
+chrono-tz = { version = "0.10", default-features = false, features = ["std"] }
+libc = "0.2"
+opentelemetry = { version = "=0.33.1", default-features = false, features = ["trace"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sysinfo = "0.40"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+# The same pin as the client and the support crates.
+tokio-postgres = { version = "=0.7.18", features = ["with-uuid-1", "with-chrono-0_4"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+
+[lints.rust]
+unused_must_use = "deny"
+unused_variables = "deny"
+
+[lints.clippy]
+unwrap_used = "deny"

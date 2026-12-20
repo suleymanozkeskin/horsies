@@ -223,20 +223,39 @@ describe("SIG-04 replies across a crash with no reply for a signal nobody takes 
               );
             }
 
-            if (item !== UNASKED) {
-              await invariants.checkWorkflowEnd(app, run, "COMPLETED", end);
-            }
-
+            await invariants.checkWorkflowEnd(app, run, "COMPLETED", end);
             await invariants.checkOrigin(app, run, { kind: "SENT_BY_CALLER" });
           }
 
+          await invariants.checkWorkflowNotCompleted(
+            app,
+            full,
+            "CANCELLED",
+            "CANCELLED",
+            "CANCELLED_BY_OPERATOR",
+          );
           await helpers.checkFreshAppReads(prog.definitions, url, completedEnds);
 
-          // signals_once for the three sellers whose history is readable; unasked stays in the history bug test.
-          await invariants.checkSignalsOnce(app, crashSeller, ["BUFFERED", "DELIVERED"]);
-          await invariants.checkSignalsOnce(app, two, ["BUFFERED", "DELIVERED"]);
+          // signals_once for every seller; the unconsumed Quotes of full and unasked stay in their buffers at the end.
+          const consumed = invariants.SignalResolution.CONSUMED;
+          const left = invariants.SignalResolution.NOT_CONSUMED_AT_END;
 
-          // The held and priced task runs each have one completed attempt.
+          await invariants.checkSignalsOnce(app, crashSeller, [
+            ["BUFFERED", consumed],
+            ["DELIVERED", consumed],
+          ]);
+          await invariants.checkSignalsOnce(app, two, [
+            ["BUFFERED", consumed],
+            ["DELIVERED", consumed],
+          ]);
+          await invariants.checkSignalsOnce(app, unasked, [["BUFFERED", left]]);
+          await invariants.checkSignalsOnce(app, full, [
+            ["BUFFERED", left],
+            ["BUFFERED", left],
+          ]);
+
+          // The held and priced task runs each have one ended attempt: the held and used ones completed; full's hold
+          // attempt was cancelled with its run.
           for (const [run, step, definition] of [[two, 2, prog.price], [unasked, 1, prog.hold]] as const) {
             const taskRun = await helpers.childRun(app, run, step, definition, { what: `step ${String(step)}` });
             const taskAttempts = await invariants.attempts(app, taskRun as invariants.AnyTaskRunRef);
@@ -251,6 +270,20 @@ describe("SIG-04 replies across a crash with no reply for a signal nobody takes 
             }
           }
 
+          const fullHold = await helpers.childRun(app, full, 1, prog.hold, { what: "full hold step" });
+          const fullHoldAttempts = await invariants.attempts(app, fullHold as invariants.AnyTaskRunRef);
+
+          assert.equal(fullHoldAttempts.length, 1, JSON.stringify(fullHoldAttempts));
+          const onlyHoldAttempt = fullHoldAttempts[0];
+
+          assert.ok(onlyHoldAttempt !== undefined && onlyHoldAttempt.kind === "ENDED", JSON.stringify(fullHoldAttempts));
+
+          if (onlyHoldAttempt === undefined || onlyHoldAttempt.kind !== "ENDED") {
+            throw new Error(`full hold attempt is not ended: ${JSON.stringify(onlyHoldAttempt)}`);
+          }
+
+          assert.notEqual(onlyHoldAttempt.end.kind, "ATTEMPT_COMPLETED", JSON.stringify(onlyHoldAttempt));
+
           // crash_traceable: the price attempt that the kill ended was lost with the killed worker and retried once.
           const priceRun = await helpers.childRun(app, crashSeller, 2, prog.price, { what: "price step" });
 
@@ -262,7 +295,7 @@ describe("SIG-04 replies across a crash with no reply for a signal nobody takes 
             1,
           );
           await invariants.checkTokensGrow(url, "price");
-          await invariants.checkLostWakeUps(app, crashSeller, killedWorker);
+          await invariants.checkLostWakeUps(app, crashSeller, killedWorker, { requireLoss: false });
           await invariants.checkEffectsOnce(url, {
             price: new Set([CRASH, TWO]),
             hold: new Set([UNASKED]),

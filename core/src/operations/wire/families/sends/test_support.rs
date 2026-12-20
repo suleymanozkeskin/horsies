@@ -11,6 +11,7 @@
 )]
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -30,10 +31,103 @@ use crate::client::{
 use crate::core::config::app_databases::AppDatabasesManifest;
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::core::history::rerun::CallerTransaction;
+use crate::core::value_codec::ValueCodec;
 use crate::operations::wire::{WireCall, WireReply};
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::worker::from_manifest::AppCodec;
+
+/// The retention classes of the outbox tests: 14 days and forever for tasks
+/// and workflows.
+fn outbox_retention_classes() -> Vec<crate::broker::registries::RetentionClassDeclaration> {
+    use crate::broker::registries::{RetentionClassDeclaration, RetentionFamily, RetentionKind};
+    let mut classes = Vec::with_capacity(4);
+    for family in [RetentionFamily::Task, RetentionFamily::Workflow] {
+        for kind in [RetentionKind::Period { days: 14 }, RetentionKind::Forever] {
+            classes.push(RetentionClassDeclaration { family, kind });
+        }
+    }
+    classes
+}
+
+/// The workflow `wf.app` of the outbox tests: graph version 1 with the signal
+/// `go` on the queue `default`.
+fn outbox_workflow() -> (
+    crate::broker::registries::WorkflowDeclaration,
+    crate::broker::registries::WorkflowVersionDeclaration,
+) {
+    use crate::broker::registries::{
+        ExecutionMode, SignalDeclaration, WorkflowDeclaration, WorkflowForm, WorkflowRunDeadline,
+        WorkflowVersionBody, WorkflowVersionDeclaration,
+    };
+    let workflow = WorkflowDeclaration {
+        name: "wf.app".to_owned(),
+        form: WorkflowForm::Graph,
+        signals: vec![SignalDeclaration {
+            name: "go".to_owned(),
+            buffer_limit: 8,
+        }],
+        published_value_names: Vec::new(),
+    };
+    let version = WorkflowVersionDeclaration {
+        workflow_name: "wf.app".to_owned(),
+        version: 1,
+        wake_up_queue: "default".to_owned(),
+        wake_up_priority: 50,
+        execution_mode: ExecutionMode::Isolated,
+        run_limit: None,
+        run_deadline: WorkflowRunDeadline::NoDeadline,
+        body: WorkflowVersionBody::Graph,
+        run_hooks: Vec::new(),
+        step_definitions: Vec::new(),
+        signals: vec!["go".to_owned()],
+    };
+    (workflow, version)
+}
+
+/// The app definitions of the outbox tests: the queued task `plain_task` with
+/// its queue and retention classes, and the graph workflow `wf.app` version 1
+/// with the signal `go`.
+pub(crate) fn outbox_definitions() -> crate::worker::from_manifest::AppDefinitions {
+    use crate::broker::registries::{
+        ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration, TaskDeclaration,
+        TaskOptionsSpec, TaskPlacement,
+    };
+    let (workflow, version) = outbox_workflow();
+    crate::worker::from_manifest::AppDefinitions {
+        queues: vec![QueueDeclaration {
+            name: "default".to_owned(),
+            priority: 50,
+            permit_limit: None,
+            stripe_count: None,
+        }],
+        retention_classes: outbox_retention_classes(),
+        error_codes: Vec::new(),
+        run_limits: Vec::new(),
+        tasks: vec![TaskDeclaration {
+            name: "plain_task".to_owned(),
+            placement: TaskPlacement::Queued {
+                queue_name: "default".to_owned(),
+                execution_mode: ExecutionMode::Isolated,
+                run_limit: None,
+            },
+            options: TaskOptionsSpec::from_encoded(br#"{"retry_policy":null}"#.to_vec()),
+            published_value_names: Vec::new(),
+        }],
+        workflows: vec![workflow],
+        workflow_versions: vec![version],
+        code_schedules: Vec::new(),
+        cluster_settings: ClusterSettingsDeclaration {
+            stored_value_limit: 1_048_576,
+            cluster_cap: None,
+            worker_snapshot_days: 7,
+            incident_record_days: 30,
+            request_record_days: 7,
+            batches_at_once: 4,
+            lock_entries_for_other_apps: crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+        },
+    }
+}
 
 /// A client of the family Rust on the database `url`, with the app databases
 /// `app_databases`, no worker and plain values.
@@ -56,11 +150,61 @@ pub(crate) fn client_with_faults(
 }
 
 /// The client of [`client_with_faults`] with the bound `give_up_after`.
+pub(crate) fn client_with_definitions(
+    url: &str,
+    app_databases: AppDatabasesManifest,
+    definitions: crate::worker::from_manifest::AppDefinitions,
+) -> ClientCore {
+    client_parts(
+        url,
+        app_databases,
+        FaultSeam::Production,
+        crate::client::GiveUpAfter::default(),
+        definitions,
+        AppCodec::PlainValues,
+    )
+}
+
+/// The client of [`client_with_definitions`] with the value codec `codec`.
+pub(crate) fn client_with_definitions_and_codec(
+    url: &str,
+    app_databases: AppDatabasesManifest,
+    definitions: crate::worker::from_manifest::AppDefinitions,
+    codec: Arc<dyn ValueCodec>,
+) -> ClientCore {
+    client_parts(
+        url,
+        app_databases,
+        FaultSeam::Production,
+        crate::client::GiveUpAfter::default(),
+        definitions,
+        AppCodec::Codec(codec),
+    )
+}
+
 pub(crate) fn client_giving_up_after(
     url: &str,
     app_databases: AppDatabasesManifest,
     faults: FaultSeam,
     give_up_after: crate::client::GiveUpAfter,
+) -> ClientCore {
+    client_parts(
+        url,
+        app_databases,
+        faults,
+        give_up_after,
+        empty_definitions(),
+        AppCodec::PlainValues,
+    )
+}
+
+fn client_parts(
+    url: &str,
+    app_databases: AppDatabasesManifest,
+    faults: FaultSeam,
+    give_up_after: crate::client::GiveUpAfter,
+    definitions: crate::worker::from_manifest::AppDefinitions,
+    codec: AppCodec,
 ) -> ClientCore {
     let config = small_config(url);
     let data = ClientConfigData {
@@ -75,7 +219,7 @@ pub(crate) fn client_giving_up_after(
             metrics: MetricsPort::Off,
             otlp_trace: OtlpEndpoint::Off,
         },
-        codec: AppCodec::PlainValues,
+        codec,
         sends_and_starts: SendsAndStarts::Allowed,
         process_exit: crate::process_exit::ProcessExit::default(),
         give_up_after,
@@ -86,7 +230,7 @@ pub(crate) fn client_giving_up_after(
         CheckedClient::for_test(
             ClientFamily::Rust,
             ClientConfig::of_checked(data, connect, CheckedWorker::NoWorker),
-            empty_definitions(),
+            definitions,
             app_code(),
         ),
         faults,

@@ -15,7 +15,7 @@ fn to_ops_error(reason: &impl Reason) -> LogisticsOpsError {
     LogisticsOpsError {
         code: reason.code().to_string(),
         retry_guidance: reason.retry().to_string(),
-        detail: reason.detail().to_string(),
+        detail: reason.detail().map(str::to_owned),
     }
 }
 

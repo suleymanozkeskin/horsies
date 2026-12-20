@@ -86,7 +86,7 @@ async fn test_scheduler_fires_interval_and_args_schedules_and_supports_control()
             1,
         )
         .must("compute valid cron fire time")[0];
-    let _fired = suite
+    suite
         .app
         .schedules()
         .fire(SCHEDULE_CRON_EVERY_MINUTE, valid_fire, "layer3 manual fire")

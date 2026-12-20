@@ -190,9 +190,8 @@ async fn start_limited(h: &GraphTestHarness) -> Uuid {
         h.workflow_class_id,
         b"{}".to_vec(),
     );
-    item.declared_run_limit = Some(crate::core::history::enqueue::DeclaredRunLimit::whole(
-        "commands.wait",
-    ));
+    item.declared_run_limit =
+        Some(crate::core::history::enqueue::DeclaredRunLimitBinding::whole("commands.wait"));
     let config = crate::broker::workflow_start::PrepareWorkflowStartConfig::default();
     let prepared =
         crate::broker::workflow_start::prepare_workflow_start(&item, &config).expect("prepare");

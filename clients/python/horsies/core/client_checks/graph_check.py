@@ -12,6 +12,7 @@ from horsies._catalog.catalog import CheckProblemCode
 from horsies._catalog.defaults import CHILD_NESTING_WALK_DEPTH_MAXIMUM
 from horsies._reasons import HorsiesDefect
 from horsies.core.client_checks.body_read import parse_function_tree
+from horsies.core.client_checks.bounds import is_unencodable_text
 from horsies.core.client_checks.durable_scan import CLOCK_CALLS
 from horsies.core.client_checks.names import canonical_path, dotted_name, matching_text, names_bound_in
 from horsies.core.client_checks.subject import HostProblem, HostSubject, host_problem, workflow_subject
@@ -85,6 +86,15 @@ def check_graph_workflow(
         try:
             end_obj = wf._builder(builder, check_in)
             bp_json = state.to_blueprint_json(end_obj)
+            if is_unencodable_text(bp_json):
+                problems.append(
+                    host_problem(
+                        CheckProblemCode.TEXT_NOT_UTF8,
+                        input_subject,
+                        'a blueprint node id has a lone surrogate that UTF-8 cannot encode',
+                    )
+                )
+                continue
             _core.parse_graph_blueprint_data(bp_json)
         except GraphBuildMistake as mistake:
             problems.append(host_problem(CheckProblemCode(mistake.code.value), input_subject, mistake.detail))

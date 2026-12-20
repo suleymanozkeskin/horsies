@@ -67,9 +67,9 @@ def _error_code_of_text(text: str) -> str:
 def view_of_reason(reason: object) -> JsonObject:
     """The view of the reason of a `NotCompleted`."""
     match reason:
+        case horsies.FailedOutcomeReturned(detail=str() as detail):
+            return {'class': 'outcome_returned', 'cause': view_of_returned_code(detail)}
         case horsies.SystemFailure(code=code):
-            if code == horsies.BuiltInCode.FAILED_OUTCOME_RETURNED:
-                return {'class': 'outcome_returned', 'cause': view_of_returned_code(reason.detail)}
             return {'class': 'system_failure', 'code': str(code)}
         case horsies.Cancelled(code=code):
             if str(code) in PARENT_ENDED_CAUSES:

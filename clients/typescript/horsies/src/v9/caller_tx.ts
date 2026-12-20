@@ -31,6 +31,7 @@ import type {
   StartWorkflowInCallerReqCallItemDeadline,
 } from "../_catalog/wire_ops.ts";
 import { unwrapAsync, wrapNativeCallback } from "./bridge.ts";
+import { sendTrace } from "./trace_context.ts";
 import type {
   NativeCallerAnswer,
   NativeCallerCell,
@@ -158,7 +159,7 @@ function isWorkflowRunRef(run: AnyRunRef): run is AnyWorkflowRunRef {
 
 type AnySignalDefinition = SignalDefinition<string, unknown, unknown>;
 
-function expectedWorkflowNameOfRef(run: WorkflowRunRef<unknown, unknown, unknown>): string {
+function expectedWorkflowNameOfRef(run: WorkflowRunRef<unknown, unknown, unknown>): string | null {
   const known = knownWorkflowName(run);
 
   if (known !== undefined) {
@@ -170,11 +171,7 @@ function expectedWorkflowNameOfRef(run: WorkflowRunRef<unknown, unknown, unknown
     | { readonly name?: string }
     | undefined;
 
-  if (def?.name === undefined) {
-    throw new HorsiesDefect("caller_tx", "core fact missing: a workflow run reference has neither a workflow name nor a definition");
-  }
-
-  return def.name;
+  return def?.name ?? null;
 }
 
 function makeRerunTaskRef<I, O, E>(source: TaskRunRef<I, O, E>, newRunUuid: string): TaskRunRef<I, O, E> {
@@ -866,7 +863,9 @@ const NOT_OPEN_REPLY: NativeWireReply = { answered: false, meta: NOT_OPEN_META, 
 
 /** The part of a wire call record that every answer holds: its text and the runs that it pre-assigned. */
 interface WireCallFacts extends WireHeldCall {
-  readonly runs: ReadonlyArray<{ readonly kind: string; readonly run?: string | undefined }>;
+  readonly runs: ReadonlyArray<
+    { readonly kind: string; readonly run?: string | undefined; readonly call?: string | undefined }
+  >;
 }
 
 /** What the runs of a call of the task `name` are runs of. */
@@ -888,11 +887,15 @@ const RUNS_OF_SIGNAL_TARGET: HeldRunsOf = { kind: "SIGNAL_TARGET" };
 /** The pre-assigned run ids of a held call, in call order. A run that the core did not pre-assign is a defect. */
 function preAssignedRuns(call: WireCallFacts, subject: string): readonly string[] {
   return call.runs.map((item) => {
-    if (item.kind !== "in_class" || item.run === undefined) {
-      throw new HorsiesDefect(subject, "the core pre-assigned no run to this call");
+    if (item.kind === "in_class" && item.run !== undefined) {
+      return item.run;
     }
 
-    return item.run;
+    if (item.kind === "not_yet_found" && item.call !== undefined) {
+      return item.call;
+    }
+
+    throw new HorsiesDefect(subject, "the core pre-assigned no run to this call");
   });
 }
 
@@ -1136,7 +1139,7 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
     const reply = await this.#dispatch(
       encodeSendTaskInCaller({
         database: this.#database,
-        call: { task: { name: def.name }, trace: null, item },
+        call: { task: { name: def.name }, trace: sendTrace(), item },
       }),
     );
 
@@ -1205,7 +1208,7 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
     const reply = await this.#dispatch(
       encodeStartWorkflowInCaller({
         database: this.#database,
-        call: { workflow: { name: def.name, version: def.version, form: workflowFormOnWire(def) }, trace: null, item },
+        call: { workflow: { name: def.name, version: def.version, form: workflowFormOnWire(def) }, trace: sendTrace(), item },
       }),
     );
 
@@ -1342,7 +1345,7 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
         database: this.#database,
         call: {
           workflow: { name: def.name, version: def.version, form: workflowFormOnWire(def) },
-          trace: null,
+          trace: sendTrace(),
           item,
           signal: {
             name: sigDef.name,
@@ -1409,7 +1412,18 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
       const reply = await this.#dispatch(
         encodeRerunWorkflowRunInCaller({
           database: this.#database,
-          call: { source: workflowRunIdToUuid(source.id), reason: options.reason, key: encodedKey, trace: null, run: null },
+          call: {
+            source: workflowRunIdToUuid(source.id),
+            reason: options.reason,
+            key: encodedKey,
+            trace: sendTrace(),
+            run: null,
+            workflow: {
+              name: source.workflowName,
+              version: source.workflowVersion,
+              form: source.form === "GRAPH" ? { kind: "graph" } : { kind: "durable_function" },
+            },
+          },
         }),
       );
 
@@ -1457,7 +1471,14 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
     const reply = await this.#dispatch(
       encodeRerunTaskRunInCaller({
         database: this.#database,
-        call: { source: taskRunIdToUuid(source.id), reason: options.reason, key: encodedKey, trace: null, run: null },
+        call: {
+          source: taskRunIdToUuid(source.id),
+          reason: options.reason,
+          key: encodedKey,
+          trace: sendTrace(),
+          run: null,
+          task: source.taskName === "" ? null : source.taskName,
+        },
       }),
     );
 
@@ -1569,7 +1590,7 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
     const reply = await this.#dispatch(
       encodeSendTaskBatchInCaller({
         database: this.#database,
-        call: { task: { name: def.name }, trace: null, items: encodedItems },
+        call: { task: { name: def.name }, trace: sendTrace(), items: encodedItems },
       }),
     );
 
@@ -1661,7 +1682,7 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
     const reply = await this.#dispatch(
       encodeStartWorkflowBatchInCaller({
         database: this.#database,
-        call: { workflow: { name: def.name, version: def.version, form: workflowFormOnWire(def) }, trace: null, items: encodedItems },
+        call: { workflow: { name: def.name, version: def.version, form: workflowFormOnWire(def) }, trace: sendTrace(), items: encodedItems },
       }),
     );
 
@@ -1790,8 +1811,11 @@ function transientCodeOfDriverError(err: unknown): TxBeginCommitTransient | unde
     case null:
       return undefined;
     case "40001":
-    case "40P01":
       return "DATABASE_TRANSACTION_CONFLICT";
+    case "40P01":
+      return "DATABASE_DEADLOCK_DETECTED";
+    case "40002":
+      return "DATABASE_TRANSACTION_INTEGRITY_VIOLATION";
     case "57014":
       return "DATABASE_STATEMENT_TIMED_OUT";
     case "55P03":
@@ -1800,14 +1824,18 @@ function transientCodeOfDriverError(err: unknown): TxBeginCommitTransient | unde
       return "DATABASE_CONNECTION_LIMIT_REACHED";
     case "53200":
       return "DATABASE_SERVER_OUT_OF_MEMORY";
+    case "53000":
+      return "DATABASE_SERVER_RESOURCES_EXHAUSTED";
     case "57P01":
+      return "DATABASE_SERVER_ADMIN_SHUTDOWN";
     case "57P02":
+      return "DATABASE_SERVER_CRASH_SHUTDOWN";
     case "57P03":
       return "DATABASE_SERVER_UNAVAILABLE";
     case "XX000":
       return "DATABASE_SERVER_INTERNAL_ERROR";
     default:
-      return info.sqlstate?.startsWith("53") === true ? "DATABASE_SERVER_RESOURCES_EXHAUSTED" : undefined;
+      return undefined;
   }
 }
 

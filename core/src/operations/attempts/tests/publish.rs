@@ -159,6 +159,25 @@ async fn a_value_above_the_registered_limit_of_the_cluster_is_refused_as_a_deplo
     );
 }
 
+/// A publish with no cluster settings row cannot check the registered limit
+/// and is a contract defect, not a publish that skips the limit.
+#[tokio::test]
+async fn a_publish_with_no_cluster_settings_row_is_a_contract_defect() {
+    let attempt = started_attempt("pub-no-settings", plain_codec()).await;
+    attempt.declare_value("progress").await;
+    sql::query("DELETE FROM horsies.horsies_cluster_settings")
+        .execute(&attempt.fixture.pool)
+        .await
+        .expect("remove the cluster settings row");
+    let defect = raised_defect(attempt.handle().run(publish(&attempt, "progress", b"1"))).await;
+    assert_eq!(
+        defect.cause,
+        DefectCause::ContractBroken {
+            what: ContractDefect::HistoryReadContract
+        }
+    );
+}
+
 #[tokio::test]
 async fn a_lost_reply_is_recorded_and_the_publish_answers_success_and_the_same_call_again_sets_the_value(
 ) {

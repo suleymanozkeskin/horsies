@@ -3,6 +3,8 @@
 
 import { withChildStartHook } from "./child_start_hook.ts";
 import { readSeatMarker } from "./seat_marker.ts";
+import path from "node:path";
+import { sendTrace } from "./trace_context.ts";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { CHILD_MODE_FLAG } from "./child_flag.ts";
@@ -13,7 +15,6 @@ import { runLimitWireOf } from "./run_limit_key.ts";
 import { whileRunning } from "./detached_failures.ts";
 import { definitionTextProblems } from "./definition_texts.ts";
 import { configProblemOf, problemsOfRefusedCheck } from "./native_problems.ts";
-import { schedulePatternProblems } from "./schedule_checks.ts";
 import { deadlineFact, onceFact, retentionFact } from "./definitions.ts";
 import { CLIENT_DEFAULTS } from "../_catalog/defaults.ts";
 import {
@@ -121,7 +122,7 @@ import type {
   WaitTaskRunAnsEndedEnd,
   WaitWorkflowRunAnsEndedDetail,
 } from "../_catalog/wire_ops.ts";
-import { bodyOutcomeEndAnswer, judgeBodyEnd, thrownEndText } from "./body_end.ts";
+import { bodyOutcomeEndAnswer, encodeReturnedFailedOutcomeCause, judgeBodyEnd, thrownEndText } from "./body_end.ts";
 import { LOOP_MARKS_OFF } from "./loop_marks.ts";
 import type { LoopMarks } from "./loop_marks.ts";
 import { createAttempt, registerNoWaitAppFactory } from "./attempt.ts";
@@ -217,8 +218,8 @@ import {
   notCompleted,
   reviveDeclaredOrSystemError,
 } from "./schema.ts";
-import { parseStoredJson } from "./json_text.ts";
-import { schemaOk } from "./schema.ts";
+import { parseJsonText } from "./json_text.ts";
+import { schemaFailed, schemaOk } from "./schema.ts";
 import type { SchemaFailure, SchemaResult } from "./schema.ts";
 import { serializeDatabaseConfig, serializeDefinitions } from "./serialize.ts";
 import {
@@ -229,7 +230,6 @@ import {
   createSchedules,
   decodeWorkflowRunEventRaw,
   isTaskRunRefValue,
-  type WebUiHost,
 } from "./subsurfaces.ts";
 import { firstTextNotUtf8, hasLoneSurrogate, onceKeyText, type TextNotUtf8 } from "./text_utf8.ts";
 import {
@@ -281,9 +281,11 @@ import type {
   Database,
   DatabaseStepTaskDefinition,
   Deadline,
+  DeadlineCause,
   Definitions,
   Duration,
   EncodedError,
+  ErrorDataErased,
   EncodedValue,
   EndHooksStarted,
   FeedEvent,
@@ -363,7 +365,7 @@ interface SignalAwaitingReplyInternal<R> extends SignalAwaitingReply<R> {
 }
 
 
-function encodedErrorV9(code: string, data: EncodedValue | undefined): EncodedError {
+function encodedErrorV9(code: string, data: EncodedValue | ErrorDataErased | undefined): EncodedError {
   return Object.freeze({
     kind: "ENCODED_ERROR" as const,
     code,
@@ -371,8 +373,16 @@ function encodedErrorV9(code: string, data: EncodedValue | undefined): EncodedEr
   });
 }
 
-function makeEncodedErrorV9(code: string, dataBytes: Uint8Array | null): EncodedError {
-  return encodedErrorV9(code, dataBytes !== null && dataBytes.byteLength > 0 ? makeEncodedValue(dataBytes) : undefined);
+function makeEncodedErrorV9(code: string, data: Uint8Array | ErrorDataErased | null): EncodedError {
+  if (data === null) {
+    return encodedErrorV9(code, undefined);
+  }
+
+  if (data instanceof Uint8Array) {
+    return encodedErrorV9(code, data.byteLength > 0 ? makeEncodedValue(data) : undefined);
+  }
+
+  return encodedErrorV9(code, data);
 }
 
 function decodedEncodedErrorV9(code: string, dataBytes: Uint8Array | null): SchemaResult<EncodedError> {
@@ -421,9 +431,9 @@ function textProblemsOfConfig(
   if (workerName !== undefined && hasLoneSurrogate(workerName)) {
     found.push({
       severity: "PROBLEM",
-      code: "NAME_INVALID",
-      subject: checkSubject("worker.name"),
-      detail: "the worker name holds a lone surrogate, which is not text",
+      code: "TEXT_NOT_UTF8",
+      subject: checkSubject("worker name"),
+      detail: "the worker name holds a lone surrogate that UTF-8 cannot encode",
     });
   }
 
@@ -464,9 +474,97 @@ function launchCommandOfProcess(): { readonly program: string; readonly args: re
   }
 }
 
+/** The configuration problems the bridge cannot take as JSON: a length below zero (`DURATION_NOT_ABOVE_ZERO`), a
+ * number below zero (`VALUE_OUT_OF_BOUND`) other than the metrics port, and one app database name listed twice
+ * (`APP_DATABASE_NAME_REPEATED`). `config` is the configuration object of `Horsies.create`. Pure. */
+function configProblemsBeforeCore(config: object): readonly ConfigProblem[] {
+  const found: ConfigProblem[] = [];
+
+  const walk = (value: unknown, path: string): void => {
+    if (value === null || value === undefined || typeof value === "function") {
+      return;
+    }
+
+    if (typeof value === "number") {
+      if (value < 0 && !path.endsWith("metricsPort") && Number.isInteger(value)) {
+        found.push({
+          severity: "PROBLEM",
+          code: "VALUE_OUT_OF_BOUND",
+          subject: checkSubject(`config ${path}`),
+          detail: `config ${path} is ${String(value)}; it is 0 to 18446744073709551615`,
+        });
+      }
+
+      return;
+    }
+
+    if (typeof value !== "object") {
+      return;
+    }
+
+    // SAFETY: the object holds a `microseconds` member, which the `in` check reads; the second read checks its type.
+    if ("microseconds" in value && typeof (value as { readonly microseconds?: unknown }).microseconds === "number") {
+      // SAFETY: the branch checked that the `microseconds` member is a number.
+      const micros = (value as { readonly microseconds: number }).microseconds;
+
+      if (micros < 0) {
+        found.push({
+          severity: "PROBLEM",
+          code: "DURATION_NOT_ABOVE_ZERO",
+          subject: checkSubject(`config ${path}`),
+          detail: `config ${path} is ${String(micros)}; a duration is above zero`,
+        });
+      }
+
+      return;
+    }
+
+    if (Array.isArray(value)) {
+      value.forEach((item, index) => walk(item, `${path}[${String(index)}]`));
+
+      return;
+    }
+
+    // SAFETY: the value is a non-null, non-array object, so its entries are the key-value pairs of the walk.
+    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+      walk(item, path === "" ? key : `${path}.${key}`);
+    }
+  };
+
+  walk(config, "");
+
+  // SAFETY: the configuration of `Horsies.create` holds `appDatabases`, when set, as its list of database entries.
+  const databases = (config as { readonly appDatabases?: readonly { readonly name?: unknown }[] | undefined }).appDatabases;
+
+  if (databases !== undefined) {
+    const names = databases.map((entry) => (typeof entry.name === "string" ? entry.name : undefined));
+    const repeated = new Set<string>();
+
+    for (const name of names) {
+      if (name !== undefined && names.filter((other) => other === name).length > 1 && !repeated.has(name)) {
+        repeated.add(name);
+        found.push({
+          severity: "PROBLEM",
+          code: "APP_DATABASE_NAME_REPEATED",
+          subject: checkSubject(`config appDatabases.${name}`),
+          detail: `app database \`${name}\` is listed twice; each app database has one entry`,
+        });
+      }
+    }
+  }
+
+  return found;
+}
+
 /** The bound of `telemetry.metricsPort`: the TCP ports. */
 const METRICS_PORT_MINIMUM = 1;
 const METRICS_PORT_MAXIMUM = 65_535;
+
+/** The bounds of an OTLP trace endpoint, an app database outbox schema and a relay poll interval that the client
+ * checks before it hands the value to the native bridge. */
+const OTLP_ENDPOINT_MAXIMUM_BYTES = 2_048;
+const OUTBOX_SCHEMA_MAXIMUM_BYTES = 63;
+const RELAY_POLL_EVERY_MINIMUM_MICROS = 100_000;
 
 /** The problem of a `telemetry.metricsPort` outside the TCP ports, as a list, or `undefined`. Pure. */
 function metricsPortProblems(metricsPort: number | undefined): readonly [ConfigProblem, ...ConfigProblem[]] | undefined {
@@ -488,13 +586,71 @@ function metricsPortProblems(metricsPort: number | undefined): readonly [ConfigP
   ];
 }
 
+/** The bound problems of configuration values that the bridge would refuse before the core check: an OTLP trace
+ * endpoint, an app database schema and a relay poll interval, as a non-empty list, or `undefined` when they have none.
+ * Pure. */
+function bridgeConfigProblems(config: {
+  readonly appDatabases?: readonly AppDatabase[] | undefined;
+  readonly telemetry?: Telemetry | undefined;
+}): readonly [ConfigProblem, ...ConfigProblem[]] | undefined {
+  const found: ConfigProblem[] = [];
+  const otlp = config.telemetry?.otlpTraceEndpoint;
+
+  if (otlp !== undefined && !hasLoneSurrogate(otlp)) {
+    const size = UTF8_ENCODER.encode(otlp).byteLength;
+
+    if (size === 0 || size > OTLP_ENDPOINT_MAXIMUM_BYTES) {
+      found.push({
+        severity: "PROBLEM",
+        code: "VALUE_OUT_OF_BOUND",
+        subject: checkSubject("config telemetry.otlp_trace"),
+        detail: `otlp_trace is ${String(size)} bytes; it is 1 to ${String(OTLP_ENDPOINT_MAXIMUM_BYTES)} bytes`,
+      });
+    }
+  }
+
+  for (const entry of config.appDatabases ?? []) {
+    const schema = entry.schema ?? "public";
+
+    if (!hasLoneSurrogate(schema)) {
+      const size = UTF8_ENCODER.encode(schema).byteLength;
+
+      if (size === 0 || size > OUTBOX_SCHEMA_MAXIMUM_BYTES || schema.includes("\0")) {
+        found.push({
+          severity: "PROBLEM",
+          code: "VALUE_OUT_OF_BOUND",
+          subject: checkSubject(`config app_databases.${entry.name}.schema`),
+          detail: `schema is ${String(size)} bytes; it is 1 to ${String(OUTBOX_SCHEMA_MAXIMUM_BYTES)} bytes with no NUL`,
+        });
+      }
+    }
+
+    if (entry.relayWake.kind === "POLL") {
+      const every = entry.relayWake.every.microseconds;
+
+      if (Number.isInteger(every) && every < RELAY_POLL_EVERY_MINIMUM_MICROS) {
+        found.push({
+          severity: "PROBLEM",
+          code: "VALUE_OUT_OF_BOUND",
+          subject: checkSubject(`config app_databases.${entry.name}.relay_wake.every_micros`),
+          detail: `every is ${String(every)} microseconds; it is at least ${String(RELAY_POLL_EVERY_MINIMUM_MICROS)}`,
+        });
+      }
+    }
+  }
+
+  const [first, ...rest] = found;
+
+  return first === undefined ? undefined : [first, ...rest];
+}
+
 /**
- * The problems of the definitions that the core cannot read or parse, as a non-empty list, or `undefined` when it can:
- * the pattern texts that the core cannot parse, then the texts that UTF-8 cannot encode. `check`, `Horsies.create` and
- * `TestRuntime.create` answer them without the core check. Effects: one call of the addon; reads no database.
+ * The problems of the definitions that the core cannot read (the texts that UTF-8 cannot encode), as a non-empty list,
+ * or `undefined` when it can. `check`, `Horsies.create` and `TestRuntime.create` answer them without the core check.
+ * Every other problem, a schedule pattern text included, goes to the core check. Pure.
  */
 export function problemsBeforeCore(definitions: Definitions): readonly [ConfigProblem, ...ConfigProblem[]] | undefined {
-  const [first, ...rest] = [...schedulePatternProblems(definitions), ...definitionTextProblems(definitions)];
+  const [first, ...rest] = [...definitionTextProblems(definitions)];
 
   return first === undefined ? undefined : [first, ...rest];
 }
@@ -638,6 +794,12 @@ export function encodeTaskResultToNativeAnswer(
 ): NativeTaskAnswer {
   const verdict = judgeBodyEnd(result, ledger);
 
+  if (verdict.kind === "RETURNED_FAILED_OUTCOME") {
+    const errorData = encodeReturnedFailedOutcomeCause(result);
+
+    return { ...bodyOutcomeEndAnswer(verdict), ...(errorData !== null ? { errorData } : {}) };
+  }
+
   if (verdict.kind !== "CLEAN") {
     return bodyOutcomeEndAnswer(verdict);
   }
@@ -690,6 +852,12 @@ export function encodeDurableResultToNativeAnswer(
   ledger: OutcomeLedger,
 ): NativeDurableAnswer {
   const verdict = judgeBodyEnd(result, ledger);
+
+  if (verdict.kind === "RETURNED_FAILED_OUTCOME") {
+    const errorData = encodeReturnedFailedOutcomeCause(result);
+
+    return { ...bodyOutcomeEndAnswer(verdict), ...(errorData !== null ? { errorData } : {}) };
+  }
 
   if (verdict.kind !== "CLEAN") {
     return bodyOutcomeEndAnswer(verdict);
@@ -1534,17 +1702,24 @@ function stillOpen<S extends TaskRunStateCode | WorkflowRunStateCode>(state: S, 
   return makeOutcome("STILL_OPEN", { state }, ledger, call);
 }
 
-function parseErrorData(dataBytes: Uint8Array | null): unknown {
+function parseErrorData(dataBytes: Uint8Array | null): SchemaResult<unknown> {
   if (dataBytes === null || dataBytes.byteLength === 0) {
-    return undefined;
+    return schemaOk(undefined);
   }
 
-  return parseStoredJson(UTF8_DECODER.decode(dataBytes), "error data");
+  const text = UTF8_DECODER.decode(dataBytes);
+  const parsed = parseJsonText(text);
+
+  if (!parsed.ok) {
+    return schemaFailed({ kind: "BYTES_NOT_JSON", message: `the error data is not strict JSON: ${parsed.message}` });
+  }
+
+  return schemaOk(parsed.value);
 }
 
 /** A declared error of the run (flat, its code is its `kind`), an encoded error (an untyped ref), or `NOT_COMPLETED`
  * with a `SYSTEM_FAILURE` of the code. */
-function decodeDeclaredOrSystemErrorOutcome(
+export function decodeDeclaredOrSystemErrorOutcome(
   code: string,
   message: string | null,
   dataBytes: Uint8Array | null,
@@ -1554,11 +1729,33 @@ function decodeDeclaredOrSystemErrorOutcome(
   call: CallName,
   ledger: LedgerSlot,
 ): SchemaResult<unknown> {
+  if (code === "FAILED_OUTCOME_RETURNED") {
+    return reviveFromErrorData(code, message ?? undefined, dataBytes, declaredErrors, endedAt, ledger, call);
+  }
+
   if (isUntyped) {
     return decodedEncodedErrorV9(code, dataBytes);
   }
 
-  return reviveDeclaredOrSystemError(code, message ?? undefined, parseErrorData(dataBytes), declaredErrors, endedAt, ledger, call);
+  return reviveFromErrorData(code, message ?? undefined, dataBytes, declaredErrors, endedAt, ledger, call);
+}
+
+function reviveFromErrorData(
+  code: string,
+  message: string | undefined,
+  dataBytes: Uint8Array | null,
+  declaredErrors: readonly AnyErrorDefinition[],
+  endedAt: Date,
+  ledger: LedgerSlot,
+  call: CallName,
+): SchemaResult<unknown> {
+  const parsed = parseErrorData(dataBytes);
+
+  if (!parsed.ok) {
+    return parsed;
+  }
+
+  return reviveDeclaredOrSystemError(code, message, parsed.value, declaredErrors, endedAt, ledger, call);
 }
 
 /** `NOT_COMPLETED` of a run that ended with a reason of horsies. */
@@ -1582,8 +1779,11 @@ function endedWithSystemFailure(
   call: CallName,
   ledger: LedgerSlot,
 ): unknown {
-  // SAFETY: the core writes only catalog codes for a failure that is not declared.
-  return notCompleted(endReason("SYSTEM_FAILURE", code as BuiltInCode | WorkflowFailureCause, detail, endedAt, call), ledger);
+  // SAFETY: the core writes only catalog codes for a failure that is not declared, and FAILED_OUTCOME_RETURNED is read as a FailedOutcomeReturned reason.
+  return notCompleted(
+    endReason("SYSTEM_FAILURE", code as Exclude<BuiltInCode, "FAILED_OUTCOME_RETURNED"> | WorkflowFailureCause, detail, endedAt, call),
+    ledger,
+  );
 }
 
 function decodeTaskWaitEnd(
@@ -1640,6 +1840,14 @@ function decodeTaskWaitEnd(
   }
 
   if (end.cause.kind === "built_in") {
+    if (end.cause.code === "FAILED_OUTCOME_RETURNED") {
+      return outcomeOrUnreadable(
+        reviveFromErrorData(end.cause.code, end.errorMessage ?? undefined, dataBytes, declaredErrors, endedAt, ledger, "WAIT"),
+        "WAIT",
+        ledger,
+      );
+    }
+
     return endedWithSystemFailure(end.cause.code, end.errorMessage ?? undefined, endedAt, "WAIT", ledger);
   }
 
@@ -1720,7 +1928,7 @@ function decodeWorkflowWaitEnd(
   }
 }
 
-function decodeAttemptEnd(
+export function decodeAttemptEnd(
   item: ReadAttemptsAnsAttemptsItem,
 ): AttemptCompleted | AttemptFailed | AttemptEndedByHorsies | AttemptCancelled {
   if (item.endedAt === null) {
@@ -1735,9 +1943,14 @@ function decodeAttemptEnd(
   }
 
   if (cause.kind === "declared_error") {
-    const rawData = item.errorData !== null && item.errorData.kind === "decoded" ? item.errorData.value : null;
+    const data =
+      item.errorData === null
+        ? null
+        : item.errorData.kind === "decoded"
+          ? item.errorData.value
+          : Object.freeze({ kind: "ERROR_DATA_ERASED" as const });
 
-    return { kind: "ATTEMPT_FAILED", error: makeEncodedErrorV9(cause.error.code, rawData), endedAt };
+    return { kind: "ATTEMPT_FAILED", error: makeEncodedErrorV9(cause.error.code, data), endedAt };
   }
 
   if (cause.kind === "cancel" || cause.kind === "stopped_at_stop_request") {
@@ -1746,7 +1959,7 @@ function decodeAttemptEnd(
     return { kind: "ATTEMPT_CANCELLED", cause: cancelCause, endedAt };
   }
 
-  const code: BuiltInCode = cause.kind === "built_in" ? cause.code : "UNHANDLED_EXCEPTION";
+  const code: BuiltInCode | DeadlineCause = cause.kind === "built_in" ? cause.code : cause.cause;
 
   return { kind: "ATTEMPT_ENDED_BY_HORSIES", code, endedBy: item.endedBy === "RECOVERY" ? "RECOVERY" : "WORKER", endedAt };
 }
@@ -2666,7 +2879,6 @@ export function createHorsiesApp(
       | ((maxRuns: number) => Promise<ReplayTestOutcome>)
       | undefined;
     /** `TEST_RUNTIME`: the web UI of the app refuses every request (it has no standalone client). Absent: standalone. */
-    readonly webUiHost?: WebUiHost | undefined;
   },
 ): HorsiesApp {
   const ledger: LedgerSlot = options.ledger;
@@ -2677,7 +2889,6 @@ export function createHorsiesApp(
   const feed = createFeed(client, ledger);
 
   const ops = createOps(client, definitions, {
-    webUiHost: options.webUiHost,
     valueCodec: options.valueCodec,
     replayTestFn: options.replayTestFn,
     onNoticeRegister: (name, handler) => {
@@ -2753,7 +2964,7 @@ export function createHorsiesApp(
     const encoded = encodingDurations(() =>
       encodeSendTask({
         task: { name: task.name },
-        trace: null,
+        trace: sendTrace(),
         item: {
           input: inputBytes,
           priority: sendOptions?.priority ?? null,
@@ -2843,7 +3054,7 @@ export function createHorsiesApp(
     const encoded = encodingDurations(() =>
       encodeStartWorkflow({
         workflow: { name: workflow.name, version: workflow.version, form: workflowFormOnWire(workflow) },
-        trace: null,
+        trace: sendTrace(),
         item: {
           input: inputBytes,
           priority: startOptions?.priority ?? null,
@@ -2951,7 +3162,7 @@ export function createHorsiesApp(
       }
     }
 
-    const call = encodeSendTaskBatch({ task: { name: task.name }, trace: null, items: wireItems });
+    const call = encodeSendTaskBatch({ task: { name: task.name }, trace: sendTrace(), items: wireItems });
     const reply = await unwrapAsync(subject, () => client.runWire(call.meta, call.values));
 
     if (!reply.answered) {
@@ -3038,7 +3249,7 @@ export function createHorsiesApp(
 
     const call = encodeStartWorkflowBatch({
       workflow: { name: workflow.name, version: workflow.version, form: workflowFormOnWire(workflow) },
-      trace: null,
+      trace: sendTrace(),
       items: wireItems,
     });
 
@@ -3115,19 +3326,7 @@ export function createHorsiesApp(
       return notWritten(spec, "PAYLOAD_REFUSED", "SIGNAL", err, "payload");
     }
 
-    let workflowName = knownWorkflowName(run) ?? getWorkflowRefMeta(run).expected;
-
-    if (workflowName === null || workflowName === undefined) {
-      // A ref from an id alone has no name; the signal names the workflow of the run, so the call reads it first.
-      const read = encodeReadWorkflowState({ run: workflowRunIdToUuid(run.id), expected: null });
-      const readReply = await unwrapAsync(subject, () => client.runWire(read.meta, read.values));
-
-      if (!readReply.answered) {
-        return failedWrite(refusalFromWireMeta(readReply.meta), spec);
-      }
-
-      workflowName = decodeReadWorkflowStateAnswer(readReply.meta, readReply.values).run.workflowName;
-    }
+    const workflowName = knownWorkflowName(run) ?? getWorkflowRefMeta(run).expected;
 
     const call = encodeSignalWorkflow({
       run: workflowRunIdToUuid(run.id),
@@ -3221,7 +3420,7 @@ export function createHorsiesApp(
     const encoded = encodingDurations(() =>
       encodeSignalOrStartWorkflow({
         workflow: { name: workflow.name, version: workflow.version, form: workflowFormOnWire(workflow) },
-        trace: null,
+        trace: sendTrace(),
         item: {
           input: inputBytes,
           priority: sosOptions.priority ?? null,
@@ -3320,7 +3519,7 @@ export function createHorsiesApp(
         source: taskRunIdToUuid(source.id),
         reason: rerunOptions.reason,
         key: rerunKey,
-        trace: null,
+        trace: sendTrace(),
       });
 
       const reply = await unwrapAsync(subject, () => client.runWire(call.meta, call.values));
@@ -3343,7 +3542,7 @@ export function createHorsiesApp(
       source: workflowRunIdToUuid(source.id),
       reason: rerunOptions.reason,
       key: rerunKey,
-      trace: null,
+      trace: sendTrace(),
     });
 
     const reply = await unwrapAsync(subject, () => client.runWire(call.meta, call.values));
@@ -4500,7 +4699,20 @@ export function createHorsiesApp(
       if (childState !== undefined) {
         // A child of a worker runs the program of the worker again: its `serve` is the child host, never a new worker.
         const { serveChildProcess } = await import("./child_host.ts");
-        const code = await serveChildProcess({ ...childState, definitions, valueCodec: options.valueCodec, noticeHandlers });
+        const command = currentProcessCommand();
+        const script = command.argv[1];
+
+        if (script === undefined) {
+          throw new HorsiesDefect("app.serve", "the program has no script argument to load in a seat worker");
+        }
+
+        const code = await serveChildProcess({
+          ...childState,
+          definitions,
+          valueCodec: options.valueCodec,
+          noticeHandlers,
+          seatTarget: { kind: "PROGRAM_SCRIPT", scriptPath: path.resolve(command.workingDirectory, script) },
+        });
 
         process.exit(code);
       }
@@ -4601,16 +4813,26 @@ export const Horsies: HorsiesApi = Object.freeze({
       return makeErr(invalidConfig(refusedDefinitions, "CREATE"), undefined, "Horsies.create");
     }
 
+    const refusedConfigProblems: ConfigProblem[] = [];
     const refusedTexts = textProblemsOfConfig(config.database.url, config.worker?.name);
 
     if (refusedTexts !== undefined) {
-      return makeErr(invalidConfig(refusedTexts, "CREATE"), undefined, "Horsies.create");
+      refusedConfigProblems.push(...refusedTexts);
     }
 
     const refusedMetricsPort = metricsPortProblems(config.telemetry?.metricsPort);
 
     if (refusedMetricsPort !== undefined) {
-      return makeErr(invalidConfig(refusedMetricsPort, "CREATE"), undefined, "Horsies.create");
+      refusedConfigProblems.push(...refusedMetricsPort);
+    }
+
+    refusedConfigProblems.push(...configProblemsBeforeCore(config));
+    refusedConfigProblems.push(...(bridgeConfigProblems(config) ?? []));
+
+    const firstConfig = refusedConfigProblems[0];
+
+    if (firstConfig !== undefined) {
+      return makeErr(invalidConfig([firstConfig, ...refusedConfigProblems.slice(1)], "CREATE"), undefined, "Horsies.create");
     }
 
     const giveUpAfterMicros = config.giveUpAfter === undefined ? null : wholeMicrosOrRefusal(config.giveUpAfter, "giveUpAfter");

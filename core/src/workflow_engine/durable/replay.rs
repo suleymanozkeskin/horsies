@@ -386,15 +386,13 @@ impl ReplayCursor {
         self.recorded_steps.len()
     }
 
-    /// Number of steps persisted in the active segment (replayed + newly written).
+    /// Number of steps of the active segment at the replay position: the
+    /// steps before `next_seq`, whether replayed or newly written.
     pub fn segment_steps_used(&self) -> i32 {
-        let highest_recorded = self
-            .recorded_steps
-            .keys()
-            .next_back()
-            .copied()
-            .unwrap_or(self.segment_first_seq);
-        highest_recorded.saturating_sub(self.segment_first_seq)
+        self.next_seq
+            .saturating_sub(self.segment_first_seq)
+            .saturating_sub(1)
+            .max(0)
     }
 
     /// Remaining step capacity in the active segment before `SEGMENT_FULL`.
@@ -635,16 +633,39 @@ impl ReplayCursor {
                     ),
                 ));
             }
-            DurableStepState::Cancelled | DurableStepState::Skipped => {
-                let (cancel_cause, deadline_cause) = self
-                    .cancelled_step_causes
-                    .get(&step_seq)
-                    .copied()
-                    .unwrap_or((None, None));
+            DurableStepState::Cancelled => {
+                let Some((cancel_cause, deadline_cause)) =
+                    self.cancelled_step_causes.get(&step_seq).copied()
+                else {
+                    if step.kind.carries_cancel_cause() {
+                        return Err(ReplayMismatch::of(
+                            step_seq,
+                            QuarantineDetail::record_unreadable(
+                                UnreadableRecord::StepOutcome,
+                                &format!(
+                                    "cancelled step {step_seq} ({}) has no cancel cause",
+                                    step.kind.label()
+                                ),
+                            ),
+                        ));
+                    }
+                    return Ok(DurableStepOutcome::Cancelled {
+                        ended_at: step.ended_at,
+                        cancel_cause: None,
+                        deadline_cause: None,
+                    });
+                };
                 return Ok(DurableStepOutcome::Cancelled {
                     ended_at: step.ended_at,
                     cancel_cause,
                     deadline_cause,
+                });
+            }
+            DurableStepState::Skipped => {
+                return Ok(DurableStepOutcome::Cancelled {
+                    ended_at: step.ended_at,
+                    cancel_cause: None,
+                    deadline_cause: None,
                 });
             }
             DurableStepState::Released => {

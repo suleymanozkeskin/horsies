@@ -148,6 +148,7 @@ impl DurableInner {
             DurableBodyError::Suspend(_)
             | DurableBodyError::WakeUpTimeLimit { .. }
             | DurableBodyError::LostClaim
+            | DurableBodyError::RunNotActive { .. }
             | DurableBodyError::RunAbsent
             | DurableBodyError::CallDeferred { .. }
             | DurableBodyError::Quarantine(_)
@@ -187,43 +188,26 @@ pub(crate) fn subject_none(call: CallName) -> ReasonSubject {
 
 fn invalid_from_durable(call: CallName, invalid: &InvalidDurableCall) -> InvalidCall {
     let detail = invalid.to_string();
-    let (code, field) = match invalid {
-        InvalidDurableCall::WireValueRefused { code, field, .. } => (
-            crate::link::invalid_call_code_of_core(*code),
-            format!("{field:?}"),
-        ),
-        InvalidDurableCall::PublishedValueTooLarge { .. } => {
-            (InvalidCallCode::ValueTooLarge, "current".to_owned())
-        }
-        InvalidDurableCall::PublishedValueNotDeclared { .. } => (
-            InvalidCallCode::PublishedValueNotDeclared,
-            "value".to_owned(),
-        ),
-        InvalidDurableCall::RunLimitKeyMissingAtRun { .. } => {
-            (InvalidCallCode::InputRefused, "input".to_owned())
-        }
-        InvalidDurableCall::SignalRefused(refused) => {
-            let (code, field) = refused.invalid_call();
-            (
-                crate::link::invalid_call_code_of_core(code),
-                field.text(horsies_core::client::ClientFamily::Rust),
-            )
-        }
-        _ => (InvalidCallCode::InputRefused, "call".to_owned()),
-    };
+    let coded = invalid.coded_argument();
     InvalidCall {
-        code,
-        field,
+        code: crate::link::invalid_call_code_of_core(coded.code),
+        field: coded.field.text(horsies_core::client::ClientFamily::Rust),
         subject: subject_none(call),
         detail,
     }
 }
 
-/// A refused call of a method that the API gives no failure is a defect of the body.
+/// A refused call of a method that the API gives no failure is a defect of the body. The subject and the cause
+/// have the Python text: `ctx.PUBLISH` and `VALUE_TOO_LARGE (value): <detail>`.
 pub(crate) fn defect_on_invalid(call: CallName, invalid: InvalidCall) -> ! {
     crate::link::defect(
-        format!("{call:?}"),
-        format!("{}: {}", invalid.field, invalid.detail),
+        format!("ctx.{}", call.wire_text()),
+        format!(
+            "{} ({}): {}",
+            invalid.code.text(),
+            invalid.field,
+            invalid.detail
+        ),
     )
 }
 
@@ -296,10 +280,30 @@ fn end_wire_of_failed(
             ended_at: need_ended_at(subject, ended_at),
         };
     }
+    if error_code == "FAILED_OUTCOME_RETURNED" {
+        let Some(error_data) = error_data else {
+            crate::link::defect(
+                subject.to_owned(),
+                "a FAILED_OUTCOME_RETURNED end holds no cause envelope".to_owned(),
+            );
+        };
+        let cause = match crate::error_codec::returned_outcome_from_bytes(error_data) {
+            Ok(cause) => cause,
+            Err(cause) => crate::link::defect(
+                subject.to_owned(),
+                format!("the returned failed outcome has no valid cause envelope: {cause}"),
+            ),
+        };
+        return EndWire::FailedOutcomeReturned {
+            cause,
+            detail: error_message.unwrap_or_default(),
+            ended_at: need_ended_at(subject, ended_at),
+        };
+    }
     match crate::error_codec::failure_cause_from_str(error_code) {
         Some(cause) => EndWire::SystemFailure {
             cause,
-            detail: error_message.unwrap_or_default(),
+            detail: error_message,
             ended_at: need_ended_at(subject, ended_at),
         },
         None => crate::link::defect(
@@ -481,9 +485,6 @@ fn build_task_step_request<In: Value, T, E>(
         crate::wire::invalid_call(name, InvalidCallCode::InputRefused, "input", cause)
     })?;
     let spec = inner.specs.task(call.task_name());
-    let max_attempts = spec
-        .map(|spec| crate::link::narrowed::<u32, i16>("max_attempts", spec.max_attempts))
-        .unwrap_or(1);
     let limit_key_json = limit_key_json_of(
         name,
         spec.and_then(|spec| spec.run_limit.as_ref()),
@@ -494,7 +495,6 @@ fn build_task_step_request<In: Value, T, E>(
         plain_input,
         queue_override: None,
         priority_override: options.priority.map(i16::from),
-        max_attempts,
         limit_key_json,
         end_hooks: end_hooks_of(name, hooks)?,
         deadline: options
@@ -752,11 +752,17 @@ pub(crate) async fn record<V: Value>(
                         format!("the computed value does not encode: {cause}"),
                     ),
                 },
-                Err(payload) => RecordComputed::Raised {
-                    error_type: horsies_core::refusal::BoundedText::new("panic"),
-                    message: horsies_core::refusal::BoundedText::new(&panic_payload_text(
-                        payload.as_ref(),
-                    )),
+                Err(payload) => match crate::panics::defect_of_payload(payload.as_ref()) {
+                    Some(defect) => RecordComputed::Raised {
+                        error_type: horsies_core::refusal::BoundedText::new(&defect.error_type),
+                        message: horsies_core::refusal::BoundedText::new(&defect.message),
+                    },
+                    None => RecordComputed::Raised {
+                        error_type: horsies_core::refusal::BoundedText::new("panic"),
+                        message: horsies_core::refusal::BoundedText::new(&panic_payload_text(
+                            payload.as_ref(),
+                        )),
+                    },
                 },
             };
             inner
@@ -1064,14 +1070,33 @@ mod tests {
             actual: 9,
             limit: 4,
         };
-        let invalid = invalid_from_durable(CallName::Published, &refused);
+        let invalid = invalid_from_durable(CallName::Publish, &refused);
         assert_eq!(invalid.code, InvalidCallCode::ValueTooLarge);
-        assert_eq!(invalid.field, "current");
-        assert_eq!(invalid.subject.call, CallName::Published);
+        assert_eq!(invalid.field, "value");
+        assert_eq!(invalid.subject.call, CallName::Publish);
         assert!(
             invalid.detail.contains('9') && invalid.detail.contains('4'),
             "{}",
             invalid.detail
+        );
+    }
+
+    #[test]
+    fn a_defect_of_a_refused_body_call_names_the_call_and_its_code_as_python() {
+        let refused = InvalidDurableCall::PublishedValueTooLarge {
+            actual: 9,
+            limit: 4,
+        };
+        let invalid = invalid_from_durable(CallName::Publish, &refused);
+        let caught = std::panic::catch_unwind(|| defect_on_invalid(CallName::Publish, invalid));
+        let defect = caught
+            .expect_err("a defect")
+            .downcast::<crate::HorsiesDefect>()
+            .expect("a HorsiesDefect");
+        assert_eq!(defect.subject, "ctx.PUBLISH");
+        assert_eq!(
+            defect.cause,
+            "VALUE_TOO_LARGE (value): the published value of 9 bytes is above the limit of 4 bytes"
         );
     }
 
@@ -1117,9 +1142,27 @@ mod tests {
             Err(StepError::NotCompleted(NotCompleted {
                 reason: StepEndReason::SystemFailure(found),
             })) => {
-                assert_eq!(found.detail, "boom");
+                assert_eq!(found.detail.as_deref(), Some("boom"));
                 assert_eq!(found.ended_at, at());
             }
+            other => panic!("another end: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_system_failure_with_no_message_keeps_no_detail() {
+        register_error::<Declined>();
+        let outcome = DurableStepOutcome::Failed {
+            error_code: "TASK_TIMEOUT".to_owned(),
+            error_message: None,
+            error_data: None,
+            ended_at: Some(at()),
+            deadline_cause: None,
+        };
+        match decode_step_end::<u32, Declined, StepEndReason>(outcome) {
+            Err(StepError::NotCompleted(NotCompleted {
+                reason: StepEndReason::SystemFailure(found),
+            })) => assert_eq!(found.detail, None),
             other => panic!("another end: {other:?}"),
         }
     }

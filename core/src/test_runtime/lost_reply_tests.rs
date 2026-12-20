@@ -335,7 +335,7 @@ impl Fx {
         };
         let request = SignalSendRequest {
             target: receiver,
-            expected_workflow_name: SLEEP_FLOW.to_owned(),
+            expected_workflow_name: Some(SLEEP_FLOW.to_owned()),
             signal_name: super::tests::APPROVAL.to_owned(),
             payload: b"1".to_vec(),
             match_key: SignalMatchKey::NoKey,

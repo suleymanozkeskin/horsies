@@ -17,11 +17,12 @@
     clippy::unused_result_ok
 )]
 
+use crate::broker::outbox::call_names::OutboxRow;
 use crate::broker::outbox::{
     encode_held_values, encode_signal_or_start_payload, hold_starts_in_caller, run_entries_of,
     write_outbox_row_in_caller, AppOutbox, DeferredCallRecord, DeferredCallStorage, DeferredVerb,
-    HeldPayloadTooLarge, HeldSignalCallError, HeldWrite, HeldWriteError, PayloadBound,
-    RunDefinition,
+    HeldCallOrigin, HeldPayloadTooLarge, HeldSignalCallError, HeldWrite, HeldWriteError,
+    PayloadBound, RunDefinition,
 };
 use crate::client::Connected;
 use crate::core::config::app_databases::AppDatabaseName;
@@ -47,8 +48,13 @@ enum Storage {
     /// Held in `horsies_caller_commands`; `app_database` names the app in the
     /// deferred call that `call_answer` reads.
     Horsies { app_database: AppDatabaseName },
-    /// Outboxed on the separate app database.
+    /// Outboxed on the separate app database from a prepared call.
     Outbox(AppOutbox),
+    /// The outbox row written at the call with names and encoded values.
+    OutboxRow {
+        row: OutboxRow,
+        new_run_id: uuid::Uuid,
+    },
 }
 
 /// Why the held write of a signal-or-start did not complete.
@@ -94,12 +100,27 @@ impl SignalOrStartHeldError {
 /// One signal-or-start in the caller's transaction.
 #[derive(Debug, Clone)]
 pub struct SignalOrStartWorkflowInCaller {
-    prepared: PreparedSignalOrStart,
+    prepared: Option<PreparedSignalOrStart>,
     definition: RunDefinition,
     storage: Storage,
+    origin: HeldCallOrigin,
 }
 
 impl SignalOrStartWorkflowInCaller {
+    /// This signal-or-start with its held-call origin (a database step). Pure.
+    pub(crate) fn with_origin(mut self, origin: HeldCallOrigin) -> Self {
+        self.origin = origin;
+        match self.prepared.as_mut() {
+            Some(prepared) => prepared.signal.sender = origin.signal_sender(),
+            None => assert!(
+                matches!(origin, HeldCallOrigin::Caller),
+                "a signal-or-start of an outbox row is a call of the caller's own transaction, \
+                 never of a database step"
+            ),
+        }
+        self
+    }
+
     pub(crate) async fn apply_with_codec<T: CallerTransaction>(
         self,
         codec: &dyn crate::core::value_codec::ValueCodec,
@@ -109,28 +130,63 @@ impl SignalOrStartWorkflowInCaller {
         let mut run = CallerRun::new(caller);
         match &self.storage {
             Storage::Horsies { app_database } => {
+                let prepared = self
+                    .prepared
+                    .as_ref()
+                    .expect("a horsies signal-or-start carries its prepared call");
                 hold_signal_or_start_on_horsies(
                     &mut run,
                     Some(codec),
-                    &self.prepared,
+                    prepared,
                     &self.definition,
                     app_database.clone(),
                 )
                 .await
+                .map(HeldCallAnswer::with_owed_notices)
+                .map_err(|error| error.into_failure(&site))
             }
             Storage::Outbox(outbox) => {
+                let prepared = self
+                    .prepared
+                    .as_ref()
+                    .expect("a prepared outbox signal-or-start carries its prepared call");
                 hold_signal_or_start_in_outbox(
                     &mut run,
                     Some(codec),
-                    &self.prepared,
+                    prepared,
                     &self.definition,
                     outbox,
                 )
                 .await
+                .map(HeldCallAnswer::with_owed_notices)
+                .map_err(|error| error.into_failure(&site))
             }
+            Storage::OutboxRow { row, .. } => row
+                .clone()
+                .write(&mut run)
+                .await
+                .map(|call| {
+                    CallerCommit::new(
+                        HeldCallAnswer::AppOutbox { call },
+                        crate::core::history::rerun::caller::OwedAtCommit::Nothing,
+                    )
+                })
+                .map_err(|error| held_failure(error, &site)),
         }
-        .map(HeldCallAnswer::with_owed_notices)
-        .map_err(|error| error.into_failure(&site))
+    }
+
+    /// The outbox call `row` with its new run id, written at the call. Pure.
+    pub(crate) fn outbox(
+        row: OutboxRow,
+        definition: RunDefinition,
+        new_run_id: uuid::Uuid,
+    ) -> Self {
+        Self {
+            prepared: None,
+            definition,
+            storage: Storage::OutboxRow { row, new_run_id },
+            origin: HeldCallOrigin::Caller,
+        }
     }
     /// The call of `request`, held on the horsies database of the caller's
     /// connection. Pure.
@@ -142,9 +198,10 @@ impl SignalOrStartWorkflowInCaller {
         app_database: AppDatabaseName,
     ) -> Result<Self, Refusal> {
         Ok(Self {
-            prepared: SignalOrStartWorkflow::prepared_of(request)?,
+            prepared: Some(SignalOrStartWorkflow::prepared_of(request)?),
             definition,
             storage: Storage::Horsies { app_database },
+            origin: HeldCallOrigin::Caller,
         })
     }
 
@@ -158,9 +215,10 @@ impl SignalOrStartWorkflowInCaller {
         outbox: AppOutbox,
     ) -> Result<Self, Refusal> {
         Ok(Self {
-            prepared: SignalOrStartWorkflow::prepared_of(request)?,
+            prepared: Some(SignalOrStartWorkflow::prepared_of(request)?),
             definition,
             storage: Storage::Outbox(outbox),
+            origin: HeldCallOrigin::Caller,
         })
     }
 }
@@ -184,7 +242,7 @@ pub(crate) async fn hold_signal_or_start_on_horsies<T: CallerTransaction>(
     let (_, limit_bytes) = read_clock_and_limit(run).await?;
     let bound = PayloadBound::Registered { limit_bytes };
     let values = encode_held_values(codec, &prepared.signal, command_id, bound)?;
-    let payload = encode_signal_or_start_payload(start, &values)?;
+    let payload = encode_signal_or_start_payload(start, &values, prepared.signal.held_origin())?;
     let held = HeldWrite {
         command_id,
         verb: DeferredVerb::SignalOrStart,
@@ -199,6 +257,7 @@ pub(crate) async fn hold_signal_or_start_on_horsies<T: CallerTransaction>(
             storage: DeferredCallStorage::SameDbHeld,
             verb: DeferredVerb::SignalOrStart,
             command_id,
+            caller_transaction: Some(caller_transaction),
             run_entries: run_entries_of(items),
             definition: definition.clone(),
         },
@@ -227,7 +286,7 @@ pub(crate) async fn hold_signal_or_start_in_outbox<T: CallerTransaction>(
         command_id,
         PayloadBound::StoredMaximum,
     )?;
-    let payload = encode_signal_or_start_payload(start, &values)?;
+    let payload = encode_signal_or_start_payload(start, &values, prepared.signal.held_origin())?;
     let held = HeldWrite {
         command_id,
         verb: DeferredVerb::SignalOrStart,
@@ -262,9 +321,19 @@ impl CallerOperation for SignalOrStartWorkflowInCaller {
     type Answer = HeldCallAnswer;
 
     fn target(&self) -> SubjectTarget {
-        SubjectTarget::Run(RunId::Workflow(WorkflowRunId::new(
-            self.prepared.new_run_id(),
-        )))
+        let run_id = match &self.storage {
+            Storage::OutboxRow { new_run_id, .. } => *new_run_id,
+            Storage::Horsies { .. } | Storage::Outbox(_) => self
+                .prepared
+                .as_ref()
+                .expect("a prepared signal-or-start carries its new run")
+                .new_run_id(),
+        };
+        SubjectTarget::Run(RunId::Workflow(WorkflowRunId::new(run_id)))
+    }
+
+    fn is_outbox_call(&self) -> bool {
+        matches!(self.storage, Storage::OutboxRow { .. } | Storage::Outbox(_))
     }
 
     fn apply<'a, T: CallerTransaction>(

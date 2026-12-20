@@ -111,11 +111,11 @@ SELECT alt_case('pause-alt: a fire_slot (kind 16) stays', 'ACCEPT',
     $q$INSERT INTO horsies_operator_commands VALUES (uuidv7(), NULL, NULL, now(), 1, NULL, 16, 3, '\x01'::bytea, 'by hand')$q$);
 -- end join, the released form (3)
 SELECT alt_case('join-alt: step kind 17 (a join node) is refused', 'REFUSE horsies_workflow_run_steps_kind_known',
-    $q$INSERT INTO horsies_workflow_run_steps (workflow_run_id, step_seq, retention_class_id, kind, state, remaining_dependencies, succeeded_dependencies, failed_dependencies)
-       VALUES (uuidv7(), 1, 3, 17, 1, 0, 0, 0)$q$);
+    $q$INSERT INTO horsies_workflow_run_steps (workflow_run_id, step_seq, retention_class_id, kind, state, remaining_dependencies, succeeded_dependencies, failed_dependencies, span_id, wake_up_span_id)
+       VALUES (uuidv7(), 1, 3, 17, 1, 0, 0, 0, horsies_mint_span_id(), horsies_mint_span_id())$q$);
 SELECT alt_case('join-alt: a pending graph task step stays', 'ACCEPT',
-    $q$INSERT INTO horsies_workflow_run_steps (workflow_run_id, step_seq, retention_class_id, kind, state, remaining_dependencies, succeeded_dependencies, failed_dependencies)
-       VALUES (uuidv7(), 1, 3, 1, 1, 0, 0, 0)$q$);
+    $q$INSERT INTO horsies_workflow_run_steps (workflow_run_id, step_seq, retention_class_id, kind, state, remaining_dependencies, succeeded_dependencies, failed_dependencies, span_id, wake_up_span_id)
+       VALUES (uuidv7(), 1, 3, 1, 1, 0, 0, 0, horsies_mint_span_id(), horsies_mint_span_id())$q$);
 SELECT alt_case('join-alt: the join node CHECK is gone', 'ACCEPT',
     $q$DO $d$ BEGIN
         IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'horsies_workflow_run_steps_join_node_shape'
@@ -268,7 +268,7 @@ ALTER TABLE horsies_workflow_run_steps DROP CONSTRAINT horsies_workflow_run_step
 SELECT alt_case('no reply table', 'REFUSE undefined:horsies_workflow_run_signal_replies',
     $q$INSERT INTO horsies_workflow_run_signal_replies (workflow_run_id) VALUES (uuidv7())$q$);
 SELECT alt_case('no reply step (kind 10; 23)', 'REFUSE horsies_workflow_run_steps_kind_known',
-    $q$INSERT INTO horsies_workflow_run_steps (workflow_run_id, step_seq, retention_class_id, kind, state, segment, started_at, ended_at, ended_rank) VALUES (uuidv7(), 1, 3, 10, 4, 1, now(), now(), 1)$q$);
+    $q$INSERT INTO horsies_workflow_run_steps (workflow_run_id, step_seq, retention_class_id, kind, state, segment, started_at, ended_at, ended_rank, span_id, wake_up_span_id) VALUES (uuidv7(), 1, 3, 10, 4, 1, now(), now(), 1, horsies_mint_span_id(), horsies_mint_span_id())$q$);
 ROLLBACK;
 
 -- ---- the claim gate with the snapshot rule; alternative A: an exact gate (every claim locks the queue's gate
@@ -345,8 +345,8 @@ CREATE TABLE horsies_task_runs_c1 PARTITION OF horsies_task_runs FOR VALUES IN (
 -- and an end window as SQL literals. The paused_at of the alternative above stays NULL (state 1).
 CREATE FUNCTION alt56_run(p_form int, p_limited boolean, p_deadline text DEFAULT 'NULL', p_window text DEFAULT 'NULL')
 RETURNS text LANGUAGE sql AS $$
-SELECT format($f$INSERT INTO horsies_workflow_runs (id, root_workflow_run_id, request_digest, started_at, due_at, deadline, end_window_ends_at, workflow_version_id, open_steps, failed_steps, next_ended_rank, segment, segment_first_seq, state, form, depth, wake_up_state, wake_up_crash_count, wake_up_suspect_count, wake_up_placement, build_stage, origin, retention_class_id, input, run_limit_id, limit_key_digest, state_change_seq)
-    SELECT u, u, u, now(), now(), %s, %s, 2, 0, 0, 1, %s, %s, 1, %s, 0, 1, 0, 0, 1, %s, 1, 3, '\x00', %s, %s, 1
+SELECT format($f$INSERT INTO horsies_workflow_runs (id, root_workflow_run_id, request_digest, started_at, due_at, deadline, end_window_ends_at, workflow_version_id, open_steps, failed_steps, next_ended_rank, segment, segment_first_seq, state, form, depth, wake_up_state, wake_up_crash_count, wake_up_suspect_count, wake_up_placement, build_stage, origin, retention_class_id, input, run_trace_id, run_span_id, run_limit_id, limit_key_digest, state_change_seq)
+    SELECT u, u, u, now(), now(), %s, %s, 2, 0, 0, 1, %s, %s, 1, %s, 0, 1, 0, 0, 1, %s, 1, 3, '\x00', horsies_mint_trace_id(), horsies_mint_span_id(), %s, %s, 1
     FROM (SELECT uuidv7() AS u) s$f$,
     p_deadline, p_window, CASE WHEN p_form = 2 THEN '1' ELSE 'NULL' END, CASE WHEN p_form = 2 THEN '0' ELSE 'NULL' END,
     p_form, CASE WHEN p_form = 1 THEN '2' ELSE 'NULL' END, CASE WHEN p_limited THEN '1' ELSE 'NULL' END,
@@ -355,7 +355,7 @@ $$;
 -- A durable wait step (kind 13 or 14, started) with extra columns.
 CREATE FUNCTION alt56_wait(p_cols text, p_vals text) RETURNS text LANGUAGE sql AS $$
 SELECT format($f$INSERT INTO horsies_workflow_run_steps (workflow_run_id, step_seq, retention_class_id, kind, state, segment,
-    started_at, %s) VALUES (uuidv7(), 1, 3, 13, 3, 1, now(), %s)$f$, p_cols, p_vals)
+    started_at, %s, span_id, wake_up_span_id) VALUES (uuidv7(), 1, 3, 13, 3, 1, now(), %s, horsies_mint_span_id(), horsies_mint_span_id())$f$, p_cols, p_vals)
 $$;
 -- A plain task run with extra columns.
 CREATE FUNCTION alt56_task_run(p_cols text, p_vals text) RETURNS text LANGUAGE sql AS $$
@@ -426,7 +426,7 @@ SELECT alt_case('no issuing run on a command row', 'REFUSE undefined:issued_by_r
     $q$INSERT INTO horsies_operator_commands (issued_by_run_id) VALUES (uuidv7())$q$);
 SELECT alt_case('no recorded command step (kind 7; 24)', 'REFUSE horsies_workflow_run_steps_kind_known',
     $q$INSERT INTO horsies_workflow_run_steps (workflow_run_id, step_seq, retention_class_id, kind, state, segment,
-       started_at, ended_at, ended_rank, target_workflow_run_id) VALUES (uuidv7(), 1, 3, 7, 4, 1, now(), now(), 1, uuidv7())$q$);
+       started_at, ended_at, ended_rank, target_workflow_run_id, span_id, wake_up_span_id) VALUES (uuidv7(), 1, 3, 7, 4, 1, now(), now(), 1, uuidv7(), horsies_mint_span_id(), horsies_mint_span_id())$q$);
 SELECT alt_case('no task run end cancelled by a run (ended_by 7)', 'REFUSE horsies_task_run_ends_ended_by_known',
     $q$INSERT INTO horsies_task_run_ends (task_run_id, xact_id, ended_at, error_code_id, task_name_id, outcome, ended_by,
        retention_class_id, origin) VALUES (uuidv7(), 1, now(), 1, 1, 3, 7, 1, 1)$q$);

@@ -1,10 +1,9 @@
-// Scenario MIX-01: claims intake across the two seat kinds the TypeScript scenario port supports.
+// Scenario MIX-01: claims intake across the three seat kinds.
 //
-// Python runs `score_claim` on a shared thread seat, in its own shared thread child group. The TypeScript scenario port
-// runs no thread seat and only one shared async child group. `score_claim` runs on an isolated seat here, so it stays out
-// of the shared async child that `record` and `blocker` occupy: the blocked-loop event kills that child and must
-// spare the step of the other seat kind. The run tree still uses both seat kinds (isolated tasks and shared async
-// wake-ups, record and blocker).
+// The durable function `intake` runs its wake-ups on shared async seats. It starts two queued steps and waits for both:
+// `scan_documents` runs alone in an isolated child process, `score_claim` runs on a shared thread seat and does not look
+// at stop requests. When both end, the record step (a shared async task) writes the claim. `blocker` is a shared async
+// task whose first attempt blocks the shared event loop (the blocked-loop event).
 
 import {
   Definitions,
@@ -29,6 +28,7 @@ import {
   RETRY_DELAY,
   WORKFLOW_DEADLINE,
   factsOf,
+  type Mode,
   type WorkerProfileOptions,
 } from "./common.ts";
 
@@ -134,7 +134,7 @@ export function program(): Program {
     name: "mix01_score_claim",
     input: h.object({ claimId: h.string() }),
     output: ScoredSchema,
-    execution: "ISOLATED",
+    execution: "SHARED_THREAD",
     timeout: GATED_BODY_TIMEOUT,
     retry: scoreRetry,
     retention: RETENTION,
@@ -295,10 +295,14 @@ export function program(): Program {
   return cached;
 }
 
-export function workerProfile(_mode: "isolated" | "shared_async"): WorkerProfileOptions {
-  return { isolated: ISOLATED_PROCESSES, sharedSeats: SEATS_PER_SHARED_PROCESS };
+export function workerProfile(_mode: Mode): WorkerProfileOptions {
+  return {
+    isolated: ISOLATED_PROCESSES,
+    sharedSeats: SEATS_PER_SHARED_PROCESS,
+    sharedThread: SEATS_PER_SHARED_PROCESS,
+  };
 }
 
-export function workerName(_mode: "isolated" | "shared_async"): string {
+export function workerName(_mode: Mode): string {
   return "mix01";
 }

@@ -193,7 +193,7 @@ describe("lost reply and repeat", () => {
     });
   });
 
-  test("a reply of a keyed send lost once is repaired inside the call: the same call again gives the run, alreadySent", async () => {
+  test("a reply of a keyed send lost once is repaired inside the call: the same call again gives the run, alreadySent false", async () => {
     await withApp("lostkey", async (app, rt) => {
       const key = Once("writes-lost-key", { keep: Duration.days(1) });
 
@@ -204,7 +204,7 @@ describe("lost reply and repeat", () => {
       assert.equal(sent.kind, "SENT");
 
       if (sent.kind === "SENT") {
-        assert.equal(sent.alreadySent, true);
+        assert.equal(sent.alreadySent, false);
       }
     });
   });

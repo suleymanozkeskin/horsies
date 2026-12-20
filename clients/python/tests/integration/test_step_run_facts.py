@@ -6,7 +6,7 @@ The pure part decodes step rows of the core's wire form. The database part reads
 from __future__ import annotations
 
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -29,7 +29,9 @@ def _row(
     child_workflow_run_id: uuid.UUID | None = None,
     target_workflow_run_id: uuid.UUID | None = None,
     end: str | None = None,
+    ended_at: datetime | None = None,
 ) -> wo.ReadStepsAnsItemsItem:
+    ended = state in ('SUCCEEDED', 'FAILED', 'CANCELLED')
     return wo.ReadStepsAnsItemsItem(
         workflow_run_id=uuid.uuid4(),
         step_seq=3,
@@ -38,6 +40,7 @@ def _row(
         task_run_id=task_run_id,
         child_workflow_run_id=child_workflow_run_id,
         target_workflow_run_id=target_workflow_run_id,
+        ended_at=ended_at if ended_at is not None else (_NOW if ended else None),
         recorded_at=_NOW,
         end=end,  # pyright: ignore[reportArgumentType]  # SAFETY: every caller passes None or a member of the wire end set
     )
@@ -90,6 +93,20 @@ def test_an_ended_task_step_has_its_run() -> None:
     assert isinstance(facts, horsies.StepEnded)
     assert isinstance(facts.run, horsies.StepHasRun)
     assert str(facts) == 'ENDED FAILED FAILED'
+
+
+def test_an_ended_step_fact_carries_its_end_time_apart_from_recorded_at() -> None:
+    end_time = _NOW + timedelta(seconds=7)
+    facts = _step_facts_from_wire(_row('TASK', 'SUCCEEDED', task_run_id=_RUN_UUID, end='COMPLETED', ended_at=end_time))
+    assert isinstance(facts, horsies.StepEnded)
+    assert facts.recorded_at == _NOW
+    assert facts.ended_at == end_time
+
+
+def test_an_ended_step_without_an_end_time_is_a_defect_that_names_the_step() -> None:
+    row = replace(_row('TASK', 'SUCCEEDED', task_run_id=_RUN_UUID, end='COMPLETED'), ended_at=None)
+    with pytest.raises(horsies.HorsiesDefect, match='step 3 in state SUCCEEDED has no end time'):
+        _step_facts_from_wire(row)
 
 
 @pytest.mark.parametrize('kind', ['TASK', 'INLINE_TASK', 'DATABASE_STEP', 'CHILD'])
@@ -323,6 +340,38 @@ async def test_open_sleep_ended_sleep_and_ended_task_steps(db_url: str) -> None:
         assert isinstance(ended_task.run, horsies.StepHasRun)
         assert isinstance(ended_task.run.run, horsies.TaskRunId)
         assert str(ended_task) == 'ENDED SUCCEEDED COMPLETED'
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_a_paused_run_starts_no_new_task_step_after_its_sleep_and_resumes_at_that_call(db_url: str) -> None:
+    created = await horsies.TestRuntime.create(_DEFS, url=db_url)
+    assert isinstance(created, horsies.Ok), created
+    async with created.value as rt:
+        started = await rt.app.start(_sr_parent, _SrIn(mode='SLEEP_THEN_TASK'))
+        assert isinstance(started, horsies.Started), started
+        assert isinstance(await rt.run_until_idle(max_steps=400), horsies.Ok)
+        paused = await rt.app.pause(started.run, reason='hold the task step')
+        assert isinstance(paused, horsies.Applied), paused
+        assert isinstance(await rt.clock.advance(timedelta(minutes=6)), horsies.Ok)
+        assert isinstance(await rt.run_until_idle(max_steps=400), horsies.Ok)
+        while_paused = await _steps_of(rt, started.run)
+        assert [step.kind for step in while_paused] == [horsies.StepKind.SLEEP], while_paused
+        state = await rt.app.state(started.run)
+        assert isinstance(state, horsies.Found) and isinstance(state.value.state, horsies.WorkflowRunPaused), state
+        listed = await rt.app.ops.list_runs(horsies.RunFilter.workflow_runs(workflow=_sr_parent), page_size=20)
+        assert isinstance(listed, horsies.Found), listed
+        summaries = [row for row in listed.value.items if isinstance(row, horsies.WorkflowRunSummary)]
+        assert len(summaries) == 1 and summaries[0].run == started.run.id, summaries
+        assert summaries[0].state == horsies.WorkflowRunPaused(pause_reason=horsies.PauseReason.OPERATOR), summaries
+        resumed = await rt.app.resume(started.run, reason='go on')
+        assert isinstance(resumed, horsies.Applied), resumed
+        assert isinstance(await rt.run_until_idle(max_steps=400), horsies.Ok)
+        after_resume = await _steps_of(rt, started.run)
+        task_step = _step_of_kind(after_resume, horsies.StepKind.TASK)
+        assert isinstance(task_step, horsies.StepEnded)
+        end = await rt.app.wait(started.run, max_wait=timedelta(seconds=5))
+        assert end == horsies.Completed(8), end
 
 
 @pytest.mark.integration

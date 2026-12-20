@@ -1184,8 +1184,8 @@ async fn code_schedules_refuse_data_owner_and_delete_dropped_definitions_keeping
             "INSERT INTO horsies.horsies_schedule_state ( \
                  schedule_name_id, next_fire_at, last_fire_at, resumed_at, paused_at, \
                  last_fire_subject_id, pause_command_id, fire_count, skipped_since_fire, \
-                 firing_state, config_hash, updated_at \
-             ) VALUES ($1, $2, NULL, NULL, NULL, NULL, NULL, 0, 0, 1, $3, horsies.horsies_now())",
+                 firing_state, config_hash, updated_at, fire_deferred \
+             ) VALUES ($1, $2, NULL, NULL, NULL, NULL, NULL, 0, 0, 1, $3, horsies.horsies_now(), false)",
             &[&data_sched_id, &fire_at, &data_hash],
         )
         .await
@@ -2356,12 +2356,12 @@ async fn retired_b_v1(client: &mut tokio_postgres::Client) -> i16 {
 
 /// A start of a run of `wf.cyc_b` v1 by its explicit version.
 fn start_of_b_v1(class: i16) -> crate::workflow_engine::start::PreparedWorkflowStart {
-    use crate::core::history::enqueue::DeclaredRunLimit;
+    use crate::core::history::enqueue::DeclaredRunLimitBinding;
     use crate::workflow_engine::start::{
         prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartItem,
     };
     let mut item = WorkflowStartItem::new("wf.cyc_b", Some(1), class, b"{}".to_vec());
-    item.declared_run_limit = Some(DeclaredRunLimit::whole(CYCLE_LIMIT_OF_B));
+    item.declared_run_limit = Some(DeclaredRunLimitBinding::whole(CYCLE_LIMIT_OF_B));
     prepare_workflow_start(&item, &PrepareWorkflowStartConfig::default()).expect("a start")
 }
 

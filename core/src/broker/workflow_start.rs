@@ -46,7 +46,7 @@ mod tests {
     use crate::catalog::{GraphBuildStage, RunEndKind, WorkflowEventKind, WorkflowRunState};
     use crate::core::defaults::DEFAULT_MAX_STEPS_PER_SEGMENT;
     use crate::core::history::commands::CoverageOptions;
-    use crate::core::history::enqueue::DeclaredRunLimit;
+    use crate::core::history::enqueue::DeclaredRunLimitBinding;
     use crate::core::history::reads::DecodedValue;
     use crate::core::task::SendOnce;
     use crate::core::value_codec::{CodecContext, ValueCodec};
@@ -511,7 +511,7 @@ mod tests {
             fx.period_class_id,
             b"{\"hold\":1}".to_vec(),
         );
-        refuse_holder.declared_run_limit = Some(DeclaredRunLimit::whole("wf.refuse_limit"));
+        refuse_holder.declared_run_limit = Some(DeclaredRunLimitBinding::whole("wf.refuse_limit"));
 
         let durable_item = WorkflowStartItem::new(
             "wf.durable",
@@ -615,7 +615,7 @@ mod tests {
             fx.period_class_id,
             b"{\"hold\":2}".to_vec(),
         );
-        full_item.declared_run_limit = Some(DeclaredRunLimit::whole("wf.refuse_limit"));
+        full_item.declared_run_limit = Some(DeclaredRunLimitBinding::whole("wf.refuse_limit"));
         let full_batch = prepare_workflow_start_batch(
             &WorkflowStartBatch::new(vec![innocent2, full_item]),
             &cfg,
@@ -953,7 +953,7 @@ mod tests {
                 fx.period_class_id,
                 format!(r#"{{"i":{i}}}"#).into_bytes(),
             );
-            item.declared_run_limit = Some(DeclaredRunLimit::whole("wf.wait_limit"));
+            item.declared_run_limit = Some(DeclaredRunLimitBinding::whole("wf.wait_limit"));
             if i == 2 {
                 item.deadline = WorkflowStartDeadline::AfterDue(Duration::from_secs(600));
             }
@@ -1041,7 +1041,7 @@ mod tests {
             fx.period_class_id,
             b"{\"r\":1}".to_vec(),
         );
-        r1.declared_run_limit = Some(DeclaredRunLimit::whole("wf.refuse_limit"));
+        r1.declared_run_limit = Some(DeclaredRunLimitBinding::whole("wf.refuse_limit"));
         let r1_prep = prepare_workflow_start(&r1, &cfg).unwrap();
         let _ = start_workflow(
             &fx.pool,
@@ -1247,7 +1247,7 @@ mod tests {
             .client()
             .execute(
                 "UPDATE horsies.horsies_workflow_runs \
-                 SET wake_up_state = 2, wake_up_generation = 10, wake_up_began_at = horsies.horsies_now(), wake_up_worker_id = $2 \
+                 SET wake_up_state = 2, wake_up_span_id = horsies.horsies_mint_span_id(), wake_up_generation = 10, wake_up_began_at = horsies.horsies_now(), wake_up_worker_id = $2 \
                  WHERE id = $1 AND retention_class_id = $3",
                 &[&wf_id, &fx.worker_id, &fx.period_class_id],
             )
@@ -1305,7 +1305,7 @@ mod tests {
             .client()
             .execute(
                 "UPDATE horsies.horsies_workflow_runs \
-                 SET wake_up_state = 2, wake_up_generation = 11, wake_up_began_at = horsies.horsies_now(), wake_up_worker_id = $2 \
+                 SET wake_up_state = 2, wake_up_span_id = horsies.horsies_mint_span_id(), wake_up_generation = 11, wake_up_began_at = horsies.horsies_now(), wake_up_worker_id = $2 \
                  WHERE id = $1 AND retention_class_id = $3",
                 &[&wf_id, &fx.worker_id, &fx.period_class_id],
             )
@@ -1650,7 +1650,8 @@ mod tests {
             .unwrap();
         let mut start_item =
             WorkflowStartItem::new("wf.tree_parent", Some(1), class_id, b"{}".to_vec());
-        start_item.declared_run_limit = Some(DeclaredRunLimit::creating_run("lim.tree", None));
+        start_item.declared_run_limit =
+            Some(DeclaredRunLimitBinding::creating_run("lim.tree", None));
         let prep =
             prepare_workflow_start(&start_item, &PrepareWorkflowStartConfig::default()).unwrap();
         let started = start_workflow(
@@ -1707,5 +1708,135 @@ mod tests {
 
         pool.close();
         db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn a_repaired_keyed_start_answers_the_first_limit_disposition_after_the_queue_changes() {
+        let fx = setup_workflow_fixture().await;
+        let cfg = PrepareWorkflowStartConfig::default();
+        for i in 0..2 {
+            let mut holder = WorkflowStartItem::new(
+                "wf.wait_limited",
+                Some(1),
+                fx.period_class_id,
+                format!(r#"{{"holder":{i}}}"#).into_bytes(),
+            );
+            holder.declared_run_limit = Some(DeclaredRunLimitBinding::whole("wf.wait_limit"));
+            let prep = prepare_workflow_start(&holder, &cfg).unwrap();
+            start_workflow(
+                &fx.pool,
+                StatementLog::Off,
+                NoticeDrain::LeaveInOutbox,
+                &prep,
+                StartMode::Fresh,
+            )
+            .await
+            .expect("a holder starts");
+        }
+
+        let mut waiting = WorkflowStartItem::new(
+            "wf.wait_limited",
+            Some(1),
+            fx.period_class_id,
+            b"{\"wait\":1}".to_vec(),
+        );
+        waiting.declared_run_limit = Some(DeclaredRunLimitBinding::whole("wf.wait_limit"));
+        waiting.once = Some(SendOnce::new("wf-wait-first-answer", 60).expect("a key"));
+        let waiting = prepare_workflow_start(&waiting, &cfg).unwrap();
+        let waiting_id = waiting.workflow_run_id;
+        let first = start_workflow(
+            &fx.pool,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &waiting,
+            StartMode::Fresh,
+        )
+        .await
+        .expect("the waiting start answers");
+        assert!(
+            matches!(
+                first.item,
+                StartWorkflowItemOutcome::Started {
+                    limit: StartLimitDisposition::WaitingForPlace { .. },
+                    ..
+                }
+            ),
+            "the first answer is WaitingForPlace: {:?}",
+            first.item
+        );
+        fx.db
+            .client()
+            .execute(
+                "UPDATE horsies.horsies_wake_up_queue \
+                 SET state = 1, parked_at = NULL, limit_wait_seq = NULL, deadline = NULL \
+                 WHERE workflow_run_id = $1",
+                &[&waiting_id],
+            )
+            .await
+            .unwrap();
+        let repaired = start_workflow(
+            &fx.pool,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &waiting,
+            StartMode::Fresh,
+        )
+        .await
+        .expect("the repaired start answers");
+        assert_eq!(repaired.item, first.item);
+
+        let mut delayed = WorkflowStartItem::new(
+            "wf.wait_limited",
+            Some(1),
+            fx.period_class_id,
+            b"{\"delayed\":1}".to_vec(),
+        );
+        delayed.due = WorkflowStartDue::AfterDelay(Duration::from_secs(60));
+        delayed.declared_run_limit = Some(DeclaredRunLimitBinding::whole("wf.wait_limit"));
+        delayed.once = Some(SendOnce::new("wf-delayed-first-answer", 60).expect("a key"));
+        let delayed = prepare_workflow_start(&delayed, &cfg).unwrap();
+        let delayed_id = delayed.workflow_run_id;
+        let first_delayed = start_workflow(
+            &fx.pool,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &delayed,
+            StartMode::Fresh,
+        )
+        .await
+        .expect("the delayed start answers");
+        assert!(
+            matches!(
+                first_delayed.item,
+                StartWorkflowItemOutcome::Started {
+                    limit: StartLimitDisposition::ArrivesWhenDue { .. },
+                    ..
+                }
+            ),
+            "the first delayed answer is ArrivesWhenDue: {:?}",
+            first_delayed.item
+        );
+        fx.db
+            .client()
+            .execute(
+                "UPDATE horsies.horsies_wake_up_queue \
+                 SET state = 1, parked_at = NULL, arrives_at = NULL WHERE workflow_run_id = $1",
+                &[&delayed_id],
+            )
+            .await
+            .unwrap();
+        let repaired_delayed = start_workflow(
+            &fx.pool,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &delayed,
+            StartMode::Fresh,
+        )
+        .await
+        .expect("the repaired delayed start answers");
+        assert_eq!(repaired_delayed.item, first_delayed.item);
+
+        fx.pool.close();
+        fx.db.drop().await;
     }
 }

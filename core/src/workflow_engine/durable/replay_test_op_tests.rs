@@ -61,7 +61,6 @@ fn code_with(body: Option<Arc<dyn DurableBody>>) -> Arc<AppCode> {
                     name: RegisteredName::new(PARENT.to_owned()).expect("a name"),
                     version: WorkflowVersionNumber::new(1).expect("a version"),
                 },
-                TEST_DURABLE_SEGMENT_STEPS,
                 body,
             )
             .expect("the body registers");
@@ -100,6 +99,28 @@ async fn live_run(fx: &DurableFixture) -> Uuid {
     run
 }
 
+fn definitions() -> Arc<crate::worker::from_manifest::AppDefinitions> {
+    let mut definitions = crate::client::client_core::tests::empty_definitions();
+    definitions.workflow_versions = vec![crate::broker::registries::WorkflowVersionDeclaration {
+        workflow_name: PARENT.to_owned(),
+        version: 1,
+        wake_up_queue: "default".to_owned(),
+        wake_up_priority: 50,
+        execution_mode: crate::broker::registries::ExecutionMode::Isolated,
+        run_limit: None,
+        run_deadline: crate::broker::registries::WorkflowRunDeadline::NoDeadline,
+        body: crate::broker::registries::WorkflowVersionBody::DurableFunction {
+            segment_limit: TEST_DURABLE_SEGMENT_STEPS,
+            observed_definitions: Vec::new(),
+            sent_definitions: Vec::new(),
+        },
+        run_hooks: Vec::new(),
+        step_definitions: Vec::new(),
+        signals: Vec::new(),
+    }];
+    Arc::new(definitions)
+}
+
 async fn replay(
     fx: &DurableFixture,
     code: Arc<AppCode>,
@@ -108,7 +129,7 @@ async fn replay(
     let connected = Connected::for_test_url(fx.db.url(), 8).await;
     dispatch(
         &connected,
-        ReplayTest::new(code, max_runs),
+        ReplayTest::new(code, definitions(), max_runs),
         CallMode::FIRST_FROM_APP,
         &FaultSeam::Production,
     )

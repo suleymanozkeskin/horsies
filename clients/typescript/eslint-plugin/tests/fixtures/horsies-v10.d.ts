@@ -207,7 +207,8 @@ export type DeployCode =
   | "LISTENER_SUBSCRIPTION_LIMIT_REACHED"
   | "DATABASE_DATA_CORRUPTED"
   | "APP_DATABASE_IS_HORSIES_DATABASE"
-  | "APP_DATABASE_OUTBOX_SCHEMA_OLD";
+  | "APP_DATABASE_OUTBOX_SCHEMA_OLD"
+  | "DATABASE_SERVER_VERSION_UNSUPPORTED";
 
 /** The causes of `InvalidCall`: a value refused at the call boundary. Each call gives only the codes of its own set. */
 export type InvalidCallCode =
@@ -1449,7 +1450,7 @@ export type WorkerStateCode = "LIVE" | "DRAIN_REQUESTED" | "STOPPED" | "DECLARED
 export interface ChildProcessFacts {
   readonly pid: number;
   readonly mode: ExecutionKind;
-  readonly state: "SERVING" | "DRAINING" | "KILLED_EXIT_NOT_SEEN";
+  readonly state: "SERVING" | "CLOSING" | "DRAINING" | "KILLED_EXIT_NOT_SEEN";
   readonly occupants: number;
   /** The number of occupants that are stuck. */
   readonly stuck: number;
@@ -2403,11 +2404,14 @@ export interface ReplayIncomplete extends Outcome<"REPLAY_INCOMPLETE"> {
 export interface NotTested<Why extends Reason = ReplayTestReason> extends Outcome<"NOT_TESTED"> {
   readonly reason: Why;
 }
-/** The live check found no problem. */
-export interface LiveCheckPassed extends Outcome<"LIVE_CHECK_PASSED"> {}
-/** The live check found problems (`severity: "PROBLEM"`) or findings (`"FINDING"`). */
+/** The live check found no problem. `installation` is the installation id line of the database. */
+export interface LiveCheckPassed extends Outcome<"LIVE_CHECK_PASSED"> {
+  readonly installation: string;
+}
+/** The live check found problems (`severity: "PROBLEM"`) or findings (`"FINDING"`). `installation` is the installation id line of the database. */
 export interface LiveCheckFoundProblems extends Outcome<"LIVE_CHECK_FOUND_PROBLEMS"> {
   readonly problems: readonly [ConfigProblem, ...ConfigProblem[]];
+  readonly installation: string;
 }
 /** The live check did not run. */
 export interface NotChecked<Why extends Reason = CheckLiveReason> extends Outcome<"NOT_CHECKED"> {
@@ -4885,7 +4889,9 @@ export type CheckProblemCode =
   | "NODE_VALUE_OF_NODE_WITHOUT_VALUE"
   | "RETRY_WAIT_COUNT_MISMATCH"
   | "DURATION_NOT_WHOLE_DAYS"
-  | "COMMAND_NOT_UTF8";
+  | "TEXT_NOT_UTF8"
+  | "APP_DATABASE_NAME_REPEATED"
+  | "RECORD_UNION_MEMBERS_OVERLAP";
 
 /** What a problem or a finding of `Horsies.create`, `check` or `ops.checkLive` is about (a task, a workflow version, a
  * schedule, a queue, a run limit, a setting), as the core writes it: `task charge`, `workflow order version 2`,
@@ -7079,7 +7085,7 @@ export type ServeDeploy =
   | "WORKER_CPU_TOPOLOGY_UNREADABLE" | "WORKER_THREADS_UNLISTED" | "WORKER_THREADS_ABOVE_MAXIMUM"
   | "WORKER_THREAD_CPUS_REFUSED" | "CHILD_START_HOOK_FAILED" | "CHILD_BOOT_ATTEMPTS_EXHAUSTED"
   | "CHILD_SLOT_DEFECTS_REPEATED" | "CHILD_BASELINE_OVER_LIMIT" | "SESSION_URL_KEEPS_NO_SESSION_STATE"
-  | "APP_DATABASE_RELAY_LISTEN_NOT_DELIVERED" | "LISTENER_SUBSCRIPTION_LIMIT_REACHED" | "QUEUE_NOT_REGISTERED" | "DATABASE_DATA_CORRUPTED";
+  | "APP_DATABASE_RELAY_LISTEN_NOT_DELIVERED" | "LISTENER_SUBSCRIPTION_LIMIT_REACHED" | "QUEUE_NOT_REGISTERED" | "DATABASE_DATA_CORRUPTED" | "DATABASE_SERVER_VERSION_UNSUPPORTED";
 export type ServeInvalid = "WORKER_CONFIG_MISSING" | "WORKER_ENTRY_NOT_RERUNNABLE";
 export type ServeFaults = TransientError<ServeTransient> | DeployError<ServeDeploy> | InvalidCall<ServeInvalid>;
 
@@ -7097,7 +7103,7 @@ export type TestCreateDeploy =
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS" | "RUN_LIMIT_DEFINITION_CONFLICT" | "TASK_RUN_LIMIT_CONFLICT"
   | "WORKFLOW_FORM_CONFLICT" | "VERSION_DEFINITION_CONFLICT" | "SCHEDULE_NAME_OWNED_BY_DATA"
-  | "REGISTRY_ID_RANGE_EXHAUSTED" | "END_HOOK_TARGET_MAXIMUM_REACHED" | "DATABASE_DATA_CORRUPTED";
+  | "REGISTRY_ID_RANGE_EXHAUSTED" | "END_HOOK_TARGET_MAXIMUM_REACHED" | "DATABASE_DATA_CORRUPTED" | "DATABASE_SERVER_VERSION_UNSUPPORTED";
 export type TestCreateInvalid = "TEST_DATABASE_IS_PRODUCTION" | "TEST_DATABASE_IN_USE" | "COUNT_OUT_OF_RANGE";
 export type TestCreateFaults =
   | TransientError<TestCreateTransient> | DeployError<TestCreateDeploy> | InvalidCall<TestCreateInvalid>;

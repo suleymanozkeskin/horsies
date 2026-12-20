@@ -92,6 +92,18 @@ def test_a_graph_that_is_its_own_child_is_one_problem_and_the_check_ends() -> No
     ]
 
 
+def test_a_lone_surrogate_in_a_node_id_is_one_text_not_utf8_not_a_raise() -> None:
+    def surrogate_in_id(g: GraphBuilder, data: _StepIn) -> GraphEnd[int]:
+        a = g.task('a\ud800', _g_step, data)
+        return g.end(output=a, completes_when=AllOf(a))
+
+    problems = _problems(_check(_graph('pt_surrogate_node_id', surrogate_in_id)))
+    assert [(code, subject) for code, subject, _ in problems] == [
+        ('TEXT_NOT_UTF8', 'workflow pt_surrogate_node_id version 1 check input 0')
+    ]
+    assert 'node id' in problems[0][2]
+
+
 def test_a_lone_surrogate_in_the_input_of_a_node_is_a_builder_refusal_that_names_the_surrogate() -> None:
     def surrogate_in_node(g: GraphBuilder, data: _StepIn) -> GraphEnd[int]:
         a = g.task('a', _g_step, _StepIn(label='bad\ud800', value=1))

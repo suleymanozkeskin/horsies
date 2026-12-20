@@ -187,6 +187,19 @@ async fn trace_of(h: &GraphTestHarness, run: Uuid) -> (Option<Uuid>, Option<Stri
     (row.get(0), row.get(1))
 }
 
+/// The run span facts of a run: its own trace id and span id.
+async fn run_span_of(h: &GraphTestHarness, run: Uuid) -> (Uuid, i64) {
+    let client = crate::test_support::connect(h.db.url()).await;
+    let row = client
+        .query_one(
+            "SELECT run_trace_id, run_span_id FROM horsies.horsies_workflow_runs WHERE id = $1",
+            &[&run],
+        )
+        .await
+        .expect("run span");
+    (row.get(0), row.get(1))
+}
+
 #[tokio::test]
 async fn a_rerun_takes_the_span_of_its_caller_and_never_the_trace_of_its_source() {
     let h = fixture().await;
@@ -196,7 +209,8 @@ async fn a_rerun_takes_the_span_of_its_caller_and_never_the_trace_of_its_source(
     let marked = client
         .execute(
             "UPDATE horsies.horsies_workflow_runs \
-             SET trace_id = $2, trace_carrier = '{\"traceparent\":\"source-span\"}' WHERE id = $1",
+             SET trace_id = $2, trace_carrier = '{\"traceparent\":\"source-span\"}', \
+                 run_trace_id = $2, run_span_id = 424242 WHERE id = $1",
             &[&source, &source_trace],
         )
         .await
@@ -212,23 +226,43 @@ async fn a_rerun_takes_the_span_of_its_caller_and_never_the_trace_of_its_source(
     let answer = rerun(&h, &with_caller, StartMode::Fresh)
         .await
         .expect("rerun with the span of the caller");
+    let with_caller_run = started_run(&answer);
     assert_eq!(
-        trace_of(&h, started_run(&answer)).await,
+        trace_of(&h, with_caller_run).await,
         (
             Some(caller_trace),
             Some("{\"traceparent\":\"caller-span\"}".to_owned())
         ),
         "the new run starts under the span of the caller"
     );
+    let (caller_run_trace, caller_run_span) = run_span_of(&h, with_caller_run).await;
+    assert_eq!(caller_run_trace, caller_trace);
+    assert_ne!(caller_run_span, 0);
+    assert_ne!(
+        caller_run_span, 424242,
+        "the source run span id is never copied"
+    );
 
     let without_caller = request(&h, source, RerunKey::Unkeyed);
     let answer = rerun(&h, &without_caller, StartMode::Fresh)
         .await
         .expect("rerun with no caller span");
+    let without_caller_run = started_run(&answer);
     assert_eq!(
-        trace_of(&h, started_run(&answer)).await,
+        trace_of(&h, without_caller_run).await,
         (None, None),
         "the trace of the source is not copied"
+    );
+    let (minted_run_trace, minted_run_span) = run_span_of(&h, without_caller_run).await;
+    assert_ne!(
+        minted_run_trace, source_trace,
+        "the run trace of the source is not copied"
+    );
+    assert_ne!(minted_run_trace, Uuid::nil());
+    assert_ne!(minted_run_span, 0);
+    assert_ne!(
+        minted_run_span, 424242,
+        "the run span id of the source is not copied"
     );
     h.teardown().await;
 }

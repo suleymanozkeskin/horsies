@@ -6,7 +6,7 @@ import {
   type TaskDefinition,
 } from "../../../../horsies/src/index.ts";
 
-import { type WorkerProfileOptions } from "./common.ts";
+import { type Mode, type WorkerProfileOptions } from "./common.ts";
 import { gatedTask, type Done, type Label } from "./gated.ts";
 
 export const BOUND_STAGE = "bound";
@@ -35,7 +35,7 @@ export function program(): Program {
   return cached;
 }
 
-export function workerProfile(_mode: "isolated" | "shared_async"): WorkerProfileOptions {
+export function workerProfile(_mode: Mode): WorkerProfileOptions {
   return { isolated: ISOLATED_PROCESSES, sharedSeats: SEATS_PER_SHARED_PROCESS };
 }
 

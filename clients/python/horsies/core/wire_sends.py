@@ -63,6 +63,7 @@ from horsies.core.codec import (
     extract_signal_reply_type,
     is_never_type,
     )
+from horsies.core.deadline_scope import deadline_first_attempt_only
 from horsies.core.text_refusal import key_refusal, text_refusal
 from horsies.core.declared_members import undeclared_member
 from horsies.core.end_kind import run_end_kind_of
@@ -116,7 +117,7 @@ def _encode_task_deadline[A, D](
     if deadline is None:
         return None
     scope: Literal['first_attempt', 'every_attempt'] = (
-        'first_attempt' if deadline._scope == 'FIRST_ATTEMPT' else 'every_attempt'
+        'first_attempt' if deadline_first_attempt_only(deadline, 'send') else 'every_attempt'
     )
     if isinstance(deadline._start_by, timedelta):
         return after_cls(after=deadline._start_by, scope=scope)
@@ -611,7 +612,7 @@ def build_signal_call(
         return raw_payload
     req = wo.SignalWorkflowReq(
         run=run.id._uuid,
-        workflow=run.workflow_name,
+        workflow=run.workflow_name or None,
         signal=wo.SignalWorkflowReqSignal(
             name=sig_name,
             payload=raw_payload,
@@ -1180,7 +1181,7 @@ def build_signal_in_caller_call(
         database=_encode_db(database, wo.SignalWorkflowInCallerReqDatabaseHorsies, wo.SignalWorkflowInCallerReqDatabaseApp),
         call=wo.SignalWorkflowInCallerReqCall(
             run=run.id._uuid,
-            workflow=run.workflow_name,
+            workflow=run.workflow_name or None,
             signal=wo.SignalWorkflowInCallerReqCallSignal(
                 name=sig_name, payload=raw_payload, match_key=match_key, dedup_key=dedup_key
             ),
@@ -1269,9 +1270,15 @@ def build_rerun_in_caller_call(
                 reason=reason,
                 key=_encode_once(key, wo.RerunTaskRunInCallerReqCallKey, wo.RerunTaskRunInCallerReqCallKeyKeepWindow, wo.RerunTaskRunInCallerReqCallKeyKeepForever),
                 trace=trace_of(wo.RerunTaskRunInCallerReqCallTrace),
+                task=source.task_name or None,
             ),
         )
         return wo.encode_rerun_task_run_in_caller(req)
+    workflow_form = (
+        wo.RerunWorkflowRunInCallerReqCallWorkflowFormGraph()
+        if isinstance(source, GraphRunRef)
+        else wo.RerunWorkflowRunInCallerReqCallWorkflowFormDurableFunction()
+    )
     wf_req = wo.RerunWorkflowRunInCallerReq(
         database=_encode_db(database, wo.RerunWorkflowRunInCallerReqDatabaseHorsies, wo.RerunWorkflowRunInCallerReqDatabaseApp),
         call=wo.RerunWorkflowRunInCallerReqCall(
@@ -1279,6 +1286,11 @@ def build_rerun_in_caller_call(
             reason=reason,
             key=_encode_once(key, wo.RerunWorkflowRunInCallerReqCallKey, wo.RerunWorkflowRunInCallerReqCallKeyKeepWindow, wo.RerunWorkflowRunInCallerReqCallKeyKeepForever),
             trace=trace_of(wo.RerunWorkflowRunInCallerReqCallTrace),
+            workflow=wo.RerunWorkflowRunInCallerReqCallWorkflow(
+                name=source.workflow_name,
+                version=source.workflow_version,
+                form=workflow_form,
+            ),
         ),
     )
     return wo.encode_rerun_workflow_run_in_caller(wf_req)
@@ -1296,21 +1308,33 @@ def _repaired_of_other_verb(verb: str, repaired_class: str) -> HorsiesDefect:
 def decode_repeat_task_send(raw: object, task: Task[Any, Any, Any], first_call_committed: bool) -> Sent[Any]:
     if not isinstance(raw, wo.RepeatAnsRepairedSendTask):
         raise _repaired_of_other_verb('send', type(raw).__name__)
-    return Sent(task.ref(TaskRunId._from_uuid(raw.answer.item.run)), first_call_committed)
+    item = raw.answer.item
+    already_sent = isinstance(item, wo.RepeatAnsRepairedSendTaskAnswerItemReplayed)
+    return Sent(task.ref(TaskRunId._from_uuid(item.run)), already_sent)
 
 
 # SAFETY: `raw` is the `repaired` answer of the core for a repeat; the `isinstance` check below refuses every class but the repaired answer of a lost start.
 def decode_repeat_workflow_start(raw: object, workflow: WorkflowDefinition, first_call_committed: bool) -> Started[Any]:
     if not isinstance(raw, wo.RepeatAnsRepairedStartWorkflow):
         raise _repaired_of_other_verb('start', type(raw).__name__)
-    return Started(workflow.ref(WorkflowRunId._from_uuid(raw.answer.answer.item.run)), first_call_committed)
+    item = raw.answer.answer.item
+    already_started = isinstance(item, wo.RepeatAnsRepairedStartWorkflowAnswerAnswerItemReplayed)
+    return Started(workflow.ref(WorkflowRunId._from_uuid(item.run)), already_started)
 
 
 # SAFETY: `raw` is the `repaired` answer of the core for a repeat; the `isinstance` check below refuses every class but the repaired answer of a lost send_batch.
 def _decode_repeat_task_batch(raw: object, task: Task[Any, Any, Any], first_call_committed: bool) -> BatchSent[Any]:
     if not isinstance(raw, wo.RepeatAnsRepairedSendTaskBatch):
         raise _repaired_of_other_verb('send_batch', type(raw).__name__)
-    return BatchSent(tuple(Sent(task.ref(TaskRunId._from_uuid(it.run)), first_call_committed) for it in raw.answer.items))
+    return BatchSent(
+        tuple(
+            Sent(
+                task.ref(TaskRunId._from_uuid(it.run)),
+                isinstance(it, wo.RepeatAnsRepairedSendTaskBatchAnswerItemsItemReplayed),
+            )
+            for it in raw.answer.items
+        )
+    )
 
 
 # SAFETY: `raw` is the `repaired` answer of the core for a repeat; the `isinstance` check below refuses every class but the repaired answer of a lost start_batch.
@@ -1318,7 +1342,13 @@ def _decode_repeat_wf_batch(raw: object, wf: WorkflowDefinition, first_call_comm
     if not isinstance(raw, wo.RepeatAnsRepairedStartWorkflowBatch):
         raise _repaired_of_other_verb('start_batch', type(raw).__name__)
     return BatchStarted(
-        tuple(Started(wf.ref(WorkflowRunId._from_uuid(it.run)), first_call_committed) for it in raw.answer.answer.items)
+        tuple(
+            Started(
+                wf.ref(WorkflowRunId._from_uuid(it.run)),
+                isinstance(it, wo.RepeatAnsRepairedStartWorkflowBatchAnswerAnswerItemsItemReplayed),
+            )
+            for it in raw.answer.answer.items
+        )
     )
 
 

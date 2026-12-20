@@ -551,7 +551,7 @@ impl ChildrenView {
                 .map(|children| SharedSlotService {
                     service: children.phase.service(),
                     seats,
-                    draining: children.draining.seats(),
+                    draining: children.draining_seats(),
                 })
                 .collect()
         };
@@ -608,17 +608,22 @@ impl ChildrenView {
                     }
                     SlotPhase::Serving { pid } => {
                         facts.seats = facts.seats.plus(mode, seats_per_child);
-                        facts.push_child(pid, mode, ChildState::Serving, 0);
+                        facts.push_child(pid, mode, ChildState::Serving, 0, 0);
                     }
                     SlotPhase::Closing { pid, runs } => {
                         facts.seats = facts.seats.plus(mode, seats_per_child);
-                        facts.push_child(pid, mode, ChildState::Draining, runs);
+                        facts.push_child(pid, mode, ChildState::Closing, runs, 0);
                     }
                 }
-                match slot.draining {
-                    DrainingChild::NoDrainingChild => {}
-                    DrainingChild::Draining { pid, runs } => {
-                        facts.push_child(pid, mode, ChildState::Draining, runs);
+                for child in &slot.draining {
+                    match child {
+                        DrainingChild::NoChild => {}
+                        DrainingChild::Closing { pid, runs } => {
+                            facts.push_child(*pid, mode, ChildState::Closing, *runs, 0);
+                        }
+                        DrainingChild::Draining { pid, runs, stuck } => {
+                            facts.push_child(*pid, mode, ChildState::Draining, *runs, *stuck);
+                        }
                     }
                 }
             }
@@ -639,13 +644,20 @@ pub struct BoardFacts {
 }
 
 impl BoardFacts {
-    fn push_child(&mut self, pid: ProcessId, mode: ExecutionMode, state: ChildState, runs: u32) {
+    fn push_child(
+        &mut self,
+        pid: ProcessId,
+        mode: ExecutionMode,
+        state: ChildState,
+        runs: u32,
+        stuck: u32,
+    ) {
         self.children.push(ChildProcessFact {
             pid: i32::try_from(pid.get()).unwrap_or(i32::MAX),
             mode,
             state,
             occupants: i16::try_from(runs).unwrap_or(i16::MAX),
-            stuck: 0,
+            stuck: i16::try_from(stuck).unwrap_or(i16::MAX),
         });
     }
 }
@@ -712,7 +724,9 @@ impl WakeUpSeats {
 }
 
 /// The pools of a worker on one board, and the registry of the dispatches
-/// that their children hold.
+/// that their children hold. Clones share the pools; the worker stops them
+/// once every loop that dispatches through them ended.
+#[derive(Clone)]
 pub struct WorkerChildren {
     board: Arc<PoolBoard>,
     view: ChildrenView,

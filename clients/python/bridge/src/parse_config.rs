@@ -266,7 +266,7 @@ fn parse_child_launch(dict: &Bound<'_, PyDict>) -> PyResult<ChildLaunchSettings>
 /// system reads them. A `str` is read as an OS string (`os.fsencode`): a part
 /// that holds bytes that are not UTF-8 (a path that Python decoded with
 /// `surrogateescape`) reaches the check, which refuses it with
-/// `COMMAND_NOT_UTF8`.
+/// `TEXT_NOT_UTF8`.
 ///
 /// Errors: `ValueError` for a dict that is not shaped as the wire form; a
 /// `TypeError` of the interpreter for a part that is not a `str`.

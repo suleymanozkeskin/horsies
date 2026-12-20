@@ -21,7 +21,7 @@ use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendM
 use crate::client::IdClock;
 use crate::core::defaults::RUN_LIMIT_MAXIMUM;
 use crate::core::history::enqueue::{
-    prepare_task_send, DeclaredRunLimit, PrepareSendConfig, TaskSendItem,
+    prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendItem,
 };
 use crate::core::history::identity::uuid7::uuid7_birth_at;
 use crate::operations::commands::test_kit::sweep_operator_commands;
@@ -38,7 +38,7 @@ async fn send_to_the_whole_limit(fixture: &WireFixture, count: usize) -> Vec<Uui
             fixture.fx.period_14d_class,
             format!(r#"{{"i":{index}}}"#).into_bytes(),
         );
-        item.declared_run_limit = Some(DeclaredRunLimit::whole("wait_whole"));
+        item.declared_run_limit = Some(DeclaredRunLimitBinding::whole("wait_whole"));
         let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepare");
         let answer = send_task(
             &fixture.fx.core,

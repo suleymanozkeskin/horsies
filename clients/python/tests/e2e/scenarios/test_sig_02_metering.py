@@ -40,17 +40,36 @@ async def wait_consumed(app: horsies.AsyncHorsies, run: Any, count: int, *, what
 
 
 async def check_signal_events(
-    app: horsies.AsyncHorsies, run: Any, *, accepted: int, consumed: int, left: int, subject: str
+    app: horsies.AsyncHorsies, run: Any, *, accepted: dict[str, int], consumed: dict[str, int], left: dict[str, int],
+    subject: str
 ) -> None:
-    """signals_once: each accepted signal has one accepted event, then one consumed or not-consumed-at-end event, and no
-    wait took two signals."""
+    """signals_once: each accepted signal has one accepted event, then one consumed or not-consumed-at-end event, per
+    signal name, and no wait took two signals."""
     events = await inv.history(app, run)
     assert len(inv.events_of(events, horsies.WorkflowRunStartedEvent)) == 1, f'{subject}: more than one run start'
-    assert len(inv.events_of(events, horsies.SignalAcceptedEvent)) == accepted, f'{subject}: accepted'
-    taken = inv.events_of(events, horsies.SignalConsumedEvent)
-    assert len(taken) == consumed, f'{subject}: {len(taken)} consumed, expected {consumed}'
+    accepted_seen: dict[str, int] = {}
+    consumed_seen: dict[str, int] = {}
+    left_seen: dict[str, int] = {}
+    taken: list[horsies.SignalConsumedEvent] = []
+    for _, event in events:
+        match event:
+            case horsies.SignalAcceptedEvent():
+                accepted_seen[event.signal] = accepted_seen.get(event.signal, 0) + 1
+            case horsies.SignalConsumedEvent():
+                assert accepted_seen.get(event.signal, 0) > consumed_seen.get(event.signal, 0) + left_seen.get(event.signal, 0), (
+                    f'{subject}: consumed before accepted: {event}'
+                )
+                consumed_seen[event.signal] = consumed_seen.get(event.signal, 0) + 1
+                taken.append(event)
+            case horsies.SignalNotConsumedAtEndEvent():
+                assert accepted_seen.get(event.signal, 0) > consumed_seen.get(event.signal, 0) + left_seen.get(event.signal, 0), (
+                    f'{subject}: left at end before accepted: {event}'
+                )
+                left_seen[event.signal] = left_seen.get(event.signal, 0) + 1
+    assert accepted_seen == {name: count for name, count in accepted.items() if count}, f'{subject}: accepted {accepted_seen}'
+    assert consumed_seen == {name: count for name, count in consumed.items() if count}, f'{subject}: consumed {consumed_seen}'
+    assert left_seen == {name: count for name, count in left.items() if count}, f'{subject}: left {left_seen}'
     assert len({e.step for e in taken}) == len(taken), f'{subject}: one step consumed two signals'
-    assert len(inv.events_of(events, horsies.SignalNotConsumedAtEndEvent)) == left, f'{subject}: left unconsumed'
 
 
 @pytest.mark.e2e
@@ -114,9 +133,17 @@ async def test_sig_02_signal_or_start_keeps_one_run_per_customer_on_both_forms(s
         assert isinstance(late, horsies.NotSignaled) and isinstance(late.reason, horsies.RunAlreadyEnded), late
 
         # signals_once, outcome_everywhere, lineage.
-        await check_signal_events(app, c1, accepted=3, consumed=3, left=0, subject='c1')
-        await check_signal_events(app, c2, accepted=CONCURRENT_CALLERS + 1, consumed=CONCURRENT_CALLERS + 1, left=0, subject='c2')
-        await check_signal_events(app, g1, accepted=2, consumed=1, left=1, subject='g1')
+        await check_signal_events(
+            app, c1, accepted={'sig02_usage': 2, 'sig02_close': 1}, consumed={'sig02_usage': 2, 'sig02_close': 1},
+            left={}, subject='c1',
+        )
+        await check_signal_events(
+            app, c2, accepted={'sig02_usage': CONCURRENT_CALLERS, 'sig02_close': 1},
+            consumed={'sig02_usage': CONCURRENT_CALLERS, 'sig02_close': 1}, left={}, subject='c2',
+        )
+        await check_signal_events(
+            app, g1, accepted={'sig02_usage': 2}, consumed={'sig02_usage': 1}, left={'sig02_usage': 1}, subject='g1'
+        )
         for run, end in ((c1, end_c1), (c2, end_c2), (g1, end_g1)):
             await inv.check_workflow_end(app, run, horsies.RunEndKind.COMPLETED, end)
             await inv.check_origin(app, run, horsies.SentByCaller())

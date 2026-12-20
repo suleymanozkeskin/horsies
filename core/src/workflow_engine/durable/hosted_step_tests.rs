@@ -30,8 +30,8 @@ use crate::broker::task_run_cancel::CancelScope;
 use crate::catalog::QuarantineReason;
 use crate::core::history::enqueue::{PrepareSendConfig, TaskSendItem};
 use crate::core::registry::task::TaskRegistry;
-use crate::core::task::fn_trait::{AsyncTaskFn, TaskMetadata};
-use crate::core::task::{RawTaskResult, RegisteredTask, ResultBlocks};
+use crate::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, TaskMetadata};
+use crate::core::task::{AttemptPlace, RawTaskResult, RegisteredTask, ResultBlocks};
 use crate::host::{
     current_attempt, AppCode, AppCodeParts, ContextAnswer, ContextCall, ContextReply,
     DatabaseStepBody, DatabaseStepCall, DatabaseStepFuture, DurableBody, DurableBodyFuture,
@@ -162,6 +162,103 @@ async fn run_with(
         .await
         .expect("the wake-up ends within the wait of the test")
         .expect("the wake-up runs")
+}
+
+/// What a blocking inline step body read of its attempt on its thread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct BlockingInlineFacts {
+    attempt: u32,
+    max_retries: u32,
+    fencing_token: u64,
+    task_id_matches_fence: bool,
+    worker_id: Option<i32>,
+    retention_class_id: i16,
+    has_cancel_signal: bool,
+}
+
+#[derive(Default)]
+struct BlockingInlineSeen {
+    facts: Mutex<Option<BlockingInlineFacts>>,
+}
+
+struct BlockingInlineBody {
+    seen: Arc<BlockingInlineSeen>,
+}
+
+impl BlockingTaskFn for BlockingInlineBody {
+    fn execute(&self, _args: &[u8]) -> RawTaskResult {
+        let attempt = crate::worker::executor::child_host::run_task_attempt()
+            .expect("a blocking inline step reads its attempt facts on its thread");
+        let placed = match attempt.place() {
+            AttemptPlace::Claimed(place) => Some((place.worker_id, place.retention_class_id)),
+            AttemptPlace::TestRun(_) => None,
+        };
+        let held = current_attempt().expect("the attempt handle is in scope");
+        let crate::client::HeldFence::Here(CallOrigin::InlineStep(fence)) = held.fence() else {
+            panic!("an inline step has the inline step fence");
+        };
+        let cancel = crate::worker::executor::child_host::run_cancel_signal().is_ok();
+        *self.seen.facts.lock().expect("lock") = Some(BlockingInlineFacts {
+            attempt: attempt.attempt().get(),
+            max_retries: attempt.max_retries().get(),
+            fencing_token: attempt.fencing_token().value(),
+            task_id_matches_fence: attempt.task_id() == fence.step_task_run.uuid(),
+            worker_id: placed.map(|(worker, _)| worker),
+            retention_class_id: placed.map_or(0, |(_, retention)| retention),
+            has_cancel_signal: cancel,
+        });
+        RawTaskResult::Ok(ResultBlocks::from_vec(INLINE_OUTPUT.to_vec()))
+    }
+}
+
+/// A blocking inline step body on a thread seat reads the real facts of its
+/// attempt there: attempt 1, its retry budget, fencing token 1, the claimed
+/// worker and retention class, and the cancel signal.
+#[tokio::test]
+async fn a_blocking_inline_step_body_reads_the_real_attempt_facts_on_its_thread() {
+    let fx = DurableFixture::new().await;
+    let seen = Arc::new(BlockingInlineSeen::default());
+    let mut registry = TaskRegistry::new();
+    registry
+        .register(
+            INLINE_TASK,
+            RegisteredTask::Blocking {
+                task: Arc::new(BlockingInlineBody {
+                    seen: Arc::clone(&seen),
+                }),
+                metadata: TaskMetadata::default(),
+            },
+        )
+        .expect("the task registers");
+    let code = app_with(registry, BTreeMap::new());
+    let body = inline_then_echo(fx.start_parent(b"{}").await);
+    let report = run_with(
+        &fx,
+        &fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await,
+        &code,
+        &body,
+    )
+    .await;
+    assert!(matches!(report.outcome, DurableTurnOutcome::Suspend { .. }));
+    let facts = seen
+        .facts
+        .lock()
+        .expect("lock")
+        .take()
+        .expect("the blocking body ran");
+    assert_eq!(facts.attempt, 1, "attempt");
+    assert_eq!(facts.max_retries, 0, "max retries of a step without retry");
+    assert_eq!(facts.fencing_token, 1, "fencing token of attempt 1");
+    assert!(
+        facts.task_id_matches_fence,
+        "the task run is the fence's step task run"
+    );
+    assert_eq!(facts.worker_id, Some(fx.ids.worker_id), "the real worker");
+    assert_ne!(facts.retention_class_id, 0, "the retention class is stored");
+    assert!(
+        facts.has_cancel_signal,
+        "the body reads the cancel signal of its run"
+    );
 }
 
 fn answered_step(reply: ContextReply) -> DurableStepOutcome {
@@ -680,7 +777,9 @@ fn caller_signal_request(
         database: crate::operations::wire::families::caller::database::CallerDatabaseWire::Horsies,
         call: SignalWorkflowRequest {
             run: WorkflowRunId::new(target_run),
-            workflow: RegisteredName::new(workflow_name.to_owned()).expect("valid workflow name"),
+            workflow: Some(
+                RegisteredName::new(workflow_name.to_owned()).expect("valid workflow name"),
+            ),
             signal: SignalWire {
                 name: Text(signal_name.to_owned()),
                 payload: crate::operations::wire::families::sends::values::PayloadWire(
@@ -826,7 +925,7 @@ async fn database_step_run_caller_commits_and_rolls_back_send_start_and_signal()
         Arc::new(TypedCallerDbStep { target_wf_run }),
     );
     let code = app_with(TaskRegistry::new(), steps);
-    let task_sql = "SELECT count(*) FROM horsies.horsies_task_runs WHERE origin = 1";
+    let task_sql = "SELECT count(*) FROM horsies.horsies_task_runs WHERE origin = 7";
     let cmd_sql = "SELECT count(*) FROM horsies.horsies_caller_commands";
     let tasks_before = count_rows(&fx, task_sql).await;
     let cmds_before = count_rows(&fx, cmd_sql).await;
@@ -990,7 +1089,7 @@ async fn step_connection_and_context_handle_run_caller_wire_atomically() {
     );
     let code = app_with(TaskRegistry::new(), steps);
     let _run = fx.start_parent(b"{\"wire_step\":true}").await;
-    let task_sql = "SELECT count(*) FROM horsies.horsies_task_runs WHERE origin = 1";
+    let task_sql = "SELECT count(*) FROM horsies.horsies_task_runs WHERE origin = 7";
     let cmd_sql = "SELECT count(*) FROM horsies.horsies_caller_commands";
     let tasks_before = count_rows(&fx, task_sql).await;
     let cmds_before = count_rows(&fx, cmd_sql).await;

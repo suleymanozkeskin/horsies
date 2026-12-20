@@ -108,9 +108,9 @@
     }
   ],
   "name": "database_step_retry_ignored_leaves_a_later_step_unstarted",
-  "reason": "A database step whose retry policy would give it a second attempt ends with its first error (gen_db_step_retry, same cause as database_step_ignores_retry_policy); the body returns its declared error at once, so a later step that the model starts never starts: the model has a task run that the engine never made. This entry knows the missing-task-run surface (no difference path) of the finding.",
+  "reason": "A database step whose retry policy would give it a second attempt ends with its first error (gen_db_step_retry, same cause as database_step_ignores_retry_policy); the body returns its declared error at once, so a later step that the model starts never starts: the model has a task run that the engine never made. This entry knows the missing-task-run surface (no difference path) of the finding. Fixed: the case passes on the merged tree and stays as a regression case.",
   "saved_on": "2026-12-19",
-  "status": "open",
+  "status": "fixed",
   "target": {
     "difference": "",
     "engine_code": null,

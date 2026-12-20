@@ -188,7 +188,10 @@ def run_preload_loop(socket_fd: int, worker_pid: int, app_locator: str) -> int:
             return nums.parent_gone_exit_code
         if isinstance(init, BadParentFrame):
             return nums.bad_parent_frame_exit_code
-        log_level = str(init.get('log_level', 'INFO'))
+        log_level_value = init.get('log_level')
+        if not isinstance(log_level_value, str) or not log_level_value:
+            raise HorsiesDefect('preload.init', 'core fact missing: the init frame of the worker has no log level text')
+        log_level = log_level_value
         configure_logging(log_level)
 
         if _core.core_state() != 'not_started':

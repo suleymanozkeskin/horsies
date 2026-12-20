@@ -338,10 +338,10 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
           `expected absent run after rollback, got ${JSON.stringify(inlineState)}`,
         );
 
-        // Before range closes, callAnswer reports CALL_NOT_COMMITTED_YET
+        // After a rollback, callAnswer reports CALL_NOT_COMMITTED
         // SAFETY: the test narrows the type of this value by the kind checked next to it.
         const beforeClose = (await rt.app.callAnswer(deferredStart)) as { readonly kind: string };
-        assert.equal(beforeClose.kind, "CALL_NOT_COMMITTED_YET");
+        assert.equal(beforeClose.kind, "CALL_NOT_COMMITTED");
 
         // Close open partition ranges (simulating range-close maintenance) -> CALL_NOT_COMMITTED
         await pg.query(

@@ -94,6 +94,7 @@ pub fn class_name(kind: &RefusalKind) -> &'static str {
         RefusalKind::GraphNotBuiltYet => "GraphNotBuiltYet",
         RefusalKind::FeedReaderNotRegistered => "FeedReaderNotRegistered",
         RefusalKind::ChildStepReleased { .. } => "ChildStepReleased",
+        RefusalKind::CommandIdReused => "CommandIdReused",
     }
 }
 
@@ -208,7 +209,8 @@ fn payload(kind: &RefusalKind) -> Map<String, Value> {
         | RefusalKind::RerunRefusedSourceNotEnded
         | RefusalKind::StepNotRecordedYet
         | RefusalKind::GraphNotBuiltYet
-        | RefusalKind::FeedReaderNotRegistered => Vec::new(),
+        | RefusalKind::FeedReaderNotRegistered
+        | RefusalKind::CommandIdReused => Vec::new(),
         RefusalKind::KeyConflict { existing } => vec![("existing", run_json(existing))],
         RefusalKind::RunOfAnotherDefinition { found } => vec![("found", named_json(found))],
         RefusalKind::TaskRunIsStepOfWorkflowRun { workflow_run } => {

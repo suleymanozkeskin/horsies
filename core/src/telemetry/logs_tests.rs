@@ -8,8 +8,8 @@ use tracing::Level;
 use uuid::Uuid;
 
 use super::logs::{
-    render_json, render_text, Correlated, Correlation, LogFormat, LogLevel, LogRecord,
-    LogSubscriber, CORRELATION_FIELDS, JSON_KEYS,
+    install_global_stderr, render_json, render_text, Correlated, Correlation, LogFormat, LogLevel,
+    LogRecord, LogSubscriber, CORRELATION_FIELDS, JSON_KEYS,
 };
 
 /// A writer that keeps its bytes where the test can read them.
@@ -301,4 +301,35 @@ fn the_correlation_names_are_the_json_keys_of_the_line() {
     for name in CORRELATION_FIELDS {
         assert!(JSON_KEYS.contains(&name), "{name}");
     }
+}
+
+/// The Rust client's worker installs the process-global log subscriber so a
+/// log line of the worker reaches standard error in the configured format.
+/// The child process keeps the global subscriber out of the test process.
+#[test]
+fn the_global_subscriber_writes_info_lines_to_stderr_in_the_chosen_format() {
+    const CHILD_ENV: &str = "HORSIES_TEST_GLOBAL_LOG_CHILD";
+    const TEST_NAME: &str = "telemetry::logs_tests::the_global_subscriber_writes_info_lines_to_stderr_in_the_chosen_format";
+    if std::env::var_os(CHILD_ENV).is_some() {
+        assert!(install_global_stderr(LogFormat::Json));
+        assert!(!install_global_stderr(LogFormat::Text));
+        tracing::debug!("hidden line");
+        tracing::info!("visible line");
+        return;
+    }
+    let output = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+        .env(CHILD_ENV, "1")
+        .arg("--exact")
+        .arg(TEST_NAME)
+        .arg("--nocapture")
+        .output()
+        .expect("the child test binary runs");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "child failed: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert!(stderr.contains("\"message\":\"visible line\""), "{stderr}");
+    assert!(!stderr.contains("hidden line"), "{stderr}");
 }

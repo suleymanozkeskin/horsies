@@ -1,0 +1,602 @@
+//! Scenario CMP-05 (composition): children that a deploy bug quarantined hold their parents visibly until a fixed
+//! build runs and the operator unblocks each child.
+
+use std::collections::{BTreeMap, HashSet};
+use std::time::Duration;
+
+use horsies::{
+    Client, CommandOutcome, Origin, Quarantine, QuarantineId, QuarantineReason, RunEndKind, RunFilter,
+    RunId, RunSummary, StartOutcome, StateChangeCause, UnblockReason, WaitAnswer, WorkflowRef,
+    WorkflowRunEvent, WorkflowRunId, WorkflowRunOpenCode, WorkflowRunStatus,
+};
+use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
+use horsies_e2e::helpers::{child_run, wait_for_end};
+use horsies_e2e::invariants::{
+    self, StepAddress, body_key, completed_text, effect_set, workflow_id, PAGE_SIZE,
+};
+use horsies_e2e::liveness::STEP_BOUND;
+use horsies_e2e::programs::catalog_import::{
+    self as program, normalize_definition, Catalog, Item, Normalized, Rebuild, Rebuilt, Report,
+    ShardIn, Sharded,
+};
+use horsies_e2e::selection::{Build, Mode, Program, Selection};
+use horsies_e2e::scenario_per_mode;
+
+const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
+const END_BOUND: Duration = Duration::from_secs(120);
+const SKUS: [&str; 3] = ["A1", "X2", "X3"];
+const SHARDS: u32 = 3;
+
+type NormalizeRunRef = horsies::DurableRunRef<Item, Normalized, horsies::NoError>;
+type ShardRunRef = horsies::GraphRunRef<ShardIn, Sharded>;
+
+const QUARANTINED: [(&str, QuarantineReason); 5] = [
+    ("import/X2", QuarantineReason::WorkflowCodeRaised),
+    ("import/X3", QuarantineReason::WorkflowCodeRaised),
+    ("import/shards", QuarantineReason::GraphBuildRefused),
+    ("rebuild/shards", QuarantineReason::GraphBuildRefused),
+    ("rebuild/X4", QuarantineReason::WorkflowCodeRaised),
+];
+
+fn skus() -> Vec<String> {
+    SKUS.iter().map(|sku| (*sku).to_owned()).collect()
+}
+
+fn expected_import() -> Report {
+    Report {
+        catalog_id: "c1".to_owned(),
+        items: SKUS
+            .iter()
+            .map(|sku| Normalized {
+                sku: (*sku).to_owned(),
+                text: format!("normalized:{sku}"),
+            })
+            .collect(),
+        sharded: Sharded {
+            label: "import".to_owned(),
+            parts: (0..SHARDS).collect(),
+        },
+    }
+}
+
+fn expected_rebuild() -> Rebuilt {
+    Rebuilt {
+        rebuild_id: "r1".to_owned(),
+        sharded: Sharded {
+            label: "rebuild".to_owned(),
+            parts: (0..SHARDS).collect(),
+        },
+        item: Normalized {
+            sku: "X4".to_owned(),
+            text: "normalized:X4".to_owned(),
+        },
+    }
+}
+
+fn expected_child_text(name: &str) -> String {
+    match name {
+        "import/A1" | "import/X2" | "import/X3" => {
+            let sku = &name["import/".len()..];
+            completed_text(&Normalized {
+                sku: sku.to_owned(),
+                text: format!("normalized:{sku}"),
+            })
+        }
+        "import/shards" => completed_text(&Sharded {
+            label: "import".to_owned(),
+            parts: (0..SHARDS).collect(),
+        }),
+        "rebuild/shards" => completed_text(&Sharded {
+            label: "rebuild".to_owned(),
+            parts: (0..SHARDS).collect(),
+        }),
+        "rebuild/X4" => completed_text(&Normalized {
+            sku: "X4".to_owned(),
+            text: "normalized:X4".to_owned(),
+        }),
+        other => panic!("the scenario has no child {other}"),
+    }
+}
+
+enum Child {
+    Graph(ShardRunRef),
+    Durable(NormalizeRunRef),
+}
+
+impl Child {
+    fn id(&self) -> &WorkflowRunId {
+        match self {
+            Child::Graph(run) => run.id(),
+            Child::Durable(run) => run.id(),
+        }
+    }
+
+    async fn quarantine(&self, app: &Client) -> Option<Quarantine> {
+        let state = match self {
+            Child::Graph(run) => app.state(run).await,
+            Child::Durable(run) => app.state(run).await,
+        };
+        match state {
+            Ok(found) => match found.state {
+                WorkflowRunStatus::Quarantined(quarantined) => Some(quarantined.quarantine.clone()),
+                _ => None,
+            },
+            Err(reason) => panic!("state of {}: {reason}", self.id()),
+        }
+    }
+
+    async fn unblock(
+        &self,
+        app: &Client,
+        quarantine: &QuarantineId,
+        reason: &str,
+    ) -> CommandOutcome<UnblockReason> {
+        match self {
+            Child::Graph(run) => app.unblock(run, quarantine, reason).await,
+            Child::Durable(run) => app.unblock(run, quarantine, reason).await,
+        }
+    }
+
+    async fn check_workflow_end(
+        &self,
+        app: &Client,
+        end: RunEndKind,
+        expected_text: &str,
+    ) {
+        match self {
+            Child::Graph(run) => invariants::check_workflow_end(app, run, end, expected_text).await,
+            Child::Durable(run) => {
+                invariants::check_workflow_end(app, run, end, expected_text).await
+            }
+        }
+    }
+
+    async fn read_text(&self, app: &Client) -> String {
+        match self {
+            Child::Graph(run) => invariants::read_text(app, run).await,
+            Child::Durable(run) => invariants::read_text(app, run).await,
+        }
+    }
+
+    async fn check_origin(&self, app: &Client, expected: &Origin) {
+        match self {
+            Child::Graph(run) => invariants::check_origin(app, run, expected).await,
+            Child::Durable(run) => invariants::check_origin(app, run, expected).await,
+        }
+    }
+
+    async fn history(&self, app: &Client) -> Vec<horsies::HistoryRow> {
+        match self {
+            Child::Graph(run) => invariants::history(app, run).await,
+            Child::Durable(run) => invariants::history(app, run).await,
+        }
+    }
+
+    async fn state_causes(&self, app: &Client) -> Vec<StateChangeCause> {
+        match self {
+            Child::Graph(run) => invariants::state_causes(app, run).await,
+            Child::Durable(run) => invariants::state_causes(app, run).await,
+        }
+    }
+}
+
+async fn check_parent_open<W>(app: &Client, parent: &W)
+where
+    W: WorkflowRef,
+    W::Output: std::fmt::Debug,
+    W::Error: std::fmt::Debug,
+    W::EndReason: std::fmt::Debug,
+{
+    let state = match app.state(parent).await {
+        Ok(state) => state,
+        Err(reason) => panic!("state of {}: {reason}", parent.id()),
+    };
+    match &state.state {
+        WorkflowRunStatus::Open(open) => assert_eq!(
+            open.code,
+            WorkflowRunOpenCode::Active,
+            "parent {}: {}",
+            parent.id(),
+            state.state
+        ),
+        other => panic!("parent {}: {other}", parent.id()),
+    }
+    match app.wait(parent, Duration::ZERO).await {
+        Ok(WaitAnswer::StillOpen(_)) => {}
+        other => panic!("parent {}: expected still open, got {other:?}", parent.id()),
+    }
+}
+
+async fn scenario(mode: Mode) {
+    let mut scenario = Scenario::start(WORKER, "cmp05")
+        .await
+        .expect("the scenario starts");
+    let url = scenario.url.clone();
+    let bug_selection = Selection {
+        program: Program::CatalogImport,
+        mode,
+        build: Build::Bug,
+    };
+    let first = scenario
+        .workers
+        .start(bug_selection, "build1", &[])
+        .expect("the first worker starts");
+    let first_pid = scenario.workers.pid(first);
+    let app = producer(program::definitions(mode), &url).expect("the producer");
+    let _first_worker = live_worker_id(&app, first_pid).await;
+
+    let imported = when_range_open(async || {
+        app.start(program::import_call(
+            mode,
+            Catalog {
+                catalog_id: program::CATALOG_ID.to_owned(),
+                skus: skus(),
+                shards: SHARDS,
+            },
+        ))
+        .await
+    })
+    .await;
+    let import_run = match imported {
+        StartOutcome::Started(started) => started.run,
+        other => panic!("the start of import_catalog: {other:?}"),
+    };
+    let rebuilt = when_range_open(async || {
+        app.start(program::rebuild_call(
+            mode,
+            Rebuild {
+                rebuild_id: program::REBUILD_ID.to_owned(),
+                sku: "X4".to_owned(),
+                shards: SHARDS,
+            },
+        ))
+        .await
+    })
+    .await;
+    let rebuild_run = match rebuilt {
+        StartOutcome::Started(started) => started.run,
+        other => panic!("the start of rebuild_index: {other:?}"),
+    };
+
+    let mut children: BTreeMap<&'static str, Child> = BTreeMap::new();
+    for (name, node) in [
+        ("import/A1", "n_A1"),
+        ("import/X2", "n_X2"),
+        ("import/X3", "n_X3"),
+        ("import/shards", "shards"),
+    ] {
+        let found = child_run(
+            &app,
+            &import_run,
+            StepAddress::Node(node),
+            &format!("the run of {node}"),
+        )
+        .await;
+        let id = workflow_id(found, node);
+        let child = if node == "shards" {
+            Child::Graph(program::shard_ref(id))
+        } else {
+            Child::Durable(program::normalize_ref(id))
+        };
+        let _previous = children.insert(name, child);
+    }
+    let rebuild_shards = child_run(
+        &app,
+        &rebuild_run,
+        StepAddress::Number(1),
+        "the shard child of rebuild",
+    )
+    .await;
+    let rebuild_shards = program::shard_ref(workflow_id(rebuild_shards, "the shard child of rebuild"));
+    let _previous = children.insert("rebuild/shards", Child::Graph(rebuild_shards));
+    let rebuild_item = child_run(
+        &app,
+        &rebuild_run,
+        StepAddress::Number(2),
+        "the item child of rebuild",
+    )
+    .await;
+    let rebuild_item = program::normalize_ref(workflow_id(rebuild_item, "the item child of rebuild"));
+    let _previous = children.insert("rebuild/X4", Child::Durable(rebuild_item));
+
+    let names: Vec<&'static str> = QUARANTINED.iter().map(|(name, _)| *name).collect();
+    let all_quarantined = async || {
+        for name in &names {
+            let child = &children[name];
+            let _ = child.quarantine(&app).await.as_ref()?;
+        }
+        Some(())
+    };
+    wait_until(
+        all_quarantined,
+        STEP_BOUND,
+        "the five children quarantined by build 1",
+    )
+    .await;
+
+    let mut ids: BTreeMap<&'static str, QuarantineId> = BTreeMap::new();
+    for (name, reason) in QUARANTINED {
+        let quarantine = children[name]
+            .quarantine(&app)
+            .await
+            .unwrap_or_else(|| panic!("{name}: no quarantine"));
+        assert_eq!(
+            quarantine.reason, reason,
+            "{name}: quarantine {:?}, expected {reason:?}",
+            quarantine.reason
+        );
+        let _previous = ids.insert(name, quarantine.id);
+    }
+
+    // The quarantined list names exactly those five runs; the parents stay open; no step of a quarantined child ran.
+    let listed = match app
+        .ops()
+        .list_runs(RunFilter::quarantined(), horsies::PageRequest::first(PAGE_SIZE))
+        .await
+    {
+        Ok(page) => page,
+        Err(reason) => panic!("list quarantined runs: {reason}"),
+    };
+    let listed_ids: HashSet<WorkflowRunId> = listed
+        .items
+        .iter()
+        .map(|item| match item {
+            RunSummary::Workflow(row) => row.run.clone(),
+            other => panic!("quarantined list row: {other:?}"),
+        })
+        .collect();
+    let expected_ids: HashSet<WorkflowRunId> = QUARANTINED
+        .iter()
+        .map(|(name, _)| children[name].id().clone())
+        .collect();
+    assert_eq!(listed_ids, expected_ids, "{:?}", listed.items);
+    check_parent_open(&app, &import_run).await;
+    check_parent_open(&app, &rebuild_run).await;
+    invariants::check_effects_once(&url, &effect_set(&[("normalize", &["A1"])])).await;
+    let mut early_starts = BTreeMap::new();
+    let _previous = early_starts.insert(body_key("normalize", "A1"), 1);
+    invariants::check_body_starts(&url, &early_starts).await;
+    for (name, _) in QUARANTINED {
+        let child = &children[name];
+        let child_steps = match child {
+            Child::Graph(run) => invariants::steps(&app, run).await,
+            Child::Durable(run) => invariants::steps(&app, run).await,
+        };
+        assert!(
+            child_steps.is_empty(),
+            "{name}: a step ran before the unblock: {child_steps:?}"
+        );
+    }
+
+    // Deploy build 2; unblock each child with its current id; a second unblock with the old id is refused: the run is
+    // not quarantined any more (NotQuarantined; QuarantineNotCurrent is for a run that is quarantined again).
+    let _exit = scenario
+        .workers
+        .get(first)
+        .terminate()
+        .expect("the drain of build 1");
+    let fixed_selection = Selection {
+        program: Program::CatalogImport,
+        mode,
+        build: Build::Fixed,
+    };
+    let second = scenario
+        .workers
+        .start(fixed_selection, "build2", &[])
+        .expect("the second worker starts");
+    let _second_worker = live_worker_id(&app, scenario.workers.pid(second)).await;
+    for (name, _) in QUARANTINED {
+        let child = &children[name];
+        let unblocked = child
+            .unblock(
+                &app,
+                &ids[name],
+                &format!("deploy fixed: unblock {name}"),
+            )
+            .await;
+        match unblocked {
+            CommandOutcome::Applied { .. } => {}
+            other => panic!("{name}: unblock: {other:?}"),
+        }
+        let again = child
+            .unblock(&app, &ids[name], &format!("again {name}"))
+            .await;
+        match again {
+            CommandOutcome::NotApplied(UnblockReason::NotQuarantined(_)) => {}
+            other => panic!("{name}: second unblock: {other:?}"),
+        }
+    }
+    let import_end = wait_for_end(&app, &import_run, END_BOUND).await;
+    let rebuild_end = wait_for_end(&app, &rebuild_run, END_BOUND).await;
+    match import_end {
+        Ok(actual) => assert_eq!(actual, expected_import()),
+        other => panic!("import_catalog end: {other:?}"),
+    }
+    match rebuild_end {
+        Ok(actual) => assert_eq!(actual, expected_rebuild()),
+        other => panic!("rebuild_index end: {other:?}"),
+    }
+
+    // outcome_everywhere: both parents and every child, through wait, state, end event, and a fresh app.
+    invariants::check_workflow_end(
+        &app,
+        &import_run,
+        RunEndKind::Completed,
+        &completed_text(&expected_import()),
+    )
+    .await;
+    invariants::check_workflow_end(
+        &app,
+        &rebuild_run,
+        RunEndKind::Completed,
+        &completed_text(&expected_rebuild()),
+    )
+    .await;
+    for (name, child) in &children {
+        child
+            .check_workflow_end(&app, RunEndKind::Completed, &expected_child_text(name))
+            .await;
+    }
+    let node = match app
+        .step(
+            &import_run,
+            "n_X2".to_owned(),
+            normalize_definition(),
+        )
+        .await
+    {
+        Ok(state) => state,
+        Err(reason) => panic!("the node n_X2 of import_catalog: {reason}"),
+    };
+    let expected_x2 = Normalized {
+        sku: "X2".to_owned(),
+        text: "normalized:X2".to_owned(),
+    };
+    assert!(
+        matches!(node.outcome, Some(Ok(ref found)) if *found == expected_x2),
+        "{node:?}"
+    );
+    let fresh = producer(program::definitions(mode), &url).expect("the fresh producer");
+    assert_eq!(
+        invariants::read_text(&fresh, &import_run).await,
+        completed_text(&expected_import()),
+        "a fresh app read import_catalog"
+    );
+    assert_eq!(
+        invariants::read_text(&fresh, &rebuild_run).await,
+        completed_text(&expected_rebuild()),
+        "a fresh app read rebuild_index"
+    );
+    for (name, child) in &children {
+        assert_eq!(
+            child.read_text(&fresh).await,
+            expected_child_text(name),
+            "{name}: a fresh app read another outcome"
+        );
+    }
+    fresh.close().await;
+
+    // history: each quarantined child records its quarantine with the reason, then the operator's unblock, then ends.
+    for (name, reason) in QUARANTINED {
+        let events = children[name]
+            .history(&app)
+            .await
+            .into_iter()
+            .map(|row| row.event)
+            .collect::<Vec<_>>();
+        let quarantined: Vec<(QuarantineReason, QuarantineId)> = events
+            .iter()
+            .filter_map(|event| match event {
+                WorkflowRunEvent::Quarantined {
+                    reason,
+                    quarantine_id,
+                    ..
+                } => Some((*reason, quarantine_id.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            quarantined,
+            vec![(reason, ids[name].clone())],
+            "{name}: {quarantined:?}"
+        );
+        let causes = children[name].state_causes(&app).await;
+        assert!(
+            causes.contains(&StateChangeCause::UnblockedByOperator),
+            "{name}: {causes:?}"
+        );
+        assert_eq!(
+            causes
+                .iter()
+                .filter(|cause| **cause == StateChangeCause::UnblockedByOperator)
+                .count(),
+            1,
+            "{name}: {causes:?}"
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event, WorkflowRunEvent::CommandApplied { .. }))
+                .count(),
+            0,
+            "{name}: a CommandApplied event was written for the unblock"
+        );
+        let quarantine_at = events
+            .iter()
+            .position(|event| matches!(event, WorkflowRunEvent::Quarantined { .. }))
+            .unwrap_or_else(|| panic!("{name}: no quarantine event"));
+        let ended_at = events
+            .iter()
+            .position(|event| matches!(event, WorkflowRunEvent::Ended { .. }))
+            .unwrap_or_else(|| panic!("{name}: no end event"));
+        assert!(
+            quarantine_at < ended_at,
+            "{name}: quarantine at {quarantine_at}, end at {ended_at}"
+        );
+    }
+    let a1_causes = children["import/A1"].state_causes(&app).await;
+    assert!(
+        !a1_causes.contains(&StateChangeCause::UnblockedByOperator),
+        "import/A1: {a1_causes:?}"
+    );
+
+    // effects_once and bodies_bounded: every normalize and shard step ran once, none before the unblock.
+    let normalize_keys = ["A1", "X2", "X3", "X4"];
+    let shard_keys: Vec<String> = ["import", "rebuild"]
+        .iter()
+        .flat_map(|label| (0..SHARDS).map(move |number| format!("{label}:{number}")))
+        .collect();
+    let shard_refs: Vec<&str> = shard_keys.iter().map(String::as_str).collect();
+    invariants::check_effects_once(
+        &url,
+        &effect_set(&[
+            ("normalize", &normalize_keys),
+            ("shard", &shard_refs),
+            ("collect", &["import", "rebuild"]),
+            ("report", &[program::CATALOG_ID]),
+        ]),
+    )
+    .await;
+    let mut starts = BTreeMap::new();
+    for sku in normalize_keys {
+        let _previous = starts.insert(body_key("normalize", sku), 1);
+    }
+    for key in &shard_keys {
+        let _previous = starts.insert(body_key("shard", key), 1);
+    }
+    let _previous = starts.insert(body_key("collect", "import"), 1);
+    let _previous = starts.insert(body_key("collect", "rebuild"), 1);
+    let _previous = starts.insert(body_key("report", program::CATALOG_ID), 1);
+    invariants::check_body_starts(&url, &starts).await;
+
+    // lineage: each child names the node or step of its parent.
+    invariants::check_origin(&app, &import_run, &Origin::SentByCaller).await;
+    invariants::check_origin(&app, &rebuild_run, &Origin::SentByCaller).await;
+    for (name, child) in &children {
+        let (parent_id, position): (&WorkflowRunId, u32) = match *name {
+            "import/A1" => (import_run.id(), 1),
+            "import/X2" => (import_run.id(), 2),
+            "import/X3" => (import_run.id(), 3),
+            "import/shards" => (import_run.id(), 4),
+            "rebuild/shards" => (rebuild_run.id(), 1),
+            "rebuild/X4" => (rebuild_run.id(), 2),
+            other => panic!("the scenario has no child {other}"),
+        };
+        let expected = Origin::SentByRun {
+            run: RunId::Workflow(parent_id.clone()),
+            step: Some(position),
+        };
+        child.check_origin(&app, &expected).await;
+    }
+    invariants::check_no_stuck_run(&app).await;
+    app.close().await;
+    scenario.finish().expect("no child process leaked");
+}
+
+scenario_per_mode!(
+    scenario,
+    [
+        Isolated => cmp_05_children_quarantined_by_a_deploy_bug_hold_their_parents_until_a_bulk_unblock_isolated,
+        SharedAsync => cmp_05_children_quarantined_by_a_deploy_bug_hold_their_parents_until_a_bulk_unblock_shared_async,
+    ]
+);

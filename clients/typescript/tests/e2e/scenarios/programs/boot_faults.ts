@@ -269,6 +269,21 @@ export function worker(mode: Mode): Worker {
       return childProcessStart === undefined ? base : { ...base, childProcessStart };
     }
 
+    case "shared_thread": {
+      const base: Worker = {
+        name: "mod06-shared-thread",
+        sharedThread: {
+          count: 1,
+          seatsPerProcess: SHARED_SEATS,
+          maxDrainTime: MAX_DRAIN_TIME,
+        },
+        workflows: policy,
+        ...liveness,
+      };
+
+      return childProcessStart === undefined ? base : { ...base, childProcessStart };
+    }
+
     default:
       return mode satisfies never;
   }

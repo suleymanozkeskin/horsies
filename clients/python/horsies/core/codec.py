@@ -18,14 +18,26 @@ from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Final, Literal, Never, Protocol, TypeIs, cast, get_args, get_origin, runtime_checkable
 
 import horsies._core as _core
+from horsies._catalog.defaults import MAX_VALUE_JSON_DEPTH
 from horsies._class_markers import error_code_mark_of, error_code_of
 from horsies._outcomes import Completed, Err, NodeNotEnded, NotCompleted, Ok
 from horsies._reasons import (
+    AnyCode,
     BuiltInCode,
     CallName,
+    CallerTransactionCode,
     CancelCause,
     Cancelled,
     DeadlineCause,
+    DeployCode,
+    InvalidCallCode,
+    ReasonCode,
+    ReturnedDeclaredError,
+    FailedOutcome,
+    FailedOutcomeReturned,
+    FailedOutcomeWithCause,
+    ReturnedOutcome,
+    TransientCode,
     WorkflowFailureCause,
     ChildStepReleased,
     DeadlinePassed,
@@ -33,6 +45,7 @@ from horsies._reasons import (
     HorsiesDefect,
     NodeSkipped,
     ReasonSubject,
+    RunEndReason,
     SystemFailure,
 )
 from horsies.core.end_kind import run_end_kind_of
@@ -48,6 +61,7 @@ from horsies.core.codec_failures import (
     NoUnionBranch,
     NumberNotFinite,
     ObjectKeyNotText,
+    TextNotUtf8,
     TypeCannotCrossWire,
     ValueRefused,
     WrongJsonKind,
@@ -74,17 +88,25 @@ if TYPE_CHECKING:
 
 _END_SUBJECT: Final[ReasonSubject] = ReasonSubject(call=CallName.WAIT, target=None)
 
-MAX_ENCODE_DEPTH: Final[int] = 200
+MAX_ENCODE_DEPTH: Final[int] = MAX_VALUE_JSON_DEPTH
 """The most levels of arrays and objects in a value that user code builds (the outermost is level 1): `MAX_VALUE_JSON_DEPTH` of the core."""
+
+MAX_STORED_JSON_DEPTH: Final[int] = 300
+"""The most levels of a stored JSON text: `STORED_JSON_NESTING_MAXIMUM`, the core `MAX_JSON_DEPTH` (core/src/core/codec/strict_read.rs)."""
 
 _BUILTIN_CODE_VALUES: Final[frozenset[str]] = frozenset(c.value for c in BuiltInCode)
 _WORKFLOW_FAILURE_VALUES: Final[frozenset[str]] = frozenset(c.value for c in WorkflowFailureCause)
 _CANCEL_CAUSE_VALUES: Final[frozenset[str]] = frozenset(c.value for c in CancelCause)
 _DEADLINE_CAUSE_VALUES: Final[frozenset[str]] = frozenset(c.value for c in DeadlineCause)
 
-def make_encoded_value(raw: bytes) -> EncodedValue:
-    """Wrap raw UTF-8 JSON bytes as an `EncodedValue`."""
-    return EncodedValue(text=raw.decode('utf-8', errors='replace'), size_bytes=len(raw))
+def make_encoded_value(raw: bytes, subject: str = 'codec.decode') -> EncodedValue:
+    """Wrap raw UTF-8 JSON bytes as an `EncodedValue`. Bytes that are not UTF-8 are a defect naming `subject` and the
+    byte offset of the first invalid sequence."""
+    try:
+        text = raw.decode('utf-8')
+    except UnicodeDecodeError as err:
+        raise HorsiesDefect(subject, f'the stored bytes are not UTF-8: byte {err.start} does not start a valid sequence') from err
+    return EncodedValue(text=text, size_bytes=len(raw))
 
 
 class NodeBindingPlaceholder:
@@ -462,7 +484,7 @@ def parse_json_bytes(raw: bytes) -> Ok[object] | Err[BytesNotJson]:
     try:
         text = raw.decode('utf-8')
         return Ok(json.loads(text))
-    except (UnicodeDecodeError, json.JSONDecodeError) as err:
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as err:
         return Err(BytesNotJson(str(err)))
 
 
@@ -485,7 +507,11 @@ def decode_bytes(
     """
     unwrapped = unwrap_type(target_type)
     if unwrapped is EncodedValue:
-        return Ok(make_encoded_value(raw))
+        try:
+            text = raw.decode('utf-8')
+        except UnicodeDecodeError as err:
+            return Err(TextNotUtf8(err.start))
+        return Ok(EncodedValue(text=text, size_bytes=len(raw)))
     parsed = parse_json_bytes(raw)
     if isinstance(parsed, Err):
         return parsed
@@ -626,6 +652,33 @@ def _decode_union(
     return Err(NoUnionBranch(_found(raw_value), tuple(tried)))
 
 
+def _not_completed_reason(value: object) -> RunEndReason | None:
+    """The reason of a `NotCompleted` value, else `None`."""
+    if type(value) is NotCompleted:
+        return value.reason
+    return None
+
+
+# SAFETY: `members` are type expressions of the union; `unwrap_type` and `get_origin`/`get_args` read their typing form and ignore a form they cannot read.
+def _has_not_completed_member(members: tuple[object, ...], reason_cls: type) -> bool:
+    """True when `members` names `NotCompleted` with `reason_cls` as its reason (or a bare `NotCompleted`)."""
+    for member in members:
+        unwrapped = unwrap_type(member)
+        if unwrapped is NotCompleted:
+            return True
+        if get_origin(unwrapped) is not NotCompleted:
+            continue
+        args = get_args(unwrapped)
+        if not args:
+            return True
+        reason = unwrap_type(args[0])
+        if reason is reason_cls or get_origin(reason) is reason_cls:
+            return True
+        if isinstance(reason, type) and issubclass(reason, reason_cls):
+            return True
+    return False
+
+
 # SAFETY: `d` is a JSON object from the core with fixed keys: each key is read with `.get` and checked with `isinstance` before use. `members` are type expressions of the union.
 def _try_decode_graph_outcome_union(
     d: dict[str, object],
@@ -638,18 +691,13 @@ def _try_decode_graph_outcome_union(
         return _NOT_HANDLED
     has_ok_member = any(get_origin(unwrap_type(m)) is Completed for m in members)
     has_not_ended_member = any(unwrap_type(m) is NodeNotEnded for m in members)
-    has_outcome_member = (
-        has_ok_member or has_not_ended_member or any(get_origin(unwrap_type(m)) is NotCompleted for m in members)
-    )
-    if not has_outcome_member:
-        return _NOT_HANDLED
     match kind:
         case 'not_ended' if has_not_ended_member:
             node_name = d.get('node_id')
             if not isinstance(node_name, str):
                 return Err(MemberMissing('graph not_ended outcome', 'node_id'))
             return Ok(NodeNotEnded(node=node_name))
-        case 'ok' if 'value' in d:
+        case 'ok' if has_ok_member and 'value' in d:
             for m in members:
                 u = unwrap_type(m)
                 if get_origin(u) is Completed:
@@ -660,7 +708,7 @@ def _try_decode_graph_outcome_union(
                         return inner
                     return Ok(Completed(inner.value))
             return _NOT_HANDLED
-        case 'skipped':
+        case 'skipped' if _has_not_completed_member(members, NodeSkipped):
             node_name = d.get('node_id')
             if not isinstance(node_name, str):
                 return Err(MemberMissing('graph skipped outcome', 'node_id'))
@@ -674,18 +722,36 @@ def _try_decode_graph_outcome_union(
                 )
             )
         case 'cancelled':
+            deadline_cause = _optional_text(d.get('deadline_cause'))
+            cancel_cause = _optional_text(d.get('cancel_cause'))
+            if deadline_cause is not None and not _has_not_completed_member(members, DeadlinePassed):
+                return _NOT_HANDLED
+            if cancel_cause is not None and not _has_not_completed_member(members, Cancelled):
+                return _NOT_HANDLED
+            if deadline_cause is None and cancel_cause is None and not (
+                _has_not_completed_member(members, DeadlinePassed) or _has_not_completed_member(members, Cancelled)
+            ):
+                return _NOT_HANDLED
             return Ok(
                 cancelled_ordeadline_passed_end(
                     'graph.node_outcome',
                     ended_at=_optional_instant(d.get('ended_at'), 'graph.node_outcome'),
-                    cancel_cause=_optional_text(d.get('cancel_cause')),
-                    deadline_cause=_optional_text(d.get('deadline_cause')),
+                    cancel_cause=cancel_cause,
+                    deadline_cause=deadline_cause,
                 )
             )
         case 'err':
-            return _decode_graph_err_object(d, members, error_map=error_map)
+            result = _decode_graph_err_object(d, members, error_map=error_map)
+            if isinstance(result, Ok):
+                reason = _not_completed_reason(result.value)
+                if reason is not None and not _has_not_completed_member(members, type(reason)):
+                    return _NOT_HANDLED
+            return result
         case 'released':
-            return Ok(_decode_released_node_outcome(d))
+            decoded = _decode_released_node_outcome(d)
+            if not _has_not_completed_member(members, ChildStepReleased):
+                return _NOT_HANDLED
+            return Ok(decoded)
         case _:
             return _NOT_HANDLED
 
@@ -1361,6 +1427,14 @@ def system_failure_end(
     )
 
 
+def failed_outcome_returned_end(
+    cause: ReturnedOutcome, detail: str | None, ended_at: datetime
+) -> NotCompleted[FailedOutcomeReturned]:
+    return NotCompleted(
+        FailedOutcomeReturned(cause=cause, ended_at=ended_at, subject=_END_SUBJECT, detail=detail)
+    )
+
+
 def end_join_not_met_end(not_completed: tuple[str, ...], total: int, ended_at: datetime) -> NotCompleted[EndJoinNotMet]:
     return NotCompleted(
         EndJoinNotMet(
@@ -1479,6 +1553,258 @@ def extract_declared_error_payload(err_obj: object) -> Ok[tuple[str, str | None,
     return Ok((code, message, data_bytes.value))
 
 
+def _reason_extra_data_text(reason: object) -> str | None:
+    if isinstance(reason, EndJoinNotMet):
+        return json.dumps(
+            {
+                'not_completed_node_ids': [str(node) for node in reason.not_completed],
+                'total_not_completed': reason.total,
+            },
+            separators=(',', ':'),
+            sort_keys=True,
+        )
+    if isinstance(reason, NodeSkipped):
+        return json.dumps({'node': reason.node}, separators=(',', ':'), sort_keys=True)
+    if isinstance(reason, ChildStepReleased):
+        released = reason.released_at
+        aware = released if released.tzinfo is not None else released.replace(tzinfo=timezone.utc)
+        released_micros = int(aware.timestamp() * 1_000_000)
+        return json.dumps(
+            {'child': str(reason.child), 'released_at_micros': released_micros},
+            separators=(',', ':'),
+            sort_keys=True,
+        )
+    return None
+
+
+def _returned_code_text(code: object) -> str:
+    value = getattr(code, 'value', None)
+    return value if isinstance(value, str) else str(code)
+
+
+_REASON_CODE_ENUMS: Final[tuple[type[enum.StrEnum], ...]] = (
+    TransientCode,
+    DeployCode,
+    CallerTransactionCode,
+    InvalidCallCode,
+    ReasonCode,
+    BuiltInCode,
+    WorkflowFailureCause,
+    CancelCause,
+    DeadlineCause,
+)
+
+
+def _reason_code_of_text(code: str) -> AnyCode | None:
+    """The reason code member with the text `code`, or `None` when no closed reason catalog lists it."""
+    for code_enum in _REASON_CODE_ENUMS:
+        try:
+            return code_enum(code)
+        except ValueError:
+            continue
+    return None
+
+
+def _returned_outcome_envelope(
+    cause: ReturnedOutcome,
+    *,
+    seen: set[int] | None = None,
+    depth: int = 1,
+) -> dict[str, object]:
+    if seen is None:
+        seen = set()
+    if depth > MAX_STORED_JSON_DEPTH:
+        raise HorsiesDefect(
+            'failed outcome',
+            f'the returned failed outcome cause nests deeper than {MAX_STORED_JSON_DEPTH} levels',
+        )
+    if id(cause) in seen:
+        raise HorsiesDefect('failed outcome', 'the returned failed outcome cause is cyclic')
+    if isinstance(cause, ReturnedDeclaredError):
+        return {
+            'v': 1,
+            'kind': 'DECLARED_ERROR',
+            'outcome': type(cause).__name__,
+            'code': cause.code,
+            'message': None,
+            'data_text': cause.data.text,
+            'ended_at_micros': None,
+            'cause': None,
+        }
+    if isinstance(cause, FailedOutcome):
+        return {
+            'v': 1,
+            'kind': 'FAILED_OUTCOME',
+            'outcome': type(cause).__name__,
+            'code': _returned_code_text(cause.code),
+            'message': cause.detail,
+            'data_text': None,
+            'ended_at_micros': None,
+            'cause': None,
+        }
+    seen.add(id(cause))
+    nested = _returned_outcome_envelope(cause.cause, seen=seen, depth=depth + 1)
+    return {
+        'v': 1,
+        'kind': 'FAILED_OUTCOME',
+        'outcome': type(cause).__name__,
+        'code': BuiltInCode.FAILED_OUTCOME_RETURNED.value,
+        'message': cause.detail,
+        'data_text': None,
+        'ended_at_micros': None,
+        'cause': nested,
+    }
+
+
+def encode_failed_outcome_error_data(outcome: object) -> bytes | None:
+    """The canonical JSON text of a failed outcome that a body returned, as the
+    core stores it in the end's `error_data`. Returns `None` when the value is
+    not a failed outcome."""
+    cls = type(outcome)
+    declared_code = error_code_of(cls)
+    if declared_code is not None:
+        payload = extract_declared_error_payload(outcome)
+        if isinstance(payload, Err):
+            raise HorsiesDefect(
+                'failed outcome',
+                f'the data of the declared error cannot be encoded: {payload.error.message}',
+            )
+        code, message, data = payload.value
+        raw_message = getattr(outcome, 'message', None)
+        if not isinstance(message, str):
+            message = raw_message if isinstance(raw_message, str) else None
+        if data is None:
+            raise HorsiesDefect('failed outcome', 'the declared error has no encoded data for its returned outcome envelope')
+        envelope: dict[str, object] = {
+            'v': 1,
+            'kind': 'DECLARED_ERROR',
+            'outcome': cls.__name__,
+            'code': code,
+            'message': message,
+            'data_text': data.decode('utf-8'),
+            'ended_at_micros': None,
+            'cause': None,
+        }
+        return json.dumps(envelope, separators=(',', ':'), sort_keys=True).encode('utf-8')
+    reason = getattr(outcome, 'reason', None)
+    if reason is None:
+        return None
+    from horsies._outcome_support import reason_code_of_failed_outcome
+
+    code = reason_code_of_failed_outcome(outcome)
+    raw_detail = getattr(reason, 'detail', None)
+    detail = raw_detail if isinstance(raw_detail, str) else None
+    cause: dict[str, object] | None = None
+    if code == BuiltInCode.FAILED_OUTCOME_RETURNED.value:
+        nested = getattr(reason, 'cause', None)
+        if not isinstance(nested, (ReturnedDeclaredError, FailedOutcome, FailedOutcomeWithCause)):
+            raise HorsiesDefect(
+                'failed outcome',
+                'the returned failed outcome reason FAILED_OUTCOME_RETURNED has no typed cause',
+            )
+        cause = _returned_outcome_envelope(nested)
+    ended = getattr(reason, 'ended_at', None)
+    ended_micros: int | None = None
+    if isinstance(ended, datetime):
+        aware = ended if ended.tzinfo is not None else ended.replace(tzinfo=timezone.utc)
+        ended_micros = int(aware.timestamp() * 1_000_000)
+    envelope = {
+        'v': 1,
+        'kind': 'FAILED_OUTCOME',
+        'outcome': cls.__name__,
+        'code': code,
+        'message': detail,
+        'data_text': _reason_extra_data_text(reason),
+        'ended_at_micros': ended_micros,
+        'cause': cause,
+    }
+    return json.dumps(envelope, separators=(',', ':'), sort_keys=True).encode('utf-8')
+
+
+def _decode_returned_outcome_envelope(
+    envelope: Mapping[str, object],
+    error_map: Mapping[str, type],
+    fallback_ended_at: datetime | None,
+    depth: int = 1,
+) -> Ok[ReturnedOutcome] | Err[DecodeFailure]:
+    if depth > MAX_STORED_JSON_DEPTH:
+        return Err(
+            ValueRefused(
+                'returned failed outcome',
+                f'the returned failed outcome cause nests deeper than {MAX_STORED_JSON_DEPTH} levels',
+            )
+        )
+    kind = envelope.get('kind')
+    code = envelope.get('code')
+    if envelope.get('v') != 1 or not isinstance(kind, str) or not isinstance(code, str):
+        return Err(ValueRefused('returned failed outcome', 'the returned failed outcome envelope has no v=1, kind and code'))
+    raw_message = envelope.get('message')
+    message = raw_message if isinstance(raw_message, str) else None
+    raw_data_text = envelope.get('data_text')
+    if raw_data_text is not None and not isinstance(raw_data_text, str):
+        return Err(ValueRefused('returned failed outcome', 'the returned outcome data_text is not text'))
+    data_bytes: bytes | None = None
+    if isinstance(raw_data_text, str):
+        data_bytes = raw_data_text.encode('utf-8')
+        parsed = parse_json_bytes(data_bytes)
+        if isinstance(parsed, Err):
+            return parsed
+    raw_micros = envelope.get('ended_at_micros')
+    inner_ended_at = fallback_ended_at
+    if isinstance(raw_micros, int) and not isinstance(raw_micros, bool):
+        try:
+            inner_ended_at = datetime.fromtimestamp(raw_micros / 1_000_000, tz=timezone.utc)
+        except (OverflowError, ValueError, OSError) as cause:
+            return Err(ValueRefused('returned failed outcome', f'ended_at_micros {raw_micros} is out of range: {cause}'))
+    if kind == 'DECLARED_ERROR':
+        if data_bytes is None:
+            return Err(
+                ValueRefused(
+                    'returned failed outcome',
+                    'the declared error cause has no data_text; absent data is not the JSON value null',
+                )
+            )
+        try:
+            decode_bytes(data_bytes, error_map.get(code, object))
+        except HorsiesDefect:
+            pass
+        return Ok(ReturnedDeclaredError(code=code, data=make_encoded_value(data_bytes)))
+    if kind != 'FAILED_OUTCOME':
+        return Err(ValueRefused('returned failed outcome', f'unknown returned failed outcome kind {kind!r}'))
+    if code == BuiltInCode.FAILED_OUTCOME_RETURNED.value:
+        raw_cause = envelope.get('cause')
+        if not isinstance(raw_cause, dict):
+            return Err(ValueRefused('returned failed outcome', 'the nested returned cause is not an object'))
+        # SAFETY: checked above to be a dict; its keys are read as object keys below.
+        nested = _decode_returned_outcome_envelope(
+            cast('Mapping[str, object]', raw_cause), error_map, inner_ended_at, depth + 1
+        )
+        if isinstance(nested, Err):
+            return nested
+        return Ok(FailedOutcomeWithCause(detail=message, cause=nested.value))
+    # The code is the reason code of the returned outcome (of any reason catalog: an invalid call, a transient fault,
+    # a deploy problem, a built-in end), not the code of a run end, so it is checked against the reason catalogs only.
+    reason_code = _reason_code_of_text(code)
+    if reason_code is None:
+        return Err(ValueRefused('returned failed outcome', f'{code!r} is not a reason code of a returned outcome'))
+    return Ok(FailedOutcome(code=reason_code, detail=message))
+
+
+def _decode_returned_failed_outcome(
+    data_bytes: bytes,
+    error_map: Mapping[str, type],
+    ended_at: datetime | None,
+) -> Ok[ReturnedOutcome] | Err[DecodeFailure]:
+    try:
+        parsed: object = json.loads(data_bytes.decode('utf-8'))
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as cause:
+        return Err(BytesNotJson(detail=str(cause)))
+    if not isinstance(parsed, dict):
+        return Err(WrongJsonKind(expected='object', found=_found(parsed)))
+    envelope = cast('dict[str, object]', parsed)
+    return _decode_returned_outcome_envelope(envelope, error_map, ended_at)
+
+
 def decode_error_outcome(
     code: str,
     message: str | None,
@@ -1495,6 +1821,14 @@ def decode_error_outcome(
     Failure: `Err(DecodeFailure)` when the stored error data does not fit the declared error class.
     """
     subject = 'decode_error_outcome'
+    if code == BuiltInCode.FAILED_OUTCOME_RETURNED.value:
+        ended_at_instant = require_ended_at(ended_at, subject, code)
+        if data_bytes is None:
+            return Err(ValueRefused('returned failed outcome', 'the returned failed outcome end has no error_data envelope'))
+        decoded = _decode_returned_failed_outcome(data_bytes, error_map, ended_at_instant)
+        if isinstance(decoded, Err):
+            return decoded
+        return Ok(failed_outcome_returned_end(decoded.value, message, ended_at_instant))
     if code == WorkflowFailureCause.END_JOIN_NOT_MET.value:
         not_completed: tuple[str, ...] = ()
         total = 0
@@ -1524,8 +1858,9 @@ def decode_error_outcome(
         )
     if code in _CANCEL_CAUSE_VALUES:
         return Ok(cancelled_end(CancelCause(code), require_ended_at(ended_at, subject, code)))
-    if code in _DEADLINE_CAUSE_VALUES:
-        return Ok(deadline_passed_end(DeadlineCause(code), require_ended_at(ended_at, subject, code)))
+    deadline = deadline_cause_from_code(code)
+    if deadline is not None:
+        return Ok(deadline_passed_end(deadline, require_ended_at(ended_at, subject, code)))
     if code in _WORKFLOW_FAILURE_VALUES:
         return Ok(
             system_failure_end(WorkflowFailureCause(code), message, require_ended_at(ended_at, subject, code))
@@ -1533,23 +1868,20 @@ def decode_error_outcome(
     if code in _BUILTIN_CODE_VALUES:
         return Ok(system_failure_end(BuiltInCode(code), message, require_ended_at(ended_at, subject, code)))
     if return_encoded:
-        return Ok(
-            EncodedError(
-                code=code,
-                data=None if data_bytes is None else make_encoded_value(data_bytes),
-            )
-        )
+        if data_bytes is None:
+            return Ok(EncodedError(code=code, data=None))
+        decoded = decode_bytes(data_bytes, EncodedValue)
+        if isinstance(decoded, Err):
+            return decoded
+        return Ok(EncodedError(code=code, data=cast('EncodedValue', decoded.value)))
     err_cls = error_map.get(code)
     if err_cls is not None:
         if data_bytes is not None:
             return decode_bytes(data_bytes, err_cls)
         return _decode_dataclass({}, err_cls, error_map=None)
-    return Ok(
-        system_failure_end(
-            BuiltInCode.UNHANDLED_EXCEPTION,
-            message or f'undeclared error code {code}',
-            require_ended_at(ended_at, subject, code),
-        )
+    raise HorsiesDefect(
+        subject,
+        f'core fact unknown: the failure code {code!r} is not in the catalog and no error class declares it',
     )
 
 
@@ -1566,6 +1898,11 @@ def _parse_cancel_cause(raw: str) -> CancelCause:
     if raw not in _CANCEL_CAUSE_VALUES:
         raise HorsiesDefect('hook input', f'core fact unknown: the cancel cause {raw!r} is not in the catalog')
     return CancelCause(raw)
+
+
+def deadline_cause_from_code(code: str) -> DeadlineCause | None:
+    """The deadline cause that `code` names, or `None` when `code` names no deadline cause."""
+    return DeadlineCause(code) if code in _DEADLINE_CAUSE_VALUES else None
 
 
 def _parse_deadline_cause(raw: str) -> DeadlineCause:
@@ -1639,6 +1976,7 @@ def _walk_wire_type(
         DurableRunRef,
         GraphRunRef,
         SystemFailure,
+        FailedOutcomeReturned,
         Cancelled,
         DeadlinePassed,
         EndJoinNotMet,

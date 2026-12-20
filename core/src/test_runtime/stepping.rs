@@ -207,7 +207,8 @@ impl Stepper<'_> {
             stage: "schedule fire pass",
             cause: error.to_string(),
             retryable: false,
-        })?;
+        })?
+        .with_codec(Some(value_codec_of(self.code.codec())));
         let report = scheduler
             .tick()
             .await
@@ -339,7 +340,18 @@ impl Stepper<'_> {
         else {
             return Err(StepError::NoWorkflowCode { name, version });
         };
-        let options = self.durable_options(durable.max_steps_per_segment.as_engine_limit());
+        let Some(segment_limit) = self
+            .shared
+            .boot
+            .definitions
+            .durable_segment_limit(&name, version)
+        else {
+            panic!(
+                "the durable function '{name}' version {version} has no declared segment limit in \
+                 this runtime"
+            );
+        };
+        let options = self.durable_options(segment_limit.as_engine_limit());
         let hosted = HostedCode {
             code: Arc::clone(self.code),
             database_app: database_step_app_database(),
@@ -572,6 +584,9 @@ fn begun_of(wake_up: &PreparedBegunWakeUp) -> BegunWakeUp {
         deadline: wake_up.deadline,
         end_window_ends_at: wake_up.end_window_ends_at,
         had_older_running_defect: wake_up.had_older_running_defect,
+        run_trace_id: wake_up.run_trace_id,
+        run_span_id: wake_up.run_span_id,
+        wake_up_span_id: wake_up.wake_up_span_id,
     }
 }
 

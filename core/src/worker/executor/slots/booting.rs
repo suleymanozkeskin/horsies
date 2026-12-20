@@ -525,3 +525,22 @@ pub(crate) async fn lost_after_kill(channel: &mut ChildChannel) -> ChildLost {
     let _ = channel.wait_exit(channel.kill_wait()).await;
     channel.lost_for(LossCause::KilledByParent)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The spawner's child-process limit refuses a boot as a closed spawn
+    /// failure, never a stall: the slot records a failed boot with its cause.
+    #[test]
+    fn a_spawner_at_its_child_limit_is_a_closed_spawn_failure() {
+        let failure = spawn_failure(&SpawnError::TooManyChildren)
+            .expect("the limit refusal is a closed boot failure");
+        assert_eq!(failure.cause, BootFailureCause::SpawnFailed);
+        assert!(
+            failure.detail.as_str().contains("8192"),
+            "{}",
+            failure.detail
+        );
+    }
+}

@@ -25,6 +25,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::broker::installation::{InstallationQueryFailure, RecordedInstallation};
 use crate::broker::ops::check_live::{
     check_live, live_problems_of_all, CheckLiveError, DecodeSample, LiveCheckAnswer,
     LiveCheckInputs, LiveFinding, SeparateAppDatabaseConnection, WakeUpTimeLimit,
@@ -79,9 +80,9 @@ const KEY_HORIZON_NOT_READ: KeyHorizon = match KeyHorizon::from_micros(KEY_HORIZ
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LiveCheck {
     /// No problem and no finding.
-    Passed(CheckPassed),
+    Passed(CheckPassed, RecordedInstallation),
     /// The problems and the advisory findings, at least one.
-    Problems(LiveCheckProblems),
+    Problems(LiveCheckProblems, RecordedInstallation),
 }
 
 /// The settings of the client that the live check compares with the
@@ -180,18 +181,24 @@ pub(crate) fn live_check_of(
     unreadable: Vec<LiveFinding>,
     definitions: u32,
 ) -> LiveCheck {
-    let mut findings = match answer {
-        LiveCheckAnswer::Passed => Vec::new(),
-        LiveCheckAnswer::Problems(found) => found,
+    let (mut findings, installation) = match answer {
+        LiveCheckAnswer::Passed { installation } => (Vec::new(), installation),
+        LiveCheckAnswer::Problems {
+            findings,
+            installation,
+        } => (findings, installation),
     };
     findings.extend(unreadable);
     match live_problems_of_all(&findings) {
-        Some(problems) => LiveCheck::Problems(problems),
-        None => LiveCheck::Passed(CheckPassed {
-            definitions,
-            builders_run: LIVE_CHECK_BUILDERS_RUN,
-            findings: Vec::new(),
-        }),
+        Some(problems) => LiveCheck::Problems(problems, installation),
+        None => LiveCheck::Passed(
+            CheckPassed {
+                definitions,
+                builders_run: LIVE_CHECK_BUILDERS_RUN,
+                findings: Vec::new(),
+            },
+            installation,
+        ),
     }
 }
 
@@ -379,6 +386,7 @@ impl RefusalOf for CheckLiveError {
         match self {
             CheckLiveError::Broker(broker) => broker.failure(site),
             CheckLiveError::Workers(workers) => workers.failure(site),
+            CheckLiveError::Installation(failure) => failure.failure(site),
         }
     }
 }
@@ -390,14 +398,27 @@ mod tests {
 
     #[test]
     fn a_live_check_with_no_finding_answers_passed_with_the_count_of_the_definitions() {
-        let answer = live_check_of(LiveCheckAnswer::Passed, Vec::new(), 3);
+        let answer = live_check_of(
+            LiveCheckAnswer::Passed {
+                installation: RecordedInstallation::Recorded(
+                    crate::broker::installation::InstallationId::from_uuid(uuid::Uuid::nil()),
+                ),
+            },
+            Vec::new(),
+            3,
+        );
         assert_eq!(
             answer,
-            LiveCheck::Passed(CheckPassed {
-                definitions: 3,
-                builders_run: LIVE_CHECK_BUILDERS_RUN,
-                findings: Vec::new(),
-            })
+            LiveCheck::Passed(
+                CheckPassed {
+                    definitions: 3,
+                    builders_run: LIVE_CHECK_BUILDERS_RUN,
+                    findings: Vec::new(),
+                },
+                RecordedInstallation::Recorded(
+                    crate::broker::installation::InstallationId::from_uuid(uuid::Uuid::nil())
+                ),
+            )
         );
     }
 
@@ -442,11 +463,13 @@ mod tests {
     fn an_app_database_that_cannot_be_reached_makes_a_passed_check_answer_its_problem() {
         let database = AppDatabaseName::parse("orders").expect("a name");
         let answer = live_check_of(
-            LiveCheckAnswer::Passed,
+            LiveCheckAnswer::Passed {
+                installation: RecordedInstallation::NotRecorded,
+            },
             vec![unreadable(&database, "no server".to_owned())],
             0,
         );
-        let LiveCheck::Problems(problems) = answer else {
+        let LiveCheck::Problems(problems, _) = answer else {
             panic!("an unreadable app database is a problem, got {answer:?}")
         };
         let codes: Vec<CheckProblemCode> = problems

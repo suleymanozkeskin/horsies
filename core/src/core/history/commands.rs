@@ -61,7 +61,7 @@ pub struct CloseOptions {
 impl Default for CloseOptions {
     fn default() -> Self {
         Self {
-            max_id_skew: Duration::from_secs(MAX_CLIENT_CLOCK_SKEW_SECS),
+            max_id_skew: Duration::from_secs(MAX_CLIENT_CLOCK_SKEW_SECS as u64),
             max_ranges_per_pass: None,
         }
     }

@@ -1,63 +1,74 @@
 ---
 title: Tracing
 section: shared
-summary: The OpenTelemetry span that the worker exports for an attempt that it ended itself - its name, attributes, status and parent - and where the Python client stands in this release.
+summary: The OpenTelemetry spans of a workflow run, its wake-ups, steps, waits and task attempts, their parent links, signal events and export rules.
 related: [tracing-setup, logs, events, metrics]
 tags: [observability, tracing, opentelemetry, spans]
 ---
 
 # Tracing
 
-The worker spans are the spans of the attempts that the worker ended itself. A client that traces turns on their export with a setting for the OTLP endpoint. In the Python client, `Telemetry(otlp_trace_endpoint=...)` starts the handler child, but the Python client of this release exports no span: see [Status in This Release](#status-in-this-release).
+With an OTLP trace endpoint configured, the core exports OpenTelemetry spans over OTLP/HTTP with binary protobuf. One workflow run is one trace with one root span.
 
-## Why and When
+A run with no caller trace starts a new trace. Its public `trace_id` stays empty.
 
-A client that traces opens the span of an attempt in the task child, around the task body. A span is exported only when it ends. When the worker ends an attempt with no result of the child, the child is gone and its span never ends. The worker then hands the facts of the attempt to the handler child, and the handler child makes the span in its place.
+## The Spans
 
-## The Attempts
+| Span | Name | Kind | Parent |
+|------|------|------|--------|
+| Run | `horsies.workflow.<workflow name>` | `INTERNAL` | The caller span or the parent step span. A run with no caller trace has no parent |
+| Wake-up | `horsies.wake_up.<workflow name>` | `INTERNAL` | The run span |
+| Step | `horsies.step.<step kind>` | `INTERNAL` | The wake-up span that opened the step |
+| Wait | `horsies.wait.<wait kind>` | `INTERNAL` | The wake-up span that opened the wait |
+| Attempt | `horsies.task.<task name>` | `CONSUMER` | The caller span or the parent step span, from the task row carrier |
 
-The worker ends an attempt itself when:
+Every wake-up of a run has one wake-up span. A later wake-up uses the run span as its parent, also on another worker.
 
-- an isolated task is killed at its `timeout`;
-- a shared child is killed for a blocked event loop, or past its deadlines;
-- a child is lost before it reports the end, and the worker saw its exit.
+A step has one step span. A wait has one wait span in place of its step span. A wait that a later wake-up ends keeps the wake-up span that opened it as its parent.
 
-An attempt that its child reported has the span of the child. The worker sends no frame for it, so one attempt has one span.
+A queued step writes the step span carrier to its task run row. Every attempt of the step, including retries, is a child of the step span. A graph task node, a graph child node, a durable queued step, `run_child` and `start_child` use this rule.
 
-## The Span
+A child run has the parent step span as its parent. Its own run span is a new span id in the same trace. Each depth of the child tree stays in one trace.
 
-| Item | Value |
-|------|-------|
-| Name | `horsies.task.<task name>` |
-| Kind | `CONSUMER` |
-| Start and end | The placement of the attempt on its child, and the end that the worker saw. Both are wall-clock times of the worker |
-| Status | `ERROR`, with the error code of the attempt as its message |
-| Parent | The span from the trace carrier that the task row stores. A row with no carrier gives a root span |
-| Resource | `service.name` = `horsies` |
-| Scope | `horsies.worker` |
+An attempt that the worker ends itself has one span. The child is gone, so the worker hands the facts to the handler child, and the handler child makes and ends the span.
 
-| Attribute | Value |
-|-----------|-------|
-| `horsies.task.id` | The id of the task run |
-| `horsies.task.name` | The name of the task |
-| `horsies.queue.name` | The queue of the task |
-| `horsies.attempt` | The attempt number, from 1 |
-| `horsies.worker.id` | The id of the worker |
-| `horsies.execution` | The execution class of the child |
-| `horsies.seat_end` | The seat end code that tells how the worker ended the attempt |
-| `error.type` | The error code of the attempt |
-| `horsies.workflow.id`, `horsies.workflow.node_index`, `horsies.workflow.root_id` | The workflow, the node and the root workflow. They are set only when the worker knows that the task belongs to a workflow node. The worker knows no node of a graph step, so a graph step has none of them |
+An inline or database step has no separate attempt span. Its step span covers it.
+
+## Attributes and Events
+
+Span attributes carry names, ids, codes and times only. They carry no user payload.
+
+Run span attributes: `horsies.workflow.id`, `horsies.workflow.name`, `horsies.workflow.form`, `horsies.workflow.version`, `horsies.workflow.root_id`, `horsies.workflow.depth`, `horsies.workflow.origin`, `horsies.workflow.end`.
+
+Wake-up span attributes: `horsies.workflow.id`, `horsies.workflow.root_id`, `horsies.wake_up.generation`, `horsies.worker.id`, `horsies.wake_up.end`, `horsies.wake_up.steps_recorded`.
+
+Step span attributes: `horsies.workflow.id`, `horsies.workflow.root_id`, `horsies.step.seq`, `horsies.step.kind`, `horsies.step.end`, and `horsies.workflow.node_index` for a graph node.
+
+Wait span attributes: `horsies.workflow.id`, `horsies.workflow.root_id`, `horsies.step.seq`, `horsies.wait.kind`, `horsies.wait.outcome`.
+
+Attempt span attributes: `horsies.task.id`, `horsies.task.name`, `horsies.queue.name`, `horsies.attempt`, `horsies.worker.id`, `horsies.execution`, `horsies.seat_end`, `error.type`, and `horsies.workflow.id`, `horsies.workflow.node_index`, `horsies.workflow.root_id` when the task belongs to a workflow node.
+
+A failed, cancelled or expired run, wake-up, step or wait has status `ERROR` with its end code.
+
+Signal span events carry no signal payload, match key or sender text:
+
+| Event | Span | Attributes |
+|-------|------|------------|
+| `horsies.signal.accepted` | Run | `horsies.signal.name`, `horsies.signal.seq`, `horsies.signal.delivery` |
+| `horsies.signal.consumed` | Run | `horsies.signal.name`, `horsies.signal.seq`, `horsies.step.seq` |
+| `horsies.signal.not_consumed` | Run | `horsies.signal.name`, `horsies.signal.seq` |
+| `horsies.signal.consumed` | Wait | `horsies.signal.name`, `horsies.signal.seq`, `horsies.step.seq` |
+
+One span carries at most 128 events. When a run has more signal events than this bound, the span keeps the first 128 and logs one warning. The signal facts stay in the database.
 
 ## Export
 
-- The exporter sends OTLP over HTTP with binary protobuf, to the URL in `otlp_trace_endpoint`. Give the full URL, for example `http://localhost:4318/v1/traces`.
-- A batch processor exports the spans in the background. The handler child makes each span on the task that reads the frames of the worker.
-- A frame for a span waits in a queue of 1,024 frames. A frame that does not fit is dropped. A handler child that is down for good drops the frame too. No metric reports the number of dropped frames.
+- The endpoint is `otlp_trace_endpoint` in `Telemetry`. Give the full URL, for example `http://localhost:4318/v1/traces`.
+- A span record is built from stored rows and exported after the transaction that writes the end fact commits.
+- Export is best effort. A failed export never changes a run outcome.
+- The export queue holds 1,024 span records. A full queue drops a record and logs it.
+- The stored run facts are `run_trace_id` and `run_span_id` on the workflow run row, `span_id` on each step or wait row, the opening `wake_up_span_id` on each step or wait row, the active `wake_up_span_id` on the run row, and `span_id` on each wake-up fact row. The W3C `traceparent` text is built when a span is exported.
 
-## Status in This Release
+## Clients
 
-The Python client of this release does not export these spans. The worker starts the handler child when `otlp_trace_endpoint` is set, and it sends the span frames to it. The handler child of the Python client has no span scope, so it reads no frame and makes no span.
-
-Reproduction: a worker with `Telemetry(otlp_trace_endpoint="http://127.0.0.1:4318/v1/traces")` and `IsolatedProcesses(count=1)`, and a local HTTP receiver on port 4318. The task has `execution=Execution.ISOLATED` and `timeout=timedelta(seconds=2)`, and its body sleeps 30 seconds. `app.wait` returns `NotCompleted` with the code `TASK_TIMEOUT` after 2 seconds, `horsies_worker_memory_rss_bytes{process="handler_child"}` shows the handler child, and the receiver gets no request.
-
-The Python client sends tasks with no trace carrier. A span would be a root span.
+The Python, TypeScript and Rust clients capture the active OpenTelemetry span on sends, starts, reruns and durable context calls. They send its trace id and the carrier that the global propagator injects. The Python client uses the OpenTelemetry API when it is installed. A carrier above 4,096 bytes is refused as an invalid call.

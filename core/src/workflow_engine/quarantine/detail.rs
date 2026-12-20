@@ -828,6 +828,15 @@ pub const fn deploy_code_number(code: DeployCode) -> u8 {
         DeployCode::DatabaseDataCorrupted => 57,
         DeployCode::AppDatabaseIsHorsiesDatabase => 58,
         DeployCode::AppDatabaseOutboxSchemaOld => 59,
+        DeployCode::DatabaseAuthorizationSpecificationInvalid => 60,
+        DeployCode::DatabaseTableMissing => 61,
+        DeployCode::DatabaseColumnMissing => 62,
+        DeployCode::DatabaseFunctionMissing => 63,
+        DeployCode::DatabaseSchemaMissing => 64,
+        DeployCode::DatabaseInstallationNotRecorded => 65,
+        DeployCode::DatabaseInstallationTableMissing => 66,
+        DeployCode::WorkerStoppedDuringCheck => 67,
+        DeployCode::DatabaseServerVersionUnsupported => 68,
     }
 }
 

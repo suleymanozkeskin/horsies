@@ -205,6 +205,18 @@ async fn a_wire_signal_to_a_run_answers_accepted_and_buffered() {
 }
 
 #[tokio::test]
+async fn a_wire_signal_from_an_id_only_ref_with_no_workflow_name_reaches_the_run() {
+    let h = harness().await;
+    let client = client_on(h.db.url());
+    let run = h.start_graph(DURABLE, 1, b"{}").await;
+    let payload = b"\"yes\"";
+    let args =
+        json!({ "run": run.to_string(), "workflow": null, "signal": signal(whole(payload)) });
+    let (answer, _) = answered(call(&client, "signal_workflow", args, payload).await);
+    assert_eq!(answer["kind"], "accepted");
+}
+
+#[tokio::test]
 async fn a_signal_payload_that_is_not_json_is_refused_payload_refused_on_the_payload() {
     let h = harness().await;
     let client = client_on(h.db.url());

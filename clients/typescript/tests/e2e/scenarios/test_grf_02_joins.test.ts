@@ -69,6 +69,24 @@ function isEndJoinNotMet(outcome: unknown): boolean {
   return outcomeKind(outcome) === "NOT_COMPLETED" && outcomeReason(outcome)?.kind === "END_JOIN_NOT_MET";
 }
 
+function assertEndJoinNames(outcome: unknown, expected: readonly string[]): void {
+  assert.ok(isEndJoinNotMet(outcome), JSON.stringify(outcome));
+
+  const value = outcome as {
+    readonly kind?: string;
+    readonly reason?: {
+      readonly kind?: string;
+      readonly notCompleted?: readonly string[];
+      readonly total?: number;
+    };
+  };
+
+  assert.equal(value.kind, "NOT_COMPLETED", JSON.stringify(outcome));
+  assert.equal(value.reason?.kind, "END_JOIN_NOT_MET", JSON.stringify(outcome));
+  assert.deepEqual(value.reason?.notCompleted, expected, JSON.stringify(value.reason));
+  assert.equal(value.reason?.total, expected.length, JSON.stringify(value.reason));
+}
+
 function isUnhandledException(outcome: unknown): boolean {
   return (
     outcomeKind(outcome) === "NOT_COMPLETED"
@@ -132,10 +150,7 @@ describe("GRF-02 join edge cases skip fail and complete as the joins say", () =>
           const lateRun = await startGraph(app, prog.lateGraph, LATE);
           const lateEnd = await helpers.waitForEnd(app, lateRun, { bound: STEP_BOUND });
 
-          assert.ok(
-            isEndJoinNotMet(lateEnd),
-            `${JSON.stringify(lateEnd)}: ${await helpers.describeRun(app, lateRun)}`,
-          );
+          assertEndJoinNames(lateEnd, ["late"]);
           const blocker = await node(app, lateRun, "blocker", prog.blockerNode);
 
           assert.deepEqual(blocker.outcome, { kind: "COMPLETED", value: { node: "blocker" } }, JSON.stringify(blocker));
@@ -201,7 +216,7 @@ describe("GRF-02 join edge cases skip fail and complete as the joins say", () =>
           );
           const quorumEnd = await helpers.waitForEnd(app, quorumRun, { bound: STEP_BOUND });
 
-          assert.ok(isEndJoinNotMet(quorumEnd), JSON.stringify(quorumEnd));
+          assertEndJoinNames(quorumEnd, ["after"]);
           await checkNodeSkipped(app, quorumRun, "after", prog.okNode);
 
           for (const nodeId of ["p1", "p2"]) {
@@ -224,7 +239,7 @@ describe("GRF-02 join edge cases skip fail and complete as the joins say", () =>
           const anyRun = await startGraph(app, prog.anyGraph, ANY);
           const anyEnd = await helpers.waitForEnd(app, anyRun, { bound: STEP_BOUND });
 
-          assert.ok(isEndJoinNotMet(anyEnd), JSON.stringify(anyEnd));
+          assertEndJoinNames(anyEnd, ["after"]);
 
           for (const nodeId of ["a1", "a2", "a3"]) {
             assert.ok(
@@ -250,10 +265,7 @@ describe("GRF-02 join edge cases skip fail and complete as the joins say", () =>
           const retryRun = await startGraph(app, prog.retryGraph, RETRY);
           const retryEnd = await helpers.waitForEnd(app, retryRun, { bound: STEP_BOUND });
 
-          assert.ok(
-            isEndJoinNotMet(retryEnd),
-            `${JSON.stringify(retryEnd)}: ${await helpers.describeRun(app, retryRun)}`,
-          );
+          assertEndJoinNames(retryEnd, ["after"]);
           assert.deepEqual(
             (await node(app, retryRun, "flaky", prog.flakyNode)).outcome,
             Late({ node: "flaky" }),

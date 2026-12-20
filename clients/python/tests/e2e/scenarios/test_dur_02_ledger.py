@@ -95,40 +95,9 @@ def check_attempt_end(attempt: Any, expected_code: str | None, subject: str) -> 
     assert attempt.end.error.code == expected_code, f'{subject}: {attempt}'
 
 
-BUG_THREAD_ATTEMPT_FACTS: Final = (
-    'BUG: the blocking inline step body of the shared thread seat reads attempt 1, max_attempts 1, fencing token 1 and no '
-    'worker on every attempt (clients/python/bridge/src/attempt.rs meta_from_fence, CallOrigin::InlineStep arm): the '
-    'retries run, but the body cannot count them. Rust bridge package.'
-)
-RETRY_MODE_PARAMS: Final = [
-    pytest.param(mode, id=mode.value, marks=pytest.mark.xfail(strict=True, reason=BUG_THREAD_ATTEMPT_FACTS))
-    if mode is Mode.SHARED_THREAD
-    else pytest.param(mode, id=mode.value)
-    for mode in Mode
-]
+RETRY_MODE_PARAMS: Final = [pytest.param(mode, id=mode.value) for mode in Mode]
 """The modes of a test whose inline bodies count their attempts (compute_fee completes on its third attempt)."""
-BUG_DB_STEP_START_ORIGIN: Final = (
-    'BUG: the durable function reconcile that the database step post_entry starts in its transaction (tx.start) reads '
-    'origin SentByCaller(); the API gives SentByRun(run, step) of the step that made it (api/v10 _runs.pyi SentByRun: a '
-    'workflow run made as a step, child, or recorded send/start, step 1-based when from a step). Every check before the '
-    'origin read holds.'
-)
-DB_PART_MODE_PARAMS: Final = [
-    pytest.param(
-        mode,
-        id=mode.value,
-        marks=pytest.mark.xfail(
-            strict=True,
-            reason=(
-                f'{BUG_THREAD_ATTEMPT_FACTS} (compute_fee and quote_fx end with their declared errors, so the end '
-                f'value differs first); then {BUG_DB_STEP_START_ORIGIN}'
-            )
-            if mode is Mode.SHARED_THREAD
-            else BUG_DB_STEP_START_ORIGIN,
-        ),
-    )
-    for mode in Mode
-]
+DB_PART_MODE_PARAMS: Final = [pytest.param(mode, id=mode.value) for mode in Mode]
 INLINE_DEFINITIONS: Final = ('compute_fee', 'quote_fx', 'check_limits', 'sign', 'stamp')
 DB_PART_POSTED: Final = dataclasses.replace(EXPECTED_POSTED, sign='COMPLETED Signed')
 """Part two opens the gates of sign and stamp before the run: sign completes on its only attempt."""
@@ -255,14 +224,7 @@ async def test_dur_02_inline_steps_follow_their_retry_policies_through_two_worke
         lost_stamps = inv.check_lost_then_retried(attempts['stamp'], worker=id_w2, subject='stamp')
         assert lost_stamps == 1, attempts['stamp']
 
-        inline_effects = {
-            'fee': {ENTRY}, 'fx': {ENTRY}, 'stamp': {ENTRY},
-        }
-        applied: dict[str, set[str]] = {}
-        for effect in ledger.effects(scenario.url):
-            if effect.effect in inline_effects:
-                applied.setdefault(effect.effect, set()).add(effect.key)
-        assert applied == inline_effects, applied
+        inv.check_effects_once(scenario.url, {'fee': {ENTRY}, 'fx': {ENTRY}, 'stamp': {ENTRY}})
         expected_inline_starts = {
             ('compute_fee', ENTRY): 3, ('quote_fx', ENTRY): 2, ('check_limits', ENTRY): 2,
             ('sign', ENTRY): 1, ('stamp', ENTRY): 2,

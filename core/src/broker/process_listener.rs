@@ -1148,9 +1148,7 @@ mod tests {
 
         /// `database_url` with the address of the proxy in place of its host.
         fn url_for(&self, database_url: &str) -> String {
-            let (head, rest) = database_url.split_once('@').expect("a URL with a user");
-            let tail = rest.find(['/', '?']).map_or("", |at| &rest[at..]);
-            format!("{head}@{}{tail}", self.address)
+            crate::test_support::proxied_url(database_url, self.address)
         }
 
         fn refuse_statements_containing(&self, text: &'static str) {

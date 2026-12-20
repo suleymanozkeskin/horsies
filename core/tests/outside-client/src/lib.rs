@@ -32,10 +32,7 @@ use horsies_core::client::{
     PreloadSettings, RecycleSettings, SchedulerSettings, SendsAndStarts, TelemetrySettings,
     WorkerChoice, WorkerSettings, WorkflowPolicySettings,
 };
-use horsies_core::definitions::{
-    ExecutionMode, RetentionFamily, SegmentStepLimit, SegmentStepLimitOutOfRange, WaitTarget,
-    WorkflowForm,
-};
+use horsies_core::definitions::{ExecutionMode, RetentionFamily, WaitTarget, WorkflowForm};
 use horsies_core::host::{
     AppCode, AppCodeParts, AppCodec, AsyncTaskFn, BodyScopeSource, ChildApp, ChildCommand,
     ChildHostFacts, ChildLogSetup, ChildStartHook, CodeRegistrationRefused, DatabaseStepBody,
@@ -103,8 +100,6 @@ pub enum OutsideAppRefused {
     Name(#[from] RegisteredNameRefused),
     #[error("a workflow version is refused: {0}")]
     Version(#[from] WorkflowDefinitionError),
-    #[error("the segment step limit is refused: {0}")]
-    SegmentLimit(#[from] SegmentStepLimitOutOfRange),
     #[error("a task body is refused: {0}")]
     TaskBody(#[from] TaskRegistrationRefused),
     #[error("a workflow body is refused: {0}")]
@@ -298,16 +293,8 @@ pub fn app_code_parts() -> Result<AppCodeParts, OutsideAppRefused> {
         },
     )?;
     let mut workflows = WorkflowCode::new();
-    workflows.register_durable(
-        version_one(ECHO_FLOW)?,
-        SegmentStepLimit::new(SEGMENT_STEPS)?,
-        echo_flow(),
-    )?;
-    workflows.register_durable(
-        version_one(DB_SEND_FLOW)?,
-        SegmentStepLimit::new(SEGMENT_STEPS)?,
-        db_send_flow(),
-    )?;
+    workflows.register_durable(version_one(ECHO_FLOW)?, echo_flow())?;
+    workflows.register_durable(version_one(DB_SEND_FLOW)?, db_send_flow())?;
     workflows.register_graph(&version_one(ECHO_GRAPH)?, Arc::new(one_echo_graph))?;
     let mut database_steps = BTreeMap::new();
     database_steps.insert(

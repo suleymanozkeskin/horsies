@@ -144,7 +144,7 @@ fn signal_or_start_digest(request: &DurableSignalOrStartRequest) -> Result<Uuid,
             workflow_run_id: Uuid::nil(),
             retention_class_id: request.start.retention_class_id,
         },
-        expected_workflow_name: request.start.workflow_name.clone(),
+        expected_workflow_name: Some(request.start.workflow_name.clone()),
         signal_name: request.signal_name.clone(),
         payload: request.payload.clone(),
         match_key: request.match_key.clone(),
@@ -183,6 +183,7 @@ impl DurableContext {
             ReplayDecision::NewStep { step_seq } => step_seq,
         };
         let step = NewRecordedStep { step_seq, ..step };
+        self.fence_new_work_before_side_effects().await?;
         let start = match self.prepare_frontier_start(request.start) {
             Ok(start) => start,
             Err(refused) => {
@@ -199,7 +200,7 @@ impl DurableContext {
             dedup: request.dedup,
         };
         let sender = SignalSender::DurableRun {
-            workflow_run_id: self.begun.workflow_run_id,
+            workflow_run_id: self.wake_up.workflow_run_id(),
             step_seq,
         };
         let prepared = match prepare_signal_or_start(call, sender) {

@@ -17,7 +17,8 @@
 use crate::broker::error::BrokerError;
 use crate::refusal::{BoundedText, CoreComponent, DefectCause, DefectSubject, HorsiesDefect};
 use crate::workflow_engine::durable::{
-    DeferredCallCause, DurableBodyError, DurableBodyResult, DurableSuspendSignal, MoveDifference,
+    DeferredCallCause, DurableBodyError, DurableBodyResult, DurableSuspendSignal, HeldRunNotActive,
+    MoveDifference,
 };
 use crate::workflow_engine::quarantine::{CodePlace, NextCall, QuarantineDetail};
 
@@ -55,6 +56,8 @@ pub enum HostBodyEnd {
 pub enum EndingFailure {
     /// The wake-up claim fence was lost.
     LostClaim,
+    /// The wake-up holds its claim, but the run is paused or ending.
+    RunNotActive { state: HeldRunNotActive },
     /// The workflow run or its retention leaf no longer exists.
     RunAbsent,
     /// A recorded call to another run is deferred to the next wake-up.
@@ -94,6 +97,7 @@ impl EndingFailure {
     pub fn keep(error: DurableBodyError) -> Keeping {
         match error {
             DurableBodyError::LostClaim => Keeping::Kept(Self::LostClaim),
+            DurableBodyError::RunNotActive { state } => Keeping::Kept(Self::RunNotActive { state }),
             DurableBodyError::RunAbsent => Keeping::Kept(Self::RunAbsent),
             DurableBodyError::CallDeferred { step_seq, cause } => {
                 Keeping::Kept(Self::CallDeferred { step_seq, cause })
@@ -123,6 +127,7 @@ impl EndingFailure {
     pub fn reply_for_body(&self) -> DurableBodyError {
         match self {
             Self::LostClaim => DurableBodyError::LostClaim,
+            Self::RunNotActive { state } => DurableBodyError::RunNotActive { state: *state },
             Self::RunAbsent => DurableBodyError::RunAbsent,
             Self::CallDeferred { step_seq, cause } => DurableBodyError::CallDeferred {
                 step_seq: *step_seq,
@@ -144,6 +149,7 @@ impl EndingFailure {
     pub fn into_error(self) -> DurableBodyError {
         match self {
             Self::LostClaim => DurableBodyError::LostClaim,
+            Self::RunNotActive { state } => DurableBodyError::RunNotActive { state },
             Self::RunAbsent => DurableBodyError::RunAbsent,
             Self::CallDeferred { step_seq, cause } => {
                 DurableBodyError::CallDeferred { step_seq, cause }

@@ -33,6 +33,7 @@ from horsies._reasons import (
     ChildStepReleased,
     DeadlinePassed,
     EndJoinNotMet,
+    FailedOutcomeReturned,
     NodeSkipped,
     SystemFailure,
     QuarantineReason as QuarantineReason,
@@ -922,11 +923,17 @@ class EncodedValue:
 
 @final
 @dataclass(frozen=True)
+class ErrorDataErased:
+    """The declared error's data existed and was erased by retention."""
+
+
+@final
+@dataclass(frozen=True)
 class EncodedError:
-    """A declared error left encoded: its `code` and encoded `data` (`None` when the error carries no data)."""
+    """A declared error left encoded: its `code` and encoded `data` (`None` when the error carries no data; `ErrorDataErased` when its data was erased by retention)."""
 
     code: str
-    data: EncodedValue | None
+    data: EncodedValue | ErrorDataErased | None
 
 
 class EndedBy(Enum):
@@ -952,9 +959,10 @@ class AttemptFailed:
 @final
 @dataclass(frozen=True)
 class AttemptEndedByHorsies:
-    """horsies ended the attempt with a built-in code, recorded by its worker or by recovery."""
+    """horsies ended the attempt with a built-in code, or with the deadline cause of a task run whose deadline passed
+    (`DeadlineCause`), recorded by its worker or by recovery."""
 
-    code: BuiltInCode
+    code: BuiltInCode | DeadlineCause
     ended_by: EndedBy
     ended_at: datetime
 
@@ -1129,14 +1137,16 @@ type OpenStepRun = StepHasRun | StepHasNoRun | StepRunNotMadeYet
 @final
 @dataclass(frozen=True)
 class StepEnded:
-    """A step whose run ended. `end` is the only statement of how it ended: the state word of the step is derived from
-    it (`COMPLETED` is `SUCCEEDED`, `CANCELLED` is `CANCELLED`, every other end is `FAILED`)."""
+    """A step whose run ended. `ended_at` is when the step ended; `recorded_at` is when its row was first written.
+    `end` is the only statement of how it ended: the state word of the step is derived from it (`COMPLETED` is
+    `SUCCEEDED`, `CANCELLED` is `CANCELLED`, every other end is `FAILED`)."""
 
     number: int
     node: str | None
     kind: StepKind
     run: StepRun
     recorded_at: datetime
+    ended_at: datetime
     end: RunEndKind
 
     def __str__(self) -> str:
@@ -1182,12 +1192,12 @@ type StepFacts = StepOpen | StepEnded | StepSkipped | StepReleased
 """One step of a workflow run: open, ended, skipped or released."""
 
 type TaskStepReadEnd = (
-    NotCompleted[SystemFailure[NodeEndFailure]] | NotCompleted[Cancelled[NodeEndCancel]]
+    NotCompleted[SystemFailure[NodeEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[NodeEndCancel]]
     | NotCompleted[DeadlinePassed[NodeEndDeadline]] | NotCompleted[NodeSkipped]
 )
 """The ends of a task step or a graph node of a task that `app.step` reads (the codes of the profile `node_end`)."""
 type DurableFunctionStepReadEnd = (
-    NotCompleted[SystemFailure[ChildEndFailure]] | NotCompleted[Cancelled[ChildEndCancel]]
+    NotCompleted[SystemFailure[ChildEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[ChildEndCancel]]
     | NotCompleted[DeadlinePassed[ChildEndDeadline]] | NotCompleted[NodeSkipped] | NotCompleted[ChildStepReleased]
 )
 """The ends of a durable-function child that `app.step` reads (the codes of the profile `child_end`)."""
@@ -1475,7 +1485,7 @@ class ChildProcessFacts:
 
     pid: int
     mode: ExecutionKind
-    state: Literal['SERVING', 'DRAINING', 'KILLED_EXIT_NOT_SEEN']
+    state: Literal['SERVING', 'CLOSING', 'DRAINING', 'KILLED_EXIT_NOT_SEEN']
     occupants: int
     stuck: int
 

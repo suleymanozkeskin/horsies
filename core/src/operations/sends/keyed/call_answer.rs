@@ -149,6 +149,7 @@ const fn names_task_runs(kind: CallerCommandKind) -> bool {
 const SINGLE_RUN_REFUSALS: &[RefusalCode] = &[
     RefusalCode::RunLimitFull,
     RefusalCode::IdRangeClosed,
+    RefusalCode::ValueErased,
     RefusalCode::ApplyRefused,
     RefusalCode::OutcomeUnknowable,
 ];
@@ -156,14 +157,17 @@ const SINGLE_RUN_REFUSALS: &[RefusalCode] = &[
 const BATCH_REFUSALS: &[RefusalCode] = &[
     RefusalCode::BatchItemRunLimitFull,
     RefusalCode::IdRangeClosed,
+    RefusalCode::ValueErased,
     RefusalCode::ApplyRefused,
     RefusalCode::OutcomeUnknowable,
 ];
 
 const BATCH_KEYED_REFUSALS: &[RefusalCode] = &[
     RefusalCode::BatchItemRefused,
+    RefusalCode::BatchItemKeyConflict,
     RefusalCode::BatchItemRunLimitFull,
     RefusalCode::IdRangeClosed,
+    RefusalCode::ValueErased,
     RefusalCode::ApplyRefused,
     RefusalCode::OutcomeUnknowable,
 ];
@@ -172,6 +176,7 @@ const SEND_OR_START_KEYED_REFUSALS: &[RefusalCode] = &[
     RefusalCode::KeyConflict,
     RefusalCode::RunLimitFull,
     RefusalCode::IdRangeClosed,
+    RefusalCode::ValueErased,
     RefusalCode::ApplyRefused,
     RefusalCode::OutcomeUnknowable,
 ];
@@ -183,6 +188,7 @@ const RERUN_REFUSALS: &[RefusalCode] = &[
     RefusalCode::RunLimitFull,
     RefusalCode::RunNotFound,
     RefusalCode::RunDroppedByRetention,
+    RefusalCode::RunNotFoundMayStillCommit,
     RefusalCode::RunOfAnotherDefinition,
     RefusalCode::IdRangeClosed,
     RefusalCode::ApplyRefused,
@@ -197,8 +203,10 @@ const RERUN_KEYED_REFUSALS: &[RefusalCode] = &[
     RefusalCode::RunLimitFull,
     RefusalCode::RunNotFound,
     RefusalCode::RunDroppedByRetention,
+    RefusalCode::RunNotFoundMayStillCommit,
     RefusalCode::RunOfAnotherDefinition,
     RefusalCode::IdRangeClosed,
+    RefusalCode::ValueErased,
     RefusalCode::ApplyRefused,
     RefusalCode::OutcomeUnknowable,
 ];
@@ -470,6 +478,11 @@ fn classify(kind: CallerCommandKind, refusal: CallRefusedAtApply) -> Stored {
         CallRefusedAtApply::RerunSourceNotEnded { .. } => {
             ready(RefusalKind::RerunRefusedSourceNotEnded)
         }
+        CallRefusedAtApply::RerunSourceIsChild {
+            root_workflow_run_id,
+        } => ready(RefusalKind::RerunSourceIsChild {
+            root: WorkflowRunId::new(root_workflow_run_id),
+        }),
         CallRefusedAtApply::RunNotFound { .. } => ready(RefusalKind::RunNotFound),
         CallRefusedAtApply::RunDroppedByRetention { .. } => {
             ready(RefusalKind::RunDroppedByRetention)

@@ -28,7 +28,7 @@ use crate::outcomes::*;
 use crate::reasons::*;
 use crate::refusal_map::{AnyRefusal, FromAnyRefusal, from_any, refusal_of};
 use crate::run_ops::{
-    IntoStepAddress, StepAddress, StepValueErased, StoredError, read_stored_value,
+    IntoStepAddress, StepAddress, StepReadFailure, StoredError, read_stored_value,
 };
 use crate::runs::*;
 use crate::state_map::*;
@@ -190,6 +190,16 @@ where
         }
         EndResult::Erased => Err(WaitError::NotRead(WaitReadReason::ValueErased(
             value_erased(call, run, KEY_DESTROYED),
+        ))),
+        EndResult::Unreadable(detail) => Err(WaitError::NotRead(WaitReadReason::DeployError(
+            DeployError {
+                code: WaitRunDeploy::RunValueUnreadable,
+                subject: ReasonSubject {
+                    call,
+                    target: Some(ReasonTarget::Run(run)),
+                },
+                detail,
+            },
         ))),
     }
 }
@@ -833,11 +843,19 @@ fn step_outcome_of<T, E, N: EndReasonWire>(
     step: &PublicWorkflowStep,
     read_value: fn(&[u8]) -> Result<T, String>,
     read_error: fn(&str, &str) -> Result<E, String>,
-) -> Result<Option<Result<T, StepError<E, N>>>, StepValueErased> {
+) -> Result<Option<Result<T, StepError<E, N>>>, StepReadFailure> {
     let Some(outcome) = step.outcome.as_ref() else {
         return Ok(None);
     };
-    let ended_at = step.ended_at.unwrap_or(step.recorded_at);
+    let ended_at = step.ended_at.unwrap_or_else(|| {
+        crate::link::defect(
+            "steps".to_owned(),
+            format!(
+                "the step {} ended with an outcome and has no end time",
+                step.step_seq
+            ),
+        )
+    });
     match end_result_of::<T, E, N>(
         "step",
         step_end_read(outcome, ended_at),
@@ -845,28 +863,29 @@ fn step_outcome_of<T, E, N: EndReasonWire>(
         read_error,
     ) {
         EndResult::Outcome(outcome) => Ok(Some(outcome)),
-        EndResult::Erased => Err(StepValueErased),
+        EndResult::Erased => Err(StepReadFailure::Erased),
+        EndResult::Unreadable(detail) => Err(StepReadFailure::Unreadable(detail)),
     }
 }
 
 /// The outcome of a step that ran a task (`R::StepOutcome` of a task run ref).
 pub(crate) fn task_step_outcome<T: DeserializeOwned, E: StoredError>(
     step: &PublicWorkflowStep,
-) -> Result<Option<Result<T, StepError<E, NodeEndReason>>>, StepValueErased> {
+) -> Result<Option<Result<T, StepError<E, NodeEndReason>>>, StepReadFailure> {
     step_outcome_of(step, read_stored_value::<T>, E::read_stored)
 }
 
 /// The outcome of a step that ran a durable function as a child.
 pub(crate) fn durable_step_outcome<T: DeserializeOwned, E: StoredError>(
     step: &PublicWorkflowStep,
-) -> Result<Option<Result<T, StepError<E, ChildStepEndReason>>>, StepValueErased> {
+) -> Result<Option<Result<T, StepError<E, ChildStepEndReason>>>, StepReadFailure> {
     step_outcome_of(step, read_stored_value::<T>, E::read_stored)
 }
 
 /// The outcome of a step that ran a graph as a child.
 pub(crate) fn graph_step_outcome<T: DeserializeOwned>(
     step: &PublicWorkflowStep,
-) -> Result<Option<Result<T, StepError<NoError, GraphChildStepEndReason>>>, StepValueErased> {
+) -> Result<Option<Result<T, StepError<NoError, GraphChildStepEndReason>>>, StepReadFailure> {
     step_outcome_of(
         step,
         read_stored_value::<T>,
@@ -905,10 +924,21 @@ pub(crate) async fn step<W: WorkflowRef, R: RunRef>(
             let facts = step_facts_of(&public_step);
             match R::step_outcome(&public_step) {
                 Ok(outcome) => Ok(StepState { facts, outcome }),
-                Err(StepValueErased) => {
+                Err(StepReadFailure::Erased) => {
                     let erased =
                         value_erased(call, RunId::Workflow(run.id().clone()), KEY_DESTROYED);
                     Err(from_any(AnyRefusal::ValueErased(erased)))
+                }
+                Err(StepReadFailure::Unreadable(detail)) => {
+                    let subject = ReasonSubject {
+                        call,
+                        target: Some(ReasonTarget::Run(RunId::Workflow(run.id().clone()))),
+                    };
+                    Err(from_any(AnyRefusal::DeployError(DeployError {
+                        code: DeployCode::RunValueUnreadable,
+                        subject,
+                        detail,
+                    })))
                 }
             }
         }

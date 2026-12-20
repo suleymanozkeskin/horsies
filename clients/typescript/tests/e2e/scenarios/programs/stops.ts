@@ -1,4 +1,5 @@
-// Scenario MIX-03: a dispatch across the two seat kinds the TypeScript client supports.
+// Scenario MIX-03: a dispatch across two seat kinds (no thread wake-up: the TypeScript client refuses SHARED_THREAD
+// workflow wake-ups, so this port uses a shared async wake-up where Python uses a thread seat).
 //
 // The graph `dispatch` (wake-ups on isolated seats) has one child node, the durable function `fulfil` (a shared async
 // wake-up here; Python uses a thread seat), and a `report` task. `fulfil` runs the inline step `quote`, then runs the
@@ -40,6 +41,7 @@ import {
   WORKFLOW_DEADLINE,
   factsOf,
   membersOf,
+  type Mode,
   type WorkerProfileOptions,
 } from "./common.ts";
 
@@ -474,10 +476,10 @@ export function program(): Program {
   return cached;
 }
 
-export function workerProfile(_mode: "isolated" | "shared_async"): WorkerProfileOptions {
+export function workerProfile(_mode: Mode): WorkerProfileOptions {
   return { isolated: ISOLATED_PROCESSES, sharedSeats: SEATS_PER_SHARED_PROCESS };
 }
 
-export function workerName(_mode: "isolated" | "shared_async"): string {
+export function workerName(_mode: Mode): string {
   return "mix03";
 }

@@ -37,6 +37,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
+use super::supervision::on_own_task;
 use crate::broker::core_rows::{column, query_on, RowDecodeError, StatementLog};
 use crate::broker::pools::OpenPools;
 use crate::core::defaults::FEED_SEQUENCE_INTERVAL_MS;
@@ -195,6 +196,7 @@ impl StallClock {
 }
 
 /// The feed sequencer loop of a worker.
+#[derive(Clone)]
 pub(super) struct FeedSequencerLoop {
     pub(super) pool: Arc<CorePool>,
     pub(super) log: StatementLog,
@@ -218,6 +220,15 @@ impl FeedSequencerLoop {
     /// reads the pending groups once per [`PENDING_READ_INTERVAL`]. Returns
     /// at the stop, between two turns.
     pub(super) async fn run(&self, stop: &CancellationToken) {
+        let looped = self.clone();
+        let stop = stop.clone();
+        on_own_task(async move { looped.run_turns(stop).await }).await;
+    }
+
+    /// The turns of the loop, on its own task: [`FeedSequencerLoop::run`]
+    /// waits for this future from the serve chain, so the work of a turn
+    /// never adds the frames of the serve chain to its stack.
+    async fn run_turns(self, stop: CancellationToken) {
         let mut clock: Option<StallClock> = None;
         let mut last_pending_read: Option<Instant> = None;
         while !stop.is_cancelled() {

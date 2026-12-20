@@ -56,7 +56,7 @@ interface JoinTreeJson {
 }
 
 /** The mistakes of a graph builder that the check names with a code. */
-export type GraphBuildMistakeCode = "NODE_OF_ANOTHER_BUILDER" | "NODE_VALUE_USED_OUTSIDE_INPUT";
+export type GraphBuildMistakeCode = "NODE_OF_ANOTHER_BUILDER" | "NODE_VALUE_USED_OUTSIDE_INPUT" | "TEXT_NOT_UTF8";
 
 /** A mistake in the code of a graph builder, found while the builder runs. `check` reports it with `code`. */
 export class GraphBuildMistake extends HorsiesDefect {
@@ -356,6 +356,13 @@ function splitInputAndBindings(schema: SchemaInternal<unknown>, input: unknown, 
   if (direct !== null) {
     requireBindingBuilder(direct, builder);
 
+    if (direct.kind !== "NODE_VALUE") {
+      throw new GraphBuildMistake(
+        "NODE_VALUE_USED_OUTSIDE_INPUT",
+        "only a node value can be the whole input of a node",
+      );
+    }
+
     return {
       staticInputJson: null,
       bindings: [toBindingJson("", direct)],
@@ -533,13 +540,6 @@ export function encodeEndHooks(hooks: readonly unknown[] | undefined): readonly 
   });
 }
 
-function extractTaskMaxAttempts(task: TaskDefinition<unknown, unknown, unknown>): number {
-  // SAFETY: runtime check and wire contract guarantee this narrowed type.
-  const internal = task as unknown as { readonly _maxAttempts?: number | undefined };
-
-  return internal._maxAttempts ?? 1;
-}
-
 function extractRunLimitKeyField(def: unknown): string | null {
   // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const internal = def as { readonly _runLimitKeyField?: string | undefined };
@@ -560,11 +560,11 @@ function boundFieldsOf(bindings: readonly BindingDataJson[]): ReadonlySet<string
 
 /**
  * The plain canonical JSON text of the key value of a node's run limit keyed by an input field: the bytes that a send of
- * the node's input carries. `null` for a target whose limit has another scope or that names no limit, and for a key
- * field that the node binds (the core refuses that graph: `RUN_LIMIT_FIELD_IS_NODE_REFERENCE`). A key function that
- * throws throws out of the graph body.
+ * the node's input carries. `null` for a target whose limit has another scope or that names no limit, for a key
+ * field that the node binds (the core refuses that graph: `RUN_LIMIT_FIELD_IS_NODE_REFERENCE`), and for a whole-value
+ * node (the core keys it from the real upstream value). A key function that throws throws out of the graph body.
  */
-function nodeLimitKeyJson(def: unknown, input: unknown, boundFields: ReadonlySet<string>): string | null {
+function nodeLimitKeyJson(def: unknown, input: unknown, boundFields: ReadonlySet<string>, wholeValueInput: boolean): string | null {
   // SAFETY: every definition built by `defineTask`, `defineGraph` or `defineDurableFunction` holds `_runLimit`.
   const limit = (def as { readonly _runLimit?: RunLimitInternal | undefined })._runLimit;
 
@@ -572,7 +572,7 @@ function nodeLimitKeyJson(def: unknown, input: unknown, boundFields: ReadonlySet
     return null;
   }
 
-  if (limit._keyField !== undefined && boundFields.has(limit._keyField)) {
+  if (wholeValueInput || (limit._keyField !== undefined && boundFields.has(limit._keyField))) {
     return null;
   }
 
@@ -592,7 +592,7 @@ export function buildGraphBlueprintJson<I, O>(
 
   function makeNodeBase(id: string, stepSeq: number): NodeInternal {
     if (hasLoneSurrogate(id)) {
-      throw new HorsiesDefect("GraphBuilder", "a node id holds a lone surrogate: surrogates not allowed");
+      throw new GraphBuildMistake("TEXT_NOT_UTF8", `the node id ${JSON.stringify(id)} has a lone surrogate that UTF-8 cannot encode`);
     }
 
     return {
@@ -623,7 +623,9 @@ export function buildGraphBlueprintJson<I, O>(
       const stepSeq = nextStepSeq++;
       const { staticInputJson, bindings } = splitInputAndBindings(inputSchemaOf(task), taskInput, builderId);
       const runLimitKeyField = extractRunLimitKeyField(task);
-      const limitKeyJsonText = nodeLimitKeyJson(task, taskInput, boundFieldsOf(bindings));
+      const [onlyBinding] = bindings;
+      const wholeValueInput = bindings.length === 1 && onlyBinding?.NODE_VALUE?.field === "";
+      const limitKeyJsonText = nodeLimitKeyJson(task, taskInput, boundFieldsOf(bindings), wholeValueInput);
 
       nodes.push({
         step_seq: stepSeq,
@@ -634,7 +636,6 @@ export function buildGraphBlueprintJson<I, O>(
             task_name: task.name,
             queue_override: null,
             priority_override: null,
-            max_attempts: extractTaskMaxAttempts(/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ task as TaskDefinition<unknown, unknown, unknown>),
             static_input_json: staticInputJson,
             input_bindings: bindings,
             publish_as: options?.publishAs?.name ?? null,
@@ -674,7 +675,9 @@ export function buildGraphBlueprintJson<I, O>(
       const stepSeq = nextStepSeq++;
       const { staticInputJson, bindings } = splitInputAndBindings(inputSchemaOf(workflow), childInput, builderId);
       const runLimitKeyField = extractRunLimitKeyField(workflow);
-      const limitKeyJsonText = nodeLimitKeyJson(workflow, childInput, boundFieldsOf(bindings));
+      const [onlyBinding] = bindings;
+      const wholeValueInput = bindings.length === 1 && onlyBinding?.NODE_VALUE?.field === "";
+      const limitKeyJsonText = nodeLimitKeyJson(workflow, childInput, boundFieldsOf(bindings), wholeValueInput);
 
       nodes.push({
         step_seq: stepSeq,

@@ -121,7 +121,7 @@ pub enum PaymentWebhookStatus {
 pub struct CheckoutOpsError {
     pub code: String,
     pub retry_guidance: String,
-    pub detail: String,
+    pub detail: Option<String>,
 }
 
 pub fn checkout_idempotency_key(order_id: &str) -> String {

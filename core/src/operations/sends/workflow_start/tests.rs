@@ -734,6 +734,113 @@ async fn a_repeat_of_a_call_that_did_not_commit_commits_it_now() {
     h.teardown().await;
 }
 
+/// Asserts that a second start with the pre-assigned run id `run` and the key
+/// of the first start is the same call: it answers `Started` of `run`.
+async fn assert_same_call_by_run_id_is_started(
+    h: &crate::workflow_engine::port_tests::support::GraphTestHarness,
+    on: &crate::client::Connected,
+    run: Uuid,
+) {
+    let mut same_call_item = WorkflowStartItem::new(
+        GRAPH,
+        Some(1),
+        h.workflow_class_id,
+        b"{\"same\":1}".to_vec(),
+    );
+    same_call_item.workflow_run_id = Some(run);
+    same_call_item.once = Some(crate::core::SendOnce::new("k-same-start", 60).expect("a key"));
+    let same_call = StartWorkflow::of_prepared(
+        crate::workflow_engine::start::prepare_workflow_start(
+            &same_call_item,
+            &PrepareWorkflowStartConfig::default(),
+        )
+        .expect("a start"),
+        WorkflowForm::Graph,
+    )
+    .expect("a start");
+    let same = dispatch(
+        on,
+        same_call,
+        CallMode::FIRST_FROM_APP,
+        &FaultSeam::Production,
+    )
+    .await
+    .expect("the same call by its run id");
+    assert!(
+        matches!(
+            same.answer.item,
+            StartWorkflowItemOutcome::Started { workflow_run_id, .. } if workflow_run_id == run
+        ),
+        "the same pre-assigned run id is the same call by definition: {:?}",
+        same.answer.item
+    );
+}
+
+#[tokio::test]
+async fn the_same_keyed_start_again_answers_started_and_another_request_with_the_key_answers_replayed(
+) {
+    let h = harness().await;
+    let on = connected(&h).await;
+    let make_start = |key: &str| {
+        let mut item = WorkflowStartItem::new(
+            GRAPH,
+            Some(1),
+            h.workflow_class_id,
+            b"{\"same\":1}".to_vec(),
+        );
+        item.once = Some(crate::core::SendOnce::new(key, 60).expect("a key"));
+        StartWorkflow::of_prepared(
+            crate::workflow_engine::start::prepare_workflow_start(
+                &item,
+                &PrepareWorkflowStartConfig::default(),
+            )
+            .expect("a start"),
+            WorkflowForm::Graph,
+        )
+        .expect("a start")
+    };
+    let first = make_start("k-same-start");
+    let run = first.prepared().workflow_run_id;
+    let started = dispatch(
+        &on,
+        first.clone(),
+        CallMode::FIRST_FROM_APP,
+        &FaultSeam::Production,
+    )
+    .await
+    .expect("the first start");
+    assert!(matches!(
+        started.answer.item,
+        StartWorkflowItemOutcome::Started { workflow_run_id, .. } if workflow_run_id == run
+    ));
+    let again = dispatch(&on, first, CallMode::FIRST_FROM_APP, &FaultSeam::Production)
+        .await
+        .expect("the same call again");
+    assert!(
+        matches!(
+            again.answer.item,
+            StartWorkflowItemOutcome::Started { workflow_run_id, .. } if workflow_run_id == run
+        ),
+        "a lost-reply repair of this call answers Started: {:?}",
+        again.answer.item
+    );
+    let other = make_start("k-same-start");
+    let replayed = dispatch(&on, other, CallMode::FIRST_FROM_APP, &FaultSeam::Production)
+        .await
+        .expect("another request with the key");
+    assert!(
+        matches!(
+            replayed.answer.item,
+            StartWorkflowItemOutcome::Replayed { workflow_run_id, .. } if workflow_run_id == run
+        ),
+        "another request with the key answers Replayed: {:?}",
+        replayed.answer.item
+    );
+
+    assert_same_call_by_run_id_is_started(&h, &on, run).await;
+    h.teardown().await;
+}
+
 #[tokio::test]
 async fn a_second_start_with_the_key_of_another_request_is_refused_with_the_key_conflict() {
     let h = harness().await;

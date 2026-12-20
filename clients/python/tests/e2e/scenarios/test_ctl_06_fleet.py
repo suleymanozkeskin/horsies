@@ -128,17 +128,26 @@ async def run_fleet(scenario: Scenario, mode: Mode, *, supervisor_signals: bool,
         swept = await wait_for_end(app, sweeper, bound=RECOVERY_BOUND)
         assert swept == horsies.Completed(Done(stage='tidy', label=SWEEPER)), swept
         await inv.check_workflow_end(app, sweeper, horsies.RunEndKind.COMPLETED, swept)
-        await wait_for_end(app, listener, bound=RECOVERY_BOUND)
+        listener_waited = await wait_for_end(app, listener, bound=RECOVERY_BOUND)
         await check_cancelled_by_reads(app, listener, horsies.CancelCause.CANCELLED_BY_RUN)
+        listener_causes = await inv.state_causes(app, listener)
+        assert listener_causes.count(horsies.StateChangeCause.ENDING_BY_RUN_CANCEL) == 1, f'listener: {listener_causes}'
+        listener_accepted = inv.events_of(await inv.history(app, listener), horsies.SignalAcceptedEvent)
+        assert len(listener_accepted) == 1 and listener_accepted[0].delivery in (
+            horsies.SignalDelivery.DELIVERED, horsies.SignalDelivery.BUFFERED,
+        ), listener_accepted
+        await inv.check_signals_once(app, listener, [(listener_accepted[0].delivery, inv.SignalResolution.CONSUMED)])
         ledger.open_gate(url, f'hold:{LISTENER}')
-        await wait_for_end(app, idler, bound=RECOVERY_BOUND)
+        idler_waited = await wait_for_end(app, idler, bound=RECOVERY_BOUND)
         await check_cancelled_by_reads(app, idler, horsies.CancelCause.END_WINDOW_PASSED)
+        idler_causes = await inv.state_causes(app, idler)
+        assert idler_causes.count(horsies.StateChangeCause.ENDING_BY_END_WINDOW) == 1, f'idler: {idler_causes}'
+        assert len(inv.events_of(await inv.history(app, idler), horsies.EndRequestedEvent)) == 1, 'the end request was recorded twice'
 
         # Each command appears once in the history of its target, with the cause of a command of a run.
         sweeper_causes = await inv.state_causes(app, sweeper)
         wanted = [horsies.StateChangeCause.PAUSED_BY_RUN, horsies.StateChangeCause.RESUMED_BY_RUN]
         assert [c for c in sweeper_causes if c in wanted] == wanted, f'sweeper: {sweeper_causes}'
-        # (The history of a run that the supervisor cancelled or asked to end is read in the bug test below.)
         assert await count_events(app, sweeper, horsies.CommandAppliedEvent) == 0, 'a command that changed state'
 
         # The steps read of the supervisor: one step of each recorded kind, all ended; the read decodes every step.
@@ -156,21 +165,56 @@ async def run_fleet(scenario: Scenario, mode: Mode, *, supervisor_signals: bool,
             if e.ended_how is horsies.WakeUpEndCode.WORKER_LOST
         ]
         assert len(lost) == 1, f'the supervisor lost {len(lost)} wake-ups, expected 1: {lost}'
-        await inv.check_lost_wake_ups(app, root, killed_worker)
+        await inv.check_lost_wake_ups(app, root, killed_worker, require_loss=True)
         hold_step = next(s for s in await inv.steps(app, listener) if s.kind is horsies.StepKind.TASK)
         hold_run = prog.hold.ref(hold_step.run.run)
         attempts = await inv.attempts(app, hold_run)
         assert len(attempts) == 2, attempts
-        assert inv.check_lost_then_retried(attempts, worker=killed_worker, subject='hold') == 1
+        assert inv.check_lost_then_retried(
+            attempts, worker=killed_worker, subject='hold', last_completed=False
+        ) == 1
+        tidy_step = next(s for s in await inv.steps(app, sweeper) if s.kind is horsies.StepKind.TASK)
+        tidy_read = await app.step(sweeper, tidy_step.number, prog.tidy)
+        assert isinstance(tidy_read, horsies.Found) and isinstance(tidy_read.value.facts.run, horsies.StepHasRun)
+        tidy_run = prog.tidy.ref(tidy_read.value.facts.run.run)
+        checkpoint_steps = [
+            s for s in await inv.steps(app, root)
+            if s.kind in (horsies.StepKind.INLINE_TASK, horsies.StepKind.TASK)
+        ]
+        assert len(checkpoint_steps) == 1, checkpoint_steps
+        checkpoint_read = await app.step(root, checkpoint_steps[0].number, prog.checkpoint)
+        assert isinstance(checkpoint_read, horsies.Found) and isinstance(checkpoint_read.value.facts.run, horsies.StepHasRun)
+        checkpoint_run = prog.checkpoint.ref(checkpoint_read.value.facts.run.run)
+        task_origins = {
+            ('tidy', SWEEPER): (tidy_run, horsies.SentByRun(run=sweeper.id, step=tidy_step.number)),
+            ('checkpoint', LABEL): (
+                checkpoint_run,
+                horsies.SentByRun(run=root.id, step=checkpoint_steps[0].number),
+            ),
+            ('hold', LISTENER): (
+                hold_run,
+                horsies.SentByRun(run=listener.id, step=hold_step.number),
+            ),
+        }
+        for (body, key), (run, origin) in task_origins.items():
+            await inv.check_origin(app, run, origin)
 
         # effects_once, bodies_bounded, no_overlap, lineage, outcome_everywhere on a fresh app, no_stuck_run.
         inv.check_effects_once(url, {'tidy': {SWEEPER}, 'checkpoint': {LABEL}})
         inv.check_body_starts(url, {('tidy', SWEEPER): 1, ('checkpoint', LABEL): 2, ('hold', LISTENER): 2})
-        inv.check_tokens_grow(url, 'hold')
+        inv.check_tokens_grow(
+            url, 'hold', attempts_by_key={LISTENER: tuple(attempts)},
+        )
+        inv.check_tokens_grow(
+            url, 'checkpoint', attempts_by_key={LABEL: await inv.attempts(app, checkpoint_run)},
+        )
         await inv.check_origin(app, root, horsies.SentByCaller())
         for role, member in (('sweeper', sweeper), ('listener', listener), ('idler', idler)):
             await inv.check_origin(app, member, horsies.SentByRun(run=root.id, step=MEMBER_STEP_NUMBERS[role]))
-        await check_fresh_app_reads(prog.definitions, url, [(root, end), (sweeper, swept)])
+        await check_fresh_app_reads(
+            prog.definitions, url,
+            [(root, end), (sweeper, swept), (listener, listener_waited), (idler, idler_waited)],
+        )
         await inv.check_no_stuck_run(app)
 
 

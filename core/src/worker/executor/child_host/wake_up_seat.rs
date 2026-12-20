@@ -463,6 +463,7 @@ pub(super) async fn run_wake_up_turn(
     control: &mut mpsc::Receiver<WakeUpControlSignal>,
 ) -> TurnEnd {
     let hosted = hosted_of(&frame, seat, hosting);
+    let max_steps_per_segment = frame.max_steps_per_segment;
     let last = LastTransaction::default();
     let committer = TurnCommitter {
         inner: PostgresWakeUpCommitter::new(Arc::clone(&core.pool), core.log),
@@ -477,6 +478,7 @@ pub(super) async fn run_wake_up_turn(
             frame.workflow_version,
             frame.form,
         ),
+        max_steps_per_segment,
         code_name: frame.workflow_name.clone(),
         code_version: frame.workflow_version,
         app_code: Arc::clone(code),
@@ -558,6 +560,9 @@ fn begun_of(frame: &WakeUpFrame) -> BegunWakeUp {
         deadline: frame.deadline,
         end_window_ends_at: frame.end_window_ends_at,
         had_older_running_defect: frame.had_older_running_defect,
+        run_trace_id: frame.run_trace_id,
+        run_span_id: frame.run_span_id,
+        wake_up_span_id: frame.wake_up_span_id,
     }
 }
 
@@ -653,6 +658,9 @@ struct WakeUpTurn {
     /// The code of the app: the registered step bodies of the wire calls.
     app_code: Arc<AppCode>,
     code: WakeUpCode,
+    /// The step limit of one segment of a durable function, from the
+    /// wake-up frame's checked declaration.
+    max_steps_per_segment: Option<SegmentStepLimit>,
     codec: Arc<dyn crate::core::value_codec::ValueCodec>,
     last: LastTransaction,
 }
@@ -660,10 +668,15 @@ struct WakeUpTurn {
 /// Runs the engine of the wake-up's form for one run of its body.
 async fn engine_turn(turn: WakeUpTurn, context: WakeUpTurnContext) -> WakeUpBodyDecision {
     match turn.code.clone() {
-        WakeUpCode::Durable {
-            body,
-            max_steps_per_segment,
-        } => durable_turn(turn, body, max_steps_per_segment, context).await,
+        WakeUpCode::Durable { body } => {
+            let Some(max_steps_per_segment) = turn.max_steps_per_segment else {
+                panic!(
+                    "the wake-up frame of durable function '{}' version {} has no segment limit",
+                    turn.code_name, turn.code_version
+                );
+            };
+            durable_turn(turn, body, max_steps_per_segment, context).await
+        }
         WakeUpCode::Graph(builder) => graph_turn(turn, builder, context).await,
     }
 }
@@ -773,6 +786,7 @@ async fn decision_without_end(
         | DurableTurnOutcome::Lingering { .. }
         | DurableTurnOutcome::Yield { .. }
         | DurableTurnOutcome::RunPausedAtNewSegment { .. }
+        | DurableTurnOutcome::RunPausedAtCall { .. }
         | DurableTurnOutcome::Completed { .. }
         | DurableTurnOutcome::Failed { .. }
         | DurableTurnOutcome::Cancelled { .. }
@@ -969,6 +983,7 @@ mod tests {
             workflow_name: "app.flows.order".to_owned(),
             workflow_version: 1,
             form: WorkflowForm::DurableFunction,
+            max_steps_per_segment: Some(crate::broker::registries::TEST_DURABLE_SEGMENT_STEPS),
             run_state: WorkflowRunState::Active,
             wake_up_placement: 1,
             wake_up_crash_count: 0,
@@ -985,6 +1000,9 @@ mod tests {
             cancel_grace_micros: 1_000_000,
             wake_up_crash_limit: 3,
             trace: crate::events::RunTrace::NoCarrier,
+            run_trace_id: Uuid::from_u128(0x33),
+            run_span_id: 11,
+            wake_up_span_id: 12,
         }
     }
 

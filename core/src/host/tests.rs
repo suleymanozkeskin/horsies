@@ -15,7 +15,6 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::*;
-use crate::broker::registries::TEST_DURABLE_SEGMENT_STEPS;
 use crate::check::CheckText;
 use crate::core::workflow::WorkflowVersionNumber;
 use crate::core::TaskRegistry;
@@ -128,14 +127,14 @@ fn a_suspend_flag_is_armed_once_and_stays_armed() {
 #[test]
 fn workflow_code_refuses_a_second_body_for_one_version() {
     let mut code = WorkflowCode::new();
-    code.register_durable(key("wf.a", 1), TEST_DURABLE_SEGMENT_STEPS, durable_body())
+    code.register_durable(key("wf.a", 1), durable_body())
         .expect("the first registration");
-    let again = code.register_durable(key("wf.a", 1), TEST_DURABLE_SEGMENT_STEPS, durable_body());
+    let again = code.register_durable(key("wf.a", 1), durable_body());
     assert!(matches!(
         again,
         Err(CodeRegistrationRefused::WorkflowCodeRegistered { .. })
     ));
-    code.register_durable(key("wf.a", 2), TEST_DURABLE_SEGMENT_STEPS, durable_body())
+    code.register_durable(key("wf.a", 2), durable_body())
         .expect("another version");
     assert!(code.durable_body(&key("wf.a", 1)).is_some());
     assert!(code.durable_body(&key("wf.b", 1)).is_none());
@@ -144,7 +143,7 @@ fn workflow_code_refuses_a_second_body_for_one_version() {
 #[test]
 fn workflow_code_refuses_a_graph_builder_for_a_version_that_has_a_durable_body_and_the_reverse() {
     let mut code = WorkflowCode::new();
-    code.register_durable(key("wf.a", 1), TEST_DURABLE_SEGMENT_STEPS, durable_body())
+    code.register_durable(key("wf.a", 1), durable_body())
         .expect("a durable body");
     assert!(code
         .register_graph(&key("wf.a", 1), graph_builder())
@@ -152,7 +151,7 @@ fn workflow_code_refuses_a_graph_builder_for_a_version_that_has_a_durable_body_a
     code.register_graph(&key("wf.g", 1), graph_builder())
         .expect("a graph builder");
     assert!(code
-        .register_durable(key("wf.g", 1), TEST_DURABLE_SEGMENT_STEPS, durable_body())
+        .register_durable(key("wf.g", 1), durable_body())
         .is_err());
     assert!(code
         .register_graph(&key("wf.g", 1), graph_builder())

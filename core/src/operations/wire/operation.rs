@@ -157,6 +157,11 @@ pub trait WireCallerOperation: CallerOperation<Answer: WriteWire> {
     /// request only.
     fn target_of(request: &Self::Request) -> SubjectTarget;
 
+    /// The database that the request names.
+    fn caller_database(
+        request: &Self::Request,
+    ) -> &crate::operations::wire::families::caller::database::CallerDatabaseWire;
+
     /// Builds the operation from its request.
     ///
     /// Errors: the failure of the build (a refusal of the call, or a defect).

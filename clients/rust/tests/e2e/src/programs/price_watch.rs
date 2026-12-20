@@ -1,0 +1,382 @@
+//! Scenario DUR-04: price watch.
+//!
+//! Durable function `price_watch(sku)` records the time (`ctx.now`), an id (`ctx.new_id`) and a band (`ctx.record`),
+//! publishes `WATCH` 1, sends the task `quote_feed` (it publishes `QUOTE` 1, 2, 3, each after the gate `quote_go_<n>`),
+//! waits for each change of `QUOTE` (`ChangeOf.published`, with the token of the one before), starts the durable `peer`
+//! (a 2 s sleep) and waits for its state and then its end, runs the inline step `persist` with the recorded values (it
+//! stands at the gate `persist`; a lost try is repeated by the body), and publishes `WATCH` 2.
+//!
+//! A run of `price_watch` with `oversize=True` publishes a value over the cluster's stored-value limit instead.
+
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use horsies::{
+    Attempt, AttemptStop, ChangeOf, ChangeToken, Cluster, DefinitionRef, Definitions,
+    DurableFunction, DurableFunctionCall, DurableFunctionSpec, DurableRunRef, Execution, FirstOf1,
+    NoError, PublishedValue, RunEndAnswer, RunStop, StepError, Task, TaskRunId, TaskRunRef,
+    TaskSpec, Worker, WorkflowContext,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::programs::common::{
+    GATED_BODY_TIMEOUT, WORKFLOW_DEADLINE, apply, mixed_worker, start_only, wait_at_gate,
+};
+use crate::selection::Mode;
+
+pub const BAND_BASE: u32 = 100;
+pub const QUOTE_COUNT: i64 = 3;
+pub const PEER_SLEEP: Duration = Duration::from_secs(2);
+pub const WAIT_WINDOW: Duration = Duration::from_secs(10 * 60);
+pub const PERSIST_GATE: &str = "persist";
+pub const INLINE_GATED_TIMEOUT: Duration = Duration::from_secs(45);
+pub const PERSIST_TRIES: u32 = 2;
+pub const STORED_VALUE_LIMIT_BYTES: u64 = 64 * 1024;
+pub const OVERSIZE_CHARS: usize = (STORED_VALUE_LIMIT_BYTES as usize) + 1_024;
+pub const ISOLATED_PROCESSES: u32 = 3;
+
+pub const WATCH: PublishedValue<i64> = PublishedValue::new("dur04_watch");
+pub const QUOTE: PublishedValue<i64> = PublishedValue::new("dur04_quote");
+pub const BULK: PublishedValue<String> = PublishedValue::new("dur04_bulk");
+
+pub fn quote_gate(number: i64) -> String {
+    format!("quote_go_{number}")
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WatchIn {
+    pub sku: String,
+    pub oversize: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuoteIn {
+    pub sku: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuotesDone {
+    pub sku: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeerIn {
+    pub sku: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeerOut {
+    pub sku: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersistIn {
+    pub sku: String,
+    pub t0: DateTime<Utc>,
+    #[serde(rename = "ref")]
+    pub id: String,
+    pub band: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Persisted {
+    pub sku: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Watch {
+    pub sku: String,
+    pub t0: DateTime<Utc>,
+    #[serde(rename = "ref")]
+    pub id: String,
+    pub band: u32,
+    pub quotes: Vec<i64>,
+    pub peer: PeerOut,
+}
+
+pub fn args_key(value: &PersistIn) -> String {
+    format!("{}|{}|{}", value.t0.to_rfc3339(), value.id, value.band)
+}
+
+macro_rules! async_program {
+    ($module:ident, $execution:expr) => {
+        pub mod $module {
+            use super::*;
+
+            pub struct QuoteFeed;
+
+            impl Task for QuoteFeed {
+                const NAME: &'static str = "dur04_quote_feed";
+                type Input = QuoteIn;
+                type Output = QuotesDone;
+                type Error = NoError;
+
+                fn spec() -> TaskSpec<Self> {
+                    TaskSpec::new($execution, GATED_BODY_TIMEOUT).publish(QUOTE)
+                }
+
+                async fn run(
+                    attempt: Attempt,
+                    value: QuoteIn,
+                ) -> Result<QuotesDone, AttemptStop<NoError>> {
+                    for number in 1..=QUOTE_COUNT {
+                        let key = format!("{}-{}", value.sku, number);
+                        if number > 1 {
+                            wait_at_gate("quote_feed", &key, &quote_gate(number)).await;
+                        }
+                        attempt.publish(QUOTE, number).await;
+                        start_only("quotes", &key, &attempt).await;
+                        apply("quotes", &key, &attempt).await;
+                    }
+                    Ok(QuotesDone { sku: value.sku })
+                }
+            }
+
+            pub struct PersistTask;
+
+            impl Task for PersistTask {
+                const NAME: &'static str = "dur04_persist";
+                type Input = PersistIn;
+                type Output = Persisted;
+                type Error = NoError;
+
+                fn spec() -> TaskSpec<Self> {
+                    TaskSpec::new(Execution::Shared, INLINE_GATED_TIMEOUT)
+                }
+
+                async fn run(
+                    attempt: Attempt,
+                    value: PersistIn,
+                ) -> Result<Persisted, AttemptStop<NoError>> {
+                    start_only("persist_args", &args_key(&value), &attempt).await;
+                    start_only("persist", &value.sku, &attempt).await;
+                    wait_at_gate("persist", &value.sku, PERSIST_GATE).await;
+                    apply("persist", &value.sku, &attempt).await;
+                    Ok(Persisted { sku: value.sku })
+                }
+            }
+
+            pub struct Peer;
+
+            #[horsies::workflow]
+            impl DurableFunction for Peer {
+                const NAME: &'static str = "dur04_peer";
+                const VERSION: u16 = 1;
+                type Input = PeerIn;
+                type Output = PeerOut;
+                type Error = NoError;
+
+                fn spec() -> DurableFunctionSpec<Self> {
+                    DurableFunctionSpec::new($execution, WORKFLOW_DEADLINE)
+                }
+
+                async fn run(
+                    ctx: WorkflowContext,
+                    value: PeerIn,
+                ) -> Result<PeerOut, RunStop<NoError>> {
+                    ctx.sleep(PEER_SLEEP).await;
+                    Ok(PeerOut { sku: value.sku })
+                }
+            }
+
+            pub struct PriceWatch;
+
+            #[horsies::workflow]
+            impl DurableFunction for PriceWatch {
+                const NAME: &'static str = "dur04_price_watch";
+                const VERSION: u16 = 1;
+                type Input = WatchIn;
+                type Output = Watch;
+                type Error = NoError;
+
+                fn spec() -> DurableFunctionSpec<Self> {
+                    DurableFunctionSpec::new($execution, WORKFLOW_DEADLINE)
+                        .publish(WATCH)
+                        .publish(BULK)
+                        .waits_on(QuoteFeed::definition())
+                        .waits_on(Peer::definition())
+                }
+
+                async fn run(
+                    ctx: WorkflowContext,
+                    value: WatchIn,
+                ) -> Result<Watch, RunStop<NoError>> {
+                    let t0 = ctx.now().await;
+                    let id = ctx.new_id().await;
+                    let sku_len = u32::try_from(value.sku.len()).expect("the sku length fits u32");
+                    let band = ctx
+                        .record(move || BAND_BASE + sku_len)
+                        .await
+                        .unwrap_or_else(|refused| panic!("record refused: {refused:?}"));
+                    ctx.publish(WATCH, 1).await;
+                    if value.oversize {
+                        ctx.publish(BULK, "x".repeat(OVERSIZE_CHARS)).await;
+                        return Ok(Watch {
+                            sku: value.sku.clone(),
+                            t0,
+                            id: id.to_string(),
+                            band,
+                            quotes: Vec::new(),
+                            peer: PeerOut { sku: value.sku },
+                        });
+                    }
+                    let sent = ctx
+                        .send(QuoteFeed::call(QuoteIn {
+                            sku: value.sku.clone(),
+                        }))
+                        .await
+                        .unwrap_or_else(|reason| panic!("send refused: {reason:?}"));
+                    let feed = sent.run;
+                    let mut quotes: Vec<i64> = Vec::new();
+                    let first_seen = match ctx
+                        .wait_first((ChangeOf::published(&feed, QUOTE),), WAIT_WINDOW)
+                        .await
+                    {
+                        FirstOf1::First(Ok(seen)) => seen,
+                        other => panic!("quote change wait gave an unexpected answer: {other:?}"),
+                    };
+                    quotes.push(first_seen.value);
+                    let mut token: ChangeToken = first_seen.token;
+                    for _ in 1..QUOTE_COUNT {
+                        let seen = match ctx
+                            .wait_first(
+                                (ChangeOf::published_after(&feed, QUOTE, token.clone()),),
+                                WAIT_WINDOW,
+                            )
+                            .await
+                        {
+                            FirstOf1::First(Ok(seen)) => seen,
+                            other => {
+                                panic!("quote change wait gave an unexpected answer: {other:?}")
+                            }
+                        };
+                        quotes.push(seen.value);
+                        token = seen.token;
+                    }
+                    let started = ctx
+                        .start(Peer::call(PeerIn {
+                            sku: value.sku.clone(),
+                        }))
+                        .await
+                        .unwrap_or_else(|reason| panic!("start refused: {reason:?}"));
+                    let peer_run = started.run;
+                    match ctx
+                        .wait_first((ChangeOf::state(&peer_run),), WAIT_WINDOW)
+                        .await
+                    {
+                        FirstOf1::First(Ok(_seen)) => {}
+                        other => panic!("state wait gave an unexpected answer: {other:?}"),
+                    }
+                    let peer_out = match ctx
+                        .wait_first((ChangeOf::end(&peer_run),), WAIT_WINDOW)
+                        .await
+                    {
+                        FirstOf1::First(Ok(RunEndAnswer::Ended(Ok(peer_out)))) => peer_out,
+                        FirstOf1::First(Ok(other)) => {
+                            panic!("end wait gave an unexpected end: {other:?}")
+                        }
+                        other => panic!("end wait gave an unexpected answer: {other:?}"),
+                    };
+                    let persist_input = PersistIn {
+                        sku: value.sku.clone(),
+                        t0,
+                        id: id.to_string(),
+                        band,
+                    };
+                    let mut outcome = ctx
+                        .run_inline_step(PersistTask::inline_call(persist_input.clone()))
+                        .await;
+                    for _ in 0..PERSIST_TRIES - 1 {
+                        if outcome.is_ok() {
+                            break;
+                        }
+                        let retry = matches!(&outcome, Err(StepError::NotCompleted(_)));
+                        if retry {
+                            outcome = ctx
+                                .run_inline_step(PersistTask::inline_call(persist_input.clone()))
+                                .await;
+                        }
+                    }
+                    let _persisted: Persisted = outcome?;
+                    ctx.publish(WATCH, 2).await;
+                    Ok(Watch {
+                        sku: value.sku,
+                        t0,
+                        id: id.to_string(),
+                        band,
+                        quotes,
+                        peer: peer_out,
+                    })
+                }
+            }
+
+            pub fn definitions() -> Definitions {
+                Definitions::new()
+                    .task::<QuoteFeed>()
+                    .task::<PersistTask>()
+                    .durable_function::<PriceWatch>()
+                    .durable_function::<Peer>()
+            }
+
+            pub fn price_watch_call(
+                input: WatchIn,
+            ) -> DurableFunctionCall<WatchIn, Watch, NoError> {
+                PriceWatch::call(input)
+            }
+        }
+    };
+}
+
+async_program!(isolated, Execution::Isolated);
+async_program!(shared_async, Execution::Shared);
+
+pub fn definitions(mode: Mode) -> Definitions {
+    match mode {
+        Mode::Isolated => isolated::definitions(),
+        Mode::SharedAsync => shared_async::definitions(),
+        Mode::SharedThread => panic!("DUR-04 runs on async bodies (isolated and shared_async)"),
+    }
+}
+
+pub fn worker(mode: Mode) -> Worker {
+    mixed_worker(&format!("dur04-{}", mode.name()), ISOLATED_PROCESSES).cluster(
+        Cluster::new().stored_value_limit_bytes(STORED_VALUE_LIMIT_BYTES),
+    )
+}
+
+pub fn price_watch_call(mode: Mode, input: WatchIn) -> DurableFunctionCall<WatchIn, Watch, NoError> {
+    match mode {
+        Mode::Isolated => isolated::price_watch_call(input),
+        Mode::SharedAsync => shared_async::price_watch_call(input),
+        Mode::SharedThread => panic!("DUR-04 runs on async bodies (isolated and shared_async)"),
+    }
+}
+
+pub type PriceWatchRef = DurableRunRef<WatchIn, Watch, NoError>;
+pub type PeerRef = DurableRunRef<PeerIn, PeerOut, NoError>;
+pub type QuoteFeedRef = TaskRunRef<QuoteIn, QuotesDone, NoError>;
+pub type PersistRef = TaskRunRef<PersistIn, Persisted, NoError>;
+
+pub fn price_watch_ref(id: horsies::WorkflowRunId) -> PriceWatchRef {
+    isolated::PriceWatch::ref_of(id)
+}
+
+pub fn peer_ref(id: horsies::WorkflowRunId) -> PeerRef {
+    isolated::Peer::ref_of(id)
+}
+
+pub fn quote_feed_ref(id: TaskRunId) -> QuoteFeedRef {
+    isolated::QuoteFeed::ref_of(id)
+}
+
+pub fn persist_ref(id: TaskRunId) -> PersistRef {
+    isolated::PersistTask::ref_of(id)
+}
+
+pub fn quote_feed_definition() -> DefinitionRef<QuoteFeedRef> {
+    isolated::QuoteFeed::definition()
+}
+
+pub fn persist_definition() -> DefinitionRef<PersistRef> {
+    isolated::PersistTask::definition()
+}

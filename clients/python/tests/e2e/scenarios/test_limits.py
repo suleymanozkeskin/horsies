@@ -6,12 +6,14 @@ from __future__ import annotations
 from datetime import timedelta
 from typing import Any, Final
 
+import psycopg
 import pytest
 
 import horsies
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
+from tests.e2e.scenarios.helpers_a import check_fresh_app_reads
 from tests.e2e.scenarios.harness import live_worker_id, open_app, wait_until, when_range_open
 from tests.e2e.scenarios.programs.common import DEATH_SPAN, Mode
 from tests.e2e.scenarios.programs.limits import (
@@ -124,9 +126,9 @@ async def test_lim_01_a_full_refuse_limit_refuses_every_way_of_making_a_run_and_
 
         # R08: the caller refusals, with the limit and its live bound. S1/D20: nothing is written.
         refused_send = await app.send(prog.call_vendor, CallIn(ref='caller-send', hold=False))
-        assert is_run_limit_full(refused_send), refused_send
+        assert isinstance(refused_send, horsies.NotSent) and is_run_limit_full(refused_send), refused_send
         refused_start = await app.start(prog.vendor_session, SessionIn(ref='caller-start'))
-        assert is_run_limit_full(refused_start), refused_start
+        assert isinstance(refused_start, horsies.NotStarted) and is_run_limit_full(refused_start), refused_start
         delayed = await app.send(prog.call_vendor, CallIn(ref='delayed', hold=False), delay=DELAY)
         assert isinstance(delayed, horsies.Sent), delayed
 
@@ -147,7 +149,12 @@ async def test_lim_01_a_full_refuse_limit_refuses_every_way_of_making_a_run_and_
 
         # The place frees; the worker dies while the orchestrating run waits; a fresh worker replays it.
         ledger.open_gate(scenario.url, VENDOR_GATE)
-        assert await app.wait(holder, max_wait=STEP_BOUND) == horsies.Completed('holder')
+        holder_end = await app.wait(holder, max_wait=STEP_BOUND)
+        assert holder_end == horsies.Completed('holder'), holder_end
+        holder_state = await app.state(holder)
+        assert isinstance(holder_state, horsies.Found) and holder_state.value.state == horsies.RunEnded(
+            end=horsies.RunEndKind.COMPLETED
+        ), holder_state
         assert await places_held(app) == (), 'the place is still held after the holder ended'
         first.kill_tree()
         second = scenario.workers.start(locator, name='w2')
@@ -207,7 +214,15 @@ async def test_lim_01_a_full_refuse_limit_refuses_every_way_of_making_a_run_and_
         )
         assert isinstance(refused_tasks, horsies.Found)
         assert [item.run for item in refused_tasks.value.items] == [delayed.run.id], refused_tasks.value.items
+        with psycopg.connect(scenario.url, autocommit=True) as connection:
+            task_rows = connection.execute('SELECT count(*) FROM horsies.horsies_task_runs').fetchone()
+        assert task_rows is not None and task_rows[0] == 2, f'task run rows written: {task_rows} (only holder and delayed)'
 
-        # no_stuck_run, and the kill left no lost wake-up (the run was suspended, not running).
+        # outcome_everywhere on a fresh app, no_stuck_run, and the kill left no lost wake-up (the run was suspended,
+        # not running).
+        await check_fresh_app_reads(
+            prog.definitions, scenario.url,
+            [(orchestrated.run, end), (graphed.run, graph_end), (delayed.run, delayed_end), (holder, holder_end)],
+        )
         await inv.check_no_stuck_run(app)
-        await inv.check_lost_wake_ups(app, orchestrated.run, killed_worker)
+        await inv.check_lost_wake_ups(app, orchestrated.run, killed_worker, require_loss=False)

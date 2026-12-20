@@ -40,12 +40,12 @@ use crate::bridge::{guard, guarded_into_result, wire_call_kind, CallKind};
 use crate::caller_tx::{
     run_blocking_statement_on_thread, AsyncPyCallerTransaction, BlockingPyCallerTransaction,
 };
-use crate::defect::catch_defect;
+use crate::defect::{catch_defect, custom_defect_py_err};
 use crate::errors::refusal_error;
 use crate::parse_config::{parse_client_config, req_dict, req_list};
 use crate::parse_definitions::{
     check_problems_to_py, parse_blueprints, parse_body_scans, parse_declared_definitions,
-    parse_host_problems,
+    parse_host_problems, parse_record_unions,
 };
 use crate::process_core::core_for_call;
 
@@ -82,35 +82,32 @@ pub enum ClientTarget {
     TestRuntime(Arc<RwLock<Option<TestRuntime>>>),
 }
 
-impl ClientTarget {
-    pub fn standalone_arc(&self) -> Option<Arc<ClientCore>> {
-        match self {
-            Self::Standalone(core) => Some(Arc::clone(core)),
-            Self::TestRuntime(_) => None,
-        }
-    }
-}
-
 /// Client handle backing both `AsyncHorsies` and blocking `Horsies`.
 #[pyclass(module = "horsies._core", frozen)]
 pub struct CoreClient {
     target: ClientTarget,
     loop_slot: EventLoopSlot,
+    /// The client of the app for operations that need the client itself (the
+    /// web UI handler): the standalone client, or the app client of the test
+    /// runtime.
+    web_client: Option<Arc<ClientCore>>,
 }
 
 impl CoreClient {
     pub fn from_test_runtime(
         slot: Arc<RwLock<Option<TestRuntime>>>,
+        web_client: Arc<ClientCore>,
         loop_slot: EventLoopSlot,
     ) -> Self {
         Self {
             target: ClientTarget::TestRuntime(slot),
             loop_slot,
+            web_client: Some(web_client),
         }
     }
 
     pub fn standalone_arc(&self) -> Option<Arc<ClientCore>> {
-        self.target.standalone_arc()
+        self.web_client.clone()
     }
 }
 
@@ -154,7 +151,13 @@ impl<'py> IntoPyObject<'py> for PyServeOutcome {
             Err(refusal) => {
                 d.set_item("ok", false)?;
                 let rec = refusal_record(&refusal, ClientFamily::Python);
-                let bytes = serde_json::to_vec(&rec).unwrap_or_default();
+                let bytes = serde_json::to_vec(&rec).map_err(|err| {
+                    custom_defect_py_err(
+                        py,
+                        "CoreClient.serve",
+                        &format!("the refusal record cannot be serialized: {err}"),
+                    )
+                })?;
                 d.set_item("refusal_meta", PyBytes::new(py, &bytes))?;
             }
         }
@@ -196,6 +199,7 @@ impl CoreClient {
             let host_problems = parse_host_problems(&req_list(inputs, "host_problems")?)?;
             let blueprints = parse_blueprints(&req_list(inputs, "blueprints")?)?;
             let body_scans = parse_body_scans(&req_list(inputs, "body_scans")?)?;
+            let record_unions = parse_record_unions(&req_list(inputs, "record_unions")?)?;
             let checked = check_client(ClientInputs {
                 family: ClientFamily::Python,
                 config,
@@ -204,6 +208,7 @@ impl CoreClient {
                 host_problems,
                 blueprints,
                 body_scans,
+                record_unions,
             });
             match checked {
                 Ok(checked_client) => {
@@ -211,8 +216,9 @@ impl CoreClient {
                     let py_client = Py::new(
                         py,
                         CoreClient {
-                            target: ClientTarget::Standalone(core_client),
+                            target: ClientTarget::Standalone(Arc::clone(&core_client)),
                             loop_slot,
+                            web_client: Some(core_client),
                         },
                     )?;
                     Ok((Some(py_client), None))
@@ -545,12 +551,14 @@ pub fn check_definitions<'py>(
         let host_problems = parse_host_problems(&req_list(inputs, "host_problems")?)?;
         let blueprints = parse_blueprints(&req_list(inputs, "blueprints")?)?;
         let body_scans = parse_body_scans(&req_list(inputs, "body_scans")?)?;
+        let record_unions = parse_record_unions(&req_list(inputs, "record_unions")?)?;
         let res = core_check_definitions(&DefinitionInputs {
             family: ClientFamily::Python,
             definitions: &definitions,
             code: &code,
             blueprints: &blueprints,
             body_scans: &body_scans,
+            record_unions: &record_unions,
             host_problems: &host_problems,
         });
         let d = PyDict::new(py);
@@ -585,6 +593,17 @@ pub fn schedule_pattern_problems<'py>(
 ) -> PyResult<Bound<'py, pyo3::types::PyList>> {
     let problems = horsies_core::check::schedule_pattern_text_problems(schedules);
     check_problems_to_py(py, &problems)
+}
+
+/// The stored step-options text of a retry declaration and timeout, from the
+/// core writer; none for no retry. Pure.
+#[pyfunction]
+#[pyo3(signature = (retry, timeout_micros=None))]
+pub fn stored_step_options(
+    retry: Option<&Bound<'_, pyo3::types::PyDict>>,
+    timeout_micros: Option<i64>,
+) -> PyResult<Option<String>> {
+    crate::parse_definitions::stored_step_options(retry, timeout_micros)
 }
 
 /// Silence unused `Duration` import if needed.

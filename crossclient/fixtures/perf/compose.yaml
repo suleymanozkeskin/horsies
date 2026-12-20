@@ -1,7 +1,7 @@
 name: horsies-perf-measurement
 
-# Two servers, one per supported major, so a measurement can be repeated on the
-# declared floor as well as the version CI normally runs.
+# Two servers, the declared floor and the newest supported major, so a measurement
+# can be repeated on both ends of the supported range, PostgreSQL 16 to 18.
 #
 # The settings below are part of the measurement contract, not conveniences.
 # Changing them changes what a recorded result means, so each is here with its
@@ -34,8 +34,8 @@ name: horsies-perf-measurement
 #
 #   full_page_writes=off, checkpoint_timeout=30min, max_wal_size=4GB
 #     This disposable comparison excludes checkpoint-dependent full-page-image
-#     bytes at their source. PostgreSQL 14 and 16 statement statistics expose
-#     the image count but not its encoded byte length, so leaving full-page
+#     bytes at their source. The statement statistics expose the image count but
+#     not its encoded byte length, so leaving full-page
 #     writes on would make the WAL-byte budget include a value the harness
 #     cannot subtract exactly. Crash recovery is not measured here, and this
 #     setting does not affect production configuration.
@@ -54,10 +54,10 @@ name: horsies-perf-measurement
 #     setting; a fresh disposable cluster never approaches that threshold.)
 
 services:
-  pg14:
-    # PostgreSQL 14 amd64 manifest — the declared floor. The tag documents the
-    # major; the digest pins it.
-    image: docker.io/library/postgres:14@sha256:c6f9b7243c56553c050bec9a76bb9b9befb15b260ae1e4ac4bf9b56bd99c26a5
+  pg18:
+    # PostgreSQL 18 amd64 manifest — the newest supported major. The tag documents
+    # the major; the digest pins it.
+    image: docker.io/library/postgres:18@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
     platform: linux/amd64
     command:
       - postgres
@@ -92,7 +92,8 @@ services:
       retries: 20
 
   pg16:
-    # PostgreSQL 16 amd64 manifest — the version CI runs.
+    # PostgreSQL 16 amd64 manifest — the declared floor. The tag documents the
+    # major; the digest pins it.
     image: docker.io/library/postgres:16@sha256:da8cf245a60506e50a0a8cbb0f39c559ca622d92490605b67fcadc74ca1ea8e4
     platform: linux/amd64
     command:

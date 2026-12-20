@@ -151,8 +151,8 @@ async def test_mod_06_boot_faults_cost_no_attempt_and_a_worker_whose_children_ca
         outcomes += await check_served_with_one_attempt(app, pairs['loop1'])
         assert worker.alive(), f'loop1: the worker stopped: {worker_lines(worker)}'
         assert budget.read_text(encoding='ascii') == '0', 'loop1: the loop did not fail'
-        failed = [line for line in worker_lines(worker) if line.startswith('Child boot attempt')]
-        assert len(failed) == 1 and failed[0].startswith(f'Child boot attempt 1/{CHILD_BOOT_ATTEMPTS} failed on slot 0'), failed
+        failed = [line for line in worker_lines(worker) if line.startswith('Slot 0 is down:')]
+        assert len(failed) == 1 and 'EMFILE' in failed[0] and f'counted attempts: 1/{CHILD_BOOT_ATTEMPTS}' in failed[0], failed
         drain_worker(worker)
 
         # A loop that fails at every boot: after CHILD_BOOT_ATTEMPTS counted boots the worker stops, before any claim.
@@ -163,10 +163,11 @@ async def test_mod_06_boot_faults_cost_no_attempt_and_a_worker_whose_children_ca
         lines = worker_lines(worker)
         refusal = f'worker refused (CHILD_BOOT_ATTEMPTS_EXHAUSTED): {CHILD_BOOT_ATTEMPTS} child boot attempts failed'
         assert any(line.startswith(refusal) for line in lines), lines
-        boots = [line for line in lines if line.startswith('Child boot attempt')]
-        assert [b.split(' failed')[0] for b in boots] == [
-            f'Child boot attempt {n}/{CHILD_BOOT_ATTEMPTS}' for n in range(1, CHILD_BOOT_ATTEMPTS + 1)
+        boots = [line for line in lines if line.startswith('Slot 0 is down:')]
+        assert [b.split('counted attempts: ')[1].split('/')[0] for b in boots] == [
+            str(n) for n in range(1, CHILD_BOOT_ATTEMPTS + 1)
         ], boots
+        assert all('EMFILE' in line for line in boots), boots
         assert budget.read_text(encoding='ascii') == str(EVERY_BOOT_FAILS - CHILD_BOOT_ATTEMPTS), 'a boot that was not counted'
         await check_nothing_claimed(app, scenario.url, pairs['loopall'])
 
@@ -202,16 +203,6 @@ async def test_mod_06_bug_a_worker_whose_start_hook_fails_exits_deployment_probl
     assert code == DEPLOYMENT_PROBLEM_EXIT_CODE, f'exit code {code}: {worker_lines(worker)}'
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        'a child that cannot create its event loop at boot (OSError EMFILE) reports its cause: the boot failure line '
-        'names the resource shortage (EMFILE) or the task loop; the Python child lets the exception end the process '
-        'and the worker reports "the child ended before it was ready: child died: exit code 1" (suspected: '
-        'run_child_with_app in clients/python/horsies/core/worker/child_main.py creates the loop before the core can '
-        'send a boot failure frame; the core knows the causes TaskLoopCreateFailed and ResourceShortage)'
-    ),
-)
 @pytest.mark.e2e
 @pytest.mark.asyncio
 @pytest.mark.parametrize('mode', MODES)
@@ -221,7 +212,7 @@ async def test_mod_06_bug_a_child_that_cannot_create_its_loop_reports_the_loop_a
     locator = f'tests.e2e.scenarios.programs.boot_faults:app_{mode.value}'
     worker = scenario.workers.start(locator, name='loop', env=worker_env(tmp_path / 'budget', BootFault.LOOP, EVERY_BOOT_FAILS))
     wait_for_exit(worker)
-    boots = [line for line in worker_lines(worker) if line.startswith('Child boot attempt')]
+    boots = [line for line in worker_lines(worker) if line.startswith('Slot 0 is down:')]
     assert len(boots) == CHILD_BOOT_ATTEMPTS, boots
     causes = ('EMFILE', 'event loop for async tasks')
     assert all(any(cause in line for cause in causes) for line in boots), boots

@@ -638,7 +638,7 @@ async fn signals_fixture() -> GraphTestHarness {
 async fn buffer_signal(h: &GraphTestHarness, run: Uuid, name: &str) {
     let request = SignalSendRequest {
         target: at(h, run),
-        expected_workflow_name: "dur.sg".to_owned(),
+        expected_workflow_name: Some("dur.sg".to_owned()),
         signal_name: name.to_owned(),
         payload: b"{}".to_vec(),
         match_key: SignalMatchKey::NoKey,
@@ -874,6 +874,87 @@ async fn the_history_of_one_run_reads_every_one_of_the_eleven_event_kinds_in_ord
     assert_eq!(
         moved_event.data.as_deref(),
         Some(pair_data(version_id(&h, 1), version_id(&h, 2)).as_slice())
+    );
+    h.teardown().await;
+}
+
+/// Replays a pending version move whose code issues `action` on its own run
+/// and then calls a task step, which differs from the recorded time step.
+async fn turn_after_command_and_task_mismatch(
+    h: &GraphTestHarness,
+    run: Uuid,
+    action: WorkflowRunCommandAction,
+) -> DurableWakeUpReport {
+    let pool = Arc::clone(&h.pool);
+    let location = at(h, run);
+    turn(h, move |ctx| {
+        Box::pin(async move {
+            let command = WorkflowRunCommand {
+                target: location,
+                command_id: mint_workflow_id().expect("command id"),
+                operator_reason: "command during the move replay".to_owned(),
+                issuer: CommandIssuer::Operator,
+                action,
+            };
+            let answer = send(&pool, &command).await.expect("the command applies");
+            assert!(
+                matches!(answer, CommandAnswer::Applied { .. }),
+                "the command applies, got {answer:?}"
+            );
+            let _step = ctx
+                .start_task(DurableTaskRequest::new("t.a", b"1".to_vec()))
+                .await?;
+            Ok(DurableBodyResult::Yield)
+        })
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_refused_move_yields_when_paused_and_drains_when_ending() {
+    let h = fixture().await;
+    let run = h.start_graph("dur.mv", 1, b"{}").await;
+    let _first = turn(&h, records_the_time).await;
+    let _recorded = move_to(&h, run, 2).await.expect("recorded");
+    let report =
+        turn_after_command_and_task_mismatch(&h, run, WorkflowRunCommandAction::Pause).await;
+    assert!(
+        matches!(report.outcome, DurableTurnOutcome::RunPausedAtCall { .. }),
+        "a paused refused move yields: {:?}",
+        report.outcome
+    );
+    assert_eq!(
+        h.read_run(run, None).await.run.state,
+        WorkflowRunState::Paused
+    );
+    assert_eq!(
+        versions_of(&h, run).await,
+        (version_id(&h, 1), Some(version_id(&h, 2))),
+        "the pending move stays while paused"
+    );
+    assert_eq!(events_of(&h, run, 8).await.len(), 0);
+    h.teardown().await;
+
+    let h = fixture().await;
+    let run = h.start_graph("dur.mv", 1, b"{}").await;
+    let _first = turn(&h, records_the_time).await;
+    let _recorded = move_to(&h, run, 2).await.expect("recorded");
+    let report = turn_after_command_and_task_mismatch(
+        &h,
+        run,
+        WorkflowRunCommandAction::Cancel {
+            running_steps: EndingTaskPolicy::WaitingOrClaimedOnly,
+        },
+    )
+    .await;
+    assert!(
+        matches!(report.outcome, DurableTurnOutcome::Cancelled { .. }),
+        "an ending refused move drains: {:?}",
+        report.outcome
+    );
+    assert_eq!(
+        h.read_run(run, None).await.run.state,
+        WorkflowRunState::Cancelled
     );
     h.teardown().await;
 }

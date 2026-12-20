@@ -128,6 +128,7 @@ from horsies._runs import (
     InlineStepRun,
     OnQueue,
     PauseReason,
+    RunEndKind,
     RunEnded,
     TaskRunOpen,
     TaskRunQueue,
@@ -153,6 +154,7 @@ from horsies._runs import (
     ChildProcessFacts,
     CreatedByNoRun,
     EncodedError,
+    ErrorDataErased,
     EncodedValue,
     EndedBy,
     EndHookOf,
@@ -220,6 +222,7 @@ from horsies.core.zone_key import zone_key_of
 from horsies.core.codec import (
     decode_bytes,
     cancelled_end,
+    deadline_cause_from_code,
     deadline_passed_end,
     decode_error_outcome,
     encode_value,
@@ -231,7 +234,8 @@ from horsies.core.codec_failures import DecodeFailure
 from horsies.core.events_conv import decode_feed_event_raw, decode_workflow_run_event_raw
 from horsies.core.end_kind import run_end_kind_of
 from horsies.core.outcome_map import WriteVerb, failed_write, not_read, reason_of, value_unreadable
-from horsies.core.refusals import LostWriteWire, ScheduleNameTakenWire, decode_refusal
+from horsies.core.refusals import CallAgainWire, LostWriteWire, ScheduleNameTakenWire, decode_refusal
+from horsies.core.wire_kinds import wire_run_form, wire_run_id
 
 from horsies._definitions import retention_of
 from horsies._outcome_support import is_instance_of_class_without_marking
@@ -313,12 +317,10 @@ def _origin_from_wire(origin: Any) -> Origin:
         return ScheduledFire(schedule=origin.schedule, fire_time=origin.fire_time)
     if name.endswith('SentByRun'):
         r = origin.run
-        run_id: TaskRunId | WorkflowRunId = TaskRunId._from_uuid(r.id) if r.kind == 'task' else WorkflowRunId._from_uuid(r.id)
-        return SentByRun(run=run_id, step=origin.step)
+        return SentByRun(run=wire_run_id(r.kind, r.id, 'wire.origin'), step=origin.step)
     if name.endswith('RerunOf'):
         s = origin.source
-        src_id: TaskRunId | WorkflowRunId = TaskRunId._from_uuid(s.id) if s.kind == 'task' else WorkflowRunId._from_uuid(s.id)
-        return RerunOf(source=src_id)
+        return RerunOf(source=wire_run_id(s.kind, s.id, 'wire.origin'))
     if name.endswith('EndHookOf'):
         return EndHookOf(run=WorkflowRunId._from_uuid(origin.run), step=origin.step)
     if name.endswith('SentByCaller'):
@@ -393,17 +395,7 @@ def workflow_status_of(
 # SAFETY: `detail` is the workflow state record of one of several answers; the core gives each answer its own generated class (`wire_ops`), and the classes of the answers that this function serves have the same attributes; the function reads only attributes that the generated classes declare.
 def decode_wf_state_record(detail: Any, call: CallName) -> WorkflowRunState:
     run = detail.run
-    form_value = run.form
-    match form_value:
-        case 'GRAPH':
-            form = RunForm.GRAPH
-        case 'DURABLE_FUNCTION':
-            form = RunForm.DURABLE_FUNCTION
-        case _:
-            raise HorsiesDefect(
-                call.value,
-                f'the core named the workflow form {form_value!r}, which is neither GRAPH nor DURABLE_FUNCTION',
-            )
+    form = wire_run_form(run.form, call.value)
     return WorkflowRunState(
         state=workflow_status_of(
             WorkflowRunStateCode(run.state_code),
@@ -523,9 +515,7 @@ def decode_input_reply(
         if isinstance(run, TaskRunRef)
         else wo.decode_read_workflow_input_answer(meta, values)
     )
-    in_tp, _, _, return_encoded = _ref_types(run)
-    if return_encoded:
-        return Found(make_encoded_value(raw))
+    in_tp, _, _, _ = _ref_types(run)
     stored = _decoded_or_unreadable(decode_bytes(raw, in_tp), CallName.INPUT)
     if isinstance(stored, NotRead):
         # SAFETY: the stored-value failure is `RUN_VALUE_UNREADABLE`, a deploy code of `ReadValueDeploy`.
@@ -637,26 +627,44 @@ def _decode_attempt_end(
     item: wo.ReadAttemptsAnsAttemptsItem, ended_at: datetime
 ) -> AttemptCompleted | AttemptFailed | AttemptEndedByHorsies | AttemptCancelled:
     cause = item.cause
-    if isinstance(cause, wo.ReadAttemptsAnsAttemptsItemCauseNoCause):
-        return AttemptCompleted(ended_at=ended_at)
-    if isinstance(cause, wo.ReadAttemptsAnsAttemptsItemCauseDeclaredError):
-        data = (
-            make_encoded_value(item.error_data.value)
-            if isinstance(item.error_data, wo.ReadAttemptsAnsAttemptsItemErrorDataDecoded)
-            else None
-        )
-        return AttemptFailed(error=EncodedError(code=cause.error.code, data=data), ended_at=ended_at)
-    if isinstance(cause, wo.ReadAttemptsAnsAttemptsItemCauseCancel):
-        return AttemptCancelled(cause=CancelCause(cause.cause), ended_at=ended_at)
-    if isinstance(cause, wo.ReadAttemptsAnsAttemptsItemCauseStoppedAtStopRequest):
-        return AttemptCancelled(cause=CancelCause.CANCELLED_BY_OPERATOR, ended_at=ended_at)
-    code = (
-        BuiltInCode(cause.code)
-        if isinstance(cause, wo.ReadAttemptsAnsAttemptsItemCauseBuiltIn)
-        else BuiltInCode.UNHANDLED_EXCEPTION
-    )
-    ended_by = EndedBy.RECOVERY if item.ended_by == 'RECOVERY' else EndedBy.WORKER
-    return AttemptEndedByHorsies(code=code, ended_by=ended_by, ended_at=ended_at)
+    match cause:
+        case wo.ReadAttemptsAnsAttemptsItemCauseNoCause():
+            return AttemptCompleted(ended_at=ended_at)
+        case wo.ReadAttemptsAnsAttemptsItemCauseDeclaredError(error=error):
+            match item.error_data:
+                case wo.ReadAttemptsAnsAttemptsItemErrorDataErased():
+                    data: EncodedValue | ErrorDataErased | None = ErrorDataErased()
+                case wo.ReadAttemptsAnsAttemptsItemErrorDataDecoded(value=value):
+                    data = make_encoded_value(value, 'wire.attempts')
+                case None:
+                    data = None
+            return AttemptFailed(error=EncodedError(code=error.code, data=data), ended_at=ended_at)
+        case wo.ReadAttemptsAnsAttemptsItemCauseCancel(cause=cancel_cause):
+            return AttemptCancelled(cause=CancelCause(cancel_cause), ended_at=ended_at)
+        case wo.ReadAttemptsAnsAttemptsItemCauseStoppedAtStopRequest():
+            return AttemptCancelled(cause=CancelCause.CANCELLED_BY_OPERATOR, ended_at=ended_at)
+        case wo.ReadAttemptsAnsAttemptsItemCauseBuiltIn(code=code_text):
+            return AttemptEndedByHorsies(
+                code=BuiltInCode(code_text), ended_by=_attempt_ended_by(item.ended_by), ended_at=ended_at
+            )
+        case wo.ReadAttemptsAnsAttemptsItemCauseDeadline(cause=deadline_cause):
+            return AttemptEndedByHorsies(
+                code=DeadlineCause(deadline_cause), ended_by=_attempt_ended_by(item.ended_by), ended_at=ended_at
+            )
+        case _:
+            assert_never(cause)
+
+
+def _attempt_ended_by(ended_by: str | None) -> EndedBy:
+    match ended_by:
+        case 'WORKER':
+            return EndedBy.WORKER
+        case 'RECOVERY':
+            return EndedBy.RECOVERY
+        case None:
+            raise HorsiesDefect('wire.attempts', 'core fact missing: an ended attempt has no ended_by')
+        case other:
+            raise HorsiesDefect('wire.attempts', f'core fact broken: the ended_by of an ended attempt is {other!r}')
 
 
 class StepRunRule(Enum):
@@ -724,6 +732,60 @@ def _open_step_run(kind: StepKind, number: int, run_id: TaskRunId | WorkflowRunI
             return StepHasRun(run=run)
 
 
+def _step_deadline_cause_from_wire(
+    outcome: wo.ReadStepsAnsItemsItemOutcome | wo.ReadStepAnsOutcome | None,
+) -> DeadlineCause | None:
+    match outcome:
+        case (
+            wo.ReadStepAnsOutcomeDeadlinePassed(cause=c)
+            | wo.ReadStepsAnsItemsItemOutcomeDeadlinePassed(cause=c)
+        ):
+            return DeadlineCause(c)
+        case (
+            wo.ReadStepAnsOutcomeSystemFailure(
+                code=wo.ReadStepAnsOutcomeSystemFailureCodeBuiltIn(code=c)
+            )
+            | wo.ReadStepsAnsItemsItemOutcomeSystemFailure(
+                code=wo.ReadStepsAnsItemsItemOutcomeSystemFailureCodeBuiltIn(code=c)
+            )
+        ):
+            return deadline_cause_from_code(c)
+        case wo.ReadStepAnsOutcomeFailed(code=c) | wo.ReadStepsAnsItemsItemOutcomeFailed(code=c):
+            return deadline_cause_from_code(c)
+        case (
+            # A system failure whose code is a workflow failure cause (the built-in codes matched above).
+            wo.ReadStepAnsOutcomeSystemFailure()
+            | wo.ReadStepsAnsItemsItemOutcomeSystemFailure()
+            | wo.ReadStepAnsOutcomeSucceeded()
+            | wo.ReadStepsAnsItemsItemOutcomeSucceeded()
+            | wo.ReadStepAnsOutcomeSignalConsumed()
+            | wo.ReadStepsAnsItemsItemOutcomeSignalConsumed()
+            | wo.ReadStepAnsOutcomeCancelled()
+            | wo.ReadStepsAnsItemsItemOutcomeCancelled()
+            | wo.ReadStepAnsOutcomeEndJoinNotMet()
+            | wo.ReadStepsAnsItemsItemOutcomeEndJoinNotMet()
+            | wo.ReadStepAnsOutcomeEndJoinNotMetErased()
+            | wo.ReadStepsAnsItemsItemOutcomeEndJoinNotMetErased()
+            | wo.ReadStepAnsOutcomeNodeSkipped()
+            | wo.ReadStepsAnsItemsItemOutcomeNodeSkipped()
+            | wo.ReadStepAnsOutcomeChildStepReleased()
+            | wo.ReadStepsAnsItemsItemOutcomeChildStepReleased()
+            | None
+        ):
+            return None
+
+
+def _step_end_from_wire(
+    item: wo.ReadStepsAnsItemsItem | wo.ReadStepAns,
+) -> RunEndKind:
+    if item.end is None:
+        raise HorsiesDefect('wire.step', f'core fact missing: a step in state {item.state} has no end')
+    end = run_end_kind_of(item.end, 'wire.step')
+    if end is RunEndKind.FAILED and _step_deadline_cause_from_wire(item.outcome) is not None:
+        return RunEndKind.DEADLINE_PASSED
+    return end
+
+
 def _step_facts_from_wire(item: wo.ReadStepsAnsItemsItem | wo.ReadStepAns) -> StepFacts:
     run_id = _run_id_of_step(item)
     state = StepStateCode(item.state)
@@ -737,11 +799,11 @@ def _step_facts_from_wire(item: wo.ReadStepsAnsItemsItem | wo.ReadStepAns) -> St
                 recorded_at=recorded_at,
             )
         case StepStateCode.SUCCEEDED | StepStateCode.FAILED | StepStateCode.CANCELLED:
-            if item.end is None:
-                raise HorsiesDefect('wire.step', f'core fact missing: a step in state {state.value} has no end')
+            if item.ended_at is None:
+                raise HorsiesDefect('wire.step', f'core fact missing: step {number} in state {state.value} has no end time')
             return StepEnded(
                 number=number, node=node, kind=kind, run=_ended_step_run(kind, number, run_id), recorded_at=recorded_at,
-                end=run_end_kind_of(item.end, 'wire.step'),
+                ended_at=item.ended_at, end=_step_end_from_wire(item),
             )
         case StepStateCode.SKIPPED:
             return StepSkipped(number=number, node=node, kind=kind, state=state, recorded_at=recorded_at)
@@ -840,6 +902,9 @@ def _decode_step_outcome_wire(
             return Completed(None)
         case wo.ReadStepAnsOutcomeSystemFailure(code=c, message=msg):
             if isinstance(c, wo.ReadStepAnsOutcomeSystemFailureCodeBuiltIn):
+                deadline = deadline_cause_from_code(c.code)
+                if deadline is not None:
+                    return deadline_passed_end(deadline, ended_at())
                 sf_code: BuiltInCode | WorkflowFailureCause = BuiltInCode(c.code)
             else:
                 sf_code = WorkflowFailureCause(c.cause)
@@ -893,10 +958,7 @@ def decode_end_hooks_reply(answered: bool, meta: bytes, values: bytes, has_step:
     )
     if isinstance(ans, (wo.ReadRunEndHooksAnsSubjectNotEnded, wo.ReadStepEndHooksAnsSubjectNotEnded)):
         return SubjectNotEnded()
-    runs = tuple(
-        TaskRunId._from_uuid(r.id) if r.kind == 'task' else WorkflowRunId._from_uuid(r.id)
-        for r in ans.runs
-    )
+    runs = tuple(wire_run_id(r.kind, r.id, 'wire.end_hooks') for r in ans.runs)
     return Found(EndHooksStarted(runs=runs))
 
 
@@ -953,8 +1015,6 @@ def _decode_task_wait_end(
             if not isinstance(end.result, wo.WaitTaskRunAnsEndedEndResultDecoded):
                 raise HorsiesDefect('wire.wait', f'core fact missing: the completed task run {end.task_run_id} has no result')
             raw = end.result.value
-            if return_encoded:
-                return Completed(make_encoded_value(raw))
             return _completed_or_unreadable(decode_bytes(raw, ok_tp, error_map=error_map), CallName.WAIT)
         case 'CANCELLED':
             if not isinstance(end.cause, wo.WaitTaskRunAnsEndedEndCauseCancel):
@@ -981,6 +1041,18 @@ def _decode_task_wait_end(
                     CallName.WAIT,
                 )
             if isinstance(end.cause, wo.WaitTaskRunAnsEndedEndCauseBuiltIn):
+                if end.cause.code == BuiltInCode.FAILED_OUTCOME_RETURNED.value:
+                    return _outcome_or_unreadable(
+                        decode_error_outcome(
+                            end.cause.code,
+                            end.error_message,
+                            data_bytes,
+                            error_map,
+                            ended_at=end.ended_at,
+                            return_encoded=return_encoded,
+                        ),
+                        CallName.WAIT,
+                    )
                 return system_failure_end(BuiltInCode(end.cause.code), end.error_message, end.ended_at)
             raise HorsiesDefect('wire.wait', f'core fact missing: the failed task run {end.task_run_id} has neither a declared error nor a built-in code')
 
@@ -1005,8 +1077,6 @@ def _decode_workflow_wait_end(
             if not isinstance(val, wo.WaitWorkflowRunAnsEndedDetailEndCompletedValueDecoded):
                 raise HorsiesDefect('wire.wait', f'core fact missing: the completed workflow run {run.workflow_run_id} has no value')
             raw = val.value
-            if return_encoded:
-                return Completed(make_encoded_value(raw))
             return _completed_or_unreadable(decode_bytes(raw, ok_tp, error_map=error_map), CallName.WAIT)
         case wo.WaitWorkflowRunAnsEndedDetailEndFailed(code=code, message=msg, data=data, ended_at=at):
             if isinstance(data, wo.WaitWorkflowRunAnsEndedDetailEndFailedDataErased):
@@ -1232,11 +1302,18 @@ def decode_command_applied_reply(
             'NotApplied[Never] | MaybeApplied',
             failed_write(decode_refusal(meta), WriteVerb.APPLY, decoder=lambda r: r),
         )
-    match decode_fn(meta, values):
-        case object(applied_at=datetime() as applied_at):
-            return Applied(applied_at=applied_at)
-        case _:
-            return AlreadyInTargetState()
+    ans = decode_fn(meta, values)
+    name = type(ans).__name__
+    if name.endswith('AnsAlreadyInTargetState'):
+        return AlreadyInTargetState()
+    if name.endswith('AnsApplied'):
+        applied_at = getattr(ans, 'applied_at', None)
+        if not isinstance(applied_at, datetime):
+            raise HorsiesDefect('wire.command', f'core fact missing: the applied command answer {name} has no applied_at')
+        return Applied(applied_at=applied_at)
+    raise HorsiesDefect(
+        'wire.command', f'core fact broken: the command answer {name} is neither applied nor already in target state'
+    )
 
 
 def decode_request_end_reply(answered: bool, meta: bytes, values: bytes) -> RequestEndOutcome:
@@ -1507,37 +1584,41 @@ def build_list_limit_runs_call(
 
 # SAFETY: `item` is a run summary of one of several answers, one generated class in each answer (`wire_ops`); the function reads only attributes that all of them declare.
 def _decode_run_summary(item: Any, forms: Mapping[str, RunForm]) -> RunSummary:
-    if item.run.kind == 'task':
-        return TaskRunSummary(
-            run=TaskRunId._from_uuid(item.run.id),
-            form=RunForm.TASK,
-            name=item.name,
-            state=task_status_of(TaskRunStateCode(item.state.state), item.end, 'wire.run_summary'),
-            sent_at=item.sent_at,
-        )
-    found = forms.get(item.name)
-    if found is None or found is RunForm.TASK:
-        raise HorsiesDefect(
-            'wire.run_summary',
-            f'core fact missing: a run of workflow {item.name!r} has no form in the list, and the app does not define it',
-        )
-    if item.workflow_version is None:
-        raise HorsiesDefect('wire.run_summary', 'core fact missing: a workflow run of a list has no version')
-    return WorkflowRunSummary(
-        run=WorkflowRunId._from_uuid(item.run.id),
-        form=RunForm.GRAPH if found is RunForm.GRAPH else RunForm.DURABLE_FUNCTION,
-        name=item.name,
-        workflow_version=item.workflow_version,
-        state=workflow_status_of(
-            WorkflowRunStateCode(item.state.state),
-            run=item.run.id,
-            quarantine=item.quarantine,
-            pause_reason=None,
-            end_kind=item.end,
-            subject='wire.run_summary',
-        ),
-        sent_at=item.sent_at,
-    )
+    match item.run.kind:
+        case 'task':
+            return TaskRunSummary(
+                run=TaskRunId._from_uuid(item.run.id),
+                form=RunForm.TASK,
+                name=item.name,
+                state=task_status_of(TaskRunStateCode(item.state.state), item.end, 'wire.run_summary'),
+                sent_at=item.sent_at,
+            )
+        case 'workflow':
+            found = forms.get(item.name)
+            if found is None or found is RunForm.TASK:
+                raise HorsiesDefect(
+                    'wire.run_summary',
+                    f'core fact missing: a run of workflow {item.name!r} has no form in the list, and the app does not define it',
+                )
+            if item.workflow_version is None:
+                raise HorsiesDefect('wire.run_summary', 'core fact missing: a workflow run of a list has no version')
+            return WorkflowRunSummary(
+                run=WorkflowRunId._from_uuid(item.run.id),
+                form=RunForm.GRAPH if found is RunForm.GRAPH else RunForm.DURABLE_FUNCTION,
+                name=item.name,
+                workflow_version=item.workflow_version,
+                state=workflow_status_of(
+                    WorkflowRunStateCode(item.state.state),
+                    run=item.run.id,
+                    quarantine=item.quarantine,
+                    pause_reason=item.pause_reason,
+                    end_kind=item.end,
+                    subject='wire.run_summary',
+                ),
+                sent_at=item.sent_at,
+            )
+        case other:
+            raise HorsiesDefect('wire.run_summary', f'core fact broken: the run kind {other!r} is neither task nor workflow')
 
 
 def _fire_refusal_code(
@@ -1616,7 +1697,7 @@ def decode_unregister_feed_reply(answered: bool, meta: bytes, values: bytes) -> 
 def decode_read_feed_reply(answered: bool, meta: bytes, values: bytes) -> FeedReadOutcome:
     if not answered:
         refusal = decode_refusal(meta)
-        if isinstance(refusal, LostWriteWire):
+        if isinstance(refusal, (LostWriteWire, CallAgainWire)):
             # SAFETY: the call's own decoder gives the narrow reason union of this call.
             return cast('FeedReadOutcome', failed_write(refusal, WriteVerb.FEED_READ, decoder=lambda r: r))
         # SAFETY: the call's own decoder gives the narrow reason union of this call.
@@ -1654,7 +1735,8 @@ def decode_list_runs_reply(answered: bool, meta: bytes, values: bytes, forms: Ma
     ans = wo.decode_list_runs_answer(meta, values)
     items = tuple(_decode_run_summary(it, forms) for it in ans.items)
     nxt = None if ans.next_page is None else PageCursor._from_raw(ans.next_page)
-    return Found(RunPage(items, nxt, _parse_feed_pos_trusted(ans.position), ans.scan == 'SCAN_LIMIT_REACHED'))
+    scan_limit_reached = ans.scan == 'SCAN_LIMIT_REACHED'
+    return Found(RunPage(items, nxt, _parse_feed_pos_trusted(ans.position), scan_limit_reached))
 
 
 def _parse_worker_id_trusted(text: str) -> WorkerId:
@@ -1778,14 +1860,14 @@ def decode_check_live_reply(answered: bool, meta: bytes, values: bytes) -> LiveC
         return cast('LiveCheckOutcome', NotChecked(reason_of(decode_refusal(meta), CallName.CHECK_LIVE)))
     ans = wo.decode_check_live_answer(meta, values)
     if isinstance(ans, wo.CheckLiveAnsPassed):
-        return LiveCheckPassed()
+        return LiveCheckPassed(installation=ans.installation)
     probs = tuple(
         ConfigProblem(code=CheckProblemCode(p.code), severity=p.severity, subject=CheckSubject(text=p.subject), detail=p.detail)
         for p in ans.problems
     )
     if not probs:
-        return LiveCheckPassed()
-    return LiveCheckFoundProblems(problems=(probs[0], *probs[1:]))
+        return LiveCheckPassed(installation=ans.installation)
+    return LiveCheckFoundProblems(problems=(probs[0], *probs[1:]), installation=ans.installation)
 
 
 # kein-slop: ignore[no-any-returns] -- `reason_of` in core/outcome_map.py returns the wide `Reason`, and `OutboxInstallOutcome` allows only `OutboxNotInstalled[InvalidCall[OutboxInstallInvalid]]`, `OutboxNotInstalled[DeployError[OutboxInstallDeploy]]` and `OutboxNotInstalled[TransientError[OutboxInstallTransient]]`; the narrower type needs `reason_of` to name its reason set.
@@ -1834,7 +1916,7 @@ def decode_replay_test_reply(answered: bool, meta: bytes, values: bytes) -> Repl
         )
         for c in ans.could_not_test
     )
-    report = ReplayReport(tested=ans.tested, not_tested=ans.not_tested, groups=groups, could_not_test=could_not)
+    report = ReplayReport(tested=ans.tested, not_tested=ans.not_tested, could_not_test=could_not)
     if groups:
         return ReplayFoundProblems(groups=(groups[0], *groups[1:]), report=report)
     if could_not or ans.not_tested > 0:

@@ -17,7 +17,7 @@ fn prepared(match_key: SignalMatchKey, dedup: SignalDedup) -> PreparedSignal {
                 workflow_run_id: Uuid::from_u128(7),
                 retention_class_id: 3,
             },
-            expected_workflow_name: "wf.sig".to_owned(),
+            expected_workflow_name: Some("wf.sig".to_owned()),
             signal_name: "approval".to_owned(),
             payload: b"\"yes\"".to_vec(),
             match_key,

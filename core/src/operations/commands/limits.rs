@@ -69,12 +69,9 @@ impl RefusalOf for RunLimitError {
             RunLimitError::RequestRecordLostToRetention { .. } => {
                 record_lost_to_retention(None, &detail)
             }
-            RunLimitError::CommandIdReused { .. } => defect(
-                DefectCause::ContractBroken {
-                    what: ContractDefect::CommandIdReused,
-                },
-                CoreComponent::Conversion,
-            ),
+            RunLimitError::CommandIdReused { .. } => {
+                Failure::refused(RefusalKind::CommandIdReused, &detail)
+            }
             RunLimitError::OutcomeUnknown { source, .. } => source.failure(site),
             RunLimitError::Broker(broker) => broker.failure(site),
         }
@@ -119,7 +116,8 @@ impl sealed::Sealed for SetMaxOpen {}
 
 impl CoreOperation for SetMaxOpen {
     const CALL: CallName = CallName::SetMaxOpen;
-    const REFUSALS: &'static [RefusalCode] = refusal_set!(INFRASTRUCTURE_CODES; OutcomeUnknown);
+    const REFUSALS: &'static [RefusalCode] =
+        refusal_set!(INFRASTRUCTURE_CODES; OutcomeUnknown, CommandIdReused);
     type Answer = MaxOpenChanged;
 
     fn target(&self) -> SubjectTarget {

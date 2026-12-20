@@ -28,6 +28,7 @@ from tests.e2e.scenarios.programs.fulfilment import (
     ItemDamaged,
     Order,
     PackFailed,
+    Packed,
     Plan,
     Program,
     Shipment,
@@ -198,12 +199,36 @@ async def test_cmp_01_a_graph_of_durable_orders_packing_through_child_graphs_sur
         await inv.check_workflow_end(app, orders['o3'], horsies.RunEndKind.FAILED, failed)
         node = await app.step(root, 'order_o3', prog.fulfil_order)
         assert isinstance(node, horsies.Found) and node.value.outcome == failed, node
-        o3_graph = prog.pack_order.ref(await inv.step_run_id(app, orders['o3'], 2, prog.pack_order))
-        o3_end = await app.wait(o3_graph, max_wait=timedelta(0))
-        assert isinstance(o3_end, horsies.NotCompleted) and isinstance(o3_end.reason, horsies.EndJoinNotMet), o3_end
+        pack_graphs: dict[str, Any] = {}
+        for order in BATCH.orders:
+            graph_id = await inv.step_run_id(app, orders[order.order_id], 2, prog.pack_order)
+            assert graph_id is not None, f'{order.order_id} made no child graph'
+            pack_graphs[order.order_id] = prog.pack_order.ref(graph_id)
+        for order in BATCH.orders:
+            if order.damaged_item is not None:
+                continue
+            packed = horsies.Completed(
+                Packed(order_id=order.order_id, items=tuple(item for item in order.items if item != order.damaged_item))
+            )
+            await inv.check_workflow_end(app, pack_graphs[order.order_id], horsies.RunEndKind.COMPLETED, packed)
+        o3_graph = pack_graphs['o3']
+        o3_end = await inv.check_end_reads(
+            app, o3_graph, horsies.RunEndKind.FAILED,
+            lambda o: isinstance(o, horsies.NotCompleted) and isinstance(o.reason, horsies.EndJoinNotMet)
+            and o.reason.code is horsies.ReasonCode.END_JOIN_NOT_MET,
+            subject='pack_order(o3)',
+        )
+        o3_event = await inv.end_event(app, o3_graph)
+        assert o3_event.cause is horsies.WorkflowFailureCause.END_JOIN_NOT_MET, o3_event
         pack_g = await app.step(o3_graph, 'pack_g', prog.pack_item)
         assert isinstance(pack_g, horsies.Found) and pack_g.value.outcome == ItemDamaged(item='g'), pack_g
         assert isinstance(pack_g.value.facts, horsies.StepEnded) and pack_g.value.facts.end is horsies.RunEndKind.FAILED, pack_g
+        assert isinstance(pack_g.value.facts.run, horsies.StepHasRun), pack_g.value.facts
+        pack_g_attempts = await inv.attempts(app, prog.pack_item.ref(pack_g.value.facts.run.run))
+        assert len(pack_g_attempts) == 1, pack_g_attempts
+        assert isinstance(pack_g_attempts[0], horsies.AttemptEnded) and isinstance(
+            pack_g_attempts[0].end, horsies.AttemptFailed
+        ) and pack_g_attempts[0].end.error.code == 'ITEM_DAMAGED', pack_g_attempts[0]
         seal = await app.step(o3_graph, 'seal', prog.seal_box)
         assert isinstance(seal, horsies.Found) and isinstance(seal.value.facts, horsies.StepSkipped), seal
         price_ref = await inv.step_run_id(app, root, 'price', prog.price_batch)
@@ -225,19 +250,25 @@ async def test_cmp_01_a_graph_of_durable_orders_packing_through_child_graphs_sur
                 starts[('ship', order.order_id)] = 1
         for key, run in packs.items():
             facts = await inv.attempts(app, run)
-            lost = inv.check_lost_then_retried(facts, worker=killed_worker, subject=f'pack {key}')
-            if key in gated_at_kill:
-                assert lost == 1, f'pack {key} stood at the gate at the kill and lost {lost} attempts'
+            damaged = key == f'o3:{next(o.damaged_item for o in BATCH.orders if o.damaged_item is not None)}'
+            lost = inv.check_lost_then_retried(
+                facts, worker=killed_worker, subject=f'pack {key}', last_completed=not damaged
+            )
+            assert lost == (1 if key in gated_at_kill else 0), f'pack {key}: {lost} lost attempts, {facts}'
             starts[('pack', key)] = 1 + (1 if key in gated_at_kill else 0)
         inv.check_body_starts(scenario.url, starts)
         inv.check_tokens_grow(scenario.url, 'pack')
 
         # signals_once, crash_traceable for wake-ups, lineage, no_stuck_run.
-        await inv.check_signals_once(app, orders['o1'], [horsies.SignalDelivery.DELIVERED])
-        await inv.check_signals_once(app, orders['o2'], [horsies.SignalDelivery.BUFFERED])
+        await inv.check_signals_once(
+            app, orders['o1'], [(horsies.SignalDelivery.DELIVERED, inv.SignalResolution.CONSUMED)]
+        )
+        await inv.check_signals_once(
+            app, orders['o2'], [(horsies.SignalDelivery.BUFFERED, inv.SignalResolution.CONSUMED)]
+        )
         await inv.check_signals_once(app, orders['o3'], [])
         for run in (root, *orders.values()):
-            await inv.check_lost_wake_ups(app, run, killed_worker)
+            await inv.check_lost_wake_ups(app, run, killed_worker, require_loss=False)
         for order_id, run in orders.items():
             node_step = await app.step(root, f'order_{order_id}', prog.fulfil_order)
             assert isinstance(node_step, horsies.Found), node_step

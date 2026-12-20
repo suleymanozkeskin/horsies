@@ -210,6 +210,7 @@ impl TestRuntime {
         );
         inputs.host_problems = compiled.client_problems;
         inputs.blueprints = compiled.blueprints;
+        inputs.record_unions = compiled.record_unions;
         let created = crate::link::with_defects(
             horsies_core::testing::TestRuntime::create(inputs, &settings.database_url)
                 .wake_up_crash_limit(settings.wake_up_crash_limit)
@@ -494,11 +495,22 @@ fn stand_in_result_of<T: serde::Serialize, E: HorsiesError>(
                 None,
             ),
         },
-        Err(AttemptStop::CallFailed(failure)) => stand_in_failure(
-            BuiltInCode::FailedOutcomeReturned.text(),
-            format!("the stand-in returned a failed outcome of one of its calls: {failure:?}"),
-            None,
-        ),
+        Err(AttemptStop::CallFailed(failure)) => {
+            let reason = match &failure {
+                crate::context::AttemptCallFailure::Not { reason, .. }
+                | crate::context::AttemptCallFailure::Maybe { reason, .. } => reason,
+            };
+            let cause = ReturnedOutcome::FailedOutcome(FailedOutcome {
+                code: reason.code,
+                detail: reason.detail.clone(),
+            });
+            let data = crate::error_codec::returned_outcome_envelope_bytes(&cause);
+            stand_in_failure(
+                BuiltInCode::FailedOutcomeReturned.text(),
+                format!("the stand-in returned a failed outcome of one of its calls: {failure:?}"),
+                Some(data),
+            )
+        }
         Err(AttemptStop::Stopped(requested)) => crate::link::defect(
             "AttemptStop::Stopped".to_owned(),
             format!(
@@ -861,7 +873,7 @@ mod stand_in_mapping_tests {
                     call: CallName::Send,
                     target: None,
                 },
-                detail: "no route".to_owned(),
+                detail: Some("no route".to_owned()),
             },
         }
     }

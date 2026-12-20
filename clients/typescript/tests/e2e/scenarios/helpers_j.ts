@@ -62,6 +62,38 @@ export async function attemptsOfRun(app: H.Horsies, run: invariants.AnyTaskRunRe
   return ended;
 }
 
+/** Wait until the worker snapshot lists every pid in `pids` as a child process of the seat kind `mode`. */
+export async function waitChildModes(
+  app: H.Horsies,
+  workerPid: number,
+  pids: ReadonlySet<number>,
+  mode: H.ExecutionKind,
+  options: { readonly what: string },
+): Promise<void> {
+  await harness.waitUntil(
+    async () => {
+      const health = await app.ops.health();
+
+      if (health.kind !== "FOUND") {
+        return undefined;
+      }
+
+      for (const facts of health.value.workers) {
+        if (facts.kind !== "WORKER_FACTS" || facts.pid !== workerPid || facts.childProcesses.length === 0) {
+          continue;
+        }
+
+        const modes = new Map(facts.childProcesses.map((child) => [child.pid, child.mode]));
+
+        return [...pids].every((pid) => modes.get(pid) === mode) ? true : undefined;
+      }
+
+      return undefined;
+    },
+    { bound: SNAPSHOT_BOUND, what: options.what },
+  );
+}
+
 /** The seat kinds of the child processes that the snapshot of the worker `pid` lists, once it lists any. */
 export async function childrenModes(app: H.Horsies, pid: number): Promise<ReadonlySet<H.ExecutionKind>> {
   return await harness.waitUntil(

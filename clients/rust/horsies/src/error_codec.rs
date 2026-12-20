@@ -219,6 +219,11 @@ pub(crate) fn deadline_cause_from_str(code: &str) -> Option<DeadlineCause> {
 pub enum EndWire {
     SystemFailure {
         cause: FailureCause,
+        detail: Option<String>,
+        ended_at: Timestampz,
+    },
+    FailedOutcomeReturned {
+        cause: ReturnedOutcome,
         detail: String,
         ended_at: Timestampz,
     },
@@ -245,6 +250,152 @@ pub enum EndWire {
 }
 
 type Timestampz = DateTime<Utc>;
+
+/// The canonical `error_data` envelope object of a returned failed outcome.
+pub(crate) fn returned_outcome_envelope(cause: &ReturnedOutcome) -> serde_json::Value {
+    match cause {
+        ReturnedOutcome::ReturnedDeclaredError(error) => serde_json::json!({
+            "v": 1,
+            "kind": "DECLARED_ERROR",
+            "outcome": "ReturnedDeclaredError",
+            "code": error.code,
+            "message": serde_json::Value::Null,
+            "data_text": error.data.text,
+            "ended_at_micros": serde_json::Value::Null,
+            "cause": serde_json::Value::Null,
+        }),
+        ReturnedOutcome::FailedOutcome(outcome) => serde_json::json!({
+            "v": 1,
+            "kind": "FAILED_OUTCOME",
+            "outcome": "FailedOutcome",
+            "code": outcome.code.text(),
+            "message": outcome.detail,
+            "data_text": serde_json::Value::Null,
+            "ended_at_micros": serde_json::Value::Null,
+            "cause": serde_json::Value::Null,
+        }),
+        ReturnedOutcome::FailedOutcomeWithCause(outcome) => serde_json::json!({
+            "v": 1,
+            "kind": "FAILED_OUTCOME",
+            "outcome": "FailedOutcomeWithCause",
+            "code": "FAILED_OUTCOME_RETURNED",
+            "message": outcome.detail,
+            "data_text": serde_json::Value::Null,
+            "ended_at_micros": serde_json::Value::Null,
+            "cause": returned_outcome_envelope(&outcome.cause),
+        }),
+    }
+}
+
+/// The canonical `error_data` JSON bytes of a returned failed outcome.
+pub(crate) fn returned_outcome_envelope_bytes(cause: &ReturnedOutcome) -> Vec<u8> {
+    serde_json::to_vec(&returned_outcome_envelope(cause)).unwrap_or_default()
+}
+
+/// Reads a returned failed outcome from its canonical `error_data` envelope value.
+pub(crate) fn returned_outcome_from_value(
+    value: &serde_json::Value,
+) -> Result<ReturnedOutcome, String> {
+    let Some(envelope) = value.as_object() else {
+        return Err("the returned failed outcome envelope is not an object".to_owned());
+    };
+    let Some(kind) = envelope.get("kind").and_then(serde_json::Value::as_str) else {
+        return Err("the returned failed outcome envelope has no kind".to_owned());
+    };
+    let Some(code) = envelope.get("code").and_then(serde_json::Value::as_str) else {
+        return Err("the returned failed outcome envelope has no code".to_owned());
+    };
+    if envelope.get("v").and_then(serde_json::Value::as_u64) != Some(1) {
+        return Err("the returned failed outcome envelope has no v=1".to_owned());
+    }
+    let message = envelope
+        .get("message")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
+    let data_text = match envelope.get("data_text") {
+        Some(serde_json::Value::String(text)) => {
+            serde_json::from_str::<serde_json::Value>(text)
+                .map_err(|cause| format!("the returned outcome data_text is not JSON: {cause}"))?;
+            Some(text.clone())
+        }
+        Some(serde_json::Value::Null) | None => None,
+        Some(_) => return Err("the returned outcome data_text is not text".to_owned()),
+    };
+    match kind {
+        "DECLARED_ERROR" => {
+            let Some(data_text) = data_text else {
+                return Err(
+                    "the declared error cause has no data_text; absent data is not the JSON value null"
+                        .to_owned(),
+                );
+            };
+            let size_bytes = u64::try_from(data_text.len()).unwrap_or(u64::MAX);
+            Ok(ReturnedOutcome::ReturnedDeclaredError(
+                ReturnedDeclaredError {
+                    code: code.to_owned(),
+                    data: crate::runs::EncodedValue {
+                        text: data_text,
+                        size_bytes,
+                    },
+                },
+            ))
+        }
+        "FAILED_OUTCOME" if code == "FAILED_OUTCOME_RETURNED" => {
+            let Some(cause) = envelope.get("cause") else {
+                return Err("the nested returned outcome cause is missing".to_owned());
+            };
+            let nested = returned_outcome_from_value(cause)?;
+            Ok(ReturnedOutcome::FailedOutcomeWithCause(
+                FailedOutcomeWithCause {
+                    detail: message,
+                    cause: Box::new(nested),
+                },
+            ))
+        }
+        "FAILED_OUTCOME" => {
+            let reason_code = reason_code_of_text(code)
+                .ok_or_else(|| format!("{code} is not a reason code of a returned outcome"))?;
+            Ok(ReturnedOutcome::FailedOutcome(FailedOutcome {
+                code: reason_code,
+                detail: message,
+            }))
+        }
+        other => Err(format!("unknown returned failed outcome kind `{other}`")),
+    }
+}
+
+/// Reads a returned failed outcome from its canonical `error_data` JSON bytes.
+///
+/// The nesting bound is the stored JSON nesting maximum of the core
+/// (`horsies_core::core::codec::MAX_JSON_DEPTH`, 300 levels), checked by the
+/// core's strict reader (`JsonText::parse`) before the decode, which turns
+/// `serde_json`'s own recursion limit (128 levels) off. A text that breaks the
+/// strict rule, or nests deeper, is refused with the cause.
+pub(crate) fn returned_outcome_from_bytes(bytes: &[u8]) -> Result<ReturnedOutcome, String> {
+    let text = std::str::from_utf8(bytes).map_err(|cause| format!("not UTF-8: {cause}"))?;
+    let checked = horsies_core::values::JsonText::parse(text)
+        .map_err(|cause| format!("not strict stored JSON: {cause}"))?;
+    let value: serde_json::Value = checked
+        .decode()
+        .map_err(|cause| format!("not JSON: {cause}"))?;
+    returned_outcome_from_value(&value)
+}
+
+/// The returned outcome value of a reason: a `FailedOutcomeWithCause` for a `FailedOutcomeReturned` reason, or a
+/// `FailedOutcome` of its code and text for every other reason.
+pub(crate) fn returned_outcome_of_reason<R: Reason>(reason: &R) -> ReturnedOutcome {
+    if let Some(cause) = reason.returned_outcome() {
+        ReturnedOutcome::FailedOutcomeWithCause(FailedOutcomeWithCause {
+            detail: reason.detail().map(str::to_owned),
+            cause: Box::new(cause),
+        })
+    } else {
+        ReturnedOutcome::FailedOutcome(FailedOutcome {
+            code: reason.code(),
+            detail: reason.detail().map(str::to_owned),
+        })
+    }
+}
 
 /// The subject of an end reason that was read from the wire: no call read it yet, so it names the step read.
 pub(crate) fn wire_subject() -> ReasonSubject {
@@ -278,6 +429,13 @@ macro_rules! end_arm_to_wire {
     (SystemFailure, $v:expr) => {
         $crate::error_codec::EndWire::SystemFailure {
             cause: $v.code.into(),
+            detail: $v.detail.clone(),
+            ended_at: $v.ended_at,
+        }
+    };
+    (FailedOutcomeReturned, $v:expr) => {
+        $crate::error_codec::EndWire::FailedOutcomeReturned {
+            cause: $v.cause.clone(),
             detail: $v.detail.clone(),
             ended_at: $v.ended_at,
         }
@@ -325,6 +483,21 @@ macro_rules! end_arm_from_wire {
             let cause = $crate::error_codec::narrow_code(cause)?;
             return Ok($set::SystemFailure(SystemFailure {
                 code: cause,
+                ended_at,
+                subject: $crate::error_codec::wire_subject(),
+                detail,
+            }));
+        }
+    };
+    ($set:ident, FailedOutcomeReturned, $w:expr) => {
+        if let $crate::error_codec::EndWire::FailedOutcomeReturned {
+            cause,
+            detail,
+            ended_at,
+        } = $w
+        {
+            return Ok($set::FailedOutcomeReturned(FailedOutcomeReturned {
+                cause,
                 ended_at,
                 subject: $crate::error_codec::wire_subject(),
                 detail,
@@ -443,6 +616,17 @@ fn end_wire_json(wire: &EndWire) -> serde_json::Value {
             "data": serde_json::Value::Null,
             "ended_at": micros(ended_at),
         }),
+        EndWire::FailedOutcomeReturned {
+            cause,
+            detail,
+            ended_at,
+        } => serde_json::json!({
+            "kind": "err",
+            "code": "FAILED_OUTCOME_RETURNED",
+            "message": detail,
+            "data": returned_outcome_envelope(cause),
+            "ended_at": micros(ended_at),
+        }),
         EndWire::Cancelled { cause, ended_at } => serde_json::json!({
             "kind": "cancelled",
             "code": "STEP_CANCELLED",
@@ -497,7 +681,7 @@ pub(crate) fn deserialize_end<'de, N: EndReasonWire, D: Deserializer<'de>>(
 fn end_wire_of_raw<T, Er: de::Error>(raw: RawStepOutcome<T>) -> Result<EndWire, Er> {
     match raw.kind.as_str() {
         "skipped" => Ok(EndWire::NodeSkipped {
-            node: raw.node_id.unwrap_or_default(),
+            node: raw.node_id.ok_or_else(|| Er::missing_field("node_id"))?,
         }),
         "err" => {
             let code = raw
@@ -578,6 +762,15 @@ impl<'a> DeclaredErrorWire<'a> {
             data: env.data.as_deref(),
         }
     }
+}
+
+/// Writes a declared error as the failed half of an outcome (`kind: "err"` with the code of `E`).
+pub(crate) fn serialize_failed_error<E: Send + Sync + 'static, S: Serializer>(
+    err: &E,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    let env = encode_any_error(err).map_err(serde::ser::Error::custom)?;
+    DeclaredErrorWire::of(&env).serialize(serializer)
 }
 
 /// Writes a step error: the failed half of a step outcome (a declared error, or an end reason).
@@ -670,10 +863,19 @@ pub(crate) fn end_wire_of_err<Er: de::Error>(
             ended_at,
         });
     }
+    if code == "FAILED_OUTCOME_RETURNED" {
+        let data = need(data, "FAILED_OUTCOME_RETURNED cause")?;
+        let cause = returned_outcome_from_bytes(data.get().as_bytes()).map_err(Er::custom)?;
+        return Ok(EndWire::FailedOutcomeReturned {
+            cause,
+            detail: message.unwrap_or_default(),
+            ended_at: need(ended_at, "ended_at")?,
+        });
+    }
     if let Some(cause) = failure_cause_from_str(code) {
         return Ok(EndWire::SystemFailure {
             cause,
-            detail: message.unwrap_or_default(),
+            detail: message,
             ended_at: need(ended_at, "ended_at")?,
         });
     }
@@ -768,11 +970,10 @@ struct EndCauseWire {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(bound(deserialize = "T: Deserialize<'de>"))]
-struct HookOutcomeWire<T> {
+struct HookOutcomeWire {
     kind: String,
-    #[serde(default = "option_none")]
-    value: Option<T>,
+    #[serde(default)]
+    value: Option<Box<RawValue>>,
     #[serde(default)]
     code: Option<String>,
     #[serde(default)]
@@ -797,6 +998,21 @@ fn hook_fields_of_end(
     let none = serde_json::json!({ "kind": "NONE" });
     let stored_error = serde_json::json!({ "kind": "STORED_ERROR" });
     match wire {
+        EndWire::FailedOutcomeReturned {
+            cause,
+            detail,
+            ended_at,
+        } => Ok((
+            "FAILED",
+            stored_error,
+            serde_json::json!({
+                "kind": "ERROR",
+                "code": "FAILED_OUTCOME_RETURNED",
+                "message": detail,
+                "data": returned_outcome_envelope(cause),
+            }),
+            *ended_at,
+        )),
         EndWire::SystemFailure {
             cause,
             detail,
@@ -981,16 +1197,16 @@ where
 }
 
 #[derive(Debug, Deserialize)]
-struct RunEndHookWire<In, T> {
+struct RunEndHookWire {
     end_hook_input: u8,
     subject: String,
     run_id: String,
     workflow_name: String,
     workflow_version: u16,
-    input: In,
+    input: Box<RawValue>,
     end_kind: String,
     end_cause: EndCauseWire,
-    outcome: HookOutcomeWire<T>,
+    outcome: HookOutcomeWire,
     ended_at: DateTime<Utc>,
 }
 
@@ -1008,27 +1224,29 @@ pub(crate) fn deserialize_run_end_hook<'de, In, T, E, N, D>(
     deserializer: D,
 ) -> Result<RunEndHookParts<In, T, E, N>, D::Error>
 where
-    In: Deserialize<'de>,
-    T: Deserialize<'de>,
+    In: DeserializeOwned,
+    T: DeserializeOwned,
     E: Send + Sync + 'static,
     N: EndReasonWire,
     D: Deserializer<'de>,
 {
-    let raw = RunEndHookWire::<In, T>::deserialize(deserializer)?;
-    check_hook_envelope::<D::Error>(raw.end_hook_input, &raw.subject, "RUN_END")?;
-    let run_id = parse_hook_run_id::<D::Error>(&raw.run_id)?;
+    let raw = Box::<RawValue>::deserialize(deserializer)?;
+    let header: RunEndHookWire = serde_json::from_str(raw.get()).map_err(de::Error::custom)?;
+    check_hook_envelope::<D::Error>(header.end_hook_input, &header.subject, "RUN_END")?;
+    let run_id = parse_hook_run_id::<D::Error>(&header.run_id)?;
     let end = decode_hook_end::<T, E, N, D::Error>(
-        raw.end_kind.as_str(),
+        header.end_kind.as_str(),
         HookSubject::Run,
-        raw.end_cause,
-        raw.outcome,
-        raw.ended_at,
+        header.end_cause,
+        header.outcome,
+        header.ended_at,
     )?;
+    let input: In = serde_json::from_str(header.input.get()).map_err(de::Error::custom)?;
     Ok(RunEndHookParts {
         run_id,
-        workflow_name: raw.workflow_name,
-        workflow_version: raw.workflow_version,
-        input: raw.input,
+        workflow_name: header.workflow_name,
+        workflow_version: header.workflow_version,
+        input,
         end,
     })
 }
@@ -1058,11 +1276,16 @@ fn parse_hook_run_id<Er: de::Error>(text: &str) -> Result<WorkflowRunId, Er> {
 }
 
 /// The end of a hook input as the value, the declared error or the end reason it holds.
-fn decode_hook_end<T, E: Send + Sync + 'static, N: EndReasonWire, Er: de::Error>(
+fn decode_hook_end<
+    T: DeserializeOwned,
+    E: Send + Sync + 'static,
+    N: EndReasonWire,
+    Er: de::Error,
+>(
     state: &str,
     subject: HookSubject,
     end_cause: EndCauseWire,
-    outcome: HookOutcomeWire<T>,
+    outcome: HookOutcomeWire,
     ended_at: DateTime<Utc>,
 ) -> Result<Result<T, StepError<E, N>>, Er> {
     let value_state = match subject {
@@ -1080,10 +1303,12 @@ fn decode_hook_end<T, E: Send + Sync + 'static, N: EndReasonWire, Er: de::Error>
                 outcome.kind
             )));
         }
-        return outcome
+        let value = outcome
             .value
+            .ok_or_else(|| Er::custom(format!("{state} end hook has no value")))?;
+        return serde_json::from_str::<T>(value.get())
             .map(Ok)
-            .ok_or_else(|| Er::custom(format!("{state} end hook has no value")));
+            .map_err(Er::custom);
     }
     match (state, end_cause.kind.as_str()) {
         ("CANCELLED", _) => {
@@ -1104,7 +1329,7 @@ fn decode_hook_end<T, E: Send + Sync + 'static, N: EndReasonWire, Er: de::Error>
                 .ok_or_else(|| Er::custom(format!("unknown workflow failure cause `{text}`")))?;
             not_completed(EndWire::SystemFailure {
                 cause,
-                detail: end_cause.reason.unwrap_or_default(),
+                detail: end_cause.reason,
                 ended_at,
             })
         }
@@ -1196,7 +1421,7 @@ struct StepWorkWire {
 }
 
 #[derive(Debug, Deserialize)]
-struct StepEndHookWire<In, T> {
+struct StepEndHookWire {
     end_hook_input: u8,
     subject: String,
     run_id: String,
@@ -1204,8 +1429,8 @@ struct StepEndHookWire<In, T> {
     step_state: String,
     end_cause: EndCauseWire,
     work: StepWorkWire,
-    input: In,
-    outcome: HookOutcomeWire<T>,
+    input: Box<RawValue>,
+    outcome: HookOutcomeWire,
     ended_at: DateTime<Utc>,
 }
 
@@ -1214,33 +1439,35 @@ pub(crate) fn deserialize_step_end_hook<'de, In, T, E, N, D>(
     deserializer: D,
 ) -> Result<(WorkflowRunId, u32, In, crate::context::StepEnd<T, E, N>), D::Error>
 where
-    In: Deserialize<'de>,
-    T: Deserialize<'de>,
+    In: DeserializeOwned,
+    T: DeserializeOwned,
     E: Send + Sync + 'static,
     N: EndReasonWire,
     D: Deserializer<'de>,
 {
-    let raw = StepEndHookWire::<In, T>::deserialize(deserializer)?;
-    check_hook_envelope::<D::Error>(raw.end_hook_input, &raw.subject, "STEP_END")?;
-    let run = parse_hook_run_id::<D::Error>(&raw.run_id)?;
-    let step = u32::try_from(raw.step_seq)
-        .map_err(|_| de::Error::custom(format!("invalid step_seq {}", raw.step_seq)))?;
-    let end = if raw.step_state == "RELEASED" {
-        let child = parse_hook_run_id::<D::Error>(&raw.work.id)?;
+    let raw = Box::<RawValue>::deserialize(deserializer)?;
+    let header: StepEndHookWire = serde_json::from_str(raw.get()).map_err(de::Error::custom)?;
+    check_hook_envelope::<D::Error>(header.end_hook_input, &header.subject, "STEP_END")?;
+    let run = parse_hook_run_id::<D::Error>(&header.run_id)?;
+    let step = u32::try_from(header.step_seq)
+        .map_err(|_| de::Error::custom(format!("invalid step_seq {}", header.step_seq)))?;
+    let end = if header.step_state == "RELEASED" {
+        let child = parse_hook_run_id::<D::Error>(&header.work.id)?;
         crate::context::StepEnd::ChildReleased {
             child,
-            released_at: raw.ended_at,
+            released_at: header.ended_at,
         }
     } else {
         crate::context::StepEnd::Ended(decode_hook_end::<T, E, N, D::Error>(
-            raw.step_state.as_str(),
+            header.step_state.as_str(),
             HookSubject::Step,
-            raw.end_cause,
-            raw.outcome,
-            raw.ended_at,
+            header.end_cause,
+            header.outcome,
+            header.ended_at,
         )?)
     };
-    Ok((run, step, raw.input, end))
+    let input: In = serde_json::from_str(header.input.get()).map_err(de::Error::custom)?;
+    Ok((run, step, input, end))
 }
 
 #[cfg(test)]
@@ -1287,7 +1514,7 @@ mod tests {
             code: cause,
             ended_at: at(),
             subject: wire_subject(),
-            detail: "boom".into(),
+            detail: Some("boom".into()),
         })
     }
 
@@ -1326,10 +1553,49 @@ mod tests {
                 reason: StepEndReason::SystemFailure(found),
             })) => {
                 assert_eq!(found.code, StepEndFailure::ALL[0]);
-                assert_eq!(found.detail, "boom");
+                assert_eq!(found.detail.as_deref(), Some("boom"));
                 assert_eq!(found.ended_at, at());
             }
             other => panic!("another outcome: {other:?}"),
+        }
+    }
+
+    /// The core ends a run with a code of the task families (a code from the worker's resolution of the task
+    /// or from the body) as well as with the task end codes: every end set of a task run reads them.
+    #[test]
+    fn an_end_with_a_code_of_a_task_family_reads_in_each_task_end_set() {
+        for cause in [
+            FailureCause::WorkerResolutionError,
+            FailureCause::TaskException,
+            FailureCause::TaskCancelled,
+            FailureCause::ValueTooLargeToRecord,
+        ] {
+            let wire = || EndWire::SystemFailure {
+                cause,
+                detail: Some("boom".into()),
+                ended_at: at(),
+            };
+            assert!(
+                matches!(
+                    TaskRunEndReason::from_wire(wire()),
+                    Ok(TaskRunEndReason::SystemFailure(_))
+                ),
+                "task run end: {cause:?}"
+            );
+            assert!(
+                matches!(
+                    StepEndReason::from_wire(wire()),
+                    Ok(StepEndReason::SystemFailure(_))
+                ),
+                "step end: {cause:?}"
+            );
+            assert!(
+                matches!(
+                    NodeEndReason::from_wire(wire()),
+                    Ok(NodeEndReason::SystemFailure(_))
+                ),
+                "node end: {cause:?}"
+            );
         }
     }
 
@@ -1503,14 +1769,17 @@ mod tests {
                 code: *code,
                 ended_at: at(),
                 subject: wire_subject(),
-                detail: "boom".into(),
+                detail: Some("boom".into()),
             });
             match run_round_trip(&run_hook(not_completed(reason))).end {
                 Err(StepError::NotCompleted(NotCompleted {
                     reason: DurableRunEndReason::SystemFailure(found),
                 })) => {
                     assert_eq!(ReasonCode::from(found.code), ReasonCode::from(*code));
-                    assert_eq!((found.detail.as_str(), found.ended_at), ("boom", at()));
+                    assert_eq!(
+                        (found.detail.as_deref(), found.ended_at),
+                        (Some("boom"), at())
+                    );
                 }
                 other => panic!("{code:?} came back as {other:?}"),
             }
@@ -1860,7 +2129,9 @@ mod tests {
     const STORED_END_JOIN: &str = r#"{"kind":"err","code":"END_JOIN_NOT_MET","message":"end join not met (BAD_WORK: the task failed with the declared error BAD_WORK)","data":{"not_completed_node_ids":["seal"],"total_not_completed":1,"primary_error_code":"BAD_WORK","primary_error_message":"the task failed with the declared error BAD_WORK"},"ended_at":"2026-12-19T08:22:18.910506Z","cancel_cause":null,"deadline_cause":null}"#;
     const STORED_FAILED_BY_OPERATOR: &str = r#"{"kind":"err","code":"FAILED_BY_OPERATOR","message":"audit: fail g_failed","data":null,"ended_at":"2026-12-19T08:22:19.242598Z","cancel_cause":null,"deadline_cause":null}"#;
     const STORED_DEADLINE: &str = r#"{"kind":"err","code":"WORKFLOW_RUN_DEADLINE_PASSED","message":null,"data":null,"ended_at":"2026-12-19T08:22:24.373274Z","cancel_cause":null,"deadline_cause":"WORKFLOW_RUN_DEADLINE_PASSED"}"#;
-    const STORED_FAILED_OUTCOME_RETURNED: &str = r#"{"kind":"err","code":"FAILED_OUTCOME_RETURNED","message":"the code returned the failed outcome StepNotCompleted (UNHANDLED_EXCEPTION) of the call Step","data":null,"ended_at":"2026-12-19T08:22:19.302828Z","cancel_cause":null,"deadline_cause":null}"#;
+    // The `data` of a returned failed outcome is its `error_data` envelope (`returned_outcome_envelope`): here the
+    // `FailedOutcome` of the step that did not complete, with no detail.
+    const STORED_FAILED_OUTCOME_RETURNED: &str = r#"{"kind":"err","code":"FAILED_OUTCOME_RETURNED","message":"the code returned the failed outcome StepNotCompleted (UNHANDLED_EXCEPTION) of the call Step","data":{"cause":null,"code":"UNHANDLED_EXCEPTION","data_text":null,"ended_at_micros":null,"kind":"FAILED_OUTCOME","message":null,"outcome":"FailedOutcome","v":1},"ended_at":"2026-12-19T08:22:19.302828Z","cancel_cause":null,"deadline_cause":null}"#;
     const STORED_CANCELLED: &str = r#"{"kind":"err","code":"CANCELLED_BY_OPERATOR","message":null,"data":null,"ended_at":"2026-12-19T08:22:19.278221Z","cancel_cause":"CANCELLED_BY_OPERATOR","deadline_cause":null}"#;
 
     #[test]
@@ -1881,6 +2152,21 @@ mod tests {
                 panic!("{text}: {error}");
             }
         }
+        match serde_json::from_str::<DurableChildOutcome>(STORED_FAILED_OUTCOME_RETURNED)
+            .expect("a durable child outcome decodes")
+            .into_inner()
+        {
+            crate::outcomes::NodeOutcome::NotCompleted(NotCompleted {
+                reason: NodeEndReason::FailedOutcomeReturned(returned),
+            }) => assert_eq!(
+                returned.cause,
+                ReturnedOutcome::FailedOutcome(FailedOutcome {
+                    code: ReasonCode::UnhandledException,
+                    detail: None,
+                })
+            ),
+            other => panic!("the durable child outcome decoded to {other:?}"),
+        }
     }
 
     #[test]
@@ -1889,18 +2175,18 @@ mod tests {
             .expect("a graph child outcome decodes")
             .into_inner()
         {
-            Err(StepError::NotCompleted(NotCompleted {
+            crate::outcomes::NodeOutcome::NotCompleted(NotCompleted {
                 reason: GraphNodeEndReason::Cancelled(cancelled),
-            })) => assert_eq!(cancelled.code, NodeEndCancel::CancelledByOperator),
+            }) => assert_eq!(cancelled.code, NodeEndCancel::CancelledByOperator),
             other => panic!("the graph child outcome decoded to {other:?}"),
         }
         match serde_json::from_str::<DurableChildOutcome>(STORED_CANCELLED)
             .expect("a durable child outcome decodes")
             .into_inner()
         {
-            Err(StepError::NotCompleted(NotCompleted {
+            crate::outcomes::NodeOutcome::NotCompleted(NotCompleted {
                 reason: NodeEndReason::Cancelled(cancelled),
-            })) => assert_eq!(cancelled.code, NodeEndCancel::CancelledByOperator),
+            }) => assert_eq!(cancelled.code, NodeEndCancel::CancelledByOperator),
             other => panic!("the durable child outcome decoded to {other:?}"),
         }
     }
@@ -1919,5 +2205,148 @@ mod tests {
             (back.builder_id, back.step_seq, back.of),
             (7, 3, PlaceholderOf::Outcome)
         );
+    }
+    #[test]
+    fn a_returned_failed_outcome_envelope_round_trips_its_typed_cause() {
+        let cause = ReturnedOutcome::FailedOutcome(FailedOutcome {
+            code: ReasonCode::UnhandledException,
+            detail: Some("boom".to_owned()),
+        });
+        let envelope = returned_outcome_envelope(&cause);
+        assert_eq!(envelope["v"], 1);
+        assert_eq!(envelope["kind"], "FAILED_OUTCOME");
+        assert_eq!(envelope["code"], "UNHANDLED_EXCEPTION");
+        let decoded = returned_outcome_from_bytes(&returned_outcome_envelope_bytes(&cause))
+            .expect("the envelope reads back");
+        assert_eq!(decoded, cause);
+    }
+
+    #[test]
+    fn a_returned_failed_outcome_reader_decodes_a_nested_cause_into_the_typed_value() {
+        let nested = ReturnedOutcome::FailedOutcomeWithCause(FailedOutcomeWithCause {
+            detail: Some("outer text".to_owned()),
+            cause: Box::new(ReturnedOutcome::FailedOutcomeWithCause(
+                FailedOutcomeWithCause {
+                    detail: Some("inner text".to_owned()),
+                    cause: Box::new(ReturnedOutcome::ReturnedDeclaredError(
+                        ReturnedDeclaredError {
+                            code: "WHY".to_owned(),
+                            data: crate::runs::EncodedValue {
+                                text: r#"{"reason":"nested"}"#.to_owned(),
+                                size_bytes: 19,
+                            },
+                        },
+                    )),
+                },
+            )),
+        });
+        let envelope = returned_outcome_envelope(&nested);
+        assert_eq!(envelope["code"], "FAILED_OUTCOME_RETURNED");
+        let decoded = returned_outcome_from_value(&envelope).expect("the nested envelope decodes");
+        let ReturnedOutcome::FailedOutcomeWithCause(outer) = decoded else {
+            panic!("not a nested failed outcome: {decoded:?}");
+        };
+        assert_eq!(outer.detail.as_deref(), Some("outer text"));
+        let ReturnedOutcome::FailedOutcomeWithCause(inner) = *outer.cause else {
+            panic!("the outer cause is not nested");
+        };
+        assert_eq!(inner.detail.as_deref(), Some("inner text"));
+        let ReturnedOutcome::ReturnedDeclaredError(declared) = *inner.cause else {
+            panic!("the inner cause is not a declared error");
+        };
+        assert_eq!(declared.code, "WHY");
+        assert_eq!(declared.data.text, r#"{"reason":"nested"}"#);
+    }
+
+    #[test]
+    fn a_returned_failed_outcome_reader_refuses_an_unknown_reason_code() {
+        let unknown = r#"{"v":1,"kind":"FAILED_OUTCOME","code":"NOT_A_REAL_CODE","message":"x","data_text":null,"ended_at_micros":null,"cause":null}"#;
+        assert!(returned_outcome_from_bytes(unknown.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn a_returned_failed_outcome_reader_refuses_a_declared_error_with_no_data_text() {
+        let no_data = r#"{"v":1,"kind":"DECLARED_ERROR","code":"WHY","message":null,"data_text":null,"ended_at_micros":null,"cause":null}"#;
+        assert!(returned_outcome_from_bytes(no_data.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn a_returned_failed_outcome_reader_refuses_a_cause_nested_beyond_the_core_bound() {
+        let mut deep = r#"{"v":1,"kind":"DECLARED_ERROR","code":"WHY","message":null,"data_text":"{}","ended_at_micros":null,"cause":null}"#.to_owned();
+        for _ in 0..400 {
+            deep = format!(
+                r#"{{"v":1,"kind":"FAILED_OUTCOME","outcome":"FailedOutcomeWithCause","code":"FAILED_OUTCOME_RETURNED","message":null,"data_text":null,"ended_at_micros":null,"cause":{deep}}}"#
+            );
+        }
+        assert!(returned_outcome_from_bytes(deep.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn a_returned_failed_outcome_reader_accepts_a_cause_nested_up_to_the_core_bound() {
+        let mut nested = r#"{"v":1,"kind":"DECLARED_ERROR","code":"WHY","message":null,"data_text":"{}","ended_at_micros":null,"cause":null}"#.to_owned();
+        for _ in 0..200 {
+            nested = format!(
+                r#"{{"v":1,"kind":"FAILED_OUTCOME","outcome":"FailedOutcomeWithCause","code":"FAILED_OUTCOME_RETURNED","message":null,"data_text":null,"ended_at_micros":null,"cause":{nested}}}"#
+            );
+        }
+        assert!(returned_outcome_from_bytes(nested.as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn a_node_whose_deadline_passed_before_an_attempt_decodes_as_deadline_passed() {
+        type Outcome = crate::graph::NodeOutcomeValue<u32, NoError, NodeEndReason>;
+        let text = r#"{"kind":"err","code":"DEADLINE_PASSED_BEFORE_ATTEMPT","message":"the deadline passed before the attempt","data":null,"ended_at":"2026-12-19T10:00:00Z"}"#;
+        let outcome = serde_json::from_str::<Outcome>(text)
+            .expect("the deadline outcome reads")
+            .into_inner();
+        match outcome {
+            crate::outcomes::NodeOutcome::NotCompleted(NotCompleted {
+                reason: NodeEndReason::DeadlinePassed(passed),
+            }) => assert_eq!(passed.code, NodeEndDeadline::DeadlinePassedBeforeAttempt),
+            other => panic!("another outcome: {other:?}"),
+        }
+    }
+
+    fn run_end_text(input: &str) -> String {
+        format!(
+            r#"{{"end_hook_input":2,"subject":"RUN_END","run_id":"00000000-0000-0000-0000-000000000001","workflow_name":"chain","workflow_version":1,"input":{input},"end_kind":"COMPLETED","end_cause":{{"kind":"NONE"}},"outcome":{{"kind":"VALUE","value":7}},"ended_at":"2026-12-19T10:00:00Z"}}"#
+        )
+    }
+
+    #[test]
+    fn a_chain_of_run_end_hook_inputs_at_the_tree_depth_limit_encodes_and_decodes_on_a_child_stack()
+    {
+        use crate::context::RunEndHookInput;
+
+        macro_rules! chain_types {
+            ($previous:ident; $next:ident $(, $rest:ident)*) => {
+                type $next = RunEndHookInput<$previous, u32, NoError>;
+                chain_types!($next; $($rest),*);
+            };
+            ($previous:ident;) => {};
+        }
+        type C0 = u32;
+        chain_types!(
+            C0; C1, C2, C3, C4, C5, C6, C7, C8, C9, C10, C11, C12, C13, C14, C15, C16, C17,
+            C18, C19, C20, C21, C22, C23, C24, C25, C26, C27, C28, C29, C30, C31, C32
+        );
+        // C32 holds 32 nested hook inputs: the deepest hook chain of a tree at the depth limit of 32.
+        let mut text = "7".to_owned();
+        for _ in 0..32 {
+            text = run_end_text(&text);
+        }
+        let handle = std::thread::Builder::new()
+            .name("hook-chain-decode".to_owned())
+            .stack_size(2 * 1024 * 1024)
+            .spawn(move || {
+                let parsed: C32 = serde_json::from_str(&text).expect("the chain decodes");
+                let written = serde_json::to_string(&parsed).expect("the chain encodes");
+                let back: C32 = serde_json::from_str(&written).expect("the chain reads back");
+                assert_eq!(back, parsed);
+            })
+            .expect("the thread starts");
+        handle
+            .join()
+            .expect("the chain fits the tree depth limit stack");
     }
 }

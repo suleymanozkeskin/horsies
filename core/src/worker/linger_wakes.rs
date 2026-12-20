@@ -31,6 +31,7 @@
 use std::collections::BTreeSet;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::task::Poll;
 
 use tokio_util::sync::CancellationToken;
@@ -49,6 +50,14 @@ pub(crate) struct LingerWakeNotices {
 }
 
 impl LingerWakeNotices {
+    /// The notices of a worker that serves no wake-up route.
+    #[cfg(test)]
+    pub(crate) fn of_no_route() -> Self {
+        Self {
+            subscriptions: Vec::new(),
+        }
+    }
+
     /// Subscribes, on `listener`, to the payloads of the channel of each
     /// wake-up route of `route_ids`.
     ///
@@ -106,9 +115,9 @@ pub enum LingerWakeEnd {
 
 /// Routes the notices of `notices` to the wake-ups of `live` until `stop`.
 pub(crate) async fn route_linger_wakes(
-    notices: &LingerWakeNotices,
-    live: &LiveWakeUps,
-    stop: &CancellationToken,
+    notices: Arc<LingerWakeNotices>,
+    live: LiveWakeUps,
+    stop: CancellationToken,
 ) -> LingerWakeEnd {
     let mut routes = LingerWakeRoutes::default();
     loop {
@@ -118,7 +127,7 @@ pub(crate) async fn route_linger_wakes(
             event = next_event(&notices.subscriptions) => event,
         };
         match event {
-            PayloadEvent::Payload(payload) => route_payload(&payload, live, &mut routes),
+            PayloadEvent::Payload(payload) => route_payload(&payload, &live, &mut routes),
             PayloadEvent::Gap | PayloadEvent::Overflowed => {
                 let woken = u64::try_from(live.wake_all()).unwrap_or(u64::MAX);
                 routes.woken_after_gap = routes.woken_after_gap.saturating_add(woken);

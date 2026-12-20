@@ -1043,3 +1043,57 @@ pub async fn wait_for_exit(
         Ok(Err(_)) | Err(_) => ChildExit::ExitUnknown,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::sync::watch;
+
+    /// A spawner whose child count already reaches the limit answers a new
+    /// spawn request with the closed `TooManyChildren` refusal, and starts no
+    /// child.
+    #[test]
+    fn a_spawner_at_the_child_limit_refuses_a_new_spawn() {
+        let waker = Waker::new().expect("the test waker opens");
+        let watch = ExitWatch::new(waker.read.as_raw_fd()).expect("the test exit watch opens");
+        let shared = Arc::new(Shared {
+            queue: Mutex::new(Queue {
+                requests: VecDeque::new(),
+                intake: Intake::Open,
+            }),
+            waker,
+        });
+        let mut spawner = SpawnerLoop::new(
+            shared,
+            watch,
+            ChildOutputs::hold().expect("the test standard outputs hold"),
+        );
+        for serial in 0..MAX_LIVE_CHILDREN {
+            let pid = ProcessId::new(u32::try_from(serial + 1).expect("pid fits"))
+                .expect("a test pid above 0");
+            let id = ChildId {
+                _serial: u64::try_from(serial).expect("serial fits") + 1,
+                pid,
+            };
+            let (exit, _receiver) = watch::channel(ExitState::Running);
+            spawner.children.insert(
+                id,
+                LiveChild {
+                    watch: ChildWatch::Polled,
+                    exit,
+                },
+            );
+            let _kept = spawner.by_pid.insert(pid, id);
+        }
+        assert_eq!(spawner.children.len(), MAX_LIVE_CHILDREN);
+        let command = ChildCommand {
+            program: PathBuf::from("/nonexistent/horsies-test-child"),
+            args: Vec::new(),
+        };
+        let error = spawner
+            .spawn(&command)
+            .expect_err("a spawner at the limit refuses the spawn");
+        assert_eq!(error, SpawnError::TooManyChildren);
+        assert_eq!(spawner.children.len(), MAX_LIVE_CHILDREN);
+    }
+}

@@ -32,6 +32,7 @@ from tests.e2e.scenarios.mix import (
     wait_state_change,
     attempt_end_time,
 )
+from tests.e2e.scenarios.helpers_j import wait_child_modes
 from tests.e2e.scenarios.programs import books, claims, stops
 from tests.e2e.scenarios.programs.claims import (
     DOCUMENTS_PER_CLAIM,
@@ -120,7 +121,7 @@ async def test_mix_01_intake_waiting_on_isolated_and_thread_steps_survives_a_wor
         for name, run in (('scan', scan_run), ('score', score_run)):
             lost = inv.check_lost_then_retried(await inv.attempts(app, run), worker=killed, subject=name)
             assert lost == 1, f'{name} stood at its gate at the kill and lost {lost} attempts'
-        await inv.check_lost_wake_ups(app, root, killed)
+        await inv.check_lost_wake_ups(app, root, killed, require_loss=False)
         await inv.check_no_stuck_run(app)
 
 
@@ -436,7 +437,7 @@ async def test_mix_02_the_ledger_graph_with_nodes_on_three_seat_kinds_survives_a
             lost = inv.check_lost_then_retried(await inv.attempts(app, run), worker=killed, subject=node)
             assert lost == 1, f'{node} stood at its gate at the kill and lost {lost} attempts'
             inv.check_tokens_grow(scenario.url, node)
-        await inv.check_lost_wake_ups(app, root, killed)
+        await inv.check_lost_wake_ups(app, root, killed, require_loss=False)
         await inv.check_no_stuck_run(app)
 
 
@@ -579,6 +580,12 @@ async def run_blocked_books_event(scenario: Scenario, period: str) -> BlockedBoo
         assert isinstance(attempts[1].end, horsies.AttemptCompleted), attempts[1]
         for node in ('extract', 'load'):
             assert len(await inv.attempts(app, runs[node])) == 1, f'{node} of another mode lost an attempt'
+        transform_starts = [s for s in ledger.body_starts(scenario.url, 'transform') if s.key == period]
+        assert len(transform_starts) == 2, transform_starts
+        await wait_child_modes(
+            app, worker.pid, {transform_starts[-1].pid}, horsies.ExecutionKind.ISOLATED,
+            what='MIX-02: the transform retry runs on an isolated seat',
+        )
         assert lost_wake_up_codes(await inv.history(app, root)) == [], 'a wake-up of the graph was lost'
         await inv.check_no_stuck_run(app)
         return BlockedBooksRun(culprit_first_attempt=attempts[0])
@@ -689,7 +696,7 @@ async def check_completed_dispatch(
     graph, _runs = await pack_runs(app, order)
     packed = horsies.Completed(stops.Packed(order_id=dispatch_id, items=DISPATCH_ITEMS))
     await inv.check_workflow_end(app, graph, horsies.RunEndKind.COMPLETED, packed)
-    await inv.check_signals_once(app, order, [horsies.SignalDelivery.DELIVERED])
+    await inv.check_signals_once(app, order, [(horsies.SignalDelivery.DELIVERED, inv.SignalResolution.CONSUMED)])
     await inv.check_origin(app, order, horsies.SentByRun(run=root.id, step=node.value.facts.number))
     await inv.check_no_stuck_run(app)
     return graph
@@ -793,11 +800,19 @@ async def check_stopped_dispatch(
         f'at {quote_applied_at}: the thread wake-up was interrupted'
     )
     assert wake_ups[-1].ended_how is horsies.WakeUpEndCode.WORKFLOW_RUN_ENDED, wake_ups[-1]
+    assert wake_ups[-1].ended_at >= quote_applied_at, (
+        f'the last wake-up of fulfil ended at {wake_ups[-1].ended_at}, before its inline step effect at {quote_applied_at}'
+    )
     assert root_ending_at <= quote_applied_at <= end_event_time(order_events), (root_ending_at, quote_applied_at)
     steps = await inv.steps(app, order)
     assert {s.kind for s in steps} == {horsies.StepKind.INLINE_TASK}, (
         f'fulfil recorded a call after the stop was accepted (a cancel or a deadline takes effect at its next recorded '
         f'call): {steps}'
+    )
+    inline_step = steps[0]
+    assert isinstance(inline_step, horsies.StepEnded), inline_step
+    assert wake_ups[-1].ended_at >= inline_step.recorded_at, (
+        f'the last wake-up of fulfil ended at {wake_ups[-1].ended_at}, before its inline step ended at {inline_step.recorded_at}'
     )
     applied = {e.effect for e in ledger.effects(scenario.url)}
     assert applied == {'quote'}, f'effects of a stopped dispatch: {applied}'

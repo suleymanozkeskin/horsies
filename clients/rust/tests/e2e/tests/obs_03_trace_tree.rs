@@ -1,0 +1,532 @@
+//! Scenario OBS-03: the CMP-01 programme exports its attempt spans to a local collector, with no payload attribute,
+//! and the collected spans form one trace tree of run, wake-up and step spans with child runs under their parent
+//! step (the trace hierarchy of the core).
+//!
+//! The start runs under a caller active span and carries its trace id.
+
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::future::Future;
+use std::pin::Pin;
+use std::task::{Context, Poll};
+
+use horsies::{Client, RunEndKind, SignalOutcome, StartOutcome, StepFacts, StepKind};
+use horsies_e2e::harness::{
+    Scenario, WorkerExit, producer, wait_for_workers, wait_until, when_range_open,
+};
+use horsies_e2e::helpers::wait_for_end;
+use horsies_e2e::invariants::{self, StepAddress, completed_text};
+use horsies_e2e::ledger;
+use horsies_e2e::liveness::STEP_BOUND;
+use horsies_e2e::obs_ver_helpers::{
+    AttributeValue, CollectedSpan, check_fresh_app_reads, start_collector, wait_for_spans,
+};
+use horsies_e2e::programs::fulfilment::{
+    self, Approved, Batch, BatchReport, FulfilOrderRef, Order, PACK_FAILED, PACK_GATE,
+};
+use horsies_e2e::programs::observed_fulfilment::{self, OTLP_ENDPOINT_VARIABLE};
+use horsies_e2e::selection::{Build, Mode, Program, Selection};
+use opentelemetry::propagation::text_map_propagator::FieldIter;
+use opentelemetry::propagation::{Extractor, Injector, TextMapPropagator};
+use opentelemetry::trace::{SpanContext, SpanId, TraceContextExt, TraceFlags, TraceId, TraceState};
+use opentelemetry::{Context as OtelContext, global};
+
+const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
+const APPROVER: &str = "obs03approver7f3a";
+const APPROVED_ORDERS: [&str; 2] = ["obs03order1", "obs03order2"];
+const CALLER_TRACE_ID_TEXT: &str = "0af7651916cd43dd8448eb211c80319c";
+const CALLER_TRACE_ID: u128 = 0x0af7_6519_16cd_43dd_8448_eb21_1c80_319c;
+const CALLER_SPAN_ID: u64 = 0xb7ad_6b71_6920_3331;
+
+#[derive(Debug)]
+struct TestPropagator;
+
+static FIELDS: [String; 0] = [];
+
+impl TextMapPropagator for TestPropagator {
+    fn inject_context(&self, cx: &OtelContext, injector: &mut dyn Injector) {
+        let span = cx.span().span_context().clone();
+        injector.set(
+            "traceparent",
+            format!("00-{}-{}-01", span.trace_id(), span.span_id()),
+        );
+    }
+
+    fn extract_with_context(&self, cx: &OtelContext, _extractor: &dyn Extractor) -> OtelContext {
+        cx.clone()
+    }
+
+    fn fields(&self) -> FieldIter<'_> {
+        FieldIter::new(&FIELDS)
+    }
+}
+
+fn caller_span() -> OtelContext {
+    let span_context = SpanContext::new(
+        TraceId::from(CALLER_TRACE_ID),
+        SpanId::from(CALLER_SPAN_ID),
+        TraceFlags::SAMPLED,
+        true,
+        TraceState::default(),
+    );
+    OtelContext::new().with_remote_span_context(span_context)
+}
+
+struct InCallerSpan<F> {
+    context: OtelContext,
+    inner: Pin<Box<F>>,
+}
+
+impl<F: Future> Future for InCallerSpan<F> {
+    type Output = F::Output;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = self.get_mut();
+        let _current = this.context.clone().attach();
+        this.inner.as_mut().poll(cx)
+    }
+}
+
+fn in_caller_span<F: Future>(context: OtelContext, inner: F) -> InCallerSpan<F> {
+    InCallerSpan {
+        context,
+        inner: Box::pin(inner),
+    }
+}
+
+const EXPECTED_SPAN_COUNTS: [(&str, usize); 6] = [
+    ("cmp01_price_batch", 2),
+    ("cmp01_reserve_stock", 3),
+    ("cmp01_pack_item", 8),
+    ("cmp01_seal_box", 2),
+    ("cmp01_ship_order", 2),
+    ("cmp01_summarize", 1),
+];
+const EXPECTED_SPAN_COUNT: usize = 18;
+
+const ALLOWED_ATTRIBUTE_KEYS: [&str; 12] = [
+    "horsies.task.id",
+    "horsies.task.name",
+    "horsies.queue.name",
+    "horsies.attempt",
+    "horsies.worker.id",
+    "horsies.execution",
+    "horsies.workflow.id",
+    "horsies.workflow.node_index",
+    "horsies.workflow.root_id",
+    "horsies.seat_end",
+    "error.type",
+    "horsies.attempt.end",
+];
+
+const PAYLOAD_LIKE_KEYS: [&str; 6] = ["input", "output", "result", "payload", "value", "approver"];
+
+fn batch() -> Batch {
+    Batch {
+        batch_id: "obs03batch7f3a".to_owned(),
+        orders: vec![
+            Order {
+                order_id: "obs03order1".to_owned(),
+                items: vec![
+                    "obs03itema".to_owned(),
+                    "obs03itemb".to_owned(),
+                    "obs03itemc".to_owned(),
+                ],
+                damaged_item: None,
+            },
+            Order {
+                order_id: "obs03order2".to_owned(),
+                items: vec!["obs03itemd".to_owned(), "obs03iteme".to_owned()],
+                damaged_item: None,
+            },
+            Order {
+                order_id: "obs03order3".to_owned(),
+                items: vec![
+                    "obs03itemf".to_owned(),
+                    "obs03itemg".to_owned(),
+                    "obs03itemh".to_owned(),
+                ],
+                damaged_item: Some("obs03itemg".to_owned()),
+            },
+        ],
+    }
+}
+
+fn expected_report(batch: &Batch) -> BatchReport {
+    let shipped: Vec<String> = batch
+        .orders
+        .iter()
+        .filter(|order| order.damaged_item.is_none())
+        .map(|order| order.order_id.clone())
+        .collect();
+    let failed: Vec<(String, String)> = batch
+        .orders
+        .iter()
+        .filter(|order| order.damaged_item.is_some())
+        .map(|order| (order.order_id.clone(), PACK_FAILED.to_owned()))
+        .collect();
+    BatchReport {
+        batch_id: batch.batch_id.clone(),
+        shipped,
+        failed,
+    }
+}
+
+fn expected_effects(batch: &Batch) -> invariants::EffectSet {
+    let mut effects = invariants::EffectSet::new();
+    effects.insert(
+        "price".to_owned(),
+        [batch.batch_id.clone()].into_iter().collect(),
+    );
+    effects.insert(
+        "reserve".to_owned(),
+        batch
+            .orders
+            .iter()
+            .map(|order| order.order_id.clone())
+            .collect(),
+    );
+    effects.insert(
+        "pack".to_owned(),
+        batch
+            .orders
+            .iter()
+            .flat_map(|order| {
+                order
+                    .items
+                    .iter()
+                    .filter(|item| order.damaged_item.as_deref() != Some(item.as_str()))
+                    .map(|item| format!("{}:{item}", order.order_id))
+            })
+            .collect(),
+    );
+    effects.insert(
+        "seal".to_owned(),
+        batch
+            .orders
+            .iter()
+            .filter(|order| order.damaged_item.is_none())
+            .map(|order| order.order_id.clone())
+            .collect(),
+    );
+    effects.insert(
+        "ship".to_owned(),
+        batch
+            .orders
+            .iter()
+            .filter(|order| order.damaged_item.is_none())
+            .map(|order| order.order_id.clone())
+            .collect(),
+    );
+    effects.insert(
+        "summary".to_owned(),
+        [batch.batch_id.clone()].into_iter().collect(),
+    );
+    effects
+}
+
+fn sentinels(batch: &Batch) -> Vec<String> {
+    let mut values = vec![batch.batch_id.clone(), APPROVER.to_owned()];
+    for order in &batch.orders {
+        values.push(order.order_id.clone());
+        values.extend(order.items.iter().cloned());
+    }
+    values
+}
+
+async fn wait_open(app: &Client, run: &FulfilOrderRef) -> bool {
+    invariants::steps(app, run)
+        .await
+        .iter()
+        .any(|step| matches!(step, StepFacts::Open(open) if open.kind == StepKind::WaitForFirst))
+}
+
+async fn wait_order_open(app: &Client, run: &FulfilOrderRef, order_id: &str) {
+    wait_until(
+        async || wait_open(app, run).await.then_some(()),
+        STEP_BOUND,
+        &format!("the approval wait of {order_id}"),
+    )
+    .await;
+}
+
+async fn order_runs(
+    app: &Client,
+    root: &fulfilment::FulfilBatchRef,
+) -> BTreeMap<String, FulfilOrderRef> {
+    let mut found = BTreeMap::new();
+    for order in batch().orders {
+        let node = format!("order_{}", order.order_id);
+        let read = async || invariants::step_run_id(app, root, StepAddress::Node(&node)).await;
+        let run_id = wait_until(
+            read,
+            STEP_BOUND,
+            &format!("the durable run of node order_{}", order.order_id),
+        )
+        .await;
+        let workflow_id = invariants::workflow_id(run_id, &format!("order_{}", order.order_id));
+        let _previous = found.insert(order.order_id, fulfilment::fulfil_order_ref(workflow_id));
+    }
+    found
+}
+
+async fn signal_order(app: &Client, run: &FulfilOrderRef, order_id: &str) {
+    let sent = app
+        .signal(
+            run,
+            fulfilment::APPROVED
+                .with(Approved {
+                    approver: APPROVER.to_owned(),
+                })
+                .match_key(order_id),
+        )
+        .await;
+    match sent {
+        SignalOutcome::Signaled(_) => {}
+        other => panic!("signal to {order_id}: {other:?}"),
+    }
+}
+
+struct RunResult {
+    spans: Vec<CollectedSpan>,
+    state_trace_id: Option<String>,
+}
+
+async fn run_scenario(scenario: Scenario) -> RunResult {
+    let mut scenario = scenario;
+    let url = scenario.url.clone();
+    let collector = start_collector();
+    let endpoint = collector.endpoint().to_owned();
+    let worker = scenario
+        .workers
+        .start(
+            Selection {
+                program: Program::ObservedFulfilment,
+                mode: Mode::SharedAsync,
+                build: Build::Standard,
+            },
+            "w1",
+            &[(OTLP_ENDPOINT_VARIABLE, endpoint.as_str())],
+        )
+        .expect("the observed worker starts");
+    let app =
+        producer(observed_fulfilment::definitions(Mode::SharedAsync), &url).expect("the producer");
+    wait_for_workers(&app, 1).await;
+    ledger::open_gate(&url, PACK_GATE)
+        .await
+        .expect("open the pack gate");
+    let batch_input = batch();
+    global::set_text_map_propagator(TestPropagator);
+    let started = when_range_open(async || {
+        in_caller_span(
+            caller_span(),
+            app.start(fulfilment::fulfil_batch_call(
+                fulfilment::plan_of_mode(Mode::SharedAsync),
+                batch_input.clone(),
+            )),
+        )
+        .await
+    })
+    .await;
+    let root = match started {
+        StartOutcome::Started(started) => started.run,
+        other => panic!("start the batch: {other:?}"),
+    };
+    let state = app.state(&root).await.expect("state of the root run");
+    let state_trace_id = state.trace_id.clone();
+    let orders = order_runs(&app, &root).await;
+    for order_id in APPROVED_ORDERS {
+        let run = orders.get(order_id).expect("order run");
+        wait_order_open(&app, run, order_id).await;
+        signal_order(&app, run, order_id).await;
+    }
+    let end = wait_for_end(&app, &root, STEP_BOUND)
+        .await
+        .unwrap_or_else(|failure| panic!("the batch did not complete: {failure:?}"));
+    let expected = expected_report(&batch());
+    assert_eq!(end, expected, "the batch report");
+    let end_text = completed_text(&end);
+    invariants::check_workflow_end(&app, &root, RunEndKind::Completed, &end_text).await;
+    check_fresh_app_reads(
+        observed_fulfilment::definitions(Mode::SharedAsync),
+        &url,
+        &[(root.clone(), end_text)],
+    )
+    .await;
+    invariants::check_effects_once(&url, &expected_effects(&batch())).await;
+    invariants::check_no_stuck_run(&app).await;
+    let exit = scenario.workers.get(worker).terminate().expect("w1 stops");
+    match exit {
+        WorkerExit::Code(code) => assert_eq!(code, 0, "worker exit code {code}"),
+        other => panic!("worker exit {other:?}"),
+    }
+    let leaked = scenario
+        .workers
+        .get(worker)
+        .leaked_children()
+        .expect("the leaked children");
+    assert!(leaked.is_empty(), "w1 left child processes: {leaked:?}");
+    let spans = wait_for_spans(&collector, EXPECTED_SPAN_COUNT, STEP_BOUND).await;
+    drop(collector);
+    app.close().await;
+    scenario.finish().expect("the scenario finishes clean");
+    RunResult {
+        spans,
+        state_trace_id,
+    }
+}
+
+fn check_no_payload_attributes(spans: &[CollectedSpan], sentinels: &[String]) {
+    for span in spans {
+        for (key, value) in &span.attributes {
+            let lower = key.to_lowercase();
+            assert!(
+                !PAYLOAD_LIKE_KEYS.iter().any(|word| lower.contains(*word)),
+                "{} {key} {}",
+                span.name,
+                value.text()
+            );
+            let text = value.text();
+            for sentinel in sentinels {
+                assert!(
+                    !text.contains(sentinel.as_str()),
+                    "{} {key} {text}",
+                    span.name
+                );
+            }
+        }
+        for sentinel in sentinels {
+            assert!(!span.name.contains(sentinel.as_str()), "{}", span.name);
+        }
+    }
+}
+
+fn check_trace_tree(spans: &[CollectedSpan], root_trace: &str) {
+    let tree: Vec<&CollectedSpan> = spans
+        .iter()
+        .filter(|span| !span.attributes.contains_key("horsies.task.name"))
+        .collect();
+    assert!(
+        !tree.is_empty(),
+        "the collector has only {} task attempt spans and no run span, wake-up span or step span; span names: {:?}",
+        spans.len(),
+        spans
+            .iter()
+            .map(|span| span.name.as_str())
+            .collect::<BTreeSet<_>>()
+    );
+    let strays: Vec<&CollectedSpan> = spans
+        .iter()
+        .filter(|span| span.trace_id.as_str() != root_trace)
+        .collect();
+    assert!(
+        strays.is_empty(),
+        "{} spans are outside the trace of the root start, for example {}",
+        strays.len(),
+        strays.first().map(|span| span.name.as_str()).unwrap_or("")
+    );
+    let tree_ids: HashSet<&str> = tree.iter().map(|span| span.span_id.as_str()).collect();
+    let attempts: Vec<&CollectedSpan> = spans
+        .iter()
+        .filter(|span| span.attributes.contains_key("horsies.task.name"))
+        .collect();
+    assert!(
+        attempts
+            .iter()
+            .all(|span| tree_ids.contains(span.parent_span_id.as_str())),
+        "an attempt span is not linked under a step span"
+    );
+    let roots = tree
+        .iter()
+        .filter(|span| !tree_ids.contains(span.parent_span_id.as_str()))
+        .count();
+    assert_eq!(
+        roots, 1,
+        "{roots} root spans in the tree, expected one run span"
+    );
+}
+
+fn hex_32(text: &str) -> bool {
+    text.len() == 32
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+}
+
+fn hex_16(text: &str) -> bool {
+    text.len() == 16
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn obs_03_exports_attempt_spans_without_payloads() {
+    let result = run_scenario(
+        Scenario::start(WORKER, "obs03spans")
+            .await
+            .expect("the scenario starts"),
+    )
+    .await;
+    let spans = &result.spans;
+    assert_eq!(
+        spans.len(),
+        EXPECTED_SPAN_COUNT,
+        "{} spans, expected {}",
+        spans.len(),
+        EXPECTED_SPAN_COUNT
+    );
+    let mut names: BTreeMap<String, usize> = BTreeMap::new();
+    for span in spans {
+        let task_name = match span.attributes.get("horsies.task.name") {
+            Some(AttributeValue::Text(text)) => text.clone(),
+            other => panic!("{}: no horsies.task.name {other:?}", span.name),
+        };
+        *names.entry(task_name).or_insert(0) += 1;
+    }
+    let expected_counts: BTreeMap<String, usize> = EXPECTED_SPAN_COUNTS
+        .iter()
+        .map(|(name, count)| ((*name).to_owned(), *count))
+        .collect();
+    assert_eq!(names, expected_counts);
+    for span in spans {
+        let task_name = match span.attributes.get("horsies.task.name") {
+            Some(AttributeValue::Text(text)) => text.clone(),
+            other => panic!("{}: no horsies.task.name {other:?}", span.name),
+        };
+        assert_eq!(span.name, format!("horsies.task.{task_name}"));
+        assert!(hex_32(&span.trace_id), "{}", span.trace_id);
+        assert!(hex_16(&span.span_id), "{}", span.span_id);
+        let unknown: Vec<&String> = span
+            .attributes
+            .keys()
+            .filter(|key| !ALLOWED_ATTRIBUTE_KEYS.contains(&key.as_str()))
+            .collect();
+        assert!(
+            unknown.is_empty(),
+            "{}: unexpected attributes {unknown:?}",
+            span.name
+        );
+    }
+    check_no_payload_attributes(spans, &sentinels(&batch()));
+    // The run carries the trace id of the caller's active span.
+    let state_trace_id = result.state_trace_id.as_deref().unwrap_or_else(|| {
+        panic!("the root run has no trace id; the Rust client sent no trace of a caller span")
+    });
+    assert!(hex_32(state_trace_id), "{state_trace_id}");
+    assert_eq!(state_trace_id, CALLER_TRACE_ID_TEXT);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn obs_03_collector_has_one_trace_tree_of_run_wake_up_and_step_spans() {
+    let result = run_scenario(
+        Scenario::start(WORKER, "obs03tree")
+            .await
+            .expect("the scenario starts"),
+    )
+    .await;
+    let root_trace = result
+        .state_trace_id
+        .as_deref()
+        .expect("the state of the root run names its trace id");
+    check_trace_tree(&result.spans, root_trace);
+}

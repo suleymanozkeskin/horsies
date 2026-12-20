@@ -24,7 +24,7 @@ use crate::broker::terminalization::{
 };
 use crate::catalog::{AttemptEndedBy, BuiltInCode};
 use crate::core::history::enqueue::{
-    prepare_task_send, DeclaredRunLimit, PrepareSendConfig, TaskSendDue, TaskSendItem,
+    prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendDue, TaskSendItem,
 };
 use crate::core::lifecycle::AttemptFence;
 use crate::test_support::{CapturedEvent, LogCapture};
@@ -87,7 +87,7 @@ async fn send_plain(h: &GraphTestHarness, task: &str, due: TaskSendDue) -> Uuid 
     let mut item = TaskSendItem::new(task, h.task_class_id, b"1".to_vec());
     item.due = due;
     if task == "t.limited" {
-        item.declared_run_limit = Some(DeclaredRunLimit::whole("lim.end_refuse"));
+        item.declared_run_limit = Some(DeclaredRunLimitBinding::whole("lim.end_refuse"));
     }
     let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).expect("a valid send");
     let answer = send_task(

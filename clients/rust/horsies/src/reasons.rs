@@ -12,7 +12,8 @@ use std::fmt;
 
 use crate::code_sets::*;
 use crate::runs::{
-    FeedPosition, QuarantineId, RunEndKind, RunStateCode, TaskRunId, Timestamp, WorkflowRunId,
+    EncodedValue, FeedPosition, QuarantineId, RunEndKind, RunStateCode, TaskRunId, Timestamp,
+    WorkflowRunId,
 };
 
 /// What must change before a second try of the same call can work. Each value has one meaning. A `match` on it has
@@ -87,6 +88,20 @@ pub enum TransientCode {
     KeyMovedDuringCall,
     AppDatabaseUnreachable,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
 }
 
 /// The causes of a [`DeployError`]: the call is right, but the deployment is not ready for it.
@@ -185,6 +200,16 @@ pub enum DeployCode {
     AppDatabaseIsHorsiesDatabase,
     /// The outbox table of the app database is not the table of this build (pre-1.0: no migration).
     AppDatabaseOutboxSchemaOld,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
+    WorkerStoppedDuringCheck,
+    /// The PostgreSQL server is older than the minimum supported version, PostgreSQL 16.
+    DatabaseServerVersionUnsupported,
 }
 
 /// The causes of an [`InvalidCall`]: a value refused at the boundary. Nothing was written.
@@ -232,7 +257,6 @@ pub enum InvalidCallCode {
     TimeBeforeMinimum,
     TimeNotWholeMicroseconds,
     DurationNotWholeMicroseconds,
-    CallerTransactionNotOpen,
 }
 
 code_text!(
@@ -487,7 +511,7 @@ fn screaming_snake(camel: &str) -> String {
 }
 
 /// The flat code of a wire text. A text that no code has is refused with the text.
-fn reason_code_of_text(text: &str) -> Option<ReasonCode> {
+pub(crate) fn reason_code_of_text(text: &str) -> Option<ReasonCode> {
     ReasonCode::ALL
         .iter()
         .copied()
@@ -603,7 +627,11 @@ pub trait Reason: fmt::Debug + fmt::Display {
     fn code(&self) -> ReasonCode;
     fn retry(&self) -> RetryCondition;
     fn subject(&self) -> &ReasonSubject;
-    fn detail(&self) -> &str;
+    fn detail(&self) -> Option<&str>;
+    /// The typed returned outcome of a `FailedOutcomeReturned` reason; `None` for every other reason.
+    fn returned_outcome(&self) -> Option<ReturnedOutcome> {
+        None
+    }
 }
 
 /// A closed set of codes of one coded reason class: a catalog (`TransientCode`) or the exact codes that one call can
@@ -679,7 +707,7 @@ macro_rules! reason_kind {
             fn code(&self) -> ReasonCode { self.code.into() }
             fn retry(&self) -> RetryCondition { RetryCondition::$retry }
             fn subject(&self) -> &ReasonSubject { &self.subject }
-            fn detail(&self) -> &str { &self.detail }
+            fn detail(&self) -> Option<&str> { Some(&self.detail) }
         }
         impl<C: CodeSet> fmt::Display for $name<C> {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -730,8 +758,8 @@ impl Reason for InvalidConfig {
     fn subject(&self) -> &ReasonSubject {
         &self.subject
     }
-    fn detail(&self) -> &str {
-        &self.detail
+    fn detail(&self) -> Option<&str> {
+        Some(&self.detail)
     }
 }
 
@@ -768,7 +796,7 @@ macro_rules! domain_reasons {
             fn code(&self) -> ReasonCode { ReasonCode::$name }
             fn retry(&self) -> RetryCondition { RetryCondition::$retry }
             fn subject(&self) -> &ReasonSubject { &self.subject }
-            fn detail(&self) -> &str { &self.detail }
+            fn detail(&self) -> Option<&str> { Some(&self.detail) }
         }
         impl fmt::Display for $name {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -796,6 +824,8 @@ domain_reasons! {
     WaitTargetRunsInsideWakeUp {} => AfterCallChange;
     /// Code commanded its own run; return from the code instead.
     CommandOnOwnRun {} => AfterCallChange;
+    /// The command id was used for another command. A command id belongs to one command.
+    CommandIdReused {} => AfterCallChange;
     /// (`new_segment`) Steps of this segment are still open.
     NewSegmentWithOpenSteps { open_steps: u32 } => AfterCallChange;
     /// (`move_to_version`) The target version names another run limit.
@@ -899,8 +929,8 @@ impl<C: CodeSet> Reason for CallerTransactionFailed<C> {
     fn subject(&self) -> &ReasonSubject {
         &self.subject
     }
-    fn detail(&self) -> &str {
-        &self.detail
+    fn detail(&self) -> Option<&str> {
+        Some(&self.detail)
     }
 }
 
@@ -1042,8 +1072,8 @@ impl<K: fmt::Debug> Reason for LostReply<K> {
     fn subject(&self) -> &ReasonSubject {
         &self.subject
     }
-    fn detail(&self) -> &str {
-        &self.detail
+    fn detail(&self) -> Option<&str> {
+        Some(&self.detail)
     }
 }
 
@@ -1102,7 +1132,7 @@ macro_rules! end_reasons {
             fn code(&self) -> ReasonCode { ReasonCode::$name }
             fn retry(&self) -> RetryCondition { RetryCondition::$retry }
             fn subject(&self) -> &ReasonSubject { &self.subject }
-            fn detail(&self) -> &str { &self.detail }
+            fn detail(&self) -> Option<&str> { Some(&self.detail) }
         }
         impl fmt::Display for $name {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -1165,7 +1195,7 @@ macro_rules! coded_end_reasons {
             fn code(&self) -> ReasonCode { self.code.into() }
             fn retry(&self) -> RetryCondition { RetryCondition::Never }
             fn subject(&self) -> &ReasonSubject { &self.subject }
-            fn detail(&self) -> &str { &self.detail }
+            fn detail(&self) -> Option<&str> { Some(&self.detail) }
         }
         impl<C: CodeSet> fmt::Display for $name<C> {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -1217,9 +1247,100 @@ macro_rules! coded_end_reasons {
     )*};
 }
 
+/// The step or run failed with a cause that horsies wrote. A second try of the same work never helps by itself.
+/// `detail` is `None` when the core gave no message.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct SystemFailure<C = FailureCause> {
+    pub code: C,
+    pub ended_at: Timestamp,
+    pub subject: ReasonSubject,
+    pub detail: Option<String>,
+}
+
+impl<C: CodeSet> Reason for SystemFailure<C> {
+    fn code(&self) -> ReasonCode {
+        self.code.into()
+    }
+    fn retry(&self) -> RetryCondition {
+        RetryCondition::Never
+    }
+    fn subject(&self) -> &ReasonSubject {
+        &self.subject
+    }
+    fn detail(&self) -> Option<&str> {
+        self.detail.as_deref()
+    }
+}
+
+impl<C: CodeSet> fmt::Display for SystemFailure<C> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.detail {
+            Some(detail) => write!(f, "{}: {}", self.code, detail),
+            None => write!(f, "{}", self.code),
+        }
+    }
+}
+
+impl<C: CodeSet> std::error::Error for SystemFailure<C> {}
+
+impl<C: CodeSet> serde::Serialize for SystemFailure<C> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(serde::Serialize)]
+        struct Wire<'a> {
+            code: &'static str,
+            retry: &'static str,
+            subject: &'a ReasonSubject,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            detail: Option<&'a str>,
+            ended_at: &'a Timestamp,
+        }
+        let code: ReasonCode = self.code.into();
+        Wire {
+            code: code.text(),
+            retry: RetryCondition::Never.text(),
+            subject: &self.subject,
+            detail: self.detail.as_deref(),
+            ended_at: &self.ended_at,
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de, C: CodeSet + TryFrom<ReasonCode, Error = CodeOutsideSet>> serde::Deserialize<'de>
+    for SystemFailure<C>
+{
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        struct Wire {
+            code: String,
+            retry: String,
+            subject: ReasonSubject,
+            #[serde(default)]
+            detail: Option<String>,
+            ended_at: Timestamp,
+        }
+        let wire = <Wire as serde::Deserialize>::deserialize(deserializer)?;
+        let flat = reason_code_of_text(&wire.code).ok_or_else(|| {
+            serde::de::Error::custom(format!("{} is not a reason code", wire.code))
+        })?;
+        let code = C::try_from(flat).map_err(serde::de::Error::custom)?;
+        if wire.retry != RetryCondition::Never.text() {
+            return Err(serde::de::Error::custom(format!(
+                "the retry {} is not NEVER",
+                wire.retry
+            )));
+        }
+        Ok(SystemFailure {
+            code,
+            ended_at: wire.ended_at,
+            subject: wire.subject,
+            detail: wire.detail,
+        })
+    }
+}
+
 coded_end_reasons! {
-    /// The step or run failed with a cause that horsies wrote. A second try of the same work never helps by itself.
-    SystemFailure<FailureCause> { ended_at: Timestamp };
     /// The step or run ended cancelled. Work done before the stop stays done; horsies undoes nothing.
     Cancelled<CancelCause> { ended_at: Timestamp };
     /// The deadline passed before the step or run ended.
@@ -1235,6 +1356,208 @@ end_reasons! {
     /// (child workflow step) The parent run ended and released the child run (`ChildAtParentEnd::KeepRunning`), which
     /// keeps running.
     ChildStepReleased { child: WorkflowRunId, released_at: Timestamp } => Never;
+}
+
+/// The outcome that a body returned in a `FAILED_OUTCOME_RETURNED` end.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReturnedOutcome {
+    ReturnedDeclaredError(ReturnedDeclaredError),
+    FailedOutcome(FailedOutcome),
+    FailedOutcomeWithCause(FailedOutcomeWithCause),
+}
+
+/// A declared error that a body returned, left encoded: its code and its encoded data.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ReturnedDeclaredError {
+    pub code: String,
+    pub data: EncodedValue,
+}
+
+/// A failed outcome that a body returned: the reason code of the failed outcome (never `FAILED_OUTCOME_RETURNED`) and
+/// the text of the reason.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct FailedOutcome {
+    pub code: ReasonCode,
+    pub detail: Option<String>,
+}
+
+/// A failed outcome whose own code is `FAILED_OUTCOME_RETURNED`: its text and the nested returned outcome.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct FailedOutcomeWithCause {
+    pub detail: Option<String>,
+    pub cause: Box<ReturnedOutcome>,
+}
+
+impl serde::Serialize for ReturnedOutcome {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(serde::Serialize)]
+        #[serde(tag = "kind")]
+        enum Wire<'a> {
+            #[serde(rename = "DECLARED_ERROR")]
+            ReturnedDeclaredError {
+                code: &'a str,
+                data: &'a EncodedValue,
+            },
+            #[serde(rename = "FAILED_OUTCOME")]
+            FailedOutcome {
+                code: &'static str,
+                detail: &'a Option<String>,
+            },
+            #[serde(rename = "FAILED_OUTCOME_RETURNED")]
+            FailedOutcomeWithCause {
+                detail: &'a Option<String>,
+                cause: &'a ReturnedOutcome,
+            },
+        }
+        match self {
+            ReturnedOutcome::ReturnedDeclaredError(error) => Wire::ReturnedDeclaredError {
+                code: &error.code,
+                data: &error.data,
+            },
+            ReturnedOutcome::FailedOutcome(outcome) => Wire::FailedOutcome {
+                code: outcome.code.text(),
+                detail: &outcome.detail,
+            },
+            ReturnedOutcome::FailedOutcomeWithCause(outcome) => Wire::FailedOutcomeWithCause {
+                detail: &outcome.detail,
+                cause: &outcome.cause,
+            },
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for ReturnedOutcome {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(tag = "kind")]
+        enum Wire {
+            #[serde(rename = "DECLARED_ERROR")]
+            ReturnedDeclaredError { code: String, data: EncodedValue },
+            #[serde(rename = "FAILED_OUTCOME")]
+            FailedOutcome {
+                code: String,
+                #[serde(default)]
+                detail: Option<String>,
+            },
+            #[serde(rename = "FAILED_OUTCOME_RETURNED")]
+            FailedOutcomeWithCause {
+                #[serde(default)]
+                detail: Option<String>,
+                cause: Box<ReturnedOutcome>,
+            },
+        }
+        Ok(
+            match <Wire as serde::Deserialize>::deserialize(deserializer)? {
+                Wire::ReturnedDeclaredError { code, data } => {
+                    ReturnedOutcome::ReturnedDeclaredError(ReturnedDeclaredError { code, data })
+                }
+                Wire::FailedOutcome { code, detail } => {
+                    let code = reason_code_of_text(&code).ok_or_else(|| {
+                        serde::de::Error::custom(format!("{code} is not a reason code"))
+                    })?;
+                    ReturnedOutcome::FailedOutcome(FailedOutcome { code, detail })
+                }
+                Wire::FailedOutcomeWithCause { detail, cause } => {
+                    ReturnedOutcome::FailedOutcomeWithCause(FailedOutcomeWithCause {
+                        detail,
+                        cause,
+                    })
+                }
+            },
+        )
+    }
+}
+
+/// The body returned the failed outcome of one of its calls. Its fixed code is `FAILED_OUTCOME_RETURNED` and
+/// `cause` is the typed returned outcome. No other reason has this field.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct FailedOutcomeReturned {
+    pub cause: ReturnedOutcome,
+    pub ended_at: Timestamp,
+    pub subject: ReasonSubject,
+    pub detail: String,
+}
+
+impl Reason for FailedOutcomeReturned {
+    fn code(&self) -> ReasonCode {
+        ReasonCode::FailedOutcomeReturned
+    }
+    fn retry(&self) -> RetryCondition {
+        RetryCondition::Never
+    }
+    fn subject(&self) -> &ReasonSubject {
+        &self.subject
+    }
+    fn detail(&self) -> Option<&str> {
+        Some(&self.detail)
+    }
+    fn returned_outcome(&self) -> Option<ReturnedOutcome> {
+        Some(self.cause.clone())
+    }
+}
+
+impl fmt::Display for FailedOutcomeReturned {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", ReasonCode::FailedOutcomeReturned, self.detail)
+    }
+}
+
+impl std::error::Error for FailedOutcomeReturned {}
+
+impl serde::Serialize for FailedOutcomeReturned {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(serde::Serialize)]
+        struct Wire<'a> {
+            code: &'static str,
+            retry: &'static str,
+            subject: &'a ReasonSubject,
+            detail: &'a str,
+            cause: &'a ReturnedOutcome,
+            ended_at: &'a Timestamp,
+        }
+        Wire {
+            code: ReasonCode::FailedOutcomeReturned.text(),
+            retry: RetryCondition::Never.text(),
+            subject: &self.subject,
+            detail: &self.detail,
+            cause: &self.cause,
+            ended_at: &self.ended_at,
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for FailedOutcomeReturned {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        struct Wire {
+            code: String,
+            retry: String,
+            subject: ReasonSubject,
+            detail: String,
+            cause: ReturnedOutcome,
+            ended_at: Timestamp,
+        }
+        let wire = <Wire as serde::Deserialize>::deserialize(deserializer)?;
+        check_reason_texts(
+            &wire.code,
+            &wire.retry,
+            ReasonCode::FailedOutcomeReturned,
+            RetryCondition::Never.text(),
+        )
+        .map_err(serde::de::Error::custom)?;
+        Ok(FailedOutcomeReturned {
+            cause: wire.cause,
+            ended_at: wire.ended_at,
+            subject: wire.subject,
+            detail: wire.detail,
+        })
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

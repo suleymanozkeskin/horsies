@@ -14,7 +14,19 @@
 //! Nothing is pickled: each frame is built from a fixed set of fields, and a
 //! field outside that set makes the frame malformed.
 //!
-//! Version 18 ([`PROTOCOL_VERSION`]) keeps the framing and the content of
+//! Version 20 ([`PROTOCOL_VERSION`]) keeps the framing and the content of
+//! version 19, and adds the run span trace id, the run span id and the
+//! wake-up span id to the wake-up run frames. A peer of version 19 is refused
+//! at boot.
+//!
+//! Version 19 keeps the framing and the content of
+//! version 18, and adds the member `max_steps_per_segment` to the wake-up
+//! frames `run_wake_up` and `shared_run_wake_up`: the step limit of one
+//! segment of the durable function version, from its checked declaration
+//! (`1` to `10,000`), or `null` for a graph. A peer of version 18 is refused
+//! at boot.
+//!
+//! Version 18 keeps the framing and the content of
 //! version 17, and carries the workflow node of a run. The run frames `run`
 //! and `shared_run` and the frame `worker_ended_span` have a member
 //! `workflow`: `{"kind":"not_in_workflow"}` or `{"kind":"in_workflow",
@@ -294,4 +306,4 @@ pub use values::{
 
 /// The version of the frame content. `init` and `ready` carry it; a child
 /// or a parent that reads another number stops with a named mismatch.
-pub const PROTOCOL_VERSION: u32 = 18;
+pub const PROTOCOL_VERSION: u32 = 20;

@@ -42,7 +42,7 @@ def graph_problem_variants() -> tuple[str, ...]:
 def graph_problem_codes() -> dict[str, str]:
     """The start code of each variant (`GraphValidationProblem::code()`)."""
     source = GRAPH_RUNTIME.read_text()
-    arms = source.split('pub const fn code(&self) -> &\'static str {', 1)[1].split('\n    }\n', 1)[0]
+    arms = source.split("pub const fn code(&self) -> &'static str {", 1)[1].split('\n    }\n', 1)[0]
     return {variant: code for variant, code in CODE_ARM.findall(arms)}
 
 
@@ -94,7 +94,6 @@ NOT_MET_GRAPH_VARIANTS: Final[dict[str, str]] = {
     'GraphCycleDetected': BUILDER_NEVER_MAKES + 'a node waits only for nodes that exist, so the dependencies point to earlier nodes',
     'InvalidEndHooks': GRAMMAR_HAS_NONE + 'end hooks on nodes (a node of the grammar has no hook list)',
     'DuplicateInputField': BUILDER_NEVER_MAKES + 'the node input of the palette has one `values` and one `outcomes` field, each bound once',
-    'InvalidMaxAttempts': BUILDER_NEVER_MAKES + 'the Python graph builder takes the attempts from the task, not from the node',
     'InvalidPriority': BUILDER_NEVER_MAKES + 'the Python graph builder gives no priority to a node',
     'InvalidDeadline': GRAMMAR_HAS_NONE + 'a deadline on a task node or a child node',
     'SignalWaitEndRequestForbidden': GRAMMAR_HAS_NONE + 'the signal `horsies.end_request` (the signal names of the grammar are `GenNote`, `GenTight`, `GenAsk`)',
@@ -128,7 +127,7 @@ NOT_MET_CHECK_CODES: Final[dict[str, str]] = {
             'WORKFLOW_POLICY_MISSING',
             'QUEUE_NAME_REPEATED',
             'INLINE_STEP_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT',
-            'COMMAND_NOT_UTF8',
+            'APP_DATABASE_NAME_REPEATED',
             'DURATION_NOT_WHOLE_DAYS',
         )
     },
@@ -153,7 +152,7 @@ NOT_MET_CHECK_CODES: Final[dict[str, str]] = {
     'WORKFLOW_NAME_REPEATED': PYTHON_CANNOT + 'the client merges the versions of one name into one declaration; a name under two forms gives `WORKFLOW_FORM_MISMATCH`',
     'APP_IMPORT_RAISED': 'raised by `horsies check <locator>` when the import of the app module raises; it needs a module file, not a definitions object',
     'BODY_SCAN_BOUND_REACHED': NOT_BUILT + '; a body above the scan bounds of the client',
-    'CHILD_NESTING_CANNOT_END': NOT_BUILT + '; a durable function that runs itself as a child with the input of its own run (the palette passes computed child inputs)',
+    'CHILD_NESTING_CANNOT_END': NOT_BUILT + '; a chain of graph child nodes that names itself without a `waits_for` (the palette builds finite graphs)',
     'DURABLE_BODY_READS_FILE': NOT_BUILT + '; `open()` or `Path.read_text()` in a durable body (the Python client gives the code)',
     **{
         code: NOT_BUILT + '; a schedule pattern that the core cannot read (the palette schedules are daily patterns in UTC)'
@@ -163,6 +162,8 @@ NOT_MET_CHECK_CODES: Final[dict[str, str]] = {
     'RECORD_FUNCTION_CALLS_HORSIES': GRAMMAR_HAS_NONE + 'a recorded value (`record`; a later grammar extension adds it)',
     'RECORD_FUNCTION_DOES_IO': GRAMMAR_HAS_NONE + 'a recorded value (`record`; a later grammar extension adds it)',
     'RUN_LIMIT_KEY_OF_ANOTHER_INPUT': NOT_BUILT + '; a limit key function that reads another input type',
+    'RECORD_UNION_MEMBERS_OVERLAP': NOT_BUILT + '; a union of two records of one shape in a declared type (the palette types hold no record union)',
+    'TEXT_NOT_UTF8': NOT_BUILT + '; a definition text with a lone surrogate (the palette names are ASCII)',
 }
 RUST_ONLY_CODES: Final[dict[str, str]] = {
     'BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND': RUST_ONLY,

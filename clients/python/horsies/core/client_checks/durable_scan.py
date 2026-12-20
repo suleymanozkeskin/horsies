@@ -27,11 +27,6 @@ from horsies.core.client_checks.subject import HostProblem, HostSubject, host_pr
 if TYPE_CHECKING:
     from horsies._definitions import DurableFunction
 
-_MAX_HELPER_SCAN_DEPTH: Final[int] = 8
-"""How many plain functions deep the body scan follows a function that is given the context of the body."""
-_INPUT_POSITION: Final[int] = 1
-"""The position of the run input: the second parameter of a durable body (the first is its context) and the second
-argument of a child call (the first is the workflow)."""
 
 CLOCK_CALLS: Final[frozenset[str]] = frozenset(
     {
@@ -178,13 +173,13 @@ class _DurableBodyScanner:
         unresolved_calls: list[str],
         function_tree: ast.AST,
         function: Callable[..., object] | None = None,
-        depth: int = 0,
         visited: set[int] | None = None,
+        helper_queue: list[tuple[_DurableBodyScanner, ast.AST]] | None = None,
     ) -> None:
         self._wf = wf
         self._function: Callable[..., object] = function if function is not None else wf._body
-        self._depth = depth
         self._visited: set[int] = visited if visited is not None else {id(self._function)}
+        self._helper_queue: list[tuple[_DurableBodyScanner, ast.AST]] = helper_queue if helper_queue is not None else []
         self._subject = subject
         self._problems = problems
         self._step_calls = step_calls
@@ -194,7 +189,6 @@ class _DurableBodyScanner:
         self._unresolved_calls = unresolved_calls
         self._ctx_param = self._find_ctx_param()
         self._local_names = names_bound_in(function_tree)
-        self._fixed_input_name = self._find_fixed_input_name(function_tree)
 
     def _find_ctx_param(self) -> str | None:
         """The name of the first parameter, or `None` when the function has none or its signature cannot be read."""
@@ -205,41 +199,21 @@ class _DurableBodyScanner:
             return None
         return params[0] if params else None
 
-    def _find_fixed_input_name(self, function_tree: ast.AST) -> str | None:
-        """The name of the input parameter of the durable body when the body never binds that name again: a child call
-        that passes this name passes the input of this run unchanged. `None` for a helper function (its parameters are
-        not the input of the run), a body with no input parameter, or a body that binds the name again."""
-        if self._depth != 0:
-            return None
-        try:
-            params = list(inspect.signature(self._function).parameters)
-        # kein-slop: ignore[no-swallowed-failure] -- `None` is the named state "no readable input parameter": a builtin or extension function has no signature
-        except (TypeError, ValueError):
-            return None
-        if len(params) <= _INPUT_POSITION:
-            return None
-        input_name = params[_INPUT_POSITION]
-        for node in ast.walk(function_tree):
-            match node:
-                case ast.Name(id=name, ctx=ast.Store() | ast.Del()) if name == input_name:
-                    return None
-                case _:
-                    pass
-        return input_name
-
-    def _passes_fixed_input(self, node: ast.Call) -> bool:
-        """`True` when the input argument of a child call is the input of this run, unchanged."""
-        if self._fixed_input_name is None or len(node.args) <= _INPUT_POSITION:
-            return False
-        input_argument = node.args[_INPUT_POSITION]
-        return isinstance(input_argument, ast.Name) and input_argument.id == self._fixed_input_name
-
     def _path_text(self, dotted: str) -> str | None:
         """The text of a path to match against the lists: by identity, or `None` for a name that the body binds."""
         return matching_text(canonical_path(dotted, self._function, self._local_names))
 
     def scan(self, root: ast.AST) -> None:
-        """Visits `root` and everything below it, in source order, with an explicit stack."""
+        """Visits `root`, every helper that it gives the context to, and everything below them, in source order, with
+        explicit stacks: a function is visited once, and no recursion follows the depth of the tree or of the helpers."""
+        pending_scanners: list[tuple[_DurableBodyScanner, ast.AST]] = [(self, root)]
+        while pending_scanners:
+            scanner, tree_root = pending_scanners.pop()
+            scanner._scan_tree(tree_root)
+            pending_scanners.extend(scanner._helper_queue)
+            scanner._helper_queue.clear()
+
+    def _scan_tree(self, root: ast.AST) -> None:
         pending: list[_Pending] = [(root, False)]
         while pending:
             node, in_record = pending.pop()
@@ -326,8 +300,9 @@ class _DurableBodyScanner:
         """A plain function that the body gives its context runs inside the body: its steps are steps of the workflow.
 
         The callee is found by identity (`dotted` resolves through the closure and the globals of the function that
-        calls it). A callee that is no plain function, or has no readable source, or lies deeper than the bound, adds
-        nothing: the scan is exact for what it finds, and a step that it cannot see goes in `waits_on`.
+        calls it). Each function is visited once (`_visited`), so a cycle ends; there is no depth limit. A callee that
+        is no plain function or has no readable source adds nothing: the scan is exact for what it finds, and a step
+        that it cannot see goes in `waits_on`.
         """
         position = next(
             (i for i, arg in enumerate(node.args) if isinstance(arg, ast.Name) and arg.id == self._ctx_param), None
@@ -346,9 +321,6 @@ class _DurableBodyScanner:
             if passes_by_keyword:
                 self._unresolved_calls.append(UNREADABLE_BODY)
             return
-        if self._depth >= _MAX_HELPER_SCAN_DEPTH:
-            self._unresolved_calls.append(UNREADABLE_BODY)
-            return
         callee_ast = parse_function_tree(callee)
         parameters = list(inspect.signature(callee).parameters)
         if callee_ast is None or position >= len(parameters):
@@ -366,11 +338,11 @@ class _DurableBodyScanner:
             unresolved_calls=self._unresolved_calls,
             function_tree=callee_ast,
             function=callee,
-            depth=self._depth + 1,
             visited=self._visited,
+            helper_queue=self._helper_queue,
         )
         child._ctx_param = parameters[position]
-        child.scan(callee_ast)
+        self._helper_queue.append((child, callee_ast))
 
     def _check_call_name(self, node: ast.Call, dotted: str, in_record: bool) -> None:
         text = self._path_text(dotted)
@@ -427,19 +399,6 @@ class _DurableBodyScanner:
             self._unresolved_calls.append(UNRESOLVED_STEP)
         elif method in ('run_child', 'start_child') and isinstance(resolved, AnyWorkflow):
             self._step_calls.append({'kind': 'WORKFLOW', 'name': resolved.name})
-            if (
-                resolved.name == self._wf.name
-                and resolved.version == self._wf.version
-                and self._passes_fixed_input(node)
-            ):
-                self._problems.append(
-                    host_problem(
-                        CheckProblemCode.CHILD_NESTING_CANNOT_END,
-                        self._subject,
-                        f'{resolved.name} version {resolved.version} runs itself as a child with the input of its own '
-                        'run: the nesting repeats without end; give the child a computed input, or end the nesting',
-                    )
-                )
         elif method in _CHILD_METHODS:
             self._unresolved_calls.append(UNRESOLVED_CHILD)
         elif method == 'send' and isinstance(resolved, AnyTask):

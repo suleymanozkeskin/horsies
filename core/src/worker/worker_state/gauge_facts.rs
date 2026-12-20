@@ -54,6 +54,7 @@ impl ClassCounts {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ChildStateCounts {
     pub serving: u32,
+    pub closing: u32,
     pub draining: u32,
     pub killed: u32,
 }
@@ -181,6 +182,7 @@ pub fn child_counts_by_state(children: &[ChildProcessFact]) -> ChildStateCounts 
     for child in children {
         match child.state {
             ChildState::Serving => counts.serving = counts.serving.saturating_add(1),
+            ChildState::Closing => counts.closing = counts.closing.saturating_add(1),
             ChildState::Draining => counts.draining = counts.draining.saturating_add(1),
             ChildState::Killed => counts.killed = counts.killed.saturating_add(1),
         }
@@ -281,6 +283,7 @@ mod tests {
             child_counts_by_state(&children),
             ChildStateCounts {
                 serving: 1,
+                closing: 0,
                 draining: 1,
                 killed: 1,
             }

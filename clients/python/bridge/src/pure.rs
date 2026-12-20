@@ -11,6 +11,7 @@
 )]
 
 use chrono::{DateTime, Utc};
+use horsies_core::client::ClientFamily;
 use horsies_core::client::{
     check_call_guards, CallForm, ConnectInputs, GuardFacts, HostLoopOnThread, PoolProfile,
 };
@@ -310,6 +311,9 @@ impl<'py> IntoPyObject<'py> for PyResetOutcome {
                 };
                 d.set_item("kind", kind)?;
                 d.set_item("message", err.to_string())?;
+                if let Some(code) = err.code() {
+                    d.set_item("code", code)?;
+                }
             }
         }
         Ok(d)
@@ -336,7 +340,7 @@ pub fn reset_installation_async<'py>(
         core,
         "reset_installation_async",
         CallKind::Write,
-        async move { PyResetOutcome(reset_installation(&inputs, id).await) },
+        async move { PyResetOutcome(reset_installation(&inputs, id, ClientFamily::Python).await) },
     )
 }
 
@@ -369,7 +373,7 @@ pub fn reset_installation_blocking(
         core,
         "reset_installation_blocking",
         CallKind::Write,
-        async move { PyResetOutcome(reset_installation(&inputs, id).await) },
+        async move { PyResetOutcome(reset_installation(&inputs, id, ClientFamily::Python).await) },
     )
 }
 

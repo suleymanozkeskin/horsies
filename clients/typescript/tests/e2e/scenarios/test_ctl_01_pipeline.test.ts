@@ -101,14 +101,31 @@ async function checkChildrenCancelled(app: H.Horsies, tree: Tree): Promise<void>
   }
 }
 
-async function checkPublishNeverRan(app: H.Horsies, tree: Tree): Promise<void> {
+async function checkPublishNeverRan(app: H.Horsies, prog: Program, tree: Tree): Promise<void> {
   const skipped = (await invariants.steps(app, tree.root)).filter((step) => step.node === "publish");
 
   assert.equal(skipped.length, 1, `${tree.label}: publish node ${JSON.stringify(skipped)}`);
   assert.equal(skipped[0]?.state, "SKIPPED", `${tree.label}: publish node ${JSON.stringify(skipped)}`);
+  assert.equal(
+    await invariants.stepRunId(app, tree.root, "publish", prog.publish),
+    undefined,
+    `${tree.label}: publish made a run`,
+  );
+  const found = await app.step(tree.root, "publish", prog.publish);
+
+  assert.equal(found.kind, "FOUND", JSON.stringify(found));
+
+  if (found.kind === "FOUND") {
+    const outcome = found.value.outcome as
+      | { readonly kind?: string; readonly reason?: { readonly kind?: string } }
+      | undefined;
+
+    assert.equal(outcome?.kind, "NOT_COMPLETED", JSON.stringify(found));
+    assert.equal(outcome?.reason?.kind, "NODE_SKIPPED", JSON.stringify(found));
+  }
 }
 
-async function checkLineage(app: H.Horsies, prog: Program, tree: Tree): Promise<void> {
+async function checkLineage(app: H.Horsies, url: string, prog: Program, tree: Tree): Promise<void> {
   const pairs: [invariants.AnyWorkflowRunRef, invariants.AnyWorkflowRunRef, string, unknown][] = [
     [tree.root, tree.transform, "transform", prog.transform],
     [tree.root, tree.load, "load", prog.load],
@@ -124,6 +141,59 @@ async function checkLineage(app: H.Horsies, prog: Program, tree: Tree): Promise<
       run: parent.id,
       step: step.value.facts.number,
     });
+  }
+
+  const taskSpecs: [
+    invariants.AnyWorkflowRunRef,
+    number | string,
+    unknown,
+    string,
+  ][] = [
+    [tree.root, "extract", prog.extract, "extract"],
+    [tree.transform, "clean", prog.clean, "clean"],
+    [tree.normalize, "normalize_task", prog.normalizeTask, "normalize"],
+    [tree.load, 1, prog.loadStep, "load"],
+    [tree.root, "publish", prog.publish, "publish"],
+  ];
+
+  const taskRuns = new Map<string, invariants.AnyTaskRunRef>();
+
+  for (const [parent, nodeId, definition, body] of taskSpecs) {
+    const step = await (app.step as any).call(app, parent, nodeId, definition);
+
+    assert.equal(step.kind, "FOUND", `${tree.label} ${String(nodeId)}: ${JSON.stringify(step)}`);
+    const facts = step.value.facts as H.StepFacts;
+
+    if (facts.state === "SKIPPED") {
+      assert.equal(
+        await invariants.stepRunId(app, parent, nodeId, definition),
+        undefined,
+        `${tree.label} ${String(nodeId)}`,
+      );
+      continue;
+    }
+
+    assert.ok(
+      facts.state === "ENDED" && facts.run.kind === "RUN",
+      `${tree.label} ${String(nodeId)}: ${JSON.stringify(facts)}`,
+    );
+
+    if (!(facts.state === "ENDED" && facts.run.kind === "RUN")) {
+      continue;
+    }
+
+    const taskRun = (definition as { ref(id: never): invariants.AnyTaskRunRef }).ref(facts.run.run as never);
+
+    await invariants.checkOrigin(app, taskRun, {
+      kind: "SENT_BY_RUN",
+      run: parent.id,
+      step: facts.number,
+    });
+    taskRuns.set(invariants.pairKey(body, tree.label), taskRun);
+  }
+
+  if (taskRuns.size > 0) {
+    await helpers.checkAttemptsMatchLedger(app, url, taskRuns);
   }
 }
 
@@ -302,20 +372,35 @@ describe("CTL-01 pipeline graphs with child graphs and a child durable function 
 
           for (const tree of [p2, p3, p4, p5]) {
             await checkChildrenCancelled(app, tree);
-            await checkPublishNeverRan(app, tree);
+            await checkPublishNeverRan(app, prog, tree);
+          }
+
+          for (const tree of [p2, p4, p5]) {
+            for (const [run, step, definition] of [
+              [tree.root, "extract", prog.extract],
+              [tree.transform, "clean", prog.clean],
+              [tree.normalize, "normalize_task", prog.normalizeTask],
+              [tree.load, 1, prog.loadStep],
+            ] as const) {
+              const found = await (app.step as any).call(app, run, step, definition);
+
+              assert.equal(found.kind, "FOUND", JSON.stringify(found));
+              assert.equal(found.value.facts.state, "ENDED", JSON.stringify(found.value.facts));
+              assert.equal(found.value.facts.end, "CANCELLED", `${tree.label} ${String(step)}: ${JSON.stringify(found.value.facts)}`);
+            }
           }
 
           for (const [run, step, definition] of [
-            [p2.root, "extract", prog.extract],
-            [p2.transform, "clean", prog.clean],
-            [p2.normalize, "normalize_task", prog.normalizeTask],
-            [p2.load, 1, prog.loadStep],
+            [p3.root, "extract", prog.extract],
+            [p3.transform, "clean", prog.clean],
+            [p3.normalize, "normalize_task", prog.normalizeTask],
+            [p3.load, 1, prog.loadStep],
           ] as const) {
             const found = await (app.step as any).call(app, run, step, definition);
 
             assert.equal(found.kind, "FOUND", JSON.stringify(found));
             assert.equal(found.value.facts.state, "ENDED", JSON.stringify(found.value.facts));
-            assert.equal(found.value.facts.end, "CANCELLED", JSON.stringify(found.value.facts));
+            assert.equal(found.value.facts.end, "COMPLETED", `${String(step)}: ${JSON.stringify(found.value.facts)}`);
           }
 
           const pauseCycle = ["PAUSED_BY_OPERATOR", "RESUMED_BY_OPERATOR"];
@@ -346,6 +431,13 @@ describe("CTL-01 pipeline graphs with child graphs and a child durable function 
               `${tree.label}: paused without a command: ${JSON.stringify(rootCauses)}`,
             );
           }
+
+          // Pause and resume change state: no CommandAppliedEvent is written for a state-changing command.
+          assert.deepEqual(
+            invariants.eventsOf(await invariants.history(app, p1.root), "COMMAND_APPLIED_EVENT"),
+            [],
+            "P1 command events",
+          );
 
           const publishStep = await app.step(p1.root, "publish", prog.publish);
 
@@ -402,7 +494,7 @@ describe("CTL-01 pipeline graphs with child graphs and a child durable function 
 
           for (const tree of [p1, p2, p3, p4, p5]) {
             await checkStepsMatchEffects(app, prog, url, tree);
-            await checkLineage(app, prog, tree);
+            await checkLineage(app, url, prog, tree);
           }
 
           await invariants.checkNoStuckRun(app);

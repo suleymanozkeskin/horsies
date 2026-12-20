@@ -1,7 +1,7 @@
 // The seat side of a `SHARED_THREAD` child: the worker thread that runs one blocking task body at a time.
 //
-// The worker thread is a `worker_threads` isolate whose entry script is the entry of the child again, with the seat
-// marker in `workerData`. Its `app.serve()` calls this module: it announces `ready`, takes each `run` message, runs the
+// The worker thread is a `worker_threads` isolate whose entry is `seat_thread_entry`; it loads the user module and app
+// or the user program script from the seat target in `workerData`. Its `app.serve()` calls this module: it announces `ready`, takes each `run` message, runs the
 // task body with an attempt proxy over the shared stop cell and the parent's wire relay, and posts the body's answer.
 
 import { parentPort } from "node:worker_threads";
@@ -16,6 +16,7 @@ import type {
   NativeTaskAnswer,
   NativeWireReply,
 } from "./bridge.ts";
+import { installDetachedFailureHandlers } from "./detached_failures.ts";
 import { HorsiesDefect } from "./results.ts";
 import { readSeatMarker, SEAT_PROTOCOL_VERSION } from "./seat_marker.ts";
 import {
@@ -43,7 +44,12 @@ interface WorkerJob {
   readonly id: number;
   readonly metadata: NativeEnvelope<NativeAttemptMeta>;
   readonly pending: Map<number, PendingWire>;
+  /** True once the body of the job returned: the attempt is over and its calls are refused. */
+  ended: boolean;
 }
+
+/** The text of the refusal of a call that a body makes after its job ended. */
+const ENDED_JOB_REFUSAL = "the attempt of this body has ended: a call that outlives its body is refused";
 
 /** The attempt proxy of one seat run: metadata from the run message, the stop request from the shared cell, and the
  * wire calls through the parent. */
@@ -57,6 +63,13 @@ function attemptProxy(
       return job.metadata;
     },
     stopRequest(): NativeEnvelope<NativeStopRequested | null> {
+      if (job.ended) {
+        return {
+          kind: "thrown",
+          thrown: { code: "CLIENT_DEFECT", subject: "CoreAttempt.stopRequest", rule: ENDED_JOB_REFUSAL },
+        };
+      }
+
       const reading = readSeatStopCell(stopCell);
 
       switch (reading.kind) {
@@ -99,6 +112,9 @@ export function serveSeatWorker(options: SeatWorkerOptions): Promise<never> {
     throw new HorsiesDefect("seatWorker", "a seat worker thread has no parent port");
   }
 
+  // A body part that nobody awaits and that fails must not end this worker: it would end the next job of the seat.
+  installDetachedFailureHandlers();
+
   const stopCell = attachSeatStopCell(marker.stopCell);
   const taskMap = taskImplementationsOf(options.definitions);
   let current: WorkerJob | undefined;
@@ -114,11 +130,17 @@ export function serveSeatWorker(options: SeatWorkerOptions): Promise<never> {
     values: Uint8Array,
   ): Promise<NativeEnvelope<NativeWireReply>> =>
     new Promise<NativeEnvelope<NativeWireReply>>((resolve, reject) => {
+      if (job.ended) {
+        reject(new Error(ENDED_JOB_REFUSAL));
+
+        return;
+      }
+
       const id = nextWireId;
 
       nextWireId += 1;
       job.pending.set(id, { resolve, reject });
-      send({ kind: "wire", protocol: SEAT_PROTOCOL_VERSION, id, meta, values });
+      send({ kind: "wire", protocol: SEAT_PROTOCOL_VERSION, jobId: job.id, id, meta, values });
     });
 
   const runJob = async (job: WorkerJob, taskName: string, input: Uint8Array): Promise<void> => {
@@ -143,8 +165,14 @@ export function serveSeatWorker(options: SeatWorkerOptions): Promise<never> {
       answer = { kind: "UNHANDLED", message: seatFailureText(cause) };
     }
 
-    // A body that dropped a core call it did not await leaves that call unanswered; the reply, if it comes, finds no
-    // pending entry. The job ends with the body.
+    // The job ends with the body. A core call that the body did not await is refused, and a reply that comes later finds
+    // no pending entry.
+    job.ended = true;
+
+    for (const pending of job.pending.values()) {
+      pending.reject(new Error(ENDED_JOB_REFUSAL));
+    }
+
     job.pending.clear();
 
     if (current === job) {
@@ -152,6 +180,19 @@ export function serveSeatWorker(options: SeatWorkerOptions): Promise<never> {
     }
 
     send({ kind: "result", protocol: SEAT_PROTOCOL_VERSION, jobId: job.id, answer });
+  };
+
+  /** The pending call `id` of the current job `jobId`, taken out of the job; none for a call of another job. */
+  const pendingOf = (jobId: number, id: number): PendingWire | undefined => {
+    if (current === undefined || current.id !== jobId) {
+      return undefined;
+    }
+
+    const pending = current.pending.get(id);
+
+    current.pending.delete(id);
+
+    return pending;
   };
 
   port.on("message", (raw: unknown) => {
@@ -166,7 +207,7 @@ export function serveSeatWorker(options: SeatWorkerOptions): Promise<never> {
           );
         }
 
-        const job: WorkerJob = { id: message.jobId, metadata: message.metadata, pending: new Map() };
+        const job: WorkerJob = { id: message.jobId, metadata: message.metadata, pending: new Map(), ended: false };
 
         current = job;
         void runJob(job, message.taskName, message.input);
@@ -175,26 +216,24 @@ export function serveSeatWorker(options: SeatWorkerOptions): Promise<never> {
       }
 
       case "wireReply": {
-        const pending = current?.pending.get(message.id);
+        const pending = pendingOf(message.jobId, message.id);
 
         if (pending === undefined) {
           return;
         }
 
-        current?.pending.delete(message.id);
         pending.resolve(message.envelope);
 
         return;
       }
 
       case "wireError": {
-        const pending = current?.pending.get(message.id);
+        const pending = pendingOf(message.jobId, message.id);
 
         if (pending === undefined) {
           return;
         }
 
-        current?.pending.delete(message.id);
         pending.reject(new Error(message.message));
 
         return;

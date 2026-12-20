@@ -307,10 +307,18 @@ async function checkDagNodes(
   return runs;
 }
 
-function checkJoinOrder(starts: Map<string, Date[]>, applied: Map<string, Date>): void {
-  // A node began only after every parent that it waits for ended: after the effect of a completed parent, and,
-  // for the review, after the last body start of each failed parent; rate_lookup started three times, one retry
-  // delay apart.
+async function checkJoinOrder(app: H.Horsies, starts: Map<string, Date[]>, applied: Map<string, Date>, run: invariants.AnyWorkflowRunRef): Promise<void> {
+  // A node began only after every parent that it waits for ended: after the parent step's end time, and after the
+  // effect of a completed parent; for the review, after the step ends of the failed parents too; rate_lookup started
+  // three times, one retry delay apart.
+  const endedSteps = new Map<string, Date>();
+
+  for (const step of await invariants.steps(app, run)) {
+    if (step.state === "ENDED" && step.node !== undefined) {
+      endedSteps.set(step.node, step.recordedAt);
+    }
+  }
+
   for (const [node, spec] of Object.entries(VALUE_SPEC)) {
     const [, parents] = spec;
     const firstStart = helpersH.must(starts.get(keyOf(DAG, node))?.[0], `no start of ${node}`);
@@ -322,6 +330,12 @@ function checkJoinOrder(starts: Map<string, Date[]>, applied: Map<string, Date>)
         firstStart.getTime() >= parentDone.getTime(),
         `${node} began before its parent ${parent} completed`,
       );
+      const parentStepEnd = helpersH.must(endedSteps.get(parent), `no end time of step ${parent}`);
+
+      assert.ok(
+        firstStart.getTime() >= parentStepEnd.getTime(),
+        `${node} began before its parent ${parent} step ended`,
+      );
     }
   }
 
@@ -329,12 +343,18 @@ function checkJoinOrder(starts: Map<string, Date[]>, applied: Map<string, Date>)
   const mergeDone = helpersH.must(applied.get(keyOf(DAG, "merge")), "no effect of merge");
 
   assert.ok(reviewStart.getTime() >= mergeDone.getTime(), "review began before merge completed");
+  const mergeStepEnd = helpersH.must(endedSteps.get("merge"), "no end time of step merge");
+
+  assert.ok(reviewStart.getTime() >= mergeStepEnd.getTime(), "review began before merge step ended");
 
   for (const failed of FAILED_NODES) {
+    const failedStepEnd = helpersH.must(endedSteps.get(failed), `no end time of step ${failed}`);
+
+    assert.ok(reviewStart.getTime() >= failedStepEnd.getTime(), `review began before ${failed} step ended`);
     const times = helpersH.must(starts.get(keyOf(DAG, failed)), `no start of ${failed}`);
     const last = helpersH.must(times[times.length - 1], `no start time of ${failed}`);
 
-    assert.ok(reviewStart.getTime() >= last.getTime(), `review began before ${failed} ended`);
+    assert.ok(reviewStart.getTime() >= last.getTime(), `review began before ${failed} started its last body`);
   }
 
   const rateStarts = helpersH.must(starts.get(keyOf(DAG, "rate_lookup")), "no starts of rate_lookup");
@@ -355,11 +375,6 @@ function checkJoinOrder(starts: Map<string, Date[]>, applied: Map<string, Date>)
   for (const chainNode of ["post_tax", "ledger_tax"] as const) {
     assert.ok(!starts.has(keyOf(DAG, chainNode)), `skipped node ${chainNode} started a body`);
   }
-
-  const badTaxTimes = helpersH.must(starts.get(keyOf(DAG, "bad_tax")), "no start of bad_tax");
-  const lastBadTax = helpersH.must(badTaxTimes[badTaxTimes.length - 1], "no start time of bad_tax");
-
-  assert.ok(reviewStart.getTime() >= lastBadTax.getTime(), "review began before bad_tax ended");
 }
 
 async function checkAttempts(
@@ -386,6 +401,15 @@ async function checkAttempts(
       assert.equal(attempts.length, RATE_ATTEMPTS, JSON.stringify(attempts));
       assert.ok(
         attempts.every((attempt) => attempt.kind === "ENDED" && attempt.end.kind === "ATTEMPT_FAILED"),
+        JSON.stringify(attempts),
+      );
+      assert.ok(
+        attempts.every(
+          (attempt) =>
+            attempt.kind === "ENDED"
+            && attempt.end.kind === "ATTEMPT_FAILED"
+            && attempt.end.error.code === RATE_BUSY,
+        ),
         JSON.stringify(attempts),
       );
     } else if (node === "bad_tax") {
@@ -481,6 +505,18 @@ describe("GRF-01 invoice graphs run every shape and every node reads back its sp
           const solo = await readNode(app, soloRun, "solo", prog.chainStep);
 
           assert.deepEqual(solo.outcome, { kind: "COMPLETED", value: 42 }, JSON.stringify(solo));
+          const soloFacts = solo.facts as H.StepFacts;
+
+          assert.ok(
+            soloFacts.state === "ENDED" && soloFacts.run.kind === "RUN",
+            JSON.stringify(soloFacts),
+          );
+
+          if (!(soloFacts.state === "ENDED" && soloFacts.run.kind === "RUN")) {
+            throw new Error(JSON.stringify(soloFacts));
+          }
+
+          const soloTaskRun = prog.chainStep.ref(soloFacts.run.run as H.TaskRunId);
           const chainRuns = new Map<string, invariants.AnyTaskRunRef>();
 
           for (const [node, definition] of [
@@ -537,10 +573,29 @@ describe("GRF-01 invoice graphs run every shape and every node reads back its sp
           const bodyStarts = await ledger.startTimes(url, "node");
           const effectTimes = await ledger.effectTimes(url, "node");
 
-          checkJoinOrder(bodyStarts, effectTimes);
+          await checkJoinOrder(app, bodyStarts, effectTimes, dag);
 
-          // history_matches_effects.
+          // history_matches_effects: attempts of every task run (the DAG nodes, solo and the two chain nodes) against
+          // the ledger, and a fresh app reads each workflow end.
           await checkAttempts(app, url, dagRuns);
+          const allRuns = new Map<string, invariants.AnyTaskRunRef>();
+
+          for (const [node, run] of dagRuns) {
+            allRuns.set(invariants.pairKey("node", keyOf(DAG, node)), run);
+          }
+
+          allRuns.set(invariants.pairKey("node", keyOf(SOLO, "solo")), soloTaskRun);
+
+          for (const [node, run] of chainRuns) {
+            allRuns.set(invariants.pairKey("node", keyOf(CHAIN, node)), run);
+          }
+
+          await helpers.checkAttemptsMatchLedger(app, url, allRuns);
+          await helpers.checkFreshAppReads(prog.definitions, url, [
+            [dag, end],
+            [soloRun, soloEnd],
+            [chainRun, chainEnd],
+          ]);
           await invariants.checkNoStuckRun(app);
         });
       });

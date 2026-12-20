@@ -15,6 +15,8 @@
     clippy::unused_result_ok
 )]
 
+use std::time::Duration;
+
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -36,6 +38,8 @@ use super::wake_up_tests::{
 };
 use super::UnhostedWakeUps;
 use crate::broker::core_rows::StatementLog;
+use crate::broker::ops::health::{read_health, HealthReadSettings};
+use crate::broker::ops::health_facts::FeedSequencerWatch;
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::broker::registries::{
     ExecutionMode, TaskOptionsSpec, WaitTarget, WorkflowDeclaration, WorkflowForm,
@@ -45,6 +49,7 @@ use crate::catalog::{RunEndKind, SeatEndCode, WorkflowRunState};
 use crate::core::history::reads::detail::DecodedValue;
 use crate::test_support::TestDatabase;
 use crate::worker::executor::slots::scripted::TestDir;
+use crate::worker::worker_state::ChildState;
 use crate::AppDefinitions;
 
 /// The stored options of the tasks of the tests: a timeout far past every
@@ -143,6 +148,41 @@ async fn has_ended(database: &TestDatabase, run: Uuid) -> bool {
 /// child retires, and the worker ran two children. Before, the slot kept the
 /// closed child until the neighbour ended and the pool had no open seat:
 /// the durable run waited for the neighbour.
+/// Waits until the worker health report lists a child in `state`, with the
+/// stuck occupants `stuck` at least, and gives its occupant and stuck counts.
+pub(super) async fn until_health_child(
+    pool: &crate::db::CorePool,
+    state: ChildState,
+    stuck: i16,
+) -> (i16, i16) {
+    let watch = FeedSequencerWatch::new();
+    let deadline = tokio::time::Instant::now() + END_WAIT;
+    loop {
+        let report = read_health(
+            pool,
+            StatementLog::Off,
+            HealthReadSettings {
+                sequencer_watch: &watch,
+                ranges_required: 0,
+            },
+        )
+        .await
+        .expect("the health read");
+        for worker in report.workers.reported() {
+            for child in &worker.snapshot.child_processes {
+                if child.state == state && child.stuck_occupants >= stuck {
+                    return (child.occupants, child.stuck_occupants);
+                }
+            }
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "no child in health with state {state:?} within the wait"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_child_closed_by_a_second_cancel_leaves_seats_for_the_wake_ups_of_other_runs() {
     let tasks = [
@@ -161,7 +201,10 @@ async fn a_child_closed_by_a_second_cancel_leaves_seats_for_the_wake_ups_of_othe
         shared_async: 1,
         shared_thread: 0,
     };
-    let worker = start_worker(&children, &tasks, definitions, |_| {}).await;
+    let worker = start_worker(&children, &tasks, definitions, |document| {
+        document["recovery"]["worker_state_snapshot_interval_micros"] = json!(1_000_000);
+    })
+    .await;
     let neighbour = send_begun(&worker, PAUSE_TASK, NEIGHBOUR_PAUSE_MICROS).await;
     let stopped = send_begun(&worker, PAUSE_TASK, STOPPED_PAUSE_MICROS).await;
     let task_class = registered_class(&worker.database).await;
@@ -181,6 +224,8 @@ async fn a_child_closed_by_a_second_cancel_leaves_seats_for_the_wake_ups_of_othe
     send_owed_notices(&worker.database).await;
     let stopped_end = ended_run(&worker.pool, stopped).await;
     assert_eq!(stopped_end.outcome, RunEndKind::Cancelled);
+    let (occupants, stuck) = until_health_child(&worker.pool, ChildState::Closing, 0).await;
+    assert_eq!((occupants, stuck), (1, 0), "the closed child shows CLOSING");
 
     let run = start_when_open(&worker.pool, DURABLE_FLOW, worker.class, b"{}").await;
     let detail = ended_workflow_run(&worker.pool, run).await;

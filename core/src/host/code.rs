@@ -19,7 +19,6 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use crate::broker::registries::SegmentStepLimit;
 use crate::check::CheckText;
 use crate::core::workflow::WorkflowVersionNumber;
 use crate::core::TaskRegistry;
@@ -135,12 +134,10 @@ pub enum CodeRegistrationRefused {
     },
 }
 
-/// The code of one durable function version: its body and the step limit of
-/// its segments, as its declaration gives it.
+/// The code of one durable function version: its body.
 #[derive(Clone)]
 pub struct DurableCode {
     pub body: Arc<dyn DurableBody>,
-    pub max_steps_per_segment: SegmentStepLimit,
 }
 
 /// The bodies of durable functions and the builders of graphs, by workflow
@@ -157,26 +154,19 @@ impl WorkflowCode {
         Self::default()
     }
 
-    /// Registers `body` as the durable function `key`, whose segments record
-    /// at most `max_steps_per_segment` steps (the limit of the version's
-    /// declaration; the engine reads it from here).
+    /// Registers `body` as the durable function `key`. The step limit of its
+    /// segments is the checked declaration of the version, which the engine
+    /// gives the body host with the wake-up.
     ///
     /// Errors: [`CodeRegistrationRefused::WorkflowCodeRegistered`] when the
     /// version has code already (a durable body or a graph builder).
     pub fn register_durable(
         &mut self,
         key: WorkflowCodeKey,
-        max_steps_per_segment: SegmentStepLimit,
         body: Arc<dyn DurableBody>,
     ) -> Result<(), CodeRegistrationRefused> {
         self.refuse_registered(&key)?;
-        self.durable.insert(
-            key,
-            DurableCode {
-                body,
-                max_steps_per_segment,
-            },
-        );
+        self.durable.insert(key, DurableCode { body });
         Ok(())
     }
 
@@ -225,8 +215,7 @@ impl WorkflowCode {
         self.durable.get(key).map(|code| Arc::clone(&code.body))
     }
 
-    /// The body and the segment step limit of the durable function `key`,
-    /// when it has code.
+    /// The body of the durable function `key`, when it has code.
     pub fn durable_code(&self, key: &WorkflowCodeKey) -> Option<DurableCode> {
         self.durable.get(key).cloned()
     }

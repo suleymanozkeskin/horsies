@@ -15,7 +15,7 @@ from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import open_app, wait_until, when_range_open
-from tests.e2e.scenarios.helpers_a import STEP_BOUND, check_attempts_match_ledger, live_worker_id
+from tests.e2e.scenarios.helpers_a import STEP_BOUND, check_attempts_match_ledger, check_fresh_app_reads, live_worker_id
 from tests.e2e.scenarios.programs.capture import (
     EVERY_ATTEMPT_START_BY,
     FIRST_ATTEMPT_START_BY,
@@ -56,6 +56,12 @@ async def check_attempts(
     facts = await inv.attempts(app, run)
     assert len(facts) == ATTEMPTS[case], f'{case}: {len(facts)} attempts: {facts}'
     assert all(isinstance(a, horsies.AttemptEnded) for a in facts), facts
+    # The body reads the fencing token twice in each attempt and raises if the two reads differ; no attempt may end
+    # with the UNHANDLED_EXCEPTION that such a mismatch would cause.
+    assert not any(
+        isinstance(a.end, horsies.AttemptEndedByHorsies) and a.end.code is horsies.BuiltInCode.UNHANDLED_EXCEPTION
+        for a in facts
+    ), f'{case}: an attempt ended with an unhandled exception: {facts}'
     for number, attempt in enumerate(facts[:busy_attempts], start=1):
         assert isinstance(attempt.end, horsies.AttemptFailed) and attempt.end.error.code == BUSY_CODE, (case, number, attempt)
     for number in range(2, len(facts) + 1):
@@ -147,7 +153,12 @@ async def test_tsk_01_capture_retries_back_off_and_stop_at_deadlines_with_output
         assert ends['outlives'] == horsies.Completed(Captured(ref='outlives', attempt=1)), ends['outlives']
         late_end = await app.wait(late.run, max_wait=STEP_BOUND)
         assert isinstance(late_end, horsies.NotCompleted), late_end
-        assert str(late_end.reason.code.value) == 'DEADLINE_PASSED_BEFORE_ATTEMPT', late_end
+        assert isinstance(late_end.reason, horsies.DeadlinePassed), late_end.reason
+        assert late_end.reason.code is horsies.DeadlineCause.DEADLINE_PASSED_BEFORE_ATTEMPT, late_end
+        late_state = await app.state(late.run)
+        assert isinstance(late_state, horsies.Found) and late_state.value.state == horsies.RunEnded(
+            end=horsies.RunEndKind.DEADLINE_PASSED
+        ), late_state
         assert await inv.attempts(app, late.run) == (), 'an attempt began after the deadline'
         assert await app.wait(slow.run, max_wait=STEP_BOUND) == horsies.Completed(Held(ref='slow'))
 
@@ -172,6 +183,26 @@ async def test_tsk_01_capture_retries_back_off_and_stop_at_deadlines_with_output
             ended = await app.state(runs[case])
             assert isinstance(ended, horsies.Found), ended
             assert ended.value.state == horsies.RunEnded(end=horsies.RunEndKind.FAILED), (case, ended.value.state)
+        outlives_state = await app.state(runs['outlives'])
+        assert isinstance(outlives_state, horsies.Found) and outlives_state.value.state == horsies.RunEnded(
+            end=horsies.RunEndKind.COMPLETED
+        ), outlives_state
+        slow_end = await app.wait(slow.run, max_wait=timedelta(0))
+        assert slow_end == horsies.Completed(Held(ref='slow')), slow_end
+        hold_attempts = await inv.attempts(app, held.run)
+        slow_attempts = await inv.attempts(app, slow.run)
+        for name, attempts in (('hold', hold_attempts), ('slow_hold', slow_attempts)):
+            assert len(attempts) == 1 and isinstance(attempts[0], horsies.AttemptEnded), (name, attempts)
+            assert isinstance(attempts[0].end, horsies.AttemptCompleted), (name, attempts[0])
+        await check_fresh_app_reads(
+            prog.definitions, scenario.url,
+            [
+                (runs['recovers'], ends['recovers']), (runs['exhausts'], ends['exhausts']),
+                (runs['not_listed'], ends['not_listed']), (runs['blocked'], ends['blocked']),
+                (runs['outlives'], ends['outlives']), (late.run, late_end),
+                (held.run, horsies.Completed(Held(ref='open'))), (slow.run, slow_end),
+            ],
+        )
 
         # effects_once, bodies_bounded, history_matches_effects, no_overlap.
         inv.check_effects_once(

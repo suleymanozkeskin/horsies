@@ -572,12 +572,12 @@ describe("check(definitions) static verification", () => {
     assert.ok(resLong.error.problems.some((p) => p.code === "NAME_INVALID"));
   });
 
-  it("reports NAME_INVALID for a definition name with a lone surrogate and does not ask the core", () => {
+  it("reports TEXT_NOT_UTF8 for a definition name with a lone surrogate and does not ask the core", () => {
     const badTask = makeBaseTask("bad\ud800task");
     const taskRes = check(Definitions({ tasks: [badTask.impl] }));
 
     assert.equal(taskRes.kind, "ERR");
-    assert.ok(taskRes.error.problems.some((p) => p.code === "NAME_INVALID" && p.subject.text === "task bad\ud800task" && p.detail.includes("lone surrogate")));
+    assert.ok(taskRes.error.problems.some((p) => p.code === "TEXT_NOT_UTF8" && p.subject.text === "task name" && p.detail.includes("lone surrogate")));
 
     const badQueue = Queue("bad\ud800queue", { priority: 1 });
 
@@ -596,7 +596,7 @@ describe("check(definitions) static verification", () => {
     const queueRes = check(Definitions({ tasks: [implement(badQueueTask, async () => ok(null))] }));
 
     assert.equal(queueRes.kind, "ERR");
-    assert.ok(queueRes.error.problems.some((p) => p.code === "NAME_INVALID" && p.subject.text === "queue bad\ud800queue"));
+    assert.ok(queueRes.error.problems.some((p) => p.code === "TEXT_NOT_UTF8" && p.subject.text === "queue name"));
 
     const badWorkflow = defineDurableFunction({
       name: "bad\ud800workflow",
@@ -612,7 +612,7 @@ describe("check(definitions) static verification", () => {
     const workflowRes = check(Definitions({ workflows: [implement(badWorkflow, async () => ok(null))] }));
 
     assert.equal(workflowRes.kind, "ERR");
-    assert.ok(workflowRes.error.problems.some((p) => p.code === "NAME_INVALID" && p.subject.text === "workflow bad\ud800workflow"));
+    assert.ok(workflowRes.error.problems.some((p) => p.code === "TEXT_NOT_UTF8" && p.subject.text === "workflow name"));
 
     const scheduleTarget = makeBaseTask("schedule_target");
 
@@ -628,14 +628,14 @@ describe("check(definitions) static verification", () => {
     const scheduleRes = check(Definitions({ tasks: [scheduleTarget.impl], schedules: [badSchedule] }));
 
     assert.equal(scheduleRes.kind, "ERR");
-    assert.ok(scheduleRes.error.problems.some((p) => p.code === "NAME_INVALID" && p.subject.text === "schedule bad\ud800schedule"));
+    assert.ok(scheduleRes.error.problems.some((p) => p.code === "TEXT_NOT_UTF8" && p.subject.text === "schedule name"));
 
     const created = Horsies.create(Definitions({ tasks: [badTask.impl] }), {
       database: { url: "postgresql://postgres@127.0.0.1:55433/postgres" },
     });
 
     assert.equal(created.kind, "ERR");
-    assert.ok(created.error.problems.some((p) => p.code === "NAME_INVALID" && p.subject.text === "task bad\ud800task"));
+    assert.ok(created.error.problems.some((p) => p.code === "TEXT_NOT_UTF8" && p.subject.text === "task name"));
   });
 
   it("reports DURATION_NOT_ABOVE_ZERO for a non-positive workflow deadline or run-limit placeReuseDelay", () => {
@@ -1011,7 +1011,7 @@ describe("check(definitions) static verification", () => {
     }
   });
 
-  it("reports a graph node id with a lone surrogate as a builder refusal naming the surrogate", () => {
+  it("reports a graph node id with a lone surrogate as TEXT_NOT_UTF8 naming the surrogate", () => {
     const { def: taskDef, impl: taskImpl } = makeBaseTask("graph_surrogate_step");
 
     const graph = defineGraph({
@@ -1047,11 +1047,11 @@ describe("check(definitions) static verification", () => {
       return;
     }
 
-    const raised = res.error.problems.filter((problem) => problem.code === "GRAPH_BUILDER_RAISED_ON_CHECK_INPUT");
-
-    assert.equal(raised.length, 1, JSON.stringify(res.error.problems));
-    assert.equal(raised[0]?.subject.text, "workflow surrogate_node_graph version 1 check input 0");
-    assert.match(raised[0]?.detail ?? "", /surrogates not allowed/u);
+    assert.deepEqual(
+      res.error.problems.map((problem) => [problem.code, problem.subject.text]),
+      [["TEXT_NOT_UTF8", "workflow surrogate_node_graph version 1 check input 0"]],
+    );
+    assert.match(res.error.problems[0]?.detail ?? "", /lone surrogate/u);
   });
 
   it("reports SCHEDULE_NAME_REPEATED when two schedules have the same name", () => {

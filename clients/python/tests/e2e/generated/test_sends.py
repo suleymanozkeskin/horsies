@@ -244,11 +244,6 @@ REFUSALS = (
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('case', REFUSALS, ids=['key_conflict', 'run_limit_full'])
-@pytest.mark.xfail(
-    strict=True,
-    reason='app.steps of a run that recorded a send refusal (a key conflict or a full limit) fails with VALUE_CODEC_REFUSED; '
-    'the corpus holds the case (send_refusal_makes_the_steps_read_fail)',
-)
 async def test_the_steps_of_a_run_with_a_recorded_send_refusal_can_be_read(case: Case) -> None:
     """The refusal is a recorded step (durable-reach-design.md: a recorded refusal is a failed step with its outcome row), so
     `app.steps` lists it."""

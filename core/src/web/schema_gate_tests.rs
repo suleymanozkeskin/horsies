@@ -295,11 +295,10 @@ fn a_stored_row_that_does_not_read_back_answers_500_with_the_code_of_its_site() 
 
 #[test]
 fn a_command_id_used_for_another_command_answers_409() {
-    let reused = DefectCause::ContractBroken {
-        what: ContractDefect::CommandIdReused,
-    };
-
-    let answer = answer_of_panic(defect_of(reused), DefectSite::Call);
+    let answer = super::refusal_answer::api_error_of_kind(
+        &crate::refusal::RefusalKind::CommandIdReused,
+        "the command id was used for another command",
+    );
 
     assert_eq!(answer.status(), StatusCode::CONFLICT);
     assert_eq!(answer.code(), ApiCode::CommandIdReused);

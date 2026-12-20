@@ -114,7 +114,7 @@ BEGIN
         $q$UPDATE horsies_workflow_runs_c3_@D SET state = 1, pause_reason = NULL
            WHERE id = $1 AND retention_class_id = 3 AND state = ANY ($2::smallint[])$q$);
     PERFORM bench_plan(p_phase, 'end E1 CAS', 'pkey',
-        $q$UPDATE horsies_workflow_runs_c3_@D SET state = 7, ended_at = horsies_now(), wake_up_state = 1, wake_up_began_at = NULL,
+        $q$UPDATE horsies_workflow_runs_c3_@D SET state = 7, ended_at = horsies_now(), wake_up_state = 1, wake_up_span_id = NULL, wake_up_began_at = NULL,
                wake_up_worker_id = NULL
            WHERE id = $1 AND retention_class_id = 3 AND wake_up_generation = $2 AND state IN (1, 4)$q$);
     PERFORM bench_plan(p_phase, 'lease pass read, the row comparison only (rejected form; recorded, not checked)', '',
@@ -536,14 +536,14 @@ SELECT uuidv7(), horsies_now() - interval '1 minute', CASE WHEN k <= 10 THEN hor
        CASE WHEN k <= 10 THEN k END, NULL, 3, CASE WHEN k <= 10 THEN 1 END, 50,
        CASE WHEN k <= 10 THEN 2 ELSE 1 END, 3, NULL, NULL
 FROM generate_series(1, 1010) k;
-INSERT INTO horsies_workflow_runs (id, root_workflow_run_id, parent_workflow_run_id, request_digest, key_digest, started_at, ended_at, ending_started_at, deadline, quarantine_event_seq, wake_up_generation, wake_up_began_at, workflow_version_id, shape_id, parent_step_seq, open_steps, failed_steps, next_ended_rank, segment, segment_first_seq, wake_up_worker_id, state, pause_reason, quarantine_reason, intended_end, form, depth, wake_up_state, wake_up_crash_count, wake_up_suspect_count, wake_up_placement, build_stage, ending_task_policy, retention_class_id, input, result_or_error, key_text, quarantine_detail, state_change_seq)
-SELECT u, u, NULL, u, NULL, horsies_now(), CASE WHEN k > 20 THEN horsies_now() END, NULL, NULL, CASE WHEN k <= 20 THEN k END, 1, NULL, 2, NULL, NULL, 0, 0, 1, 1, 0, NULL, CASE WHEN k <= 20 THEN 3 ELSE 7 END, NULL, CASE WHEN k <= 20 THEN 2 END, NULL, 2, 0, 1, 0, 0, 1, NULL, NULL, 3, '\x00', CASE WHEN k > 20 THEN '\x01'::bytea END, NULL, CASE WHEN k <= 20 THEN '\x00'::bytea END, 1
+INSERT INTO horsies_workflow_runs (id, root_workflow_run_id, parent_workflow_run_id, request_digest, key_digest, started_at, ended_at, ending_started_at, deadline, quarantine_event_seq, wake_up_generation, wake_up_began_at, workflow_version_id, shape_id, parent_step_seq, open_steps, failed_steps, next_ended_rank, segment, segment_first_seq, wake_up_worker_id, state, pause_reason, quarantine_reason, intended_end, form, depth, wake_up_state, wake_up_crash_count, wake_up_suspect_count, wake_up_placement, build_stage, ending_task_policy, retention_class_id, input, result_or_error, key_text, quarantine_detail, state_change_seq, run_trace_id, run_span_id)
+SELECT u, u, NULL, u, NULL, horsies_now(), CASE WHEN k > 20 THEN horsies_now() END, NULL, NULL, CASE WHEN k <= 20 THEN k END, 1, NULL, 2, NULL, NULL, 0, 0, 1, 1, 0, NULL, CASE WHEN k <= 20 THEN 3 ELSE 7 END, NULL, CASE WHEN k <= 20 THEN 2 END, NULL, 2, 0, 1, 0, 0, 1, NULL, NULL, 3, '\x00', CASE WHEN k > 20 THEN '\x01'::bytea END, NULL, CASE WHEN k <= 20 THEN '\x00'::bytea END, 1, horsies_mint_trace_id(), horsies_mint_span_id()
 FROM (SELECT uuidv7() AS u, k FROM generate_series(1, 2020) k) s;
 -- 200 stopped workflow runs (paused, with their pause event) of one version, in the forever class (4),
 -- so the close probe of today's leaf of class 3 meets the rows of 20,000 events in today's leaf of class 3;
 -- 20,000 applied caller commands
-INSERT INTO horsies_workflow_runs (id, root_workflow_run_id, parent_workflow_run_id, request_digest, key_digest, started_at, ended_at, ending_started_at, deadline, pause_event_seq, quarantine_event_seq, wake_up_generation, wake_up_began_at, workflow_version_id, shape_id, parent_step_seq, open_steps, failed_steps, next_ended_rank, segment, segment_first_seq, wake_up_worker_id, state, pause_reason, quarantine_reason, intended_end, form, depth, wake_up_state, wake_up_crash_count, wake_up_suspect_count, wake_up_placement, build_stage, origin, ending_task_policy, retention_class_id, input, result_or_error, key_text, quarantine_detail, state_change_seq)
-SELECT u, u, NULL, u, NULL, horsies_now(), NULL, NULL, NULL, k, NULL, NULL, NULL, 2, NULL, NULL, 0, 0, 1, 1, 0, NULL, 2, 1, NULL, NULL, 2, 0, 1, 0, 0, 1, NULL, 1, NULL, 4, '\x00', NULL, NULL, NULL, 1
+INSERT INTO horsies_workflow_runs (id, root_workflow_run_id, parent_workflow_run_id, request_digest, key_digest, started_at, ended_at, ending_started_at, deadline, pause_event_seq, quarantine_event_seq, wake_up_generation, wake_up_began_at, workflow_version_id, shape_id, parent_step_seq, open_steps, failed_steps, next_ended_rank, segment, segment_first_seq, wake_up_worker_id, state, pause_reason, quarantine_reason, intended_end, form, depth, wake_up_state, wake_up_crash_count, wake_up_suspect_count, wake_up_placement, build_stage, origin, ending_task_policy, retention_class_id, input, result_or_error, key_text, quarantine_detail, state_change_seq, run_trace_id, run_span_id)
+SELECT u, u, NULL, u, NULL, horsies_now(), NULL, NULL, NULL, k, NULL, NULL, NULL, 2, NULL, NULL, 0, 0, 1, 1, 0, NULL, 2, 1, NULL, NULL, 2, 0, 1, 0, 0, 1, NULL, 1, NULL, 4, '\x00', NULL, NULL, NULL, 1, horsies_mint_trace_id(), horsies_mint_span_id()
 FROM (SELECT uuidv7() AS u, k FROM generate_series(1, 200) k) s;
 INSERT INTO horsies_workflow_run_events (workflow_run_id, seq, at, step_seq, kind, code, retention_class_id, data, operator_reason)
 SELECT uuidv7(), nextval('horsies_workflow_run_event_seq'), horsies_now(), NULL, 1, 1, 3, NULL, NULL
@@ -579,8 +579,8 @@ SELECT w, 0, horsies_now(), horsies_now(), horsies_now(), CASE WHEN w <= 2200 TH
 FROM generate_series(201, 2202) w;
 -- (plans_v53_mix.sql, inserted by before the ANALYZE of the mix): 20,000 durable steps and 20,000 step
 -- task runs in today's leaf of class 3, 20,000 inbox items of 1,000 runs, 2,000 open waits, 5,000 current quarantines
-INSERT INTO horsies_workflow_run_steps (workflow_run_id, task_run_id, child_workflow_run_id, input_digest, due_at, started_at, ended_at, inline_attempt_claimed_at, inline_attempt_began_at, inline_attempt_claim_generation, step_seq, ended_rank, input_rank_bound, segment, remaining_members, remaining_dependencies, succeeded_dependencies, failed_dependencies, kind, state, retention_class_id, static_input, signal_name_ids, wait_member_step_seqs, target_workflow_run_id, hook_target_ids)
-SELECT r, uuidv7(), NULL, md5(k::text)::uuid, NULL, horsies_now(), horsies_now(), NULL, NULL, NULL, 1 + (k % 20), 1 + (k % 20), NULL, 1, NULL, NULL, NULL, NULL, 1, 4, 3, NULL, (CASE WHEN CASE WHEN (1) IN (13, 14) THEN false END IS TRUE THEN coalesce(NULL, '{}'::integer[]) || (SELECT n.signal_name_id FROM horsies_signal_names n JOIN horsies_workflow_versions v ON v.workflow_id = n.workflow_id JOIN horsies_workflow_runs r ON r.workflow_version_id = v.workflow_version_id WHERE r.id = r AND r.retention_class_id = 3 AND n.name = 'horsies.end_request') ELSE NULL END), NULL, NULL, NULL
+INSERT INTO horsies_workflow_run_steps (workflow_run_id, task_run_id, child_workflow_run_id, input_digest, due_at, started_at, ended_at, inline_attempt_claimed_at, inline_attempt_began_at, inline_attempt_claim_generation, step_seq, ended_rank, input_rank_bound, segment, remaining_members, remaining_dependencies, succeeded_dependencies, failed_dependencies, kind, state, retention_class_id, static_input, signal_name_ids, wait_member_step_seqs, target_workflow_run_id, hook_target_ids, span_id, wake_up_span_id)
+SELECT r, uuidv7(), NULL, md5(k::text)::uuid, NULL, horsies_now(), horsies_now(), NULL, NULL, NULL, 1 + (k % 20), 1 + (k % 20), NULL, 1, NULL, NULL, NULL, NULL, 1, 4, 3, NULL, (CASE WHEN CASE WHEN (1) IN (13, 14) THEN false END IS TRUE THEN coalesce(NULL, '{}'::integer[]) || (SELECT n.signal_name_id FROM horsies_signal_names n JOIN horsies_workflow_versions v ON v.workflow_id = n.workflow_id JOIN horsies_workflow_runs r ON r.workflow_version_id = v.workflow_version_id WHERE r.id = r AND r.retention_class_id = 3 AND n.name = 'horsies.end_request') ELSE NULL END), NULL, NULL, NULL, horsies_mint_span_id(), horsies_mint_span_id()
 FROM (SELECT k, (lpad(to_hex(floor(extract(epoch FROM horsies_now()) * 1000)::bigint), 12, '0')) AS h FROM generate_series(1, 20000) k) s,
      LATERAL (SELECT (substr(h, 1, 8) || '-' || substr(h, 9, 4) || '-7000-8000-' || lpad(to_hex(k / 20), 12, '0'))::uuid AS r) rr;
 INSERT INTO horsies_task_runs (id, workflow_run_id, request_digest, key_digest, rerun_of_task_run_id, rerun_root_task_run_id, trace_id, sent_at, due_at, deadline, deadline_scope, task_name_id, route_id, options_id, step_seq, schedule_name_id, priority, max_attempts, retention_class_id, origin, hook_index, invocation, input, trace_carrier, key_text)
@@ -607,8 +607,8 @@ SELECT u, 100000 + k, horsies_now(), horsies_now(), horsies_now(), k, 1, CASE WH
        CASE WHEN k % 10 = 0 THEN 2 ELSE 1 END, 1, 1, NULL, NULL, NULL, CASE WHEN k % 10 < 7 THEN 1 ELSE 2 + k % 2 END,
        CASE WHEN k % 50 = 0 THEN 7 ELSE 1 END
 FROM (SELECT uuidv7() AS u, k FROM generate_series(1, 5000) k) s;
-INSERT INTO horsies_workflow_runs (id, root_workflow_run_id, parent_workflow_run_id, request_digest, key_digest, started_at, due_at, ended_at, ended_xact_id, ending_started_at, deadline, workflow_version_id, open_steps, failed_steps, next_ended_rank, segment, segment_first_seq, state, form, depth, wake_up_state, wake_up_crash_count, wake_up_suspect_count, wake_up_placement, origin, retention_class_id, input, state_change_seq)
-SELECT u, u, NULL, u, NULL, horsies_now(), horsies_now(), horsies_now(), 200000 + k, NULL, NULL, 2, 0, 0, 1, 1, 0, 8, 2, 0, 1, 0, 0, 1, 1, 3, '\x00', 1
+INSERT INTO horsies_workflow_runs (id, root_workflow_run_id, parent_workflow_run_id, request_digest, key_digest, started_at, due_at, ended_at, ended_xact_id, ending_started_at, deadline, workflow_version_id, open_steps, failed_steps, next_ended_rank, segment, segment_first_seq, state, form, depth, wake_up_state, wake_up_crash_count, wake_up_suspect_count, wake_up_placement, origin, retention_class_id, input, state_change_seq, run_trace_id, run_span_id)
+SELECT u, u, NULL, u, NULL, horsies_now(), horsies_now(), horsies_now(), 200000 + k, NULL, NULL, 2, 0, 0, 1, 1, 0, 8, 2, 0, 1, 0, 0, 1, 1, 3, '\x00', 1, horsies_mint_trace_id(), horsies_mint_span_id()
 FROM (SELECT uuidv7() AS u, k FROM generate_series(1, 200) k) s;
 -- the 50 paused schedules are state rows in firing state 2 (written after the state rows below)
 INSERT INTO horsies_run_limit_keys (key_digest, idle_from, run_limit_id, places, holders, waiters)
@@ -663,10 +663,10 @@ INSERT INTO horsies_workflow_run_signal_replies (workflow_run_id, dedup_digest, 
     retention_class_id)
 SELECT uuidv7(), md5('reply|' || k)::uuid, k, horsies_now(), 5, 3 FROM generate_series(1, 5000) k;
 INSERT INTO horsies_queue_pauses (command_id, paused_at, queue_id) VALUES (uuidv7(), horsies_now(), 101), (uuidv7(), horsies_now(), 102);
-INSERT INTO horsies_schedule_state (schedule_name_id, next_fire_at, last_fire_at, resumed_at, paused_at, last_fire_subject_id, pause_command_id, fire_count, skipped_since_fire, firing_state, config_hash, updated_at)
+INSERT INTO horsies_schedule_state (schedule_name_id, next_fire_at, last_fire_at, resumed_at, paused_at, last_fire_subject_id, pause_command_id, fire_count, skipped_since_fire, firing_state, config_hash, updated_at, fire_deferred)
 SELECT k, horsies_now() + (k - 50) * interval '1 minute', NULL, NULL, CASE WHEN k > 1950 THEN horsies_now() END,
        NULL, CASE WHEN k > 1950 THEN uuidv7() END, 0, 0, CASE WHEN k > 1950 THEN 2 ELSE 1 END,
-       decode(repeat('00', 32), 'hex'), horsies_now()
+       decode(repeat('00', 32), 'hex'), horsies_now(), false
 FROM generate_series(1, 2000) k;
 INSERT INTO horsies_schedule_definitions (schedule_name_id, command_id, request_digest, created_at, deadline_after, task_name_id, workflow_id, catch_up, priority, retention_class_id, owner, target_kind, input, pattern, time_zone)
 SELECT 5000 + k, CASE WHEN k % 2 = 0 THEN uuidv7() END, md5('\x00')::uuid, horsies_now(), NULL, 1, NULL, 1, 50, 1, 2 - k % 2, 1, '\x00', '*/5 * * * *', 'UTC'

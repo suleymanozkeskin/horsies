@@ -87,12 +87,9 @@ impl RefusalOf for DrainError {
             DrainError::WorkerAlreadyDeclaredDead { dead_at, .. } => {
                 Failure::refused(RefusalKind::WorkerAlreadyDeclaredDead { dead_at }, &detail)
             }
-            DrainError::CommandIdReused { .. } => defect(
-                DefectCause::ContractBroken {
-                    what: ContractDefect::CommandIdReused,
-                },
-                CoreComponent::Conversion,
-            ),
+            DrainError::CommandIdReused { .. } => {
+                Failure::refused(RefusalKind::CommandIdReused, &detail)
+            }
             DrainError::RequestRecordLostToRetention { .. } => {
                 record_lost_to_retention(None, &detail)
             }

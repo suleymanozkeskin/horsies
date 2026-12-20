@@ -369,11 +369,11 @@ def test_the_bridge_sends_the_waits_of_a_fixed_policy_as_given_and_a_count_that_
 # --- a child command part that is not UTF-8 -----------------------------------------------------------------------
 
 
-def test_a_child_command_part_that_is_not_utf8_is_one_command_not_utf8_at_create_not_a_raise(
+def test_a_child_command_part_that_is_not_utf8_is_one_text_not_utf8_at_create_not_a_raise(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Python decodes a path of bytes that are not UTF-8 with `surrogateescape` (`os.fsdecode`): the bridge reads the
-    part as an OS string and the check of the worker settings refuses it (`COMMAND_NOT_UTF8`)."""
+    part as an OS string and the check of the worker settings refuses it (`TEXT_NOT_UTF8`)."""
     not_utf8 = b'/opt/app-\xff/run.py'.decode('utf-8', 'surrogateescape')
 
     def launch() -> BridgeDict:
@@ -384,7 +384,7 @@ def test_a_child_command_part_that_is_not_utf8_is_one_command_not_utf8_at_create
         horsies.Definitions(tasks=(ok_task,)), database=horsies.Database(url=URL), worker=_worker(horsies.Cluster())
     )
     assert [(code, subject) for code, subject, _ in _problems(created)] == [
-        (horsies.CheckProblemCode.COMMAND_NOT_UTF8, 'worker')
+        (horsies.CheckProblemCode.TEXT_NOT_UTF8, 'worker launch.command')
     ]
 
 
@@ -471,7 +471,7 @@ class Unreadable:
 def _run_limit_name() -> Unreadable:
     limit = horsies.RunLimit(f'rcd{SURROGATE}', initial_max_open=1, when_full=horsies.WhenFull.WAIT)
     task = _shared_task('rcd_limited', run_limit=limit)
-    return Unreadable(horsies.Definitions(tasks=(task,)), horsies.CheckProblemCode.NAME_INVALID, f'run limit rcd{SURROGATE}')
+    return Unreadable(horsies.Definitions(tasks=(task,)), horsies.CheckProblemCode.TEXT_NOT_UTF8, 'run limit name')
 
 
 @dataclass(frozen=True)
@@ -499,30 +499,30 @@ def _run_limit_key_field() -> Unreadable:
         _ = attempt
         return horsies.Ok(len(data.account))
 
-    return Unreadable(horsies.Definitions(tasks=(task,)), horsies.CheckProblemCode.NAME_INVALID, 'run limit rcd_keyed')
+    return Unreadable(horsies.Definitions(tasks=(task,)), horsies.CheckProblemCode.TEXT_NOT_UTF8, 'run limit rcd_keyed key field')
 
 
 def _signal_name() -> Unreadable:
     workflow = _durable('rcd_signal_text', signals=(_signal(f'rcd.{SURROGATE}', 2),))
-    return Unreadable(horsies.Definitions(workflows=(workflow,)), horsies.CheckProblemCode.NAME_INVALID, 'workflow rcd_signal_text')
+    return Unreadable(horsies.Definitions(workflows=(workflow,)), horsies.CheckProblemCode.TEXT_NOT_UTF8, 'workflow rcd_signal_text signal name')
 
 
 def _task_published_value() -> Unreadable:
     task = _shared_task('rcd_published_text', published=(horsies.PublishedValue(f'p{SURROGATE}', int),))
-    return Unreadable(horsies.Definitions(tasks=(task,)), horsies.CheckProblemCode.NAME_INVALID, 'task rcd_published_text')
+    return Unreadable(horsies.Definitions(tasks=(task,)), horsies.CheckProblemCode.TEXT_NOT_UTF8, 'task rcd_published_text published value name')
 
 
 def _workflow_published_value() -> Unreadable:
     workflow = _durable('rcd_wf_published_text', published=(horsies.PublishedValue(f'p{SURROGATE}', int),))
     return Unreadable(
-        horsies.Definitions(workflows=(workflow,)), horsies.CheckProblemCode.NAME_INVALID, 'workflow rcd_wf_published_text'
+        horsies.Definitions(workflows=(workflow,)), horsies.CheckProblemCode.TEXT_NOT_UTF8, 'workflow rcd_wf_published_text published value name'
     )
 
 
 def _wait_target() -> Unreadable:
     workflow = _durable('rcd_waits_text', waits_on=(_shared_task(f'rcd_target{SURROGATE}'),))
     return Unreadable(
-        horsies.Definitions(workflows=(workflow,)), horsies.CheckProblemCode.NAME_INVALID, 'workflow rcd_waits_text version 1'
+        horsies.Definitions(workflows=(workflow,)), horsies.CheckProblemCode.TEXT_NOT_UTF8, 'workflow rcd_waits_text version 1 wait target name'
     )
 
 
@@ -540,7 +540,7 @@ def _hook_target() -> Unreadable:
 
     workflow = _durable('rcd_hook_text', end_hooks=(horsies.EndHook.task(hook),))
     return Unreadable(
-        horsies.Definitions(workflows=(workflow,)), horsies.CheckProblemCode.NAME_INVALID, 'workflow rcd_hook_text version 1'
+        horsies.Definitions(workflows=(workflow,)), horsies.CheckProblemCode.TEXT_NOT_UTF8, 'workflow rcd_hook_text version 1 end hook target name'
     )
 
 
@@ -554,7 +554,7 @@ def _schedule_target() -> Unreadable:
         catch_up=1,
     )
     return Unreadable(
-        horsies.Definitions(tasks=(ok_task,), schedules=(schedule,)), horsies.CheckProblemCode.NAME_INVALID, 'schedule rcd_schedule_text'
+        horsies.Definitions(tasks=(ok_task,), schedules=(schedule,)), horsies.CheckProblemCode.TEXT_NOT_UTF8, 'schedule rcd_schedule_text schedule target name'
     )
 
 
@@ -577,8 +577,8 @@ async def _error_text_task(attempt: horsies.AsyncAttempt, value: Num) -> horsies
 def _declared_error_code() -> Unreadable:
     return Unreadable(
         horsies.Definitions(tasks=(_error_text_task,)),
-        horsies.CheckProblemCode.ERROR_CODE_TEXT_INVALID,
-        f'error code RCD_{SURROGATE}',
+        horsies.CheckProblemCode.TEXT_NOT_UTF8,
+        'task rcd_error_text error code text',
     )
 
 
@@ -586,7 +586,9 @@ def _retry_code_text() -> Unreadable:
     # SAFETY: `Retry.on` takes a code text from an untyped caller; the client sends it to the bridge as text.
     retry = horsies.Retry.fixed(max_attempts=2, delay=SECOND, on=(f'RCD_{SURROGATE}',))  # pyright: ignore[reportArgumentType]
     task = _shared_task('rcd_retry_text', retry=retry)
-    return Unreadable(horsies.Definitions(tasks=(task,)), horsies.CheckProblemCode.ERROR_CODE_TEXT_INVALID, f'error code RCD_{SURROGATE}')
+    return Unreadable(
+        horsies.Definitions(tasks=(task,)), horsies.CheckProblemCode.TEXT_NOT_UTF8, 'task rcd_retry_text error code text'
+    )
 
 
 UNREADABLE_TEXTS: Final[list[Any]] = [

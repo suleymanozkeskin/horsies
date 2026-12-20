@@ -77,14 +77,10 @@ from typing import Any, Final
 
 import pytest
 
-from horsies import is_ok
-from horsies.core.defaults import DEFAULT_POOL_RECYCLE_S, DEFAULT_TCP_USER_TIMEOUT_MS
-from horsies.core.models.broker import (
-    DEFAULT_KEEPALIVE_IDLE_SECONDS,
-    DEFAULT_KEEPALIVE_INTERVAL_SECONDS,
-    DEFAULT_KEEPALIVE_PROBES,
-)
+import horsies
+from horsies._catalog import defaults as product_defaults
 
+from faults.tier1.harness.compat_api import is_ok, send_task
 from faults.tier1.app import instance
 from faults.tier1.app.instance import fault_l7_blackhole
 from faults.tier1.harness.db import (
@@ -94,7 +90,7 @@ from faults.tier1.harness.db import (
     configure_server_tcp_keepalives,
     fetch_external_write_summary,
     fetch_pg_clock_epoch,
-    list_advisory_lock_backend_pids,
+    fetch_worker_beat_state,
     list_app_backend_pids,
     reset_server_tcp_keepalives,
     terminate_app_backends,
@@ -106,6 +102,11 @@ from faults.tier1.harness.invariants import ExitExpectation
 from faults.tier1.harness.public_api import wait_task_handle_detail, wait_worker_state_published
 from faults.tier1.harness.report import RowRecord, Verdict
 from faults.tier1.harness.silent_socket_probe import (
+    DEFAULT_KEEPALIVE_IDLE_SECONDS,
+    DEFAULT_KEEPALIVE_INTERVAL_SECONDS,
+    DEFAULT_KEEPALIVE_PROBES,
+    DEFAULT_POOL_RECYCLE_S,
+    DEFAULT_TCP_USER_TIMEOUT_MS,
     DEFAULT_TCP_USER_TIMEOUT_S,
     EXPECTED_IDLE_DETECT_S,
     IDLE_APP_NAME,
@@ -225,16 +226,34 @@ def _keepalive_settings_match(
     )
 
 
-def _client_tcp_connect_args_match_defaults(args: Mapping[str, Any] | None) -> bool:
-    """Verify client ``PostgresConfig.tcp_connect_args()`` matches product defaults. Pure."""
-    if not isinstance(args, Mapping):
+def _client_tcp_config_proven(ready: Mapping[str, Any] | None) -> bool:
+    """Verify the probe used the product default TCP socket configuration. Pure."""
+    if not isinstance(ready, Mapping):
         return False
+    recycle = ready.get('pool_recycle_seconds')
     return (
-        args.get('keepalives') == 1
-        and args.get('keepalives_idle') == DEFAULT_KEEPALIVE_IDLE_SECONDS
-        and args.get('keepalives_interval') == DEFAULT_KEEPALIVE_INTERVAL_SECONDS
-        and args.get('keepalives_count') == DEFAULT_KEEPALIVE_PROBES
-        and args.get('tcp_user_timeout') == DEFAULT_TCP_USER_TIMEOUT_MS
+        ready.get('tcp_user_timeout_ms') == DEFAULT_TCP_USER_TIMEOUT_MS
+        and isinstance(recycle, (int, float))
+        and float(recycle) == DEFAULT_POOL_RECYCLE_S
+    )
+
+
+def _client_default_socket_config_proven() -> bool:
+    """Verify the harness client configuration keeps the product socket defaults."""
+    database = instance.config.database
+    return (
+        getattr(database, '_tcp_user_timeout') == product_defaults.DATABASE_TCP_USER_TIMEOUT
+        and getattr(database, '_recycle_after') == product_defaults.DATABASE_RECYCLE_AFTER
+        and product_defaults.DATABASE_TCP_USER_TIMEOUT.total_seconds() == DEFAULT_TCP_USER_TIMEOUT_S
+        and product_defaults.DATABASE_RECYCLE_AFTER.total_seconds() == DEFAULT_POOL_RECYCLE_S
+    )
+
+
+def _list_direct_worker_backend_pids(db_url: str) -> set[int]:
+    """All direct worker main and session PostgreSQL backend PIDs."""
+    return list_app_backend_pids(db_url, application_name=DIRECT_WORKER_APP) | list_app_backend_pids(
+        db_url,
+        application_name=DIRECT_WORKER_SESSION_APP,
     )
 
 
@@ -251,7 +270,7 @@ def _make_failed_subcase_obs(
     network_disconnected_proven: bool = False,
     server_keepalive_config_proven: bool = False,
     client_tcp_config_proven: bool = False,
-    advisory_lock_held_before_cut: bool = False,
+    worker_row_live_before_cut: bool = False,
 ) -> L44SubcaseObservation:
     """Build a structured observation when a subcase fails setup or pre-fault readiness."""
     return L44SubcaseObservation(
@@ -260,7 +279,7 @@ def _make_failed_subcase_obs(
         network_disconnected_proven=network_disconnected_proven,
         server_keepalive_config_proven=server_keepalive_config_proven,
         client_tcp_config_proven=client_tcp_config_proven,
-        advisory_lock_held_before_cut=advisory_lock_held_before_cut,
+        worker_row_live_before_cut=worker_row_live_before_cut,
         liveness_path_reachable=liveness_path_reachable,
         worker_exited_during_fault=False,
         worker_exit_code=None,
@@ -279,9 +298,9 @@ def _make_failed_subcase_obs(
         recovered_status=None,
         attempts=(),
         fenced_commits=(),
-        server_lock_released_before_recovery=False,
-        server_lock_release_s=None,
-        server_lock_release_bound_s=SERVER_KEEPALIVE_LOCK_RELEASE_BOUND_S,
+        worker_backends_released_before_recovery=False,
+        worker_backend_release_s=None,
+        worker_backend_release_bound_s=SERVER_KEEPALIVE_LOCK_RELEASE_BOUND_S,
         time_to_recovery_s=None,
         doc_recovery_lower_bound_s=doc_recovery_lower_bound_s,
         doc_recovery_upper_bound_s=doc_recovery_upper_bound_s,
@@ -295,8 +314,8 @@ async def _start_direct_worker_ready(
     env: FaultEnv,
     *,
     prior_worker_expectation: ExitExpectation,
-) -> tuple[str, set[int]]:
-    """Start ``worker-direct`` cleanly against PostgreSQL and confirm liveness lock."""
+) -> tuple[str, str, set[int]]:
+    """Start ``worker-direct`` cleanly against PostgreSQL and confirm its live row."""
     env.stop_service_recorded(
         'reaper',
         running_expectation=ExitExpectation.CLEAN_STOP,
@@ -347,56 +366,39 @@ async def _start_direct_worker_ready(
         since_utc=since_utc,
         timeout_s=ready_timeout_s,
     )
-    advisory_pids = list_advisory_lock_backend_pids(
-        env.direct_db_url,
-        application_name=DIRECT_WORKER_SESSION_APP,
-    )
-    return worker_id, advisory_pids
+    worker_backend_pids = _list_direct_worker_backend_pids(env.direct_db_url)
+    return worker_id, worker_state.hostname, worker_backend_pids
 
 
 def _compute_l44_bounds(
     env: FaultEnv,
     *,
     server_keepalive_enabled: bool,
-    expect_keepalive_on_faster_recovery: bool,
 ) -> tuple[float, float, float, float, float]:
     """Compute named bounds for one L44 subcase (child kill, exit, doc window, wait)."""
-    regain_bound_s = env.timing.liveness_regain_bound_s
-    owner_gone_span_s = env.timing.owner_gone_span_s
+    _ = server_keepalive_enabled
+    self_stop_s = env.timing.self_stop_after_s
+    death_span_s = env.timing.death_span_s
+    tick_s = env.timing.recovery_tick_s
     liveness_path_reachable = env.timing.liveness_fail_closed_isolated
 
-    child_kill_upper_bound_s = (
-        min(regain_bound_s, env.timing.fail_closed_window_s) + CHILD_KILL_UPPER_MARGIN_S
-    )
-    worker_exit_upper_bound_s = (
-        regain_bound_s + WORKER_EXIT_MARGIN_DEFAULT_S
-        if liveness_path_reachable
-        else min(regain_bound_s, env.timing.fail_closed_window_s) + WORKER_EXIT_MARGIN_FAST_S
+    child_kill_upper_bound_s = self_stop_s + CHILD_KILL_UPPER_MARGIN_S
+    worker_exit_upper_bound_s = self_stop_s + (
+        WORKER_EXIT_MARGIN_DEFAULT_S if liveness_path_reachable else WORKER_EXIT_MARGIN_FAST_S
     )
 
-    # Exact documented stale-heartbeat window (heartbeats-recovery.md#recovery-time-after-a-worker-stops):
-    # [running_stale_s - runner_heartbeat_s, running_stale_s + check_interval_s].
-    off_doc_lower_s = max(
+    # Redesigned peer death window: declaration waits for an unchanged beat_count
+    # across death_span, and the death watch wakes every recovery tick:
+    # [death_span - beat_interval, death_span + 2 * tick].
+    doc_recovery_lower_bound_s = max(
         1.0,
-        env.timing.running_stale_s - env.timing.runner_heartbeat_s,
+        death_span_s - env.timing.runner_heartbeat_s,
     )
-    off_doc_upper_s = env.timing.running_stale_s + env.timing.check_interval_s
-    if server_keepalive_enabled and expect_keepalive_on_faster_recovery:
-        doc_recovery_lower_bound_s = owner_gone_span_s
-        doc_recovery_upper_bound_s = (
-            SERVER_KEEPALIVE_LOCK_RELEASE_BOUND_S
-            + owner_gone_span_s
-            + 2.0 * env.timing.check_interval_s
-        )
-    else:
-        doc_recovery_lower_bound_s = off_doc_lower_s
-        doc_recovery_upper_bound_s = off_doc_upper_s
+    doc_recovery_upper_bound_s = death_span_s + 2.0 * tick_s
 
     recovery_wait_s = max(
         RECOVERY_WAIT_MIN_S,
-        env.timing.running_stale_s
-        + owner_gone_span_s
-        + env.timing.check_interval_s
+        doc_recovery_upper_bound_s
         + env.timing.crashed_worker_recovery_grace_s
         + RECOVERY_WAIT_SETTLE_MARGIN_S,
     )
@@ -415,7 +417,6 @@ async def _run_l44_subcase(
     row_id: str,
     case_id: str,
     server_keepalive_enabled: bool,
-    expect_keepalive_on_faster_recovery: bool,
 ) -> tuple[dict[str, Any], L44SubcaseObservation, str | None, list[str]]:
     """Run one direct-worker disconnect subcase, converting operational errors into observations."""
     env.clear_fault_injected()
@@ -430,11 +431,9 @@ async def _run_l44_subcase(
     ) = _compute_l44_bounds(
         env,
         server_keepalive_enabled=server_keepalive_enabled,
-        expect_keepalive_on_faster_recovery=expect_keepalive_on_faster_recovery,
     )
 
-    client_tcp_args = instance.app.config.database.tcp_connect_args()
-    client_tcp_config_proven = _client_tcp_connect_args_match_defaults(client_tcp_args)
+    client_tcp_config_proven = _client_default_socket_config_proven()
 
     # Pre-fault setup: configure server keepalives, boot worker-direct, send task, wait running.
     task_id: str | None = None
@@ -456,14 +455,22 @@ async def _run_l44_subcase(
             enabled=server_keepalive_enabled,
         )
 
-        worker_id, advisory_pids_before = await _start_direct_worker_ready(
+        worker_id, worker_hostname, worker_backend_pids_before = await _start_direct_worker_ready(
             env,
             prior_worker_expectation=ExitExpectation.FAIL_CLOSED,
         )
-        advisory_lock_held_before = len(advisory_pids_before) >= 1
+        beat_row = fetch_worker_beat_state(env.direct_db_url, hostname=worker_hostname)
+        worker_row_live_before_cut = (
+            len(worker_backend_pids_before) >= 1
+            and beat_row['worker_id'] is not None
+            and beat_row['dead_at_epoch'] is None
+            and beat_row['stopped_at_epoch'] is None
+            and int(beat_row['beat_count']) >= 1
+        )
 
         attempt1_max_s = max(ATTEMPT1_MIN_S, env.timing.running_stale_s + ATTEMPT1_MARGIN_S)
-        sent = await fault_l7_blackhole.send_async(
+        sent = await send_task(
+            fault_l7_blackhole,
             run_id=run_id,
             attempt1_max_s=attempt1_max_s,
         )
@@ -505,7 +512,6 @@ async def _run_l44_subcase(
         metrics: dict[str, Any] = {
             'case_id': case_id,
             'server_keepalive_enabled': server_keepalive_enabled,
-            'client_tcp_connect_args': client_tcp_args,
             'client_tcp_config_proven': client_tcp_config_proven,
             'task_id': task_id,
             'setup_failed': True,
@@ -524,8 +530,8 @@ async def _run_l44_subcase(
     child_gone_mono_s: float | None = None
     child_gone_db_s: float | None = None
     child_gone_before_reconnect = False
-    server_lock_released_before_recovery = False
-    server_lock_release_s: float | None = None
+    worker_backends_released_before_recovery = False
+    worker_backend_release_s: float | None = None
     reaper_running_after_fault = False
     recovered = False
     detail: Any = None
@@ -601,22 +607,21 @@ async def _run_l44_subcase(
                 child_state_during_fault = sample
 
     async def _monitor_disconnect_state() -> None:
-        nonlocal server_lock_released_before_recovery
-        nonlocal server_lock_release_s
+        nonlocal worker_backends_released_before_recovery
+        nonlocal worker_backend_release_s
 
         while not stop_monitor.is_set():
-            if not server_lock_released_before_recovery:
+            if not worker_backends_released_before_recovery:
                 try:
-                    live_locks = await asyncio.to_thread(
-                        list_advisory_lock_backend_pids,
+                    live_pids = await asyncio.to_thread(
+                        _list_direct_worker_backend_pids,
                         env.direct_db_url,
-                        application_name=DIRECT_WORKER_SESSION_APP,
                     )
-                    if not (live_locks & advisory_pids_before):
-                        server_lock_released_before_recovery = True
-                        server_lock_release_s = round(time.monotonic() - t_fault_mono, 2)
+                    if not (live_pids & worker_backend_pids_before):
+                        worker_backends_released_before_recovery = True
+                        worker_backend_release_s = round(time.monotonic() - t_fault_mono, 2)
                 except Exception as exc:
-                    logger.warning('%s %s lock monitor sample failed: %s', row_id, case_id, exc)
+                    logger.warning('%s %s backend monitor sample failed: %s', row_id, case_id, exc)
 
             try:
                 await _sample_worker_and_child_once()
@@ -651,16 +656,15 @@ async def _run_l44_subcase(
             recovered = False
             recovery_error = f'wait_task_handle_detail timed out after {recovery_wait_s:.1f}s: {exc}'
 
-        # Final lock & worker snapshot strictly while worker-direct is still disconnected.
-        if not server_lock_released_before_recovery:
-            live_locks_at_rec = await asyncio.to_thread(
-                list_advisory_lock_backend_pids,
+        # Final backend snapshot strictly while worker-direct is still disconnected.
+        if not worker_backends_released_before_recovery:
+            live_pids_at_rec = await asyncio.to_thread(
+                _list_direct_worker_backend_pids,
                 env.direct_db_url,
-                application_name=DIRECT_WORKER_SESSION_APP,
             )
-            if not (live_locks_at_rec & advisory_pids_before):
-                server_lock_released_before_recovery = True
-                server_lock_release_s = round(time.monotonic() - t_fault_mono, 2)
+            if not (live_pids_at_rec & worker_backend_pids_before):
+                worker_backends_released_before_recovery = True
+                worker_backend_release_s = round(time.monotonic() - t_fault_mono, 2)
 
         await _sample_worker_and_child_once()
         reaper_running_after_fault = env.docker.inspect('reaper').running
@@ -745,7 +749,7 @@ async def _run_l44_subcase(
             network_disconnected_proven=network_disconnected_proven,
             server_keepalive_config_proven=ka_config_proven,
             client_tcp_config_proven=client_tcp_config_proven,
-            advisory_lock_held_before_cut=advisory_lock_held_before,
+            worker_row_live_before_cut=worker_row_live_before_cut,
         )
         metrics = {
             'case_id': case_id,
@@ -819,11 +823,11 @@ async def _run_l44_subcase(
             'user_timeout_ms': effective_ka.user_timeout_ms,
         },
         'server_keepalive_config_proven': ka_config_proven,
-        'client_tcp_connect_args': client_tcp_args,
         'client_tcp_config_proven': client_tcp_config_proven,
         'worker_id': worker_id,
-        'advisory_lock_pids_before': sorted(advisory_pids_before),
-        'advisory_lock_held_before_cut': advisory_lock_held_before,
+        'worker_hostname': worker_hostname,
+        'worker_backend_pids_before': sorted(worker_backend_pids_before),
+        'worker_row_live_before_cut': worker_row_live_before_cut,
         'network_disconnected_proven': network_disconnected_proven,
         'task_id': task_id,
         'child_pid': child_pid,
@@ -842,9 +846,9 @@ async def _run_l44_subcase(
         'time_to_worker_exit_s': time_to_worker_exit_s,
         'worker_exit_upper_bound_s': worker_exit_upper_bound_s,
         'worker_exit_code': exit_code_final,
-        'server_lock_released_before_recovery': server_lock_released_before_recovery,
-        'server_lock_release_s': server_lock_release_s,
-        'server_lock_release_bound_s': SERVER_KEEPALIVE_LOCK_RELEASE_BOUND_S,
+        'worker_backends_released_before_recovery': worker_backends_released_before_recovery,
+        'worker_backend_release_s': worker_backend_release_s,
+        'worker_backend_release_bound_s': SERVER_KEEPALIVE_LOCK_RELEASE_BOUND_S,
         'reaper_running_after_fault': reaper_running_after_fault,
         'recovered': recovered,
         'recovery_error': recovery_error,
@@ -867,7 +871,7 @@ async def _run_l44_subcase(
         network_disconnected_proven=network_disconnected_proven,
         server_keepalive_config_proven=ka_config_proven,
         client_tcp_config_proven=client_tcp_config_proven,
-        advisory_lock_held_before_cut=advisory_lock_held_before,
+        worker_row_live_before_cut=worker_row_live_before_cut,
         liveness_path_reachable=liveness_path_reachable,
         worker_exited_during_fault=worker_exited_during_fault,
         worker_exit_code=exit_code_final,
@@ -886,9 +890,9 @@ async def _run_l44_subcase(
         recovered_status=recovered_status,
         attempts=attempt_nums,
         fenced_commits=fenced_commits,
-        server_lock_released_before_recovery=server_lock_released_before_recovery,
-        server_lock_release_s=server_lock_release_s,
-        server_lock_release_bound_s=SERVER_KEEPALIVE_LOCK_RELEASE_BOUND_S,
+        worker_backends_released_before_recovery=worker_backends_released_before_recovery,
+        worker_backend_release_s=worker_backend_release_s,
+        worker_backend_release_bound_s=SERVER_KEEPALIVE_LOCK_RELEASE_BOUND_S,
         time_to_recovery_s=time_to_recovery_s,
         doc_recovery_lower_bound_s=doc_recovery_lower_bound_s,
         doc_recovery_upper_bound_s=doc_recovery_upper_bound_s,
@@ -903,7 +907,6 @@ async def _run_l44_worker_pair(
     fault_env: FaultEnv,
     *,
     row_id: str,
-    expect_keepalive_on_faster_recovery: bool,
 ) -> tuple[list[dict[str, Any]], list[L44SubcaseObservation], list[str], list[str]]:
     """Run server_keepalive_off and server_keepalive_on so an OFF failure never drops ON."""
     cases: list[dict[str, Any]] = []
@@ -921,7 +924,6 @@ async def _run_l44_worker_pair(
                 row_id=row_id,
                 case_id=case_id,
                 server_keepalive_enabled=ka_enabled,
-                expect_keepalive_on_faster_recovery=expect_keepalive_on_faster_recovery,
             )
             cases.append(m)
             sub_obs.append(o)
@@ -947,16 +949,16 @@ def _format_l44_case_summary(profile_name: str, cases: list[dict[str, Any]], cle
         if c.get('fault_phase_harness_error'):
             parts.append(f"{c['case_id']}: harness_error={c['fault_phase_harness_error']}")
             continue
-        lock_s = (
-            f"@{c['server_lock_release_s']}s"
-            if c.get('server_lock_release_s') is not None
+        release_s = (
+            f"@{c['worker_backend_release_s']}s"
+            if c.get('worker_backend_release_s') is not None
             else ''
         )
         parts.append(
             f"{c['case_id']}: exit={c.get('worker_exit_code')}@{c.get('time_to_worker_exit_s')}s, "
             f"child={c.get('child_state_during_fault')}@+{c.get('child_stopped_after_fault_s')}s, "
             f"stop_to_a2={c.get('stop_to_attempt2_start_s')}s, "
-            f"lock_released={c.get('server_lock_released_before_recovery')}{lock_s}, "
+            f"backends_released={c.get('worker_backends_released_before_recovery')}{release_s}, "
             f"recovery={c.get('time_to_recovery_s')}s, "
             f"status={c.get('status')}",
         )
@@ -969,7 +971,7 @@ def _format_l44_case_summary(profile_name: str, cases: list[dict[str, Any]], cle
 @pytest.mark.asyncio(loop_scope='session')
 async def test_l44_net_cut(fault_env: FaultEnv) -> None:
     started = time.monotonic()
-    expect_keepalive_on_faster_recovery = (
+    require_keepalive_contrast = (
         fault_env.timing.running_stale_s
         > fault_env.timing.owner_gone_span_s + SERVER_KEEPALIVE_LOCK_RELEASE_BOUND_S
     )
@@ -984,9 +986,9 @@ async def test_l44_net_cut(fault_env: FaultEnv) -> None:
     )
     precondition = (
         f'Linux host and worker-direct container connected directly to postgres:5432; '
-        f'fail_stale_running=True; profile={fault_env.timing.name} '
-        f'(running_stale={fault_env.timing.running_stale_s:g}s, '
-        f'regain_bound={fault_env.timing.liveness_regain_bound_s:g}s)'
+        f'profile={fault_env.timing.name} '
+        f'(self_stop_after={fault_env.timing.self_stop_after_s:g}s, '
+        f'death_span={fault_env.timing.death_span_s:g}s)'
     )
 
     if not fault_env.docker.has_service(DIRECT_WORKER_SERVICE):
@@ -1005,12 +1007,11 @@ async def test_l44_net_cut(fault_env: FaultEnv) -> None:
     cases, sub_obs, expected_task_ids, cleanup_errors = await _run_l44_worker_pair(
         fault_env,
         row_id='L44-net-cut',
-        expect_keepalive_on_faster_recovery=expect_keepalive_on_faster_recovery,
     )
     decision = decide_l44_net_cut_verdict(
         L44Observation(
             subcases=tuple(sub_obs),
-            expect_keepalive_on_faster_recovery=expect_keepalive_on_faster_recovery,
+            require_keepalive_contrast=require_keepalive_contrast,
         ),
     )
 
@@ -1029,7 +1030,7 @@ async def test_l44_net_cut(fault_env: FaultEnv) -> None:
         doc_limit_ref=decision.doc_limit_ref,
         metrics={
             'profile': fault_env.timing.name,
-            'expect_keepalive_on_faster_recovery': expect_keepalive_on_faster_recovery,
+            'require_keepalive_contrast': require_keepalive_contrast,
             'stop_before_start_min_margin_s': STOP_BEFORE_START_MIN_MARGIN_S,
             'cases': cases,
             'cleanup_errors': cleanup_errors,
@@ -1048,7 +1049,7 @@ async def test_l44_net_cut(fault_env: FaultEnv) -> None:
 @pytest.mark.asyncio(loop_scope='session')
 async def test_l44_silent_peer(fault_env: FaultEnv) -> None:
     started = time.monotonic()
-    expect_keepalive_on_faster_recovery = (
+    require_keepalive_contrast = (
         fault_env.timing.running_stale_s
         > fault_env.timing.owner_gone_span_s + SERVER_KEEPALIVE_LOCK_RELEASE_BOUND_S
     )
@@ -1057,18 +1058,17 @@ async def test_l44_silent_peer(fault_env: FaultEnv) -> None:
         '(server keepalive off vs on; client defaults kept)'
     )
     invariant = (
-        'Without server keepalive, advisory lock stays held past recovery and reaper '
-        'recovers within [running_stale - runner_heartbeat, running_stale + check_interval]; '
-        'with server keepalive on, PostgreSQL releases the lock within derived bound and '
-        'triggers earlier recovery on default-bounds'
+        'Without server keepalive, the disconnected worker PostgreSQL backends stay '
+        'connected past recovery; with server keepalive on, PostgreSQL releases them '
+        'within the derived bound; peer recovery is within the death-span window on both'
     )
     precondition = (
         f'Linux host and worker-direct container connected directly to postgres:5432; '
         f'profile={fault_env.timing.name} '
-        f'(running_stale={fault_env.timing.running_stale_s:g}s, '
-        f'owner_gone_span={fault_env.timing.owner_gone_span_s:g}s, '
-        f'on_faster_exercised={expect_keepalive_on_faster_recovery}); '
-        'website/src/content/docs/workers/heartbeats-recovery.md#recovery-time-after-a-worker-stops'
+        f'(self_stop_after={fault_env.timing.self_stop_after_s:g}s, '
+        f'death_span={fault_env.timing.death_span_s:g}s, '
+        f'contrast_exercised={require_keepalive_contrast}); '
+        'website/src/content/docs/workers/heartbeats-recovery.md'
     )
 
     if not fault_env.docker.has_service(DIRECT_WORKER_SERVICE):
@@ -1087,19 +1087,18 @@ async def test_l44_silent_peer(fault_env: FaultEnv) -> None:
     cases, sub_obs, expected_task_ids, cleanup_errors = await _run_l44_worker_pair(
         fault_env,
         row_id='L44-silent-peer',
-        expect_keepalive_on_faster_recovery=expect_keepalive_on_faster_recovery,
     )
     decision = decide_l44_silent_peer_verdict(
         L44Observation(
             subcases=tuple(sub_obs),
-            expect_keepalive_on_faster_recovery=expect_keepalive_on_faster_recovery,
+            require_keepalive_contrast=require_keepalive_contrast,
         ),
     )
 
     clause_note = (
         ''
-        if expect_keepalive_on_faster_recovery
-        else '; on_faster_than_off=NOT_EXERCISED(profile=fast)'
+        if require_keepalive_contrast
+        else '; keepalive_contrast=NOT_EXERCISED(profile=fast)'
     )
     record = RowRecord(
         row='L44-silent-peer',
@@ -1117,9 +1116,10 @@ async def test_l44_silent_peer(fault_env: FaultEnv) -> None:
         metrics={
             'profile': fault_env.timing.name,
             'verdict_reason': decision.reason,
-            'expect_keepalive_on_faster_recovery': expect_keepalive_on_faster_recovery,
-            'owner_gone_span_s': fault_env.timing.owner_gone_span_s,
-            'server_lock_release_bound_s': SERVER_KEEPALIVE_LOCK_RELEASE_BOUND_S,
+            'require_keepalive_contrast': require_keepalive_contrast,
+            'self_stop_after_s': fault_env.timing.self_stop_after_s,
+            'death_span_s': fault_env.timing.death_span_s,
+            'worker_backend_release_bound_s': SERVER_KEEPALIVE_LOCK_RELEASE_BOUND_S,
             'cases': cases,
             'cleanup_errors': cleanup_errors,
         },
@@ -1383,12 +1383,7 @@ async def test_l44_silent_socket_detection(fault_env: FaultEnv) -> None:
             setup_failed=True,
         )
     else:
-        idle_tcp_args = ready.get('idle_tcp_connect_args')
-        write_tcp_args = ready.get('write_tcp_connect_args')
-        client_tcp_config_proven = (
-            _client_tcp_connect_args_match_defaults(idle_tcp_args)
-            and _client_tcp_connect_args_match_defaults(write_tcp_args)
-        )
+        client_tcp_config_proven = _client_tcp_config_proven(ready)
         established_before = int(ready.get('established_sockets_before_cut', 0))
         write_detect_s = (
             float(result['write_detect_s']) if result.get('write_detect_s') is not None else None

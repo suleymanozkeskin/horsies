@@ -261,6 +261,7 @@ impl ContextCell {
             | DurableBodyError::WorkflowFailed { .. }
             | DurableBodyError::InvalidCall(_)
             | DurableBodyError::LostClaim
+            | DurableBodyError::RunNotActive { .. }
             | DurableBodyError::RunAbsent
             | DurableBodyError::CallDeferred { .. }
             | DurableBodyError::VersionMoveRefused(_)

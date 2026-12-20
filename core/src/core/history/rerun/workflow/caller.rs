@@ -33,14 +33,14 @@ use uuid::Uuid;
 
 use super::{
     eligible_source, prepare_rerun_start, read_rerun_source, rerun_root_of, source_plain_input,
-    validate_rerun, RerunKey, WorkflowRerunError, WorkflowRerunRequest,
+    validate_rerun, RerunKey, WorkflowRerunError, WorkflowRerunRefusal, WorkflowRerunRequest,
 };
 use crate::broker::core_rows::{checkout_batch, query_on, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::outbox::{
     encode_workflow_rerun_payload, hold_starts_in_caller, write_outbox_row_in_caller,
-    CallerCommandKind, DeferredCallRecord, DeferredCallStorage, DeferredVerb, HeldWrite,
-    HeldWriteError, Keying, RunDefinition, WorkflowRerunCommand,
+    CallerCommandKind, DeferredCallRecord, DeferredCallStorage, DeferredVerb, HeldCallOrigin,
+    HeldWrite, HeldWriteError, Keying, RunDefinition, WorkflowRerunCommand,
 };
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::history::rerun::caller::OwedAtCommit;
@@ -144,6 +144,52 @@ pub(crate) async fn prepare_workflow_rerun_in_caller(
     Ok((command, definition))
 }
 
+/// Reads the source and prepares the rerun command of a workflow rerun from
+/// the outbox at the relay: the source run is read on the horsies database
+/// when the relay applies the row. Reads only; writes nothing.
+pub(crate) async fn prepare_workflow_rerun_for_relay(
+    horsies_pool: &CorePool,
+    log: StatementLog,
+    codec: Option<&dyn ValueCodec>,
+    close_id: Uuid,
+    source_run_id: Uuid,
+    operator_reason: &str,
+    key: RerunKey,
+    trace: Option<crate::workflow_engine::start::WorkflowStartTrace>,
+) -> Result<(WorkflowRerunCommand, RunDefinition), WorkflowRerunError> {
+    use crate::broker::workflow_reads::{locate_workflow_run, WorkflowReadOutcome};
+    let located = locate_workflow_run(horsies_pool, log, source_run_id)
+        .await
+        .map_err(|error| WorkflowRerunError::Broker(error.into_broker()))?;
+    let location = match located {
+        WorkflowReadOutcome::Found(location) => location,
+        WorkflowReadOutcome::Absent(reason) => {
+            return Err(WorkflowRerunError::Refused(
+                WorkflowRerunRefusal::SourceAbsent(reason),
+            ))
+        }
+    };
+    let request = WorkflowRerunRequest {
+        command_id: close_id,
+        source: location,
+        operator_reason: operator_reason.to_owned(),
+        key,
+        trace,
+    };
+    validate_rerun(&request)?;
+    let source = read_rerun_source(horsies_pool, log, request.source).await?;
+    let source = eligible_source(source).map_err(WorkflowRerunError::Refused)?;
+    let plain_input = source_plain_input(horsies_pool, log, codec, &source).await?;
+    let start = prepare_rerun_start(&request, &source, &plain_input, codec)?;
+    let definition = source.definition();
+    let command = WorkflowRerunCommand {
+        source: source.location,
+        rerun_root_workflow_run_id: rerun_root_of(&source),
+        start,
+    };
+    Ok((command, definition))
+}
+
 /// Writes the rerun `command` in the caller's open transaction `run`: inline
 /// when unkeyed on the horsies database, held (kind 8) when keyed there, an
 /// outbox row on a separate app database. `app_database` names the call for
@@ -160,16 +206,18 @@ pub(crate) async fn write_workflow_rerun_in_caller<T: CallerTransaction>(
     key: &RerunKey,
     command: &WorkflowRerunCommand,
     definition: &RunDefinition,
+    origin: HeldCallOrigin,
 ) -> Result<CallerCommit<CallerWorkflowRerunOutcome>, CallerRerunWriteError> {
     match (database, key) {
         (CallerDatabase::Horsies, RerunKey::Unkeyed) => {
-            Ok(write_inline_rerun(run, app_database, command, definition).await?)
+            Ok(write_inline_rerun(run, app_database, command, definition, origin).await?)
         }
         (CallerDatabase::Horsies, RerunKey::Keyed(_)) => {
-            Ok(hold_rerun(run, app_database, command, definition).await?)
+            Ok(hold_rerun(run, app_database, command, definition, origin).await?)
         }
         (CallerDatabase::App(outbox), RerunKey::Unkeyed | RerunKey::Keyed(_)) => {
-            let payload = encode_workflow_rerun_payload(command).map_err(HeldWriteError::from)?;
+            let payload =
+                encode_workflow_rerun_payload(command, origin).map_err(HeldWriteError::from)?;
             let held = held_write_of(command, definition, &payload);
             let call =
                 write_outbox_row_in_caller(run, outbox, &held, command.run_entries()).await?;
@@ -208,8 +256,9 @@ async fn hold_rerun<T: CallerTransaction>(
     app_database: AppDatabaseName,
     command: &WorkflowRerunCommand,
     definition: &RunDefinition,
+    origin: HeldCallOrigin,
 ) -> Result<CallerCommit<CallerWorkflowRerunOutcome>, HeldWriteError> {
-    let payload = encode_workflow_rerun_payload(command)?;
+    let payload = encode_workflow_rerun_payload(command, origin)?;
     let held = held_write_of(command, definition, &payload);
     let items = std::slice::from_ref(&command.start);
     let caller_transaction = hold_starts_in_caller(run, &held, items).await?;
@@ -220,6 +269,7 @@ async fn hold_rerun<T: CallerTransaction>(
                 storage: DeferredCallStorage::SameDbHeld,
                 verb: verb_of(command),
                 command_id: held.command_id,
+                caller_transaction: Some(caller_transaction),
                 run_entries: command.run_entries(),
                 definition: definition.clone(),
             },
@@ -236,11 +286,12 @@ async fn write_inline_rerun<T: CallerTransaction>(
     app_database: AppDatabaseName,
     command: &WorkflowRerunCommand,
     definition: &RunDefinition,
+    origin: HeldCallOrigin,
 ) -> Result<CallerCommit<CallerWorkflowRerunOutcome>, InlineStartError> {
-    let lineage = StartLineage::RerunOf {
-        rerun_of_workflow_run_id: command.source.workflow_run_id,
-        rerun_root_workflow_run_id: command.rerun_root_workflow_run_id,
-    };
+    let lineage = origin.rerun_start_lineage(
+        command.source.workflow_run_id,
+        command.rerun_root_workflow_run_id,
+    );
     let (applied, owed) = apply_start_inline_in_caller(run, &command.start, lineage)
         .await?
         .into_parts();
@@ -262,6 +313,7 @@ async fn write_inline_rerun<T: CallerTransaction>(
                 storage: DeferredCallStorage::SameDbInline,
                 verb: verb_of(command),
                 command_id: new_run,
+                caller_transaction: None,
                 run_entries: command.run_entries(),
                 definition: definition.clone(),
             },

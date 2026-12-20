@@ -24,7 +24,8 @@ pub enum RerunFieldDisposition {
     CallerExplicit,
     /// Resolved against the current registries (`horsies_task_names`,
     /// `horsies_claim_routes`, `horsies_run_limits`) inside the rerun enqueue
-    /// transaction.
+    /// transaction. The first-answer columns (`answer_*`) are written from the
+    /// answer that the enqueue computes and never change after the call.
     ResolvedAtEnqueue,
     /// Fresh runtime state initialized on `horsies_attempt_queue` (`attempt = 1`,
     /// `claims = 0`, `suspect_count = 0`, no prior worker/lease/end facts).
@@ -65,6 +66,22 @@ pub const RERUN_FIELD_PROVENANCE: &[RerunFieldProvenance] = &[
     },
     RerunFieldProvenance {
         field: "limit_key_digest",
+        disposition: RerunFieldDisposition::ResolvedAtEnqueue,
+    },
+    RerunFieldProvenance {
+        field: "answer_due_at",
+        disposition: RerunFieldDisposition::ResolvedAtEnqueue,
+    },
+    RerunFieldProvenance {
+        field: "answer_limit_kind",
+        disposition: RerunFieldDisposition::ResolvedAtEnqueue,
+    },
+    RerunFieldProvenance {
+        field: "answer_limit_wait_seq",
+        disposition: RerunFieldDisposition::ResolvedAtEnqueue,
+    },
+    RerunFieldProvenance {
+        field: "answer_limit_arrives_at",
         disposition: RerunFieldDisposition::ResolvedAtEnqueue,
     },
     RerunFieldProvenance {

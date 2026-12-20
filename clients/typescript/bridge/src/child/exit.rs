@@ -42,6 +42,8 @@ use std::time::Duration;
 use horsies_core::host::{ChildHostExit, CHILD_START_HOOK_BOUND};
 use horsies_core::process_exit::{ExitDrain, ProcessExit, EXIT_DRAIN_BOUND};
 
+use crate::call::callback::abandoned_callbacks;
+
 /// Supervisor wait bounds (matching `horsies-core`'s supervisor constants) used
 /// to verify at compile time that the child exit backstop fits inside them.
 const CHILD_STOP_TIMEOUT: Duration = Duration::from_secs(10);
@@ -169,6 +171,9 @@ pub fn spawn_host_thread(
             let _kept_socket = socket;
             let exit = serve();
             resolve(exit);
+            if abandoned_callbacks() > 0 {
+                child_process_exit().end(exit.exit_code())
+            }
             std::thread::sleep(flush_bound.backstop());
             child_process_exit().end(exit.exit_code())
         })

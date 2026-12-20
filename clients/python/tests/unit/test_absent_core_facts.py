@@ -40,6 +40,7 @@ from horsies._runs import (
     AttemptFailed,
     CommandAppliedEvent,
     EncodedError,
+    ErrorDataErased,
     EncodedValue,
     RanOnTestRuntime,
     TaskRunId,
@@ -150,8 +151,10 @@ def test_a_driver_result_without_an_integer_row_count_is_a_defect() -> None:
         _generic_rowcount(SimpleNamespace(rowcount='3'))
 
 
-def test_a_driver_that_cannot_tell_its_row_count_gives_zero_rows() -> None:
-    assert _generic_rowcount(SimpleNamespace(rowcount=-1)) == 0
+def test_a_driver_that_cannot_tell_its_row_count_is_a_defect_and_a_non_negative_count_is_returned() -> None:
+    with pytest.raises(HorsiesDefect) as raised:
+        _generic_rowcount(SimpleNamespace(rowcount=-1))
+    assert 'rowcount -1' in raised.value.cause
     assert _generic_rowcount(SimpleNamespace(rowcount=4)) == 4
 
 
@@ -183,6 +186,23 @@ def test_an_attempt_failed_with_a_declared_error_and_no_data_has_no_data() -> No
     end = _decode_attempt_end(item, _ENDED_AT)
     assert isinstance(end, AttemptFailed)
     assert end.error.data is None
+
+
+def test_an_attempt_failed_with_a_declared_error_and_erased_data_keeps_the_erased_state() -> None:
+    cause = wo.ReadAttemptsAnsAttemptsItemCauseDeclaredError(
+        error=wo.ReadAttemptsAnsAttemptsItemCauseDeclaredErrorError(code=_USER_ERROR_CODE)
+    )
+    erased = wo.ReadAttemptsAnsAttemptsItemErrorDataErased(
+        erased=wo.ReadAttemptsAnsAttemptsItemErrorDataErasedErased(
+            role='ERROR_DATA',
+            root=wo.ReadAttemptsAnsAttemptsItemErrorDataErasedErasedRootTaskRun(id=uuid.uuid4()),
+        )
+    )
+    item = cast('Any', SimpleNamespace(cause=cause, error_data=erased, ended_by='WORKER'))
+    end = _decode_attempt_end(item, _ENDED_AT)
+    assert isinstance(end, AttemptFailed)
+    assert end.error.code == _USER_ERROR_CODE
+    assert end.error.data == ErrorDataErased()
 
 
 def test_a_failure_with_no_message_has_no_detail() -> None:

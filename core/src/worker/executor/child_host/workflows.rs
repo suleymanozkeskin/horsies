@@ -23,7 +23,7 @@
 
 use std::sync::Arc;
 
-use crate::broker::registries::{SegmentStepLimit, WorkflowForm};
+use crate::broker::registries::WorkflowForm;
 use crate::core::value_codec::{NoValueCodec, ValueCodec};
 use crate::core::workflow::WorkflowVersionNumber;
 use crate::host::{AppCode, DurableBody, WorkflowCodeKey};
@@ -34,11 +34,8 @@ use crate::workflow_engine::graph_runtime::GraphBuilder;
 /// The code that a wake-up of one workflow version runs.
 #[derive(Clone)]
 pub(super) enum WakeUpCode {
-    /// The body of a durable function, with the step limit of its segments.
-    Durable {
-        body: Arc<dyn DurableBody>,
-        max_steps_per_segment: SegmentStepLimit,
-    },
+    /// The body of a durable function.
+    Durable { body: Arc<dyn DurableBody> },
     /// The builder of a graph, or none: the graph engine quarantines the
     /// run at its first wake-up, and a built graph needs none.
     Graph(Option<Arc<dyn GraphBuilder>>),
@@ -64,10 +61,7 @@ pub(super) fn wake_up_code_of(
     let key = code_key_of(name, version);
     match form {
         WorkflowForm::DurableFunction => match code.workflows().durable_code(&key) {
-            Some(durable) => WakeUpCode::Durable {
-                body: durable.body,
-                max_steps_per_segment: durable.max_steps_per_segment,
-            },
+            Some(durable) => WakeUpCode::Durable { body: durable.body },
             None => panic!(
                 "this child has no body for durable function '{name}' version {version}, which \
                  the worker registered: the app gives the worker definitions and the child bodies \
@@ -109,7 +103,6 @@ pub(super) fn engine_codec_of(code: &AppCode) -> Arc<dyn ValueCodec> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::broker::registries::TEST_DURABLE_SEGMENT_STEPS;
     use crate::host::{AppCodeParts, DurableBodyFuture, DurableContextHandle, WorkflowCode};
     use crate::worker::executor::child_host::ChildStartHook;
     use crate::workflow_engine::durable::DurableBodyResult;
@@ -147,11 +140,7 @@ mod tests {
     fn workflows() -> WorkflowCode {
         let mut workflows = WorkflowCode::new();
         workflows
-            .register_durable(
-                key("app.flows.order", 2),
-                TEST_DURABLE_SEGMENT_STEPS,
-                completes(),
-            )
+            .register_durable(key("app.flows.order", 2), completes())
             .expect("the durable function registers");
         workflows
             .register_graph(&key("app.graphs.order", 1), Arc::new(no_graph))
@@ -166,8 +155,7 @@ mod tests {
         let code = app_code(workflows());
         assert!(matches!(
             wake_up_code_of(&code, "app.flows.order", 2, WorkflowForm::DurableFunction),
-            WakeUpCode::Durable { max_steps_per_segment, .. }
-                if max_steps_per_segment == TEST_DURABLE_SEGMENT_STEPS
+            WakeUpCode::Durable { .. }
         ));
         assert!(matches!(
             wake_up_code_of(&code, "app.graphs.order", 1, WorkflowForm::Graph),

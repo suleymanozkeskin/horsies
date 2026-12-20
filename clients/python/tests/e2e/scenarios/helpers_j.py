@@ -70,6 +70,26 @@ SNAPSHOT_BOUND: Final = WORKER_BOOT_BOUND * 2
 about every 30 s; twice the boot bound covers a loaded machine."""
 
 
+async def wait_child_modes(
+    app: horsies.AsyncHorsies, worker_pid: int, pids: set[int], mode: horsies.ExecutionKind, *, what: str
+) -> None:
+    """Wait until the worker snapshot lists every pid in `pids` as a child process of the seat kind `mode`."""
+    wanted = set(pids)
+
+    async def read() -> bool | None:
+        health = await app.ops.health()
+        if not isinstance(health, horsies.Found):
+            return None
+        for facts in health.value.workers:
+            if not isinstance(facts, horsies.WorkerFacts) or facts.pid != worker_pid or not facts.child_processes:
+                continue
+            modes = {child.pid: child.mode for child in facts.child_processes}
+            return True if all(modes.get(pid) is mode for pid in wanted) else None
+        return None
+
+    await wait_until(read, bound=SNAPSHOT_BOUND, what=what)
+
+
 async def children_modes(app: horsies.AsyncHorsies, pid: int) -> frozenset[horsies.ExecutionKind]:
     """The seat kinds of the child processes that the snapshot of the worker `pid` lists, once it lists any."""
 

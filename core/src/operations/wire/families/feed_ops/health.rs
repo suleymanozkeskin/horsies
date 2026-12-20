@@ -126,6 +126,7 @@ closed_choice!(
         ChildState::Serving => "SERVING",
         ChildState::Draining => "DRAINING",
         ChildState::Killed => "KILLED_EXIT_NOT_SEEN",
+        ChildState::Closing => "CLOSING",
     }
 );
 
@@ -279,3 +280,34 @@ wire_answer!(HealthReport {
     },
     checks: Items<HealthCheck, HEALTH_CHECKS_MAXIMUM> = |report| Items(report.checks.clone()),
 });
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::operations::wire::shape::WireShape;
+    use crate::operations::wire::write::{WireOut, WriteWire};
+
+    /// Health names the two drain states apart: a closed child with healthy
+    /// occupants is `CLOSING` (no drain clock), and a stuck child is
+    /// `DRAINING` (its drain clock and deadline run).
+    #[test]
+    fn the_child_state_choice_names_the_two_drain_states() {
+        let mut out = WireOut::new();
+        let cases = [
+            (ChildState::Serving, "SERVING"),
+            (ChildState::Closing, "CLOSING"),
+            (ChildState::Draining, "DRAINING"),
+            (ChildState::Killed, "KILLED_EXIT_NOT_SEEN"),
+        ];
+        for (state, text) in cases {
+            assert_eq!(
+                ChildStateWire(state).write(&mut out),
+                serde_json::Value::String(text.to_owned())
+            );
+        }
+        assert_eq!(
+            ChildStateWire::SHAPE,
+            WireType::Choice(&["SERVING", "DRAINING", "KILLED_EXIT_NOT_SEEN", "CLOSING"])
+        );
+    }
+}

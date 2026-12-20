@@ -276,7 +276,7 @@ async fn signal_go(h: &GraphTestHarness, run: Uuid) {
             workflow_run_id: run,
             retention_class_id: h.workflow_class_id,
         },
-        expected_workflow_name: DURABLE.to_owned(),
+        expected_workflow_name: Some(DURABLE.to_owned()),
         signal_name: GO.to_owned(),
         payload: b"1".to_vec(),
         match_key: SignalMatchKey::NoKey,

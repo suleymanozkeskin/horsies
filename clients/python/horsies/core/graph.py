@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Final, Protocol, TypeIs, cast
 from horsies.core.bridge_dict import BridgeDict
 from horsies._catalog.defaults import GRAPH_BLUEPRINT_DATA_VERSION
 from horsies._class_markers import signal_name_of
+from horsies.core.deadline_scope import deadline_first_attempt_only
 from horsies.core.run_limit_key import limit_key_field, limit_key_json
 from horsies._outcomes import Err
 from horsies._reasons import HorsiesDefect
@@ -78,7 +79,7 @@ def _encode_timer(until: timedelta | datetime) -> BridgeDict:
 def _encode_task_deadline(deadline: Deadline | None) -> BridgeDict | None:
     if deadline is None:
         return None
-    scope = 'BEFORE_FIRST_ATTEMPT' if deadline._scope == 'FIRST_ATTEMPT' else 'BEFORE_EVERY_ATTEMPT'
+    scope = 'BEFORE_FIRST_ATTEMPT' if deadline_first_attempt_only(deadline, 'GraphBuilder') else 'BEFORE_EVERY_ATTEMPT'
     start_by = deadline._start_by
     if isinstance(start_by, timedelta):
         return {'AFTER_DUE': {'micros': max(0, _timedelta_to_micros(start_by)), 'scope': scope}}
@@ -100,18 +101,25 @@ def _encode_child_deadline(deadline: timedelta | datetime | None) -> object:
 
 
 def _encode_hooks(hooks: Sequence[EndHook]) -> list[BridgeDict]:
+    from horsies._definitions import AnyWorkflow
+
     out: list[BridgeDict] = []
     for hook in hooks:
-        if hook._kind == 'TASK':
-            if hook._deadline is None:
-                dl: str | dict[str, dict[str, int]] = 'NO_DEADLINE'
-            else:
-                us = _timedelta_to_micros(hook._deadline)
-                dl = {'AFTER_END': {'micros': max(0, us)}}
-            out.append({'TASK': {'task_name': hook._target.name, 'deadline': dl}})
-        else:
-            version = getattr(hook._target, 'version', 1)
-            out.append({'WORKFLOW_VERSION': {'workflow_name': hook._target.name, 'version': version}})
+        match hook._kind:
+            case 'TASK':
+                if hook._deadline is None:
+                    dl: str | dict[str, dict[str, int]] = 'NO_DEADLINE'
+                else:
+                    us = _timedelta_to_micros(hook._deadline)
+                    dl = {'AFTER_END': {'micros': max(0, us)}}
+                out.append({'TASK': {'task_name': hook._target.name, 'deadline': dl}})
+            case 'WORKFLOW_VERSION':
+                target = hook._target
+                if not isinstance(target, AnyWorkflow):
+                    raise HorsiesDefect('end_hook', f'a workflow end hook names {type(target).__name__}, which is no workflow')
+                out.append({'WORKFLOW_VERSION': {'workflow_name': target.name, 'version': target.version}})
+            case other:
+                raise HorsiesDefect('end_hook', f'the end hook has the kind {other!r}, which this client does not know')
     return out
 
 
@@ -229,6 +237,7 @@ class GraphBuildState:
 
         keyed = run_limit if isinstance(run_limit, KeyedRunLimit) and run_limit._scope == 'INPUT_FIELD' else None
         key_field = limit_key_field(keyed, 'GraphBuilder') if keyed is not None else None
+        whole_value_input = isinstance(input_val, NodeBindingPlaceholder) and input_val.kind == 'NODE_VALUE'
 
         fields = _extract_top_level_fields(input_val)
         bindings: list[BridgeDict] = []
@@ -249,15 +258,20 @@ class GraphBuildState:
             )
         else:
             if isinstance(input_val, NodeBindingPlaceholder):
-                raise GraphBuildMistake(
-                    'GraphBuilder',
-                    GraphBuildMistakeCode.NODE_VALUE_USED_OUTSIDE_INPUT,
-                    'node placeholder must be placed in a field of a structured input',
-                )
-            static_json = _encoded_or_defect(input_val, 'the input').decode('utf-8')
+                if input_val.kind != 'NODE_VALUE':
+                    raise GraphBuildMistake(
+                        'GraphBuilder',
+                        GraphBuildMistakeCode.NODE_VALUE_USED_OUTSIDE_INPUT,
+                        'only a node value can be the whole input of a node',
+                    )
+                bindings.append(self._compile_placeholder('', input_val))
+                bound_field_names.add('')
+                static_json = None
+            else:
+                static_json = _encoded_or_defect(input_val, 'the input').decode('utf-8')
 
         key_json: str | None = None
-        if keyed is not None and key_field not in bound_field_names:
+        if keyed is not None and key_field not in bound_field_names and not whole_value_input:
             encoded_key = limit_key_json(keyed, input_val, 'GraphBuilder')
             if isinstance(encoded_key, Err):
                 raise HorsiesDefect(
@@ -305,7 +319,6 @@ class GraphBuildState:
         static_json, bindings, key_field, key_json = self._compile_input_and_bindings(
             input_val, task._run_limit
         )
-        max_attempts = 1 if task._retry._kind == 'NONE' else task._retry._max_attempts
         seq = self._next_step_seq()
         if node_id not in self.step_by_node_id:
             self.step_by_node_id[node_id] = seq
@@ -319,7 +332,6 @@ class GraphBuildState:
                         'task_name': task.name,
                         'queue_override': None,
                         'priority_override': None,
-                        'max_attempts': max_attempts,
                         'static_input_json': static_json,
                         'input_bindings': bindings,
                         'publish_as': publish_as.name if publish_as is not None else None,

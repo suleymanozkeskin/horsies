@@ -164,9 +164,9 @@ pub enum SignalSender {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignalSendRequest {
     pub target: WorkflowRunLocation,
-    /// The workflow name of the caller's typed ref; another run answers
-    /// [`SignalRefusal::RunOfAnotherDefinition`].
-    pub expected_workflow_name: String,
+    /// The workflow name of the caller's typed ref, when the ref names one; another run answers
+    /// [`SignalRefusal::RunOfAnotherDefinition`]. `None` for a ref made from an id alone.
+    pub expected_workflow_name: Option<String>,
     pub signal_name: String,
     /// The plain canonical payload, before the value codec.
     pub payload: Vec<u8>,
@@ -328,7 +328,7 @@ pub fn prepare_signal(
     Ok(PreparedSignal {
         target: request.target,
         target_knowledge: SignalTargetKnowledge::Located,
-        expected_workflow_name: Some(request.expected_workflow_name),
+        expected_workflow_name: request.expected_workflow_name,
         name: SignalNameKind::Declared(request.signal_name),
         payload_digest: signal_payload_digest(&request.payload),
         payload_plain: request.payload,
@@ -347,7 +347,7 @@ pub fn prepare_signal(
 pub(crate) struct HeldSignalParts {
     pub target: WorkflowRunLocation,
     pub target_knowledge: SignalTargetKnowledge,
-    pub expected_workflow_name: String,
+    pub expected_workflow_name: Option<String>,
     pub signal_name: String,
     pub payload_plain: Vec<u8>,
     pub match_key: PreparedMatchKey,
@@ -357,20 +357,36 @@ pub(crate) struct HeldSignalParts {
 }
 
 impl PreparedSignal {
-    /// The signal of a held call, sent by a caller. The payload digest is made
+    /// The signal of a held call, sent by `sender`. The payload digest is made
     /// again from the plain payload. Pure.
-    pub(crate) fn from_held(parts: HeldSignalParts) -> Self {
+    pub(crate) fn from_held(parts: HeldSignalParts, held_sender: SignalSender) -> Self {
         Self {
             target: parts.target,
             target_knowledge: parts.target_knowledge,
-            expected_workflow_name: Some(parts.expected_workflow_name),
+            expected_workflow_name: parts.expected_workflow_name,
             name: SignalNameKind::Declared(parts.signal_name),
             payload_digest: signal_payload_digest(&parts.payload_plain),
             payload_plain: parts.payload_plain,
             match_key: parts.match_key,
             dedup_digest: parts.dedup_digest,
             request_id: parts.request_id,
-            sender: SignalSender::Caller,
+            sender: held_sender,
+        }
+    }
+
+    /// Who sent the signal, as a held-call origin. Pure.
+    pub(crate) const fn held_origin(&self) -> crate::broker::outbox::HeldCallOrigin {
+        match self.sender {
+            SignalSender::DurableRun {
+                workflow_run_id,
+                step_seq,
+            } => crate::broker::outbox::HeldCallOrigin::DurableRun {
+                workflow_run_id,
+                step_seq,
+            },
+            SignalSender::Caller | SignalSender::TaskRun { .. } => {
+                crate::broker::outbox::HeldCallOrigin::Caller
+            }
         }
     }
 }

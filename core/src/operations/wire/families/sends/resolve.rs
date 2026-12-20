@@ -33,7 +33,7 @@ use crate::catalog::DeployCode;
 use crate::check::CheckedClient;
 use crate::client::{Connected, IdClock, SendsAndStarts};
 use crate::core::history::enqueue::{
-    DeclaredRunLimit, PrepareSendConfig, RunLimitKeying, SendValidationError,
+    DeclaredRunLimitBinding, PrepareSendConfig, RunLimitKeying, SendValidationError,
 };
 use crate::core::history::identity::uuid7::{mint_task_id_at, mint_workflow_id, Uuid7Error};
 use crate::core::history::reads::TaskReadOutcome;
@@ -267,7 +267,7 @@ pub(crate) fn max_attempts_of_options(options: &[u8]) -> Result<i16, Failure> {
 pub(crate) struct TaskRerunSource {
     pub task_name: String,
     pub retention_class_id: i16,
-    pub run_limit: Option<DeclaredRunLimit>,
+    pub run_limit: Option<DeclaredRunLimitBinding>,
 }
 
 /// The name and the scope of a run limit.
@@ -362,7 +362,7 @@ pub(crate) async fn rerun_limit_in(
     run_limit_id: Option<i32>,
     source_key: Option<Uuid>,
     site: &CallSite,
-) -> Result<Option<DeclaredRunLimit>, Failure> {
+) -> Result<Option<DeclaredRunLimitBinding>, Failure> {
     let Some(run_limit_id) = run_limit_id else {
         return Ok(None);
     };
@@ -404,7 +404,7 @@ fn rerun_limit_of(
     binding: LimitBinding,
     source_key: Option<Uuid>,
     site: &CallSite,
-) -> Result<DeclaredRunLimit, Failure> {
+) -> Result<DeclaredRunLimitBinding, Failure> {
     let LimitBinding {
         name,
         scope,
@@ -412,10 +412,10 @@ fn rerun_limit_of(
     } = binding;
     let scope = RunLimitScope::from_i16(scope).map_err(|error| error.failure(site))?;
     match (scope, key_field, source_key) {
-        (RunLimitScope::WholeLimit, _, _) => Ok(DeclaredRunLimit::whole(name)),
-        (RunLimitScope::CreatingRun, _, _) => Ok(DeclaredRunLimit::creating_run(name, None)),
+        (RunLimitScope::WholeLimit, _, _) => Ok(DeclaredRunLimitBinding::whole(name)),
+        (RunLimitScope::CreatingRun, _, _) => Ok(DeclaredRunLimitBinding::creating_run(name, None)),
         (RunLimitScope::InputField, Some(key_field), Some(limit_key_digest)) => {
-            Ok(DeclaredRunLimit {
+            Ok(DeclaredRunLimitBinding {
                 limit_name: name,
                 keying: RunLimitKeying::InputField { key_field },
                 limit_key_digest,
@@ -643,7 +643,7 @@ pub(crate) fn mint_failure(error: Uuid7Error, call: CallName) -> Failure {
 }
 
 /// The stored value limit of the checked definitions, in bytes.
-fn stored_value_limit(checked: &CheckedClient) -> usize {
+pub(crate) fn stored_value_limit(checked: &CheckedClient) -> usize {
     let limit = checked.definitions().cluster_settings.stored_value_limit;
     match usize::try_from(limit) {
         Ok(bytes) => bytes,

@@ -35,10 +35,10 @@ impl StoredError for EncodedError {
         match serde_json::value::RawValue::from_string(data.to_owned()) {
             Ok(_) => Ok(EncodedError {
                 code: code.to_owned(),
-                data: EncodedValue {
+                data: EncodedErrorData::Encoded(EncodedValue {
                     text: data.to_owned(),
                     size_bytes: data.len() as u64,
-                },
+                }),
             }),
             Err(cause) => Err(cause.to_string()),
         }
@@ -74,8 +74,13 @@ impl IntoStepAddress for String {
 }
 
 /// A stored value of a step or a child that the core erased (its key was destroyed).
-#[derive(Debug, Clone, Copy)]
-pub struct StepValueErased;
+#[derive(Debug, Clone)]
+pub enum StepReadFailure {
+    /// The stored step value was erased by its codec.
+    Erased,
+    /// The stored cause envelope of the step end is absent or does not decode.
+    Unreadable(String),
+}
 
 /// The code of a run ref that depends on its kind (a task run, a durable-function run, a graph run). The `Ops…`
 /// types equal the types of [`RunRef`](crate::RunRef) (the bounds of `RunRef` say so), so a generic call of the client
@@ -163,7 +168,7 @@ pub trait RunOps: Sized {
     /// The outcome that a step of this kind of run has in a step read. `None`: the step has no outcome yet.
     fn step_outcome(
         step: &horsies_core::operations::reads::public_state::PublicWorkflowStep,
-    ) -> Result<Option<Self::OpsStep>, StepValueErased>;
+    ) -> Result<Option<Self::OpsStep>, StepReadFailure>;
 }
 
 /// `Client::repeat` of a lost call: `O` is the outcome of the repeat.
@@ -258,7 +263,7 @@ macro_rules! run_ops_impl {
                 $recorded_state(read)
             }
             fn step_outcome(step: &horsies_core::operations::reads::public_state::PublicWorkflowStep)
-                -> Result<Option<$step>, StepValueErased> {
+                -> Result<Option<$step>, StepReadFailure> {
                 $step_outcome(step)
             }
         }
@@ -328,7 +333,7 @@ mod tests {
             target_workflow_run_id: None,
             due_at: None,
             started_at: None,
-            ended_at: None,
+            ended_at: Some(chrono::Utc::now()),
             recorded_at: chrono::Utc::now(),
             end: Some(horsies_core::catalog::RunEndKind::Completed),
             ended_rank: None,

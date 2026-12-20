@@ -9,18 +9,22 @@
     clippy::unused_result_ok
 )]
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use uuid::Uuid;
 
 use super::tests::{definitions, end_outcome, idle, runtime_with, ECHO};
 use super::*;
+use crate::broker::registries::{RunLimitBinding, RunLimitScope, RunLimitWhenFull};
 use crate::check::{
     DeclaredCodeSchedule, DeclaredNumber, DeclaredQueue, DeclaredQueueCap, DeclaredRetention,
-    DeclaredScheduleTarget,
+    DeclaredRunLimit, DeclaredScheduleTarget, DeclaredTargetRetention, DeclaredTaskPlacement,
 };
+use crate::core::value_codec::{CodecContext, ValueCodec};
 use crate::core::{IntervalSchedule, SchedulePattern};
 use crate::test_support::TestDatabase;
+use crate::worker::from_manifest::AppCodec;
 
 const SCHEDULE_NAME: &str = "every.minute";
 const SCHEDULE_INPUT: &[u8] = b"\"scheduled\"";
@@ -33,9 +37,9 @@ fn every_minute_schedule() -> DeclaredCodeSchedule {
             task_name: ECHO.to_owned(),
             priority: None,
             deadline_after_micros: None,
-            retention: DeclaredRetention::Days(14.into()),
+            retention: DeclaredTargetRetention::Resolved(DeclaredRetention::Days(14.into())),
         },
-        pattern: SchedulePattern::Interval(IntervalSchedule { every: ONE_MINUTE }),
+        pattern_text: r#"{"kind":"interval","every":"PT1M"}"#.to_owned(),
         time_zone: "UTC".to_owned(),
         catch_up: 1.into(),
         input: SCHEDULE_INPUT.to_vec(),
@@ -142,6 +146,7 @@ async fn a_queue_priority_outside_1_to_100_is_refused_by_create() {
         DeclaredNumber::Whole(i64::from(i16::MAX) + 1),
         DeclaredNumber::Whole(i64::MAX),
         DeclaredNumber::WholeOutside64Bits {
+            sign: crate::check::DeclaredSign::Positive,
             text: "18446744073709551616".to_owned(),
         },
         DeclaredNumber::NotWhole {
@@ -183,5 +188,64 @@ async fn the_default_queue_has_the_default_queue_priority() {
         stored, 50,
         "the API model fixes the default queue priority at 50"
     );
+    runtime.close().await.expect("close");
+}
+
+/// A codec that masks every byte: the encoded schedule input has the 0x01
+/// header, so the test runtime scheduler decodes it only with the app codec.
+struct MaskCodec;
+
+impl ValueCodec for MaskCodec {
+    fn encode(&self, data: &[u8], _context: &CodecContext) -> Vec<u8> {
+        data.iter().map(|byte| byte ^ 0x5a).collect()
+    }
+
+    fn decode(&self, data: &[u8], _context: &CodecContext) -> Option<Vec<u8>> {
+        Some(data.iter().map(|byte| byte ^ 0x5a).collect())
+    }
+}
+
+/// The test runtime scheduler uses the app codec: a schedule whose target
+/// task has an input-field run limit fires its stored coded input.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_test_runtime_scheduler_decodes_its_stored_input_with_the_app_codec() {
+    let database = TestDatabase::create_empty().await;
+    let mut inputs = definitions();
+    const KEYED_LIMIT: &str = "test.lim.tenant";
+    inputs.definitions.run_limits.push(DeclaredRunLimit {
+        name: KEYED_LIMIT.to_owned(),
+        initial_max_open: 1.into(),
+        place_reuse_after_micros: None,
+        when_full: RunLimitWhenFull::Wait,
+        key_field: Some("tenant".to_owned()),
+        scope: RunLimitScope::InputField,
+    });
+    let echo = inputs
+        .definitions
+        .tasks
+        .iter_mut()
+        .find(|task| task.name == ECHO)
+        .expect("the echo task");
+    let DeclaredTaskPlacement::Queued { run_limit, .. } = &mut echo.placement else {
+        panic!("the echo task is a queued task");
+    };
+    *run_limit = Some(RunLimitBinding {
+        limit_name: KEYED_LIMIT.to_owned(),
+        scope: RunLimitScope::InputField,
+    });
+    let mut schedule = every_minute_schedule();
+    schedule.input = br#"{"tenant":"acme"}"#.to_vec();
+    inputs.definitions.code_schedules = vec![schedule];
+    inputs.code.codec = AppCodec::Codec(Arc::new(MaskCodec) as Arc<dyn ValueCodec>);
+    let runtime = runtime_with(inputs, &database).await;
+
+    runtime
+        .clock()
+        .advance(ONE_MINUTE * 2)
+        .await
+        .expect("the clock advances");
+    idle(&runtime).await;
+    let runs = task_run_ids(&database).await;
+    assert_eq!(runs.len(), 1, "the keyed schedule fires one slot: {runs:?}");
     runtime.close().await.expect("close");
 }

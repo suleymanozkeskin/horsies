@@ -65,15 +65,16 @@ use crate::broker::core_rows::{
     checkout_batch, column, query_in, query_unnamed_in, RowDecodeError, StatementLog,
 };
 use crate::broker::enqueue_task::{
-    apply_rerun_item_on_tx, apply_send_items_on_tx, RerunLineage, SendMode, SendTaskError,
+    apply_rerun_item_on_tx, apply_send_items_with_lineage_on_tx, RerunLineage, SendMode,
+    SendTaskError,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::history_reads::retention_family_of_task_run_id;
 use crate::broker::outbox::{
     decode_caller_command_payload, encode_applied_answer, encode_refused_answer,
     encode_task_rerun_applied_answer, AppOutbox, CallRefusedAtApply, CallerCommandAnswerCode,
-    CallerCommandKind, DecodedCallerCommand, HeldSignalKind, HeldWorkflowKind, OutboxError,
-    TaskRerunCommandPayload,
+    CallerCommandKind, DecodedCallerCommand, HeldCallOrigin, HeldSignalKind, HeldWorkflowKind,
+    OutboxError, TaskRerunCommandPayload,
 };
 #[cfg(test)]
 use crate::core::defaults::RELAY_BATCH;
@@ -88,6 +89,9 @@ use crate::operations::CallName;
 use crate::refusal::convert::stored_code::{stored_refusal_code_of, StoredRefusalCode};
 
 mod app_databases;
+mod outbox_names;
+#[cfg(test)]
+mod outbox_names_tests;
 mod pass;
 #[cfg(test)]
 mod relay_lock_tests;
@@ -439,8 +443,126 @@ const fn apply_path_of(kind: CallerCommandKind) -> ApplyPath {
     }
 }
 
+async fn refused_result(refusal: &CallRefusedAtApply) -> Result<InnerTxApplyResult, RelayError> {
+    let (answer_code, answer_detail) = encode_refused_answer(refusal)?;
+    Ok(InnerTxApplyResult::Refused {
+        answer_code,
+        answer_detail,
+    })
+}
+
+async fn apply_outbox_names_command(
+    tx: &mut Transaction<'_>,
+    pool: &CorePool,
+    log: StatementLog,
+    codec: Option<&dyn ValueCodec>,
+    command_id: Uuid,
+    kind: CallerCommandKind,
+    payload: &[u8],
+    deadline: WorkDeadline,
+) -> Result<InnerTxApplyResult, RelayError> {
+    let resolved = match outbox_names::resolve_outbox_call(
+        tx, pool, log, codec, command_id, kind, payload, deadline,
+    )
+    .await
+    {
+        Ok(resolved) => resolved,
+        Err(outbox_names::ResolveError::Refused(refusal)) => return refused_result(&refusal).await,
+        Err(outbox_names::ResolveError::Database(error)) => return Err(RelayError::Broker(error)),
+    };
+    match resolved {
+        outbox_names::ResolvedOutbox::TaskSend(item) => {
+            apply_task_command_decoded(
+                tx,
+                log,
+                kind,
+                DecodedCallerCommand::TaskSend(item),
+                HeldCallOrigin::Caller,
+                deadline,
+            )
+            .await
+        }
+        outbox_names::ResolvedOutbox::TaskSendBatch(batch) => {
+            apply_task_command_decoded(
+                tx,
+                log,
+                kind,
+                DecodedCallerCommand::TaskSendBatch(batch),
+                HeldCallOrigin::Caller,
+                deadline,
+            )
+            .await
+        }
+        outbox_names::ResolvedOutbox::TaskRerun(rerun) => {
+            apply_task_command_decoded(
+                tx,
+                log,
+                kind,
+                DecodedCallerCommand::TaskRerun(Box::new(rerun)),
+                HeldCallOrigin::Caller,
+                deadline,
+            )
+            .await
+        }
+        outbox_names::ResolvedOutbox::Start(item) => {
+            workflow_apply::apply_held_workflow_items(
+                tx,
+                log,
+                HeldWorkflowKind::Start,
+                std::slice::from_ref(&*item),
+                HeldCallOrigin::Caller,
+                deadline,
+            )
+            .await
+        }
+        outbox_names::ResolvedOutbox::StartBatch(batch) => {
+            workflow_apply::apply_held_workflow_items(
+                tx,
+                log,
+                HeldWorkflowKind::StartBatch,
+                &batch.items,
+                HeldCallOrigin::Caller,
+                deadline,
+            )
+            .await
+        }
+        outbox_names::ResolvedOutbox::WorkflowRerun(command) => {
+            workflow_apply::apply_workflow_rerun_command(
+                tx,
+                log,
+                &command,
+                HeldCallOrigin::Caller,
+                deadline,
+            )
+            .await
+        }
+        outbox_names::ResolvedOutbox::Signal(command) => {
+            let apply = signal_apply::HeldSignalApply {
+                log,
+                codec,
+                command_id,
+                kind: HeldSignalKind::Signal,
+                deadline,
+            };
+            signal_apply::apply_signal_command(tx, &apply, command, HeldCallOrigin::Caller).await
+        }
+        outbox_names::ResolvedOutbox::SignalOrStart { start, values } => {
+            let apply = signal_apply::HeldSignalApply {
+                log,
+                codec,
+                command_id,
+                kind: HeldSignalKind::SignalOrStart,
+                deadline,
+            };
+            let command = crate::broker::outbox::HeldSignalCommand::SignalOrStart { start, values };
+            signal_apply::apply_signal_command(tx, &apply, command, HeldCallOrigin::Caller).await
+        }
+    }
+}
+
 async fn apply_command_inside_locked_tx(
     tx: &mut Transaction<'_>,
+    pool: &CorePool,
     log: StatementLog,
     codec: Option<&dyn ValueCodec>,
     command_id: Uuid,
@@ -449,21 +571,24 @@ async fn apply_command_inside_locked_tx(
     deadline: WorkDeadline,
 ) -> Result<InnerTxApplyResult, RelayError> {
     let Some(kind) = CallerCommandKind::from_db_code(kind_raw) else {
-        let (answer_code, answer_detail) =
-            encode_refused_answer(&CallRefusedAtApply::PayloadMalformed)?;
-        return Ok(InnerTxApplyResult::Refused {
-            answer_code,
-            answer_detail,
-        });
+        return refused_result(&CallRefusedAtApply::PayloadMalformed).await;
     };
     let Some(payload_bytes) = payload else {
-        let (answer_code, answer_detail) =
-            encode_refused_answer(&CallRefusedAtApply::PayloadMalformed)?;
-        return Ok(InnerTxApplyResult::Refused {
-            answer_code,
-            answer_detail,
-        });
+        return refused_result(&CallRefusedAtApply::PayloadMalformed).await;
     };
+    if payload_bytes.first() == Some(&crate::broker::outbox::call_names::OUTBOX_PAYLOAD_VERSION) {
+        return apply_outbox_names_command(
+            tx,
+            pool,
+            log,
+            codec,
+            command_id,
+            kind,
+            payload_bytes,
+            deadline,
+        )
+        .await;
+    }
     match apply_path_of(kind) {
         ApplyPath::HeldSignal(signal_kind) => {
             let apply = signal_apply::HeldSignalApply {
@@ -492,15 +617,20 @@ async fn apply_command_inside_locked_tx(
         ApplyPath::TaskCommand => {}
     }
 
-    let Ok(decoded) = decode_caller_command_payload(kind, payload_bytes) else {
-        let (answer_code, answer_detail) =
-            encode_refused_answer(&CallRefusedAtApply::PayloadMalformed)?;
-        return Ok(InnerTxApplyResult::Refused {
-            answer_code,
-            answer_detail,
-        });
+    let Ok((decoded, origin)) = decode_caller_command_payload(kind, payload_bytes) else {
+        return refused_result(&CallRefusedAtApply::PayloadMalformed).await;
     };
+    apply_task_command_decoded(tx, log, kind, decoded, origin, deadline).await
+}
 
+async fn apply_task_command_decoded(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    kind: CallerCommandKind,
+    decoded: DecodedCallerCommand,
+    origin: HeldCallOrigin,
+    deadline: WorkDeadline,
+) -> Result<InnerTxApplyResult, RelayError> {
     log.log_script(&SAVEPOINT_RELAY_APPLY);
     tx.run_script(&SAVEPOINT_RELAY_APPLY, deadline)
         .await
@@ -508,10 +638,12 @@ async fn apply_command_inside_locked_tx(
 
     let apply_res = match &decoded {
         DecodedCallerCommand::TaskSend(item) => {
-            apply_send_items_on_tx(
+            let lineages = [origin.send_lineage()];
+            apply_send_items_with_lineage_on_tx(
                 tx,
                 log,
                 std::slice::from_ref(item.as_ref()),
+                Some(&lineages),
                 SendMode::Repeat,
                 deadline,
             )
@@ -542,13 +674,23 @@ async fn apply_command_inside_locked_tx(
                 log,
                 &rerun_cmd.send,
                 lineage,
+                origin,
                 SendMode::Repeat,
                 deadline,
             )
             .await
         }
         DecodedCallerCommand::TaskSendBatch(batch) => {
-            apply_send_items_on_tx(tx, log, &batch.items, SendMode::Repeat, deadline).await
+            let lineages = vec![origin.send_lineage(); batch.items.len()];
+            apply_send_items_with_lineage_on_tx(
+                tx,
+                log,
+                &batch.items,
+                Some(&lineages),
+                SendMode::Repeat,
+                deadline,
+            )
+            .await
         }
     };
 
@@ -909,7 +1051,7 @@ mod tests {
     use crate::broker::pools::session_core_pool_for_test_url;
     use crate::core::config::app_databases::AppDatabaseName;
     use crate::core::history::enqueue::{
-        prepare_task_send, prepare_task_send_batch, DeclaredRunLimit, PrepareSendConfig,
+        prepare_task_send, prepare_task_send_batch, DeclaredRunLimitBinding, PrepareSendConfig,
         TaskSendBatch, TaskSendDue, TaskSendItem,
     };
     use crate::core::task::SendOnce;
@@ -1148,7 +1290,7 @@ mod tests {
         let fx = TaskSendFixture::new().await;
         let db_name = AppDatabaseName::parse("main").expect("valid db name");
         let now = fx.db_now().await;
-        let whole_limit = DeclaredRunLimit::whole("refuse_whole");
+        let whole_limit = DeclaredRunLimitBinding::whole("refuse_whole");
         let whole_key = whole_limit.limit_key_digest;
 
         // Seed an existing keyed run so a conflicting held send hits KeyConflict.

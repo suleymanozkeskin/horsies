@@ -31,10 +31,11 @@ use tokio_util::sync::CancellationToken;
 use super::child_exits::Dispatched;
 use crate::broker::core_rows::StatementLog;
 use crate::core::history::purge::read_pinned_ranges;
-use crate::db::CorePool;
+use crate::db::{CorePool, OversizedEvictions};
 use crate::telemetry::worker::{PinnedReading, WorkerTelemetry};
 use crate::worker::children::{BoardFacts, ChildrenView};
 use crate::worker::executor::handler_child::{HandlerChildState, HandlerChildView};
+use crate::worker::liveness::LivenessState;
 use crate::worker::metrics_endpoint::WorkerEndpoint;
 use crate::worker::worker::WorkerCoordinator;
 use crate::worker::worker_state::{
@@ -56,6 +57,11 @@ pub(super) struct SnapshotLoop {
     /// The pool of the pinned range read.
     pub(super) pool: Arc<CorePool>,
     pub(super) log: StatementLog,
+    /// The tally of the connections that the pools took out for a payload
+    /// above the limit.
+    pub(super) pool_evictions: Arc<OversizedEvictions>,
+    /// The liveness of the worker: the source of the failed beats.
+    pub(super) liveness: LivenessState,
 }
 
 /// The time between two reads of the pinned ranges. The read is the
@@ -185,12 +191,7 @@ pub(super) fn snapshot_of(
 impl SnapshotLoop {
     /// Writes a snapshot at the start and at each interval until `stop`,
     /// then one more. Returns at the stop.
-    pub(super) async fn run(
-        &self,
-        stop: &CancellationToken,
-        pool_evictions: &(dyn Fn() -> u64 + Sync),
-        failed_beats: &(dyn Fn() -> u64 + Sync),
-    ) {
+    pub(super) async fn run(self, stop: CancellationToken) {
         let mut system = match System::new() {
             Ok(system) => Some(system),
             Err(cause) => {
@@ -203,29 +204,22 @@ impl SnapshotLoop {
             }
         };
         let mut memory = SnapshotMemory {
-            evictions_seen: pool_evictions(),
-            failed_beats_seen: failed_beats(),
+            evictions_seen: self.pool_evictions.total(),
+            failed_beats_seen: self.liveness.failed_beats(),
             pinned_read_at: None,
         };
         loop {
-            self.snapshot_once(system.as_mut(), (pool_evictions, failed_beats), &mut memory)
-                .await;
+            self.snapshot_once(system.as_mut(), &mut memory).await;
             tokio::select! {
                 () = stop.cancelled() => break,
                 () = tokio::time::sleep(self.every) => {}
             }
         }
-        self.snapshot_once(system.as_mut(), (pool_evictions, failed_beats), &mut memory)
-            .await;
+        self.snapshot_once(system.as_mut(), &mut memory).await;
     }
 
     /// One snapshot: the gauges, then the row.
-    async fn snapshot_once(
-        &self,
-        system: Option<&mut System>,
-        counters: (&(dyn Fn() -> u64 + Sync), &(dyn Fn() -> u64 + Sync)),
-        memory: &mut SnapshotMemory,
-    ) {
+    async fn snapshot_once(&self, system: Option<&mut System>, memory: &mut SnapshotMemory) {
         let board = self.children.board_facts();
         let held = HeldWork {
             attempts: self.dispatched.attempts.counts_by_class(),
@@ -242,12 +236,11 @@ impl SnapshotLoop {
             None => ResourceMetrics::default(),
         };
         self.record_gauges(&board, held, resources);
-        let (pool_evictions, failed_beats) = counters;
-        let evictions_now = pool_evictions();
+        let evictions_now = self.pool_evictions.total();
         self.telemetry
             .pool_evictions_read(evictions_now.saturating_sub(memory.evictions_seen));
         memory.evictions_seen = evictions_now;
-        let failed_beats_now = failed_beats();
+        let failed_beats_now = self.liveness.failed_beats();
         self.telemetry
             .beats_failed_read(failed_beats_now.saturating_sub(memory.failed_beats_seen));
         memory.failed_beats_seen = failed_beats_now;

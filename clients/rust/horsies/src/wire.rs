@@ -21,7 +21,7 @@ use horsies_core::operations::wire::families::sends::values::{
     WorkflowStartDeadline,
 };
 use horsies_core::operations::wire::scalars::{
-    Int, Items, Span, Text, UserJson, micros_of_instant,
+    Int, Items, KeyTextWire, Span, Text, UserJson, micros_of_instant,
 };
 use horsies_core::operations::wire::shape::JSON_INTEGER_MAXIMUM;
 use horsies_core::refusal::RegisteredName;
@@ -82,6 +82,21 @@ pub(crate) fn user_json(
         invalid_call(
             call,
             crate::link::invalid_call_code_of_core(refused.invalid_call()),
+            field,
+            refused.to_string(),
+        )
+    })
+}
+
+pub(crate) fn key_text_wire(
+    call: CallName,
+    field: &str,
+    bytes: &[u8],
+) -> Result<KeyTextWire, InvalidCall> {
+    KeyTextWire::new(bytes).map_err(|refused| {
+        invalid_call(
+            call,
+            InvalidCallCode::InputRefused,
             field,
             refused.to_string(),
         )
@@ -492,7 +507,7 @@ pub(crate) fn run_limit_wire_of(
         ScopeData::InputField { field, key } => RunLimitWire::InputField {
             limit: name,
             field: text(call, "input", field)?,
-            value: user_json(call, "input", limit_key_json_of(call, key, input)?)?,
+            value: key_text_wire(call, "input", &limit_key_json_of(call, key, input)?)?,
         },
     }))
 }
@@ -614,7 +629,7 @@ pub(crate) fn send_task_request<In: 'static, T, E>(
     let (task, item) = task_target_and_item(specs, call, key, name_of_call)?;
     Ok(SendTaskRequest {
         task,
-        trace: None,
+        trace: crate::trace_context::send_trace(name_of_call, "input")?,
         item,
     })
 }
@@ -646,7 +661,7 @@ pub(crate) fn send_task_batch_request<In: 'static, T, E>(
     match target {
         Some(task) => Ok(SendTaskBatchRequest {
             task,
-            trace: None,
+            trace: crate::trace_context::send_trace(call_name, "input")?,
             items: self::items(call_name, "items", items)?,
         }),
         None => Err(invalid_call(
@@ -723,7 +738,7 @@ pub(crate) fn start_workflow_request<S: StartCall>(
     let (workflow, item) = workflow_target_and_item(specs, call, key, name_of_call)?;
     Ok(StartWorkflowRequest {
         workflow,
-        trace: None,
+        trace: crate::trace_context::send_trace(name_of_call, "input")?,
         item,
     })
 }
@@ -756,7 +771,7 @@ pub(crate) fn start_workflow_batch_request<S: StartCall>(
     match target {
         Some(workflow) => Ok(StartWorkflowBatchRequest {
             workflow,
-            trace: None,
+            trace: crate::trace_context::send_trace(call_name, "input")?,
             items: self::items(call_name, "items", items)?,
         }),
         None => Err(invalid_call(
@@ -811,7 +826,10 @@ pub(crate) fn signal_workflow_request<P: Value, R, K>(
     signal: SignalCall<P, R, K>,
 ) -> Result<SignalWorkflowRequest, InvalidCall> {
     let call = CallName::Signal;
-    let workflow = registered_name(call, "run", workflow_name)?;
+    let workflow = match workflow_name.is_empty() {
+        true => None,
+        false => Some(registered_name(call, "run", workflow_name)?),
+    };
     let signal = signal_wire(call, signal)?;
     Ok(SignalWorkflowRequest {
         run: run.to_core(),
@@ -833,7 +851,7 @@ pub(crate) fn signal_or_start_request<S: StartCall, P: Value, R, K>(
     let signal = signal_wire(call_name, signal)?;
     Ok(SignalOrStartWorkflowRequest {
         workflow,
-        trace: None,
+        trace: crate::trace_context::send_trace(call_name, "input")?,
         item,
         signal,
     })
@@ -844,16 +862,21 @@ pub(crate) fn rerun_task_request(
     source: &TaskRunId,
     key: Option<&Once>,
     reason: &str,
+    task: Option<&str>,
 ) -> Result<RerunTaskRunRequest, InvalidCall> {
     let call = CallName::Rerun;
     let reason = text(call, "reason", reason)?;
     let key = key.map(|key| once_wire(call, key)).transpose()?;
+    let task = task
+        .map(|name| registered_name(call, "task", name))
+        .transpose()?;
     Ok(RerunTaskRunRequest {
         source: source.to_core(),
         reason,
         key,
-        trace: None,
+        trace: crate::trace_context::send_trace(call, "reason")?,
         run: None,
+        task,
     })
 }
 
@@ -862,16 +885,26 @@ pub(crate) fn rerun_workflow_request(
     source: &WorkflowRunId,
     key: Option<&Once>,
     reason: &str,
+    workflow: Option<(&str, u16, horsies_core::definitions::WorkflowForm)>,
 ) -> Result<RerunWorkflowRunRequest, InvalidCall> {
     let call = CallName::Rerun;
     let reason = text(call, "reason", reason)?;
     let key = key.map(|key| once_wire(call, key)).transpose()?;
+    let workflow = match workflow {
+        None => None,
+        Some((name, version, form)) => Some(WorkflowTarget {
+            name: registered_name(call, "workflow", name)?,
+            version: int(call, "workflow", i64::from(version))?,
+            form,
+        }),
+    };
     Ok(RerunWorkflowRunRequest {
         source: source.to_core(),
         reason,
         key,
-        trace: None,
+        trace: crate::trace_context::send_trace(call, "reason")?,
         run: None,
+        workflow,
     })
 }
 
@@ -1231,6 +1264,16 @@ mod tests {
     }
 
     #[test]
+    fn a_signal_request_of_an_id_only_ref_carries_no_workflow_name() {
+        const PAID: Signal<Payment, std::convert::Infallible> = Signal::new("paid", 8);
+        let run = WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(
+            uuid::Uuid::from_u128(9),
+        ));
+        let request = signal_workflow_request(&run, "", PAID.with(payment())).expect("built");
+        assert!(request.workflow.is_none());
+    }
+
+    #[test]
     fn a_signal_or_start_request_holds_the_start_and_the_signal() {
         const PAID: Signal<Payment, std::convert::Infallible> = Signal::new("paid", 8);
         let key = Once::forever("order-1");
@@ -1245,19 +1288,66 @@ mod tests {
         let task = TaskRunId::of_core(horsies_core::refusal::TaskRunId::new(
             uuid::Uuid::from_u128(1),
         ));
-        let request = rerun_task_request(&task, Some(&Once::forever("again")), "gateway was down")
-            .expect("built");
+        let request = rerun_task_request(
+            &task,
+            Some(&Once::forever("again")),
+            "gateway was down",
+            Some("charge"),
+        )
+        .expect("built");
         assert_eq!(request.reason.as_str(), "gateway was down");
         assert!(request.key.is_some());
         let workflow = WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(
             uuid::Uuid::from_u128(2),
         ));
-        let request = rerun_workflow_request(&workflow, None, "retry").expect("built");
+        let request = rerun_workflow_request(&workflow, None, "retry", None).expect("built");
         assert!(request.key.is_none());
         let long = "x".repeat(100_000);
         assert_eq!(
-            code_of(rerun_task_request(&task, None, &long).map(|_| ())),
+            code_of(rerun_task_request(&task, None, &long, None).map(|_| ())),
             InvalidCallCode::TextSizeOutOfRange
         );
+    }
+
+    #[test]
+    fn every_canonical_key_text_vector_writes_its_bytes() {
+        use std::any::Any;
+        use std::sync::Arc;
+
+        use crate::registry::KeyFn;
+
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../core/tests/fixtures/key_text/vectors.json"
+        ))
+        .expect("the key text fixture is JSON");
+        let vectors = fixture["vectors"].as_array().expect("vectors");
+        let mut accepted = 0usize;
+        for vector in vectors {
+            if vector["refused"].as_bool() == Some(true) {
+                continue;
+            }
+            let name = vector["name"].as_str().expect("a vector name");
+            let expected = vector["key_text"]
+                .as_str()
+                .expect("a key text vector has its key text")
+                .as_bytes();
+            let value = &vector["value"];
+            let bytes = match value {
+                serde_json::Value::String(text) => {
+                    let text = text.clone();
+                    let key = KeyFn::Text(Arc::new(move |_: &dyn Any| Some(text.clone())));
+                    limit_key_json_of(CallName::Send, &key, &()).expect("a text key")
+                }
+                serde_json::Value::Number(number) => {
+                    let number = number.as_i64().expect("an integer key vector");
+                    let key = KeyFn::Int(Arc::new(move |_: &dyn Any| Some(number)));
+                    limit_key_json_of(CallName::Send, &key, &()).expect("an integer key")
+                }
+                other => panic!("{name}: the fixture has an unlisted key value {other:?}"),
+            };
+            assert_eq!(bytes, expected, "{name}");
+            accepted += 1;
+        }
+        assert_eq!(accepted, 6, "the fixture lists six accepted key vectors");
     }
 }

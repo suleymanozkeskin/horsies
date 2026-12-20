@@ -33,9 +33,7 @@ use crate::broker::error::BrokerError;
 use crate::broker::registries::{HookTargetSpec, RESERVED_END_REQUEST_SIGNAL};
 use crate::catalog::WorkflowOrigin;
 pub use crate::core::defaults::{GRAPH_JOIN_TREE_MAX_DEPTH, GRAPH_JOIN_TREE_MAX_NODES};
-use crate::core::defaults::{
-    GRAPH_NODE_COUNT_MAXIMUM, LOCK_NS_SHAPE, MAX_ATTEMPTS_MAX, MAX_ATTEMPTS_MIN,
-};
+use crate::core::defaults::{GRAPH_NODE_COUNT_MAXIMUM, LOCK_NS_SHAPE};
 use crate::core::history::enqueue::TaskSendDeadline;
 use crate::core::history::identity::uuid7::{try_mint_engine_v8_id, uuid_time_birth_at};
 use crate::core::workflow::definition::{MAX_WAKE_UP_PRIORITY, MIN_WAKE_UP_PRIORITY};
@@ -304,8 +302,6 @@ pub struct GraphTaskNodeSpec {
     pub task_name: String,
     pub queue_override: Option<String>,
     pub priority_override: Option<i16>,
-    /// Total attempts allowed (`1..=32,767`).
-    pub max_attempts: i16,
     /// Optional per-run static input bytes (1-byte codec header + payload).
     /// Stored on `horsies_workflow_run_steps.static_input` (NOT inside the shared shape).
     #[serde(default, skip_serializing)]
@@ -333,13 +329,12 @@ pub struct GraphTaskNodeSpec {
 }
 
 impl GraphTaskNodeSpec {
-    /// Minimal task node with 1 attempt and no overrides or bindings.
+    /// Minimal task node with no overrides or bindings.
     pub fn new(task_name: impl Into<String>) -> Self {
         Self {
             task_name: task_name.into(),
             queue_override: None,
             priority_override: None,
-            max_attempts: 1,
             static_input: None,
             input_bindings: Vec::new(),
             publish_as: None,
@@ -926,8 +921,6 @@ pub enum GraphValidationProblem {
     },
     /// Duplicate input binding field name or collision with a static JSON key.
     DuplicateInputField { step_seq: i32, field: String },
-    /// Task `max_attempts` out of `1..=32,767`.
-    InvalidMaxAttempts { step_seq: i32, max_attempts: i16 },
     /// Priority override out of `1..=100`.
     InvalidPriority { step_seq: i32, priority: i16 },
     /// Sleep or signal-wait relative duration is `<= 0` (no upper cap!).
@@ -1009,7 +1002,6 @@ impl GraphValidationProblem {
             }
             Self::OutcomeBindingNotDependency { .. } => "GRAPH_OUTCOME_BINDING_NOT_DEPENDENCY",
             Self::DuplicateInputField { .. } => "GRAPH_DUPLICATE_INPUT_FIELD",
-            Self::InvalidMaxAttempts { .. } => "GRAPH_INVALID_MAX_ATTEMPTS",
             Self::InvalidPriority { .. } => "GRAPH_INVALID_PRIORITY",
             Self::TimerDurationNotPositive { .. } => "GRAPH_TIMER_DURATION_NOT_POSITIVE",
             Self::InvalidDeadline { .. } => "GRAPH_INVALID_DEADLINE",
@@ -1103,14 +1095,6 @@ pub fn validate_graph_blueprint(bp: &GraphBlueprint) -> Result<(), Vec<GraphVali
         // Validate per-kind settings.
         match &node.kind {
             GraphNodeKind::Task(spec) => {
-                let min_att = i16::try_from(MAX_ATTEMPTS_MIN).unwrap_or(1);
-                let max_att = i16::try_from(MAX_ATTEMPTS_MAX).unwrap_or(i16::MAX);
-                if !(min_att..=max_att).contains(&spec.max_attempts) {
-                    problems.push(GraphValidationProblem::InvalidMaxAttempts {
-                        step_seq: node.step_seq,
-                        max_attempts: spec.max_attempts,
-                    });
-                }
                 if let Some(prio) = spec.priority_override {
                     if !(MIN_WAKE_UP_PRIORITY..=MAX_WAKE_UP_PRIORITY).contains(&prio) {
                         problems.push(GraphValidationProblem::InvalidPriority {

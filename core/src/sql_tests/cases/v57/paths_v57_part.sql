@@ -517,8 +517,8 @@ BEGIN
         retention_class_id) VALUES (p_run, p_dedup, s.signal_seq, horsies_now(), p_step, 3)
     ON CONFLICT DO NOTHING;
     GET DIAGNOSTICS v_n = ROW_COUNT;
-    INSERT INTO horsies_workflow_run_steps (workflow_run_id, task_run_id, child_workflow_run_id, input_digest, target_workflow_run_id, due_at, started_at, ended_at, inline_attempt_claimed_at, inline_attempt_began_at, inline_attempt_claim_generation, step_seq, ended_rank, input_rank_bound, segment, remaining_members, remaining_dependencies, succeeded_dependencies, failed_dependencies, kind, state, retention_class_id, static_input, signal_name_ids, wait_member_step_seqs, hook_target_ids, change_target_ids, change_fact_kinds, change_value_name_ids, signal_match_key_digests)
-    VALUES (p_run, NULL, NULL, md5('reply' || p_step)::uuid, NULL, NULL, horsies_now(), horsies_now(), NULL, NULL, NULL, p_step, p_step, NULL, 1, NULL, NULL, NULL, NULL, 10, CASE WHEN v_n = 1 THEN 4 ELSE 5 END, 3, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);  -- the reply step is kind 10
+    INSERT INTO horsies_workflow_run_steps (workflow_run_id, task_run_id, child_workflow_run_id, input_digest, target_workflow_run_id, due_at, started_at, ended_at, inline_attempt_claimed_at, inline_attempt_began_at, inline_attempt_claim_generation, step_seq, ended_rank, input_rank_bound, segment, remaining_members, remaining_dependencies, succeeded_dependencies, failed_dependencies, kind, state, retention_class_id, static_input, signal_name_ids, wait_member_step_seqs, hook_target_ids, change_target_ids, change_fact_kinds, change_value_name_ids, signal_match_key_digests, span_id, wake_up_span_id)
+    VALUES (p_run, NULL, NULL, md5('reply' || p_step)::uuid, NULL, NULL, horsies_now(), horsies_now(), NULL, NULL, NULL, p_step, p_step, NULL, 1, NULL, NULL, NULL, NULL, 10, CASE WHEN v_n = 1 THEN 4 ELSE 5 END, 3, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, horsies_mint_span_id(), horsies_mint_span_id());  -- the reply step is kind 10
     IF v_n = 0 THEN RETURN 'refused (recorded): SIGNAL_ALREADY_REPLIED'; END IF;
     IF s.sent_by_workflow_run_id IS NOT NULL AND EXISTS (SELECT 1 FROM horsies_workflow_runs
             WHERE id = s.sent_by_workflow_run_id AND retention_class_id = 3 AND ended_at IS NULL) THEN
@@ -555,7 +555,7 @@ CREATE FUNCTION a55_schedule_create(p_name text, p_name_id int, p_command uuid, 
 LANGUAGE plpgsql AS $f$
 BEGIN
     INSERT INTO horsies_schedule_names (schedule_name_id, name) VALUES (p_name_id, p_name) ON CONFLICT DO NOTHING;
-    INSERT INTO horsies_schedule_state (schedule_name_id, next_fire_at, last_fire_at, resumed_at, last_fire_subject_id, fire_count, skipped_since_fire, config_hash, updated_at, firing_state, paused_at, pause_command_id) VALUES ((SELECT n.schedule_name_id FROM horsies_schedule_names n WHERE n.name = p_name), horsies_now() + interval '1 hour', NULL, NULL, NULL, 0, 0, decode(repeat('00', 32), 'hex'), horsies_now(), 1, NULL, NULL)
+    INSERT INTO horsies_schedule_state (schedule_name_id, next_fire_at, last_fire_at, resumed_at, last_fire_subject_id, fire_count, skipped_since_fire, config_hash, updated_at, firing_state, paused_at, pause_command_id, fire_deferred) VALUES ((SELECT n.schedule_name_id FROM horsies_schedule_names n WHERE n.name = p_name), horsies_now() + interval '1 hour', NULL, NULL, NULL, 0, 0, decode(repeat('00', 32), 'hex'), horsies_now(), 1, NULL, NULL, false)
     ON CONFLICT DO NOTHING;
     PERFORM 1 FROM horsies_schedule_state WHERE schedule_name_id = p_name_id FOR UPDATE;
     IF EXISTS (SELECT 1 FROM horsies_schedule_definitions WHERE schedule_name_id = p_name_id) THEN
@@ -594,7 +594,7 @@ DECLARE v_owner int;
 BEGIN
     PERFORM pg_advisory_xact_lock(1213354829, 0);
     INSERT INTO horsies_schedule_names (schedule_name_id, name) VALUES (p_name_id, p_name) ON CONFLICT DO NOTHING;
-    INSERT INTO horsies_schedule_state (schedule_name_id, next_fire_at, last_fire_at, resumed_at, last_fire_subject_id, fire_count, skipped_since_fire, config_hash, updated_at, firing_state, paused_at, pause_command_id) VALUES ((SELECT n.schedule_name_id FROM horsies_schedule_names n WHERE n.name = p_name), horsies_now() + interval '1 hour', NULL, NULL, NULL, 0, 0, decode(repeat('00', 32), 'hex'), horsies_now(), 1, NULL, NULL)
+    INSERT INTO horsies_schedule_state (schedule_name_id, next_fire_at, last_fire_at, resumed_at, last_fire_subject_id, fire_count, skipped_since_fire, config_hash, updated_at, firing_state, paused_at, pause_command_id, fire_deferred) VALUES ((SELECT n.schedule_name_id FROM horsies_schedule_names n WHERE n.name = p_name), horsies_now() + interval '1 hour', NULL, NULL, NULL, 0, 0, decode(repeat('00', 32), 'hex'), horsies_now(), 1, NULL, NULL, false)
     ON CONFLICT DO NOTHING;
     PERFORM 1 FROM horsies_schedule_state WHERE schedule_name_id = p_name_id FOR UPDATE;
     IF p_hold > 0 THEN PERFORM pg_sleep(p_hold); END IF;

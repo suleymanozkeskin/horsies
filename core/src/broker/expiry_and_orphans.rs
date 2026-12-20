@@ -602,7 +602,8 @@ mod tests {
     use super::*;
     use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
     use crate::core::history::enqueue::{
-        prepare_task_send, DeclaredRunLimit, PrepareSendConfig, TaskSendDeadline, TaskSendItem,
+        prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendDeadline,
+        TaskSendItem,
     };
     use crate::core::history::identity::uuid7::mint_task_id;
     use crate::core::task::DeadlineScope;
@@ -672,7 +673,7 @@ mod tests {
                 fx.period_14d_class,
                 tag.as_bytes().to_vec(),
             );
-            h.declared_run_limit = Some(DeclaredRunLimit::whole("wait_whole"));
+            h.declared_run_limit = Some(DeclaredRunLimitBinding::whole("wait_whole"));
             let _ = send_task(
                 &fx.core,
                 StatementLog::Off,
@@ -684,7 +685,7 @@ mod tests {
             .unwrap();
         }
         let mut item_c3 = TaskSendItem::new("wait_whole_task", fx.period_14d_class, b"c3".to_vec());
-        item_c3.declared_run_limit = Some(DeclaredRunLimit::whole("wait_whole"));
+        item_c3.declared_run_limit = Some(DeclaredRunLimitBinding::whole("wait_whole"));
         item_c3.deadline = Some(TaskSendDeadline::AfterDue {
             duration: Duration::from_secs(10),
             scope: DeadlineScope::BeforeFirstAttempt,
@@ -777,7 +778,7 @@ mod tests {
             fx.period_14d_class,
             b"lease".to_vec(),
         );
-        item.declared_run_limit = Some(DeclaredRunLimit::whole("wait_whole"));
+        item.declared_run_limit = Some(DeclaredRunLimitBinding::whole("wait_whole"));
         let ans = send_task(
             &fx.core,
             StatementLog::Off,

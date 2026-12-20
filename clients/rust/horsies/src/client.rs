@@ -846,8 +846,16 @@ pub enum CheckProblemCode {
     /// A schedule names an option that its target does not take: an option of the target call (a schedule takes
     /// none), or `priority` or `deadline_after` on a workflow target.
     ScheduleOptionNotForTarget,
-    /// A part of the launch or the preload command of the worker is not UTF-8 text.
-    CommandNotUtf8,
+    /// A text of a check is not valid UTF-8 (a name, a node id, a worker command); the subject names which text.
+    TextNotUtf8,
+    /// The configuration lists one app database name twice.
+    AppDatabaseNameRepeated,
+    /// A union of records has two members that a decoder cannot tell apart: one input fits both, and the decoder takes
+    /// the first member. The Python and TypeScript clients send the shapes of their record unions to the core check;
+    /// the Rust client cannot inspect serde types, so a Rust serde untagged enum of structs keeps its required fields
+    /// disjoint or adds a required literal tag field: serde ignores unknown fields by default and takes the first
+    /// variant that fits.
+    RecordUnionMembersOverlap,
 }
 
 impl CheckProblemCode {
@@ -1965,6 +1973,9 @@ pub struct ClientShared {
     pub(crate) registry: Arc<Registry>,
     pub(crate) specs: Arc<CallSpecs>,
     pub(crate) host: Arc<HostState>,
+    /// The log format of the client's telemetry settings. The worker
+    /// installs the core log subscriber with this format when it serves.
+    pub(crate) logs: LogFormat,
 }
 
 impl std::fmt::Debug for ClientShared {
@@ -2052,6 +2063,7 @@ impl Client {
             registry: Arc::clone(&self.shared.registry),
             specs: Arc::clone(&self.shared.specs),
             host: Arc::clone(&self.shared.host),
+            logs: self.shared.logs,
         }))
     }
     pub fn schedules(&self) -> &Schedules {
@@ -2482,6 +2494,7 @@ impl Client {
             registry,
             specs,
             host: Arc::new(HostState::new(pending_child)),
+            logs: config.telemetry.logs,
         })))
     }
 
@@ -2526,6 +2539,7 @@ impl Client {
             registry,
             specs,
             host: Arc::new(HostState::new(None)),
+            logs: LogFormat::Text,
         }))
     }
 }

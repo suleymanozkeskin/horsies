@@ -75,6 +75,41 @@ pub struct DurableBodyScan {
     pub inline_step_tasks: Vec<String>,
 }
 
+/// One union of records in a declared type, as the client that reads the type sends it to the core check.
+/// The core rule `RECORD_UNION_MEMBERS_OVERLAP` reads the member shapes; a client that cannot inspect its
+/// declared types (Rust serde types) sends an empty list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordUnionDeclaration {
+    /// The subject text of a problem of this union: `task <name>` or `workflow <name> version <n>`.
+    pub subject: String,
+    /// Where the union stands in the declared type, for example `input` or `output.items[]`.
+    pub location: String,
+    /// The members of the union that are records (object schemas), in declaration order.
+    pub members: Vec<RecordMemberShape>,
+}
+
+/// The shape of one record member of a union: the object keys it accepts, the keys it requires, and the literal
+/// constraints of its fields.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordMemberShape {
+    /// The client's name of the record (a Python class name, or `object` where the schema has no name).
+    pub name: String,
+    /// Every JSON object key that the member accepts.
+    pub fields: Vec<String>,
+    /// The JSON object keys that the member requires.
+    pub required: Vec<String>,
+    /// The fields whose declared type is a finite set of literal values.
+    pub literals: Vec<RecordLiteralField>,
+}
+
+/// One field of a record member whose declared type is a literal: a finite set of accepted value tokens. A token
+/// carries its value kind, so the tokens `i:1` and `s:1` differ.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordLiteralField {
+    pub name: String,
+    pub values: Vec<String>,
+}
+
 /// The wake-up time limit that rules compare with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WakeUpTimeLimit {

@@ -3126,6 +3126,14 @@ fn classify_failed_step(
     data: Option<DecodedValue>,
     error_code_id: i32,
 ) -> Result<WorkflowStepOutcomeRead, WorkflowReadError> {
+    if code == BuiltInCode::FailedOutcomeReturned.as_str() {
+        return Ok(WorkflowStepOutcomeRead::Failed {
+            code,
+            message,
+            data,
+            error_code_id,
+        });
+    }
     // Each end code is a member of one list (`no_end_code_is_a_member_of_two_lists`
     // in the catalog), so the order of the lists does not decide the cause.
     if let Some(cause) = CancelCause::from_str_code(&code) {

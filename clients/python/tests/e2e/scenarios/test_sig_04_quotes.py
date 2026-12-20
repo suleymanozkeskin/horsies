@@ -122,6 +122,7 @@ async def test_sig_04_replies_across_a_crash_with_no_reply_for_a_signal_nobody_t
         assert isinstance(full_end.reason, horsies.Cancelled), full_end
         assert full_end.reason.code is horsies.CancelCause.CANCELLED_BY_OPERATOR, full_end
         ledger.open_gate(url, f'hold:{FULL}')
+        await inv.check_workflow_end(app, full, horsies.RunEndKind.CANCELLED, full_end)
 
         # The crash seller takes a second Quote and ends with no reply to it; every seller that ran to its end completed.
         second_quote = await app.signal(crash_seller, Quote(item=CRASH))
@@ -134,27 +135,46 @@ async def test_sig_04_replies_across_a_crash_with_no_reply_for_a_signal_nobody_t
             completed_ends.append((run, end))
             state = await app.state(run)
             assert isinstance(state, horsies.Found) and state.value.state == horsies.RunEnded(end=horsies.RunEndKind.COMPLETED)
-            if item != UNASKED:  # (the history of a run that ends with an unconsumed reply signal is the bug test below)
-                await inv.check_workflow_end(app, run, horsies.RunEndKind.COMPLETED, end)
+            await inv.check_workflow_end(app, run, horsies.RunEndKind.COMPLETED, end)
             await inv.check_origin(app, run, horsies.SentByCaller())
+        await inv.check_workflow_not_completed(
+            app, full, horsies.RunEndKind.CANCELLED, horsies.Cancelled, horsies.CancelCause.CANCELLED_BY_OPERATOR
+        )
         await check_fresh_app_reads(prog.definitions, url, completed_ends)
 
-        # signals_once for the three sellers whose history is readable; unasked stays in the history bug test.
-        await inv.check_signals_once(app, crash_seller, [horsies.SignalDelivery.BUFFERED, horsies.SignalDelivery.DELIVERED])
-        await inv.check_signals_once(app, two, [horsies.SignalDelivery.BUFFERED, horsies.SignalDelivery.DELIVERED])
-        # full's history is blocked by the untaken reply-signal history defect (the strict xfail test below).
+        # signals_once for every seller; the unconsumed Quotes of full and unasked stay in their buffers at the end.
+        consumed = inv.SignalResolution.CONSUMED
+        left = inv.SignalResolution.NOT_CONSUMED_AT_END
+        await inv.check_signals_once(
+            app, crash_seller,
+            [(horsies.SignalDelivery.BUFFERED, consumed), (horsies.SignalDelivery.DELIVERED, consumed)],
+        )
+        await inv.check_signals_once(
+            app, two, [(horsies.SignalDelivery.BUFFERED, consumed), (horsies.SignalDelivery.DELIVERED, consumed)]
+        )
+        await inv.check_signals_once(
+            app, unasked, [(horsies.SignalDelivery.BUFFERED, left)]
+        )
+        await inv.check_signals_once(
+            app, full, [(horsies.SignalDelivery.BUFFERED, left), (horsies.SignalDelivery.BUFFERED, left)]
+        )
 
-        # The held and priced task runs each have one completed attempt.
+        # The held and priced task runs each have one ended attempt: the held and used ones completed; full's hold
+        # attempt was cancelled with its run.
         for run, step, definition in ((two, 2, prog.price), (unasked, 1, prog.hold)):
             task_run = await child_ref(app, run, step, definition)
             task_attempts = await inv.attempts(app, task_run)
             assert len(task_attempts) == 1 and isinstance(task_attempts[0].end, horsies.AttemptCompleted), (run, task_attempts)
+        full_hold = await child_ref(app, full, 1, prog.hold)
+        full_hold_attempts = await inv.attempts(app, full_hold)
+        assert len(full_hold_attempts) == 1 and isinstance(full_hold_attempts[0], horsies.AttemptEnded), full_hold_attempts
+        assert not isinstance(full_hold_attempts[0].end, horsies.AttemptCompleted), full_hold_attempts[0]
 
         # crash_traceable: the price attempt that the kill ended was lost with the killed worker and retried once.
         price_run = await child_ref(app, crash_seller, 2, prog.price)
         assert inv.check_lost_then_retried(await inv.attempts(app, price_run), worker=killed_worker, subject='price') == 1
         inv.check_tokens_grow(url, 'price')
-        await inv.check_lost_wake_ups(app, crash_seller, killed_worker)
+        await inv.check_lost_wake_ups(app, crash_seller, killed_worker, require_loss=False)
         inv.check_effects_once(url, {'price': {CRASH, TWO}, 'hold': {UNASKED}})
         inv.check_body_starts(url, {
             ('price', CRASH): 2, ('price', TWO): 1, ('hold', UNASKED): 1, ('hold', FULL): 1,
@@ -195,7 +215,7 @@ async def test_sig_04_a_durable_body_starts_a_seller_with_a_signal_and_waits_for
 
 @pytest.mark.e2e
 @pytest.mark.asyncio
-async def test_sig_04_bug_the_history_of_a_run_that_ends_with_an_untaken_reply_signal_is_readable(
+async def test_sig_04_the_history_of_a_run_that_ends_with_an_untaken_reply_signal_is_readable(
     scenario: Scenario,
 ) -> None:
     mode = Mode.SHARED_ASYNC

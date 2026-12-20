@@ -124,7 +124,7 @@ function enclosingFunctionName(node: TSESTree.Node): string {
 }
 
 /** The rule `only-defects-thrown`. */
-export const onlyDefectsThrown: TSESLint.RuleModule<OnlyDefectsThrownMessage, [OnlyDefectsThrownOptions]> = createRule({
+export const onlyDefectsThrown: TSESLint.RuleModule<OnlyDefectsThrownMessage, [OnlyDefectsThrownOptions]> = createRule<[OnlyDefectsThrownOptions], OnlyDefectsThrownMessage>({
   name: "only-defects-thrown",
   meta: {
     type: "problem",

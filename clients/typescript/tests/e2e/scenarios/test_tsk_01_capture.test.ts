@@ -1,6 +1,7 @@
 // Scenario TSK-01 (tasks): payment capture on two workers: exponential retries that recover, exhaust, end at once and
 // stop at a deadline; output chunks and published values across attempts; fencing tokens; a start-by deadline that passes
-// behind a queue cap; a begun attempt that outlives its deadline; a wait that times out.
+// behind a queue cap; a begun attempt that outlives its deadline; a wait that times out. The scenarios run the isolated,
+// shared_async and shared_thread modes.
 
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
@@ -11,7 +12,7 @@ import * as helpers from "./helpers.ts";
 import * as harness from "./harness.ts";
 import * as invariants from "./invariants.ts";
 import * as ledger from "./ledger.ts";
-import type { Mode } from "./programs/common.ts";
+import { ALL_MODES, type Mode } from "./programs/common.ts";
 import {
   EVERY_ATTEMPT_START_BY,
   FIRST_ATTEMPT_START_BY,
@@ -26,7 +27,7 @@ import {
   type Program,
 } from "./programs/capture.ts";
 
-const MODES: readonly Mode[] = ["isolated", "shared_async"];
+const MODES: readonly Mode[] = ALL_MODES;
 const STEP_BOUND = harness.STEP_BOUND;
 const TWO_STEPS = H.Duration.milliseconds(2 * harness.durationMs(STEP_BOUND));
 
@@ -71,6 +72,17 @@ async function checkAttempts(
 
   assert.equal(facts.length, ATTEMPTS[caseName], `${caseName}: ${String(facts.length)} attempts: ${JSON.stringify(facts)}`);
   assert.ok(facts.every((attempt) => attempt.kind === "ENDED"), JSON.stringify(facts));
+  // The body reads the fencing token twice in each attempt and raises if the two reads differ; no attempt may end
+  // with the UNHANDLED_EXCEPTION that such a mismatch would cause.
+  assert.ok(
+    !facts.some(
+      (attempt) =>
+        attempt.kind === "ENDED"
+        && attempt.end.kind === "ATTEMPT_ENDED_BY_HORSIES"
+        && attempt.end.code === "UNHANDLED_EXCEPTION",
+    ),
+    `${caseName}: an attempt ended with an unhandled exception: ${JSON.stringify(facts)}`,
+  );
 
   for (let index = 0; index < busyAttempts; index += 1) {
     const attempt: H.AttemptFacts | undefined = facts[index];
@@ -281,10 +293,26 @@ async function runCapture(app: H.Horsies, prog: Program, url: string): Promise<v
     JSON.stringify(ends.get("outlives")),
   );
   const lateEnd = await app.wait(late.run, { maxWait: STEP_BOUND });
-  const lateValue = lateEnd as { readonly kind?: string; readonly reason?: { readonly code?: string } };
+
+  const lateValue = lateEnd as {
+    readonly kind?: string;
+    readonly reason?: { readonly kind?: string; readonly code?: string };
+  };
 
   assert.equal(lateValue.kind, "NOT_COMPLETED", JSON.stringify(lateEnd));
+  assert.equal(lateValue.reason?.kind, "DEADLINE_PASSED", JSON.stringify(lateValue.reason));
   assert.equal(lateValue.reason?.code, "DEADLINE_PASSED_BEFORE_ATTEMPT", JSON.stringify(lateEnd));
+  const lateState = await app.state(late.run);
+
+  assert.equal(lateState.kind, "FOUND", JSON.stringify(lateState));
+
+  if (lateState.kind === "FOUND") {
+    assert.ok(
+      lateState.value.state.kind === "ENDED" && lateState.value.state.end === "DEADLINE_PASSED",
+      JSON.stringify(lateState),
+    );
+  }
+
   assert.deepEqual(await invariants.attempts(app, late.run), [], "an attempt began after the deadline");
   const slowEnd = await app.wait(slow.run, { maxWait: STEP_BOUND });
 
@@ -351,6 +379,44 @@ async function runCapture(app: H.Horsies, prog: Program, url: string): Promise<v
     }
   }
 
+  const outlivesState = await app.state(runs.outlives);
+
+  assert.equal(outlivesState.kind, "FOUND", JSON.stringify(outlivesState));
+
+  if (outlivesState.kind === "FOUND") {
+    assert.ok(
+      outlivesState.value.state.kind === "ENDED" && outlivesState.value.state.end === "COMPLETED",
+      JSON.stringify(outlivesState),
+    );
+  }
+
+  const slowEndNow = await app.wait(slow.run, { maxWait: H.Duration.microseconds(0) });
+
+  assert.deepEqual(slowEndNow, { kind: "COMPLETED", value: { ref: "slow" } }, JSON.stringify(slowEndNow));
+  const holdAttempts = await invariants.attempts(app, held.run);
+  const slowAttempts = await invariants.attempts(app, slow.run);
+
+  for (const [name, attempts] of [["hold", holdAttempts], ["slow_hold", slowAttempts]] as const) {
+    assert.equal(attempts.length, 1, `${name}: ${JSON.stringify(attempts)}`);
+    const onlyAttempt = attempts[0];
+
+    assert.ok(
+      onlyAttempt !== undefined && onlyAttempt.kind === "ENDED" && onlyAttempt.end.kind === "ATTEMPT_COMPLETED",
+      `${name}: ${JSON.stringify(onlyAttempt)}`,
+    );
+  }
+
+  await helpers.checkFreshAppReads(prog.definitions, url, [
+    [runs.recovers, ends.get("recovers")],
+    [runs.exhausts, ends.get("exhausts")],
+    [runs.not_listed, ends.get("not_listed")],
+    [runs.blocked, ends.get("blocked")],
+    [runs.outlives, ends.get("outlives")],
+    [late.run, lateEnd],
+    [held.run, { kind: "COMPLETED", value: { ref: "open" } }],
+    [slow.run, slowEndNow],
+  ]);
+
   // effects_once, bodies_bounded, history_matches_effects, no_overlap.
   await invariants.checkEffectsOnce(url, {
     capture: new Set(["recovers", "outlives"]),
@@ -378,7 +444,9 @@ async function runCapture(app: H.Horsies, prog: Program, url: string): Promise<v
 
 describe("TSK-01 capture retries back off and stop at deadlines with output and published values across attempts", () => {
   for (const mode of MODES) {
-    test(`tsk_01_capture_retries_back_off_and_stop_at_deadlines_with_output_and_published_values_across_attempts [${mode}]`, async () => {
+    const name = `tsk_01_capture_retries_back_off_and_stop_at_deadlines_with_output_and_published_values_across_attempts [${mode}]`;
+
+    const body = async (): Promise<void> => {
       await harness.withScenario("tsk01_capture", async ({ url, workers }) => {
         const prog = program(mode);
 
@@ -395,6 +463,8 @@ describe("TSK-01 capture retries back off and stop at deadlines with output and 
           await runCapture(app, prog, url);
         });
       });
-    }, 240_000);
+    };
+
+    test(name, body, 240_000);
   }
 });

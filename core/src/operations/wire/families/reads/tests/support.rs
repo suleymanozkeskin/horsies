@@ -152,7 +152,7 @@ impl WorkflowWorld {
         };
         let request = SignalSendRequest {
             target: receiver,
-            expected_workflow_name: "dur.w".to_owned(),
+            expected_workflow_name: Some("dur.w".to_owned()),
             signal_name: "ask".to_owned(),
             payload: b"1".to_vec(),
             match_key: SignalMatchKey::NoKey,

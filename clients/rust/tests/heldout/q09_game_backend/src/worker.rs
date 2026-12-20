@@ -14,6 +14,9 @@ fn exit_code_number(code: WorkerExitCode) -> u8 {
         WorkerExitCode::DeploymentProblem => 3,
         WorkerExitCode::DatabaseUnreachable => 4,
         WorkerExitCode::SelfStoppedByLiveness => 5,
+        WorkerExitCode::ModuleImportFailed => 6,
+        WorkerExitCode::SelfStoppedBySchema => 7,
+        WorkerExitCode::UsageInvalid => 64,
     }
 }
 
@@ -59,8 +62,8 @@ pub async fn validate_and_run_worker(database_url: &str, profile_label: &str, wo
     };
 
     match app.ops().check_live().await {
-        Ok(LiveCheckAnswer::LiveCheckPassed) => {}
-        Ok(LiveCheckAnswer::LiveCheckFoundProblems { problems }) => {
+        Ok(LiveCheckAnswer::LiveCheckPassed { .. }) => {}
+        Ok(LiveCheckAnswer::LiveCheckFoundProblems { problems, .. }) => {
             app.close().await;
             return WorkerStartupOutcome {
                 exit_code_number: exit_code_number(WorkerExitCode::DeploymentProblem),
@@ -70,7 +73,7 @@ pub async fn validate_and_run_worker(database_url: &str, profile_label: &str, wo
         }
         Err(reason) => {
             app.close().await;
-            let message = format!("Pre-start check refused ({}): {}", reason.code().text(), reason.detail());
+            let message = format!("Pre-start check refused ({}): {reason}", reason.code().text());
             return outcome_without_problems(exit_code_of_live_check(&reason), message);
         }
     }
@@ -88,7 +91,7 @@ pub async fn validate_and_run_worker(database_url: &str, profile_label: &str, wo
         }
         Err(reason) => outcome_without_problems(
             exit_code_of_serve(&reason),
-            format!("Worker refused to run ({}): {}", reason.code().text(), reason.detail()),
+            format!("Worker refused to run ({}): {reason}", reason.code().text()),
         ),
     };
     app.close().await;

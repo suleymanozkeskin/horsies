@@ -295,6 +295,42 @@ pub enum BuiltInCode {
     /// the Rust compiler refuses such a body: every write that can end in a Maybe is a `#[must_use]` outcome enum).
     /// No retry takes it, and `create` refuses a `Retry::on_built_in` that names it (`RetryOnUnhandledMaybeOutcome`).
     UnhandledMaybeOutcome,
+    TaskException,
+    WorkerCrashed,
+    DatabaseError,
+    WorkerResolutionError,
+    WorkerSerializationError,
+    ResultDeserializationError,
+    RunEnqueueFailed,
+    ChildGraphLoadFailed,
+    RunRecoveryLimitReached,
+    ChildGraphDepthLimitReached,
+    TaskBlockedLoop,
+    RunStartIncomplete,
+    StartRefused,
+    GraphContextMissingId,
+    NodeNotInContext,
+    NoTypeAvailable,
+    WaitTimeout,
+    TaskNotFound,
+    RunNotFound,
+    NodeNotFound,
+    ResultNotAvailable,
+    ResultNotReady,
+    AsyncContext,
+    InvalidInput,
+    WaitInsideTask,
+    UnknownCustomCode,
+    TaskCancelled,
+    TaskExpired,
+    RunExpired,
+    RunFailed,
+    RunCancelled,
+    ChildRunFailed,
+    RunSuccessCaseNotMet,
+    RunOutputSkipped,
+    ValueTooLargeToRecord,
+    ValueTooLargeToPublish,
 }
 
 code_text!(BuiltInCode);
@@ -327,6 +363,42 @@ impl BuiltInCode {
         BuiltInCode::UnhandledFailedOutcome,
         BuiltInCode::FailedOutcomeReturned,
         BuiltInCode::UnhandledMaybeOutcome,
+        BuiltInCode::TaskException,
+        BuiltInCode::WorkerCrashed,
+        BuiltInCode::DatabaseError,
+        BuiltInCode::WorkerResolutionError,
+        BuiltInCode::WorkerSerializationError,
+        BuiltInCode::ResultDeserializationError,
+        BuiltInCode::RunEnqueueFailed,
+        BuiltInCode::ChildGraphLoadFailed,
+        BuiltInCode::RunRecoveryLimitReached,
+        BuiltInCode::ChildGraphDepthLimitReached,
+        BuiltInCode::TaskBlockedLoop,
+        BuiltInCode::RunStartIncomplete,
+        BuiltInCode::StartRefused,
+        BuiltInCode::GraphContextMissingId,
+        BuiltInCode::NodeNotInContext,
+        BuiltInCode::NoTypeAvailable,
+        BuiltInCode::WaitTimeout,
+        BuiltInCode::TaskNotFound,
+        BuiltInCode::RunNotFound,
+        BuiltInCode::NodeNotFound,
+        BuiltInCode::ResultNotAvailable,
+        BuiltInCode::ResultNotReady,
+        BuiltInCode::AsyncContext,
+        BuiltInCode::InvalidInput,
+        BuiltInCode::WaitInsideTask,
+        BuiltInCode::UnknownCustomCode,
+        BuiltInCode::TaskCancelled,
+        BuiltInCode::TaskExpired,
+        BuiltInCode::RunExpired,
+        BuiltInCode::RunFailed,
+        BuiltInCode::RunCancelled,
+        BuiltInCode::ChildRunFailed,
+        BuiltInCode::RunSuccessCaseNotMet,
+        BuiltInCode::RunOutputSkipped,
+        BuiltInCode::ValueTooLargeToRecord,
+        BuiltInCode::ValueTooLargeToPublish,
     ];
 
     /// The code with this text, or `None` when no built-in code has it.
@@ -870,7 +942,7 @@ impl Patch {
 pub struct DefinitionRef<R> {
     name: &'static str,
     version: Option<u16>,
-    make_ref: fn(uuid::Uuid, &'static str, u16) -> R,
+    make_ref: fn(uuid::Uuid, &'static str, Option<u16>) -> R,
     runs: PhantomData<fn() -> R>,
 }
 
@@ -2631,7 +2703,7 @@ impl<In: Value, T: Value, E: HorsiesError> DefinitionRef<TaskRunRef<In, T, E>> {
         fn make<In: Value, T: Value, E: HorsiesError>(
             id: uuid::Uuid,
             name: &'static str,
-            _version: u16,
+            _version: Option<u16>,
         ) -> TaskRunRef<In, T, E> {
             TaskRunRef::of_parts(
                 TaskRunId::of_core(horsies_core::refusal::TaskRunId::new(id)),
@@ -2655,8 +2727,14 @@ impl<In: Value, T: Value, E: HorsiesError> DefinitionRef<DurableRunRef<In, T, E>
         fn make<In: Value, T: Value, E: HorsiesError>(
             id: uuid::Uuid,
             name: &'static str,
-            version: u16,
+            version: Option<u16>,
         ) -> DurableRunRef<In, T, E> {
+            let Some(version) = version else {
+                crate::link::defect(
+                    "definition ref".to_owned(),
+                    format!("workflow definition {name:?} has no version"),
+                )
+            };
             DurableRunRef::of_parts(
                 WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(id)),
                 name.to_owned(),
@@ -2677,8 +2755,14 @@ impl<In: Value, T: Value> DefinitionRef<GraphRunRef<In, T>> {
         fn make<In: Value, T: Value>(
             id: uuid::Uuid,
             name: &'static str,
-            version: u16,
+            version: Option<u16>,
         ) -> GraphRunRef<In, T> {
+            let Some(version) = version else {
+                crate::link::defect(
+                    "definition ref".to_owned(),
+                    format!("workflow definition {name:?} has no version"),
+                )
+            };
             GraphRunRef::of_parts(
                 WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(id)),
                 name.to_owned(),
@@ -2705,7 +2789,7 @@ impl<R> DefinitionRef<R> {
     }
     /// A ref of this definition for the run `id`.
     pub(crate) fn make_ref(&self, id: uuid::Uuid) -> R {
-        (self.make_ref)(id, self.name, self.version.unwrap_or(0))
+        (self.make_ref)(id, self.name, self.version)
     }
 }
 
@@ -2895,6 +2979,42 @@ mod tests {
             BuiltInCode::UnhandledFailedOutcome => 22,
             BuiltInCode::FailedOutcomeReturned => 23,
             BuiltInCode::UnhandledMaybeOutcome => 24,
+            BuiltInCode::TaskException => 25,
+            BuiltInCode::WorkerCrashed => 26,
+            BuiltInCode::DatabaseError => 27,
+            BuiltInCode::WorkerResolutionError => 28,
+            BuiltInCode::WorkerSerializationError => 29,
+            BuiltInCode::ResultDeserializationError => 30,
+            BuiltInCode::RunEnqueueFailed => 31,
+            BuiltInCode::ChildGraphLoadFailed => 32,
+            BuiltInCode::RunRecoveryLimitReached => 33,
+            BuiltInCode::ChildGraphDepthLimitReached => 34,
+            BuiltInCode::TaskBlockedLoop => 35,
+            BuiltInCode::RunStartIncomplete => 36,
+            BuiltInCode::StartRefused => 37,
+            BuiltInCode::GraphContextMissingId => 38,
+            BuiltInCode::NodeNotInContext => 39,
+            BuiltInCode::NoTypeAvailable => 40,
+            BuiltInCode::WaitTimeout => 41,
+            BuiltInCode::TaskNotFound => 42,
+            BuiltInCode::RunNotFound => 43,
+            BuiltInCode::NodeNotFound => 44,
+            BuiltInCode::ResultNotAvailable => 45,
+            BuiltInCode::ResultNotReady => 46,
+            BuiltInCode::AsyncContext => 47,
+            BuiltInCode::InvalidInput => 48,
+            BuiltInCode::WaitInsideTask => 49,
+            BuiltInCode::UnknownCustomCode => 50,
+            BuiltInCode::TaskCancelled => 51,
+            BuiltInCode::TaskExpired => 52,
+            BuiltInCode::RunExpired => 53,
+            BuiltInCode::RunFailed => 54,
+            BuiltInCode::RunCancelled => 55,
+            BuiltInCode::ChildRunFailed => 56,
+            BuiltInCode::RunSuccessCaseNotMet => 57,
+            BuiltInCode::RunOutputSkipped => 58,
+            BuiltInCode::ValueTooLargeToRecord => 59,
+            BuiltInCode::ValueTooLargeToPublish => 60,
         }
     }
 
@@ -2913,7 +3033,7 @@ mod tests {
         for (index, code) in BuiltInCode::ALL.iter().enumerate() {
             assert_eq!(position_in_all(*code), index);
         }
-        assert_eq!(BuiltInCode::ALL.len(), 25);
+        assert_eq!(BuiltInCode::ALL.len(), 61);
     }
 
     #[test]

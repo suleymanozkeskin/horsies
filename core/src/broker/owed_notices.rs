@@ -33,6 +33,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use tokio::sync::Notify;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
@@ -251,6 +252,8 @@ struct WatchedCommit {
 struct WatchList {
     entries: Vec<WatchedCommit>,
     task_running: bool,
+    /// The close of the handle stopped the watch: no new watch starts.
+    closed: bool,
 }
 
 /// What a request to watch a caller's transaction did.
@@ -317,6 +320,10 @@ enum WatchStep {
 pub(crate) struct NoticePump {
     stage: Mutex<RunStage>,
     watch: Mutex<WatchList>,
+    /// Stops the watch task at the close of the handle.
+    watch_stop: CancellationToken,
+    /// Wakes [`NoticePump::stop_watch`] when the watch task ends.
+    watch_done: Notify,
     counters: PumpCounters,
     death: PumpDeath,
     /// A test makes the next drain run panic.
@@ -350,6 +357,8 @@ impl NoticePump {
         NoticePump {
             stage: Mutex::new(RunStage::Idle),
             watch: Mutex::new(WatchList::default()),
+            watch_stop: CancellationToken::new(),
+            watch_done: Notify::new(),
             counters: PumpCounters::default(),
             death: PumpDeath::default(),
             #[cfg(test)]
@@ -480,6 +489,7 @@ impl NoticePump {
             list.entries.clear();
             list.task_running = false;
             drop(list);
+            owner.pump().watch_done.notify_one();
             owner.pump().record_death(text);
         }
     }
@@ -519,6 +529,9 @@ impl NoticePump {
         let now = Instant::now();
         let start_task = {
             let mut list = lock(&owner.pump().watch);
+            if list.closed {
+                return WatchStart::HandleIdle;
+            }
             if list.entries.len() >= MAX_WATCHED_COMMITS {
                 return WatchStart::ListFull;
             }
@@ -555,28 +568,94 @@ impl NoticePump {
         }
     }
 
+    /// Stops the watch task and waits for it to end: the close of a handle
+    /// calls this before its pools close, so no read of a watch and no
+    /// warning of a failed read follows the close. A watch requested after
+    /// the stop gets [`WatchStart::HandleIdle`].
+    pub(crate) async fn stop_watch(&self) {
+        {
+            let mut list = lock(&self.watch);
+            list.closed = true;
+            list.entries.clear();
+        }
+        self.watch_stop.cancel();
+        loop {
+            if !lock(&self.watch).task_running {
+                return;
+            }
+            self.watch_done.notified().await;
+        }
+    }
+
+    /// Marks the watch task as ended after a stop and wakes
+    /// [`NoticePump::stop_watch`]. The closed list accepts no new watch, so
+    /// no other task can start while this runs.
+    fn finish_stopped_watch(&self) {
+        let mut list = lock(&self.watch);
+        list.entries.clear();
+        list.task_running = false;
+        drop(list);
+        self.watch_done.notify_one();
+    }
+
     /// Reads the due watched transactions until none is watched. Each
     /// watch ends within [`COMMIT_WATCH_SPAN`], so the task ends that long
-    /// after the last watch started.
+    /// after the last watch started. The stop cancels a sleep or a read
+    /// before it settles, so a stopped watch logs nothing.
     async fn watch_task<P: PumpPool>(owner: Arc<P>) {
         loop {
             let due = match owner.pump().next_watch_step() {
-                WatchStep::Done => return,
+                WatchStep::Done => {
+                    owner.pump().watch_done.notify_one();
+                    return;
+                }
                 WatchStep::SleepUntil(next) => {
-                    tokio::time::sleep_until(next).await;
+                    tokio::select! {
+                        () = owner.pump().watch_stop.cancelled() => {
+                            owner.pump().finish_stopped_watch();
+                            return;
+                        }
+                        () = tokio::time::sleep_until(next) => {}
+                    }
                     continue;
                 }
                 WatchStep::Read(due) => due,
             };
             let started = Instant::now();
-            let statuses = read_statuses(owner.pool(), &due).await;
+            let statuses = tokio::select! {
+                () = owner.pump().watch_stop.cancelled() => {
+                    owner.pump().finish_stopped_watch();
+                    return;
+                }
+                statuses = read_statuses(owner.pool(), &due) => statuses,
+            };
+            if owner.pump().watch_stop.is_cancelled() {
+                owner.pump().finish_stopped_watch();
+                return;
+            }
             add(&owner.pump().counters.watch_reads, 1);
+            if matches!(&statuses, Err(StatusReadError::Statement(failure)) if failure.pool_is_closed())
+            {
+                owner.pump().end_watches_on_closed_pool();
+                return;
+            }
             let read_took = started.elapsed();
             let committed = owner.pump().settle_watch(&due, statuses, read_took);
             if committed {
                 Self::poke(&owner);
             }
         }
+    }
+
+    /// Ends every watch because the pool of the pump is closed: no later
+    /// read can see a commit, so the watch task ends and a later watch starts
+    /// a new task. Each ended watch counts as ended without a commit.
+    fn end_watches_on_closed_pool(&self) {
+        let mut list = lock(&self.watch);
+        let ended = u64::try_from(list.entries.len()).unwrap_or(u64::MAX);
+        list.entries.clear();
+        list.task_running = false;
+        add(&self.counters.watches_ended_without_commit, ended);
     }
 
     /// The next step of the watch task. An empty list ends the task here,

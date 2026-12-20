@@ -102,9 +102,9 @@
     }
   ],
   "name": "database_step_retry_ignored_ends_the_run_failed",
-  "reason": "A database step whose retry policy would give it a second attempt ends with its first error (gen_db_step_retry, same cause as database_step_ignores_retry_policy); the body then returns its declared error and the run ends FAILED where the model has it COMPLETED. This entry knows the run-end surface (difference at /end) of the finding.",
+  "reason": "A database step whose retry policy would give it a second attempt ends with its first error (gen_db_step_retry, same cause as database_step_ignores_retry_policy); the body then returns its declared error and the run ends FAILED where the model has it COMPLETED. This entry knows the run-end surface (difference at /end) of the finding. Fixed: the case passes on the merged tree and stays as a regression case.",
   "saved_on": "2026-12-19",
-  "status": "open",
+  "status": "fixed",
   "target": {
     "difference": "/end",
     "engine_code": null,

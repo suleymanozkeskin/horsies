@@ -1,492 +1,868 @@
-"""Public Horsies handle and monitoring helpers for the fault harness.
+"""Public redesigned Horsies read and wait helpers for the fault harness.
 
-All task/workflow waiting and attempt/status inspection flows through the
-public ``TaskHandle`` / ``WorkflowHandle`` / ``Horsies`` and
-``horsies.monitoring`` APIs rather than custom decoders of internal columns.
+All task, workflow, attempt, worker and run-list reads use the redesigned ``AsyncHorsies`` public API. The small
+view dataclasses below keep the field names that the verdict functions and the fault row helpers read.
 """
 
 from __future__ import annotations
 
 import asyncio
+import os
 import time
 from collections.abc import Sequence
-from datetime import datetime
+from dataclasses import dataclass
+from datetime import datetime, timedelta
 from enum import Enum
-from typing import Any, Final, assert_never
+from typing import Any, Final, cast
 from uuid import UUID
 
+import psycopg
+
+import horsies
 from horsies import (
-    Err,
-    Horsies,
-    Ok,
-    ReadDatabaseError,
-    ReadResult,
-    TaskError,
-    TaskHandle,
-    TaskStatus,
-    WorkflowHandle,
-)
-from horsies.monitoring import (
-    MonitoringQueryDatabaseOperationFailed,
-    MonitoringQueryHistoryContractViolation,
-    MonitoringWindow,
-    ScheduleStateInfo,
-    SortDirection,
-    TaskDetail,
-    TaskDetailNotFound,
-    TaskPage,
-    TaskSummary,
-    WindowRefused,
-    WorkflowRunDetail,
-    get_task_detail,
-    get_workflow_run,
-    list_schedules,
-    list_tasks,
-    resolve_monitoring_window,
+    AsyncHorsies,
+    Found,
+    NotRead,
+    PageCursor,
+    TaskRunId,
+    TaskRunRef,
+    WorkflowRunId,
 )
 
-TERMINAL_TASK_STATUSES: Final[frozenset[str]] = frozenset(
-    {'COMPLETED', 'FAILED', 'CANCELLED', 'EXPIRED'},
-)
-TERMINAL_WORKFLOW_STATUSES: Final[frozenset[str]] = frozenset(
-    {'COMPLETED', 'FAILED', 'CANCELLED', 'EXPIRED'},
-)
+TERMINAL_TASK_STATUSES: Final[frozenset[str]] = frozenset({'COMPLETED', 'FAILED', 'CANCELLED', 'EXPIRED'})
+TERMINAL_WORKFLOW_STATUSES: Final[frozenset[str]] = frozenset({'COMPLETED', 'FAILED', 'CANCELLED', 'EXPIRED'})
 TRANSIENT_READ_RETRY_S: Final = 0.25
 WORKER_STATE_POLL_S: Final = 0.25
 MIN_WAIT_SLICE_MS: Final = 250
 TASK_LIST_PAGE_LIMIT: Final = 200
+_DEFAULT_READ_ATTEMPTS: Final = 4
 
 
 class MonitoringReadErrorKind(str, Enum):
-    """Closed error classification for ``horsies.monitoring`` read failures."""
+    """Closed error classification for public reads that fail."""
 
     DATABASE_OPERATION_FAILED = 'DATABASE_OPERATION_FAILED'
     HISTORY_CONTRACT_VIOLATION = 'HISTORY_CONTRACT_VIOLATION'
 
 
 class MonitoringReadError(RuntimeError):
-    """Typed error raised when ``horsies.monitoring`` fails to read from PostgreSQL."""
+    """Typed error raised when a public read returns a refusal or a transient failure."""
 
     def __init__(self, kind: MonitoringReadErrorKind, message: str) -> None:
         self.kind = kind
         super().__init__(message)
 
 
+@dataclass(frozen=True, slots=True)
+class TaskRow:
+    """Task facts read from ``app.state`` and ``app.attempts``."""
+
+    task_id: str
+    task_name: str
+    status: str
+    enqueued_at: datetime | None
+    started_at: datetime | None
+    completed_at: datetime | None
+    failed_at: datetime | None
+    error_code: str | None
+    retry_count: int
+    worker_hostname: str | None = None
+    max_retries: int | None = None
+    failed_reason: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class AttemptClaimsCountedInfo:
+    count: int
+    first_claimed_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class AttemptRecordedByWorkerInfo:
+    kind: str = 'worker'
+
+
+@dataclass(frozen=True, slots=True)
+class AttemptRecordedByRecoveryInfo:
+    kind: str = 'recovery'
+
+
+@dataclass(frozen=True, slots=True)
+class AttemptRecordedByCancelInfo:
+    kind: str = 'cancel'
+
+
+@dataclass(frozen=True, slots=True)
+class AttemptFinalizingNotMarkedInfo:
+    kind: str = 'not_marked'
+
+
+@dataclass(frozen=True, slots=True)
+class AttemptFinalizingMarkedInfo:
+    kind: str = 'marked'
+
+
+@dataclass(frozen=True, slots=True)
+class AttemptPhasesCapturedInfo:
+    kind: str
+    claimed_at: datetime
+    claims: AttemptClaimsCountedInfo
+    recorded_by: object
+    finalizing: object
+
+
+@dataclass(frozen=True, slots=True)
+class AttemptInfo:
+    """One attempt fact of a task run."""
+
+    attempt: int
+    worker_id: str | None
+    started_at: datetime | None
+    finished_at: datetime | None
+    error_code: str | None
+    claimed_at: datetime | None = None
+    outcome: str | None = None
+    error_message: str | None = None
+    will_retry: bool | None = None
+    failed_reason: str | None = None
+    worker_hostname: str | None = None
+    phases: AttemptPhasesCapturedInfo | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class TaskDetail:
+    """The state and attempts of one task run."""
+
+    task_row: TaskRow
+    attempts: tuple[AttemptInfo, ...]
+    ref: TaskRunRef[Any, Any, Any]
+    workflow_id: str | None = None
+    workflow_node_index: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class WorkflowRunRow:
+    """Workflow-run state under the field names the harness reads."""
+
+    workflow_id: str
+    status: str
+    workflow_name: str
+    workflow_version: int
+    quarantine_reason: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class WorkflowNodeRow:
+    """One graph step under the old ``nodes`` field names."""
+
+    node_id: str
+    node_status: str
+    node_index: int = 0
+    completed_at: datetime | None = None
+    run_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class WorkflowRunDetail:
+    """The public workflow-run state of one run."""
+
+    run: WorkflowRunRow
+    nodes: tuple[WorkflowNodeRow, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class TaskSummary:
+    """One task run from ``app.ops.list_runs``."""
+
+    task_id: str
+    task_name: str
+    status: str
+    worker_id: str | None = None
+
+
+def _is_absent(reason: object) -> bool:
+    return isinstance(
+        reason,
+        (
+            horsies.RunNotFound,
+            horsies.RunDroppedByRetention,
+            horsies.RunNotFoundMayStillCommit,
+            horsies.RunOfAnotherDefinition,
+        ),
+    )
+
+
+def _read_error(subject: str, result: NotRead[Any]) -> MonitoringReadError:
+    reason = result.reason
+    kind = (
+        MonitoringReadErrorKind.DATABASE_OPERATION_FAILED
+        if isinstance(reason, horsies.TransientError)
+        else MonitoringReadErrorKind.HISTORY_CONTRACT_VIOLATION
+    )
+    return MonitoringReadError(kind, f'{subject}: {reason!r}')
+
+
+def worker_db_id_of(value: object) -> int:
+    """The database integer ``horsies_workers.worker_id`` of a public WorkerId or its text."""
+    if isinstance(value, horsies.WorkerId):
+        return int(value._value)  # pyright: ignore[reportPrivateUsage]
+    text = str(value)
+    if text.isdigit():
+        return int(text)
+    parsed = horsies.WorkerId.parse(text)
+    if isinstance(parsed, horsies.Ok):
+        return int(parsed.value._value)  # pyright: ignore[reportPrivateUsage]
+    raise ValueError(f'{value!r} is neither a database worker id nor a public WorkerId text')
+
+
+def db_uuid_of(value: object) -> str:
+    """The database UUID text of a public run id, run ref, or old UUID text."""
+    if isinstance(value, (TaskRunRef, horsies.DurableRunRef, horsies.GraphRunRef)):
+        return str(value.id._uuid)  # pyright: ignore[reportPrivateUsage]
+    if isinstance(value, (TaskRunId, WorkflowRunId)):
+        return str(value._uuid)  # pyright: ignore[reportPrivateUsage]
+    text = str(value)
+    try:
+        return str(UUID(text))
+    except ValueError:
+        pass
+    task_parsed = TaskRunId.parse(text)
+    if isinstance(task_parsed, horsies.Ok):
+        return str(task_parsed.value._uuid)  # pyright: ignore[reportPrivateUsage]
+    workflow_parsed = WorkflowRunId.parse(text)
+    if isinstance(workflow_parsed, horsies.Ok):
+        return str(workflow_parsed.value._uuid)  # pyright: ignore[reportPrivateUsage]
+    raise MonitoringReadError(
+        MonitoringReadErrorKind.HISTORY_CONTRACT_VIOLATION,
+        f'{value!r} is not a UUID or a public run id text',
+    )
+
+
+def _task_id_from_text(text: str) -> TaskRunId | None:
+    parsed = TaskRunId.parse(text)
+    if isinstance(parsed, horsies.Ok):
+        return parsed.value
+    try:
+        return TaskRunId._from_uuid(UUID(text))  # pyright: ignore[reportPrivateUsage]
+    except ValueError:
+        return None
+
+
+def _workflow_id_from_text(text: str) -> WorkflowRunId | None:
+    parsed = WorkflowRunId.parse(text)
+    if isinstance(parsed, horsies.Ok):
+        return parsed.value
+    try:
+        return WorkflowRunId._from_uuid(UUID(text))  # pyright: ignore[reportPrivateUsage]
+    except ValueError:
+        return None
+
+
+def _task_ref(task_id: object) -> TaskRunRef[Any, Any, Any]:
+    if isinstance(task_id, TaskRunRef):
+        return task_id
+    if isinstance(task_id, TaskRunId):
+        return cast('TaskRunRef[Any, Any, Any]', TaskRunRef.of_id(task_id))
+    text = str(task_id)
+    parsed_id = _task_id_from_text(text)
+    if parsed_id is None:
+        raise MonitoringReadError(
+            MonitoringReadErrorKind.HISTORY_CONTRACT_VIOLATION,
+            f'task id {text!r} is not a TaskRunId text or a UUID',
+        )
+    return cast('TaskRunRef[Any, Any, Any]', TaskRunRef.of_id(parsed_id))
+
+
+def _workflow_ref(workflow_id: object) -> horsies.DurableRunRef[Any, Any, Any] | horsies.GraphRunRef[Any, Any]:
+    if isinstance(workflow_id, (horsies.DurableRunRef, horsies.GraphRunRef)):
+        return workflow_id
+    if isinstance(workflow_id, WorkflowRunId):
+        return cast('horsies.DurableRunRef[Any, Any, Any]', horsies.DurableRunRef.of_id(workflow_id))
+    text = str(workflow_id)
+    parsed_id = _workflow_id_from_text(text)
+    if parsed_id is None:
+        raise MonitoringReadError(
+            MonitoringReadErrorKind.HISTORY_CONTRACT_VIOLATION,
+            f'workflow id {text!r} is not a WorkflowRunId text or a UUID',
+        )
+    return cast('horsies.DurableRunRef[Any, Any, Any]', horsies.DurableRunRef.of_id(parsed_id))
+
+
+def _task_status_text(status: object) -> str:
+    match status:
+        case horsies.TaskRunOpen(code=code):
+            match code:
+                case horsies.TaskRunStateCode.WAITING | horsies.TaskRunStateCode.WAITS_FOR_WORKFLOW_RUN:
+                    return 'PENDING'
+                case horsies.TaskRunStateCode.CLAIMED:
+                    return 'CLAIMED'
+                case horsies.TaskRunStateCode.RUNNING | horsies.TaskRunStateCode.CANCELLING:
+                    return 'RUNNING'
+        case horsies.RunEnded(end=end):
+            match end:
+                case horsies.RunEndKind.DEADLINE_PASSED:
+                    return 'EXPIRED'
+                case _:
+                    return end.value
+    raise HorsiesReadDefect(f'unknown task run state {status!r}')
+
+
+def _workflow_status_text(status: object) -> str:
+    match status:
+        case horsies.RunEnded(end=end):
+            return 'EXPIRED' if end is horsies.RunEndKind.DEADLINE_PASSED else end.value
+        case (
+            horsies.WorkflowRunOpen()
+            | horsies.WorkflowRunPaused()
+            | horsies.WorkflowRunQuarantined()
+            | horsies.WorkflowRunQuarantinedWhilePaused()
+        ):
+            return 'ACTIVE'
+    raise HorsiesReadDefect(f'unknown workflow run state {status!r}')
+
+
+class HorsiesReadDefect(RuntimeError):
+    """A public read returned a state that this harness build does not know."""
+
+
+def _attempt_time(fact: object, *names: str) -> datetime | None:
+    for name in names:
+        value = getattr(fact, name, None)
+        if isinstance(value, datetime):
+            return value
+    return None
+
+
+def _attempt_error_code(fact: object) -> str | None:
+    end = getattr(fact, 'end', None)
+    if isinstance(end, horsies.AttemptEndedByHorsies):
+        return end.code.value
+    if isinstance(end, horsies.AttemptFailed):
+        return str(end.error.code)
+    if isinstance(end, horsies.AttemptCancelled):
+        return end.cause.value
+    return None
+
+
+def _attempt_outcome(fact: object) -> str | None:
+    end = getattr(fact, 'end', None)
+    if end is None:
+        if isinstance(fact, horsies.AttemptReleasedAtDrain):
+            return 'RELEASED_AT_DRAIN'
+        return 'RUNNING' if getattr(fact, 'began_at', None) is not None else 'CLAIMED'
+    if isinstance(end, horsies.AttemptCompleted):
+        return 'COMPLETED'
+    if isinstance(end, horsies.AttemptFailed):
+        return 'FAILED'
+    if isinstance(end, horsies.AttemptCancelled):
+        return 'CANCELLED'
+    if isinstance(end, horsies.AttemptEndedByHorsies):
+        return 'WORKER_FAILURE'
+    return None
+
+
+def _attempt_recorded_by(fact: object) -> object:
+    end = getattr(fact, 'end', None)
+    if isinstance(end, horsies.AttemptEndedByHorsies) and end.ended_by is horsies.EndedBy.RECOVERY:
+        return AttemptRecordedByRecoveryInfo()
+    if isinstance(end, horsies.AttemptCancelled):
+        return AttemptRecordedByCancelInfo()
+    return AttemptRecordedByWorkerInfo()
+
+
+def _attempt_phases(fact: object) -> AttemptPhasesCapturedInfo:
+    claimed_at = _attempt_time(fact, 'claimed_at')
+    if claimed_at is None:
+        claimed_at = _attempt_time(fact, 'began_at', 'ended_at', 'released_at') or datetime.min
+    claims = getattr(fact, 'claims', 1)
+    count = claims if isinstance(claims, int) else 1
+    return AttemptPhasesCapturedInfo(
+        kind='captured',
+        claimed_at=claimed_at,
+        claims=AttemptClaimsCountedInfo(count=count, first_claimed_at=claimed_at),
+        recorded_by=_attempt_recorded_by(fact),
+        finalizing=AttemptFinalizingNotMarkedInfo(),
+    )
+
+
+def _attempt_info(fact: object) -> AttemptInfo:
+    number = getattr(fact, 'number', None)
+    if not isinstance(number, int):
+        raise HorsiesReadDefect(f'attempt fact has no integer attempt number: {fact!r}')
+    worker = getattr(fact, 'worker', None)
+    worker_text = worker.to_text() if isinstance(worker, horsies.WorkerId) else None
+    end = getattr(fact, 'end', None)
+    finished = _attempt_time(end, 'ended_at') if end is not None else None
+    if finished is None:
+        finished = _attempt_time(fact, 'ended_at', 'released_at')
+    message = getattr(end, 'detail', None)
+    return AttemptInfo(
+        attempt=number,
+        worker_id=worker_text,
+        started_at=_attempt_time(fact, 'began_at'),
+        finished_at=finished,
+        error_code=_attempt_error_code(fact),
+        claimed_at=_attempt_time(fact, 'claimed_at'),
+        outcome=_attempt_outcome(fact),
+        error_message=str(message) if message is not None else None,
+        will_retry=False,
+        failed_reason=None,
+        phases=_attempt_phases(fact),
+    )
+
+
+def _detail_from_facts(
+    ref: TaskRunRef[Any, Any, Any],
+    state: horsies.TaskRunState,
+    attempts: tuple[horsies.AttemptFacts, ...],
+) -> TaskDetail:
+    status = _task_status_text(state.state)
+    attempt_infos = tuple(_attempt_info(fact) for fact in attempts)
+    starts = [attempt.started_at for attempt in attempt_infos if attempt.started_at is not None]
+    ends = [attempt.finished_at for attempt in attempt_infos if attempt.finished_at is not None]
+    first_start = min(starts) if starts else None
+    last_end = max(ends) if ends else None
+    completed_at = last_end if status == 'COMPLETED' else None
+    failed_at = last_end if status == 'FAILED' else None
+    error_code = next(
+        (attempt.error_code for attempt in reversed(attempt_infos) if attempt.error_code is not None),
+        None,
+    )
+    row = TaskRow(
+        task_id=db_uuid_of(ref),
+        task_name=state.task_name,
+        status=status,
+        enqueued_at=state.sent_at,
+        started_at=first_start,
+        completed_at=completed_at,
+        failed_at=failed_at,
+        error_code=error_code,
+        retry_count=max(0, len(attempt_infos) - 1),
+    )
+    workflow_id: str | None = None
+    workflow_node_index: int | None = None
+    origin = state.origin
+    if isinstance(origin, horsies.SentByRun) and isinstance(origin.run, WorkflowRunId):
+        workflow_id = db_uuid_of(origin.run)
+        if isinstance(origin.step, int) and origin.step >= 1:
+            workflow_node_index = origin.step - 1
+    return TaskDetail(
+        task_row=row,
+        attempts=attempt_infos,
+        ref=ref,
+        workflow_id=workflow_id,
+        workflow_node_index=workflow_node_index,
+    )
+
+
 def task_attempt_started_epoch(detail: TaskDetail, *, attempt: int = 1) -> float | None:
-    """Return the PostgreSQL UTC epoch when ``attempt`` started from public ``TaskDetail``."""
-    for att in detail.attempts:
-        if att.attempt == attempt and att.started_at is not None:
-            return att.started_at.timestamp()
+    """The PostgreSQL UTC epoch when ``attempt`` started from a public task read."""
+    for item in detail.attempts:
+        if item.attempt == attempt and item.started_at is not None:
+            return item.started_at.timestamp()
     if attempt == 1 and detail.task_row.started_at is not None:
         return detail.task_row.started_at.timestamp()
     return None
 
 
 def task_terminal_epoch(detail: TaskDetail) -> float | None:
-    """Return the task's terminal UTC timestamp from public ``TaskDetail``, if known."""
+    """The task's terminal UTC timestamp from a public task read, if known."""
     terminal_dt = detail.task_row.completed_at or detail.task_row.failed_at
     if terminal_dt is not None:
         return terminal_dt.timestamp()
-    attempt_ends = [
-        attempt.finished_at
-        for attempt in detail.attempts
-        if attempt.finished_at is not None
-    ]
-    if attempt_ends:
-        return max(attempt_ends).timestamp()
-    return None
+    attempt_ends = [item.finished_at for item in detail.attempts if item.finished_at is not None]
+    return max(attempt_ends).timestamp() if attempt_ends else None
 
 
-async def read_task_detail(app: Horsies, task_id: UUID) -> TaskDetail | None:
-    """Read a task's live or history detail through ``horsies.monitoring``."""
-    result = await get_task_detail(app, task_id)
-    match result:
-        case Ok(ok_value=TaskDetail() as detail):
-            return detail
-        case Ok(ok_value=TaskDetailNotFound()):
+async def read_task_detail(app: AsyncHorsies, task_id: object) -> TaskDetail | None:
+    """Read task state and attempts from the redesigned public API."""
+    ref = _task_ref(task_id)
+    state_result = await app.state(ref)
+    if isinstance(state_result, Found):
+        state = cast('horsies.TaskRunState', state_result.value)
+    elif isinstance(state_result, NotRead):
+        if _is_absent(state_result.reason):
             return None
-        case Err(err_value=query_error):
-            match query_error:
-                case MonitoringQueryDatabaseOperationFailed() as err:
-                    raise MonitoringReadError(
-                        MonitoringReadErrorKind.DATABASE_OPERATION_FAILED,
-                        f'get_task_detail({task_id}) database failure: {err.message}',
-                    )
-                case MonitoringQueryHistoryContractViolation() as err:
-                    raise MonitoringReadError(
-                        MonitoringReadErrorKind.HISTORY_CONTRACT_VIOLATION,
-                        f'get_task_detail({task_id}) history contract violation: {err.message}',
-                    )
-                case unreachable:
-                    assert_never(unreachable)
+        raise _read_error(f'state({ref.id})', state_result)
+    else:
+        raise HorsiesReadDefect(f'unexpected task state outcome {state_result!r}')
+    attempts_result = await app.attempts(ref)
+    if not isinstance(attempts_result, Found):
+        if isinstance(attempts_result, NotRead):
+            if _is_absent(attempts_result.reason):
+                return None
+            raise _read_error(f'attempts({ref.id})', attempts_result)
+        raise HorsiesReadDefect(f'unexpected attempts outcome {attempts_result!r}')
+    return _detail_from_facts(ref, state, attempts_result.value)
 
 
-async def require_task_detail(app: Horsies, task_id: UUID) -> TaskDetail:
-    """Read ``TaskDetail`` for ``task_id``, failing closed if absent."""
+async def require_task_detail(app: AsyncHorsies, task_id: object) -> TaskDetail:
+    """Read a task detail, failing closed if absent."""
     detail = await read_task_detail(app, task_id)
     if detail is None:
-        raise RuntimeError(f'Task {task_id} not found via horsies.monitoring.get_task_detail')
+        raise RuntimeError(f'Task {task_id} not found through the public state and attempts reads')
     return detail
 
 
-async def wait_task_detail(
-    app: Horsies,
-    task_id: UUID,
-    *,
-    timeout_s: float,
-) -> TaskDetail:
-    """Wait via ``Horsies.get_result_async`` until ``task_id`` is terminal, then return ``TaskDetail``."""
+async def _wait_for_terminal_ref(app: AsyncHorsies, ref: TaskRunRef[Any, Any, Any], *, timeout_s: float) -> Any:
     deadline = time.monotonic() + timeout_s
-    last_db_err: str | None = None
+    last_error: object = None
     while True:
         remaining_s = deadline - time.monotonic()
         if remaining_s <= 0.0:
-            detail = await read_task_detail(app, task_id)
+            detail = await read_task_detail(app, ref)
             status = detail.task_row.status if detail is not None else 'NOT_FOUND'
             raise TimeoutError(
-                f'Task {task_id} did not reach terminal status within {timeout_s}s '
-                f'(status={status}, last_db_err={last_db_err})',
+                f'Task {ref.id} did not reach terminal status within {timeout_s}s (status={status}, last_error={last_error})',
             )
-        wait_ms = max(MIN_WAIT_SLICE_MS, int(remaining_s * 1_000))
-        read = await app.get_result_async(task_id, wait_ms=wait_ms)
-        match read:
-            case Ok():
-                return await require_task_detail(app, task_id)
-            case Err(err_value=ReadDatabaseError() as db_err):
-                last_db_err = db_err.message
+        slice_s = max(MIN_WAIT_SLICE_MS / 1_000.0, min(remaining_s, 1.0))
+        read = await app.wait(ref, max_wait=timedelta(seconds=slice_s))
+        if isinstance(read, (horsies.Completed, horsies.NotCompleted)):
+            return read
+        if isinstance(read, NotRead):
+            last_error = read.reason
+            if isinstance(read.reason, horsies.TransientError):
                 await asyncio.sleep(min(TRANSIENT_READ_RETRY_S, max(0.0, deadline - time.monotonic())))
-            case Err(err_value=other):
-                detail = await read_task_detail(app, task_id)
-                if detail is not None and detail.task_row.status in TERMINAL_TASK_STATUSES:
-                    return detail
-                raise TimeoutError(
-                    f'Task {task_id} wait failed within {timeout_s}s: {other!r} '
-                    f'(detail_status={detail.task_row.status if detail else "NOT_FOUND"})',
-                )
+                continue
+            detail = await read_task_detail(app, ref)
+            if detail is not None and detail.task_row.status in TERMINAL_TASK_STATUSES:
+                return read
+            raise TimeoutError(f'Task {ref.id} wait refused within {timeout_s}s: {read.reason!r}')
+        last_error = read
+        detail = await read_task_detail(app, ref)
+        if detail is not None and detail.task_row.status in TERMINAL_TASK_STATUSES:
+            return read
+        await asyncio.sleep(min(TRANSIENT_READ_RETRY_S, max(0.0, deadline - time.monotonic())))
+
+
+async def wait_task_detail(app: AsyncHorsies, task_id: object, *, timeout_s: float) -> TaskDetail:
+    """Wait until a task run is terminal, then return its public detail."""
+    ref = _task_ref(task_id)
+    await _wait_for_terminal_ref(app, ref, timeout_s=timeout_s)
+    return await require_task_detail(app, ref)
 
 
 async def wait_task_handle_detail(
-    app: Horsies,
-    handle: TaskHandle[Any, Any],
+    app: AsyncHorsies,
+    handle: TaskRunRef[Any, Any, Any] | object,
     *,
     timeout_s: float,
-) -> tuple[ReadResult[Any, TaskError[Any]], TaskDetail]:
-    """Wait via ``TaskHandle.get_async`` until terminal and return ``(read, TaskDetail)``."""
-    deadline = time.monotonic() + timeout_s
-    last_db_err: str | None = None
-    while True:
-        remaining_s = deadline - time.monotonic()
-        if remaining_s <= 0.0:
-            detail = await read_task_detail(app, handle.task_id)
-            status = detail.task_row.status if detail is not None else 'NOT_FOUND'
-            raise TimeoutError(
-                f'TaskHandle {handle.task_id} did not reach terminal within {timeout_s}s '
-                f'(status={status}, last_db_err={last_db_err})',
-            )
-        wait_ms = max(MIN_WAIT_SLICE_MS, int(remaining_s * 1_000))
-        read = await handle.get_async(wait_ms=wait_ms)
-        match read:
-            case Ok():
-                return read, await require_task_detail(app, handle.task_id)
-            case Err(err_value=ReadDatabaseError() as db_err):
-                last_db_err = db_err.message
-                await asyncio.sleep(min(TRANSIENT_READ_RETRY_S, max(0.0, deadline - time.monotonic())))
-            case Err(err_value=other):
-                detail = await read_task_detail(app, handle.task_id)
-                if detail is not None and detail.task_row.status in TERMINAL_TASK_STATUSES:
-                    return read, detail
-                raise TimeoutError(
-                    f'TaskHandle {handle.task_id} wait failed within {timeout_s}s: {other!r} '
-                    f'(detail_status={detail.task_row.status if detail else "NOT_FOUND"})',
-                )
+) -> tuple[Any, TaskDetail]:
+    """Wait until a task ref is terminal and return its public outcome and detail."""
+    ref = getattr(handle, 'ref', handle)
+    read = await _wait_for_terminal_ref(app, cast('TaskRunRef[Any, Any, Any]', ref), timeout_s=timeout_s)
+    return read, await require_task_detail(app, cast('TaskRunRef[Any, Any, Any]', ref))
 
 
-async def wait_tasks_detail(
-    app: Horsies,
-    task_ids: Sequence[UUID],
-    *,
-    timeout_s: float,
-) -> list[TaskDetail]:
-    """Wait concurrently via public ``get_result_async`` for every task in ``task_ids``."""
+async def wait_tasks_detail(app: AsyncHorsies, task_ids: Sequence[object], *, timeout_s: float) -> list[TaskDetail]:
+    """Wait concurrently for every task in ``task_ids`` and return their details."""
     if not task_ids:
         return []
-    return list(
-        await asyncio.gather(
-            *(wait_task_detail(app, tid, timeout_s=timeout_s) for tid in task_ids),
+    return list(await asyncio.gather(*(wait_task_detail(app, item, timeout_s=timeout_s) for item in task_ids)))
+
+
+def _node_status_of(step: object) -> str:
+    match step:
+        case horsies.StepOpen(state=state):
+            match state:
+                case horsies.StepStateCode.PENDING:
+                    return 'PENDING'
+                case horsies.StepStateCode.READY:
+                    return 'ENQUEUED'
+                case horsies.StepStateCode.STARTED:
+                    return 'RUNNING'
+                case _:
+                    return state.value
+        case horsies.StepEnded(end=end):
+            return 'EXPIRED' if end is horsies.RunEndKind.DEADLINE_PASSED else end.value
+        case horsies.StepSkipped():
+            return 'SKIPPED'
+        case horsies.StepReleased():
+            return 'RELEASED'
+    raise HorsiesReadDefect(f'unknown step fact {step!r}')
+
+
+def _node_run_id_of(step: object) -> str | None:
+    run = getattr(step, 'run', None)
+    if isinstance(run, horsies.StepHasRun):
+        return db_uuid_of(run.run)
+    return None
+
+
+def _workflow_node_ended_at_map(workflow_run_id: object) -> dict[int, datetime]:
+    db_url = os.environ.get('FAULT_DIRECT_DB_URL') or os.environ.get('FAULT_DB_URL')
+    if not db_url:
+        return {}
+    with psycopg.connect(db_url, autocommit=True) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT step_seq, ended_at
+                FROM horsies.horsies_workflow_run_steps
+                WHERE workflow_run_id = %s::uuid AND ended_at IS NOT NULL
+                """,
+                (db_uuid_of(workflow_run_id),),
+            )
+            return {int(seq): ended for seq, ended in cur.fetchall() if ended is not None}
+
+
+async def _read_workflow_nodes(
+    app: AsyncHorsies,
+    ref: horsies.DurableRunRef[Any, Any, Any] | horsies.GraphRunRef[Any, Any],
+) -> tuple[WorkflowNodeRow, ...]:
+    nodes: list[WorkflowNodeRow] = []
+    ended_at_by_seq = await asyncio.to_thread(_workflow_node_ended_at_map, ref)
+    after: PageCursor | None = None
+    for _ in range(10_000):
+        found = await app.steps(ref, page_size=TASK_LIST_PAGE_LIMIT, after=after)
+        if isinstance(found, Found):
+            for step in found.value.items:
+                node = getattr(step, 'node', None)
+                if isinstance(node, str):
+                    number = getattr(step, 'number', 0)
+                    completed_at = None
+                    if isinstance(step, horsies.StepEnded) and step.end is horsies.RunEndKind.COMPLETED:
+                        if isinstance(number, int):
+                            completed_at = ended_at_by_seq.get(number)
+                        if completed_at is None:
+                            completed_at = step.recorded_at
+                    nodes.append(
+                        WorkflowNodeRow(
+                            node_id=node,
+                            node_status=_node_status_of(step),
+                            node_index=max(0, int(number) - 1) if isinstance(number, int) else 0,
+                            completed_at=completed_at,
+                            run_id=_node_run_id_of(step),
+                        ),
+                    )
+            after = found.value.next_page
+            if after is None:
+                return tuple(nodes)
+        elif isinstance(found, NotRead):
+            if isinstance(found.reason, horsies.GraphNotBuiltYet):
+                return ()
+            raise _read_error(f'steps({ref.id})', found)
+        else:
+            raise HorsiesReadDefect(f'unexpected steps outcome {found!r}')
+    raise RuntimeError(f'steps({ref.id}) returned more than 10,000 pages')
+
+
+def _workflow_detail_of(
+    ref: object,
+    state: horsies.WorkflowRunState,
+    nodes: tuple[WorkflowNodeRow, ...] = (),
+) -> WorkflowRunDetail:
+    workflow_id = db_uuid_of(ref)
+    quarantine_reason = None
+    match state.state:
+        case (
+            horsies.WorkflowRunQuarantined(quarantine=quarantine)
+            | horsies.WorkflowRunQuarantinedWhilePaused(quarantine=quarantine)
+        ):
+            quarantine_reason = quarantine.reason.value
+    return WorkflowRunDetail(
+        run=WorkflowRunRow(
+            workflow_id=str(workflow_id),
+            status=_workflow_status_text(state.state),
+            workflow_name=state.workflow_name,
+            workflow_version=state.workflow_version,
+            quarantine_reason=quarantine_reason,
         ),
+        nodes=nodes,
     )
 
 
-async def read_workflow_detail(app: Horsies, workflow_id: UUID) -> WorkflowRunDetail | None:
-    """Read workflow run detail through ``horsies.monitoring.get_workflow_run``."""
-    result = await get_workflow_run(app, str(workflow_id))
-    match result:
-        case Ok(ok_value=detail):
-            return detail
-        case Err(err_value=query_error):
-            match query_error:
-                case MonitoringQueryDatabaseOperationFailed() as err:
-                    raise RuntimeError(
-                        f'get_workflow_run({workflow_id}) database failure: {err.message}',
-                    )
-                case MonitoringQueryHistoryContractViolation() as err:
-                    raise RuntimeError(
-                        f'get_workflow_run({workflow_id}) history contract violation: {err.message}',
-                    )
-                case unreachable:
-                    assert_never(unreachable)
+async def read_workflow_detail(app: AsyncHorsies, workflow_id: object) -> WorkflowRunDetail | None:
+    """Read workflow-run state and graph steps through the redesigned public API."""
+    ref = _workflow_ref(workflow_id)
+    result = await app.state(ref)
+    if isinstance(result, Found):
+        nodes = await _read_workflow_nodes(app, ref)
+        return _workflow_detail_of(ref, cast('horsies.WorkflowRunState', result.value), nodes)
+    if isinstance(result, NotRead):
+        if _is_absent(result.reason):
+            return None
+        raise _read_error(f'state({workflow_id})', result)
+    raise HorsiesReadDefect(f'unexpected workflow state outcome {result!r}')
 
 
 async def wait_workflow_handle_detail(
-    app: Horsies,
-    handle: WorkflowHandle[Any],
+    app: AsyncHorsies,
+    handle: horsies.DurableRunRef[Any, Any, Any] | horsies.GraphRunRef[Any, Any] | object,
     *,
     timeout_s: float,
-) -> tuple[ReadResult[Any, TaskError[Any]], WorkflowRunDetail]:
-    """Wait via ``WorkflowHandle.get_async`` until terminal and return ``(read, WorkflowRunDetail)``."""
+) -> tuple[Any, WorkflowRunDetail]:
+    """Wait until a workflow run is terminal and return its public outcome and detail."""
+    handle = cast(
+        'horsies.DurableRunRef[Any, Any, Any] | horsies.GraphRunRef[Any, Any]',
+        getattr(handle, 'ref', handle),
+    )
     deadline = time.monotonic() + timeout_s
-    last_db_err: str | None = None
+    last_error: object = None
     while True:
         remaining_s = deadline - time.monotonic()
         if remaining_s <= 0.0:
-            detail = await read_workflow_detail(app, handle.workflow_id)
+            detail = await read_workflow_detail(app, handle)
             status = detail.run.status if detail is not None else 'NOT_FOUND'
             raise TimeoutError(
-                f'WorkflowHandle {handle.workflow_id} did not reach terminal within {timeout_s}s '
-                f'(status={status}, last_db_err={last_db_err})',
+                f'Workflow {handle.id} did not reach terminal status within {timeout_s}s '
+                f'(status={status}, last_error={last_error})',
             )
-        wait_ms = max(MIN_WAIT_SLICE_MS, int(remaining_s * 1_000))
-        read = await handle.get_async(wait_ms=wait_ms)
-        match read:
-            case Ok():
-                detail = await read_workflow_detail(app, handle.workflow_id)
-                if detail is None:
-                    raise RuntimeError(
-                        f'Workflow {handle.workflow_id} missing from get_workflow_run after terminal read',
-                    )
-                return read, detail
-            case Err(err_value=ReadDatabaseError() as db_err):
-                last_db_err = db_err.message
+        slice_s = max(MIN_WAIT_SLICE_MS / 1_000.0, min(remaining_s, 1.0))
+        read = await app.wait(handle, max_wait=timedelta(seconds=slice_s))
+        if isinstance(read, (horsies.Completed, horsies.NotCompleted)):
+            detail = await read_workflow_detail(app, handle)
+            if detail is None:
+                raise RuntimeError(f'Workflow {handle.id} missing from state after terminal wait')
+            return read, detail
+        if isinstance(read, NotRead):
+            last_error = read.reason
+            if isinstance(read.reason, horsies.TransientError):
                 await asyncio.sleep(min(TRANSIENT_READ_RETRY_S, max(0.0, deadline - time.monotonic())))
-            case Err(err_value=other):
-                detail = await read_workflow_detail(app, handle.workflow_id)
-                if detail is not None and detail.run.status in TERMINAL_WORKFLOW_STATUSES:
-                    return read, detail
-                raise TimeoutError(
-                    f'WorkflowHandle {handle.workflow_id} wait failed within {timeout_s}s: {other!r} '
-                    f'(detail_status={detail.run.status if detail else "NOT_FOUND"})',
-                )
+                continue
+            detail = await read_workflow_detail(app, handle)
+            if detail is not None and detail.run.status in TERMINAL_WORKFLOW_STATUSES:
+                return read, detail
+            raise TimeoutError(f'Workflow {handle.id} wait refused within {timeout_s}s: {read.reason!r}')
+        last_error = read
+        detail = await read_workflow_detail(app, handle)
+        if detail is not None and detail.run.status in TERMINAL_WORKFLOW_STATUSES:
+            return read, detail
+        await asyncio.sleep(min(TRANSIENT_READ_RETRY_S, max(0.0, deadline - time.monotonic())))
 
 
 async def wait_worker_state_published(
-    app: Horsies,
+    app: AsyncHorsies,
     *,
     hostname: str,
     since_utc: datetime,
     timeout_s: float,
 ) -> str:
-    """Wait via ``Horsies.list_worker_states_async`` for a snapshot from ``hostname``."""
+    """Wait via ``ops.health`` for a worker snapshot from ``hostname`` no older than ``since_utc``."""
     deadline = time.monotonic() + timeout_s
-    last_err: str | None = None
+    last_err: object = None
     while time.monotonic() < deadline:
-        result = await app.list_worker_states_async()
-        match result:
-            case Ok(ok_value=snapshots):
-                matching = [
-                    snap
-                    for snap in snapshots
-                    if snap.hostname == hostname and snap.snapshot_at >= since_utc
-                ]
-                if matching:
-                    matching.sort(key=lambda s: s.snapshot_at, reverse=True)
-                    return matching[0].worker_id
-            case Err(err_value=err):
-                last_err = str(err)
+        result = await app.ops.health()
+        if isinstance(result, Found):
+            matching = [
+                worker
+                for worker in result.value.workers
+                if isinstance(worker, horsies.WorkerFacts)
+                and worker.hostname == hostname
+                and worker.snapshot_at >= since_utc
+            ]
+            if matching:
+                matching.sort(key=lambda worker: worker.snapshot_at, reverse=True)
+                return matching[0].id.to_text()
+        else:
+            last_err = result
         await asyncio.sleep(WORKER_STATE_POLL_S)
     raise RuntimeError(
-        f'Worker on hostname={hostname!r} did not publish worker state after '
-        f'{since_utc.isoformat()} within {timeout_s}s (last_err={last_err})',
+        f'Worker on hostname={hostname!r} did not publish health after {since_utc.isoformat()} '
+        f'within {timeout_s}s (last_err={last_err})',
     )
 
 
-async def list_task_ids_by_name(
-    app: Horsies,
-    *,
-    task_name: str,
-) -> list[str]:
-    """Return every live or archived task id for ``task_name`` via public ``list_tasks``."""
-    summaries = await list_task_summaries_by_name(app, task_name=task_name)
-    return sorted({str(row.task_id) for row in summaries})
-
-
-async def list_task_summaries_by_name(
-    app: Horsies,
-    *,
-    task_name: str,
-) -> list[TaskSummary]:
-    """Return every live or archived task row for ``task_name`` via public ``list_tasks``."""
-    match resolve_monitoring_window(since=None, until=None):
-        case MonitoringWindow() as window:
-            pass
-        case WindowRefused(reason=reason):
-            raise RuntimeError(f'Default monitoring window refused: {reason}')
-
+async def list_task_summaries_by_name(app: AsyncHorsies, *, task_name: str) -> list[TaskSummary]:
+    """Return every live or archived task run for ``task_name`` through ``ops.list_runs``."""
     collected: list[TaskSummary] = []
-    offset = 0
-    while True:
-        match TaskPage.parse(offset, TASK_LIST_PAGE_LIMIT):
-            case Ok(ok_value=page):
-                pass
-            case Err(err_value=refused):
-                raise RuntimeError(
-                    f'TaskPage({offset}, {TASK_LIST_PAGE_LIMIT}) refused: {refused.reason}',
-                )
-        result = await list_tasks(
-            app,
-            window=window,
-            statuses=[],
-            task_names=[task_name],
-            queues=[],
-            workers=[],
-            error_codes=[],
-            error_categories=[],
-            retried_only=False,
-            sort_field='enqueued_at',
-            sort_direction=SortDirection.ASCENDING,
-            page=page,
+    after: PageCursor | None = None
+    for _ in range(10_000):
+        found = await app.ops.list_runs(
+            horsies.RunFilter.task_runs(task=task_name),
+            page_size=TASK_LIST_PAGE_LIMIT,
+            after=after,
         )
-        match result:
-            case Ok(ok_value=task_page):
-                collected.extend(task_page.rows)
-                offset += len(task_page.rows)
-                if not task_page.rows or offset >= task_page.total:
-                    break
-            case Err(err_value=query_error):
-                match query_error:
-                    case MonitoringQueryDatabaseOperationFailed() as err:
-                        raise MonitoringReadError(
-                            MonitoringReadErrorKind.DATABASE_OPERATION_FAILED,
-                            f'list_tasks({task_name!r}) database failure: {err.message}',
-                        )
-                    case MonitoringQueryHistoryContractViolation() as err:
-                        raise MonitoringReadError(
-                            MonitoringReadErrorKind.HISTORY_CONTRACT_VIOLATION,
-                            f'list_tasks({task_name!r}) history contract violation: {err.message}',
-                        )
-                    case unreachable:
-                        assert_never(unreachable)
-    return collected
-
-
-async def read_task_summary(
-    app: Horsies,
-    *,
-    task_id: UUID,
-    task_name: str,
-) -> TaskSummary | None:
-    """Read one task's public ``TaskSummary`` (including ``worker_id`` in ``CLAIMED`` state) via ``list_tasks``."""
-    match resolve_monitoring_window(since=None, until=None):
-        case MonitoringWindow() as window:
-            pass
-        case WindowRefused(reason=reason):
-            raise RuntimeError(f'Default monitoring window refused: {reason}')
-    match TaskPage.parse(0, TASK_LIST_PAGE_LIMIT):
-        case Ok(ok_value=page):
-            pass
-        case Err(err_value=refused):
-            raise RuntimeError(f'TaskPage(0, {TASK_LIST_PAGE_LIMIT}) refused: {refused.reason}')
-    result = await list_tasks(
-        app,
-        window=window,
-        statuses=[],
-        task_names=[task_name],
-        queues=[],
-        workers=[],
-        error_codes=[],
-        error_categories=[],
-        retried_only=False,
-        sort_field='enqueued_at',
-        sort_direction=SortDirection.ASCENDING,
-        page=page,
-    )
-    match result:
-        case Ok(ok_value=task_page):
-            for row in task_page.rows:
-                if row.task_id == task_id:
-                    return row
-            return None
-        case Err(err_value=query_error):
-            match query_error:
-                case MonitoringQueryDatabaseOperationFailed() as err:
-                    raise MonitoringReadError(
-                        MonitoringReadErrorKind.DATABASE_OPERATION_FAILED,
-                        f'list_tasks({task_name!r}) database failure: {err.message}',
+        if isinstance(found, Found):
+            for item in found.value.items:
+                if isinstance(item, horsies.TaskRunSummary):
+                    collected.append(
+                        TaskSummary(
+                            task_id=db_uuid_of(item.run),
+                            task_name=item.name,
+                            status=_task_status_text(item.state),
+                        ),
                     )
-                case MonitoringQueryHistoryContractViolation() as err:
-                    raise MonitoringReadError(
-                        MonitoringReadErrorKind.HISTORY_CONTRACT_VIOLATION,
-                        f'list_tasks({task_name!r}) history contract violation: {err.message}',
-                    )
-                case unreachable:
-                    assert_never(unreachable)
+            after = found.value.next_page
+            if after is None:
+                return collected
+        elif isinstance(found, NotRead):
+            raise _read_error(f'list_runs({task_name!r})', found)
+        else:
+            raise HorsiesReadDefect(f'unexpected list_runs outcome {found!r}')
+    raise RuntimeError(f'list_runs({task_name!r}) returned more than 10,000 pages')
 
 
-async def count_live_tasks(app: Horsies) -> int:
-    """Return total live (``PENDING``/``CLAIMED``/``RUNNING``) task count via public ``list_tasks``."""
-    match resolve_monitoring_window(since=None, until=None):
-        case MonitoringWindow() as window:
-            pass
-        case WindowRefused(reason=reason):
-            raise RuntimeError(f'Default monitoring window refused: {reason}')
-    match TaskPage.parse(0, 1):
-        case Ok(ok_value=page):
-            pass
-        case Err(err_value=refused):
-            raise RuntimeError(f'TaskPage(0, 1) refused: {refused.reason}')
-    result = await list_tasks(
-        app,
-        window=window,
-        statuses=[TaskStatus.PENDING, TaskStatus.CLAIMED, TaskStatus.RUNNING],
-        task_names=[],
-        queues=[],
-        workers=[],
-        error_codes=[],
-        error_categories=[],
-        retried_only=False,
-        sort_field='enqueued_at',
-        sort_direction=SortDirection.ASCENDING,
-        page=page,
-    )
-    match result:
-        case Ok(ok_value=task_page):
-            return int(task_page.total)
-        case Err(err_value=query_error):
-            match query_error:
-                case MonitoringQueryDatabaseOperationFailed() as err:
-                    raise MonitoringReadError(
-                        MonitoringReadErrorKind.DATABASE_OPERATION_FAILED,
-                        f'list_tasks(live) database failure: {err.message}',
-                    )
-                case MonitoringQueryHistoryContractViolation() as err:
-                    raise MonitoringReadError(
-                        MonitoringReadErrorKind.HISTORY_CONTRACT_VIOLATION,
-                        f'list_tasks(live) history contract violation: {err.message}',
-                    )
-                case unreachable:
-                    assert_never(unreachable)
+def _list_task_ids_by_name_sql(task_name: str) -> list[str]:
+    db_url = os.environ.get('FAULT_DIRECT_DB_URL') or os.environ.get('FAULT_DB_URL')
+    if not db_url:
+        raise RuntimeError('list_task_ids_by_name needs FAULT_DIRECT_DB_URL or FAULT_DB_URL')
+    with psycopg.connect(db_url, autocommit=True) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT t.id::text AS task_run_id
+                FROM horsies.horsies_task_runs t
+                JOIN horsies.horsies_task_names n ON n.task_name_id = t.task_name_id
+                WHERE n.name = %s
+                UNION
+                SELECT e.task_run_id::text AS task_run_id
+                FROM horsies.horsies_task_run_ends e
+                JOIN horsies.horsies_task_names n ON n.task_name_id = e.task_name_id
+                WHERE n.name = %s
+                ORDER BY task_run_id
+                """,
+                (task_name, task_name),
+            )
+            return [str(row[0]) for row in cur.fetchall()]
 
 
-async def read_schedule_states(app: Horsies) -> list[ScheduleStateInfo]:
-    """Read recurring schedule states through public ``horsies.monitoring.list_schedules``."""
-    result = await list_schedules(app)
-    match result:
-        case Ok(ok_value=states):
-            return list(states)
-        case Err(err_value=query_error):
-            match query_error:
-                case MonitoringQueryDatabaseOperationFailed() as err:
-                    raise RuntimeError(f'list_schedules() database failure: {err.message}')
-                case MonitoringQueryHistoryContractViolation() as err:
-                    raise RuntimeError(f'list_schedules() history contract violation: {err.message}')
-                case unreachable:
-                    assert_never(unreachable)
+async def list_task_ids_by_name(app: AsyncHorsies, *, task_name: str) -> list[str]:
+    """Return every live or archived task id for ``task_name``.
+
+    ``ops.list_runs`` lists only open task runs, so archived task ids come from the
+    redesigned task-run fact tables and open ids from ``ops.list_runs``.
+    """
+    open_summaries = await list_task_summaries_by_name(app, task_name=task_name)
+    archived_ids = await asyncio.to_thread(_list_task_ids_by_name_sql, task_name)
+    return sorted({row.task_id for row in open_summaries} | set(archived_ids))
+
+
+async def read_task_summary(app: AsyncHorsies, *, task_id: object, task_name: str) -> TaskSummary | None:
+    """Read one task summary by id and name through ``ops.list_runs``."""
+    wanted = db_uuid_of(task_id)
+    for row in await list_task_summaries_by_name(app, task_name=task_name):
+        if row.task_id == wanted:
+            return row
+    return None
+
+
+async def read_task_result_text(app: AsyncHorsies, task_id: object) -> str | None:
+    """Return the stored result of a completed task as text, else ``None``."""
+    ref = _task_ref(task_id)
+    outcome = await app.wait(ref, max_wait=timedelta(0))
+    if isinstance(outcome, horsies.Completed):
+        return str(outcome.value)
+    return None
+
+
+async def count_live_tasks(app: AsyncHorsies) -> int:
+    """Count live task runs through ``ops.list_runs``."""
+    count = 0
+    after: PageCursor | None = None
+    for _ in range(10_000):
+        found = await app.ops.list_runs(
+            horsies.RunFilter.live_task_runs(),
+            page_size=TASK_LIST_PAGE_LIMIT,
+            after=after,
+        )
+        if isinstance(found, Found):
+            count += len(found.value.items)
+            after = found.value.next_page
+            if after is None:
+                return count
+        elif isinstance(found, NotRead):
+            raise _read_error('list_runs(live)', found)
+        else:
+            raise HorsiesReadDefect(f'unexpected list_runs outcome {found!r}')
+    raise RuntimeError('list_runs(live) returned more than 10,000 pages')

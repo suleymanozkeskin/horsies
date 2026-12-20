@@ -13,7 +13,7 @@ use crate::core::defaults::{
     OPERATOR_REASON_MAXIMUM, QUEUE_NAME_MAX_BYTES, STORED_VALUE_MAXIMUM, TRACE_CARRIER_MAXIMUM,
 };
 use crate::core::history::enqueue::{
-    encode_send_options_fingerprint, DeclaredRunLimit, PrepareSendConfig, PreparedOnceKey,
+    encode_send_options_fingerprint, DeclaredRunLimitBinding, PrepareSendConfig, PreparedOnceKey,
     PreparedTaskSend, RunLimitKeying, SendValidationError, TaskSendDeadline, TaskSendDue,
     TaskSendItem, TaskSendTrace,
 };
@@ -74,7 +74,7 @@ pub struct TaskRerunRequest {
     /// Optional idempotency key (`Once(key, keep)` or `Once::forever(key)`).
     pub once: Option<SendOnce>,
     /// Optional declared run-limit binding verified against `horsies_task_names`.
-    pub declared_run_limit: Option<DeclaredRunLimit>,
+    pub declared_run_limit: Option<DeclaredRunLimitBinding>,
     /// Producer trace context of the rerun caller span ONLY (never copied from source).
     pub trace: Option<TaskSendTrace>,
     /// Optional explicit send timestamp; defaults to the new UUIDv7 birth timestamp.
@@ -255,9 +255,9 @@ struct RerunLimitFacts {
 /// Errors: [`TaskRerunError::CorruptCommandRecord`] when the binding is
 /// keyed by an input field and the source holds no key.
 fn rerun_run_limit(
-    declared: Option<&DeclaredRunLimit>,
+    declared: Option<&DeclaredRunLimitBinding>,
     facts: RerunLimitFacts,
-) -> Result<Option<DeclaredRunLimit>, TaskRerunError> {
+) -> Result<Option<DeclaredRunLimitBinding>, TaskRerunError> {
     let Some(declared) = declared else {
         return Ok(None);
     };
@@ -265,10 +265,12 @@ fn rerun_run_limit(
         (RunLimitKeying::WholeLimit, _, _) | (RunLimitKeying::InputField { .. }, true, _) => {
             declared.clone()
         }
-        (RunLimitKeying::InputField { .. }, false, Some(limit_key_digest)) => DeclaredRunLimit {
-            limit_key_digest,
-            ..declared.clone()
-        },
+        (RunLimitKeying::InputField { .. }, false, Some(limit_key_digest)) => {
+            DeclaredRunLimitBinding {
+                limit_key_digest,
+                ..declared.clone()
+            }
+        }
         (RunLimitKeying::InputField { .. }, false, None) => {
             return Err(TaskRerunError::CorruptCommandRecord {
                 reason: format!(
@@ -278,7 +280,7 @@ fn rerun_run_limit(
             });
         }
         (RunLimitKeying::CreatingRun, _, _) => {
-            DeclaredRunLimit::creating_run(declared.limit_name.clone(), None)
+            DeclaredRunLimitBinding::creating_run(declared.limit_name.clone(), None)
         }
     };
     Ok(Some(limit))
@@ -539,7 +541,7 @@ pub fn prepare_task_rerun_from_source(
     };
 
     // Re-encode plain input under the codec root of the rerun tree.
-    let effective_limit = config.stored_value_limit.min(STORED_VALUE_MAXIMUM as usize);
+    let effective_limit = config.stored_value_limit.min(STORED_VALUE_MAXIMUM);
     let input_ctx = CodecContext::new(CodecRole::Input, codec_root);
     let encoded_input = encode_stored_bytes(
         config.codec,

@@ -254,6 +254,8 @@ async def send_charge_once(app: AsyncHorsies, order_id: str) -> str:
 
 - While the run is open, and for `keep` after it ends, the same request gives the existing run with `already_sent=True`.
   Another request with the same key gives `KeyConflict`. `Once.forever(key)` keeps the key with no end.
+- A call is identified by its pre-assigned run id: two calls with the same run id are the same call by definition, and
+  the repaired same call answers `Sent(run, already_sent=False)`.
 - A lost reply of a keyed send is repaired by the same call again.
 - `app.run_for_key(task, 'key-text')` reads the run that a key names.
 
@@ -265,7 +267,7 @@ The outcome is `BatchSent(answers)` with one `Sent` per item, in input order, or
 ## Wait and read
 
 ```python
-from horsies import Cancelled, Completed, DeadlinePassed, NotCompleted, NotRead, StillOpen, SystemFailure, TaskRunRef
+from horsies import Cancelled, Completed, DeadlinePassed, FailedOutcomeReturned, NotCompleted, NotRead, StillOpen, SystemFailure, TaskRunRef
 
 
 async def wait_for_charge(app: AsyncHorsies, run: TaskRunRef[ChargeInput, Receipt, CardDeclined]) -> str:
@@ -280,6 +282,8 @@ async def wait_for_charge(app: AsyncHorsies, run: TaskRunRef[ChargeInput, Receip
             return f'cancelled: {code}'
         case NotCompleted(DeadlinePassed(code=code)):
             return f'deadline passed: {code}'
+        case NotCompleted(FailedOutcomeReturned()):
+            return 'returned a failed outcome'
         case StillOpen(state):
             return f'still open: {state}'
         case NotRead(reason):

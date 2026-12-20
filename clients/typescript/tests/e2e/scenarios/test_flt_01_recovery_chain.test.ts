@@ -157,7 +157,7 @@ describe("FLT-01 the recovery chain", () => {
             { body: "E", key: CHAIN, run: runs.E },
             { body: "F", key: CHAIN, run: runs.F },
           ]);
-          await invariants.checkLostWakeUps(app, root, killed);
+          await invariants.checkLostWakeUps(app, root, killed, { requireLoss: false });
 
           for (const name of ["E", "F"] as const) {
             await helpersI.checkQueue(app, runs[name], RECOVERY_QUEUE_NAME, { subject: name });

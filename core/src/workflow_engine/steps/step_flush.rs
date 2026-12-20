@@ -248,7 +248,7 @@ fn built_steps_insert_sql(steps_leaf: &str) -> String {
              workflow_run_id, task_run_id, child_workflow_run_id, input_digest, \
              target_workflow_run_id, limit_key_digest, due_at, started_at, ended_at, \
              inline_attempt_claimed_at, inline_attempt_began_at, inline_attempt_claim_generation, \
-             step_seq, ended_rank, input_rank_bound, segment, remaining_members, \
+             step_seq, span_id, wake_up_span_id, ended_rank, input_rank_bound, segment, remaining_members, \
              remaining_dependencies, succeeded_dependencies, failed_dependencies, \
              kind, state, retention_class_id, static_input, signal_name_ids, \
              wait_member_step_seqs, hook_target_ids, change_target_ids, change_fact_kinds, \
@@ -258,7 +258,7 @@ fn built_steps_insert_sql(steps_leaf: &str) -> String {
              $1, u.task_run_id, u.child_workflow_run_id, NULL, \
              NULL, u.limit_key_digest, u.due_at, u.started_at, u.ended_at, \
              NULL, NULL, NULL, \
-             u.step_seq, u.ended_rank, u.input_rank_bound, NULL, NULL, \
+             u.step_seq, horsies.horsies_step_span_id($1, u.step_seq), horsies.horsies_active_wake_up_span_id($1, $2), u.ended_rank, u.input_rank_bound, NULL, NULL, \
              u.remaining_dependencies, u.succeeded_dependencies, u.failed_dependencies, \
              u.kind, u.state, $2, u.static_input, \
              CASE WHEN u.signal_name_id IS NULL THEN NULL ELSE ARRAY[u.signal_name_id] END, \

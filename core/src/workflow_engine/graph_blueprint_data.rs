@@ -64,7 +64,7 @@ use crate::workflow_engine::signals::signal_match_key_digest;
 use crate::workflow_engine::start::WorkflowStartDeadline;
 
 /// The one graph blueprint data version this core reads.
-pub const GRAPH_BLUEPRINT_DATA_VERSION: u32 = 3;
+pub const GRAPH_BLUEPRINT_DATA_VERSION: u32 = 4;
 
 /// The longest text of graph blueprint data that the parse reads: 64 MiB.
 /// Reason: the parse buffers the text, and a host answer is the one input of
@@ -81,7 +81,7 @@ pub enum GraphBlueprintDataRefused {
     /// A field of the text does not fit the form.
     #[error("graph blueprint data refused at {field_path}: {cause}")]
     FieldRefused {
-        /// The path of the field, for example `nodes[2].body.max_attempts`,
+        /// The path of the field, for example `nodes[2].body.TASK.task_name`,
         /// or `.` for the document itself.
         field_path: String,
         /// What is wrong; never the value.
@@ -214,7 +214,6 @@ struct TaskData {
     queue_override: Option<String>,
     #[serde(deserialize_with = "present")]
     priority_override: Option<i16>,
-    max_attempts: i16,
     #[serde(deserialize_with = "present")]
     static_input_json: Option<String>,
     input_bindings: Vec<BindingData>,
@@ -572,7 +571,6 @@ impl TaskData {
             task_name: self.task_name,
             queue_override: self.queue_override,
             priority_override: self.priority_override,
-            max_attempts: self.max_attempts,
             static_input: self
                 .static_input_json
                 .as_deref()

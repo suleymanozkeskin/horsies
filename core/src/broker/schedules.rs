@@ -54,10 +54,10 @@ use crate::broker::repeat::{BinaryReader, PageCursorText, TextFormError, TextFor
 use crate::core::config::SchedulePattern;
 use crate::core::defaults::{
     DEFINITION_NAME_MAX_BYTES, LOCK_NS_REGISTRY_ORDER, MAX_CLIENT_CLOCK_SKEW_SECS,
-    OPERATOR_REASON_MAXIMUM, PAGE_MAXIMUM, STORED_VALUE_MAXIMUM,
+    OPERATOR_REASON_MAXIMUM, PAGE_MAXIMUM, STORED_VALUE_MAXIMUM, STORED_VALUE_MIN_BYTES,
 };
 use crate::core::history::enqueue::{
-    DeclaredRunLimit, PreparedTaskSend, TaskSendDeadline, TaskSendDue,
+    DeclaredRunLimitBinding, PreparedTaskSend, TaskSendDeadline, TaskSendDue,
 };
 use crate::core::history::identity::fingerprint::{
     schedule_codec_root, schedule_task_request_digest, schedule_workflow_request_digest,
@@ -75,8 +75,8 @@ use crate::db::{
 use crate::worker::retry::stored_max_retries;
 use crate::worker::scheduler::calculator::{
     canonical_pattern_text, compute_due_slots, initial_next_fire_at, is_fire_time_of_pattern,
-    parse_schedule_pattern, parse_timezone, InvalidTimezone, SchedulePatternTextError,
-    SCHEDULE_TIMEZONE_MAX_BYTES,
+    next_fire_time_after, parse_schedule_pattern, parse_timezone, InvalidTimezone,
+    SchedulePatternTextError, SCHEDULE_TIMEZONE_MAX_BYTES,
 };
 use crate::worker::scheduler::config_digest::config_digest;
 
@@ -824,6 +824,10 @@ pub enum FireSlotOutcome {
         skipped_before: i32,
         refused_at: DateTime<Utc>,
     },
+    /// The fire time is not lost: the id range is not open yet, so no
+    /// refused-fire row was written and the schedule stays due at `fire_time`
+    /// for a later tick.
+    Deferred { fire_time: DateTime<Utc> },
 }
 
 /// Outcome of one [`fire_schedule_slot`] transaction.
@@ -946,6 +950,9 @@ pub enum ScheduleError {
     #[error("retention class {retention_class_id} is not registered for this target family")]
     RetentionClassNotRegistered { retention_class_id: i16 },
 
+    #[error("the cluster settings row is not registered")]
+    ClusterSettingsNotRegistered,
+
     #[error(
         "stored schedule input of {actual_bytes} bytes exceeds registered limit of {limit_bytes} bytes"
     )]
@@ -1014,6 +1021,25 @@ pub enum ScheduleError {
          opaque stored schedule input"
     )]
     InputFieldRunLimitNotSupported { target_name: String },
+
+    #[error(
+        "schedule {schedule_name:?} uses an InputField run limit keyed by field {field:?}, \
+         which the stored schedule input does not carry"
+    )]
+    InputFieldRunLimitKeyMissing {
+        schedule_name: String,
+        field: String,
+    },
+
+    #[error(
+        "schedule {schedule_name:?} uses an InputField run limit keyed by field {field:?}, \
+         whose stored input value is not a canonical key text: {reason}"
+    )]
+    InputFieldRunLimitKeyNotCanonical {
+        schedule_name: String,
+        field: String,
+        reason: String,
+    },
 
     #[error(transparent)]
     Page(#[from] PageRequestError),
@@ -1232,11 +1258,11 @@ static INSERT_SCHEDULE_STATE: TypedStatement = TypedStatement::new(
     "INSERT INTO horsies.horsies_schedule_state ( \
          schedule_name_id, next_fire_at, last_fire_at, resumed_at, paused_at, \
          last_fire_subject_id, pause_command_id, fire_count, skipped_since_fire, \
-         firing_state, config_hash, updated_at \
+         firing_state, config_hash, updated_at, fire_deferred \
      ) VALUES ( \
          $1, $2, NULL, NULL, NULL, \
          NULL, NULL, 0, 0, \
-         1::smallint, $3, $4 \
+         1::smallint, $3, $4, false \
      )",
     &[
         ParameterType::Int4,
@@ -1255,7 +1281,7 @@ static READ_SCHEDULE_CONFIG_HASH: TypedStatement = TypedStatement::new(
 static UPDATE_SCHEDULE_STATE_CONFIG_CHANGE: TypedStatement = TypedStatement::new(
     "schedules_update_state_config_change",
     "UPDATE horsies.horsies_schedule_state \
-     SET next_fire_at = $2, config_hash = $3, updated_at = $4 \
+     SET next_fire_at = $2, config_hash = $3, updated_at = $4, fire_deferred = false \
      WHERE schedule_name_id = $1",
     &[
         ParameterType::Int4,
@@ -1305,6 +1331,7 @@ static LOCK_SCHEDULE_STATE_FOR_UPDATE: TypedStatement = TypedStatement::new(
          firing_state, \
          config_hash, \
          updated_at, \
+         fire_deferred, \
          horsies.horsies_now() AS db_now \
      FROM horsies.horsies_schedule_state \
      WHERE schedule_name_id = $1 \
@@ -1530,7 +1557,8 @@ static LOAD_TASK_FIRE_METADATA: TypedStatement = TypedStatement::new(
          o.options AS task_options, \
          tn.run_limit_id, \
          tn.run_limit_scope, \
-         rl.name AS run_limit_name \
+         rl.name AS run_limit_name, \
+         rl.key_field AS run_limit_key_field \
      FROM horsies.horsies_task_names tn \
      JOIN horsies.horsies_queues q ON q.queue_id = tn.queue_id \
      JOIN horsies.horsies_task_options o ON o.options_id = tn.options_id \
@@ -1593,13 +1621,15 @@ static UPDATE_SCHEDULE_STATE_AFTER_SKIP: TypedStatement = TypedStatement::new(
     "UPDATE horsies.horsies_schedule_state \
      SET next_fire_at = $2, \
          skipped_since_fire = $3, \
-         updated_at = $4 \
+         updated_at = $4, \
+         fire_deferred = $5 \
      WHERE schedule_name_id = $1",
     &[
         ParameterType::Int4,
         ParameterType::Timestamptz,
         ParameterType::Int4,
         ParameterType::Timestamptz,
+        ParameterType::Bool,
     ],
 );
 
@@ -1611,7 +1641,8 @@ static UPDATE_SCHEDULE_STATE_AFTER_FIRE: TypedStatement = TypedStatement::new(
          last_fire_subject_id = $4, \
          fire_count = $5, \
          skipped_since_fire = $6, \
-         updated_at = $7 \
+         updated_at = $7, \
+         fire_deferred = $8 \
      WHERE schedule_name_id = $1",
     &[
         ParameterType::Int4,
@@ -1621,6 +1652,7 @@ static UPDATE_SCHEDULE_STATE_AFTER_FIRE: TypedStatement = TypedStatement::new(
         ParameterType::Int4,
         ParameterType::Int4,
         ParameterType::Timestamptz,
+        ParameterType::Bool,
     ],
 );
 
@@ -1779,12 +1811,8 @@ pub(crate) fn prepare_schedule_definition(
         role: CodecRole::StoredScheduleInput,
         root: schedule_codec_root(name),
     };
-    let encoded_input = encode_stored_bytes(
-        codec,
-        plain_input,
-        &codec_ctx,
-        Some(STORED_VALUE_MAXIMUM as usize),
-    )?;
+    let encoded_input =
+        encode_stored_bytes(codec, plain_input, &codec_ctx, Some(STORED_VALUE_MAXIMUM))?;
     let hash = config_digest(pattern, timezone);
 
     Ok(PreparedScheduleDef {
@@ -1807,11 +1835,20 @@ fn check_cluster_value_limit(
     encoded_len: usize,
     cluster_limit: Option<i64>,
 ) -> Result<(), ScheduleError> {
-    let max_bytes = cluster_limit
-        .and_then(|v| usize::try_from(v).ok())
-        .map_or(STORED_VALUE_MAXIMUM as usize, |v| {
-            v.min(STORED_VALUE_MAXIMUM as usize)
-        });
+    let Some(limit) = cluster_limit else {
+        return Err(ScheduleError::ClusterSettingsNotRegistered);
+    };
+    let in_range = (STORED_VALUE_MIN_BYTES as i64..=STORED_VALUE_MAXIMUM as i64).contains(&limit);
+    let max_bytes = usize::try_from(limit)
+        .ok()
+        .filter(|_| in_range)
+        .ok_or_else(|| {
+            ScheduleError::Broker(BrokerError::HistoryReadContract(format!(
+                "the stored value limit of the cluster is {limit} bytes, outside \
+                 {STORED_VALUE_MIN_BYTES}..={STORED_VALUE_MAXIMUM} (CHECK \
+                 horsies_cluster_settings_stored_value_limit_range)"
+            )))
+        })?;
     if encoded_len > max_bytes {
         return Err(ScheduleError::ValueOverRegisteredLimit {
             actual_bytes: encoded_len,
@@ -2007,14 +2044,13 @@ async fn probe_operator_command_in_tx(
     expected_subject: Option<i32>,
     deadline: WorkDeadline,
 ) -> Result<OperatorCommandProbe, ScheduleError> {
-    let skew_secs = i64::try_from(MAX_CLIENT_CLOCK_SKEW_SECS).unwrap_or(300);
     let rows = query_in(
         tx,
         log,
         &PROBE_SCHEDULE_OPERATOR_COMMAND
             .bind()
             .value(&command_id)
-            .value(&skew_secs)
+            .value(&MAX_CLIENT_CLOCK_SKEW_SECS)
             .finish(),
         deadline,
     )
@@ -3925,13 +3961,16 @@ struct TaskFireMetadata {
     task_name: String,
     queue_priority: i16,
     max_attempts: i16,
-    declared_run_limit: Option<DeclaredRunLimit>,
+    declared_run_limit: Option<DeclaredRunLimitBinding>,
 }
 
 async fn load_task_fire_metadata_in_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     task_name_id: i32,
+    schedule_name: &str,
+    stored_input: &[u8],
+    codec: Option<&dyn crate::core::value_codec::ValueCodec>,
     deadline: WorkDeadline,
 ) -> Result<TaskFireMetadata, ScheduleError> {
     let rows = query_in(
@@ -3972,17 +4011,32 @@ async fn load_task_fire_metadata_in_tx(
         column(&row, &LOAD_TASK_FIRE_METADATA, "run_limit_scope").map_err(BrokerError::from)?;
     let run_limit_name: Option<String> =
         column(&row, &LOAD_TASK_FIRE_METADATA, "run_limit_name").map_err(BrokerError::from)?;
+    let run_limit_key_field: Option<String> =
+        column(&row, &LOAD_TASK_FIRE_METADATA, "run_limit_key_field").map_err(BrokerError::from)?;
 
-    let declared_run_limit = match (run_limit_id, run_limit_scope, run_limit_name) {
-        (None, None, None) => None,
-        (Some(_), Some(1), Some(limit_name)) => Some(DeclaredRunLimit::whole(limit_name)),
-        (Some(_), Some(3), Some(limit_name)) => {
-            Some(DeclaredRunLimit::creating_run(limit_name, None))
+    let declared_run_limit = match (
+        run_limit_id,
+        run_limit_scope,
+        run_limit_name,
+        run_limit_key_field,
+    ) {
+        (None, None, None, None) => None,
+        (Some(_), Some(1), Some(limit_name), None) => {
+            Some(DeclaredRunLimitBinding::whole(limit_name))
         }
-        (Some(_), Some(2), Some(_)) => {
-            return Err(ScheduleError::InputFieldRunLimitNotSupported {
-                target_name: task_name,
-            });
+        (Some(_), Some(3), Some(limit_name), None) => {
+            Some(DeclaredRunLimitBinding::creating_run(limit_name, None))
+        }
+        (Some(_), Some(2), Some(limit_name), Some(key_field)) => {
+            let key_json = fire_targets::schedule_input_field_key_json(
+                codec,
+                schedule_name,
+                stored_input,
+                &key_field,
+            )?;
+            Some(DeclaredRunLimitBinding::input_field(
+                limit_name, &key_field, &key_json,
+            ))
         }
         _ => {
             return Err(BrokerError::RowDecode(RowDecodeError::Shape {
@@ -4252,6 +4306,19 @@ pub(crate) async fn fire_schedule_slot(
     schedule_name_id: i32,
     max_batch: usize,
 ) -> Result<FireScheduleSlotOutcome, ScheduleError> {
+    fire_schedule_slot_with_codec(pool, log, notice_pump, schedule_name_id, max_batch, None).await
+}
+
+/// [`fire_schedule_slot`] with the app codec that decodes a stored schedule
+/// input to compute an input-field run limit key.
+pub(crate) async fn fire_schedule_slot_with_codec(
+    pool: &CorePool,
+    log: StatementLog,
+    notice_pump: Option<&Arc<OpenPools>>,
+    schedule_name_id: i32,
+    max_batch: usize,
+    codec: Option<&dyn crate::core::value_codec::ValueCodec>,
+) -> Result<FireScheduleSlotOutcome, ScheduleError> {
     let batch_cap = max_batch.clamp(1, MAX_SCHEDULE_FIRE_BATCH);
     let deadline = pool.caller_work_deadline();
     let mut conn = checkout_batch(pool, &SCHEDULE_CHECKOUT_TAG, deadline).await?;
@@ -4260,7 +4327,15 @@ pub(crate) async fn fire_schedule_slot(
         .await
         .map_err(BrokerError::from)?;
 
-    let res = fire_schedule_slot_in_tx(&mut tx, log, schedule_name_id, batch_cap, deadline).await;
+    let res = fire_schedule_slot_in_tx_with_codec(
+        &mut tx,
+        log,
+        schedule_name_id,
+        batch_cap,
+        codec,
+        deadline,
+    )
+    .await;
     match res {
         Ok((outcome, should_commit, notify)) => {
             if should_commit {
@@ -4292,6 +4367,17 @@ pub(crate) async fn fire_schedule_slot_in_tx(
     batch_cap: usize,
     deadline: WorkDeadline,
 ) -> Result<(FireScheduleSlotOutcome, bool, bool), ScheduleError> {
+    fire_schedule_slot_in_tx_with_codec(tx, log, schedule_name_id, batch_cap, None, deadline).await
+}
+
+pub(crate) async fn fire_schedule_slot_in_tx_with_codec(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    schedule_name_id: i32,
+    batch_cap: usize,
+    codec: Option<&dyn crate::core::value_codec::ValueCodec>,
+    deadline: WorkDeadline,
+) -> Result<(FireScheduleSlotOutcome, bool, bool), ScheduleError> {
     // 1. Lock horsies_schedule_state FOR UPDATE first.
     let state_rows = query_in(
         tx,
@@ -4320,6 +4406,8 @@ pub(crate) async fn fire_schedule_slot_in_tx(
     )
     .map_err(BrokerError::from)?;
     let firing_state: i16 = column(&state_row, &LOCK_SCHEDULE_STATE_FOR_UPDATE, "firing_state")
+        .map_err(BrokerError::from)?;
+    let deferred_fire: bool = column(&state_row, &LOCK_SCHEDULE_STATE_FOR_UPDATE, "fire_deferred")
         .map_err(BrokerError::from)?;
     let db_now: DateTime<Utc> =
         column(&state_row, &LOCK_SCHEDULE_STATE_FOR_UPDATE, "db_now").map_err(BrokerError::from)?;
@@ -4352,67 +4440,88 @@ pub(crate) async fn fire_schedule_slot_in_tx(
         return Ok((FireScheduleSlotOutcome::NotFoundOrRemoved, false, false));
     };
 
-    // 4. Plan due slots (respecting catch_up >= 1 and batch_cap).
-    let Some(plan) = compute_due_slots(
-        &def.pattern,
-        &def.time_zone,
-        current_next_fire_at,
-        def.catch_up,
-        db_now,
-        batch_cap,
-    )
-    .map_err(|err| ScheduleError::InvalidTimezone {
-        timezone: def.time_zone.clone(),
-        reason: err.to_string(),
-    })?
-    else {
-        return Ok((
-            FireScheduleSlotOutcome::NotDueYet {
-                next_fire_at: current_next_fire_at,
-            },
-            false,
-            false,
-        ));
+    // 4. Plan due slots (respecting catch_up >= 1 and batch_cap). A deferred
+    // fire at `next_fire_at` is kept until it fires: it is retried first, and
+    // only after it resolves does the schedule move to its next fire time.
+    let (slots_to_fire, plan_next_fire_at, mut pending_skipped) = if deferred_fire {
+        let Some(next) = next_fire_time_after(&def.pattern, &def.time_zone, current_next_fire_at)
+            .map_err(|err| ScheduleError::InvalidTimezone {
+            timezone: def.time_zone.clone(),
+            reason: err.to_string(),
+        })?
+        else {
+            return Ok((
+                FireScheduleSlotOutcome::NotDueYet {
+                    next_fire_at: current_next_fire_at,
+                },
+                false,
+                false,
+            ));
+        };
+        (vec![current_next_fire_at], next, old_skipped)
+    } else {
+        let Some(plan) = compute_due_slots(
+            &def.pattern,
+            &def.time_zone,
+            current_next_fire_at,
+            def.catch_up,
+            db_now,
+            batch_cap,
+        )
+        .map_err(|err| ScheduleError::InvalidTimezone {
+            timezone: def.time_zone.clone(),
+            reason: err.to_string(),
+        })?
+        else {
+            return Ok((
+                FireScheduleSlotOutcome::NotDueYet {
+                    next_fire_at: current_next_fire_at,
+                },
+                false,
+                false,
+            ));
+        };
+        let pending = old_skipped.saturating_add(plan.skipped);
+        if plan.slots_to_fire.is_empty() {
+            let _ = execute_in(
+                tx,
+                log,
+                &UPDATE_SCHEDULE_STATE_AFTER_SKIP
+                    .bind()
+                    .value(&schedule_name_id)
+                    .value(&plan.next_fire_at)
+                    .value(&pending)
+                    .value(&db_now)
+                    .value(&false)
+                    .finish(),
+                deadline,
+            )
+            .await
+            .map_err(BrokerError::from)?;
+            return Ok((
+                FireScheduleSlotOutcome::Processed {
+                    slots: Vec::new(),
+                    skipped_without_fire: plan.skipped,
+                    next_fire_at: plan.next_fire_at,
+                    has_more_due: plan.next_fire_at <= db_now,
+                },
+                true,
+                false,
+            ));
+        }
+        (plan.slots_to_fire, plan.next_fire_at, pending)
     };
 
-    let mut pending_skipped = old_skipped.saturating_add(plan.skipped);
+    let target = fire_targets::load_fire_target_in_tx(tx, log, &def, codec, deadline).await?;
 
-    if plan.slots_to_fire.is_empty() {
-        let _ = execute_in(
-            tx,
-            log,
-            &UPDATE_SCHEDULE_STATE_AFTER_SKIP
-                .bind()
-                .value(&schedule_name_id)
-                .value(&plan.next_fire_at)
-                .value(&pending_skipped)
-                .value(&db_now)
-                .finish(),
-            deadline,
-        )
-        .await
-        .map_err(BrokerError::from)?;
-        return Ok((
-            FireScheduleSlotOutcome::Processed {
-                slots: Vec::new(),
-                skipped_without_fire: plan.skipped,
-                next_fire_at: plan.next_fire_at,
-                has_more_due: plan.next_fire_at <= db_now,
-            },
-            true,
-            false,
-        ));
-    }
-
-    let target = fire_targets::load_fire_target_in_tx(tx, log, &def, deadline).await?;
-
-    let mut slot_outcomes = Vec::with_capacity(plan.slots_to_fire.len());
+    let mut slot_outcomes = Vec::with_capacity(slots_to_fire.len());
     let mut created_count: i32 = 0;
     let mut last_created_fire_time: Option<DateTime<Utc>> = None;
     let mut last_created_run_id: Option<Uuid> = None;
     let mut should_poke_notice = false;
+    let mut deferred_fire_time: Option<DateTime<Utc>> = None;
 
-    for fire_time in plan.slots_to_fire {
+    for fire_time in slots_to_fire {
         let fire_id = try_mint_schedule_fire_id(&def.name, fire_time).map_err(|err| {
             BrokerError::HistoryReadContract(format!(
                 "cannot mint fire_id for schedule {:?} at {fire_time}: {err}",
@@ -4478,9 +4587,19 @@ pub(crate) async fn fire_schedule_slot_in_tx(
                     refused_at: db_now,
                 });
             }
+            fire_targets::SlotFired::Deferred => {
+                deferred_fire_time = Some(fire_time);
+                slot_outcomes.push(FireSlotOutcome::Deferred { fire_time });
+                break;
+            }
         }
     }
 
+    // A deferred fire leaves the schedule due at that fire time: the skipped
+    // older slots are counted once, and a later tick fires the deferred time.
+    let state_next_fire_at = deferred_fire_time.unwrap_or(plan_next_fire_at);
+    let state_skipped = pending_skipped;
+    let state_deferred = deferred_fire_time.is_some();
     // 5. Advance horsies_schedule_state preserving last_fire CHECK invariants.
     if let (Some(fire_at), Some(subject_id)) = (last_created_fire_time, last_created_run_id) {
         let new_fire_count = old_fire_count.saturating_add(created_count);
@@ -4490,12 +4609,13 @@ pub(crate) async fn fire_schedule_slot_in_tx(
             &UPDATE_SCHEDULE_STATE_AFTER_FIRE
                 .bind()
                 .value(&schedule_name_id)
-                .value(&plan.next_fire_at)
+                .value(&state_next_fire_at)
                 .value(&fire_at)
                 .value(&subject_id)
                 .value(&new_fire_count)
-                .value(&pending_skipped)
+                .value(&state_skipped)
                 .value(&db_now)
+                .value(&state_deferred)
                 .finish(),
             deadline,
         )
@@ -4508,9 +4628,10 @@ pub(crate) async fn fire_schedule_slot_in_tx(
             &UPDATE_SCHEDULE_STATE_AFTER_SKIP
                 .bind()
                 .value(&schedule_name_id)
-                .value(&plan.next_fire_at)
-                .value(&pending_skipped)
+                .value(&state_next_fire_at)
+                .value(&state_skipped)
                 .value(&db_now)
+                .value(&state_deferred)
                 .finish(),
             deadline,
         )
@@ -4522,8 +4643,8 @@ pub(crate) async fn fire_schedule_slot_in_tx(
         FireScheduleSlotOutcome::Processed {
             slots: slot_outcomes,
             skipped_without_fire: 0,
-            next_fire_at: plan.next_fire_at,
-            has_more_due: plan.next_fire_at <= db_now,
+            next_fire_at: state_next_fire_at,
+            has_more_due: !state_deferred && state_next_fire_at <= db_now,
         },
         true,
         should_poke_notice,
@@ -4547,6 +4668,18 @@ pub(crate) async fn fire_schedule_now(
     notice_pump: Option<&Arc<OpenPools>>,
     request: &FireScheduleNowRequest,
 ) -> Result<FireScheduleNowOutcome, ScheduleError> {
+    fire_schedule_now_with_codec(pool, log, notice_pump, request, None).await
+}
+
+/// [`fire_schedule_now`] with the app codec that decodes a stored schedule
+/// input to compute an input-field run limit key.
+pub(crate) async fn fire_schedule_now_with_codec(
+    pool: &CorePool,
+    log: StatementLog,
+    notice_pump: Option<&Arc<OpenPools>>,
+    request: &FireScheduleNowRequest,
+    codec: Option<&dyn crate::core::value_codec::ValueCodec>,
+) -> Result<FireScheduleNowOutcome, ScheduleError> {
     validate_operator_command_fields(&request.name, request.command_id, &request.operator_reason)?;
 
     let deadline = pool.caller_work_deadline();
@@ -4556,7 +4689,7 @@ pub(crate) async fn fire_schedule_now(
         .await
         .map_err(BrokerError::from)?;
 
-    let res = fire_schedule_now_in_tx(&mut tx, log, request, deadline).await;
+    let res = fire_schedule_now_in_tx(&mut tx, log, request, codec, deadline).await;
     match res {
         Ok((outcome, true, notify)) => {
             commit_or_outcome_unknown(tx, deadline).await?;
@@ -4583,6 +4716,7 @@ async fn fire_schedule_now_in_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     request: &FireScheduleNowRequest,
+    codec: Option<&dyn crate::core::value_codec::ValueCodec>,
     deadline: WorkDeadline,
 ) -> Result<(FireScheduleNowOutcome, bool, bool), ScheduleError> {
     let name_rows = query_in(
@@ -4706,7 +4840,9 @@ async fn fire_schedule_now_in_tx(
         },
     };
     let (run, route_id, should_poke_notice) =
-        match fire_targets::fire_slot_of_command_in_tx(tx, log, &def, &slot, deadline).await? {
+        match fire_targets::fire_slot_of_command_in_tx(tx, log, &def, &slot, codec, deadline)
+            .await?
+        {
             fire_targets::CommandFired::Fired {
                 run,
                 route_id,

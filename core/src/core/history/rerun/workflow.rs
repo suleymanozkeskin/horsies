@@ -44,7 +44,7 @@ use crate::broker::workflow_reads::{
 };
 use crate::catalog::{WorkflowOrigin, WorkflowRunState};
 use crate::core::defaults::OPERATOR_REASON_MAXIMUM;
-use crate::core::history::enqueue::{DeclaredRunLimit, RunLimitKeying};
+use crate::core::history::enqueue::{DeclaredRunLimitBinding, RunLimitKeying};
 use crate::core::history::identity::fingerprint::workflow_rerun_request_digest;
 use crate::core::history::identity::keys::no_creating_run_limit_key_digest;
 use crate::core::history::identity::uuid7::is_client_uuid7;
@@ -71,7 +71,10 @@ use crate::workflow_engine::stored_input::{StoredInputForm, StoredInputOwner};
 
 mod caller;
 
-pub(crate) use caller::{prepare_workflow_rerun_in_caller, write_workflow_rerun_in_caller};
+pub(crate) use caller::{
+    prepare_workflow_rerun_for_relay, prepare_workflow_rerun_in_caller,
+    write_workflow_rerun_in_caller,
+};
 pub use caller::{CallerRerunWriteError, CallerWorkflowRerunOutcome};
 
 /// `horsies_operator_commands.kind` of a workflow run rerun.
@@ -598,7 +601,7 @@ fn prepare_rerun_start(
             limit_name,
             keying,
             limit_key_digest,
-        } => Some(DeclaredRunLimit {
+        } => Some(DeclaredRunLimitBinding {
             limit_name: limit_name.clone(),
             keying: keying.clone(),
             limit_key_digest: rerun_limit_key(keying, *limit_key_digest),
@@ -735,6 +738,10 @@ fn is_command_row_conflict(failure: &StatementFailure) -> bool {
 fn rerun_root(lineage: StartLineage) -> Uuid {
     match lineage {
         StartLineage::RerunOf {
+            rerun_root_workflow_run_id,
+            ..
+        }
+        | StartLineage::RerunByDurableRun {
             rerun_root_workflow_run_id,
             ..
         } => rerun_root_workflow_run_id,

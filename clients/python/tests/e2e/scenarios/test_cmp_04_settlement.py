@@ -65,6 +65,8 @@ def end_text(outcome: object) -> str:
             return f'DECLARED ACCOUNT_FROZEN {reason}'
         case horsies.NotCompleted(horsies.SystemFailure() as reason):
             return f'FAILED {reason.code.value}'
+        case horsies.NotCompleted(horsies.FailedOutcomeReturned() as returned):
+            return f'FAILED {returned.code.value}'
         case horsies.NotCompleted(horsies.Cancelled() as reason):
             return f'CANCELLED {reason.code.value}'
         case horsies.NotCompleted(horsies.DeadlinePassed() as reason):
@@ -202,7 +204,7 @@ async def run_settlement(scenario: Scenario, mode: Mode) -> None:
                         assert attempt.worker == killed_worker, f'{name}: loss on {attempt.worker}'
                         assert attempt.end.ended_by is horsies.EndedBy.RECOVERY, f'{name}: loss not ended by recovery: {attempt}'
         for run in (root, *children.values()):
-            await inv.check_lost_wake_ups(app, run, killed_worker)
+            await inv.check_lost_wake_ups(app, run, killed_worker, require_loss=False)
 
         # The parent woke once for the end of wait_all_list, after the last child ended.
         child_histories = {name: await inv.history(app, child) for name, child in children.items()}

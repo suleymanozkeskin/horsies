@@ -15,7 +15,7 @@ Before releasing any memory-allocation gate, each independent row verifies:
 Two independent ``@pytest.mark.fault_row`` tests each emit their own ``RowRecord``:
 - ``L6-isolated``: 1 rogue ``ISOLATED`` child OOM-killed beside 3 healthy siblings.
 - ``L6-shared-async``: 1 rogue + 3 neighbor ``SHARED_ASYNC`` tasks co-located on
-  one child OS PID; all 4 fail ``FAILED (WORKER_CRASHED)`` immediately while the
+  one child OS PID; all 4 fail ``FAILED (ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS)`` immediately while the
   worker parent survives and replaces the child.
 """
 
@@ -34,7 +34,7 @@ from typing import Any, Final, assert_never
 import psycopg
 import pytest
 
-from horsies import (
+from faults.tier1.harness.compat_api import (
     Err,
     Failed,
     Ok,
@@ -42,11 +42,12 @@ from horsies import (
     ReadResult,
     ReadWaitTimeout,
     Succeeded,
+    TaskDetail,
     TaskError,
     TaskHandle,
     is_ok,
+    send_task,
 )
-from horsies.monitoring import TaskDetail
 
 from faults.tier1.app import instance
 from faults.tier1.app.config import CHILD_CRASH_DETECT_BOUND_MS, ProfileTiming
@@ -112,6 +113,7 @@ from faults.tier1.tests.conftest import (
 
 L6_SERVICE: Final = 'worker-oom'
 L6_SESSION_APP_NAME: Final = 'fault_worker_oom_session'
+L6_WORKER_PROCESS_NAME: Final = 'horsies-worker'
 L6_WORKER_APP_NAMES: Final[tuple[str, ...]] = ('fault_worker_oom', L6_SESSION_APP_NAME)
 L6_ALLOWED_RUNNING_SERVICES: Final[frozenset[str]] = frozenset(
     {'postgres', 'toxiproxy', 'runner', L6_SERVICE},
@@ -296,11 +298,11 @@ def _verify_sole_worker_state(
             f'{live_liveness_rows}',
         )
     _, app_name = live_liveness_rows[0]
-    if app_name != L6_SESSION_APP_NAME:
+    if app_name != L6_WORKER_PROCESS_NAME:
         return (
             False,
-            f'live DB worker liveness lock belongs to application_name={app_name!r}, '
-            f'expected {L6_SESSION_APP_NAME!r}',
+            f'live DB worker row belongs to process_name={app_name!r}, '
+            f'expected {L6_WORKER_PROCESS_NAME!r}',
         )
     return True, 'ok'
 
@@ -912,7 +914,7 @@ async def _verify_isolated_siblings_and_followup(
 
     followup_ok = False
     followup_label = f'l6_iso_followup:{run_id}'
-    sent_followup = await fault_echo.send_async(label=followup_label)
+    sent_followup = await send_task(fault_echo, label=followup_label)
     if is_ok(sent_followup):
         f_handle = sent_followup.ok_value
         expected_task_ids.append(str(f_handle.task_id))
@@ -940,7 +942,7 @@ async def _verify_shared_async_followup(
 ) -> tuple[bool, bool, int | None]:
     followup_case = 'sa_followup'
     followup_label = f'l6_sa_followup:{run_id}'
-    sent = await fault_l6_shared_async_echo.send_async(
+    sent = await send_task(fault_l6_shared_async_echo, 
         run_id=run_id,
         case_id=followup_case,
         label=followup_label,
@@ -991,7 +993,7 @@ async def _send_and_ready_isolated_batch(
 ) -> tuple[str, list[str], TaskHandle[Any, Any], list[TaskHandle[Any, Any]], list[dict[str, Any]]]:
     rogue_case = 'iso_rogue'
     sib_cases = [f'iso_sib_{i}' for i in range(L6_ISOLATED_SIBLING_COUNT)]
-    sent_rogue = await fault_l6_oom_isolated.send_async(
+    sent_rogue = await send_task(fault_l6_oom_isolated, 
         run_id=run_id, case_id=rogue_case, hold_timeout_s=L6_HOLD_TIMEOUT_S,
         max_alloc_mib=max_alloc_mib, max_wall_s=L6_ROGUE_MAX_WALL_S,
     )
@@ -1001,7 +1003,7 @@ async def _send_and_ready_isolated_batch(
     expected_task_ids.append(str(rogue_handle.task_id))
     sib_handles: list[TaskHandle[Any, Any]] = []
     for sib_case in sib_cases:
-        sent_sib = await fault_l6_sibling_isolated.send_async(
+        sent_sib = await send_task(fault_l6_sibling_isolated, 
             run_id=run_id, case_id=sib_case, hold_timeout_s=L6_HOLD_TIMEOUT_S,
         )
         if not is_ok(sent_sib):
@@ -1174,7 +1176,7 @@ async def _send_and_ready_shared_async_batch(
     rogue_case = 'sa_rogue'
     neighbor_cases = [f'sa_neighbor_{i}' for i in range(L6_SHARED_ASYNC_NEIGHBOR_COUNT)]
     all_cases = [rogue_case, *neighbor_cases]
-    sent_rogue = await fault_l6_oom_shared_async.send_async(
+    sent_rogue = await send_task(fault_l6_oom_shared_async, 
         run_id=run_id, case_id=rogue_case, hold_timeout_s=L6_HOLD_TIMEOUT_S,
         max_alloc_mib=max_alloc_mib, max_wall_s=L6_ROGUE_MAX_WALL_S,
     )
@@ -1183,7 +1185,7 @@ async def _send_and_ready_shared_async_batch(
     handles: list[TaskHandle[Any, Any]] = [sent_rogue.ok_value]
     expected_task_ids.append(str(sent_rogue.ok_value.task_id))
     for n_case in neighbor_cases:
-        sent_n = await fault_l6_neighbor_shared_async.send_async(
+        sent_n = await send_task(fault_l6_neighbor_shared_async, 
             run_id=run_id, case_id=n_case, hold_timeout_s=L6_HOLD_TIMEOUT_S,
         )
         if not is_ok(sent_n):
@@ -1224,7 +1226,9 @@ async def _collect_shared_async_task_outcomes(
         s1 = _single_started_at_proven(detail)
         rec_by = attempt_recorded_by_kind(detail.attempts[0].phases) if detail is not None and detail.attempts else None
         markers_cnt = len(fault_env.read_jsonl(run_id, f'{c_name}_starts.jsonl'))
-        crashed += int(status == 'FAILED' and err_code == 'WORKER_CRASHED')
+        crashed += int(
+            status == 'FAILED' and err_code == 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS',
+        )
         att1 += int(att_cnt == 1)
         started1 += int(s1)
         starts1 += int(markers_cnt == 1)
@@ -1474,7 +1478,7 @@ async def test_l06_isolated_child_oom(fault_env: FaultEnv) -> None:
         'ISOLATED child beside 3 healthy siblings'
     )
     invariant_label = (
-        'OOM-killed ISOLATED child fails FAILED (WORKER_CRASHED) within derived immediate crash '
+        'OOM-killed ISOLATED child fails FAILED (ATTEMPT_CRASHED_ITS_CHILD_PROCESS) within derived immediate crash '
         'bound (1 attempt, 1 started_at, recorded_by=worker, harness 1 start marker) while all 3 '
         'healthy siblings complete on their original PIDs and worker parent stays alive and replaces the child'
     )
@@ -1541,7 +1545,7 @@ async def test_l06_shared_async_child_oom(fault_env: FaultEnv) -> None:
         'SHARED_ASYNC child co-located with 3 healthy neighbor seats'
     )
     invariant_label = (
-        'OOM-killed SHARED_ASYNC child fails all 4 co-located seats FAILED (WORKER_CRASHED) '
+        'OOM-killed SHARED_ASYNC child fails all 4 co-located seats FAILED (ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS) '
         'within derived immediate crash bound (1 attempt, 1 started_at, recorded_by=worker, '
         'harness 1 start marker each) while worker parent stays alive and serves follow-up on a new child PID'
     )

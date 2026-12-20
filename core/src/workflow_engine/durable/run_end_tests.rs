@@ -35,7 +35,7 @@ use crate::broker::workflow_start::{
 use crate::catalog::{BuiltInCode, WorkflowRunState};
 use crate::client::{Connected, FaultSeam};
 use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::history::enqueue::DeclaredRunLimit;
+use crate::core::history::enqueue::DeclaredRunLimitBinding;
 use crate::core::history::identity::uuid7::mint_workflow_id;
 use crate::core::history::rerun::caller::OwnTransaction;
 use crate::core::history::rerun::{
@@ -268,7 +268,7 @@ async fn start_item(
 fn item_with_limit(
     h: &GraphTestHarness,
     workflow: &str,
-    limit: DeclaredRunLimit,
+    limit: DeclaredRunLimitBinding,
 ) -> WorkflowStartItem {
     let mut item = WorkflowStartItem::new(workflow, Some(1), h.workflow_class_id, b"{}".to_vec());
     item.declared_run_limit = Some(limit);
@@ -765,7 +765,7 @@ async fn a_per_key_limit_of_a_workflow_keeps_one_line_per_key_value() {
     let h = harness().await;
     // The key field that `lim.keyed` registers: a send under another field is
     // refused (`RUN_LIMIT_OF_DEFINITION_DIFFERS`).
-    let key = |value: &[u8]| DeclaredRunLimit::input_field("lim.keyed", "tenant", value);
+    let key = |value: &[u8]| DeclaredRunLimitBinding::input_field("lim.keyed", "tenant", value);
     let first_eu = start_item(&h, &item_with_limit(&h, "dur.keyed", key(b"\"eu\""))).await;
     let second_eu = start_item(&h, &item_with_limit(&h, "dur.keyed", key(b"\"eu\""))).await;
     let first_us = start_item(&h, &item_with_limit(&h, "dur.keyed", key(b"\"us\""))).await;
@@ -851,7 +851,7 @@ async fn start_and_complete(
     workflow: &str,
     limit_name: &str,
 ) -> Result<Uuid, StartWorkflowError> {
-    let item = item_with_limit(h, workflow, DeclaredRunLimit::whole(limit_name));
+    let item = item_with_limit(h, workflow, DeclaredRunLimitBinding::whole(limit_name));
     let (run, _) = disposition_of(&start_item(h, &item).await?);
     let begun = try_begin_wake_up_of(h, workflow)
         .await
@@ -878,7 +878,7 @@ async fn a_workflow_limit_with_a_place_reuse_delay_frees_the_place_only_after_th
         .ended_at
         .expect("the end of the first run");
 
-    let item = item_with_limit(&h, "dur.reuse", DeclaredRunLimit::whole("lim.reuse"));
+    let item = item_with_limit(&h, "dur.reuse", DeclaredRunLimitBinding::whole("lim.reuse"));
     let started = start_item(&h, &item)
         .await
         .expect("a WAIT limit admits the run");
@@ -911,7 +911,7 @@ async fn a_refuse_limit_with_a_place_reuse_delay_refuses_until_the_delay_passes(
     let item = item_with_limit(
         &h,
         "dur.reuse_refuse",
-        DeclaredRunLimit::whole("lim.reuse_refuse"),
+        DeclaredRunLimitBinding::whole("lim.reuse_refuse"),
     );
     let refused = start_item(&h, &item).await;
     assert!(
@@ -1237,7 +1237,7 @@ async fn an_inline_rerun_of_a_limited_workflow_that_arrives_at_a_full_refuse_key
 ) {
     let h = harness().await;
     let source = start_with_limit_and_fail(&h).await;
-    let holder = item_with_limit(&h, "dur.rerun", DeclaredRunLimit::whole("lim.rerun"));
+    let holder = item_with_limit(&h, "dur.rerun", DeclaredRunLimitBinding::whole("lim.rerun"));
     let (_, held) = disposition_of(&start_item(&h, &holder).await.expect("the holder starts"));
     assert!(matches!(held, StartLimitDisposition::HoldsPlace { .. }));
 
@@ -1262,7 +1262,7 @@ async fn an_inline_rerun_of_a_limited_workflow_that_arrives_at_a_full_refuse_key
 
 /// A run of `dur.rerun` that fails and so frees its place.
 async fn start_with_limit_and_fail(h: &GraphTestHarness) -> Uuid {
-    let item = item_with_limit(h, "dur.rerun", DeclaredRunLimit::whole("lim.rerun"));
+    let item = item_with_limit(h, "dur.rerun", DeclaredRunLimitBinding::whole("lim.rerun"));
     let (run, _) = disposition_of(&start_item(h, &item).await.expect("the source starts"));
     let report = h.durable_turn_of("dur.rerun", fails).await;
     assert!(matches!(report.outcome, DurableTurnOutcome::Failed { .. }));

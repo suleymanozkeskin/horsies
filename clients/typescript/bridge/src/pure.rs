@@ -619,6 +619,32 @@ pub fn schedule_pattern_problems(
     })
 }
 
+/// The stored step-options text of a retry declaration (wire JSON) and
+/// timeout (microseconds), from the core writer; `ok` with no value for no
+/// retry. Pure.
+#[napi(ts_return_type = "NativeEnvelope<NativeTextOutcome>")]
+pub fn stored_step_options(
+    retry_json: String,
+    timeout_micros: Option<i64>,
+) -> Envelope<NativeTextOutcome> {
+    sync_call(
+        "stored_step_options",
+        || match crate::parse_definitions::stored_step_options(&retry_json, timeout_micros) {
+            Ok(Some(text)) => text_ok(text),
+            Ok(None) => Envelope::Value(NativeTextOutcome {
+                ok: true,
+                value: None,
+                code: None,
+                detail: None,
+            }),
+            Err(rule) => Envelope::Thrown(crate::call::thrown::NativeThrown::ClientDefect {
+                subject: "stored_step_options".to_owned(),
+                rule,
+            }),
+        },
+    )
+}
+
 #[napi(ts_return_type = "NativeEnvelope<NativeTextOutcome>")]
 pub fn parse_graph_blueprint_data(text: String) -> Envelope<NativeTextOutcome> {
     sync_call(
@@ -675,6 +701,7 @@ pub fn check_definitions_static(
             code: &code,
             blueprints: &bundle.blueprints,
             body_scans: &bundle.body_scans,
+            record_unions: &bundle.record_unions,
             host_problems: &bundle.host_problems,
         };
         match check_definitions(&inputs) {
@@ -820,7 +847,6 @@ fn build_check_only_app_code(
                         name: reg_name,
                         version,
                     },
-                    crate::app_code::UNREAD_SEGMENT_LIMIT,
                     Arc::new(CheckStubDurable),
                 );
             }
@@ -902,7 +928,13 @@ pub fn reset_installation_async<'env>(
                     message: Some(format!("invalid installation UUID {current_id:?}")),
                 };
             };
-            match reset_installation(&inputs, InstallationId::from_uuid(uuid)).await {
+            match reset_installation(
+                &inputs,
+                InstallationId::from_uuid(uuid),
+                ClientFamily::TypeScript,
+            )
+            .await
+            {
                 Ok(InstallationReset::Reset { previous, current }) => NativeResetOutcome {
                     kind: "RESET".to_owned(),
                     previous: Some(previous.as_uuid().to_string()),
@@ -936,12 +968,17 @@ pub fn reset_installation_async<'env>(
                         ResetAfterFailure::NothingChanged => "FAILED",
                         ResetAfterFailure::MayHaveCommitted => "OUTCOME_UNKNOWN",
                     };
+                    let code = err.code();
+                    let message = match code {
+                        Some(code) => format!("{code}: {err}"),
+                        None => err.to_string(),
+                    };
                     NativeResetOutcome {
                         kind: kind.to_owned(),
                         previous: None,
                         current: None,
                         stored: None,
-                        message: Some(err.to_string()),
+                        message: Some(message),
                     }
                 }
             }

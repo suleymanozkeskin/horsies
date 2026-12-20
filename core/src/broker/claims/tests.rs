@@ -1291,7 +1291,7 @@ async fn begin_attempt_batch_group_b_workflow_states() {
                      intended_end, form, depth, wake_up_state, wake_up_crash_count, \
                      wake_up_suspect_count, wake_up_placement, origin, ending_task_policy, \
                      ending_cause, retention_class_id, input, quarantine_detail, \
-                     state_change_seq \
+                     state_change_seq, run_trace_id, run_span_id \
                  ) VALUES ( \
                      $1, $1, $1, horsies.horsies_now(), horsies.horsies_now(), \
                      CASE WHEN $12 THEN horsies.horsies_now() ELSE NULL END, \
@@ -1301,7 +1301,8 @@ async fn begin_attempt_batch_group_b_workflow_states() {
                      $10, 2, 0, 1, 0, \
                      0, 1, 1, $11, \
                      CASE WHEN $12 THEN 10 ELSE NULL END, \
-                     $3, E'\\\\x7b7d'::bytea, $13, 1 \
+                     $3, E'\\\\x7b7d'::bytea, $13, 1, \
+                     horsies.horsies_mint_trace_id(), horsies.horsies_mint_span_id() \
                  )",
                 &[
                     &wf_id,
@@ -1328,9 +1329,10 @@ async fn begin_attempt_batch_group_b_workflow_states() {
     seed_wf_run(&core, &client, wf_quarantined, wf_version_id, wf_class, 3).await;
     seed_wf_run(&core, &client, wf_ending, wf_version_id, wf_class, 4).await;
 
-    // Seed 5 origin=4 task runs using database clock uuidv7() and enqueue them
+    // Seed 5 origin=4 task runs with the core id generator and enqueue them
     // into horsies_attempt_queue.
     async fn seed_step_task(
+        core: &CorePool,
         client: &tokio_postgres::Client,
         wf_id: Uuid,
         wf_class: i16,
@@ -1347,17 +1349,22 @@ async fn begin_attempt_batch_group_b_workflow_states() {
             )
             .await
             .unwrap();
-        let task_id: Uuid = client
-            .query_one(
+        // The step task runs take the workflow class: its range covers the task fact tables too.
+        let _covered =
+            crate::test_support::partitions::covered_workflow_range(core, wf_class, Utc::now())
+                .await;
+        let task_id = mint_task_id().expect("mint a step task run id");
+        client
+            .execute(
                 "INSERT INTO horsies.horsies_task_runs ( \
                      id, workflow_run_id, request_digest, sent_at, due_at, \
                      task_name_id, route_id, options_id, step_seq, priority, \
                      max_attempts, retention_class_id, origin, invocation, input \
                  ) VALUES ( \
-                     uuidv7(), $1, NULL, horsies.horsies_now(), horsies.horsies_now(), \
+                     $7, $1, NULL, horsies.horsies_now(), horsies.horsies_now(), \
                      $2, $3, $4, $5, 50, \
                      1, $6, 4, 1, E'\\\\x7b7d'::bytea \
-                 ) RETURNING id",
+                 )",
                 &[
                     &wf_id,
                     &task_name_id,
@@ -1365,11 +1372,11 @@ async fn begin_attempt_batch_group_b_workflow_states() {
                     &options_id,
                     &step_seq,
                     &wf_class,
+                    &task_id,
                 ],
             )
             .await
-            .expect("insert step task run")
-            .get(0);
+            .expect("insert step task run");
         client
             .execute(
                 "INSERT INTO horsies.horsies_attempt_queue ( \
@@ -1387,6 +1394,7 @@ async fn begin_attempt_batch_group_b_workflow_states() {
     }
 
     let s_active = seed_step_task(
+        &core,
         &client,
         wf_active,
         wf_class,
@@ -1397,6 +1405,7 @@ async fn begin_attempt_batch_group_b_workflow_states() {
     )
     .await;
     let s_paused = seed_step_task(
+        &core,
         &client,
         wf_paused,
         wf_class,
@@ -1407,6 +1416,7 @@ async fn begin_attempt_batch_group_b_workflow_states() {
     )
     .await;
     let s_quar = seed_step_task(
+        &core,
         &client,
         wf_quarantined,
         wf_class,
@@ -1417,6 +1427,7 @@ async fn begin_attempt_batch_group_b_workflow_states() {
     )
     .await;
     let s_ending = seed_step_task(
+        &core,
         &client,
         wf_ending,
         wf_class,
@@ -1427,6 +1438,7 @@ async fn begin_attempt_batch_group_b_workflow_states() {
     )
     .await;
     let s_missing = seed_step_task(
+        &core,
         &client,
         wf_missing_leaf,
         wf_class,

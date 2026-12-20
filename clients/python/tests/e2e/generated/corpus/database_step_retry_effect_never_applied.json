@@ -77,9 +77,9 @@
     }
   ],
   "name": "database_step_retry_effect_never_applied",
-  "reason": "A database step whose first attempt returns a declared error and whose policy retries it (gen_db_step_retry, 2 attempts on the declared error) ends with its first error and applies no effect: the retry policy of a database step is not applied (same cause as database_step_ignores_retry_policy; this entry knows the effects_once surface).",
+  "reason": "A database step whose first attempt returns a declared error and whose policy retries it (gen_db_step_retry, 2 attempts on the declared error) ends with its first error and applies no effect: the retry policy of a database step is not applied (same cause as database_step_ignores_retry_policy; this entry knows the effects_once surface). Fixed: the case passes on the merged tree and stays as a regression case.",
   "saved_on": "2026-12-19",
-  "status": "open",
+  "status": "fixed",
   "target": {
     "difference": null,
     "engine_code": null,

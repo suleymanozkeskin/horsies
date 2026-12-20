@@ -219,21 +219,49 @@ impl<'de> serde::Deserialize<'de> for EncodedValue {
     }
 }
 
-/// A declared error left encoded: its code and its data.
+/// The declared error's data existed and was erased by retention.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ErrorDataErased;
+
+/// The data of a declared error left encoded: no data, encoded data, or data erased by retention.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EncodedErrorData {
+    NoData,
+    Encoded(EncodedValue),
+    Erased(ErrorDataErased),
+}
+
+/// A declared error left encoded: its code and its data state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EncodedError {
     pub code: String,
-    pub data: EncodedValue,
+    pub data: EncodedErrorData,
 }
 
-/// The wire form of an encoded error: `{"code": .., "data": ..}`.
+/// The wire form of an encoded error: `{"code": .., "data": ..}`, with `data` absent for no data
+/// and `{"kind": "ERROR_DATA_ERASED"}` for erased data.
 impl serde::Serialize for EncodedError {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
-        let mut state = serializer.serialize_struct("EncodedError", 2)?;
-        state.serialize_field("code", &self.code)?;
-        state.serialize_field("data", &self.data)?;
-        state.end()
+        match &self.data {
+            EncodedErrorData::NoData => {
+                let mut state = serializer.serialize_struct("EncodedError", 1)?;
+                state.serialize_field("code", &self.code)?;
+                state.end()
+            }
+            EncodedErrorData::Encoded(value) => {
+                let mut state = serializer.serialize_struct("EncodedError", 2)?;
+                state.serialize_field("code", &self.code)?;
+                state.serialize_field("data", value)?;
+                state.end()
+            }
+            EncodedErrorData::Erased(_) => {
+                let mut state = serializer.serialize_struct("EncodedError", 2)?;
+                state.serialize_field("code", &self.code)?;
+                state.serialize_field("data", &serde_json::json!({"kind": "ERROR_DATA_ERASED"}))?;
+                state.end()
+            }
+        }
     }
 }
 impl<'de> serde::Deserialize<'de> for EncodedError {
@@ -241,12 +269,33 @@ impl<'de> serde::Deserialize<'de> for EncodedError {
         #[derive(serde::Deserialize)]
         struct Parts {
             code: String,
-            data: EncodedValue,
+            data: Option<Box<serde_json::value::RawValue>>,
         }
         let parts = Parts::deserialize(deserializer)?;
+        let data = match parts.data {
+            None => EncodedErrorData::NoData,
+            Some(raw) => {
+                let erased =
+                    serde_json::from_str::<serde_json::Value>(raw.get()).is_ok_and(|value| {
+                        value.as_object().is_some_and(|members| {
+                            members.len() == 1
+                                && members.get("kind").and_then(serde_json::Value::as_str)
+                                    == Some("ERROR_DATA_ERASED")
+                        })
+                    });
+                match erased {
+                    true => EncodedErrorData::Erased(ErrorDataErased),
+                    false => {
+                        let text = raw.get().to_owned();
+                        let size_bytes = text.len() as u64;
+                        EncodedErrorData::Encoded(EncodedValue { text, size_bytes })
+                    }
+                }
+            }
+        };
         Ok(EncodedError {
             code: parts.code,
-            data: parts.data,
+            data,
         })
     }
 }
@@ -323,6 +372,16 @@ pub trait RunRef:
     /// The outcome of this run as a step of a workflow run, as `app.step` reads it.
     type StepOutcome;
     fn id(&self) -> &Self::Id;
+    /// The source task name of a task rerun, when the ref names it.
+    fn rerun_task_name(&self) -> Option<&str> {
+        None
+    }
+    /// The source definition of a workflow rerun, when the ref names it.
+    fn rerun_workflow_target(
+        &self,
+    ) -> Option<(&str, u16, horsies_core::definitions::WorkflowForm)> {
+        None
+    }
 }
 
 /// A workflow run ref: a durable-function run or a graph run. Signals, `pause`, `resume`, `unblock`, `fail`, the
@@ -708,6 +767,9 @@ impl<In: DeserializeOwned + 'static, T: DeserializeOwned + 'static, E: StoredErr
     fn id(&self) -> &TaskRunId {
         &self.id
     }
+    fn rerun_task_name(&self) -> Option<&str> {
+        (!self.task_name.is_empty()).then_some(self.task_name.as_str())
+    }
 }
 
 impl<In: DeserializeOwned + 'static, T: DeserializeOwned + 'static, E: StoredError + 'static> RunRef
@@ -735,6 +797,15 @@ impl<In: DeserializeOwned + 'static, T: DeserializeOwned + 'static, E: StoredErr
     fn id(&self) -> &WorkflowRunId {
         &self.id
     }
+    fn rerun_workflow_target(
+        &self,
+    ) -> Option<(&str, u16, horsies_core::definitions::WorkflowForm)> {
+        (!self.workflow_name.is_empty()).then_some((
+            self.workflow_name.as_str(),
+            self.workflow_version,
+            horsies_core::definitions::WorkflowForm::DurableFunction,
+        ))
+    }
 }
 
 impl<In: DeserializeOwned + 'static, T: DeserializeOwned + 'static> RunRef for GraphRunRef<In, T> {
@@ -759,6 +830,15 @@ impl<In: DeserializeOwned + 'static, T: DeserializeOwned + 'static> RunRef for G
     type StepOutcome = Result<T, StepError<NoError, GraphChildStepEndReason>>;
     fn id(&self) -> &WorkflowRunId {
         &self.id
+    }
+    fn rerun_workflow_target(
+        &self,
+    ) -> Option<(&str, u16, horsies_core::definitions::WorkflowForm)> {
+        (!self.workflow_name.is_empty()).then_some((
+            self.workflow_name.as_str(),
+            self.workflow_version,
+            horsies_core::definitions::WorkflowForm::Graph,
+        ))
     }
 }
 
@@ -1475,6 +1555,14 @@ impl StepFacts {
             Self::Released(step) => step.recorded_at,
         }
     }
+
+    /// When the step ended; `None` while it is open, was skipped or was released.
+    pub fn ended_at(&self) -> Option<Timestamp> {
+        match self {
+            Self::Ended(step) => Some(step.ended_at),
+            Self::Open(_) | Self::Skipped(_) | Self::Released(_) => None,
+        }
+    }
 }
 
 /// The state of a step whose run ended with `end`: `Completed` is `Succeeded`, `Cancelled` is `Cancelled`, every other
@@ -1508,8 +1596,9 @@ pub enum StepOpenCode {
     Started,
 }
 
-/// A step whose run ended. `end` is the only statement of how it ended: the state word of the step is derived from it
-/// (`StepFacts::state()`: `Completed` is `Succeeded`, `Cancelled` is `Cancelled`, every other end is `Failed`).
+/// A step whose run ended. `ended_at` is when the step ended; `recorded_at` is when its row was first written. `end`
+/// is the only statement of how it ended: the state word of the step is derived from it (`StepFacts::state()`:
+/// `Completed` is `Succeeded`, `Cancelled` is `Cancelled`, every other end is `Failed`).
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct StepEnded {
@@ -1518,6 +1607,7 @@ pub struct StepEnded {
     pub kind: StepKind,
     pub run: StepRun,
     pub recorded_at: Timestamp,
+    pub ended_at: Timestamp,
     pub end: RunEndKind,
 }
 
@@ -1849,6 +1939,7 @@ pub enum TelemetryState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ChildProcessState {
     Serving,
+    Closing,
     Draining,
     KilledExitNotSeen,
 }
@@ -1964,7 +2055,11 @@ pub struct RegisteredWorkflow {
     pub versions: Vec<RegisteredVersion>,
 }
 
-/// Why a worker process exited (its process exit code is the variant's place, from 0).
+/// Why a worker process exited.
+///
+/// Numeric exit codes: `Stopped` 0, `ConfigInvalid` 1, `WorkerConfigMissing` 2,
+/// `DeploymentProblem` 3, `DatabaseUnreachable` 4, `SelfStoppedByLiveness` 5,
+/// `ModuleImportFailed` 6, `SelfStoppedBySchema` 7, `UsageInvalid` 64.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WorkerExitCode {
     Stopped,
@@ -1973,6 +2068,9 @@ pub enum WorkerExitCode {
     DeploymentProblem,
     DatabaseUnreachable,
     SelfStoppedByLiveness,
+    ModuleImportFailed,
+    SelfStoppedBySchema,
+    UsageInvalid,
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -2315,6 +2413,46 @@ mod id_tests {
         let low = FeedPosition::of_core(FeedPositionText::end_of_group(2));
         let high = FeedPosition::of_core(FeedPositionText::end_of_group(10));
         assert!(low < high);
+    }
+
+    /// The data text of an encoded error stays the stored JSON text through
+    /// serde: object key order, a float spelling, whitespace and an integer
+    /// above 64 bits are not rewritten.
+    #[test]
+    fn an_encoded_error_keeps_its_data_text_as_stored() {
+        let data_text = r#"{"b":1,"a":1e2,"huge":340282366920938463463374607431768211455}"#;
+        let json = format!(r#"{{"code":"CARD_DECLINED","data":{data_text}}}"#);
+        let error: EncodedError = serde_json::from_str(&json).expect("reads");
+        let EncodedErrorData::Encoded(value) = &error.data else {
+            panic!("expected encoded data, got {:?}", error.data);
+        };
+        assert_eq!(value.text, data_text);
+        assert_eq!(value.size_bytes, data_text.len() as u64);
+        assert_eq!(serde_json::to_string(&error).expect("writes"), json);
+    }
+
+    /// Only the exact erased marker object is the erased state. An encoded
+    /// object that carries `kind: "ERROR_DATA_ERASED"` beside another member
+    /// stays encoded with its text.
+    #[test]
+    fn an_encoded_error_with_an_erased_marker_and_extra_member_stays_encoded() {
+        let data_text = r#"{"kind":"ERROR_DATA_ERASED","extra":1}"#;
+        let json = format!(r#"{{"code":"CARD_DECLINED","data":{data_text}}}"#);
+        let error: EncodedError = serde_json::from_str(&json).expect("reads");
+        assert_eq!(
+            error.data,
+            EncodedErrorData::Encoded(EncodedValue {
+                text: data_text.to_owned(),
+                size_bytes: data_text.len() as u64,
+            })
+        );
+        let erased: EncodedError =
+            serde_json::from_str(r#"{"code":"CARD_DECLINED","data":{"kind":"ERROR_DATA_ERASED"}}"#)
+                .expect("reads");
+        assert_eq!(erased.data, EncodedErrorData::Erased(ErrorDataErased));
+        let absent: EncodedError =
+            serde_json::from_str(r#"{"code":"CARD_DECLINED"}"#).expect("reads");
+        assert_eq!(absent.data, EncodedErrorData::NoData);
     }
 }
 

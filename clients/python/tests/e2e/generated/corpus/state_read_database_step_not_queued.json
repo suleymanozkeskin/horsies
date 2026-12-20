@@ -65,9 +65,9 @@
     }
   ],
   "name": "state_read_database_step_not_queued",
-  "reason": "app.state of a database step's task run raises ReadTaskStateAnsRunQueueNotQueued; open on this build",
+  "reason": "app.state of a database step's task run raises ReadTaskStateAnsRunQueueNotQueued; open on this build Fixed: the case passes on the merged tree and stays as a regression case.",
   "saved_on": "2026-12-19",
-  "status": "open",
+  "status": "fixed",
   "target": {
     "difference": null,
     "engine_code": "ReadTaskStateAnsRunQueueNotQueued",

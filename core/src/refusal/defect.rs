@@ -103,8 +103,10 @@ impl WirePath {
 pub enum UnclassifiedSqlState {
     /// A well-formed code that no classification names.
     Code(SqlStateCode),
-    /// A code that is not five digits or uppercase letters.
+    /// A code text that is not five digits or uppercase letters.
     CodeMalformed,
+    /// The driver reported no SQLSTATE code at all.
+    NoCode,
 }
 
 impl fmt::Display for UnclassifiedSqlState {
@@ -112,6 +114,7 @@ impl fmt::Display for UnclassifiedSqlState {
         match self {
             Self::Code(code) => write!(formatter, "{code}"),
             Self::CodeMalformed => formatter.write_str("a malformed code"),
+            Self::NoCode => formatter.write_str("no SQLSTATE code"),
         }
     }
 }
@@ -249,9 +252,6 @@ pub enum ContractDefect {
     EndRequestSignalRefused,
     /// A command answered with the answer of another command.
     CommandAnswerOfAnotherCommand,
-    /// A command id that the database holds for another command was used
-    /// again: ids are minted for one command each.
-    CommandIdReused,
     /// A call of `attempt.app` was made on an attempt that no client serves (a
     /// worker that tests start without a client).
     AttemptServesNoApp,

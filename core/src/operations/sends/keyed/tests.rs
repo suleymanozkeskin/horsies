@@ -220,6 +220,7 @@ fn call(kind: CallerCommandKind) -> DeferredCallRecord {
         storage: DeferredCallStorage::SameDbHeld,
         verb: DeferredVerb::of(kind, Keying::Unkeyed),
         command_id: Uuid::nil(),
+        caller_transaction: None,
         run_entries: vec![DeferredRunEntry::in_class(Uuid::nil(), 1)],
         definition: RunDefinition::Task {
             task_name: "billing_task".to_owned(),

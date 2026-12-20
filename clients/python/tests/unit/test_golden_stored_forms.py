@@ -76,15 +76,7 @@ KNOWN_DRIFT: Final[dict[str, str]] = {
     'schedule_pattern::cron_either_day': 'the text is 275 bytes; schedule_fire_times of the core refuses a pattern text above 255 bytes',
     'schedule_pattern::cron_both_days': 'the text is 258 bytes; schedule_fire_times of the core refuses a pattern text above 255 bytes',
 }
-_UNKNOWN_BUILT_IN_CODE: Final[str] = (
-    'the engine writes this code and the client has no member for it: the client reads it as UNHANDLED_EXCEPTION'
-)
-_CODES_WITHOUT_CLIENT_MEMBER: Final[frozenset[str]] = frozenset({
-    'DATABASE_ERROR', 'WORKER_CRASHED', 'START_REFUSED', 'RESULT_DESERIALIZATION_ERROR', 'RUN_OUTPUT_SKIPPED',
-    'RUN_ENQUEUE_FAILED', 'CHILD_GRAPH_DEPTH_LIMIT_REACHED', 'CHILD_GRAPH_LOAD_FAILED', 'RUN_RECOVERY_LIMIT_REACHED',
-    'RUN_START_INCOMPLETE', 'RUN_EXPIRED', 'WORKER_SERIALIZATION_ERROR', 'CHILD_RUN_FAILED',
-    'VALUE_TOO_LARGE_TO_RECORD', 'VALUE_TOO_LARGE_TO_PUBLISH',
-})
+
 
 
 def _load(relative: str) -> dict[str, object]:
@@ -109,26 +101,12 @@ def _text(row: Row, key: str) -> str:
     return value
 
 
-def _error_code_of(row: Row) -> str | None:
-    """The built-in code that the client has no member for, of the error of a vector (`None`: none)."""
-    error = row.get('err', row.get('error'))
-    match error:
-        case {'error_code': {'built_in': str() as code}} if code in _CODES_WITHOUT_CLIENT_MEMBER:
-            return code
-    match row.get('code'):
-        case str() as code if code in _CODES_WITHOUT_CLIENT_MEMBER:
-            return code
-    return None
-
-
 def _cases(file_key: str, rows: list[Row]) -> list[Any]:
     """The pytest params of `rows`: the vector name as id, a strict xfail for a known drift."""
     params: list[Any] = []
     for row in rows:
         name = _text(row, 'name')
         reason = KNOWN_DRIFT.get(f'{file_key}::{name}')
-        if reason is None and _error_code_of(row) is not None:
-            reason = f'{_error_code_of(row)}: {_UNKNOWN_BUILT_IN_CODE}'
         marks = [pytest.mark.xfail(strict=True, reason=reason, raises=(AssertionError, ValueError))] if reason else []
         params.append(pytest.param(row, id=name, marks=marks))
     return params

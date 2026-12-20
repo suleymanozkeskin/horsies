@@ -218,7 +218,7 @@ fn log_record_of<'py>(
 ) -> PyResult<Bound<'py, PyAny>> {
     let (path, line) = match record.source {
         RecordSource::Known { file, line } => (file, line),
-        RecordSource::Unknown => ("", 0),
+        RecordSource::Unknown => ("(unknown file)", 0),
     };
     // makeRecord(name, level, fn, lno, msg, args, exc_info): with empty
     // `args`, Python returns `msg` as it is, so `%` in a message is safe.
@@ -234,12 +234,13 @@ fn log_record_of<'py>(
             py.None(),
         ),
     )?;
-    let created = record
-        .created
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default();
-    log_record.setattr("created", created.as_secs_f64())?;
-    log_record.setattr("msecs", f64::from(created.subsec_millis()))?;
+    let created = match record.created.duration_since(UNIX_EPOCH) {
+        Ok(after) => after.as_secs_f64(),
+        Err(before) => -before.duration().as_secs_f64(),
+    };
+    let msecs = (created - created.trunc()) * 1000.0;
+    log_record.setattr("created", created)?;
+    log_record.setattr("msecs", msecs)?;
     log_record.setattr("threadName", record.thread_name.as_str())?;
     set_field_attributes(py, &log_record, &record.fields)?;
     Ok(log_record)

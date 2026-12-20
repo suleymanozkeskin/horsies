@@ -311,6 +311,7 @@ async fn commit_new_segment_in_tx(
     encoded_carry: &[u8],
     deadline: WorkDeadline,
 ) -> Result<SegmentTransitionOutcome, NewSegmentError> {
+    tx.watch_spans(req.workflow_run_id, req.retention_class_id);
     // 1. Lock the workflow run leaf row FOR UPDATE (naming both PK columns)
     //    before acquiring X(R).
     let lock_sql = format!(

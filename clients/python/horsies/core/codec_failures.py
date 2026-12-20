@@ -71,6 +71,18 @@ class ObjectKeyNotText:
 
 @final
 @dataclass(frozen=True, slots=True)
+class KeyKindNotCanonical:
+    """A run limit key value has a kind that has no canonical key text (a key is a text or an i64 integer)."""
+
+    kind: str
+
+    @property
+    def message(self) -> str:
+        return f'a run limit key must be a text or an integer in the signed 64-bit range, not {self.kind}'
+
+
+@final
+@dataclass(frozen=True, slots=True)
 class CoreRefusedValue:
     """The core encoder refused a JSON-native value (for example a lone surrogate in a string)."""
 
@@ -104,6 +116,7 @@ type EncodeFailure = (
     | DatetimeNotTimezoneAware
     | NestingTooDeep
     | ObjectKeyNotText
+    | KeyKindNotCanonical
     | CoreRefusedValue
     | MemberNotInType
 )
@@ -119,6 +132,18 @@ class BytesNotJson:
     @property
     def message(self) -> str:
         return f'invalid JSON bytes: {self.detail}'
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class TextNotUtf8:
+    """The bytes are not valid UTF-8 text; `offset` is the first byte that does not start a valid sequence."""
+
+    offset: int
+
+    @property
+    def message(self) -> str:
+        return f'stored text is not UTF-8: byte {self.offset} does not start a valid sequence'
 
 
 @final
@@ -173,7 +198,7 @@ class NoUnionBranch:
         return f'no union branch matched {self.found}: {"; ".join(self.tried)}'
 
 
-type DecodeFailure = BytesNotJson | WrongJsonKind | MemberMissing | ValueRefused | NoUnionBranch | MemberNotInType
+type DecodeFailure = BytesNotJson | TextNotUtf8 | WrongJsonKind | MemberMissing | ValueRefused | NoUnionBranch | MemberNotInType
 
 
 def decode_failure_of_encode(failure: EncodeFailure) -> ValueRefused:

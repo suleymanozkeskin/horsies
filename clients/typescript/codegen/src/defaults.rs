@@ -22,8 +22,8 @@ use horsies_core::testing::{
     DEFAULT_WAKE_UP_CRASH_LIMIT, RUN_UNTIL_IDLE_STEPS_MAXIMUM, RUN_UNTIL_IDLE_STEPS_MINIMUM,
 };
 use horsies_core::values::{
-    KEY_TEXT_PLAIN_MAXIMUM, MATCH_KEY_PLAIN_MAXIMUM, OUTPUT_CHUNK_BYTES_MAXIMUM,
-    RECORDED_VALUE_MAXIMUM, STORED_VALUE_MAXIMUM,
+    KEY_TEXT_PLAIN_MAXIMUM, MATCH_KEY_PLAIN_MAXIMUM, MAX_VALUE_JSON_DEPTH,
+    OUTPUT_CHUNK_BYTES_MAXIMUM, RECORDED_VALUE_MAXIMUM, STORED_VALUE_MAXIMUM,
 };
 
 use crate::output::{catalog_file, GeneratedFile};
@@ -213,6 +213,7 @@ fn core_bound_sections() -> Vec<String> {
             OUTPUT_CHUNK_BYTES_MAXIMUM as i128,
         ),
         int_const("RECORDED_VALUE_MAXIMUM", RECORDED_VALUE_MAXIMUM as i128),
+        int_const("MAX_VALUE_JSON_DEPTH", MAX_VALUE_JSON_DEPTH as i128),
         int_const("KEY_TEXT_PLAIN_MAXIMUM", KEY_TEXT_PLAIN_MAXIMUM as i128),
         int_const("MATCH_KEY_PLAIN_MAXIMUM", MATCH_KEY_PLAIN_MAXIMUM as i128),
         int_const(
@@ -288,7 +289,7 @@ mod tests {
             "export const GRAPH_JOIN_TREE_MAX_DEPTH = 16;",
             "export const GRAPH_JOIN_TREE_MAX_NODES = 16_384;",
             "export const EVENT_CONTRACT_VERSION = 24;",
-            "export const PROTOCOL_VERSION = 18;",
+            "export const PROTOCOL_VERSION = 20;",
             "export const WIRE_META_MAXIMUM =",
             "export const CONTEXT_WIRE_META_MAXIMUM =",
             "export const TEST_WIRE_META_MAXIMUM = 256;",

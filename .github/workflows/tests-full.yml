@@ -40,13 +40,11 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-    # Both supported majors. The floor is documented and otherwise untested,
-    # and the schema already carries one construct that exists only from 14 —
-    # a dialect break there is invisible until an adopter finds it.
+    # The floor and the newest supported major: PostgreSQL 16 and 18.
     strategy:
       fail-fast: false
       matrix:
-        postgres: ['14', '16']
+        postgres: ['16', '18']
     services:
       postgres:
         image: postgres:${{ matrix.postgres }}
@@ -168,7 +166,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        postgres: ['14', '16', '18']
+        postgres: ['16', '18']
     services:
       postgres:
         image: postgres:${{ matrix.postgres }}

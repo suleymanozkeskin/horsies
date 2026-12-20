@@ -272,12 +272,14 @@ static LOAD_TASK_DISPATCH_META: TypedStatement = TypedStatement::new(
          tn.queue_id, \
          tn.execution_mode, \
          tn.options_id, \
+         o.options AS task_options, \
          tn.run_limit_id, \
          tn.run_limit_scope, \
          rl.name AS run_limit_name, \
          rl.key_field AS run_limit_key_field, \
          q.priority AS queue_priority \
      FROM horsies.horsies_task_names tn \
+     JOIN horsies.horsies_task_options o ON o.options_id = tn.options_id \
      LEFT JOIN horsies.horsies_run_limits rl ON rl.run_limit_id = tn.run_limit_id \
      LEFT JOIN horsies.horsies_queues q ON q.queue_id = tn.queue_id \
      WHERE tn.name = ANY($1::text[])",
@@ -328,6 +330,21 @@ static LOAD_CHILD_WORKFLOW_VERSIONS: TypedStatement = TypedStatement::new(
      LEFT JOIN horsies.horsies_run_limits rl ON rl.run_limit_id = wv.run_limit_id \
      WHERE wf.name = ANY($1::text[]) \
      ORDER BY wf.name, wv.version DESC",
+    &[ParameterType::TextArray],
+);
+
+static LOAD_NEWEST_CHILD_WORKFLOW_VERSIONS: TypedStatement = TypedStatement::new(
+    "graph_steps_load_newest_child_workflow_versions",
+    "SELECT wf.name AS workflow_name, max(wv.version) AS version \
+     FROM horsies.horsies_workflows wf \
+     JOIN horsies.horsies_workflow_versions wv ON wv.workflow_id = wf.workflow_id \
+     JOIN horsies.horsies_claim_routes r \
+       ON r.kind = 2 \
+      AND r.workflow_version_id = wv.workflow_version_id \
+      AND r.queue_id = wv.wake_up_queue_id \
+      AND r.execution_mode = wv.execution_mode \
+     WHERE wf.name = ANY($1::text[]) \
+     GROUP BY wf.name",
     &[ParameterType::TextArray],
 );
 
@@ -602,6 +619,9 @@ struct WorkflowRunLeafRow {
     limit_key_digest: Option<Uuid>,
     input: Vec<u8>,
     result_or_error: Option<Vec<u8>>,
+    /// The trace of the run's start; every step of the run copies it.
+    trace_id: Option<Uuid>,
+    trace_carrier: Option<String>,
     /// The name of the schedule that fired the run (origin 2).
     schedule_name: Option<String>,
     lineage: crate::workflow_engine::durable::origin::RunLineage,
@@ -691,6 +711,9 @@ struct TaskDispatchMeta {
     default_queue: Option<DefaultQueue>,
     execution_mode: Option<i16>,
     options_id: i32,
+    /// The total attempts of the registered task, read from its stored
+    /// options (the same options that a send reads).
+    max_attempts: i16,
     run_limit_id: Option<i32>,
     run_limit_scope: Option<i16>,
     run_limit_name: Option<String>,
@@ -1171,11 +1194,25 @@ pub async fn execute_graph_wake_up(
             return Box::pin(quarantine_run(pool, log, begun, &detail, 0, notice_pump)).await;
         }
 
+        let pinned_blueprint =
+            match pin_child_workflow_versions_on(&mut conn, log, &blueprint, deadline).await? {
+                ChildVersionPins::Pinned(pinned) => pinned,
+                ChildVersionPins::NotRegistered { step_seq } => {
+                    drop(conn);
+                    let detail = QuarantineDetail::StepStartDeploymentProblem {
+                        step_seq,
+                        call: StepCallKind::GraphNode,
+                        deploy_code: DeployCode::WorkflowVersionNotRegistered,
+                    };
+                    return Box::pin(quarantine_run(pool, log, begun, &detail, 0, notice_pump))
+                        .await;
+                }
+            };
         let node_hooks = match resolve_graph_node_hooks_on(
             &mut conn,
             &options.hook_targets,
             log,
-            &blueprint,
+            &pinned_blueprint,
             deadline,
         )
         .await?
@@ -1196,11 +1233,12 @@ pub async fn execute_graph_wake_up(
                 return Box::pin(quarantine_run(pool, log, begun, &detail, 0, notice_pump)).await;
             }
         };
-        let encoded_shape = encode_graph_shape(&blueprint, &node_hooks)?;
+        let encoded_shape = encode_graph_shape(&pinned_blueprint, &node_hooks)?;
 
         // Commit Stage 2 -> 1 build + root dispatch in one fenced transaction.
         let (post_action, child_cascades, emitted_notices) = {
             let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+            tx.watch_spans(begun.workflow_run_id, begun.retention_class_id);
             // Boxed: the future of the build is large, and a debug build keeps a
             // stack slot for it in this frame.
             match Box::pin(commit_stage2_build_and_dispatch_in(
@@ -1213,9 +1251,10 @@ pub async fn execute_graph_wake_up(
                 &pub_leaf,
                 begun,
                 &version_meta,
-                &blueprint,
+                &pinned_blueprint,
                 &encoded_shape,
                 options,
+                codec,
                 deadline,
             ))
             .await
@@ -1264,6 +1303,7 @@ pub async fn execute_graph_wake_up(
     // Stage 1: graph is already built & immutable. Execute one wake-up slice transaction.
     let (post_action, child_cascades, emitted_notices) = {
         let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+        tx.watch_spans(begun.workflow_run_id, begun.retention_class_id);
         // Boxed: the future of the slice is large, and a debug build keeps a
         // stack slot for it in this frame.
         match Box::pin(execute_stage1_slice_in(
@@ -1277,6 +1317,7 @@ pub async fn execute_graph_wake_up(
             begun,
             &version_meta,
             options,
+            codec,
             deadline,
         ))
         .await
@@ -1490,6 +1531,7 @@ async fn commit_stage2_build_and_dispatch_in(
     blueprint: &GraphBlueprint,
     encoded_shape: &crate::workflow_engine::graph_runtime::EncodedGraphShape,
     options: GraphWakeUpOptions,
+    codec: Option<&dyn ValueCodec>,
     deadline: WorkDeadline,
 ) -> Result<(PostSliceAction, Vec<ChildCascadeAction>, bool), BrokerError> {
     // 1. Lock workflow run leaf row FOR UPDATE + X(R).
@@ -1687,6 +1729,7 @@ async fn commit_stage2_build_and_dispatch_in(
         db_now,
         stored_value_limit,
         options,
+        codec,
         deadline,
     ))
     .await?;
@@ -1706,6 +1749,7 @@ async fn execute_stage1_slice_in(
     begun: &BegunWakeUp,
     version_meta: &WorkflowVersionMeta,
     options: GraphWakeUpOptions,
+    codec: Option<&dyn ValueCodec>,
     deadline: WorkDeadline,
 ) -> Result<(PostSliceAction, Vec<ChildCascadeAction>, bool), BrokerError> {
     // 1. Lock workflow run leaf row FOR UPDATE + X(R).
@@ -1833,6 +1877,37 @@ async fn execute_stage1_slice_in(
     let step_hooks = StepHookPlan::read_in(tx, log, hook_owner, hook_lists, deadline).await?;
     extra_limit_keys.extend(step_hooks.limit_keys());
 
+    // The real key of every whole-value node whose upstream value is ready is
+    // stored before the prelock so its lock joins the ascending order.
+    {
+        let key_context = RootStartContext {
+            log,
+            outcomes_leaf,
+            signals_leaf,
+            begun,
+            shape: &shape,
+            reg: &reg,
+            db_now,
+            stored_value_limit,
+            deadline,
+            codec,
+            root_workflow_run_id: run.root_workflow_run_id,
+            trace_id: run.trace_id,
+            trace_carrier: run.trace_carrier.clone(),
+        };
+        root_dispatch::derive_whole_value_limit_keys_in(
+            tx,
+            &key_context,
+            &shape,
+            &reg,
+            &mut steps,
+            &outcomes,
+            &inbox,
+            deadline,
+        )
+        .await?;
+    }
+
     // 3. Acquire ALL 1213354828 limit key locks in ascending order BEFORE writing any in-flight row.
     prelock_dispatch_limit_keys_in(
         tx,
@@ -1875,7 +1950,7 @@ async fn execute_stage1_slice_in(
                     ));
                 };
                 let Some(step) = steps.get_mut(&seq) else {
-                    continue;
+                    return Err(inbox_step_missing(begun.workflow_run_id, item, seq));
                 };
                 if step.state >= 4 {
                     record_duplicate_inbox_item_in(
@@ -1947,7 +2022,7 @@ async fn execute_stage1_slice_in(
                     ));
                 };
                 let Some(step) = steps.get_mut(&seq) else {
-                    continue;
+                    return Err(inbox_step_missing(begun.workflow_run_id, item, seq));
                 };
                 if step.state >= 4 {
                     record_duplicate_inbox_item_in(
@@ -2444,7 +2519,11 @@ async fn execute_stage1_slice_in(
         for (seq, kind) in expired_waits {
             open_waits.remove(&seq);
             let Some(step) = steps.get_mut(&seq) else {
-                continue;
+                return Err(BrokerError::HistoryReadContract(format!(
+                    "graph workflow run {}: open wait kind {kind} names step {seq}, which has no \
+                     step row",
+                    begun.workflow_run_id
+                )));
             };
             if step.state != 3 {
                 continue;
@@ -2542,6 +2621,7 @@ async fn execute_stage1_slice_in(
         db_now,
         stored_value_limit,
         options,
+        codec,
         deadline,
     ))
     .await?;
@@ -2603,6 +2683,77 @@ fn steps_ended_since(open: &BTreeSet<i32>, steps: &BTreeMap<i32, StepRow>) -> Ve
                 .is_some_and(|step| matches!(step.state, 4 | 5 | 7 | 8))
         })
         .collect()
+}
+
+/// The blueprint with the newest registered version written into every child
+/// node that named none.
+enum ChildVersionPins {
+    Pinned(GraphBlueprint),
+    /// A child workflow that names no version has no registered version: the
+    /// node that quarantines the build.
+    NotRegistered {
+        step_seq: i32,
+    },
+}
+
+/// The blueprint with the newest registered version pinned into every child
+/// node that names none, read in one statement on the build's connection so
+/// that the shape, its keys and its dispatch all use the same version.
+async fn pin_child_workflow_versions_on(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    blueprint: &GraphBlueprint,
+    deadline: WorkDeadline,
+) -> Result<ChildVersionPins, BrokerError> {
+    let names: BTreeSet<String> = blueprint
+        .nodes
+        .iter()
+        .filter_map(|node| match &node.kind {
+            GraphNodeKind::ChildWorkflow(spec) if spec.version.is_none() => {
+                Some(spec.workflow_name.clone())
+            }
+            GraphNodeKind::Task(_)
+            | GraphNodeKind::ChildWorkflow(_)
+            | GraphNodeKind::Sleep(_)
+            | GraphNodeKind::SignalWait(_)
+            | GraphNodeKind::Join => None,
+        })
+        .collect();
+    let mut pinned = blueprint.clone();
+    if names.is_empty() {
+        return Ok(ChildVersionPins::Pinned(pinned));
+    }
+    let name_list: Vec<String> = names.into_iter().collect();
+    let rows = query_on(
+        conn,
+        log,
+        &LOAD_NEWEST_CHILD_WORKFLOW_VERSIONS
+            .bind()
+            .value(&name_list)
+            .finish(),
+        deadline,
+    )
+    .await?;
+    let mut newest: HashMap<String, i16> = HashMap::with_capacity(rows.len());
+    for row in &rows {
+        let name: String = column(row, &LOAD_NEWEST_CHILD_WORKFLOW_VERSIONS, "workflow_name")?;
+        let version: i16 = column(row, &LOAD_NEWEST_CHILD_WORKFLOW_VERSIONS, "version")?;
+        let _ = newest.insert(name, version);
+    }
+    for node in &mut pinned.nodes {
+        if let GraphNodeKind::ChildWorkflow(spec) = &mut node.kind {
+            if spec.version.is_some() {
+                continue;
+            }
+            let Some(&version) = newest.get(&spec.workflow_name) else {
+                return Ok(ChildVersionPins::NotRegistered {
+                    step_seq: node.step_seq,
+                });
+            };
+            spec.version = Some(version);
+        }
+    }
+    Ok(ChildVersionPins::Pinned(pinned))
 }
 
 /// The registered hook lists of the nodes of a built graph, or the first
@@ -2773,6 +2924,7 @@ async fn advance_graph_state_in(
     db_now: DateTime<Utc>,
     stored_value_limit: usize,
     options: GraphWakeUpOptions,
+    codec: Option<&dyn ValueCodec>,
     deadline: WorkDeadline,
 ) -> Result<PostSliceAction, BrokerError> {
     let mut started_this_slice: usize = 0;
@@ -2787,6 +2939,10 @@ async fn advance_graph_state_in(
         db_now,
         stored_value_limit,
         deadline,
+        codec,
+        root_workflow_run_id: run.root_workflow_run_id,
+        trace_id: run.trace_id,
+        trace_carrier: run.trace_carrier.clone(),
     };
     let mut pending_starts = PendingRootStarts::default();
 
@@ -4230,6 +4386,8 @@ fn decode_run_row(row: &crate::db::Row) -> Result<WorkflowRunLeafRow, BrokerErro
         result_or_error: row
             .try_get("result_or_error")
             .map_err(col("result_or_error"))?,
+        trace_id: row.try_get("trace_id").map_err(col("trace_id"))?,
+        trace_carrier: row.try_get("trace_carrier").map_err(col("trace_carrier"))?,
         schedule_name: row.try_get("schedule_name").map_err(col("schedule_name"))?,
         lineage: crate::workflow_engine::durable::origin::RunLineage::of_row(row, LOAD_RUN_LEAF)?,
     })
@@ -4245,7 +4403,7 @@ fn build_run_select_sql(leaf: &str, for_update: bool) -> String {
              r.state, r.form, r.depth, r.build_stage, r.origin, r.wake_up_state, \
              r.wake_up_generation, r.wake_up_worker_id, r.wake_up_placement, r.intended_end, \
              r.ending_task_policy, r.run_limit_id, r.limit_key_digest, r.input, \
-             r.result_or_error, {lineage}, \
+             r.result_or_error, r.trace_id, r.trace_carrier, {lineage}, \
              (SELECT sn.name FROM horsies.horsies_schedule_names sn \
               WHERE sn.schedule_name_id = r.schedule_name_id) AS schedule_name \
          FROM horsies.{leaf} r \
@@ -4451,6 +4609,17 @@ fn inbox_shape_defect(workflow_run_id: Uuid, item: &InboxRow, what: &str) -> Bro
         ),
     }
     .into()
+}
+
+/// The defect of an inbox item that names a step of the graph run with no
+/// step row. A step row is written at build and never removed while the run
+/// lives, so its absence breaks the history contract. Pure.
+fn inbox_step_missing(workflow_run_id: Uuid, item: &InboxRow, step_seq: i32) -> BrokerError {
+    BrokerError::HistoryReadContract(format!(
+        "inbox item {} (kind {}) of graph workflow run {workflow_run_id} names step {step_seq}, \
+         which has no step row",
+        item.seq, item.kind
+    ))
 }
 
 /// The child runs of the started child steps of graph run `workflow_run_id`,
@@ -4759,6 +4928,17 @@ impl StepSignalWait {
     }
 }
 
+/// The dependency count of graph node `step_seq` as the stored smallint.
+/// Counts above `i16::MAX` are a history contract error, never clamped.
+fn dependency_count_i16(step_seq: i32, dep_count: usize) -> Result<i16, BrokerError> {
+    i16::try_from(dep_count).map_err(|_| {
+        BrokerError::HistoryReadContract(format!(
+            "graph node {step_seq} has {dep_count} distinct dependencies, above the smallint \
+             range"
+        ))
+    })
+}
+
 /// The steps of every node of `shape` as the build begins them, in memory:
 /// pending, with the node's kind, its dependency count, its static input, its
 /// run limit key from `input_field_keys` and the signal it waits for. The
@@ -4797,6 +4977,7 @@ fn initial_steps(
                 .waits_for
                 .as_ref()
                 .map_or(0, |tree| tree.distinct_edges().len());
+            let remaining_dependencies = dependency_count_i16(node.step_seq, dep_count)?;
             let step = StepRow {
                 step_seq: node.step_seq,
                 kind: node.kind.step_kind_code(),
@@ -4809,7 +4990,7 @@ fn initial_steps(
                 ended_at: None,
                 ended_rank: None,
                 input_rank_bound: None,
-                remaining_dependencies: i16::try_from(dep_count).unwrap_or(i16::MAX),
+                remaining_dependencies,
                 succeeded_dependencies: 0,
                 failed_dependencies: 0,
                 static_input: static_inputs_by_seq.get(&node.step_seq).cloned(),
@@ -5036,6 +5217,16 @@ async fn load_registry_lookup_in(
                 column(row, &LOAD_TASK_DISPATCH_META, "queue_id")?,
                 q_prio,
             )?;
+            let task_options: Vec<u8> = column(row, &LOAD_TASK_DISPATCH_META, "task_options")?;
+            let max_attempts =
+                crate::operations::wire::families::sends::resolve::max_attempts_of_options(
+                    &task_options,
+                )
+                .map_err(|failure| {
+                    BrokerError::HistoryReadContract(format!(
+                        "task {name:?} stored options do not give its attempts: {failure:?}"
+                    ))
+                })?;
             reg.tasks.insert(
                 name,
                 TaskDispatchMeta {
@@ -5044,6 +5235,7 @@ async fn load_registry_lookup_in(
                     default_queue,
                     execution_mode: column(row, &LOAD_TASK_DISPATCH_META, "execution_mode")?,
                     options_id: column(row, &LOAD_TASK_DISPATCH_META, "options_id")?,
+                    max_attempts,
                     run_limit_id: column(row, &LOAD_TASK_DISPATCH_META, "run_limit_id")?,
                     run_limit_scope: column(row, &LOAD_TASK_DISPATCH_META, "run_limit_scope")?,
                     run_limit_name: column(row, &LOAD_TASK_DISPATCH_META, "run_limit_name")?,
@@ -6090,5 +6282,75 @@ mod upstream_outcome_tests {
                 "{refused:?}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod trace_end_tests {
+    use super::*;
+    use serial_test::serial;
+
+    #[tokio::test]
+    #[serial]
+    async fn an_already_ended_run_end_emits_no_second_run_span() {
+        let captured = crate::telemetry::hierarchy::capture_into();
+        let harness =
+            crate::workflow_engine::port_tests::support::GraphTestHarness::default_harness().await;
+        let run = harness.start_graph("wf.main", 1, b"{}").await;
+        let begun = harness.begin_next_wake_up_of("wf.main").await;
+        let first = finish_end_workflow_run(
+            &harness.pool,
+            StatementLog::Off,
+            &begun,
+            7,
+            None,
+            None,
+            8,
+            0,
+            None,
+        )
+        .await
+        .expect("the first end");
+        assert!(matches!(first, GraphWakeUpOutcome::Completed { .. }));
+        let after_first = captured.lock().expect("capture").clone();
+        let second = finish_end_workflow_run(
+            &harness.pool,
+            StatementLog::Off,
+            &begun,
+            7,
+            None,
+            None,
+            8,
+            0,
+            None,
+        )
+        .await
+        .expect("the second end");
+        assert!(matches!(second, GraphWakeUpOutcome::AlreadyEnded { .. }));
+        let after_second = captured.lock().expect("capture").clone();
+        assert_eq!(
+            after_second.len(),
+            after_first.len(),
+            "an already ended run emits no second span"
+        );
+        let run_span_id: i64 = harness
+            .db
+            .client()
+            .query_one(
+                "SELECT run_span_id FROM horsies.horsies_workflow_runs WHERE id = $1",
+                &[&run],
+            )
+            .await
+            .expect("run row")
+            .get(0);
+        assert_eq!(
+            after_second
+                .iter()
+                .filter(|span| span.span_id == run_span_id)
+                .count(),
+            1,
+            "one run span"
+        );
+        harness.teardown().await;
     }
 }

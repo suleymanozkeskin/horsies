@@ -9,8 +9,9 @@ use uuid::Uuid;
 
 use super::*;
 use crate::broker::registries::{RunLimitScope, WorkflowRunDeadline};
-use crate::core::history::enqueue::DeclaredRunLimit;
+use crate::core::history::enqueue::DeclaredRunLimitBinding;
 use crate::core::history::identity::keys::{creating_run_limit_key_digest, whole_limit_key_digest};
+use crate::workflow_engine::args_merge::NodeInputBinding;
 use crate::workflow_engine::graph_runtime::{
     GraphChildNodeSpec, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
@@ -35,6 +36,7 @@ fn task_meta(scope: RunLimitScope, key_field: Option<&str>) -> TaskDispatchMeta 
         default_queue: None,
         execution_mode: Some(1),
         options_id: 1,
+        max_attempts: 1,
         run_limit_id: Some(LIMIT_ID),
         run_limit_scope: Some(scope.as_i16()),
         run_limit_name: Some(LIMIT_NAME.to_owned()),
@@ -105,7 +107,8 @@ fn problem_codes(detail: &QuarantineDetail) -> Vec<String> {
 /// and kept it only for the nodes that started at the build.
 #[test]
 fn a_keyed_task_node_and_a_keyed_child_node_take_the_key_of_a_send_of_the_same_value() {
-    let send_key = DeclaredRunLimit::input_field(LIMIT_NAME, KEY_FIELD, KEY_JSON).limit_key_digest;
+    let send_key =
+        DeclaredRunLimitBinding::input_field(LIMIT_NAME, KEY_FIELD, KEY_JSON).limit_key_digest;
     let mut child_spec = GraphChildNodeSpec::new(KEYED_CHILD);
     child_spec.version = Some(1);
     child_spec.run_limit_key_field = Some(KEY_FIELD.to_owned());
@@ -121,6 +124,50 @@ fn a_keyed_task_node_and_a_keyed_child_node_take_the_key_of_a_send_of_the_same_v
         input_field_limit_key_digest(LIMIT_NAME, KEY_FIELD, b"acme"),
         "the key reads the JSON of the value, not its text"
     );
+}
+
+#[test]
+fn a_whole_value_keyed_node_stores_no_key_at_the_build() {
+    let mut spec = GraphTaskNodeSpec::new(KEYED_TASK);
+    spec.run_limit_key_field = Some(KEY_FIELD.to_owned());
+    spec.input_bindings.push(NodeInputBinding::NodeValue {
+        field: String::new(),
+        source_step_seq: 1,
+    });
+    let keys = keys_of(vec![GraphNodeSpec::task(1, "whole", spec, vec![])]).expect("the keys");
+    assert_eq!(keys, HashMap::new());
+}
+
+#[test]
+fn a_key_value_that_is_not_a_canonical_key_text_refuses_the_build() {
+    for key in [b"1.5".as_slice(), b"null".as_slice(), b"[1]".as_slice()] {
+        let refused =
+            keys_of(vec![task_node(KEYED_TASK, Some(KEY_FIELD), Some(key))]).expect_err("refused");
+        assert_eq!(problem_codes(&refused), ["INPUT_REFUSED"], "{key:?}");
+    }
+    let mut spec = GraphTaskNodeSpec::new(KEYED_TASK);
+    spec.run_limit_key_field = Some(KEY_FIELD.to_owned());
+    spec.limit_key_json = Some(KEY_JSON.to_vec());
+    spec.input_bindings.push(NodeInputBinding::NodeValue {
+        field: String::new(),
+        source_step_seq: 1,
+    });
+    let refused =
+        keys_of(vec![GraphNodeSpec::task(1, "whole", spec, vec![])]).expect_err("refused");
+    assert_eq!(problem_codes(&refused), ["INPUT_REFUSED"]);
+}
+
+#[test]
+fn a_canonical_key_text_hashes_its_canonical_bytes() {
+    let send_key =
+        DeclaredRunLimitBinding::input_field(LIMIT_NAME, KEY_FIELD, br#""ab""#).limit_key_digest;
+    let keys = keys_of(vec![task_node(
+        KEYED_TASK,
+        Some(KEY_FIELD),
+        Some(br#""a\u0062""#),
+    )])
+    .expect("the keys");
+    assert_eq!(keys, HashMap::from([(1, send_key)]));
 }
 
 #[test]

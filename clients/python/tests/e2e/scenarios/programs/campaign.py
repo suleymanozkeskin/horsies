@@ -63,6 +63,7 @@ class Program:
     wave_report: horsies.Graph[Label, Done]
     audit_report: horsies.Graph[Label, Done]
     wave_step: Any
+    wave_node: Any
     announce_step: Any
     record_child_end: Any
 
@@ -144,8 +145,8 @@ def program(mode: Mode) -> Program:
     )
     return Program(
         mode=mode, definitions=definitions, launch_campaign=launch_campaign, send_wave=send_wave, audit_wave=audit_wave,
-        wave_report=wave_report, audit_report=audit_report, wave_step=wave_step, announce_step=announce_step,
-        record_child_end=record_child_end,
+        wave_report=wave_report, audit_report=audit_report, wave_step=wave_step, wave_node=wave_node,
+        announce_step=announce_step, record_child_end=record_child_end,
     )
 
 

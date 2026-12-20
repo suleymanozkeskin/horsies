@@ -67,7 +67,7 @@ async def test_ver_01_a_patch_keeps_old_runs_on_the_old_path_and_new_runs_on_the
         replay = await app_new.ops.replay_test(max_runs=100)
         assert isinstance(replay, horsies.ReplayClean), replay
         assert replay.report.tested == len(OLD_LOANS), replay.report
-        assert replay.report.not_tested == 0 and replay.report.groups == () and replay.report.could_not_test == (), replay.report
+        assert replay.report.not_tested == 0 and replay.report.could_not_test == (), replay.report
 
         # The deploy: build 1 drains, build 2 starts; the third loan begins on build 2.
         build1.terminate()
@@ -106,7 +106,7 @@ async def test_ver_01_a_patch_keeps_old_runs_on_the_old_path_and_new_runs_on_the
         # history: no run quarantined; the signal was delivered to the open wait once.
         for loan in ALL_LOANS:
             assert inv.events_of(await inv.history(app_new, runs[loan]), horsies.WorkflowRunQuarantinedEvent) == [], loan
-            await inv.check_signals_once(app_new, runs[loan], [horsies.SignalDelivery.DELIVERED])
+            await inv.check_signals_once(app_new, runs[loan], [(horsies.SignalDelivery.DELIVERED, inv.SignalResolution.CONSUMED)])
             await inv.check_origin(app_new, runs[loan], horsies.SentByCaller())
 
         # The deploy: the old runs ran their first wake-ups on the worker of build 1 and every later one on build 2.

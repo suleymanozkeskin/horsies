@@ -1,5 +1,5 @@
 -- horsies 0.9.0 baseline PostgreSQL schema.
--- Target: PostgreSQL 14 to 18.
+-- Target: PostgreSQL 16 to 18.
 --
 -- Named constants represented as literals in CHECK constraints:
 --   HOOKS_PER_SUBJECT_MAXIMUM          = 8
@@ -103,6 +103,62 @@
 --   ids and shared id-range locks (never waited on by writers) do not contend.
 --   A tried lock never waits (the close's id range lock, the feed sequencer
 --   lock, the app outbox relay lock), so it stays outside this order.
+------------------------------------------------------------------------------------------------------------------------
+-- Trace hierarchy identity helpers
+------------------------------------------------------------------------------------------------------------------------
+
+-- One nonzero 8-byte span id from a stable text. The hash makes step span ids stable for one step row, so a task
+-- row written for the step can carry the step span before the step row is read back.
+CREATE FUNCTION horsies_span_id_from_text(p_text text) RETURNS bigint
+    LANGUAGE sql IMMUTABLE STRICT
+    SET search_path = horsies, pg_temp
+    AS $$
+        SELECT CASE WHEN (h & 9223372036854775807::bigint) = 0
+                    THEN 1 ELSE (h & 9223372036854775807::bigint) END
+        FROM (SELECT hashtextextended(p_text, 0) AS h) s
+    $$;
+
+-- A new nonzero span id. Used where a new run or wake-up opens; production writers set the stored fact explicitly.
+CREATE FUNCTION horsies_mint_span_id() RETURNS bigint
+    LANGUAGE sql VOLATILE
+    SET search_path = horsies, pg_temp
+    AS $$
+        SELECT CASE WHEN (h & 9223372036854775807::bigint) = 0
+                    THEN 1 ELSE (h & 9223372036854775807::bigint) END
+        FROM (SELECT hashtextextended(gen_random_uuid()::text, 0) AS h) s
+    $$;
+
+-- A new nonzero trace id for a run with no caller trace.
+CREATE FUNCTION horsies_mint_trace_id() RETURNS uuid
+    LANGUAGE sql VOLATILE
+    SET search_path = horsies, pg_temp
+    AS $$
+        SELECT CASE WHEN g = '00000000-0000-0000-0000-000000000000'::uuid
+                    THEN '00000000-0000-0000-0000-000000000001'::uuid
+                    ELSE g END
+        FROM (SELECT gen_random_uuid() AS g) s
+    $$;
+
+-- The span id of a step row: stable for the run and its 1-based step number.
+CREATE FUNCTION horsies_step_span_id(p_workflow_run_id uuid, p_step_seq integer) RETURNS bigint
+    LANGUAGE sql IMMUTABLE STRICT
+    SET search_path = horsies, pg_temp
+    AS $$
+        SELECT horsies_span_id_from_text(
+            'step|' || p_workflow_run_id::text || '|' || p_step_seq::text
+        )
+    $$;
+
+-- The canonical W3C traceparent carrier text of the span (trace id, span id). The stored caller carrier keeps its
+-- own form; this text is built for the parent of a task attempt or a child run.
+CREATE FUNCTION horsies_span_carrier(p_trace_id uuid, p_span_id bigint) RETURNS text
+    LANGUAGE sql IMMUTABLE STRICT
+    SET search_path = horsies, pg_temp
+    AS $$
+        SELECT '{"traceparent":"00-' || replace(p_trace_id::text, '-', '')
+               || '-' || lpad(to_hex(p_span_id), 16, '0') || '-01"}'
+    $$;
+
 ------------------------------------------------------------------------------------------------------------------------
 -- Sequences
 ------------------------------------------------------------------------------------------------------------------------
@@ -431,6 +487,7 @@ CREATE TABLE horsies_route_priorities (
 -- greatest(1, ceil(period_days / 16)) (LEAVES_PER_PERIOD), so it keeps at most 16 leaves per period and fact table. A
 -- record lives at least its period and at most its period plus leaf_days (at most 1/16 of the period longer, or one
 -- day for a class of up to 16 days). The width is fixed when the class is written and never changes.
+-- One class per (family, period) and one forever class per family.
 CREATE TABLE horsies_retention_classes (
     retention_class_id smallint NOT NULL,
     family smallint NOT NULL,             -- 1 task (plain task runs), 2 workflow (workflow runs and all they own)
@@ -444,13 +501,9 @@ CREATE TABLE horsies_retention_classes (
         (kind = 1 AND period_days IS NOT NULL AND period_days BETWEEN 1 AND 18250
              AND leaf_days IS NOT NULL AND leaf_days = greatest(1, ceil(period_days / 16.0))::smallint)
         OR (kind = 2 AND period_days IS NULL AND leaf_days IS NULL)
-    )
+    ),
+    CONSTRAINT horsies_retention_classes_identity UNIQUE NULLS NOT DISTINCT (family, period_days)
 );
--- One class per (family, period) and one forever class per family (a NULL period is not equal to another NULL in a
--- UNIQUE constraint on PostgreSQL 14, so the forever class has its own index).
-CREATE UNIQUE INDEX horsies_retention_classes_period_identity ON horsies_retention_classes (family, period_days)
-    WHERE kind = 1;
-CREATE UNIQUE INDEX horsies_retention_classes_forever_identity ON horsies_retention_classes (family) WHERE kind = 2;
 
 -- One error code text. The engine writes the public names of its own codes; the declared codes of the app are
 -- registered beside them. A code is 1 to 64 bytes of A-Z, 0-9 and _ (API v9), so the wire form of a feed event
@@ -1260,6 +1313,11 @@ CREATE TABLE horsies_task_runs (
     fired_by smallint NULL,               -- origin 2: 1 the scheduler, 2 a fire_slot command
     deadline_scope smallint NULL,         -- with deadline: 1 before the first attempt (the begin of attempt 1 clears
                                           -- the entry's deadline), 2 before every attempt
+    answer_due_at timestamptz NULL,       -- the first `Sent` answer of the send that made the run: its due_at
+    answer_limit_kind smallint NULL,      -- the first `Sent` answer of the send that made the run: 1 unlimited,
+                                          -- 2 holds place, 3 waiting for place, 4 arrives when due
+    answer_limit_wait_seq bigint NULL,    -- answer_limit_kind 3: the wait place sequence of the first answer
+    answer_limit_arrives_at timestamptz NULL, -- answer_limit_kind 4: the arrival time of the first answer
     invocation smallint NOT NULL,         -- how the body is invoked: 1 queued (its own queue entry and seat), 2
                                           -- inline (on the wake-up's seat), 3 database step (inside a wake-up
                                           -- transaction); called this column placement
@@ -1291,13 +1349,24 @@ CREATE TABLE horsies_task_runs (
     CONSTRAINT horsies_task_runs_invocation_by_origin CHECK (invocation = 1 OR origin = 4),
     CONSTRAINT horsies_task_runs_request_by_origin CHECK ((origin IN (1, 2, 3, 8)) = (request_digest IS NOT NULL)),
     CONSTRAINT horsies_task_runs_key_by_origin CHECK (key_digest IS NULL OR origin IN (1, 3, 7, 8)),
-    -- a task run sent by a durable function names its sender run and step; one sent by a task run names its sender run
+    -- a task run sent by a durable function names its sender run and step; one sent by a task run names its sender
+    -- run; a rerun by a database step names its sender run and step
     CONSTRAINT horsies_task_runs_sent_by_shape CHECK (
-        (origin IN (7, 8)) = (sent_by_workflow_run_id IS NOT NULL)
-        AND (origin = 7) = (sent_by_step_seq IS NOT NULL)
+        (origin = 7 AND sent_by_workflow_run_id IS NOT NULL AND sent_by_step_seq IS NOT NULL)
+        OR (origin = 8 AND sent_by_workflow_run_id IS NOT NULL AND sent_by_step_seq IS NULL)
+        OR (origin = 3 AND (sent_by_workflow_run_id IS NULL) = (sent_by_step_seq IS NULL))
+        OR (origin IN (1, 2, 4, 5, 6) AND sent_by_workflow_run_id IS NULL AND sent_by_step_seq IS NULL)
     ),
     -- the limit facts of a member: both or neither
     CONSTRAINT horsies_task_runs_limit_pair CHECK ((run_limit_id IS NULL) = (limit_key_digest IS NULL)),
+    -- the first answer's limit disposition, when the run was made by a send
+    CONSTRAINT horsies_task_runs_answer_limit_shape CHECK (
+        answer_limit_kind IS NULL
+        OR (answer_limit_kind IN (1, 2, 3, 4)
+            AND (answer_limit_kind = 1) = (run_limit_id IS NULL)
+            AND (answer_limit_kind = 3) = (answer_limit_wait_seq IS NOT NULL)
+            AND (answer_limit_kind = 4) = (answer_limit_arrives_at IS NOT NULL))
+    ),
     CONSTRAINT horsies_task_runs_rerun_pair CHECK (
         (origin = 3) = (rerun_of_task_run_id IS NOT NULL)
         AND (rerun_of_task_run_id IS NULL) = (rerun_root_task_run_id IS NULL)
@@ -1584,7 +1653,8 @@ CREATE TABLE horsies_workflow_runs (
     fire_command_id uuid NULL,            -- origin 2, fired_by 2: the fire_slot command row (kind 16)
     hook_of_workflow_run_id uuid NULL,    -- origin 6: the subject run of the end hook (this run is in the subject's
                                           -- tree at depth + 1, with no parent)
-    trace_id uuid NULL,                   -- the 16-byte trace id of the span that started the run
+    trace_id uuid NULL,                   -- the 16-byte trace id of the caller span that started the run (O16)
+    run_trace_id uuid NOT NULL, -- the trace of this run's span tree
     started_at timestamptz NOT NULL,
     due_at timestamptz NOT NULL,          -- when the first wake-up may run (the start time with no delay); the
                                           -- workflow run deadline counts from it
@@ -1618,6 +1688,8 @@ CREATE TABLE horsies_workflow_runs (
     segment integer NULL,                 -- durable: the current segment
     segment_first_seq integer NULL,       -- durable: the first step_seq of the current segment
     wake_up_worker_id integer NULL,       -- set exactly while a wake-up runs
+    wake_up_span_id bigint NULL, -- the active wake-up span id, set exactly while a wake-up runs
+    run_span_id bigint NOT NULL, -- the span id of this run's own span
     pending_version_id integer NULL,      -- a durable function run: the version that move_to_version named; the next
                                           -- wake-up replays the current segment with its code; a match moves the run,
                                           -- a mismatch clears it (kept in states 1, 2, 3 and 6; cleared by the move
@@ -1628,6 +1700,12 @@ CREATE TABLE horsies_workflow_runs (
     schedule_name_id integer NULL,        -- origin 2: the schedule of the fire (horsies_schedule_names)
     skipped_before integer NULL,          -- origin 2: the fire times that the schedule skipped since its previous
                                           -- fire
+    answer_due_at timestamptz NULL,       -- the first `Started` answer of the start that made the run: its due_at
+    answer_route_id integer NULL,         -- the first `Started` answer of the start that made the run: its route id
+    answer_limit_kind smallint NULL,      -- the first `Started` answer of the start that made the run: 1 unlimited,
+                                          -- 2 holds place, 3 waiting for place, 4 arrives when due
+    answer_limit_wait_seq bigint NULL,    -- answer_limit_kind 3: the wait place sequence of the first answer
+    answer_limit_arrives_at timestamptz NULL, -- answer_limit_kind 4: the arrival time of the first answer
     state smallint NOT NULL,
     state_change_seq integer NOT NULL, -- 1 at the start (each insert names it); + 1 in the statement of each state change
                                           -- (and in no other statement): the token of a state wait
@@ -1803,8 +1881,10 @@ CREATE TABLE horsies_workflow_runs (
         AND (origin <> 2 OR key_digest IS NULL)
         AND (origin = 4) = (rerun_of_workflow_run_id IS NOT NULL)
         AND (rerun_of_workflow_run_id IS NULL) = (rerun_root_workflow_run_id IS NULL)
-        AND (origin IN (5, 7)) = (started_by_workflow_run_id IS NOT NULL)
-        AND (origin = 5) = (started_by_step_seq IS NOT NULL)
+        AND ((origin = 5 AND started_by_workflow_run_id IS NOT NULL AND started_by_step_seq IS NOT NULL)
+             OR (origin = 4 AND (started_by_workflow_run_id IS NULL) = (started_by_step_seq IS NULL))
+             OR (origin = 7 AND started_by_workflow_run_id IS NOT NULL AND started_by_step_seq IS NULL)
+             OR (origin NOT IN (4, 5, 7) AND started_by_workflow_run_id IS NULL AND started_by_step_seq IS NULL))
         AND (origin = 6) = (hook_of_workflow_run_id IS NOT NULL)
         AND (origin = 6) = (hook_index IS NOT NULL)
         AND (hook_of_step_seq IS NULL OR origin = 6)
@@ -1816,9 +1896,24 @@ CREATE TABLE horsies_workflow_runs (
     ),
     -- the limit facts of a member: both or neither
     CONSTRAINT horsies_workflow_runs_limit_pair CHECK ((run_limit_id IS NULL) = (limit_key_digest IS NULL)),
+    -- the first answer's limit disposition, when the run was made by a root start
+    CONSTRAINT horsies_workflow_runs_answer_limit_shape CHECK (
+        answer_limit_kind IS NULL
+        OR (answer_limit_kind IN (1, 2, 3, 4)
+            AND (answer_limit_kind = 1) = (run_limit_id IS NULL)
+            AND (answer_limit_kind = 3) = (answer_limit_wait_seq IS NOT NULL)
+            AND (answer_limit_kind = 4) = (answer_limit_arrives_at IS NOT NULL))
+    ),
     -- the trace facts of the span that started the run; TRACE_CARRIER_MAXIMUM
     CONSTRAINT horsies_workflow_runs_trace_pair CHECK ((trace_carrier IS NULL) = (trace_id IS NULL)),
     CONSTRAINT horsies_workflow_runs_trace_carrier_length CHECK (octet_length(trace_carrier) <= 4096),
+    -- the run span facts: nonzero ids, and an active wake-up span id exactly while a wake-up runs
+    CONSTRAINT horsies_workflow_runs_run_trace_nonzero CHECK (run_trace_id <> '00000000-0000-0000-0000-000000000000'::uuid),
+    CONSTRAINT horsies_workflow_runs_run_span_nonzero CHECK (run_span_id <> 0),
+    CONSTRAINT horsies_workflow_runs_wake_up_span_shape CHECK (
+        (wake_up_state = 2) = (wake_up_span_id IS NOT NULL)
+        AND (wake_up_span_id IS NULL OR wake_up_span_id <> 0)
+    ),
     -- the end position exactly with the end
     CONSTRAINT horsies_workflow_runs_ended_xact_by_end CHECK ((ended_xact_id IS NULL) = (ended_at IS NULL)),
     CONSTRAINT horsies_workflow_runs_input_length CHECK (octet_length(input) <= 268435456),
@@ -1884,6 +1979,8 @@ CREATE TABLE horsies_workflow_run_steps (
     inline_attempt_began_at timestamptz NULL,    -- greatest(horsies_now, the claim time) in the begin of the attempt
     inline_attempt_claim_generation bigint NULL, -- the wake-up generation that began it
     step_seq integer NOT NULL,            -- 1-based step number (graph: node index + 1; durable: call order)
+    span_id bigint NOT NULL, -- the span id of this step or wait span
+    wake_up_span_id bigint NOT NULL, -- the wake-up span that opened this step
     ended_rank integer NULL,              -- the order in which the wake-up recorded the end (every ended step)
     input_rank_bound integer NULL,        -- a started graph task step: its input uses only dependencies with a lower
                                           -- ended rank (the next_ended_rank at the start)
@@ -1922,6 +2019,7 @@ CREATE TABLE horsies_workflow_run_steps (
                                           -- position of signal_name_ids; a NULL element: the member has no match key
     CONSTRAINT horsies_workflow_run_steps_pkey PRIMARY KEY (workflow_run_id, step_seq, retention_class_id),
     CONSTRAINT horsies_workflow_run_steps_step_seq_positive CHECK (step_seq >= 1),
+    CONSTRAINT horsies_workflow_run_steps_span_ids_nonzero CHECK (span_id <> 0 AND wake_up_span_id <> 0),
     CONSTRAINT horsies_workflow_run_steps_kind_known CHECK (kind BETWEEN 1 AND 19),
     CONSTRAINT horsies_workflow_run_steps_state_known CHECK (state BETWEEN 1 AND 8),
     CONSTRAINT horsies_workflow_run_steps_released_only_children CHECK (state <> 8 OR kind = 4),
@@ -2221,7 +2319,9 @@ CREATE TABLE horsies_workflow_run_wake_ups (
                                           -- stopped (exit 80), 3 another exit code, 4 a protocol violation; and 5 not
                                           -- seen (the worker killed it and saw no exit in CHILD_KILL_WAIT)
     retention_class_id smallint NOT NULL,
+    span_id bigint NOT NULL, -- the span id of this wake-up
     CONSTRAINT horsies_workflow_run_wake_ups_pkey PRIMARY KEY (workflow_run_id, wake_up_generation, retention_class_id),
+    CONSTRAINT horsies_workflow_run_wake_ups_span_id_nonzero CHECK (span_id <> 0),
     CONSTRAINT horsies_workflow_run_wake_ups_how_known CHECK (ended_how BETWEEN 1 AND 18 OR ended_how IN (21, 24, 25)),
     -- Codes 19, 20, 22 and 23 of the seat end list are attempt codes (22: an inline step stopped by its wake-up's
     -- time limit; 23: the stored input of an attempt does not decode); codes 21, 24 and 25 are for attempts and
@@ -2601,7 +2701,8 @@ CREATE INDEX horsies_child_process_incidents_at ON horsies_child_process_inciden
 -- separately and, like the notice functions, is not repeated here. A list holds its first MONITORING_LIST_CAP items
 -- (64 here) and its total count. The child process list has one element per child process, in parallel arrays: its
 -- pid, its execution mode, its state (1 serving, 2 draining with stuck seat occupants, 3 killed with its exit not
--- seen), its seat occupants and its stuck seat occupants. No primary key constraint: the unique index
+-- seen, 4 closing with healthy occupants), its seat occupants and its stuck seat occupants. No primary key constraint:
+-- the unique index
 -- horsies_worker_states_identity is the identity.
 CREATE TABLE horsies_worker_states (
     worker_id integer NOT NULL,           -- horsies_workers.worker_id
@@ -2626,7 +2727,7 @@ CREATE TABLE horsies_worker_states (
     queue_ids smallint[] NOT NULL,        -- the queues that it serves (horsies_queues)
     child_pids integer[] NOT NULL,        -- the child process list, by position (at most MONITORING_LIST_CAP)
     child_modes smallint[] NOT NULL,      -- 2 shared async, 3 shared thread (1 isolated)
-    child_states smallint[] NOT NULL,     -- 1 serving, 2 draining, 3 killed, exit not seen
+    child_states smallint[] NOT NULL,     -- 1 serving, 2 draining, 3 killed exit not seen, 4 closing
     child_occupants smallint[] NOT NULL,  -- seat occupants in it
     child_stuck smallint[] NOT NULL,      -- stuck seat occupants in it
     tasks_without_body integer[] NOT NULL, -- the task names whose entries it claimed and released since its start
@@ -2667,7 +2768,7 @@ CREATE TABLE horsies_worker_states (
         AND array_position(child_pids, NULL) IS NULL AND array_position(child_modes, NULL) IS NULL
         AND array_position(child_states, NULL) IS NULL AND array_position(child_occupants, NULL) IS NULL
         AND array_position(child_stuck, NULL) IS NULL
-        AND child_modes <@ ARRAY[1, 2, 3]::smallint[] AND child_states <@ ARRAY[1, 2, 3]::smallint[]
+        AND child_modes <@ ARRAY[1, 2, 3]::smallint[] AND child_states <@ ARRAY[1, 2, 3, 4]::smallint[]
         AND 0 <= ALL (child_occupants) AND 1000 >= ALL (child_occupants) AND 0 <= ALL (child_stuck)
     )
 );
@@ -2703,6 +2804,7 @@ CREATE TABLE horsies_schedule_state (
     firing_state smallint NOT NULL,       -- 1 firing, 2 paused
     config_hash bytea NOT NULL,
     updated_at timestamptz NOT NULL,
+    fire_deferred boolean NOT NULL,       -- the fire at next_fire_at was deferred (id range closed); it is retried until it fires or the schedule changes
     CONSTRAINT horsies_schedule_state_pkey PRIMARY KEY (schedule_name_id),
     CONSTRAINT horsies_schedule_state_fire_count_nonnegative CHECK (fire_count >= 0),
     CONSTRAINT horsies_schedule_state_last_fire_fields CHECK (
@@ -2836,8 +2938,9 @@ CREATE FUNCTION horsies_now() RETURNS timestamptz LANGUAGE sql STABLE PARALLEL S
 CREATE FUNCTION horsies_clock_timestamp() RETURNS timestamptz LANGUAGE sql VOLATILE PARALLEL SAFE
     AS 'SELECT clock_timestamp()';
 
--- Pure-SQL 48-bit UTC millisecond extractor for boundary UUIDs (v0), client UUID, and engine UUID
--- (compatible across PostgreSQL 14 to 18).
+-- Pure-SQL 48-bit UTC millisecond extractor for boundary UUIDs (v0), client UUID v7, and engine UUID v8.
+-- PostgreSQL 16 and 17 have no UUID timestamp extractor, and PostgreSQL 18's uuid_extract_timestamp returns NULL
+-- for the v0 boundary UUIDs and v8 engine UUIDs, so this form holds on every supported server (16 to 18).
 CREATE FUNCTION horsies_uuid_time(p_id uuid) RETURNS timestamptz
     LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
     AS $$

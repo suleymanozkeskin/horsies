@@ -62,7 +62,7 @@ use crate::broker::core_rows::{
     RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
-use crate::broker::outbox::task_caller::send_in_caller;
+use crate::broker::outbox::task_caller::send_in_caller_with_origin;
 use crate::broker::outbox::{CallerSendOutcome, OutboxError};
 use crate::broker::terminalization::{
     end_direct_step_task_in_tx, DirectStepTaskEnd, EndTaskRunItemOutcome, EndTaskRunRetry,
@@ -141,12 +141,12 @@ static INSERT_DB_STEP_TASK_RUN_WITH_FEED: TypedStatement = TypedStatement::new(
              trace_carrier, key_text \
          ) VALUES ( \
              $1, $2, NULL, NULL, NULL, \
-             NULL, NULL, NULL, NULL, NULL, \
+             NULL, NULL, NULL, NULL, $10, \
              $3, $3, NULL, $4, NULL, \
              $5, $6, NULL, NULL, NULL, \
              NULL, 50::smallint, $7, $8, 4::smallint, \
              NULL, NULL, NULL, 3::smallint, $9, \
-             NULL, NULL \
+             $11, NULL \
          ) \
          ON CONFLICT (id, retention_class_id) DO NOTHING \
          RETURNING id, workflow_run_id, origin, invocation, task_name_id, sent_at, step_seq \
@@ -178,6 +178,8 @@ static INSERT_DB_STEP_TASK_RUN_WITH_FEED: TypedStatement = TypedStatement::new(
         ParameterType::Int2,        // $7 max_attempts
         ParameterType::Int2,        // $8 retention_class_id
         ParameterType::Bytea,       // $9 input
+        ParameterType::Uuid,        // $10 trace_id
+        ParameterType::Text,        // $11 trace_carrier
     ],
 );
 
@@ -260,6 +262,9 @@ pub struct DatabaseStepRequest {
     pub plain_input: Vec<u8>,
     pub input_digest: Uuid,
     pub config: DatabaseStepConfig,
+    /// The trace of the run's start; the step's task run copies it.
+    pub trace_id: Option<Uuid>,
+    pub trace_carrier: Option<String>,
     /// The step's end hooks, written with the step row in the transaction
     /// that writes the step's first attempt end.
     pub end_hooks: DeclaredEndHooks,
@@ -294,6 +299,7 @@ pub struct DatabaseStepTx<'a, 'tx> {
     codec: &'a dyn ValueCodec,
     stored_value_limit: usize,
     creating_run: Uuid,
+    creating_step_seq: i32,
     pool: &'a CorePool,
     ids: IdClock,
 }
@@ -317,6 +323,15 @@ impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
     /// Where the run ids that this step's calls mint come from.
     pub(crate) const fn id_clock(&self) -> IdClock {
         self.ids
+    }
+
+    /// The held-call origin of the calls that this database step makes: the
+    /// parent run and this step's sequence. Pure.
+    pub(crate) const fn held_origin(&self) -> crate::broker::outbox::HeldCallOrigin {
+        crate::broker::outbox::HeldCallOrigin::database_step(
+            self.creating_run,
+            self.creating_step_seq,
+        )
     }
 
     pub(crate) fn caller_parts(
@@ -383,7 +398,9 @@ impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
         &mut self,
         request: O::Request,
     ) -> Result<O::Answer, crate::refusal::Refusal> {
-        let request = crate::operations::wire::run::read_back(O::CALL, O::REFUSALS, &request)?;
+        let target = O::target_of(&request);
+        let request =
+            crate::operations::wire::run::read_back(O::CALL, target, O::REFUSALS, &request)?;
         O::run_in_database_step(request, self).await
     }
 
@@ -447,9 +464,12 @@ impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
         item: &PreparedTaskSend,
         mode: crate::broker::enqueue_task::SendMode,
     ) -> Result<CallerSendOutcome, DatabaseStepBodyError> {
+        let origin = self.held_origin();
         let mut own = OwnTransaction::new(self.tx, self.deadline);
         let mut run = CallerRun::new(&mut own);
-        match send_in_caller(&mut run, self.app_database.clone(), item, mode).await {
+        match send_in_caller_with_origin(&mut run, self.app_database.clone(), item, mode, origin)
+            .await
+        {
             Ok(commit) => Ok(commit.committed_by_the_core()),
             Err(CallerCallError::Call(error)) => Err(DatabaseStepBodyError::Outbox(error)),
             Err(CallerCallError::Statement(error)) => {
@@ -954,15 +974,30 @@ async fn fence_run_in(
     let wake_up_state: i16 = get_col(row, statement, "wake_up_state")?;
     let worker: Option<i32> = get_col(row, statement, "wake_up_worker_id")?;
     let generation: Option<i64> = get_col(row, statement, "wake_up_generation")?;
-    let held = state == 1
-        && wake_up_state == 2
+    let holds_fence = wake_up_state == 2
         && worker == Some(req.worker_id)
         && generation == Some(req.claim_generation);
-    match held {
-        true => Ok(RunFence::Held {
+    if !holds_fence {
+        return Ok(RunFence::Lost);
+    }
+    match crate::workflow_engine::durable::frontier::held_run_state(
+        req.workflow_run_id,
+        req.claim_generation,
+        state,
+    )? {
+        crate::workflow_engine::durable::frontier::HeldRunState::Active => Ok(RunFence::Held {
             next_rank: get_col(row, statement, "next_ended_rank")?,
         }),
-        false => Ok(RunFence::Lost),
+        crate::workflow_engine::durable::frontier::HeldRunState::Paused => {
+            Err(DurableBodyError::RunNotActive {
+                state: crate::workflow_engine::durable::HeldRunNotActive::Paused,
+            })
+        }
+        crate::workflow_engine::durable::frontier::HeldRunState::Ending => {
+            Err(DurableBodyError::RunNotActive {
+                state: crate::workflow_engine::durable::HeldRunNotActive::Ending,
+            })
+        }
     }
 }
 
@@ -1110,6 +1145,7 @@ where
             codec: call.codec,
             stored_value_limit: call.req.config.stored_value_limit,
             creating_run: call.req.workflow_run_id,
+            creating_step_seq: call.req.step_seq,
             pool: &call.target.pool,
             ids: call.target.ids,
         };
@@ -1885,6 +1921,7 @@ async fn write_step_end_in(
     deadline: WorkDeadline,
 ) -> Result<(), DurableBodyError> {
     let req = call.req;
+    tx.watch_spans(req.workflow_run_id, req.retention_class_id);
     match open.attempt {
         1 => insert_ended_step_in(tx, call, step, open, end, deadline).await?,
         _ => end_started_step_in(tx, call, step, open.next_rank, end, deadline).await?,
@@ -1952,6 +1989,8 @@ async fn insert_task_run_in(
         .value(&max_attempts)
         .value(&req.retention_class_id)
         .value(&step.encoded_input)
+        .value(&req.trace_id)
+        .value(&req.trace_carrier)
         .finish();
     let _inserted: u64 = execute_in(tx, call.log, &bound, deadline).await?;
     Ok(())
@@ -1959,8 +1998,8 @@ async fn insert_task_run_in(
 
 /// The columns of a step row that every insert of a database step writes.
 const STEP_ROW_COLUMNS: &str = "workflow_run_id, task_run_id, input_digest, started_at, \
-                                step_seq, segment, kind, retention_class_id, static_input, \
-                                hook_target_ids";
+                                step_seq, segment, span_id, kind, retention_class_id, static_input, \
+                                hook_target_ids, wake_up_span_id";
 
 /// Inserts the started step (state 3) of a step whose first attempt
 /// failed with a retry due, and counts it open.
@@ -1976,7 +2015,7 @@ async fn insert_started_step_in(
     let sql = format!(
         "WITH step AS ( \
              INSERT INTO horsies.{steps} ({STEP_ROW_COLUMNS}, state) \
-             VALUES ($1, $2, $3, $4, $5, $6, 3::smallint, $7, $8, $9, 3::smallint)) \
+             VALUES ($1, $2, $3, $4, $5, $6, horsies.horsies_step_span_id($1, $5), 3::smallint, $7, $8, $9, horsies.horsies_active_wake_up_span_id($1, $7), 3::smallint)) \
          UPDATE horsies.{runs} SET open_steps = open_steps + 1 \
          WHERE id = $1 AND retention_class_id = $7",
         steps = step.steps_leaf,
@@ -2033,7 +2072,7 @@ async fn insert_ended_step_in(
     let meta_bytes = DurableStepMetadata::for_target(&req.task_name).encode();
     let sql = format!(
         "INSERT INTO horsies.{} ({STEP_ROW_COLUMNS}, state, ended_at, ended_rank) \
-         VALUES ($1, $2, $3, $4, $5, $6, 3::smallint, $7, $8, $9, $10, $11, $12)",
+         VALUES ($1, $2, $3, $4, $5, $6, horsies.horsies_step_span_id($1, $5), 3::smallint, $7, $8, $9, horsies.horsies_active_wake_up_span_id($1, $7), $10, $11, $12)",
         step.steps_leaf
     );
     let mut types = STEP_ROW_TYPES.to_vec();

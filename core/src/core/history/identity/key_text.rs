@@ -1,0 +1,167 @@
+//! The canonical key text of a run limit keyed by an input field: the plain
+//! JSON text of a JSON string or of a signed 64-bit integer. One key value has
+//! one key text on every path that makes a key (a send, a recorded call, the
+//! scheduler, a graph node).
+
+use serde_json::Value;
+
+/// The canonical key text bytes, already checked and written as canonical JSON
+/// (or as the decimal digits of a signed 64-bit integer). Only
+/// [`canonical_key_text`] and [`canonical_key_text_of_value`] make one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CanonicalKeyText(Vec<u8>);
+
+impl CanonicalKeyText {
+    /// The canonical key text bytes.
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+
+    /// The canonical key text bytes, owned.
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.0
+    }
+}
+
+/// The kind of a JSON value that is not a canonical key text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyTextKind {
+    /// A number that is not an integer (a fraction or an exponent form).
+    NonIntegerNumber,
+    /// An integer outside the signed 64-bit range.
+    IntegerOutsideSigned64,
+    Boolean,
+    Null,
+    Array,
+    Object,
+}
+
+impl std::fmt::Display for KeyTextKind {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::NonIntegerNumber => "a non-integer number",
+            Self::IntegerOutsideSigned64 => "an integer outside the signed 64-bit range",
+            Self::Boolean => "a boolean",
+            Self::Null => "null",
+            Self::Array => "an array",
+            Self::Object => "an object",
+        })
+    }
+}
+
+/// Why a value is not a canonical key text.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum KeyTextRefusal {
+    /// The bytes are not strict JSON.
+    #[error("the key value is not JSON text: {cause}")]
+    NotJson { cause: String },
+    /// The value is JSON of a kind that has no canonical key text.
+    #[error("a run limit key is a JSON text or a signed 64-bit integer, not {kind}")]
+    Kind { kind: KeyTextKind },
+}
+
+/// The canonical key text of the JSON value `value`.
+///
+/// Errors: [`KeyTextRefusal::Kind`] for a value that is neither a JSON string
+/// nor a signed 64-bit integer.
+pub fn canonical_key_text_of_value(value: &Value) -> Result<CanonicalKeyText, KeyTextRefusal> {
+    match value {
+        Value::String(text) => serde_json::to_vec(text)
+            .map(CanonicalKeyText)
+            .map_err(|cause| KeyTextRefusal::NotJson {
+                cause: cause.to_string(),
+            }),
+        Value::Number(number) => match number.as_i64() {
+            Some(integer) => Ok(CanonicalKeyText(integer.to_string().into_bytes())),
+            None if number.is_f64() => Err(KeyTextRefusal::Kind {
+                kind: KeyTextKind::NonIntegerNumber,
+            }),
+            None => Err(KeyTextRefusal::Kind {
+                kind: KeyTextKind::IntegerOutsideSigned64,
+            }),
+        },
+        Value::Bool(_) => Err(KeyTextRefusal::Kind {
+            kind: KeyTextKind::Boolean,
+        }),
+        Value::Null => Err(KeyTextRefusal::Kind {
+            kind: KeyTextKind::Null,
+        }),
+        Value::Array(_) => Err(KeyTextRefusal::Kind {
+            kind: KeyTextKind::Array,
+        }),
+        Value::Object(_) => Err(KeyTextRefusal::Kind {
+            kind: KeyTextKind::Object,
+        }),
+    }
+}
+
+/// The canonical key text of the JSON text `bytes`.
+///
+/// Errors: [`KeyTextRefusal::NotJson`] for bytes that are not strict JSON;
+/// [`KeyTextRefusal::Kind`] for a value that is neither a JSON string nor a
+/// signed 64-bit integer.
+pub fn canonical_key_text(bytes: &[u8]) -> Result<CanonicalKeyText, KeyTextRefusal> {
+    let value: Value = serde_json::from_slice(bytes).map_err(|cause| KeyTextRefusal::NotJson {
+        cause: cause.to_string(),
+    })?;
+    canonical_key_text_of_value(&value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_canonical_text_and_a_canonical_integer_are_their_own_bytes() {
+        for (text, expected) in [
+            (b"0".as_slice(), b"0".as_slice()),
+            (b"-42".as_slice(), b"-42".as_slice()),
+            (
+                b"9223372036854775807".as_slice(),
+                b"9223372036854775807".as_slice(),
+            ),
+            (
+                b"-9223372036854775808".as_slice(),
+                b"-9223372036854775808".as_slice(),
+            ),
+            (br#""tenant-7""#.as_slice(), br#""tenant-7""#.as_slice()),
+        ] {
+            let key = canonical_key_text(text).expect("a canonical key");
+            assert_eq!(key.as_bytes(), expected, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn another_spelling_of_one_value_has_the_one_canonical_key_text() {
+        let escaped = canonical_key_text(br#""a\u0062""#).expect("a text key");
+        assert_eq!(escaped.as_bytes(), br#""ab""#);
+        let positive = canonical_key_text(b"0007");
+        assert!(positive.is_err(), "leading zeros are not JSON");
+    }
+
+    #[test]
+    fn every_kind_without_a_canonical_key_text_is_refused() {
+        let cases: [(&[u8], KeyTextKind); 9] = [
+            (b"1.5", KeyTextKind::NonIntegerNumber),
+            (b"1.0", KeyTextKind::NonIntegerNumber),
+            (b"1e2", KeyTextKind::NonIntegerNumber),
+            (b"-0", KeyTextKind::NonIntegerNumber),
+            (b"9223372036854775808", KeyTextKind::IntegerOutsideSigned64),
+            (b"true", KeyTextKind::Boolean),
+            (b"null", KeyTextKind::Null),
+            (b"[1]", KeyTextKind::Array),
+            (br#"{"tenant":"a"}"#, KeyTextKind::Object),
+        ];
+        for (text, kind) in cases {
+            assert_eq!(
+                canonical_key_text(text),
+                Err(KeyTextRefusal::Kind { kind }),
+                "{text:?}"
+            );
+        }
+        assert!(matches!(
+            canonical_key_text(b"{not json"),
+            Err(KeyTextRefusal::NotJson { .. })
+        ));
+    }
+}

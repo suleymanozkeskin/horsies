@@ -222,13 +222,23 @@ impl EndRequested {
 }
 
 /// The return value that ends a durable function run cancelled by its code,
-/// after a wait took the run's end request. Only [`EndRequested::end_run_cancelled`] makes one.
+/// after a wait took the run's end request. A body makes one with
+/// [`EndRequested::end_run_cancelled`]; a client bridge that carries the
+/// command id of the taken request across its host boundary makes one with
+/// [`EndRunCancelled::of_command_id`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EndRunCancelled {
     command_id: Uuid,
 }
 
 impl EndRunCancelled {
+    /// The cancelled end of a body that returned the command id of the end
+    /// request that a wait took. No time or reason is carried: this value
+    /// holds only the accepted command id.
+    pub fn of_command_id(command_id: Uuid) -> Self {
+        Self { command_id }
+    }
+
     /// The command id of the end request that the code accepted.
     pub fn command_id(&self) -> Uuid {
         self.command_id
@@ -581,11 +591,10 @@ async fn probe_command_id(
     command: &EndRequestCommand,
     deadline: WorkDeadline,
 ) -> Result<CommandProbe, EndRequestError> {
-    let skew_secs = i64::try_from(MAX_CLIENT_CLOCK_SKEW_SECS).unwrap_or(i64::MAX);
     let statement = PROBE_COMMAND_ID
         .bind()
         .value(&command.command_id)
-        .value(&skew_secs)
+        .value(&MAX_CLIENT_CLOCK_SKEW_SECS)
         .value(&OPERATOR_COMMAND_SWEEP_MARK)
         .finish();
     let rows = query_in(tx, log, &statement, deadline).await?;

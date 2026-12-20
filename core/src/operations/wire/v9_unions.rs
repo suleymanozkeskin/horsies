@@ -565,6 +565,7 @@ pub(crate) const V9_UNIONS: &[(&str, &[&str])] = &[
     (
         "CancelTaskRun",
         &[
+            "CommandIdReused",
             "RunAlreadyEnded",
             "CancelRefusedTaskRunning",
             "TaskRunIsStepOfWorkflowRun",
@@ -581,6 +582,7 @@ pub(crate) const V9_UNIONS: &[(&str, &[&str])] = &[
     (
         "CancelWorkflowRun",
         &[
+            "CommandIdReused",
             "RunAlreadyEnded",
             "CommandNotAllowedInState",
             "OutcomeUnknown",
@@ -596,6 +598,7 @@ pub(crate) const V9_UNIONS: &[(&str, &[&str])] = &[
     (
         "PauseWorkflowRun",
         &[
+            "CommandIdReused",
             "RunAlreadyEnded",
             "CommandNotAllowedInState",
             "OutcomeUnknown",
@@ -611,6 +614,7 @@ pub(crate) const V9_UNIONS: &[(&str, &[&str])] = &[
     (
         "ResumeWorkflowRun",
         &[
+            "CommandIdReused",
             "RunAlreadyEnded",
             "CommandNotAllowedInState",
             "OutcomeUnknown",
@@ -626,6 +630,7 @@ pub(crate) const V9_UNIONS: &[(&str, &[&str])] = &[
     (
         "UnblockWorkflowRun",
         &[
+            "CommandIdReused",
             "RunAlreadyEnded",
             "CommandNotAllowedInState",
             "NotQuarantined",
@@ -643,6 +648,7 @@ pub(crate) const V9_UNIONS: &[(&str, &[&str])] = &[
     (
         "FailWorkflowRun",
         &[
+            "CommandIdReused",
             "RunAlreadyEnded",
             "CommandNotAllowedInState",
             "OutcomeUnknown",
@@ -658,6 +664,7 @@ pub(crate) const V9_UNIONS: &[(&str, &[&str])] = &[
     (
         "RequestWorkflowEnd",
         &[
+            "CommandIdReused",
             "RunAlreadyEnded",
             "CommandNotAllowedInState",
             "GraphRunRefusesEndRequest",
@@ -674,6 +681,7 @@ pub(crate) const V9_UNIONS: &[(&str, &[&str])] = &[
     (
         "MoveWorkflowToVersion",
         &[
+            "CommandIdReused",
             "RunAlreadyEnded",
             "CommandNotAllowedInState",
             "VersionMoveOfGraphRun",
@@ -692,6 +700,7 @@ pub(crate) const V9_UNIONS: &[(&str, &[&str])] = &[
     (
         "CreateSchedule",
         &[
+            "CommandIdReused",
             "ScheduleNameTaken",
             "OutcomeUnknown",
             "InvalidCall",
@@ -702,6 +711,7 @@ pub(crate) const V9_UNIONS: &[(&str, &[&str])] = &[
     (
         "ChangeSchedule",
         &[
+            "CommandIdReused",
             "ScheduleOwnedByCode",
             "OutcomeUnknown",
             "ScheduleWasRemoved",
@@ -713,6 +723,7 @@ pub(crate) const V9_UNIONS: &[(&str, &[&str])] = &[
     (
         "RemoveSchedule",
         &[
+            "CommandIdReused",
             "ScheduleOwnedByCode",
             "OutcomeUnknown",
             "ScheduleWasRemoved",
@@ -724,6 +735,7 @@ pub(crate) const V9_UNIONS: &[(&str, &[&str])] = &[
     (
         "PauseSchedule",
         &[
+            "CommandIdReused",
             "OutcomeUnknown",
             "ScheduleWasRemoved",
             "InvalidCall",
@@ -734,6 +746,7 @@ pub(crate) const V9_UNIONS: &[(&str, &[&str])] = &[
     (
         "ResumeSchedule",
         &[
+            "CommandIdReused",
             "OutcomeUnknown",
             "ScheduleWasRemoved",
             "InvalidCall",
@@ -744,6 +757,7 @@ pub(crate) const V9_UNIONS: &[(&str, &[&str])] = &[
     (
         "FireSchedule",
         &[
+            "CommandIdReused",
             "FireTimeTakenByAnotherRun",
             "IdRangeClosed",
             "RunLimitFull",
@@ -779,6 +793,7 @@ pub(crate) const V9_UNIONS: &[(&str, &[&str])] = &[
     (
         "PauseQueue",
         &[
+            "CommandIdReused",
             "OutcomeUnknown",
             "InvalidCall",
             "DeployError",
@@ -788,6 +803,7 @@ pub(crate) const V9_UNIONS: &[(&str, &[&str])] = &[
     (
         "ResumeQueue",
         &[
+            "CommandIdReused",
             "OutcomeUnknown",
             "InvalidCall",
             "DeployError",
@@ -797,6 +813,7 @@ pub(crate) const V9_UNIONS: &[(&str, &[&str])] = &[
     (
         "SetMaxOpen",
         &[
+            "CommandIdReused",
             "OutcomeUnknown",
             "InvalidCall",
             "DeployError",
@@ -850,6 +867,7 @@ pub(crate) const V9_UNIONS: &[(&str, &[&str])] = &[
     (
         "DrainWorker",
         &[
+            "CommandIdReused",
             "WorkerNotFound",
             "WorkerAlreadyDeclaredDead",
             "OutcomeUnknown",

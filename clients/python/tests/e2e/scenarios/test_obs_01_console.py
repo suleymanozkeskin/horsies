@@ -134,8 +134,16 @@ async def test_obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_fil
         check_positions_dense(whole)
         runs_in_feed = check_one_start_and_one_end_per_run(whole)
         assert len(runs_in_feed) == 7 + 17, f'{len(runs_in_feed)} runs in the feed'
+        forbidden_payload_fields = {
+            'input', 'output', 'payload', 'value', 'text', 'data', 'error_data', 'result', 'args', 'details',
+        }
         for e in whole:
             assert not carries_text(e.event, PAYLOAD_TEXTS, EVENT_DEPTH_BOUND), f'an event carries a payload: {e.event!r}'
+            if dataclasses.is_dataclass(e.event):
+                names = {field.name for field in dataclasses.fields(e.event)}
+                assert not (names & forbidden_payload_fields), f'an event carries payload fields: {names}'
+        positions = [e.position.to_text() for e in whole]
+        assert len(positions) == len(set(positions)), 'two feed events share one position'
 
         # Notices: the handler that raises did not stop the handler that records, and the worker went on. Each run that
         # the worker ended has its ended event in the notices, and no notice is an event that the feed lacks.

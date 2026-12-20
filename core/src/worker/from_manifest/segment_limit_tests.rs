@@ -49,7 +49,7 @@ const RECORDS: u32 = 5;
 /// limit `limit`, in its declaration and in the registry of its child.
 fn segment_worker(database: &TestDatabase, pid_directory: &TestDir, limit: u32) -> RunningWorker {
     let limit = SegmentStepLimit::new(limit).expect("a segment limit");
-    let command = segment_child_command(pid_directory.path(), limit);
+    let command = segment_child_command(pid_directory.path());
     let manifest = parsed(&worker_document_on(database.url(), &command));
     let mut app = app_definitions(
         &[],

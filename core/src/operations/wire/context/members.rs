@@ -35,7 +35,7 @@ use crate::workflow_engine::change_waiters::{ChangeMemberRefusal, TaskEndOutcome
 use crate::workflow_engine::durable::recorded_calls::RecordedReadRefusal;
 use crate::workflow_engine::durable::waits::ReceivedSignal;
 use crate::workflow_engine::durable::{
-    DurableHandle, DurableStepKind, DurableStepOutcome, DurableSuspendReason,
+    DurableHandle, DurableStepKind, DurableStepOutcome, DurableSuspendReason, HeldRunNotActive,
 };
 use crate::workflow_engine::graph_runtime::{ChildAtParentEnd, GraphTimerTarget};
 use crate::workflow_engine::lifecycle::StoredAnswer;
@@ -101,6 +101,14 @@ context_choice! {
         Failed = "FAILED",
         Cancelled = "CANCELLED",
         Expired = "EXPIRED",
+    }
+}
+
+context_choice! {
+    /// The state of a run under its wake-up claim that is not active.
+    pub enum HeldRunNotActiveWire mirrors HeldRunNotActive {
+        Paused = "PAUSED",
+        Ending = "ENDING",
     }
 }
 
@@ -237,6 +245,7 @@ context_choice! {
         WaitingOnInlineRetry = "WAITING_ON_INLINE_RETRY",
         WaitingOnDatabaseStepRetry = "WAITING_ON_DATABASE_STEP_RETRY",
         WaitingOnOpenWait = "WAITING_ON_OPEN_WAIT",
+        StopPending = "STOP_PENDING",
     }
 }
 

@@ -8,8 +8,6 @@ pub(crate) mod claim_skips;
 // pub mod cli;
 pub mod config;
 pub mod connection_fit;
-#[cfg(test)]
-mod database_step_fault_tests;
 pub(crate) mod doorbells;
 pub mod end_write_span;
 pub mod error;

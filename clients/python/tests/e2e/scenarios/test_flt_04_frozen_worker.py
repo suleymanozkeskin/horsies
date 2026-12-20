@@ -53,11 +53,6 @@ MODE_PARAMS: Final = [
     pytest.param(Mode.ISOLATED, id='isolated'),
 ]
 KEYS: Final = tuple(batch_import.item_key(item) for item in batch_import.ITEMS)
-BUG_HEALTH_DEAD_WORKER_REAPED: Final = (
-    'ops.health does not list a worker that the reaper declared dead and reaped in the same pass; '
-    'the declared-dead state is not observable (core/src/broker/ops/worker_facts.rs READ_WORKER_FACTS '
-    'filters reaped_at IS NULL)'
-)
 
 
 def worker_tree_pids(worker: WorkerProcess) -> set[int]:
@@ -168,10 +163,11 @@ async def test_flt_04_frozen_worker_declared_dead_recovers_and_writes_nothing_on
         inv.check_body_starts(scenario.url, {('import', key): 2 for key in KEYS})
         inv.check_tokens_grow(scenario.url, 'import')
         await check_attempts_match_ledger(app, scenario.url, {('import', key): run for key, run in step_runs.items()})
-        await inv.check_lost_wake_ups(app, root, w1_id)
+        # The loss of W1 counts its six import attempts too: the root run may hold no wake-up when W1 freezes.
+        attempts_before = await task_snapshot(app, step_runs)
+        await inv.check_lost_wake_ups(app, root, w1_id, attempts=attempts_before.values())
         await inv.check_no_stuck_run(app)
 
-        attempts_before = await task_snapshot(app, step_runs)
         effects_before = ledger.effects(scenario.url)
         starts_before = ledger.body_starts(scenario.url, 'import')
         w1.stop_signal(signal.SIGCONT)
@@ -195,7 +191,6 @@ async def test_flt_04_frozen_worker_declared_dead_recovers_and_writes_nothing_on
         )
 
 
-@pytest.mark.xfail(strict=True, reason=BUG_HEALTH_DEAD_WORKER_REAPED)
 @pytest.mark.e2e
 @pytest.mark.asyncio
 async def test_flt_04_health_reads_the_frozen_worker_declared_dead(scenario: Scenario) -> None:

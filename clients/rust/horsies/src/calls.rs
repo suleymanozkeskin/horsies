@@ -11,11 +11,13 @@ use horsies_core::client::CancellationToken;
 use horsies_core::operations::repeat::{FirstCall, Repeat, RepeatedAnswer};
 use horsies_core::operations::sends::signals::{SignalOrStartWorkflow, SignalWorkflow};
 use horsies_core::operations::sends::task_send::{SendItemOutcome, SendTask, SendTaskBatch};
-use horsies_core::operations::sends::workflow_start::{StartWorkflow, StartWorkflowBatch};
+use horsies_core::operations::sends::workflow_start::{
+    StartWorkflow, StartWorkflowBatch, StartWorkflowItemOutcome,
+};
 use horsies_core::operations::wire::families::repeat::RepeatRequest;
 use horsies_core::refusal::Refusal as CoreRefusal;
 
-use crate::client::Client;
+use crate::client::{Client, LogFormat};
 use crate::code_sets::*;
 use crate::definitions::{HorsiesError, Once, SignalCall, StartCall, TaskCall, Value};
 use crate::link::CallRunner;
@@ -861,10 +863,10 @@ pub(crate) async fn repeat_sent<R: RunRef>(
     match repeat_text(runner, lost_text_of(&maybe.reason)).await {
         Ok(Repeated {
             answer: RepeatedAnswer::TaskSend(sent),
-            first_call,
+            ..
         }) => SendOutcome::Sent(Sent {
             run: maybe.run.with_run(&task_id_of_item("repeat", &sent.item)),
-            already_sent: first_call_was_committed(first_call),
+            already_sent: matches!(sent.item, SendItemOutcome::Replayed { .. }),
         }),
         Ok(Repeated { answer, .. }) => unexpected_repeat("repeat", &answer),
         Err(refusal) => match repeat_refusal::<RepeatSendReason>("repeat", refusal) {
@@ -905,17 +907,16 @@ impl<R: RunRef> RepeatOps<BatchSendOutcome<R, RepeatBatchSendReason, MaybeReason
             match repeat_text(runner, lost_text_of(&self.reason)).await {
                 Ok(Repeated {
                     answer: RepeatedAnswer::TaskSendBatch(batch),
-                    first_call,
+                    ..
                 }) => {
                     let template = template_of(&self.runs, "repeat");
-                    let committed = first_call_was_committed(first_call);
                     BatchSendOutcome::BatchSent(BatchSent {
                         answers: batch
                             .items
                             .iter()
                             .map(|item| Sent {
                                 run: template.with_run(&task_id_of_item("repeat", item)),
-                                already_sent: committed,
+                                already_sent: matches!(item, SendItemOutcome::Replayed { .. }),
                             })
                             .collect(),
                     })
@@ -941,12 +942,15 @@ pub(crate) async fn repeat_started<R: RunRef>(
     match repeat_text(runner, lost_text_of(&maybe.reason)).await {
         Ok(Repeated {
             answer: RepeatedAnswer::WorkflowStart(started),
-            first_call,
+            ..
         }) => StartOutcome::Started(Started {
             run: maybe
                 .run
                 .with_run(&workflow_id_of_item(&started.answer.item)),
-            already_started: first_call_was_committed(first_call),
+            already_started: matches!(
+                started.answer.item,
+                StartWorkflowItemOutcome::Replayed { .. }
+            ),
         }),
         Ok(Repeated { answer, .. }) => unexpected_repeat("repeat", &answer),
         Err(refusal) => match repeat_refusal::<RepeatStartReason>("repeat", refusal) {
@@ -987,10 +991,9 @@ impl<R: RunRef> RepeatOps<BatchStartOutcome<R, RepeatBatchStartReason, MaybeReas
             match repeat_text(runner, lost_text_of(&self.reason)).await {
                 Ok(Repeated {
                     answer: RepeatedAnswer::WorkflowStartBatch(batch),
-                    first_call,
+                    ..
                 }) => {
                     let template = template_of(&self.runs, "repeat");
-                    let committed = first_call_was_committed(first_call);
                     BatchStartOutcome::BatchStarted(BatchStarted {
                         answers: batch
                             .answer
@@ -998,7 +1001,10 @@ impl<R: RunRef> RepeatOps<BatchStartOutcome<R, RepeatBatchStartReason, MaybeReas
                             .iter()
                             .map(|item| Started {
                                 run: template.with_run(&workflow_id_of_item(item)),
-                                already_started: committed,
+                                already_started: matches!(
+                                    item,
+                                    StartWorkflowItemOutcome::Replayed { .. }
+                                ),
                             })
                             .collect(),
                     })
@@ -1133,14 +1139,14 @@ pub(crate) async fn run_rerun(
     use horsies_core::operations::sends::workflow_start::RerunWorkflowRun;
     match source {
         RunId::Task(id) => {
-            let request = wire::rerun_task_request(id, key, reason).map_err(Ok)?;
+            let request = wire::rerun_task_request(id, key, reason, None).map_err(Ok)?;
             match client.shared.link.run::<RerunTaskRun>(request).await {
                 Ok(answer) => Ok(RerunFacts::Task(answer)),
                 Err(refusal) => Err(Err(refusal)),
             }
         }
         RunId::Workflow(id) => {
-            let request = wire::rerun_workflow_request(id, key, reason).map_err(Ok)?;
+            let request = wire::rerun_workflow_request(id, key, reason, None).map_err(Ok)?;
             match client.shared.link.run::<RerunWorkflowRun>(request).await {
                 Ok(answer) => Ok(RerunFacts::Workflow(answer.answer)),
                 Err(refusal) => Err(Err(refusal)),
@@ -1242,6 +1248,11 @@ pub(crate) async fn repeat_rerun<R: RunRef, N: FromAnyRefusal>(
 
 /// Runs the worker of `client` until a stop signal (`SIGINT` or `SIGTERM`) or a drain request.
 pub(crate) async fn serve(client: &Client) -> Result<WorkerStopped, ServeReason> {
+    let log_format = match client.shared.logs {
+        LogFormat::Text => horsies_core::telemetry::logs::LogFormat::Text,
+        LogFormat::Json => horsies_core::telemetry::logs::LogFormat::Json,
+    };
+    let _installed = horsies_core::telemetry::logs::install_global_stderr(log_format);
     let pending = client.shared.host.take_pending_child();
     if let Some(pending) = pending {
         let handlers = client.shared.host.take_notice_handlers();

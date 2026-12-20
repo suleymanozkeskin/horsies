@@ -1,16 +1,14 @@
 ---
 title: Tracing Setup
 section: python
-summary: Set Telemetry(otlp_trace_endpoint=...) to start the handler child for worker spans, and check the setting. The Python client of this release exports no span.
+summary: Set Telemetry(otlp_trace_endpoint=...) to export spans, start the handler child, and check the setting.
 related: [tracing, overview, events, metrics]
 tags: [observability, tracing, opentelemetry, otlp, setup]
 ---
 
 # Tracing Setup
 
-`Telemetry(otlp_trace_endpoint=...)` is the only setting of tracing in the Python client. The extra `horsies[otel]` and the OpenTelemetry SDK of your process are not needed for the worker spans.
-
-The Python client of this release exports no span, with or without the setting. See [Status in This Release](/horsies/observability/tracing/#status-in-this-release).
+`Telemetry(otlp_trace_endpoint=...)` is the setting of tracing in the Python client. The worker and the core export run, wake-up, step, wait and attempt spans to this endpoint. The Python client uses the OpenTelemetry API of your process, when it is installed, to capture the trace of the active caller span.
 
 ## How To
 
@@ -71,8 +69,8 @@ check passed: 2 definitions, 0 builders
 horsies_worker_memory_rss_bytes{process="handler_child"} 82608128
 ```
 
-The second line is the value of one run. Its size differs between hosts. With `otlp_trace_endpoint` set, the line shows that the handler child runs. It does not show that a span is exported.
+The second line is the value of one run. Its size differs between hosts. With `otlp_trace_endpoint` set, the line shows that the handler child runs.
 
 ## The Spans
 
-The span contract is on [Tracing](/horsies/observability/tracing/). The Python client of this release exports none of these spans: see its section "Status in This Release".
+The span contract is on [Tracing](/horsies/observability/tracing/). It lists the run, wake-up, step, wait and attempt spans, their parent rules and the signal span events.

@@ -51,6 +51,48 @@ pub(crate) fn transient_code_to_core(value: TransientCode) -> horsies_core::cata
         TransientCode::DatabaseServerInternalError => {
             horsies_core::catalog::TransientCode::DatabaseServerInternalError
         }
+        TransientCode::DatabaseConnectionException => {
+            horsies_core::catalog::TransientCode::DatabaseConnectionException
+        }
+        TransientCode::DatabaseConnectionRejected => {
+            horsies_core::catalog::TransientCode::DatabaseConnectionRejected
+        }
+        TransientCode::DatabaseConnectionClosed => {
+            horsies_core::catalog::TransientCode::DatabaseConnectionClosed
+        }
+        TransientCode::DatabaseConnectionDiscarded => {
+            horsies_core::catalog::TransientCode::DatabaseConnectionDiscarded
+        }
+        TransientCode::DatabaseProtocolViolation => {
+            horsies_core::catalog::TransientCode::DatabaseProtocolViolation
+        }
+        TransientCode::DatabaseIdleInTransactionSessionTimeout => {
+            horsies_core::catalog::TransientCode::DatabaseIdleInTransactionSessionTimeout
+        }
+        TransientCode::DatabaseTransactionResolutionUnknown => {
+            horsies_core::catalog::TransientCode::DatabaseTransactionResolutionUnknown
+        }
+        TransientCode::DatabaseDeadlockDetected => {
+            horsies_core::catalog::TransientCode::DatabaseDeadlockDetected
+        }
+        TransientCode::DatabaseTransactionIntegrityViolation => {
+            horsies_core::catalog::TransientCode::DatabaseTransactionIntegrityViolation
+        }
+        TransientCode::DatabaseServerAdminShutdown => {
+            horsies_core::catalog::TransientCode::DatabaseServerAdminShutdown
+        }
+        TransientCode::DatabaseServerCrashShutdown => {
+            horsies_core::catalog::TransientCode::DatabaseServerCrashShutdown
+        }
+        TransientCode::DatabaseObjectNotInPrerequisiteState => {
+            horsies_core::catalog::TransientCode::DatabaseObjectNotInPrerequisiteState
+        }
+        TransientCode::DatabaseObjectInUse => {
+            horsies_core::catalog::TransientCode::DatabaseObjectInUse
+        }
+        TransientCode::DatabaseStorageFailed => {
+            horsies_core::catalog::TransientCode::DatabaseStorageFailed
+        }
     }
 }
 
@@ -101,6 +143,48 @@ pub(crate) fn transient_code_of_core(value: horsies_core::catalog::TransientCode
         }
         horsies_core::catalog::TransientCode::DatabaseServerInternalError => {
             TransientCode::DatabaseServerInternalError
+        }
+        horsies_core::catalog::TransientCode::DatabaseConnectionException => {
+            TransientCode::DatabaseConnectionException
+        }
+        horsies_core::catalog::TransientCode::DatabaseConnectionRejected => {
+            TransientCode::DatabaseConnectionRejected
+        }
+        horsies_core::catalog::TransientCode::DatabaseConnectionClosed => {
+            TransientCode::DatabaseConnectionClosed
+        }
+        horsies_core::catalog::TransientCode::DatabaseConnectionDiscarded => {
+            TransientCode::DatabaseConnectionDiscarded
+        }
+        horsies_core::catalog::TransientCode::DatabaseProtocolViolation => {
+            TransientCode::DatabaseProtocolViolation
+        }
+        horsies_core::catalog::TransientCode::DatabaseIdleInTransactionSessionTimeout => {
+            TransientCode::DatabaseIdleInTransactionSessionTimeout
+        }
+        horsies_core::catalog::TransientCode::DatabaseTransactionResolutionUnknown => {
+            TransientCode::DatabaseTransactionResolutionUnknown
+        }
+        horsies_core::catalog::TransientCode::DatabaseDeadlockDetected => {
+            TransientCode::DatabaseDeadlockDetected
+        }
+        horsies_core::catalog::TransientCode::DatabaseTransactionIntegrityViolation => {
+            TransientCode::DatabaseTransactionIntegrityViolation
+        }
+        horsies_core::catalog::TransientCode::DatabaseServerAdminShutdown => {
+            TransientCode::DatabaseServerAdminShutdown
+        }
+        horsies_core::catalog::TransientCode::DatabaseServerCrashShutdown => {
+            TransientCode::DatabaseServerCrashShutdown
+        }
+        horsies_core::catalog::TransientCode::DatabaseObjectNotInPrerequisiteState => {
+            TransientCode::DatabaseObjectNotInPrerequisiteState
+        }
+        horsies_core::catalog::TransientCode::DatabaseObjectInUse => {
+            TransientCode::DatabaseObjectInUse
+        }
+        horsies_core::catalog::TransientCode::DatabaseStorageFailed => {
+            TransientCode::DatabaseStorageFailed
         }
     }
 }
@@ -260,6 +344,31 @@ pub(crate) fn deploy_code_to_core(value: DeployCode) -> horsies_core::catalog::D
         DeployCode::AppDatabaseOutboxSchemaOld => {
             horsies_core::catalog::DeployCode::AppDatabaseOutboxSchemaOld
         }
+        DeployCode::DatabaseAuthorizationSpecificationInvalid => {
+            horsies_core::catalog::DeployCode::DatabaseAuthorizationSpecificationInvalid
+        }
+        DeployCode::DatabaseTableMissing => horsies_core::catalog::DeployCode::DatabaseTableMissing,
+        DeployCode::DatabaseColumnMissing => {
+            horsies_core::catalog::DeployCode::DatabaseColumnMissing
+        }
+        DeployCode::DatabaseFunctionMissing => {
+            horsies_core::catalog::DeployCode::DatabaseFunctionMissing
+        }
+        DeployCode::DatabaseSchemaMissing => {
+            horsies_core::catalog::DeployCode::DatabaseSchemaMissing
+        }
+        DeployCode::DatabaseInstallationNotRecorded => {
+            horsies_core::catalog::DeployCode::DatabaseInstallationNotRecorded
+        }
+        DeployCode::DatabaseInstallationTableMissing => {
+            horsies_core::catalog::DeployCode::DatabaseInstallationTableMissing
+        }
+        DeployCode::WorkerStoppedDuringCheck => {
+            horsies_core::catalog::DeployCode::WorkerStoppedDuringCheck
+        }
+        DeployCode::DatabaseServerVersionUnsupported => {
+            horsies_core::catalog::DeployCode::DatabaseServerVersionUnsupported
+        }
     }
 }
 
@@ -418,6 +527,31 @@ pub(crate) fn deploy_code_of_core(value: horsies_core::catalog::DeployCode) -> D
         horsies_core::catalog::DeployCode::AppDatabaseOutboxSchemaOld => {
             DeployCode::AppDatabaseOutboxSchemaOld
         }
+        horsies_core::catalog::DeployCode::DatabaseAuthorizationSpecificationInvalid => {
+            DeployCode::DatabaseAuthorizationSpecificationInvalid
+        }
+        horsies_core::catalog::DeployCode::DatabaseTableMissing => DeployCode::DatabaseTableMissing,
+        horsies_core::catalog::DeployCode::DatabaseColumnMissing => {
+            DeployCode::DatabaseColumnMissing
+        }
+        horsies_core::catalog::DeployCode::DatabaseFunctionMissing => {
+            DeployCode::DatabaseFunctionMissing
+        }
+        horsies_core::catalog::DeployCode::DatabaseSchemaMissing => {
+            DeployCode::DatabaseSchemaMissing
+        }
+        horsies_core::catalog::DeployCode::DatabaseInstallationNotRecorded => {
+            DeployCode::DatabaseInstallationNotRecorded
+        }
+        horsies_core::catalog::DeployCode::DatabaseInstallationTableMissing => {
+            DeployCode::DatabaseInstallationTableMissing
+        }
+        horsies_core::catalog::DeployCode::WorkerStoppedDuringCheck => {
+            DeployCode::WorkerStoppedDuringCheck
+        }
+        horsies_core::catalog::DeployCode::DatabaseServerVersionUnsupported => {
+            DeployCode::DatabaseServerVersionUnsupported
+        }
     }
 }
 
@@ -548,7 +682,6 @@ pub(crate) fn invalid_call_code_to_core(
         InvalidCallCode::DurationNotWholeMicroseconds => {
             Some(horsies_core::catalog::InvalidCallCode::DurationNotWholeMicroseconds)
         }
-        InvalidCallCode::CallerTransactionNotOpen => None,
     }
 }
 
@@ -741,6 +874,62 @@ pub(crate) fn built_in_code_to_core(value: BuiltInCode) -> horsies_core::catalog
         BuiltInCode::UnhandledMaybeOutcome => {
             horsies_core::catalog::BuiltInCode::UnhandledMaybeOutcome
         }
+        BuiltInCode::TaskException => horsies_core::catalog::BuiltInCode::TaskException,
+        BuiltInCode::WorkerCrashed => horsies_core::catalog::BuiltInCode::WorkerCrashed,
+        BuiltInCode::DatabaseError => horsies_core::catalog::BuiltInCode::DatabaseError,
+        BuiltInCode::WorkerResolutionError => {
+            horsies_core::catalog::BuiltInCode::WorkerResolutionError
+        }
+        BuiltInCode::WorkerSerializationError => {
+            horsies_core::catalog::BuiltInCode::WorkerSerializationError
+        }
+        BuiltInCode::ResultDeserializationError => {
+            horsies_core::catalog::BuiltInCode::ResultDeserializationError
+        }
+        BuiltInCode::RunEnqueueFailed => horsies_core::catalog::BuiltInCode::RunEnqueueFailed,
+        BuiltInCode::ChildGraphLoadFailed => {
+            horsies_core::catalog::BuiltInCode::ChildGraphLoadFailed
+        }
+        BuiltInCode::RunRecoveryLimitReached => {
+            horsies_core::catalog::BuiltInCode::RunRecoveryLimitReached
+        }
+        BuiltInCode::ChildGraphDepthLimitReached => {
+            horsies_core::catalog::BuiltInCode::ChildGraphDepthLimitReached
+        }
+        BuiltInCode::TaskBlockedLoop => horsies_core::catalog::BuiltInCode::TaskBlockedLoop,
+        BuiltInCode::RunStartIncomplete => horsies_core::catalog::BuiltInCode::RunStartIncomplete,
+        BuiltInCode::StartRefused => horsies_core::catalog::BuiltInCode::StartRefused,
+        BuiltInCode::GraphContextMissingId => {
+            horsies_core::catalog::BuiltInCode::GraphContextMissingId
+        }
+        BuiltInCode::NodeNotInContext => horsies_core::catalog::BuiltInCode::NodeNotInContext,
+        BuiltInCode::NoTypeAvailable => horsies_core::catalog::BuiltInCode::NoTypeAvailable,
+        BuiltInCode::WaitTimeout => horsies_core::catalog::BuiltInCode::WaitTimeout,
+        BuiltInCode::TaskNotFound => horsies_core::catalog::BuiltInCode::TaskNotFound,
+        BuiltInCode::RunNotFound => horsies_core::catalog::BuiltInCode::RunNotFound,
+        BuiltInCode::NodeNotFound => horsies_core::catalog::BuiltInCode::NodeNotFound,
+        BuiltInCode::ResultNotAvailable => horsies_core::catalog::BuiltInCode::ResultNotAvailable,
+        BuiltInCode::ResultNotReady => horsies_core::catalog::BuiltInCode::ResultNotReady,
+        BuiltInCode::AsyncContext => horsies_core::catalog::BuiltInCode::AsyncContext,
+        BuiltInCode::InvalidInput => horsies_core::catalog::BuiltInCode::InvalidInput,
+        BuiltInCode::WaitInsideTask => horsies_core::catalog::BuiltInCode::WaitInsideTask,
+        BuiltInCode::UnknownCustomCode => horsies_core::catalog::BuiltInCode::UnknownCustomCode,
+        BuiltInCode::TaskCancelled => horsies_core::catalog::BuiltInCode::TaskCancelled,
+        BuiltInCode::TaskExpired => horsies_core::catalog::BuiltInCode::TaskExpired,
+        BuiltInCode::RunExpired => horsies_core::catalog::BuiltInCode::RunExpired,
+        BuiltInCode::RunFailed => horsies_core::catalog::BuiltInCode::RunFailed,
+        BuiltInCode::RunCancelled => horsies_core::catalog::BuiltInCode::RunCancelled,
+        BuiltInCode::ChildRunFailed => horsies_core::catalog::BuiltInCode::ChildRunFailed,
+        BuiltInCode::RunSuccessCaseNotMet => {
+            horsies_core::catalog::BuiltInCode::RunSuccessCaseNotMet
+        }
+        BuiltInCode::RunOutputSkipped => horsies_core::catalog::BuiltInCode::RunOutputSkipped,
+        BuiltInCode::ValueTooLargeToRecord => {
+            horsies_core::catalog::BuiltInCode::ValueTooLargeToRecord
+        }
+        BuiltInCode::ValueTooLargeToPublish => {
+            horsies_core::catalog::BuiltInCode::ValueTooLargeToPublish
+        }
     }
 }
 
@@ -802,6 +991,62 @@ pub(crate) fn built_in_code_of_core(value: horsies_core::catalog::BuiltInCode) -
         }
         horsies_core::catalog::BuiltInCode::UnhandledMaybeOutcome => {
             BuiltInCode::UnhandledMaybeOutcome
+        }
+        horsies_core::catalog::BuiltInCode::TaskException => BuiltInCode::TaskException,
+        horsies_core::catalog::BuiltInCode::WorkerCrashed => BuiltInCode::WorkerCrashed,
+        horsies_core::catalog::BuiltInCode::DatabaseError => BuiltInCode::DatabaseError,
+        horsies_core::catalog::BuiltInCode::WorkerResolutionError => {
+            BuiltInCode::WorkerResolutionError
+        }
+        horsies_core::catalog::BuiltInCode::WorkerSerializationError => {
+            BuiltInCode::WorkerSerializationError
+        }
+        horsies_core::catalog::BuiltInCode::ResultDeserializationError => {
+            BuiltInCode::ResultDeserializationError
+        }
+        horsies_core::catalog::BuiltInCode::RunEnqueueFailed => BuiltInCode::RunEnqueueFailed,
+        horsies_core::catalog::BuiltInCode::ChildGraphLoadFailed => {
+            BuiltInCode::ChildGraphLoadFailed
+        }
+        horsies_core::catalog::BuiltInCode::RunRecoveryLimitReached => {
+            BuiltInCode::RunRecoveryLimitReached
+        }
+        horsies_core::catalog::BuiltInCode::ChildGraphDepthLimitReached => {
+            BuiltInCode::ChildGraphDepthLimitReached
+        }
+        horsies_core::catalog::BuiltInCode::TaskBlockedLoop => BuiltInCode::TaskBlockedLoop,
+        horsies_core::catalog::BuiltInCode::RunStartIncomplete => BuiltInCode::RunStartIncomplete,
+        horsies_core::catalog::BuiltInCode::StartRefused => BuiltInCode::StartRefused,
+        horsies_core::catalog::BuiltInCode::GraphContextMissingId => {
+            BuiltInCode::GraphContextMissingId
+        }
+        horsies_core::catalog::BuiltInCode::NodeNotInContext => BuiltInCode::NodeNotInContext,
+        horsies_core::catalog::BuiltInCode::NoTypeAvailable => BuiltInCode::NoTypeAvailable,
+        horsies_core::catalog::BuiltInCode::WaitTimeout => BuiltInCode::WaitTimeout,
+        horsies_core::catalog::BuiltInCode::TaskNotFound => BuiltInCode::TaskNotFound,
+        horsies_core::catalog::BuiltInCode::RunNotFound => BuiltInCode::RunNotFound,
+        horsies_core::catalog::BuiltInCode::NodeNotFound => BuiltInCode::NodeNotFound,
+        horsies_core::catalog::BuiltInCode::ResultNotAvailable => BuiltInCode::ResultNotAvailable,
+        horsies_core::catalog::BuiltInCode::ResultNotReady => BuiltInCode::ResultNotReady,
+        horsies_core::catalog::BuiltInCode::AsyncContext => BuiltInCode::AsyncContext,
+        horsies_core::catalog::BuiltInCode::InvalidInput => BuiltInCode::InvalidInput,
+        horsies_core::catalog::BuiltInCode::WaitInsideTask => BuiltInCode::WaitInsideTask,
+        horsies_core::catalog::BuiltInCode::UnknownCustomCode => BuiltInCode::UnknownCustomCode,
+        horsies_core::catalog::BuiltInCode::TaskCancelled => BuiltInCode::TaskCancelled,
+        horsies_core::catalog::BuiltInCode::TaskExpired => BuiltInCode::TaskExpired,
+        horsies_core::catalog::BuiltInCode::RunExpired => BuiltInCode::RunExpired,
+        horsies_core::catalog::BuiltInCode::RunFailed => BuiltInCode::RunFailed,
+        horsies_core::catalog::BuiltInCode::RunCancelled => BuiltInCode::RunCancelled,
+        horsies_core::catalog::BuiltInCode::ChildRunFailed => BuiltInCode::ChildRunFailed,
+        horsies_core::catalog::BuiltInCode::RunSuccessCaseNotMet => {
+            BuiltInCode::RunSuccessCaseNotMet
+        }
+        horsies_core::catalog::BuiltInCode::RunOutputSkipped => BuiltInCode::RunOutputSkipped,
+        horsies_core::catalog::BuiltInCode::ValueTooLargeToRecord => {
+            BuiltInCode::ValueTooLargeToRecord
+        }
+        horsies_core::catalog::BuiltInCode::ValueTooLargeToPublish => {
+            BuiltInCode::ValueTooLargeToPublish
         }
     }
 }
@@ -1885,8 +2130,12 @@ pub(crate) fn check_problem_code_to_core(
         CheckProblemCode::ScheduleOptionNotForTarget => {
             Some(horsies_core::check::CheckProblemCode::ScheduleOptionNotForTarget)
         }
-        CheckProblemCode::CommandNotUtf8 => {
-            Some(horsies_core::check::CheckProblemCode::CommandNotUtf8)
+        CheckProblemCode::TextNotUtf8 => Some(horsies_core::check::CheckProblemCode::TextNotUtf8),
+        CheckProblemCode::AppDatabaseNameRepeated => {
+            Some(horsies_core::check::CheckProblemCode::AppDatabaseNameRepeated)
+        }
+        CheckProblemCode::RecordUnionMembersOverlap => {
+            Some(horsies_core::check::CheckProblemCode::RecordUnionMembersOverlap)
         }
     }
 }
@@ -2302,6 +2551,9 @@ pub(crate) fn check_problem_code_of_core(
         horsies_core::check::CheckProblemCode::CronExpressionMalformed => {
             Some(CheckProblemCode::CronExpressionMalformed)
         }
+        horsies_core::check::CheckProblemCode::RecordUnionMembersOverlap => {
+            Some(CheckProblemCode::RecordUnionMembersOverlap)
+        }
         horsies_core::check::CheckProblemCode::DurationNotWholeSeconds => {
             Some(CheckProblemCode::DurationNotWholeSeconds)
         }
@@ -2326,8 +2578,9 @@ pub(crate) fn check_problem_code_of_core(
         horsies_core::check::CheckProblemCode::ScheduleOptionNotForTarget => {
             Some(CheckProblemCode::ScheduleOptionNotForTarget)
         }
-        horsies_core::check::CheckProblemCode::CommandNotUtf8 => {
-            Some(CheckProblemCode::CommandNotUtf8)
+        horsies_core::check::CheckProblemCode::TextNotUtf8 => Some(CheckProblemCode::TextNotUtf8),
+        horsies_core::check::CheckProblemCode::AppDatabaseNameRepeated => {
+            Some(CheckProblemCode::AppDatabaseNameRepeated)
         }
     }
 }
@@ -2374,6 +2627,7 @@ pub(crate) fn reason_code_to_core(value: ReasonCode) -> Option<horsies_core::ref
             Some(horsies_core::refusal::RefusalCode::TaskRunIsStepOfWorkflowRun)
         }
         ReasonCode::CommandOnOwnRun => Some(horsies_core::refusal::RefusalCode::CommandOnOwnRun),
+        ReasonCode::CommandIdReused => Some(horsies_core::refusal::RefusalCode::CommandIdReused),
         ReasonCode::NotQuarantined => Some(horsies_core::refusal::RefusalCode::NotQuarantined),
         ReasonCode::QuarantineNotCurrent => {
             Some(horsies_core::refusal::RefusalCode::QuarantineNotCurrent)
@@ -2497,6 +2751,48 @@ pub(crate) fn reason_code_to_core(value: ReasonCode) -> Option<horsies_core::ref
         }
         ReasonCode::DatabaseServerInternalError => {
             Some(horsies_core::refusal::RefusalCode::DatabaseServerInternalError)
+        }
+        ReasonCode::DatabaseConnectionException => {
+            Some(horsies_core::refusal::RefusalCode::DatabaseConnectionException)
+        }
+        ReasonCode::DatabaseConnectionRejected => {
+            Some(horsies_core::refusal::RefusalCode::DatabaseConnectionRejected)
+        }
+        ReasonCode::DatabaseConnectionClosed => {
+            Some(horsies_core::refusal::RefusalCode::DatabaseConnectionClosed)
+        }
+        ReasonCode::DatabaseConnectionDiscarded => {
+            Some(horsies_core::refusal::RefusalCode::DatabaseConnectionDiscarded)
+        }
+        ReasonCode::DatabaseProtocolViolation => {
+            Some(horsies_core::refusal::RefusalCode::DatabaseProtocolViolation)
+        }
+        ReasonCode::DatabaseIdleInTransactionSessionTimeout => {
+            Some(horsies_core::refusal::RefusalCode::DatabaseIdleInTransactionSessionTimeout)
+        }
+        ReasonCode::DatabaseTransactionResolutionUnknown => {
+            Some(horsies_core::refusal::RefusalCode::DatabaseTransactionResolutionUnknown)
+        }
+        ReasonCode::DatabaseDeadlockDetected => {
+            Some(horsies_core::refusal::RefusalCode::DatabaseDeadlockDetected)
+        }
+        ReasonCode::DatabaseTransactionIntegrityViolation => {
+            Some(horsies_core::refusal::RefusalCode::DatabaseTransactionIntegrityViolation)
+        }
+        ReasonCode::DatabaseServerAdminShutdown => {
+            Some(horsies_core::refusal::RefusalCode::DatabaseServerAdminShutdown)
+        }
+        ReasonCode::DatabaseServerCrashShutdown => {
+            Some(horsies_core::refusal::RefusalCode::DatabaseServerCrashShutdown)
+        }
+        ReasonCode::DatabaseObjectNotInPrerequisiteState => {
+            Some(horsies_core::refusal::RefusalCode::DatabaseObjectNotInPrerequisiteState)
+        }
+        ReasonCode::DatabaseObjectInUse => {
+            Some(horsies_core::refusal::RefusalCode::DatabaseObjectInUse)
+        }
+        ReasonCode::DatabaseStorageFailed => {
+            Some(horsies_core::refusal::RefusalCode::DatabaseStorageFailed)
         }
         ReasonCode::DatabaseServerDiskFull => {
             Some(horsies_core::refusal::RefusalCode::DatabaseServerDiskFull)
@@ -2669,6 +2965,33 @@ pub(crate) fn reason_code_to_core(value: ReasonCode) -> Option<horsies_core::ref
         ReasonCode::AppDatabaseOutboxSchemaOld => {
             Some(horsies_core::refusal::RefusalCode::AppDatabaseOutboxSchemaOld)
         }
+        ReasonCode::DatabaseAuthorizationSpecificationInvalid => {
+            Some(horsies_core::refusal::RefusalCode::DatabaseAuthorizationSpecificationInvalid)
+        }
+        ReasonCode::DatabaseTableMissing => {
+            Some(horsies_core::refusal::RefusalCode::DatabaseTableMissing)
+        }
+        ReasonCode::DatabaseColumnMissing => {
+            Some(horsies_core::refusal::RefusalCode::DatabaseColumnMissing)
+        }
+        ReasonCode::DatabaseFunctionMissing => {
+            Some(horsies_core::refusal::RefusalCode::DatabaseFunctionMissing)
+        }
+        ReasonCode::DatabaseSchemaMissing => {
+            Some(horsies_core::refusal::RefusalCode::DatabaseSchemaMissing)
+        }
+        ReasonCode::DatabaseInstallationNotRecorded => {
+            Some(horsies_core::refusal::RefusalCode::DatabaseInstallationNotRecorded)
+        }
+        ReasonCode::DatabaseInstallationTableMissing => {
+            Some(horsies_core::refusal::RefusalCode::DatabaseInstallationTableMissing)
+        }
+        ReasonCode::WorkerStoppedDuringCheck => {
+            Some(horsies_core::refusal::RefusalCode::WorkerStoppedDuringCheck)
+        }
+        ReasonCode::DatabaseServerVersionUnsupported => {
+            Some(horsies_core::refusal::RefusalCode::DatabaseServerVersionUnsupported)
+        }
         ReasonCode::InputRefused => Some(horsies_core::refusal::RefusalCode::InputRefused),
         ReasonCode::PayloadRefused => Some(horsies_core::refusal::RefusalCode::PayloadRefused),
         ReasonCode::ValueTooLarge => Some(horsies_core::refusal::RefusalCode::ValueTooLarge),
@@ -2693,7 +3016,6 @@ pub(crate) fn reason_code_to_core(value: ReasonCode) -> Option<horsies_core::ref
         ReasonCode::TextFormMalformed => {
             Some(horsies_core::refusal::RefusalCode::TextFormMalformed)
         }
-        ReasonCode::CallerTransactionNotOpen => None,
         ReasonCode::TextOfAnotherKind => {
             Some(horsies_core::refusal::RefusalCode::TextOfAnotherKind)
         }
@@ -2804,6 +3126,41 @@ pub(crate) fn reason_code_to_core(value: ReasonCode) -> Option<horsies_core::ref
         ReasonCode::UnhandledFailedOutcome => None,
         ReasonCode::FailedOutcomeReturned => None,
         ReasonCode::UnhandledMaybeOutcome => None,
+        ReasonCode::TaskException => None,
+        ReasonCode::WorkerCrashed => None,
+        ReasonCode::DatabaseError => None,
+        ReasonCode::WorkerResolutionError => None,
+        ReasonCode::WorkerSerializationError => None,
+        ReasonCode::ResultDeserializationError => None,
+        ReasonCode::RunEnqueueFailed => None,
+        ReasonCode::ChildGraphLoadFailed => None,
+        ReasonCode::RunRecoveryLimitReached => None,
+        ReasonCode::ChildGraphDepthLimitReached => None,
+        ReasonCode::TaskBlockedLoop => None,
+        ReasonCode::RunStartIncomplete => None,
+        ReasonCode::StartRefused => None,
+        ReasonCode::GraphContextMissingId => None,
+        ReasonCode::NodeNotInContext => None,
+        ReasonCode::NoTypeAvailable => None,
+        ReasonCode::WaitTimeout => None,
+        ReasonCode::TaskNotFound => None,
+        ReasonCode::NodeNotFound => None,
+        ReasonCode::ResultNotAvailable => None,
+        ReasonCode::ResultNotReady => None,
+        ReasonCode::AsyncContext => None,
+        ReasonCode::InvalidInput => None,
+        ReasonCode::WaitInsideTask => None,
+        ReasonCode::UnknownCustomCode => None,
+        ReasonCode::TaskCancelled => None,
+        ReasonCode::TaskExpired => None,
+        ReasonCode::RunExpired => None,
+        ReasonCode::RunFailed => None,
+        ReasonCode::RunCancelled => None,
+        ReasonCode::ChildRunFailed => None,
+        ReasonCode::RunSuccessCaseNotMet => None,
+        ReasonCode::RunOutputSkipped => None,
+        ReasonCode::ValueTooLargeToRecord => None,
+        ReasonCode::ValueTooLargeToPublish => None,
         ReasonCode::FailedByOperator => None,
         ReasonCode::FailedByRun => None,
         ReasonCode::TaskRunCancelledByOperator => None,
@@ -2878,6 +3235,48 @@ pub(crate) fn reason_code_of_core(value: horsies_core::refusal::RefusalCode) -> 
         }
         horsies_core::refusal::RefusalCode::DatabaseServerInternalError => {
             Some(ReasonCode::DatabaseServerInternalError)
+        }
+        horsies_core::refusal::RefusalCode::DatabaseConnectionException => {
+            Some(ReasonCode::DatabaseConnectionException)
+        }
+        horsies_core::refusal::RefusalCode::DatabaseConnectionRejected => {
+            Some(ReasonCode::DatabaseConnectionRejected)
+        }
+        horsies_core::refusal::RefusalCode::DatabaseConnectionClosed => {
+            Some(ReasonCode::DatabaseConnectionClosed)
+        }
+        horsies_core::refusal::RefusalCode::DatabaseConnectionDiscarded => {
+            Some(ReasonCode::DatabaseConnectionDiscarded)
+        }
+        horsies_core::refusal::RefusalCode::DatabaseProtocolViolation => {
+            Some(ReasonCode::DatabaseProtocolViolation)
+        }
+        horsies_core::refusal::RefusalCode::DatabaseIdleInTransactionSessionTimeout => {
+            Some(ReasonCode::DatabaseIdleInTransactionSessionTimeout)
+        }
+        horsies_core::refusal::RefusalCode::DatabaseTransactionResolutionUnknown => {
+            Some(ReasonCode::DatabaseTransactionResolutionUnknown)
+        }
+        horsies_core::refusal::RefusalCode::DatabaseDeadlockDetected => {
+            Some(ReasonCode::DatabaseDeadlockDetected)
+        }
+        horsies_core::refusal::RefusalCode::DatabaseTransactionIntegrityViolation => {
+            Some(ReasonCode::DatabaseTransactionIntegrityViolation)
+        }
+        horsies_core::refusal::RefusalCode::DatabaseServerAdminShutdown => {
+            Some(ReasonCode::DatabaseServerAdminShutdown)
+        }
+        horsies_core::refusal::RefusalCode::DatabaseServerCrashShutdown => {
+            Some(ReasonCode::DatabaseServerCrashShutdown)
+        }
+        horsies_core::refusal::RefusalCode::DatabaseObjectNotInPrerequisiteState => {
+            Some(ReasonCode::DatabaseObjectNotInPrerequisiteState)
+        }
+        horsies_core::refusal::RefusalCode::DatabaseObjectInUse => {
+            Some(ReasonCode::DatabaseObjectInUse)
+        }
+        horsies_core::refusal::RefusalCode::DatabaseStorageFailed => {
+            Some(ReasonCode::DatabaseStorageFailed)
         }
         horsies_core::refusal::RefusalCode::DatabaseServerDiskFull => {
             Some(ReasonCode::DatabaseServerDiskFull)
@@ -3049,6 +3448,33 @@ pub(crate) fn reason_code_of_core(value: horsies_core::refusal::RefusalCode) -> 
         }
         horsies_core::refusal::RefusalCode::AppDatabaseOutboxSchemaOld => {
             Some(ReasonCode::AppDatabaseOutboxSchemaOld)
+        }
+        horsies_core::refusal::RefusalCode::DatabaseAuthorizationSpecificationInvalid => {
+            Some(ReasonCode::DatabaseAuthorizationSpecificationInvalid)
+        }
+        horsies_core::refusal::RefusalCode::DatabaseTableMissing => {
+            Some(ReasonCode::DatabaseTableMissing)
+        }
+        horsies_core::refusal::RefusalCode::DatabaseColumnMissing => {
+            Some(ReasonCode::DatabaseColumnMissing)
+        }
+        horsies_core::refusal::RefusalCode::DatabaseFunctionMissing => {
+            Some(ReasonCode::DatabaseFunctionMissing)
+        }
+        horsies_core::refusal::RefusalCode::DatabaseSchemaMissing => {
+            Some(ReasonCode::DatabaseSchemaMissing)
+        }
+        horsies_core::refusal::RefusalCode::DatabaseInstallationNotRecorded => {
+            Some(ReasonCode::DatabaseInstallationNotRecorded)
+        }
+        horsies_core::refusal::RefusalCode::DatabaseInstallationTableMissing => {
+            Some(ReasonCode::DatabaseInstallationTableMissing)
+        }
+        horsies_core::refusal::RefusalCode::WorkerStoppedDuringCheck => {
+            Some(ReasonCode::WorkerStoppedDuringCheck)
+        }
+        horsies_core::refusal::RefusalCode::DatabaseServerVersionUnsupported => {
+            Some(ReasonCode::DatabaseServerVersionUnsupported)
         }
         horsies_core::refusal::RefusalCode::InputRefused => Some(ReasonCode::InputRefused),
         horsies_core::refusal::RefusalCode::PayloadRefused => Some(ReasonCode::PayloadRefused),
@@ -3285,5 +3711,6 @@ pub(crate) fn reason_code_of_core(value: horsies_core::refusal::RefusalCode) -> 
         horsies_core::refusal::RefusalCode::TransactionAlreadyAborted => {
             Some(ReasonCode::TransactionAlreadyAborted)
         }
+        horsies_core::refusal::RefusalCode::CommandIdReused => Some(ReasonCode::CommandIdReused),
     }
 }

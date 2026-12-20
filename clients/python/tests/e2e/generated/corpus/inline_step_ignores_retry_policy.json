@@ -72,9 +72,9 @@
     }
   ],
   "name": "inline_step_ignores_retry_policy",
-  "reason": "an inline step with a retry policy (gen_task_declared, 2 attempts on its declared error) ends with its first error: the retry policy is ignored (decisions line 589, inline and database steps); fixed by landing train 2",
+  "reason": "an inline step with a retry policy (gen_task_declared, 2 attempts on its declared error) ends with its first error: the retry policy is ignored (decisions line 589, inline and database steps); fixed by landing train 2 Fixed: the case passes on the merged tree and stays as a regression case.",
   "saved_on": "2026-12-19",
-  "status": "open",
+  "status": "fixed",
   "target": {
     "difference": "/code",
     "engine_code": null,

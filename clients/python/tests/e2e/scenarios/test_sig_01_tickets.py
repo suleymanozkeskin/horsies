@@ -161,12 +161,29 @@ async def test_sig_01_tickets_take_buffered_matched_deduplicated_and_offline_rep
 
         # signals_once: the accepted signals of each ticket in order; the duplicate wrote no event; the reply with the
         # key of the other ticket and the two extra replies end unconsumed.
-        await inv.check_signals_once(app, runs[T1], [buffered, buffered, buffered, delivered, delivered])
-        await inv.check_signals_once(app, runs[T2], [delivered, delivered, delivered, delivered, buffered, buffered])
+        consumed = inv.SignalResolution.CONSUMED
+        left = inv.SignalResolution.NOT_CONSUMED_AT_END
+        await inv.check_signals_once(
+            app, runs[T1],
+            [(buffered, consumed), (buffered, consumed), (buffered, left), (delivered, consumed), (delivered, consumed)],
+        )
+        await inv.check_signals_once(
+            app, runs[T2],
+            [
+                (delivered, consumed), (delivered, consumed), (delivered, consumed), (delivered, consumed),
+                (buffered, left), (buffered, left),
+            ],
+        )
         for ticket_id, left in ((T1, 1), (T2, 2)):
             events = await inv.history(app, runs[ticket_id])
-            assert len(inv.events_of(events, horsies.SignalConsumedEvent)) == REPLIES_PER_TICKET, ticket_id
-            assert len(inv.events_of(events, horsies.SignalNotConsumedAtEndEvent)) == left, ticket_id
+            consumed_events = inv.events_of(events, horsies.SignalConsumedEvent)
+            left_events = inv.events_of(events, horsies.SignalNotConsumedAtEndEvent)
+            assert len(consumed_events) == REPLIES_PER_TICKET, ticket_id
+            assert len(left_events) == left, ticket_id
+            accepted_names = {e.signal for e in inv.events_of(events, horsies.SignalAcceptedEvent)}
+            assert accepted_names == {'sig01_customer_reply'}, ticket_id
+            assert {e.signal for e in consumed_events} == accepted_names, ticket_id
+            assert {e.signal for e in left_events} == accepted_names, ticket_id
 
         # effects_once, bodies_bounded, history_matches_effects, no_overlap.
         inv.check_effects_once(scenario.url, EXPECTED_EFFECTS)
@@ -187,11 +204,14 @@ async def test_sig_01_tickets_take_buffered_matched_deduplicated_and_offline_rep
 
         # crash_traceable: both tickets waited with no seat at the kill, so no wake-up and no attempt was lost.
         for run in runs.values():
-            await inv.check_lost_wake_ups(app, run, killed_worker)
+            await inv.check_lost_wake_ups(app, run, killed_worker, require_loss=False)
             for event in inv.events_of(await inv.history(app, run), horsies.WakeUpEndedEvent):
                 assert event.ended_how is not horsies.WakeUpEndCode.WORKER_LOST, f'a ticket held a seat at the kill: {event}'
-        for run in task_runs.values():
-            for attempt in await inv.attempts(app, run):
+        for (body, key), run in task_runs.items():
+            attempts = await inv.attempts(app, run)
+            expected_starts = EXPECTED_BODY_STARTS[(body, key)]
+            assert len(attempts) == expected_starts, (body, key, attempts)
+            for attempt in attempts:
                 assert isinstance(attempt, horsies.AttemptEnded) and isinstance(attempt.end, horsies.AttemptCompleted), attempt
         await inv.check_origin(app, runs[T1], horsies.SentByCaller())
         await inv.check_origin(app, runs[T2], horsies.SentByCaller())

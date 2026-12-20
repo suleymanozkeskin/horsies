@@ -89,7 +89,10 @@ fn rule_text(rule: &Rule) -> String {
 /// The text of `check_rules.ts`. Pure.
 pub fn render_check_rules_module() -> String {
     let mut table = String::from("export const CHECK_RULES: readonly CheckRule[] = [\n");
-    for rule in &RULES {
+    for rule in RULES
+        .iter()
+        .filter(|rule| rule.clients.includes(Language::TypeScript))
+    {
         table.push_str(&rule_text(rule));
     }
     table.push_str("];");
@@ -109,8 +112,17 @@ mod tests {
     #[test]
     fn the_module_holds_each_rule_of_the_table() {
         let rendered = render_check_rules_module();
-        for rule in &RULES {
+        for rule in RULES
+            .iter()
+            .filter(|rule| rule.clients.includes(Language::TypeScript))
+        {
             assert!(rendered.contains(&format!("code: CheckProblemCode.{},", rule.code)));
+        }
+        for rule in RULES
+            .iter()
+            .filter(|rule| !rule.clients.includes(Language::TypeScript))
+        {
+            assert!(!rendered.contains(&format!("code: CheckProblemCode.{},", rule.code)));
         }
     }
 }

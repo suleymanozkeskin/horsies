@@ -111,6 +111,7 @@ pub enum AnyRefusal {
     TokenOfAnotherRun(TokenOfAnotherRun),
     WaitTargetRunsInsideWakeUp(WaitTargetRunsInsideWakeUp),
     CommandOnOwnRun(CommandOnOwnRun),
+    CommandIdReused(CommandIdReused),
     NewSegmentWithOpenSteps(NewSegmentWithOpenSteps),
     VersionMoveChangesRunLimit(VersionMoveChangesRunLimit),
     VersionMoveDropsBufferedSignal(VersionMoveDropsBufferedSignal),
@@ -192,6 +193,7 @@ struct_from_any!(
     TokenOfAnotherRun,
     WaitTargetRunsInsideWakeUp,
     CommandOnOwnRun,
+    CommandIdReused,
     NewSegmentWithOpenSteps,
     VersionMoveChangesRunLimit,
     VersionMoveDropsBufferedSignal,
@@ -493,6 +495,9 @@ fn any_command_refusal(kind: RefusalKind, subject: ReasonSubject, detail: String
         }
         RefusalKind::CommandOnOwnRun => {
             AnyRefusal::CommandOnOwnRun(CommandOnOwnRun { subject, detail })
+        }
+        RefusalKind::CommandIdReused => {
+            AnyRefusal::CommandIdReused(CommandIdReused { subject, detail })
         }
         RefusalKind::NewSegmentWithOpenSteps { open_steps } => {
             AnyRefusal::NewSegmentWithOpenSteps(NewSegmentWithOpenSteps {
@@ -804,6 +809,25 @@ mod tests {
             horsies_core::catalog::TransientCode::DatabaseUnreachable,
         ));
         assert_ne!(transient, CallerStatementCause::TransactionAlreadyAborted);
+    }
+
+    #[test]
+    fn command_id_reused_decodes_to_its_reason_and_the_schedule_create_set() {
+        let any = any_refusal(core_refusal(RefusalKind::CommandIdReused));
+        match any {
+            AnyRefusal::CommandIdReused(reason) => {
+                assert_eq!(reason.code(), ReasonCode::CommandIdReused);
+                assert_eq!(reason.code().text(), "COMMAND_ID_REUSED");
+                assert_eq!(reason.retry(), RetryCondition::AfterCallChange);
+            }
+            other => panic!("another variant: {other:?}"),
+        }
+        let reason: crate::code_sets::ScheduleCreateReason =
+            refusal_of(core_refusal(RefusalKind::CommandIdReused));
+        assert!(matches!(
+            reason,
+            crate::code_sets::ScheduleCreateReason::CommandIdReused(_)
+        ));
     }
 
     #[test]

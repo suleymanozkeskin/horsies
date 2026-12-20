@@ -6,8 +6,8 @@ use std::time::Duration;
 use horsies::{
     AllOf, AnyOf, Attempt, AttemptStop, DurableFunction, DurableFunctionSpec, EndHook, EndRequest,
     Execution, FirstOf2, Graph, GraphBuilder, GraphEnd, GraphSpec, HorsiesError, NoError,
-    NodeOutcomeValue, PublishedValue, QuorumOf, Retention, RunDeadline, RunEndHookInput, RunStop,
-    Signal, StepError, Task, TaskSpec, WorkflowContext, outcomes_of,
+    NodeOutcome, NodeOutcomeValue, PublishedValue, QuorumOf, Retention, RunDeadline,
+    RunEndHookInput, RunStop, Signal, StepError, Task, TaskSpec, WorkflowContext, outcomes_of,
 };
 use serde::{Deserialize, Serialize};
 
@@ -172,10 +172,13 @@ impl Task for DoubleNodeTask {
             .retention(Retention::days(7))
     }
     async fn run(_attempt: Attempt, input: DoubleNodeInput) -> Result<i64, AttemptStop<WfCode>> {
-        match input.upstream.into_inner() {
-            Ok(v) => Ok(v * 2),
-            Err(other) => Err(WfCode::UpstreamNotOk {
-                detail: format!("{other:?}"),
+        let outcome = input.upstream.into_inner();
+        match &outcome {
+            NodeOutcome::Completed(v) => Ok(v * 2),
+            NodeOutcome::Failed(_)
+            | NodeOutcome::NotCompleted(_)
+            | NodeOutcome::NodeNotEnded(_) => Err(WfCode::UpstreamNotOk {
+                detail: format!("{outcome:?}"),
             }
             .into()),
         }
@@ -195,20 +198,26 @@ impl Task for SumTwoTask {
             .retention(Retention::days(7))
     }
     async fn run(_attempt: Attempt, input: SumTwoInput) -> Result<i64, AttemptStop<WfCode>> {
-        let a = match input.a.into_inner() {
-            Ok(v) => v,
-            Err(other) => {
+        let a_outcome = input.a.into_inner();
+        let a = match &a_outcome {
+            NodeOutcome::Completed(v) => *v,
+            NodeOutcome::Failed(_)
+            | NodeOutcome::NotCompleted(_)
+            | NodeOutcome::NodeNotEnded(_) => {
                 return Err(WfCode::UpstreamNotOk {
-                    detail: format!("a={other:?}"),
+                    detail: format!("a={a_outcome:?}"),
                 }
                 .into());
             }
         };
-        let b = match input.b.into_inner() {
-            Ok(v) => v,
-            Err(other) => {
+        let b_outcome = input.b.into_inner();
+        let b = match &b_outcome {
+            NodeOutcome::Completed(v) => *v,
+            NodeOutcome::Failed(_)
+            | NodeOutcome::NotCompleted(_)
+            | NodeOutcome::NodeNotEnded(_) => {
                 return Err(WfCode::UpstreamNotOk {
-                    detail: format!("b={other:?}"),
+                    detail: format!("b={b_outcome:?}"),
                 }
                 .into());
             }
@@ -237,8 +246,10 @@ impl Task for FanInSummaryTask {
         let mut failed = 0usize;
         for outcome in input.outcomes {
             match outcome.into_inner() {
-                Ok(v) => succeeded.push(v),
-                Err(_) => failed += 1,
+                NodeOutcome::Completed(v) => succeeded.push(v),
+                NodeOutcome::Failed(_)
+                | NodeOutcome::NotCompleted(_)
+                | NodeOutcome::NodeNotEnded(_) => failed += 1,
             }
         }
         let sum = succeeded.iter().sum();
@@ -283,8 +294,10 @@ impl Task for ReceiveDictTask {
     }
     async fn run(_attempt: Attempt, input: ReceiveDictInput) -> Result<i64, AttemptStop<NoError>> {
         match input.upstream.into_inner() {
-            Ok(dict) => Ok(dict.entries.values().sum()),
-            Err(_) => Ok(-1),
+            NodeOutcome::Completed(dict) => Ok(dict.entries.values().sum()),
+            NodeOutcome::Failed(_)
+            | NodeOutcome::NotCompleted(_)
+            | NodeOutcome::NodeNotEnded(_) => Ok(-1),
         }
     }
 }

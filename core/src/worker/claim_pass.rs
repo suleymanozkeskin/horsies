@@ -965,6 +965,9 @@ pub struct PreparedBegunWakeUp {
     pub deadline: Option<DateTime<Utc>>,
     pub end_window_ends_at: Option<DateTime<Utc>>,
     pub had_older_running_defect: bool,
+    pub run_trace_id: Uuid,
+    pub run_span_id: i64,
+    pub wake_up_span_id: i64,
 }
 
 /// Complete outcome of one [`run_wake_up_claim_and_begin_pass`] call.
@@ -1188,6 +1191,9 @@ pub fn prepared_wake_up_of(
         claim_generation: claimed.claim_generation,
         retention_class_id: claimed.retention_class_id,
         route_id: claimed.route_id,
+        run_trace_id: begun.run_trace_id,
+        run_span_id: begun.run_span_id,
+        wake_up_span_id: begun.wake_up_span_id,
         queue_id: claimed.queue_id,
         execution_mode: claimed.execution_mode,
         workflow_version_id: begun.workflow_version_id,

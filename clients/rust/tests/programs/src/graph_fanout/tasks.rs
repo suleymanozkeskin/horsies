@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use horsies::{
-    Attempt, AttemptStop, Execution, NoError, PROCESS_LOSS_CODES, Retention, Retry, StepError, Task, TaskSpec,
+    Attempt, AttemptStop, Execution, NoError, NodeOutcome, PROCESS_LOSS_CODES, Retention, Retry, Task, TaskSpec,
 };
 
 use crate::graph_fanout::clients::FILE_PROCESSOR;
@@ -56,14 +56,17 @@ impl Task for Summarize {
         let mut unfinished_files = 0;
         let mut total_bytes = 0;
         for outcome in input.outcomes {
-            // A node outcome has the names of a step outcome; a skipped node is NotCompleted with NodeSkipped.
+            // A skipped node is NotCompleted with NodeSkipped; a node that had not ended is
+            // NodeNotEnded.
             match outcome.into_inner() {
-                Ok(file) => {
+                NodeOutcome::Completed(file) => {
                     good_files += 1;
                     total_bytes += file.byte_count;
                 }
-                Err(StepError::Failed(FileError::FileCorrupt { .. })) => corrupt_files += 1,
-                Err(StepError::NotCompleted(_)) => unfinished_files += 1,
+                NodeOutcome::Failed(FileError::FileCorrupt { .. }) => corrupt_files += 1,
+                NodeOutcome::NotCompleted(_) | NodeOutcome::NodeNotEnded(_) => {
+                    unfinished_files += 1
+                }
             }
         }
         Ok(BatchSummary { good_files, corrupt_files, unfinished_files, total_bytes })

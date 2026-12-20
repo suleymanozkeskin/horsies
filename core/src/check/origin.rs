@@ -31,7 +31,7 @@ impl CheckProblemCode {
     /// The origin of this code. Pure.
     #[expect(
         clippy::too_many_lines,
-        reason = "one arm for each of the 147 codes of the closed catalog"
+        reason = "one arm for each of the 149 codes of the closed catalog"
     )]
     pub const fn origin(self) -> CheckOrigin {
         match self {
@@ -164,7 +164,8 @@ impl CheckProblemCode {
             CheckProblemCode::RetryWaitCountMismatch => CheckOrigin::CoreStatic,
             CheckProblemCode::DurationNotWholeDays => CheckOrigin::CoreStatic,
             CheckProblemCode::ScheduleOptionNotForTarget => CheckOrigin::Client,
-            CheckProblemCode::CommandNotUtf8 => CheckOrigin::CoreStatic,
+            CheckProblemCode::TextNotUtf8 => CheckOrigin::Client,
+            CheckProblemCode::AppDatabaseNameRepeated => CheckOrigin::CoreStatic,
             CheckProblemCode::WorkerHasNoSeatForTaskMode => CheckOrigin::CoreStatic,
             CheckProblemCode::TimeZoneUnknown => CheckOrigin::CoreStatic,
             CheckProblemCode::CronExpressionMalformed => CheckOrigin::CoreStatic,
@@ -182,6 +183,7 @@ impl CheckProblemCode {
             CheckProblemCode::ScheduleTargetNotQueuedTask => CheckOrigin::CoreStatic,
             CheckProblemCode::WorkflowNameRepeated => CheckOrigin::CoreStatic,
             CheckProblemCode::WorkflowFormMismatch => CheckOrigin::CoreStatic,
+            CheckProblemCode::RecordUnionMembersOverlap => CheckOrigin::Client,
         }
     }
 }

@@ -1,6 +1,6 @@
 // The user program of the scenario workers: `horsies worker` imports this module and serves the app of the locator in
-// HORSIES_SCENARIO_APP (`<program>:<mode>`). The TypeScript scenario port supports the seat modes `isolated` and
-// `shared_async`; it has no `shared_thread` mode yet.
+// HORSIES_SCENARIO_APP (`<program>:<mode>`). The TypeScript scenario port supports the seat modes `isolated`,
+// `shared_async` and `shared_thread`; a workflow with SHARED_THREAD wake-ups is refused by the client check.
 
 import { Horsies, type Definitions, type Scheduler, type Telemetry, type Worker } from "../../../horsies/src/index.ts";
 
@@ -102,8 +102,14 @@ function versionsEnvironment(name: string): number[] {
 function parseLocator(locator: string): { readonly name: string; readonly mode: Mode } {
   const [name, modeLabel] = locator.split(":");
 
-  if (name === undefined || name.length === 0 || (modeLabel !== "isolated" && modeLabel !== "shared_async")) {
-    throw new Error(`HORSIES_SCENARIO_APP must be <program>:isolated or <program>:shared_async, got ${JSON.stringify(locator)}`);
+  if (
+    name === undefined
+    || name.length === 0
+    || (modeLabel !== "isolated" && modeLabel !== "shared_async" && modeLabel !== "shared_thread")
+  ) {
+    throw new Error(
+      `HORSIES_SCENARIO_APP must be <program>:isolated, <program>:shared_async or <program>:shared_thread, got ${JSON.stringify(locator)}`,
+    );
   }
 
   return { name, mode: modeLabel };

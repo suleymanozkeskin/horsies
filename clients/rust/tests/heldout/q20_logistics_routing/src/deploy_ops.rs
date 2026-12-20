@@ -15,7 +15,7 @@ fn to_ops_error(reason: &impl Reason) -> LogisticsOpsError {
     LogisticsOpsError {
         code: reason.code().to_string(),
         retry_guidance: reason.retry().to_string(),
-        detail: reason.detail().to_string(),
+        detail: reason.detail().map(str::to_owned),
     }
 }
 
@@ -29,8 +29,8 @@ pub async fn run_pre_deploy_checks(
     let mut other_live_problems = Vec::new();
 
     match app.ops().check_live().await.map_err(|reason| to_ops_error(&reason))? {
-        LiveCheckAnswer::LiveCheckPassed => {}
-        LiveCheckAnswer::LiveCheckFoundProblems { problems } => {
+        LiveCheckAnswer::LiveCheckPassed { .. } => {}
+        LiveCheckAnswer::LiveCheckFoundProblems { problems, .. } => {
             for problem in problems {
                 let text = format!("{:?} on {}: {}", problem.code, problem.subject, problem.detail);
                 if problem.code == CheckProblemCode::VersionWithOpenRunsRemoved {
@@ -89,7 +89,7 @@ fn unblock_not_applied(reason: &UnblockReason) -> PerRunUnblockStatus {
         UnblockReason::NotQuarantined(_) | UnblockReason::QuarantineNotCurrent(_) => {
             PerRunUnblockStatus::SkippedNotCurrentQuarantine
         }
-        other => PerRunUnblockStatus::Refused { code: other.code().to_string(), detail: other.detail().to_string() },
+        other => PerRunUnblockStatus::Refused { code: other.code().to_string(), detail: other.detail().map(str::to_owned) },
     }
 }
 
@@ -151,7 +151,7 @@ pub async fn bulk_unblock_before_cutoff(
                 CommandOutcome::NotApplied(reason) => unblock_not_applied(&reason),
                 CommandOutcome::MaybeApplied(maybe) => PerRunUnblockStatus::Refused {
                     code: maybe.reason.code().to_string(),
-                    detail: maybe.reason.detail().to_string(),
+                    detail: maybe.reason.detail().map(str::to_owned),
                 },
             };
 

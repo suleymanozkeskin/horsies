@@ -265,9 +265,9 @@ async fn a_client_scope_has_its_listener_its_pools_and_its_token() {
         ConnectedScope::Client(connection) => {
             let _closed = connection.core().close().await;
         }
-        ConnectedScope::WakeUpChild { .. } | ConnectedScope::WorkerParent { .. } => {
-            panic!("a client scope")
-        }
+        ConnectedScope::WakeUpChild { .. }
+        | ConnectedScope::WorkerParent { .. }
+        | ConnectedScope::Detached => panic!("a client scope"),
     }
 }
 
@@ -428,6 +428,44 @@ async fn a_typed_caller_send_with_a_priority_outside_its_bound_is_refused_before
         "{:?}",
         refused.kind
     );
+    assert_eq!(client.close().await, CloseOutcome::NeverConnected);
+}
+
+/// The target of a typed request's boundary refusal is the target of the
+/// request, on the app path and in the caller's transaction.
+#[tokio::test]
+async fn a_typed_build_refusal_names_its_subject_target() {
+    use crate::operations::caller::task_send::SendTaskInCaller;
+    use crate::operations::sends::task_send::SendTask;
+    use crate::operations::wire::families::caller::database::CallerDatabaseWire;
+    use crate::operations::wire::families::caller::InCaller;
+    use crate::refusal::SubjectTarget;
+    let client = unconnected_client();
+    let expected = SubjectTarget::named(
+        NameKind::Task,
+        &crate::refusal::RegisteredName::new("t.echo".to_owned()).expect("a short name"),
+    );
+    let app_refused = client
+        .build::<SendTask>(echo_send(500), CallForm::Async)
+        .await
+        .expect_err("the priority is outside 1..=100");
+    assert!(matches!(app_refused.kind, RefusalKind::InvalidCall { .. }));
+    assert_eq!(app_refused.subject.target, expected);
+    let caller_refused = client
+        .build_caller::<SendTaskInCaller>(
+            InCaller {
+                database: CallerDatabaseWire::Horsies,
+                call: echo_send(500),
+            },
+            CallForm::Async,
+        )
+        .await
+        .expect_err("the priority is outside 1..=100");
+    assert!(matches!(
+        caller_refused.kind,
+        RefusalKind::InvalidCall { .. }
+    ));
+    assert_eq!(caller_refused.subject.target, expected);
     assert_eq!(client.close().await, CloseOutcome::NeverConnected);
 }
 

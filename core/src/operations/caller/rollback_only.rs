@@ -66,6 +66,22 @@ pub(crate) enum RollbackOnly {
     ConnectionGone,
 }
 
+#[cfg(test)]
+/// The caller statement of the failed call's rollback-only end, for the
+/// declared-column check of the test adapter.
+pub(crate) fn caller_statements_for_column_check() -> Vec<CallerStatement> {
+    vec![
+        crate::core::history::rerun::caller::with_ignored_parameters(
+            &ABORT_STATEMENT,
+            ABORT_COLUMNS,
+            crate::core::history::rerun::RowShape::One,
+        )
+        .unwrap_or_else(|refused| {
+            panic!("statement `{}` builds: {refused}", ABORT_STATEMENT.name())
+        }),
+    ]
+}
+
 /// Why the abort of the caller's transaction is not confirmed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum NotConfirmed {

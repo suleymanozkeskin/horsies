@@ -76,8 +76,6 @@ const BOUNDS: readonly Bound[] = [
 const KEPT_OUTSIDE_THE_STUB = new Set<string>([
   "scheduler.checkInterval seconds=0",
   "scheduler.checkInterval seconds=61",
-  "relay POLL every milliseconds=99",
-  "relay POLL every milliseconds=0",
 ]);
 
 for (const bound of BOUNDS) {

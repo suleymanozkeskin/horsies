@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use horsies::{
     AllOf, Attempt, AttemptStop, DurableFunction, DurableFunctionSpec, Execution, Graph,
-    GraphBuilder, GraphEnd, GraphNodeEndReason, GraphSpec, NoError, NodeOutcomeValue, Retention,
-    RunDeadline, RunStop, Task, TaskSpec, WorkflowContext,
+    GraphBuilder, GraphEnd, GraphNodeEndReason, GraphSpec, NoError, NodeOutcome, NodeOutcomeValue,
+    Retention, RunDeadline, RunStop, Task, TaskSpec, WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
 
@@ -31,10 +31,13 @@ impl Task for ChildDoubleTask {
             .retention(Retention::days(7))
     }
     async fn run(_attempt: Attempt, input: ChildDoubleInput) -> Result<i64, AttemptStop<WfCode>> {
-        match input.upstream.into_inner() {
-            Ok(v) => Ok(v * 2),
-            Err(other) => Err(WfCode::UpstreamNotOk {
-                detail: format!("{other:?}"),
+        let outcome = input.upstream.into_inner();
+        match &outcome {
+            NodeOutcome::Completed(v) => Ok(v * 2),
+            NodeOutcome::Failed(_)
+            | NodeOutcome::NotCompleted(_)
+            | NodeOutcome::NodeNotEnded(_) => Err(WfCode::UpstreamNotOk {
+                detail: format!("{outcome:?}"),
             }
             .into()),
         }

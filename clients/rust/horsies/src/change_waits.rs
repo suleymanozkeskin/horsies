@@ -608,6 +608,30 @@ fn failed_read(
     let Some(failure) = failure else {
         crate::link::defect(call.to_owned(), "a failed end holds no failure".to_owned())
     };
+    let message = match failure.message {
+        horsies_core::host::FailureMessage::Given(text) => Some(text),
+        horsies_core::host::FailureMessage::NotGiven => None,
+    };
+    if failure.code == "FAILED_OUTCOME_RETURNED" {
+        return match stored {
+            Some(stored) => match plain_of(codec, &stored, root, CoreCodecRole::ErrorData) {
+                Ok(plain) => match crate::error_codec::returned_outcome_from_bytes(&plain) {
+                    Ok(cause) => EndRead::Other(EndWire::FailedOutcomeReturned {
+                        cause,
+                        detail: message.unwrap_or_default(),
+                        ended_at,
+                    }),
+                    Err(cause) => EndRead::Unreadable(format!(
+                        "the returned failed outcome has no valid cause envelope: {cause}"
+                    )),
+                },
+                Err(()) => EndRead::Erased,
+            },
+            None => EndRead::Unreadable(
+                "a FAILED_OUTCOME_RETURNED end holds no cause envelope".to_owned(),
+            ),
+        };
+    }
     match stored {
         Some(stored) => match plain_of(codec, &stored, root, CoreCodecRole::ErrorData) {
             Ok(plain) => EndRead::Declared {
@@ -619,10 +643,7 @@ fn failed_read(
         None => match crate::error_codec::failure_cause_from_str(&failure.code) {
             Some(cause) => EndRead::Other(EndWire::SystemFailure {
                 cause,
-                detail: match failure.message {
-                    horsies_core::host::FailureMessage::Given(text) => text,
-                    horsies_core::host::FailureMessage::NotGiven => String::new(),
-                },
+                detail: message,
                 ended_at,
             }),
             None => crate::link::defect(
@@ -692,6 +713,13 @@ pub(crate) fn decode_end<
     ) {
         EndResult::Outcome(outcome) => Ok(outcome),
         EndResult::Erased => Err(from_any(value_erased(subject))),
+        // The core writes a returned failed outcome only with a strict JSON cause envelope (it
+        // refuses any other at the write), and the reasons of `change_of.end` name no deployment
+        // code: an end that does not read is a defect of the stored record.
+        EndResult::Unreadable(detail) => crate::link::defect(
+            "ChangeOf::end".to_owned(),
+            format!("the stored end of {subject:?} does not read: {detail}"),
+        ),
     }
 }
 
@@ -1067,6 +1095,38 @@ mod tests {
             .downcast_ref::<crate::HorsiesDefect>()
             .expect("the payload is a HorsiesDefect")
             .clone()
+    }
+
+    #[test]
+    fn a_returned_failed_outcome_with_no_cause_data_is_a_defect_of_the_stored_end() {
+        let kind = WaitMemberKind::ChangeEnd { run: task(6) };
+        let failed = ChangeAnswer::Observed(ObservedFact::TaskEnded {
+            outcome: TaskEndOutcome::Failed,
+            ended_at: instant(),
+            cancel_cause: None,
+            deadline_cause: None,
+            failure: Some(TaskEndFailure {
+                failure: EndFailure {
+                    code: "FAILED_OUTCOME_RETURNED".to_owned(),
+                    message: FailureMessage::Given("outer".to_owned()),
+                },
+                stored_error_data: None,
+            }),
+            stored_result: None,
+        });
+        let defect = defect_of(move || {
+            let _ = decode_end::<String, crate::NoError, TaskRunEndReason, ChangeOfTaskEndReason>(
+                &kind,
+                failed,
+                &ErasedCodec,
+            );
+        });
+        assert_eq!(defect.subject, "ChangeOf::end");
+        assert!(
+            defect.cause.contains("holds no cause envelope"),
+            "{}",
+            defect.cause
+        );
     }
 
     #[test]

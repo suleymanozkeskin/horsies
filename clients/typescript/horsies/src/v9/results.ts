@@ -600,6 +600,14 @@ export function refusalFromRecord(record: RefusalRecord): WireRefusal {
         subject,
         detail,
       };
+    case "COMMAND_ID_REUSED":
+      return {
+        kind: "COMMAND_ID_REUSED",
+        code: "COMMAND_ID_REUSED",
+        retry: "AFTER_CALL_CHANGE",
+        subject,
+        detail,
+      };
     case "NEW_SEGMENT_WITH_OPEN_STEPS":
       return {
         kind: "NEW_SEGMENT_WITH_OPEN_STEPS",

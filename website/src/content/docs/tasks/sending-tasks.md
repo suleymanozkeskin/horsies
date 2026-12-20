@@ -227,7 +227,7 @@ The app's `give_up_after` setting (5 seconds by default) is the bound: a call re
 
 ## Keys
 
-`Once(key, keep=)` names one request. A key has 1 to 255 bytes. While the run is open, and for `keep` after it ends, the same request gives the existing run: `Sent(run, already_sent=True)`. A different input under the key gives `KeyConflict(run)`, and the run of the first request is untouched. `keep=timedelta(0)` frees the key when the run ends. `Once.forever(key)` never frees it.
+`Once(key, keep=)` names one request. A key has 1 to 255 bytes. While the run is open, and for `keep` after it ends, the same request gives the existing run: `Sent(run, already_sent=True)`. A different input under the key gives `KeyConflict(run)`, and the run of the first request is untouched. A call is identified by its pre-assigned run id: two calls with the same run id are the same call by definition, and the repaired same call answers `Sent(run, already_sent=False)`. `keep=timedelta(0)` frees the key when the run ends. `Once.forever(key)` never frees it.
 
 A key is the safe way to send from code that may run twice: a retried HTTP request, a redelivered message, a restarted job.
 

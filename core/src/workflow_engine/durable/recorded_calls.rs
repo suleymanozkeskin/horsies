@@ -32,7 +32,10 @@ use crate::broker::core_rows::{
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::{WorkflowAbsenceReason, WorkflowRunLocation};
 use crate::core::history::identity::uuid7::{mint_engine_v8_id, uuid7_birth_at};
-use crate::core::value_codec::{encode_stored_bytes, CodecContext, CodecRole, CodecRoot};
+use crate::core::value_codec::{
+    decode_stored_bytes, encode_stored_bytes, CodecContext, CodecRole, CodecRoot,
+    CODEC_HEADER_PLAIN,
+};
 use crate::db::{IsolationLevel, ParameterType, Transaction, TypedStatement, WorkDeadline};
 use crate::worker::executor::protocol::WakeUpPhase;
 use crate::workflow_engine::args_merge::{decode_step_error_envelope, encode_step_error_envelope};
@@ -189,6 +192,17 @@ fn encode_record<T: Serialize>(value: &T) -> Result<Vec<u8>, DurableBodyError> {
     })
 }
 
+/// The stored detail of a recorded refusal: the plain value codec header and
+/// the refusal record's JSON text. It is the error data of the failed step's
+/// outcome row, so the step read decodes it as a stored value like any other
+/// error data. Pure.
+fn stored_recorded_refusal_detail(detail: &[u8]) -> Vec<u8> {
+    let mut stored = Vec::with_capacity(1 + detail.len());
+    stored.push(CODEC_HEADER_PLAIN);
+    stored.extend_from_slice(detail);
+    stored
+}
+
 fn decode_record<T: for<'de> Deserialize<'de>>(
     step_seq: i32,
     bytes: &[u8],
@@ -234,7 +248,25 @@ impl DurableContext {
                         &format!("recorded refusal of step {}: {err}", row.step_seq),
                     ))
                 })?;
-                Ok(decoded.data_stored.unwrap_or_default())
+                let stored = decoded.data_stored.ok_or_else(|| {
+                    DurableBodyError::Quarantine(QuarantineDetail::record_unreadable(
+                        UnreadableRecord::RecordedCall,
+                        &format!(
+                            "recorded refusal of step {} holds no stored detail",
+                            row.step_seq
+                        ),
+                    ))
+                })?;
+                let ctx = CodecContext::new(
+                    CodecRole::ErrorData,
+                    CodecRoot::workflow_run(self.root_workflow_run_id),
+                );
+                decode_stored_bytes(None, &stored, &ctx).map_err(|err| {
+                    DurableBodyError::Quarantine(QuarantineDetail::record_unreadable(
+                        UnreadableRecord::RecordedCall,
+                        &format!("recorded refusal of step {}: {err}", row.step_seq),
+                    ))
+                })
             }
             DurableStepState::Succeeded
             | DurableStepState::Pending
@@ -261,7 +293,9 @@ impl DurableContext {
             RecordedOutcome::Refused { code, detail } => {
                 let id =
                     lookup_engine_error_code_id_in(tx, self.log, code.as_str(), deadline).await?;
-                let envelope = encode_step_error_envelope(code.as_str(), None, Some(detail));
+                let stored_detail = stored_recorded_refusal_detail(detail);
+                let envelope =
+                    encode_step_error_envelope(code.as_str(), None, Some(&stored_detail));
                 (DurableStepState::Failed, 2_i16, Some(id), envelope)
             }
         };
@@ -303,9 +337,10 @@ impl DurableContext {
     ) -> Result<(), DurableBodyError> {
         let step_sql = format!(
             "INSERT INTO horsies.{} ( \
-                 workflow_run_id, step_seq, retention_class_id, kind, state, segment, input_digest, \
-                 target_workflow_run_id, started_at, ended_at, ended_rank, static_input, task_run_id \
-             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9, $10, $11, $12)",
+                 workflow_run_id, step_seq, retention_class_id, span_id, kind, state, segment, input_digest, \
+                 target_workflow_run_id, started_at, ended_at, ended_rank, static_input, task_run_id, \
+                 wake_up_span_id \
+             ) VALUES ($1, $2, $3, horsies.horsies_step_span_id($1, $2), $4, $5, $6, $7, $8, $9, $9, $10, $11, $12, horsies.horsies_active_wake_up_span_id($1, $3))",
             self.leaves.steps_leaf
         );
         query_unnamed_in(
@@ -328,9 +363,9 @@ impl DurableContext {
                 ParameterType::Uuid,
             ],
             &[
-                &self.begun.workflow_run_id,
+                &self.wake_up.workflow_run_id(),
                 &write.step_seq,
-                &self.begun.retention_class_id,
+                &self.wake_up.retention_class_id(),
                 &write.kind.to_db_code(),
                 &state.to_db_code(),
                 &self.cursor.segment(),
@@ -379,12 +414,12 @@ impl DurableContext {
                 ParameterType::Bytea,
             ],
             &[
-                &self.begun.workflow_run_id,
+                &self.wake_up.workflow_run_id(),
                 &write.now,
                 &write.step_seq,
                 &error_code_id,
                 &outcome_kind,
-                &self.begun.retention_class_id,
+                &self.wake_up.retention_class_id(),
                 &envelope,
             ],
             deadline,
@@ -424,8 +459,8 @@ impl DurableContext {
                 ParameterType::Int4,
             ],
             &[
-                &self.begun.workflow_run_id,
-                &self.begun.retention_class_id,
+                &self.wake_up.workflow_run_id(),
+                &self.wake_up.retention_class_id(),
                 &(rank + 1),
                 &failed_steps,
             ],
@@ -519,7 +554,7 @@ impl DurableContext {
             ReplayDecision::NewStep { step_seq } => step_seq,
         };
         let sender = SignalSender::DurableRun {
-            workflow_run_id: self.begun.workflow_run_id,
+            workflow_run_id: self.wake_up.workflow_run_id(),
             step_seq,
         };
         let prepared = prepare_signal(request, sender)
@@ -532,7 +567,7 @@ impl DurableContext {
             .await
             .map_err(BrokerError::from)?;
         let _run = self
-            .fence_with_run_locks(
+            .fence_resolving_with_run_locks(
                 &mut tx,
                 &[(target.workflow_run_id, RunLockMode::Exclusive)],
                 deadline,
@@ -704,7 +739,9 @@ impl DurableContext {
             .iter()
             .map(|run| (run.workflow_run_id, RunLockMode::Shared))
             .collect();
-        let _run = self.fence_with_run_locks(&mut tx, &locks, deadline).await?;
+        let _run = self
+            .fence_resolving_with_run_locks(&mut tx, &locks, deadline)
+            .await?;
         let (db_now, _) =
             crate::workflow_engine::engine_clock::read_clock_and_stored_value_limit_in(
                 &mut tx, self.log, deadline,
@@ -783,9 +820,9 @@ impl DurableContext {
                 ParameterType::Int2,
             ],
             &[
-                &self.begun.workflow_run_id,
+                &self.wake_up.workflow_run_id(),
                 &signal_seq,
-                &self.begun.retention_class_id,
+                &self.wake_up.retention_class_id(),
             ],
             deadline,
         )
@@ -845,12 +882,12 @@ impl DurableContext {
                 ParameterType::Int2,
             ],
             &[
-                &self.begun.workflow_run_id,
+                &self.wake_up.workflow_run_id(),
                 &received.dedup_digest,
                 &received.signal_seq,
                 &now,
                 &step_seq,
-                &self.begun.retention_class_id,
+                &self.wake_up.retention_class_id(),
             ],
             deadline,
         )
@@ -920,10 +957,11 @@ impl DurableContext {
         if ended {
             return Ok(());
         }
+        let workflow_run_id = self.wake_up.workflow_run_id();
         let item = REPLY_ITEM
             .bind()
             .value(&requester.workflow_run_id)
-            .value(&self.begun.workflow_run_id)
+            .value(&workflow_run_id)
             .value(&signal_seq)
             .finish();
         let _inserted = query_in(tx, self.log, &item, deadline)
@@ -985,7 +1023,7 @@ impl DurableContext {
             command_id: self.recorded_command_id(step_seq),
             operator_reason: reason.to_owned(),
             issuer: EndRequestIssuer::DurableRun {
-                workflow_run_id: self.begun.workflow_run_id,
+                workflow_run_id: self.wake_up.workflow_run_id(),
                 step_seq,
             },
         };
@@ -1032,12 +1070,12 @@ impl DurableContext {
 
     fn recorded_command_id(&self, step_seq: i32) -> Uuid {
         let birth_ms =
-            uuid7_birth_at(self.begun.workflow_run_id).map_or(0, |at| at.timestamp_millis());
+            uuid7_birth_at(self.wake_up.workflow_run_id()).map_or(0, |at| at.timestamp_millis());
         mint_engine_v8_id(
             birth_ms,
             DOMAIN_RECORDED_COMMAND_ID,
             &[
-                self.begun.workflow_run_id.as_bytes(),
+                self.wake_up.workflow_run_id().as_bytes(),
                 &step_seq.to_be_bytes(),
             ],
         )
@@ -1058,7 +1096,8 @@ impl DurableContext {
         order.dedup();
         for location in order {
             if location == own {
-                self.fence_with_run_locks(tx, &[], deadline).await?;
+                self.fence_resolving_with_run_locks(tx, &[], deadline)
+                    .await?;
             } else if let Some(leaves) =
                 workflow_run_leaves_in(tx, self.log, location, deadline).await?
             {
@@ -1118,5 +1157,55 @@ fn recorded_end_request(
         ) => Err(DurableBodyError::Broker(BrokerError::HistoryReadContract(
             format!("recorded end request: {other}"),
         ))),
+    }
+}
+
+#[cfg(test)]
+mod stored_refusal_tests {
+    use super::*;
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    /// The golden stored-form vector of a recorded refusal: the refusal
+    /// record's JSON text, framed with the plain value codec header in the
+    /// error data of the failed step's error envelope.
+    #[test]
+    fn a_recorded_refusal_stores_its_detail_with_the_plain_codec_header() {
+        let recorded = RecordedSend::Refused(RecordedRunRefusal::InputRefused {
+            cause: "deadline must be strictly after due time".to_owned(),
+        });
+        let detail = encode_record(&recorded).expect("the refusal record encodes");
+        assert_eq!(
+            detail,
+            br#"{"Refused":{"InputRefused":{"cause":"deadline must be strictly after due time"}}}"#
+        );
+        let stored = stored_recorded_refusal_detail(&detail);
+        assert_eq!(
+            hex(&stored),
+            "007b2252656675736564223a7b22496e70757452656675736564223a7b226361757365223a\
+             22646561646c696e65206d757374206265207374726963746c792061667465722064756520\
+             74696d65227d7d7d"
+        );
+        let envelope = encode_step_error_envelope(
+            RecordedRefusalCode::InputRefused.as_str(),
+            None,
+            Some(&stored),
+        );
+        assert_eq!(
+            hex(&envelope),
+            "485354450100000012535445505f494e5055545f52454655534544000100000052007b2252\
+             656675736564223a7b22496e70757452656675736564223a7b226361757365223a226465\
+             61646c696e65206d757374206265207374726963746c7920616674657220647565207469\
+             6d65227d7d7d"
+        );
+        let decoded = decode_step_error_envelope(&envelope).expect("the envelope decodes");
+        assert_eq!(decoded.data_stored.as_deref(), Some(stored.as_slice()));
+        let ctx = CodecContext::new(CodecRole::ErrorData, CodecRoot::workflow_run(Uuid::nil()));
+        assert_eq!(
+            decode_stored_bytes(None, &stored, &ctx).expect("the stored detail decodes"),
+            detail
+        );
     }
 }

@@ -17,6 +17,10 @@
 //! - Zero returned rows prove a reaper already declared this worker dead
 //!   (`BeatOutcome::DeclaredDead`); the worker immediately closes its claim
 //!   gate, kills held child processes, and stops itself.
+//! - A beat commits only when every database path of the worker answers: the
+//!   main URL of the beat and, when the session URL differs, a session check
+//!   on the session URL. A failed path closes the claim gate until a later
+//!   beat answers on both paths.
 //! - The local monotonic clock (`Instant`) tracks the send time of the last
 //!   committed beat. If `self_stop_after` elapses without a committed beat, the
 //!   watchdog closes the claim gate, kills held children, and exits before any
@@ -58,8 +62,8 @@ use crate::worker::held_ends::EndSubject;
 pub const SELF_STOPPED_BY_LIVENESS_EXIT_CODE: i32 = 5;
 
 /// Public worker exit code of a worker that stopped because the schema of
-/// its database serves only newer builds (the deployment problem code).
-pub const SCHEMA_STOPPED_EXIT_CODE: i32 = 3;
+/// its database serves only newer builds (`SELF_STOPPED_BY_SCHEMA`).
+pub const SCHEMA_STOPPED_EXIT_CODE: i32 = 7;
 
 /// Default polling interval of the monotonic liveness watchdog thread (100 ms).
 pub const DEFAULT_WATCH_INTERVAL: Duration = Duration::from_millis(100);
@@ -455,7 +459,12 @@ struct LivenessInner {
     origin: Instant,
     last_committed_beat_ns: AtomicU64,
     beat_count: AtomicI64,
+    /// Closed for good: drain, death declaration, schema stop, end-path stop
+    /// or the watchdog. Nothing opens it again.
     claim_allowed: AtomicBool,
+    /// The last beat did not answer on every database path of the worker
+    /// (main and session). The gate is closed until a beat answers on both.
+    liveness_lost: AtomicBool,
     declared_dead: AtomicBool,
     drain_requested_at: OnceLock<DateTime<Utc>>,
     drain_token: CancellationToken,
@@ -476,6 +485,7 @@ impl LivenessInner {
             last_committed_beat_ns: AtomicU64::new(0),
             beat_count: AtomicI64::new(0),
             claim_allowed: AtomicBool::new(true),
+            liveness_lost: AtomicBool::new(false),
             declared_dead: AtomicBool::new(false),
             drain_requested_at: OnceLock::new(),
             drain_token,
@@ -487,7 +497,11 @@ impl LivenessInner {
     }
 
     fn is_claim_allowed(&self) -> bool {
-        self.claim_allowed.load(Ordering::Acquire)
+        self.claim_allowed.load(Ordering::Acquire) && !self.liveness_lost.load(Ordering::Acquire)
+    }
+
+    fn note_lost_beat(&self) {
+        self.liveness_lost.store(true, Ordering::Release);
     }
 
     fn close_claim_gate(&self) {
@@ -521,6 +535,7 @@ impl LivenessInner {
             .min(u128::from(u64::MAX)) as u64;
         self.last_committed_beat_ns
             .fetch_max(offset_ns, Ordering::AcqRel);
+        self.liveness_lost.store(false, Ordering::Release);
     }
 
     fn next_beat_count(&self) -> i64 {
@@ -596,6 +611,13 @@ impl LivenessState {
     /// Notes one beat that failed to commit.
     pub fn note_failed_beat(&self) {
         let _before = self.0.failed_beats.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Closes the claim gate because a beat did not answer on every database
+    /// path of the worker. A later beat that answers on every path opens it
+    /// again, unless the gate is closed for good.
+    pub(crate) fn note_lost_beat(&self) {
+        self.0.note_lost_beat();
     }
 
     /// The beats that failed to commit since the worker started.

@@ -14,7 +14,7 @@ if TYPE_CHECKING:
     from enum import Enum, StrEnum
     from typing import Literal, final
     from ._codes import ApplyRefusedDeploy, ApplyRefusedInvalid
-    from ._runs import FeedPosition, QuarantineId, RunEndKind, TaskRunId, TaskRunStateCode, WorkflowRunId, WorkflowRunStateCode
+    from ._runs import EncodedValue, FeedPosition, QuarantineId, RunEndKind, TaskRunId, TaskRunStateCode, WorkflowRunId, WorkflowRunStateCode
 
 class HorsiesDefect(Exception):
     """A defect of the code or an unrecoverable failure: it raises at once and is never a reason. Examples: a second
@@ -69,7 +69,20 @@ class TransientCode(StrEnum):
     KEY_MOVED_DURING_CALL = 'KEY_MOVED_DURING_CALL'
     APP_DATABASE_UNREACHABLE = 'APP_DATABASE_UNREACHABLE'
     DATABASE_SERVER_INTERNAL_ERROR = 'DATABASE_SERVER_INTERNAL_ERROR'
-
+    DATABASE_CONNECTION_EXCEPTION = 'DATABASE_CONNECTION_EXCEPTION'
+    DATABASE_CONNECTION_REJECTED = 'DATABASE_CONNECTION_REJECTED'
+    DATABASE_CONNECTION_CLOSED = 'DATABASE_CONNECTION_CLOSED'
+    DATABASE_CONNECTION_DISCARDED = 'DATABASE_CONNECTION_DISCARDED'
+    DATABASE_PROTOCOL_VIOLATION = 'DATABASE_PROTOCOL_VIOLATION'
+    DATABASE_IDLE_IN_TRANSACTION_SESSION_TIMEOUT = 'DATABASE_IDLE_IN_TRANSACTION_SESSION_TIMEOUT'
+    DATABASE_TRANSACTION_RESOLUTION_UNKNOWN = 'DATABASE_TRANSACTION_RESOLUTION_UNKNOWN'
+    DATABASE_DEADLOCK_DETECTED = 'DATABASE_DEADLOCK_DETECTED'
+    DATABASE_TRANSACTION_INTEGRITY_VIOLATION = 'DATABASE_TRANSACTION_INTEGRITY_VIOLATION'
+    DATABASE_SERVER_ADMIN_SHUTDOWN = 'DATABASE_SERVER_ADMIN_SHUTDOWN'
+    DATABASE_SERVER_CRASH_SHUTDOWN = 'DATABASE_SERVER_CRASH_SHUTDOWN'
+    DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE = 'DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE'
+    DATABASE_OBJECT_IN_USE = 'DATABASE_OBJECT_IN_USE'
+    DATABASE_STORAGE_FAILED = 'DATABASE_STORAGE_FAILED'
 class DeployCode(StrEnum):
     """The codes of `DeployError`: the call is valid, and the deployment is not ready."""
     DATABASE_SERVER_DISK_FULL = 'DATABASE_SERVER_DISK_FULL'
@@ -131,6 +144,15 @@ class DeployCode(StrEnum):
     DATABASE_DATA_CORRUPTED = 'DATABASE_DATA_CORRUPTED'
     APP_DATABASE_IS_HORSIES_DATABASE = 'APP_DATABASE_IS_HORSIES_DATABASE'
     APP_DATABASE_OUTBOX_SCHEMA_OLD = 'APP_DATABASE_OUTBOX_SCHEMA_OLD'
+    DATABASE_AUTHORIZATION_SPECIFICATION_INVALID = 'DATABASE_AUTHORIZATION_SPECIFICATION_INVALID'
+    DATABASE_TABLE_MISSING = 'DATABASE_TABLE_MISSING'
+    DATABASE_COLUMN_MISSING = 'DATABASE_COLUMN_MISSING'
+    DATABASE_FUNCTION_MISSING = 'DATABASE_FUNCTION_MISSING'
+    DATABASE_SCHEMA_MISSING = 'DATABASE_SCHEMA_MISSING'
+    DATABASE_INSTALLATION_NOT_RECORDED = 'DATABASE_INSTALLATION_NOT_RECORDED'
+    DATABASE_INSTALLATION_TABLE_MISSING = 'DATABASE_INSTALLATION_TABLE_MISSING'
+    WORKER_STOPPED_DURING_CHECK = 'WORKER_STOPPED_DURING_CHECK'
+    DATABASE_SERVER_VERSION_UNSUPPORTED = 'DATABASE_SERVER_VERSION_UNSUPPORTED'
 
 class CallerTransactionCode(StrEnum):
     """The causes of `CallerTransactionFailed` that are neither a transient nor a deployment code."""
@@ -205,6 +227,7 @@ class ReasonCode(StrEnum):
     CANCEL_REFUSED_TASK_RUNNING = 'CANCEL_REFUSED_TASK_RUNNING'
     TASK_RUN_IS_STEP_OF_WORKFLOW_RUN = 'TASK_RUN_IS_STEP_OF_WORKFLOW_RUN'
     COMMAND_ON_OWN_RUN = 'COMMAND_ON_OWN_RUN'
+    COMMAND_ID_REUSED = 'COMMAND_ID_REUSED'
     NOT_QUARANTINED = 'NOT_QUARANTINED'
     QUARANTINE_NOT_CURRENT = 'QUARANTINE_NOT_CURRENT'
     VERSION_MOVE_CHANGES_RUN_LIMIT = 'VERSION_MOVE_CHANGES_RUN_LIMIT'
@@ -269,8 +292,43 @@ class BuiltInCode(StrEnum):
     FAILED_OUTCOME_RETURNED = 'FAILED_OUTCOME_RETURNED'
     'The body returned the failed outcome of one of its calls; `detail` names the call. No retry takes it unless `Retry.on` lists it.'
     UNHANDLED_MAYBE_OUTCOME = 'UNHANDLED_MAYBE_OUTCOME'
+    TASK_EXCEPTION = 'TASK_EXCEPTION'
+    WORKER_CRASHED = 'WORKER_CRASHED'
+    DATABASE_ERROR = 'DATABASE_ERROR'
+    WORKER_RESOLUTION_ERROR = 'WORKER_RESOLUTION_ERROR'
+    WORKER_SERIALIZATION_ERROR = 'WORKER_SERIALIZATION_ERROR'
+    RESULT_DESERIALIZATION_ERROR = 'RESULT_DESERIALIZATION_ERROR'
+    RUN_ENQUEUE_FAILED = 'RUN_ENQUEUE_FAILED'
+    CHILD_GRAPH_LOAD_FAILED = 'CHILD_GRAPH_LOAD_FAILED'
+    RUN_RECOVERY_LIMIT_REACHED = 'RUN_RECOVERY_LIMIT_REACHED'
+    CHILD_GRAPH_DEPTH_LIMIT_REACHED = 'CHILD_GRAPH_DEPTH_LIMIT_REACHED'
+    TASK_BLOCKED_LOOP = 'TASK_BLOCKED_LOOP'
+    RUN_START_INCOMPLETE = 'RUN_START_INCOMPLETE'
+    START_REFUSED = 'START_REFUSED'
+    GRAPH_CONTEXT_MISSING_ID = 'GRAPH_CONTEXT_MISSING_ID'
+    NODE_NOT_IN_CONTEXT = 'NODE_NOT_IN_CONTEXT'
+    NO_TYPE_AVAILABLE = 'NO_TYPE_AVAILABLE'
+    WAIT_TIMEOUT = 'WAIT_TIMEOUT'
+    TASK_NOT_FOUND = 'TASK_NOT_FOUND'
+    RUN_NOT_FOUND = 'RUN_NOT_FOUND'
+    NODE_NOT_FOUND = 'NODE_NOT_FOUND'
+    RESULT_NOT_AVAILABLE = 'RESULT_NOT_AVAILABLE'
+    RESULT_NOT_READY = 'RESULT_NOT_READY'
+    ASYNC_CONTEXT = 'ASYNC_CONTEXT'
+    INVALID_INPUT = 'INVALID_INPUT'
+    WAIT_INSIDE_TASK = 'WAIT_INSIDE_TASK'
+    UNKNOWN_CUSTOM_CODE = 'UNKNOWN_CUSTOM_CODE'
+    TASK_CANCELLED = 'TASK_CANCELLED'
+    TASK_EXPIRED = 'TASK_EXPIRED'
+    RUN_EXPIRED = 'RUN_EXPIRED'
+    RUN_FAILED = 'RUN_FAILED'
+    RUN_CANCELLED = 'RUN_CANCELLED'
+    CHILD_RUN_FAILED = 'CHILD_RUN_FAILED'
+    RUN_SUCCESS_CASE_NOT_MET = 'RUN_SUCCESS_CASE_NOT_MET'
+    RUN_OUTPUT_SKIPPED = 'RUN_OUTPUT_SKIPPED'
+    VALUE_TOO_LARGE_TO_RECORD = 'VALUE_TOO_LARGE_TO_RECORD'
+    VALUE_TOO_LARGE_TO_PUBLISH = 'VALUE_TOO_LARGE_TO_PUBLISH'
     'The body returned while a Maybe outcome of one of its calls was never looked at (the write may have happened). No retry takes it, and `create` refuses a `Retry.on` that names it (`RETRY_ON_UNHANDLED_MAYBE_OUTCOME`).'
-
 class WorkflowFailureCause(StrEnum):
     """Why a workflow run failed when its code returned no declared error."""
     FAILED_BY_OPERATOR = 'FAILED_BY_OPERATOR'
@@ -894,6 +952,18 @@ class CommandOnOwnRun(_RetryAfterCallChange):
         return ReasonCode.COMMAND_ON_OWN_RUN
 
 @final
+class CommandIdReused(_RetryAfterCallChange):
+    """The command id was used for another command. A command id belongs to one command."""
+
+    __slots__ = ()
+    def __init__(self, *, subject: ReasonSubject, detail: str) -> None:
+        super().__init__(code=ReasonCode.COMMAND_ID_REUSED, subject=subject, detail=detail)
+
+    @property
+    def code(self) -> Literal[ReasonCode.COMMAND_ID_REUSED]:
+        return ReasonCode.COMMAND_ID_REUSED
+
+@final
 class NotQuarantined(_RetryNever):
     """`unblock`: the run is not quarantined now."""
 
@@ -1358,8 +1428,34 @@ class StepLimitReached(_RetryAfterCallChange):
         return self._steps
 
 @final
+@dataclass(frozen=True)
+class ReturnedDeclaredError:
+    """A declared error that a body returned, left encoded: its code and its encoded data."""
+    code: str
+    data: EncodedValue
+
+@final
+@dataclass(frozen=True)
+class FailedOutcome:
+    """A failed outcome that a body returned: the reason code of the failed outcome (never FAILED_OUTCOME_RETURNED)
+    and the text of the reason."""
+    code: AnyCode
+    detail: str | None
+
+@final
+@dataclass(frozen=True)
+class FailedOutcomeWithCause:
+    """A failed outcome whose own code is FAILED_OUTCOME_RETURNED: its text and the nested returned outcome."""
+    detail: str | None
+    cause: ReturnedOutcome
+
+type ReturnedOutcome = ReturnedDeclaredError | FailedOutcome | FailedOutcomeWithCause
+"""The outcome that a body returned in a FAILED_OUTCOME_RETURNED end."""
+
+@final
 class SystemFailure[C: BuiltInCode | WorkflowFailureCause = BuiltInCode | WorkflowFailureCause](_RetryNeverNoMessage):
-    """The run failed with a horsies cause (a built-in code, or a workflow failure cause)."""
+    """The run failed with a horsies cause (a built-in code, or a workflow failure cause). Its code is never
+    `FAILED_OUTCOME_RETURNED`: that code is `FailedOutcomeReturned`."""
 
     __slots__ = ('_ended_at',)
     def __init__(self, *, code: C, ended_at: datetime, subject: ReasonSubject, detail: str | None) -> None:
@@ -1374,6 +1470,29 @@ class SystemFailure[C: BuiltInCode | WorkflowFailureCause = BuiltInCode | Workfl
     @property
     def ended_at(self) -> datetime:
         return self._ended_at
+
+@final
+class FailedOutcomeReturned(_RetryNeverNoMessage):
+    """The body returned the failed outcome of one of its calls. Its fixed code is `FAILED_OUTCOME_RETURNED` and
+    `cause` is the typed returned outcome. No other reason has this field."""
+
+    __slots__ = ('_ended_at', '_cause')
+    def __init__(self, *, cause: ReturnedOutcome, ended_at: datetime, subject: ReasonSubject, detail: str | None) -> None:
+        super().__init__(code=BuiltInCode.FAILED_OUTCOME_RETURNED, subject=subject, detail=detail)
+        self._ended_at = ended_at
+        self._cause = cause
+
+    @property
+    def code(self) -> Literal[BuiltInCode.FAILED_OUTCOME_RETURNED]:
+        return BuiltInCode.FAILED_OUTCOME_RETURNED
+
+    @property
+    def ended_at(self) -> datetime:
+        return self._ended_at
+
+    @property
+    def cause(self) -> ReturnedOutcome:
+        return self._cause
 
 @final
 class Cancelled[C: CancelCause = CancelCause](_RetryNever):
@@ -1479,7 +1598,7 @@ class ChildStepReleased(_RetryNever):
     def released_at(self) -> datetime:
         return self._released_at
 
-type RunEndReason = SystemFailure | Cancelled | DeadlinePassed | EndJoinNotMet | NodeSkipped | ChildStepReleased
+type RunEndReason = SystemFailure | FailedOutcomeReturned | Cancelled | DeadlinePassed | EndJoinNotMet | NodeSkipped | ChildStepReleased
 
 'The reasons that `NotCompleted` can carry.'
 
@@ -1629,4 +1748,6 @@ class CheckProblemCode(StrEnum):
     NODE_VALUE_OF_NODE_WITHOUT_VALUE = 'NODE_VALUE_OF_NODE_WITHOUT_VALUE'
     RETRY_WAIT_COUNT_MISMATCH = 'RETRY_WAIT_COUNT_MISMATCH'
     DURATION_NOT_WHOLE_DAYS = 'DURATION_NOT_WHOLE_DAYS'
-    COMMAND_NOT_UTF8 = 'COMMAND_NOT_UTF8'
+    TEXT_NOT_UTF8 = 'TEXT_NOT_UTF8'
+    APP_DATABASE_NAME_REPEATED = 'APP_DATABASE_NAME_REPEATED'
+    RECORD_UNION_MEMBERS_OVERLAP = 'RECORD_UNION_MEMBERS_OVERLAP'

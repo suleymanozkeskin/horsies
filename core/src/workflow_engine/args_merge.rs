@@ -26,7 +26,10 @@ use uuid::Uuid;
 use crate::catalog::{CancelCause, DeadlineCause};
 use crate::core::codec::{check_json_text, object_members};
 use crate::core::defaults::{END_JOIN_NOT_MET_CAP, STORED_VALUE_MAXIMUM};
-use crate::core::value_codec::{CODEC_HEADER_CUSTOM, CODEC_HEADER_PLAIN, STORED_WRAPPER_MAXIMUM};
+use crate::core::value_codec::{
+    decode_stored_bytes, encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec,
+    ValueCodecError, CODEC_HEADER_CUSTOM, CODEC_HEADER_PLAIN, STORED_WRAPPER_MAXIMUM,
+};
 
 /// Binary magic + version header for step error envelopes (`"HSTE\x01"`),
 /// matching the byte layout written by `horsies_end_task_run_batch`.
@@ -71,6 +74,8 @@ pub enum ArgsMergeError {
     MissingOutcome { field: String, source_step_seq: i32 },
     /// Assembled step input exceeded the configured stored-value byte ceiling.
     InputTooLarge { actual: usize, limit: usize },
+    /// A stored value did not decode or encode with the app codec for its role.
+    Codec(ValueCodecError),
     /// Malformed binary `StepErrorEnvelope` or `GraphOpaqueInputBag`.
     MalformedEnvelope { reason: String },
 }
@@ -105,6 +110,7 @@ impl fmt::Display for ArgsMergeError {
                     "assembled step input size {actual} exceeds limit {limit}"
                 )
             }
+            Self::Codec(error) => write!(f, "stored value codec: {error}"),
             Self::MalformedEnvelope { reason } => write!(f, "malformed step envelope: {reason}"),
         }
     }
@@ -384,6 +390,24 @@ impl NodeInputBinding {
     /// Whether this binding requires every referenced source to have succeeded.
     pub const fn requires_succeeded(&self) -> bool {
         matches!(self, Self::NodeValue { .. } | Self::ValuesOf { .. })
+    }
+}
+
+/// The source step of a whole-value binding: one `node.value()` binding with
+/// the empty field and no static input. `None` for every other input shape.
+pub fn whole_value_source(
+    static_input: Option<&[u8]>,
+    bindings: &[NodeInputBinding],
+) -> Option<i32> {
+    if static_input.is_some() {
+        return None;
+    }
+    match bindings {
+        [NodeInputBinding::NodeValue {
+            field,
+            source_step_seq,
+        }] if field.is_empty() => Some(*source_step_seq),
+        _ => None,
     }
 }
 
@@ -790,16 +814,43 @@ fn read_opt_ended_meta(cursor: &mut ByteCursor<'_>) -> Result<OptEndedMeta, Args
 // Core step input assembler
 // ---------------------------------------------------------------------------
 
+/// The app codec and contexts of an assembled step input: the decode context
+/// of a whole-value upstream result (its role and the tree root) and the root
+/// under which the node input is encoded with role `Input`.
+#[derive(Clone, Copy)]
+pub struct StepInputEncoding<'a> {
+    pub codec: Option<&'a dyn ValueCodec>,
+    pub target_root: CodecRoot,
+    pub upstream_role: CodecRole,
+}
+
+impl StepInputEncoding<'_> {
+    /// The context of the upstream stored value that a whole-value binding
+    /// decodes before it encodes the node input for the `Input` role.
+    pub const fn upstream_context(&self) -> CodecContext {
+        CodecContext::new(self.upstream_role, self.target_root)
+    }
+
+    /// The context of the node input that the step stores for the `Input`
+    /// role.
+    pub const fn input_context(&self) -> CodecContext {
+        CodecContext::new(CodecRole::Input, self.target_root)
+    }
+}
+
 /// Assembles a downstream task or child workflow step's stored input bytes from
-/// its optional `static_input` and ordered `bindings`, copying every upstream
-/// stored value byte-for-byte without decoding user payloads.
+/// its optional `static_input` and ordered `bindings`. Named-field plain values
+/// and custom-codec values copy as opaque bytes on the graph input path; a
+/// whole-value binding decodes the upstream result for its role and encodes it
+/// again for the `Input` role, never copying bytes across roles.
 pub fn assemble_step_input(
     static_input: Option<&[u8]>,
     bindings: &[NodeInputBinding],
     outcomes: &HashMap<i32, UpstreamStepOutcome>,
     max_stored_bytes: usize,
+    encoding: StepInputEncoding<'_>,
 ) -> Result<Vec<u8>, ArgsMergeError> {
-    let effective_limit = max_stored_bytes.min(STORED_VALUE_MAXIMUM as usize);
+    let effective_limit = max_stored_bytes.min(STORED_VALUE_MAXIMUM);
 
     // No dynamic bindings: return static_input verbatim (or empty plain JSON object).
     if bindings.is_empty() {
@@ -817,6 +868,62 @@ pub fn assemble_step_input(
             });
         }
         return Ok(out);
+    }
+
+    // A binding with an empty field is the whole input of the node: one
+    // `node.value()` binding and no static input. The node decodes the
+    // upstream result for its role, and stores the same plain value encoded
+    // for the input role of its own tree.
+    if bindings.iter().any(|binding| binding.field().is_empty()) {
+        if bindings.len() != 1 || static_input.is_some() {
+            return Err(ArgsMergeError::InvalidPlainJson {
+                reason: "a whole input binding must be the only input of the node".to_owned(),
+            });
+        }
+        let NodeInputBinding::NodeValue {
+            source_step_seq, ..
+        } = &bindings[0]
+        else {
+            return Err(ArgsMergeError::InvalidPlainJson {
+                reason: "a whole input binding must be a node value".to_owned(),
+            });
+        };
+        let outcome =
+            outcomes
+                .get(source_step_seq)
+                .ok_or_else(|| ArgsMergeError::MissingOutcome {
+                    field: String::new(),
+                    source_step_seq: *source_step_seq,
+                })?;
+        let UpstreamStepOutcome::Succeeded { stored_value } = outcome else {
+            return Err(ArgsMergeError::ValueBindingNotSucceeded {
+                field: String::new(),
+                source_step_seq: *source_step_seq,
+            });
+        };
+        validate_codec_header(stored_value)?;
+        let plain = decode_stored_bytes(encoding.codec, stored_value, &encoding.upstream_context())
+            .map_err(ArgsMergeError::Codec)?;
+        let stored = encode_stored_bytes(
+            encoding.codec,
+            &plain,
+            &encoding.input_context(),
+            Some(effective_limit),
+        )
+        .map_err(|error| match error {
+            ValueCodecError::StoredSizeExceeded { actual, .. } => ArgsMergeError::InputTooLarge {
+                actual,
+                limit: effective_limit,
+            },
+            other => ArgsMergeError::Codec(other),
+        })?;
+        if stored.len() > effective_limit {
+            return Err(ArgsMergeError::InputTooLarge {
+                actual: stored.len(),
+                limit: effective_limit,
+            });
+        }
+        return Ok(stored);
     }
 
     // Validate duplicate binding fields and collect resolved outcomes.
@@ -1333,6 +1440,14 @@ impl<'a> ByteCursor<'a> {
 mod tests {
     use super::*;
 
+    fn no_codec_encoding() -> StepInputEncoding<'static> {
+        StepInputEncoding {
+            codec: None,
+            target_root: CodecRoot::workflow_run(Uuid::nil()),
+            upstream_role: CodecRole::Output,
+        }
+    }
+
     #[test]
     fn step_error_envelope_round_trips_plain_and_custom_error_data() {
         let plain_data = encode_plain_json_bytes(r#"{"huge":12345678901234567890123456789012345}"#);
@@ -1441,8 +1556,14 @@ mod tests {
             },
         ];
 
-        let assembled =
-            assemble_step_input(Some(&static_in), &bindings, &outcomes, 1_048_576).unwrap();
+        let assembled = assemble_step_input(
+            Some(&static_in),
+            &bindings,
+            &outcomes,
+            1_048_576,
+            no_codec_encoding(),
+        )
+        .unwrap();
         assert_eq!(assembled[0], CODEC_HEADER_PLAIN);
         let json_str = std::str::from_utf8(&assembled[1..]).unwrap();
         // Exact unrounded raw digits survive bit-for-bit!
@@ -1487,8 +1608,14 @@ mod tests {
             },
         ];
 
-        let assembled =
-            assemble_step_input(Some(&encrypted_static), &bindings, &outcomes, 1_048_576).unwrap();
+        let assembled = assemble_step_input(
+            Some(&encrypted_static),
+            &bindings,
+            &outcomes,
+            1_048_576,
+            no_codec_encoding(),
+        )
+        .unwrap();
         assert!(is_opaque_input_bag(&assembled));
 
         let bag = decode_opaque_input_bag(&assembled).unwrap();
@@ -1532,6 +1659,7 @@ mod tests {
             }],
             &outcomes,
             1_048_576,
+            no_codec_encoding(),
         )
         .unwrap_err();
         assert_eq!(
@@ -1557,6 +1685,7 @@ mod tests {
             }],
             &fail_outcomes,
             1_048_576,
+            no_codec_encoding(),
         )
         .unwrap_err();
         assert_eq!(
@@ -1590,8 +1719,14 @@ mod tests {
         let outcomes = HashMap::from([(1, succeeded("10")), (2, succeeded("11"))]);
         let bindings = [value_binding("bb", 1), value_binding("a", 2)];
 
-        let assembled =
-            assemble_step_input(Some(&static_in), &bindings, &outcomes, 1_048_576).unwrap();
+        let assembled = assemble_step_input(
+            Some(&static_in),
+            &bindings,
+            &outcomes,
+            1_048_576,
+            no_codec_encoding(),
+        )
+        .unwrap();
 
         assert_eq!(assembled[0], CODEC_HEADER_PLAIN);
         let text = std::str::from_utf8(&assembled[1..]).unwrap();
@@ -1620,6 +1755,7 @@ mod tests {
                 &[value_binding("v", 1)],
                 &outcomes,
                 1_048_576,
+                no_codec_encoding(),
             )
             .unwrap_err();
             assert!(
@@ -1641,6 +1777,7 @@ mod tests {
                 &[value_binding("v", 1)],
                 &outcomes,
                 1_048_576,
+                no_codec_encoding(),
             )
             .unwrap_err();
             assert!(
@@ -1715,7 +1852,9 @@ mod tests {
             },
         ];
 
-        let assembled = assemble_step_input(None, &bindings, &outcomes, 1_048_576).unwrap();
+        let assembled =
+            assemble_step_input(None, &bindings, &outcomes, 1_048_576, no_codec_encoding())
+                .unwrap();
         assert_eq!(assembled[0], CODEC_HEADER_PLAIN);
         let parsed: serde_json::Value = serde_json::from_slice(&assembled[1..]).unwrap();
         assert_eq!(parsed["expired"]["kind"], "err");
@@ -1761,8 +1900,14 @@ mod tests {
 
         let mut custom_static = vec![CODEC_HEADER_CUSTOM];
         custom_static.extend_from_slice(b"ciphertext");
-        let opaque =
-            assemble_step_input(Some(&custom_static), &bindings, &outcomes, 1_048_576).unwrap();
+        let opaque = assemble_step_input(
+            Some(&custom_static),
+            &bindings,
+            &outcomes,
+            1_048_576,
+            no_codec_encoding(),
+        )
+        .unwrap();
         assert!(is_opaque_input_bag(&opaque));
         let bag = decode_opaque_input_bag(&opaque).unwrap();
         assert_eq!(bag.fields[0].entries[0], outcomes[&1]);
@@ -1787,7 +1932,9 @@ mod tests {
             source_step_seq: 1,
         }];
 
-        let assembled = assemble_step_input(None, &bindings, &outcomes, 1_048_576).unwrap();
+        let assembled =
+            assemble_step_input(None, &bindings, &outcomes, 1_048_576, no_codec_encoding())
+                .unwrap();
         let parsed: serde_json::Value = serde_json::from_slice(&assembled[1..]).unwrap();
         assert_eq!(parsed["child"]["kind"], "released");
         assert_eq!(parsed["child"]["child_run"], child_run.to_string());
@@ -1798,9 +1945,124 @@ mod tests {
 
         let mut custom_static = vec![CODEC_HEADER_CUSTOM];
         custom_static.extend_from_slice(b"ciphertext");
-        let opaque =
-            assemble_step_input(Some(&custom_static), &bindings, &outcomes, 1_048_576).unwrap();
+        let opaque = assemble_step_input(
+            Some(&custom_static),
+            &bindings,
+            &outcomes,
+            1_048_576,
+            no_codec_encoding(),
+        )
+        .unwrap();
         let bag = decode_opaque_input_bag(&opaque).unwrap();
         assert_eq!(bag.fields[0].entries[0], outcomes[&1]);
+    }
+
+    struct RoleFramedCodec;
+
+    impl ValueCodec for RoleFramedCodec {
+        fn encode(&self, data: &[u8], context: &CodecContext) -> Vec<u8> {
+            let mut out = context.role.as_str().as_bytes().to_vec();
+            out.push(b':');
+            out.extend_from_slice(data);
+            out
+        }
+
+        fn decode(&self, data: &[u8], context: &CodecContext) -> Option<Vec<u8>> {
+            let prefix = format!("{}:", context.role.as_str());
+            data.strip_prefix(prefix.as_bytes()).map(<[u8]>::to_vec)
+        }
+    }
+
+    #[test]
+    fn a_whole_value_binding_plain_value_is_the_node_input_verbatim() {
+        let plain = vec![CODEC_HEADER_PLAIN, b'4', b'2'];
+        let outcomes = HashMap::from([(
+            1,
+            UpstreamStepOutcome::Succeeded {
+                stored_value: plain.clone(),
+            },
+        )]);
+        let bindings = [NodeInputBinding::NodeValue {
+            field: String::new(),
+            source_step_seq: 1,
+        }];
+        let assembled =
+            assemble_step_input(None, &bindings, &outcomes, 1_048_576, no_codec_encoding())
+                .unwrap();
+        assert_eq!(assembled, plain);
+        let refused = assemble_step_input(
+            Some(&plain),
+            &bindings,
+            &outcomes,
+            1_048_576,
+            no_codec_encoding(),
+        )
+        .unwrap_err();
+        assert!(matches!(refused, ArgsMergeError::InvalidPlainJson { .. }));
+        let refused = assemble_step_input(
+            None,
+            &[
+                NodeInputBinding::NodeValue {
+                    field: String::new(),
+                    source_step_seq: 1,
+                },
+                NodeInputBinding::NodeValue {
+                    field: "other".to_owned(),
+                    source_step_seq: 1,
+                },
+            ],
+            &outcomes,
+            1_048_576,
+            no_codec_encoding(),
+        )
+        .unwrap_err();
+        assert!(matches!(refused, ArgsMergeError::InvalidPlainJson { .. }));
+    }
+
+    /// A whole-value binding decodes the upstream result for its own role
+    /// (`Output`) and encodes the node input again for `Input`; a codec whose
+    /// key includes the role therefore reads the input under the target role.
+    #[test]
+    fn a_whole_value_binding_reencodes_the_plain_value_for_the_input_role() {
+        let codec = RoleFramedCodec;
+        let root = CodecRoot::workflow_run(Uuid::from_u128(0x42));
+        let upstream = encode_stored_bytes(
+            Some(&codec),
+            b"42",
+            &CodecContext::new(CodecRole::Output, root),
+            None,
+        )
+        .expect("the upstream result");
+        let outcomes = HashMap::from([(
+            1,
+            UpstreamStepOutcome::Succeeded {
+                stored_value: upstream.clone(),
+            },
+        )]);
+        let bindings = [NodeInputBinding::NodeValue {
+            field: String::new(),
+            source_step_seq: 1,
+        }];
+        let assembled = assemble_step_input(
+            None,
+            &bindings,
+            &outcomes,
+            1_048_576,
+            StepInputEncoding {
+                codec: Some(&codec),
+                target_root: root,
+                upstream_role: CodecRole::Output,
+            },
+        )
+        .expect("the role-framed whole value assembles");
+        let expected = encode_stored_bytes(
+            Some(&codec),
+            b"42",
+            &CodecContext::new(CodecRole::Input, root),
+            None,
+        )
+        .expect("the input-role value");
+        assert_eq!(assembled, expected);
+        assert_ne!(assembled, upstream, "the output bytes are not copied");
     }
 }

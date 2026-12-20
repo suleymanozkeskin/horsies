@@ -12,10 +12,8 @@
 pub const STORED_VALUE_MIN_BYTES: u64 =
     crate::broker::registries::STORED_VALUE_MIN_BYTES.unsigned_abs();
 
-/// Maximum encoded size of a single stored user value (256 MiB): the bound of
-/// the registry, in this unsigned form.
-pub const STORED_VALUE_MAXIMUM: u64 =
-    crate::broker::registries::STORED_VALUE_MAXIMUM.unsigned_abs();
+/// Maximum encoded size of a single stored user value (256 MiB).
+pub const STORED_VALUE_MAXIMUM: usize = 268_435_456;
 
 /// Extra byte margin reserved for engine wrapper envelopes around stored values (1 MiB).
 pub const STORED_VALUE_WRAPPER_MARGIN: u64 = 1_048_576;
@@ -90,7 +88,7 @@ pub const LEAVES_PER_PERIOD: u16 = 16;
 pub const LEAF_LEAD_TIME_LEAVES: u16 = 2;
 
 /// Maximum tolerated client clock skew in seconds (5 minutes).
-pub const MAX_CLIENT_CLOCK_SKEW_SECS: u64 = 300;
+pub const MAX_CLIENT_CLOCK_SKEW_SECS: i64 = 300;
 
 /// Default retention window for `horsies_worker_states` snapshots in days.
 pub const DEFAULT_WORKER_SNAPSHOT_DAYS: u16 = 7;
@@ -447,12 +445,12 @@ mod tests {
     #[test]
     fn storage_and_text_form_bounds_are_consistent() {
         const _: () = assert!(STORED_VALUE_MIN_BYTES <= DEFAULT_STORED_VALUE_LIMIT_BYTES);
-        const _: () = assert!(DEFAULT_STORED_VALUE_LIMIT_BYTES <= STORED_VALUE_MAXIMUM);
-        const _: () = assert!(RECORDED_VALUE_MAXIMUM <= STORED_VALUE_MAXIMUM);
+        const _: () = assert!(DEFAULT_STORED_VALUE_LIMIT_BYTES <= STORED_VALUE_MAXIMUM as u64);
+        const _: () = assert!(RECORDED_VALUE_MAXIMUM <= STORED_VALUE_MAXIMUM as u64);
         // Base64url expansion of (STORED_VALUE_MAXIMUM + STORED_VALUE_WRAPPER_MARGIN) fits under 344 MiB.
-        let raw_envelope_max = (STORED_VALUE_MAXIMUM + STORED_VALUE_WRAPPER_MARGIN) as usize;
+        let raw_envelope_max = STORED_VALUE_MAXIMUM as u64 + STORED_VALUE_WRAPPER_MARGIN;
         let base64_max = raw_envelope_max.div_ceil(3) * 4;
-        assert!(base64_max + 64 < TEXT_FORM_MAX_OUTCOME_UNKNOWN);
+        assert!(base64_max + 64 < TEXT_FORM_MAX_OUTCOME_UNKNOWN as u64);
         assert_eq!(FEED_LEAF_POSITIONS, 1_u64 << 26);
         assert_eq!(MAX_ATTEMPTS_MIN, 1);
         assert_eq!(MAX_ATTEMPTS_MAX, i16::MAX as u16);

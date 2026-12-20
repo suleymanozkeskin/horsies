@@ -13,6 +13,7 @@
 
 pub use crate::core::codec::{
     JsonConstant, JsonText, JsonTextRefused, StrictJsonError, SyntaxReason, UserValueRefused,
+    MAX_VALUE_JSON_DEPTH,
 };
 pub use crate::core::history::identity::keys::{
     creating_run_limit_key_digest, input_field_limit_key_digest, no_creating_run_limit_key_digest,

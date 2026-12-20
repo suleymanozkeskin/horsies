@@ -213,7 +213,7 @@ pub fn prepare_signal_or_start(
     let signal = prepare_signal(
         SignalSendRequest {
             target: new_run,
-            expected_workflow_name: request.start.workflow_name.clone(),
+            expected_workflow_name: Some(request.start.workflow_name.clone()),
             signal_name: request.signal_name,
             payload: request.payload,
             match_key: request.match_key,

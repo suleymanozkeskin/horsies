@@ -351,3 +351,24 @@ def test_create_names_a_pattern_that_cannot_be_read_with_the_code_of_its_cause_a
 ) -> None:
     (problem,) = _problems(_create(_schedule('pv_bad_pattern', sum_task, Nums(values=(1,)), pattern=pattern)))
     assert (problem[0].value, problem[1]) == (code, 'schedule pv_bad_pattern')
+
+
+@pytest.mark.parametrize('declared', [horsies.check, _create])
+def test_a_malformed_pattern_and_another_problem_of_the_schedule_are_both_reported(declared: Any) -> None:
+    schedule = horsies.Schedule(
+        'pv_pattern_and_target',
+        target=_no_retention_task,
+        input=Nums(values=(1,)),
+        pattern=horsies.SchedulePattern.cron('bad'),
+        timezone=UTC,
+        catch_up=1,
+    )
+    definitions = horsies.Definitions(tasks=(ok_task,), schedules=(schedule,))
+    created = (
+        horsies.check(definitions)
+        if declared is horsies.check
+        else horsies.AsyncHorsies.create(definitions, database=horsies.Database(url=URL))
+    )
+    codes = [code for code, _, _ in _problems(created)]
+    assert horsies.CheckProblemCode.CRON_EXPRESSION_MALFORMED in codes
+    assert horsies.CheckProblemCode.DEFINITION_REFERENCED_NOT_LISTED in codes

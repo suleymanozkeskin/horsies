@@ -183,18 +183,6 @@ CHECK_RULES: Final[tuple[CheckRule, ...]] = (
         floors=BodyScanFloors(python=(FloorEntry('PATH', 'urllib.*'), FloorEntry('PATH', 'http.*'), FloorEntry('PATH', 'socket.*'), FloorEntry('PATH', 'httpx.*'), FloorEntry('PATH', 'requests.*'), FloorEntry('PATH', 'aiohttp.*'), FloorEntry('PATH', 'websockets.*'), FloorEntry('PATH', 'asyncpg.*'), FloorEntry('PATH', 'psycopg.*'), FloorEntry('PATH', 'psycopg2.*'), FloorEntry('PATH', 'sqlite3.*'), FloorEntry('PATH', 'sqlalchemy.*'), FloorEntry('PATH', 'open'), FloorEntry('PATH', 'os.listdir'), FloorEntry('PATH', 'os.scandir'), FloorEntry('PATH', 'os.remove'), FloorEntry('PATH', 'os.unlink'), FloorEntry('PATH', 'os.mkdir'), FloorEntry('PATH', 'os.makedirs'), FloorEntry('FORM', 'a read or write method on a `pathlib.Path(..)` written in place'),), typescript=(FloorEntry('PATH', 'fetch'), FloorEntry('FORM', '`new WebSocket()`'), FloorEntry('FORM', '`new XMLHttpRequest()`'), FloorEntry('PATH', 'http.request'), FloorEntry('PATH', 'http.get'), FloorEntry('PATH', 'https.request'), FloorEntry('PATH', 'https.get'), FloorEntry('PATH', 'net.connect'), FloorEntry('PATH', 'net.createConnection'), FloorEntry('PATH', 'dgram.createSocket'), FloorEntry('FORM', '`new pg.Pool()`'), FloorEntry('FORM', '`new pg.Client()`'), FloorEntry('PATH', 'postgres'), FloorEntry('FORM', '`new PrismaClient()`'), FloorEntry('PATH', 'fs.*'), FloorEntry('PATH', 'fsPromises.*'), FloorEntry('PATH', 'Bun.file'), FloorEntry('PATH', 'Bun.write'),), rust=(FloorEntry('PATH', 'reqwest::*'), FloorEntry('PATH', 'TcpStream::connect'), FloorEntry('PATH', 'TcpListener::bind'), FloorEntry('PATH', 'UdpSocket::bind'), FloorEntry('PATH', 'hyper::*'), FloorEntry('PATH', 'ureq::*'), FloorEntry('PATH', 'tokio::net::*'), FloorEntry('PATH', 'sqlx::*'), FloorEntry('PATH', 'tokio_postgres::*'), FloorEntry('PATH', 'postgres::*'), FloorEntry('PATH', 'diesel::*'), FloorEntry('PATH', 'rusqlite::*'), FloorEntry('PATH', 'std::fs::*'), FloorEntry('PATH', 'tokio::fs::*'), FloorEntry('PATH', 'File::open'), FloorEntry('PATH', 'File::create'), FloorEntry('PATH', 'OpenOptions::new'),)),
     ),
     CheckRule(
-        code=CheckProblemCode.BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND,
-        text='A blocking durable function suspends by unwinding, and the build of the program aborts on a panic.',
-        replacement='build the program with the panic strategy unwind',
-        floors='NO_FLOOR_LIST',
-    ),
-    CheckRule(
-        code=CheckProblemCode.PANIC_STRATEGY_IS_ABORT,
-        text='The program is built with the panic strategy abort, so a panic ends the process instead of failing one call.',
-        replacement='build the program with the panic strategy unwind',
-        floors='NO_FLOOR_LIST',
-    ),
-    CheckRule(
         code=CheckProblemCode.PATCH_NOT_DECLARED,
         text='The body asks whether a patch applies, and the definition does not declare that patch.',
         replacement='declare the patch in the definition',
@@ -225,9 +213,15 @@ CHECK_RULES: Final[tuple[CheckRule, ...]] = (
         floors='NO_FLOOR_LIST',
     ),
     CheckRule(
-        code=CheckProblemCode.SCHEDULE_OPTION_NOT_FOR_TARGET,
-        text='A schedule names an option that its target does not take: an option of the target call, or a task-only option on a workflow target.',
-        replacement='set the priority, the deadline and the retention on the schedule, and the priority and the deadline only for a task target',
+        code=CheckProblemCode.TEXT_NOT_UTF8,
+        text='A text is not valid UTF-8 (a name, a node id, a worker command); the subject names which text.',
+        replacement='give a text that UTF-8 can encode',
+        floors='NO_FLOOR_LIST',
+    ),
+    CheckRule(
+        code=CheckProblemCode.RECORD_UNION_MEMBERS_OVERLAP,
+        text='A union of records has two members that a decoder cannot tell apart: one input fits both, and the decoder takes the first member.',
+        replacement='give the members a required literal field with different values, or make their required fields differ',
         floors='NO_FLOOR_LIST',
     ),
 )

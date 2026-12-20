@@ -439,6 +439,47 @@ async fn a_database_that_refuses_the_connect_is_tried_again_and_the_start_is_ref
     assert!(last.is_retryable(), "{last}");
 }
 
+/// A worker boot with a trace endpoint installs the hierarchy sink before
+/// any step, so the worker parent and its reaper emit spans.
+#[tokio::test]
+#[serial_test::serial]
+async fn a_worker_boot_with_a_trace_endpoint_installs_the_span_sink() {
+    let _captured = crate::telemetry::hierarchy::capture_into();
+    assert_eq!(crate::telemetry::hierarchy::installed_endpoint(), None);
+    let command = idle_child_recording_pid(Path::new("/nonexistent/child.pid"));
+    let mut manifest = worker_manifest_on("postgresql://horsies@127.0.0.1:1/horsies", &command);
+    let endpoint = crate::client::OtlpEndpointText::new("http://127.0.0.1:1/v1/traces".to_owned())
+        .expect("an endpoint");
+    manifest.worker_ended_spans = crate::worker_manifest::WorkerEndedSpans::MakeSpans {
+        endpoint: endpoint.clone(),
+    };
+    let self_stopped = Arc::new(AtomicBool::new(false));
+    let schedule = StartRetrySchedule::of_values(
+        Duration::from_millis(10),
+        Duration::from_millis(20),
+        std::num::NonZeroU32::new(1).expect("1 is not zero"),
+    );
+    let refused = tokio::time::timeout(
+        STOP_WAIT,
+        run_worker_with(
+            start_of(manifest, &self_stopped),
+            &schedule,
+            CancellationToken::new(),
+        ),
+    )
+    .await
+    .expect("the start ends within its bound")
+    .expect_err("the start is refused");
+    assert!(matches!(
+        refused,
+        WorkerStartRefused::DatabaseStart(DatabaseStartFailed::RetriesUsed { .. })
+    ));
+    assert_eq!(
+        crate::telemetry::hierarchy::installed_endpoint().as_deref(),
+        Some(endpoint.as_str())
+    );
+}
+
 /// A begun attempt reaches the pools as its claimed task and input text;
 /// an input that is not UTF-8 reaches no child.
 #[test]

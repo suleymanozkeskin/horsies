@@ -161,7 +161,7 @@ fn send_call_of<In: Value, T, E>(
         deadline,
         once: key.map(|key| once_of(name, key)).transpose()?,
         run_limit: item.run_limit,
-        trace: None,
+        trace: crate::trace_context::context_trace(name, "input")?,
         sent_at: None,
     })
 }
@@ -215,25 +215,24 @@ fn start_call_named<S: StartCall>(
         deadline,
         once: key.map(|key| once_of(name, key)).transpose()?,
         run_limit: item.run_limit,
-        trace: None,
+        trace: crate::trace_context::context_trace(name, "input")?,
         started_at: None,
     })
 }
 
-/// The `RunLimitFull` of a recorded send or start. `RecordedRunRefusal::RunLimitFull` names the limit by id and key
-/// digest only; the core reads the current maximum when it encodes the answer for a wire client
-/// (`current_max_open`, `operations/wire/context/resolve.rs`, not public), so a call through the host API has no
-/// `max_open`, and the maximum is not made up from the definition (that is its first maximum, not the current one).
-// The core has no public read of the current maximum of the run limit for an in-process client: neither a read of the
-// maximum of the limit `run_limit_id` nor `max_open` in `RecordedRunRefusal::RunLimitFull`.
-fn run_limit_full_without_current_max(call: CallName, kind: NameKind, name: &str) -> ! {
-    crate::link::defect(
-        format!("{call:?}"),
-        format!(
-            "the recorded refusal of {kind:?} {name} is RunLimitFull, and the core sends no current max_open with it \
-             (the core has no public read of the current maximum of the run limit)"
-        ),
-    )
+/// The `RunLimitFull` of a recorded send or start refusal. The recorded refusal carries the limit name and the
+/// maximum that held places when the call was refused.
+fn recorded_run_limit_full(
+    subject: ReasonSubject,
+    limit_name: String,
+    max_open: i32,
+) -> AnyRefusal {
+    AnyRefusal::RunLimitFull(RunLimitFull {
+        limit: limit_name,
+        max_open: crate::link::narrowed::<i32, u32>("recorded run limit full max_open", max_open),
+        subject,
+        detail: "run limit full".to_owned(),
+    })
 }
 
 /// The refusal of a recorded send or start as the reason of the recorded call. A key conflict is not here: it is an
@@ -252,9 +251,11 @@ fn reason_of_refusal<N: FromAnyRefusal>(
         })),
     };
     match refusal {
-        RecordedRunRefusal::RunLimitFull { .. } => {
-            run_limit_full_without_current_max(call, kind, name)
-        }
+        RecordedRunRefusal::RunLimitFull {
+            limit_name,
+            max_open,
+            ..
+        } => from_any(recorded_run_limit_full(subject, limit_name, max_open)),
         RecordedRunRefusal::InputRefused { cause } => reason_of_invalid(InvalidCall {
             code: InvalidCallCode::InputRefused,
             field: "input".to_owned(),
@@ -495,7 +496,13 @@ impl OtherRun {
         specs: &CallSpecs,
         call: CallName,
     ) -> Result<RunLocationWire, InvalidCall> {
-        let retention = specs.workflow_retention(&self.name, self.version.unwrap_or(0));
+        let Some(version) = self.version else {
+            crate::link::defect(
+                "recorded call".to_owned(),
+                "a workflow ref with no version has no retention class".to_owned(),
+            )
+        };
+        let retention = specs.workflow_retention(&self.name, version);
         Ok(RunLocationWire {
             workflow_run_id: self.uuid(),
             retention: wire::retention_wire(call, retention)?,
@@ -688,9 +695,13 @@ pub(crate) async fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: LostR
     // The core needs a client UUIDv7 as the request id; a recorded new id repeats on replay, so a replay of the call
     // finds its recorded step by the digest of the call (which holds no request id) and mints nothing.
     let request_id = inner.answer(call, inner.handle.new_id().await).await;
+    let expected_workflow_name = match target.name.is_empty() {
+        true => None,
+        false => Some(wire::text(call, "run", &target.name).map_err(invalid)?),
+    };
     let wire_call = WireSignalCall {
         target: location,
-        expected_workflow_name: wire::text(call, "run", &target.name).map_err(invalid)?,
+        expected_workflow_name,
         signal_name: signal.name,
         payload: wire::user_json(call, "payload", signal.payload.as_bytes().to_vec())
             .map_err(invalid)?,
@@ -779,9 +790,11 @@ fn signal_or_start_refusal_any(
             existing_run_id,
             ..
         }) => Err(existing_run_id),
-        RecordedSignalOrStartRefusal::Start(RecordedRunRefusal::RunLimitFull { .. }) => {
-            run_limit_full_without_current_max(call, NameKind::Workflow, workflow_name)
-        }
+        RecordedSignalOrStartRefusal::Start(RecordedRunRefusal::RunLimitFull {
+            limit_name,
+            max_open,
+            ..
+        }) => Ok(recorded_run_limit_full(subject, limit_name, max_open)),
         RecordedSignalOrStartRefusal::Start(RecordedRunRefusal::InputRefused { cause }) => {
             Ok(AnyRefusal::InvalidCall(InvalidCall {
                 code: InvalidCallCode::InputRefused,
@@ -1690,28 +1703,73 @@ mod tests {
     }
 
     #[test]
-    fn a_recorded_send_refused_by_a_full_run_limit_is_a_defect_that_names_the_missing_current_maximum()
-     {
-        let defect = defect_of(|| {
-            let _: RecordedNewRunReason = reason_of_refusal(
-                CallName::Send,
-                NameKind::Task,
-                "echo",
-                RecordedRunRefusal::RunLimitFull {
-                    run_limit_id: 1,
-                    limit_name: "echo_limit".to_owned(),
-                    limit_key_digest: Uuid::nil(),
-                    max_open: 1,
-                },
-            );
-        });
-        assert!(
-            defect.cause.contains("max_open")
-                && defect
-                    .cause
-                    .contains("no public read of the current maximum"),
-            "{defect}"
+    fn a_recorded_send_refused_by_a_full_run_limit_names_the_limit_and_its_maximum() {
+        let reason: RecordedNewRunReason = reason_of_refusal(
+            CallName::Send,
+            NameKind::Task,
+            "echo",
+            RecordedRunRefusal::RunLimitFull {
+                run_limit_id: 1,
+                limit_name: "echo_limit".to_owned(),
+                limit_key_digest: Uuid::nil(),
+                max_open: 3,
+            },
         );
+        match reason {
+            RecordedNewRunReason::RunLimitFull(full) => {
+                assert_eq!(full.limit, "echo_limit");
+                assert_eq!(full.max_open, 3);
+                assert_eq!(full.detail, "run limit full");
+                assert_eq!(full.subject.call, CallName::Send);
+            }
+            other => panic!("expected RunLimitFull, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_recorded_start_refused_by_a_full_run_limit_names_the_limit_and_its_maximum() {
+        let reason: RecordedKeyedNewRunReason = reason_of_refusal(
+            CallName::Start,
+            NameKind::Workflow,
+            "greeter",
+            RecordedRunRefusal::RunLimitFull {
+                run_limit_id: 2,
+                limit_name: "greeter_limit".to_owned(),
+                limit_key_digest: Uuid::nil(),
+                max_open: 2,
+            },
+        );
+        match reason {
+            RecordedKeyedNewRunReason::RunLimitFull(full) => {
+                assert_eq!(full.limit, "greeter_limit");
+                assert_eq!(full.max_open, 2);
+                assert_eq!(full.subject.call, CallName::Start);
+            }
+            other => panic!("expected RunLimitFull, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_recorded_signal_or_start_refused_by_a_full_run_limit_is_a_reason() {
+        let reason = signal_or_start_refusal_any(
+            CallName::SignalOrStart,
+            "greeter",
+            RecordedSignalOrStartRefusal::Start(RecordedRunRefusal::RunLimitFull {
+                run_limit_id: 3,
+                limit_name: "greeter_limit".to_owned(),
+                limit_key_digest: Uuid::nil(),
+                max_open: 4,
+            }),
+        )
+        .expect("a reason");
+        match from_any::<RecordedSignalOrStartReason>(reason) {
+            RecordedSignalOrStartReason::RunLimitFull(full) => {
+                assert_eq!(full.limit, "greeter_limit");
+                assert_eq!(full.max_open, 4);
+                assert_eq!(full.detail, "run limit full");
+            }
+            other => panic!("expected RunLimitFull, got {other:?}"),
+        }
     }
 
     #[test]

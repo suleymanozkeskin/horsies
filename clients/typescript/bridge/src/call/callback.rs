@@ -367,6 +367,15 @@ static PENDING: LazyLock<Mutex<HashMap<u64, Settler>>> =
 
 static NEXT_CALL_ID: AtomicU64 = AtomicU64::new(1);
 
+/// JavaScript callback promises whose Rust waiter dropped before they settled.
+/// A closed child that still holds only such bodies is stopped at once.
+static ABANDONED_CALLBACKS: AtomicU64 = AtomicU64::new(0);
+
+/// The callback promises dropped before they settled.
+pub(crate) fn abandoned_callbacks() -> u64 {
+    ABANDONED_CALLBACKS.load(Ordering::Relaxed)
+}
+
 /// The taken senders of the calls of the take form, by call id. An entry
 /// exists only next to an entry of [`PENDING`], so the bound of that table
 /// bounds this one.
@@ -429,10 +438,13 @@ impl PendingCall {
 
 impl Drop for PendingCall {
     fn drop(&mut self) {
-        let _settled_or_left = PENDING
+        let left = PENDING
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&self.call_id);
+        if left.is_some() {
+            let _counted = ABANDONED_CALLBACKS.fetch_add(1, Ordering::Relaxed);
+        }
     }
 }
 
@@ -607,6 +619,14 @@ mod tests {
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(output.status.success(), "{stdout}\n{stderr}");
         assert!(stdout.contains(&format!("test {test} ... ok")), "{stdout}");
+    }
+
+    #[test]
+    fn a_dropped_unsettled_call_counts_as_an_abandoned_body() {
+        let before = abandoned_callbacks();
+        let (pending, _receiver) = pending_call();
+        drop(pending);
+        assert!(abandoned_callbacks() > before, "the dropped call counts");
     }
 
     /// A pending call of a `String` answer, with its receiver.

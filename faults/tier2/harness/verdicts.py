@@ -2824,6 +2824,799 @@ def decide_l19_schedule_slot_verdict(obs: L19ScheduleSlotObservation) -> Tier2Ve
     )
 
 
+@dataclass(frozen=True, slots=True)
+class L19RedesignedClaimLossObservation:
+    """Observables for L19-claim-loss under the redesigned local monotonic liveness clock.
+
+    A database wall-clock step must not kill live workers, release live claims or replace a
+    running attempt. The row proves no false claim loss while four isolated bodies hold.
+    """
+
+    bounds: L19ClockForwardBounds
+    jump: L19ClockJumpProof
+    pre_tasks_running: bool
+    pre_pids_distinct: bool
+    recovery_metrics_scraped: bool
+    recovery_claim_lease_expired_delta: int
+    recovery_worker_declared_dead_delta: int
+    recovery_dead_claim_released_delta: int
+    all_attempts_open_one_attempt: bool
+    all_children_running_same_pid: bool
+    livez_all_ok: bool
+    beat_count_advanced: bool
+    post_attempts_one_for_all: bool
+    post_tasks_completed_exact: bool
+    post_external_attempt1_commits: int
+    worker_alive_zero_restarts: bool
+    reaper_alive_zero_restarts: bool
+    setup_failed: bool
+    post_fault_error: str | None
+
+
+def decide_l19_redesigned_claim_loss_verdict(
+    obs: L19RedesignedClaimLossObservation,
+) -> Tier2VerdictDecision:
+    """Decide ``L19-claim-loss`` on the redesigned monotonic liveness promise. Pure."""
+    if obs.setup_failed:
+        return Tier2VerdictDecision(Verdict.SETUP_FAILED, Tier2VerdictReason.SETUP_FAILED.value)
+    if obs.post_fault_error is not None:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.POST_FAULT_HARNESS_ERROR.value,
+        )
+    if not obs.pre_tasks_running or not obs.pre_pids_distinct:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.PRE_WORKLOAD_NOT_READY.value,
+        )
+    if not _is_l19_clock_jump_proven(obs.jump, obs.bounds):
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.CLOCK_JUMP_NOT_PROVEN.value,
+        )
+    if not obs.recovery_metrics_scraped:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.METRICS_SCRAPE_FAILED.value,
+        )
+    proof = (
+        f'pg_jump={obs.jump.pg_jump_observed_s}s(wall={obs.jump.jump_wall_elapsed_s}s,'
+        f'steps={obs.jump.step_count},offset=+{obs.jump.total_offset_s}s,'
+        f'stale={obs.bounds.running_stale_s:g}s), '
+        f'recovery_delta=(lease_expired={obs.recovery_claim_lease_expired_delta},'
+        f'worker_declared_dead={obs.recovery_worker_declared_dead_delta},'
+        f'dead_claim_released={obs.recovery_dead_claim_released_delta}), '
+        f'open_one_attempt={obs.all_attempts_open_one_attempt}, '
+        f'same_pids={obs.all_children_running_same_pid}, livez_all_ok={obs.livez_all_ok}, '
+        f'beats_advanced={obs.beat_count_advanced}, '
+        f'completed_attempt1={obs.post_attempts_one_for_all}/{obs.post_tasks_completed_exact}, '
+        f'fenced_attempt1={obs.post_external_attempt1_commits}, '
+        f'worker_alive={obs.worker_alive_zero_restarts}, '
+        f'reaper_alive={obs.reaper_alive_zero_restarts}'
+    )
+    product_ok = (
+        obs.recovery_claim_lease_expired_delta == 0
+        and obs.recovery_worker_declared_dead_delta == 0
+        and obs.recovery_dead_claim_released_delta == 0
+        and obs.all_attempts_open_one_attempt
+        and obs.all_children_running_same_pid
+        and obs.livez_all_ok
+        and obs.beat_count_advanced
+        and obs.post_attempts_one_for_all
+        and obs.post_tasks_completed_exact
+        and obs.post_external_attempt1_commits == 4
+        and obs.worker_alive_zero_restarts
+        and obs.reaper_alive_zero_restarts
+    )
+    if product_ok:
+        return Tier2VerdictDecision(
+            Verdict.GREEN,
+            Tier2VerdictReason.ALL_CHECKS_PASSED.value,
+            fault_proof=proof,
+        )
+    return Tier2VerdictDecision(
+        Verdict.RED,
+        Tier2VerdictReason.PRODUCT_DEFECT.value,
+        fault_proof=proof,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class L13Observation:
+    """Observables for L13 (``db.disk-full`` / ``pg_wal`` tmpfs full under load)."""
+
+    wal_tmpfs_full_proven: bool
+    wal_free_kb_before_fault: int
+    send_deploy_disk_full: bool
+    send_error_code: str | None
+    send_outcome_accepted: bool
+    repeat_resolved_exact_once: bool
+    repeat_run_count_delta: int
+    worker_self_stopped: bool
+    worker_exit_code: int | None
+    reaper_self_stopped: bool
+    reaper_exit_code: int | None
+    space_restored: bool
+    postgres_recovered: bool
+    committed_before_count: int
+    committed_after_exact_count: int
+    followup_completed_exact: bool
+    setup_failed: bool
+    post_fault_error: str | None
+
+
+def decide_l13_disk_full_verdict(obs: L13Observation) -> Tier2VerdictDecision:
+    """Decide L13: workers self-stop cleanly, sends return DeployError(DATABASE_SERVER_DISK_FULL), no committed state lost."""
+    if obs.setup_failed:
+        return Tier2VerdictDecision(Verdict.SETUP_FAILED, Tier2VerdictReason.SETUP_FAILED.value)
+    if obs.post_fault_error is not None:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.POST_FAULT_HARNESS_ERROR.value,
+        )
+    if not obs.wal_tmpfs_full_proven:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.PRE_WORKLOAD_NOT_READY.value,
+        )
+    proof = (
+        f'wal_free_kb={obs.wal_free_kb_before_fault}, '
+        f'send_code={obs.send_error_code}(disk_full={obs.send_deploy_disk_full},'
+        f'accepted={obs.send_outcome_accepted}), '
+        f'repeat_exact_once={obs.repeat_resolved_exact_once}(run_delta={obs.repeat_run_count_delta}), '
+        f'worker_stopped={obs.worker_self_stopped}(exit={obs.worker_exit_code}), '
+        f'reaper_stopped={obs.reaper_self_stopped}(exit={obs.reaper_exit_code}), '
+        f'space_restored={obs.space_restored}, pg_recovered={obs.postgres_recovered}, '
+        f'committed_exact={obs.committed_after_exact_count}/{obs.committed_before_count}, '
+        f'followup_exact={obs.followup_completed_exact}'
+    )
+    documented_exit = obs.worker_exit_code is not None and obs.worker_exit_code in range(0, 6)
+    reaper_exit_ok = obs.reaper_exit_code is not None and obs.reaper_exit_code in range(0, 6)
+    product_ok = (
+        obs.wal_free_kb_before_fault <= 1024 * 1024 * 1024
+        and obs.send_outcome_accepted
+        and obs.repeat_resolved_exact_once
+        and obs.repeat_run_count_delta == 1
+        and obs.worker_self_stopped
+        and documented_exit
+        and obs.reaper_self_stopped
+        and reaper_exit_ok
+        and obs.space_restored
+        and obs.postgres_recovered
+        and obs.committed_before_count > 0
+        and obs.committed_after_exact_count == obs.committed_before_count
+        and obs.followup_completed_exact
+    )
+    if product_ok:
+        return Tier2VerdictDecision(
+            Verdict.GREEN,
+            Tier2VerdictReason.ALL_CHECKS_PASSED.value,
+            fault_proof=proof,
+        )
+    return Tier2VerdictDecision(
+        Verdict.RED,
+        Tier2VerdictReason.PRODUCT_DEFECT.value,
+        fault_proof=proof,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class L13DataDiskObservation:
+    """Observables for the L13 data-directory tmpfs sub-row."""
+
+    data_tmpfs_full_proven: bool
+    data_free_kb_before_fault: int
+    send_deploy_disk_full: bool
+    send_error_code: str | None
+    task_runs_unchanged: bool
+    setup_failed: bool
+    post_fault_error: str | None
+
+
+def decide_l13_data_disk_verdict(obs: L13DataDiskObservation) -> Tier2VerdictDecision:
+    """Decide L13 data-disk sub-row: a full data tmpfs returns NotSent(DeployError(DATABASE_SERVER_DISK_FULL))."""
+    if obs.setup_failed:
+        return Tier2VerdictDecision(Verdict.SETUP_FAILED, Tier2VerdictReason.SETUP_FAILED.value)
+    if obs.post_fault_error is not None:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.POST_FAULT_HARNESS_ERROR.value,
+        )
+    if not obs.data_tmpfs_full_proven:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.PRE_WORKLOAD_NOT_READY.value,
+        )
+    proof = (
+        f'data_free_kb={obs.data_free_kb_before_fault}, '
+        f'send_code={obs.send_error_code}(disk_full={obs.send_deploy_disk_full}), '
+        f'task_runs_unchanged={obs.task_runs_unchanged}'
+    )
+    product_ok = (
+        obs.data_free_kb_before_fault <= 4096
+        and obs.send_deploy_disk_full
+        and obs.send_error_code == 'DeployError:DATABASE_SERVER_DISK_FULL'
+        and obs.task_runs_unchanged
+    )
+    if product_ok:
+        return Tier2VerdictDecision(
+            Verdict.GREEN,
+            Tier2VerdictReason.ALL_CHECKS_PASSED.value,
+            fault_proof=proof,
+        )
+    return Tier2VerdictDecision(
+        Verdict.RED,
+        Tier2VerdictReason.PRODUCT_DEFECT.value,
+        fault_proof=proof,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class L42Observation:
+    """Observables for L42 (``db-clock/db-backward``)."""
+
+    pg_jump_backward_s: float | None
+    jump_wall_elapsed_s: float | None
+    pg_no_restart: bool
+    pre_claim_generations: tuple[int, ...]
+    post_claim_generations: tuple[int, ...]
+    post_claim_time_precedes_pre_claim_time: bool
+    gated_claim_generation_before: int | None
+    gated_claim_generation_after: int | None
+    gated_completed_attempt1_exact: bool
+    livez_all_ok: bool
+    beat_count_advanced: bool
+    recovery_deltas_zero: bool
+    worker_alive_zero_restarts: bool
+    reaper_alive_zero_restarts: bool
+    scheduler_alive_zero_restarts: bool
+    latest_duplicate_slots: int
+    latest_duplicate_ids: int
+    latest_mismatched_slot_ids: int
+    latest_failed_or_aborted_rows: int
+    latest_pending_or_active_rows: int
+    latest_post_jump_slots: int
+    catchup_duplicate_slots: int
+    catchup_duplicate_ids: int
+    catchup_mismatched_slot_ids: int
+    catchup_failed_or_aborted_rows: int
+    catchup_pending_or_active_rows: int
+    catchup_post_jump_slots: int
+    post_tasks_completed_exact: bool
+    setup_failed: bool
+    post_fault_error: str | None
+
+
+def decide_l42_db_backward_verdict(obs: L42Observation) -> Tier2VerdictDecision:
+    """Decide L42: monotonic claim generations, no schedule slot double-fire, liveness unaffected."""
+    if obs.setup_failed:
+        return Tier2VerdictDecision(Verdict.SETUP_FAILED, Tier2VerdictReason.SETUP_FAILED.value)
+    if obs.post_fault_error is not None:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.POST_FAULT_HARNESS_ERROR.value,
+        )
+    if (
+        obs.pg_jump_backward_s is None
+        or obs.jump_wall_elapsed_s is None
+        or obs.pg_jump_backward_s < L19_MIN_PROVEN_JUMP_MARGIN_S
+        or obs.jump_wall_elapsed_s > L19_MAX_JUMP_WALL_S
+        or not obs.pg_no_restart
+    ):
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.CLOCK_JUMP_NOT_PROVEN.value,
+        )
+    pre = obs.pre_claim_generations
+    post = obs.post_claim_generations
+    gens_distinct = len(set(pre)) == len(pre) and len(set(post)) == len(post)
+    gens_ordered = bool(pre) and bool(post) and max(pre) < min(post)
+    if not (gens_distinct and gens_ordered and obs.post_claim_time_precedes_pre_claim_time):
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.PRE_WORKLOAD_NOT_READY.value,
+        )
+    proof = (
+        f'pg_jump_backward={obs.pg_jump_backward_s}s(wall={obs.jump_wall_elapsed_s}s), '
+        f'claim_generations pre={pre} post={post} ordered={gens_ordered}, '
+        f'post_claim_before_pre={obs.post_claim_time_precedes_pre_claim_time}, '
+        f'gated_gen={obs.gated_claim_generation_before}->{obs.gated_claim_generation_after} '
+        f'gated_exact={obs.gated_completed_attempt1_exact}, '
+        f'livez_all_ok={obs.livez_all_ok}, beats_advanced={obs.beat_count_advanced}, '
+        f'recovery_zero={obs.recovery_deltas_zero}, '
+        f'worker_alive={obs.worker_alive_zero_restarts}, '
+        f'reaper_alive={obs.reaper_alive_zero_restarts}, '
+        f'scheduler_alive={obs.scheduler_alive_zero_restarts}, '
+        f'latest(dups={obs.latest_duplicate_slots}/{obs.latest_duplicate_ids},'
+        f'mismatch={obs.latest_mismatched_slot_ids},failed={obs.latest_failed_or_aborted_rows},'
+        f'pending={obs.latest_pending_or_active_rows},post={obs.latest_post_jump_slots}), '
+        f'catchup(dups={obs.catchup_duplicate_slots}/{obs.catchup_duplicate_ids},'
+        f'mismatch={obs.catchup_mismatched_slot_ids},failed={obs.catchup_failed_or_aborted_rows},'
+        f'pending={obs.catchup_pending_or_active_rows},post={obs.catchup_post_jump_slots})'
+    )
+    product_ok = (
+        gens_distinct
+        and gens_ordered
+        and obs.post_claim_time_precedes_pre_claim_time
+        and obs.gated_claim_generation_before is not None
+        and obs.gated_claim_generation_after is not None
+        and obs.gated_claim_generation_after == obs.gated_claim_generation_before
+        and obs.gated_claim_generation_before > max(pre)
+        and obs.gated_completed_attempt1_exact
+        and obs.livez_all_ok
+        and obs.beat_count_advanced
+        and obs.recovery_deltas_zero
+        and obs.worker_alive_zero_restarts
+        and obs.reaper_alive_zero_restarts
+        and obs.scheduler_alive_zero_restarts
+        and obs.latest_duplicate_slots == 0
+        and obs.latest_duplicate_ids == 0
+        and obs.latest_mismatched_slot_ids == 0
+        and obs.latest_failed_or_aborted_rows == 0
+        and obs.latest_pending_or_active_rows == 0
+        and obs.latest_post_jump_slots >= 2
+        and obs.catchup_duplicate_slots == 0
+        and obs.catchup_duplicate_ids == 0
+        and obs.catchup_mismatched_slot_ids == 0
+        and obs.catchup_failed_or_aborted_rows == 0
+        and obs.catchup_pending_or_active_rows == 0
+        and obs.catchup_post_jump_slots >= 2
+        and obs.post_tasks_completed_exact
+    )
+    if product_ok:
+        return Tier2VerdictDecision(
+            Verdict.GREEN,
+            Tier2VerdictReason.ALL_CHECKS_PASSED.value,
+            fault_proof=proof,
+        )
+    return Tier2VerdictDecision(
+        Verdict.RED,
+        Tier2VerdictReason.PRODUCT_DEFECT.value,
+        fault_proof=proof,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class L12Observation:
+    """Observables for L12 (``worker-fails-closed/partition-lapse``)."""
+
+    create_revoked_role_worker: bool
+    ranges_ahead_before: int | None
+    health_alarm_before_lapse: bool
+    alarm_detail: str
+    work_before_lapse_completed_exact: bool
+    ranges_ahead_after: int | None
+    send_refused_id_range_not_open: bool
+    send_error_code: str | None
+    committed_tasks_before: int
+    committed_tasks_after_exact: int
+    task_run_count_unchanged: bool
+    worker_alive_zero_restarts: bool
+    pg_no_restart: bool
+    setup_failed: bool
+    post_fault_error: str | None
+
+
+def decide_l12_partition_lapse_verdict(obs: L12Observation) -> Tier2VerdictDecision:
+    """Decide L12: alarm before lapse, writers return TransientError(ID_RANGE_NOT_OPEN) cleanly."""
+    if obs.setup_failed:
+        return Tier2VerdictDecision(Verdict.SETUP_FAILED, Tier2VerdictReason.SETUP_FAILED.value)
+    if obs.post_fault_error is not None:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.POST_FAULT_HARNESS_ERROR.value,
+        )
+    proof = (
+        f'role_worker={obs.create_revoked_role_worker}, '
+        f'ranges_ahead={obs.ranges_ahead_before}->{obs.ranges_ahead_after}, '
+        f'alarm_before_lapse={obs.health_alarm_before_lapse}({obs.alarm_detail}), '
+        f'work_before_lapse={obs.work_before_lapse_completed_exact}, '
+        f'send_code={obs.send_error_code}(id_range_not_open={obs.send_refused_id_range_not_open}), '
+        f'committed_exact={obs.committed_tasks_after_exact}/{obs.committed_tasks_before}, '
+        f'task_rows_unchanged={obs.task_run_count_unchanged}, '
+        f'worker_alive={obs.worker_alive_zero_restarts}, pg_no_restart={obs.pg_no_restart}'
+    )
+    product_ok = (
+        obs.create_revoked_role_worker
+        and obs.ranges_ahead_before is not None
+        and obs.ranges_ahead_before < 2
+        and obs.health_alarm_before_lapse
+        and obs.work_before_lapse_completed_exact
+        and obs.ranges_ahead_after == 0
+        and obs.send_refused_id_range_not_open
+        and obs.send_error_code == 'ID_RANGE_NOT_OPEN'
+        and obs.committed_tasks_before > 0
+        and obs.committed_tasks_after_exact == obs.committed_tasks_before
+        and obs.task_run_count_unchanged
+        and obs.worker_alive_zero_restarts
+        and obs.pg_no_restart
+    )
+    if product_ok:
+        return Tier2VerdictDecision(
+            Verdict.GREEN,
+            Tier2VerdictReason.ALL_CHECKS_PASSED.value,
+            fault_proof=proof,
+        )
+    return Tier2VerdictDecision(
+        Verdict.RED,
+        Tier2VerdictReason.PRODUCT_DEFECT.value,
+        fault_proof=proof,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class L8Observation:
+    """Observables for L8 (``db-clock/worker-skew``)."""
+
+    worker_skews_s: tuple[int, ...]
+    workers_alive: bool
+    beats_advanced: bool
+    leases_held_attempt1_exact: bool
+    retries_attempt2_delay_s: float | None
+    retries_due_delay_s: float | None
+    retries_within_db_bound: bool
+    retries_completed_exact: bool
+    schedules_fired_on_db_clock: bool
+    schedule_duplicate_slots: int
+    schedule_duplicate_ids: int
+    schedule_mismatched_ids: int
+    schedule_failed_or_pending: int
+    producer_plus_600_kind: str
+    producer_plus_600_code: str
+    producer_minus_600_kind: str
+    producer_minus_600_code: str
+    producer_over_bound_no_write: bool
+    producer_plus_60_exact: bool
+    producer_minus_60_exact: bool
+    key_window_db_clock_ok: bool
+    relative_deadline_delta_s: float | None
+    absolute_deadline_delta_s: float | None
+    producer_deadline_skew_s: int
+    relative_deadline_unaffected: bool
+    absolute_deadline_drift_matches_skew: bool
+    setup_failed: bool
+    post_fault_error: str | None
+
+
+def decide_l8_clock_skew_verdict(obs: L8Observation) -> Tier2VerdictDecision:
+    """Decide L8: DB-clock leases, retries, schedules and key windows; producer clock skew only drifts absolute deadlines."""
+    if obs.setup_failed:
+        return Tier2VerdictDecision(Verdict.SETUP_FAILED, Tier2VerdictReason.SETUP_FAILED.value)
+    if obs.post_fault_error is not None:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.POST_FAULT_HARNESS_ERROR.value,
+        )
+    plus_rejected = obs.producer_plus_600_kind == 'NotSent' and obs.producer_plus_600_code == 'CLIENT_CLOCK_SKEW_TOO_LARGE'
+    minus_rejected = obs.producer_minus_600_kind == 'NotSent' and obs.producer_minus_600_code == 'CLIENT_CLOCK_SKEW_TOO_LARGE'
+    proof = (
+        f'worker_skews={obs.worker_skews_s}, workers_alive={obs.workers_alive}, '
+        f'beats_advanced={obs.beats_advanced}, leases_held_attempt1={obs.leases_held_attempt1_exact}, '
+        f'retry_delay={obs.retries_attempt2_delay_s}s(due={obs.retries_due_delay_s}s,db_bound={obs.retries_within_db_bound},'
+        f'exact={obs.retries_completed_exact}), '
+        f'schedules_db_clock={obs.schedules_fired_on_db_clock}'
+        f'(dups={obs.schedule_duplicate_slots}/{obs.schedule_duplicate_ids},'
+        f'mismatch={obs.schedule_mismatched_ids},failed_pending={obs.schedule_failed_or_pending}), '
+        f'producer_plus600={obs.producer_plus_600_kind}:{obs.producer_plus_600_code}(rejected={plus_rejected}), '
+        f'producer_minus600={obs.producer_minus_600_kind}:{obs.producer_minus_600_code}(rejected={minus_rejected}), '
+        f'producer_over_bound_no_write={obs.producer_over_bound_no_write}, '
+        f'producer_plus60_exact={obs.producer_plus_60_exact}, '
+        f'producer_minus60_exact={obs.producer_minus_60_exact}, '
+        f'key_window_db_clock={obs.key_window_db_clock_ok}, '
+        f'relative_deadline_delta={obs.relative_deadline_delta_s}s, '
+        f'absolute_deadline_delta={obs.absolute_deadline_delta_s}s '
+        f'(producer_skew={obs.producer_deadline_skew_s}s, drift_matches={obs.absolute_deadline_drift_matches_skew})'
+    )
+    product_ok = (
+        obs.workers_alive
+        and obs.beats_advanced
+        and obs.leases_held_attempt1_exact
+        and obs.retries_within_db_bound
+        and obs.retries_completed_exact
+        and obs.schedules_fired_on_db_clock
+        and obs.schedule_duplicate_slots == 0
+        and obs.schedule_duplicate_ids == 0
+        and obs.schedule_mismatched_ids == 0
+        and obs.schedule_failed_or_pending == 0
+        and plus_rejected
+        and minus_rejected
+        and obs.producer_over_bound_no_write
+        and obs.producer_plus_60_exact
+        and obs.producer_minus_60_exact
+        and obs.key_window_db_clock_ok
+        and obs.relative_deadline_unaffected
+        and obs.absolute_deadline_drift_matches_skew
+    )
+    if product_ok:
+        return Tier2VerdictDecision(
+            Verdict.GREEN,
+            Tier2VerdictReason.ALL_CHECKS_PASSED.value,
+            fault_proof=proof,
+        )
+    return Tier2VerdictDecision(
+        Verdict.RED,
+        Tier2VerdictReason.PRODUCT_DEFECT.value,
+        fault_proof=proof,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class L46Observation:
+    """Observables for L46 (asynchronous standby failover negative control)."""
+
+    async_replication_ready: bool
+    baseline_replicated: bool
+    baseline_echo_preserved: bool
+    baseline_keyed_replay_preserved: bool
+    baseline_workflow_preserved: bool
+    baseline_cancel_preserved: bool
+    baseline_feed_events: int
+    standby_feed_events_before_replay: int
+    replication_cut: bool
+    lost_plain_send_absent: bool
+    lost_keyed_send_absent: bool
+    lost_keyed_send_repeat_new_run: bool
+    lost_workflow_start_absent: bool
+    lost_workflow_start_repeat_new_run: bool
+    lost_cancel_commit_lost: bool
+    lost_cancel_applied_after_failover: bool
+    lost_lease_renewal_kept_post_cut: bool
+    lost_lease_renewal_reverted: bool
+    lost_claim_task_pending_on_standby: bool
+    lost_claim_body_runs: int
+    lost_end_running_on_standby: bool
+    lost_end_recovered_worker_crashed: bool
+    lost_progress_workflow_replayed_completed: bool
+    followup_completed_exact: bool
+    setup_failed: bool
+    post_fault_error: str | None
+
+
+def decide_l46_async_failover_verdict(obs: L46Observation) -> Tier2VerdictDecision:
+    """Decide L46: lost async commits and effects match the async-failover table; replicated baseline survives."""
+    if obs.setup_failed:
+        return Tier2VerdictDecision(Verdict.SETUP_FAILED, Tier2VerdictReason.SETUP_FAILED.value)
+    if obs.post_fault_error is not None:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.POST_FAULT_HARNESS_ERROR.value,
+        )
+    proof = (
+        f'async_ready={obs.async_replication_ready}, baseline_replicated={obs.baseline_replicated}, '
+        f'survived=echo:{obs.baseline_echo_preserved}/keyed:{obs.baseline_keyed_replay_preserved}/'
+        f'workflow:{obs.baseline_workflow_preserved}/cancel:{obs.baseline_cancel_preserved}, '
+        f'feed={obs.standby_feed_events_before_replay}/{obs.baseline_feed_events}, '
+        f'cut={obs.replication_cut}, lost=send:{obs.lost_plain_send_absent}/'
+        f'keyed:{obs.lost_keyed_send_absent}/wf:{obs.lost_workflow_start_absent}, '
+        f'repeat_new=keyed:{obs.lost_keyed_send_repeat_new_run}/wf:{obs.lost_workflow_start_repeat_new_run}, '
+        f'cancel_lost={obs.lost_cancel_commit_lost}(applied_after={obs.lost_cancel_applied_after_failover}), '
+        f'lease_renewal_lost={obs.lost_lease_renewal_kept_post_cut}/'
+        f'{obs.lost_lease_renewal_reverted}, '
+        f'lost_claim_pending={obs.lost_claim_task_pending_on_standby}'
+        f'(body_runs={obs.lost_claim_body_runs}), '
+        f'lost_end_running={obs.lost_end_running_on_standby}'
+        f'(recovered_worker_crashed={obs.lost_end_recovered_worker_crashed}), '
+        f'progress_replayed={obs.lost_progress_workflow_replayed_completed}, '
+        f'followup={obs.followup_completed_exact}'
+    )
+    product_ok = (
+        obs.async_replication_ready
+        and obs.baseline_replicated
+        and obs.baseline_echo_preserved
+        and obs.baseline_keyed_replay_preserved
+        and obs.baseline_workflow_preserved
+        and obs.baseline_cancel_preserved
+        and obs.baseline_feed_events > 0
+        and obs.standby_feed_events_before_replay == obs.baseline_feed_events
+        and obs.replication_cut
+        and obs.lost_plain_send_absent
+        and obs.lost_keyed_send_absent
+        and obs.lost_keyed_send_repeat_new_run
+        and obs.lost_workflow_start_absent
+        and obs.lost_workflow_start_repeat_new_run
+        and obs.lost_cancel_commit_lost
+        and obs.lost_cancel_applied_after_failover
+        and obs.lost_lease_renewal_kept_post_cut
+        and obs.lost_lease_renewal_reverted
+        and obs.lost_claim_task_pending_on_standby
+        and obs.lost_claim_body_runs == 2
+        and obs.lost_end_running_on_standby
+        and obs.lost_end_recovered_worker_crashed
+        and obs.lost_progress_workflow_replayed_completed
+        and obs.followup_completed_exact
+    )
+    if product_ok:
+        return Tier2VerdictDecision(
+            Verdict.GREEN,
+            Tier2VerdictReason.ALL_CHECKS_PASSED.value,
+            fault_proof=proof,
+        )
+    return Tier2VerdictDecision(
+        Verdict.RED,
+        Tier2VerdictReason.PRODUCT_DEFECT.value,
+        fault_proof=proof,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class L43Observation:
+    """Observables for L43 (standby clock offset + synchronous failover)."""
+
+    standby_offset_s: float | None
+    expected_offset_s: int
+    standby_offset_exceeds_stale: bool
+    pre_sync_ready: bool
+    failover_promoted: bool
+    pre_echo_preserved: bool
+    pre_schedules_fired: bool
+    gated_task_count: int
+    gated_running_before: bool
+    gated_still_open_after_promote: bool
+    leases_held: bool
+    recovery_deltas_zero: bool
+    worker_alive_zero_restarts: bool
+    reaper_alive_zero_restarts: bool
+    scheduler_alive_zero_restarts: bool
+    worker_beat_advanced: bool
+    reaper_beat_advanced: bool
+    post_latest_slots: int
+    post_catchup_slots: int
+    duplicate_slots: int
+    duplicate_ids: int
+    mismatched_ids: int
+    schedule_failed_or_pending: int
+    gated_completed_attempt1_exact: bool
+    followup_completed_exact: bool
+    setup_failed: bool
+    post_fault_error: str | None
+
+
+def decide_l43_standby_clock_failover_verdict(obs: L43Observation) -> Tier2VerdictDecision:
+    """Decide L43: offset standby failover has no early stale recovery, no double schedule fire, leases hold."""
+    if obs.setup_failed:
+        return Tier2VerdictDecision(Verdict.SETUP_FAILED, Tier2VerdictReason.SETUP_FAILED.value)
+    if obs.post_fault_error is not None:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.POST_FAULT_HARNESS_ERROR.value,
+        )
+    proof = (
+        f'standby_offset={obs.standby_offset_s}s(expected={obs.expected_offset_s}s,'
+        f'exceeds_stale={obs.standby_offset_exceeds_stale}), '
+        f'pre_sync_ready={obs.pre_sync_ready}, failover_promoted={obs.failover_promoted}, '
+        f'pre_echo_preserved={obs.pre_echo_preserved}, pre_schedules={obs.pre_schedules_fired}, '
+        f'gated_running_before={obs.gated_running_before}({obs.gated_task_count}), '
+        f'still_open_after_promote={obs.gated_still_open_after_promote}, '
+        f'leases_held={obs.leases_held}, recovery_zero={obs.recovery_deltas_zero}, '
+        f'worker_alive={obs.worker_alive_zero_restarts}, reaper_alive={obs.reaper_alive_zero_restarts}, '
+        f'scheduler_alive={obs.scheduler_alive_zero_restarts}, '
+        f'beats_advanced=worker:{obs.worker_beat_advanced}/reaper:{obs.reaper_beat_advanced}, '
+        f'post_schedule_slots=latest:{obs.post_latest_slots}/catchup:{obs.post_catchup_slots}, '
+        f'schedule_audit=dups:{obs.duplicate_slots}/{obs.duplicate_ids},'
+        f'mismatch:{obs.mismatched_ids},failed_pending:{obs.schedule_failed_or_pending}, '
+        f'gated_completed_attempt1={obs.gated_completed_attempt1_exact}, '
+        f'followup_exact={obs.followup_completed_exact}'
+    )
+    product_ok = (
+        obs.standby_offset_s is not None
+        and abs(obs.standby_offset_s - obs.expected_offset_s) <= 5.0
+        and obs.standby_offset_exceeds_stale
+        and obs.pre_sync_ready
+        and obs.failover_promoted
+        and obs.pre_echo_preserved
+        and obs.pre_schedules_fired
+        and obs.gated_task_count > 0
+        and obs.gated_running_before
+        and obs.gated_still_open_after_promote
+        and obs.leases_held
+        and obs.recovery_deltas_zero
+        and obs.worker_alive_zero_restarts
+        and obs.reaper_alive_zero_restarts
+        and obs.scheduler_alive_zero_restarts
+        and obs.worker_beat_advanced
+        and obs.reaper_beat_advanced
+        and obs.post_latest_slots >= 2
+        and obs.post_catchup_slots >= 2
+        and obs.duplicate_slots == 0
+        and obs.duplicate_ids == 0
+        and obs.mismatched_ids == 0
+        and obs.schedule_failed_or_pending == 0
+        and obs.gated_completed_attempt1_exact
+        and obs.followup_completed_exact
+    )
+    if product_ok:
+        return Tier2VerdictDecision(
+            Verdict.GREEN,
+            Tier2VerdictReason.ALL_CHECKS_PASSED.value,
+            fault_proof=proof,
+        )
+    return Tier2VerdictDecision(
+        Verdict.RED,
+        Tier2VerdictReason.PRODUCT_DEFECT.value,
+        fault_proof=proof,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class L41Observation:
+    """Observables for L41 (PgBouncer restart under load with split session URL)."""
+
+    split_session_url_configured: bool
+    session_listener_connected: bool
+    pgbouncer_transaction_mode: bool
+    pgbouncer_clients_before: int
+    load_task_count: int
+    load_tasks_running_before: bool
+    pgbouncer_stopped_during_fault: bool
+    tasks_still_open_during_outage: bool
+    downtime_s: float | None
+    below_tself: bool
+    pgbouncer_restarted: bool
+    load_tasks_completed_exact: int
+    worker_alive_zero_restarts: bool
+    worker_beats_advanced: bool
+    pgbouncer_clients_after: int
+    followup_completed_exact: bool
+    setup_failed: bool
+    post_fault_error: str | None
+
+
+def decide_l41_pgbouncer_restart_verdict(obs: L41Observation) -> Tier2VerdictDecision:
+    """Decide L41: PgBouncer restart under load keeps all ends, reconnects and resumes."""
+    if obs.setup_failed:
+        return Tier2VerdictDecision(Verdict.SETUP_FAILED, Tier2VerdictReason.SETUP_FAILED.value)
+    if obs.post_fault_error is not None:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.POST_FAULT_HARNESS_ERROR.value,
+        )
+    proof = (
+        f'split_session_url={obs.split_session_url_configured}, '
+        f'session_listener={obs.session_listener_connected}, '
+        f'pgbouncer_transaction={obs.pgbouncer_transaction_mode}, '
+        f'clients_before={obs.pgbouncer_clients_before}, '
+        f'load_running_before={obs.load_tasks_running_before}({obs.load_task_count}), '
+        f'stopped={obs.pgbouncer_stopped_during_fault}, '
+        f'open_during_outage={obs.tasks_still_open_during_outage}, '
+        f'downtime={obs.downtime_s}s(below_T_self={obs.below_tself}), '
+        f'pgbouncer_restarted={obs.pgbouncer_restarted}, '
+        f'completed_exact={obs.load_tasks_completed_exact}/{obs.load_task_count}, '
+        f'worker_alive={obs.worker_alive_zero_restarts}, '
+        f'beats_advanced={obs.worker_beats_advanced}, '
+        f'clients_after={obs.pgbouncer_clients_after}, '
+        f'followup_exact={obs.followup_completed_exact}'
+    )
+    product_ok = (
+        obs.split_session_url_configured
+        and obs.session_listener_connected
+        and obs.pgbouncer_transaction_mode
+        and obs.pgbouncer_clients_before > 0
+        and obs.load_task_count > 0
+        and obs.load_tasks_running_before
+        and obs.pgbouncer_stopped_during_fault
+        and obs.tasks_still_open_during_outage
+        and obs.downtime_s is not None
+        and obs.below_tself
+        and obs.pgbouncer_restarted
+        and obs.load_tasks_completed_exact == obs.load_task_count
+        and obs.worker_alive_zero_restarts
+        and obs.worker_beats_advanced
+        and obs.pgbouncer_clients_after > 0
+        and obs.followup_completed_exact
+    )
+    if product_ok:
+        return Tier2VerdictDecision(
+            Verdict.GREEN,
+            Tier2VerdictReason.ALL_CHECKS_PASSED.value,
+            fault_proof=proof,
+        )
+    return Tier2VerdictDecision(
+        Verdict.RED,
+        Tier2VerdictReason.PRODUCT_DEFECT.value,
+        fault_proof=proof,
+    )
+
+
 # --------------------------------------------------------------------------- #
 # L26: frozen old primary (docker pause, TCP alive) during failover
 # --------------------------------------------------------------------------- #

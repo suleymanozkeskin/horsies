@@ -80,6 +80,7 @@ from horsies.core.codec import extract_signal_reply_type
 from horsies.core.lost_calls import _parse_error
 from horsies.core.outcome_map import WriteVerb, caller_refusal, failed_write, maybe_written, not_read, not_written
 from horsies.core.refusals import (
+    CallAgainWire,
     KeyConflictWire,
     LostWriteWire,
     NoV10ReasonWire,
@@ -233,17 +234,13 @@ def _runs_of_wire(definition: Any, subject: str) -> RunsOf:
         case 'Task':
             return TaskRunsOf(definition.task_name)
         case 'Workflow':
-            form_name = type(definition.form).__name__
-            match form_name:
-                case name if name.endswith('Graph'):
+            match _wire_suffix(definition.form, 'Form', subject):
+                case 'Graph':
                     form: Literal['GRAPH', 'DURABLE_FUNCTION'] = 'GRAPH'
-                case name if name.endswith('DurableFunction'):
+                case 'DurableFunction':
                     form = 'DURABLE_FUNCTION'
-                case _:
-                    raise HorsiesDefect(
-                        subject,
-                        f'the core named the workflow form {definition.form!r}, which is neither GRAPH nor DURABLE_FUNCTION',
-                    )
+                case other:
+                    raise HorsiesDefect(subject, f'the core named the workflow form {other}, which this client does not know')
             return WorkflowRunsOf(definition.workflow_name, definition.version, form)
         case 'SignalTarget':
             return SignalTargetRunsOf()
@@ -427,7 +424,7 @@ class HeldApply:
                 if self.verb not in _CONFLICT_VERBS:
                     raise HorsiesDefect('call_answer', f'the apply of {self.verb.value} answered a key conflict')
                 return KeyConflict(self.make_ref(conflict.existing._uuid))
-            case Reason() | ScheduleNameTakenWire() | LostWriteWire() | NoV10ReasonWire():
+            case Reason() | ScheduleNameTakenWire() | LostWriteWire() | CallAgainWire() | NoV10ReasonWire():
                 return failed_write(refusal, write_verb, decoder=lambda r: r)
             case _:
                 assert_never(refusal)
@@ -822,7 +819,7 @@ def decode_call_answer_reply(answered: bool, meta: bytes, values: bytes, call: D
         match refusal:
             case TransientError() | DeployError() | InvalidCall():
                 return not_read(refusal, CallName.CALL_ANSWER, lambda r: r)
-            case Reason() | KeyConflictWire() | ScheduleNameTakenWire() | LostWriteWire() | NoV10ReasonWire():
+            case Reason() | KeyConflictWire() | ScheduleNameTakenWire() | LostWriteWire() | CallAgainWire() | NoV10ReasonWire():
                 return call._decoder.refused(refusal)
             case _:
                 assert_never(refusal)

@@ -93,6 +93,8 @@ def describe(outcome: object) -> str:
             return 'FAILED EndJoinNotMet'
         case horsies.NotCompleted(horsies.SystemFailure(code=code)):
             return f'FAILED {code.value}'
+        case horsies.NotCompleted(horsies.FailedOutcomeReturned() as returned):
+            return f'FAILED {returned.code.value}'
         case horsies.NotCompleted(horsies.Cancelled(code=code)):
             return f'CANCELLED {code.value}'
         case horsies.NotCompleted(horsies.DeadlinePassed(code=code)):
@@ -118,6 +120,9 @@ class Program:
     nap_graph: horsies.Graph[ChildIn, WorkDone]
     fail_durable: horsies.DurableFunction[ChildIn, WorkDone, Never]
     hold_durable: horsies.DurableFunction[ChildIn, WorkDone, Never]
+    ok_work: horsies.Task[ChildIn, WorkDone, Any]
+    bad_work: horsies.Task[ChildIn, WorkDone, BadWork]
+    explode: horsies.Task[ChildIn, WorkDone, Any]
     tally_task: horsies.Task[TallyIn, Tally, Any]
 
 
@@ -223,7 +228,7 @@ def program(mode: Mode) -> Program:
     return Program(
         mode=mode, definitions=definitions, audit_suppliers=audit_suppliers, ok_graph=ok_graph, join_graph=join_graph,
         hold_graph=hold_graph, nap_graph=nap_graph, fail_durable=fail_durable, hold_durable=hold_durable,
-        tally_task=tally_task,
+        ok_work=ok_work, bad_work=bad_work, explode=explode, tally_task=tally_task,
     )
 
 

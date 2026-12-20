@@ -1,23 +1,27 @@
 """The key value of a run limit keyed by an input field, in the one form of every path that makes a keyed run: a send,
 a recorded send or start, a durable step or child, and a graph node.
 
-The key is the plain canonical JSON of the value that the key function of the limit gives for the run's input. The
-core digests it with the limit name and the key field that the limit stores, so every path of one key value takes one
-key, and `limits.list_runs` finds the runs of a key value.
+The key is the plain canonical JSON of the value that the key function of the limit gives for the run's input: a
+text or an integer in the signed 64-bit range. The core digests it with the limit name and the key field that the
+limit stores, so every path of one key value takes one key, and `limits.list_runs` finds the runs of a key value.
 """
 # pyright: reportPrivateUsage=false
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 from horsies._outcomes import Err, Ok
 from horsies._reasons import HorsiesDefect
 from horsies.core.codec import encode_value
+from horsies.core.codec_failures import KeyKindNotCanonical
 
 if TYPE_CHECKING:
     from horsies._definitions import KeyedRunLimit
     from horsies.core.codec_failures import EncodeFailure
+
+_KEY_INTEGER_MINIMUM: Final[int] = -(2**63)
+_KEY_INTEGER_MAXIMUM: Final[int] = 2**63 - 1
 
 
 # SAFETY: `input_val` is the caller's input of any type; it goes unchanged to the key function that the run limit declared for that input, and `encode_value` refuses a key value that cannot cross the wire.
@@ -31,7 +35,14 @@ def limit_key_json(run_limit: KeyedRunLimit, input_val: object, subject: str) ->
     key_fn = run_limit._key_fn
     if key_fn is None:
         raise HorsiesDefect(subject, f'the run limit {run_limit._limit._name!r} has scope INPUT_FIELD and no key function')
-    return encode_value(key_fn(input_val))
+    key = key_fn(input_val)
+    if isinstance(key, str):
+        return encode_value(key)
+    if type(key) is int:
+        if _KEY_INTEGER_MINIMUM <= key <= _KEY_INTEGER_MAXIMUM:
+            return encode_value(key)
+        return Err(KeyKindNotCanonical('an integer outside the signed 64-bit range'))
+    return Err(KeyKindNotCanonical(type(key).__name__))
 
 
 def limit_key_field(run_limit: KeyedRunLimit, subject: str) -> str:

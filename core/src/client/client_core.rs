@@ -23,9 +23,10 @@ use crate::catalog::{DeployCode, TransientCode};
 use crate::check::CheckedClient;
 use crate::client::config::CheckedWorker;
 use crate::client::connect_stage::{
-    connected_for, ClientShared, ClientStage, ConnectWait, NotConnected, StageCell,
+    connected_for, name_capacity_of, value_codec_of, ClientShared, ClientStage, ConnectWait,
+    NotConnected, StageCell,
 };
-use crate::client::connected::OwnPoolsClosed;
+use crate::client::connected::{Connected, OwnPoolsClosed};
 use crate::client::creating::{run_creation_of, RunCreation};
 use crate::client::give_up::{CallGiveUp, RepairCounts, RepairCountsSnapshot};
 use crate::client::guards::{check_call_guards, GuardFacts};
@@ -121,6 +122,11 @@ impl ClientCore {
         faults: FaultSeam,
         ids: IdClock,
     ) -> ClientCore {
+        if let crate::client::config::OtlpEndpoint::Endpoint(endpoint) =
+            &checked.config().telemetry.otlp_trace
+        {
+            crate::telemetry::hierarchy::install_otlp_sink(endpoint.as_str().to_owned());
+        }
         ClientCore {
             shared: Arc::new(ClientShared {
                 checked,
@@ -348,10 +354,13 @@ impl ClientCore {
         form: CallForm,
     ) -> Result<O::Answer, Refusal> {
         let subject = self.guarded_subject(O::CALL, op.target(), form)?;
-        let connected = self
-            .connected(O::CALL, &subject, O::REFUSALS, ConnectWait::ForConnectBound)
-            .await
-            .map_err(lift_refusal)?;
+        let connected = if op.is_outbox_call() {
+            Arc::new(self.detached_connected())
+        } else {
+            self.connected(O::CALL, &subject, O::REFUSALS, ConnectWait::ForConnectBound)
+                .await
+                .map_err(lift_refusal)?
+        };
         dispatch_caller(&connected, op, caller, &self.faults).await
     }
 
@@ -383,13 +392,21 @@ impl ClientCore {
     /// sends and starts.
     ///
     /// Errors: the refusal `SENDS_AND_STARTS_TURNED_OFF` of a creating call.
-    fn guarded_subject(
+    pub(crate) fn guarded_subject(
         &self,
         call: CallName,
         target: crate::refusal::SubjectTarget,
         form: CallForm,
     ) -> Result<RefusalSubject, Refusal> {
         guarded_subject(&self.shared, call, target, form)
+    }
+
+    /// A connected value with the app codec and no horsies connection: an
+    /// outbox call uses the caller's connection only.
+    pub(crate) fn detached_connected(&self) -> Connected {
+        let codec = value_codec_of(&self.shared.checked.config().codec);
+        let capacity = name_capacity_of(self.shared.checked.definitions());
+        Connected::detached(codec, capacity)
     }
 
     /// The facts that the attempts of the worker of this client build
@@ -496,7 +513,7 @@ impl ClientCore {
     /// its writes (bound `CLOSE_WRITE_BOUND`), drains the owed notices
     /// (bound `CLOSE_NOTICE_DRAIN_BOUND`) and closes its pools.
     pub async fn close(&self) -> CloseOutcome {
-        match self.shared.stage.take_for_close() {
+        let outcome = match self.shared.stage.take_for_close() {
             ClientStage::NotConnected => CloseOutcome::NeverConnected,
             ClientStage::Closed => CloseOutcome::AlreadyClosed,
             ClientStage::Connecting(attempt) => match attempt.end_by_close().await {
@@ -515,7 +532,9 @@ impl ClientCore {
                 };
                 CloseOutcome::Closed { pools }
             }
-        }
+        };
+        crate::telemetry::hierarchy::flush();
+        outcome
     }
 }
 

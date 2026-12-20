@@ -125,7 +125,7 @@ fn resolve_start_keyed_by(
 ) -> Result<Vec<super::resolve::ResolvedWorkflowItem>, StartWorkflowError> {
     let mut item = WorkflowStartItem::new("per_tenant.graph", Some(1), 1, br#"{}"#.to_vec());
     item.declared_run_limit = Some(
-        crate::core::history::enqueue::DeclaredRunLimit::input_field(
+        crate::core::history::enqueue::DeclaredRunLimitBinding::input_field(
             "per_tenant",
             field,
             br#""acme""#,

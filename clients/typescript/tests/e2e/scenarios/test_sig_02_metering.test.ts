@@ -36,24 +36,85 @@ async function waitConsumed(
   );
 }
 
+function nonzeroCounts(counts: Readonly<Record<string, number>>): Record<string, number> {
+  return Object.fromEntries(Object.entries(counts).filter(([, count]) => count > 0));
+}
+
 async function checkSignalEvents(
   app: H.Horsies,
   run: invariants.AnyWorkflowRunRef,
-  expected: { readonly accepted: number; readonly consumed: number; readonly left: number; readonly subject: string },
+  expected: {
+    readonly accepted: Readonly<Record<string, number>>;
+    readonly consumed: Readonly<Record<string, number>>;
+    readonly left: Readonly<Record<string, number>>;
+    readonly subject: string;
+  },
 ): Promise<void> {
   const events = await invariants.history(app, run);
 
   assert.equal(invariants.eventsOf(events, "WORKFLOW_RUN_STARTED_EVENT").length, 1, `${expected.subject}: more than one run start`);
-  assert.equal(invariants.eventsOf(events, "SIGNAL_ACCEPTED_EVENT").length, expected.accepted, `${expected.subject}: accepted`);
-  const taken = invariants.eventsOf(events, "SIGNAL_CONSUMED_EVENT");
+  const acceptedSeen: Record<string, number> = {};
+  const consumedSeen: Record<string, number> = {};
+  const leftSeen: Record<string, number> = {};
+  const taken: H.SignalConsumedEvent[] = [];
 
-  assert.equal(taken.length, expected.consumed, `${expected.subject}: ${String(taken.length)} consumed, expected ${String(expected.consumed)}`);
-  assert.equal(new Set(taken.map((event) => event.step)).size, taken.length, `${expected.subject}: one step consumed two signals`);
-  assert.equal(
-    invariants.eventsOf(events, "SIGNAL_NOT_CONSUMED_AT_END_EVENT").length,
-    expected.left,
-    `${expected.subject}: left unconsumed`,
+  for (const entry of events) {
+    const event = entry.event;
+
+    switch (event.kind) {
+      case "SIGNAL_ACCEPTED_EVENT":
+        acceptedSeen[event.signal] = (acceptedSeen[event.signal] ?? 0) + 1;
+        break;
+      case "SIGNAL_CONSUMED_EVENT":
+        assert.ok(
+          (acceptedSeen[event.signal] ?? 0)
+            > (consumedSeen[event.signal] ?? 0) + (leftSeen[event.signal] ?? 0),
+          `${expected.subject}: consumed before accepted: ${JSON.stringify(event)}`,
+        );
+        consumedSeen[event.signal] = (consumedSeen[event.signal] ?? 0) + 1;
+        taken.push(event);
+        break;
+      case "SIGNAL_NOT_CONSUMED_AT_END_EVENT":
+        assert.ok(
+          (acceptedSeen[event.signal] ?? 0)
+            > (consumedSeen[event.signal] ?? 0) + (leftSeen[event.signal] ?? 0),
+          `${expected.subject}: left at end before accepted: ${JSON.stringify(event)}`,
+        );
+        leftSeen[event.signal] = (leftSeen[event.signal] ?? 0) + 1;
+        break;
+      case "CHILD_STEP_RELEASED_EVENT":
+      case "COMMAND_APPLIED_EVENT":
+      case "DUPLICATE_INBOX_ITEM_DROPPED_EVENT":
+      case "END_HOOK_NOT_STARTED_EVENT":
+      case "END_REQUESTED_EVENT":
+      case "STEP_RECORDED_EVENT":
+      case "VERSION_MOVE_REFUSED_EVENT":
+      case "VERSION_MOVED_EVENT":
+      case "WAKE_UP_ENDED_EVENT":
+      case "WORKFLOW_RUN_ENDED_EVENT":
+      case "WORKFLOW_RUN_QUARANTINED_EVENT":
+      case "WORKFLOW_RUN_STARTED_EVENT":
+      case "WORKFLOW_RUN_STATE_CHANGED_EVENT":
+        break;
+    }
+  }
+
+  assert.deepEqual(
+    acceptedSeen,
+    nonzeroCounts(expected.accepted),
+    `${expected.subject}: accepted ${JSON.stringify(acceptedSeen)}`,
   );
+  assert.deepEqual(
+    consumedSeen,
+    nonzeroCounts(expected.consumed),
+    `${expected.subject}: consumed ${JSON.stringify(consumedSeen)}`,
+  );
+  assert.deepEqual(
+    leftSeen,
+    nonzeroCounts(expected.left),
+    `${expected.subject}: left ${JSON.stringify(leftSeen)}`,
+  );
+  assert.equal(new Set(taken.map((event) => event.step)).size, taken.length, `${expected.subject}: one step consumed two signals`);
 }
 
 function runIds(items: readonly H.RunSummary[]): { toText(): string }[] {
@@ -197,14 +258,24 @@ describe("SIG-02 signal_or_start keeps one run per customer on both forms", () =
           }
 
           // signals_once, outcome_everywhere, lineage.
-          await checkSignalEvents(app, c1, { accepted: 3, consumed: 3, left: 0, subject: "c1" });
+          await checkSignalEvents(app, c1, {
+            accepted: { sig02_usage: 2, sig02_close: 1 },
+            consumed: { sig02_usage: 2, sig02_close: 1 },
+            left: {},
+            subject: "c1",
+          });
           await checkSignalEvents(app, c2, {
-            accepted: CONCURRENT_CALLERS + 1,
-            consumed: CONCURRENT_CALLERS + 1,
-            left: 0,
+            accepted: { sig02_usage: CONCURRENT_CALLERS, sig02_close: 1 },
+            consumed: { sig02_usage: CONCURRENT_CALLERS, sig02_close: 1 },
+            left: {},
             subject: "c2",
           });
-          await checkSignalEvents(app, g1, { accepted: 2, consumed: 1, left: 1, subject: "g1" });
+          await checkSignalEvents(app, g1, {
+            accepted: { sig02_usage: 2 },
+            consumed: { sig02_usage: 1 },
+            left: { sig02_usage: 1 },
+            subject: "g1",
+          });
 
           const outcomeEntries: [invariants.AnyWorkflowRunRef, unknown][] = [
             [c1, endC1],

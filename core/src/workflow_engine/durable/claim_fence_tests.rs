@@ -71,7 +71,7 @@ pub(super) async fn steal_the_claim(fx: &DurableFixture, run: Uuid) -> i64 {
 
 /// The counts of the step rows, task runs, task run ends and superseded
 /// attempts of `run`, and its state code.
-async fn written_by(fx: &DurableFixture, run: Uuid) -> (i64, i64, i64, i64, i16) {
+pub(super) async fn written_by(fx: &DurableFixture, run: Uuid) -> (i64, i64, i64, i64, i16) {
     let row = fx
         .db
         .client()
@@ -212,7 +212,7 @@ async fn a_frontier_and_an_end_of_a_replaced_wake_up_are_refused_and_write_nothi
 }
 
 /// The task target of the database steps of the fixture.
-fn database_target(fx: &DurableFixture) -> DatabaseStepTarget {
+pub(super) fn database_target(fx: &DurableFixture) -> DatabaseStepTarget {
     DatabaseStepTarget {
         pool: Arc::clone(&fx.pool),
         app_database: AppDatabaseName::parse("main_db").expect("the app database name"),
@@ -221,7 +221,7 @@ fn database_target(fx: &DurableFixture) -> DatabaseStepTarget {
 }
 
 /// Creates the app table of the database step tests.
-async fn create_ledger(fx: &DurableFixture) {
+pub(super) async fn create_ledger(fx: &DurableFixture) {
     fx.db
         .client()
         .batch_execute("CREATE TABLE app_ledger (id integer PRIMARY KEY, label text NOT NULL)")
@@ -230,7 +230,7 @@ async fn create_ledger(fx: &DurableFixture) {
 }
 
 /// The rows of the app table.
-async fn ledger_rows(fx: &DurableFixture) -> i64 {
+pub(super) async fn ledger_rows(fx: &DurableFixture) -> i64 {
     fx.db
         .client()
         .query_one("SELECT count(*) FROM app_ledger", &[])
@@ -709,122 +709,4 @@ async fn a_durable_step_claimed_by_a_worker_that_stops_renewing_returns_to_waiti
         (row.get(0), row.get(1), row.get(2))
     };
     assert_eq!((final_attempt, claims, superseded), (Some(1), Some(2), 0));
-}
-
-/// Runs one turn of `begun` on `pool` whose body runs one database step on
-/// `target` that inserts its row, then cuts the connections of `proxy`
-/// (when given) inside the step, then runs one more statement; the run
-/// completes when the step ends.
-async fn database_step_with_a_cut(
-    pool: Arc<crate::db::CorePool>,
-    database_url: &str,
-    begun: &BegunWakeUp,
-    target: DatabaseStepTarget,
-    proxy: Option<Arc<crate::worker::task_path_fault_tests::TaskFaultProxy>>,
-) -> Result<DurableWakeUpReport, crate::broker::error::BrokerError> {
-    run_durable_wake_up(
-        pool,
-        StatementLog::Off,
-        begun,
-        &DurableRunOptions::for_test_url(database_url),
-        move |ctx| {
-            Box::pin(async move {
-                let _step = ctx
-                    .database_step(
-                        &target,
-                        "work.db",
-                        b"{}".to_vec(),
-                        DatabaseStepConfig::default(),
-                        &[],
-                        move |mut db_tx| {
-                            let proxy = proxy.clone();
-                            Box::pin(async move {
-                                db_tx
-                                    .execute_sql(
-                                        "ledger",
-                                        "INSERT INTO app_ledger VALUES (1, 'once')",
-                                        &[],
-                                        &[],
-                                    )
-                                    .await?;
-                                if let Some(proxy) = proxy {
-                                    proxy.cut_connections();
-                                }
-                                db_tx.execute_sql("after", "SELECT 1", &[], &[]).await?;
-                                Ok(b"\"done\"".to_vec())
-                            })
-                        },
-                    )
-                    .await?;
-                Ok(DurableBodyResult::Completed(b"{}".to_vec()))
-            })
-        },
-    )
-    .await
-}
-
-/// A database step whose connection is cut in its body commits nothing:
-/// the statement after the cut fails, the transaction is lost, and the
-/// turn ends with the transient failure: no app row, no task run, no step.
-/// The next wake-up of the run (a later claim, on a connection that is not
-/// cut) runs the step again, and its SQL commits once, at attempt 1: the
-/// lost transaction used no attempt.
-#[tokio::test]
-async fn a_database_step_whose_connection_is_cut_in_its_body_commits_nothing_and_runs_again_in_the_next_wake_up(
-) {
-    let fx = Arc::new(DurableFixture::new().await);
-    create_ledger(&fx).await;
-    let proxy = Arc::new(
-        crate::worker::task_path_fault_tests::TaskFaultProxy::start_for_url(fx.db.url()).await,
-    );
-    let proxied = Arc::new(crate::broker::pools::core_pool_for_test_url(
-        &proxy.proxy_url_for(fx.db.url()),
-    ));
-    let run = fx.start_parent(b"{}").await;
-    let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
-    let through_proxy = DatabaseStepTarget {
-        pool: Arc::clone(&proxied),
-        app_database: AppDatabaseName::parse("main_db").expect("the app database name"),
-        ids: crate::client::IdClock::Wall,
-    };
-
-    let cut = database_step_with_a_cut(
-        Arc::clone(&proxied),
-        fx.db.url(),
-        &begun,
-        through_proxy,
-        Some(Arc::clone(&proxy)),
-    )
-    .await;
-
-    assert!(
-        cut.is_err(),
-        "the turn ends with the lost transaction: {cut:?}"
-    );
-    proxy.restore_connections();
-    assert_eq!(ledger_rows(&fx).await, 0, "nothing committed");
-    let (steps, task_runs, ends, _, _) = written_by(&fx, run).await;
-    assert_eq!((steps, task_runs, ends), (0, 0, 0));
-    let next = BegunWakeUp {
-        claim_generation: steal_the_claim(&fx, run).await,
-        ..begun
-    };
-    let again = database_step_with_a_cut(
-        Arc::clone(&fx.pool),
-        fx.db.url(),
-        &next,
-        database_target(&fx),
-        None,
-    )
-    .await
-    .expect("the next wake-up runs");
-    assert!(
-        matches!(again.outcome, DurableTurnOutcome::Completed { .. }),
-        "{:?}",
-        again.outcome
-    );
-    assert_eq!(ledger_rows(&fx).await, 1, "the step's SQL committed once");
-    let (_, _, ends, superseded, _) = written_by(&fx, run).await;
-    assert_eq!((ends, superseded), (1, 0), "attempt 1 ended the step");
-    proxied.close();
 }

@@ -1,4 +1,4 @@
-"""Fault Row L17: ``LOCK TABLE horsies_tasks IN ACCESS EXCLUSIVE MODE`` — CALIBRATED.
+"""Fault Row L17: ``LOCK TABLE horsies.horsies_workers IN ACCESS EXCLUSIVE MODE`` — CALIBRATED.
 
 Holds an ``ACCESS EXCLUSIVE`` lock on ``horsies_tasks`` past the worker's
 fail-closed window (``running_stale_threshold_ms / 2``) while a task is running
@@ -25,7 +25,7 @@ from typing import Final
 import psycopg
 import pytest
 
-from horsies import is_ok
+from faults.tier1.harness.compat_api import is_ok, send_task
 
 from faults.tier1.app import instance
 from faults.tier1.app.instance import fault_l17_locked
@@ -57,7 +57,8 @@ async def test_l17_lock_table_fail_closed(fault_env: FaultEnv) -> None:
     await fault_env.start_worker_ready()
 
     attempt1_max_s = max(ATTEMPT1_MIN_S, fault_env.timing.running_stale_s + ATTEMPT1_MARGIN_S)
-    sent = await fault_l17_locked.send_async(
+    sent = await send_task(
+        fault_l17_locked,
         run_id=run_id,
         attempt1_max_s=attempt1_max_s,
     )
@@ -87,16 +88,16 @@ async def test_l17_lock_table_fail_closed(fault_env: FaultEnv) -> None:
     t_exit_during: float | None = None
     try:
         with lock_conn.cursor() as cur:
-            cur.execute('LOCK TABLE horsies_tasks IN ACCESS EXCLUSIVE MODE')
+            cur.execute('LOCK TABLE horsies.horsies_workers IN ACCESS EXCLUSIVE MODE')
         t_lock_wall = time.time()
         t_lock = time.monotonic()
-        fault_env.mark_fault_injected('L17 LOCK TABLE horsies_tasks IN ACCESS EXCLUSIVE MODE')
+        fault_env.mark_fault_injected('L17 LOCK TABLE horsies.horsies_workers IN ACCESS EXCLUSIVE MODE')
 
         hold_deadline = t_lock + lock_hold_s
         while time.monotonic() < hold_deadline:
             if not worker_blocked_on_lock and has_waiting_lock_on_table(
                 fault_env.direct_db_url,
-                table_name='horsies_tasks',
+                table_name='horsies.horsies_workers',
                 application_name='fault_worker',
             ):
                 worker_blocked_on_lock = True
@@ -192,7 +193,7 @@ async def test_l17_lock_table_fail_closed(fault_env: FaultEnv) -> None:
     )
     record = RowRecord(
         row='L17',
-        fault='LOCK TABLE horsies_tasks IN ACCESS EXCLUSIVE MODE held past fail-closed window',
+        fault='LOCK TABLE horsies.horsies_workers IN ACCESS EXCLUSIVE MODE held past fail-closed window',
         invariant=(
             'Runner beats block on horsies_tasks lock; watchdog kills held children at '
             'fail_closed_window and worker stops (exit 1 within 120s grace or 77 after grace); '

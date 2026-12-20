@@ -75,8 +75,11 @@ pub(crate) fn database_failure(failure: &StatementFailure, site: &CallSite) -> F
 fn not_sent_failure(cause: &NotSentCause, site: &CallSite, detail: &str) -> Failure {
     match cause {
         NotSentCause::Checkout(checkout) => checkout_failure(checkout, site, detail),
-        NotSentCause::ConnectionClosed | NotSentCause::ConnectionDiscarded => {
-            transient(TransientCode::DatabaseConnectionLost, site, detail)
+        NotSentCause::ConnectionClosed => {
+            transient(TransientCode::DatabaseConnectionClosed, site, detail)
+        }
+        NotSentCause::ConnectionDiscarded => {
+            transient(TransientCode::DatabaseConnectionDiscarded, site, detail)
         }
         NotSentCause::PrepareFailed(error) => classified(
             Reach::NothingWritten(error.as_db_error().map(|server| server.code().code())),
@@ -293,7 +296,8 @@ fn outcome_unknown(site: &CallSite, detail: &str) -> Failure {
 fn unrecognized(sqlstate: Option<&str>) -> Failure {
     let sqlstate = match sqlstate.map(SqlStateCode::parse) {
         Some(Ok(code)) => UnclassifiedSqlState::Code(code),
-        Some(Err(_)) | None => UnclassifiedSqlState::CodeMalformed,
+        Some(Err(_)) => UnclassifiedSqlState::CodeMalformed,
+        None => UnclassifiedSqlState::NoCode,
     };
     defect(
         DefectCause::UnrecognizedSqlState { sqlstate },

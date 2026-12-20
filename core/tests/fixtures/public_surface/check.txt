@@ -44,8 +44,10 @@ use DeclaredRetentionClass
 use DeclaredRunDeadline
 use DeclaredRunLimit
 use DeclaredScheduleTarget
+use DeclaredSign
 use DeclaredSignal
 use DeclaredStripes
+use DeclaredTargetRetention
 use DeclaredTask
 use DeclaredTaskPlacement
 use DeclaredTaskRetry
@@ -59,9 +61,13 @@ use LiveCheckProblems
 use OmittedProblems
 use ProblemList
 use ProblemListRefused
+use RecordLiteralField
+use RecordMemberShape
+use RecordUnionDeclaration
 use RetryCodeDeclaration
 use WakeUpTimeLimit
 use check_client
 use check_definitions
 use merge_problems
 use schedule_pattern_text_problems
+use stored_step_options_text

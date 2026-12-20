@@ -59,13 +59,20 @@ from uuid import UUID
 
 import pytest
 
-from horsies import Failed, Succeeded, TaskHandle, WorkflowHandle, is_ok
-from horsies.monitoring import WorkflowRunDetail
+from faults.tier1.harness.compat_api import (
+    Failed,
+    Succeeded,
+    TaskHandle,
+    WorkflowHandle,
+    WorkflowRunDetail,
+    is_ok,
+    send_task,
+)
 
 from faults.tier1.app import instance
 from faults.tier1.app.instance import fault_l4_step
 from faults.tier1.harness.db import list_app_backend_pids
-from faults.tier1.harness.invariants import ExitExpectation
+from faults.tier1.harness.invariants import ExitExpectation, FAIL_CLOSED_EXIT_CODES
 from faults.tier1.harness.metrics import (
     WorkerMetricsClient,
     WorkerProbeResponse,
@@ -91,7 +98,6 @@ from faults.tier1.harness.verdicts import (
     l39b_probe_start_summary,
 )
 from faults.tier1.tests.conftest import FaultEnv
-from faults.tier1.tests.test_l04_db_restart_phase1_phase2 import build_l4_diamond_workflow
 
 WORKFLOW_COUNT: Final = 8
 NODES_PER_DIAMOND: Final = 4
@@ -123,7 +129,7 @@ L39B_REGAIN_WAIT_S: Final = 20.0
 L39B_REGAIN_POLL_S: Final = 0.1
 
 LIVEZ_CLAIM_LOOP_MARKER: Final = 'live: the claim loop turns'
-READYZ_LOCK_NOT_HELD_MARKER: Final = 'worker liveness lock is not held'
+READYZ_LOCK_NOT_HELD_MARKER: Final = 'not ready: the claim gate of the worker is closed'
 
 
 def _proxies_disabled(env: FaultEnv) -> bool:
@@ -207,6 +213,8 @@ async def _supervise_worker_until_cancelled(
 @pytest.mark.fault_row('L39')
 @pytest.mark.asyncio(loop_scope='session')
 async def test_l39_workflow_long_outage(fault_env: FaultEnv) -> None:
+    from faults.tier1.tests.test_l04_db_restart_phase1_phase2 import build_l4_diamond_workflow
+
     started = time.monotonic()
     failure_limit = fault_env.timing.workflow_recovery_failure_limit
     check_interval_s = fault_env.timing.check_interval_s
@@ -221,12 +229,14 @@ async def test_l39_workflow_long_outage(fault_env: FaultEnv) -> None:
     )
     invariant_label = (
         'Transient connection refusals never count toward workflow_recovery_failure_limit; '
-        'no workflow ends RUN_RECOVERY_LIMIT_REACHED, zero fail-closed restarts occur '
-        'after restore, and all workflows complete with exact outputs'
+        'no workflow ends WAKE_UP_CRASH_LIMIT_REACHED, at most one fail-closed worker self-stop '
+        'occurs in the long outage, no fail-closed restart occurs after restore, and all workflows '
+        'complete with exact outputs'
     )
     precondition_label = (
         f'workflow_recovery_failure_limit={failure_limit} (configured in profile '
-        f'{fault_env.timing.name}); zero fail-closed restarts required after restore '
+        f'{fault_env.timing.name}); worker may self-stop once past self_stop_after during the '
+        'outage and is restarted after restore; zero fail-closed restarts required after restore '
         '(wall-clock interval proof: gated reaper skips db.refuse intervals as Unavailable)'
     )
 
@@ -244,6 +254,7 @@ async def test_l39_workflow_long_outage(fault_env: FaultEnv) -> None:
     zero_backends_initial = False
     zero_backends_before_restore = False
     worker_running_at_outage_end = False
+    worker_exit_code_at_outage_end: int | None = None
     worker_livez_ok_at_outage_end = False
     outage_end_wf_recovery_failures: int | None = None
     running_workflows_at_outage_start = 0
@@ -293,7 +304,10 @@ async def test_l39_workflow_long_outage(fault_env: FaultEnv) -> None:
         elapsed_outage_s = round(time.monotonic() - t_outage_start, 2)
         proxies_disabled_before_restore = _proxies_disabled(fault_env)
         zero_backends_before_restore = _worker_backend_count(fault_env) == 0
-        worker_running_at_outage_end = fault_env.docker.inspect('worker').running
+        worker_state_at_outage_end = fault_env.docker.inspect('worker')
+        worker_running_at_outage_end = worker_state_at_outage_end.running
+        if not worker_state_at_outage_end.running:
+            worker_exit_code_at_outage_end = worker_state_at_outage_end.exit_code
         worker_livez_ok_at_outage_end = _is_livez_claim_loop_ok(_try_get_livez(metrics_client))
         outage_metrics_text = _try_get_metrics_text(metrics_client)
         if outage_metrics_text is not None:
@@ -313,6 +327,17 @@ async def test_l39_workflow_long_outage(fault_env: FaultEnv) -> None:
         fault_env.toxiproxy.set_enabled('worker-pg', True)
 
     t_restored = time.monotonic()
+    worker_at_restore = fault_env.docker.inspect('worker')
+    if (
+        not worker_at_restore.running
+        and worker_at_restore.exit_code in FAIL_CLOSED_EXIT_CODES
+    ):
+        fault_env.record_worker_exit(
+            'worker',
+            worker_at_restore,
+            expectation=ExitExpectation.FAIL_CLOSED,
+        )
+        fault_env.docker.start('worker')
     wait_bound_s = max(
         WF_WAIT_MIN_S,
         fault_env.timing.running_stale_s
@@ -381,19 +406,11 @@ async def test_l39_workflow_long_outage(fault_env: FaultEnv) -> None:
         for (label, _), (read, wf_detail) in zip(handles, results, strict=True):
             if wf_detail.run.status == 'COMPLETED':
                 completed_workflows += 1
+            if wf_detail.run.quarantine_reason == 'WAKE_UP_CRASH_LIMIT_REACHED':
+                recovery_limit_reached_count += 1
             expected = f'{label}:joined:{label}:B+{label}:C'
-            if not (
-                is_ok(read)
-                and isinstance(read.ok_value, Succeeded)
-                and read.ok_value.value == expected
-            ):
+            if not (isinstance(read, Succeeded) and read.value == expected):
                 output_mismatches.append(f'{label}: got={read!r} expected={expected!r}')
-                if (
-                    is_ok(read)
-                    and isinstance(read.ok_value, Failed)
-                    and read.ok_value.error.error_code == 'RUN_RECOVERY_LIMIT_REACHED'
-                ):
-                    recovery_limit_reached_count += 1
     else:
         fallback_details = await asyncio.gather(
             *(read_workflow_detail(instance.app, wid) for wid in workflow_uuids),
@@ -408,10 +425,11 @@ async def test_l39_workflow_long_outage(fault_env: FaultEnv) -> None:
                     f'(supervisor_cap_exceeded={supervisor_cap_exceeded}, '
                     f'wait_timed_out={wait_timed_out})',
                 )
-            if wf_detail is not None:
-                for node in wf_detail.nodes:
-                    if node.error_code == 'RUN_RECOVERY_LIMIT_REACHED':
-                        recovery_limit_reached_count += 1
+            if (
+                wf_detail is not None
+                and wf_detail.run.quarantine_reason == 'WAKE_UP_CRASH_LIMIT_REACHED'
+            ):
+                recovery_limit_reached_count += 1
 
     all_wf_task_ids = (
         await list_task_ids_by_name(instance.app, task_name='fault_l4_step')
@@ -426,7 +444,7 @@ async def test_l39_workflow_long_outage(fault_env: FaultEnv) -> None:
     for td in all_task_details:
         if td.task_row.status != 'COMPLETED':
             failed_task_count += 1
-            if td.task_row.error_code == 'RUN_RECOVERY_LIMIT_REACHED':
+            if td.task_row.error_code == 'WAKE_UP_CRASH_LIMIT_REACHED':
                 recovery_limit_reached_count += 1
 
     wf_recovery_failures_delta: int | None = None
@@ -456,6 +474,7 @@ async def test_l39_workflow_long_outage(fault_env: FaultEnv) -> None:
         worker_running_after=worker_running_after,
         worker_restart_exit_codes=tuple(worker_restart_exit_codes),
         supervisor_cap_exceeded=supervisor_cap_exceeded,
+        worker_exit_code_at_outage_end=worker_exit_code_at_outage_end,
     )
     decision = decide_l39_verdict(obs)
 
@@ -479,6 +498,7 @@ async def test_l39_workflow_long_outage(fault_env: FaultEnv) -> None:
             f'exits={worker_restart_exit_codes}, '
             f'cap_exceeded={supervisor_cap_exceeded}, '
             f'worker_up_during={worker_running_at_outage_end}, '
+            f'worker_exit_during={worker_exit_code_at_outage_end}, '
             f'livez_during={worker_livez_ok_at_outage_end}, '
             f'worker_up_after={worker_running_after})'
         ),
@@ -501,6 +521,7 @@ async def test_l39_workflow_long_outage(fault_env: FaultEnv) -> None:
             'running_workflows_at_outage_start': running_workflows_at_outage_start,
             'running_workflows_at_outage_end': running_workflows_at_outage_end,
             'worker_running_at_outage_end': worker_running_at_outage_end,
+            'worker_exit_code_at_outage_end': worker_exit_code_at_outage_end,
             'worker_livez_ok_at_outage_end': worker_livez_ok_at_outage_end,
             'workflow_recovery_pass_failures_delta': wf_recovery_failures_delta,
             'worker_restarted_count': len(worker_restart_exit_codes),
@@ -634,7 +655,8 @@ async def test_l39b_no_claim_before_liveness_regain(fault_env: FaultEnv) -> None
 
         # Enqueue probe tasks directly via Postgres while both worker proxies are still disabled.
         for i in range(L39B_TASK_COUNT):
-            sent = await fault_l4_step.send_async(
+            sent = await send_task(
+                fault_l4_step,
                 wf_label=f'l39b_probe_{i}',
                 step='A',
                 sleep_ms=L39B_TASK_SLEEP_MS,
@@ -849,7 +871,7 @@ async def test_l39b_no_claim_before_liveness_regain(fault_env: FaultEnv) -> None
         worker_crashed_attempts += sum(
             1
             for a in td.attempts
-            if a.outcome == 'WORKER_FAILURE' or a.error_code == 'WORKER_CRASHED'
+            if a.outcome == 'WORKER_FAILURE' or a.error_code == 'ATTEMPT_LOST_WITH_WORKER'
         )
 
     obs = L39BObservation(

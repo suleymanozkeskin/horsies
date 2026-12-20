@@ -170,18 +170,6 @@ export const CHECK_RULES: readonly CheckRule[] = [
     floors: { kind: "BODY_SCAN", floors: { python: { kind: "REFUSES", entries: [{ kind: "PATH", text: "urllib.*" }, { kind: "PATH", text: "http.*" }, { kind: "PATH", text: "socket.*" }, { kind: "PATH", text: "httpx.*" }, { kind: "PATH", text: "requests.*" }, { kind: "PATH", text: "aiohttp.*" }, { kind: "PATH", text: "websockets.*" }, { kind: "PATH", text: "asyncpg.*" }, { kind: "PATH", text: "psycopg.*" }, { kind: "PATH", text: "psycopg2.*" }, { kind: "PATH", text: "sqlite3.*" }, { kind: "PATH", text: "sqlalchemy.*" }, { kind: "PATH", text: "open" }, { kind: "PATH", text: "os.listdir" }, { kind: "PATH", text: "os.scandir" }, { kind: "PATH", text: "os.remove" }, { kind: "PATH", text: "os.unlink" }, { kind: "PATH", text: "os.mkdir" }, { kind: "PATH", text: "os.makedirs" }, { kind: "FORM", text: "a read or write method on a `pathlib.Path(..)` written in place" }] }, typescript: { kind: "REFUSES", entries: [{ kind: "PATH", text: "fetch" }, { kind: "FORM", text: "`new WebSocket()`" }, { kind: "FORM", text: "`new XMLHttpRequest()`" }, { kind: "PATH", text: "http.request" }, { kind: "PATH", text: "http.get" }, { kind: "PATH", text: "https.request" }, { kind: "PATH", text: "https.get" }, { kind: "PATH", text: "net.connect" }, { kind: "PATH", text: "net.createConnection" }, { kind: "PATH", text: "dgram.createSocket" }, { kind: "FORM", text: "`new pg.Pool()`" }, { kind: "FORM", text: "`new pg.Client()`" }, { kind: "PATH", text: "postgres" }, { kind: "FORM", text: "`new PrismaClient()`" }, { kind: "PATH", text: "fs.*" }, { kind: "PATH", text: "fsPromises.*" }, { kind: "PATH", text: "Bun.file" }, { kind: "PATH", text: "Bun.write" }] }, rust: { kind: "REFUSES", entries: [{ kind: "PATH", text: "reqwest::*" }, { kind: "PATH", text: "TcpStream::connect" }, { kind: "PATH", text: "TcpListener::bind" }, { kind: "PATH", text: "UdpSocket::bind" }, { kind: "PATH", text: "hyper::*" }, { kind: "PATH", text: "ureq::*" }, { kind: "PATH", text: "tokio::net::*" }, { kind: "PATH", text: "sqlx::*" }, { kind: "PATH", text: "tokio_postgres::*" }, { kind: "PATH", text: "postgres::*" }, { kind: "PATH", text: "diesel::*" }, { kind: "PATH", text: "rusqlite::*" }, { kind: "PATH", text: "std::fs::*" }, { kind: "PATH", text: "tokio::fs::*" }, { kind: "PATH", text: "File::open" }, { kind: "PATH", text: "File::create" }, { kind: "PATH", text: "OpenOptions::new" }] } } },
   },
   {
-    code: CheckProblemCode.BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND,
-    text: "A blocking durable function suspends by unwinding, and the build of the program aborts on a panic.",
-    replacement: { kind: "REPLACE_WITH", text: "build the program with the panic strategy unwind" },
-    floors: { kind: "NO_FLOOR_LIST" },
-  },
-  {
-    code: CheckProblemCode.PANIC_STRATEGY_IS_ABORT,
-    text: "The program is built with the panic strategy abort, so a panic ends the process instead of failing one call.",
-    replacement: { kind: "REPLACE_WITH", text: "build the program with the panic strategy unwind" },
-    floors: { kind: "NO_FLOOR_LIST" },
-  },
-  {
     code: CheckProblemCode.PATCH_NOT_DECLARED,
     text: "The body asks whether a patch applies, and the definition does not declare that patch.",
     replacement: { kind: "REPLACE_WITH", text: "declare the patch in the definition" },
@@ -200,21 +188,15 @@ export const CHECK_RULES: readonly CheckRule[] = [
     floors: { kind: "NO_FLOOR_LIST" },
   },
   {
-    code: CheckProblemCode.OUTCOME_DISCARDED_WITHOUT_IGNORE,
-    text: "The body drops the outcome of a horsies call with `_ = <call>` instead of the explicit discard. `check` names the line, and this finding does not refuse the app.",
-    replacement: { kind: "REPLACE_WITH", text: "look at the outcome, or discard it with `ignore(...)`" },
+    code: CheckProblemCode.TEXT_NOT_UTF8,
+    text: "A text is not valid UTF-8 (a name, a node id, a worker command); the subject names which text.",
+    replacement: { kind: "REPLACE_WITH", text: "give a text that UTF-8 can encode" },
     floors: { kind: "NO_FLOOR_LIST" },
   },
   {
-    code: CheckProblemCode.DECLARED_ERROR_IS_FINAL,
-    text: "A declared error class is final; the copy of a run subclasses the declared error, and a final class cannot be subclassed.",
-    replacement: { kind: "REPLACE_WITH", text: "remove the final marker from the declared error class" },
-    floors: { kind: "NO_FLOOR_LIST" },
-  },
-  {
-    code: CheckProblemCode.SCHEDULE_OPTION_NOT_FOR_TARGET,
-    text: "A schedule names an option that its target does not take: an option of the target call, or a task-only option on a workflow target.",
-    replacement: { kind: "REPLACE_WITH", text: "set the priority, the deadline and the retention on the schedule, and the priority and the deadline only for a task target" },
+    code: CheckProblemCode.RECORD_UNION_MEMBERS_OVERLAP,
+    text: "A union of records has two members that a decoder cannot tell apart: one input fits both, and the decoder takes the first member.",
+    replacement: { kind: "REPLACE_WITH", text: "give the members a required literal field with different values, or make their required fields differ" },
     floors: { kind: "NO_FLOOR_LIST" },
   },
 ];

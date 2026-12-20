@@ -12,7 +12,7 @@ import * as harness from "./harness.ts";
 import * as invariants from "./invariants.ts";
 import * as ledger from "./ledger.ts";
 import * as mix from "./mix.ts";
-import { MODES, type Mode } from "./programs/common.ts";
+import { MODES, type PortedMode } from "./programs/common.ts";
 import {
   HOLD_GATE,
   bodyName,
@@ -60,7 +60,7 @@ async function checkAllCompleted(
   return read;
 }
 
-function familyNames(mode: Mode, others: readonly Family[]): string[] {
+function familyNames(mode: PortedMode, others: readonly Family[]): string[] {
   return [program().families[mode].task.name, ...others.map((family) => family.task.name)];
 }
 

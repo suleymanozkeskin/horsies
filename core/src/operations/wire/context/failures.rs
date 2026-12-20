@@ -27,7 +27,7 @@ use uuid::Uuid;
 
 use crate::catalog::{CodeEnum, InvalidCallCode, QuarantineReason};
 use crate::operations::wire::context::members::{
-    ErrorCodeText, LongText, MessageText, SuspendReasonWire,
+    ErrorCodeText, HeldRunNotActiveWire, LongText, MessageText, SuspendReasonWire,
 };
 use crate::operations::wire::context::scalars::{Count, HostText, Int32, Small, Unsigned32};
 use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
@@ -328,6 +328,7 @@ context_union! {
         },
         WakeUpTimeLimit = "wake_up_time_limit" { detail: HostText, step_seq: Int32 },
         LostClaim = "lost_claim" { detail: HostText },
+        RunNotActive = "run_not_active" { detail: HostText, state: HeldRunNotActiveWire },
         RunAbsent = "run_absent" { detail: HostText },
         CallDeferred = "call_deferred" {
             detail: HostText,
@@ -347,13 +348,22 @@ impl From<DurableBodyError> for BodyErrorWire {
     fn from(error: DurableBodyError) -> Self {
         let detail = HostText::of(&error.to_string());
         match error {
-            DurableBodyError::Suspend(signal) => Self::Suspend {
-                detail,
-                step_seq: Int32(signal.step_seq),
-                wake_up_generation: Decimal(signal.wake_up_generation),
-                reason: signal.reason.into(),
-                next_due_at: signal.next_due_at,
-            },
+            DurableBodyError::Suspend(signal) => {
+                let Some(wake_up_generation) = signal.wake_up_generation else {
+                    panic!(
+                        "defect: a suspend signal with no wake-up claim (step {}) crossed as a \
+                         context failure",
+                        signal.step_seq
+                    );
+                };
+                Self::Suspend {
+                    detail,
+                    step_seq: Int32(signal.step_seq),
+                    wake_up_generation: Decimal(wake_up_generation),
+                    reason: signal.reason.into(),
+                    next_due_at: signal.next_due_at,
+                }
+            }
             DurableBodyError::Quarantine(quarantine) => Self::Quarantine {
                 detail: HostText::of(&render_quarantine_detail(&quarantine)),
                 reason: QuarantineReasonWire(quarantine.reason()),
@@ -385,6 +395,10 @@ impl From<DurableBodyError> for BodyErrorWire {
                 step_seq: Int32(step_seq),
             },
             DurableBodyError::LostClaim => Self::LostClaim { detail },
+            DurableBodyError::RunNotActive { state } => Self::RunNotActive {
+                detail,
+                state: state.into(),
+            },
             DurableBodyError::RunAbsent => Self::RunAbsent { detail },
             DurableBodyError::CallDeferred { step_seq, cause } => Self::CallDeferred {
                 detail,

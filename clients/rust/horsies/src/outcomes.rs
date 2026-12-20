@@ -1009,9 +1009,35 @@ pub enum StepError<E, N = StepEndReason> {
 /// The outcome of a step (`ctx.run_step`). "Completed" is `Ok(value)`.
 pub type StepOutcome<T, E> = Result<T, StepError<E>>;
 
-/// The outcome of a graph node as a later node gets it: the names of a step outcome, and the reasons of a node
-/// (`NodeSkipped`). A node that runs a child graph has `N` = `GraphNodeEndReason`.
-pub type NodeOutcome<T, E, N = NodeEndReason> = Result<T, StepError<E, N>>;
+/// A graph node that had not ended when a task read its outcome (a member of an any-of join that the join left
+/// unended); the task runs without waiting for it. `node` is the id of the node.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct NodeNotEnded {
+    pub node: String,
+}
+
+/// The outcome of a graph node as a later node gets it: a value, a declared error `E`, a step or run that did not
+/// complete (`NotCompleted`, with the reasons of its kind), or a node that had not ended (`NodeNotEnded`). A node
+/// that runs a child graph has `N` = `GraphNodeEndReason`.
+#[derive(Debug, Clone, PartialEq)]
+#[must_use = "a node outcome is Completed, Failed, NotCompleted or NodeNotEnded"]
+pub enum NodeOutcome<T, E, N = NodeEndReason> {
+    Completed(T),
+    Failed(E),
+    NotCompleted(NotCompleted<N>),
+    NodeNotEnded(NodeNotEnded),
+}
+
+impl<T, E, N> From<Result<T, StepError<E, N>>> for NodeOutcome<T, E, N> {
+    fn from(outcome: Result<T, StepError<E, N>>) -> Self {
+        match outcome {
+            Ok(value) => NodeOutcome::Completed(value),
+            Err(StepError::Failed(error)) => NodeOutcome::Failed(error),
+            Err(StepError::NotCompleted(not_completed)) => NodeOutcome::NotCompleted(not_completed),
+        }
+    }
+}
 
 /// A `NotCompleted` writes and reads as the end object of the core's outcome JSON (`kind`, `code`, ...). A code that
 /// the reason set `N` does not list is refused when it is read.
@@ -1432,9 +1458,14 @@ pub enum ReplayAnswer {
 #[derive(Debug, Clone, PartialEq)]
 #[must_use = "a live check answers LiveCheckPassed or LiveCheckFoundProblems"]
 pub enum LiveCheckAnswer {
-    LiveCheckPassed,
+    LiveCheckPassed {
+        /// The installation id line of the database.
+        installation: String,
+    },
     LiveCheckFoundProblems {
         problems: Vec<crate::client::ConfigProblem>,
+        /// The installation id line of the database.
+        installation: String,
     },
 }
 

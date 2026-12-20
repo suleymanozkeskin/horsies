@@ -316,12 +316,10 @@ async fn probe_in(
     request: &DrainWorkerRequest,
     deadline: WorkDeadline,
 ) -> Result<Probe, DrainError> {
-    let skew_secs = i64::try_from(MAX_CLIENT_CLOCK_SKEW_SECS)
-        .unwrap_or_else(|_| panic!("the clock skew {MAX_CLIENT_CLOCK_SKEW_SECS} passes i64"));
     let probe = PROBE_COMMAND
         .bind()
         .value(&request.command_id)
-        .value(&skew_secs)
+        .value(&MAX_CLIENT_CLOCK_SKEW_SECS)
         .value(&SWEEP_MARK_OPERATOR_COMMANDS)
         .finish();
     let rows = query_in(tx, log, &probe, deadline)

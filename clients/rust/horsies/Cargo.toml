@@ -27,6 +27,7 @@ uuid = { version = "1", default-features = false, features = ["std"] }
 serde_json = { version = "1", features = ["raw_value"] }
 tokio = { version = "1", features = ["rt-multi-thread", "time", "macros", "sync", "net", "signal"] }
 thiserror = "2"
+opentelemetry = { version = "=0.33.1", default-features = false, features = ["trace"] }
 
 [dev-dependencies]
 tracing = "0.1"

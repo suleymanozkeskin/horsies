@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -32,6 +33,7 @@ from horsies import (
     GraphBuilder,
     GraphEnd,
     HorsiesDefect,
+    InvalidCallCode,
     NodeOutcome,
     NodeSkipped,
     Ok,
@@ -51,7 +53,11 @@ from horsies import (
     WorkflowRunId,
     DurableRunRef,
 )
+from horsies.core import codec as codec_module
 from horsies.core.codec import (
+    MAX_STORED_JSON_DEPTH,
+    _returned_outcome_envelope,
+    encode_failed_outcome_error_data,
     cancelled_end,
     deadline_passed_end,
     NodeBindingPlaceholder,
@@ -418,7 +424,7 @@ def test_codec_encode_rejects_excessive_nesting_depth() -> None:
     assert isinstance(result, Err) and isinstance(result.error, NestingTooDeep), result
 
 
-# `MAX_VALUE_JSON_DEPTH` of the core (core/src/core/codec/user_value.rs): the levels of a value that user code builds.
+# `MAX_VALUE_JSON_DEPTH` of the core (core/src/core/codec/user_value.rs): the one definition of the value bound.
 CORE_MAX_VALUE_LEVELS = 200
 
 
@@ -430,7 +436,7 @@ def _levels_of_empty_lists(levels: int) -> object:
 
 
 def test_codec_encode_accepts_the_core_maximum_of_levels_and_refuses_one_more_in_the_client() -> None:
-    """The client limit is the core limit (`USER_VALUE_NESTING_MAXIMUM`): level 200 passes, level 201 never reaches the core."""
+    """The client limit is the core limit (`MAX_VALUE_JSON_DEPTH`): level 200 passes, level 201 never reaches the core."""
     at_maximum = _levels_of_empty_lists(CORE_MAX_VALUE_LEVELS)
     assert encode_value(at_maximum) == Ok(b'[' * CORE_MAX_VALUE_LEVELS + b']' * CORE_MAX_VALUE_LEVELS)
     refused = encode_value(_levels_of_empty_lists(CORE_MAX_VALUE_LEVELS + 1))
@@ -593,7 +599,6 @@ def test_codec_declared_errors_extraction_and_round_trip() -> None:
             EndJoinNotMet,
             id='workflow_end_join_not_met',
         ),
-        pytest.param('UNKNOWN_CODE_FALLBACK', 'unexpected', None, SystemFailure, id='unknown_code_falls_back_to_system_failure'),
     ],
 )
 def test_codec_decode_error_outcome_variants(
@@ -607,6 +612,92 @@ def test_codec_decode_error_outcome_variants(
     if isinstance(reason, EndJoinNotMet):
         assert reason.not_completed == ('n2',)
         assert reason.total == 3
+
+
+def test_codec_decodes_a_nested_returned_failed_outcome_cause_into_the_typed_reason() -> None:
+    envelope = {
+        'v': 1,
+        'kind': 'FAILED_OUTCOME',
+        'outcome': 'FailedOutcomeReturned',
+        'code': BuiltInCode.FAILED_OUTCOME_RETURNED.value,
+        'message': 'outer text',
+        'data_text': None,
+        'ended_at_micros': None,
+        'cause': {
+            'v': 1,
+            'kind': 'FAILED_OUTCOME',
+            'outcome': 'FailedOutcomeWithCause',
+            'code': BuiltInCode.FAILED_OUTCOME_RETURNED.value,
+            'message': 'inner text',
+            'data_text': None,
+            'ended_at_micros': None,
+            'cause': {
+                'v': 1,
+                'kind': 'DECLARED_ERROR',
+                'outcome': 'ReturnedDeclaredError',
+                'code': 'WHY',
+                'message': None,
+                'data_text': json.dumps({'reason': 'nested'}),
+                'ended_at_micros': None,
+                'cause': None,
+            },
+        },
+    }
+    outcome = _outcome(
+        BuiltInCode.FAILED_OUTCOME_RETURNED.value,
+        'outer text',
+        json.dumps(envelope).encode(),
+        {},
+        ended_at=datetime(2026, 1, 2, tzinfo=timezone.utc),
+    )
+    assert isinstance(outcome, NotCompleted)
+    reason = outcome.reason
+    assert isinstance(reason, horsies.FailedOutcomeReturned)
+    assert reason.detail == 'outer text'
+    nested = reason.cause
+    assert isinstance(nested, horsies.FailedOutcomeWithCause)
+    assert nested.detail == 'outer text'
+    middle = nested.cause
+    assert isinstance(middle, horsies.FailedOutcomeWithCause)
+    assert middle.detail == 'inner text'
+    innermost = middle.cause
+    assert isinstance(innermost, horsies.ReturnedDeclaredError)
+    assert innermost.code == 'WHY'
+    assert innermost.data.text == json.dumps({'reason': 'nested'})
+
+
+def test_codec_decodes_a_returned_outcome_whose_reason_is_an_invalid_call() -> None:
+    """A body that returned the NotSent of a refused send: the cause holds the InvalidCall code of that reason."""
+    envelope = {
+        'v': 1,
+        'kind': 'FAILED_OUTCOME',
+        'outcome': 'NotSent',
+        'code': InvalidCallCode.COUNT_OUT_OF_RANGE.value,
+        'message': 'priority 1000 is out of range',
+        'data_text': None,
+        'ended_at_micros': None,
+        'cause': None,
+    }
+    outcome = _outcome(
+        BuiltInCode.FAILED_OUTCOME_RETURNED.value,
+        'the code returned the failed outcome NotSent (COUNT_OUT_OF_RANGE) of the call SEND',
+        json.dumps(envelope).encode(),
+        {},
+        ended_at=datetime(2026, 1, 2, tzinfo=timezone.utc),
+    )
+    assert isinstance(outcome, NotCompleted)
+    reason = outcome.reason
+    assert isinstance(reason, horsies.FailedOutcomeReturned)
+    cause = reason.cause
+    assert isinstance(cause, horsies.FailedOutcome)
+    assert cause.code is InvalidCallCode.COUNT_OUT_OF_RANGE
+    assert cause.detail == 'priority 1000 is out of range'
+
+
+def test_codec_decode_error_outcome_unknown_code_is_a_defect() -> None:
+    """An error code outside the catalog and with no declaring class is a core fact defect, not a fallback."""
+    with pytest.raises(HorsiesDefect, match='UNKNOWN_CODE_FALLBACK'):
+        _outcome('UNKNOWN_CODE_FALLBACK', 'unexpected', None, {}, ended_at=datetime(2026, 1, 2, tzinfo=timezone.utc))
 
 
 @pytest.mark.parametrize(
@@ -899,3 +990,141 @@ def test_a_node_that_has_not_ended_decodes_as_node_not_ended_and_names_the_node(
 def test_a_not_ended_node_with_no_node_name_is_refused_as_a_missing_member() -> None:
     result = decode_parsed({'kind': 'not_ended'}, horsies.NodeOutcome[int, Never])
     assert isinstance(result, Err) and isinstance(result.error, MemberMissing), result
+
+
+def _returned_envelope(payload: dict[str, object]) -> bytes:
+    return json.dumps(payload).encode()
+
+
+def test_codec_refuses_a_deep_nested_returned_cause_through_the_catalog_failure() -> None:
+    cause: dict[str, object] = {
+        'v': 1,
+        'kind': 'DECLARED_ERROR',
+        'code': 'WHY',
+        'message': None,
+        'data_text': '{}',
+        'ended_at_micros': None,
+        'cause': None,
+    }
+    for _ in range(400):
+        cause = {
+            'v': 1,
+            'kind': 'FAILED_OUTCOME',
+            'code': BuiltInCode.FAILED_OUTCOME_RETURNED.value,
+            'message': 'nested',
+            'data_text': None,
+            'ended_at_micros': None,
+            'cause': cause,
+        }
+    result = decode_error_outcome(
+        BuiltInCode.FAILED_OUTCOME_RETURNED.value,
+        'outer',
+        _returned_envelope(cause),
+        {},
+        ended_at=datetime(2026, 1, 2, tzinfo=timezone.utc),
+    )
+    assert isinstance(result, Err), result
+
+
+def test_codec_refuses_an_out_of_range_returned_end_time() -> None:
+    envelope = {
+        'v': 1,
+        'kind': 'FAILED_OUTCOME',
+        'code': BuiltInCode.UNHANDLED_EXCEPTION.value,
+        'message': 'boom',
+        'data_text': None,
+        'ended_at_micros': 10**18,
+        'cause': None,
+    }
+    result = decode_error_outcome(
+        BuiltInCode.FAILED_OUTCOME_RETURNED.value,
+        'outer',
+        _returned_envelope(envelope),
+        {},
+        ended_at=datetime(2026, 1, 2, tzinfo=timezone.utc),
+    )
+    assert isinstance(result, Err), result
+
+
+def test_codec_refuses_an_unknown_reason_code_in_a_returned_outcome() -> None:
+    envelope = {
+        'v': 1,
+        'kind': 'FAILED_OUTCOME',
+        'code': 'NOT_A_REAL_CODE',
+        'message': 'x',
+        'data_text': None,
+        'ended_at_micros': None,
+        'cause': None,
+    }
+    result = decode_error_outcome(
+        BuiltInCode.FAILED_OUTCOME_RETURNED.value,
+        'outer',
+        _returned_envelope(envelope),
+        {},
+        ended_at=datetime(2026, 1, 2, tzinfo=timezone.utc),
+    )
+    assert isinstance(result, Err), result
+
+
+def test_codec_refuses_a_declared_error_cause_with_no_data_text() -> None:
+    envelope = {
+        'v': 1,
+        'kind': 'DECLARED_ERROR',
+        'code': 'WHY',
+        'message': None,
+        'data_text': None,
+        'ended_at_micros': None,
+        'cause': None,
+    }
+    result = decode_error_outcome(
+        BuiltInCode.FAILED_OUTCOME_RETURNED.value,
+        'outer',
+        _returned_envelope(envelope),
+        {},
+        ended_at=datetime(2026, 1, 2, tzinfo=timezone.utc),
+    )
+    assert isinstance(result, Err), result
+
+
+def test_parse_json_bytes_refuses_a_text_nested_beyond_the_interpreter_limit() -> None:
+    result = parse_json_bytes(b'[' * 200_000 + b']' * 200_000)
+    assert isinstance(result, Err), result
+
+
+def test_codec_refuses_a_returned_cause_text_nested_beyond_the_interpreter_limit() -> None:
+    result = decode_error_outcome(
+        BuiltInCode.FAILED_OUTCOME_RETURNED.value,
+        'outer',
+        b'[' * 200_000 + b']' * 200_000,
+        {},
+        ended_at=datetime(2026, 1, 2, tzinfo=timezone.utc),
+    )
+    assert isinstance(result, Err), result
+
+
+def test_codec_refuses_to_encode_a_returned_cause_nested_beyond_the_stored_json_bound() -> None:
+    cause: horsies.ReturnedOutcome = horsies.FailedOutcome(code=BuiltInCode.UNHANDLED_EXCEPTION, detail='innermost')
+    for _ in range(MAX_STORED_JSON_DEPTH + 100):
+        cause = horsies.FailedOutcomeWithCause(detail='nested', cause=cause)
+    with pytest.raises(HorsiesDefect, match='nests deeper than'):
+        _returned_outcome_envelope(cause)
+
+
+def test_codec_refuses_to_encode_a_declared_error_cause_with_no_encoded_data(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _Plain(horsies.Error, code='PLAIN_ONE'):
+        pass
+
+    monkeypatch.setattr(codec_module, 'extract_declared_error_payload', lambda _err: Ok(('PLAIN_ONE', None, None)))
+    with pytest.raises(HorsiesDefect, match='no encoded data'):
+        encode_failed_outcome_error_data(_Plain())
+
+
+def test_codec_refuses_a_missing_returned_cause_data_as_a_decode_failure() -> None:
+    result = decode_error_outcome(
+        BuiltInCode.FAILED_OUTCOME_RETURNED.value,
+        'outer',
+        None,
+        {},
+        ended_at=datetime(2026, 1, 2, tzinfo=timezone.utc),
+    )
+    assert isinstance(result, Err), result

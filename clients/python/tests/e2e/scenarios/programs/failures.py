@@ -109,6 +109,8 @@ def describe(outcome: object) -> str:
             return outcome.__class__.__name__.upper()
         case horsies.NotCompleted(reason=horsies.SystemFailure(code=code)):
             return str(code.value)
+        case horsies.NotCompleted(reason=horsies.FailedOutcomeReturned() as returned):
+            return str(returned.code.value)
         case horsies.NotCompleted(reason=horsies.Cancelled(code=code)):
             return f'CANCELLED {code.value}'
         case horsies.NotCompleted(reason=horsies.DeadlinePassed(code=code)):

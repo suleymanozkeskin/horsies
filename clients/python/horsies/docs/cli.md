@@ -92,7 +92,7 @@ The static check validates the definitions with no database connection. It runs 
 | `[PROBLEM] <CODE> (<subject>): <detail>` | stderr, for each problem |
 | `[FINDING] <CODE> (<subject>): <detail>` | stderr, for each finding |
 
-`--live` runs the static check first. If it finds a problem, the command stops with the exit code 2 and reads nothing from the database. Otherwise it reads the database and its server settings and prints `live check passed`, or the problems and findings of the database. A problem blocks. A finding is advice.
+`--live` runs the static check first. If it finds a problem, the command stops with the exit code 2 and reads nothing from the database. Otherwise it reads the database and its server settings and prints `installation id: <id>` and `live check passed`, or `installation id: <id>` and the problems and findings of the database. A problem blocks. A finding is advice.
 
 ```text
 [FINDING] SYNCHRONOUS_REPLICATION_OFF (server): synchronous_standby_names names no standby: no commit waits for one
@@ -132,6 +132,7 @@ SELECT installation_id FROM horsies.horsies_installation;
 | The database stores `--current` | `installation reset: <previous> -> <new>` on stdout | 0 |
 | The database stores another id | `installation id differs: stored <id>` on stderr | 2 |
 | No installation row, or no installation table | `installation reset refused: <NOT_RECORDED or NO_INSTALLATION_TABLE>` on stderr | 2 |
+| The database belongs to another client family or its schema is refused | `installation reset refused (<code>): <cause>` on stderr (for example `DATABASE_OF_OTHER_CLIENT_FAMILY`) | 2 |
 | The statement was sent and the answer is lost | `installation reset outcome unknown: <cause>` on stderr | 3 |
 | Any other failure | `installation reset failed: <cause>` on stderr | 3 |
 | `--current` is not a UUID | `invalid installation UUID` on stderr | 4 |

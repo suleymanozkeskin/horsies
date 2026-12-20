@@ -57,40 +57,25 @@ from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 from sqlalchemy.pool import NullPool
 
+import horsies
 from horsies import (
-    AppTransaction,
-    CommandApplied,
-    CommandNotRecorded,
-    CommandPending,
-    CommandRefused,
-    ConnectionLostSqlState,
+    AsyncHorsies,
+    CallNotCommitted,
+    CallNotCommittedYet,
+    CallNotYetApplied,
+    Completed,
+    DeferredCall,
     Err,
-    Failed,
-    Horsies,
-    MalformedSqlState,
-    NoSqlState,
+    KeyConflict,
+    NotRerun,
+    NotSent,
     Ok,
-    Queued,
-    RerunCommand,
-    RerunEnqueued,
-    RerunEnqueuePolicy,
-    RerunInHandleConnectFailed,
-    RerunInStatementFailed,
-    RerunKeyReplayed,
-    Result,
-    SameAsHorsiesDatabase,
-    ServerSqlState,
-    Succeeded,
-    TaskEnqueued,
-    TaskError,
-    TaskKeyReplayed,
-    TaskSendInHandleConnectFailed,
-    TaskSendInStatementFailed,
-    is_ok,
+    Once,
+    Rerun,
+    Sent,
 )
 
 from faults.tier1.app import instance
-from faults.tier1.app.config import build_app_config
 from faults.tier1.harness.caller_tx import (
     CallerTxOutcome,
     CommandIdNotParsed,
@@ -132,6 +117,7 @@ from faults.tier1.harness.db import count_send_in_orders, sample_app_backends, w
 from faults.tier1.harness.invariants import ExitExpectation
 from faults.tier1.harness.public_api import (
     MonitoringReadError,
+    db_uuid_of,
     list_task_ids_by_name,
     wait_task_detail,
 )
@@ -297,7 +283,9 @@ class CallerTxPort(Protocol):
 
     async def run_tx(self, spec: TxSpec, gate: TxGate) -> CallerTxOutcome: ...
 
-    async def read_command(self, kind: CallerTaskKind, command_id: str) -> CommandRead: ...
+    async def read_command(
+        self, kind: CallerTaskKind, command_id: str, *, wait_applied: bool = False
+    ) -> CommandRead: ...
 
     async def task_ids(self, kind: CallerTaskKind) -> frozenset[str]: ...
 
@@ -582,8 +570,8 @@ async def _l47_retry(port: CallerTxPort, ctx: RowContext, keys: L47Keys, facts: 
     facts.retry_order_count = await _order_count(ctx, keys.order_key)
     if step.operational_error is not None or step.command_id is None:
         return None
-    match await port.read_command(CallerTaskKind.L47, step.command_id):
-        case ReadTaskEnqueued(task_id=task_id) if task_id == step.command_id:
+    match await port.read_command(CallerTaskKind.L47, step.command_id, wait_applied=True):
+        case ReadTaskEnqueued(task_id=task_id):
             facts.retry_command_enqueued = True
             return task_id
         case _:
@@ -627,7 +615,7 @@ async def _l47_replay(
         facts.replay_product_error = step.product_error
         if step.operational_error is not None or not step.committed or step.command_id is None:
             return
-        read = await port.read_command(CallerTaskKind.L47, step.command_id)
+        read = await port.read_command(CallerTaskKind.L47, step.command_id, wait_applied=True)
         keyed = await port.keyed_send(CallerTaskKind.L47, keys.idem_key, keys.label)
     except _OPERATIONAL_ERRORS as exc:
         facts.replay_operational_error = _error_text(exc)
@@ -800,15 +788,20 @@ def _l48_spec(subject: L48Subject, *, app_name: str, order: OrderInsert, idem_ke
             return RerunInTx(app_name=app_name, source_task_id=source_id, order=order, idem_key=idem_key)
 
 
-def _l48_applied(subject: L48Subject, read: CommandRead, *, command_id: str) -> bool:
-    """Whether ``read`` is the applied answer of the first L48 transaction. Pure."""
+def _l48_applied_task_id(subject: L48Subject, read: CommandRead) -> str | None:
+    """The new task id of the applied answer of the first L48 transaction, or ``None``. Pure.
+
+    In the v10 held-call model the command text of a deferred call and the pre-assigned task id are
+    separate values; the applied answer carries the task id.
+    """
     match (subject, read):
-        case (SendInSubject(), ReadTaskEnqueued(task_id=task_id)):
-            return task_id == command_id
-        case (RerunSubject(source_id=source_id), ReadRerunEnqueued(task_id=task_id, source_task_id=src, rerun_root_task_id=root)):
-            return task_id == command_id and src == source_id and root == source_id
+        case (SendInSubject(), ReadTaskEnqueued(task_id=task_id)) | (
+            RerunSubject(),
+            ReadRerunEnqueued(task_id=task_id),
+        ):
+            return task_id
         case _:
-            return False
+            return None
 
 
 def _l48_replayed(subject: L48Subject, read: CommandRead, *, first_task_id: str) -> bool:
@@ -875,7 +868,7 @@ async def _l48_retry(
     facts.retry_product_error = step.product_error
     if step.operational_error is not None or step.command_id is None or first_task_id is None:
         return
-    read = await port.read_command(cell.kind, step.command_id)
+    read = await port.read_command(cell.kind, step.command_id, wait_applied=True)
     match subject:
         case SendInSubject():
             idem_key, label = keys
@@ -919,10 +912,11 @@ async def _run_l48_main_steps(port: CallerTxPort, ctx: RowContext, cell: L48Cell
     if command_id is None:
         return
     facts.pre_retry_order_count = await _order_count(ctx, order_key)
-    read = await port.read_command(cell.kind, command_id)
+    read = await port.read_command(cell.kind, command_id, wait_applied=True)
     facts.command_id_parsed = not isinstance(read, CommandIdNotParsed)
-    facts.post_rst_enqueued = _l48_applied(subject, read, command_id=command_id)
-    first_task_id = command_id if facts.post_rst_enqueued else None
+    applied_id = _l48_applied_task_id(subject, read)
+    facts.post_rst_enqueued = applied_id is not None
+    first_task_id = applied_id
     await _l48_retry(
         port, ctx, cell, facts,
         subject=subject,
@@ -1315,29 +1309,18 @@ def _connect_error(exc: BaseException) -> TxPhaseError:
     return TxPhaseError(phase=TxPhase.CONNECT, kind=TxErrorKind.CONNECTION, sqlstate=None, detail=_error_text(exc))
 
 
-def python_send_error(error: object) -> TxPhaseError:
-    """A failed ``send_in`` / ``rerun_task_in`` of the Python client: a failed statement by its
-    SQLSTATE reading, a handle that could not connect as a connection error, every other member of
-    the closed error unions as a refusal. Pure."""
-    match error:
-        case TaskSendInStatementFailed(sql_state=state) | RerunInStatementFailed(sql_state=state):
-            match state:
-                case ServerSqlState(code=code):
-                    return TxPhaseError(TxPhase.SEND_IN, kind_of_sqlstate(code, connection_lost=False), code, repr(error))
-                case MalformedSqlState():
-                    return TxPhaseError(TxPhase.SEND_IN, TxErrorKind.SQL, None, repr(error))
-                case ConnectionLostSqlState():
-                    return TxPhaseError(TxPhase.SEND_IN, TxErrorKind.CONNECTION, None, repr(error))
-                case NoSqlState():
-                    return TxPhaseError(TxPhase.SEND_IN, TxErrorKind.DRIVER, None, repr(error))
-        case TaskSendInHandleConnectFailed() | RerunInHandleConnectFailed():
-            return TxPhaseError(TxPhase.SEND_IN, TxErrorKind.CONNECTION, None, repr(error))
-        case _:
-            return TxPhaseError(TxPhase.SEND_IN, TxErrorKind.REFUSED, None, repr(error))
+def python_send_error(reason: object) -> TxPhaseError:
+    """A failed keyed send or rerun in a Python caller transaction as a ``TxPhaseError``. Pure."""
+    code = str(getattr(reason, 'code', '') or '')
+    if code.startswith('DATABASE_') or 'CALLER_TRANSACTION' in code or 'CONNECTION' in code:
+        kind = TxErrorKind.CONNECTION
+    else:
+        kind = TxErrorKind.REFUSED
+    return TxPhaseError(TxPhase.SEND_IN, kind, None, repr(reason))
 
 
 type PythonConnection = psycopg.AsyncConnection[Any] | AsyncConnection
-type PythonSend = Callable[[PythonConnection], Awaitable[Result[Any, Any]]]
+type PythonSend = Callable[[PythonConnection], Awaitable[str | TxPhaseError]]
 
 
 async def _python_insert(conn: PythonConnection, order: InsertOrder) -> None:
@@ -1356,14 +1339,14 @@ async def _python_insert(conn: PythonConnection, order: InsertOrder) -> None:
 
 
 async def _python_send_and_hold(conn: PythonConnection, send: PythonSend, gate: TxGate) -> str | TxPhaseError:
-    """Run the send; on a queued send run the gate's probe: the command id, or the send's error."""
+    """Run the send; on a held call run the gate's probe: the call text, or the send's error."""
     match await send(conn):
-        case Ok(Queued(command_id=command_id)):
-            command_text = str(command_id)
-        case Ok(other):
-            raise CallerStepError(f'send returned {other!r}, not Queued')
-        case Err(error):
-            return python_send_error(error)
+        case TxPhaseError() as error:
+            return error
+        case str() as command_text:
+            pass
+        case other:
+            raise CallerStepError(f'send returned {other!r}, not a held call')
     match gate:
         case Gated(on_open=on_open):
             await asyncio.wait_for(on_open(command_text), timeout=OPEN_TX_PROBE_TIMEOUT_S)
@@ -1477,55 +1460,97 @@ async def _sqlalchemy_tx_on(conn: AsyncConnection, order: OrderInsert, send: Pyt
     return TxCommitted(command_id)
 
 
-def _python_send_read(read: object) -> CommandRead:
-    """A ``command_result_async`` answer of the Python client as a ``CommandRead``."""
-    match read:
-        case Ok(CommandNotRecorded()):
+def _python_answer_read(kind: CallerTaskKind, answer: object) -> CommandRead:
+    """A ``call_answer`` answer of the Python client as a ``CommandRead``. Pure."""
+    match answer:
+        case CallNotCommittedYet() | CallNotCommitted():
             return ReadNotRecorded()
-        case Ok(CommandPending()):
+        case CallNotYetApplied():
             return ReadPending()
-        case Ok(CommandApplied(TaskEnqueued(handle=handle))):
-            return ReadTaskEnqueued(task_id=str(handle.task_id))
-        case Ok(CommandApplied(TaskKeyReplayed(handle=handle))):
-            return ReadTaskKeyReplayed(task_id=str(handle.task_id))
-        case Ok(CommandApplied(RerunEnqueued(new_task_id=new, source_task_id=src, rerun_root_task_id=root))):
-            return ReadRerunEnqueued(task_id=str(new), source_task_id=str(src), rerun_root_task_id=str(root))
-        case Ok(CommandApplied(RerunKeyReplayed(existing_task_id=existing))):
-            return ReadRerunKeyReplayed(task_id=str(existing))
-        case Ok(CommandRefused() as refused):
-            return ReadRefused(detail=repr(refused))
-        case Err(error):
-            raise CallerStepError(f'command_result_async failed: {error!r}')
+        case Sent(run=run, already_sent=already):
+            task_id = db_uuid_of(run)
+            if kind is CallerTaskKind.L48_RERUN:
+                return ReadRefused(detail=f'unexpected Sent for a rerun: {answer!r}')
+            return ReadTaskKeyReplayed(task_id=task_id) if already else ReadTaskEnqueued(task_id=task_id)
+        case Rerun(run=run, already_rerun=already):
+            task_id = db_uuid_of(run)
+            if already:
+                return ReadRerunKeyReplayed(task_id=task_id)
+            return ReadRerunEnqueued(task_id=task_id, source_task_id='', rerun_root_task_id='')
+        case KeyConflict():
+            return ReadRefused(detail=repr(answer))
+        case NotSent() | NotRerun() | horsies.NotRead():
+            return ReadRefused(detail=repr(answer))
         case other:
-            raise CallerStepError(f'command_result_async gave {other!r}')
+            raise CallerStepError(f'call_answer gave {other!r}')
+
+
+def _task_ref_of(task: Any, task_id: str) -> Any:
+    """A typed task ref for a database UUID text."""
+    parsed = horsies.TaskRunId.parse(task_id)
+    if isinstance(parsed, Ok):
+        return task.ref(parsed.value)
+    return task.ref(horsies.TaskRunId._from_uuid(UUID(task_id)))  # pyright: ignore[reportPrivateUsage]
+
+
+def _declared_error_code(error: object) -> str:
+    code = getattr(error, 'code', None)
+    if isinstance(code, str):
+        return code
+    return type(error).__name__
 
 
 @dataclass(slots=True)
 class PythonPort:
-    """The steps of a row on a Python driver, in process. ``tasks`` are the caller app's task
-    functions; reads of tasks and results go through the worker's app (``instance.app``)."""
+    """The steps of a row on a Python driver, in process. ``tasks`` are the redesigned task
+    definitions of the caller app; reads of tasks and results go through ``instance.app``."""
 
     fault_env: FaultEnv
     driver: PythonDriver
-    caller_app: Horsies
+    caller_app: AsyncHorsies
     tasks: Mapping[CallerTaskKind, Any]
-    rerun_policy: RerunEnqueuePolicy
 
     def _send_of(self, spec: TxSpec) -> PythonSend:
         match spec:
             case SendInTx(kind=kind, idem_key=idem_key, label=label):
                 task = self.tasks[kind]
-                return lambda conn: task.with_options(idempotency_key=idem_key).send_in_async(
-                    AppTransaction(conn, database=APP_DB_NAME),
-                    label=label,
-                )
+
+                async def send_task(conn: PythonConnection) -> str | TxPhaseError:
+                    try:
+                        held = await self.caller_app.transaction(conn).send_keyed(
+                            task,
+                            {'label': label},
+                            key=Once(idem_key, keep=timedelta(days=RERUN_RETENTION_DAYS)),
+                        )
+                    except _OPERATIONAL_ERRORS as exc:
+                        raise
+                    match held:
+                        case horsies.SendHeld(call=call):
+                            return call.to_text()
+                        case NotSent(reason=reason):
+                            return python_send_error(reason)
+                        case other:
+                            raise CallerStepError(f'send_keyed gave {other!r}')
+
+                return send_task
             case RerunInTx(source_task_id=source, idem_key=idem_key):
-                command = RerunCommand(source_task_id=UUID(source), good_until=None, idempotency_key=idem_key)
-                return lambda conn: self.caller_app.rerun_task_in_async(
-                    AppTransaction(conn, database=APP_DB_NAME),
-                    command,
-                    self.rerun_policy,
-                )
+                source_ref = _task_ref_of(self.tasks[CallerTaskKind.L48_RERUN], source)
+
+                async def send_rerun(conn: PythonConnection) -> str | TxPhaseError:
+                    held = await self.caller_app.transaction(conn).rerun_keyed(
+                        source_ref,
+                        reason='l48 fault rerun',
+                        key=Once(idem_key, keep=timedelta(days=RERUN_RETENTION_DAYS)),
+                    )
+                    match held:
+                        case horsies.RerunHeld(call=call):
+                            return call.to_text()
+                        case NotRerun(reason=reason):
+                            return python_send_error(reason)
+                        case other:
+                            raise CallerStepError(f'rerun_keyed gave {other!r}')
+
+                return send_rerun
 
     async def run_tx(self, spec: TxSpec, gate: TxGate) -> CallerTxOutcome:
         conn_url = _with_application_name(self.fault_env.producer_proxy_db_url, spec.app_name)
@@ -1537,18 +1562,21 @@ class PythonPort:
                 runner = _run_sqlalchemy_tx(conn_url, spec.order, self._send_of(spec), gate)
         return await asyncio.wait_for(runner, timeout=bound)
 
-    async def read_command(self, kind: CallerTaskKind, command_id: str) -> CommandRead:
-        parsed: Result[Any, Any]
-        match kind:
-            case CallerTaskKind.L47 | CallerTaskKind.L48_SEND_IN:
-                parsed = self.tasks[kind].parse_command_id(command_id)
-            case CallerTaskKind.L48_RERUN:
-                parsed = self.caller_app.parse_rerun_command_id(command_id)
-        match parsed:
-            case Ok(typed_id):
-                return _python_send_read(await self.caller_app.command_result_async(typed_id))
-            case Err():
-                return CommandIdNotParsed()
+    async def read_command(
+        self, kind: CallerTaskKind, command_id: str, *, wait_applied: bool = False
+    ) -> CommandRead:
+        parsed = DeferredCall.parse(command_id)
+        if not isinstance(parsed, Ok):
+            return CommandIdNotParsed()
+        deadline = time.monotonic() + TASK_TERMINAL_TIMEOUT_S
+        while True:
+            answer = await self.caller_app.call_answer(parsed.value)
+            if wait_applied and isinstance(answer, (CallNotCommittedYet, CallNotYetApplied)):
+                if time.monotonic() >= deadline:
+                    return ReadPending()
+                await asyncio.sleep(0.1)
+                continue
+            return _python_answer_read(kind, answer)
 
     async def task_ids(self, kind: CallerTaskKind) -> frozenset[str]:
         return frozenset(await list_task_ids_by_name(instance.app, task_name=TASK_NAMES[kind]))
@@ -1563,31 +1591,47 @@ class PythonPort:
         )
 
     async def read_result(self, kind: CallerTaskKind, task_id: str) -> ResultRead:
-        match await instance.app.get_result_async(UUID(task_id), wait_ms=RESULT_WAIT_MS):
-            case Ok(Succeeded(value=str() as value)):
+        ref = _task_ref_of(self.tasks[kind], task_id)
+        match await instance.app.wait(ref, max_wait=timedelta(milliseconds=RESULT_WAIT_MS)):
+            case Completed(value=str() as value):
                 return ResultSucceeded(value=value)
-            case Ok(Failed(error=error)):
-                return ResultFailed(error_code=str(error.code))
+            case horsies.NotCompleted(reason=reason):
+                return ResultFailed(error_code=_declared_error_code(reason))
+            case horsies.Cancelled() | horsies.DeadlinePassed():
+                return ResultReadFailed(detail='run ended without result')
+            case horsies.StillOpen() | horsies.NotRead():
+                return ResultReadFailed(detail='wait did not complete')
             case other:
-                return ResultReadFailed(detail=repr(other))
+                return ResultFailed(error_code=_declared_error_code(other))
 
     async def keyed_send(self, kind: KeyedSendKind, idem_key: str, label: str) -> str:
         match kind:
             case CallerTaskKind.L47:
-                worker_task = instance.fault_l47_send_in_echo
+                worker_task = self.tasks[CallerTaskKind.L47]
             case CallerTaskKind.L48_SEND_IN:
-                worker_task = instance.fault_l48_send_in_echo
-        match await worker_task.with_options(idempotency_key=idem_key).send_async(label=label):
-            case Ok(handle):
-                return str(handle.task_id)
-            case Err(error):
-                raise CallerStepError(f'keyed send of {idem_key} failed: {error!r}')
+                worker_task = self.tasks[CallerTaskKind.L48_SEND_IN]
+        match await self.caller_app.send_keyed(
+            worker_task,
+            {'label': label},
+            key=Once(idem_key, keep=timedelta(days=RERUN_RETENTION_DAYS)),
+        ):
+            case Sent(run=run):
+                return db_uuid_of(run)
+            case KeyConflict(run=run):
+                return db_uuid_of(run)
+            case other:
+                raise CallerStepError(f'keyed send of {idem_key} failed: {other!r}')
 
     async def send_rerun_source(self, run_id: str, case_id: str, label: str) -> str:
-        sent = await self.tasks[CallerTaskKind.L48_RERUN].send_async(run_id=run_id, case_id=case_id, label=label)
-        if not is_ok(sent):
-            raise CallerStepError(f'rerun source {case_id} send failed: {sent!r}')
-        return str(sent.ok_value.task_id)
+        sent = await self.caller_app.send(
+            self.tasks[CallerTaskKind.L48_RERUN],
+            {'run_id': run_id, 'case_id': case_id, 'label': label},
+        )
+        match sent:
+            case Sent(run=run):
+                return db_uuid_of(run)
+            case other:
+                raise CallerStepError(f'rerun source {case_id} send failed: {other!r}')
 
     def register_keyed_task(self, kind: KeyedSendKind, idem_key: str, label: str, task_id: str) -> None:
         async def replay_probe() -> str:
@@ -1597,50 +1641,18 @@ class PythonPort:
 
 
 async def _build_python_port(fault_env: FaultEnv, driver: PythonDriver, cell: Cell) -> PythonPort:
-    """Start the worker and build the caller app with ``app_databases`` and the cell's tasks."""
+    """Start the worker and return the caller port on the redesigned app definitions."""
+    _ = cell
     await fault_env.start_worker_ready()
-    cfg = build_app_config(
-        db_url=fault_env.direct_db_url,
-        session_db_url=fault_env.direct_db_url,
-        app_databases={APP_DB_NAME: SameAsHorsiesDatabase()},
-        retain_rerun_input_default=cell is Cell.L48_RERUN_IN,
-    )
-    caller_app = Horsies(cfg)
-    schema = await caller_app.install_schema_async()
-    if not is_ok(schema):
-        # The schema error is the cause that the row reports; a close error after it adds nothing.
-        try:
-            await caller_app.get_broker().close_async()
-        except _OPERATIONAL_ERRORS:
-            pass
-        raise RuntimeError(f'Failed to initialize caller app broker handle: {schema!r}')
-
-    @caller_app.task(name=TASK_NAMES[CallerTaskKind.L47])
-    def l47_task(*, label: str) -> Result[str, TaskError]:
-        return Ok(f'l47_ok:{label}')
-
-    @caller_app.task(name=TASK_NAMES[CallerTaskKind.L48_SEND_IN])
-    def l48_send_task(*, label: str) -> Result[str, TaskError]:
-        return Ok(f'l48_send_in_ok:{label}')
-
-    @caller_app.task(name=TASK_NAMES[CallerTaskKind.L48_RERUN])
-    def l48_source_task(*, run_id: str, case_id: str, label: str) -> Result[str, TaskError]:
-        return Err(TaskError(code=RERUN_SEED_ERROR_CODE, message=f'stub:{run_id}:{case_id}:{label}'))
-
     return PythonPort(
         fault_env=fault_env,
         driver=driver,
-        caller_app=caller_app,
+        caller_app=instance.app,
         tasks={
-            CallerTaskKind.L47: l47_task,
-            CallerTaskKind.L48_SEND_IN: l48_send_task,
-            CallerTaskKind.L48_RERUN: l48_source_task,
+            CallerTaskKind.L47: instance.fault_l47_send_in_echo,
+            CallerTaskKind.L48_SEND_IN: instance.fault_l48_send_in_echo,
+            CallerTaskKind.L48_RERUN: instance.fault_l48_rerun_source,
         },
-        rerun_policy=RerunEnqueuePolicy(
-            retention=timedelta(days=RERUN_RETENTION_DAYS),
-            retain_rerun_input=True,
-            reservation_window=timedelta(hours=RERUN_RESERVATION_HOURS),
-        ),
     )
 
 
@@ -1665,11 +1677,6 @@ async def _run_python_row(fault_env: FaultEnv, *, row_id: str, cell: Cell, drive
     finally:
         await asyncio.to_thread(_restore_producer_proxy_checked, fault_env, ctx.cleanup_errors, label=f'{row_id} finally')
         await _verify_all_opened_backends_gone(ctx)
-        if port is not None:
-            try:
-                await port.caller_app.get_broker().close_async()
-            except _OPERATIONAL_ERRORS as exc:
-                ctx.cleanup_errors.append(f'{row_id} close caller_app: {_error_text(exc)}')
     record = _build_record(
         cell, run, ctx, who=f'Python ({driver})', driver=driver, client='python',
         setup_error=setup_error, started=started,
@@ -1810,8 +1817,13 @@ class ClientPort:
                     poll_s=MARKER_POLL_S,
                 )
 
-    async def read_command(self, kind: CallerTaskKind, command_id: str) -> CommandRead:
-        return parse_command_read(await self._ctl(['command-result', kind.value, command_id]))
+    async def read_command(
+        self, kind: CallerTaskKind, command_id: str, *, wait_applied: bool = False
+    ) -> CommandRead:
+        args = ['command-result', kind.value, command_id]
+        if wait_applied:
+            args.append('wait')
+        return parse_command_read(await self._ctl(args))
 
     async def task_ids(self, kind: CallerTaskKind) -> frozenset[str]:
         return parse_task_ids(await self._ctl(['list-task-ids', TASK_NAMES[kind]]))

@@ -51,10 +51,10 @@ CREATE FUNCTION z57_run(p_id uuid, p_form smallint DEFAULT 2, p_version int DEFA
 INSERT INTO horsies_workflow_runs (id, root_workflow_run_id, request_digest, started_at, due_at, wake_up_generation,
     workflow_version_id, shape_id, open_steps, failed_steps, next_ended_rank, segment, segment_first_seq, state, form,
     depth, wake_up_state, wake_up_crash_count, wake_up_suspect_count, wake_up_placement, build_stage, origin,
-    retention_class_id, input, state_change_seq)
+    retention_class_id, input, state_change_seq, run_trace_id, run_span_id)
 VALUES (p_id, p_id, md5(p_id::text)::uuid, horsies_now() - interval '1 minute', horsies_now() - interval '1 minute',
     p_gen, p_version, CASE WHEN p_form = 1 THEN 1 END, 0, 0, 1, CASE WHEN p_form = 2 THEN 1 END,
-    CASE WHEN p_form = 2 THEN 0 END, 1, p_form, 0, 1, 0, 0, 1, CASE WHEN p_form = 1 THEN 1 END, 1, 3, '\x00', 1);
+    CASE WHEN p_form = 2 THEN 0 END, 1, p_form, 0, 1, 0, 0, 1, CASE WHEN p_form = 1 THEN 1 END, 1, 3, '\x00', 1, horsies_mint_trace_id(), horsies_mint_span_id());
 INSERT INTO horsies_wake_up_queue (workflow_run_id, due_at, route_id, priority, state, retention_class_id)
 VALUES (p_id, horsies_now(), p_route, 50, 1, 3);
 SELECT z57_feed1(4::smallint, p_id, NULL, 1::smallint, p_version::bigint);
@@ -226,9 +226,9 @@ CREATE FUNCTION z57_limited_start_delayed(p_id uuid, p_key uuid) RETURNS void LA
 INSERT INTO horsies_workflow_runs (id, root_workflow_run_id, request_digest, limit_key_digest, started_at, due_at,
     workflow_version_id, open_steps, failed_steps, next_ended_rank, segment, segment_first_seq, run_limit_id, state, form,
     depth, wake_up_state, wake_up_crash_count, wake_up_suspect_count, wake_up_placement, origin, retention_class_id,
-    input, state_change_seq)
+    input, state_change_seq, run_trace_id, run_span_id)
 VALUES (p_id, p_id, md5(p_id::text)::uuid, p_key, horsies_now(), horsies_now(), 4, 0, 0, 1, 1, 0, 1, 1, 2, 0, 1, 0, 0, 1,
-        1, 3, '\x00', 1);
+        1, 3, '\x00', 1, horsies_mint_trace_id(), horsies_mint_span_id());
 INSERT INTO horsies_wake_up_queue (workflow_run_id, limit_key_digest, due_at, arrives_at, parked_at, route_id,
     run_limit_id, priority, state, retention_class_id)
 VALUES (p_id, p_key, horsies_now(), horsies_now(), horsies_now(), 8, 1, 50, 7, 3);
@@ -333,8 +333,8 @@ BEGIN
     IF v LIKE 'refused%' THEN
         SELECT next_ended_rank INTO v_rank FROM horsies_workflow_runs WHERE id = p_run;
         INSERT INTO horsies_workflow_run_steps (workflow_run_id, step_seq, kind, state, retention_class_id, segment,
-            started_at, ended_at, ended_rank)
-        VALUES (p_run, p_step, 1, 5, 3, 1, horsies_now(), horsies_now(), v_rank);
+            started_at, ended_at, ended_rank, span_id, wake_up_span_id)
+        VALUES (p_run, p_step, 1, 5, 3, 1, horsies_now(), horsies_now(), v_rank, horsies_mint_span_id(), horsies_mint_span_id());
         INSERT INTO horsies_workflow_run_step_outcomes (workflow_run_id, recorded_at, step_seq, error_code_id,
             outcome_kind, retention_class_id, envelope) VALUES (p_run, horsies_now(), p_step, 34, 2, 3, '\x00');
         UPDATE horsies_workflow_runs SET next_ended_rank = next_ended_rank + 1, failed_steps = failed_steps + 1
@@ -342,7 +342,7 @@ BEGIN
         RETURN 'step ' || p_step || ' recorded failed: RUN_LIMIT_FULL';
     END IF;
     INSERT INTO horsies_workflow_run_steps (workflow_run_id, task_run_id, step_seq, kind, state, retention_class_id,
-        segment, started_at) VALUES (p_run, v_id, p_step, 1, 3, 3, 1, horsies_now());
+        segment, started_at, span_id, wake_up_span_id) VALUES (p_run, v_id, p_step, 1, 3, 3, 1, horsies_now(), horsies_mint_span_id(), horsies_mint_span_id());
     RETURN 'step ' || p_step || ' started: ' || v;
 END $f$;
 
@@ -425,7 +425,7 @@ BEGIN
     PERFORM 1 FROM horsies_workflow_runs WHERE id = p_run FOR UPDATE;
     PERFORM pg_advisory_xact_lock(1213354823, horsies_workflow_run_lock_key(p_run));
     UPDATE horsies_workflow_runs SET state = 7, ended_at = horsies_now(), ended_xact_id = pg_current_xact_id()::text::bigint,
-        wake_up_state = 1, wake_up_began_at = NULL, wake_up_worker_id = NULL
+        wake_up_state = 1, wake_up_span_id = NULL, wake_up_began_at = NULL, wake_up_worker_id = NULL
     WHERE id = p_run AND state IN (1, 2, 3, 4, 5, 6);
     IF NOT FOUND THEN RETURN 'already ended'; END IF;
     DELETE FROM horsies_wake_up_queue WHERE workflow_run_id = p_run;
@@ -499,8 +499,8 @@ END $f$;
 CREATE FUNCTION z57_open_wait(p_run uuid, p_step int, p_names int[], p_until timestamptz) RETURNS void
 LANGUAGE sql AS $$
 INSERT INTO horsies_workflow_run_steps (workflow_run_id, step_seq, kind, state, retention_class_id, segment,
-    started_at, due_at, signal_name_ids)
-VALUES (p_run, p_step, 13, 3, 3, 1, horsies_now(), p_until, p_names);
+    started_at, due_at, signal_name_ids, span_id, wake_up_span_id)
+VALUES (p_run, p_step, 13, 3, 3, 1, horsies_now(), p_until, p_names, horsies_mint_span_id(), horsies_mint_span_id());
 INSERT INTO horsies_workflow_run_open_waits (workflow_run_id, due_at, step_seq, kind)
 VALUES (p_run, p_until, p_step, 13);
 $$;
@@ -769,9 +769,10 @@ $$;
 -- The state row of a schedule (firing state 1), as a registration or a create writes it.
 CREATE FUNCTION z57_schedule_state(p_name_id int) RETURNS void LANGUAGE sql AS $$
 INSERT INTO horsies_schedule_state (schedule_name_id, next_fire_at, last_fire_at, resumed_at, paused_at,
-    last_fire_subject_id, pause_command_id, fire_count, skipped_since_fire, firing_state, config_hash, updated_at)
+    last_fire_subject_id, pause_command_id, fire_count, skipped_since_fire, firing_state, config_hash, updated_at,
+    fire_deferred)
 VALUES (p_name_id, horsies_now() - interval '1 second', NULL, NULL, NULL, NULL, NULL, 0, 0, 1,
-        sha256('\x00'::bytea), horsies_now());
+        sha256('\x00'::bytea), horsies_now(), false);
 $$;
 
 -- The pause of a schedule: the state row FOR UPDATE first; firing

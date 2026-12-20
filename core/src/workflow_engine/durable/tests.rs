@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -40,7 +40,7 @@ use crate::catalog::{
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::history::commands::CoverageOptions;
 use crate::core::history::enqueue::{
-    prepare_task_send, PrepareSendConfig, TaskSendDeadline, TaskSendItem,
+    prepare_task_send, PrepareSendConfig, TaskSendDeadline, TaskSendDue, TaskSendItem,
 };
 use crate::core::history::identity::uuid7::mint_workflow_id;
 use crate::core::lifecycle::AttemptFence;
@@ -59,11 +59,14 @@ pub(super) use crate::test_runtime::INSTALL_TEST_CLOCK_SQL;
 
 /// The `step_definitions` of the children: every task of the fixture.
 pub(super) fn task_steps() -> Vec<WaitTarget> {
-    ["work.echo", "work.inline", "work.db"]
+    ["work.echo", "work.inline", "work.db", "work.retry"]
         .into_iter()
         .map(|name| WaitTarget::Task(name.to_owned()))
         .collect()
 }
+
+/// The stored options of `work.retry`: a retry policy of three attempts.
+const RETRY_ATTEMPTS_OPTIONS: &[u8] = br#"{"retry_policy":{"max_retries":2,"intervals_micros":[1000000],"backoff_strategy":"fixed","jitter_percent":0,"max_delay_micros":null,"retry_for":["APP_DECLARED_ERR"]}}"#;
 
 /// The `step_definitions` of `dur.parent`: every task and both children.
 pub(super) fn parent_steps() -> Vec<WaitTarget> {
@@ -175,6 +178,16 @@ impl DurableFixture {
                         name: "work.db".to_owned(),
                         placement: TaskPlacement::DatabaseStep,
                         options: TaskOptionsSpec::from_encoded(b"{}".to_vec()),
+                        published_value_names: vec![],
+                    },
+                    TaskDeclaration {
+                        name: "work.retry".to_owned(),
+                        placement: TaskPlacement::Queued {
+                            queue_name: "default".to_owned(),
+                            execution_mode: ExecutionMode::Isolated,
+                            run_limit: None,
+                        },
+                        options: TaskOptionsSpec::from_encoded(RETRY_ATTEMPTS_OPTIONS.to_vec()),
                         published_value_names: vec![],
                     },
                 ],
@@ -609,20 +622,25 @@ pub(super) fn recorded_now_step(step_seq: i32) -> RecordedStepRow {
 }
 
 /// `segment_steps_left` counts the steps of the active segment from its
-/// first step number: a replayed step and a new recorded step each take one,
-/// it reaches 0 at the segment's last step, and the next call is
-/// `SEGMENT_FULL`.
+/// first step number: the replay position before the first call has all
+/// steps left, a replayed step and a new recorded step each take one, it
+/// reaches 0 at the segment's last step, and the next call is `SEGMENT_FULL`.
 #[test]
 fn the_steps_left_in_a_segment_count_down_to_zero_at_its_last_step() {
     let mut cursor = ReplayCursor::new(2, 7, Some(3), vec![recorded_now_step(8)], vec![]);
     assert_eq!(
         cursor.segment_steps_left(),
-        2,
-        "the replayed step 8 is used"
+        3,
+        "a recorded step after the replay position is not used yet"
     );
     let ReplayDecision::Replayed(_) = cursor.advance(&DurableReplayOp::Now).expect("step 8") else {
         panic!("step 8 replays");
     };
+    assert_eq!(
+        cursor.segment_steps_left(),
+        2,
+        "the replayed step 8 is used"
+    );
     for (step_seq, left) in [(9, 1), (10, 0)] {
         let decision = cursor.advance(&DurableReplayOp::Now).expect("a new step");
         assert_eq!(decision, ReplayDecision::NewStep { step_seq });
@@ -634,6 +652,44 @@ fn the_steps_left_in_a_segment_count_down_to_zero_at_its_last_step() {
         .expect_err("the segment is full");
     assert_eq!(full.reason(), QuarantineReason::SegmentFull);
     assert_eq!(cursor.segment_steps_left(), 0);
+}
+
+/// The steps left at the replay position are the same on a fresh execution
+/// and on every replay with the same recorded history, whether the recorded
+/// steps lie before or after the cursor.
+#[test]
+fn the_steps_left_in_a_segment_are_those_of_the_replay_position() {
+    for (first_seq, max_steps, recorded_seqs) in [
+        (0, 5, vec![1, 2]),
+        (7, 3, vec![8]),
+        (4, 4, vec![5, 6, 7, 8]),
+    ] {
+        let recorded: Vec<_> = recorded_seqs
+            .iter()
+            .copied()
+            .map(recorded_now_step)
+            .collect();
+        let mut cursor = ReplayCursor::new(2, first_seq, Some(max_steps), recorded, vec![]);
+        let mut expected = max_steps;
+        assert_eq!(cursor.segment_steps_left(), expected);
+        for step_seq in (first_seq + 1)..=(first_seq + max_steps) {
+            let decision = cursor.advance(&DurableReplayOp::Now).expect("a step");
+            match decision {
+                ReplayDecision::Replayed(_) => {}
+                ReplayDecision::NewStep { step_seq: seq } => {
+                    assert_eq!(seq, step_seq);
+                    cursor.register_persisted_step(recorded_now_step(seq), None);
+                }
+            }
+            expected -= 1;
+            assert_eq!(
+                cursor.segment_steps_left(),
+                expected,
+                "after step {step_seq} in segment first {first_seq}"
+            );
+        }
+        assert_eq!(cursor.segment_steps_left(), 0);
+    }
 }
 
 #[test]
@@ -692,7 +748,7 @@ fn replay_cursor_classifies_all_divergences_and_bounds() {
     let mut c_swallow = ReplayCursor::new(1, 0, Some(10), vec![step1.clone()], vec![]);
     c_swallow.arm_suspend(DurableSuspendSignal {
         step_seq: 1,
-        wake_up_generation: 1,
+        wake_up_generation: Some(1),
         reason: DurableSuspendReason::WaitingOnStep,
         next_due_at: None,
     });
@@ -1443,6 +1499,75 @@ async fn durable_inline_step_replays_once_and_emits_code_22_on_wake_up_time_limi
         BuiltInCode::InlineStepStoppedByWakeUpTimeLimit.as_str()
     );
     let _events = crate::feed::support::assert_pending_events_known(fx.db.url()).await;
+}
+
+#[tokio::test]
+async fn a_database_step_pokes_the_notice_pump_when_it_commits() {
+    let fx = DurableFixture::new().await;
+    fx.db
+        .client()
+        .batch_execute("CREATE TABLE app_ledger (id integer PRIMARY KEY, label text NOT NULL)")
+        .await
+        .unwrap();
+    let target = DatabaseStepTarget {
+        pool: Arc::clone(&fx.pool),
+        app_database: AppDatabaseName::parse("main_db").unwrap(),
+        ids: crate::client::IdClock::Wall,
+    };
+    let _run = fx.start_parent(b"{}").await;
+    let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let options = DurableRunOptions::for_test_url(fx.db.url());
+    let pump = Arc::clone(&options.notice_pump);
+    let pokes_before = Arc::new(AtomicU64::new(0));
+    let pokes_after = Arc::new(AtomicU64::new(0));
+    let before_in_body = Arc::clone(&pokes_before);
+    let after_in_body = Arc::clone(&pokes_after);
+    let report = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &begun,
+        &options,
+        move |ctx| {
+            Box::pin(async move {
+                before_in_body.store(pump.notices().counts().pokes, Ordering::SeqCst);
+                let _step = ctx
+                    .database_step(
+                        &target,
+                        "work.db",
+                        b"{}".to_vec(),
+                        DatabaseStepConfig::default(),
+                        &[],
+                        |mut db_tx| {
+                            Box::pin(async move {
+                                db_tx
+                                    .execute_sql(
+                                        "ledger",
+                                        "INSERT INTO app_ledger VALUES (1, 'committed')",
+                                        &[],
+                                        &[],
+                                    )
+                                    .await?;
+                                Ok(b"\"done\"".to_vec())
+                            })
+                        },
+                    )
+                    .await?;
+                after_in_body.store(pump.notices().counts().pokes, Ordering::SeqCst);
+                Ok(DurableBodyResult::Completed(b"{}".to_vec()))
+            })
+        },
+    )
+    .await
+    .expect("the turn runs");
+    assert!(matches!(
+        report.outcome,
+        DurableTurnOutcome::Completed { .. }
+    ));
+    assert_eq!(
+        pokes_after.load(Ordering::SeqCst),
+        pokes_before.load(Ordering::SeqCst) + 1,
+        "the database step pokes the notice pump once when it commits"
+    );
 }
 
 #[tokio::test]
@@ -2957,6 +3082,8 @@ async fn durable_stop_steps_cancels_step_1_while_step_2_completes() {
     assert_eq!(st, 7);
 }
 
+// Each wake-up future is boxed: the body holds twelve wake-ups, and its debug
+// build overflows the 2 MiB stack of a test thread with them inline.
 #[tokio::test]
 async fn durable_child_runs_cancel_vs_keep_running_depth_refuse_and_atomic_end_inbox() {
     let fx = DurableFixture::new().await;
@@ -2964,7 +3091,7 @@ async fn durable_child_runs_cancel_vs_keep_running_depth_refuse_and_atomic_end_i
     // Part A: Normal child run completes and delivers atomic kind=3 inbox item back to parent!
     let parent_a = fx.start_parent(b"{}").await;
     let bp1 = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
-    let rp1 = run_durable_wake_up(
+    let rp1 = Box::pin(run_durable_wake_up(
         Arc::clone(&fx.pool),
         StatementLog::Off,
         &bp1,
@@ -2980,14 +3107,14 @@ async fn durable_child_runs_cancel_vs_keep_running_depth_refuse_and_atomic_end_i
                 }
             })
         },
-    )
+    ))
     .await
     .unwrap();
     assert!(matches!(rp1.outcome, DurableTurnOutcome::Suspend { .. }));
 
     // Run child workflow to completion -> horsies_end_workflow_run atomically wakes parent!
     let bc = fx.claim_and_begin(fx.child_route_id, fx.child_vid).await;
-    let rc = run_durable_wake_up(
+    let rc = Box::pin(run_durable_wake_up(
         Arc::clone(&fx.pool),
         StatementLog::Off,
         &bc,
@@ -2998,7 +3125,7 @@ async fn durable_child_runs_cancel_vs_keep_running_depth_refuse_and_atomic_end_i
                 Ok(DurableBodyResult::Completed(b"{\"child_ans\":81}".to_vec()))
             })
         },
-    )
+    ))
     .await
     .unwrap();
     assert!(matches!(rc.outcome, DurableTurnOutcome::Completed { .. }));
@@ -3006,7 +3133,7 @@ async fn durable_child_runs_cancel_vs_keep_running_depth_refuse_and_atomic_end_i
     // Parent wakes up immediately and completes with child's output!
     let bp2 = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
     assert_eq!(bp2.workflow_run_id, parent_a);
-    let rp2 = run_durable_wake_up(
+    let rp2 = Box::pin(run_durable_wake_up(
         Arc::clone(&fx.pool),
         StatementLog::Off,
         &bp2,
@@ -3023,7 +3150,7 @@ async fn durable_child_runs_cancel_vs_keep_running_depth_refuse_and_atomic_end_i
                 Ok(DurableBodyResult::Completed(b"{\"child_ans\":81}".to_vec()))
             })
         },
-    )
+    ))
     .await
     .unwrap();
     assert!(matches!(rp2.outcome, DurableTurnOutcome::Completed { .. }));
@@ -3035,7 +3162,7 @@ async fn durable_child_runs_cancel_vs_keep_running_depth_refuse_and_atomic_end_i
     let cc = Arc::clone(&cancel_child_id);
     let kc = Arc::clone(&keep_child_id);
     let bpb1 = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
-    let rpb1 = run_durable_wake_up(
+    let rpb1 = Box::pin(run_durable_wake_up(
         Arc::clone(&fx.pool),
         StatementLog::Off,
         &bpb1,
@@ -3061,7 +3188,7 @@ async fn durable_child_runs_cancel_vs_keep_running_depth_refuse_and_atomic_end_i
                 })
             })
         },
-    )
+    ))
     .await
     .unwrap();
     // Parent entered ENDING waiting ONLY on the Cancel child (KeepRunning child was released!).
@@ -3094,7 +3221,7 @@ async fn durable_child_runs_cancel_vs_keep_running_depth_refuse_and_atomic_end_i
     // KeepRunning child has NO cancel -> runs normally and completes state 7 (Completed)!
     for _ in 0..2 {
         let child_begun = fx.claim_and_begin(fx.child_route_id, fx.child_vid).await;
-        let _ = run_durable_wake_up(
+        let _ = Box::pin(run_durable_wake_up(
             Arc::clone(&fx.pool),
             StatementLog::Off,
             &child_begun,
@@ -3104,7 +3231,7 @@ async fn durable_child_runs_cancel_vs_keep_running_depth_refuse_and_atomic_end_i
                     async move { Ok(DurableBodyResult::Completed(b"\"detached_ok\"".to_vec())) },
                 )
             },
-        )
+        ))
         .await
         .unwrap();
     }
@@ -3120,13 +3247,13 @@ async fn durable_child_runs_cancel_vs_keep_running_depth_refuse_and_atomic_end_i
     // Parent wakes up after Cancel child ended -> finishes Failed (state 8)!
     let bpb2 = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
     assert_eq!(bpb2.workflow_run_id, parent_b);
-    let rpb2 = run_durable_wake_up(
+    let rpb2 = Box::pin(run_durable_wake_up(
         Arc::clone(&fx.pool),
         StatementLog::Off,
         &bpb2,
         &DurableRunOptions::for_test_url(fx.db.url()),
         |_ctx| Box::pin(async move { unreachable!("ENDING drain never replays user body") }),
-    )
+    ))
     .await
     .unwrap();
     assert!(matches!(rpb2.outcome, DurableTurnOutcome::Failed { .. }));
@@ -3137,7 +3264,7 @@ async fn durable_child_runs_cancel_vs_keep_running_depth_refuse_and_atomic_end_i
     let deep_parent = fx.start_parent(b"{}").await;
     let bdp1 = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
     assert_eq!(bdp1.workflow_run_id, deep_parent);
-    let rdp1 = run_durable_wake_up(
+    let rdp1 = Box::pin(run_durable_wake_up(
         Arc::clone(&fx.pool),
         StatementLog::Off,
         &bdp1,
@@ -3153,7 +3280,7 @@ async fn durable_child_runs_cancel_vs_keep_running_depth_refuse_and_atomic_end_i
                 Ok(DurableBodyResult::Completed(b"\"unreachable\"".to_vec()))
             })
         },
-    )
+    ))
     .await
     .unwrap();
     assert!(matches!(rdp1.outcome, DurableTurnOutcome::Suspend { .. }));
@@ -3179,7 +3306,7 @@ async fn durable_child_runs_cancel_vs_keep_running_depth_refuse_and_atomic_end_i
         .unwrap();
     let bd = fx.claim_and_begin(fx.child_route_id, fx.child_vid).await;
     assert_eq!(bd.workflow_run_id, deep_child);
-    let rd = run_durable_wake_up(
+    let rd = Box::pin(run_durable_wake_up(
         Arc::clone(&fx.pool),
         StatementLog::Off,
         &bd,
@@ -3200,7 +3327,7 @@ async fn durable_child_runs_cancel_vs_keep_running_depth_refuse_and_atomic_end_i
                 Ok(DurableBodyResult::Completed(b"\"depth_handled\"".to_vec()))
             })
         },
-    )
+    ))
     .await
     .unwrap();
     assert!(matches!(rd.outcome, DurableTurnOutcome::Completed { .. }));
@@ -3208,7 +3335,7 @@ async fn durable_child_runs_cancel_vs_keep_running_depth_refuse_and_atomic_end_i
     // Complete deep_parent so parent_route_id queue is empty before Part D.
     let bdp2 = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
     assert_eq!(bdp2.workflow_run_id, deep_parent);
-    let rdp2 = run_durable_wake_up(
+    let rdp2 = Box::pin(run_durable_wake_up(
         Arc::clone(&fx.pool),
         StatementLog::Off,
         &bdp2,
@@ -3230,7 +3357,7 @@ async fn durable_child_runs_cancel_vs_keep_running_depth_refuse_and_atomic_end_i
                 ))
             })
         },
-    )
+    ))
     .await
     .unwrap();
     assert!(matches!(rdp2.outcome, DurableTurnOutcome::Completed { .. }));
@@ -3238,7 +3365,7 @@ async fn durable_child_runs_cancel_vs_keep_running_depth_refuse_and_atomic_end_i
     // Part D: REFUSE run limit (`refuse_one`, max_open = 1) -> second child gets RUN_LIMIT_FULL!
     let lim_parent = fx.start_parent(b"{}").await;
     let bl = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
-    let rl = run_durable_wake_up(
+    let rl = Box::pin(run_durable_wake_up(
         Arc::clone(&fx.pool),
         StatementLog::Off,
         &bl,
@@ -3266,7 +3393,7 @@ async fn durable_child_runs_cancel_vs_keep_running_depth_refuse_and_atomic_end_i
                 Ok(DurableBodyResult::Completed(b"\"done\"".to_vec()))
             })
         },
-    )
+    ))
     .await
     .unwrap();
     assert!(matches!(rl.outcome, DurableTurnOutcome::Suspend { .. }));
@@ -3275,19 +3402,19 @@ async fn durable_child_runs_cancel_vs_keep_running_depth_refuse_and_atomic_end_i
     let b_lim_c = fx
         .claim_and_begin(fx.limited_child_route_id, fx.limited_child_vid)
         .await;
-    let _ = run_durable_wake_up(
+    let _ = Box::pin(run_durable_wake_up(
         Arc::clone(&fx.pool),
         StatementLog::Off,
         &b_lim_c,
         &DurableRunOptions::for_test_url(fx.db.url()),
         |_ctx| Box::pin(async move { Ok(DurableBodyResult::Completed(b"\"lim_ok\"".to_vec())) }),
-    )
+    ))
     .await
     .unwrap();
 
     let bl2 = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
     assert_eq!(bl2.workflow_run_id, lim_parent);
-    let rl2 = run_durable_wake_up(
+    let rl2 = Box::pin(run_durable_wake_up(
         Arc::clone(&fx.pool),
         StatementLog::Off,
         &bl2,
@@ -3316,7 +3443,7 @@ async fn durable_child_runs_cancel_vs_keep_running_depth_refuse_and_atomic_end_i
                 Ok(DurableBodyResult::Completed(b"\"all_done\"".to_vec()))
             })
         },
-    )
+    ))
     .await
     .unwrap();
     assert!(matches!(rl2.outcome, DurableTurnOutcome::Completed { .. }));
@@ -3979,7 +4106,7 @@ async fn make_every_recorded_call(
     let _ = ctx
         .signal(SignalSendRequest {
             target: child_at,
-            expected_workflow_name: "dur.child".to_owned(),
+            expected_workflow_name: Some("dur.child".to_owned()),
             signal_name: "approval".to_owned(),
             payload: b"1".to_vec(),
             match_key: SignalMatchKey::NoKey,
@@ -4079,6 +4206,109 @@ async fn a_run_with_every_recorded_call_and_both_waits_reads_back_step_by_step()
     assert_steps_read_back(&fx, run, 0).await;
 }
 
+/// Sends a task with a deadline that is not after its due time, so the send
+/// is a recorded refusal, then sleeps so its next wake-up replays the refusal.
+async fn send_with_refused_deadline(
+    ctx: &mut DurableContext,
+    task_class_id: i16,
+) -> Result<DurableBodyResult, DurableBodyError> {
+    use crate::workflow_engine::durable::recorded_calls::{RecordedRunRefusal, RecordedSend};
+    let due: chrono::DateTime<Utc> = "2023-11-14T22:13:20Z".parse().expect("fixed timestamp");
+    let mut item = TaskSendItem::new("work.echo", task_class_id, b"1".to_vec());
+    item.due = TaskSendDue::At(due);
+    item.deadline = Some(TaskSendDeadline::At {
+        instant: due,
+        scope: DeadlineScope::BeforeFirstAttempt,
+    });
+    let sent = ctx.send(item).await?;
+    assert!(
+        matches!(
+            sent,
+            RecordedSend::Refused(RecordedRunRefusal::InputRefused { .. })
+        ),
+        "the send is a recorded refusal, got {sent:?}"
+    );
+    ctx.sleep(DurableSleepRequest::after(Duration::from_secs(60)))
+        .await?;
+    Ok(DurableBodyResult::Completed(b"\"done\"".to_vec()))
+}
+
+/// A run that recorded a refused send reads back step by step after the
+/// refusal's detail is replayed: its stored detail has the plain value codec
+/// header, so the step read decodes it as a stored value.
+#[tokio::test]
+async fn a_run_with_a_recorded_send_refusal_reads_back_step_by_step() {
+    use crate::broker::workflow_reads::{
+        read_workflow_steps, WorkflowStepOutcomeRead, WorkflowStepsReadOutcome,
+    };
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let options = DurableRunOptions::for_test_url(fx.db.url());
+    let task_class_id = fx.task_rc_id;
+    let first = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let report = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &first,
+        &options,
+        move |ctx| Box::pin(send_with_refused_deadline(ctx, task_class_id)),
+    )
+    .await
+    .expect("the first wake-up runs");
+    assert!(
+        matches!(report.outcome, DurableTurnOutcome::Suspend { .. }),
+        "{:?}: {}",
+        report.outcome,
+        fx.quarantine_text(run).await
+    );
+    fx.db
+        .client()
+        .query_one(
+            "SELECT horsies.horsies_test_clock_advance(interval '61 seconds')",
+            &[],
+        )
+        .await
+        .expect("the test clock advances");
+    let second = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let report = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &second,
+        &options,
+        move |ctx| Box::pin(send_with_refused_deadline(ctx, task_class_id)),
+    )
+    .await
+    .expect("the second wake-up runs");
+    assert!(
+        matches!(report.outcome, DurableTurnOutcome::Completed { .. }),
+        "{:?}: {}",
+        report.outcome,
+        fx.quarantine_text(run).await
+    );
+    let steps = match read_workflow_steps(
+        &fx.pool,
+        StatementLog::Off,
+        run,
+        Some(fx.wf_rc_id),
+        Some(&NoValueCodec),
+    )
+    .await
+    .expect("the steps read")
+    {
+        WorkflowStepsReadOutcome::Found(steps) => steps,
+        other => panic!("expected the steps, got {other:?}"),
+    };
+    assert_eq!(steps.len(), 2, "{steps:?}");
+    match steps[0].outcome.as_ref() {
+        Some(WorkflowStepOutcomeRead::SystemFailure {
+            code:
+                crate::broker::workflow_reads::StepFailureCode::BuiltIn(BuiltInCode::StepInputRefused),
+            ..
+        }) => {}
+        other => panic!("expected the recorded refusal, got {other:?}"),
+    }
+}
+
 fn refuse_then_wait(
     ctx: &mut DurableContext,
 ) -> crate::workflow_engine::port_tests::support::DurableBodyFuture<'_> {
@@ -4140,4 +4370,23 @@ async fn a_refused_new_segment_before_a_wait_is_replayed_and_the_run_completes()
         report.outcome
     );
     assert_steps_read_back(&fx, run, 1).await;
+}
+
+#[test]
+fn a_new_call_of_a_run_that_accepted_a_stop_suspends_as_stop_pending() {
+    let signal = super::frontier::stop_pending_signal(4, Some(9));
+    assert_eq!(signal.step_seq, 4);
+    assert_eq!(signal.wake_up_generation, Some(9));
+    assert_eq!(signal.reason, DurableSuspendReason::StopPending);
+    assert_eq!(signal.next_due_at, None);
+}
+
+#[test]
+fn the_stop_pending_suspend_reason_has_its_own_wire_text() {
+    use crate::operations::wire::context::members::SuspendReasonWire;
+    assert_eq!(
+        SuspendReasonWire::from(DurableSuspendReason::StopPending),
+        SuspendReasonWire::StopPending
+    );
+    assert!(SuspendReasonWire::TEXTS.contains(&"STOP_PENDING"));
 }

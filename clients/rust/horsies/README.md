@@ -15,6 +15,7 @@ The crate runs on `horsies-core`, the engine of three clients: the Python packag
 - Task bodies never run in the worker process. The worker starts the app's own binary again as a child process, for each of the three execution classes (`isolated`, `shared_async`, `shared_thread`).
 - One binary is the producer, the worker, each child and the scheduler: `main` builds the app and hands the command line to `horsies::cli::run`.
 - The core refuses a database that another client installed, and a database of `0.1.0-alpha`.
+- Supported PostgreSQL versions: 16 to 18. The install refuses an older server with `DATABASE_SERVER_VERSION_UNSUPPORTED` and writes nothing.
 
 From 0.8.0, `horsies`, `horsies-macros`, `horsies-core`, `horsies-core-derive` and the Python package carry one version number.
 
@@ -134,3 +135,11 @@ The changes of each release are in the [changelog](https://github.com/suleymanoz
 ## License
 
 MIT
+
+## Record unions at check
+
+The core check refuses a union of records whose members a decoder cannot tell apart (`RECORD_UNION_MEMBERS_OVERLAP`): one
+JSON object fits two members and an untagged decoder takes the first. The Python and TypeScript clients send the shapes
+of their record unions to the check. The Rust client cannot inspect serde types, so a Rust `#[serde(untagged)]` enum of
+structs must keep its variants' required fields disjoint or add a required literal tag field with different values for
+each variant (serde ignores unknown fields by default).

@@ -16,6 +16,8 @@ import { scanBody } from "../check/body_scan.ts";
 import type { ParseProgram } from "../check/body_scan.ts";
 import { problemsOfScan, toHostProblemDtos } from "../check/host_problems.ts";
 import { durableStepTargets } from "./wait_targets.ts";
+import { collectRecordUnions } from "../check/record_unions.ts";
+import type { RecordUnionWire } from "../check/record_unions.ts";
 import type { BodyCheckProblem } from "../check/host_problems.ts";
 import { parseJsonText } from "./json_text.ts";
 import { encodeSchemaBytes, fromWireJsonValue } from "./schema.ts";
@@ -23,6 +25,7 @@ import { UTF8_DECODER } from "./ids.ts";
 import { HorsiesDefect } from "../defect.ts";
 import { schedulePatternText } from "./schedule_checks.ts";
 import { durationToMicros, MICROS_PER_DAY, MICROS_PER_SECOND } from "./units.ts";
+import { getAddon, unwrapSync } from "./bridge.ts";
 import type {
   CapInternal,
   DatabaseStepTaskDefinitionInternal,
@@ -31,6 +34,7 @@ import type {
   EndHookInternal,
   ExecutionInternal,
   GraphDefinitionInternal,
+  PublishedValueInternal,
   QueueInternal,
   RetentionInternal,
   RetryInternal,
@@ -43,12 +47,103 @@ import type {
 } from "./definitions.ts";
 import type {
   AnyErrorDefinition,
+  AnyPublishedValue,
+  AnySignal,
   Cluster,
   Database,
   Definitions,
   Duration,
+  Schema,
   ValueCodec,
 } from "./types.ts";
+
+/** The schema of the published value declaration `published`. Pure. */
+function publishedSchema(published: AnyPublishedValue): Schema<unknown> {
+  // SAFETY: `definePublishedValue` is the only maker of a published value declaration, and it gives each one its schema.
+  return (published as PublishedValueInternal<unknown>)._schema;
+}
+
+/** One declared type of a definition and where it stands in the definition: `input`, `output`, `published:<name>`,
+ * `signal:<name>` or `signal_reply:<name>`. */
+interface DeclaredType {
+  readonly location: string;
+  readonly schema: Schema<unknown>;
+}
+
+/** The input, the output and the published values of a definition, as declared types. Pure. */
+function definitionTypes(
+  signature: { readonly input: Schema<unknown>; readonly output: Schema<unknown> },
+  published: readonly AnyPublishedValue[],
+): DeclaredType[] {
+  return [
+    { location: "input", schema: signature.input },
+    { location: "output", schema: signature.output },
+    ...published.map((value) => ({ location: `published:${value.name}`, schema: publishedSchema(value) })),
+  ];
+}
+
+/** The payload of each signal of a workflow, and the reply of each signal that declares one, as declared types. Pure. */
+function signalTypes(signals: readonly AnySignal[]): DeclaredType[] {
+  return signals.flatMap((signal) => {
+    // SAFETY: public branded handle was constructed by this package (`defineSignal`) with its internal schemas.
+    const internal = signal as unknown as SignalDefinitionInternal<string, unknown, unknown>;
+    const payload: DeclaredType = { location: `signal:${internal.name}`, schema: internal._payloadSchema };
+
+    return internal._replySchema === undefined
+      ? [payload]
+      : [payload, { location: `signal_reply:${internal.name}`, schema: internal._replySchema }];
+  });
+}
+
+/** Adds the record unions of each declared type in `types` to `out`, under the check subject `subject`. */
+function collectDeclaredRecordUnions(subject: string, types: readonly DeclaredType[], out: RecordUnionWire[]): void {
+  for (const declared of types) {
+    collectRecordUnions(subject, declared.location, declared.schema, out);
+  }
+}
+
+/** `true` when JSON text holds the escape of a lone surrogate (a high surrogate escape not followed by a low
+ * surrogate escape, or a low surrogate escape alone). An escaped backslash before `u` is valid text. Pure. */
+function hasLoneSurrogateEscape(text: string): boolean {
+  let index = 0;
+
+  while (index < text.length) {
+    if (text[index] !== "\\") {
+      index += 1;
+      continue;
+    }
+
+    if (text[index + 1] !== "u") {
+      // Skip the escaped character: an escaped backslash does not start a `\u` escape.
+      index += 2;
+      continue;
+    }
+
+    const code = Number.parseInt(text.slice(index + 2, index + 6), 16);
+
+    if (Number.isNaN(code) || code < 0xd800 || code > 0xdfff) {
+      index += 6;
+      continue;
+    }
+
+    if (code >= 0xdc00) {
+      return true;
+    }
+
+    if (text[index + 6] === "\\" && text[index + 7] === "u") {
+      const low = Number.parseInt(text.slice(index + 8, index + 12), 16);
+
+      if (low >= 0xdc00 && low <= 0xdfff) {
+        index += 12;
+        continue;
+      }
+    }
+
+    return true;
+  }
+
+  return false;
+}
 
 
 export interface SerializedDefinitions {
@@ -119,9 +214,7 @@ function serializeCap(cap: CapInternal): unknown {
 function cancelGraceOf(execution: ExecutionInternal): number | null {
   switch (execution._mode) {
     case "ISOLATED":
-      return execution._onStopRequest === "KILL_AFTER_GRACE" && execution._grace !== undefined
-        ? declaredMicros(execution._grace, "execution.cancelGrace")
-        : null;
+      return execution._grace === undefined ? null : declaredMicros(execution._grace, "execution.cancelGrace");
     case "SHARED_ASYNC":
     case "SHARED_THREAD":
       return execution._grace === undefined ? null : declaredMicros(execution._grace, "execution.cancelGrace");
@@ -231,8 +324,8 @@ function serializeRetry(retry: RetryInternal<AnyErrorDefinition> | undefined): u
 }
 
 /**
- * The stored task options text that the core reads for the retry of an inline or a database step (`retry_policy` and
- * `timeout_micros`). `null` when the task has no retry policy: the step has one attempt. Pure.
+ * The stored step-options text that the core writes from the task's typed retry declaration and timeout, for the
+ * retry of an inline or database step. `null` when the task has no retry policy: the step has one attempt. Pure.
  */
 export function storedStepOptionsText(
   retry: RetryInternal<AnyErrorDefinition> | undefined,
@@ -242,33 +335,37 @@ export function storedStepOptionsText(
     return null;
   }
 
-  const { strings } = retryCodeStrings(retry);
+  const { codes } = retryCodeStrings(retry);
 
-  const policy =
+  const backoff =
     retry._kind === "FIXED"
       ? {
-          max_retries: retry._maxAttempts - 1,
-          intervals_micros: fixedIntervalsOf(retry).map((interval) => durationToMicros(interval, "retry.intervals")),
-          backoff_strategy: "fixed",
-          jitter_percent: retry._jitterPct,
-          retry_for: strings,
+          kind: "FIXED",
+          intervals_micros: fixedIntervalsOf(retry).map((interval) => declaredMicros(interval, "retry.intervals")),
         }
       : {
-          max_retries: retry._maxAttempts - 1,
-          intervals_micros: [durationToMicros(exponentialBaseOf(retry), "retry.base")],
-          backoff_strategy: "exponential",
-          jitter_percent: retry._jitterPct,
-          ...(retry._maxDelay !== undefined
-            ? { max_delay_micros: durationToMicros(retry._maxDelay, "retry.maxDelay") }
-            : {}),
-          retry_for: strings,
+          kind: "EXPONENTIAL",
+          base_micros: declaredMicros(exponentialBaseOf(retry), "retry.base"),
+          max_delay_micros: retry._maxDelay !== undefined ? declaredMicros(retry._maxDelay, "retry.maxDelay") : null,
         };
 
-  return JSON.stringify({
-    retry_policy: policy,
-    good_until: null,
-    timeout_micros: durationToMicros(timeout, "timeout"),
+  const retryJson = JSON.stringify({
+    kind: "RETRY_ON",
+    codes,
+    max_attempts: retry._maxAttempts,
+    jitter_percent: retry._jitterPct,
+    backoff,
   });
+
+  const outcome = unwrapSync("storedStepOptions", () =>
+    getAddon().storedStepOptions(retryJson, durationToMicros(timeout, "timeout")),
+  );
+
+  if (!outcome.ok) {
+    throw new HorsiesDefect("storedStepOptions", outcome.detail ?? "the core refused the retry declaration");
+  }
+
+  return outcome.value ?? null;
 }
 
 function serializeHookTarget(hook: EndHookInternal<unknown>): unknown {
@@ -363,6 +460,7 @@ export function serializeDefinitions(
   const workflowVersionsDto: unknown[] = [];
   const blueprintsDto: unknown[] = [];
   const bodyScansDto: unknown[] = [];
+  const recordUnionsDto: RecordUnionWire[] = [];
   const hostProblemsDto: unknown[] = [];
   const codeSchedulesDto: unknown[] = [];
 
@@ -375,7 +473,6 @@ export function serializeDefinitions(
   const durableManifestEntries: {
     readonly name: string;
     readonly version: number;
-    readonly max_steps_per_segment: number;
   }[] = [];
 
   const graphManifestEntries: { readonly name: string; readonly version: number }[] = [];
@@ -458,6 +555,8 @@ export function serializeDefinitions(
       // SAFETY: public branded handle was constructed by this package with its internal metadata.
       const def = impl._definition as TaskDefinitionInternal<unknown, unknown, unknown>;
 
+      collectDeclaredRecordUnions(`task ${def.name}`, definitionTypes(def._signature, def._published), recordUnionsDto);
+
       registeredTaskNames.push(def.name);
 
       if (def._execution._mode === "SHARED_THREAD") {
@@ -501,6 +600,8 @@ export function serializeDefinitions(
 
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = impl._definition as DatabaseStepTaskDefinitionInternal<unknown, unknown, unknown>;
+
+    collectDeclaredRecordUnions(`task ${def.name}`, definitionTypes(def._signature, []), recordUnionsDto);
 
     registeredDbStepNames.push(def.name);
 
@@ -593,6 +694,13 @@ export function serializeDefinitions(
     if (impl._kind === "DURABLE_FUNCTION") {
       // SAFETY: public branded handle was constructed by this package with its internal metadata.
       const durDef = def as DurableFunctionDefinitionInternal<unknown, unknown, unknown>;
+      const workflowSubject = `workflow ${durDef.name} version ${durDef.version}`;
+
+      collectDeclaredRecordUnions(
+        workflowSubject,
+        [...definitionTypes(durDef._signature, durDef._published), ...signalTypes(durDef._signals)],
+        recordUnionsDto,
+      );
 
       for (const errDef of durDef._signature.errors ?? []) {
         errorCodes.add(errDef.code);
@@ -602,7 +710,6 @@ export function serializeDefinitions(
       durableManifestEntries.push({
         name: durDef.name,
         version: durDef.version,
-        max_steps_per_segment: durDef._maxStepsPerSegment,
       });
 
       const bodySource = impl._durableBody !== undefined ? impl._durableBody.toString() : "";
@@ -691,6 +798,13 @@ export function serializeDefinitions(
     } else {
       // SAFETY: public branded handle was constructed by this package with its internal metadata.
       const graphDef = def as GraphDefinitionInternal<unknown, unknown>;
+      const workflowSubject = `workflow ${graphDef.name} version ${graphDef.version}`;
+
+      collectDeclaredRecordUnions(
+        workflowSubject,
+        [...definitionTypes(graphDef._signature, graphDef._published), ...signalTypes(graphDef._signals)],
+        recordUnionsDto,
+      );
 
       registeredGraphKeys.push(`${graphDef.name}@${graphDef.version}`);
       graphManifestEntries.push({
@@ -769,12 +883,20 @@ export function serializeDefinitions(
               // Malformed blueprint JSON will be caught by core check.
             }
 
-            blueprintsDto.push({
-              workflow_name: graphDef.name,
-              version: graphDef.version,
-              check_input_utf8: UTF8_DECODER.decode(checkInputBytes),
-              blueprint_json: blueprintJson,
-            });
+            if (hasLoneSurrogateEscape(blueprintJson)) {
+              hostProblemsDto.push({
+                code: "TEXT_NOT_UTF8",
+                subject: checkInputSubject,
+                detail: "a blueprint node id holds a lone surrogate that UTF-8 cannot encode",
+              });
+            } else {
+              blueprintsDto.push({
+                workflow_name: graphDef.name,
+                version: graphDef.version,
+                check_input_utf8: UTF8_DECODER.decode(checkInputBytes),
+                blueprint_json: blueprintJson,
+              });
+            }
           } catch (err) {
             hostProblemsDto.push(
               ...toHostProblemDtos([
@@ -893,6 +1015,7 @@ export function serializeDefinitions(
       cluster_settings: serializeClusterSettings(options?.cluster),
     },
     body_scans: bodyScansDto,
+    record_unions: recordUnionsDto,
     blueprints: blueprintsDto,
     host_problems: hostProblemsDto,
   };

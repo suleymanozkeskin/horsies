@@ -5,6 +5,8 @@ Where the promises allow more than one result, the model takes the engine's pick
 that the pick is allowed. This module reads the picks from the observation, never from the model:
 
 - lost attempts: the attempts of a task run that ended by a loss code, with that code;
+- extra database starts: for a database step, the attempts that ran their body again after a fired
+  `BEFORE_DATABASE_STEP_COMMIT` fault (the difference between the counted starts and the attempts);
 - start ranks: the position of the first begin of each task run (the start order of siblings, task nodes and child runs, is a pick);
 - `wait_first:<path>:<statement>`: the winner that the body recorded in its summary entry;
 - `run_exists:<path>`: `never_existed` when the run of the case is not in the observation (its start was refused in a cancel window);
@@ -23,20 +25,28 @@ then takes its first allowed option, and a difference that follows is reported a
 
 from __future__ import annotations
 
+from collections import Counter
 from typing import Final
 
 from tests.e2e.generated.case import (
+    Behaviour,
     CancelRun,
     Case,
+    Durable,
     Graph,
     OutcomeOf,
     RepeatStart,
     QuorumOf,
     AnyOf,
+    RunStep,
+    ScriptDeclaredError,
+    ScriptOk,
+    ScriptRaises,
     TaskNode,
+    Work,
 )
 from tests.e2e.generated.model import Choices
-from tests.e2e.generated.validate import iter_runs
+from tests.e2e.generated.validate import durable_bodies, iter_runs
 from tests.e2e.generated.views import JsonObject
 from tests.e2e.scenarios.programs.common import LOSS_CODES
 
@@ -65,6 +75,81 @@ def lost_attempts_of(works: JsonObject) -> dict[str, dict[int, str]]:
         }
         if lost:
             found[path] = lost
+    return found
+
+
+def _database_works(case: Case) -> dict[str, Work]:
+    """The database-step works of a case, by path."""
+    found: dict[str, Work] = {}
+    for run, _ in iter_runs(case.program):
+        if isinstance(run, Durable):
+            for body in durable_bodies(run):
+                for stmt in body:
+                    if isinstance(stmt, RunStep) and stmt.kind == 'database':
+                        found[stmt.work.path] = stmt.work
+    return found
+
+
+def _attempt_matches(behaviour: Behaviour, attempt: JsonObject) -> bool:
+    """Whether the script entry `behaviour` is how `attempt` of a database step ended."""
+    match behaviour:
+        case ScriptOk():
+            return attempt.get('end') == 'completed'
+        case ScriptDeclaredError(code=code):
+            return attempt.get('end') == 'failed' and attempt.get('error_code') == code
+        case ScriptRaises():
+            return attempt.get('end') == 'ended_by_horsies' and attempt.get('code') == 'UNHANDLED_EXCEPTION'
+
+
+def _extra_start_allocation(script: tuple[Behaviour, ...], attempts: list[JsonObject], total: int) -> dict[int, int]:
+    """The extra body starts of each attempt of a database step, from its script and its observed attempt ends. The
+    counted body start selects the script entry: a start that is not an attempt's own start is an extra start (a fired
+    `BEFORE_DATABASE_STEP_COMMIT`). One allocation that fits the ends is enough: every fit gives the same attempt
+    results, and the model reports only those."""
+
+    def search(index: int, start: int, remaining: int, chosen: dict[int, int]) -> dict[int, int] | None:
+        if index == len(attempts):
+            return chosen if remaining == 0 else None
+        attempt = attempts[index]
+        number = int(attempt['n'])
+        for extra in range(remaining + 1):
+            entry = script[min(start + extra, len(script)) - 1]
+            if _attempt_matches(entry, attempt):
+                next_chosen = {**chosen, number: extra} if extra else dict(chosen)
+                found = search(index + 1, start + extra + 1, remaining - extra, next_chosen)
+                if found is not None:
+                    return found
+        return None
+
+    found = search(0, 1, total, {})
+    assert found is not None, f'{total} extra database starts do not fit the attempts and script'
+    return found
+
+
+def _database_extra_starts(case: Case, observation: JsonObject) -> dict[str, dict[int, int]]:
+    """The extra body starts of each database step, by path: the counted starts of the ledger minus its attempts,
+    placed on the attempts that the script and the observed ends put them on."""
+    starts = _object(observation['ledger'])['starts']
+    assert isinstance(starts, list)
+    counts = Counter(
+        str(_object(start)['path']) for start in starts if _object(start).get('step_kind') == 'database'
+    )
+    case_works = _database_works(case)
+    seen_works = _object(observation['works'])
+    found: dict[str, dict[int, int]] = {}
+    for path, count in counts.items():
+        work = case_works.get(path)
+        seen = seen_works.get(path)
+        if work is None or not isinstance(seen, dict):
+            continue
+        attempts = _object(seen).get('attempts')
+        if attempts is None:
+            continue  # the attempts of this task run could not be read: `read_defects` has the defect
+        assert isinstance(attempts, list)
+        observed = [_object(attempt) for attempt in attempts]
+        total = count - len(observed)
+        if total > 0:
+            found[path] = _extra_start_allocation(work.script, observed, total)
     return found
 
 
@@ -198,6 +283,7 @@ def choices_of(case: Case, observation: JsonObject) -> Choices:
     picks = {**_cancel_races(runs, works), **_ending_races(works), **_waits(runs), **_send_limits(runs), **_signal_nodes(runs), **_existence(case, runs), **_cancel_answers(case, observation), **_start_answer(case, observation), **_repeat_answers(case, observation)}
     return Choices(
         lost_attempts=lost_attempts_of(works),
+        extra_database_starts=_database_extra_starts(case, observation),
         picks=picks,
         ended_sets=_ended_sets(case, observation),
         start_ranks=start_ranks_of(observation),

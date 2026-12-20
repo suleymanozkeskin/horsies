@@ -27,12 +27,13 @@ use super::resolve::{
     RangeAssignments, RegisteredVersionMeta, ResolvedWorkflowItem, VersionRow,
 };
 use super::{
-    is_unique_violation, read_run_limit_max_open, AppliedStartBatch, StartLimitDisposition,
-    StartLineage, StartMode, StartWorkflowBatchAnswer, StartWorkflowError,
-    StartWorkflowItemOutcome, ACQUIRE_LIMIT_KEY_LOCKS, ACQUIRE_ROOT_START_ID_LOCKS,
-    ADMIT_ID_RANGES, ARRIVE_RUN_LIMIT_LOCKED, COMMIT_WAITS_FOR_REPLICATION,
-    INSERT_IDEMPOTENCY_KEYS, LOAD_RETENTION_CLASSES, LOAD_WORKFLOW_VERSIONS, LOCK_CONFLICTING_KEYS,
-    MOVE_EXPIRED_KEYS, READ_CLOCK_AND_SETTINGS, RESOLVE_PERIOD_RANGES, UPSERT_ROUTE_PRIORITIES,
+    is_unique_violation, read_run_limit_max_open, start_outcome_of_answer_facts, AppliedStartBatch,
+    StartAnswerFacts, StartLimitDisposition, StartLineage, StartMode, StartWorkflowBatchAnswer,
+    StartWorkflowError, StartWorkflowItemOutcome, ACQUIRE_LIMIT_KEY_LOCKS,
+    ACQUIRE_ROOT_START_ID_LOCKS, ADMIT_ID_RANGES, ARRIVE_RUN_LIMIT_LOCKED,
+    COMMIT_WAITS_FOR_REPLICATION, INSERT_IDEMPOTENCY_KEYS, LOAD_RETENTION_CLASSES,
+    LOAD_WORKFLOW_VERSIONS, LOCK_CONFLICTING_KEYS, MOVE_EXPIRED_KEYS, READ_CLOCK_AND_SETTINGS,
+    RESOLVE_PERIOD_RANGES, UPSERT_ROUTE_PRIORITIES,
 };
 use crate::broker::claims::load_classes_in;
 use crate::broker::core_rows::{
@@ -44,9 +45,22 @@ use crate::broker::registries::{WorkflowForm, WorkflowRunDeadline};
 use crate::broker::run_limits::{arrive_due_state7_for_key, arrive_due_state7_wake_ups_for_key};
 use crate::core::defaults::{LOCK_NS_LIMIT_KEY, LOCK_NS_ROOT_START_ID};
 use crate::core::history::rerun::{CallerTransaction, OwnTransactionError};
-use crate::db::{Transaction, WorkDeadline};
+use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
 use crate::workflow_engine::limit_keying::RegisteredLimitColumns;
 use crate::workflow_engine::start::{PreparedWorkflowStart, WorkflowStartValidationError};
+
+/// The stored facts of a workflow run whose key names its own request id: the
+/// answer first given for that request.
+static REPLAYED_OWN_START_OUTCOME: TypedStatement = TypedStatement::new(
+    "durable_replayed_own_start_outcome",
+    "SELECT w.workflow_version_id, wv.version, w.form, w.deadline, \
+            w.answer_due_at, w.answer_route_id, w.run_limit_id, \
+            w.answer_limit_kind, w.answer_limit_wait_seq, w.answer_limit_arrives_at \
+     FROM horsies.horsies_workflow_runs w \
+     JOIN horsies.horsies_workflow_versions wv ON wv.workflow_version_id = w.workflow_version_id \
+     WHERE w.id = $1 AND w.retention_class_id = $2",
+    &[ParameterType::Uuid, ParameterType::Int2],
+);
 
 /// Applies root starts inside an open engine transaction; `lineage` names who
 /// started them. The caller owns the commit.
@@ -496,6 +510,15 @@ impl EngineRun {
             };
             match judge_key(index, &items[index], &key)? {
                 KeyVerdict::Replay(outcome) => {
+                    let outcome = match outcome {
+                        StartWorkflowItemOutcome::Replayed {
+                            workflow_run_id, ..
+                        } if workflow_run_id == items[index].workflow_run_id => {
+                            self.started_own_replay(tx, &items[index]).await?
+                        }
+                        other @ (StartWorkflowItemOutcome::Started { .. }
+                        | StartWorkflowItemOutcome::Replayed { .. }) => other,
+                    };
                     replays.insert(index, outcome);
                 }
                 KeyVerdict::Move => moves.push(&items[index], key.digest),
@@ -503,6 +526,51 @@ impl EngineRun {
         }
         self.move_expired(tx, &moves).await?;
         Ok(replays)
+    }
+
+    /// The first answer of a start whose key names its own pre-assigned run:
+    /// the existing run's stored start facts, as `Started`.
+    async fn started_own_replay(
+        &self,
+        tx: &mut Transaction<'_>,
+        item: &PreparedWorkflowStart,
+    ) -> Result<StartWorkflowItemOutcome, StartWorkflowError> {
+        let bound = REPLAYED_OWN_START_OUTCOME
+            .bind()
+            .value(&item.workflow_run_id)
+            .value(&item.retention_class_id)
+            .finish();
+        let rows = query_in(tx, self.log, &bound, self.deadline)
+            .await
+            .map_err(broker)?;
+        let Some(row) = rows.first() else {
+            return Err(broker(BrokerError::HistoryReadContract(format!(
+                "the key of workflow run {} names the run, and its row is missing",
+                item.workflow_run_id
+            ))));
+        };
+        let stmt = &REPLAYED_OWN_START_OUTCOME;
+        let workflow_version_id: i32 = column(row, stmt, "workflow_version_id").map_err(broker)?;
+        let version: i16 = column(row, stmt, "version").map_err(broker)?;
+        let form_code: i16 = column(row, stmt, "form").map_err(broker)?;
+        let form = form_of(form_code)?;
+        let facts = StartAnswerFacts {
+            answer_due_at: column(row, stmt, "answer_due_at").map_err(broker)?,
+            answer_route_id: column(row, stmt, "answer_route_id").map_err(broker)?,
+            deadline: column(row, stmt, "deadline").map_err(broker)?,
+            run_limit_id: column(row, stmt, "run_limit_id").map_err(broker)?,
+            answer_limit_kind: column(row, stmt, "answer_limit_kind").map_err(broker)?,
+            answer_limit_wait_seq: column(row, stmt, "answer_limit_wait_seq").map_err(broker)?,
+            answer_limit_arrives_at: column(row, stmt, "answer_limit_arrives_at")
+                .map_err(broker)?,
+        };
+        start_outcome_of_answer_facts(
+            item.workflow_run_id,
+            workflow_version_id,
+            version,
+            form,
+            facts,
+        )
     }
 
     async fn move_expired(
@@ -572,6 +640,11 @@ enum KeyVerdict {
 }
 
 /// The verdict of the key row `key` for the item `item` at `index`.
+///
+/// Rule: the pre-assigned run id is the identity of a call. Two calls with
+/// the same pre-assigned run id are the same call by definition; when the
+/// key names that run and the request digest matches, the item answers the
+/// stored first answer `Started` (never `Replayed`).
 fn judge_key(
     index: usize,
     item: &PreparedWorkflowStart,

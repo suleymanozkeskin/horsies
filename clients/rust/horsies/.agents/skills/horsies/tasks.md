@@ -341,6 +341,8 @@ pub async fn send_charge_once(app: &Client, order_id: &str) -> String {
 
 - While the run is open, and for `keep` after it ends, the same request gives the existing run with `already_sent: true`.
   Another request with the same key gives `KeyConflict`. `Once::forever(key)` keeps the key with no end.
+- A call is identified by its pre-assigned run id: two calls with the same run id are the same call by definition, and
+  the repaired same call answers `Sent` with `already_sent: false`.
 - A lost reply of a keyed send is repaired by the same call again. `app.repeat` does not take a keyed maybe: it does not compile.
 - `app.run_for_key(ChargeCard::definition(), "key-text")` reads the run that a key names (`RunForKeyAnswer::Found(KeyedRun::Open(..) | KeyedRun::Ended(..))` or `NoRunForKey`).
 
@@ -379,6 +381,9 @@ pub async fn wait_for_charge(app: &Client, run: &TaskRunRef<ChargeInput, Receipt
         Err(WaitError::Failed(ChargeError::CardDeclined { decline_code })) => format!("declined {decline_code}"),
         Err(WaitError::NotCompleted(failure)) => match failure.reason {
             TaskRunEndReason::SystemFailure(failed) => format!("horsies ended it: {}", failed.code()),
+            TaskRunEndReason::FailedOutcomeReturned(returned) => {
+                format!("returned a failed outcome: {}", returned.code())
+            }
             TaskRunEndReason::Cancelled(cancelled) => format!("cancelled: {}", cancelled.code()),
             TaskRunEndReason::DeadlinePassed(passed) => format!("deadline passed: {}", passed.code()),
         },
@@ -464,7 +469,7 @@ pub async fn cancel_then_rerun(app: &Client, run: &TaskRunRef<ChargeInput, Recei
 An unkeyed send is written in that transaction. The run exists if and only if the caller commits.
 Horsies never commits or rolls back for the caller.
 
-The adapters are Cargo features: `tokio-postgres` (for `tokio_postgres::Transaction`) and `sqlx` (for `sqlx::PgConnection` and `sqlx::Transaction`).
+The adapters are Cargo features: `tokio-postgres` (for `tokio_postgres::Transaction`) and `sqlx` (for `sqlx::Transaction`).
 Any type that implements `CallerConnection` works.
 
 ```rust

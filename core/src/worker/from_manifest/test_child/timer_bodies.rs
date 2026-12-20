@@ -34,12 +34,7 @@ pub(in crate::worker::from_manifest) const SLEEP_LENGTH: Duration = Duration::fr
 ///
 /// When a name is registered twice: a defect of the test app.
 pub(super) fn register(_registry: &mut TaskRegistry, workflows: &mut WorkflowCode) {
-    register_test_durable(
-        workflows,
-        SLEEP_FLOW,
-        crate::broker::registries::TEST_DURABLE_SEGMENT_STEPS,
-        sleep_flow(),
-    );
+    register_test_durable(workflows, SLEEP_FLOW, sleep_flow());
 }
 
 fn sleep_flow() -> Arc<dyn DurableBody> {

@@ -4,7 +4,6 @@ step's task."""
 
 from __future__ import annotations
 
-import json
 from datetime import timedelta
 from typing import TYPE_CHECKING
 
@@ -101,36 +100,11 @@ def retry_code_strings(retry: Retry) -> list[str]:
 
 
 def stored_step_options(retry: Retry | None, timeout: timedelta | None) -> str | None:
-    """The stored `task_options` text that the core reads for the retry of an inline or database step: `retry_policy`
-    and `timeout_micros` (the keys of a stored options text; the core reads only `retry_policy` here). `None` when the
-    task has no retry policy: the step then has one attempt. The check of the core refused attempts outside 2 to 32,767
-    before a step runs. Pure."""
-    if retry is None:
+    """The stored `task_options` text that the core writes for the retry of an inline or database step, from the
+    typed retry declaration and timeout. `None` when the task has no retry policy. Pure."""
+    import horsies._core as _core
+
+    declaration = retry_declaration(retry)
+    if declaration is None:
         return None
-    stored_policy: dict[str, object]
-    match retry._kind:
-        case 'NONE':
-            return None
-        case 'FIXED':
-            stored_policy = {
-                'max_retries': retry._max_attempts - 1,
-                'intervals_micros': [td_us(_fixed_delay(retry))],
-                'backoff_strategy': 'fixed',
-                'jitter_percent': retry._jitter_pct,
-                'retry_for': retry_code_strings(retry),
-            }
-        case 'EXPONENTIAL':
-            stored_policy = {
-                'max_retries': retry._max_attempts - 1,
-                'intervals_micros': [td_us(_exponential_base(retry))],
-                'backoff_strategy': 'exponential',
-                'jitter_percent': retry._jitter_pct,
-                'retry_for': retry_code_strings(retry),
-            }
-            if retry._max_delay is not None:
-                stored_policy['max_delay_micros'] = td_us(retry._max_delay)
-        case other:
-            raise _unknown_kind(other)
-    return json.dumps(
-        {'retry_policy': stored_policy, 'good_until': None, 'timeout_micros': None if timeout is None else td_us(timeout)}
-    )
+    return _core.stored_step_options(declaration, None if timeout is None else td_us(timeout))

@@ -17,13 +17,14 @@ use horsies_core::check::{
     DeclaredClusterSettings, DeclaredCodeSchedule, DeclaredDefinitions, DeclaredHookDeadline,
     DeclaredHookTarget, DeclaredMaxDelayMicros, DeclaredQueue, DeclaredQueueCap, DeclaredRetention,
     DeclaredRetentionClass, DeclaredRunDeadline, DeclaredRunLimit, DeclaredScheduleTarget,
-    DeclaredSignal, DeclaredStripes, DeclaredTask, DeclaredTaskPlacement, DeclaredTaskRetry,
-    DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion, DurableBodyScan,
+    DeclaredSignal, DeclaredStripes, DeclaredTargetRetention, DeclaredTask, DeclaredTaskPlacement,
+    DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion,
+    DurableBodyScan, RecordLiteralField, RecordMemberShape, RecordUnionDeclaration,
     RetryCodeDeclaration,
 };
 use horsies_core::definitions::{
-    parse_schedule_pattern, ExecutionMode, RetentionFamily, RunLimitBinding, RunLimitScope,
-    RunLimitWhenFull, WaitTarget, WorkflowForm,
+    ExecutionMode, RetentionFamily, RunLimitBinding, RunLimitScope, RunLimitWhenFull, WaitTarget,
+    WorkflowForm,
 };
 use horsies_core::host::parse_graph_blueprint_data;
 use serde::Deserialize;
@@ -77,6 +78,8 @@ pub struct DefinitionsBundleDto {
     #[serde(default)]
     pub body_scans: Vec<BodyScanDto>,
     #[serde(default)]
+    pub record_unions: Vec<RecordUnionDto>,
+    #[serde(default)]
     pub blueprints: Vec<BlueprintDto>,
     #[serde(default)]
     pub host_problems: Vec<HostProblemDto>,
@@ -87,6 +90,7 @@ pub struct ParsedDefinitionsBundle {
     /// The definitions as the client declares them.
     pub definitions: DeclaredDefinitions,
     pub body_scans: Vec<DurableBodyScan>,
+    pub record_unions: Vec<RecordUnionDeclaration>,
     pub blueprints: Vec<BuiltBlueprint>,
     pub host_problems: Vec<ClientCheckProblem>,
 }
@@ -386,6 +390,31 @@ pub enum CheckSubjectDto {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct RecordUnionDto {
+    pub subject: String,
+    pub location: String,
+    pub members: Vec<RecordMemberDto>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecordMemberDto {
+    pub name: String,
+    pub fields: Vec<String>,
+    pub required: Vec<String>,
+    #[serde(default)]
+    pub literals: Vec<RecordLiteralDto>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecordLiteralDto {
+    pub name: String,
+    pub values: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct HostProblemDto {
     pub code: String,
     pub subject: CheckSubjectDto,
@@ -402,6 +431,11 @@ pub fn parse_definitions_bundle_json(json: &str) -> Result<ParsedDefinitionsBund
         .into_iter()
         .map(convert_body_scan)
         .collect::<Result<Vec<_>, _>>()?;
+    let record_unions = dto
+        .record_unions
+        .into_iter()
+        .map(convert_record_union)
+        .collect();
     let blueprints = dto
         .blueprints
         .into_iter()
@@ -416,6 +450,7 @@ pub fn parse_definitions_bundle_json(json: &str) -> Result<ParsedDefinitionsBund
     Ok(ParsedDefinitionsBundle {
         definitions,
         body_scans,
+        record_unions,
         blueprints,
         host_problems,
     })
@@ -587,6 +622,22 @@ fn convert_task(dto: TaskDto) -> Result<DeclaredTask, String> {
     })
 }
 
+/// The stored step-options text that the core writes from a retry
+/// declaration (the wire JSON of [`TaskRetryDto`]) and timeout, or none for
+/// no retry. Pure.
+pub(crate) fn stored_step_options(
+    retry_json: &str,
+    timeout_micros: Option<i64>,
+) -> Result<Option<String>, String> {
+    let dto: TaskRetryDto = serde_json::from_str(retry_json).map_err(|err| err.to_string())?;
+    let retry = convert_task_retry(dto)?;
+    let timeout = timeout_micros.map(horsies_core::check::DeclaredNumber::Whole);
+    Ok(horsies_core::check::stored_step_options_text(
+        &retry,
+        timeout.as_ref(),
+    ))
+}
+
 fn convert_task_retry(dto: TaskRetryDto) -> Result<DeclaredTaskRetry, String> {
     let (codes, max_attempts, jitter_percent, backoff) = match dto {
         TaskRetryDto::NoRetry => return Ok(DeclaredTaskRetry::NoRetry),
@@ -729,8 +780,6 @@ fn convert_hook_target(dto: HookTargetDto) -> DeclaredHookTarget {
 }
 
 fn convert_code_schedule(dto: CodeScheduleDto) -> Result<DeclaredCodeSchedule, String> {
-    let pattern = parse_schedule_pattern(&dto.pattern_json)
-        .map_err(|err| format!("invalid schedule pattern {:?}: {err}", dto.pattern_json))?;
     let target = match dto.target {
         ScheduleTargetDto::Task {
             task_name,
@@ -741,7 +790,7 @@ fn convert_code_schedule(dto: CodeScheduleDto) -> Result<DeclaredCodeSchedule, S
             task_name,
             priority: priority.map(WideNumber::declared),
             deadline_after_micros: deadline_after_us.map(WideNumber::declared),
-            retention: convert_retention(retention),
+            retention: DeclaredTargetRetention::Resolved(convert_retention(retention)),
         },
         ScheduleTargetDto::Workflow {
             workflow_name,
@@ -750,17 +799,41 @@ fn convert_code_schedule(dto: CodeScheduleDto) -> Result<DeclaredCodeSchedule, S
         } => DeclaredScheduleTarget::Workflow {
             workflow_name,
             version: version.declared(),
-            retention: convert_retention(retention),
+            retention: DeclaredTargetRetention::Resolved(convert_retention(retention)),
         },
     };
     Ok(DeclaredCodeSchedule {
         name: dto.name,
         target,
-        pattern,
+        pattern_text: dto.pattern_json,
         time_zone: dto.time_zone,
         catch_up: dto.catch_up.declared(),
         input: dto.input_utf8.into_bytes(),
     })
+}
+
+fn convert_record_union(dto: RecordUnionDto) -> RecordUnionDeclaration {
+    RecordUnionDeclaration {
+        subject: dto.subject,
+        location: dto.location,
+        members: dto
+            .members
+            .into_iter()
+            .map(|member| RecordMemberShape {
+                name: member.name,
+                fields: member.fields,
+                required: member.required,
+                literals: member
+                    .literals
+                    .into_iter()
+                    .map(|literal| RecordLiteralField {
+                        name: literal.name,
+                        values: literal.values,
+                    })
+                    .collect(),
+            })
+            .collect(),
+    }
 }
 
 fn convert_cluster_settings(dto: ClusterSettingsDto) -> DeclaredClusterSettings {
@@ -888,6 +961,7 @@ mod tests {
             queue.cap,
             DeclaredQueueCap::AtMost {
                 limit: DeclaredNumber::WholeOutside64Bits {
+                    sign: horsies_core::check::DeclaredSign::Positive,
                     text: "18446744073709552000".to_owned()
                 },
                 stripes: DeclaredStripes::Default,

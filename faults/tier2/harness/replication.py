@@ -27,22 +27,16 @@ PUBLIC_SCHEMA_NAME: Final = 'public'
 _WALFILE_RE: Final = re.compile(r'^[0-9A-Fa-f]{24}$')
 _LSN_RE: Final = re.compile(r'^([0-9A-Fa-f]+)/([0-9A-Fa-f]+)$')
 
-# Mirrors core/src/worker/liveness/tests.rs::HOLDER_SQL.
+# Redesigned workers publish a monotonic beat counter in horsies_workers; an advisory
+# liveness lock is retired. The lock_held field of the compatibility row means the worker
+# row is live (neither dead nor stopped), and generation is its monotonic beat_count.
 _WORKER_LIVENESS_SQL: Final = """
 SELECT
-    r.worker_id,
-    r.generation,
-    EXISTS (
-        SELECT 1
-        FROM pg_locks l
-        WHERE l.locktype = 'advisory'
-          AND l.granted
-          AND l.objsubid = 1
-          AND l.database = (SELECT d.oid FROM pg_database d WHERE d.datname = current_database())
-          AND ((l.classid::bigint << 32) | l.objid::bigint) = horsies_worker_liveness_key(r.worker_id)
-    ) AS lock_held
-FROM horsies_worker_liveness r
-ORDER BY r.worker_id
+    w.worker_id::text,
+    w.beat_count,
+    (w.dead_at IS NULL AND w.stopped_at IS NULL) AS lock_held
+FROM horsies.horsies_workers w
+ORDER BY w.worker_id
 """
 
 
@@ -579,7 +573,7 @@ def has_non_heartbeat_sync_rep_waiters(db_url: str) -> bool:
                 "WHERE datname = current_database() "
                 "  AND pid <> pg_backend_pid() "
                 "  AND wait_event = 'SyncRep' "
-                "  AND COALESCE(query, '') NOT LIKE '%horsies_heartbeats%'",
+                "  AND COALESCE(query, '') NOT LIKE '%horsies_workers%'",
             )
             row = cur.fetchone()
     return parse_active_query_count(row) > 0

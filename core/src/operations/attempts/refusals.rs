@@ -34,6 +34,20 @@ pub(super) const TRANSIENT_CODES: &[RefusalCode] = &[
     RefusalCode::KeyMovedDuringCall,
     RefusalCode::AppDatabaseUnreachable,
     RefusalCode::DatabaseServerInternalError,
+    RefusalCode::DatabaseConnectionException,
+    RefusalCode::DatabaseConnectionRejected,
+    RefusalCode::DatabaseConnectionClosed,
+    RefusalCode::DatabaseConnectionDiscarded,
+    RefusalCode::DatabaseProtocolViolation,
+    RefusalCode::DatabaseIdleInTransactionSessionTimeout,
+    RefusalCode::DatabaseTransactionResolutionUnknown,
+    RefusalCode::DatabaseDeadlockDetected,
+    RefusalCode::DatabaseTransactionIntegrityViolation,
+    RefusalCode::DatabaseServerAdminShutdown,
+    RefusalCode::DatabaseServerCrashShutdown,
+    RefusalCode::DatabaseObjectNotInPrerequisiteState,
+    RefusalCode::DatabaseObjectInUse,
+    RefusalCode::DatabaseStorageFailed,
 ];
 
 /// The codes of the class `DeployError`.
@@ -51,9 +65,9 @@ pub(super) const DEPLOY_CODES: &[RefusalCode] = &[
     RefusalCode::DatabaseReadOnly,
     RefusalCode::DatabaseConfigurationLimitReached,
     RefusalCode::DatabaseDropped,
-    RefusalCode::NameNeverRegistered,
     RefusalCode::TaskNotRegistered,
     RefusalCode::WorkflowVersionNotRegistered,
+    RefusalCode::NameNeverRegistered,
     RefusalCode::QueueNotRegistered,
     RefusalCode::QueueNotServedForTaskMode,
     RefusalCode::RetentionClassNotRegistered,
@@ -97,6 +111,15 @@ pub(super) const DEPLOY_CODES: &[RefusalCode] = &[
     RefusalCode::DatabaseDataCorrupted,
     RefusalCode::AppDatabaseIsHorsiesDatabase,
     RefusalCode::AppDatabaseOutboxSchemaOld,
+    RefusalCode::DatabaseAuthorizationSpecificationInvalid,
+    RefusalCode::DatabaseTableMissing,
+    RefusalCode::DatabaseColumnMissing,
+    RefusalCode::DatabaseFunctionMissing,
+    RefusalCode::DatabaseSchemaMissing,
+    RefusalCode::DatabaseInstallationNotRecorded,
+    RefusalCode::DatabaseInstallationTableMissing,
+    RefusalCode::WorkerStoppedDuringCheck,
+    RefusalCode::DatabaseServerVersionUnsupported,
 ];
 
 /// The codes of the class `InvalidCall`.

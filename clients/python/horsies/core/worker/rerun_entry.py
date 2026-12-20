@@ -82,6 +82,12 @@ def _split_options(words: tuple[str, ...]) -> tuple[tuple[str, ...], str, tuple[
     return words, '', ()
 
 
+def interpreter_options(orig_argv: list[str]) -> tuple[str, ...]:
+    """The interpreter options before the entry of the command line of the worker (`sys.orig_argv`)."""
+    options, _, _ = _split_options(tuple(orig_argv[1:]))
+    return options
+
+
 def read_worker_entry(orig_argv: list[str], *, interactive: bool) -> WorkerEntry:
     """Reads `sys.orig_argv` of the worker. Pure except for one file-existence read of the script path."""
     options, entry, rest = _split_options(tuple(orig_argv[1:]))

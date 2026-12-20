@@ -367,7 +367,10 @@ export async function checkBodyStarts(
 export async function checkTokensGrow(
   url: string,
   body: string,
-  attemptsFacts: readonly (readonly H.AttemptFacts[])[] = [],
+  options: {
+    readonly attempts?: readonly (readonly H.AttemptFacts[])[];
+    readonly attemptsByKey?: Readonly<Record<string, readonly H.AttemptFacts[]>>;
+  } = {},
 ): Promise<void> {
   const byKey = new Map<string, ledger.BodyStart[]>();
 
@@ -407,8 +410,96 @@ export async function checkTokensGrow(
     }
   }
 
-  for (const facts of attemptsFacts) {
+  for (const facts of options.attempts ?? []) {
     checkAttemptSequence(facts, { subject: `${body} attempts` });
+  }
+
+  for (const [key, facts] of Object.entries(options.attemptsByKey ?? {})) {
+    checkAttemptSequence(facts, { subject: `${body} ${key} attempts` });
+    const starts = byKey.get(key);
+
+    if (starts !== undefined) {
+      checkAttemptStarts(starts, facts, { subject: `${body} ${key}` });
+    }
+  }
+}
+
+export const LOSS_ATTEMPT_CODES: ReadonlySet<H.BuiltInCode | H.DeadlineCause> = new Set<H.BuiltInCode | H.DeadlineCause>([
+  "ATTEMPT_LOST_WITH_WORKER",
+  "ATTEMPT_CRASHED_ITS_CHILD_PROCESS",
+  "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS",
+  "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED",
+  "ATTEMPT_LOST_AT_WORKER_SHUTDOWN",
+  "ATTEMPT_LOST_SEAT_LEASE_EXPIRED",
+  "ATTEMPT_LOST_SEAT_DEFECT",
+  "NEIGHBOUR_BLOCKED_LOOP",
+  "NEIGHBOUR_STUCK",
+]);
+/** The attempt end codes that a process loss ended; the process of such an attempt is gone when its end is written. */
+
+export function checkAttemptStarts(
+  starts: readonly ledger.BodyStart[],
+  facts: readonly H.AttemptFacts[],
+  options: { readonly subject: string },
+): void {
+  const { subject } = options;
+  const ordered = [...starts].sort((left, right) => left.attempt - right.attempt);
+  const numbers = new Set(facts.map((attempt) => attempt.number));
+
+  for (const start of ordered) {
+    assert.ok(
+      numbers.has(start.attempt),
+      `${subject}: body start attempt ${String(start.attempt)} is not an attempt of the run: ${JSON.stringify(facts)}`,
+    );
+  }
+
+  const byAttempt = new Map(ordered.map((start) => [start.attempt, start]));
+
+  for (let index = 0; index + 1 < facts.length; index += 1) {
+    const previous = facts[index];
+    const current = facts[index + 1];
+
+    if (previous === undefined || current === undefined) {
+      continue;
+    }
+
+    if (previous.kind !== "ENDED" || previous.number === current.number) {
+      continue;
+    }
+
+    const previousEnd = timeOf(previous.end.endedAt, `${subject}: attempt ${String(previous.number)} endedAt`);
+    const currentClaimed = timeOf(current.claimedAt, `${subject}: attempt ${String(current.number)} claimedAt`);
+
+    assert.ok(
+      millis(currentClaimed) >= millis(previousEnd),
+      `${subject}: attempt ${String(current.number)} was claimed at ${currentClaimed.toISOString()}, `
+        + `before attempt ${String(previous.number)} ended at ${previousEnd.toISOString()}`,
+    );
+    const previousStart = byAttempt.get(previous.number);
+    const currentStart = byAttempt.get(current.number);
+
+    if (previousStart === undefined || currentStart === undefined) {
+      continue;
+    }
+
+    assert.ok(
+      millis(currentStart.startedAt) >= millis(previousEnd),
+      `${subject}: attempt ${String(current.number)} body started at ${currentStart.startedAt.toISOString()}, `
+        + `before attempt ${String(previous.number)} ended at ${previousEnd.toISOString()}`,
+    );
+
+    const loss = previous.end.kind === "ATTEMPT_ENDED_BY_HORSIES"
+      && LOSS_ATTEMPT_CODES.has(previous.end.code)
+      && (previous.end.endedBy === "RECOVERY" || previous.end.endedBy === "WORKER");
+
+    if (loss) {
+      assert.notEqual(
+        currentStart.pid,
+        previousStart.pid,
+        `${subject}: attempt ${String(current.number)} body ran in process ${String(currentStart.pid)}, `
+          + `the process of the lost attempt ${String(previous.number)} (${String(previousStart.pid)}) was not gone`,
+      );
+    }
   }
 }
 
@@ -446,46 +537,143 @@ export async function checkNoStuckRun(app: H.Horsies): Promise<void> {
   assert.equal(waiting.value.items.length, 0, `task runs still waiting: ${JSON.stringify(waiting.value.items)}`);
 }
 
+export const SignalResolution = {
+  CONSUMED: "CONSUMED",
+  NOT_CONSUMED_AT_END: "NOT_CONSUMED_AT_END",
+} as const;
+
+export type SignalResolution = (typeof SignalResolution)[keyof typeof SignalResolution];
+/** How one accepted signal resolves: consumed by a wait, or left in the buffer at the end. */
+
+type ExpectedSignal = readonly [H.SignalDelivery, SignalResolution];
+
 export async function checkSignalsOnce(
   app: H.Horsies,
   run: AnyWorkflowRunRef,
-  expected: readonly H.SignalDelivery[],
+  expected: readonly ExpectedSignal[],
 ): Promise<void> {
   const events = await history(app, run);
-  const accepted = eventsOf(events, "SIGNAL_ACCEPTED_EVENT").map((event) => event.delivery);
+  const acceptedEvents = eventsOf(events, "SIGNAL_ACCEPTED_EVENT");
+  const accepted = acceptedEvents.map((event) => event.delivery);
+  const expectedDeliveries = expected.map(([delivery]) => delivery);
 
-  assert.deepEqual(accepted, [...expected], `${idText(run.id)}: accepted ${JSON.stringify(accepted)}, expected ${JSON.stringify(expected)}`);
+  assert.deepEqual(
+    accepted,
+    expectedDeliveries,
+    `${idText(run.id)}: accepted ${JSON.stringify(accepted)}, expected ${JSON.stringify(expectedDeliveries)}`,
+  );
+
+  const expectedConsumed = new Map<string, number>();
+  const expectedLeft = new Map<string, number>();
+
+  for (let index = 0; index < expected.length; index += 1) {
+    const item = expected[index];
+    const event = acceptedEvents[index];
+
+    if (item === undefined || event === undefined) {
+      continue;
+    }
+
+    const resolution = item[1];
+
+    switch (resolution) {
+      case SignalResolution.CONSUMED:
+        expectedConsumed.set(event.signal, (expectedConsumed.get(event.signal) ?? 0) + 1);
+        break;
+      case SignalResolution.NOT_CONSUMED_AT_END:
+        expectedLeft.set(event.signal, (expectedLeft.get(event.signal) ?? 0) + 1);
+        break;
+    }
+  }
 
   const acceptedByName = new Map<string, number>();
-  const resolvedByName = new Map<string, number>();
+  const consumedByName = new Map<string, number>();
+  const leftByName = new Map<string, number>();
+  const consumed: Extract<H.WorkflowRunEvent, { readonly kind: "SIGNAL_CONSUMED_EVENT" }>[] = [];
 
   for (const entry of events) {
     const event = entry.event;
 
-    if (event.kind === "SIGNAL_ACCEPTED_EVENT") {
-      acceptedByName.set(event.signal, (acceptedByName.get(event.signal) ?? 0) + 1);
-    } else if (event.kind === "SIGNAL_CONSUMED_EVENT" || event.kind === "SIGNAL_NOT_CONSUMED_AT_END_EVENT") {
-      const acceptedCount = acceptedByName.get(event.signal) ?? 0;
-      const resolvedCount = resolvedByName.get(event.signal) ?? 0;
+    switch (event.kind) {
+      case "SIGNAL_ACCEPTED_EVENT":
+        acceptedByName.set(event.signal, (acceptedByName.get(event.signal) ?? 0) + 1);
+        break;
+      case "SIGNAL_CONSUMED_EVENT": {
+        const acceptedCount = acceptedByName.get(event.signal) ?? 0;
+        const consumedCount = consumedByName.get(event.signal) ?? 0;
+        const leftCount = leftByName.get(event.signal) ?? 0;
 
-      assert.ok(
-        acceptedCount > resolvedCount,
-        `${idText(run.id)}: ${event.kind} for signal ${JSON.stringify(event.signal)} has no earlier accepted signal: ${JSON.stringify(event)}`,
-      );
-      resolvedByName.set(event.signal, resolvedCount + 1);
+        assert.ok(
+          acceptedCount > consumedCount + leftCount,
+          `${idText(run.id)}: SignalConsumed for signal ${JSON.stringify(event.signal)} has no earlier accepted signal: ${JSON.stringify(event)}`,
+        );
+        consumedByName.set(event.signal, consumedCount + 1);
+        consumed.push(event);
+        break;
+      }
+
+      case "SIGNAL_NOT_CONSUMED_AT_END_EVENT": {
+        const acceptedCount = acceptedByName.get(event.signal) ?? 0;
+        const consumedCount = consumedByName.get(event.signal) ?? 0;
+        const leftCount = leftByName.get(event.signal) ?? 0;
+
+        assert.ok(
+          acceptedCount > consumedCount + leftCount,
+          `${idText(run.id)}: SignalNotConsumedAtEnd for signal ${JSON.stringify(event.signal)} has no earlier accepted signal: ${JSON.stringify(event)}`,
+        );
+        leftByName.set(event.signal, leftCount + 1);
+        break;
+      }
+
+      case "CHILD_STEP_RELEASED_EVENT":
+      case "COMMAND_APPLIED_EVENT":
+      case "DUPLICATE_INBOX_ITEM_DROPPED_EVENT":
+      case "END_HOOK_NOT_STARTED_EVENT":
+      case "END_REQUESTED_EVENT":
+      case "STEP_RECORDED_EVENT":
+      case "VERSION_MOVE_REFUSED_EVENT":
+      case "VERSION_MOVED_EVENT":
+      case "WAKE_UP_ENDED_EVENT":
+      case "WORKFLOW_RUN_ENDED_EVENT":
+      case "WORKFLOW_RUN_QUARANTINED_EVENT":
+      case "WORKFLOW_RUN_STARTED_EVENT":
+      case "WORKFLOW_RUN_STATE_CHANGED_EVENT":
+        break;
     }
   }
 
   assert.deepEqual(
-    Object.fromEntries([...resolvedByName.entries()].sort(([left], [right]) => left.localeCompare(right))),
-    Object.fromEntries([...acceptedByName.entries()].sort(([left], [right]) => left.localeCompare(right))),
-    `${idText(run.id)}: accepted ${JSON.stringify(Object.fromEntries(acceptedByName))} but resolved ${JSON.stringify(Object.fromEntries(resolvedByName))}`,
+    sortedCounts(consumedByName),
+    sortedCounts(expectedConsumed),
+    `${idText(run.id)}: consumed ${countsText(consumedByName)}, expected ${countsText(expectedConsumed)}`,
+  );
+  assert.deepEqual(
+    sortedCounts(leftByName),
+    sortedCounts(expectedLeft),
+    `${idText(run.id)}: left at end ${countsText(leftByName)}, expected ${countsText(expectedLeft)}`,
   );
 
-  const consumed = eventsOf(events, "SIGNAL_CONSUMED_EVENT");
+  for (const [name, count] of acceptedByName) {
+    const resolved = (consumedByName.get(name) ?? 0) + (leftByName.get(name) ?? 0);
+
+    assert.equal(
+      resolved,
+      count,
+      `${idText(run.id)}: ${String(count)} accepted ${JSON.stringify(name)} signals, ${String(resolved)} resolved`,
+    );
+  }
+
   const steps = consumed.map((event) => event.step);
 
   assert.equal(new Set(steps).size, consumed.length, `${idText(run.id)}: one step consumed two signals: ${JSON.stringify(consumed)}`);
+}
+
+function sortedCounts(counts: ReadonlyMap<string, number>): Record<string, number> {
+  return Object.fromEntries([...counts.entries()].sort(([left], [right]) => left.localeCompare(right)));
+}
+
+function countsText(counts: ReadonlyMap<string, number>): string {
+  return JSON.stringify(sortedCounts(counts));
 }
 
 export async function endEvent(app: H.Horsies, run: AnyWorkflowRunRef): Promise<H.WorkflowRunEndedEvent> {
@@ -720,6 +908,8 @@ export function checkAttemptSequence(
   const { subject } = options;
   let previousEnd: Date | undefined;
   let previousNumber: number | undefined;
+  let previousWorker: H.WorkerId | undefined;
+  let previousRecoveryLoss = false;
 
   for (const attempt of facts) {
     const number = attempt.number;
@@ -773,17 +963,29 @@ export function checkAttemptSequence(
           `${subject}: attempt ${String(number)} began at ${began.toISOString()}, before attempt ${String(number - 1)} ended at ${previousEnd.toISOString()}`,
         );
       }
+
+      if (previousRecoveryLoss && previousWorker !== undefined) {
+        assert.ok(
+          !isSameId(attempt.worker, previousWorker),
+          `${subject}: attempt ${String(number)} ran on worker ${idText(attempt.worker)}, the worker of the lost attempt ${String(number - 1)} was not gone`,
+        );
+      }
     }
 
     previousEnd = ended;
+    previousWorker = attempt.worker;
+    previousRecoveryLoss = attempt.kind === "ENDED"
+      && attempt.end.kind === "ATTEMPT_ENDED_BY_HORSIES"
+      && attempt.end.endedBy === "RECOVERY";
   }
 }
 
 export function checkLostThenRetried(
   facts: readonly H.AttemptFacts[],
-  options: { readonly worker: H.WorkerId; readonly subject: string },
+  options: { readonly worker: H.WorkerId; readonly subject: string; readonly lastCompleted?: boolean },
 ): number {
   const { worker, subject } = options;
+  const lastCompleted = options.lastCompleted ?? true;
 
   assert.ok(facts.length > 0, `${subject}: no attempts`);
   checkAttemptSequence(facts, { subject });
@@ -817,6 +1019,16 @@ export function checkLostThenRetried(
       !(last.end.kind === "ATTEMPT_ENDED_BY_HORSIES" && last.end.code === "ATTEMPT_LOST_WITH_WORKER"),
       `${subject}: the last attempt is a loss: ${JSON.stringify(last)}`,
     );
+
+    if (lastCompleted) {
+      assert.equal(last.end.kind, "ATTEMPT_COMPLETED", `${subject}: the last attempt did not complete: ${JSON.stringify(last)}`);
+    } else {
+      assert.notEqual(
+        last.end.kind,
+        "ATTEMPT_COMPLETED",
+        `${subject}: the last attempt completed, expected a failure end: ${JSON.stringify(last)}`,
+      );
+    }
   }
 
   return lost;
@@ -931,7 +1143,7 @@ export async function checkLostWakeUps(
     }
   }
 
-  if (options.requireLoss === true) {
+  if (options.requireLoss !== false) {
     assert.ok(
       lostWakeUps + lostAttempts >= 1,
       `${idText(run.id)}: no lost attempt or wake-up with ${expectedCode} on worker ${idText(worker)}`,

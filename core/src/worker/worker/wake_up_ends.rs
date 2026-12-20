@@ -324,6 +324,9 @@ impl WorkerCoordinator {
                     deadline: begun.deadline,
                     end_window_ends_at: begun.end_window_ends_at,
                     had_older_running_defect: begun.had_older_running_defect,
+                    run_trace_id: begun.run_trace_id,
+                    run_span_id: begun.run_span_id,
+                    wake_up_span_id: begun.wake_up_span_id,
                     ..wake_up.clone()
                 })
             }
@@ -440,9 +443,25 @@ impl WorkerCoordinator {
                 wake_up.workflow_run_id
             );
         };
+        let max_steps_per_segment = match wake_up.form {
+            crate::broker::registries::WorkflowForm::DurableFunction => Some(
+                *self
+                    .segment_limits
+                    .get(&(wake_up.workflow_name.clone(), wake_up.workflow_version))
+                    .unwrap_or_else(|| {
+                        panic!(
+                        "the begun wake-up of durable function '{}' version {} has no declared \
+                         segment limit in this worker",
+                        wake_up.workflow_name, wake_up.workflow_version
+                    )
+                    }),
+            ),
+            crate::broker::registries::WorkflowForm::Graph => None,
+        };
         WakeUpFrame {
             workflow_run_id: wake_up.workflow_run_id,
             retention_class_id: wake_up.retention_class_id,
+            max_steps_per_segment,
             workflow_version_id: wake_up.workflow_version_id,
             pending_version_id: wake_up.pending_version_id,
             workflow_name: wake_up.workflow_name.clone(),
@@ -464,6 +483,9 @@ impl WorkerCoordinator {
             cancel_grace_micros: whole_micros(policy.cancel_grace),
             wake_up_crash_limit: policy.wake_up_crash_limit,
             trace: RunTrace::NoCarrier,
+            run_trace_id: wake_up.run_trace_id,
+            run_span_id: wake_up.run_span_id,
+            wake_up_span_id: wake_up.wake_up_span_id,
         }
     }
 

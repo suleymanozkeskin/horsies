@@ -39,8 +39,8 @@ use crate::broker::error::BrokerError;
 use crate::broker::outbox::{
     decode_held_signal_payload, encode_refused_answer, encode_run_started_with_signal_answer,
     encode_signal_sent_answer, encode_signaled_open_run_answer, CallRefusedAtApply,
-    CallerCommandAnswerCode, HeldMatchKey, HeldSignalCommand, HeldSignalKind, HeldSignalValues,
-    SignalRefusedAtApply,
+    CallerCommandAnswerCode, HeldCallOrigin, HeldMatchKey, HeldSignalCommand, HeldSignalKind,
+    HeldSignalValues, SignalRefusedAtApply,
 };
 use crate::broker::workflow_reads::{
     locate_workflow_run_in, WorkflowAbsenceReason, WorkflowReadOutcome, WorkflowRunLocation,
@@ -97,10 +97,21 @@ pub(super) async fn apply_held_signal_command(
     apply: &HeldSignalApply<'_>,
     payload: &[u8],
 ) -> Result<InnerTxApplyResult, RelayError> {
-    let Ok(command) = decode_held_signal_payload(apply.kind, payload) else {
+    let Ok((command, origin)) = decode_held_signal_payload(apply.kind, payload) else {
         return refused(&CallRefusedAtApply::PayloadMalformed);
     };
-    let call = match plain_call(apply.codec, apply.command_id, command) {
+    apply_signal_command(tx, apply, command, origin).await
+}
+
+/// Applies one decoded held signal command (the payload of the held row, or
+/// the command that the relay resolved from an outbox row's names).
+pub(super) async fn apply_signal_command(
+    tx: &mut Transaction<'_>,
+    apply: &HeldSignalApply<'_>,
+    command: HeldSignalCommand,
+    origin: HeldCallOrigin,
+) -> Result<InnerTxApplyResult, RelayError> {
+    let call = match plain_call(apply.codec, apply.command_id, command, origin) {
         Ok(call) => call,
         Err(refusal) => return refused(&refusal),
     };
@@ -230,20 +241,24 @@ fn plain_signal(
     codec: Option<&dyn ValueCodec>,
     command_id: Uuid,
     (target, target_knowledge): (WorkflowRunLocation, SignalTargetKnowledge),
-    expected_workflow_name: String,
+    expected_workflow_name: Option<String>,
     values: HeldSignalValues,
+    origin: crate::broker::outbox::HeldCallOrigin,
 ) -> Result<PreparedSignal, CallRefusedAtApply> {
     let (payload_plain, match_key) = plain_values(codec, command_id, &values)?;
-    Ok(PreparedSignal::from_held(HeldSignalParts {
-        target,
-        target_knowledge,
-        expected_workflow_name,
-        signal_name: values.signal_name,
-        payload_plain,
-        match_key,
-        dedup_digest: values.dedup_digest,
-        request_id: command_id,
-    }))
+    Ok(PreparedSignal::from_held(
+        HeldSignalParts {
+            target,
+            target_knowledge,
+            expected_workflow_name,
+            signal_name: values.signal_name,
+            payload_plain,
+            match_key,
+            dedup_digest: values.dedup_digest,
+            request_id: command_id,
+        },
+        origin.signal_sender(),
+    ))
 }
 
 /// The call with its values plain again. A signal-or-start whose start is not
@@ -252,6 +267,7 @@ fn plain_call(
     codec: Option<&dyn ValueCodec>,
     command_id: Uuid,
     command: HeldSignalCommand,
+    origin: crate::broker::outbox::HeldCallOrigin,
 ) -> Result<PlainCall, CallRefusedAtApply> {
     match command {
         HeldSignalCommand::Signal {
@@ -265,6 +281,7 @@ fn plain_call(
             (target, target_knowledge),
             expected_workflow_name,
             values,
+            origin,
         )
         .map(|signal| PlainCall::Signal(Box::new(signal))),
         HeldSignalCommand::SignalOrStart { start, values } => {
@@ -275,13 +292,14 @@ fn plain_call(
                 workflow_run_id: start.workflow_run_id,
                 retention_class_id: start.retention_class_id,
             };
-            let expected = start.workflow_name.clone();
+            let expected = Some(start.workflow_name.clone());
             let signal = plain_signal(
                 codec,
                 command_id,
                 (new_run, SignalTargetKnowledge::Located),
                 expected,
                 values,
+                origin,
             )?;
             prepare_held_signal_or_start(*start, signal)
                 .map(|prepared| PlainCall::SignalOrStart(Box::new(prepared)))

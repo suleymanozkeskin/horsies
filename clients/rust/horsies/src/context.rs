@@ -1564,7 +1564,8 @@ macro_rules! call_failure {
             fn code(&self) -> ReasonCode { match self { $(Self::$variant(reason) => reason.code(),)* } }
             fn retry(&self) -> RetryCondition { match self { $(Self::$variant(reason) => reason.retry(),)* } }
             fn subject(&self) -> &ReasonSubject { match self { $(Self::$variant(reason) => reason.subject(),)* } }
-            fn detail(&self) -> &str { match self { $(Self::$variant(reason) => reason.detail(),)* } }
+            fn detail(&self) -> Option<&str> { match self { $(Self::$variant(reason) => reason.detail(),)* } }
+            fn returned_outcome(&self) -> Option<ReturnedOutcome> { match self { $(Self::$variant(reason) => reason.returned_outcome(),)* } }
         }
         impl CallFailure {
             /// The name of the call family that gave the failed outcome.
@@ -1574,7 +1575,10 @@ macro_rules! call_failure {
         }
         impl fmt::Display for CallFailure {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                write!(f, "{}: {}", self.code(), self.detail())
+                match self.detail() {
+                    Some(detail) => write!(f, "{}: {}", self.code(), detail),
+                    None => write!(f, "{}", self.code()),
+                }
             }
         }
         $(
@@ -1662,7 +1666,7 @@ pub struct ReasonFacts {
     pub code: ReasonCode,
     pub retry: RetryCondition,
     pub subject: ReasonSubject,
-    pub detail: String,
+    pub detail: Option<String>,
 }
 
 impl<E: HorsiesError> From<E> for AttemptStop<E> {
@@ -1678,7 +1682,7 @@ impl ReasonFacts {
             code: reason.code(),
             retry: reason.retry(),
             subject: reason.subject().clone(),
-            detail: reason.detail().to_owned(),
+            detail: reason.detail().map(str::to_owned),
         }
     }
 }
@@ -1774,12 +1778,17 @@ impl<E> From<MaybeApplied> for AttemptStop<E> {
 
 /// Why a durable body stops with no output. The body returns `Result<T, RunStop<E>>`: a declared error becomes a stop
 /// with `.into()`, and so do a step that did not complete (`failure.into()`) and the failed outcome of a `ctx` call.
+/// A body also returns the declared-error outcome of a step or child as `RunStop::ReturnedDeclaredError`, which ends
+/// the run with `FailedOutcomeReturned`.
 /// `?` passes on a step with no declared error (`StepError<NoError>`); for a step with a declared error `?` does not
 /// compile, so a declared error that a task adds later fails the build on that line.
 #[derive(Debug, Clone, PartialEq)]
 pub enum RunStop<E> {
     /// The run fails with a declared error.
     Failed(E),
+    /// The body returned the declared-error outcome of a step or child (`FailedOutcomeReturned`). The outcome names
+    /// the declared error as its cause.
+    ReturnedDeclaredError(E),
     /// The run fails because a step or a child did not complete; the cause names the step.
     StepNotCompleted(StepNotCompleted),
     /// The run fails with the failed outcome of a `ctx` call (`FailedOutcomeReturned`).
@@ -2399,7 +2408,8 @@ impl<In, T, E> RunEndHookInput<In, T, E> {
             Ok(_) => RunEndKind::Completed,
             Err(StepError::Failed(_)) => RunEndKind::Failed,
             Err(StepError::NotCompleted(not_completed)) => match &not_completed.reason {
-                DurableRunEndReason::SystemFailure(_) => RunEndKind::Failed,
+                DurableRunEndReason::SystemFailure(_)
+                | DurableRunEndReason::FailedOutcomeReturned(_) => RunEndKind::Failed,
                 DurableRunEndReason::Cancelled(_) => RunEndKind::Cancelled,
                 DurableRunEndReason::DeadlinePassed(_) => RunEndKind::DeadlinePassed,
             },
@@ -2414,9 +2424,9 @@ impl<In, T> GraphRunEndHookInput<In, T> {
             Ok(_) => RunEndKind::Completed,
             Err(StepError::Failed(never)) => match *never {},
             Err(StepError::NotCompleted(not_completed)) => match &not_completed.reason {
-                GraphRunEndReason::SystemFailure(_) | GraphRunEndReason::EndJoinNotMet(_) => {
-                    RunEndKind::Failed
-                }
+                GraphRunEndReason::SystemFailure(_)
+                | GraphRunEndReason::FailedOutcomeReturned(_)
+                | GraphRunEndReason::EndJoinNotMet(_) => RunEndKind::Failed,
                 GraphRunEndReason::Cancelled(_) => RunEndKind::Cancelled,
                 GraphRunEndReason::DeadlinePassed(_) => RunEndKind::DeadlinePassed,
             },
@@ -2434,9 +2444,9 @@ impl<In, T, E, N: crate::error_codec::EndReasonWire> StepEndHookInput<In, T, E, 
             StepEnd::Ended(Err(StepError::Failed(_))) => StepEndKind::Failed,
             StepEnd::Ended(Err(StepError::NotCompleted(not_completed))) => {
                 match not_completed.reason.to_wire() {
-                    EndWire::SystemFailure { .. } | EndWire::EndJoinNotMet { .. } => {
-                        StepEndKind::Failed
-                    }
+                    EndWire::SystemFailure { .. }
+                    | EndWire::FailedOutcomeReturned { .. }
+                    | EndWire::EndJoinNotMet { .. } => StepEndKind::Failed,
                     EndWire::Cancelled { .. } => StepEndKind::Cancelled,
                     EndWire::DeadlinePassed { .. } => StepEndKind::DeadlinePassed,
                     EndWire::ChildStepReleased { .. } => StepEndKind::ChildReleased,
@@ -2468,7 +2478,7 @@ impl<In: serde::Serialize, T: serde::Serialize, E: Send + Sync + 'static> serde:
         )
     }
 }
-impl<'de, In: serde::Deserialize<'de>, T: serde::Deserialize<'de>, E: Send + Sync + 'static>
+impl<'de, In: serde::de::DeserializeOwned, T: serde::de::DeserializeOwned, E: Send + Sync + 'static>
     serde::Deserialize<'de> for RunEndHookInput<In, T, E>
 {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -2496,7 +2506,7 @@ impl<In: serde::Serialize, T: serde::Serialize> serde::Serialize for GraphRunEnd
         )
     }
 }
-impl<'de, In: serde::Deserialize<'de>, T: serde::Deserialize<'de>> serde::Deserialize<'de>
+impl<'de, In: serde::de::DeserializeOwned, T: serde::de::DeserializeOwned> serde::Deserialize<'de>
     for GraphRunEndHookInput<In, T>
 {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -2530,8 +2540,8 @@ impl<
 }
 impl<
     'de,
-    In: serde::Deserialize<'de>,
-    T: serde::Deserialize<'de>,
+    In: serde::de::DeserializeOwned,
+    T: serde::de::DeserializeOwned,
     E: Send + Sync + 'static,
     N: crate::error_codec::EndReasonWire,
 > serde::Deserialize<'de> for StepEndHookInput<In, T, E, N>
@@ -2580,7 +2590,7 @@ mod end_kind_tests {
     fn a_run_end_hook_input_names_how_the_run_ended() {
         let failure = EndWire::SystemFailure {
             cause: WorkflowRunEndFailure::ALL[0].into(),
-            detail: String::new(),
+            detail: None,
             ended_at: at(),
         };
         let cancel = EndWire::Cancelled {

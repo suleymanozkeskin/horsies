@@ -76,7 +76,7 @@ pub const RETENTION_LEAVES_PER_PERIOD: i16 = 16;
 pub const STORED_VALUE_MIN_BYTES: i64 = 1_024;
 
 /// Upper bound on `horsies_cluster_settings.stored_value_limit` and schedule inputs (256 MiB).
-pub const STORED_VALUE_MAXIMUM: i64 = 268_435_456;
+pub use crate::core::defaults::STORED_VALUE_MAXIMUM;
 
 /// Upper bound on `horsies_cluster_settings.batches_at_once`.
 pub const BATCHES_AT_ONCE_MAXIMUM: i32 = 10_000;
@@ -1519,7 +1519,9 @@ fn distribute_permits(permit_limit: i32, stripe_count: i16) -> Vec<(i16, i32)> {
 fn validate_cluster_settings(
     settings: &ClusterSettingsDeclaration,
 ) -> Result<(), RegistrationError> {
-    if !(STORED_VALUE_MIN_BYTES..=STORED_VALUE_MAXIMUM).contains(&settings.stored_value_limit) {
+    if !(STORED_VALUE_MIN_BYTES..=STORED_VALUE_MAXIMUM as i64)
+        .contains(&settings.stored_value_limit)
+    {
         return Err(RegistrationError::InvalidDeclaration(format!(
             "stored_value_limit {} out of range {STORED_VALUE_MIN_BYTES}..={STORED_VALUE_MAXIMUM}",
             settings.stored_value_limit
@@ -1822,7 +1824,7 @@ fn validate_registration_request(req: &RegistrationRequest) -> Result<(), Regist
             )));
         }
         let input_len = i64::try_from(sched.input.len()).unwrap_or(i64::MAX);
-        if input_len > STORED_VALUE_MAXIMUM {
+        if input_len > STORED_VALUE_MAXIMUM as i64 {
             return Err(RegistrationError::InvalidDeclaration(format!(
                 "schedule `{}` input size {} exceeds {STORED_VALUE_MAXIMUM}",
                 sched.name, input_len
@@ -3750,11 +3752,11 @@ async fn register_worker_in_tx(
                     "INSERT INTO horsies.horsies_schedule_state ( \
                          schedule_name_id, next_fire_at, last_fire_at, resumed_at, paused_at, \
                          last_fire_subject_id, pause_command_id, fire_count, skipped_since_fire, \
-                         firing_state, config_hash, updated_at \
+                         firing_state, config_hash, updated_at, fire_deferred \
                      ) VALUES ( \
                          $1, $2, NULL, NULL, NULL, \
                          NULL, NULL, 0, 0, \
-                         1, $3, horsies.horsies_now() \
+                         1, $3, horsies.horsies_now(), false \
                      )",
                     &[&schedule_name_id, &next_fire_at, &config_hash_slice],
                 )
@@ -3765,7 +3767,8 @@ async fn register_worker_in_tx(
                 if stored_hash.as_slice() != config_hash_slice {
                     tx.execute(
                         "UPDATE horsies.horsies_schedule_state \
-                         SET next_fire_at = $2, config_hash = $3, updated_at = horsies.horsies_now() \
+                         SET next_fire_at = $2, config_hash = $3, updated_at = horsies.horsies_now(), \
+                             fire_deferred = false \
                          WHERE schedule_name_id = $1",
                         &[&schedule_name_id, &next_fire_at, &config_hash_slice],
                     )

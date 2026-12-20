@@ -3,7 +3,7 @@
 use std::process::ExitCode;
 
 use billing::app::create_worker_app;
-use horsies::{Client, DeployError, Reason, ReplayAnswer, ServeDeploy, ServeReason};
+use horsies::{Client, DeployError, ReplayAnswer, ServeDeploy, ServeReason};
 
 const REPLAY_MAX_RUNS: u32 = 1_000_000;
 const EXIT_STOPPED: u8 = 0;
@@ -54,11 +54,7 @@ async fn replay_test_then_serve(app: &Client) -> u8 {
             EXIT_FAILED
         }
         Err(reason) => {
-            eprintln!(
-                "replay test not run: {}: {}",
-                reason.code(),
-                reason.detail()
-            );
+            eprintln!("replay test not run: {reason}");
             EXIT_FAILED
         }
     }
@@ -86,7 +82,7 @@ async fn serve(app: &Client) -> u8 {
             EXIT_TRY_AGAIN_LATER
         }
         Err(reason) => {
-            eprintln!("worker not served: {}: {}", reason.code(), reason.detail());
+            eprintln!("worker not served: {reason}");
             EXIT_FAILED
         }
     }

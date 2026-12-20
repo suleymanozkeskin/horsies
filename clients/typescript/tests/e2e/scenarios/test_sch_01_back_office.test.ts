@@ -10,6 +10,7 @@ import { describe, test } from "bun:test";
 import * as H from "../../../horsies/src/index.ts";
 
 import * as harness from "./harness.ts";
+import * as helpers from "./helpers.ts";
 import * as helpers_g from "./helpers_g.ts";
 import * as invariants from "./invariants.ts";
 import * as ledger from "./ledger.ts";
@@ -243,7 +244,12 @@ describe("SCH-01 a scheduler fires a graph a durable and a limited flow with cat
 
         assert.deepEqual(await ledger.repeats(url), [], "a fire time made two runs");
 
-        // lineage: each fired run names its schedule and its fire time; each hook run names the run that ended.
+        // lineage and outcome_everywhere for each fired run: its schedule fire time as origin, and its exact
+        // completed value through wait, state, end event and feed.
+        const freshReads: [invariants.AnyWorkflowRunRef | invariants.AnyTaskRunRef, unknown][] = [
+          [held.run, { kind: "COMPLETED", value: { label: "holder" } }],
+        ];
+
         for (const [name, target] of [
           ["rollup", prog.dailyRollup],
           ["sync", prog.syncAccounts],
@@ -257,16 +263,21 @@ describe("SCH-01 a scheduler fires a graph a durable and a limited flow with cat
               schedule: name,
               fireTime: fire.fireTime,
             });
-            const waited = await invariants.waitWorkflow(app, ref, STEP_BOUND);
+            const expected = { kind: "COMPLETED", value: { label: name } };
 
-            assert.equal(waited.kind, "COMPLETED", JSON.stringify({ name, fire, waited }));
+            await invariants.checkWorkflowEnd(app, ref, "COMPLETED", expected);
+            freshReads.push([ref, expected]);
           }
         }
 
-        const endedQuotaRuns = new Set([
-          ...(fired["quota"] ?? []).map((fire) => fire.run.toText()),
-          held.run.id.toText(),
-        ]);
+        const endedQuotaMap = new Map<string, H.WorkflowRunId>();
+
+        for (const fire of fired["quota"] ?? []) {
+          endedQuotaMap.set(fire.run.toText(), fire.run as H.WorkflowRunId);
+        }
+
+        endedQuotaMap.set(held.run.id.toText(), held.run.id);
+        const endedQuotaRuns = new Set(endedQuotaMap.keys());
 
         const reportKeys = [...(applied.get("report") ?? new Set<string>())].sort();
 
@@ -287,7 +298,8 @@ describe("SCH-01 a scheduler fires a graph a durable and a limited flow with cat
           const origins = new Set<string>();
 
           for (const item of hooks.value.items) {
-            const state = await app.state(prog.quotaReport.ref(item.run as H.WorkflowRunId));
+            const ref = prog.quotaReport.ref(item.run as H.WorkflowRunId);
+            const state = await app.state(ref);
 
             assert.equal(state.kind, "FOUND", JSON.stringify(state));
 
@@ -296,15 +308,37 @@ describe("SCH-01 a scheduler fires a graph a durable and a limited flow with cat
 
               assert.equal(origin.kind, "END_HOOK_OF", JSON.stringify(state.value.origin));
 
-              if (origin.kind === "END_HOOK_OF") {
-                origins.add(origin.run.toText());
+              if (origin.kind !== "END_HOOK_OF") {
+                throw new Error(`hook run origin is ${JSON.stringify(origin)}`);
               }
+
+              const runId = origin.run.toText();
+
+              assert.ok(endedQuotaMap.has(runId), JSON.stringify(origin));
+              const wantedRun = endedQuotaMap.get(runId);
+
+              assert.ok(wantedRun !== undefined, `no ended quota run ${runId}`);
+              assert.ok(
+                origin.step === undefined && invariants.isSameId(origin.run, wantedRun),
+                JSON.stringify(origin),
+              );
+              origins.add(runId);
+              const hookEnd = await app.wait(ref, { maxWait: STEP_BOUND });
+
+              assert.deepEqual(
+                hookEnd,
+                { kind: "COMPLETED", value: { label: runId } },
+                `${runId}: ${JSON.stringify(hookEnd)}`,
+              );
+              await invariants.checkWorkflowEnd(app, ref, "COMPLETED", hookEnd);
+              freshReads.push([ref, hookEnd]);
             }
           }
 
           assert.deepEqual([...origins].sort(), [...endedQuotaRuns].sort(), JSON.stringify({ origins, endedQuotaRuns }));
         }
 
+        await helpers.checkFreshAppReads(prog.definitions, url, freshReads);
         await invariants.checkNoStuckRun(app);
       });
     });

@@ -58,15 +58,18 @@ def _coerce_param(param: tuple[str, object]) -> object:
     return val
 
 
-# SAFETY: a driver status has the type that the driver gives; the function reads it only through `isinstance` checks for `int` and `str` and returns 0 for any other value.
+# SAFETY: a driver status has the type that the driver gives; the function reads only `int` and `str` and raises a defect for a status that names no count.
 def _extract_affected_from_status(status: object) -> int:
-    if isinstance(status, int):
-        return max(0, status)
+    if isinstance(status, int) and not isinstance(status, bool):
+        if status < 0:
+            raise HorsiesDefect('caller_tx', f'driver fact missing: the command status {status} names no affected row count')
+        return status
     if isinstance(status, str):
         parts = status.rsplit(' ', 1)
         if len(parts) == 2 and parts[1].isdigit():
             return int(parts[1])
-    return 0
+        raise HorsiesDefect('caller_tx', f'driver fact missing: the command status {status!r} names no affected row count')
+    raise HorsiesDefect('caller_tx', f'driver fact missing: the command status {status!r} names no affected row count')
 
 
 class _HasExecute(Protocol):
@@ -404,12 +407,17 @@ def _exec_sqlalchemy_sync(conn: _SqlAlchemySyncDriver, statement: _Statement) ->
 
 
 def _generic_rowcount(res: object) -> int:
-    """The affected-row count of the result of a statement: its DB-API `rowcount`. The `rowcount` is -1 when the driver
-    cannot tell; that reads as 0 rows. A result with no integer `rowcount` is a defect of the driver adapter."""
+    """The affected-row count of the result of a statement: its DB-API `rowcount`. A result with no non-negative integer
+    `rowcount` (for example `-1`, which means the driver cannot tell) is a defect of the driver adapter."""
     rowcount = getattr(res, 'rowcount', None)
     if not isinstance(rowcount, int) or isinstance(rowcount, bool):
         raise HorsiesDefect('caller_tx', f'driver fact missing: the result of type {type(res).__name__} has no integer rowcount')
-    return max(0, rowcount)
+    if rowcount < 0:
+        raise HorsiesDefect(
+            'caller_tx',
+            f'driver fact missing: the result of type {type(res).__name__} has rowcount {rowcount} and cannot tell its affected rows',
+        )
+    return rowcount
 
 
 async def _exec_generic_async(conn: _GenericAsyncDriver, statement: _Statement) -> _StatementOutcome:
@@ -448,7 +456,19 @@ def _exec_generic_sync(conn: _GenericSyncDriver, statement: _Statement) -> _Stat
 # --- Database-step SQL connections over CoreStepTx
 
 
-# SAFETY: a parameter of a database step is a user value of any type; the function maps it with `isinstance` checks to one wire type and raises `TypeError` for a type that has none.
+class StepDbError(RuntimeError):
+    """A database step refused a statement or a parameter. `code` names the cause: a step statement refusal code
+    (`NO_OPEN_STEP`, `TRANSACTION_CONTROL`, `ANSWER_TOO_LARGE`, `COLUMN_TYPE_NOT_SUPPORTED`) or the invalid-call code of
+    a refused parameter (`TIME_ZONE_MISSING`, `INPUT_REFUSED`)."""
+
+    code: str
+
+    def __init__(self, message: str, code: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+# SAFETY: a parameter of a database step is a user value of any type; the function maps it with `isinstance` checks to one wire type and raises `StepDbError` with its code for a value that has none.
 def _encode_step_param(val: object) -> tuple[str, object]:
     if val is None:
         return ('NULL', None)
@@ -466,11 +486,16 @@ def _encode_step_param(val: object) -> tuple[str, object]:
         return ('UUID', val)
     if isinstance(val, datetime):
         if val.tzinfo is None or val.utcoffset() is None:
-            raise ValueError('database step timestamp parameter must be timezone-aware')
+            raise StepDbError('database step timestamp parameter must be timezone-aware', InvalidCallCode.TIME_ZONE_MISSING)
         return ('TIMESTAMP', val.astimezone(timezone.utc))
     if isinstance(val, (dict, list)):
-        return ('JSON', json.dumps(val, separators=(',', ':'), allow_nan=False))
-    raise TypeError(f'unsupported database step parameter type {type(val).__name__}')
+        try:
+            return ('JSON', json.dumps(val, separators=(',', ':'), allow_nan=False))
+        except (TypeError, ValueError) as err:
+            raise StepDbError(f'the JSON database step parameter cannot be encoded: {err}', InvalidCallCode.INPUT_REFUSED) from err
+    raise StepDbError(
+        f'unsupported database step parameter type {type(val).__name__}', InvalidCallCode.INPUT_REFUSED
+    )
 
 
 # SAFETY: a cell of a database step answer comes from the core as a decoded value of any wire type; only the `('JSON', text)` pair is decoded, every other cell is returned unchanged.
@@ -486,30 +511,46 @@ def _decode_step_cell(cell: object) -> object:
 
 class DatabaseStepFailed(RuntimeError):
     """A statement of a database step failed in the database. `sqlstate` is the SQLSTATE that the database gave, or
-    `None` when it gave none."""
+    `None` when it gave none; `code` is the SQLSTATE when it gave one."""
+
+    sqlstate: str | None
+    code: str | None
 
     def __init__(self, message: str, sqlstate: str | None) -> None:
         super().__init__(message)
         self.sqlstate = sqlstate
+        self.code = sqlstate
 
 
-# SAFETY: the generated stub of `horsies._core` types the step outcome as `dict[str, object]`; the function reads the keys `kind`, `rows`, `sqlstate`, `message` and `refusal` and converts each with `str` or an `isinstance` check.
+# SAFETY: the generated stub of `horsies._core` types the step outcome as `dict[str, object]`; the function reads the keys `kind`, `rows`, `sqlstate`, `message` and `refusal` and checks each value's kind before use.
 def _unwrap_step_outcome(outcome: dict[str, object]) -> list[tuple[object, ...]]:
-    kind = str(required_field(outcome, 'kind', 'database_step.outcome'))
-    if kind == 'ROWS':
-        # SAFETY: `step_rows_to_py` in bridge/src/durable_context.rs sets `rows` to a list of cell lists when `kind` is `ROWS`.
-        raw_rows = cast('list[list[object]]', required_field(outcome, 'rows', 'database_step.outcome'))
-        return [tuple(_decode_step_cell(c) for c in row) for row in raw_rows]
-    msg = str(required_field(outcome, 'message', 'database_step.outcome'))
-    if kind == 'FAILED':
-        sqlstate = outcome.get('sqlstate')
-        raise DatabaseStepFailed(f'{sqlstate}: {msg}' if sqlstate else msg, sqlstate if isinstance(sqlstate, str) else None)
-    refusal = required_field(outcome, 'refusal', 'database_step.outcome')
-    raise RuntimeError(f'{refusal}: {msg}')
-
-
-class StepDbError(RuntimeError):
-    """Error raised when a SQL statement inside a database step fails or is refused."""
+    kind = required_field(outcome, 'kind', 'database_step.outcome')
+    match kind:
+        case 'ROWS':
+            # SAFETY: `step_rows_to_py` in bridge/src/durable_context.rs sets `rows` to a list of cell lists when `kind` is `ROWS`.
+            raw_rows = cast('list[list[object]]', required_field(outcome, 'rows', 'database_step.outcome'))
+            return [tuple(_decode_step_cell(c) for c in row) for row in raw_rows]
+        case 'FAILED':
+            msg_value = required_field(outcome, 'message', 'database_step.outcome')
+            if not isinstance(msg_value, str):
+                raise HorsiesDefect('database_step.outcome', f'core fact broken: the failure message is {msg_value!r}, not text')
+            sqlstate = outcome.get('sqlstate')
+            raise DatabaseStepFailed(
+                f'{sqlstate}: {msg_value}' if sqlstate else msg_value,
+                sqlstate if isinstance(sqlstate, str) else None,
+            )
+        case 'REFUSED':
+            refusal_value = required_field(outcome, 'refusal', 'database_step.outcome')
+            msg_value = required_field(outcome, 'message', 'database_step.outcome')
+            if not isinstance(refusal_value, str):
+                raise HorsiesDefect('database_step.outcome', f'core fact broken: the refusal code is {refusal_value!r}, not text')
+            if not isinstance(msg_value, str):
+                raise HorsiesDefect('database_step.outcome', f'core fact broken: the refusal message is {msg_value!r}, not text')
+            raise StepDbError(f'{refusal_value}: {msg_value}', refusal_value)
+        case other:
+            raise HorsiesDefect(
+                'database_step.outcome', f'core fact broken: the step outcome kind {other!r} is neither ROWS, FAILED nor REFUSED'
+            )
 
 
 class AsyncStepConnection:

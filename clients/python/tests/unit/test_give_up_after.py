@@ -3,6 +3,7 @@ value and one above the 64 bits of the core are refused with `VALUE_OUT_OF_BOUND
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 from datetime import timedelta
 
@@ -11,7 +12,8 @@ import pytest
 import horsies
 from horsies.core.compile import GIVE_UP_AFTER_MAXIMUM_MICROSECONDS, compile_client_inputs, give_up_after_problem
 
-_DATABASE = horsies.Database(url='postgresql://postgres@127.0.0.1:55433/gua_never_connected')
+_URL = 'postgresql://postgres@127.0.0.1:55433/gua_never_connected'
+_DATABASE = horsies.Database(url=_URL)
 
 
 def _wire_of(give_up_after: timedelta | None) -> object:
@@ -83,3 +85,20 @@ def test_the_lost_write_bound_is_a_client_setting_only() -> None:
             if not callable(member):
                 continue
             assert 'give_up_after' not in inspect.signature(member).parameters, f'{cls.__name__}.{name}'
+
+
+@pytest.mark.parametrize(
+    'give_up_after',
+    [
+        pytest.param(timedelta(milliseconds=-1), id='negative'),
+        pytest.param(timedelta(microseconds=GIVE_UP_AFTER_MAXIMUM_MICROSECONDS + 1), id='above_the_most'),
+    ],
+)
+def test_a_give_up_after_that_the_core_cannot_store_is_refused_at_test_runtime_create(give_up_after: timedelta) -> None:
+    created = asyncio.run(
+        horsies.TestRuntime.create(horsies.Definitions(), url=_URL, give_up_after=give_up_after)
+    )
+    assert isinstance(created, horsies.Err)
+    [problem] = created.error.problems
+    assert problem.code is horsies.CheckProblemCode.VALUE_OUT_OF_BOUND
+    assert problem.subject.text == 'give_up_after'

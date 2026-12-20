@@ -12,7 +12,7 @@
 use std::sync::Arc;
 
 use horsies_core::catalog::CodeEnum;
-use horsies_core::client::ClientFamily;
+use horsies_core::client::{ClientCore, ClientFamily};
 use horsies_core::operations::ops::replay_test::{
     ReplayCouldNotTestGroup, ReplayCouldNotTestReason, ReplayQuarantineGroup, ReplayReachedStep,
     ReplayReport,
@@ -42,7 +42,7 @@ use crate::errors::refusal_error;
 use crate::parse_config::{req_dict, req_list};
 use crate::parse_definitions::{
     check_problems_to_py, parse_blueprints, parse_body_scans, parse_declared_definitions,
-    parse_host_problems,
+    parse_host_problems, parse_record_unions,
 };
 use crate::process_core::core_for_call;
 
@@ -51,6 +51,7 @@ use crate::process_core::core_for_call;
 pub struct CoreTestRuntime {
     slot: Arc<RwLock<Option<TestRuntime>>>,
     loop_slot: EventLoopSlot,
+    web_client: Arc<ClientCore>,
 }
 
 fn runtime_closed_defect() -> ! {
@@ -76,11 +77,13 @@ impl<'py> IntoPyObject<'py> for PyCreateOutcome {
         match self.result {
             Ok(rt) => {
                 d.set_item("ok", true)?;
+                let web_client = rt.app_arc();
                 let py_rt = Py::new(
                     py,
                     CoreTestRuntime {
                         slot: Arc::new(RwLock::new(Some(rt))),
                         loop_slot: self.loop_slot,
+                        web_client,
                     },
                 )?;
                 d.set_item("runtime", py_rt)?;
@@ -208,6 +211,7 @@ fn parse_test_runtime_inputs(
     let host_problems = parse_host_problems(&req_list(inputs, "host_problems")?)?;
     let blueprints = parse_blueprints(&req_list(inputs, "blueprints")?)?;
     let body_scans = parse_body_scans(&req_list(inputs, "body_scans")?)?;
+    let record_unions = parse_record_unions(&req_list(inputs, "record_unions")?)?;
     Ok(TestRuntimeInputs {
         family: ClientFamily::Python,
         definitions,
@@ -215,18 +219,20 @@ fn parse_test_runtime_inputs(
         host_problems,
         blueprints,
         body_scans,
+        record_unions,
     })
 }
 
 #[pymethods]
 impl CoreTestRuntime {
     #[staticmethod]
-    #[pyo3(signature = (inputs, url, wake_up_crash_limit=None))]
+    #[pyo3(signature = (inputs, url, wake_up_crash_limit=None, give_up_after_micros=None))]
     fn create_async<'py>(
         py: Python<'py>,
         inputs: &Bound<'py, PyDict>,
         url: String,
         wake_up_crash_limit: Option<u32>,
+        give_up_after_micros: Option<u64>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let loop_slot = EventLoopSlot::default();
         loop_slot.capture_running(py);
@@ -242,6 +248,10 @@ impl CoreTestRuntime {
                 if let Some(limit) = wake_up_crash_limit {
                     builder = builder.wake_up_crash_limit(limit);
                 }
+                if let Some(micros) = give_up_after_micros {
+                    builder = builder
+                        .give_up_after(horsies_core::client::GiveUpAfter::from_micros(micros));
+                }
                 let result = Box::pin(std::future::IntoFuture::into_future(builder)).await;
                 PyCreateOutcome { result, loop_slot }
             },
@@ -249,7 +259,11 @@ impl CoreTestRuntime {
     }
 
     fn app(&self) -> CoreClient {
-        CoreClient::from_test_runtime(Arc::clone(&self.slot), self.loop_slot.clone())
+        CoreClient::from_test_runtime(
+            Arc::clone(&self.slot),
+            Arc::clone(&self.web_client),
+            self.loop_slot.clone(),
+        )
     }
 
     fn run_wire_async<'py>(

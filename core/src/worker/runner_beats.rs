@@ -40,15 +40,16 @@ use crate::broker::migrations::expected_schema_version;
 use crate::broker::pools::PoolSettingsError;
 use crate::core::PostgresConfig;
 use crate::db::{
-    parse_connection_url, ConnectPlan, ConnectPurpose, ConnectionAge, ConnectionEnvironment,
-    CorePool, IdlePing, PoolPlan, PoolRole, PoolSizing, Reserve, StatementProtocol, WorkDeadline,
+    parse_connection_url, CheckoutClass, ConnectPlan, ConnectPurpose, ConnectionAge,
+    ConnectionEnvironment, CorePool, IdlePing, PoolPlan, PoolRole, PoolSizing, Reserve,
+    StatementFailure, StatementProtocol, TypedStatement, WorkDeadline,
 };
 use crate::process_exit::ProcessExit;
 #[cfg(test)]
 use crate::worker::liveness::LivenessGate;
 use crate::worker::liveness::{
-    compute_seat_occupant_lease, write_worker_beat, BeatOutcome, EndPathStop, EndPathStopSeen,
-    LivenessState, SchemaStop, WorkerLivenessTiming, DEFAULT_WATCH_INTERVAL,
+    compute_seat_occupant_lease, write_worker_beat, BeatError, BeatOutcome, EndPathStop,
+    EndPathStopSeen, LivenessState, SchemaStop, WorkerLivenessTiming, DEFAULT_WATCH_INTERVAL,
     SCHEMA_STOPPED_EXIT_CODE, SELF_STOPPED_BY_LIVENESS_EXIT_CODE,
 };
 use crate::worker::reconnect_flush::LockRegains;
@@ -83,6 +84,23 @@ pub fn worker_beat_pool(
     config: &PostgresConfig,
     environment: &ConnectionEnvironment,
 ) -> Result<CorePool, PoolSettingsError> {
+    worker_beat_pool_on(&config.database_url, config, environment)
+}
+
+/// Builds the dedicated single-connection pool that the worker beat writer
+/// uses to check the session path of a split configuration.
+pub fn worker_session_beat_pool(
+    config: &PostgresConfig,
+    environment: &ConnectionEnvironment,
+) -> Result<CorePool, PoolSettingsError> {
+    worker_beat_pool_on(config.effective_session_database_url(), config, environment)
+}
+
+fn worker_beat_pool_on(
+    url: &str,
+    config: &PostgresConfig,
+    environment: &ConnectionEnvironment,
+) -> Result<CorePool, PoolSettingsError> {
     let protocol = if config.pgbouncer_transaction_mode() {
         StatementProtocol::UnnamedOnly
     } else {
@@ -101,7 +119,7 @@ pub fn worker_beat_pool(
         max_age: ConnectionAge::Unlimited,
         protocol,
     };
-    let settings = parse_connection_url(&config.database_url, environment)
+    let settings = parse_connection_url(url, environment)
         .map_err(|cause| PoolSettingsError::Url {
             role: PoolRole::RunnerHeartbeat,
             cause,
@@ -119,6 +137,11 @@ pub fn worker_beat_pool(
     })?;
     Ok(CorePool::on_checkout_runtime(plan, Arc::new(connect)))
 }
+
+/// The session path check of a worker with a separate session URL: `SELECT 1`
+/// on the session pool. It answers when the session path is reachable.
+static SESSION_PATH_CHECK: TypedStatement =
+    TypedStatement::new("worker_session_path_check", "SELECT 1", &[]);
 
 /// Builds a dedicated checkout-runtime beat pool for tests against `url`.
 #[cfg(test)]
@@ -461,6 +484,18 @@ impl WorkerBeatRuntime {
         liveness: LivenessState,
         config: WorkerBeatRuntimeConfig,
     ) -> Result<Self, std::io::Error> {
+        Self::start_with_session_path(pool, None, liveness, config)
+    }
+
+    /// Spawns the beat writer and watchdog with a separate session path pool
+    /// `session_pool` (when the session URL differs from the main URL): a
+    /// beat commits only when both paths answer.
+    pub(crate) fn start_with_session_path(
+        pool: Arc<CorePool>,
+        session_pool: Option<Arc<CorePool>>,
+        liveness: LivenessState,
+        config: WorkerBeatRuntimeConfig,
+    ) -> Result<Self, std::io::Error> {
         let stopping = Arc::new(AtomicBool::new(false));
         let writer_died = Arc::new(AtomicBool::new(false));
         let leases_open = Arc::new(AtomicBool::new(true));
@@ -513,6 +548,7 @@ impl WorkerBeatRuntime {
                 };
                 runtime.block_on(run_beat_writer_loop(BeatWriterArgs {
                     pool,
+                    session_pool,
                     worker_id,
                     timing,
                     statement_log,
@@ -618,6 +654,8 @@ impl Drop for WorkerBeatRuntime {
 
 struct BeatWriterArgs {
     pool: Arc<CorePool>,
+    /// The pool of the session URL when it differs from the main URL.
+    session_pool: Option<Arc<CorePool>>,
     worker_id: i32,
     timing: WorkerLivenessTiming,
     statement_log: StatementLog,
@@ -652,13 +690,7 @@ async fn run_beat_writer_loop(args: BeatWriterArgs) {
         let outcome = tokio::select! {
             biased;
             () = args.cancel.cancelled() => return,
-            result = write_worker_beat(
-                &args.pool,
-                args.statement_log,
-                args.worker_id,
-                beat_count,
-                deadline,
-            ) => result,
+            result = write_beat_on_paths(&args, beat_count, deadline) => result,
         };
 
         let wait_duration = match outcome {
@@ -718,6 +750,7 @@ async fn run_beat_writer_loop(args: BeatWriterArgs) {
             }
             Err(error) => {
                 args.liveness.note_failed_beat();
+                args.liveness.note_lost_beat();
                 consecutive_failures = consecutive_failures.saturating_add(1);
                 if failure_log.due(Instant::now()) {
                     tracing::warn!(
@@ -740,6 +773,49 @@ async fn run_beat_writer_loop(args: BeatWriterArgs) {
             () = tokio::time::sleep(wait_duration) => {}
         }
     }
+}
+
+/// Why a beat did not commit: the main statement failed, or the session path
+/// check of a separate session URL failed.
+enum BeatPathError {
+    Main(BeatError),
+    Session(StatementFailure),
+}
+
+impl std::fmt::Display for BeatPathError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Main(error) => write!(formatter, "{error}"),
+            Self::Session(failure) => write!(formatter, "the session path check failed: {failure}"),
+        }
+    }
+}
+
+/// Writes one beat on the main pool and, when the worker has a separate
+/// session URL, checks the session path of the same beat.
+async fn write_beat_on_paths(
+    args: &BeatWriterArgs,
+    beat_count: i64,
+    deadline: WorkDeadline,
+) -> Result<BeatOutcome, BeatPathError> {
+    let outcome = write_worker_beat(
+        &args.pool,
+        args.statement_log,
+        args.worker_id,
+        beat_count,
+        deadline,
+    )
+    .await
+    .map_err(BeatPathError::Main)?;
+    if let Some(session_pool) = &args.session_pool {
+        let bound = SESSION_PATH_CHECK.bind().finish();
+        args.statement_log.log(&SESSION_PATH_CHECK);
+        let _answer = session_pool
+            .query(CheckoutClass::Reserved, &bound, deadline)
+            .await
+            .map_err(BeatPathError::Session)?;
+    }
+    Ok(outcome)
 }
 
 /// The schema stop of the beat writer: the claim gate closes, the watchdog

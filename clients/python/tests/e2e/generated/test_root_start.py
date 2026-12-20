@@ -163,12 +163,11 @@ async def test_a_keyed_start_repeated_with_both_inputs_passes_every_invariant(mo
 async def test_a_lost_reply_of_the_start_is_judged_against_the_decided_started_answer() -> None:
     case = keyed(KeyedStart(True), Event(1, RepeatStart('r', True)))
     seen = await observed(case)
-    assert seen.driven.started_how == 'replayed'
+    # The in-call repair answers what the first try caused: the start of the root run, not a replay of it.
+    assert seen.driven.started_how == 'started'
     assert [e.outcome for e in seen.driven.events] == ['replayed']
     report = judge(case, seen.observation)
-    assert report.broken == ('signals_once',), format_report(report)
-    first = report.first
-    assert first is not None and first.subject == 'the answer of the root start'
+    assert report.passed, format_report(report)
 
 
 @pytest.mark.asyncio

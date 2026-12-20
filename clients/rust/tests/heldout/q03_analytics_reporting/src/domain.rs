@@ -58,7 +58,7 @@ pub struct ScheduleAuditView {
 pub struct ReportingOpsError {
     pub code: String,
     pub retry_guidance: String,
-    pub detail: String,
+    pub detail: Option<String>,
 }
 
 /// Derives the sales report calendar day from the schedule's planned UTC fire time, converted into the company's

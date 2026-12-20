@@ -30,7 +30,7 @@ use crate::broker::outbox::{
     encode_task_send_batch_command_payload, encode_task_send_command_payload,
     held_caller_command_statement, AppOutbox, CallerBatchOutcome, CallerCommandKind,
     CallerSendOutcome, DeferredCallRecord, DeferredCallStorage, DeferredRunEntry, DeferredVerb,
-    Keying, OutboxError, RunDefinition, TaskRerunCommandPayload,
+    HeldCallOrigin, Keying, OutboxError, RunDefinition, TaskRerunCommandPayload,
 };
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::defaults::BATCH_ITEM_MAXIMUM;
@@ -71,6 +71,7 @@ fn same_database_record(
     kind: CallerCommandKind,
     command_id: Uuid,
     items: &[PreparedTaskSend],
+    caller_transaction: Option<CallerTransactionId>,
 ) -> DeferredCallRecord {
     let keying = Keying::of_any(items.iter().map(|item| Keying::of_once(&item.once)));
     DeferredCallRecord {
@@ -78,6 +79,7 @@ fn same_database_record(
         storage,
         verb: DeferredVerb::of(kind, keying),
         command_id,
+        caller_transaction,
         run_entries: run_entries(items),
         definition: task_definition(items),
     }
@@ -157,12 +159,23 @@ pub(crate) async fn send_in_caller<T: CallerTransaction>(
     item: &PreparedTaskSend,
     mode: SendMode,
 ) -> Result<CallerCommit<CallerSendOutcome>, CallerCallError> {
+    send_in_caller_with_origin(run, app_database, item, mode, HeldCallOrigin::Caller).await
+}
+
+/// A task send on the caller's transaction with its held-call origin.
+pub(crate) async fn send_in_caller_with_origin<T: CallerTransaction>(
+    run: &mut CallerRun<'_, T>,
+    app_database: AppDatabaseName,
+    item: &PreparedTaskSend,
+    mode: SendMode,
+    origin: HeldCallOrigin,
+) -> Result<CallerCommit<CallerSendOutcome>, CallerCallError> {
     let items = std::slice::from_ref(item);
     if item.once.is_none() {
-        let applied = apply_send_in_caller(run, items, None, mode).await?;
+        let applied = apply_send_in_caller(run, items, None, mode, origin).await?;
         return written_send(applied, app_database, CallerCommandKind::TaskSend, item);
     }
-    let payload = encode_task_send_command_payload(item)?;
+    let payload = encode_task_send_command_payload(item, origin)?;
     let xid = hold_command(
         run,
         item.task_run_id,
@@ -180,6 +193,7 @@ pub(crate) async fn send_in_caller<T: CallerTransaction>(
                 CallerCommandKind::TaskSend,
                 item.task_run_id,
                 items,
+                Some(xid),
             ),
             caller_transaction_xid: xid.as_i64(),
         },
@@ -216,6 +230,7 @@ fn written_send(
                 kind,
                 item.task_run_id,
                 std::slice::from_ref(item),
+                None,
             ),
             notice_routes: applied.notice_routes,
         },
@@ -234,13 +249,33 @@ pub(crate) async fn send_batch_in_caller<T: CallerTransaction>(
     explicit_command_id: Option<Uuid>,
     mode: SendMode,
 ) -> Result<CallerCommit<CallerBatchOutcome>, CallerCallError> {
+    send_batch_in_caller_with_origin(
+        run,
+        app_database,
+        batch,
+        explicit_command_id,
+        mode,
+        HeldCallOrigin::Caller,
+    )
+    .await
+}
+
+/// A task send batch on the caller's transaction with its held-call origin.
+pub(crate) async fn send_batch_in_caller_with_origin<T: CallerTransaction>(
+    run: &mut CallerRun<'_, T>,
+    app_database: AppDatabaseName,
+    batch: &PreparedTaskSendBatch,
+    explicit_command_id: Option<Uuid>,
+    mode: SendMode,
+    origin: HeldCallOrigin,
+) -> Result<CallerCommit<CallerBatchOutcome>, CallerCallError> {
     check_batch_size(&batch.items)?;
     let command_id = explicit_command_id.unwrap_or(batch.items[0].task_run_id);
     if !is_client_uuid7(command_id) {
         return Err(OutboxError::InvalidCommandId { command_id }.into());
     }
     if batch.items.iter().all(|item| item.once.is_none()) {
-        let applied = apply_send_in_caller(run, &batch.items, None, mode).await?;
+        let applied = apply_send_in_caller(run, &batch.items, None, mode, origin).await?;
         return Ok(applied.map(|applied| CallerBatchOutcome::Written {
             answer: applied.answer,
             call: same_database_record(
@@ -249,11 +284,12 @@ pub(crate) async fn send_batch_in_caller<T: CallerTransaction>(
                 CallerCommandKind::TaskSendBatch,
                 command_id,
                 &batch.items,
+                None,
             ),
             notice_routes: applied.notice_routes,
         }));
     }
-    let payload = encode_task_send_batch_command_payload(batch)?;
+    let payload = encode_task_send_batch_command_payload(batch, origin)?;
     let xid = hold_command(
         run,
         command_id,
@@ -271,6 +307,7 @@ pub(crate) async fn send_batch_in_caller<T: CallerTransaction>(
                 CallerCommandKind::TaskSendBatch,
                 command_id,
                 &batch.items,
+                Some(xid),
             ),
             caller_transaction_xid: xid.as_i64(),
         },
@@ -303,6 +340,26 @@ pub(crate) async fn rerun_in_caller<T: CallerTransaction>(
     rerun: &TaskRerunCommandPayload,
     mode: SendMode,
 ) -> Result<CallerCommit<CallerSendOutcome>, CallerCallError> {
+    rerun_in_caller_with_origin(
+        run,
+        app_database,
+        command_id,
+        rerun,
+        mode,
+        HeldCallOrigin::Caller,
+    )
+    .await
+}
+
+/// A task rerun on the caller's transaction with its held-call origin.
+pub(crate) async fn rerun_in_caller_with_origin<T: CallerTransaction>(
+    run: &mut CallerRun<'_, T>,
+    app_database: AppDatabaseName,
+    command_id: Uuid,
+    rerun: &TaskRerunCommandPayload,
+    mode: SendMode,
+    origin: HeldCallOrigin,
+) -> Result<CallerCommit<CallerSendOutcome>, CallerCallError> {
     if !is_client_uuid7(command_id) {
         return Err(OutboxError::InvalidCommandId { command_id }.into());
     }
@@ -312,7 +369,7 @@ pub(crate) async fn rerun_in_caller<T: CallerTransaction>(
             rerun_of_task_run_id: rerun.source_task_run_id,
             rerun_root_task_run_id: rerun.rerun_root_task_run_id,
         };
-        let applied = apply_send_in_caller(run, items, Some(lineage), mode).await?;
+        let applied = apply_send_in_caller(run, items, Some(lineage), mode, origin).await?;
         return written_send(
             applied,
             app_database,
@@ -320,7 +377,7 @@ pub(crate) async fn rerun_in_caller<T: CallerTransaction>(
             &rerun.send,
         );
     }
-    let payload = encode_task_rerun_command_payload(rerun)?;
+    let payload = encode_task_rerun_command_payload(rerun, origin)?;
     let xid = hold_command(
         run,
         command_id,
@@ -338,6 +395,7 @@ pub(crate) async fn rerun_in_caller<T: CallerTransaction>(
                 CallerCommandKind::TaskRerun,
                 command_id,
                 items,
+                Some(xid),
             ),
             caller_transaction_xid: xid.as_i64(),
         },
@@ -358,6 +416,7 @@ fn outbox_record(
         kind,
         command_id,
         items,
+        None,
     )
 }
 
@@ -373,7 +432,7 @@ pub(crate) async fn outbox_send<T: CallerTransaction>(
         }
         .into());
     }
-    let payload = encode_task_send_command_payload(item)?;
+    let payload = encode_task_send_command_payload(item, HeldCallOrigin::Caller)?;
     insert_into_outbox(
         run,
         outbox,
@@ -402,7 +461,7 @@ pub(crate) async fn outbox_send_batch<T: CallerTransaction>(
     if !is_client_uuid7(command_id) {
         return Err(OutboxError::InvalidCommandId { command_id }.into());
     }
-    let payload = encode_task_send_batch_command_payload(batch)?;
+    let payload = encode_task_send_batch_command_payload(batch, HeldCallOrigin::Caller)?;
     insert_into_outbox(
         run,
         outbox,
@@ -426,10 +485,22 @@ pub(crate) async fn outbox_rerun<T: CallerTransaction>(
     command_id: Uuid,
     rerun: &TaskRerunCommandPayload,
 ) -> Result<DeferredCallRecord, CallerCallError> {
+    outbox_rerun_with_origin(run, outbox, command_id, rerun, HeldCallOrigin::Caller).await
+}
+
+/// A prepared task rerun queued in the outbox of a separate app database
+/// with the held-call origin of its caller.
+pub(crate) async fn outbox_rerun_with_origin<T: CallerTransaction>(
+    run: &mut CallerRun<'_, T>,
+    outbox: &AppOutbox,
+    command_id: Uuid,
+    rerun: &TaskRerunCommandPayload,
+    origin: HeldCallOrigin,
+) -> Result<DeferredCallRecord, CallerCallError> {
     if !is_client_uuid7(command_id) {
         return Err(OutboxError::InvalidCommandId { command_id }.into());
     }
-    let payload = encode_task_rerun_command_payload(rerun)?;
+    let payload = encode_task_rerun_command_payload(rerun, origin)?;
     insert_into_outbox(
         run,
         outbox,

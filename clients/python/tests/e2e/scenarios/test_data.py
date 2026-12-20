@@ -4,16 +4,19 @@
 from __future__ import annotations
 
 import uuid
-from dataclasses import replace
+from dataclasses import fields, is_dataclass, replace
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from typing import Any, Final
+
+from pydantic import BaseModel
 
 import pytest
 
 import horsies
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios.conftest import Scenario
+from tests.e2e.scenarios.helpers_a import check_fresh_app_reads
 from tests.e2e.scenarios.harness import live_worker_id, open_app, when_range_open
 from tests.e2e.scenarios.programs.records import (
     NEAR_LIMIT_MARGIN_BYTES,
@@ -169,8 +172,30 @@ NEAR_LIMIT_BLOB: Final = blob_of(LIMIT - NEAR_LIMIT_MARGIN_BYTES)
 
 
 def types_equal(read: object, expected: object) -> bool:
-    """Equality that also needs the same type: a float 3.5 is not an int, a frozenset is not a list."""
-    return read == expected and type(read) is type(expected)
+    """Equality that also needs the same type at every level: a float 3.5 is not an int, a frozenset is not a list, and
+    collections, dataclasses and pydantic models are compared element by element and field by field."""
+    if type(read) is not type(expected):
+        return False
+    if isinstance(expected, dict):
+        if not isinstance(read, dict) or list(read.keys()) != list(expected.keys()):
+            return False
+        return all(types_equal(read[key], value) for key, value in expected.items())
+    if isinstance(expected, (list, tuple)):
+        if not isinstance(read, (list, tuple)) or len(read) != len(expected):
+            return False
+        return all(types_equal(a, b) for a, b in zip(read, expected, strict=True))
+    if isinstance(expected, (set, frozenset)):
+        if not isinstance(read, (set, frozenset)) or len(read) != len(expected):
+            return False
+        return all(types_equal(a, b) for a, b in zip(sorted(read, key=repr), sorted(expected, key=repr), strict=True))
+    if is_dataclass(expected) and not isinstance(expected, type):
+        return all(types_equal(getattr(read, field.name), getattr(expected, field.name)) for field in fields(expected))
+    if isinstance(expected, BaseModel):
+        return all(
+            types_equal(getattr(read, name), getattr(expected, name))
+            for name in type(expected).model_fields
+        )
+    return read == expected
 
 
 def check_echo_types(echo: EchoOut) -> None:
@@ -215,15 +240,30 @@ async def test_dat_01_records_cross_every_edge_unchanged_and_a_value_over_the_li
         # The same records at each level that carries them: the graph node, the child run, the step's task run.
         echo_node = await app.step(started.run, 'echo', prog.echo_all)
         assert isinstance(echo_node, horsies.Found) and echo_node.value.outcome == horsies.Completed(EXPECTED_ECHO), echo_node
+        assert isinstance(echo_node.value.facts.run, horsies.StepHasRun), echo_node.value.facts
+        echo_child = prog.echo_all.ref(echo_node.value.facts.run.run)
+        assert await app.wait(echo_child, max_wait=RUN_BOUND) == horsies.Completed(EXPECTED_ECHO)
+        await inv.check_workflow_end(app, echo_child, horsies.RunEndKind.COMPLETED, horsies.Completed(EXPECTED_ECHO))
         reject_node = await app.step(started.run, 'reject', prog.reject_flow)
         assert isinstance(reject_node, horsies.Found), reject_node
         assert reject_node.value.outcome == EXPECTED_REJECTION, reject_node.value.outcome
+        report_node = await app.step(started.run, 'report', prog.report_task)
+        assert isinstance(report_node, horsies.Found) and report_node.value.outcome == horsies.Completed(EXPECTED_REPORT), report_node
         reject_run = prog.reject_flow.ref(await inv.step_run_id(app, started.run, 'reject', prog.reject_flow))
         assert await app.wait(reject_run, max_wait=RUN_BOUND) == EXPECTED_REJECTION
         step_task_id = await inv.step_run_id(app, reject_run, 1, prog.reject_customer)
         assert step_task_id is not None
-        assert await app.wait(prog.reject_customer.ref(step_task_id), max_wait=RUN_BOUND) == EXPECTED_REJECTION
+        reject_task = prog.reject_customer.ref(step_task_id)
+        assert await app.wait(reject_task, max_wait=RUN_BOUND) == EXPECTED_REJECTION
         await inv.check_workflow_end(app, reject_run, horsies.RunEndKind.FAILED, EXPECTED_REJECTION)
+        fresh_reads: list[tuple[Any, object]] = [
+            (started.run, end), (echo_child, horsies.Completed(EXPECTED_ECHO)),
+            (reject_run, EXPECTED_REJECTION), (reject_task, EXPECTED_REJECTION),
+        ]
+        assert isinstance(report_node.value.facts.run, horsies.StepHasRun), report_node.value.facts
+        report_task = prog.report_task.ref(report_node.value.facts.run.run)
+        assert await app.wait(report_task, max_wait=RUN_BOUND) == horsies.Completed(EXPECTED_REPORT)
+        fresh_reads.append((report_task, horsies.Completed(EXPECTED_REPORT)))
 
         # A value near the limit goes from the caller to the step and back, through a graph and a child durable.
         blob_started = await app.start(prog.blob_relay, BlobIn(blob=NEAR_LIMIT_BLOB))
@@ -237,7 +277,8 @@ async def test_dat_01_records_cross_every_edge_unchanged_and_a_value_over_the_li
         # A text that stores as exactly the limit is accepted; one byte more is refused and writes nothing.
         at_limit = await app.send(prog.text_length, 'a' * (LIMIT - STORED_TEXT_OVERHEAD))
         assert isinstance(at_limit, horsies.Sent), at_limit
-        assert await app.wait(at_limit.run, max_wait=RUN_BOUND) == horsies.Completed(LIMIT - STORED_TEXT_OVERHEAD)
+        at_limit_end = await app.wait(at_limit.run, max_wait=RUN_BOUND)
+        assert at_limit_end == horsies.Completed(LIMIT - STORED_TEXT_OVERHEAD)
         over_send = await app.send(prog.text_length, 'a' * (LIMIT - STORED_TEXT_OVERHEAD + 1))
         assert is_over_registered_limit(over_send), over_send
         over_start = await app.start(prog.blob_relay, BlobIn(blob='a' * LIMIT))
@@ -248,6 +289,8 @@ async def test_dat_01_records_cross_every_edge_unchanged_and_a_value_over_the_li
         assert isinstance(fits, horsies.Sent), fits
         fits_end = await app.wait(fits.run, max_wait=RUN_BOUND)
         assert isinstance(fits_end, horsies.Completed) and len(fits_end.value) == LIMIT - STORED_TEXT_OVERHEAD, type(fits_end)
+        fresh_reads.extend([(at_limit.run, at_limit_end), (fits.run, fits_end), (blob_started.run, blob_end)])
+        await check_fresh_app_reads(prog.definitions, scenario.url, fresh_reads)
 
         # effects_once, bodies_bounded: each step ran once; a refused send or start ran nothing.
         keys = {

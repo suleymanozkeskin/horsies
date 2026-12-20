@@ -309,6 +309,10 @@ pub enum CheckProblemCode {
     DurationNotWholeDays,
     /// A schedule names an option that its target does not take: an option of the target call (a schedule takes none), or a task-only option (`priority`, `deadline_after`) on a workflow target.
     ScheduleOptionNotForTarget,
-    /// A part of the launch or the preload command of the worker is not UTF-8 text.
-    CommandNotUtf8,
+    /// A text of a check is not valid UTF-8 (a name, a node id, a worker command); the subject names which text.
+    TextNotUtf8,
+    /// The configuration lists one app database name twice.
+    AppDatabaseNameRepeated,
+    /// A union of records has two members that a decoder cannot tell apart: one input fits both, and the decoder takes the first member.
+    RecordUnionMembersOverlap,
 }

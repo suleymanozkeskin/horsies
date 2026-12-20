@@ -17,7 +17,9 @@
 //! `UPDATE <table> SET ..` that sets the partition key, on any of the 15
 //! partitioned tables or their child partitions:
 //!
-//! - Task family (`covered_task_range`, `CoveredTaskRange`):
+//! - Task family (`covered_task_range`, `CoveredTaskRange`; a workflow range covers
+//!   these tables too, for the task runs of a workflow class: `covered_workflow_range`,
+//!   `CoveredWorkflowRange`):
 //!   - `horsies_task_runs`: key `id`
 //!   - `horsies_task_run_ends`, `horsies_task_run_superseded_attempts`,
 //!     `horsies_task_run_output`, `horsies_task_run_published_values`,
@@ -113,11 +115,18 @@ impl Family {
 
     /// The names that show a function goes through the family's guard: the
     /// guard function and the type that only the guard constructs.
-    fn guards(self) -> [&'static str; 2] {
+    fn guards(self) -> &'static [&'static str] {
         match self {
-            Family::Task => ["covered_task_range", "CoveredTaskRange"],
-            Family::Workflow => ["covered_workflow_range", "CoveredWorkflowRange"],
-            Family::Feed => ["covered_feed_leaf", "CoveredFeedLeaf"],
+            // A workflow range covers the six task fact tables too (`covered_workflow_range`), so a
+            // task run of a workflow retention class (a step task run) is seeded under it.
+            Family::Task => &[
+                "covered_task_range",
+                "CoveredTaskRange",
+                "covered_workflow_range",
+                "CoveredWorkflowRange",
+            ],
+            Family::Workflow => &["covered_workflow_range", "CoveredWorkflowRange"],
+            Family::Feed => &["covered_feed_leaf", "CoveredFeedLeaf"],
         }
     }
 }
@@ -1543,7 +1552,10 @@ fn every_partitioned_table_and_guard_pair_enforces_family_isolation() {
                 );
             }
 
-            for other in all_families.into_iter().filter(|f| *f != spec.family) {
+            for other in all_families
+                .into_iter()
+                .filter(|f| !spec.family.guards().contains(&f.guards()[0]))
+            {
                 let wrong_guard = other.guards()[0];
                 let with_wrong = format!(
                     "#[cfg(test)]\nfn seed() {{ let _ = {wrong_guard}(); query(\"INSERT INTO {table} ({}) VALUES ($1)\"); }}\n",

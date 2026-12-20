@@ -1,20 +1,45 @@
-//! Entrypoint for the Rust Tier 1 fault worker, mounted monitoring web app, and control CLI.
-//!
-//! - `horsies-fault-rust ctl <subcommand> ...`: drives public `Horsies` send
-//!   and `monitoring::get_task_detail` APIs against `FAULT_DIRECT_DB_URL` and
-//!   prints one JSON document on stdout.
-//! - `horsies-fault-rust web-mount [--host 0.0.0.0] [--port 8081]`: mounts
-//!   `horsies::web::router(&app, MonitoringConfig::default(), AllowAll)` under
-//!   `/monitoring` on an axum server using `SchemaMode::ObserveOnly`.
-//! - Any other arguments go directly to `horsies::cli::run(app)`:
-//!   `worker --profile fault-worker`, `worker --profile fault-reaper`,
-//!   `metrics --metrics-listen HOST:PORT`, and worker child invocations.
+//! Entrypoint for the Rust Tier 1 fault worker, mounted monitoring web UI, metrics server and control CLI.
 
 use std::process::ExitCode;
+use std::sync::Arc;
 
+use axum::extract::{Request, State};
+use axum::http::StatusCode;
+use axum::response::IntoResponse;
 use axum::Router;
-use horsies::web::{router, AllowAll, MonitoringConfig};
-use horsies_fault_worker::{build_app, build_observe_only_app, run_ctl};
+use horsies::{Client, WebUi};
+use horsies_fault_worker::{build_client, run_ctl};
+
+#[derive(Clone)]
+struct ServerState {
+    ui: Arc<WebUi>,
+    strip_prefix: Option<&'static str>,
+}
+
+async fn handle_request(State(state): State<ServerState>, request: Request) -> impl IntoResponse {
+    let method = request.method().as_str().to_owned();
+    let uri = request
+        .uri()
+        .path_and_query()
+        .map_or_else(|| "/".to_owned(), |pq| pq.as_str().to_owned());
+    let path = match state.strip_prefix {
+        Some(prefix) => {
+            if uri == prefix {
+                "/".to_owned()
+            } else if let Some(rest) = uri.strip_prefix(&format!("{prefix}/")) {
+                format!("/{rest}")
+            } else {
+                uri
+            }
+        }
+        None => uri,
+    };
+    let (status, body) = state.ui.handle(&method, &path).await;
+    (
+        StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+        body,
+    )
+}
 
 async fn shutdown_signal() {
     let ctrl_c = async {
@@ -35,6 +60,25 @@ async fn shutdown_signal() {
         () = ctrl_c => {},
         () = terminate => {},
     }
+}
+
+async fn serve_ui(
+    app: Client,
+    ui: Arc<WebUi>,
+    addr: &str,
+    strip_prefix: Option<&'static str>,
+) -> Result<(), String> {
+    let state = ServerState { ui, strip_prefix };
+    let router = Router::new().fallback(handle_request).with_state(state);
+    let listener = tokio::net::TcpListener::bind(addr)
+        .await
+        .map_err(|e| format!("bind {addr} failed: {e}"))?;
+    let served = axum::serve(listener, router)
+        .with_graceful_shutdown(shutdown_signal())
+        .await
+        .map_err(|e| format!("axum serve failed: {e}"));
+    app.close().await;
+    served
 }
 
 fn run_web_mount(args: &[String]) -> ExitCode {
@@ -63,14 +107,15 @@ fn run_web_mount(args: &[String]) -> ExitCode {
             }
         }
     }
-
-    let app = match build_observe_only_app(None) {
-        Ok(a) => a,
+    let app = match build_client(None, None) {
+        Ok(app) => app,
         Err(error) => {
-            eprintln!("horsies-fault-rust web-mount build_observe_only_app failed: {error}");
+            eprintln!("horsies-fault-rust web-mount build_app failed: {error}");
             return ExitCode::FAILURE;
         }
     };
+    let ui = Arc::new(app.ops().web_ui(true));
+    let bind_addr = format!("{host}:{port}");
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -81,20 +126,7 @@ fn run_web_mount(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-
-    let monitoring = router(&app, MonitoringConfig::default(), AllowAll);
-    let host_router = Router::new().nest("/monitoring", monitoring);
-    let bind_addr = format!("{host}:{port}");
-    let serve_result: Result<(), String> = runtime.block_on(async move {
-        let listener = tokio::net::TcpListener::bind(&bind_addr)
-            .await
-            .map_err(|e| format!("bind {bind_addr} failed: {e}"))?;
-        axum::serve(listener, host_router)
-            .with_graceful_shutdown(shutdown_signal())
-            .await
-            .map_err(|e| format!("axum serve failed: {e}"))
-    });
-    match serve_result {
+    match runtime.block_on(serve_ui(app, ui, &bind_addr, Some("/monitoring"))) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("horsies-fault-rust web-mount failed: {error}");
@@ -103,62 +135,187 @@ fn run_web_mount(args: &[String]) -> ExitCode {
     }
 }
 
-fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    if let Some((first, rest)) = args.split_first() {
-        if first == "web-mount" {
-            return run_web_mount(rest);
-        }
-        if first == "metrics" {
-            let app = match build_observe_only_app(None) {
-                Ok(a) => a,
-                Err(error) => {
-                    eprintln!("horsies-fault-rust metrics build_observe_only_app failed: {error}");
-                    return ExitCode::FAILURE;
-                }
-            };
-            return horsies::cli::run(app);
-        }
-        if first == "ctl" {
-            let direct = std::env::var("FAULT_DIRECT_DB_URL")
-                .ok()
-                .filter(|s| !s.is_empty());
-            let built = match build_app(direct.as_deref()) {
-                Ok(b) => b,
-                Err(error) => {
-                    eprintln!("horsies-fault-rust ctl build_app failed: {error}");
-                    return ExitCode::FAILURE;
-                }
-            };
-            let runtime = match tokio::runtime::Builder::new_multi_thread()
-                .enable_all()
-                .build()
-            {
-                Ok(rt) => rt,
-                Err(error) => {
-                    eprintln!("horsies-fault-rust ctl runtime failed: {error}");
-                    return ExitCode::FAILURE;
-                }
-            };
-            return match runtime.block_on(run_ctl(&built, rest)) {
-                Ok(value) => {
-                    println!("{value}");
-                    ExitCode::SUCCESS
-                }
-                Err(error) => {
-                    eprintln!("horsies-fault-rust ctl failed: {error}");
-                    ExitCode::FAILURE
-                }
-            };
+fn run_metrics(args: &[String]) -> ExitCode {
+    let mut listen = "0.0.0.0:9102".to_owned();
+    let mut idx = 0usize;
+    while idx < args.len() {
+        match args[idx].as_str() {
+            "--metrics-listen" if idx + 1 < args.len() => {
+                listen = args[idx + 1].clone();
+                idx += 2;
+            }
+            other => {
+                eprintln!("horsies-fault-rust metrics unknown arg: {other}");
+                return ExitCode::from(2);
+            }
         }
     }
+    let app = match build_client(None, None) {
+        Ok(app) => app,
+        Err(error) => {
+            eprintln!("horsies-fault-rust metrics build_app failed: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let ui = Arc::new(app.ops().web_ui(false));
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(error) => {
+            eprintln!("horsies-fault-rust metrics runtime failed: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match runtime.block_on(serve_ui(app, ui, &listen, None)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("horsies-fault-rust metrics failed: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
 
-    let built = match build_app(None) {
-        Ok(b) => b,
+fn run_worker(args: &[String]) -> ExitCode {
+    let mut profile = "fault-worker".to_owned();
+    let mut idx = 0usize;
+    while idx < args.len() {
+        match args[idx].as_str() {
+            "--profile" if idx + 1 < args.len() => {
+                profile = args[idx + 1].clone();
+                idx += 2;
+            }
+            "--metrics-listen" if idx + 1 < args.len() => {
+                idx += 2;
+            }
+            other => {
+                eprintln!("horsies-fault-rust worker unknown arg: {other}");
+                return ExitCode::from(2);
+            }
+        }
+    }
+    let app = match build_client(None, Some(&profile)) {
+        Ok(app) => app,
         Err(error) => {
             eprintln!("horsies-fault-rust build_app failed: {error}");
             return ExitCode::FAILURE;
         }
     };
-    horsies::cli::run(built.app)
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(error) => {
+            eprintln!("horsies-fault-rust runtime failed: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    runtime.block_on(async move {
+        let served = app.serve().await;
+        match served {
+            Ok(stopped) => {
+                println!("worker stopped: {}", stopped.cause);
+                app.close().await;
+                ExitCode::SUCCESS
+            }
+            Err(reason) => {
+                eprintln!("worker not served: {reason:?}");
+                app.close().await;
+                ExitCode::from(1)
+            }
+        }
+    })
+}
+
+fn run_ctl_main(args: &[String]) -> ExitCode {
+    let direct = std::env::var("FAULT_DIRECT_DB_URL")
+        .ok()
+        .filter(|s| !s.is_empty());
+    let app = match build_client(direct.as_deref(), None) {
+        Ok(app) => app,
+        Err(error) => {
+            eprintln!("horsies-fault-rust ctl build_app failed: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(error) => {
+            eprintln!("horsies-fault-rust ctl runtime failed: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    runtime.block_on(async move {
+        match run_ctl(&app, args).await {
+            Ok(value) => {
+                println!("{value}");
+                app.close().await;
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("horsies-fault-rust ctl failed: {error}");
+                app.close().await;
+                ExitCode::FAILURE
+            }
+        }
+    })
+}
+
+fn run_child_mode() -> ExitCode {
+    let app = match build_client(None, Some("fault-worker")) {
+        Ok(app) => app,
+        Err(error) => {
+            eprintln!("horsies-fault-rust child build_app failed: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(error) => {
+            eprintln!("horsies-fault-rust child runtime failed: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    runtime.block_on(async move {
+        match app.serve().await {
+            Ok(stopped) => {
+                app.close().await;
+                ExitCode::SUCCESS
+            }
+            Err(reason) => {
+                eprintln!("horsies-fault-rust child not served: {reason:?}");
+                app.close().await;
+                ExitCode::from(1)
+            }
+        }
+    })
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("--horsies-child") {
+        return run_child_mode();
+    }
+    if let Some((first, rest)) = args.split_first() {
+        match first.as_str() {
+            "web-mount" => return run_web_mount(rest),
+            "metrics" => return run_metrics(rest),
+            "worker" => return run_worker(rest),
+            "ctl" => return run_ctl_main(rest),
+            other => {
+                eprintln!("horsies-fault-rust unknown command: {other}");
+                return ExitCode::from(2);
+            }
+        }
+    }
+    eprintln!("usage: horsies-fault-rust <worker|web-mount|metrics|ctl> ...");
+    ExitCode::from(2)
 }

@@ -347,4 +347,52 @@ mod tests {
             RerunKey::Keyed(SendOnce::from_micros("subsec-key", 1_500_000).unwrap())
         );
     }
+    #[test]
+    fn a_lost_task_rerun_text_keeps_the_key_field_of_an_input_field_limit() {
+        let limit = crate::core::history::enqueue::DeclaredRunLimitBinding::input_field(
+            "per_tenant",
+            "tenant",
+            br#""acme""#,
+        );
+        let request = TaskRerunRequest {
+            command_id: Some(Uuid::from_u128(1)),
+            new_task_run_id: Some(Uuid::from_u128(2)),
+            source_task_run_id: Uuid::from_u128(3),
+            source_retention_class_id: Some(1),
+            source_codec_root_override: None,
+            retention_class_id: 1,
+            operator_reason: "retry".to_owned(),
+            input_override: None,
+            queue_override: None,
+            priority: None,
+            max_attempts: None,
+            due: TaskSendDue::Immediate,
+            deadline: None,
+            once: None,
+            declared_run_limit: Some(limit.clone()),
+            trace: None,
+            sent_at: None,
+        };
+        let form = OutcomeUnknownTaskRerun {
+            request,
+            task_name: "billing_task".to_owned(),
+        };
+        let text = form.to_text().expect("encode");
+        let parsed = OutcomeUnknownTaskRerun::parse(&text).expect("decode");
+        assert_eq!(parsed, form);
+        assert_eq!(parsed.request.declared_run_limit, Some(limit));
+        assert_eq!(
+            parsed
+                .request
+                .declared_run_limit
+                .and_then(|limit| match limit.keying {
+                    crate::core::history::enqueue::RunLimitKeying::InputField { key_field } => {
+                        Some(key_field)
+                    }
+                    crate::core::history::enqueue::RunLimitKeying::WholeLimit
+                    | crate::core::history::enqueue::RunLimitKeying::CreatingRun => None,
+                }),
+            Some("tenant".to_owned())
+        );
+    }
 }

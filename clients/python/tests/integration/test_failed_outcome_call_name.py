@@ -78,7 +78,7 @@ async def test_the_end_of_a_body_that_left_a_failed_step_outcome_names_the_call_
     db_url: str, workflow: Any, code: horsies.BuiltInCode
 ) -> None:
     ended = await _end_of(db_url, workflow)
-    assert isinstance(ended, horsies.NotCompleted) and isinstance(ended.reason, horsies.SystemFailure), ended
+    assert isinstance(ended, horsies.NotCompleted), ended
     assert ended.reason.code is code
-    assert 'ctx.run_step' in ended.reason.detail, ended.reason.detail
-    assert 'SEND' not in ended.reason.detail and 'the call NotCompleted' not in ended.reason.detail
+    assert 'ctx.run_step' in (ended.reason.detail or ''), ended.reason.detail
+    assert 'SEND' not in (ended.reason.detail or '') and 'the call NotCompleted' not in (ended.reason.detail or '')

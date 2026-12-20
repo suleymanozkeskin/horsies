@@ -11,7 +11,7 @@ This page builds a program with one task. The program has three files. `tasks.ts
 
 ## Prerequisites
 
-- PostgreSQL 14 or later. An empty database is enough. The first worker installs the schema.
+- PostgreSQL 16 to 18. An empty database is enough. The first worker installs the schema.
 - Node 26 or later, or Bun 1.4 or later. See [Installation](/horsies/typescript/installation/).
 - A database belongs to one client. The core refuses a database that another client installed.
 

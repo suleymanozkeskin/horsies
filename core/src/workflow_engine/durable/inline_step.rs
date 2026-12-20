@@ -44,22 +44,28 @@ use crate::catalog::{AttemptEndedBy, BuiltInCode, ChildProcessExitKind, RunEndKi
 use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
 use crate::core::lifecycle::ExitFacts;
 use crate::core::task::error::ErrorCodeText;
+use crate::core::task::{
+    AttemptLineage, AttemptOrigin, AttemptPlace, ClaimedPlace, RerunEpoch, RootOrigin, TaskAttempt,
+    TaskRunOrigin,
+};
 use crate::core::value_codec::{
     encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
 };
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, Transaction, TypedStatement, WorkDeadline,
 };
+use crate::refusal::{RunId, WorkflowRunId};
 use crate::worker::executor::protocol::WakeUpPhase;
 use crate::worker::executor::wake_up_host::WakeUpPhaseTracker;
 use crate::worker::retry::{admit_retry, stored_retry_of, RetryAdmission};
 use crate::workflow_engine::args_merge::encode_step_error_envelope;
+use crate::workflow_engine::durable::frontier::{held_run_state, HeldRunState};
 use crate::workflow_engine::durable::replay::RecordedStepRow;
 use crate::workflow_engine::durable::step_hooks::read_step_hook_plan_in;
 use crate::workflow_engine::durable::step_retry::{AfterFailure, StepRetry};
 use crate::workflow_engine::durable::{
     declared_error_code_of, lookup_engine_error_code_id_in, lookup_error_code_id_in,
-    DurableBodyError, DurableStepKind, DurableStepMetadata, DurableStepState,
+    DurableBodyError, DurableStepKind, DurableStepMetadata, DurableStepState, HeldRunNotActive,
 };
 use crate::workflow_engine::graph_runtime::mint_step_task_run_id;
 use crate::workflow_engine::hooks::model::DeclaredEndHooks;
@@ -119,12 +125,12 @@ static INSERT_DIRECT_STEP_TASK_RUN_WITH_FEED: TypedStatement = TypedStatement::n
              trace_carrier, key_text \
          ) VALUES ( \
              $1, $2, NULL, NULL, NULL, \
-             NULL, NULL, NULL, NULL, NULL, \
+             NULL, NULL, NULL, NULL, $10, \
              $3, $3, NULL, $4, NULL, \
              $5, $6, NULL, NULL, NULL, \
              NULL, 50::smallint, $7, $8, 4::smallint, \
              NULL, NULL, NULL, 2::smallint, $9, \
-             NULL, NULL \
+             $11, NULL \
          ) \
          ON CONFLICT (id, retention_class_id) DO NOTHING \
          RETURNING id, workflow_run_id, origin, invocation, task_name_id, sent_at, step_seq \
@@ -156,6 +162,8 @@ static INSERT_DIRECT_STEP_TASK_RUN_WITH_FEED: TypedStatement = TypedStatement::n
         ParameterType::Int2,        // $7 max_attempts
         ParameterType::Int2,        // $8 retention_class_id
         ParameterType::Bytea,       // $9 input
+        ParameterType::Uuid,        // $10 trace_id
+        ParameterType::Text,        // $11 trace_carrier
     ],
 );
 
@@ -203,6 +211,12 @@ pub struct InlineStepRequest {
     pub plain_input: Vec<u8>,
     pub input_digest: Uuid,
     pub config: InlineStepConfig,
+    /// The trace of the run's start; the step's task run copies it.
+    pub trace_id: Option<Uuid>,
+    pub trace_carrier: Option<String>,
+    /// The root origin of the run's tree, which the step attempt's lineage
+    /// carries.
+    pub root_origin: RootOrigin,
     /// The step's end hooks, written with the step row at its first attempt.
     pub end_hooks: DeclaredEndHooks,
 }
@@ -447,10 +461,24 @@ where
                 },
                 req.plain_input.clone(),
             );
+            let origin = AttemptOrigin::SentByRun {
+                run: RunId::Workflow(WorkflowRunId::new(req.workflow_run_id)),
+                step: Some(req.step_seq),
+            };
+            let attempt_facts =
+                TaskAttempt::new(task_run_id, task_run_id, attempt_number, max_retries)
+                    .placed(AttemptPlace::Claimed(ClaimedPlace {
+                        worker_id: req.worker_id,
+                        retention_class_id: req.retention_class_id,
+                        origin_code: TaskRunOrigin::WorkflowStep.to_db_code(),
+                    }))
+                    .with_lineage(AttemptLineage::new(
+                        RerunEpoch::NotARerun,
+                        origin,
+                        req.root_origin.clone(),
+                    ));
             let fut = crate::worker::executor::child_host::with_inline_step_scope(
-                task_run_id,
-                attempt_number,
-                max_retries,
+                attempt_facts,
                 inline_signal.clone(),
                 raw_fut,
             );
@@ -771,12 +799,22 @@ async fn begin_inline_attempt_tx(
             get_col(rrow, "durable_inline_begin_lock_run", "wake_up_worker_id")?;
         let wu_gen: Option<i64> =
             get_col(rrow, "durable_inline_begin_lock_run", "wake_up_generation")?;
-        if state != 1
-            || wu_state != 2
-            || wu_worker != Some(req.worker_id)
-            || wu_gen != Some(req.claim_generation)
+        if wu_state != 2 || wu_worker != Some(req.worker_id) || wu_gen != Some(req.claim_generation)
         {
             return Ok(InlineBeginStatus::LostClaim);
+        }
+        match held_run_state(req.workflow_run_id, req.claim_generation, state)? {
+            HeldRunState::Active => {}
+            HeldRunState::Paused => {
+                return Err(DurableBodyError::RunNotActive {
+                    state: HeldRunNotActive::Paused,
+                });
+            }
+            HeldRunState::Ending => {
+                return Err(DurableBodyError::RunNotActive {
+                    state: HeldRunNotActive::Ending,
+                });
+            }
         }
 
         let now_rows = query_in(&mut tx, log, &READ_DB_NOW.bind().finish(), deadline).await?;
@@ -849,6 +887,8 @@ async fn begin_inline_attempt_tx(
                     .value(&max_attempts)
                     .value(&req.retention_class_id)
                     .value(&encoded_input)
+                    .value(&req.trace_id)
+                    .value(&req.trace_carrier)
                     .finish(),
                 deadline,
             )
@@ -859,12 +899,12 @@ async fn begin_inline_attempt_tx(
                 "INSERT INTO horsies.{steps_leaf} ( \
                      workflow_run_id, task_run_id, input_digest, \
                      started_at, inline_attempt_claimed_at, inline_attempt_began_at, \
-                     inline_attempt_claim_generation, step_seq, segment, \
+                     inline_attempt_claim_generation, step_seq, segment, span_id, wake_up_span_id, \
                      kind, state, retention_class_id, static_input, hook_target_ids \
                  ) VALUES ( \
                      $1, $2, $3, \
                      $4, $5, $4, \
-                     $6, $7, $8, \
+                     $6, $7, $8, horsies.horsies_step_span_id($1, $7), horsies.horsies_active_wake_up_span_id($1, $9), \
                      2::smallint, 3::smallint, $9, $10, $11 \
                  )"
             );
@@ -1106,6 +1146,7 @@ async fn finish_inline_success_tx(
         )
         .await?;
 
+        tx.watch_spans(req.workflow_run_id, req.retention_class_id);
         let upd_step_sql = format!(
             "UPDATE horsies.{steps_leaf} \
              SET state = 4::smallint, \
@@ -1425,6 +1466,7 @@ async fn finish_inline_failure_tx(
         )
         .await?;
 
+        tx.watch_spans(req.workflow_run_id, req.retention_class_id);
         let upd_step_sql = format!(
             "UPDATE horsies.{steps_leaf} \
              SET state = 5::smallint, \
@@ -2130,6 +2172,7 @@ async fn mark_lost_step_failed(
     ended: &EndedLostStep,
     deadline: WorkDeadline,
 ) -> Result<(), BrokerError> {
+    tx.watch_spans(run.workflow_run_id, run.retention_class_id);
     let sql = format!(
         "UPDATE horsies.{steps_leaf} \
          SET state = 5::smallint, \

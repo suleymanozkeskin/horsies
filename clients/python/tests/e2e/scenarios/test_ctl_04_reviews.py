@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import time
+from datetime import timedelta
 from typing import Any, Final
 
 import pytest
@@ -17,6 +18,7 @@ from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import open_app, wait_for_workers, wait_until
+from tests.e2e.scenarios.helpers_a import check_attempts_match_ledger, check_fresh_app_reads
 from tests.e2e.scenarios.helpers_f import STEP_BOUND, child_ref, start_workflow, wait_body_started, wait_end
 from tests.e2e.scenarios.programs.common import Mode
 from tests.e2e.scenarios.programs.gated import Done, Label
@@ -140,12 +142,20 @@ async def test_ctl_04_task_cancel_scopes_on_runs_that_a_durable_function_made(sc
         # lineage, effects_once, outcome_everywhere (fresh app), no_stuck_run.
         await inv.check_origin(app, root, horsies.SentByCaller())
         await inv.check_origin(app, notify_ref, horsies.SentByRun(run=root.id, step=1))
-        async with open_app(prog.definitions, url) as fresh:
-            for ref in (notify_ref, archive_ref):
-                read = await fresh.state(ref)
-                assert isinstance(read, horsies.Found) and read.value.state == horsies.RunEnded(
-                    end=horsies.RunEndKind.CANCELLED
-                ), read
+        fresh_reads: list[tuple[Any, object]] = [(root, end)]
+        for ref in (notify_ref, archive_ref):
+            waited = await app.wait(ref, max_wait=timedelta(0))
+            assert isinstance(waited, horsies.NotCompleted) and isinstance(waited.reason, horsies.Cancelled), waited
+            fresh_reads.append((ref, waited))
+        task_runs: dict[tuple[str, str], Any] = {('score', CASE): score_ref}
+        if isolated and prog.hold_killed is not None and prog.hold_left is not None:
+            fresh_reads.append((left_ref, left_end))
+            task_runs[('hold_killed', CASE)] = killed_ref
+            task_runs[('hold_left', CASE)] = left_ref
+        await check_attempts_match_ledger(app, url, task_runs)
+        score_final = await inv.attempts(app, score_ref)
+        assert len(score_final) == 1 and isinstance(score_final[0].end, horsies.AttemptCompleted), score_final
+        await check_fresh_app_reads(prog.definitions, url, fresh_reads)
         effects: dict[str, set[str]] = {
             'score': {CASE}, 'saw_stop': {f'{CASE}:{horsies.StopCause.TASK_RUN_CANCEL.value}'},
         }

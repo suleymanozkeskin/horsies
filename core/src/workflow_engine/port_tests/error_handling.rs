@@ -24,7 +24,7 @@ use crate::workflow_engine::graph_runtime::{
 };
 use crate::workflow_engine::lifecycle::{QuarantineId, WorkflowRunCommandAction};
 use crate::workflow_engine::port_tests::support::{
-    GraphTestHarness, HarnessConfig, TaskExecContext, TaskHandlerOutcome,
+    retrying_task_options, GraphTestHarness, HarnessConfig, TaskExecContext, TaskHandlerOutcome,
 };
 use crate::workflow_engine::steps::GraphWakeUpOutcome;
 
@@ -372,7 +372,10 @@ async fn refuse_and_wait_task_run_limits_handle_full_slots_cleanly() {
 
 #[tokio::test]
 async fn step_retries_park_when_workflow_paused_and_succeed_after_resume() {
-    let mut h = GraphTestHarness::default_harness().await;
+    let mut h = GraphTestHarness::new(
+        HarnessConfig::default().with_task_options("t.a", retrying_task_options(3, &["TEMP_ERR"])),
+    )
+    .await;
     let attempts_seen = Arc::new(AtomicUsize::new(0));
     let seen_clone = Arc::clone(&attempts_seen);
 
@@ -388,10 +391,13 @@ async fn step_retries_park_when_workflow_paused_and_succeed_after_resume() {
     });
 
     h.register_builder("wf.main", 1, |_| {
-        let mut spec = GraphTaskNodeSpec::new("t.a");
-        spec.max_attempts = 3;
         Ok(GraphBlueprint {
-            nodes: vec![GraphNodeSpec::task(1, "flaky", spec, vec![])],
+            nodes: vec![GraphNodeSpec::task(
+                1,
+                "flaky",
+                GraphTaskNodeSpec::new("t.a"),
+                vec![],
+            )],
             end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
         })
     });
@@ -470,7 +476,6 @@ mod text_builder {
             "task_name": "t.a",
             "queue_override": null,
             "priority_override": null,
-            "max_attempts": 1,
             "static_input_json": null,
             "input_bindings": [],
             "publish_as": null,

@@ -219,7 +219,6 @@ async def test_a_workflow_task_killed_at_its_timeout_gets_one_span_that_names_it
     assert span.attributes['horsies.workflow.root_id'] == str(started.run.id._uuid), span.attributes
 
 
-@pytest.mark.xfail(strict=True, reason='the engine inserts the task run of a graph node with no trace (trace_id and trace_carrier are NULL), so its span is the root of a new trace, not part of the trace of the start')
 @pytest.mark.e2e
 @pytest.mark.asyncio
 async def test_a_graph_node_span_is_in_the_trace_of_the_start_of_its_graph(db_url: str) -> None:
@@ -239,6 +238,39 @@ async def test_a_graph_node_span_is_in_the_trace_of_the_start_of_its_graph(db_ur
         server.shutdown()
     for name, found in spans.items():
         assert found[0].trace_id == start_trace, name
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_a_carrier_over_the_bound_is_refused_as_an_invalid_call(db_url: str) -> None:
+    from opentelemetry.propagate import get_global_textmap, set_global_textmap
+
+    class _HugePropagator:
+        def inject(self, carrier: dict[str, str], context: Any = None, setter: Any = None) -> None:
+            carrier['traceparent'] = 'x' * 5_000
+
+        def extract(self, carrier: dict[str, str], context: Any = None, getter: Any = None) -> Any:
+            return context
+
+        def fields(self) -> tuple[str, ...]:
+            return ('traceparent',)
+
+    server, _collector = _start_collector()
+    original = get_global_textmap()
+    set_global_textmap(_HugePropagator())
+    try:
+        endpoint = f'http://127.0.0.1:{server.server_address[1]}/v1/traces'
+        async with _running_worker(_locator('live_spans_app'), db_url, extra_env={'HORSIES_OTLP_ENDPOINT': endpoint}):
+            async with _producer(apps.LIVE_DEFS, db_url) as app:
+                await _wait_for_live_worker(app)
+                with _tracer().start_as_current_span('test-send'):
+                    sent = await app.send(apps.async_value, 7)
+    finally:
+        server.shutdown()
+        set_global_textmap(original)
+    assert isinstance(sent, horsies.NotSent), sent
+    assert isinstance(sent.reason, horsies.InvalidCall), sent.reason
+    assert sent.reason.code is horsies.InvalidCallCode.TEXT_SIZE_OUT_OF_RANGE, sent.reason
 
 
 @pytest.mark.e2e

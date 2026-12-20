@@ -431,11 +431,14 @@ class Deadline:
     """Latest time at which an attempt of a task run may begin (`timedelta` from due time, or aware `datetime`)."""
 
     __slots__ = ('_scope', '_start_by')
-    _scope: str
+    _scope: Literal['FIRST_ATTEMPT', 'EVERY_ATTEMPT']
     _start_by: timedelta | datetime
 
-    def __init__(self, scope: str, start_by: timedelta | datetime) -> None:
-        self._scope = scope
+    def __init__(self, scope: Literal['FIRST_ATTEMPT', 'EVERY_ATTEMPT'], start_by: timedelta | datetime) -> None:
+        raw_scope: str = scope
+        if raw_scope not in ('FIRST_ATTEMPT', 'EVERY_ATTEMPT'):
+            raise HorsiesDefect('Deadline', f'the deadline has the scope {raw_scope!r}, which this client does not know')
+        self._scope = raw_scope
         self._start_by = start_by
 
     @staticmethod

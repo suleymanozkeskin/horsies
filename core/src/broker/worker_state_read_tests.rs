@@ -14,8 +14,7 @@
 
 use crate::broker::core_rows::StatementLog;
 use crate::broker::ops::worker_facts::{
-    read_worker_facts, WorkerFacts, WorkerFactsRead, WorkerStateOfRow,
-    STOPPED_WORKER_LISTED_SECONDS,
+    read_worker_facts, WorkerFacts, WorkerFactsRead, WorkerStateOfRow, ENDED_WORKER_LISTED_SECONDS,
 };
 use crate::core::task::ExecutionMode;
 use crate::test_support::task_send_fixture::TaskSendFixture;
@@ -329,7 +328,7 @@ async fn a_stopped_worker_reads_stopped_until_the_listing_window_passes() {
              SET alive_at = horsies.horsies_now() - interval '1 hour', \
                  stopped_at = horsies.horsies_now() - make_interval(secs => $2::double precision) \
              WHERE worker_id = $1",
-            &[&stopped, &(STOPPED_WORKER_LISTED_SECONDS + 5.0)],
+            &[&stopped, &(ENDED_WORKER_LISTED_SECONDS + 5.0)],
         )
         .await
         .expect("age the stop");
@@ -340,9 +339,10 @@ async fn a_stopped_worker_reads_stopped_until_the_listing_window_passes() {
     );
 }
 
-/// A worker that the reaper finished is not listed.
+/// A worker that the reaper finished stays listed as declared dead until the
+/// listing window passes; past it, the row is not listed.
 #[tokio::test]
-async fn a_reaped_worker_is_not_listed() {
+async fn a_reaped_worker_reads_declared_dead_until_the_listing_window_passes() {
     let fixture = TaskSendFixture::new().await;
     let client = crate::test_support::connect(fixture.pool.url()).await;
     let queue = fixture.ids.queues["default"];
@@ -358,6 +358,24 @@ async fn a_reaped_worker_is_not_listed() {
     insert_snapshot(&client, &Snapshot::of(fixture.ids.worker_id), &[queue]).await;
 
     let read = facts_of(&fixture).await;
-    let ids: Vec<i32> = read.reported().map(|worker| worker.worker_id).collect();
-    assert_eq!(ids, [fixture.ids.worker_id]);
+    assert!(matches!(
+        fact_of(&read, reaped).state,
+        WorkerStateOfRow::DeclaredDead { .. }
+    ));
+    client
+        .execute(
+            "UPDATE horsies.horsies_workers \
+             SET alive_at = horsies.horsies_now() - interval '1 hour', \
+                 dead_at = horsies.horsies_now() - make_interval(secs => $2::double precision), \
+                 reaped_at = horsies.horsies_now() - make_interval(secs => $2::double precision) \
+             WHERE worker_id = $1",
+            &[&reaped, &(ENDED_WORKER_LISTED_SECONDS + 5.0)],
+        )
+        .await
+        .expect("age the death");
+    let aged = facts_of(&fixture).await;
+    assert!(
+        aged.reported().all(|worker| worker.worker_id != reaped),
+        "a declared death past the window is not listed"
+    );
 }

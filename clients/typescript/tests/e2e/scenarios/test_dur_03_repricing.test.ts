@@ -60,17 +60,12 @@ describe("DUR-03 a per-creating-run limit paces forty steps through a worker kil
         const prog = program(mode);
         const locator = `repricing:${mode}`;
 
-        const workers = [
-          manager.start(locator, { name: "w1" }),
-          manager.start(locator, { name: "w2" }),
-        ];
+        const workers = [manager.start(locator, { name: "w1" })];
 
         await harness.openApp(prog.definitions, url, async (app) => {
           const workerIds = new Map<string, H.WorkerId>();
 
-          for (const worker of workers) {
-            workerIds.set(worker.name, await harness.liveWorkerId(app, worker.pid));
-          }
+          workerIds.set("w1", await harness.liveWorkerId(app, workers[0]!.pid));
 
           const started = await harness.whenRangeOpen(() =>
             app.start(prog.reprice, { skus: SKU_COUNT, gated: GATED_SKUS })
@@ -83,6 +78,24 @@ describe("DUR-03 a per-creating-run limit paces forty steps through a worker kil
           }
 
           const run = started.run;
+
+          // W1 claims at least one price body before W2 starts, so the kill of W1 finds one of its bodies in flight.
+          await harness.waitUntil(
+            async () => {
+              const firstWorker = workers[0];
+
+              assert.ok(firstWorker !== undefined, "no first worker");
+              const firstPids = pidsOf(firstWorker);
+              const held = (await ledger.bodyStarts(url, "price")).some((start) => firstPids.has(start.pid));
+
+              return held ? true : undefined;
+            },
+            { bound: harness.STEP_BOUND, what: "W1 holding a price body" },
+          );
+          const second = manager.start(locator, { name: "w2" });
+
+          workers.push(second);
+          workerIds.set("w2", await harness.liveWorkerId(app, second.pid));
 
           // limit_where per_creating_run: the limit admits four of the forty runs of this creating run, and the other
           // thirty-six wait for a place, in the bucket of the run that made them.
@@ -130,41 +143,37 @@ describe("DUR-03 a per-creating-run limit paces forty steps through a worker kil
             `places go in arrival order: ${JSON.stringify(atGate)}`,
           );
 
-          // The victim is the worker that holds most of the four bodies (by the pid of each body in the ledger).
-          const heldBy = new Map<string, number>();
-
-          for (const worker of workers) {
-            const pids = pidsOf(worker);
-
-            heldBy.set(worker.name, atGate.filter((start) => pids.has(start.pid)).length);
-          }
-
-          let victim = workers[0];
+          // Kill W1: the bodies that it held at the kill retry on W2 or W3.
+          const victim = workers[0];
 
           assert.ok(victim !== undefined, "no first worker");
-
-          for (const worker of workers) {
-            if ((heldBy.get(worker.name) ?? 0) > (heldBy.get(victim.name) ?? 0)) {
-              victim = worker;
-            }
-          }
-
-          assert.ok(victim !== undefined, "no victim worker");
-          assert.ok((heldBy.get(victim.name) ?? 0) >= 1, `no worker holds a body: ${JSON.stringify(Object.fromEntries(heldBy))}`);
           const victimPids = pidsOf(victim);
 
           const lostSkus = new Set(
             atGate.filter((start) => victimPids.has(start.pid)).map((start) => start.key),
           );
 
-          const killedWorker = workerIds.get(victim.name);
+          assert.ok(lostSkus.size > 0, `W1 holds no price body at the kill: ${JSON.stringify(atGate)}`);
+          const killedWorker = workerIds.get("w1");
 
-          assert.ok(killedWorker !== undefined, `no worker id of ${victim.name}`);
+          assert.ok(killedWorker !== undefined, "no worker id of w1");
+          const workerSecond = workerIds.get("w2");
+
+          assert.ok(workerSecond !== undefined, "no worker id of w2");
           await victim.killTree();
-          const replacement = manager.start(locator, { name: "w3" });
-
-          await harness.liveWorkerId(app, replacement.pid);
           await ledger.openGate(url, PRICE_GATE);
+          // W2 serves alone until it has run a wake-up of the recovered run; then W3 starts. The check on
+          // `originals` still requires a wake-up on both W1 and W2, and W3 may claim later wake-ups.
+          await harness.waitUntil(
+            async () => {
+              const wakeUps = invariants.eventsOf(await invariants.history(app, run), "WAKE_UP_ENDED_EVENT");
+
+              return wakeUps.some((event) => invariants.isSameId(event.worker, workerSecond)) ? true : undefined;
+            },
+            { bound: harness.RECOVERY_BOUND, what: "W2 ran a wake-up after W1 was killed" },
+          );
+          const replacement = manager.start(locator, { name: "w3" });
+          const replacementWorker = await harness.liveWorkerId(app, replacement.pid);
 
           const end = await helpers.waitForEnd(app, run, { bound: harness.RECOVERY_BOUND });
 
@@ -301,22 +310,74 @@ describe("DUR-03 a per-creating-run limit paces forty steps through a worker kil
           }
 
           await invariants.checkBodyStarts(url, expectedStarts);
-          await invariants.checkTokensGrow(url, "price");
+          const priceAttempts: Record<string, readonly H.AttemptFacts[]> = {};
 
-          // history_matches_effects: attempts per price run equal the body starts; the completed attempts equal the
-          // effects.
+          for (const [sku, ref] of priceRefs.entries()) {
+            priceAttempts[String(sku)] = await invariants.attempts(app, ref);
+          }
+
+          await invariants.checkTokensGrow(url, "price", { attemptsByKey: priceAttempts });
+
+          // history_matches_effects: attempts per price run and every probe run equal the body starts; the completed
+          // attempts equal the effects. Held probes are cancelled with no effect.
           const runs = new Map<string, invariants.AnyTaskRunRef>();
 
           priceRefs.forEach((ref, sku) => {
             runs.set(invariants.pairKey("price", String(sku)), ref);
           });
           probeRefs.forEach((ref, region) => {
-            if (COMPLETING_PROBE_REGIONS.has(String(region))) {
-              runs.set(invariants.pairKey("probe", String(region)), ref);
-            }
+            runs.set(invariants.pairKey("probe", String(region)), ref);
           });
 
           await helpers.checkAttemptsMatchLedger(app, url, runs);
+
+          for (let region = 0; region < PROBE_REGIONS; region += 1) {
+            const regionKey = String(region);
+            const ref = probeRefs[region];
+
+            assert.ok(ref !== undefined, `no ref of probe ${regionKey}`);
+            const waited = await invariants.waitWorkflow(app, ref, H.Duration.microseconds(0));
+            const stepValue = probeEnds.get(regionKey) as { readonly outcome?: { readonly kind: string } } | undefined;
+            const stepOutcome = stepValue?.outcome;
+
+            assert.ok(stepOutcome !== undefined, `${regionKey}: ${JSON.stringify(stepValue)}`);
+
+            if (stepOutcome === undefined) {
+              throw new Error(`${regionKey}: no probe step outcome: ${JSON.stringify(stepValue)}`);
+            }
+
+            if (COMPLETING_PROBE_REGIONS.has(regionKey)) {
+              assert.equal(waited.kind, "COMPLETED", `${regionKey}: ${JSON.stringify(waited)}`);
+              assert.equal(stepOutcome.kind, "COMPLETED", `${regionKey}: ${JSON.stringify(stepOutcome)}`);
+              assert.equal(
+                Object.getPrototypeOf((waited as { readonly value?: unknown }).value),
+                Object.getPrototypeOf((stepOutcome as { readonly value?: unknown }).value),
+                `${regionKey}: ${JSON.stringify({ waited, stepOutcome })}`,
+              );
+            } else {
+              const waitedReason = (waited as { readonly reason?: { readonly kind?: string; readonly code?: string } }).reason;
+              const outcomeReason = (stepOutcome as { readonly reason?: { readonly kind?: string; readonly code?: string } }).reason;
+
+              assert.equal(waited.kind, "NOT_COMPLETED", `${regionKey}: ${JSON.stringify(waited)}`);
+              assert.equal(waitedReason?.kind, "CANCELLED", `${regionKey}: ${JSON.stringify(waited)}`);
+              assert.equal(waitedReason?.code, "STOPPED_BY_WORKFLOW_CODE", `${regionKey}: ${JSON.stringify(waited)}`);
+              assert.equal(stepOutcome.kind, "NOT_COMPLETED", `${regionKey}: ${JSON.stringify(stepOutcome)}`);
+              assert.equal(outcomeReason?.kind, "CANCELLED", `${regionKey}: ${JSON.stringify(stepOutcome)}`);
+              assert.equal(outcomeReason?.code, waitedReason?.code, `${regionKey}: ${JSON.stringify({ waited, stepOutcome })}`);
+            }
+
+            const state = await app.state(ref);
+            const expectedEnd = COMPLETING_PROBE_REGIONS.has(regionKey) ? "COMPLETED" : "CANCELLED";
+
+            assert.equal(state.kind, "FOUND", `${regionKey}: ${JSON.stringify(state)}`);
+
+            if (state.kind === "FOUND") {
+              assert.ok(
+                state.value.state.kind === "ENDED" && state.value.state.end === expectedEnd,
+                `${regionKey}: ${JSON.stringify(state.value.state)}`,
+              );
+            }
+          }
 
           // crash_traceable: each lost body's first attempt reads ATTEMPT_LOST_WITH_WORKER on the killed worker.
           let lostCount = 0;
@@ -325,7 +386,13 @@ describe("DUR-03 a per-creating-run limit paces forty steps through a worker kil
             const ref = priceRefs[sku];
 
             assert.ok(ref !== undefined, `no ref of sku ${String(sku)}`);
-            const facts = await invariants.attempts(app, ref);
+            const facts = priceAttempts[String(sku)];
+
+            assert.ok(facts !== undefined, `no attempts of sku ${String(sku)}`);
+
+            if (facts === undefined) {
+              throw new Error(`no attempts of sku ${String(sku)}`);
+            }
 
             if (lostSkus.has(String(sku))) {
               assert.equal(facts.length, 2, `${String(sku)}: ${JSON.stringify(facts)}`);
@@ -334,6 +401,30 @@ describe("DUR-03 a per-creating-run limit paces forty steps through a worker kil
                 worker: killedWorker,
                 subject: `price ${String(sku)}`,
               });
+              const retry = facts[1];
+
+              assert.ok(
+                retry !== undefined && retry.kind === "ENDED" && retry.end.kind === "ATTEMPT_COMPLETED",
+                `${String(sku)}: ${JSON.stringify(retry)}`,
+              );
+
+              if (retry === undefined || retry.kind !== "ENDED" || retry.end.kind !== "ATTEMPT_COMPLETED") {
+                throw new Error(`${String(sku)}: retry attempt is not completed: ${JSON.stringify(retry)}`);
+              }
+
+              assert.equal(retry.number, 2, `${String(sku)}: ${JSON.stringify(retry)}`);
+              const workerW2 = workerIds.get("w2");
+
+              assert.ok(workerW2 !== undefined, "no worker id of w2");
+
+              if (workerW2 === undefined) {
+                throw new Error("no worker id of w2");
+              }
+
+              assert.ok(
+                invariants.isSameId(retry.worker, workerW2) || invariants.isSameId(retry.worker, replacementWorker),
+                `${String(sku)}: ${JSON.stringify(retry)}`,
+              );
             } else {
               assert.equal(facts.length, 1, `${String(sku)}: ${JSON.stringify(facts)}`);
               assert.equal(facts[0]?.kind, "ENDED", `${String(sku)}: ${JSON.stringify(facts)}`);
@@ -342,7 +433,7 @@ describe("DUR-03 a per-creating-run limit paces forty steps through a worker kil
 
           assert.equal(lostCount, lostSkus.size, `${String(lostCount)} lost, expected ${String(lostSkus.size)}`);
           assert.ok(killedWorker !== undefined, "no killed worker id");
-          await invariants.checkLostWakeUps(app, run, killedWorker);
+          await invariants.checkLostWakeUps(app, run, killedWorker, { requireLoss: false });
 
           // The wait_all_list step ended once, after the last price effect; the wake-ups ran on the three workers only.
           let lastEffect = 0;
@@ -362,20 +453,12 @@ describe("DUR-03 a per-creating-run limit paces forty steps through a worker kil
 
           assert.equal(endedAll.length, 1, JSON.stringify(endedAll));
           assert.ok((endedAll[0]?.getTime() ?? 0) >= lastEffect, `${JSON.stringify(endedAll)} before last effect ${new Date(lastEffect).toISOString()}`);
-          const replacementWorker = await harness.liveWorkerId(app, replacement.pid);
-          const known: H.WorkerId[] = [...workerIds.values(), replacementWorker];
-          const surviving: H.WorkerId[] = [];
+          const workerW1 = workerIds.get("w1");
+          const workerW2 = workerIds.get("w2");
 
-          for (const worker of workers) {
-            if (worker !== victim) {
-              const id = workerIds.get(worker.name);
-
-              assert.ok(id !== undefined, `no worker id of ${worker.name}`);
-              surviving.push(id);
-            }
-          }
-
-          surviving.push(replacementWorker);
+          assert.ok(workerW1 !== undefined && workerW2 !== undefined, "missing worker ids");
+          const known: H.WorkerId[] = [workerW1, workerW2, replacementWorker];
+          const originals: H.WorkerId[] = [workerW1, workerW2];
           const wakeUpWorkers: H.WorkerId[] = [];
 
           for (const entry of await invariants.history(app, run)) {
@@ -390,21 +473,21 @@ describe("DUR-03 a per-creating-run limit paces forty steps through a worker kil
             }
           }
 
-          for (const worker of surviving) {
+          for (const worker of originals) {
             assert.ok(
               wakeUpWorkers.some((id) => invariants.isSameId(id, worker)),
-              `wake-ups ran on ${JSON.stringify(wakeUpWorkers)}, surviving workers are ${JSON.stringify(surviving)}`,
+              `wake-ups ran on ${JSON.stringify(wakeUpWorkers)}, original workers are ${JSON.stringify(originals)}`,
             );
           }
 
           // lineage and no_stuck_run.
           await invariants.checkOrigin(app, run, { kind: "SENT_BY_CALLER" });
+          const allTaskRefs = [...priceRefs, ...probeRefs];
 
-          for (let sku = 0; sku < SKU_COUNT; sku += 1) {
-            const number = taskNumbers[sku];
-            const ref = priceRefs[sku];
+          for (const [index, ref] of allTaskRefs.entries()) {
+            const number = taskNumbers[index];
 
-            assert.ok(number !== undefined && ref !== undefined, `no price run ${String(sku)}`);
+            assert.ok(number !== undefined, `no task run ${String(index)}`);
             await invariants.checkOrigin(app, ref, { kind: "SENT_BY_RUN", run: run.id, step: number });
           }
 

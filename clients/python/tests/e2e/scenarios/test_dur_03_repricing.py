@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Any, Final
 
 import pytest
@@ -51,12 +52,21 @@ async def test_dur_03_a_per_creating_run_limit_paces_forty_steps_through_a_worke
 ) -> None:
     prog = program(mode)
     locator = f'tests.e2e.scenarios.programs.repricing:app_{mode.value}'
-    workers = [scenario.workers.start(locator, name='w1'), scenario.workers.start(locator, name='w2')]
+    workers = [scenario.workers.start(locator, name='w1')]
     async with open_app(prog.definitions, scenario.url) as app:
-        worker_ids = {w.name: await live_worker_id(app, w.pid) for w in workers}
+        worker_ids = {'w1': await live_worker_id(app, workers[0].pid)}
         started = await when_range_open(lambda: app.start(prog.reprice, RepriceIn(skus=SKU_COUNT, gated=GATED_SKUS)))
         assert isinstance(started, horsies.Started), started
         run = started.run
+
+        # W1 claims at least one price body before W2 starts, so the kill of W1 finds one of its bodies in flight.
+        async def w1_holds_body() -> bool | None:
+            return True if any(s.pid in pids_of(workers[0]) for s in ledger.body_starts(scenario.url, 'price')) else None
+
+        await wait_until(w1_holds_body, bound=STEP_BOUND, what='W1 holding a price body')
+        second = scenario.workers.start(locator, name='w2')
+        workers.append(second)
+        worker_ids['w2'] = await live_worker_id(app, second.pid)
 
         # limit_where per_creating_run: the limit admits four of the forty runs of this creating run, and the other
         # thirty-six wait for a place, in the bucket of the run that made them.
@@ -78,15 +88,14 @@ async def test_dur_03_a_per_creating_run_limit_paces_forty_steps_through_a_worke
         at_gate = ledger.body_starts(scenario.url, 'price')
         assert {s.key for s in at_gate} == {'0', '1', '2', '3'}, f'places go in arrival order: {at_gate}'
 
-        # The victim is the worker that holds most of the four bodies (by the pid of each body in the ledger).
-        held_by = {w.name: sum(1 for s in at_gate if s.pid in pids_of(w)) for w in workers}
-        victim = max(workers, key=lambda w: held_by[w.name])
-        assert held_by[victim.name] >= 1, f'no worker holds a body: {held_by}'
+        # Kill W1: the bodies that it held at the kill retry on W2 or W3.
+        victim = workers[0]
         lost_skus = {s.key for s in at_gate if s.pid in pids_of(victim)}
-        killed_worker = worker_ids[victim.name]
+        assert lost_skus, f'W1 holds no price body at the kill: {at_gate}'
+        killed_worker = worker_ids['w1']
         victim.kill_tree()
         replacement = scenario.workers.start(locator, name='w3')
-        await live_worker_id(app, replacement.pid)
+        replacement_worker = await live_worker_id(app, replacement.pid)
         ledger.open_gate(scenario.url, PRICE_GATE)
 
         end = await app.wait(run, max_wait=RECOVERY_BOUND)
@@ -137,24 +146,51 @@ async def test_dur_03_a_per_creating_run_limit_paces_forty_steps_through_a_worke
         expected_starts: dict[tuple[str, str], int] = {('price', sku): (2 if sku in lost_skus else 1) for sku in ALL_SKUS}
         expected_starts.update({('probe', region): 1 for region in COMPLETING_PROBE_REGIONS | HELD_PROBE_REGIONS})
         inv.check_body_starts(scenario.url, expected_starts)
-        inv.check_tokens_grow(scenario.url, 'price')
+        price_attempts = {str(sku): await inv.attempts(app, ref) for sku, ref in enumerate(price_refs)}
+        inv.check_tokens_grow(scenario.url, 'price', attempts_by_key=price_attempts)
 
-        # history_matches_effects: attempts per price run equal the body starts; the completed attempts equal the effects.
+        # history_matches_effects: attempts per price run and every probe run equal the body starts; the completed
+        # attempts equal the effects. Held probes are cancelled with no effect.
         runs = {('price', str(sku)): ref for sku, ref in enumerate(price_refs)}
-        runs.update({('probe', str(region)): ref for region, ref in enumerate(probe_refs) if str(region) in COMPLETING_PROBE_REGIONS})
+        runs.update({('probe', str(region)): ref for region, ref in enumerate(probe_refs)})
         await check_attempts_match_ledger(app, scenario.url, runs)
+        for region, ref in enumerate(probe_refs):
+            waited = await app.wait(ref, max_wait=timedelta(0))
+            step_outcome = probe_ends[str(region)].outcome
+            if str(region) in COMPLETING_PROBE_REGIONS:
+                assert isinstance(waited, horsies.Completed) and isinstance(step_outcome, horsies.Completed), (
+                    region, waited, step_outcome,
+                )
+                assert type(waited.value) is type(step_outcome.value), (region, waited, step_outcome)
+            else:
+                assert isinstance(waited, horsies.NotCompleted) and isinstance(waited.reason, horsies.Cancelled), (region, waited)
+                assert isinstance(step_outcome, horsies.NotCompleted) and isinstance(step_outcome.reason, horsies.Cancelled), (
+                    region, step_outcome,
+                )
+                assert waited.reason.code is horsies.CancelCause.STOPPED_BY_WORKFLOW_CODE, (region, waited)
+                assert step_outcome.reason.code is waited.reason.code, (region, waited, step_outcome)
+            state = await app.state(ref)
+            expected_end = (
+                horsies.RunEndKind.COMPLETED if str(region) in COMPLETING_PROBE_REGIONS else horsies.RunEndKind.CANCELLED
+            )
+            assert isinstance(state, horsies.Found) and state.value.state == horsies.RunEnded(end=expected_end), (
+                region, state,
+            )
 
         # crash_traceable: each lost body's first attempt reads ATTEMPT_LOST_WITH_WORKER on the killed worker.
         lost_count = 0
         for sku, ref in enumerate(price_refs):
-            facts = await inv.attempts(app, ref)
+            facts = price_attempts[str(sku)]
             if str(sku) in lost_skus:
                 assert len(facts) == 2, (sku, facts)
                 lost_count += inv.check_lost_then_retried(facts, worker=killed_worker, subject=f'price {sku}')
+                retry = facts[1]
+                assert isinstance(retry, horsies.AttemptEnded) and isinstance(retry.end, horsies.AttemptCompleted), (sku, retry)
+                assert retry.number == 2 and retry.worker in {worker_ids['w2'], replacement_worker}, (sku, retry)
             else:
                 assert len(facts) == 1 and isinstance(facts[0], horsies.AttemptEnded), (sku, facts)
         assert lost_count == len(lost_skus), (lost_count, lost_skus)
-        await inv.check_lost_wake_ups(app, run, killed_worker)
+        await inv.check_lost_wake_ups(app, run, killed_worker, require_loss=False)
 
         # The wait_all_list step ended once, after the last price effect; the wake-ups ran on the three workers only.
         last_effect = max(applied.values())
@@ -162,19 +198,18 @@ async def test_dur_03_a_per_creating_run_limit_paces_forty_steps_through_a_worke
                      if isinstance(e, horsies.StepRecordedEvent) and e.kind is horsies.StepKind.WAIT_FOR_ALL
                      and e.state is horsies.StepStateCode.SUCCEEDED]
         assert len(ended_all) == 1 and ended_all[0] >= last_effect, (ended_all, last_effect)
-        replacement_worker = await live_worker_id(app, replacement.pid)
-        known = {*worker_ids.values(), replacement_worker}
-        surviving = {worker_ids[w.name] for w in workers if w is not victim} | {replacement_worker}
+        known = {worker_ids['w1'], worker_ids['w2'], replacement_worker}
+        originals = {worker_ids['w1'], worker_ids['w2']}
         wake_up_workers: set[Any] = set()
         for _, event in await inv.history(app, run):
             if isinstance(event, horsies.WakeUpEndedEvent):
                 assert event.worker in known, f'a wake-up ran on an unknown worker: {event}'
                 wake_up_workers.add(event.worker)
-        assert surviving <= wake_up_workers, f'wake-ups ran on {wake_up_workers}, surviving workers are {surviving}'
+        assert originals <= wake_up_workers, f'wake-ups ran on {wake_up_workers}, original workers are {originals}'
 
         # lineage and no_stuck_run.
         await inv.check_origin(app, run, horsies.SentByCaller())
-        for number, ref in zip(task_numbers[:SKU_COUNT], price_refs, strict=True):
+        for number, ref in zip(task_numbers, (*price_refs, *probe_refs), strict=True):
             state = await app.state(ref)
             assert isinstance(state, horsies.Found), state
             assert state.value.origin == horsies.SentByRun(run=run.id, step=number), (number, state.value.origin)

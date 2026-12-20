@@ -126,7 +126,8 @@ async def test_obs_02_check_live_names_what_a_deploy_would_break_and_the_command
         # message names the cause. A port with no server is a transient fault of the connect (exit 3).
         scheme = await run_check('postgresql+psycopg://postgres@127.0.0.1:55433/postgres', PERMIT_BUILD)
         assert scheme.returncode == EXIT_IMPORT_ERROR and 'invalid database_url scheme "postgresql+psycopg"' in scheme.stderr, scheme
-        setting = await run_check(f'{url}?keepalives=1', PERMIT_BUILD)
+        # The parameter joins the query of the test URL (which may already hold one, as `?sslmode=disable`).
+        setting = await run_check(f"{url}{'&' if '?' in url else '?'}keepalives=1", PERMIT_BUILD)
         assert setting.returncode == EXIT_IMPORT_ERROR and 'the parameter keepalives is refused' in setting.stderr, setting
         unreachable = await run_check(UNREACHABLE_URL, PERMIT_BUILD)
         assert unreachable.returncode == EXIT_TRANSIENT and 'DATABASE_UNREACHABLE' in unreachable.stderr, unreachable

@@ -145,7 +145,7 @@ async def test_ver_04_a_built_graph_keeps_its_nodes_across_a_deploy_and_an_unbui
         for run in (m1, m2, m3):
             events = await inv.history(app, run)
             assert inv.events_of(events, horsies.WorkflowRunQuarantinedEvent) == [], run
-            await inv.check_signals_once(app, run, [horsies.SignalDelivery.DELIVERED])
+            await inv.check_signals_once(app, run, [(horsies.SignalDelivery.DELIVERED, inv.SignalResolution.CONSUMED)])
             await inv.check_origin(app, run, horsies.SentByCaller())
         m2_workers = {e.worker for e in inv.events_of(await inv.history(app, m2), horsies.WakeUpEndedEvent)}
         assert m2_workers == {build1_again_id}, m2_workers

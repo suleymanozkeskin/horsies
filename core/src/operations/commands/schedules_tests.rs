@@ -122,6 +122,21 @@ async fn a_schedule_is_created_once_its_repeat_answers_and_its_name_is_taken_aft
 }
 
 #[tokio::test]
+async fn a_reused_command_id_is_refused_with_command_id_reused() {
+    let fx = TaskSendFixture::new().await;
+    let on = app_on(fx.pool.url()).await;
+    let first = create(&fx, "data.first");
+    let reused_id = first.command_id;
+    run_first(&on, first)
+        .await
+        .expect("the first schedule is created");
+    let mut second = create(&fx, "data.second");
+    second.command_id = reused_id;
+    let refused = refusal_of(run_first(&on, second).await);
+    assert_eq!(refused.kind, RefusalKind::CommandIdReused);
+}
+
+#[tokio::test]
 async fn the_state_of_a_schedule_follows_its_pause_and_its_resume() {
     let fx = TaskSendFixture::new().await;
     let on = app_on(fx.pool.url()).await;

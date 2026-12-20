@@ -1168,9 +1168,8 @@ impl<T> CallerCommit<T> {
     }
 
     /// The answer of a call on a transaction that the core commits itself
-    /// (the transaction of a database step). No caller's commit is watched:
-    /// the owed notices go out with the drain that the durable body pokes at
-    /// its end.
+    /// (the transaction of a database step). No caller's commit is watched;
+    /// the commit of the database step pokes the notice pump at once.
     pub(crate) fn committed_by_the_core(self) -> T {
         self.answer
     }
@@ -1462,3 +1461,24 @@ mod tests {
 
 #[cfg(test)]
 mod contract_tests;
+
+/// Builds `statement` with a `NULL` of each declared parameter type,
+/// `columns` and `shape`, for the tests that check the declared columns of
+/// every caller statement against its prepared row. Test only.
+#[cfg(test)]
+pub(crate) fn with_ignored_parameters(
+    statement: &TypedStatement,
+    columns: &'static [CallerColumn],
+    shape: RowShape,
+) -> Result<CallerStatement, CallerStatementRefused> {
+    let parameters = statement
+        .parameter_types()
+        .iter()
+        .map(|parameter| {
+            let value_type = CallerType::of_parameter(*parameter)
+                .expect("a caller statement uses only caller parameter types");
+            StatementValue::Null(value_type)
+        })
+        .collect();
+    CallerStatement::with_shape(statement, parameters, columns, shape)
+}

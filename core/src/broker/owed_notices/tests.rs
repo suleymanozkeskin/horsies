@@ -307,6 +307,35 @@ async fn an_idle_handle_pokes_and_watches_nothing() {
     ));
 }
 
+/// The close of a handle stops the watch of a caller's transaction: the
+/// wait is bounded, the pump is not busy after the close, and no watch
+/// read follows it (a read against the closed pool would log a warning).
+#[tokio::test]
+async fn the_close_of_a_handle_stops_the_watch_of_a_caller_transaction() {
+    let pool = migrated_pool().await;
+    let caller = connect(pool.url()).await;
+    let transaction = owe_in_open_transaction(&caller).await;
+    let handle = core_handle(pool.url());
+    let open = handle.pools().expect("the pools open");
+    assert_eq!(handle.watch_commit(transaction), WatchStart::Watching);
+    let closed = tokio::time::timeout(WATCHED_NOTICE_BOUND, handle.close())
+        .await
+        .expect("the close waits for the watcher");
+    assert!(matches!(closed, crate::broker::pools::CloseOutcome::Closed));
+    assert!(
+        !open.notices().is_busy(),
+        "the watcher runs after the close"
+    );
+    let reads = open.notices().counts().watch_reads;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(
+        open.notices().counts().watch_reads,
+        reads,
+        "the watcher read after the close"
+    );
+    caller.batch_execute("ROLLBACK").await.expect("roll back");
+}
+
 // ---------------------------------------------------------------------------
 // The watch of a caller's transaction
 // ---------------------------------------------------------------------------
@@ -483,4 +512,32 @@ async fn a_watch_that_sees_no_commit_ends_within_its_span() {
     assert!(started.elapsed() < COMMIT_WATCH_SPAN);
     assert_eq!(pump.counts().watches_ended_without_commit, 1);
     assert!(!lock(&pump.watch).task_running);
+}
+
+/// A closed pool ends the watches of its pump at once: the watch task leaves
+/// no entry behind and no warning retry waits for the span to pass.
+#[tokio::test]
+async fn a_closed_pool_ends_the_watches_of_its_pump_at_once() {
+    let pool = migrated_pool().await;
+    let owner = owner(&pool);
+    owner.pool.close();
+    let transaction = CallerTransactionId::for_test(42);
+    assert_eq!(NoticePump::watch(&owner, transaction), WatchStart::Watching);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        {
+            let list = lock(&owner.pump.watch);
+            if list.entries.is_empty() && !list.task_running {
+                break;
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the watch of a closed pool did not end"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let counts = owner.pump.counts();
+    assert_eq!(counts.watches_ended_without_commit, 1, "{counts:?}");
+    assert_eq!(counts.watches_committed, 0, "{counts:?}");
 }

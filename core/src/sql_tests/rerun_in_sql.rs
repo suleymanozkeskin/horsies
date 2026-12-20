@@ -41,7 +41,7 @@ use crate::core::defaults::LOCK_NS_LIMIT_KEY;
 use crate::core::history::commands::{CloseOptions, CoverageOptions, DropOptions};
 use crate::core::history::ddl::runtime_names::period_leaf_name;
 use crate::core::history::enqueue::{
-    prepare_task_send, DeclaredRunLimit, PrepareSendConfig, TaskSendItem, TaskSendTrace,
+    prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendItem, TaskSendTrace,
 };
 use crate::core::history::identity::uuid7::{mint_engine_v8_id, mint_task_id, mint_task_id_at};
 use crate::core::history::periods::aligned_range_for_date;
@@ -111,7 +111,7 @@ async fn send_and_fail_plain_task_in_class(
     retention_class_id: i16,
     plain_input: &[u8],
     once: Option<SendOnce>,
-    declared_limit: Option<DeclaredRunLimit>,
+    declared_limit: Option<DeclaredRunLimitBinding>,
     cfg: &PrepareSendConfig<'_>,
 ) -> Uuid {
     seed_error_code(fx, 9101, "CUSTOM_FAIL").await;
@@ -183,7 +183,7 @@ async fn send_and_fail_plain_task(
     task_name: &str,
     plain_input: &[u8],
     once: Option<SendOnce>,
-    declared_limit: Option<DeclaredRunLimit>,
+    declared_limit: Option<DeclaredRunLimitBinding>,
     cfg: &PrepareSendConfig<'_>,
 ) -> Uuid {
     send_and_fail_plain_task_in_class(
@@ -314,8 +314,10 @@ async fn setup_workflow_class_and_seed_origin_task(
              (id, root_workflow_run_id, request_digest, started_at, due_at, workflow_version_id, \
               open_steps, failed_steps, next_ended_rank, state, state_change_seq, \
               form, depth, wake_up_state, wake_up_crash_count, wake_up_suspect_count, \
-              wake_up_placement, build_stage, origin, retention_class_id, input) \
-         VALUES ($1, $1, $1, $2, $2, 1, 0, 0, 1, 1, 1, 1, 0, 1, 0, 0, 1, 2, 1, $3, '\\x00'::bytea)",
+              wake_up_placement, build_stage, origin, retention_class_id, input, \
+              run_trace_id, run_span_id) \
+         VALUES ($1, $1, $1, $2, $2, 1, 0, 0, 1, 1, 1, 1, 0, 1, 0, 0, 1, 2, 1, $3, '\\x00'::bytea, \
+                 horsies.horsies_mint_trace_id(), horsies.horsies_mint_span_id())",
     )
     .bind(wf_run_id)
     .bind(db_now)
@@ -973,7 +975,7 @@ async fn inline_caller_tx_rerun_rolls_back_and_limited_inline_rerun_takes_no_lim
     );
 
     // 2. Unkeyed LIMITED inline rerun inserts state = 7 with NO limit-key lock held!
-    let declared_limit = DeclaredRunLimit::whole("wait_whole");
+    let declared_limit = DeclaredRunLimitBinding::whole("wait_whole");
     let src_limited = send_and_fail_plain_task(
         &fx,
         "wait_whole_task",

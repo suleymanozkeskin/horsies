@@ -27,6 +27,7 @@
 //! uses only its public API.
 
 use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use horsies_core::db::{
@@ -67,10 +68,6 @@ const SETUP_LOCK_SQL: &str =
     "SELECT pg_advisory_lock(hashtextextended('horsies_core_test_database_setup', 0))";
 const SETUP_UNLOCK_SQL: &str =
     "SELECT pg_advisory_unlock(hashtextextended('horsies_core_test_database_setup', 0))";
-
-/// The first server version whose `CREATE DATABASE` takes an ICU default
-/// collation (`LOCALE_PROVIDER icu`): PostgreSQL 15.
-const ICU_DATABASE_SERVER_VERSION: i32 = 150_000;
 
 /// Whether the default collation of the connected database ignores
 /// punctuation at the first level: `_b` sorts as `b`, between `a` and `ok`.
@@ -193,6 +190,34 @@ pub(crate) fn with_database(url: &str, database: &str) -> String {
     }
 }
 
+/// `url` with its host and port replaced by `proxy_addr` and `sslmode=disable`
+/// set, for a byte-level proxy between the client and PostgreSQL: the proxy
+/// reads plaintext protocol frames whatever the server's TLS setting. Other
+/// query parameters stay.
+pub(crate) fn proxied_url(url: &str, proxy_addr: SocketAddr) -> String {
+    let (scheme, rest) = url.split_once("://").expect("the test URL has a scheme");
+    let authority_end = rest.find(['/', '?']).unwrap_or(rest.len());
+    let (authority, remainder) = rest.split_at(authority_end);
+    let host = match authority.rsplit_once('@') {
+        Some((userinfo, _)) => format!("{userinfo}@{proxy_addr}"),
+        None => proxy_addr.to_string(),
+    };
+    let (path, query) = match remainder.split_once('?') {
+        Some((path, query)) => (path, Some(query)),
+        None => (remainder, None),
+    };
+    let mut parameters: Vec<&str> = query
+        .map(|query| {
+            query
+                .split('&')
+                .filter(|parameter| !parameter.is_empty() && !parameter.starts_with("sslmode="))
+                .collect()
+        })
+        .unwrap_or_default();
+    parameters.push("sslmode=disable");
+    format!("{scheme}://{host}{path}?{}", parameters.join("&"))
+}
+
 /// Opens one direct connection to `url`. Its driver runs as a task of the
 /// current runtime and ends with it.
 ///
@@ -300,23 +325,11 @@ enum Source {
 
 /// The `CREATE DATABASE` options of a default collation that ignores
 /// punctuation at the first level, as glibc's `en_US.UTF-8` does: ICU
-/// `und-u-ka-shifted` from PostgreSQL 15; before it, the libc locale
-/// `en_US.utf8`, which the Debian images of PostgreSQL hold.
-async fn punctuation_blind_options() -> String {
-    let admin = admin_connection().await;
-    let version: i32 = admin
-        .query_one("SELECT current_setting('server_version_num')::integer", &[])
-        .await
-        .unwrap_or_else(|error| panic!("read the server version: {error}"))
-        .get(0);
-    match version >= ICU_DATABASE_SERVER_VERSION {
-        true => "TEMPLATE template0 ENCODING 'UTF8' LOCALE_PROVIDER icu \
-                 ICU_LOCALE 'und-u-ka-shifted' LOCALE 'C'"
-            .to_owned(),
-        false => "TEMPLATE template0 ENCODING 'UTF8' LC_COLLATE 'en_US.utf8' \
-                  LC_CTYPE 'en_US.utf8'"
-            .to_owned(),
-    }
+/// `und-u-ka-shifted`.
+fn punctuation_blind_options() -> String {
+    "TEMPLATE template0 ENCODING 'UTF8' LOCALE_PROVIDER icu \
+     ICU_LOCALE 'und-u-ka-shifted' LOCALE 'C'"
+        .to_owned()
 }
 
 /// Creates a test database and schedules its drop at the shutdown of the
@@ -330,7 +343,7 @@ async fn create_database(source: Source, entry: RuntimeEntry) -> String {
         }
         Source::EmptyIgnoringPunctuation => {
             sweep_once().await;
-            punctuation_blind_options().await
+            punctuation_blind_options()
         }
     };
     let name = new_test_database_name();

@@ -256,7 +256,6 @@ fn start_echo_call() -> WireCall {
         "call": "start_step",
         "task_name": ECHO_TASK,
         "plain_input": input,
-        "max_attempts": 1,
         "end_hooks": [],
     }))
 }
@@ -445,7 +444,7 @@ fn reply_kinds_body(kinds: Arc<ReplyKinds>) -> impl DurableBody {
                 let input = bytes.slot(b"1");
                 bytes.call(&json!({
                     "call": "run_step", "task_name": ECHO_TASK, "plain_input": input,
-                    "max_attempts": 1, "end_hooks": [],
+                    "end_hooks": [],
                 }))
             };
             kinds.note(heard(ctx.dispatch_wire_bytes(run_echo).await));
@@ -532,7 +531,7 @@ fn bad_calls() -> Vec<(WireCall, &'static str)> {
     let input = long_name.slot(b"1");
     let long_name_call = long_name.call(&json!({
         "call": "run_step", "task_name": "t".repeat(256), "plain_input": input,
-        "max_attempts": 1, "end_hooks": [],
+        "end_hooks": [],
     }));
     let finish = json!({
         "call": "record_finish", "slot": 7, "computed": {"kind": "raised", "error_type": "E", "message": "m"},

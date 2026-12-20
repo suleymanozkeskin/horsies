@@ -156,14 +156,14 @@ def test_cli_check_definitions_valid_invalid_and_live_rejected(monkeypatch: pyte
 @pytest.mark.parametrize(
     ('live_outcome', 'expected_rc'),
     [
-        pytest.param(LiveCheckPassed(), cli_mod.EXIT_OK, id='live_ok'),
+        pytest.param(LiveCheckPassed(installation='id'), cli_mod.EXIT_OK, id='live_ok'),
         pytest.param(
-            LiveCheckFoundProblems(problems=(ConfigProblem(code=CheckProblemCode.AUTOVACUUM_NAPTIME_ABOVE_ONE_SECOND, severity='FINDING', subject=CheckSubject(text='db'), detail='warn'),)),
+            LiveCheckFoundProblems(problems=(ConfigProblem(code=CheckProblemCode.AUTOVACUUM_NAPTIME_ABOVE_ONE_SECOND, severity='FINDING', subject=CheckSubject(text='db'), detail='warn'),), installation='id'),
             cli_mod.EXIT_FINDINGS,
             id='live_warning_only_findings',
         ),
         pytest.param(
-            LiveCheckFoundProblems(problems=(ConfigProblem(code=CheckProblemCode.APP_DATABASE_OUTBOX_MISSING, severity='PROBLEM', subject=CheckSubject(text='db'), detail='missing'),)),
+            LiveCheckFoundProblems(problems=(ConfigProblem(code=CheckProblemCode.APP_DATABASE_OUTBOX_MISSING, severity='PROBLEM', subject=CheckSubject(text='db'), detail='missing'),), installation='id'),
             cli_mod.EXIT_REFUSED,
             id='live_problem_refused',
         ),
@@ -241,6 +241,11 @@ def test_cli_worker_exit_codes(
         pytest.param({'kind': 'NO_INSTALLATION_TABLE'}, cli_mod.EXIT_REFUSED, id='reset_no_table'),
         pytest.param({'kind': 'OUTCOME_UNKNOWN', 'message': 'lost'}, cli_mod.EXIT_TRANSIENT, id='reset_outcome_unknown'),
         pytest.param({'kind': 'FAILED', 'message': 'db err'}, cli_mod.EXIT_TRANSIENT, id='reset_failed'),
+        pytest.param(
+            {'kind': 'FAILED', 'message': 'another family', 'code': 'DATABASE_OF_OTHER_CLIENT_FAMILY'},
+            cli_mod.EXIT_REFUSED,
+            id='reset_other_family',
+        ),
     ],
 )
 def test_cli_installation_reset_outcomes(
@@ -603,7 +608,7 @@ def test_preload_main_scm_rights_recv_spawn_request() -> None:
     ('sql', 'expected'),
     [
         pytest.param('SELECT $1, $2', 'SELECT %(p1)s, %(p2)s', id='basic_params'),
-        pytest.param('SELECT $10 FROM t WHERE x LIKE \'%foo%\' AND id = $1', 'SELECT %(p10)s FROM t WHERE x LIKE \'%%foo%%\' AND id = %(p1)s', id='double_digit_and_percent_escape'),
+        pytest.param("SELECT $10 FROM t WHERE x LIKE '%foo%' AND id = $1", "SELECT %(p10)s FROM t WHERE x LIKE '%%foo%%' AND id = %(p1)s", id='double_digit_and_percent_escape'),
         pytest.param('SELECT 1', 'SELECT 1', id='no_params'),
     ],
 )
@@ -647,18 +652,21 @@ def test_caller_tx_extract_sqlstate(exc_factory: Callable[[], BaseException], ex
     ('status', 'expected'),
     [
         pytest.param(3, 3, id='int_positive'),
-        pytest.param(-1, 0, id='int_negative_clamped'),
         pytest.param('INSERT 0 1', 1, id='tag_insert'),
         pytest.param('UPDATE 12', 12, id='tag_update'),
-        pytest.param('SELECT', 0, id='tag_no_count'),
-        pytest.param(None, 0, id='none_zero'),
     ],
 )
-# SAFETY: the parameter list holds an int, command-tag strings and None: the helper reads a driver status of any of these types
+# SAFETY: the parameter list holds an int and command-tag strings: the helper reads a driver status of any of these types
 def test_caller_tx_extract_affected_from_status(status: object, expected: int) -> None:
     """`_extract_affected_from_status` extracts affected row counts from ints and command status tags."""
     # SAFETY: the test pins the private `_extract_affected_from_status`; no public name reaches it
     assert tx_mod._extract_affected_from_status(status) == expected  # pyright: ignore[reportPrivateUsage]
+
+
+@pytest.mark.parametrize('status', [pytest.param(-1, id='int_negative'), pytest.param('SELECT', id='tag_no_count'), pytest.param(None, id='none')])
+def test_caller_tx_extract_affected_from_status_refuses_a_status_that_names_no_count(status: object) -> None:
+    with pytest.raises(HorsiesDefect, match='affected row count'):
+        tx_mod._extract_affected_from_status(status)  # pyright: ignore[reportPrivateUsage]
 
 
 @pytest.mark.asyncio

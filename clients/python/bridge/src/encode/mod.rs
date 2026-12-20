@@ -25,7 +25,7 @@ mod walk;
 mod tests;
 
 use horsies_core::frame_protocol::MAX_BODY_BYTES;
-use horsies_core::values::STORED_VALUE_MAXIMUM;
+use horsies_core::values::{MAX_VALUE_JSON_DEPTH, STORED_VALUE_MAXIMUM};
 use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple};
@@ -281,13 +281,10 @@ fn encode_ok_value(
     }
 }
 
-/// Maximum JSON nesting depth allowed for user values.
-const MAX_USER_VALUE_DEPTH: usize = 300;
-
 /// Encode a JSON-native Python value into strict canonical UTF-8 JSON bytes
 /// matching Python `json.dumps(..., ensure_ascii=False, separators=(',', ':'),
 /// allow_nan=False)`. Rejects NaN, Infinity, lone surrogates, unsupported types,
-/// nesting above 300, and sizes above `STORED_VALUE_MAXIMUM`.
+/// nesting above `MAX_VALUE_JSON_DEPTH`, and sizes above `STORED_VALUE_MAXIMUM`.
 #[pyfunction]
 fn encode_user_value<'py>(
     py: Python<'py>,
@@ -303,9 +300,9 @@ fn write_json_value(
     value: &Bound<'_, PyAny>,
     depth: usize,
 ) -> PyResult<()> {
-    if depth > MAX_USER_VALUE_DEPTH {
+    if depth > MAX_VALUE_JSON_DEPTH {
         return Err(PyValueError::new_err(format!(
-            "value nesting depth exceeds {MAX_USER_VALUE_DEPTH}"
+            "value nesting depth exceeds {MAX_VALUE_JSON_DEPTH}"
         )));
     }
     if value.is_none() {

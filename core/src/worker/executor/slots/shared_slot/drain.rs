@@ -8,14 +8,15 @@
 //! remain in it, or at the `max_drain_time` of its pool after its first
 //! stuck occupant. While it drains, its slot boots a replacement child that
 //! serves new occupants, so the wake-ups that its occupants wait for (a
-//! stop, a deadline of their runs) find a seat. A slot holds at most two
-//! generations:
-//! - the generation that the slot task serves;
-//! - at most one [`DrainingGeneration`], in the task of [`SlotDrain`].
+//! stop, a deadline of their runs) find a seat. A slot always has one open
+//! child, and any number of closed children may drain beside it:
+//! - the one generation that the slot task serves;
+//! - every [`DrainingGeneration`], each in its own task of [`SlotDrain`].
 //!
-//! A generation that closes while the drain of its slot is taken drains in
-//! the slot task, and moves to the drain once the earlier draining child
-//! ended: the slot never runs a third generation.
+//! Each draining child is bounded by its occupants' own timeouts and by
+//! `max_drain_time` once an occupant is stuck; the worker's child-process
+//! limit bounds how many children a worker starts, and a boot that it
+//! refuses is a closed boot failure, never a stall.
 //!
 //! The draining generation writes only its own entries: the draining child
 //! of its slot on the board and the draining load in placement. Its end
@@ -43,8 +44,8 @@ use super::super::defects::{
 use super::super::replacement::{tell_replaced, ChildLeave, GenerationChild};
 use super::super::shared::{SharedPoolShared, SlotRole};
 use super::{
-    end_generation, note_finished, serve_step, ChildService, DrainSeat, Flow, Generation,
-    GenerationExit, GenerationRole, KillSent,
+    end_generation, note_finished, serve_step, ChildService, Flow, Generation, GenerationExit,
+    GenerationRole, KillSent,
 };
 use crate::telemetry::labels::ReplaceReason;
 use crate::worker::executor::protocol::ProcessId;
@@ -83,7 +84,7 @@ impl DrainingGeneration {
     }
 }
 
-/// The task of the draining child of a slot. Dropping it aborts the task:
+/// The task of one draining child of a slot. Dropping it aborts the task:
 /// the abort of the slot task at the end of the pool stop reaches it.
 pub(super) struct DrainTask {
     pid: ProcessId,
@@ -92,45 +93,36 @@ pub(super) struct DrainTask {
     task: AbortOnDropHandle<()>,
 }
 
-/// The drain of a slot: free, or the one child that drains beside the
-/// child that the slot task serves.
-pub(super) enum SlotDrain {
-    Free,
-    Draining(DrainTask),
+/// The drain tasks of a slot: every closed child that drains beside the one
+/// child that the slot task serves, each in its own task.
+pub(super) struct SlotDrain {
+    tasks: Vec<DrainTask>,
 }
 
 impl SlotDrain {
-    /// Whether the drain is free, for the role of the serving generation.
-    pub(super) fn seat(&self) -> DrainSeat {
-        match self {
-            Self::Free => DrainSeat::Free,
-            Self::Draining(task) => DrainSeat::Taken {
-                ended: task.ended.clone(),
-            },
-        }
+    /// A slot with no draining child.
+    pub(super) fn new() -> Self {
+        Self { tasks: Vec::new() }
     }
 
-    /// Free the drain once the task of its child ended: join the task, so a
-    /// panic outside its own catch is raised in the slot task.
+    /// Reap every drain task that ended: join it, so a panic outside its own
+    /// catch is raised in the slot task.
     pub(super) async fn settle(&mut self) {
-        match self {
-            Self::Draining(task) if task.ended.is_cancelled() => {
-                join(task).await;
-                *self = Self::Free;
+        let mut at = 0;
+        while at < self.tasks.len() {
+            if self.tasks[at].ended.is_cancelled() {
+                let mut task = self.tasks.remove(at);
+                join(&mut task).await;
+            } else {
+                at += 1;
             }
-            Self::Draining(_) | Self::Free => {}
         }
     }
 
-    /// Move `draining` to the drain of slot `local` and start its task: its
-    /// occupants move to the draining load in placement and its child to
-    /// the draining child on the board, each under one lock, and the slot
-    /// boots its replacement next.
-    ///
-    /// # Panics
-    ///
-    /// When the drain is taken: the slot hands off a generation only while
-    /// its drain is free ([`super::hand_off_or_continue`]).
+    /// Move `draining` to its own drain task of slot `local`: its occupants
+    /// move to a draining load in placement and its child to the draining
+    /// children on the board, each under one lock, and the slot boots its
+    /// replacement next. Any number of earlier closed children may drain.
     pub(super) fn start(
         &mut self,
         pool: &Arc<SharedPoolShared>,
@@ -139,18 +131,12 @@ impl SlotDrain {
         defects: &SharedSlotDefects,
     ) {
         let pid = draining.pid();
-        if let Self::Draining(earlier) = self {
-            panic!(
-                "slot {local} handed off its child {} while its child {} drained",
-                pid.get(),
-                earlier.pid.get()
-            );
-        }
         let index = pool.first + local;
         let occupants = draining.0.occupants();
         let runs = u32::try_from(draining.0.occupant_count()).unwrap_or(u32::MAX);
-        pool.hand_off_to_drain(local, occupants);
-        pool.board.hand_off_to_drain(index, pid, runs);
+        let stuck = draining.0.stuck_count(pool.kind);
+        pool.hand_off_to_drain(local, pid, occupants);
+        pool.board.hand_off_to_drain(index, pid, runs, stuck);
         tracing::warn!(
             slot = index,
             pid = pid.get(),
@@ -167,20 +153,19 @@ impl SlotDrain {
             defects.clone(),
             ended.clone(),
         ));
-        *self = Self::Draining(DrainTask {
+        self.tasks.push(DrainTask {
             pid,
             ended,
             task: AbortOnDropHandle::new(task),
         });
     }
 
-    /// Wait for the end of the draining child, if one drains: the stop of
-    /// the pools bounds it (the drain deadline kills the child), and the
-    /// abort of the slot task at the end of the stop aborts its task.
+    /// Wait for the end of every draining child: the stop of the pools bounds
+    /// each (the drain deadline kills the child), and the abort of the slot
+    /// task at the end of the stop aborts its tasks.
     pub(super) async fn finish(self) {
-        match self {
-            Self::Free => {}
-            Self::Draining(mut task) => join(&mut task).await,
+        for mut task in self.tasks {
+            join(&mut task).await;
         }
     }
 }
@@ -216,7 +201,7 @@ async fn run_drain(
         // on drop.
         Err(payload) => GenerationEnd::Defect(SlotDefect::panicked(payload.as_ref())),
     };
-    pool.clear_draining_load(local);
+    pool.clear_draining_load(local, pid);
     pool.board.end_drain(index, pid);
     let leave = match end {
         GenerationEnd::Ended(leave) => leave,
@@ -246,6 +231,7 @@ async fn serve_drain(
     defects: &SharedSlotDefects,
 ) -> GenerationEnd {
     let DrainingGeneration(mut generation) = draining;
+    let role = SlotRole::Draining(generation.channel.pid());
     let mut finished_seen = generation.tasks_done;
     let exit = loop {
         let step = CatchPanic::new(serve_step(
@@ -268,5 +254,5 @@ async fn serve_drain(
             }
         }
     };
-    end_generation(pool, local, SlotRole::Draining, generation, exit).await
+    end_generation(pool, local, role, generation, exit).await
 }

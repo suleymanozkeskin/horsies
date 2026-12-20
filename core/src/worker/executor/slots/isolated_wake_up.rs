@@ -88,7 +88,7 @@ pub(super) async fn serve_wake_up(
     let frame = match work {
         WakeUpWork::Begun(frame) => frame,
         WakeUpWork::BeginOnReady(begin) => match begin.begin().await {
-            ConfirmationBegin::Begun(frame) => frame,
+            ConfirmationBegin::Begun(frame) => *frame,
             ConfirmationBegin::NotBegun => {
                 answer.send(WakeUpEnd::NotBegun);
                 return AfterRun::NothingRan;

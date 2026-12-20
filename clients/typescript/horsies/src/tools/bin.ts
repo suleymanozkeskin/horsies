@@ -53,15 +53,22 @@ async function importUserModule(specifier: string): Promise<Record<string, unkno
   return (await import(url)) as Record<string, unknown>;
 }
 
-function findExport<T>(mod: Record<string, unknown>, names: readonly string[]): T | undefined {
+function findExportWithName<T>(
+  mod: Record<string, unknown>,
+  names: readonly string[],
+): { readonly name: string; readonly value: T } | undefined {
   for (const name of names) {
     if (mod[name] !== undefined) {
       // SAFETY: runtime check and wire contract guarantee this narrowed type.
-      return mod[name] as T;
+      return { name, value: mod[name] as T };
     }
   }
 
   return undefined;
+}
+
+function findExport<T>(mod: Record<string, unknown>, names: readonly string[]): T | undefined {
+  return findExportWithName<T>(mod, names)?.value;
 }
 
 /** The exit status of a command that was called wrong (`USAGE_INVALID`): `EX_USAGE` of `sysexits.h`. */
@@ -150,10 +157,13 @@ async function runLiveCheck(mod: Record<string, unknown>, modulePath: string): P
 
     switch (outcome.kind) {
       case "LIVE_CHECK_PASSED":
+        process.stdout.write(`installation id: ${outcome.installation}\n`);
         process.stdout.write("horsies live check passed\n");
 
         return CHECK_EXIT_STATUS.PASSED;
       case "LIVE_CHECK_FOUND_PROBLEMS":
+        process.stdout.write(`installation id: ${outcome.installation}\n`);
+
         for (const problem of outcome.problems) {
           process.stderr.write(problemLine(problem));
         }
@@ -197,11 +207,18 @@ async function run(): Promise<number> {
 
     const mod = await importUserModule(modulePath);
     const definitions = findExport<Definitions>(mod, ["definitions", "default"]);
-    const app = findExport<Horsies>(mod, ["app", "default"]);
+    const appEntry = findExportWithName<Horsies>(mod, ["app", "default"]);
+    const app = appEntry?.value;
     const childParts = app === undefined ? NO_CHILD_PARTS : childPartsOfApp(app);
 
     if (definitions === undefined) {
       process.stderr.write(`horsies child process: no 'definitions' export found in ${modulePath}\n`);
+
+      return 2;
+    }
+
+    if (appEntry === undefined) {
+      process.stderr.write(`horsies child process: no 'app' export found in ${modulePath}\n`);
 
       return 2;
     }
@@ -211,6 +228,7 @@ async function run(): Promise<number> {
       workerPid: childMode.workerPid,
       definitions,
       ...childParts,
+      seatTarget: { kind: "MODULE_APP", modulePath: path.resolve(modulePath), appName: appEntry.name },
     });
   }
 

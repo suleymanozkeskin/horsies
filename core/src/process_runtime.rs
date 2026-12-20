@@ -45,6 +45,13 @@ pub const PRODUCER_MAX_BLOCKING_THREADS: NonZeroUsize = match NonZeroUsize::new(
 /// Name of the threads of a producer runtime.
 pub const PRODUCER_THREAD_NAME: &str = "horsies-core";
 
+/// Stack of each thread of the process runtime: 8 MiB, the default stack of a
+/// Linux main thread (`ulimit -s`). Tokio's default (2 MiB) is overrun by the
+/// wake-up of a graph with nested joins in a debug build of the core. Engine
+/// tuning: a larger stack reserves more address space per thread and touches
+/// only the pages that a call uses; correctness does not depend on it.
+const RUNTIME_THREAD_STACK_BYTES: usize = 8 * 1024 * 1024;
+
 /// What each thread of the runtime runs when it starts.
 #[derive(Clone)]
 pub enum ThreadStart {
@@ -228,6 +235,7 @@ fn build(shape: &RuntimeShape) -> Result<Runtime, ProcessRuntimeRefusal> {
         .worker_threads(shape.worker_threads.get())
         .max_blocking_threads(shape.max_blocking_threads.get())
         .thread_name(shape.thread_name)
+        .thread_stack_size(RUNTIME_THREAD_STACK_BYTES)
         .enable_all();
     match &shape.on_thread_start {
         ThreadStart::Nothing => {}

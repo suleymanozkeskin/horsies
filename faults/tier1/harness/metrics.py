@@ -17,12 +17,17 @@ from typing import Final
 DEFAULT_METRICS_TIMEOUT_S: Final = 3.0
 FLEET_QUERY_NAMES: Final[tuple[str, ...]] = (
     'queue_tasks',
-    'oldest_pending',
+    'oldest_waiting',
+    'wake_up_backlog',
     'workers',
     'class_coverage',
     'workflows',
     'schedules',
-    'schema_version',
+)
+# class_coverage is derived from queue_tasks, wake_up_backlog, and workers; its failed gauge
+# is set, but it has no independent error total.
+FLEET_EVENT_QUERY_NAMES: Final[tuple[str, ...]] = tuple(
+    q for q in FLEET_QUERY_NAMES if q != 'class_coverage'
 )
 
 _SAMPLE_LINE_RE: Final = re.compile(
@@ -149,11 +154,11 @@ def parse_fleet_metrics(text: str) -> FleetMetricsSnapshot:
         name = match.group(1)
         sample_labels = _parse_labels(match.group(2))
         val = float(match.group(3))
-        if name == 'horsies_exporter_collect_failed':
+        if name in ('horsies_exporter_collect_failed', 'horsies_fleet_query_failed'):
             query = sample_labels.get('query')
             if query:
                 failed[query] = int(round(val))
-        elif name == 'horsies_exporter_collect_errors_total':
+        elif name in ('horsies_exporter_collect_errors_total', 'horsies_fleet_query_errors_total'):
             query = sample_labels.get('query')
             if query:
                 errors[query] = int(round(val))
@@ -183,12 +188,12 @@ def parse_recovery_pass_failures(text: str, *, step: str) -> int:
 
 
 def parse_recovery_tasks(text: str, *, action: str) -> int:
-    """Parse ``horsies_recovery_tasks_total`` for one recovery ``action``. Pure."""
+    """Parse ``horsies_recovery_rows_total`` for one recovery ``action``. Pure."""
     return int(
         round(
             parse_prometheus_counter_sum(
                 text,
-                'horsies_recovery_tasks_total',
+                'horsies_recovery_rows_total',
                 labels={'action': action},
             ),
         ),
@@ -196,13 +201,13 @@ def parse_recovery_tasks(text: str, *, action: str) -> int:
 
 
 def parse_held_ends(text: str) -> int:
-    """Parse ``horsies_finalize_held_ends`` gauge value from worker ``/metrics``. Pure."""
-    return int(round(parse_prometheus_counter_sum(text, 'horsies_finalize_held_ends')))
+    """Parse ``horsies_end_path_held_ends`` gauge value from worker ``/metrics``. Pure."""
+    return int(round(parse_prometheus_counter_sum(text, 'horsies_end_path_held_ends')))
 
 
 def parse_finalize_span_ended_total(text: str) -> int:
-    """Parse ``horsies_finalize_span_ended_total`` counter value from worker ``/metrics``. Pure."""
-    return int(round(parse_prometheus_counter_sum(text, 'horsies_finalize_span_ended_total')))
+    """Parse ``horsies_end_path_span_ended_total`` counter value from worker ``/metrics``. Pure."""
+    return int(round(parse_prometheus_counter_sum(text, 'horsies_end_path_span_ended_total')))
 
 
 def parse_task_run_duration_count(text: str, *, task_name: str) -> int:

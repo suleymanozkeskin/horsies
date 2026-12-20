@@ -170,13 +170,12 @@ async def test_g111_the_outside_keyed_send_root_holds_on_the_test_runtime() -> N
     assert isinstance(ran, CaseObserved), ran
     report = judge(case, ran.observation)
     assert report.passed, format_report(report)
+    # The in-call repair answers what the first try caused, so the lost reply of the root send holds too.
     lost = _send_case(lose=True)
     seen = await run_case(lost)
     assert isinstance(seen, CaseObserved), seen
     report = judge(lost, seen.observation)
-    assert report.broken == ('signals_once',), format_report(report)
-    first = report.first
-    assert first is not None and first.subject == 'the answer of the root send'
+    assert report.passed, format_report(report)
 
 
 # --- revert proofs of the new checker rules --------------------------------------------------------------------

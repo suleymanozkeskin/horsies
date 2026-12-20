@@ -225,6 +225,9 @@ pub struct RerunTaskRunRequest {
     pub key: Option<OnceWire>,
     pub trace: Option<TraceWire>,
     pub run: Option<TaskRunId>,
+    /// The source task name from the client's ref: the app's list check and
+    /// the deferred call definition of an outbox rerun.
+    pub task: Option<RegisteredName>,
 }
 
 wire_request!(RerunTaskRunRequest {
@@ -233,6 +236,7 @@ wire_request!(RerunTaskRunRequest {
     key: Option<OnceWire> => CallField::Key,
     trace: Option<TraceWire> => CallField::Reason,
     run: Option<TaskRunId> => CallField::Run,
+    task: Option<RegisteredName> => CallField::Task,
 });
 
 /// The request of `rerun_workflow_run` (v9 `rerun` and `rerun_keyed` of a
@@ -245,6 +249,9 @@ pub struct RerunWorkflowRunRequest {
     pub key: Option<OnceWire>,
     pub trace: Option<TraceWire>,
     pub run: Option<WorkflowRunId>,
+    /// The source workflow definition from the client's ref: the app's list
+    /// check and the deferred call definition of an outbox rerun.
+    pub workflow: Option<WorkflowTarget>,
 }
 
 wire_request!(RerunWorkflowRunRequest {
@@ -253,6 +260,7 @@ wire_request!(RerunWorkflowRunRequest {
     key: Option<OnceWire> => CallField::Key,
     trace: Option<TraceWire> => CallField::Reason,
     run: Option<WorkflowRunId> => CallField::Run,
+    workflow: Option<WorkflowTarget> => CallField::Workflow,
 });
 
 /// The signal of a call: v9 `payload` (its declared name and its value),
@@ -277,14 +285,15 @@ wire_request!(SignalWire {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignalWorkflowRequest {
     pub run: WorkflowRunId,
-    pub workflow: RegisteredName,
+    /// The workflow that the caller's ref names, or `None` when the ref was made from an id alone.
+    pub workflow: Option<RegisteredName>,
     pub signal: SignalWire,
     pub request: Option<Uuid>,
 }
 
 wire_request!(SignalWorkflowRequest {
     run: WorkflowRunId => CallField::Run,
-    workflow: RegisteredName => CallField::Run,
+    workflow: Option<RegisteredName> => CallField::Run,
     signal: SignalWire => CallField::Payload,
     request: Option<Uuid> => CallField::Run,
 });

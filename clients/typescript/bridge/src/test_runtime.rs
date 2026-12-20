@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use horsies_core::catalog::CodeEnum;
+use horsies_core::client::ClientCore;
 use horsies_core::client::ClientFamily;
 use horsies_core::host::WorkflowCodeKey;
 use horsies_core::operations::ops::replay_test::{
@@ -33,7 +34,6 @@ use crate::call::guard::{sync_call, CallKind};
 use crate::call::operation::{resolve, spawn_operation};
 use crate::call::thrown::{Envelope, NativeThrown};
 use crate::client::CoreClient;
-use crate::declared_number::segment_limit;
 use crate::parse_definitions::parse_definitions_bundle_json;
 use crate::wire::{
     native_check_problems, refusal_meta_bytes, wire_call_of, NativeCheckProblem, NativeWireReply,
@@ -101,36 +101,29 @@ struct DeployManifestDto {
 }
 
 /// The refusal of the first deploy entry that the code registry cannot hold:
-/// a name or a version outside the code key ([`workflow_code_key`]), a
-/// segment limit outside its bound, or a version that an earlier entry of the
-/// deploy names; none when the registry holds every entry. A deploy registers
+/// a name or a version outside the code key ([`workflow_code_key`]), or a
+/// version that an earlier entry of the deploy names; none when the registry
+/// holds every entry. A deploy registers
 /// code with no check after it, so such an entry is a defect of the caller,
 /// not a declaration for the check (as it is for the registration of
 /// `create`, `build_workflow_code`). Pure.
 fn deploy_entry_refused(dto: &DeployManifestDto) -> Option<String> {
     let mut keys: Vec<WorkflowCodeKey> = Vec::new();
-    let durable = dto.durable_workflows.iter().map(|entry| {
-        (
-            "durable workflow",
-            &entry.name,
-            &entry.version,
-            segment_limit(&entry.max_steps_per_segment.0).is_some(),
-        )
-    });
+    let durable = dto
+        .durable_workflows
+        .iter()
+        .map(|entry| ("durable workflow", &entry.name, &entry.version));
     let graphs = dto
         .graph_workflows
         .iter()
-        .map(|entry| ("graph workflow", &entry.name, &entry.version, true));
-    for (form, name, version, limit_held) in durable.chain(graphs) {
+        .map(|entry| ("graph workflow", &entry.name, &entry.version));
+    for (form, name, version) in durable.chain(graphs) {
         let refused = format!("{form} {name:?} version {}", version.0);
         let Some(key) = workflow_code_key(name, version) else {
             return Some(format!(
                 "{refused}: the name or the version is outside the code key"
             ));
         };
-        if !limit_held {
-            return Some(format!("{refused}: the segment limit is outside its bound"));
-        }
         if keys.contains(&key) {
             return Some(format!(
                 "{refused}: an earlier entry of the deploy names it"
@@ -153,6 +146,7 @@ fn runtime_closed_defect() -> ! {
 #[napi]
 pub struct CoreTestRuntime {
     slot: Arc<RwLock<Option<TestRuntime>>>,
+    web_client: Arc<ClientCore>,
 }
 
 #[napi]
@@ -160,7 +154,10 @@ impl CoreTestRuntime {
     #[napi(ts_return_type = "NativeEnvelope<CoreClient>")]
     pub fn app(&self) -> Envelope<CoreClient> {
         sync_call("CoreTestRuntime.app", || {
-            Envelope::Value(CoreClient::from_test_runtime(Arc::clone(&self.slot)))
+            Envelope::Value(CoreClient::from_test_runtime(
+                Arc::clone(&self.slot),
+                Arc::clone(&self.web_client),
+            ))
         })
     }
 
@@ -479,6 +476,7 @@ pub fn create_test_runtime<'env>(
             host_problems: bundle.host_problems,
             blueprints: bundle.blueprints,
             body_scans: bundle.body_scans,
+            record_unions: bundle.record_unions,
         })
     })();
     match parsed {
@@ -515,15 +513,19 @@ fn convert_create_outcome(
     result: Result<TestRuntime, TestRuntimeError>,
 ) -> NativeTestRuntimeCreateOutcome {
     match result {
-        Ok(rt) => NativeTestRuntimeCreateOutcome {
-            ok: true,
-            runtime: Some(CoreTestRuntime {
-                slot: Arc::new(RwLock::new(Some(rt))),
-            }),
-            kind: None,
-            problems: None,
-            refusal_meta: None,
-        },
+        Ok(rt) => {
+            let web_client = rt.app_arc();
+            NativeTestRuntimeCreateOutcome {
+                ok: true,
+                runtime: Some(CoreTestRuntime {
+                    slot: Arc::new(RwLock::new(Some(rt))),
+                    web_client,
+                }),
+                kind: None,
+                problems: None,
+                refusal_meta: None,
+            }
+        }
         Err(err) => match err.into_refusal() {
             CreateRefusal::InvalidConfig(invalid) => NativeTestRuntimeCreateOutcome {
                 ok: false,

@@ -164,7 +164,10 @@ def test_two_run_limits_with_one_name_give_run_limit_name_repeated_at_check_and_
     assert horsies.CheckProblemCode.RUN_LIMIT_NAME_REPEATED in created
 
 
-def test_a_durable_function_that_runs_itself_as_a_child_gives_child_nesting_cannot_end() -> None:
+def test_a_durable_function_that_runs_itself_as_a_child_has_no_child_nesting_problem() -> None:
+    """The child nesting rule of the core is about graph child nodes with a fixed input; a durable function that runs
+    itself as a child has no client-only problem."""
+
     @horsies.durable_function(
         'py6_self_child',
         version=1,
@@ -177,8 +180,9 @@ def test_a_durable_function_that_runs_itself_as_a_child_gives_child_nesting_cann
         _ = child
         return Ok(value)
 
-    checked = _codes(horsies.check(horsies.Definitions(workflows=(self_child,))))
-    assert horsies.CheckProblemCode.CHILD_NESTING_CANNOT_END in checked
+    checked = horsies.check(horsies.Definitions(workflows=(self_child,)))
+    assert isinstance(checked, horsies.Ok), checked
+    assert checked.value.findings == (), checked
 
 
 def test_a_durable_function_that_runs_itself_as_a_child_with_a_computed_input_has_no_child_nesting_problem() -> None:
@@ -238,7 +242,7 @@ def test_path_read_text_in_a_durable_body_gives_durable_body_reads_file() -> Non
     assert horsies.CheckProblemCode.DURABLE_BODY_READS_FILE in checked
 
 
-def test_invalid_config_text_lists_every_problem_code_and_subject() -> None:
+def test_invalid_config_text_lists_every_problem_code_subject_and_detail() -> None:
     definitions = horsies.Definitions(
         tasks=(_task(''),),
         workflows=(_async_workflow('py6_detail_version', version=0),),
@@ -251,7 +255,8 @@ def test_invalid_config_text_lists_every_problem_code_and_subject() -> None:
     assert detail.startswith('2 problem(s) in the configuration or the definitions: ')
     assert 'NAME_INVALID' in detail and 'task ' in detail
     assert 'VALUE_OUT_OF_BOUND' in detail and 'workflow py6_detail_version version 0' in detail
-    assert 'a name is 1 to 255 bytes' not in detail
+    assert 'a name is 1 to 255 bytes' in detail
+    assert '`version` is 0; the bound is 1..=32767' in detail
 
 
 def test_a_def_body_on_an_isolated_workflow_is_allowed_by_the_core_body_kind_rule() -> None:

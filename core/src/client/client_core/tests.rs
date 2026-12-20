@@ -120,6 +120,24 @@ pub(crate) fn checked_giving_up_after(
     definitions: AppDefinitions,
     give_up_after: crate::client::GiveUpAfter,
 ) -> CheckedClient {
+    checked_with_telemetry(
+        config,
+        sends,
+        worker,
+        definitions,
+        give_up_after,
+        OtlpEndpoint::Off,
+    )
+}
+
+fn checked_with_telemetry(
+    config: PostgresConfig,
+    sends: SendsAndStarts,
+    worker: CheckedWorker,
+    definitions: AppDefinitions,
+    give_up_after: crate::client::GiveUpAfter,
+    otlp_trace: OtlpEndpoint,
+) -> CheckedClient {
     let data = ClientConfigData {
         database: crate::client::DatabaseSettings::with_defaults(
             crate::manifest::core_database_url(&config.database_url),
@@ -133,7 +151,7 @@ pub(crate) fn checked_giving_up_after(
         telemetry: TelemetrySettings {
             logs: LogFormat::Text,
             metrics: MetricsPort::Off,
-            otlp_trace: OtlpEndpoint::Off,
+            otlp_trace,
         },
         codec: AppCodec::PlainValues,
         sends_and_starts: sends,
@@ -148,6 +166,28 @@ pub(crate) fn checked_giving_up_after(
         definitions,
         app_code(),
     )
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn creating_a_client_with_a_trace_endpoint_installs_the_span_sink() {
+    let _captured = crate::telemetry::hierarchy::capture_into();
+    assert_eq!(crate::telemetry::hierarchy::installed_endpoint(), None);
+    let endpoint = crate::client::OtlpEndpointText::new("http://127.0.0.1:1/v1/traces".to_owned())
+        .expect("an endpoint");
+    let client = ClientCore::create(checked_with_telemetry(
+        small_config("postgresql://postgres@127.0.0.1:1/postgres"),
+        SendsAndStarts::Allowed,
+        CheckedWorker::NoWorker,
+        empty_definitions(),
+        crate::client::GiveUpAfter::default(),
+        OtlpEndpoint::Endpoint(endpoint.clone()),
+    ));
+    assert_eq!(
+        crate::telemetry::hierarchy::installed_endpoint().as_deref(),
+        Some(endpoint.as_str())
+    );
+    let _closed = client.close().await;
 }
 
 fn client_on(url: &str) -> ClientCore {
@@ -211,6 +251,10 @@ macro_rules! probe_caller_operation {
 
             fn target(&self) -> SubjectTarget {
                 SubjectTarget::NoTarget
+            }
+
+            fn is_outbox_call(&self) -> bool {
+                false
             }
 
             fn apply<'a, T: CallerTransaction>(
@@ -1365,7 +1409,11 @@ async fn a_call_with_its_own_give_up_after_longer_than_the_app_bound_keeps_tryin
 async fn a_replay_test_on_a_database_that_was_never_installed_reports_no_run() {
     let database = TestDatabase::create_empty().await;
     let client = client_on(database.url());
-    let operation = crate::operations::ops::replay_test::ReplayTest::new(Arc::new(app_code()), 10);
+    let operation = crate::operations::ops::replay_test::ReplayTest::new(
+        Arc::new(app_code()),
+        Arc::new(empty_definitions()),
+        10,
+    );
 
     let report = client
         .run(operation, CallForm::Async)

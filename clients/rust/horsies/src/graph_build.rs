@@ -205,6 +205,31 @@ impl GraphBuilderInner {
             }
         };
 
+        if let Some(marker) = parse_placeholder_marker(&value) {
+            if marker.builder_id != self.builder_id {
+                self.record_error(
+                    "the whole input references a node from another GraphBuilder".to_owned(),
+                );
+                return (None, Vec::new());
+            }
+            return match marker.of {
+                PlaceholderOf::Value => (
+                    None,
+                    vec![NodeInputBinding::NodeValue {
+                        field: String::new(),
+                        source_step_seq: marker.step_seq,
+                    }],
+                ),
+                PlaceholderOf::Outcome => {
+                    self.record_error(
+                        "a node outcome stand-in may only be used in a field of a node input"
+                            .to_owned(),
+                    );
+                    (None, Vec::new())
+                }
+            };
+        }
+
         let mut bindings = Vec::new();
         let static_val = match value {
             serde_json::Value::Object(map) => {
@@ -341,8 +366,9 @@ impl GraphBuilderInner {
 
     /// The key field of the node's run limit when the limit is keyed by an input field, and the plain canonical JSON
     /// of the key value that its key function gives for the node's input. A key field that a node binds has no key at
-    /// the build: the core refuses such a graph (`RUN_LIMIT_FIELD_IS_NODE_REFERENCE`). A key function that does not
-    /// read the input is a build mistake.
+    /// the build: the core refuses such a graph (`RUN_LIMIT_FIELD_IS_NODE_REFERENCE`). A whole-value node has no key
+    /// at the build: the core keys it from the real upstream value. A key function that does not read the input is a
+    /// build mistake.
     fn limit_fields_of(
         &mut self,
         limit: Option<&RunLimitData>,
@@ -356,7 +382,10 @@ impl GraphBuilderInner {
             return (None, None);
         };
         let field_name = (*field).to_owned();
-        if bindings.iter().any(|b| b.field() == *field) {
+        if bindings
+            .iter()
+            .any(|b| b.field() == *field || b.field().is_empty())
+        {
             return (Some(field_name), None);
         }
         match crate::wire::limit_key_json_of(CallName::Check, key, input) {
@@ -385,9 +414,6 @@ impl GraphBuilderInner {
         let end_hooks = self.hook_targets_of(hooks);
 
         let task_spec = self.specs.task(call.task_name());
-        let max_attempts = task_spec
-            .map(|spec| crate::link::narrowed::<_, i16>("graph_build.rs", spec.max_attempts))
-            .unwrap_or(1);
         let run_limit = task_spec.and_then(|spec| spec.run_limit.clone());
         let (run_limit_key_field, limit_key_json) =
             self.limit_fields_of(run_limit.as_ref(), call.input(), &input_bindings);
@@ -414,7 +440,6 @@ impl GraphBuilderInner {
             task_name: call.task_name().to_owned(),
             queue_override: opts.queue.map(|q| q.name().to_owned()),
             priority_override: opts.priority.map(i16::from),
-            max_attempts,
             static_input,
             input_bindings,
             publish_as: None,
@@ -861,6 +886,55 @@ mod tests {
     }
 
     #[test]
+    fn a_whole_value_node_with_a_keyed_limit_stores_no_key_and_calls_no_key_function() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        use crate::definitions::WhenFull;
+        use crate::registry::{KeyFn, RunLimitData, ScopeData};
+
+        let mut g = builder();
+        let called = Arc::new(AtomicBool::new(false));
+        let called_flag = Arc::clone(&called);
+        let limit = RunLimitData {
+            name: "whole_value",
+            initial_max_open: 5,
+            when_full: WhenFull::Wait,
+            place_reuse_delay: None,
+            scope: ScopeData::InputField {
+                field: "tenant",
+                key: KeyFn::Text(Arc::new(move |_| {
+                    called_flag.store(true, Ordering::SeqCst);
+                    Some("constant".to_owned())
+                })),
+            },
+        };
+        let bindings = [NodeInputBinding::NodeValue {
+            field: String::new(),
+            source_step_seq: 1,
+        }];
+        let (field, key) = g.inner.limit_fields_of(Some(&limit), &(), &bindings);
+        assert_eq!(field.as_deref(), Some("tenant"));
+        assert!(key.is_none());
+        assert!(!called.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn a_node_value_as_the_whole_input_is_a_binding_with_an_empty_field() {
+        let mut g = builder();
+        let fetch = g.task("fetch", fetch_call("a"));
+        let encoded = serde_json::to_vec(&fetch.value()).expect("writes");
+        let (static_input, bindings) = g.inner.extract_inputs(&Ok(encoded));
+        assert!(static_input.is_none(), "the whole input has no static part");
+        assert!(matches!(
+            bindings.as_slice(),
+            [NodeInputBinding::NodeValue {
+                field,
+                source_step_seq: 1
+            }] if field.is_empty()
+        ));
+    }
+
+    #[test]
     fn a_node_outcome_in_an_input_field_is_an_outcome_binding() {
         let mut g = builder();
         let fetch = g.task("fetch", fetch_call("a"));
@@ -923,6 +997,74 @@ mod tests {
             task_spec(&blueprint, 3).input_bindings.as_slice(),
             [NodeInputBinding::OutcomesOf { source_step_seqs, .. }] if source_step_seqs == &[1, 2]
         ));
+    }
+
+    #[test]
+    fn a_signal_wait_is_an_outcome_stand_in_and_the_output_of_end() {
+        let signal =
+            crate::definitions::Signal::<String, std::convert::Infallible>::new("approved", 4);
+        let mut g = builder();
+        let wait = g.signal_wait("wait", signal.arrival(), Duration::from_secs(60));
+        let stand_ins = outcomes_of(std::slice::from_ref(&wait));
+        let marker = serde_json::to_value(&stand_ins[0]).expect("a stand-in writes");
+        assert_eq!(marker[OUTCOME_PLACEHOLDER_KEY]["of"], "outcome");
+        let end = g.end(&wait, AllOf::new().completed(&wait));
+        let blueprint = g.finish(&end).expect("accepted");
+        assert_eq!(blueprint.end.output_step_seq, Some(1));
+    }
+
+    #[test]
+    fn sleep_and_join_nodes_are_outcome_stand_ins_and_outputs_of_end() {
+        #[derive(Debug, Serialize, Deserialize)]
+        struct Watch {
+            sleep: crate::graph::NodeOutcomeValue<(), NoError>,
+            join: crate::graph::NodeOutcomeValue<(), NoError>,
+        }
+        let mut g = builder();
+        let fetch = g.task("fetch", fetch_call("a"));
+        let sleep = g.sleep("pause", Duration::from_secs(5));
+        let joined = g.join("joined", AllOf::new().completed(&fetch));
+        let sleep_marker =
+            serde_json::to_value(outcomes_of(std::slice::from_ref(&sleep))[0].clone())
+                .expect("a sleep stand-in writes");
+        assert_eq!(sleep_marker[OUTCOME_PLACEHOLDER_KEY]["of"], "outcome");
+        let join_marker =
+            serde_json::to_value(outcomes_of(std::slice::from_ref(&joined))[0].clone())
+                .expect("a join stand-in writes");
+        assert_eq!(join_marker[OUTCOME_PLACEHOLDER_KEY]["of"], "outcome");
+        let watch = g.task_after(
+            "watch",
+            TaskCall::<Watch, String, NoError>::new(
+                "watch",
+                Watch {
+                    sleep: sleep.outcome(),
+                    join: joined.outcome(),
+                },
+            ),
+            AllOf::new().ended(&sleep).ended(&joined),
+        );
+        let end = g.end(&watch, AllOf::new().completed(&watch));
+        let blueprint = g.finish(&end).expect("accepted");
+        assert!(matches!(
+            task_spec(&blueprint, 3).input_bindings.as_slice(),
+            [
+                NodeInputBinding::NodeOutcome { field: sleep_field, source_step_seq: 2 },
+                NodeInputBinding::NodeOutcome { field: join_field, source_step_seq: 3 },
+            ] if sleep_field == "sleep" && join_field == "join"
+        ));
+
+        let mut g = builder();
+        let sleep = g.sleep("pause", Duration::from_secs(5));
+        let sleep_end = g.end(&sleep, AllOf::new().completed(&sleep));
+        let blueprint = g.finish(&sleep_end).expect("accepted");
+        assert_eq!(blueprint.end.output_step_seq, Some(1));
+
+        let mut g = builder();
+        let fetch = g.task("fetch", fetch_call("a"));
+        let joined = g.join("joined", AllOf::new().completed(&fetch));
+        let join_end = g.end(&joined, AllOf::new().completed(&joined));
+        let blueprint = g.finish(&join_end).expect("accepted");
+        assert_eq!(blueprint.end.output_step_seq, Some(2));
     }
 
     #[test]

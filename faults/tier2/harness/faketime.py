@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import http.client
 import os
+import struct
 import time
+import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -151,6 +154,52 @@ def scrape_recovery_totals(
     return RecoveryTotalsScraped(running_failed=failed, running_retried=retried)
 
 
+@dataclass(frozen=True, slots=True)
+class RedesignedRecoveryTotalsScraped:
+    """Successful scrape of redesigned recovery rows across worker and reaper."""
+
+    claim_lease_expired: int
+    worker_declared_dead: int
+    dead_worker_claim_released: int
+
+
+@dataclass(frozen=True, slots=True)
+class RedesignedRecoveryTotalsScrapeFailed:
+    """One or more required metrics scrapes failed; never substituted with zero."""
+
+    error: str
+
+
+type RedesignedRecoveryTotalsResult = (
+    RedesignedRecoveryTotalsScraped | RedesignedRecoveryTotalsScrapeFailed
+)
+
+
+def scrape_redesigned_recovery_totals(
+    worker_metrics: WorkerMetricsClient,
+    reaper_metrics: WorkerMetricsClient,
+) -> RedesignedRecoveryTotalsResult:
+    """Scrape the redesigned recovery actions that could show a false claim loss."""
+    lease_expired = 0
+    declared_dead = 0
+    claim_released = 0
+    for label, client in (('worker', worker_metrics), ('reaper', reaper_metrics)):
+        try:
+            text = client.get_metrics_text()
+            lease_expired += parse_recovery_tasks(text, action='claim_lease_expired')
+            declared_dead += parse_recovery_tasks(text, action='worker_declared_dead')
+            claim_released += parse_recovery_tasks(text, action='dead_worker_claim_released')
+        except _METRICS_SCRAPE_ERRORS as exc:
+            return RedesignedRecoveryTotalsScrapeFailed(
+                error=f'{label}: {type(exc).__name__}: {exc}',
+            )
+    return RedesignedRecoveryTotalsScraped(
+        claim_lease_expired=lease_expired,
+        worker_declared_dead=declared_dead,
+        dead_worker_claim_released=claim_released,
+    )
+
+
 @dataclass
 class ChildGoneTracker:
     """Tracks conclusive ``/proc/<pid>/stat`` samples for one child PID on ``pg-faketime``'s clock.
@@ -220,7 +269,7 @@ class ChildGoneTracker:
 
 @dataclass(frozen=True, slots=True)
 class ScheduleSlotRow:
-    """One scheduled task row observed across ``horsies_tasks`` and ``horsies_task_history``."""
+    """One scheduled task run observed in ``horsies_task_runs`` and ``horsies_task_run_ends``."""
 
     task_id: str
     sent_at: datetime
@@ -411,35 +460,69 @@ class PostJumpSlotsUnread:
 type PostJumpSlotWaitResult = PostJumpSlotsReached | PostJumpSlotsTimedOut | PostJumpSlotsUnread
 
 
+DOMAIN_SCHEDULE_FIRE_ID: Final = b'horsies:0.9:schedule_fire_id'
+_SCHEDULE_SLOT_STATUS_BY_OUTCOME: Final = {1: 'COMPLETED', 2: 'FAILED', 3: 'CANCELLED', 4: 'EXPIRED'}
+
+
+def schedule_slot_task_id(schedule_name: str, fire_time: datetime) -> str:
+    """Deterministic schedule fire UUIDv7 for ``(schedule_name, fire_time)``. Pure.
+
+    Mirrors ``try_mint_schedule_fire_id`` in ``core/src/core/history/identity/uuid7.rs``.
+    """
+    timestamp_ms = int(fire_time.timestamp() * 1000)
+    ts_bytes = struct.pack('>q', timestamp_ms)
+    hasher = hashlib.sha256()
+    hasher.update(struct.pack('>Q', len(DOMAIN_SCHEDULE_FIRE_ID)))
+    hasher.update(DOMAIN_SCHEDULE_FIRE_ID)
+    hasher.update(struct.pack('>Q', 2))
+    encoded = schedule_name.encode('utf-8')
+    hasher.update(struct.pack('>Q', len(encoded)))
+    hasher.update(encoded)
+    hasher.update(struct.pack('>Q', len(ts_bytes)))
+    hasher.update(ts_bytes)
+    digest = hasher.digest()
+    value = bytearray(16)
+    value[0:6] = ts_bytes[2:8]
+    value[6] = 0x70 | (digest[0] & 0x0F)
+    value[7] = digest[1]
+    value[8] = 0x80 | (digest[2] & 0x3F)
+    value[9:16] = digest[3:10]
+    return str(uuid.UUID(bytes=bytes(value)))
+
+
 def fetch_schedule_slot_rows(
     db_url: str,
     *,
     schedule_name: str,
     task_name: str,
 ) -> tuple[ScheduleSlotRow, ...]:
-    """Read every live + history task row for ``task_name`` and compare its ID to ``horsies_schedule_slot_task_id``."""
+    """Read every scheduled task run for ``task_name`` and compare its ID to the deterministic slot ID."""
     with psycopg.connect(db_url, autocommit=True, connect_timeout=5) as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """
                 SELECT
                     t.id::text,
-                    t.sent_at,
-                    t.status,
-                    (t.id = horsies_schedule_slot_task_id(%s, t.sent_at)) AS id_matches
-                FROM horsies_tasks t
-                WHERE t.task_name = %s
-                UNION ALL
-                SELECT
-                    h.task_id::text,
-                    h.sent_at,
-                    h.status,
-                    (h.task_id = horsies_schedule_slot_task_id(%s, h.sent_at)) AS id_matches
-                FROM horsies_task_history h
-                WHERE h.task_name = %s
-                ORDER BY 2 ASC, 1 ASC
+                    horsies.horsies_uuid_time(t.id) AS fire_time,
+                    COALESCE(
+                        CASE e.outcome
+                            WHEN 1 THEN 'COMPLETED'
+                            WHEN 2 THEN 'FAILED'
+                            WHEN 3 THEN 'CANCELLED'
+                            WHEN 4 THEN 'EXPIRED'
+                        END,
+                        'PENDING'
+                    ) AS status
+                FROM horsies.horsies_task_runs t
+                JOIN horsies.horsies_task_names n ON n.task_name_id = t.task_name_id
+                JOIN horsies.horsies_schedule_names sn ON sn.schedule_name_id = t.schedule_name_id
+                LEFT JOIN horsies.horsies_task_run_ends e ON e.task_run_id = t.id
+                WHERE n.name = %s
+                  AND sn.name = %s
+                  AND t.origin = 2
+                ORDER BY fire_time ASC, t.id ASC
                 """,
-                (schedule_name, task_name, schedule_name, task_name),
+                (task_name, schedule_name),
             )
             raw_rows = cur.fetchall()
     return tuple(
@@ -447,7 +530,7 @@ def fetch_schedule_slot_rows(
             task_id=str(row[0]),
             sent_at=row[1],
             status=str(row[2]),
-            matches_deterministic_slot_id=bool(row[3]),
+            matches_deterministic_slot_id=str(row[0]) == schedule_slot_task_id(schedule_name, row[1]),
         )
         for row in raw_rows
     )

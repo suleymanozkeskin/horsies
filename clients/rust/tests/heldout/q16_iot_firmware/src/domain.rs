@@ -97,5 +97,5 @@ pub struct FleetHealthSnapshot {
 pub struct FleetOpsError {
     pub code: String,
     pub retry_guidance: String,
-    pub detail: String,
+    pub detail: Option<String>,
 }

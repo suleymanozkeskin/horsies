@@ -3,12 +3,12 @@
 //! ([`RefusalKind`] with its detail). One exhaustive match maps each
 //! refusal class to one status and one [`ApiCode`]; one cause keeps one code.
 //!
-//! A defect is never an answer. Two causes of a defect have an answer that
-//! the web has always given, because an HTTP caller can make them: a stored
-//! row that does not read back (500 `STORED_ROW_REFUSED`) and a command id
-//! that the caller reused for another command (409 `COMMAND_ID_REUSED`).
-//! [`answer_of_panic`] separates those from every other payload, which
-//! unwinds on.
+//! A defect is never an answer. One cause of a defect has an answer that the
+//! web has always given, because an HTTP caller can make it: a stored row
+//! that does not read back (500 `STORED_ROW_REFUSED`). [`answer_of_panic`]
+//! separates that from every other payload, which unwinds on. A command id
+//! that the caller reused for another command is the refusal
+//! `COMMAND_ID_REUSED` (409), never a defect.
 
 #![deny(
     clippy::too_many_lines,
@@ -81,6 +81,7 @@ fn status_and_code(kind: &RefusalKind) -> (StatusCode, ApiCode) {
             (CONFLICT, ApiCode::TaskRunIsStepOfWorkflowRun)
         }
         RefusalKind::CommandOnOwnRun => (CONFLICT, ApiCode::CommandOnOwnRun),
+        RefusalKind::CommandIdReused => (CONFLICT, ApiCode::CommandIdReused),
         RefusalKind::NotQuarantined => (CONFLICT, ApiCode::NotQuarantined),
         RefusalKind::QuarantineNotCurrent { .. } => (CONFLICT, ApiCode::QuarantineNotCurrent),
         RefusalKind::VersionMoveOfGraphRun => (CONFLICT, ApiCode::VersionMoveOfGraphRun),
@@ -155,7 +156,21 @@ fn transient_answer(code: TransientCode) -> (StatusCode, ApiCode) {
         | TransientCode::DatabaseStatementCompletionUnknown
         | TransientCode::KeyMovedDuringCall
         | TransientCode::DatabaseServerInternalError
-        | TransientCode::AppDatabaseUnreachable => (UNAVAILABLE, ApiCode::DatabaseUnavailable),
+        | TransientCode::AppDatabaseUnreachable
+        | TransientCode::DatabaseConnectionException
+        | TransientCode::DatabaseConnectionRejected
+        | TransientCode::DatabaseConnectionClosed
+        | TransientCode::DatabaseConnectionDiscarded
+        | TransientCode::DatabaseProtocolViolation
+        | TransientCode::DatabaseIdleInTransactionSessionTimeout
+        | TransientCode::DatabaseTransactionResolutionUnknown
+        | TransientCode::DatabaseDeadlockDetected
+        | TransientCode::DatabaseTransactionIntegrityViolation
+        | TransientCode::DatabaseServerAdminShutdown
+        | TransientCode::DatabaseServerCrashShutdown
+        | TransientCode::DatabaseObjectNotInPrerequisiteState
+        | TransientCode::DatabaseObjectInUse
+        | TransientCode::DatabaseStorageFailed => (UNAVAILABLE, ApiCode::DatabaseUnavailable),
     }
 }
 
@@ -163,76 +178,95 @@ fn transient_answer(code: TransientCode) -> (StatusCode, ApiCode) {
 /// have 409 codes of their own; a failure of the database that stays has 500
 /// `READ_FAILED`; a name that is not registered has 404 or 409 as the
 /// command always answered. One arm per code of the closed set.
+macro_rules! deploy_answer_arms {
+    ($code:expr) => {
+        match $code {
+            DeployCode::DatabaseSchemaObjectMissing
+            | DeployCode::DatabaseTableMissing
+            | DeployCode::DatabaseColumnMissing
+            | DeployCode::DatabaseFunctionMissing
+            | DeployCode::DatabaseSchemaMissing => (CONFLICT, ApiCode::DatabaseSchemaObjectMissing),
+            DeployCode::DatabaseSchemaNotOwnChain => (CONFLICT, ApiCode::DatabaseSchemaNotOwnChain),
+            DeployCode::DatabaseSchemaNewerThanClient => {
+                (CONFLICT, ApiCode::DatabaseSchemaNewerThanClient)
+            }
+            DeployCode::DatabaseSchemaOlderThanClient => {
+                (CONFLICT, ApiCode::DatabaseSchemaOlderThanClient)
+            }
+            DeployCode::SchemaMigrationBlockedByOlderWorkers => {
+                (CONFLICT, ApiCode::SchemaMigrationBlockedByOlderWorkers)
+            }
+            DeployCode::DatabaseSchemaVersionDiffersFromClient => {
+                (CONFLICT, ApiCode::DatabaseSchemaVersionDiffersFromClient)
+            }
+            DeployCode::DatabaseOfOtherClientFamily => {
+                (CONFLICT, ApiCode::DatabaseOfOtherClientFamily)
+            }
+            DeployCode::QueueNotRegistered
+            | DeployCode::ScheduleNotRegistered
+            | DeployCode::RunLimitNotRegistered => (NOT_FOUND, ApiCode::ObjectNotFound),
+            DeployCode::WorkflowVersionNotRegistered => (CONFLICT, ApiCode::VersionNotRegistered),
+            DeployCode::DatabaseServerDiskFull
+            | DeployCode::DatabaseAuthenticationRefused
+            | DeployCode::DatabaseAuthorizationSpecificationInvalid
+            | DeployCode::DatabasePermissionDenied
+            | DeployCode::DatabaseReadOnly
+            | DeployCode::DatabaseConfigurationLimitReached
+            | DeployCode::DatabaseDropped
+            | DeployCode::DatabaseConnectionSettingsUnreadable
+            | DeployCode::SessionUrlKeepsNoSessionState
+            | DeployCode::AppDatabaseRelayListenNotDelivered
+            | DeployCode::DatabaseDataCorrupted
+            | DeployCode::DatabaseInstallationNotRecorded
+            | DeployCode::DatabaseInstallationTableMissing
+            | DeployCode::WorkerStoppedDuringCheck
+            | DeployCode::AppDatabaseIsHorsiesDatabase
+            | DeployCode::AppDatabaseOutboxSchemaOld
+            | DeployCode::ListenerSubscriptionLimitReached => (SERVER_ERROR, ApiCode::ReadFailed),
+            DeployCode::TaskNotRegistered
+            | DeployCode::NameNeverRegistered
+            | DeployCode::QueueNotServedForTaskMode
+            | DeployCode::RetentionClassNotRegistered
+            | DeployCode::RunLimitOfDefinitionDiffers
+            | DeployCode::ScheduleTargetNotRegistered
+            | DeployCode::ClusterSettingsNotRegistered
+            | DeployCode::SendsAndStartsTurnedOff
+            | DeployCode::ClientClockSkewTooLarge
+            | DeployCode::ValueOverRegisteredLimit
+            | DeployCode::BatchTooLarge
+            | DeployCode::CallerConnectionOtherDatabase
+            | DeployCode::AppDatabaseReadRefused
+            | DeployCode::RunValueUnreadable
+            | DeployCode::RunErrorCodeUnknown
+            | DeployCode::ValueCodecRefused
+            | DeployCode::EndHookTargetMaximumReached
+            | DeployCode::RunLimitDefinitionConflict
+            | DeployCode::TaskRunLimitConflict
+            | DeployCode::WorkflowFormConflict
+            | DeployCode::VersionDefinitionConflict
+            | DeployCode::ScheduleNameOwnedByData
+            | DeployCode::WorkerHostNameInvalid
+            | DeployCode::RegistryIdRangeExhausted
+            | DeployCode::WorkerPlacementNotOnLinux
+            | DeployCode::WorkerAllowedCpusUnreadable
+            | DeployCode::WorkerTooFewCoresForOwnCore
+            | DeployCode::WorkerCpuTopologyUnreadable
+            | DeployCode::WorkerThreadsUnlisted
+            | DeployCode::WorkerThreadsAboveMaximum
+            | DeployCode::WorkerThreadCpusRefused
+            | DeployCode::ChildStartHookFailed
+            | DeployCode::ChildBootAttemptsExhausted
+            | DeployCode::ChildSlotDefectsRepeated
+            | DeployCode::ChildBaselineOverLimit
+            | DeployCode::DatabaseServerVersionUnsupported => {
+                (SERVER_ERROR, ApiCode::UnexpectedRefusal)
+            }
+        }
+    };
+}
+
 fn deploy_answer(code: DeployCode) -> (StatusCode, ApiCode) {
-    match code {
-        DeployCode::DatabaseSchemaObjectMissing => (CONFLICT, ApiCode::DatabaseSchemaObjectMissing),
-        DeployCode::DatabaseSchemaNotOwnChain => (CONFLICT, ApiCode::DatabaseSchemaNotOwnChain),
-        DeployCode::DatabaseSchemaNewerThanClient => {
-            (CONFLICT, ApiCode::DatabaseSchemaNewerThanClient)
-        }
-        DeployCode::DatabaseSchemaOlderThanClient => {
-            (CONFLICT, ApiCode::DatabaseSchemaOlderThanClient)
-        }
-        DeployCode::SchemaMigrationBlockedByOlderWorkers => {
-            (CONFLICT, ApiCode::SchemaMigrationBlockedByOlderWorkers)
-        }
-        DeployCode::DatabaseSchemaVersionDiffersFromClient => {
-            (CONFLICT, ApiCode::DatabaseSchemaVersionDiffersFromClient)
-        }
-        DeployCode::DatabaseOfOtherClientFamily => (CONFLICT, ApiCode::DatabaseOfOtherClientFamily),
-        DeployCode::QueueNotRegistered
-        | DeployCode::ScheduleNotRegistered
-        | DeployCode::RunLimitNotRegistered => (NOT_FOUND, ApiCode::ObjectNotFound),
-        DeployCode::WorkflowVersionNotRegistered => (CONFLICT, ApiCode::VersionNotRegistered),
-        DeployCode::DatabaseServerDiskFull
-        | DeployCode::DatabaseAuthenticationRefused
-        | DeployCode::DatabasePermissionDenied
-        | DeployCode::DatabaseReadOnly
-        | DeployCode::DatabaseConfigurationLimitReached
-        | DeployCode::DatabaseDropped
-        | DeployCode::DatabaseConnectionSettingsUnreadable
-        | DeployCode::SessionUrlKeepsNoSessionState
-        | DeployCode::AppDatabaseRelayListenNotDelivered
-        | DeployCode::DatabaseDataCorrupted
-        | DeployCode::AppDatabaseIsHorsiesDatabase
-        | DeployCode::AppDatabaseOutboxSchemaOld
-        | DeployCode::ListenerSubscriptionLimitReached => (SERVER_ERROR, ApiCode::ReadFailed),
-        DeployCode::TaskNotRegistered
-        | DeployCode::NameNeverRegistered
-        | DeployCode::QueueNotServedForTaskMode
-        | DeployCode::RetentionClassNotRegistered
-        | DeployCode::RunLimitOfDefinitionDiffers
-        | DeployCode::ScheduleTargetNotRegistered
-        | DeployCode::ClusterSettingsNotRegistered
-        | DeployCode::SendsAndStartsTurnedOff
-        | DeployCode::ClientClockSkewTooLarge
-        | DeployCode::ValueOverRegisteredLimit
-        | DeployCode::BatchTooLarge
-        | DeployCode::CallerConnectionOtherDatabase
-        | DeployCode::AppDatabaseReadRefused
-        | DeployCode::RunValueUnreadable
-        | DeployCode::RunErrorCodeUnknown
-        | DeployCode::ValueCodecRefused
-        | DeployCode::EndHookTargetMaximumReached
-        | DeployCode::RunLimitDefinitionConflict
-        | DeployCode::TaskRunLimitConflict
-        | DeployCode::WorkflowFormConflict
-        | DeployCode::VersionDefinitionConflict
-        | DeployCode::ScheduleNameOwnedByData
-        | DeployCode::WorkerHostNameInvalid
-        | DeployCode::RegistryIdRangeExhausted
-        | DeployCode::WorkerPlacementNotOnLinux
-        | DeployCode::WorkerAllowedCpusUnreadable
-        | DeployCode::WorkerTooFewCoresForOwnCore
-        | DeployCode::WorkerCpuTopologyUnreadable
-        | DeployCode::WorkerThreadsUnlisted
-        | DeployCode::WorkerThreadsAboveMaximum
-        | DeployCode::WorkerThreadCpusRefused
-        | DeployCode::ChildStartHookFailed
-        | DeployCode::ChildBootAttemptsExhausted
-        | DeployCode::ChildSlotDefectsRepeated
-        | DeployCode::ChildBaselineOverLimit => (SERVER_ERROR, ApiCode::UnexpectedRefusal),
-    }
+    deploy_answer_arms!(code)
 }
 
 /// An argument that failed its boundary check: 400, with the web code of the
@@ -257,35 +291,25 @@ pub(crate) enum DefectSite {
 /// The answer for the panic payload `payload` that a call of the web raised.
 ///
 /// A stored row that does not read back answers 500 (`DATABASE_SCHEMA_ROW_UNREADABLE`
-/// at the gate, `STORED_ROW_REFUSED` in a call). A command id that the caller
-/// used for another command answers 409 `COMMAND_ID_REUSED`. Every other
-/// payload is a defect of the program: this function unwinds with it.
+/// at the gate, `STORED_ROW_REFUSED` in a call). Every other payload is a
+/// defect of the program: this function unwinds with it.
 pub(crate) fn answer_of_panic(payload: Box<dyn Any + Send>, site: DefectSite) -> ApiError {
     let defect = match payload.downcast::<HorsiesDefect>() {
         Ok(defect) => *defect,
         Err(other) => std::panic::resume_unwind(other),
     };
     let stored_value_corrupt = matches!(defect.cause, DefectCause::StoredValueCorrupt { .. });
-    let command_id_reused = matches!(
-        defect.cause,
-        DefectCause::ContractBroken {
-            what: ContractDefect::CommandIdReused
-        }
-    );
-    match (stored_value_corrupt, command_id_reused, site) {
-        (true, _, DefectSite::Gate) => ApiError::new(
+    match (stored_value_corrupt, site) {
+        (true, DefectSite::Gate) => ApiError::new(
             StatusCode::INTERNAL_SERVER_ERROR,
             ApiCode::DatabaseSchemaRowUnreadable,
             defect.to_string(),
         ),
-        (true, _, DefectSite::Call) => ApiError::new(
+        (true, DefectSite::Call) => ApiError::new(
             StatusCode::INTERNAL_SERVER_ERROR,
             ApiCode::StoredRowRefused,
             defect.to_string(),
         ),
-        (false, true, DefectSite::Gate | DefectSite::Call) => {
-            ApiError::conflict(ApiCode::CommandIdReused, defect.to_string())
-        }
-        (false, false, DefectSite::Gate | DefectSite::Call) => defect.raise(),
+        (false, DefectSite::Gate | DefectSite::Call) => defect.raise(),
     }
 }

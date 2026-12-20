@@ -30,14 +30,13 @@ use crate::broker::error::BrokerError;
 use crate::broker::outbox::{
     decode_held_workflow_payload, decode_workflow_rerun_payload, encode_refused_answer,
     encode_workflow_applied_answer, encode_workflow_rerun_answer, CallRefusedAtApply,
-    HeldWorkflowKind,
+    HeldCallOrigin, HeldWorkflowKind,
 };
 use crate::db::{Transaction, WorkDeadline};
 use crate::operations::CallName;
 use crate::refusal::convert::stored_code::{stored_refusal_code_of, StoredRefusalCode};
 use crate::workflow_engine::start_statement::{
-    apply_start_items_on_tx, apply_start_items_with_lineage_on_tx, StartLineage, StartMode,
-    StartWorkflowError,
+    apply_start_items_with_lineage_on_tx, StartMode, StartWorkflowError,
 };
 
 /// How the relay treats a start that did not apply.
@@ -59,15 +58,35 @@ pub(super) async fn apply_held_workflow_command(
     payload: &[u8],
     deadline: WorkDeadline,
 ) -> Result<InnerTxApplyResult, RelayError> {
-    let Ok(command) = decode_held_workflow_payload(kind, payload) else {
+    let Ok((command, origin)) = decode_held_workflow_payload(kind, payload) else {
         return refused(&CallRefusedAtApply::PayloadMalformed);
     };
+    apply_held_workflow_items(tx, log, kind, command.items(), origin, deadline).await
+}
+
+/// Applies prepared workflow start items of `kind` (the decoded held command,
+/// or the items that the relay resolved from an outbox row's names).
+pub(super) async fn apply_held_workflow_items(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    kind: HeldWorkflowKind,
+    items: &[crate::workflow_engine::start::PreparedWorkflowStart],
+    origin: HeldCallOrigin,
+    deadline: WorkDeadline,
+) -> Result<InnerTxApplyResult, RelayError> {
     log.log_script(&SAVEPOINT_RELAY_APPLY);
     tx.run_script(&SAVEPOINT_RELAY_APPLY, deadline)
         .await
         .map_err(BrokerError::from)?;
-    let applied =
-        apply_start_items_on_tx(tx, log, command.items(), StartMode::Repeat, deadline).await;
+    let applied = apply_start_items_with_lineage_on_tx(
+        tx,
+        log,
+        items,
+        origin.start_lineage(),
+        StartMode::Repeat,
+        deadline,
+    )
+    .await;
     match applied {
         Ok(applied) => {
             release_savepoint(tx, log, deadline).await?;
@@ -103,13 +122,25 @@ pub(super) async fn apply_held_workflow_rerun(
     payload: &[u8],
     deadline: WorkDeadline,
 ) -> Result<InnerTxApplyResult, RelayError> {
-    let Ok(command) = decode_workflow_rerun_payload(payload) else {
+    let Ok((command, origin)) = decode_workflow_rerun_payload(payload) else {
         return refused(&CallRefusedAtApply::PayloadMalformed);
     };
-    let lineage = StartLineage::RerunOf {
-        rerun_of_workflow_run_id: command.source.workflow_run_id,
-        rerun_root_workflow_run_id: command.rerun_root_workflow_run_id,
-    };
+    apply_workflow_rerun_command(tx, log, &command, origin, deadline).await
+}
+
+/// Applies one prepared workflow rerun command (the decoded held command, or
+/// the command that the relay resolved from an outbox row's names).
+pub(super) async fn apply_workflow_rerun_command(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    command: &crate::broker::outbox::WorkflowRerunCommand,
+    origin: HeldCallOrigin,
+    deadline: WorkDeadline,
+) -> Result<InnerTxApplyResult, RelayError> {
+    let lineage = origin.rerun_start_lineage(
+        command.source.workflow_run_id,
+        command.rerun_root_workflow_run_id,
+    );
     log.log_script(&SAVEPOINT_RELAY_APPLY);
     tx.run_script(&SAVEPOINT_RELAY_APPLY, deadline)
         .await
@@ -127,7 +158,7 @@ pub(super) async fn apply_held_workflow_rerun(
                     command.start.workflow_run_id
                 );
             };
-            let (answer_code, answer_detail) = encode_workflow_rerun_answer(&command, outcome);
+            let (answer_code, answer_detail) = encode_workflow_rerun_answer(command, outcome);
             Ok(InnerTxApplyResult::Applied {
                 answer_code,
                 answer_detail,

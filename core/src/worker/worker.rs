@@ -101,6 +101,9 @@ pub struct WorkerCoordinatorConfig {
     pub wake_up_isolated_routes: HashMap<i32, i32>,
     /// Workflow versions served by this worker.
     pub registered_workflow_versions: RegisteredWorkflowVersions,
+    /// The segment step limit of each durable function version, from its
+    /// checked declaration.
+    pub segment_limits: HashMap<(String, i16), crate::broker::registries::SegmentStepLimit>,
     /// Validated wake-up timing & crash-limit policy (`None` for task-only workers).
     pub wake_up_policy: Option<WakeUpPolicy>,
     pub claim_limit: ClaimLimit,
@@ -428,6 +431,7 @@ pub struct WorkerCoordinator {
     wake_up_routes: Vec<WakeUpClaimRouteInput>,
     wake_up_isolated_routes: HashMap<i32, i32>,
     registered_workflow_versions: RegisteredWorkflowVersions,
+    segment_limits: HashMap<(String, i16), crate::broker::registries::SegmentStepLimit>,
     wake_up_policy: Option<WakeUpPolicy>,
     claim_limit: ClaimLimit,
     claim_lease: Duration,
@@ -490,6 +494,7 @@ impl WorkerCoordinator {
             wake_up_routes: config.wake_up_routes,
             wake_up_isolated_routes: config.wake_up_isolated_routes,
             registered_workflow_versions: config.registered_workflow_versions,
+            segment_limits: config.segment_limits,
             wake_up_policy: config.wake_up_policy,
             claim_limit: config.claim_limit,
             claim_lease: config.claim_lease,
@@ -1474,6 +1479,7 @@ mod tests {
                 wake_up_routes: Vec::new(),
                 wake_up_isolated_routes: HashMap::new(),
                 registered_workflow_versions: RegisteredWorkflowVersions::default(),
+                segment_limits: HashMap::new(),
                 wake_up_policy: None,
                 claim_limit: ClaimLimit::from_constant(16),
                 claim_lease: Duration::from_secs(60),
@@ -1919,6 +1925,10 @@ mod tests {
                     vid,
                     ExecutionMode::SharedAsync,
                 )]),
+                segment_limits: HashMap::from([(
+                    ("coord.wf".to_owned(), 1),
+                    TEST_DURABLE_SEGMENT_STEPS,
+                )]),
                 wake_up_policy: Some(WakeUpPolicy::with_crash_limit(3).unwrap()),
                 claim_limit: ClaimLimit::from_constant(8),
                 claim_lease: Duration::from_secs(60),
@@ -2106,6 +2116,7 @@ mod tests {
                 wake_up_routes: Vec::new(),
                 wake_up_isolated_routes: HashMap::new(),
                 registered_workflow_versions: RegisteredWorkflowVersions::default(),
+                segment_limits: HashMap::new(),
                 wake_up_policy: None,
                 claim_limit: ClaimLimit::from_constant(1),
                 claim_lease: Duration::from_secs(60),
@@ -2229,6 +2240,7 @@ mod tests {
                 wake_up_routes: Vec::new(),
                 wake_up_isolated_routes: HashMap::new(),
                 registered_workflow_versions: RegisteredWorkflowVersions::default(),
+                segment_limits: HashMap::new(),
                 wake_up_policy: None,
                 claim_limit: ClaimLimit::from_constant(16),
                 claim_lease: Duration::from_secs(60),

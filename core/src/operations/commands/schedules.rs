@@ -14,7 +14,7 @@ use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 
 use crate::broker::schedules::{
-    create_data_schedule, fire_schedule_now, get_schedule, list_fires, pause_schedule,
+    create_data_schedule, fire_schedule_now_with_codec, get_schedule, list_fires, pause_schedule,
     remove_data_schedule, resume_schedule, update_data_schedule, CreateDataScheduleOutcome,
     CreateDataScheduleRequest, FireScheduleNowOutcome, FireScheduleNowRequest, FiredRun,
     FiredRunTarget, PauseScheduleOutcome, PauseScheduleRequest, RemoveDataScheduleOutcome,
@@ -160,6 +160,10 @@ impl RefusalOf for ScheduleError {
                 RefusalKind::Deploy(DeployCode::RetentionClassNotRegistered),
                 &detail,
             ),
+            ScheduleError::ClusterSettingsNotRegistered => Failure::refused(
+                RefusalKind::Deploy(DeployCode::ClusterSettingsNotRegistered),
+                &detail,
+            ),
             ScheduleError::ValueOverRegisteredLimit { .. } => Failure::refused(
                 RefusalKind::Deploy(DeployCode::ValueOverRegisteredLimit),
                 &detail,
@@ -187,17 +191,18 @@ impl RefusalOf for ScheduleError {
                 RefusalKind::Deploy(DeployCode::QueueNotServedForTaskMode),
                 &detail,
             ),
-            ScheduleError::CommandIdReused { .. } => defect(
-                DefectCause::ContractBroken {
-                    what: ContractDefect::CommandIdReused,
-                },
-                CoreComponent::Conversion,
-            ),
+            ScheduleError::CommandIdReused { .. } => {
+                Failure::refused(RefusalKind::CommandIdReused, &detail)
+            }
             ScheduleError::RequestRecordLostToRetention { .. } => {
                 record_lost_to_retention(None, &detail)
             }
             ScheduleError::InputFieldRunLimitNotSupported { .. } => {
                 invalid_call(InvalidCallCode::InputRefused, CallField::Target, &detail)
+            }
+            ScheduleError::InputFieldRunLimitKeyMissing { .. }
+            | ScheduleError::InputFieldRunLimitKeyNotCanonical { .. } => {
+                invalid_call(InvalidCallCode::InputRefused, CallField::Input, &detail)
             }
             ScheduleError::Page(page) => {
                 invalid_call(page.invalid_call_code(), page_field(&page), &detail)
@@ -307,7 +312,7 @@ impl sealed::Sealed for CreateSchedule {}
 impl CoreOperation for CreateSchedule {
     const CALL: CallName = CallName::CreateSchedule;
     const REFUSALS: &'static [RefusalCode] =
-        refusal_set!(INFRASTRUCTURE_CODES; ScheduleNameTaken, OutcomeUnknown);
+        refusal_set!(INFRASTRUCTURE_CODES; ScheduleNameTaken, OutcomeUnknown, CommandIdReused);
     type Answer = ScheduleCreated;
 
     fn target(&self) -> SubjectTarget {
@@ -391,8 +396,7 @@ impl sealed::Sealed for ChangeSchedule {}
 
 impl CoreOperation for ChangeSchedule {
     const CALL: CallName = CallName::ChangeSchedule;
-    const REFUSALS: &'static [RefusalCode] =
-        refusal_set!(INFRASTRUCTURE_CODES; ScheduleOwnedByCode, ScheduleWasRemoved, OutcomeUnknown);
+    const REFUSALS: &'static [RefusalCode] = refusal_set!(INFRASTRUCTURE_CODES; ScheduleOwnedByCode, ScheduleWasRemoved, OutcomeUnknown, CommandIdReused);
     type Answer = CommandApplied;
 
     fn target(&self) -> SubjectTarget {
@@ -455,8 +459,7 @@ impl sealed::Sealed for RemoveSchedule {}
 
 impl CoreOperation for RemoveSchedule {
     const CALL: CallName = CallName::RemoveSchedule;
-    const REFUSALS: &'static [RefusalCode] =
-        refusal_set!(INFRASTRUCTURE_CODES; ScheduleOwnedByCode, ScheduleWasRemoved, OutcomeUnknown);
+    const REFUSALS: &'static [RefusalCode] = refusal_set!(INFRASTRUCTURE_CODES; ScheduleOwnedByCode, ScheduleWasRemoved, OutcomeUnknown, CommandIdReused);
     type Answer = CommandApplied;
 
     fn target(&self) -> SubjectTarget {
@@ -508,7 +511,7 @@ impl sealed::Sealed for PauseSchedule {}
 impl CoreOperation for PauseSchedule {
     const CALL: CallName = CallName::PauseSchedule;
     const REFUSALS: &'static [RefusalCode] =
-        refusal_set!(INFRASTRUCTURE_CODES; ScheduleWasRemoved, OutcomeUnknown);
+        refusal_set!(INFRASTRUCTURE_CODES; ScheduleWasRemoved, OutcomeUnknown, CommandIdReused);
     type Answer = CommandApplied;
 
     fn target(&self) -> SubjectTarget {
@@ -563,7 +566,7 @@ impl sealed::Sealed for ResumeSchedule {}
 impl CoreOperation for ResumeSchedule {
     const CALL: CallName = CallName::ResumeSchedule;
     const REFUSALS: &'static [RefusalCode] =
-        refusal_set!(INFRASTRUCTURE_CODES; ScheduleWasRemoved, OutcomeUnknown);
+        refusal_set!(INFRASTRUCTURE_CODES; ScheduleWasRemoved, OutcomeUnknown, CommandIdReused);
     type Answer = CommandApplied;
 
     fn target(&self) -> SubjectTarget {
@@ -636,7 +639,8 @@ impl CoreOperation for FireSchedule {
     const CALL: CallName = CallName::FireSchedule;
     const REFUSALS: &'static [RefusalCode] = refusal_set!(
         INFRASTRUCTURE_CODES;
-        FireTimeTakenByAnotherRun, RunLimitFull, IdRangeClosed, ScheduleWasRemoved, OutcomeUnknown
+        FireTimeTakenByAnotherRun, RunLimitFull, IdRangeClosed, ScheduleWasRemoved, OutcomeUnknown,
+        CommandIdReused
     );
     type Answer = ScheduleFired;
 
@@ -665,10 +669,15 @@ impl CoreOperation for FireSchedule {
                 command_id: self.command_id.uuid(),
                 operator_reason: self.reason.as_str().to_owned(),
             };
-            let outcome =
-                fire_schedule_now(pools.main(), on.statement_log(), Some(&pools), &request)
-                    .await
-                    .map_err(|error| error.failure(&site))?;
+            let outcome = fire_schedule_now_with_codec(
+                pools.main(),
+                on.statement_log(),
+                Some(&pools),
+                &request,
+                Some(on.codec().as_ref()),
+            )
+            .await
+            .map_err(|error| error.failure(&site))?;
             let fired = |run, target, already_fired, effect| ScheduleFired {
                 fire_time: self.fire_time.get(),
                 run: run_of(run),

@@ -21,7 +21,7 @@ use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendM
 use crate::broker::registries::ExecutionMode;
 use crate::catalog::{AttemptEndedBy, BuiltInCode, ChildProcessExitKind, RunEndKind, SeatEndCode};
 use crate::core::history::enqueue::{
-    prepare_task_send, DeclaredRunLimit, PrepareSendConfig, TaskSendItem,
+    prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendItem,
 };
 use crate::core::history::identity::uuid7::mint_task_id;
 use crate::core::task::SendOnce;
@@ -51,7 +51,7 @@ async fn send_task_plain(
     task_name: &str,
     max_attempts: i16,
     once: Option<SendOnce>,
-    declared_run_limit: Option<DeclaredRunLimit>,
+    declared_run_limit: Option<DeclaredRunLimitBinding>,
 ) -> Uuid {
     let cfg = PrepareSendConfig::default();
     let mut item = TaskSendItem::new(task_name, fx.period_14d_class, b"{\"k\":1}".to_vec());
@@ -317,7 +317,7 @@ async fn end_task_run_returns_permits_wakes_run_limit_waiter_and_emits_change_no
 
     // Send 3 runs sharing whole run limit ("wait_whole", max_open = 2) on queue "capped":
     // run1 & run2 hold the 2 places (state = 1), run3 waits in state = 6!
-    let lim = DeclaredRunLimit::whole("wait_whole");
+    let lim = DeclaredRunLimitBinding::whole("wait_whole");
     let run1 = send_task_plain(&fx, "capped_limited_task", 1, None, Some(lim.clone())).await;
     let _run2 = send_task_plain(&fx, "capped_limited_task", 1, None, Some(lim.clone())).await;
     let run3 = send_task_plain(&fx, "capped_limited_task", 1, None, Some(lim)).await;
@@ -561,7 +561,7 @@ async fn idempotent_duplicate_call_lost_claim_conflict_absent_and_superseded_aud
 
     // 3. Retry writes horsies_task_run_superseded_attempts audit row & keeps run-limit place;
     //    duplicate call returns ALREADY_APPLIED with next_attempt = 2!
-    let lim = DeclaredRunLimit::whole("wait_whole");
+    let lim = DeclaredRunLimitBinding::whole("wait_whole");
     let id_retry = send_task_plain(&fx, "wait_whole_task", 3, None, Some(lim)).await;
     let gen_retry = mark_begun(&fx, id_retry).await;
 

@@ -39,9 +39,9 @@
     }
   ],
   "name": "segment_steps_left_changes_on_replay",
-  "reason": "ctx.segment_steps_left() gives another number on a replay of the same position (DUR-18, D29; the product bug B1 of the g scenarios, test_dur_05_repro_segment_steps_left_gives_the_same_number_on_every_replay). A body that branches on it is quarantined JOURNAL_MISMATCH.",
+  "reason": "ctx.segment_steps_left() gives another number on a replay of the same position (DUR-18, D29; the product bug B1 of the g scenarios, test_dur_05_repro_segment_steps_left_gives_the_same_number_on_every_replay). A body that branches on it is quarantined JOURNAL_MISMATCH. Fixed: the case passes on the merged tree and stays as a regression case.",
   "saved_on": "2026-12-19",
-  "status": "open",
+  "status": "fixed",
   "target": {
     "difference": null,
     "engine_code": null,

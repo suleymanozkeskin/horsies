@@ -795,7 +795,7 @@ async fn signal_answer(
     };
     let request = SignalSendRequest {
         target: at(h, absent),
-        expected_workflow_name: "wf.plain".to_owned(),
+        expected_workflow_name: Some("wf.plain".to_owned()),
         signal_name: "ping".to_owned(),
         payload: b"1".to_vec(),
         match_key: SignalMatchKey::NoKey,

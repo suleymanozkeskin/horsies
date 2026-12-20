@@ -134,6 +134,7 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(baseline_sql_files, module)?)?;
     module.add_function(wrap_pyfunction!(client::check_definitions, module)?)?;
     module.add_function(wrap_pyfunction!(client::schedule_pattern_problems, module)?)?;
+    module.add_function(wrap_pyfunction!(client::stored_step_options, module)?)?;
     module.add_function(wrap_pyfunction!(child::serve_child_blocking, module)?)?;
 
     Ok(())

@@ -276,7 +276,7 @@ def ensure_external_tables(db_url: str) -> None:
             cur.execute(EXTERNAL_TABLES_DDL)
 
 
-ONLINE_DDL_LOCK_TARGET_TABLE: Final = 'horsies_key_reservations'
+ONLINE_DDL_LOCK_TARGET_TABLE: Final = 'horsies.horsies_idempotency_keys'
 ONLINE_DDL_READER_LOCK_TIMEOUT_MS: Final = 10_000
 
 
@@ -348,24 +348,45 @@ def truncate_all(db_url: str) -> None:
     """Truncate Horsies runtime/history tables and external fault tables between tests."""
     with psycopg.connect(db_url, autocommit=False) as conn:
         with conn.cursor() as cur:
+            cur.execute("SELECT to_regnamespace('horsies') IS NOT NULL")
+            row = cur.fetchone()
+            if row is None or not bool(row[0]):
+                return
             cur.execute(
                 """
                 TRUNCATE
-                    horsies_tasks,
-                    horsies_task_history,
-                    horsies_graph_nodes,
-                    horsies_runs,
-                    horsies_run_phase2_pending,
-                    horsies_run_phase2_quarantine,
-                    horsies_run_recovery_failures,
-                    horsies_run_events,
-                    horsies_schedule_state,
-                    horsies_heartbeats,
-                    horsies_worker_states,
-                    horsies_worker_liveness,
-                    horsies_worker_capabilities,
-                    horsies_key_reservations,
-                    horsies_command_answers,
+                    horsies.horsies_attempt_queue,
+                    horsies.horsies_task_runs,
+                    horsies.horsies_task_run_ends,
+                    horsies.horsies_task_run_superseded_attempts,
+                    horsies.horsies_task_run_output,
+                    horsies.horsies_task_run_published_values,
+                    horsies.horsies_attempt_drain_releases,
+                    horsies.horsies_workflow_runs,
+                    horsies.horsies_workflow_run_events,
+                    horsies.horsies_workflow_run_steps,
+                    horsies.horsies_workflow_run_step_outcomes,
+                    horsies.horsies_workflow_run_ready_steps,
+                    horsies.horsies_workflow_run_wake_ups,
+                    horsies.horsies_workflow_run_signals,
+                    horsies.horsies_workflow_run_signal_replies,
+                    horsies.horsies_workflow_run_inbox,
+                    horsies.horsies_workflow_run_open_waits,
+                    horsies.horsies_workflow_run_published_values,
+                    horsies.horsies_workflow_run_quarantines,
+                    horsies.horsies_workflow_run_wait_answers,
+                    horsies.horsies_run_change_notices,
+                    horsies.horsies_run_change_waiters,
+                    horsies.horsies_wake_up_queue,
+                    horsies.horsies_schedule_state,
+                    horsies.horsies_schedule_fire_refusals,
+                    horsies.horsies_workers,
+                    horsies.horsies_worker_states,
+                    horsies.horsies_worker_workflow_versions,
+                    horsies.horsies_idempotency_keys,
+                    horsies.horsies_caller_commands,
+                    horsies.horsies_operator_commands,
+                    horsies.horsies_child_process_incidents,
                     fault_fenced_state,
                     fault_fenced_committed,
                     fault_fenced_refusals,
@@ -377,13 +398,19 @@ def truncate_all(db_url: str) -> None:
         conn.commit()
 
 
-def fetch_live_finalizing_at_set(db_url: str, *, task_id: str) -> bool:
-    """Return whether a live ``horsies_tasks`` row currently has ``finalizing_at IS NOT NULL``."""
+def _db_uuid_text(value: object) -> str:
+    from faults.tier1.harness.public_api import db_uuid_of
+
+    return db_uuid_of(value)
+
+
+def fetch_live_finalizing_at_set(db_url: str, *, task_id: object) -> bool:
+    """Return whether the task run still has a live entry in ``horsies_attempt_queue``."""
     with psycopg.connect(db_url, autocommit=True) as conn:
         with conn.cursor() as cur:
             cur.execute(
-                'SELECT finalizing_at IS NOT NULL FROM horsies_tasks WHERE id = %s::uuid',
-                (task_id,),
+                'SELECT EXISTS (SELECT 1 FROM horsies.horsies_attempt_queue WHERE task_run_id = %s::uuid)',
+                (_db_uuid_text(task_id),),
             )
             row = cur.fetchone()
             return bool(row[0]) if row is not None else False
@@ -496,10 +523,10 @@ def has_granted_table_lock(
 
 
 def fetch_migration_max_version(db_url: str) -> int:
-    """Return ``MAX(version)`` recorded in ``horsies_migrations`` (0 if empty)."""
+    """Return ``MAX(version)`` recorded in ``horsies.horsies_migrations`` (0 if empty)."""
     with psycopg.connect(db_url, autocommit=True) as conn:
         with conn.cursor() as cur:
-            cur.execute('SELECT COALESCE(MAX(version), 0) FROM horsies_migrations')
+            cur.execute('SELECT COALESCE(MAX(version), 0) FROM horsies.horsies_migrations')
             row = cur.fetchone()
             return int(row[0]) if row is not None and row[0] is not None else 0
 
@@ -516,31 +543,67 @@ def chain_version_before(chain_versions: Iterable[int], *, version: int) -> int:
     return max(older)
 
 
-def embedded_chain_versions() -> tuple[int, ...]:
-    """The migration versions of the chain that this build embeds (``horsies._core``)."""
-    from horsies import _core
+def fetch_worker_beat_state_on_connection(
+    conn: psycopg.Connection[Any],
+    *,
+    hostname: str,
+) -> dict[str, Any]:
+    """Read the latest worker beat row for ``hostname`` on an open connection."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT worker_id,
+                   beat_count,
+                   EXTRACT(EPOCH FROM alive_at)::double precision AS alive_at_epoch,
+                   EXTRACT(EPOCH FROM dead_at)::double precision AS dead_at_epoch,
+                   EXTRACT(EPOCH FROM stopped_at)::double precision AS stopped_at_epoch,
+                   EXTRACT(EPOCH FROM clock_timestamp())::double precision AS read_at_epoch
+            FROM horsies.horsies_workers
+            WHERE hostname = %s
+            ORDER BY booted_at DESC, worker_id DESC
+            LIMIT 1
+            """,
+            (hostname,),
+        )
+        row = cur.fetchone()
+    if row is None:
+        return {
+            'worker_id': None,
+            'beat_count': 0,
+            'alive_at_epoch': None,
+            'dead_at_epoch': None,
+            'stopped_at_epoch': None,
+            'read_at_epoch': None,
+        }
+    return {
+        'worker_id': int(row[0]),
+        'beat_count': int(row[1]),
+        'alive_at_epoch': float(row[2]) if row[2] is not None else None,
+        'dead_at_epoch': float(row[3]) if row[3] is not None else None,
+        'stopped_at_epoch': float(row[4]) if row[4] is not None else None,
+        'read_at_epoch': float(row[5]) if row[5] is not None else None,
+    }
 
-    return tuple(sorted({version for version, _name, _text in _core.migration_sql_files()}))
+
+def fetch_worker_beat_state(db_url: str, *, hostname: str) -> dict[str, Any]:
+    """Return the latest worker row for ``hostname``: beat count and beat timestamps."""
+    with psycopg.connect(db_url, autocommit=True) as conn:
+        return fetch_worker_beat_state_on_connection(conn, hostname=hostname)
 
 
 def list_live_worker_liveness_rows(db_url: str) -> list[tuple[str, str]]:
-    """Return ``(worker_id, application_name)`` for every worker holding a live liveness lock."""
+    """Return ``(worker_id, application_name)`` for every live worker in ``horsies_workers``."""
     with psycopg.connect(db_url, autocommit=True) as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT wl.worker_id, COALESCE(a.application_name, '')
-                FROM horsies_worker_liveness wl
-                JOIN pg_locks l
-                  ON l.locktype = 'advisory'
-                 AND l.granted IS TRUE
-                 AND l.objsubid = 1
-                 AND l.database = (SELECT d.oid FROM pg_database d WHERE d.datname = current_database())
-                 AND ((l.classid::bigint << 32) | l.objid::bigint)
-                     = horsies_worker_liveness_key(wl.worker_id)
-                JOIN pg_stat_activity a ON a.pid = l.pid
-                WHERE a.pid <> pg_backend_pid()
-                ORDER BY wl.worker_id
+                SELECT w.worker_id, COALESCE(a.application_name, w.process_name)
+                FROM horsies.horsies_workers w
+                LEFT JOIN pg_stat_activity a ON a.pid = w.pid
+                WHERE w.dead_at IS NULL
+                  AND w.stopped_at IS NULL
+                  AND a.pid IS DISTINCT FROM pg_backend_pid()
+                ORDER BY w.worker_id
                 """,
             )
             return [(str(r[0]), str(r[1])) for r in cur.fetchall()]
@@ -573,7 +636,7 @@ def has_waiting_lock_on_table(
 
 
 def fetch_phase2_pending_count(db_url: str, workflow_ids: Sequence[str]) -> int:
-    """Count unresolved ``horsies_run_phase2_pending`` rows for ``workflow_ids``."""
+    """Count pending wake-up queue rows for ``workflow_ids`` in ``horsies_wake_up_queue``."""
     if not workflow_ids:
         return 0
     with psycopg.connect(db_url, autocommit=True) as conn:
@@ -581,39 +644,40 @@ def fetch_phase2_pending_count(db_url: str, workflow_ids: Sequence[str]) -> int:
             cur.execute(
                 """
                 SELECT COUNT(*)
-                FROM horsies_run_phase2_pending
-                WHERE run_id = ANY(%s::uuid[])
+                FROM horsies.horsies_wake_up_queue
+                WHERE workflow_run_id = ANY(%s::uuid[])
                 """,
-                (list(workflow_ids),),
+                ([_db_uuid_text(item) for item in workflow_ids],),
             )
             row = cur.fetchone()
             return int(row[0]) if row is not None else 0
 
 
-def fetch_external_write_summary(db_url: str, task_id: str) -> dict[str, Any]:
+def fetch_external_write_summary(db_url: str, task_id: object) -> dict[str, Any]:
+    db_task_id = _db_uuid_text(task_id)
     with psycopg.connect(db_url, row_factory=dict_row, autocommit=True) as conn:
         with conn.cursor() as cur:
             cur.execute(
                 'SELECT * FROM fault_fenced_state WHERE task_id = %s::uuid',
-                (task_id,),
+                (db_task_id,),
             )
             state = cur.fetchone()
             cur.execute(
                 'SELECT attempt, fencing_token, case_id, worker_host FROM fault_fenced_committed '
                 'WHERE task_id = %s::uuid ORDER BY id',
-                (task_id,),
+                (db_task_id,),
             )
             committed = list(cur.fetchall())
             cur.execute(
                 'SELECT attempt, fencing_token, case_id, worker_host FROM fault_fenced_refusals '
                 'WHERE task_id = %s::uuid ORDER BY id',
-                (task_id,),
+                (db_task_id,),
             )
             refusals = list(cur.fetchall())
             cur.execute(
                 'SELECT attempt, case_id, note, worker_host FROM fault_unfenced_writes '
                 'WHERE task_id = %s::uuid ORDER BY id',
-                (task_id,),
+                (db_task_id,),
             )
             unfenced = list(cur.fetchall())
     return {
@@ -1107,32 +1171,6 @@ class ConnectionExhaustionHog:
         if close_errors:
             raise RuntimeError(f'Errors while releasing hog connections: {"; ".join(close_errors)}')
         return closed
-
-
-def fetch_runner_heartbeat_timestamps(
-    db_url: str,
-    *,
-    task_ids: Sequence[str],
-) -> dict[str, list[float]]:
-    """Return per-task ordered UTC epoch timestamps of ``role = 'runner'`` heartbeats."""
-    if not task_ids:
-        return {}
-    by_task: dict[str, list[float]] = {tid: [] for tid in task_ids}
-    with psycopg.connect(db_url, autocommit=True) as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                SELECT task_id::text, EXTRACT(EPOCH FROM sent_at)::double precision
-                FROM horsies_heartbeats
-                WHERE role = 'runner'
-                  AND task_id = ANY(%s::uuid[])
-                ORDER BY task_id, sent_at
-                """,
-                (list(task_ids),),
-            )
-            for tid, ts in cur.fetchall():
-                by_task.setdefault(str(tid), []).append(float(ts))
-    return by_task
 
 
 def list_advisory_lock_backend_pids(

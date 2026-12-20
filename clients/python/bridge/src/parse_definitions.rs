@@ -29,13 +29,15 @@ use horsies_core::check::{
     DeclaredClusterCap, DeclaredClusterSettings, DeclaredCodeSchedule, DeclaredDefinitions,
     DeclaredHookDeadline, DeclaredHookTarget, DeclaredMaxDelayMicros, DeclaredNumber,
     DeclaredQueue, DeclaredQueueCap, DeclaredRetention, DeclaredRetentionClass,
-    DeclaredRunDeadline, DeclaredRunLimit, DeclaredScheduleTarget, DeclaredSignal, DeclaredStripes,
-    DeclaredTask, DeclaredTaskPlacement, DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow,
-    DeclaredWorkflowVersion, DurableBodyScan, RetryCodeDeclaration,
+    DeclaredRunDeadline, DeclaredRunLimit, DeclaredScheduleTarget, DeclaredSign, DeclaredSignal,
+    DeclaredStripes, DeclaredTargetRetention, DeclaredTask, DeclaredTaskPlacement,
+    DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion,
+    DurableBodyScan, RecordLiteralField, RecordMemberShape, RecordUnionDeclaration,
+    RetryCodeDeclaration,
 };
 use horsies_core::definitions::{
-    parse_schedule_pattern, ExecutionMode, RetentionFamily, RunLimitBinding, RunLimitScope,
-    RunLimitWhenFull, WaitTarget, WorkflowForm,
+    ExecutionMode, RetentionFamily, RunLimitBinding, RunLimitScope, RunLimitWhenFull, WaitTarget,
+    WorkflowForm,
 };
 use horsies_core::host::parse_graph_blueprint_data;
 use horsies_core::refusal::{CoreComponent, DefectCause, DefectSubject, HorsiesDefect, WirePath};
@@ -174,9 +176,8 @@ pub(crate) fn declared_number(value: &Bound<'_, PyAny>, key: &str) -> PyResult<D
     match int.extract::<i64>() {
         Ok(whole) => Ok(DeclaredNumber::Whole(whole)),
         Err(error) if error.is_instance_of::<PyOverflowError>(value.py()) => {
-            Ok(DeclaredNumber::WholeOutside64Bits {
-                text: outside_64_bits_text(int)?,
-            })
+            let (sign, text) = outside_64_bits_text(int)?;
+            Ok(DeclaredNumber::WholeOutside64Bits { sign, text })
         }
         Err(error) => Err(error),
     }
@@ -192,20 +193,25 @@ pub(crate) fn declared_number(value: &Bound<'_, PyAny>, key: &str) -> PyResult<D
 ///
 /// Errors: none for an `int`; a raise of the interpreter (out of memory) is
 /// passed on.
-fn outside_64_bits_text(int: &Bound<'_, PyInt>) -> PyResult<String> {
+fn outside_64_bits_text(int: &Bound<'_, PyInt>) -> PyResult<(DeclaredSign, String)> {
     let py = int.py();
     let plain = py.get_type::<PyInt>().call1((int,))?;
-    match plain.str() {
-        Ok(digits) => Ok(digits.to_str()?.to_owned()),
+    let sign = match plain.lt(0)? {
+        true => DeclaredSign::Negative,
+        false => DeclaredSign::Positive,
+    };
+    let text = match plain.str() {
+        Ok(digits) => digits.to_str()?.to_owned(),
         Err(error) if error.is_instance_of::<PyValueError>(py) => {
             let bits: u64 = plain.call_method0("bit_length")?.extract()?;
-            Ok(match plain.lt(0)? {
-                true => format!("a negative int of {bits} bits"),
-                false => format!("an int of {bits} bits"),
-            })
+            match sign {
+                DeclaredSign::Negative => format!("a negative int of {bits} bits"),
+                DeclaredSign::Positive => format!("an int of {bits} bits"),
+            }
         }
-        Err(error) => Err(error),
-    }
+        Err(error) => return Err(error),
+    };
+    Ok((sign, text))
 }
 
 /// Each item of `list` parsed by `parse`; every item is a dict.
@@ -247,6 +253,44 @@ fn parse_stripes(cap: &Bound<'_, PyDict>) -> PyResult<DeclaredStripes> {
     Ok(match opt_number(cap, "stripes")? {
         None => DeclaredStripes::Default,
         Some(count) => DeclaredStripes::Count(count),
+    })
+}
+
+/// The record unions of the declared types, as the compile of the package
+/// read them ([`RecordUnionDeclaration`]).
+///
+/// Errors: `ValueError` for an entry that is not shaped as the wire form.
+pub fn parse_record_unions(list: &Bound<'_, PyList>) -> PyResult<Vec<RecordUnionDeclaration>> {
+    each_dict(list, "record union", |d| {
+        Ok(RecordUnionDeclaration {
+            subject: req_str(d, "subject")?,
+            location: req_str(d, "location")?,
+            members: each_dict(
+                &req_list(d, "members")?,
+                "record union member",
+                parse_record_member,
+            )?,
+        })
+    })
+}
+
+/// One record member of a record union: its accepted, required and literal
+/// fields.
+fn parse_record_member(dict: &Bound<'_, PyDict>) -> PyResult<RecordMemberShape> {
+    Ok(RecordMemberShape {
+        name: req_str(dict, "name")?,
+        fields: extract_str_list(&req_list(dict, "fields")?)?,
+        required: extract_str_list(&req_list(dict, "required")?)?,
+        literals: each_dict(
+            &req_list(dict, "literals")?,
+            "record union literal",
+            |literal| {
+                Ok(RecordLiteralField {
+                    name: req_str(literal, "name")?,
+                    values: extract_str_list(&req_list(literal, "values")?)?,
+                })
+            },
+        )?,
     })
 }
 
@@ -386,6 +430,20 @@ pub fn check_problems_to_py<'py>(
     Ok(list)
 }
 
+/// The stored step-options text that the core writes from a declared retry
+/// policy and timeout, or none for no retry. Pure.
+pub(crate) fn stored_step_options(
+    retry: Option<&Bound<'_, PyDict>>,
+    timeout_micros: Option<i64>,
+) -> PyResult<Option<String>> {
+    let declared = parse_retry(retry)?;
+    let timeout = timeout_micros.map(DeclaredNumber::Whole);
+    Ok(horsies_core::check::stored_step_options_text(
+        &declared,
+        timeout.as_ref(),
+    ))
+}
+
 fn parse_retry_code_decl(dict: &Bound<'_, PyDict>) -> PyResult<RetryCodeDeclaration> {
     let kind = req_str(dict, "kind")?;
     let code = req_str(dict, "code")?;
@@ -514,7 +572,7 @@ fn parse_task(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredTask> {
 }
 
 /// The retry policy of a task: none for no retry.
-fn parse_retry(dict: Option<&Bound<'_, PyDict>>) -> PyResult<DeclaredTaskRetry> {
+pub(crate) fn parse_retry(dict: Option<&Bound<'_, PyDict>>) -> PyResult<DeclaredTaskRetry> {
     let Some(d) = dict else {
         return Ok(DeclaredTaskRetry::NoRetry);
     };
@@ -644,14 +702,10 @@ fn parse_wait_targets(list: &Bound<'_, PyList>) -> PyResult<Vec<WaitTarget>> {
 }
 
 fn parse_code_schedule(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredCodeSchedule> {
-    let pattern_json = req_str(dict, "pattern_json")?;
-    let pattern = parse_schedule_pattern(&pattern_json).map_err(|err| {
-        PyValueError::new_err(format!("invalid schedule pattern {pattern_json:?}: {err}"))
-    })?;
     Ok(DeclaredCodeSchedule {
         name: req_str(dict, "name")?,
         target: parse_schedule_target(&req_dict(dict, "target")?)?,
-        pattern,
+        pattern_text: req_str(dict, "pattern_json")?,
         time_zone: req_str(dict, "time_zone")?,
         catch_up: req_number(dict, "catch_up")?,
         input: req_bytes(dict, "input")?,
@@ -659,7 +713,8 @@ fn parse_code_schedule(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredCodeSchedul
 }
 
 fn parse_schedule_target(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredScheduleTarget> {
-    let retention = parse_retention(&req_dict(dict, "retention")?)?;
+    let retention =
+        DeclaredTargetRetention::Resolved(parse_retention(&req_dict(dict, "retention")?)?);
     match req_str(dict, "kind")?.as_str() {
         "TASK" => Ok(DeclaredScheduleTarget::Task {
             task_name: req_str(dict, "task_name")?,

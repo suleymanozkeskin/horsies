@@ -146,6 +146,47 @@ function assertCoreAcceptsBlueprint(blueprintJson: string): void {
   assert.equal(res.ok, true, `core rejected blueprint JSON: ${res.detail ?? ""}`);
 }
 
+describe("a whole-value node with a keyed run limit", () => {
+  it("stores no key and calls no key function on the stand-in", () => {
+    const keyedTask = defineTask({
+      name: "keyed_whole_value",
+      input: h.int(),
+      output: h.int(),
+      execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), queue: defaultQueue,
+      timeout: Duration.seconds(10),
+      retry: Retry.none(),
+      retention: Retention.days(7),
+      runLimit: tenantLimit.perKey(
+        () => {
+          throw new Error("the key function must not run on the whole-value stand-in");
+        },
+        { field: "tenant" },
+      ),
+    });
+
+    const json = buildGraphBlueprintJson(
+      {
+        checkInputs: [null],
+        build(g) {
+          const a = g.task("a", fetchTask, { tenantId: "t1", id: "1" });
+          const b = g.task("b", keyedTask, a.value(), { waitsFor: AllOf([a]) });
+
+          return g.end({ output: b, completesWhen: AllOf([b]) });
+        },
+      },
+      null,
+      { kind: "SENT_BY_CALLER" },
+      { kind: "SENT_BY_CALLER" },
+    );
+    // SAFETY: blueprint JSON has the known shape below.
+
+    const bp = JSON.parse(json) as BlueprintJson;
+    const body = (bp.nodes[1]!.body as { readonly TASK: Record<string, unknown> }).TASK;
+    assert.equal(body["run_limit_key_field"], "tenant");
+    assert.equal(body["limit_key_json"], null);
+  });
+});
+
 describe("buildGraphBlueprintJson v2 blueprint encoding", () => {
   it("encodes AllOf, AnyOf, QuorumOf, .ended(), and 2-level / 3-level nested join trees", () => {
     const json = buildGraphBlueprintJson(
@@ -429,7 +470,7 @@ describe("buildGraphBlueprintJson v2 blueprint encoding", () => {
     const t1Body = (bp.nodes[3]!.body as { readonly TASK: Record<string, unknown> }).TASK;
 
     assert.equal(t1Body["task_name"], "fetch_item");
-    assert.equal(t1Body["max_attempts"], 3);
+    assert.equal("max_attempts" in t1Body, false);
     assert.equal(t1Body["publish_as"], "progress");
     assert.equal(t1Body["run_limit_key_field"], "tenantId");
     // The key value as a send of the node's input carries it: the plain canonical JSON of the key.

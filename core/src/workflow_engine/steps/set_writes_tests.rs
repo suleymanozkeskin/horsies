@@ -26,6 +26,7 @@ use super::step_flush::{changed_steps_update_sql, BUILT_STEPS_INSERT};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::core_pool_for_test_url;
 use crate::broker::workflow_reads::WorkflowStepState;
+use crate::core::history::identity::uuid7::mint_task_id;
 use crate::test_support::{CapturedEvent, LogCapture};
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphSignalWaitNodeSpec,
@@ -529,13 +530,24 @@ async fn the_changed_steps_update_probes_the_key_and_fetches_by_row_id_per_step_
         "{leaf} was never analyzed"
     );
     assert_probe_per_step(&observer, &leaf, "the rows of one build, never analyzed").await;
+    let _covered = crate::test_support::partitions::covered_workflow_range(
+        &h.pool,
+        h.workflow_class_id,
+        chrono::Utc::now(),
+    )
+    .await;
+    let run_ids: Vec<Uuid> = (0..OTHER_RUN_ROWS)
+        .map(|_| mint_task_id().expect("mint a run id"))
+        .collect();
     let inserted = observer
         .execute(
             "INSERT INTO horsies.horsies_workflow_run_steps (workflow_run_id, step_seq, kind, state, \
                  retention_class_id, remaining_dependencies, succeeded_dependencies, \
-                 failed_dependencies) \
-             SELECT uuidv7(), 1, 1, 1, $1, 0, 0, 0 FROM generate_series(1, $2::int4)",
-            &[&h.workflow_class_id, &OTHER_RUN_ROWS],
+                 failed_dependencies, span_id, wake_up_span_id) \
+             SELECT ids.run_id, 1, 1, 1, $1, 0, 0, 0, \
+                    horsies.horsies_mint_span_id(), horsies.horsies_mint_span_id() \
+             FROM unnest($2::uuid[]) AS ids(run_id)",
+            &[&h.workflow_class_id, &run_ids],
         )
         .await
         .expect("populate the leaf");

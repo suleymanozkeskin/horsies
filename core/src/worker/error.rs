@@ -5,8 +5,9 @@ use crate::broker::{
 use crate::worker::liveness::{BeatError, LivenessTimingError};
 use crate::worker::worker_state::WorkerStateError;
 
-/// Message emitted when a child process's `on_child_start` hook fails.
-pub const CHILD_HOOK_FAILURE_MESSAGE: &str = "an on_child_start hook failed in a worker child";
+/// Message emitted when a child process's `child_process_start` hook fails.
+pub const CHILD_HOOK_FAILURE_MESSAGE: &str =
+    "the child_process_start hook failed in a worker child";
 
 /// Errors produced by worker operations.
 #[derive(Debug, thiserror::Error)]
@@ -85,7 +86,7 @@ pub enum WorkerError {
     #[error("worker child start failed: the preload parent refused: {reason}")]
     PreloadRefused { reason: String },
 
-    /// An `on_child_start` hook failed in a child at the start. Never retried.
+    /// A `child_process_start` hook failed in a child at the start. Never retried.
     #[error("{CHILD_HOOK_FAILURE_MESSAGE}")]
     ChildHookFailed,
 
@@ -137,5 +138,20 @@ impl WorkerError {
             Self::SessionCheck(failure) => failure.is_retryable(),
             Self::Listener(refused) => refused.is_retryable(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The failure text names the current start hook, never the removed
+    /// `on_child_start` name.
+    #[test]
+    fn the_child_hook_failure_text_names_the_child_process_start_hook() {
+        let displayed = WorkerError::ChildHookFailed.to_string();
+        assert_eq!(displayed, CHILD_HOOK_FAILURE_MESSAGE);
+        assert!(displayed.contains("child_process_start"), "{displayed}");
+        assert!(!displayed.contains("on_child_start"), "{displayed}");
     }
 }

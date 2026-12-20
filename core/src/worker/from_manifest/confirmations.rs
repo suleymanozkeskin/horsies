@@ -146,7 +146,7 @@ fn begin_on_ready(
                     }
                     let frame = coordinator.wake_up_frame(&begun);
                     *cell.lock().unwrap_or_else(PoisonError::into_inner) = Some(begun);
-                    ConfirmationBegin::Begun(frame)
+                    ConfirmationBegin::Begun(Box::new(frame))
                 }
                 Ok(KeptWakeUpBegin::NothingToRun(outcome)) => {
                     tracing::info!(

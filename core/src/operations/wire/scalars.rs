@@ -20,6 +20,9 @@ use uuid::Uuid;
 
 use crate::catalog::InvalidCallCode;
 use crate::core::codec::{check_user_value_text, JsonText, MAX_VALUE_JSON_DEPTH};
+use crate::core::history::identity::key_text::{
+    canonical_key_text, CanonicalKeyText, KeyTextRefusal,
+};
 use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
 use crate::operations::wire::shape::{
     Presence, ValueSlot, WireShape, WireType, JSON_INTEGER_MAXIMUM,
@@ -643,6 +646,59 @@ impl ReadWire for UserJson {
 impl WriteWire for UserJson {
     fn write(&self, out: &mut WireOut) -> Value {
         out.slot(&self.0)
+    }
+}
+
+/// The canonical key text of an input-field run limit in a value slot. It
+/// holds the plain JSON text of a JSON string or of a signed 64-bit integer,
+/// in its canonical spelling. Only [`KeyTextWire::new`] and the reader of the
+/// wire make one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyTextWire(pub CanonicalKeyText);
+
+impl KeyTextWire {
+    /// The canonical key text of the JSON text `bytes`.
+    ///
+    /// Errors: [`KeyTextRefusal`] for bytes that are not strict JSON, or that
+    /// hold a value that is neither a JSON string nor a signed 64-bit integer.
+    pub fn new(bytes: &[u8]) -> Result<Self, KeyTextRefusal> {
+        canonical_key_text(bytes).map(Self)
+    }
+
+    /// The canonical key text bytes.
+    pub fn as_bytes(&self) -> &[u8] {
+        self.0.as_bytes()
+    }
+
+    /// The canonical key text bytes, owned.
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.0.into_bytes()
+    }
+}
+
+impl WireShape for KeyTextWire {
+    const SHAPE: WireType = WireType::Slot {
+        kind: ValueSlot::UserJson,
+        max_bytes: STORED_VALUE_MAXIMUM,
+    };
+}
+
+impl ReadWire for KeyTextWire {
+    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
+        let bytes = from.slot(STORED_VALUE_MAXIMUM)?;
+        let text = std::str::from_utf8(bytes).map_err(|_| from.shape(ShapeCause::SlotNotUtf8))?;
+        Self::new(text.as_bytes()).map_err(|refused| {
+            from.refuse(
+                InvalidCallCode::InputRefused,
+                format!("the run limit key value: {refused}"),
+            )
+        })
+    }
+}
+
+impl WriteWire for KeyTextWire {
+    fn write(&self, out: &mut WireOut) -> Value {
+        out.slot(self.as_bytes())
     }
 }
 
