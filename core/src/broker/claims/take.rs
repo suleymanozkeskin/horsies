@@ -37,7 +37,7 @@ use super::{
     ClaimedAttempt, ClaimedWakeUp, WakeUpClaimRouteInput,
 };
 use crate::broker::core_rows::{
-    checkout_batch, column, query_in, query_on, roll_back, RowDecodeError, StatementLog,
+    checkout_batch, column, one_row, query_in, query_on, roll_back, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::registries::ExecutionMode;
@@ -1005,6 +1005,66 @@ pub(crate) async fn claim_attempts(
     let lease_us = duration_to_micros_i64(request.lease, "claim lease")?;
     let pass = AttemptsPass::new(request, lease_us);
     Ok(run_claim_pass(pool, log, &pass).await?.into())
+}
+
+/// Whether any due, unclaimed, unparked attempt of the given routes is ready
+/// to claim right now (same eligibility predicates as `CLAIM_ATTEMPTS_SIMPLE`,
+/// minus permit pools and worker liveness).
+static HAS_DUE_UNCLAIMED_ATTEMPT: TypedStatement = TypedStatement::new(
+    "claims_has_due_unclaimed_attempt",
+    "SELECT EXISTS ( \
+         SELECT 1 \
+         FROM unnest($1::int4[], $2::int2[]) AS r(route_id, queue_id) \
+         JOIN horsies.horsies_route_priorities rp \
+           ON rp.route_id = r.route_id \
+         WHERE NOT EXISTS ( \
+             SELECT 1 \
+             FROM horsies.horsies_queue_pauses qp \
+             WHERE qp.queue_id = r.queue_id \
+         ) \
+         AND EXISTS ( \
+             SELECT 1 \
+             FROM horsies.horsies_attempt_queue e \
+             WHERE e.route_id = r.route_id \
+               AND e.priority = rp.priority \
+               AND e.claimed_at IS NULL \
+               AND e.parked_at IS NULL \
+               AND e.due_at <= horsies.horsies_now() \
+               AND (e.deadline IS NULL OR e.deadline > horsies.horsies_now()) \
+               AND NOT coalesce(e.task_name_id = ANY($3::int4[]), false) \
+         ) \
+     ) AS has_due",
+    &[
+        ParameterType::Int4Array,
+        ParameterType::Int2Array,
+        ParameterType::Int4Array,
+    ],
+);
+
+/// Whether at least one due attempt of `routes` (not in `skipped_task_name_ids`,
+/// not paused, not parked, not past deadline) is still unclaimed.
+pub(crate) async fn has_due_unclaimed_attempt(
+    pool: &CorePool,
+    log: StatementLog,
+    routes: &[ClaimRouteInput],
+    skipped_task_name_ids: &[i32],
+) -> Result<bool, BrokerError> {
+    if routes.is_empty() {
+        return Ok(false);
+    }
+    let route_ids: Vec<i32> = routes.iter().map(|route| route.route_id).collect();
+    let queue_ids: Vec<i16> = routes.iter().map(|route| route.queue_id).collect();
+    let deadline = pool.worker_parent_work_deadline();
+    let mut conn = checkout_batch(pool, &HAS_DUE_UNCLAIMED_ATTEMPT, deadline).await?;
+    let bound = HAS_DUE_UNCLAIMED_ATTEMPT
+        .bind()
+        .value(&route_ids)
+        .value(&queue_ids)
+        .value(&skipped_task_name_ids)
+        .finish();
+    let rows = query_on(&mut conn, log, &bound, deadline).await?;
+    let row = one_row(rows, &HAS_DUE_UNCLAIMED_ATTEMPT)?;
+    Ok(column(&row, &HAS_DUE_UNCLAIMED_ATTEMPT, "has_due")?)
 }
 
 /// Claims up to `request.limit` due waiting wake-ups for `request.worker_id`,

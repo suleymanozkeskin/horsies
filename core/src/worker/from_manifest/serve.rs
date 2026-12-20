@@ -584,7 +584,7 @@ async fn claim_once(serving: &Serving, rung: &RungBudgets, stop: &CancellationTo
     let begun = claim_wake_ups(serving, free, stop).await;
     let begun_ahead = begin_claimed_ahead(serving).await;
     let dispatched = claim_tasks(serving, stop).await;
-    preempt_lingering_wake_ups(serving, free, rung);
+    preempt_lingering_wake_ups(serving, free, rung).await;
     match (begun, begun_ahead, dispatched) {
         (0, 0, 0) => ClaimStep::WaitForWork,
         _ => ClaimStep::ClaimAgain,
@@ -764,20 +764,50 @@ async fn begin_claimed_ahead(serving: &Serving) -> usize {
 /// they linger: a lingering wake-up must not keep a seat that an attempt of
 /// its budget needs. A budget needs a seat when its pool holds attempts
 /// past its free seats, or when it had no free seat (`free`, read before
-/// the claims of this step) and a doorbell of one of its task routes rang
-/// (`rung`): the claim of that route found no seat.
-fn preempt_lingering_wake_ups(serving: &Serving, free: FreeCapacity, rung: &RungBudgets) {
+/// the claims of this step), a doorbell of one of its task routes rang
+/// (`rung`), and a due attempt of the budget is still unclaimed after the
+/// claim turn.
+async fn preempt_lingering_wake_ups(serving: &Serving, free: FreeCapacity, rung: &RungBudgets) {
     for budget in serving.claim_plan.budgets() {
+        let waiting_past_free = serving
+            .children
+            .waiting_past_free_of(budget)
+            .saturating_add(serving.ahead.waiting_of(budget, serving.claim_plan));
+        let open_seats = open_seats(free, budget);
+        let doorbell = match rung.rang(budget) {
+            true => Doorbell::Rang,
+            false => Doorbell::Quiet,
+        };
+        let unclaimed_due = match (waiting_past_free, open_seats, doorbell) {
+            (0, 0, Doorbell::Rang) if serving.live_wake_ups.has_of(budget) => {
+                let modes = serving.claim_plan.served_by(budget);
+                match serving
+                    .coordinator
+                    .has_due_unclaimed_attempt(ClaimedModes::Only(&modes))
+                    .await
+                {
+                    Ok(true) => UnclaimedDue::Some,
+                    Ok(false) => UnclaimedDue::None,
+                    Err(error) => {
+                        tracing::warn!(
+                            %error,
+                            ?budget,
+                            "could not check for unclaimed due attempts after a doorbell ({error}); \
+                             leaving lingering wake-ups alone"
+                        );
+                        UnclaimedDue::None
+                    }
+                }
+            }
+            (0, 0, Doorbell::Rang) | (0, 0, Doorbell::Quiet) | (0, 1.., _) | (1.., _, _) => {
+                UnclaimedDue::None
+            }
+        };
         let demand = SeatDemand {
-            waiting_past_free: serving
-                .children
-                .waiting_past_free_of(budget)
-                .saturating_add(serving.ahead.waiting_of(budget, serving.claim_plan)),
-            open_seats: open_seats(free, budget),
-            doorbell: match rung.rang(budget) {
-                true => Doorbell::Rang,
-                false => Doorbell::Quiet,
-            },
+            waiting_past_free,
+            open_seats,
+            doorbell,
+            unclaimed_due,
         };
         match demand.needs_a_seat() {
             NeedsASeat::Yes => {
@@ -793,6 +823,13 @@ fn preempt_lingering_wake_ups(serving: &Serving, free: FreeCapacity, rung: &Rung
 pub(super) enum Doorbell {
     Rang,
     Quiet,
+}
+
+/// Whether a due attempt of a budget is still unclaimed after the claim turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum UnclaimedDue {
+    Some,
+    None,
 }
 
 /// Whether the attempts of a budget need a seat that a lingering wake-up
@@ -811,16 +848,27 @@ pub(super) struct SeatDemand {
     /// The free seats before the claims of the step.
     pub(super) open_seats: usize,
     pub(super) doorbell: Doorbell,
+    /// Whether a due attempt of the budget is still unclaimed after the claim
+    /// turn.
+    pub(super) unclaimed_due: UnclaimedDue,
 }
 
 impl SeatDemand {
     /// The budget needs a seat when attempts wait in its pool past its
-    /// free seats, or when it had no free seat and a doorbell of one of its
-    /// task routes rang. Pure.
+    /// free seats, or when it had no free seat, a doorbell of one of its
+    /// task routes rang, and a due attempt of the budget is still unclaimed
+    /// after the claim turn. Pure.
     pub(super) const fn needs_a_seat(self) -> NeedsASeat {
-        match (self.waiting_past_free, self.open_seats, self.doorbell) {
-            (1.., _, _) | (0, 0, Doorbell::Rang) => NeedsASeat::Yes,
-            (0, 1.., _) | (0, 0, Doorbell::Quiet) => NeedsASeat::No,
+        match (
+            self.waiting_past_free,
+            self.open_seats,
+            self.doorbell,
+            self.unclaimed_due,
+        ) {
+            (1.., _, _, _) | (0, 0, Doorbell::Rang, UnclaimedDue::Some) => NeedsASeat::Yes,
+            (0, 1.., _, _)
+            | (0, 0, Doorbell::Quiet, _)
+            | (0, 0, Doorbell::Rang, UnclaimedDue::None) => NeedsASeat::No,
         }
     }
 }

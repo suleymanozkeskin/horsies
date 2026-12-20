@@ -329,9 +329,8 @@ async fn a_published_wait_wakes_at_the_run_change_notice_and_a_second_wait_passe
     let waiting = {
         let on = Arc::clone(&on);
         tokio::spawn(async move {
-            let started = Instant::now();
             let wait = wait_status(run_id(id), LONG_WAIT);
-            (run(&on, wait).await, started.elapsed())
+            (run(&on, wait).await, Instant::now())
         })
     };
     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -341,8 +340,13 @@ async fn a_published_wait_wakes_at_the_run_change_notice_and_a_second_wait_passe
     );
     durable_turn(&h, publishes_one).await;
     send_owed_notices(&h).await;
-    let (answer, elapsed) = waiting.await.expect("the wait task");
-    assert!(elapsed < NOTICE_ANSWER_BOUND, "answered after {elapsed:?}");
+    let noticed = Instant::now();
+    let (answer, finished) = waiting.await.expect("the wait task");
+    let after_notice = finished.saturating_duration_since(noticed);
+    assert!(
+        after_notice < NOTICE_ANSWER_BOUND,
+        "answered {after_notice:?} after the notice"
+    );
     let WorkflowPublishedWaitAnswer::Published(seen) = answer.expect("the wait") else {
         panic!("a value was published");
     };
@@ -510,7 +514,6 @@ async fn a_reply_wait_wakes_at_the_run_done_notice_of_the_receiver_and_answers_n
     let on = Arc::new(on);
     let id = h.start_graph("dur.w", 1, b"{}").await;
     let sent = send_ask(&h, id).await;
-    let started = Instant::now();
     let waiting = {
         let on = Arc::clone(&on);
         tokio::spawn(async move {
@@ -529,11 +532,12 @@ async fn a_reply_wait_wakes_at_the_run_done_notice_of_the_receiver_and_answers_n
     );
     durable_turn(&h, completes).await;
     send_owed_notices(&h).await;
+    let noticed = Instant::now();
     let (answer, finished) = waiting.await.expect("the wait task");
-    let after_notice = finished.duration_since(started) - BEFORE_THE_NEXT_POLL;
+    let after_notice = finished.saturating_duration_since(noticed);
     assert!(
         after_notice < Duration::from_millis(500),
-        "the notice answered {after_notice:?} after the end; the next poll is 0.87 s away"
+        "the notice answered {after_notice:?} after the notice; the next poll is 0.87 s away"
     );
     assert_eq!(
         answer.expect("the wait"),

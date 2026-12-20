@@ -12,8 +12,9 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::broker::claims::{
-    release_attempt, renew_attempt_leases, ClaimAttemptsRequest, ClaimLimit, ClaimRouteInput,
-    ClaimWakeUpsRequest, ClaimedWakeUp, ReleaseAttemptOutcome, WakeUpClaimRouteInput,
+    has_due_unclaimed_attempt, release_attempt, renew_attempt_leases, ClaimAttemptsRequest,
+    ClaimLimit, ClaimRouteInput, ClaimWakeUpsRequest, ClaimedWakeUp, ReleaseAttemptOutcome,
+    WakeUpClaimRouteInput,
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::NoticeDrain;
@@ -660,6 +661,36 @@ impl WorkerCoordinator {
         )
         .await?;
         self.settle_pass(pass).await
+    }
+
+    /// Whether at least one due, unclaimed attempt of the routes that `modes`
+    /// names is ready to claim (ignoring currently skipped task names, paused
+    /// queues, parked rows, and expired deadlines).
+    pub async fn has_due_unclaimed_attempt(
+        &self,
+        modes: ClaimedModes<'_>,
+    ) -> Result<bool, WorkerCoordinatorError> {
+        let routes: Vec<ClaimRouteInput> = self
+            .routes
+            .iter()
+            .filter(|route| modes.names(route.execution_mode))
+            .copied()
+            .collect();
+        if routes.is_empty() {
+            return Ok(false);
+        }
+        let now_tokio = TokioInstant::now();
+        let skipped = {
+            let mut skips = self
+                .learned_skips
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            skips.current(now_tokio)
+        };
+        Ok(
+            has_due_unclaimed_attempt(&self.main_pool, self.log, &routes, skipped.as_slice())
+                .await?,
+        )
     }
 
     /// Begins the attempts `attempts`, claimed ahead of the free seats,

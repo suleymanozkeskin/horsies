@@ -60,6 +60,9 @@ const LINGER: Duration = Duration::from_millis(2_000);
 const LONG_LINGER: Duration = Duration::from_secs(30);
 /// The pause of the step of the linger run that ends within the linger.
 const FAST_STEP_MICROS: u64 = 1_000_000;
+/// The pause of the step of the late-doorbell test: long enough that the
+/// injected doorbell arrives and is handled while the step holds its seat.
+const LATE_DOORBELL_STEP_MICROS: u64 = 3_000_000;
 /// The pause of the step of the linger run that ends after the linger: the
 /// step starts after its wake-up begins to wait, so it ends at least this
 /// long after that, and the wake-up suspends at [`LINGER`], eight seconds
@@ -575,6 +578,67 @@ async fn a_step_that_ends_within_the_linger_time_goes_on_in_the_same_wake_up() {
         records,
         vec![(SeatEndCode::WorkflowRunEnded, None)],
         "one wake-up ran the run: {}",
+        timeline_of(&worker.database, run).await
+    );
+    let (stopped, _children) = worker.stop().await;
+    match stopped.linger_wakes {
+        LingerWakeEnd::RanUntilTheStop(routes) => {
+            assert!(routes.routed >= 1, "the step's end was routed: {routes:?}");
+        }
+        other @ (LingerWakeEnd::NotRun
+        | LingerWakeEnd::ListenerStopped(_)
+        | LingerWakeEnd::Panicked) => {
+            panic!("the linger wake router ran until the stop: {other:?}")
+        }
+    }
+}
+
+/// A late doorbell on the task route of a step that already holds the last
+/// free seat of the budget must not suspend the lingering wake-up that awaits
+/// it: no due attempt of the budget is unclaimed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_late_task_doorbell_leaves_a_lingering_wake_up_whose_step_runs() {
+    let (tasks, workflows) = linger_app();
+    let children = Children {
+        isolated: 2,
+        shared_async: 0,
+        shared_thread: 0,
+    };
+    let worker = TestWorker::start_lingering(&children, &tasks, workflows, LONG_LINGER).await;
+    let input = json!({ "micros": LATE_DOORBELL_STEP_MICROS }).to_string();
+    let run = start_when_open(&worker.pool, LINGER_FLOW, worker.class, input.as_bytes()).await;
+
+    let deadline = tokio::time::Instant::now() + LONG_LINGER;
+    let notified = loop {
+        let row = worker
+            .database
+            .client()
+            .query_opt(
+                "SELECT route_id, pg_notify('horsies_route_' || route_id::text, 'late-doorbell') \
+                 FROM horsies.horsies_attempt_queue \
+                 WHERE workflow_run_id = $1 AND state = 3 \
+                 LIMIT 1",
+                &[&run],
+            )
+            .await
+            .expect("poll begun step and send late doorbell");
+        if let Some(row) = row {
+            break row.get::<_, i32>(0);
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the step of {run} never began before the linger bound"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+
+    let detail = ended_workflow_run(&worker.pool, run).await;
+    assert_eq!(detail.run.state, WorkflowRunState::Completed);
+    let records = wake_up_records(&worker.database, run).await;
+    assert_eq!(
+        records,
+        vec![(SeatEndCode::WorkflowRunEnded, None)],
+        "late doorbell on route {notified} must not suspend the lingering wake-up: {}",
         timeline_of(&worker.database, run).await
     );
     let (stopped, _children) = worker.stop().await;
