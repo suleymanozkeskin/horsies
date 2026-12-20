@@ -136,7 +136,7 @@ fn clean_worker() -> WorkerSettings {
     }
 }
 
-fn clean_definitions() -> AppDefinitions {
+pub(super) fn clean_definitions() -> AppDefinitions {
     let mut durable = version("wf.d", vec![WaitTarget::Task("t.a".to_owned())], &[]);
     durable.body = test_durable_body();
     AppDefinitions {
@@ -202,7 +202,7 @@ fn key(name: &str) -> WorkflowCodeKey {
 }
 
 /// The code that implements every definition of `defs`.
-fn code_of(defs: &AppDefinitions) -> AppCode {
+pub(super) fn code_of(defs: &AppDefinitions) -> AppCode {
     let mut tasks = TaskRegistry::new();
     for declared in &defs.tasks {
         let body = match declared.execution_mode() {

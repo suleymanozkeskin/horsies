@@ -330,6 +330,7 @@ fn version_declaration(
         wake_up_priority: WAKE_UP_PRIORITY.into(),
         execution_mode: ExecutionMode::Isolated,
         run_limit: None,
+        retention: DeclaredRetention::Days(RETENTION_DAYS.into()),
         run_deadline: DeclaredRunDeadline::NoDeadline,
         body,
         run_hooks: Vec::new(),
@@ -375,6 +376,7 @@ pub fn definitions() -> DeclaredDefinitions {
             retention(RetentionFamily::Task),
             retention(RetentionFamily::Workflow),
         ],
+        default_retention: DeclaredRetention::Days(RETENTION_DAYS.into()),
         error_codes: vec![STEP_FAILED.to_owned()],
         run_limits: Vec::new(),
         tasks: vec![
@@ -385,6 +387,7 @@ pub fn definitions() -> DeclaredDefinitions {
                     execution_mode: ExecutionMode::Isolated,
                     run_limit: None,
                     cancel_grace: DeclaredCancelGrace::NotSet,
+                    retention: DeclaredRetention::Days(RETENTION_DAYS.into()),
                 },
                 timeout_micros: ECHO_TIMEOUT_MICROS.into(),
                 retry: DeclaredTaskRetry::NoRetry,

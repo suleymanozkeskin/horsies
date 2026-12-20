@@ -96,6 +96,9 @@ pub(super) fn checked_task(task: &DeclaredTask, found: &mut Found) -> Option<Tas
             execution_mode,
             run_limit,
             cancel_grace,
+            // The bound of a retention is checked on the retention classes,
+            // which hold the retention of every definition.
+            retention: _,
         } => {
             let grace = checked_grace(found, &owner, *execution_mode, cancel_grace);
             let declared = DeclaredTaskOptions {
