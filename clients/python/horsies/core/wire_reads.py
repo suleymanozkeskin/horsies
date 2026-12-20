@@ -753,10 +753,9 @@ def _step_deadline_cause_from_wire(
         case wo.ReadStepAnsOutcomeFailed(code=c) | wo.ReadStepsAnsItemsItemOutcomeFailed(code=c):
             return deadline_cause_from_code(c)
         case (
-            wo.ReadStepAnsOutcomeSystemFailure(code=wo.ReadStepAnsOutcomeSystemFailureCodeWorkflowFailureCause())
-            | wo.ReadStepsAnsItemsItemOutcomeSystemFailure(
-                code=wo.ReadStepsAnsItemsItemOutcomeSystemFailureCodeWorkflowFailureCause()
-            )
+            # A system failure whose code is a workflow failure cause (the built-in codes matched above).
+            wo.ReadStepAnsOutcomeSystemFailure()
+            | wo.ReadStepsAnsItemsItemOutcomeSystemFailure()
             | wo.ReadStepAnsOutcomeSucceeded()
             | wo.ReadStepsAnsItemsItemOutcomeSucceeded()
             | wo.ReadStepAnsOutcomeSignalConsumed()
