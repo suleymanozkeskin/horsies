@@ -147,6 +147,7 @@ pub enum ReasonCode {
     AppDatabaseRelayListenNotDelivered,
     ListenerSubscriptionLimitReached,
     DatabaseDataCorrupted,
+    DatabaseServerVersionUnsupported,
     InputRefused,
     PayloadRefused,
     ValueTooLarge,
@@ -363,6 +364,7 @@ impl ReasonCode {
         ReasonCode::AppDatabaseRelayListenNotDelivered,
         ReasonCode::ListenerSubscriptionLimitReached,
         ReasonCode::DatabaseDataCorrupted,
+        ReasonCode::DatabaseServerVersionUnsupported,
         ReasonCode::InputRefused,
         ReasonCode::PayloadRefused,
         ReasonCode::ValueTooLarge,
@@ -591,6 +593,7 @@ impl ReasonCode {
             }
             ReasonCode::ListenerSubscriptionLimitReached => "LISTENER_SUBSCRIPTION_LIMIT_REACHED",
             ReasonCode::DatabaseDataCorrupted => "DATABASE_DATA_CORRUPTED",
+            ReasonCode::DatabaseServerVersionUnsupported => "DATABASE_SERVER_VERSION_UNSUPPORTED",
             ReasonCode::InputRefused => "INPUT_REFUSED",
             ReasonCode::PayloadRefused => "PAYLOAD_REFUSED",
             ReasonCode::ValueTooLarge => "VALUE_TOO_LARGE",
@@ -823,6 +826,7 @@ pub enum CallerStatementCause {
     AppDatabaseRelayListenNotDelivered,
     ListenerSubscriptionLimitReached,
     DatabaseDataCorrupted,
+    DatabaseServerVersionUnsupported,
     TransactionAlreadyAborted,
 }
 
@@ -904,6 +908,7 @@ into_reason_code!(DeployCode {
     AppDatabaseRelayListenNotDelivered,
     ListenerSubscriptionLimitReached,
     DatabaseDataCorrupted,
+    DatabaseServerVersionUnsupported,
 });
 into_reason_code!(InvalidCallCode {
     InputRefused,
@@ -1094,6 +1099,7 @@ into_reason_code!(CallerStatementCause {
     AppDatabaseRelayListenNotDelivered,
     ListenerSubscriptionLimitReached,
     DatabaseDataCorrupted,
+    DatabaseServerVersionUnsupported,
     TransactionAlreadyAborted,
 });
 into_reason_code!(CancelCause {
@@ -1197,7 +1203,7 @@ code_parts!(DeployCode => CallerStatementCause {
     WorkerTooFewCoresForOwnCore, WorkerCpuTopologyUnreadable, WorkerThreadsUnlisted, WorkerThreadsAboveMaximum,
     WorkerThreadCpusRefused, ChildStartHookFailed, ChildBootAttemptsExhausted, ChildSlotDefectsRepeated,
     ChildBaselineOverLimit, SessionUrlKeepsNoSessionState, AppDatabaseRelayListenNotDelivered,
-    ListenerSubscriptionLimitReached, DatabaseDataCorrupted,
+    ListenerSubscriptionLimitReached, DatabaseDataCorrupted, DatabaseServerVersionUnsupported,
 });
 code_parts!(CallerTransactionCode => CallerStatementCause {
     TransactionAlreadyAborted,
@@ -4791,6 +4797,7 @@ pub enum ServeDeploy {
     AppDatabaseRelayListenNotDelivered,
     ListenerSubscriptionLimitReached,
     DatabaseDataCorrupted,
+    DatabaseServerVersionUnsupported,
 }
 
 code_set!(ServeDeploy => DeployCode {
@@ -4804,6 +4811,7 @@ code_set!(ServeDeploy => DeployCode {
     WorkerThreadsUnlisted, WorkerThreadsAboveMaximum, WorkerThreadCpusRefused, ChildStartHookFailed,
     ChildBootAttemptsExhausted, ChildSlotDefectsRepeated, ChildBaselineOverLimit, SessionUrlKeepsNoSessionState,
     AppDatabaseRelayListenNotDelivered, ListenerSubscriptionLimitReached, DatabaseDataCorrupted,
+    DatabaseServerVersionUnsupported,
 });
 
 /// The `InvalidCall` codes of the calls of profile `serve`.
@@ -5605,6 +5613,7 @@ pub enum TestCreateDeploy {
     ScheduleNameOwnedByData,
     RegistryIdRangeExhausted,
     DatabaseDataCorrupted,
+    DatabaseServerVersionUnsupported,
 }
 
 code_set!(TestCreateDeploy => DeployCode {
@@ -5614,6 +5623,7 @@ code_set!(TestCreateDeploy => DeployCode {
     DatabaseConfigurationLimitReached, DatabaseDropped, EndHookTargetMaximumReached,
     DatabaseConnectionSettingsUnreadable, RunLimitDefinitionConflict, TaskRunLimitConflict, WorkflowFormConflict,
     VersionDefinitionConflict, ScheduleNameOwnedByData, RegistryIdRangeExhausted, DatabaseDataCorrupted,
+    DatabaseServerVersionUnsupported,
 });
 
 /// The `InvalidCall` codes of the calls of profile `test_create`.

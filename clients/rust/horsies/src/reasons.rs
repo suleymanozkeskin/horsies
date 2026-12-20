@@ -181,6 +181,8 @@ pub enum DeployCode {
     /// The process listener holds the most subscriptions it takes.
     ListenerSubscriptionLimitReached,
     DatabaseDataCorrupted,
+    /// The PostgreSQL server is older than the minimum supported version, PostgreSQL 16.
+    DatabaseServerVersionUnsupported,
 }
 
 /// The causes of an [`InvalidCall`]: a value refused at the boundary. Nothing was written.

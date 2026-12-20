@@ -465,6 +465,8 @@ class RefusalCode(Enum):
 
     DATABASE_DATA_CORRUPTED = 'DATABASE_DATA_CORRUPTED'
 
+    DATABASE_SERVER_VERSION_UNSUPPORTED = 'DATABASE_SERVER_VERSION_UNSUPPORTED'
+
     INPUT_REFUSED = 'INPUT_REFUSED'
     """Two workflow declarations have the same name. A workflow is declared once.
     The code of an `InvalidCall` refusal: a call argument failed its boundary check.

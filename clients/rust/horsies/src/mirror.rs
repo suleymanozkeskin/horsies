@@ -254,6 +254,9 @@ pub(crate) fn deploy_code_to_core(value: DeployCode) -> horsies_core::catalog::D
         DeployCode::DatabaseDataCorrupted => {
             horsies_core::catalog::DeployCode::DatabaseDataCorrupted
         }
+        DeployCode::DatabaseServerVersionUnsupported => {
+            horsies_core::catalog::DeployCode::DatabaseServerVersionUnsupported
+        }
     }
 }
 
@@ -405,6 +408,9 @@ pub(crate) fn deploy_code_of_core(value: horsies_core::catalog::DeployCode) -> D
         }
         horsies_core::catalog::DeployCode::DatabaseDataCorrupted => {
             DeployCode::DatabaseDataCorrupted
+        }
+        horsies_core::catalog::DeployCode::DatabaseServerVersionUnsupported => {
+            DeployCode::DatabaseServerVersionUnsupported
         }
     }
 }
@@ -2596,6 +2602,9 @@ pub(crate) fn reason_code_to_core(value: ReasonCode) -> Option<horsies_core::ref
         ReasonCode::DatabaseDataCorrupted => {
             Some(horsies_core::refusal::RefusalCode::DatabaseDataCorrupted)
         }
+        ReasonCode::DatabaseServerVersionUnsupported => {
+            Some(horsies_core::refusal::RefusalCode::DatabaseServerVersionUnsupported)
+        }
         ReasonCode::InputRefused => Some(horsies_core::refusal::RefusalCode::InputRefused),
         ReasonCode::PayloadRefused => Some(horsies_core::refusal::RefusalCode::PayloadRefused),
         ReasonCode::ValueTooLarge => Some(horsies_core::refusal::RefusalCode::ValueTooLarge),
@@ -2969,6 +2978,9 @@ pub(crate) fn reason_code_of_core(value: horsies_core::refusal::RefusalCode) -> 
         }
         horsies_core::refusal::RefusalCode::DatabaseDataCorrupted => {
             Some(ReasonCode::DatabaseDataCorrupted)
+        }
+        horsies_core::refusal::RefusalCode::DatabaseServerVersionUnsupported => {
+            Some(ReasonCode::DatabaseServerVersionUnsupported)
         }
         horsies_core::refusal::RefusalCode::InputRefused => Some(ReasonCode::InputRefused),
         horsies_core::refusal::RefusalCode::PayloadRefused => Some(ReasonCode::PayloadRefused),
