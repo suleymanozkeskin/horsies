@@ -42,6 +42,10 @@ impl MockWriter {
 }
 
 impl EndBatchWriter for MockWriter {
+    fn end_write_deadline(&self, span_left: Duration) -> WorkDeadline {
+        WorkDeadline::end_write(Duration::from_secs(5), span_left)
+    }
+
     async fn write_batch(
         &self,
         batch: &EndBatch,
@@ -512,6 +516,10 @@ struct GatedWriter {
 }
 
 impl EndBatchWriter for GatedWriter {
+    fn end_write_deadline(&self, span_left: Duration) -> WorkDeadline {
+        WorkDeadline::end_write(Duration::from_secs(5), span_left)
+    }
+
     async fn write_batch(
         &self,
         batch: &EndBatch,
@@ -551,6 +559,10 @@ struct PerWriteGatedWriter {
 }
 
 impl EndBatchWriter for PerWriteGatedWriter {
+    fn end_write_deadline(&self, span_left: Duration) -> WorkDeadline {
+        WorkDeadline::end_write(Duration::from_secs(5), span_left)
+    }
+
     async fn write_batch(
         &self,
         batch: &EndBatch,
@@ -1040,6 +1052,10 @@ struct BadAnswerWriter {
 }
 
 impl EndBatchWriter for BadAnswerWriter {
+    fn end_write_deadline(&self, span_left: Duration) -> WorkDeadline {
+        WorkDeadline::end_write(Duration::from_secs(5), span_left)
+    }
+
     async fn write_batch(
         &self,
         batch: &EndBatch,
@@ -1116,4 +1132,101 @@ async fn a_result_batch_writer_returning_wrong_count_or_mismatched_task_id_is_re
         }
         let _ = batcher.close(Duration::from_secs(1)).await;
     }
+}
+
+#[derive(Clone)]
+struct RecordingDeadlineWriter {
+    beat_interval: Duration,
+    bounds: Arc<Mutex<Vec<Duration>>>,
+}
+
+impl EndBatchWriter for RecordingDeadlineWriter {
+    fn end_write_deadline(&self, span_left: Duration) -> WorkDeadline {
+        WorkDeadline::end_write(self.beat_interval, span_left)
+    }
+
+    async fn write_batch(
+        &self,
+        batch: &EndBatch,
+        deadline: WorkDeadline,
+    ) -> Result<EndTaskRunBatchOutcome, EndBatchWriteError> {
+        self.bounds.lock().unwrap().push(deadline.bound());
+        let now = Utc::now();
+        let results = batch
+            .items()
+            .iter()
+            .map(|item| {
+                (
+                    item.task_run_id,
+                    EndTaskRunItemOutcome::Applied {
+                        ended_at: now,
+                        next_attempt: None,
+                        retry_due_at: None,
+                        converted_to_result_too_large: false,
+                        dropped_oversized_error_data: false,
+                    },
+                )
+            })
+            .collect();
+        Ok(EndTaskRunBatchOutcome {
+            results,
+            emitted_notices: true,
+            waited_for_replication: false,
+        })
+    }
+}
+
+#[tokio::test]
+async fn send_deadline_is_bounded_by_beat_interval_and_span_left() {
+    let beat_interval = Duration::from_secs(1);
+    let bounds = Arc::new(Mutex::new(Vec::new()));
+    let writer = RecordingDeadlineWriter {
+        beat_interval,
+        bounds: Arc::clone(&bounds),
+    };
+    let batcher = FinalizeBatcher::new(
+        writer,
+        NonZeroUsize::new(1).unwrap(),
+        16,
+        LockRegains::new(),
+    );
+
+    let f1 = AttemptFence::new(mint_task_id().unwrap(), 1, 1, 1).unwrap();
+    let out1 = batcher
+        .submit(
+            EndTaskRunItem::worker_completed(f1, 1, None),
+            Instant::now() + Duration::from_secs(25),
+            RowBatching::Batchable,
+        )
+        .await;
+    assert!(matches!(out1, SubmitOutcome::Written(_)), "{out1:?}");
+
+    let f2 = AttemptFence::new(mint_task_id().unwrap(), 2, 1, 1).unwrap();
+    let short_span = Duration::from_millis(200);
+    let out2 = batcher
+        .submit(
+            EndTaskRunItem::worker_completed(f2, 1, None),
+            Instant::now() + short_span,
+            RowBatching::Batchable,
+        )
+        .await;
+    assert!(matches!(out2, SubmitOutcome::Written(_)), "{out2:?}");
+
+    let recorded = bounds.lock().unwrap().clone();
+    assert_eq!(recorded.len(), 2, "expected 2 recorded bounds, got {recorded:?}");
+    assert_eq!(
+        recorded[0], beat_interval,
+        "end send deadline must be bounded by beat_interval ({beat_interval:?}), got {:?}",
+        recorded[0]
+    );
+    assert!(
+        recorded[1] <= short_span,
+        "end send deadline must shrink to span_left (<= {short_span:?}), got {:?}",
+        recorded[1]
+    );
+
+    assert_eq!(
+        batcher.close(Duration::from_secs(1)).await,
+        CloseReport::FlushersDrained
+    );
 }

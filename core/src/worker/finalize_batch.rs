@@ -212,6 +212,13 @@ pub enum CloseReport {
 
 /// Abstraction over the database writer executing one unified [`EndBatch`].
 pub trait EndBatchWriter: Send + Sync + 'static {
+    /// Returns the deadline for one send of the durable end path given
+    /// `span_left`.
+    ///
+    /// [`CoreEndBatchWriter`] derives this from its pool's `LoopWork` beat
+    /// interval (single source of truth), bounded by `span_left`.
+    fn end_write_deadline(&self, span_left: Duration) -> WorkDeadline;
+
     fn write_batch(
         &self,
         batch: &EndBatch,
@@ -512,10 +519,9 @@ async fn flusher_loop<W: EndBatchWriter>(shared: Arc<Shared<W>>, kind: FlusherKi
             .min()
             .unwrap_or_else(Instant::now);
         let remaining = earliest_span_end.saturating_duration_since(Instant::now());
-        let deadline = WorkDeadline::end_write(
-            Duration::from_secs(30),
-            remaining.max(Duration::from_millis(1)),
-        );
+        let deadline = shared
+            .writer
+            .end_write_deadline(remaining.max(Duration::from_millis(1)));
 
         let mut items = Vec::with_capacity(batch_len);
         let mut replies = Vec::with_capacity(batch_len);
