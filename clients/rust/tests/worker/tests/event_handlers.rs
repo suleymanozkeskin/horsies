@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use horsies::Task;
 use horsies_test_support::poll;
-use horsies_test_worker::handlers::{TASK_ENDED_MARKER, task_ended_line};
+use horsies_test_worker::handlers::{PANICKING_HANDLER_MARKER, TASK_ENDED_MARKER, task_ended_line};
 use horsies_test_worker::harness::{Must, Suite, succeeded};
 use horsies_test_worker::instance::{Instance, Profile};
 use horsies_test_worker::tasks::basic::{Simple, SimpleInput};
@@ -37,4 +37,44 @@ async fn test_a_handler_receives_the_task_ended_notice_of_a_task() {
         },
     )
     .await;
+}
+
+#[tokio::test]
+#[serial]
+async fn test_a_handler_that_panics_on_every_event_stops_neither_its_neighbour_nor_the_tasks() {
+    let suite = Suite::start(BIN, Instance::Handlers).await;
+    let _worker = suite.worker(Profile::Isolated1).await;
+    let mut ended = Vec::new();
+    for x in [1, 2, 3] {
+        let sent = suite
+            .app
+            .send(Simple::call(SimpleInput { x }))
+            .await
+            .must("send e2e_simple");
+        assert_eq!(succeeded(&suite.app, &sent.run, RESULT_WAIT).await, 2 * x);
+        ended.push(task_ended_line(&sent.run.id().to_string()));
+    }
+    poll::poll_until(
+        HANDLER_WAIT,
+        "the neighbour of the panicking handler records every task end",
+        async || {
+            let recorded = suite.markers.read(TASK_ENDED_MARKER)?;
+            ended
+                .iter()
+                .all(|expected| recorded.lines().any(|line| line == expected))
+                .then_some(())
+        },
+    )
+    .await;
+    let panicked = suite
+        .markers
+        .read(PANICKING_HANDLER_MARKER)
+        .unwrap_or_default()
+        .lines()
+        .count();
+    assert!(
+        panicked >= ended.len(),
+        "the panicking handler took {panicked} events, fewer than the {} task ends",
+        ended.len()
+    );
 }
