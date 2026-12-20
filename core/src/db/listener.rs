@@ -1281,11 +1281,15 @@ fn server_writes_of_messages(
 ) -> Result<ServerWrites, ProbeAnswerError> {
     let rows: Vec<&SimpleQueryRow> = messages
         .iter()
-        .filter_map(|message| match message {
-            SimpleQueryMessage::Row(row) => Some(row),
-            // The enum is non-exhaustive: the command tag, the row
-            // description and any later message carry no row.
-            _ => None,
+        .filter_map(|message| {
+            #[allow(
+                clippy::wildcard_enum_match_arm,
+                reason = "SimpleQueryMessage is non-exhaustive; command tags, row descriptions and later variants carry no row"
+            )]
+            match message {
+                SimpleQueryMessage::Row(row) => Some(row),
+                _ => None,
+            }
         })
         .collect();
     let [row] = rows.as_slice() else {

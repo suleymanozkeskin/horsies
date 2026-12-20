@@ -15,6 +15,8 @@
 //!    `core/baseline/0004_task_functions.sql` pairs with
 //!    `INSERT INTO horsies_feed_pending` in the same SQL statement.
 
+#![allow(clippy::wildcard_enum_match_arm)]
+
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};

@@ -1,4 +1,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used))]
+// Unit tests match on closed enums with `other => panic!(...)`; production
+// code and integration tests deny `clippy::wildcard_enum_match_arm`.
+#![cfg_attr(test, allow(clippy::wildcard_enum_match_arm))]
 // Temporary while task-path, workflow-engine, and observability modules are deferred.
 #![allow(dead_code, unused_imports)]
 // The futures of `serve` nest deeply: the layout of a test that awaits it passes the default limit.

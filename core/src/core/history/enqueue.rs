@@ -557,7 +557,12 @@ fn prepare_single_item(
                 ValueCodecError::KeyTextTooLong { actual, .. } => SendValidationError::InvalidKey {
                     actual_bytes: actual,
                 },
-                other => SendValidationError::ValueCodecRefused {
+                other @ (ValueCodecError::StoredSizeExceeded { .. }
+                | ValueCodecError::RecordedValueTooLarge { .. }
+                | ValueCodecError::CodecPanicked { .. }
+                | ValueCodecError::CodecMissingForEncodedValue { .. }
+                | ValueCodecError::MalformedHeader { .. }
+                | ValueCodecError::Erased(_)) => SendValidationError::ValueCodecRefused {
                     item_index,
                     source: other,
                 },
@@ -587,7 +592,12 @@ fn prepare_single_item(
                 limit_bytes: limit,
             }
         }
-        other => SendValidationError::ValueCodecRefused {
+        other @ (ValueCodecError::KeyTextTooLong { .. }
+        | ValueCodecError::RecordedValueTooLarge { .. }
+        | ValueCodecError::CodecPanicked { .. }
+        | ValueCodecError::CodecMissingForEncodedValue { .. }
+        | ValueCodecError::MalformedHeader { .. }
+        | ValueCodecError::Erased(_)) => SendValidationError::ValueCodecRefused {
             item_index,
             source: other,
         },
@@ -923,7 +933,9 @@ pub(crate) fn parse_optional_object(
     match parsed {
         Value::Object(object) => Ok(Some(object)),
         Value::Null => Ok(None),
-        _ => Err(EnqueuePreparationError::InvalidTaskOptions),
+        Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_) => {
+            Err(EnqueuePreparationError::InvalidTaskOptions)
+        }
     }
 }
 

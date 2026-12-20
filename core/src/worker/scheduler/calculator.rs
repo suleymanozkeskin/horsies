@@ -535,7 +535,11 @@ pub fn initial_next_fire_at(
             let anchor = floor_to_whole_second(db_now);
             Ok(next_interval(interval, anchor))
         }
-        _ => Ok(next_run_at_tz(pattern, db_now, tz)),
+        SchedulePattern::Hourly(_)
+        | SchedulePattern::Daily(_)
+        | SchedulePattern::Weekly(_)
+        | SchedulePattern::Monthly(_)
+        | SchedulePattern::Cron(_) => Ok(next_run_at_tz(pattern, db_now, tz)),
     }
 }
 
@@ -580,7 +584,11 @@ pub fn fire_times_between(
                 cur = next;
             }
         }
-        _ => {
+        SchedulePattern::Hourly(_)
+        | SchedulePattern::Daily(_)
+        | SchedulePattern::Weekly(_)
+        | SchedulePattern::Monthly(_)
+        | SchedulePattern::Cron(_) => {
             let mut cursor = start - chrono::Duration::nanoseconds(1);
             while out.len() < limit {
                 let Some(next) = next_run_at_tz(pattern, cursor, tz) else {
@@ -687,7 +695,11 @@ pub fn is_fire_time_of_pattern(
             let diff_us = diff_micros_i128(fire_time, anchor);
             Ok(diff_us.rem_euclid(every_us) == 0)
         }
-        _ => {
+        SchedulePattern::Hourly(_)
+        | SchedulePattern::Daily(_)
+        | SchedulePattern::Weekly(_)
+        | SchedulePattern::Monthly(_)
+        | SchedulePattern::Cron(_) => {
             let probe = fire_time - chrono::Duration::seconds(1);
             Ok(next_run_at_tz(pattern, probe, tz) == Some(fire_time))
         }
@@ -865,7 +877,11 @@ pub fn next_fire_time_after(
     let tz = parse_timezone(timezone)?;
     match pattern {
         SchedulePattern::Interval(interval) => Ok(next_interval(interval, at)),
-        _ => Ok(next_run_at_tz(pattern, at, tz)),
+        SchedulePattern::Hourly(_)
+        | SchedulePattern::Daily(_)
+        | SchedulePattern::Weekly(_)
+        | SchedulePattern::Monthly(_)
+        | SchedulePattern::Cron(_) => Ok(next_run_at_tz(pattern, at, tz)),
     }
 }
 

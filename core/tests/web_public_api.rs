@@ -21,6 +21,8 @@
 //! file imports from `axum`. An item with a restricted visibility
 //! (`pub(crate)`, `pub(super)`) is not public and is not checked.
 
+#![allow(clippy::wildcard_enum_match_arm)]
+
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};

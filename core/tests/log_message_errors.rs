@@ -20,6 +20,8 @@
 //! reaper included: an event with a `task_id` field also has an `attempt`
 //! field, so each log record of an attempt names it.
 
+#![allow(clippy::wildcard_enum_match_arm)]
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;

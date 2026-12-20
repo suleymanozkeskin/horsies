@@ -1492,7 +1492,36 @@ async fn end_after_stop(
         match first_answer(shared, channel, bound.until()).await {
             FirstAnswer::Wait(FrameWait::Frame(ChildFrame::IsolatedEndPath(end_path)))
                 if end_path.task_id == task_id => {}
-            other => break other,
+            other @ (FirstAnswer::Wait(
+                FrameWait::Frame(
+                    ChildFrame::Ready(_)
+                    | ChildFrame::BootFailed(_)
+                    | ChildFrame::Result(_)
+                    | ChildFrame::BodyReturned(_)
+                    | ChildFrame::LeftWorkEnded(_)
+                    | ChildFrame::LeftWorkStuck(_)
+                    | ChildFrame::SharedResult(_)
+                    | ChildFrame::DeadlineFired(_)
+                    | ChildFrame::SecondCancel(_)
+                    | ChildFrame::CancelFired(_)
+                    | ChildFrame::RunCancelled(_)
+                    | ChildFrame::RunStuck(_)
+                    | ChildFrame::LeftoverCancel(_)
+                    | ChildFrame::LeftoverStuck(_)
+                    | ChildFrame::EndProgress(_)
+                    | ChildFrame::IsolatedEndPath(_)
+                    | ChildFrame::LoopBlocked(_)
+                    | ChildFrame::HandlerStats(_)
+                    | ChildFrame::NoticeEvents(_)
+                    | ChildFrame::WakeUpEnded(_)
+                    | ChildFrame::WakeUpEndNotWritten(_)
+                    | ChildFrame::WakeUpStuck(_)
+                    | ChildFrame::AttemptCall(_),
+                )
+                | FrameWait::Lost(_)
+                | FrameWait::Expired,
+            )
+            | FirstAnswer::DrainDeadline) => break other,
         }
     };
     match first {
@@ -1739,7 +1768,14 @@ async fn end_at_defect(channel: &mut ChildChannel, answer: &mut TaskAnswer) {
     let end = match seen_end {
         // The cancel recorded the attempt; no write waits for the exit.
         cancelled @ AttemptEnd::Cancelled(_) => cancelled,
-        other => end_once_seen(channel, lost, other),
+        other @ (AttemptEnd::NotDispatched(_)
+        | AttemptEnd::Result { .. }
+        | AttemptEnd::TimedOut { .. }
+        | AttemptEnd::LostWithChild(_)
+        | AttemptEnd::EndUnknown { .. }
+        | AttemptEnd::ReleasedAtDrain { .. }
+        | AttemptEnd::ClaimLost(_)
+        | AttemptEnd::NotBegun) => end_once_seen(channel, lost, other),
     };
     open.send(end);
 }

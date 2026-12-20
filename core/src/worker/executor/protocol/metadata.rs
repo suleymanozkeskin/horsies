@@ -244,7 +244,11 @@ impl<'a> Fields<'a> {
     pub(super) fn text(&self, key: &str) -> Result<&'a str, MalformedFrame> {
         match self.value(key)? {
             Value::String(text) => Ok(text.as_str()),
-            _ => Err(self.wrong_type(key, ExpectedType::Text)),
+            Value::Null
+            | Value::Bool(_)
+            | Value::Number(_)
+            | Value::Array(_)
+            | Value::Object(_) => Err(self.wrong_type(key, ExpectedType::Text)),
         }
     }
 
@@ -279,7 +283,11 @@ impl<'a> Fields<'a> {
                 (None, true) => Err(self.out_of_bounds(key)),
                 (None, false) => Err(self.wrong_type(key, ExpectedType::WholeNumber)),
             },
-            _ => Err(self.wrong_type(key, ExpectedType::WholeNumber)),
+            Value::Null
+            | Value::Bool(_)
+            | Value::String(_)
+            | Value::Array(_)
+            | Value::Object(_) => Err(self.wrong_type(key, ExpectedType::WholeNumber)),
         }
     }
 
@@ -297,7 +305,11 @@ impl<'a> Fields<'a> {
     pub(super) fn flag(&self, key: &str) -> Result<bool, MalformedFrame> {
         match self.value(key)? {
             Value::Bool(flag) => Ok(*flag),
-            _ => Err(self.wrong_type(key, ExpectedType::Flag)),
+            Value::Null
+            | Value::Number(_)
+            | Value::String(_)
+            | Value::Array(_)
+            | Value::Object(_) => Err(self.wrong_type(key, ExpectedType::Flag)),
         }
     }
 
@@ -309,7 +321,11 @@ impl<'a> Fields<'a> {
             .iter()
             .map(|item| match item {
                 Value::String(text) => Ok(text.clone()),
-                _ => Err(self.wrong_type(key, ExpectedType::ListOfText)),
+                Value::Null
+                | Value::Bool(_)
+                | Value::Number(_)
+                | Value::Array(_)
+                | Value::Object(_) => Err(self.wrong_type(key, ExpectedType::ListOfText)),
             })
             .collect()
     }
@@ -334,7 +350,9 @@ impl<'a> Fields<'a> {
                 Some(rss) => Ok(RssReading::Mb(rss)),
                 None => Err(self.out_of_bounds(key)),
             },
-            _ => Err(self.wrong_type(key, ExpectedType::Number)),
+            Value::Bool(_) | Value::String(_) | Value::Array(_) | Value::Object(_) => {
+                Err(self.wrong_type(key, ExpectedType::Number))
+            }
         }
     }
 
@@ -362,7 +380,11 @@ impl<'a> Fields<'a> {
                     map,
                     path: format!("{}[{index}]", self.field_path(key)),
                 }),
-                _ => Err(self.wrong_type(key, ExpectedType::ListOfObjects)),
+                Value::Null
+                | Value::Bool(_)
+                | Value::Number(_)
+                | Value::String(_)
+                | Value::Array(_) => Err(self.wrong_type(key, ExpectedType::ListOfObjects)),
             })
             .collect()
     }
@@ -371,7 +393,11 @@ impl<'a> Fields<'a> {
     pub(super) fn list_len(&self, key: &str) -> Result<usize, MalformedFrame> {
         match self.value(key)? {
             Value::Array(items) => Ok(items.len()),
-            _ => Err(self.wrong_type(key, ExpectedType::ListOfObjects)),
+            Value::Null
+            | Value::Bool(_)
+            | Value::Number(_)
+            | Value::String(_)
+            | Value::Object(_) => Err(self.wrong_type(key, ExpectedType::ListOfObjects)),
         }
     }
 
@@ -382,7 +408,11 @@ impl<'a> Fields<'a> {
                 map,
                 path: self.field_path(key),
             }),
-            _ => Err(self.wrong_type(key, ExpectedType::Object)),
+            Value::Null
+            | Value::Bool(_)
+            | Value::Number(_)
+            | Value::String(_)
+            | Value::Array(_) => Err(self.wrong_type(key, ExpectedType::Object)),
         }
     }
 
@@ -394,7 +424,9 @@ impl<'a> Fields<'a> {
                 map,
                 path: self.field_path(key),
             })),
-            _ => Err(self.wrong_type(key, ExpectedType::Object)),
+            Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_) => {
+                Err(self.wrong_type(key, ExpectedType::Object))
+            }
         }
     }
 
@@ -434,7 +466,11 @@ impl<'a> Fields<'a> {
     pub(super) fn optional_time(&self, key: &str) -> Result<Option<DateTime<Utc>>, MalformedFrame> {
         match self.value(key)? {
             Value::Null => Ok(None),
-            _ => Ok(Some(self.time(key)?)),
+            Value::Bool(_)
+            | Value::Number(_)
+            | Value::String(_)
+            | Value::Array(_)
+            | Value::Object(_) => Ok(Some(self.time(key)?)),
         }
     }
 
@@ -447,7 +483,11 @@ impl<'a> Fields<'a> {
     pub(super) fn optional_positive_i32(&self, key: &str) -> Result<Option<i32>, MalformedFrame> {
         match self.value(key)? {
             Value::Null => Ok(None),
-            _ => Ok(Some(self.positive_i32(key)?)),
+            Value::Bool(_)
+            | Value::Number(_)
+            | Value::String(_)
+            | Value::Array(_)
+            | Value::Object(_) => Ok(Some(self.positive_i32(key)?)),
         }
     }
 
@@ -463,7 +503,11 @@ impl<'a> Fields<'a> {
     ) -> Result<Option<DispatchNumber>, MalformedFrame> {
         match self.value(key)? {
             Value::Null => Ok(None),
-            _ => Ok(Some(self.dispatch(key)?)),
+            Value::Bool(_)
+            | Value::Number(_)
+            | Value::String(_)
+            | Value::Array(_)
+            | Value::Object(_) => Ok(Some(self.dispatch(key)?)),
         }
     }
 }

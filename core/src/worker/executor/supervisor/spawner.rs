@@ -317,6 +317,10 @@ impl Waker {
                 1 => return,
                 _ => {
                     let error = io::Error::last_os_error();
+                    #[allow(
+                        clippy::wildcard_enum_match_arm,
+                        reason = "io::ErrorKind is non-exhaustive; every other write error is logged and dropped"
+                    )]
                     match error.kind() {
                         io::ErrorKind::Interrupted => continue,
                         io::ErrorKind::WouldBlock => return,

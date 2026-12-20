@@ -941,7 +941,12 @@ pub(crate) fn assemble_step_input_with_plain(
                 actual,
                 limit: effective_limit,
             },
-            other => ArgsMergeError::Codec(other),
+            other @ (ValueCodecError::KeyTextTooLong { .. }
+            | ValueCodecError::RecordedValueTooLarge { .. }
+            | ValueCodecError::CodecPanicked { .. }
+            | ValueCodecError::CodecMissingForEncodedValue { .. }
+            | ValueCodecError::MalformedHeader { .. }
+            | ValueCodecError::Erased(_)) => ArgsMergeError::Codec(other),
         })?;
         if stored.len() > effective_limit {
             return Err(ArgsMergeError::InputTooLarge {
@@ -1206,7 +1211,11 @@ fn write_plain_succeeded_raw(
             out.extend_from_slice(raw);
             Ok(())
         }
-        _ => Err(ArgsMergeError::MalformedEnvelope {
+        UpstreamStepOutcome::Failed { .. }
+        | UpstreamStepOutcome::Skipped { .. }
+        | UpstreamStepOutcome::Cancelled { .. }
+        | UpstreamStepOutcome::Released { .. }
+        | UpstreamStepOutcome::NotEnded { .. } => Err(ArgsMergeError::MalformedEnvelope {
             reason: "expected succeeded outcome for value binding".to_owned(),
         }),
     }

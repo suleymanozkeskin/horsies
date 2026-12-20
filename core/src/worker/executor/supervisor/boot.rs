@@ -436,6 +436,17 @@ fn outside_kill_spares(cause: BootFailureCause, pool: PoolAtFailure) -> bool {
             exit: ChildExit::Reaped(exit),
             ..
         } => exit.is_sigkill() && pool.first_generation_in && pool.another_child_serves,
-        _ => false,
+        BootFailureCause::LostBeforeReady {
+            exit: ChildExit::ReapedElsewhere | ChildExit::ExitUnknown,
+            ..
+        }
+        | BootFailureCause::AppLoadFailed
+        | BootFailureCause::ChildPoolSetupFailed
+        | BootFailureCause::TaskLoopCreateFailed
+        | BootFailureCause::SpawnFailed
+        | BootFailureCause::NotReadyInTime
+        | BootFailureCause::ProtocolMismatch(_)
+        | BootFailureCause::ResourceShortage(_)
+        | BootFailureCause::ThreadStartRefused => false,
     }
 }

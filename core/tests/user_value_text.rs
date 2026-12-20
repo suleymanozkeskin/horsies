@@ -29,6 +29,8 @@
 //! row decoder whose type comes from a function argument, a return type, a
 //! method chain or an untyped `let`.
 
+#![allow(clippy::wildcard_enum_match_arm)]
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};

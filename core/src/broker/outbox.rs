@@ -1995,7 +1995,11 @@ pub(crate) fn decode_caller_command_payload(
                     total_stored_bytes,
                 })
             }
-            _ => {
+            CallerCommandKind::WorkflowStart
+            | CallerCommandKind::Signal
+            | CallerCommandKind::SignalOrStart
+            | CallerCommandKind::WorkflowStartBatch
+            | CallerCommandKind::WorkflowRerun => {
                 return Err(OutboxError::MalformedPayload {
                     reason: "unsupported caller command kind for task payload decoder",
                 })
@@ -2067,7 +2071,12 @@ pub(crate) fn encode_applied_answer(
             }
             CallerCommandAnswerCode::Applied
         }
-        _ => {
+        CallerCommandKind::WorkflowStart
+        | CallerCommandKind::Signal
+        | CallerCommandKind::TaskRerun
+        | CallerCommandKind::SignalOrStart
+        | CallerCommandKind::WorkflowStartBatch
+        | CallerCommandKind::WorkflowRerun => {
             return Err(OutboxError::CorruptCommandRecord {
                 reason: format!("unsupported command kind {kind:?} for task answer encoding"),
             });
@@ -2976,7 +2985,11 @@ async fn call_answer_horsies_inline(
                     items,
                 }
             }
-            other => {
+            other @ (CallerCommandKind::WorkflowStart
+            | CallerCommandKind::Signal
+            | CallerCommandKind::SignalOrStart
+            | CallerCommandKind::WorkflowStartBatch
+            | CallerCommandKind::WorkflowRerun) => {
                 return Err(OutboxError::CorruptCommandRecord {
                     reason: format!("unsupported inline command kind {other:?}"),
                 });

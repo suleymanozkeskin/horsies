@@ -713,7 +713,9 @@ async fn apply_task_command_decoded(
                         first_item,
                     )?
                 }
-                _ => encode_applied_answer(kind, &applied.answer)?,
+                DecodedCallerCommand::TaskSend(_) | DecodedCallerCommand::TaskSendBatch(_) => {
+                    encode_applied_answer(kind, &applied.answer)?
+                }
             };
             let poke_notices = !applied.notice_routes.is_empty() || applied.state7_drained > 0;
             Ok(InnerTxApplyResult::Applied {

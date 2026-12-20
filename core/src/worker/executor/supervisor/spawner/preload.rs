@@ -364,7 +364,12 @@ impl SpawnerLoop {
             PreloadState::Ready { process, restarts } => {
                 self.begin_fork(process, restarts, command, reply);
             }
-            other => {
+            other @ (PreloadState::ExecOnly
+            | PreloadState::Starting { .. }
+            | PreloadState::Forking { .. }
+            | PreloadState::Restarting { .. }
+            | PreloadState::Stopping { .. }
+            | PreloadState::StoppingKilled { .. }) => {
                 self.preload.state = other;
                 let result = self.spawn(&command);
                 self.answer_spawn(reply, result);
@@ -648,7 +653,10 @@ impl SpawnerLoop {
                     kill_preload: true,
                 });
             }
-            other => self.preload.state = other,
+            other @ (PreloadState::ExecOnly
+            | PreloadState::Restarting { .. }
+            | PreloadState::Stopping { .. }
+            | PreloadState::StoppingKilled { .. }) => self.preload.state = other,
         }
     }
 
@@ -747,7 +755,12 @@ impl SpawnerLoop {
                         )),
                         (false, false) => None,
                     },
-                    _ => None,
+                    PreloadState::ExecOnly
+                    | PreloadState::Starting { .. }
+                    | PreloadState::Ready { .. }
+                    | PreloadState::Restarting { .. }
+                    | PreloadState::Stopping { .. }
+                    | PreloadState::StoppingKilled { .. } => None,
                 };
                 self.preload.state = state;
                 if let Some(cause) = failure {
@@ -775,7 +788,9 @@ impl SpawnerLoop {
                     false => PreloadState::StoppingKilled { child },
                 };
             }
-            other => self.preload.state = other,
+            other @ (PreloadState::ExecOnly | PreloadState::Restarting { .. }) => {
+                self.preload.state = other;
+            }
         }
     }
 
@@ -1008,6 +1023,10 @@ fn send_spawn_request(socket: RawFd, child_end: RawFd) -> io::Result<()> {
             1 => return Ok(()),
             -1 => {
                 let error = io::Error::last_os_error();
+                #[allow(
+                    clippy::wildcard_enum_match_arm,
+                    reason = "io::ErrorKind is non-exhaustive; every other sendmsg error is returned"
+                )]
                 match error.kind() {
                     io::ErrorKind::Interrupted => continue,
                     _ => return Err(error),
