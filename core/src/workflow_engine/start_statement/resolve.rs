@@ -22,9 +22,12 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use uuid::Uuid;
 
 use super::{StartLimitDisposition, StartMode, StartWorkflowError};
+use crate::broker::core_rows::RowDecodeError;
+use crate::broker::error::BrokerError;
 use crate::broker::registries::{WorkflowForm, WorkflowRunDeadline};
 use crate::core::defaults::{MAX_CLIENT_CLOCK_SKEW_SECS, STORED_VALUE_MAXIMUM};
 use crate::core::history::identity::uuid7::uuid7_birth_at;
+use crate::core::width::item_index_i32;
 use crate::workflow_engine::limit_keying::{RegisteredLimitColumns, RegisteredRunLimit};
 use crate::workflow_engine::start::{
     PreparedWorkflowStart, WorkflowStartDeadline, WorkflowStartDue, WorkflowStartValidationError,
@@ -366,7 +369,7 @@ pub(super) fn period_entries(
     for (index, item) in items.iter().enumerate() {
         match class_kinds.get(&item.retention_class_id).copied() {
             Some((WORKFLOW_FAMILY, PERIOD_KIND)) => {
-                entries.indexes.push(i32::try_from(index).unwrap_or(0));
+                entries.indexes.push(item_index_i32(index));
                 entries.classes.push(item.retention_class_id);
                 entries.ids.push(item.workflow_run_id);
             }
@@ -401,7 +404,7 @@ pub(super) fn range_assignments(
         let Some(range) = range else {
             return Err(StartWorkflowError::IdRangeNotOpen {
                 item_index: index,
-                retention_class_id: items.get(index).map_or(0, |item| item.retention_class_id),
+                retention_class_id: class_of_row_item(items, index)?,
                 range_id: None,
             });
         };
@@ -414,30 +417,66 @@ pub(super) fn range_assignments(
     })
 }
 
-/// The refusal of ranges that the admission found closed, or `None` when
+/// The retention class of the item that a range row names.
+///
+/// Errors: [`StartWorkflowError::Broker`] with a shape error when the row
+/// names an index outside the batch (the rows come from the items, so the
+/// answer breaks its contract); no class is made up.
+fn class_of_row_item(
+    items: &[PreparedWorkflowStart],
+    index: usize,
+) -> Result<i16, StartWorkflowError> {
+    items
+        .get(index)
+        .map(|item| item.retention_class_id)
+        .ok_or_else(|| {
+            StartWorkflowError::Broker(BrokerError::RowDecode(RowDecodeError::Shape {
+                statement: "workflow_start_resolve_ranges",
+                reason: format!(
+                    "a range row names item {index} of a batch of {} items",
+                    items.len()
+                ),
+            }))
+        })
+}
+
+/// The refusal of ranges that the admission found closed; nothing when
 /// `not_open` is empty.
+///
+/// Errors: [`StartWorkflowError::IdRangeNotOpen`] for the first item that
+/// holds a closed range; [`StartWorkflowError::Broker`] with a shape error
+/// when no item holds one (the admission was asked about the ranges of the
+/// items only, so the answer breaks its contract and names no item).
 pub(super) fn closed_range_refusal(
     items: &[PreparedWorkflowStart],
     ranges: &RangeAssignments,
     not_open: &[i32],
-) -> Option<StartWorkflowError> {
+) -> Result<(), StartWorkflowError> {
     if not_open.is_empty() {
-        return None;
+        return Ok(());
     }
     let closed: BTreeSet<i32> = not_open.iter().copied().collect();
-    let failing = (0..items.len())
-        .find(|index| {
-            ranges
-                .of_item
-                .get(index)
-                .is_some_and(|range| closed.contains(range))
-        })
-        .unwrap_or(0);
-    Some(StartWorkflowError::IdRangeNotOpen {
-        item_index: failing,
-        retention_class_id: items.get(failing).map_or(0, |item| item.retention_class_id),
-        range_id: ranges.of_item.get(&failing).copied(),
-    })
+    let failing = (0..items.len()).find(|index| {
+        ranges
+            .of_item
+            .get(index)
+            .is_some_and(|range| closed.contains(range))
+    });
+    match failing {
+        Some(failing) => Err(StartWorkflowError::IdRangeNotOpen {
+            item_index: failing,
+            retention_class_id: class_of_row_item(items, failing)?,
+            range_id: ranges.of_item.get(&failing).copied(),
+        }),
+        None => Err(StartWorkflowError::Broker(BrokerError::RowDecode(
+            RowDecodeError::Shape {
+                statement: "workflow_start_admit_id_ranges",
+                reason: format!(
+                    "the admission refused ranges {not_open:?} and no item of the batch holds one"
+                ),
+            },
+        ))),
+    }
 }
 
 /// The registered version of an item, by name and version (or the newest).
@@ -612,5 +651,82 @@ mod tests {
             panic!("another key field must not bind");
         };
         assert_eq!((workflow_name.as_str(), version), ("wf.lim", 1));
+    }
+    /// A start of the retention class `class`.
+    fn start_in_class(class: i16) -> PreparedWorkflowStart {
+        let mut item = start();
+        item.retention_class_id = class;
+        item
+    }
+
+    /// The refusal names the first item that holds a closed range, with that
+    /// item's class.
+    #[test]
+    fn a_closed_range_is_the_refusal_of_the_start_that_holds_it() {
+        let items = [start_in_class(1), start_in_class(2), start_in_class(3)];
+        let ranges = range_assignments(&items, &[(0, Some(10)), (1, Some(11)), (2, Some(12))])
+            .expect("every item has a range");
+        let refused = closed_range_refusal(&items, &ranges, &[11, 12]);
+        assert!(
+            matches!(
+                refused,
+                Err(StartWorkflowError::IdRangeNotOpen {
+                    item_index: 1,
+                    retention_class_id: 2,
+                    range_id: Some(11)
+                })
+            ),
+            "{refused:?}"
+        );
+        assert!(closed_range_refusal(&items, &ranges, &[]).is_ok());
+    }
+
+    /// A refused range that no start holds is a shape error: it names no
+    /// item, and no class is made up.
+    #[test]
+    fn a_closed_range_that_no_start_holds_is_a_shape_error_and_names_no_item() {
+        let items = [start_in_class(1)];
+        let ranges = range_assignments(&items, &[(0, Some(10))]).expect("a range");
+        let refused = closed_range_refusal(&items, &ranges, &[99]);
+        assert!(
+            matches!(
+                refused,
+                Err(StartWorkflowError::Broker(BrokerError::RowDecode(
+                    RowDecodeError::Shape { .. }
+                )))
+            ),
+            "{refused:?}"
+        );
+    }
+
+    /// A start with no range names its own class; a row that names an item
+    /// outside the batch is a shape error, never class 0.
+    #[test]
+    fn a_range_row_of_no_item_is_a_shape_error_and_never_class_zero() {
+        let items = [start_in_class(5)];
+        let refused = range_assignments(&items, &[(0, None)]);
+        assert!(
+            matches!(
+                refused,
+                Err(StartWorkflowError::IdRangeNotOpen {
+                    item_index: 0,
+                    retention_class_id: 5,
+                    range_id: None
+                })
+            ),
+            "{:?}",
+            refused.err()
+        );
+        let outside = range_assignments(&items, &[(3, None)]);
+        assert!(
+            matches!(
+                outside,
+                Err(StartWorkflowError::Broker(BrokerError::RowDecode(
+                    RowDecodeError::Shape { .. }
+                )))
+            ),
+            "{:?}",
+            outside.err()
+        );
     }
 }

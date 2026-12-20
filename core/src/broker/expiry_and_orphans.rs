@@ -12,8 +12,8 @@ use uuid::Uuid;
 
 use crate::broker::claims::{is_undefined_table, load_retention_classes_in, retention_leaf_name};
 use crate::broker::core_rows::{
-    checkout_reserved, column, first_row, one_row, query_in, query_on, query_unnamed_in, roll_back,
-    StatementLog,
+    checkout_reserved, column, count_column, first_row, one_row, query_in, query_on,
+    query_unnamed_in, roll_back, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::paused_queue_timers::{run_paused_queue_timer_pass, PausedQueueTimerReport};
@@ -199,7 +199,11 @@ pub async fn run_lease_expiry_pass(
     let rows = query_on(&mut conn, log, &stmt, deadline).await?;
     let row = one_row(rows, &LEASE_EXPIRY_PASS)?;
     let returned: i32 = column(&row, &LEASE_EXPIRY_PASS, "returned")?;
-    Ok(usize::try_from(returned.max(0)).unwrap_or(0))
+    Ok(count_column(
+        LEASE_EXPIRY_PASS.name(),
+        "returned",
+        returned,
+    )?)
 }
 
 /// Where a task run waited when its deadline passed: the end cause that the

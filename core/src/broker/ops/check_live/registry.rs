@@ -208,7 +208,7 @@ async fn dropped_versions(
         findings.push(LiveFinding::VersionDroppedWithOpenRuns {
             workflow: column(row, &DROPPED_VERSIONS, "workflow")?,
             version: column(row, &DROPPED_VERSIONS, "version")?,
-            open_runs: count_of(open_runs),
+            open_runs: count_of(DROPPED_VERSIONS.name(), "open_runs", open_runs)?,
         });
     }
     Ok(findings)
@@ -246,7 +246,7 @@ async fn awaited_signals(
         findings.push(LiveFinding::SignalRemovedWhileAwaited {
             workflow: column(row, &AWAITED_SIGNALS, "workflow")?,
             signal: column(row, &AWAITED_SIGNALS, "signal")?,
-            awaiting_runs: count_of(awaiting),
+            awaiting_runs: count_of(AWAITED_SIGNALS.name(), "awaiting_runs", awaiting)?,
         });
     }
     Ok(findings)
@@ -308,7 +308,7 @@ async fn unbuilt_graphs(
         findings.push(LiveFinding::GraphBuilderRemoved {
             workflow: column(row, &UNBUILT_GRAPHS, "workflow")?,
             version: column(row, &UNBUILT_GRAPHS, "version")?,
-            unbuilt_runs: count_of(unbuilt),
+            unbuilt_runs: count_of(UNBUILT_GRAPHS.name(), "unbuilt_runs", unbuilt)?,
         });
     }
     Ok(findings)

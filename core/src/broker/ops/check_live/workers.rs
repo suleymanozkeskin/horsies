@@ -270,7 +270,11 @@ pub(super) async fn orphaned_task_run_findings(
         let task_runs: i64 = column(row, &WAITING_RUNS_OF_DEAD_REGISTRANTS, "task_runs")?;
         findings.push(LiveFinding::TaskRunsWithoutLiveWorker {
             task: column(row, &WAITING_RUNS_OF_DEAD_REGISTRANTS, "task_name")?,
-            task_runs: count_of(task_runs),
+            task_runs: count_of(
+                WAITING_RUNS_OF_DEAD_REGISTRANTS.name(),
+                "task_runs",
+                task_runs,
+            )?,
         });
     }
     Ok(findings)

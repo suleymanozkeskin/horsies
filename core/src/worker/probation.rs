@@ -213,6 +213,8 @@ pub enum ProbationError {
     ExitKindNotSeenForbidden,
     #[error("child process incident suspect_count {count} must be in {MIN_INCIDENT_SUSPECTS}..={MAX_INCIDENT_SUSPECTS}")]
     SuspectCountOutOfRange { count: usize },
+    #[error("child process incident suspect_count {count} is below zero")]
+    SuspectCountNegative { count: i16 },
     #[error("encoded incident suspects payload ({actual} bytes) exceeds limit of {INCIDENT_SUSPECTS_MAXIMUM} bytes")]
     SuspectsPayloadTooLarge { actual: usize },
     #[error("incident payload serialization failed: {0}")]
@@ -686,7 +688,11 @@ pub async fn record_child_process_incident(
     if draft.exit_facts.kind == ChildProcessExitKind::NotSeen {
         return Err(ProbationError::ExitKindNotSeenForbidden);
     }
-    let suspect_count_usize = usize::try_from(draft.suspect_count).unwrap_or(0);
+    let suspect_count_usize = usize::try_from(draft.suspect_count).map_err(|_negative| {
+        ProbationError::SuspectCountNegative {
+            count: draft.suspect_count,
+        }
+    })?;
     if !(MIN_INCIDENT_SUSPECTS..=MAX_INCIDENT_SUSPECTS).contains(&suspect_count_usize) {
         return Err(ProbationError::SuspectCountOutOfRange {
             count: suspect_count_usize,

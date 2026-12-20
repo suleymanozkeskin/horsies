@@ -34,6 +34,7 @@ use crate::core::history::reads::{
 };
 use crate::core::task::TaskRunOrigin;
 use crate::workflow_engine::graph_runtime::{DecodedGraphShape, GraphNodeKind};
+use crate::workflow_engine::join_tree::GraphJoinTree;
 use crate::workflow_engine::quarantine::detail::render_quarantine_detail;
 use crate::workflow_engine::quarantine::list::{QuarantinedRun, QuarantinedRunPage};
 
@@ -687,6 +688,23 @@ fn graph_kind_text(kind: &GraphNodeKind) -> &'static str {
     }
 }
 
+/// The edges that a node waits on. A node with no wait tree (a root of the
+/// graph) waits on nothing: it has no edge, and the list is empty by that
+/// fact, not by a default. Pure.
+fn edges_of(waits_for: Option<&GraphJoinTree>) -> Vec<GraphEdgeView> {
+    match waits_for {
+        None => Vec::new(),
+        Some(tree) => tree
+            .distinct_edges()
+            .into_iter()
+            .map(|(from_step_seq, allow_failure)| GraphEdgeView {
+                from_step_seq,
+                allow_failure,
+            })
+            .collect(),
+    }
+}
+
 pub(crate) fn graph_nodes(shape: &DecodedGraphShape) -> Vec<GraphNodeView> {
     shape
         .nodes
@@ -695,19 +713,7 @@ pub(crate) fn graph_nodes(shape: &DecodedGraphShape) -> Vec<GraphNodeView> {
             step_seq: node.step_seq,
             node_id: node.node_id.clone(),
             kind: graph_kind_text(&node.kind),
-            depends_on: node
-                .waits_for
-                .as_ref()
-                .map(|tree| {
-                    tree.distinct_edges()
-                        .into_iter()
-                        .map(|(from_step_seq, allow_failure)| GraphEdgeView {
-                            from_step_seq,
-                            allow_failure,
-                        })
-                        .collect()
-                })
-                .unwrap_or_default(),
+            depends_on: edges_of(node.waits_for.as_ref()),
         })
         .collect()
 }
@@ -847,6 +853,21 @@ mod tests {
     fn a_variant_name_becomes_screaming_snake_text() {
         assert_eq!(variant_text("QueuedTask"), "QUEUED_TASK");
         assert_eq!(variant_text("Pending"), "PENDING");
+    }
+
+    /// A node with no wait tree has no edge; a node with a tree lists each
+    /// distinct edge with its failure rule.
+    #[test]
+    fn a_node_without_a_wait_tree_has_no_edge_and_a_node_with_one_lists_its_edges() {
+        use crate::workflow_engine::graph_runtime::GraphEdge;
+        assert!(edges_of(None).is_empty());
+        let tree = GraphJoinTree::all_of(vec![GraphEdge::succeeded(1), GraphEdge::ended(2)]);
+        let edges = edges_of(Some(&tree));
+        let listed: Vec<(i32, bool)> = edges
+            .iter()
+            .map(|edge| (edge.from_step_seq, edge.allow_failure))
+            .collect();
+        assert_eq!(listed, vec![(1, false), (2, true)]);
     }
 
     #[test]

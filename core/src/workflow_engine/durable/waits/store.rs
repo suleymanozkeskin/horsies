@@ -37,7 +37,7 @@ use crate::workflow_engine::durable::{
     insert_durable_workflow_event_in, resolved_signal_event_at, DurableWorkflowEvent,
 };
 use crate::workflow_engine::durable::{DurableStepKind, DurableStepState};
-use crate::workflow_engine::signals::matching::{OpenSignalWait, OpenWaitKind, SignalMember};
+use crate::workflow_engine::signals::matching::{open_wait_kind, OpenSignalWait, SignalMember};
 use crate::workflow_engine::signals::{
     prepare_match_key, read_reply_fact_in_tx, ReplyFact, SentSignalRef, SignalMatchKey,
     WorkflowRunLeaves,
@@ -590,21 +590,25 @@ pub(super) async fn read_signal_facts_in_tx(
     }))
 }
 
+const OPEN_SIGNAL_WAIT_STATEMENT: &str = "durable_open_signal_wait";
+
 /// The open wait of a plan as the matching sees it.
+///
+/// Errors: [`RowDecodeError::Shape`] when a wait-for-all row lacks
+/// `remaining_members` or holds a negative count.
 pub(super) fn open_signal_wait(
     stored: &StoredMembers,
     step_seq: i32,
     due_at: Option<DateTime<Utc>>,
     remaining: Option<i32>,
-) -> OpenSignalWait {
+) -> Result<OpenSignalWait, RowDecodeError> {
     let mut wait = OpenSignalWait {
         step_seq,
-        kind: match (stored.kind, remaining) {
-            (StoredWaitKind::All, Some(remaining_members)) => {
-                OpenWaitKind::WaitAll { remaining_members }
-            }
-            (StoredWaitKind::All, None) | (StoredWaitKind::First, _) => OpenWaitKind::WaitFirst,
-        },
+        kind: open_wait_kind(
+            OPEN_SIGNAL_WAIT_STATEMENT,
+            step_kind_code(stored.kind),
+            remaining,
+        )?,
         due_at,
         signal_members: Vec::new(),
         work_members: Vec::new(),
@@ -627,7 +631,7 @@ pub(super) fn open_signal_wait(
             StoredMember::Reply(sent) => wait.change_targets.push(sent.receiver.workflow_run_id),
         }
     }
-    wait
+    Ok(wait)
 }
 
 /// The read of one other-run member: its codec-free answer, or the token it waits with.
@@ -921,5 +925,30 @@ mod tests {
             resolved_signal_event_at(arrived + chrono::TimeDelta::microseconds(5), arrived),
             arrived + chrono::TimeDelta::microseconds(5)
         );
+    }
+
+    #[test]
+    fn open_signal_wait_refuses_a_wait_for_all_with_no_count_or_a_negative_count() {
+        let stored = StoredMembers {
+            kind: StoredWaitKind::All,
+            members: Vec::new(),
+            main_members: 0,
+        };
+        let ok = open_signal_wait(&stored, 7, None, Some(2)).expect("valid wait-for-all");
+        assert_eq!(
+            ok.kind,
+            crate::workflow_engine::signals::matching::OpenWaitKind::WaitAll {
+                remaining_members: 2
+            }
+        );
+        for bad in [None, Some(-1)] {
+            assert!(
+                matches!(
+                    open_signal_wait(&stored, 7, None, bad),
+                    Err(RowDecodeError::Shape { .. })
+                ),
+                "{bad:?}"
+            );
+        }
     }
 }

@@ -33,7 +33,7 @@ use super::tls::{load_tls, TlsLoadError, TlsNegotiation, TlsPolicy};
 use super::url::{
     ChannelBindingPolicy, ConnectionSettings, DatabaseName, DatabasePassword, Endpoint,
     HostAddress, HostOrder, MaskedUrl, TargetSession, TargetSessionParameter, UrlPassword,
-    UserName,
+    UserName, MAX_HOSTS,
 };
 use crate::core::length::duration_millis_rounded_up;
 
@@ -231,7 +231,14 @@ impl ConnectPlan {
                 ConnectAttempts::Single(with_ssl_mode(&base, DriverSslMode::Require))
             }
         };
-        let host_count = u32::try_from(settings.endpoints().len()).unwrap_or(u32::MAX);
+        let hosts = settings.endpoints().len();
+        // The URL parser admits at most `MAX_HOSTS` hosts, so the count fits.
+        let host_count = u32::try_from(hosts).unwrap_or_else(|_| {
+            panic!(
+                "ConnectPlan::load: the URL holds {hosts} hosts and the parser admits at most \
+                 {MAX_HOSTS}"
+            )
+        });
         Ok(ConnectPlan {
             attempts,
             tls: loaded.connector,

@@ -13,8 +13,8 @@ use crate::core::task::ExecutionMode;
 use crate::events::RunTrace;
 use crate::feed::packed::{decode_group, encode_event, FeedEventKind, PackedEvent};
 use crate::worker::executor::protocol::{
-    NoticeBatch, NoticeCountOutOfBounds, NoticeForwarding, RunWorkflow, WorkerEndedSpanFrame,
-    WorkflowNodeIndex,
+    NoticeBatch, NoticeCountOutOfBounds, NoticeForwarding, RunWorkflow, StoredNoticeCountRefused,
+    WorkerEndedSpanFrame, WorkflowNodeIndex,
 };
 
 fn packed_event(number: i64) -> PackedEvent {
@@ -96,6 +96,18 @@ fn a_notice_events_frame_counts_one_event_or_more_and_at_most_a_group() {
         Err(NoticeCountOutOfBounds { count: 1_001 })
     );
     assert!(NoticeBatch::new(1_000, Vec::new()).is_ok());
+    // A stored negative count is refused as negative, never read as zero.
+    assert_eq!(
+        NoticeBatch::of_stored_count(-1, Vec::new()),
+        Err(StoredNoticeCountRefused::Negative { stored: -1 })
+    );
+    assert_eq!(
+        NoticeBatch::of_stored_count(0, Vec::new()),
+        Err(StoredNoticeCountRefused::OutOfBounds(
+            NoticeCountOutOfBounds { count: 0 }
+        ))
+    );
+    assert!(NoticeBatch::of_stored_count(2, Vec::new()).is_ok());
     for count in [0_u64, 1_001] {
         let meta = json!({"kind": "notice_events", "count": count}).to_string();
         let bytes = framed(&meta, b"x");

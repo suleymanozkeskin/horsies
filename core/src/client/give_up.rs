@@ -117,9 +117,12 @@ impl GiveUpAfter {
     /// is dropped). A call with a bound of its own, shorter than
     /// `give_up_after`, keeps its own. Pure.
     pub fn shortened_to(self, length: Duration) -> Self {
-        let microseconds = u64::try_from(length.as_micros()).unwrap_or(u64::MAX);
-        Self {
-            microseconds: self.microseconds.min(microseconds),
+        match u64::try_from(length.as_micros()) {
+            Ok(microseconds) => Self {
+                microseconds: self.microseconds.min(microseconds),
+            },
+            // A length above every bound is never shorter than this bound.
+            Err(_above_every_bound) => self,
         }
     }
 
@@ -244,7 +247,9 @@ pub fn pause_before_retry(retry: u32) -> Duration {
 pub fn jittered_pause(retry: u32, left: Duration) -> Duration {
     let base = pause_before_retry(retry);
     let half = base / 2;
-    let span = u64::try_from((base - half).as_micros()).unwrap_or(u64::MAX);
+    let span = u64::try_from((base - half).as_micros()).unwrap_or_else(|_| {
+        panic!("jittered_pause: the pause {base:?} is above the ceiling {RETRY_PAUSE_CEILING:?}")
+    });
     let extra = Duration::from_micros(rand::rng().random_range(0..=span));
     (half + extra).min(left)
 }
@@ -286,6 +291,8 @@ mod tests {
             GiveUpAfter::from_micros(300_900)
         );
         assert_eq!(bound.shortened_to(Duration::from_secs(60)), bound);
+        // A length above every bound is no shorter than the bound.
+        assert_eq!(bound.shortened_to(Duration::MAX), bound);
     }
 
     #[test]

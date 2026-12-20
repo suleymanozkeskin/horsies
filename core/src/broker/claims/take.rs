@@ -41,6 +41,7 @@ use crate::broker::core_rows::{
 };
 use crate::broker::error::BrokerError;
 use crate::broker::registries::ExecutionMode;
+use crate::core::width::usize_of_u32;
 use crate::db::{
     BoundStatement, CorePool, IsolationLevel, ParameterType, PooledConnection, Row, Transaction,
     TypedStatement, WorkDeadline,
@@ -117,7 +118,8 @@ impl LockedPoolStripes {
             self.stripes.push((stripe, free));
             self.total_free = self
                 .total_free
-                .saturating_add(usize::try_from(free).unwrap_or(0));
+                // `free` is above zero here.
+                .saturating_add(usize_of_u32(free.unsigned_abs()));
         }
     }
 }

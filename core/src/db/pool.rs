@@ -79,6 +79,7 @@ use super::statement::{
 use super::transaction::TransactionCommand;
 use crate::broker::migrations::proof::{InstallLockHeld, SchemaChange};
 use crate::broker::retention_class_cache::RetentionClassCache;
+use crate::core::width::usize_of_u32;
 use crate::process_runtime::spawn_on_process_runtime;
 
 /// PostgreSQL's upper limit of `max_connections`; no pool can be larger.
@@ -628,7 +629,7 @@ async fn open_missing(
     kept: NonZeroU32,
     timeouts: &Timeouts,
 ) -> Result<(), PoolError<ConnectError>> {
-    let kept = usize::try_from(kept.get()).unwrap_or(usize::MAX);
+    let kept = usize_of_u32(kept.get());
     let mut held: Vec<Object<CoreManager>> = Vec::with_capacity(kept);
     while pool.status().size < kept && held.len() < kept {
         held.push(pool.timeout_get(timeouts).await?);
@@ -850,7 +851,7 @@ impl CorePool {
             home,
         };
         let config = PoolConfig {
-            max_size: usize::try_from(plan.sizing.size()).unwrap_or(usize::MAX),
+            max_size: usize_of_u32(plan.sizing.size()),
             timeouts: checkout_timeouts(plan.checkout_wait),
             queue_mode: QueueMode::Lifo,
         };
@@ -867,9 +868,7 @@ impl CorePool {
         let gate = match plan.sizing.reserve() {
             Reserve::NoReserve => ReserveGate::Ungated,
             Reserve::KeepFree(_) => ReserveGate::KeepFree {
-                batch_permits: Arc::new(Semaphore::new(
-                    usize::try_from(plan.sizing.batch_limit()).unwrap_or(usize::MAX),
-                )),
+                batch_permits: Arc::new(Semaphore::new(usize_of_u32(plan.sizing.batch_limit()))),
             },
         };
         start_keeper(&pool, &plan, home);

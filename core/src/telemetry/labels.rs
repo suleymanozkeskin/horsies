@@ -386,7 +386,9 @@ pub trait LabelValue: Copy {
 /// of closed enums, so a missing value is a defect of the list.
 fn index_in<T: PartialEq + Copy>(all: &[T], value: T) -> u32 {
     match all.iter().position(|candidate| *candidate == value) {
-        Some(index) => u32::try_from(index).unwrap_or(u32::MAX),
+        Some(index) => u32::try_from(index).unwrap_or_else(|_| {
+            panic!("index_in: index {index} of a closed label list is not a u32")
+        }),
         None => panic!("a closed label enum lists every one of its values"),
     }
 }

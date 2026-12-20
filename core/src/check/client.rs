@@ -94,8 +94,12 @@ fn wake_up_time_limit_of(worker: Option<&CheckedWorker>) -> WakeUpTimeLimit {
     }
 }
 
+/// A count of the check's definitions or builders. The definitions of one
+/// app are bounded by their registry limits, far below `u32::MAX`; a larger
+/// count is a defect of the caller, never a count that is cut.
 fn count_of(len: usize) -> u32 {
-    u32::try_from(len).unwrap_or(u32::MAX)
+    u32::try_from(len)
+        .unwrap_or_else(|_| panic!("check::count_of: {len} entries do not fit the u32 count"))
 }
 
 /// Checks the definitions without the config: the static rules of the core and

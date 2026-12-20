@@ -3240,6 +3240,8 @@ SELECT ddl_case('L', 'L10 sweep mark: kind 1 again', 'REFUSE horsies_sweep_marks
     $q$INSERT INTO horsies_sweep_marks VALUES (now(), 1)$q$);
 SELECT ddl_case('L', 'L10 sweep mark: kind 3', 'REFUSE horsies_sweep_marks_kind_known',
     $q$INSERT INTO horsies_sweep_marks VALUES (now(), 3)$q$);
+SELECT ddl_case('L', 'L10 sweep mark: +infinity forbidden', 'REFUSE horsies_sweep_marks_not_plus_infinity',
+    $q$INSERT INTO horsies_sweep_marks VALUES ('infinity'::timestamptz, 1)$q$);
 SELECT ddl_case('L', 'L10 the caller command sweep mark table is gone', 'REFUSE undefined_table:horsies_caller_command_sweep_mark',
     $q$INSERT INTO horsies_caller_command_sweep_mark VALUES (now())$q$);
 SELECT ddl_case('L', 'L10 the operator command sweep mark table is gone', 'REFUSE undefined_table:horsies_operator_command_sweep_mark',

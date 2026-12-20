@@ -42,7 +42,7 @@ pub(crate) enum OpenWaitKind {
     /// A durable wait for first (step kind 13).
     WaitFirst,
     /// A durable wait for all (step kind 14) with early signal members.
-    WaitAll { remaining_members: i32 },
+    WaitAll { remaining_members: usize },
 }
 
 /// One signal member of a wait: a name and its match key digest.
@@ -113,8 +113,7 @@ impl OpenSignalWait {
             OpenWaitKind::GraphSignalWait => false,
             OpenWaitKind::WaitFirst => self.member_item_count(items) > 0,
             OpenWaitKind::WaitAll { remaining_members } => {
-                let remaining = usize::try_from(remaining_members).unwrap_or(0);
-                remaining > 0 && self.member_item_count(items) >= remaining
+                remaining_members > 0 && self.member_item_count(items) >= remaining_members
             }
         }
     }
@@ -222,17 +221,39 @@ fn matching_inputs_sql(leaves: &WorkflowRunLeaves) -> String {
     )
 }
 
+/// The open wait kind of a stored step kind code and remaining member count.
+/// Pure.
+///
+/// Errors: [`RowDecodeError::Shape`] for a negative remaining count, a wait
+/// for all without a remaining count, or a kind code that takes no signal.
+pub(crate) fn open_wait_kind(
+    statement: &'static str,
+    kind_code: i16,
+    remaining: Option<i32>,
+) -> Result<OpenWaitKind, RowDecodeError> {
+    let shape_of = |reason: String| RowDecodeError::Shape { statement, reason };
+    match (kind_code, remaining) {
+        (6, _) => Ok(OpenWaitKind::GraphSignalWait),
+        (13, _) => Ok(OpenWaitKind::WaitFirst),
+        (14, Some(remaining_members)) => Ok(OpenWaitKind::WaitAll {
+            remaining_members: usize::try_from(remaining_members).map_err(|_| {
+                shape_of(format!(
+                    "a wait for all has {remaining_members} remaining members, a count below zero"
+                ))
+            })?,
+        }),
+        (14, None) => Err(shape_of(
+            "a wait for all has no remaining_members".to_owned(),
+        )),
+        (other, _) => Err(shape_of(format!("open wait kind {other} takes no signal"))),
+    }
+}
+
 fn decode_wait(row: &Row) -> Result<OpenSignalWait, RowDecodeError> {
     let seq: i64 = value(row, "seq")?;
     let kind_code: i16 = value(row, "kind")?;
     let remaining: Option<i32> = value(row, "remaining")?;
-    let kind = match (kind_code, remaining) {
-        (6, _) => OpenWaitKind::GraphSignalWait,
-        (13, _) => OpenWaitKind::WaitFirst,
-        (14, Some(remaining_members)) => OpenWaitKind::WaitAll { remaining_members },
-        (14, None) => return Err(shape("a wait for all has no remaining_members".to_owned())),
-        (other, _) => return Err(shape(format!("open wait kind {other} takes no signal"))),
-    };
+    let kind = open_wait_kind(MATCHING_INPUTS_STATEMENT, kind_code, remaining)?;
     let name_ids: Vec<i32> = value(row, "name_ids")?;
     let key_digests: Option<Vec<Option<Uuid>>> = value(row, "key_digests")?;
     let keys = key_digests.unwrap_or_else(|| vec![None; name_ids.len()]);

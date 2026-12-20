@@ -22,6 +22,7 @@ use super::{TelemetryOn, WorkerTelemetry};
 use crate::broker::registries::ExecutionMode;
 use crate::broker::schedules::ScheduleRefusalCause;
 use crate::catalog::SeatEndCode;
+use crate::core::width::u64_of_usize;
 use crate::telemetry::labels::{RelayResult, RelaySource, WakeUpUnwrittenCause};
 use crate::worker::claim_pass::PreparedBegunWakeUp;
 use crate::worker::executor::slots::{WakeUpEnd, WakeUpSettlement};
@@ -43,6 +44,9 @@ pub(crate) enum WakeUpCount {
     /// The end named a seat end code outside the closed set of the
     /// database: a defect of the child, logged, and counted nowhere.
     UnknownSeatEnd { ended_how: i16 },
+    /// The end recorded a negative number of steps: no wake-up records one,
+    /// so the end is corrupt, logged and counted nowhere.
+    NegativeStepCount { steps_recorded: i32 },
 }
 
 /// The schedule of a refused fire, as far as the worker read it.
@@ -74,12 +78,13 @@ pub(crate) fn count_of(end: &WakeUpEnd) -> WakeUpCount {
 }
 
 fn ended_count(ended_how: i16, steps_recorded: i32) -> WakeUpCount {
-    match SeatEndCode::from_db_code(ended_how) {
-        Some(seat_end) => WakeUpCount::Ended {
-            seat_end,
-            steps: u64::try_from(steps_recorded).unwrap_or(0),
-        },
-        None => WakeUpCount::UnknownSeatEnd { ended_how },
+    match (
+        SeatEndCode::from_db_code(ended_how),
+        u64::try_from(steps_recorded),
+    ) {
+        (Some(seat_end), Ok(steps)) => WakeUpCount::Ended { seat_end, steps },
+        (Some(_), Err(_negative)) => WakeUpCount::NegativeStepCount { steps_recorded },
+        (None, _) => WakeUpCount::UnknownSeatEnd { ended_how },
     }
 }
 
@@ -181,6 +186,10 @@ impl TelemetryOn {
                 "a wake-up ended with the seat end code {ended_how}, which the database does not \
                  know; the end is not counted"
             ),
+            WakeUpCount::NegativeStepCount { steps_recorded } => tracing::error!(
+                steps_recorded,
+                "a wake-up ended with a negative number of recorded steps; the end is not counted"
+            ),
         }
     }
 
@@ -224,11 +233,35 @@ impl TelemetryOn {
         ];
         for (result, commands) in results {
             if commands > 0 {
-                let _counted = self.metrics.relay_commands.add(
-                    (source, result),
-                    u64::try_from(commands).unwrap_or(u64::MAX),
-                );
+                let _counted = self
+                    .metrics
+                    .relay_commands
+                    .add((source, result), u64_of_usize(commands));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod ended_count_tests {
+    use super::{ended_count, WakeUpCount};
+    use crate::catalog::SeatEndCode;
+
+    /// An end that recorded a negative number of steps is corrupt: it is not
+    /// counted as an end with zero steps.
+    #[test]
+    fn an_end_with_a_negative_step_count_is_not_an_end_with_zero_steps() {
+        let code = SeatEndCode::Suspended.to_db_code();
+        assert_eq!(
+            ended_count(code, 4),
+            WakeUpCount::Ended {
+                seat_end: SeatEndCode::Suspended,
+                steps: 4
+            }
+        );
+        assert_eq!(
+            ended_count(code, -1),
+            WakeUpCount::NegativeStepCount { steps_recorded: -1 }
+        );
     }
 }

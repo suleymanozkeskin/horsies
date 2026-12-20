@@ -261,6 +261,22 @@ pub(crate) fn worker_facts_view(
     }
 }
 
+/// The row limit of the statement that lists `size` names: one more than
+/// `size`, so that the caller sees whether another page follows. Pure.
+///
+/// Errors: [`BrokerError::HistoryReadContract`] for a size that the statement
+/// cannot count; the web bounds a page far below that, so no size is cut to
+/// the largest limit.
+fn names_statement_limit(size: usize) -> Result<i64, BrokerError> {
+    size.checked_add(1)
+        .and_then(|limit| i64::try_from(limit).ok())
+        .ok_or_else(|| {
+            BrokerError::HistoryReadContract(format!(
+                "a page of {size} run limit names does not fit the statement limit"
+            ))
+        })
+}
+
 /// The names of up to `size` run limits after `after`, in name order.
 ///
 /// Errors: a failed statement or a row that does not decode.
@@ -270,9 +286,9 @@ pub(crate) async fn list_run_limit_names(
     after: &str,
     size: usize,
 ) -> Result<Vec<String>, BrokerError> {
+    let limit = names_statement_limit(size)?;
     let deadline = pool.caller_work_deadline();
     let mut conn = checkout_batch(pool, &LIST_RUN_LIMIT_NAMES, deadline).await?;
-    let limit = i64::try_from(size.saturating_add(1)).unwrap_or(i64::MAX);
     let rows = query_on(
         &mut conn,
         log,
@@ -294,6 +310,18 @@ pub(crate) async fn list_run_limit_names(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The statement lists one name more than the page; a size that the
+    /// statement cannot count is refused, never cut to the largest limit.
+    #[test]
+    fn a_page_size_that_the_statement_cannot_count_is_refused_and_never_cut() {
+        assert_eq!(names_statement_limit(0).expect("a page"), 1);
+        assert_eq!(names_statement_limit(100).expect("a page"), 101);
+        assert!(matches!(
+            names_statement_limit(usize::MAX),
+            Err(BrokerError::HistoryReadContract(_))
+        ));
+    }
 
     #[test]
     fn a_liveness_serializes_with_its_kind_and_its_time() {

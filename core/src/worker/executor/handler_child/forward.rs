@@ -46,7 +46,7 @@ use crate::events::{notice_of, FeedNotice};
 use crate::feed::decode::{decode_event, needs_of, read_facts, DecodeFacts, NameCache};
 use crate::feed::packed::{decode_group, PackedEvent};
 use crate::telemetry::worker::{Emitted, ForwarderDrop, WorkerTelemetry};
-use crate::worker::executor::protocol::NoticeBatch;
+use crate::worker::executor::protocol::{NoticeBatch, StoredNoticeCountRefused};
 use crate::worker::executor::supervisor::notice_route::NoticeSink;
 
 /// The most batches that wait for the decoder. A batch is the packed events
@@ -384,13 +384,21 @@ async fn pump_tap(tap: Arc<FeedTap>, forwarder: Arc<NoticeForwarder>, stop: Canc
 /// Offer each group of `tap` to `forwarder` as one batch.
 fn give_groups(tap: &FeedTap, forwarder: &NoticeForwarder) {
     for group in tap.take() {
-        let count = usize::try_from(group.event_count).unwrap_or(0);
-        match NoticeBatch::new(count, group.packed) {
+        match NoticeBatch::of_stored_count(group.event_count, group.packed) {
             Ok(batch) => forwarder.offer(batch),
             Err(refused) => {
                 tracing::error!("a group of the parent feed tap is not forwarded: {refused}");
                 Counts::add(&forwarder.counts.groups_undecodable, 1);
-                count_forwarder_drop(&forwarder.telemetry, ForwarderDrop::UndecodableGroup, count);
+                match refused {
+                    StoredNoticeCountRefused::OutOfBounds(outside) => count_forwarder_drop(
+                        &forwarder.telemetry,
+                        ForwarderDrop::UndecodableGroup,
+                        outside.count,
+                    ),
+                    // The number of events of the group is not known: no event
+                    // is counted as dropped.
+                    StoredNoticeCountRefused::Negative { .. } => {}
+                }
             }
         }
     }

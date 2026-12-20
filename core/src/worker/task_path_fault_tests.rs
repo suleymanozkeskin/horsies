@@ -2641,8 +2641,8 @@ async fn fault_run_limit_wait_refuse_concurrency_state7_arrival_and_grow_pass() 
     assert!(matches!(
         repeated,
         SetMaxOpenOutcome::AlreadyApplied {
-            old_max_open: Some(2),
-            new_max_open: Some(4),
+            old_max_open: 2,
+            new_max_open: 4,
             current_max_open: 4,
             ..
         }

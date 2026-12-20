@@ -3611,3 +3611,85 @@ async fn a_stopped_registrant_loses_its_rows_to_a_takeover_and_a_stopped_worker_
     );
     db.drop().await;
 }
+
+// ---------------------------------------------------------------------------
+// One owner per bound
+// ---------------------------------------------------------------------------
+
+/// Each bound of the registry has one owner: `broker::registries` for the
+/// four registry bounds, `core::task::execution` for the cancel grace. The
+/// unsigned form in `core::defaults` and `worker::retry` is derived from the
+/// owner, so it holds the owner's value by construction.
+#[test]
+fn each_registry_bound_has_one_owner_and_its_unsigned_form_is_derived_from_it() {
+    use crate::core::{defaults, task::execution};
+
+    assert_eq!(
+        defaults::STORED_VALUE_MIN_BYTES,
+        STORED_VALUE_MIN_BYTES.unsigned_abs()
+    );
+    assert_eq!(
+        defaults::BATCHES_AT_ONCE_MAXIMUM,
+        BATCHES_AT_ONCE_MAXIMUM.unsigned_abs()
+    );
+    assert_eq!(
+        defaults::RUN_LIMIT_MAXIMUM,
+        RUN_LIMIT_MAXIMUM.unsigned_abs()
+    );
+    assert_eq!(
+        defaults::RETENTION_PERIOD_MAXIMUM_DAYS,
+        RETENTION_PERIOD_MAXIMUM.unsigned_abs()
+    );
+    assert_eq!(
+        crate::worker::retry::MIN_CANCEL_GRACE_MICROS,
+        execution::MIN_CANCEL_GRACE_MICROS.unsigned_abs()
+    );
+    // The stored value maximum has one definition that the registry re-exports.
+    assert_eq!(STORED_VALUE_MAXIMUM, defaults::STORED_VALUE_MAXIMUM);
+}
+
+/// The owner values are the bounds that the schema checks enforce: a value
+/// of the registry that the check refuses, or the reverse, would split the
+/// bound in two.
+#[tokio::test]
+async fn the_registry_bounds_are_the_bounds_of_the_schema_checks() {
+    let db = TestDatabase::create().await;
+    let client = db.connect().await;
+    let definition = |name: &'static str| {
+        let client = &client;
+        async move {
+            client
+                .query_one(
+                    "SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = $1",
+                    &[&name],
+                )
+                .await
+                .unwrap_or_else(|error| panic!("the constraint {name}: {error}"))
+                .get::<_, String>(0)
+        }
+    };
+    let stored = definition("horsies_cluster_settings_stored_value_limit_range").await;
+    assert!(
+        stored.contains(&STORED_VALUE_MIN_BYTES.to_string()),
+        "{stored}"
+    );
+    assert!(
+        stored.contains(&STORED_VALUE_MAXIMUM.to_string()),
+        "{stored}"
+    );
+    let max_open = definition("horsies_run_limits_max_open_range").await;
+    assert!(
+        max_open.contains(&RUN_LIMIT_MAXIMUM.to_string()),
+        "{max_open}"
+    );
+    let initial = definition("horsies_run_limits_initial_max_open_range").await;
+    assert!(
+        initial.contains(&RUN_LIMIT_MAXIMUM.to_string()),
+        "{initial}"
+    );
+    let retention = definition("horsies_retention_classes_shape_by_kind").await;
+    assert!(
+        retention.contains(&RETENTION_PERIOD_MAXIMUM.to_string()),
+        "{retention}"
+    );
+}
