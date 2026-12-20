@@ -1254,10 +1254,11 @@ export interface AttemptFailed {
   readonly error: EncodedError;
   readonly endedAt: Date;
 }
-/** horsies ended the attempt with a built-in code, written by its worker or by a recovery. */
+/** horsies ended the attempt with a built-in code, or with the deadline cause of a task run whose deadline passed
+ * (`DeadlineCause`), written by its worker or by a recovery. */
 export interface AttemptEndedByHorsies {
   readonly kind: "ATTEMPT_ENDED_BY_HORSIES";
-  readonly code: BuiltInCode;
+  readonly code: BuiltInCode | DeadlineCause;
   readonly endedBy: EndedBy;
   readonly endedAt: Date;
 }

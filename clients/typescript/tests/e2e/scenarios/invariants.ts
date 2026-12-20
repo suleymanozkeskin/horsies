@@ -424,7 +424,7 @@ export async function checkTokensGrow(
   }
 }
 
-export const LOSS_ATTEMPT_CODES: ReadonlySet<H.BuiltInCode> = new Set<H.BuiltInCode>([
+export const LOSS_ATTEMPT_CODES: ReadonlySet<H.BuiltInCode | H.DeadlineCause> = new Set<H.BuiltInCode | H.DeadlineCause>([
   "ATTEMPT_LOST_WITH_WORKER",
   "ATTEMPT_CRASHED_ITS_CHILD_PROCESS",
   "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS",

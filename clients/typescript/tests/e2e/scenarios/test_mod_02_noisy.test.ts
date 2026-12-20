@@ -32,7 +32,7 @@ const ENDINGS_THAT_ARE_NOT_LOSSES: ReadonlySet<H.WakeUpEndCode> = new Set([
 ]);
 /** The wake-up ends of a run that nothing hurt. */
 
-function endCode(attempt: H.AttemptEnded): H.BuiltInCode {
+function endCode(attempt: H.AttemptEnded): H.BuiltInCode | H.DeadlineCause {
   assert.equal(attempt.end.kind, "ATTEMPT_ENDED_BY_HORSIES", JSON.stringify(attempt));
 
   if (attempt.end.kind !== "ATTEMPT_ENDED_BY_HORSIES") {

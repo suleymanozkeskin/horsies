@@ -281,6 +281,7 @@ import type {
   Database,
   DatabaseStepTaskDefinition,
   Deadline,
+  DeadlineCause,
   Definitions,
   Duration,
   EncodedError,
@@ -1958,7 +1959,7 @@ export function decodeAttemptEnd(
     return { kind: "ATTEMPT_CANCELLED", cause: cancelCause, endedAt };
   }
 
-  const code: BuiltInCode = cause.kind === "built_in" ? cause.code : "UNHANDLED_EXCEPTION";
+  const code: BuiltInCode | DeadlineCause = cause.kind === "built_in" ? cause.code : cause.cause;
 
   return { kind: "ATTEMPT_ENDED_BY_HORSIES", code, endedBy: item.endedBy === "RECOVERY" ? "RECOVERY" : "WORKER", endedAt };
 }

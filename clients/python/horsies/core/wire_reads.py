@@ -648,15 +648,9 @@ def _decode_attempt_end(
                 code=BuiltInCode(code_text), ended_by=_attempt_ended_by(item.ended_by), ended_at=ended_at
             )
         case wo.ReadAttemptsAnsAttemptsItemCauseDeadline(cause=deadline_cause):
-            code_text = item.ended_how if item.ended_how is not None else deadline_cause
-            try:
-                code = BuiltInCode(code_text)
-            except ValueError as err:
-                raise HorsiesDefect(
-                    'wire.attempts',
-                    f'core fact broken: a deadline-ended attempt names the code {code_text!r}, which is not a built-in code',
-                ) from err
-            return AttemptEndedByHorsies(code=code, ended_by=_attempt_ended_by(item.ended_by), ended_at=ended_at)
+            return AttemptEndedByHorsies(
+                code=DeadlineCause(deadline_cause), ended_by=_attempt_ended_by(item.ended_by), ended_at=ended_at
+            )
         case _:
             assert_never(cause)
 
@@ -758,7 +752,27 @@ def _step_deadline_cause_from_wire(
             return deadline_cause_from_code(c)
         case wo.ReadStepAnsOutcomeFailed(code=c) | wo.ReadStepsAnsItemsItemOutcomeFailed(code=c):
             return deadline_cause_from_code(c)
-        case _:
+        case (
+            wo.ReadStepAnsOutcomeSystemFailure(code=wo.ReadStepAnsOutcomeSystemFailureCodeWorkflowFailureCause())
+            | wo.ReadStepsAnsItemsItemOutcomeSystemFailure(
+                code=wo.ReadStepsAnsItemsItemOutcomeSystemFailureCodeWorkflowFailureCause()
+            )
+            | wo.ReadStepAnsOutcomeSucceeded()
+            | wo.ReadStepsAnsItemsItemOutcomeSucceeded()
+            | wo.ReadStepAnsOutcomeSignalConsumed()
+            | wo.ReadStepsAnsItemsItemOutcomeSignalConsumed()
+            | wo.ReadStepAnsOutcomeCancelled()
+            | wo.ReadStepsAnsItemsItemOutcomeCancelled()
+            | wo.ReadStepAnsOutcomeEndJoinNotMet()
+            | wo.ReadStepsAnsItemsItemOutcomeEndJoinNotMet()
+            | wo.ReadStepAnsOutcomeEndJoinNotMetErased()
+            | wo.ReadStepsAnsItemsItemOutcomeEndJoinNotMetErased()
+            | wo.ReadStepAnsOutcomeNodeSkipped()
+            | wo.ReadStepsAnsItemsItemOutcomeNodeSkipped()
+            | wo.ReadStepAnsOutcomeChildStepReleased()
+            | wo.ReadStepsAnsItemsItemOutcomeChildStepReleased()
+            | None
+        ):
             return None
 
 

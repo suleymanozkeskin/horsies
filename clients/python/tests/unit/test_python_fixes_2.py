@@ -21,8 +21,8 @@ from horsies._catalog import wire_ops as wo
 from horsies._catalog.wire_common import RefusalRecord
 from horsies._outcomes import Completed, EncodedValue, MaybeSent
 from horsies._reasons import (
-    BuiltInCode,
     CallName,
+    DeadlineCause,
     InvalidCallCode,
     LostReply,
     ReasonSubject,
@@ -82,12 +82,12 @@ def test_a_deadline_ended_attempt_keeps_its_code_and_ended_by_fact() -> None:
     item = SimpleNamespace(
         cause=wo.ReadAttemptsAnsAttemptsItemCauseDeadline(cause='DEADLINE_PASSED_BEFORE_ATTEMPT'),
         ended_by='RECOVERY',
-        ended_how='DEADLINE_PASSED_BEFORE_ATTEMPT',
+        ended_how=None,
         error_data=None,
     )
     end = _decode_attempt_end(cast('Any', item), ended_at)
     assert isinstance(end, AttemptEndedByHorsies)
-    assert end.code is BuiltInCode.DEADLINE_PASSED_BEFORE_ATTEMPT and end.ended_by is EndedBy.RECOVERY
+    assert end.code is DeadlineCause.DEADLINE_PASSED_BEFORE_ATTEMPT and end.ended_by is EndedBy.RECOVERY
     item.ended_by = None
     with pytest.raises(HorsiesDefect, match='ended_by'):
         _decode_attempt_end(cast('Any', item), ended_at)

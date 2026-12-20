@@ -959,9 +959,10 @@ class AttemptFailed:
 @final
 @dataclass(frozen=True)
 class AttemptEndedByHorsies:
-    """horsies ended the attempt with a built-in code, recorded by its worker or by recovery."""
+    """horsies ended the attempt with a built-in code, or with the deadline cause of a task run whose deadline passed
+    (`DeadlineCause`), recorded by its worker or by recovery."""
 
-    code: BuiltInCode
+    code: BuiltInCode | DeadlineCause
     ended_by: EndedBy
     ended_at: datetime
 

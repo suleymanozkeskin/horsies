@@ -36,7 +36,7 @@ const BOOKS_DEADLINE = H.Duration.seconds(6);
 /** The deadline of the deadline event of MIX-02: the nodes start together, so it passes while `load` stands at its
  * gate. */
 
-const SHARED_CHILD_DEATH_CODES: ReadonlySet<H.BuiltInCode> = new Set([
+const SHARED_CHILD_DEATH_CODES: ReadonlySet<H.BuiltInCode | H.DeadlineCause> = new Set<H.BuiltInCode | H.DeadlineCause>([
   "ATTEMPT_CRASHED_ITS_CHILD_PROCESS",
   "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS",
 ]);
