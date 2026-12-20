@@ -2307,6 +2307,7 @@ pub(crate) fn reason_code_to_core(value: ReasonCode) -> Option<horsies_core::ref
             Some(horsies_core::refusal::RefusalCode::TaskRunIsStepOfWorkflowRun)
         }
         ReasonCode::CommandOnOwnRun => Some(horsies_core::refusal::RefusalCode::CommandOnOwnRun),
+        ReasonCode::CommandIdReused => Some(horsies_core::refusal::RefusalCode::CommandIdReused),
         ReasonCode::NotQuarantined => Some(horsies_core::refusal::RefusalCode::NotQuarantined),
         ReasonCode::QuarantineNotCurrent => {
             Some(horsies_core::refusal::RefusalCode::QuarantineNotCurrent)
@@ -3205,6 +3206,6 @@ pub(crate) fn reason_code_of_core(value: horsies_core::refusal::RefusalCode) -> 
         horsies_core::refusal::RefusalCode::TransactionAlreadyAborted => {
             Some(ReasonCode::TransactionAlreadyAborted)
         }
-        horsies_core::refusal::RefusalCode::CommandIdReused => None,
+        horsies_core::refusal::RefusalCode::CommandIdReused => Some(ReasonCode::CommandIdReused),
     }
 }

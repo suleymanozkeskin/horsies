@@ -134,6 +134,7 @@ export type {
   CommandMoveVersionFaults,
   CommandMoveVersionInvalid,
   CommandMoveVersionTransient,
+  CommandIdReused,
   CommandNotAllowedInState,
   CommandOnOwnRun,
   CommandRequestEndDeploy,

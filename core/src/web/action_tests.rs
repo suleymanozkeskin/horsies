@@ -303,7 +303,8 @@ impl sealed::Sealed for ScriptedCall {}
 
 impl CoreOperation for ScriptedCall {
     const CALL: CallName = CallName::PauseQueue;
-    const REFUSALS: &'static [RefusalCode] = refusal_set!(INFRASTRUCTURE_CODES; RunNotFound);
+    const REFUSALS: &'static [RefusalCode] =
+        refusal_set!(INFRASTRUCTURE_CODES; RunNotFound, CommandIdReused);
     type Answer = ();
 
     fn target(&self) -> SubjectTarget {

@@ -203,6 +203,7 @@ class ReasonCode(StrEnum):
     CANCEL_REFUSED_TASK_RUNNING = 'CANCEL_REFUSED_TASK_RUNNING'
     TASK_RUN_IS_STEP_OF_WORKFLOW_RUN = 'TASK_RUN_IS_STEP_OF_WORKFLOW_RUN'
     COMMAND_ON_OWN_RUN = 'COMMAND_ON_OWN_RUN'
+    COMMAND_ID_REUSED = 'COMMAND_ID_REUSED'
     NOT_QUARANTINED = 'NOT_QUARANTINED'
     QUARANTINE_NOT_CURRENT = 'QUARANTINE_NOT_CURRENT'
     VERSION_MOVE_CHANGES_RUN_LIMIT = 'VERSION_MOVE_CHANGES_RUN_LIMIT'
@@ -892,6 +893,18 @@ class CommandOnOwnRun(_RetryAfterCallChange):
     @property
     def code(self) -> Literal[ReasonCode.COMMAND_ON_OWN_RUN]:
         return ReasonCode.COMMAND_ON_OWN_RUN
+
+@final
+class CommandIdReused(_RetryAfterCallChange):
+    """The command id was used for another command. A command id belongs to one command."""
+
+    __slots__ = ()
+    def __init__(self, *, subject: ReasonSubject, detail: str) -> None:
+        super().__init__(code=ReasonCode.COMMAND_ID_REUSED, subject=subject, detail=detail)
+
+    @property
+    def code(self) -> Literal[ReasonCode.COMMAND_ID_REUSED]:
+        return ReasonCode.COMMAND_ID_REUSED
 
 @final
 class NotQuarantined(_RetryNever):
