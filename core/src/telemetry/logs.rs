@@ -438,8 +438,9 @@ impl<W: Write + Send + 'static> LogSubscriber<W> {
 ///
 /// Returns `true` when this call installed it. Returns `false` when the
 /// process already has a global subscriber: the existing subscriber stays.
-pub fn install_global_stderr(_format: LogFormat) -> bool {
-    false
+pub fn install_global_stderr(format: LogFormat) -> bool {
+    let subscriber = LogSubscriber::new(format, Level::INFO, std::io::stderr());
+    tracing::subscriber::set_global_default(subscriber).is_ok()
 }
 
 impl<W: Write + Send + 'static> Subscriber for LogSubscriber<W> {
