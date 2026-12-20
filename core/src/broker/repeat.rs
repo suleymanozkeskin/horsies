@@ -1883,14 +1883,13 @@ pub async fn probe_operator_command_repeat(
 
     let deadline = pool.caller_work_deadline();
     let mut conn = checkout_batch(pool, &PROBE_OPERATOR_COMMAND_REPEAT, deadline).await?;
-    let skew_secs = i64::try_from(MAX_CLIENT_CLOCK_SKEW_SECS).unwrap_or(300);
     let rows = query_on(
         &mut conn,
         log,
         &PROBE_OPERATOR_COMMAND_REPEAT
             .bind()
             .value(&command_id)
-            .value(&skew_secs)
+            .value(&MAX_CLIENT_CLOCK_SKEW_SECS)
             .finish(),
         deadline,
     )

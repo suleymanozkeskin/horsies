@@ -99,7 +99,7 @@ impl TcpFaultProxy {
     }
 
     fn proxy_url_for(&self, db_url: &str) -> String {
-        rewrite_url_host_port(db_url, self.addr)
+        crate::test_support::proxied_url(db_url, self.addr)
     }
 }
 
@@ -275,16 +275,6 @@ async fn resolve_pg_addr(db_url: &str) -> SocketAddr {
 
 /// Replaces only the `host[:port]` authority segment of `db_url` with
 /// `proxy_addr`, preserving scheme, credentials, database name, and query.
-fn rewrite_url_host_port(db_url: &str, proxy_addr: SocketAddr) -> String {
-    let (scheme, rest) = db_url.split_once("://").expect("URL has scheme");
-    let authority_end = rest.find(['/', '?']).unwrap_or(rest.len());
-    let (authority, tail) = rest.split_at(authority_end);
-    match authority.rsplit_once('@') {
-        Some((userinfo, _)) => format!("{scheme}://{userinfo}@{proxy_addr}{tail}"),
-        None => format!("{scheme}://{proxy_addr}{tail}"),
-    }
-}
-
 fn direct_pool_for(url: &str) -> CorePool {
     let env = ConnectionEnvironment::isolated();
     let settings = parse_connection_url(url, &env)
@@ -609,14 +599,21 @@ async fn fault_beat_blackhole_self_stops_before_reaper_death_span() {
     let beats_before_cut =
         wait_for_db_beat_count(&client, ids.worker_id, 2, Duration::from_secs(5)).await;
     assert!(beats_before_cut >= 2);
-    {
-        let recorded = leases.lock().expect("leases lock");
-        assert!(
-            recorded.len() >= 2,
-            "expected at least 2 lease updates before fault, got {}",
+    let lease_deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let count = {
+            let recorded = leases.lock().expect("leases lock");
+            if recorded.len() >= 2 {
+                assert!(recorded.iter().all(|lease| lease.is_some()));
+                break;
+            }
             recorded.len()
+        };
+        assert!(
+            Instant::now() < lease_deadline,
+            "expected at least 2 lease updates before fault, got {count}"
         );
-        assert!(recorded.iter().all(|lease| lease.is_some()));
+        tokio::time::sleep(Duration::from_millis(25)).await;
     }
     assert!(gate.is_claim_allowed());
 

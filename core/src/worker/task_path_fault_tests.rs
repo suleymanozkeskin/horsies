@@ -191,7 +191,7 @@ impl TaskFaultProxy {
     }
 
     pub(crate) fn proxy_url_for(&self, db_url: &str) -> String {
-        rewrite_url_host_port(db_url, self.addr)
+        crate::test_support::proxied_url(db_url, self.addr)
     }
 
     async fn open_warm_pool(&self, db_url: &str) -> CorePool {
@@ -474,16 +474,6 @@ async fn resolve_upstream_addr(db_url: &str) -> SocketAddr {
         .expect("resolve PostgreSQL host:port")
         .next()
         .expect("at least one PostgreSQL socket address")
-}
-
-fn rewrite_url_host_port(db_url: &str, proxy_addr: SocketAddr) -> String {
-    let (scheme, rest) = db_url.split_once("://").expect("URL has scheme");
-    let authority_end = rest.find(['/', '?']).unwrap_or(rest.len());
-    let (authority, tail) = rest.split_at(authority_end);
-    match authority.rsplit_once('@') {
-        Some((userinfo, _)) => format!("{scheme}://{userinfo}@{proxy_addr}{tail}"),
-        None => format!("{scheme}://{proxy_addr}{tail}"),
-    }
 }
 
 async fn warm_pool_connection(pool: &CorePool) {

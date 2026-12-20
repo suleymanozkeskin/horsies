@@ -2950,7 +2950,6 @@ async fn call_answer_horsies_held(
     log: StatementLog,
     call: &DeferredCallRecord,
 ) -> Result<CallAnswerOutcome, OutboxError> {
-    let skew_secs = i64::try_from(MAX_CLIENT_CLOCK_SKEW_SECS).unwrap_or(300);
     let entries = call.located_entries()?;
     let item_indexes: Vec<i32> = (0..entries.len())
         .map(|i| i32::try_from(i).unwrap_or(0))
@@ -2966,7 +2965,7 @@ async fn call_answer_horsies_held(
         &PROBE_HORSIES_HELD_CALL
             .bind()
             .value(&call.command_id)
-            .value(&skew_secs)
+            .value(&MAX_CLIENT_CLOCK_SKEW_SECS)
             .value(&item_indexes)
             .value(&class_ids)
             .value(&run_ids)
@@ -3276,14 +3275,13 @@ pub(crate) async fn call_answer_outbox(
         horsies_deadline,
     )
     .await?;
-    let skew_secs = i64::try_from(MAX_CLIENT_CLOCK_SKEW_SECS).unwrap_or(300);
     let rows = query_on(
         &mut horsies_conn,
         log,
         &PROBE_HORSIES_CALLER_COMMAND_OUTBOX
             .bind()
             .value(&call.command_id)
-            .value(&skew_secs)
+            .value(&MAX_CLIENT_CLOCK_SKEW_SECS)
             .finish(),
         horsies_deadline,
     )

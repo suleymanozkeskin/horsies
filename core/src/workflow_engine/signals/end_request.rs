@@ -591,11 +591,10 @@ async fn probe_command_id(
     command: &EndRequestCommand,
     deadline: WorkDeadline,
 ) -> Result<CommandProbe, EndRequestError> {
-    let skew_secs = i64::try_from(MAX_CLIENT_CLOCK_SKEW_SECS).unwrap_or(i64::MAX);
     let statement = PROBE_COMMAND_ID
         .bind()
         .value(&command.command_id)
-        .value(&skew_secs)
+        .value(&MAX_CLIENT_CLOCK_SKEW_SECS)
         .value(&OPERATOR_COMMAND_SWEEP_MARK)
         .finish();
     let rows = query_in(tx, log, &statement, deadline).await?;

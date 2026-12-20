@@ -20,8 +20,8 @@ pub(crate) mod telemetry;
 
 pub(crate) use database::{
     connect, database_name_prefix, database_of_this_test, is_generated_name, is_valid_prefix,
-    new_test_database_name, resolve_server_url, server_url, with_database, TestDatabase,
-    DATABASE_PREFIX_VARIABLE, DEFAULT_DATABASE_PREFIX, SERVER_URL_VARIABLE,
+    new_test_database_name, proxied_url, resolve_server_url, server_url, with_database,
+    TestDatabase, DATABASE_PREFIX_VARIABLE, DEFAULT_DATABASE_PREFIX, SERVER_URL_VARIABLE,
 };
 pub(crate) use log_capture::{CapturedEvent, LogCapture};
 
@@ -362,6 +362,26 @@ mod tests {
         assert_eq!(
             with_database("postgresql://u:p@host", "other"),
             "postgresql://u:p@host/other"
+        );
+    }
+
+    #[test]
+    fn a_proxied_url_uses_the_proxy_address_and_disables_ssl() {
+        let proxy: std::net::SocketAddr = "127.0.0.1:4321".parse().expect("a socket address");
+        assert_eq!(
+            proxied_url("postgresql://u:p@host:5432/base", proxy),
+            "postgresql://u:p@127.0.0.1:4321/base?sslmode=disable"
+        );
+        assert_eq!(
+            proxied_url(
+                "postgresql://u@host/base?sslmode=require&application_name=x",
+                proxy
+            ),
+            "postgresql://u@127.0.0.1:4321/base?application_name=x&sslmode=disable"
+        );
+        assert_eq!(
+            proxied_url("postgresql://host/base", proxy),
+            "postgresql://127.0.0.1:4321/base?sslmode=disable"
         );
     }
 

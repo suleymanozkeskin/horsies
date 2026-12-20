@@ -335,11 +335,10 @@ async fn probe_command_in_tx(
     queue_id: i16,
     deadline: WorkDeadline,
 ) -> Result<RepeatProbeResult, QueuePauseError> {
-    let skew_secs = i64::try_from(MAX_CLIENT_CLOCK_SKEW_SECS).unwrap_or(300);
     let probe_stmt = PROBE_QUEUE_OPERATOR_COMMAND
         .bind()
         .value(&command_id)
-        .value(&skew_secs)
+        .value(&MAX_CLIENT_CLOCK_SKEW_SECS)
         .finish();
     let probe_rows = query_in(tx, log, &probe_stmt, deadline)
         .await

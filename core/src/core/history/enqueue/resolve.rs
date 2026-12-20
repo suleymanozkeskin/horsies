@@ -111,7 +111,7 @@ fn check_item(
     db_now: DateTime<Utc>,
     stored_limit: usize,
 ) -> Result<(), SendTaskError> {
-    let max_skew = ChronoDuration::seconds(MAX_CLIENT_CLOCK_SKEW_SECS as i64);
+    let max_skew = ChronoDuration::seconds(MAX_CLIENT_CLOCK_SKEW_SECS);
     if item.encoded_input.len() > stored_limit {
         return Err(SendTaskError::ValueOverRegisteredLimit {
             item_index: idx,

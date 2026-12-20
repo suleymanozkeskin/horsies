@@ -689,7 +689,7 @@ fn check_item(
         )
         .into());
     };
-    let skew = ChronoDuration::seconds(i64::try_from(MAX_CLIENT_CLOCK_SKEW_SECS).unwrap_or(300));
+    let skew = ChronoDuration::seconds(MAX_CLIENT_CLOCK_SKEW_SECS);
     if (id_time - db_now).abs() > skew {
         return Err(StartWorkflowError::ClientClockSkewTooLarge {
             item_index,
