@@ -231,6 +231,27 @@ async def test_a_crash_in_the_middle_of_a_body_gives_one_attempt_and_one_start(
 
 @pytest.mark.e2e
 @pytest.mark.asyncio
+async def test_a_task_that_crashes_in_every_attempt_under_a_retry_on_a_crash_ends_after_its_last_attempt_and_the_worker_serves_on(
+    db_url: str, tmp_path: pathlib.Path
+) -> None:
+    start_file = tmp_path / 'starts'
+    async with _running_worker(_locator('live_main_app'), db_url):
+        async with _producer(apps.LIVE_DEFS, db_url) as app:
+            await _wait_for_live_worker(app)
+            run = await _sent(app, apps.crash_every_attempt, apps.PathOnly(path=str(start_file)))
+            out = await _end(app, run, seconds=60)
+            await asyncio.sleep(apps.CRASH_RETRY_ATTEMPTS)  # a retry that the bound does not stop would show here
+            attempts = await _attempt_count(app, run)
+            later = await _end(app, await _sent(app, apps.double, 4))
+    assert _failure_code(out) is horsies.BuiltInCode.ATTEMPT_CRASHED_ITS_CHILD_PROCESS
+    assert attempts == apps.CRASH_RETRY_ATTEMPTS
+    starts = start_file.read_text(encoding='utf-8').splitlines()
+    assert [line.split(':')[0] for line in starts] == [str(n) for n in range(1, apps.CRASH_RETRY_ATTEMPTS + 1)], starts
+    assert later == horsies.Completed(8)
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
 async def test_a_task_that_ends_near_its_deadline_does_not_cost_the_next_task_its_run(db_url: str) -> None:
     async with _running_worker(_locator('live_one_child_app'), db_url):
         async with _producer(apps.LIVE_DEFS, db_url) as app:

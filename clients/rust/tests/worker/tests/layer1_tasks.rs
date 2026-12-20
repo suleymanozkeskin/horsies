@@ -7,9 +7,9 @@ use std::time::Duration;
 
 use horsies::{
     AttemptEnd, AttemptEnded, AttemptFacts, BlockingTask, CancelScope, Deadline, KeyedSendOutcome,
-    Once, OutputWaitAnswer, PublishedAnswer, ReadReason, RunEndKind, SendOutcome, Task,
-    TaskRunEndCancel, TaskRunEndDeadline, TaskRunEndFailure, TaskRunQueue, TaskRunStatus,
-    Timestamp, WaitAnswer, WaitError,
+    Once, OutputWaitAnswer, PublishedAnswer, ReadReason, RunEndKind, SendInvalid, SendOutcome,
+    SendReason, Task, TaskRunEndCancel, TaskRunEndDeadline, TaskRunEndFailure, TaskRunQueue,
+    TaskRunStatus, Timestamp, WaitAnswer, WaitError,
 };
 use horsies_test_worker::harness::{
     Must, Suite, cancelled, deadline_passed, failed, succeeded, system_failure, wait_running,
@@ -17,8 +17,9 @@ use horsies_test_worker::harness::{
 use horsies_test_worker::instance::{DEFAULT_QUEUE, DEFAULT_QUEUE_PRIORITY, Instance, Profile};
 use horsies_test_worker::tasks::basic::{
     AsyncSends, AsyncTimeoutSleeper, BasicCode, ComplexResultTask, DeliberateErrorTask,
-    DurationInput, Idempotent, Kwargs, KwargsInput, NoRetryTask, PROGRESS_VALUE, Panics, Simple,
-    SimpleInput, Slow, TimeoutRetrySleeper, TimeoutSleeper, TokenInput,
+    DurationInput, Idempotent, Kwargs, KwargsInput, NoRetryTask, PROGRESS_VALUE, Panics,
+    RefusesItsInput, Simple, SimpleInput, Slow, TimeoutRetrySleeper, TimeoutSleeper, TokenInput,
+    UnwritableInput,
 };
 use horsies_test_worker::tasks::fencing::{
     FenceIsolatedAsync, FenceIsolatedBlocking, FenceRetry, FenceSharedAsync, FenceSharedThread,
@@ -719,5 +720,83 @@ async fn test_start_deadlines() {
     assert_eq!(
         suite.app.attempts(&room.run).await.must("attempts").len(),
         3
+    );
+}
+
+/// The number of task runs in the database of the suite.
+async fn task_run_rows(database: &horsies_test_support::tokio_postgres::Client) -> i64 {
+    database
+        .query_one("SELECT count(*) FROM horsies.horsies_task_runs", &[])
+        .await
+        .must("count the task runs")
+        .get(0)
+}
+
+/// The code and the name of the field of a send that the client refused as an invalid call.
+fn refused_call<R: std::fmt::Debug>(answer: SendOutcome<R>) -> (SendInvalid, String) {
+    match answer {
+        SendOutcome::NotSent(SendReason::InvalidCall(invalid)) => (invalid.code, invalid.field),
+        other => panic!("expected a send refused as an invalid call, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+#[serial]
+async fn test_a_send_with_an_argument_out_of_its_range_is_refused_and_writes_nothing() {
+    let suite = Suite::start(BIN, Instance::Default).await;
+    let _worker = suite.worker(Profile::Isolated1).await; // installs the schema
+    let database = suite.client().await;
+    let before = task_run_rows(&database).await;
+
+    let priority_zero = suite
+        .app
+        .send(Simple::call(SimpleInput { x: 1 }).priority(0))
+        .await;
+    let priority_above = suite
+        .app
+        .send(Simple::call(SimpleInput { x: 1 }).priority(101))
+        .await;
+    let delay_above = suite
+        .app
+        .send(Simple::call(SimpleInput { x: 1 }).delay(Duration::from_secs(36_500 * 10 * 86_400)))
+        .await;
+
+    assert_eq!(
+        refused_call(priority_zero),
+        (SendInvalid::CountOutOfRange, "priority".to_owned())
+    );
+    assert_eq!(
+        refused_call(priority_above),
+        (SendInvalid::CountOutOfRange, "priority".to_owned())
+    );
+    assert_eq!(
+        refused_call(delay_above),
+        (SendInvalid::DurationOutOfRange, "delay".to_owned())
+    );
+    assert_eq!(
+        task_run_rows(&database).await,
+        before,
+        "a refused send wrote a task run"
+    );
+}
+
+#[tokio::test]
+#[serial]
+async fn test_an_input_that_cannot_be_written_is_refused_as_input_refused_and_writes_nothing() {
+    let suite = Suite::start(BIN, Instance::Default).await;
+    let _worker = suite.worker(Profile::Isolated1).await; // installs the schema
+    let database = suite.client().await;
+    let before = task_run_rows(&database).await;
+
+    let answer = suite.app.send(RefusesItsInput::call(UnwritableInput)).await;
+
+    assert_eq!(
+        refused_call(answer),
+        (SendInvalid::InputRefused, "input".to_owned())
+    );
+    assert_eq!(
+        task_run_rows(&database).await,
+        before,
+        "a refused send wrote a task run"
     );
 }

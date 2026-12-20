@@ -334,6 +334,13 @@ const NEWER_ROW: &str = "INSERT INTO horsies.horsies_migrations \
     (version, description, installed_on, checksum, execution_time, min_compatible_version) \
     VALUES (2, 'later', now(), '\\x00'::bytea, 0, 2)";
 
+/// A row above this build's version, with a minimum that this build meets: the
+/// later migration changed the schema in a way that every build of the line
+/// serves.
+const LATER_ROW_THIS_BUILD_SERVES: &str = "INSERT INTO horsies.horsies_migrations \
+    (version, description, installed_on, checksum, execution_time, min_compatible_version) \
+    VALUES (2, 'later', now(), '\\x01'::bytea, 0, 1)";
+
 /// The baseline row moved below the baseline version (the range CHECK that
 /// keeps real rows at 1 or above is dropped first).
 const VERSION_BELOW_THE_BASELINE: &str = "ALTER TABLE horsies.horsies_migrations \
@@ -349,6 +356,28 @@ async fn code_after_ledger_edit(edit: &str) -> (StatusCode, serde_json::Value) {
         .expect("edit the ledger of the test database");
     let handler = handler_on(database.url());
     get(&handler, "/api/tasks").await
+}
+
+/// The schema probe of the web handler admits a database that holds a later migration whose minimum this build
+/// meets: the page reports a match with actions enabled, and a read answers 200. A later migration whose minimum is
+/// above this build is the case of `a_ledger_above_this_build_answers_409_newer_than_client`.
+#[tokio::test]
+async fn the_schema_probe_matches_beside_a_later_migration_that_this_build_serves() {
+    let database = TestDatabase::create().await;
+    database
+        .client()
+        .batch_execute(LATER_ROW_THIS_BUILD_SERVES)
+        .await
+        .expect("add the later migration row");
+    let handler = handler_on(database.url());
+
+    let (meta_status, meta) = get_as(&handler, "/api/meta", BOTH).await;
+    let (read_status, read) = get(&handler, "/api/tasks").await;
+
+    assert_eq!(meta_status, StatusCode::OK, "{meta}");
+    assert_eq!(meta["schema"]["state"], "MATCH", "{meta}");
+    assert_eq!(meta["actions"], "ENABLED", "{meta}");
+    assert_eq!(read_status, StatusCode::OK, "{read}");
 }
 
 #[tokio::test]

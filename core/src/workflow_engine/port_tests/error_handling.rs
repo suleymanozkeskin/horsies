@@ -666,6 +666,47 @@ mod lost_and_failed_steps {
         graph.finish().await;
     }
 
+    /// A step whose attempt the reaper settles after its worker died reads the same failed outcome as a step that
+    /// the recovery end writes directly: the code of a lost attempt, no retry. The steps that need it are skipped, and
+    /// a step that tolerates its failure runs.
+    #[tokio::test]
+    async fn a_step_attempt_that_the_reaper_settles_after_its_worker_died_reads_as_lost_with_its_worker(
+    ) {
+        let mut graph = HeldGraph::start(
+            vec![
+                held_task(1, "lost", vec![]),
+                held_task(2, "needs", vec![GraphEdge::succeeded(1)]),
+                held_task(3, "tolerant", vec![GraphEdge::ended(1)]),
+            ],
+            GraphEndRule::all_of(None, vec![GraphEdge::ended(2), GraphEdge::ended(3)]),
+        )
+        .await;
+
+        let report = graph.lose_by_reaper("lost").await;
+
+        assert_eq!(report.workers.len(), 1, "{report:?}");
+        assert_eq!(
+            report.workers[0].begun_attempts_handled, 1,
+            "the reaper settled the begun attempt of the step: {report:?}"
+        );
+        let lost = graph.record("lost").await;
+        assert_eq!(lost.state, WorkflowStepState::Failed);
+        assert!(
+            matches!(
+                &lost.outcome,
+                Some(WorkflowStepOutcomeRead::SystemFailure {
+                    code: StepFailureCode::BuiltIn(BuiltInCode::AttemptLostWithWorker),
+                    ..
+                })
+            ),
+            "{:?}",
+            lost.outcome
+        );
+        assert_eq!(graph.state("needs").await, WorkflowStepState::Skipped);
+        assert_eq!(graph.state("tolerant").await, WorkflowStepState::Started);
+        graph.finish().await;
+    }
+
     /// A run whose required step lost its worker fails, and the failure names
     /// the code of the lost attempt.
     #[tokio::test]

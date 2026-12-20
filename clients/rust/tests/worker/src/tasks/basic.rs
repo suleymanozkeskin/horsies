@@ -351,6 +351,86 @@ impl BlockingTask for CrashMidBody {
     }
 }
 
+/// The attempts of [`CrashEveryAttempt`]: its policy retries a crash until this many attempts have been made.
+pub const CRASH_EVERY_ATTEMPT_ATTEMPTS: u32 = 4;
+
+/// A policy that retries the crash of the own child must name every process-loss code too (the check refuses it
+/// otherwise).
+const CRASH_AND_LOSS_CODES: &[BuiltInCode] = &[
+    BuiltInCode::AttemptCrashedItsChildProcess,
+    BuiltInCode::AttemptLostWithSharedChildProcess,
+    BuiltInCode::AttemptLostWhenReusedChildProcessDied,
+    BuiltInCode::AttemptLostWithWorker,
+    BuiltInCode::AttemptLostAtWorkerShutdown,
+    BuiltInCode::AttemptLostSeatLeaseExpired,
+    BuiltInCode::AttemptLostSeatDefect,
+    BuiltInCode::NeighbourBlockedLoop,
+    BuiltInCode::NeighbourStuck,
+];
+
+/// A blocking task that kills its own child process in every attempt and retries a crash: the body appends one line
+/// to the marker `<token>-body` at each start and aborts.
+pub struct CrashEveryAttempt;
+impl BlockingTask for CrashEveryAttempt {
+    const NAME: &'static str = "e2e_crash_every_attempt";
+    type Input = TokenInput;
+    type Output = String;
+    type Error = BasicCode;
+    fn spec() -> BlockingTaskSpec<Self> {
+        BlockingTaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+            .queue(DEFAULT_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retry(
+                Retry::fixed(CRASH_EVERY_ATTEMPT_ATTEMPTS, Duration::from_secs(1))
+                    .on_built_in(CRASH_AND_LOSS_CODES),
+            )
+            .retention(Retention::days(7))
+    }
+    fn run(
+        attempt: blocking::Attempt,
+        input: TokenInput,
+    ) -> Result<String, AttemptStop<BasicCode>> {
+        let line = format!("{} {}", attempt.number(), std::process::id());
+        markers::append_line(&format!("{}-body", input.token), &line).map_err(|e| {
+            BasicCode::MarkerFailed {
+                detail: e.to_string(),
+            }
+        })?;
+        std::process::abort();
+    }
+}
+
+/// An input that cannot be written: its `Serialize` always fails, so the client refuses a send of it.
+#[derive(Debug, Deserialize)]
+pub struct UnwritableInput;
+
+impl Serialize for UnwritableInput {
+    fn serialize<S: serde::Serializer>(&self, _serializer: S) -> Result<S::Ok, S::Error> {
+        Err(serde::ser::Error::custom("this input cannot be written"))
+    }
+}
+
+/// A task whose input cannot be written: it is never sent, so its body never runs.
+pub struct RefusesItsInput;
+impl Task for RefusesItsInput {
+    const NAME: &'static str = "e2e_refuses_its_input";
+    type Input = UnwritableInput;
+    type Output = String;
+    type Error = NoError;
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+            .queue(DEFAULT_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retention(Retention::days(7))
+    }
+    async fn run(
+        _attempt: Attempt,
+        _input: UnwritableInput,
+    ) -> Result<String, AttemptStop<NoError>> {
+        Ok("never sent".to_owned())
+    }
+}
+
 pub struct Idempotent;
 impl Task for Idempotent {
     const NAME: &'static str = "e2e_idempotent";

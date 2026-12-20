@@ -1839,4 +1839,83 @@ mod tests {
         fx.pool.close();
         fx.db.drop().await;
     }
+
+    /// A root start whose id falls in a closed id range (the retention of the range ended and it was closed) is
+    /// refused with `IdRangeNotOpen` that names the range, and the refusal writes no run, no wake-up and no feed event.
+    /// A start of the retention class that keeps its runs forever, whose range is open, still starts.
+    #[tokio::test]
+    async fn a_root_start_whose_id_range_is_closed_is_refused_and_writes_nothing() {
+        let fx = setup_workflow_fixture().await;
+        let cfg = PrepareWorkflowStartConfig::default();
+        let item = WorkflowStartItem::new("wf.graph", Some(1), fx.period_class_id, b"{}".to_vec());
+        let prepared = prepare_workflow_start(&item, &cfg).unwrap();
+        let closed = fx
+            .db
+            .client()
+            .execute(
+                "UPDATE horsies.horsies_partition_ranges SET state = 2, closed_at = horsies.horsies_now() \
+                 WHERE retention_class_id = $1 AND lower_id <= $2 AND upper_id > $2",
+                &[&fx.period_class_id, &prepared.workflow_run_id],
+            )
+            .await
+            .expect("close the range of the run id");
+        assert_eq!(closed, 1, "one range holds the id of the run");
+
+        let refused = start_workflow(
+            &fx.pool,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &prepared,
+            StartMode::Fresh,
+        )
+        .await
+        .expect_err("the closed range refuses the start");
+
+        match refused {
+            StartWorkflowError::IdRangeNotOpen {
+                item_index,
+                retention_class_id,
+                range_id,
+            } => {
+                assert_eq!(item_index, 0);
+                assert_eq!(retention_class_id, fx.period_class_id);
+                assert!(range_id.is_some(), "the refusal names the closed range");
+            }
+            other => panic!("expected IdRangeNotOpen, got {other:?}"),
+        }
+        for table in [
+            "horsies_workflow_runs",
+            "horsies_wake_up_queue",
+            "horsies_feed_events",
+        ] {
+            let rows: i64 = fx
+                .db
+                .client()
+                .query_one(&format!("SELECT count(*) FROM horsies.{table}"), &[])
+                .await
+                .expect("count the rows")
+                .get(0);
+            assert_eq!(rows, 0, "the refused start wrote a row of {table}");
+        }
+
+        let forever =
+            WorkflowStartItem::new("wf.graph", Some(1), fx.forever_class_id, b"{}".to_vec());
+        let open_start = start_workflow(
+            &fx.pool,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &prepare_workflow_start(&forever, &cfg).unwrap(),
+            StartMode::Fresh,
+        )
+        .await
+        .expect("an open range starts the run");
+        assert!(
+            matches!(open_start.item, StartWorkflowItemOutcome::Started { .. }),
+            "{:?}",
+            open_start.item
+        );
+
+        fx.pool.close();
+        fx.db.drop().await;
+    }
 }
