@@ -35,3 +35,9 @@ opentelemetry_sdk = { version = "=0.33.1", default-features = false, features = 
 
 [lints]
 workspace = true
+
+[[test]]
+name = "id_only_rerun_app_outbox_live"
+path = "tests/id_only_rerun_app_outbox_live.rs"
+harness = false
+required-features = ["tokio-postgres"]

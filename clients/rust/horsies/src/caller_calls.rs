@@ -410,9 +410,14 @@ pub(crate) async fn rerun_written<C: CallerConnection, R: RunRef, N: FromAnyRefu
             }
         }
         RunId::Workflow(id) => {
-            let request =
-                wire::rerun_workflow_request(&id, None, reason, source.rerun_workflow_target())
-                    .map_err(reason_of_invalid::<N>)?;
+            let request = wire::rerun_workflow_request(
+                &id,
+                None,
+                reason,
+                source.rerun_workflow_target(),
+                source.rerun_workflow_form(),
+            )
+            .map_err(reason_of_invalid::<N>)?;
             match route
                 .run::<RerunWorkflowRunInCaller>(InCaller {
                     database: CallerDatabaseWire::Horsies,
@@ -475,9 +480,14 @@ pub(crate) async fn rerun_held<C: CallerConnection, R: RunRef, N: FromAnyRefusal
             }
         }
         RunId::Workflow(id) => {
-            let request =
-                wire::rerun_workflow_request(&id, key, reason, source.rerun_workflow_target())
-                    .map_err(reason_of_invalid::<N>)?;
+            let request = wire::rerun_workflow_request(
+                &id,
+                key,
+                reason,
+                source.rerun_workflow_target(),
+                source.rerun_workflow_form(),
+            )
+            .map_err(reason_of_invalid::<N>)?;
             match route
                 .run::<RerunWorkflowRunInCaller>(InCaller {
                     database,

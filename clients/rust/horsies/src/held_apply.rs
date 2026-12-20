@@ -100,9 +100,10 @@ impl<In: 'static, T: 'static, E: 'static> HeldRun for TaskRunRef<In, T, E> {
         Box::pin(async move {
             match (template, &id) {
                 (Some(template), _) => template.with_run_id(&id),
-                (None, RunId::Task(task)) => {
-                    TaskRunRef::of_parts(task.clone(), task_name_of(definition, &id))
-                }
+                (None, RunId::Task(task)) => match definition {
+                    RunDefinition::TaskById => TaskRunRef::of_id_any(task.clone()),
+                    _ => TaskRunRef::of_parts(task.clone(), task_name_of(definition, &id)),
+                },
                 (None, RunId::Workflow(_)) => no_template("call_answer", &id),
             }
         })
@@ -114,15 +115,32 @@ fn recorded_workflow(
     definition: &RunDefinition,
     id: &RunId,
     wanted: WorkflowForm,
-) -> (WorkflowRunId, String, u16) {
-    let (name, version, form) = workflow_of(definition, id);
-    if form != wanted {
-        crate::link::defect(
-            "call_answer".to_owned(),
-            format!("the held call of the run {id} records the form {form:?}, not {wanted:?}"),
-        );
+) -> (WorkflowRunId, Option<(String, u16)>) {
+    match definition {
+        RunDefinition::WorkflowById { form } => {
+            if *form != wanted {
+                crate::link::defect(
+                    "call_answer".to_owned(),
+                    format!(
+                        "the held call of the run {id} records the form {form:?}, not {wanted:?}"
+                    ),
+                );
+            }
+            (workflow_run_id_of(id), None)
+        }
+        other => {
+            let (name, version, form) = workflow_of(other, id);
+            if form != wanted {
+                crate::link::defect(
+                    "call_answer".to_owned(),
+                    format!(
+                        "the held call of the run {id} records the form {form:?}, not {wanted:?}"
+                    ),
+                );
+            }
+            (workflow_run_id_of(id), Some((name, version)))
+        }
     }
-    (workflow_run_id_of(id), name, version)
 }
 
 impl<In: 'static, T: 'static, E: 'static> HeldRun for DurableRunRef<In, T, E> {
@@ -134,11 +152,10 @@ impl<In: 'static, T: 'static, E: 'static> HeldRun for DurableRunRef<In, T, E> {
         Box::pin(async move {
             match template {
                 Some(template) => template.with_run_id(&id),
-                None => {
-                    let (run, name, version) =
-                        recorded_workflow(definition, &id, WorkflowForm::DurableFunction);
-                    DurableRunRef::of_parts(run, name, version)
-                }
+                None => match recorded_workflow(definition, &id, WorkflowForm::DurableFunction) {
+                    (run, Some((name, version))) => DurableRunRef::of_parts(run, name, version),
+                    (run, None) => DurableRunRef::of_id_any(run),
+                },
             }
         })
     }
@@ -153,11 +170,10 @@ impl<In: 'static, T: 'static> HeldRun for GraphRunRef<In, T> {
         Box::pin(async move {
             match template {
                 Some(template) => template.with_run_id(&id),
-                None => {
-                    let (run, name, version) =
-                        recorded_workflow(definition, &id, WorkflowForm::Graph);
-                    GraphRunRef::of_parts(run, name, version)
-                }
+                None => match recorded_workflow(definition, &id, WorkflowForm::Graph) {
+                    (run, Some((name, version))) => GraphRunRef::of_parts(run, name, version),
+                    (run, None) => GraphRunRef::of_id_any(run),
+                },
             }
         })
     }
@@ -177,20 +193,33 @@ impl HeldRun for EncodedWorkflowRunRef {
                 Some(EncodedWorkflowRunRef::Graph(template)) => {
                     EncodedWorkflowRunRef::Graph(template.with_run_id(&id))
                 }
-                None => {
-                    let (run, name, version, form) = {
-                        let (name, version, form) = workflow_of(definition, &id);
-                        (workflow_run_id_of(&id), name, version, form)
-                    };
-                    match form {
-                        WorkflowForm::DurableFunction => EncodedWorkflowRunRef::DurableFunction(
-                            DurableRunRef::of_parts(run, name, version),
-                        ),
-                        WorkflowForm::Graph => {
-                            EncodedWorkflowRunRef::Graph(GraphRunRef::of_parts(run, name, version))
+                None => match definition {
+                    RunDefinition::WorkflowById { form } => {
+                        let run = workflow_run_id_of(&id);
+                        match form {
+                            WorkflowForm::DurableFunction => {
+                                EncodedWorkflowRunRef::DurableFunction(DurableRunRef::of_id(run))
+                            }
+                            WorkflowForm::Graph => {
+                                EncodedWorkflowRunRef::Graph(GraphRunRef::of_id(run))
+                            }
                         }
                     }
-                }
+                    other => {
+                        let (name, version, form) = workflow_of(other, &id);
+                        let run = workflow_run_id_of(&id);
+                        match form {
+                            WorkflowForm::DurableFunction => {
+                                EncodedWorkflowRunRef::DurableFunction(DurableRunRef::of_parts(
+                                    run, name, version,
+                                ))
+                            }
+                            WorkflowForm::Graph => EncodedWorkflowRunRef::Graph(
+                                GraphRunRef::of_parts(run, name, version),
+                            ),
+                        }
+                    }
+                },
             }
         })
     }
