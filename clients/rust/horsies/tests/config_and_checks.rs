@@ -282,6 +282,41 @@ impl DatabaseStepTask for DbStepTask {
     }
 }
 
+/// A task that names only what a definition must name: it uses every default.
+struct AllDefaultsTask;
+impl Task for AllDefaultsTask {
+    const NAME: &'static str = "all_defaults_task";
+    type Input = ();
+    type Output = ();
+    type Error = NoError;
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, Duration::from_secs(30))
+    }
+    async fn run(_attempt: Attempt, _input: ()) -> Result<(), AttemptStop<NoError>> {
+        Ok(())
+    }
+}
+
+/// A durable function that names its deadline only: its queue and retention are defaults.
+struct AllDefaultsDurable;
+impl DurableFunction for AllDefaultsDurable {
+    const NAME: &'static str = "all_defaults_durable";
+    const VERSION: u16 = 1;
+    const BODY_FACTS: BodyFacts = BodyFacts::written_by_workflow_attribute();
+    type Input = ();
+    type Output = ();
+    type Error = NoError;
+    fn spec() -> DurableFunctionSpec<Self> {
+        DurableFunctionSpec::new(
+            Execution::Shared,
+            RunDeadline::After(Duration::from_secs(60)),
+        )
+    }
+    async fn run(_ctx: WorkflowContext, _input: ()) -> Result<(), RunStop<NoError>> {
+        Ok(())
+    }
+}
+
 struct HookConsumer;
 impl Task for HookConsumer {
     const NAME: &'static str = "hook_consumer";
@@ -2580,5 +2615,93 @@ fn the_caller_transaction_adapter_docs_name_only_the_transaction_type() {
     assert_eq!(
         line,
         "The adapters are Cargo features: `tokio-postgres` (for `tokio_postgres::Transaction`) and `sqlx` (for `sqlx::Transaction`)."
+    );
+}
+
+fn used_of(passed: &CheckPassed, subject: &str) -> Vec<(DefaultedOption, String)> {
+    passed
+        .defaults
+        .iter()
+        .find(|definition| definition.subject.text == subject)
+        .map(|definition| {
+            definition
+                .used
+                .iter()
+                .map(|used| (used.option, used.value.clone()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn default_of(option: DefaultedOption, value: &str) -> (DefaultedOption, String) {
+    (option, value.to_owned())
+}
+
+#[test]
+fn check_lists_every_default_that_a_definition_uses() {
+    let defs = Definitions::new()
+        .task::<AllDefaultsTask>()
+        .task::<HighQueueTask>()
+        .database_step_task::<DbStepTask>()
+        .durable_function::<AllDefaultsDurable>();
+    let passed = horsies::check(&defs).expect("the definitions pass the check");
+    assert_eq!(
+        used_of(&passed, "task all_defaults_task"),
+        vec![
+            default_of(DefaultedOption::Queue, "default (priority 50)"),
+            default_of(DefaultedOption::Retry, "none (at most one attempt)"),
+            default_of(DefaultedOption::Retention, "7 days"),
+            default_of(DefaultedOption::CancelGrace, "5 s"),
+        ]
+    );
+    // `HighQueueTask` names a queue, a cancel grace of 2 s, and the values `Retry::none()` and 7 days: the last two are
+    // the default values, so they are listed.
+    assert_eq!(
+        used_of(&passed, "task high_queue_task"),
+        vec![
+            default_of(DefaultedOption::Retry, "none (at most one attempt)"),
+            default_of(DefaultedOption::Retention, "7 days"),
+        ]
+    );
+    assert_eq!(
+        used_of(&passed, "task db_step_task"),
+        vec![default_of(
+            DefaultedOption::Retry,
+            "none (at most one attempt)"
+        )]
+    );
+    assert_eq!(
+        used_of(&passed, "workflow all_defaults_durable version 1"),
+        vec![
+            default_of(DefaultedOption::Queue, "default (priority 50)"),
+            default_of(DefaultedOption::Retention, "7 days"),
+        ]
+    );
+}
+
+#[test]
+fn check_prints_the_defaults_one_line_each() {
+    let defs = Definitions::new().task::<AllDefaultsTask>();
+    let passed = horsies::check(&defs).expect("the definitions pass the check");
+    let printed = passed.to_string();
+    for line in [
+        "[DEFAULT] queue (task all_defaults_task): default (priority 50)",
+        "[DEFAULT] retry (task all_defaults_task): none (at most one attempt)",
+        "[DEFAULT] retention (task all_defaults_task): 7 days",
+        "[DEFAULT] cancel_grace (task all_defaults_task): 5 s",
+    ] {
+        assert!(printed.contains(line), "{line} is not in:\n{printed}");
+    }
+}
+
+#[test]
+fn a_default_retention_of_the_definitions_is_the_retention_that_check_lists() {
+    let defs = Definitions::new()
+        .task::<AllDefaultsTask>()
+        .default_retention(Retention::days(30));
+    let passed = horsies::check(&defs).expect("the definitions pass the check");
+    assert!(
+        used_of(&passed, "task all_defaults_task")
+            .contains(&default_of(DefaultedOption::Retention, "30 days"))
     );
 }

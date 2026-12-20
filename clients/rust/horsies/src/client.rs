@@ -919,15 +919,73 @@ impl std::fmt::Display for CheckSubject {
     }
 }
 
+/// An option of a definition that has a default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DefaultedOption {
+    Queue,
+    Retry,
+    Retention,
+    CancelGrace,
+}
+
+impl DefaultedOption {
+    /// The text of the option as `check` prints it: `queue`, `retry`, `retention`, `cancel_grace`.
+    pub fn text(self) -> &'static str {
+        match self {
+            DefaultedOption::Queue => "queue",
+            DefaultedOption::Retry => "retry",
+            DefaultedOption::Retention => "retention",
+            DefaultedOption::CancelGrace => "cancel_grace",
+        }
+    }
+}
+
+impl std::fmt::Display for DefaultedOption {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.text())
+    }
+}
+
+/// A default that a definition uses: the option, and its value as `check` prints it (`default (priority 50)`,
+/// `none (at most one attempt)`, `7 days`, `forever`, `5 s`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct UsedDefault {
+    pub option: DefaultedOption,
+    pub value: String,
+}
+
+/// The defaults that one definition uses: at least one.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct DefinitionDefaults {
+    /// The task or the workflow version.
+    pub subject: CheckSubject,
+    pub used: Vec<UsedDefault>,
+}
+
+impl DefinitionDefaults {
+    /// The line that `check` prints for one default of this definition: `[DEFAULT] queue (task charge): default
+    /// (priority 50)`. The three clients print the same line.
+    pub(crate) fn line_of(&self, used: &UsedDefault) -> String {
+        format!(
+            "[DEFAULT] {} ({}): {}",
+            used.option, self.subject, used.value
+        )
+    }
+}
+
 /// `check` passed: the definitions checked and the graph builders run on their check inputs. `findings` lists what it
-/// could not check (each with `CheckSeverity::Finding`, for example a body with no source). `Display` lists every
-/// default that a definition uses: queue, retry, retention, cancel grace.
+/// could not check (each with `CheckSeverity::Finding`, for example a body with no source). `defaults` lists the
+/// defaults that each definition uses (queue, retry, retention, cancel grace), in the order of the definitions;
+/// `Display` prints them.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct CheckPassed {
     pub definitions: u32,
     pub builders_run: u32,
     pub findings: Vec<ConfigProblem>,
+    pub defaults: Vec<DefinitionDefaults>,
 }
 
 impl std::fmt::Display for CheckPassed {
@@ -946,8 +1004,11 @@ impl std::fmt::Display for CheckPassed {
                 finding.detail
             )?;
         }
-        // NOT BUILT: the list of the defaults that a definition uses. The registry keeps the resolved value of each
-        // setting and not whether the definition chose it, so a default cannot be told from a choice yet.
+        for definition in &self.defaults {
+            for used in &definition.used {
+                write!(f, "\n{}", definition.line_of(used))?;
+            }
+        }
         Ok(())
     }
 }

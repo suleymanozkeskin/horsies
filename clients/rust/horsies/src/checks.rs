@@ -1,14 +1,17 @@
 //! The check of a config and its definitions, and the conversion of its problems to the v9 types.
 
 use horsies_core::check::{
-    CheckProblem, CheckSeverity as CoreSeverity, CheckedClient, ClientInputs, DefinitionInputs,
-    InvalidConfig as CoreInvalidConfig, check_client, check_definitions, merge_problems,
+    CheckProblem, CheckSeverity as CoreSeverity, CheckedClient, ClientInputs,
+    DefaultedOption as CoreDefaultedOption, DefinitionDefaults as CoreDefinitionDefaults,
+    DefinitionInputs, InvalidConfig as CoreInvalidConfig, check_client, check_definitions,
+    merge_problems,
 };
 use horsies_core::client::ClientFamily;
 use horsies_core::host::{AppCode, ChildCommand};
 
 use crate::client::{
     CheckPassed, CheckProblemCode, CheckSeverity, CheckSubject, Cluster, Config, ConfigProblem,
+    DefaultedOption, DefinitionDefaults, UsedDefault,
 };
 use crate::compile::compile;
 use crate::config_data::client_config_data;
@@ -36,6 +39,28 @@ pub(crate) fn config_problem_of(problem: &CheckProblem) -> ConfigProblem {
             text: problem.subject.as_str().to_owned(),
         },
         detail: problem.detail.as_str().to_owned(),
+    }
+}
+
+/// The defaults of one definition, as the core lists them.
+fn definition_defaults_of(defaults: &CoreDefinitionDefaults) -> DefinitionDefaults {
+    DefinitionDefaults {
+        subject: CheckSubject {
+            text: defaults.subject.rendered(),
+        },
+        used: defaults
+            .used
+            .iter()
+            .map(|used| UsedDefault {
+                option: match used.option() {
+                    CoreDefaultedOption::Queue => DefaultedOption::Queue,
+                    CoreDefaultedOption::Retry => DefaultedOption::Retry,
+                    CoreDefaultedOption::Retention => DefaultedOption::Retention,
+                    CoreDefaultedOption::CancelGrace => DefaultedOption::CancelGrace,
+                },
+                value: used.value_text(),
+            })
+            .collect(),
     }
 }
 
@@ -119,6 +144,7 @@ pub(crate) fn check_definitions_only(registry: &Registry) -> Result<CheckPassed,
         // The core's check gives no findings yet; the body-scan findings come with the check producer of the
         // `#[horsies::workflow]` macro (waits for it).
         findings: Vec::new(),
+        defaults: passed.defaults.iter().map(definition_defaults_of).collect(),
     });
     answer_with_refusals(CallName::Check, answer, &compiled.refusals)
 }

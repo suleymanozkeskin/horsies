@@ -295,6 +295,8 @@ pub mod blocking {
     pub use crate::blocking_forms::*;
 }
 
+pub mod cli;
+
 pub use client::*;
 pub use code_sets::*;
 pub use context::*;

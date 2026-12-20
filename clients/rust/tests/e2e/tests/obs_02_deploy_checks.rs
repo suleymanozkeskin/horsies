@@ -1,10 +1,9 @@
 //! Scenario OBS-02: deploy checks. `ops().check_live` with open runs that a deploy would break, a database URL that
 //! the configuration refuses, a port with no server, and work that no live worker serves.
 //!
-//! GAP: the Rust client has no `horsies check --live` CLI binary and no app-module locator in this crate. The Python
-//! CLI checks (exit codes 0/1/2/3/5 and their stderr lines) have no Rust counterpart here. The in-process causes that
-//! the CLI reports (malformed URL, refused URL setting, unreachable port) are checked through `Client::create` and
-//! `ops().check_live`.
+//! The command line `check --live` of a Rust program (`horsies::cli::run`) is the scenario `cli_01_commands`: its exit
+//! codes 0/1/2/3 and its output lines. This scenario checks the in-process causes that the command reports (malformed
+//! URL, refused URL setting, unreachable port) through `Client::create` and `ops().check_live`.
 
 use std::collections::BTreeMap;
 use std::time::Duration;

@@ -1992,8 +1992,7 @@ impl Schedule {
 pub struct Definitions {
     names: Vec<String>,
     registry: Registry,
-    default_retention: Retention,
-    /// The entries that follow `default_retention`, so a later `default_retention` call reaches them.
+    /// The entries that follow the default retention of the registry, so a later `default_retention` call reaches them.
     defaulted: Vec<DefaultedRetention>,
 }
 
@@ -2002,13 +2001,12 @@ impl Definitions {
         Definitions {
             names: Vec::new(),
             registry: Registry::new(),
-            default_retention: Retention::days(7),
             defaulted: Vec::new(),
         }
     }
     pub fn task<D: Task>(mut self) -> Definitions {
         crate::error_codec::register_error::<D::Error>();
-        let resolved = D::spec().into_resolved(BodyForm::Async, self.default_retention);
+        let resolved = D::spec().into_resolved(BodyForm::Async, self.registry.default_retention);
         self.add_task_entry(
             TaskEntry {
                 name: D::NAME,
@@ -2025,7 +2023,7 @@ impl Definitions {
     }
     pub fn blocking_task<D: BlockingTask>(mut self) -> Definitions {
         crate::error_codec::register_error::<D::Error>();
-        let resolved = D::spec().into_resolved(BodyForm::Blocking, self.default_retention);
+        let resolved = D::spec().into_resolved(BodyForm::Blocking, self.registry.default_retention);
         self.add_task_entry(
             TaskEntry {
                 name: D::NAME,
@@ -2070,7 +2068,8 @@ impl Definitions {
     }
     pub fn durable_function<D: DurableFunction>(mut self) -> Definitions {
         crate::error_codec::register_error::<D::Error>();
-        let mut resolved = D::spec().into_resolved(BodyForm::Async, self.default_retention);
+        let mut resolved =
+            D::spec().into_resolved(BodyForm::Async, self.registry.default_retention);
         resolved.data.body_targets = D::BODY_FACTS.step_targets();
         resolved.data.body_unnamed_tasks = D::BODY_FACTS.unnamed_tasks();
         resolved.data.body_unnamed_children = D::BODY_FACTS.unnamed_children();
@@ -2093,7 +2092,8 @@ impl Definitions {
     }
     pub fn blocking_durable_function<D: BlockingDurableFunction>(mut self) -> Definitions {
         crate::error_codec::register_error::<D::Error>();
-        let mut resolved = D::spec().into_resolved(BodyForm::Blocking, self.default_retention);
+        let mut resolved =
+            D::spec().into_resolved(BodyForm::Blocking, self.registry.default_retention);
         resolved.data.body_targets = D::BODY_FACTS.step_targets();
         resolved.data.body_unnamed_tasks = D::BODY_FACTS.unnamed_tasks();
         resolved.data.body_unnamed_children = D::BODY_FACTS.unnamed_children();
@@ -2116,7 +2116,7 @@ impl Definitions {
     }
     pub fn graph<D: Graph>(mut self) -> Definitions {
         crate::error_codec::register_error::<NoError>();
-        let resolved = D::spec().into_resolved(self.default_retention);
+        let resolved = D::spec().into_resolved(self.registry.default_retention);
         self.add_workflow_entry(
             WorkflowEntry {
                 name: D::NAME,
@@ -2140,7 +2140,7 @@ impl Definitions {
     }
     /// The retention of a definition that names none. No call: `Retention::days(7)`. `horsies::check` prints it.
     pub fn default_retention(mut self, retention: Retention) -> Definitions {
-        self.default_retention = retention;
+        self.registry.default_retention = retention;
         for defaulted in &self.defaulted {
             match *defaulted {
                 DefaultedRetention::Task(index) => {

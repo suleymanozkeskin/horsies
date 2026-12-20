@@ -359,6 +359,8 @@ pub(crate) struct Registry {
     pub(crate) database_steps: Vec<DatabaseStepEntry>,
     pub(crate) workflows: Vec<WorkflowEntry>,
     pub(crate) schedules: Vec<CodeScheduleEntry>,
+    /// The retention of a definition that names none.
+    pub(crate) default_retention: Retention,
 }
 
 /// Lightweight, body-free call metadata for a task (shared with `Client`, `NoWaitApp`, and `WorkflowContext`).
@@ -492,6 +494,7 @@ impl Registry {
             database_steps: Vec::new(),
             workflows: Vec::new(),
             schedules: Vec::new(),
+            default_retention: Retention::days(7),
         }
     }
 

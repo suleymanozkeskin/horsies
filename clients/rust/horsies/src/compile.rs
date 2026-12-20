@@ -224,6 +224,7 @@ fn declared_task(entry: &TaskEntry) -> DeclaredTask {
             execution_mode: execution_mode_of(spec.execution.kind),
             run_limit: spec.run_limit.as_ref().map(binding_of),
             cancel_grace: declared_cancel_grace(&spec.execution),
+            retention: declared_retention(spec.retention),
         },
         timeout_micros: DeclaredNumber::microseconds_of(spec.timeout),
         retry: declared_retry(&spec.retry),
@@ -820,6 +821,7 @@ fn declared_workflow_version(
         wake_up_priority: DeclaredNumber::from(execution.queue.priority()),
         execution_mode: execution_mode_of(execution.kind),
         run_limit: entry.run_limit().map(binding_of),
+        retention: declared_retention(entry.retention()),
         run_deadline: match entry.deadline() {
             Some(duration) => {
                 DeclaredRunDeadline::AfterDueMicros(DeclaredNumber::microseconds_of(duration))
@@ -1296,6 +1298,7 @@ pub(crate) fn compile(
     let definitions = DeclaredDefinitions {
         queues: declared_queues(registry),
         retention_classes: retention_classes(registry, &code_schedules),
+        default_retention: declared_retention(registry.default_retention),
         error_codes: declared.error_codes,
         run_limits,
         tasks: declared.tasks,

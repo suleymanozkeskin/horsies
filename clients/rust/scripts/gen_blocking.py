@@ -227,7 +227,8 @@ pub struct Ops {
 /// The blocking client: the same calls as the async [`crate::Client`], each blocking until its answer.
 #[derive(Debug)]
 pub struct Client {
-    inner: crate::Client,
+    /// The async client, for the command line (`crate::cli`), which reads its definitions.
+    pub(crate) inner: crate::Client,
     runtime: BlockingRuntime,
     schedules: Schedules,
     queues: Queues,
