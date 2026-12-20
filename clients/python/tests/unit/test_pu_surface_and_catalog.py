@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import inspect
 import tomllib
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -29,15 +30,23 @@ _PYPROJECT = Path(__file__).resolve().parents[2] / 'pyproject.toml'
     ],
 )
 def test_a_name_of_the_removed_rerun_surface_is_not_exported(name: str) -> None:
-    assert not hasattr(horsies, name)
+    assert name not in vars(horsies)
     assert name not in horsies.__all__
 
 
-@pytest.mark.parametrize('name', ['send', 'send_keyed', 'start', 'start_keyed'])
-def test_every_argument_after_the_input_of_a_send_or_a_start_is_keyword_only(name: str) -> None:
-    parameters = list(inspect.signature(getattr(horsies.AsyncNoWaitApp, name)).parameters.values())
+@pytest.mark.parametrize(
+    'call',
+    [
+        pytest.param(horsies.AsyncNoWaitApp.send, id='send'),
+        pytest.param(horsies.AsyncNoWaitApp.send_keyed, id='send_keyed'),
+        pytest.param(horsies.AsyncNoWaitApp.start, id='start'),
+        pytest.param(horsies.AsyncNoWaitApp.start_keyed, id='start_keyed'),
+    ],
+)
+def test_every_argument_after_the_input_of_a_send_or_a_start_is_keyword_only(call: Callable[..., object]) -> None:
+    parameters = list(inspect.signature(call).parameters.values())
     after_input = parameters[3:]
-    assert after_input, name
+    assert after_input, call
     assert all(p.kind is inspect.Parameter.KEYWORD_ONLY for p in after_input), [(p.name, p.kind) for p in after_input]
 
 
@@ -50,7 +59,7 @@ async def test_a_positional_priority_on_a_send_is_a_type_error() -> None:
     )
     assert isinstance(created, horsies.Ok)
     with pytest.raises(TypeError):
-        await created.value.send(ok_task, Num(n=1), 5)  # pyright: ignore[reportCallIssue]
+        await created.value.send(ok_task, Num(n=1), 5)  # pyright: ignore[reportCallIssue]  # SAFETY: the call has one argument too many, on purpose
 
 
 def test_the_package_extras_pin_the_psycopg_build_of_each_extra() -> None:

@@ -14,6 +14,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import timedelta
 from types import SimpleNamespace
+from collections.abc import Callable
 from typing import Any, Literal, Never, cast
 
 import pydantic
@@ -33,31 +34,31 @@ class _Why(horsies.Error, code='WHY'):
     reason: str
 
 
-class _KeptOk[T](Ok[T]):  # pyright: ignore[reportGeneralTypeIssues]
+class _KeptOk[T](Ok[T]):  # pyright: ignore[reportGeneralTypeIssues]  # SAFETY: a subclass of `Ok` that the test builds on purpose to check how the body end reads it
     pass
 
 
-def _core_attempt() -> Any:
+def _core_attempt() -> SimpleNamespace:
     return SimpleNamespace(
         task_run_id=str(uuid.uuid4()), worker_id=None, origin=None, root_origin=None, retention_class_id=1
     )
 
 
-def _end_of_async_body(returned: object) -> dict[str, object]:
-    async def body(attempt: object, value: object) -> object:
+def _end_of_async_body(returned: object) -> dict[str, object]:  # SAFETY: `returned` is the value that the body returns, of any type; the result is the end record that the runner builds
+    async def body(attempt: object, value: object) -> object:  # SAFETY: the body takes the attempt and the value as the runner passes them: the test does not read them
         return returned
 
-    runner, _is_sync = wrap_task_body(cast('Any', SimpleNamespace(_body=body, _input_type=type(None), _ok_type=object)))
-    return asyncio.run(runner(_core_attempt(), b'null'))
+    runner, _is_sync = wrap_task_body(cast('Any', SimpleNamespace(_body=body, _input_type=type(None), _ok_type=object)))  # SAFETY: a `SimpleNamespace` with the members that `wrap_task_body` reads stands in for a task definition
+    return asyncio.run(runner(_core_attempt(), b'null'))  # pyright: ignore[reportArgumentType]  # SAFETY: a `SimpleNamespace` with the members that the runner reads stands in for the core attempt
 
 
-def _end_of_blocking_body(returned: object) -> dict[str, object]:
-    def body(attempt: object, value: object) -> object:
+def _end_of_blocking_body(returned: object) -> dict[str, object]:  # SAFETY: `returned` is the value that the body returns, of any type; the result is the end record that the runner builds
+    def body(attempt: object, value: object) -> object:  # SAFETY: the body takes the attempt and the value as the runner passes them: the test does not read them
         return returned
 
-    runner, is_sync = wrap_task_body(cast('Any', SimpleNamespace(_body=body, _input_type=type(None), _ok_type=object)))
+    runner, is_sync = wrap_task_body(cast('Any', SimpleNamespace(_body=body, _input_type=type(None), _ok_type=object)))  # SAFETY: a `SimpleNamespace` with the members that `wrap_task_body` reads stands in for a task definition
     assert is_sync is True
-    return runner(_core_attempt(), b'null')
+    return runner(_core_attempt(), b'null')  # pyright: ignore[reportArgumentType]  # SAFETY: a `SimpleNamespace` with the members that the runner reads stands in for the core attempt
 
 
 _SECRET = 'secret-marker'
@@ -75,7 +76,7 @@ _SECRET = 'secret-marker'
     ],
 )
 def test_a_body_that_returns_no_task_result_ends_with_the_code_return_not_a_task_result_naming_the_type_and_never_the_value(
-    end_of: Any, returned: object, type_name: str
+    end_of: Callable[[object], dict[str, object]], returned: object, type_name: str  # SAFETY: `end_of` gives the end record of a body: a JSON object with values of different types; `returned` is the value that the body returns, of any type
 ) -> None:
     end = end_of(returned)
     assert end == {
@@ -89,7 +90,7 @@ def test_a_body_that_returns_no_task_result_ends_with_the_code_return_not_a_task
 
 @pytest.mark.parametrize('end_of', [_end_of_async_body, _end_of_blocking_body], ids=['async', 'blocking'])
 def test_a_body_that_returns_a_declared_error_without_err_ends_as_a_failure_with_the_code_of_the_error(
-    end_of: Any,
+    end_of: Callable[[object], dict[str, object]],  # SAFETY: `end_of` gives the end record of a body: a JSON object with values of different types
 ) -> None:
     # A declared error is a failed outcome: the end of 0.9.0 is the returned failed outcome (`_context.pyi`), not a success
     # and not RETURN_NOT_A_TASK_RESULT. It names the class and the code, and never the fields of the error.
@@ -104,7 +105,7 @@ def test_a_body_that_returns_a_declared_error_without_err_ends_as_a_failure_with
 
 
 @pytest.mark.parametrize('end_of', [_end_of_async_body, _end_of_blocking_body], ids=['async', 'blocking'])
-def test_a_body_that_returns_a_subclass_of_ok_ends_as_a_success(end_of: Any) -> None:
+def test_a_body_that_returns_a_subclass_of_ok_ends_as_a_success(end_of: Callable[[object], dict[str, object]]) -> None:  # SAFETY: `end_of` gives the end record of a body: a JSON object with values of different types
     kept = _KeptOk(1)
     assert isinstance(kept, Ok) and type(kept) is not Ok
     assert end_of(kept) == {'kind': 'OK', 'output': b'1'}
@@ -167,7 +168,7 @@ class _PDog(pydantic.BaseModel):
         pytest.param(_Dog('dog', False), _Dog | _Cat, id='dog_first_in_the_union'),
     ],
 )
-def test_a_union_of_two_record_types_reads_each_value_back_as_its_own_record(value: object, union: object) -> None:
+def test_a_union_of_two_record_types_reads_each_value_back_as_its_own_record(value: object, union: object) -> None:  # SAFETY: the parametrized cases give values of different types
     decoded = decode_bytes(encode_value(value), union)
     assert decoded == value
     assert type(decoded) is type(value)
@@ -177,7 +178,7 @@ def test_a_union_of_two_record_types_reads_each_value_back_as_its_own_record(val
 
 
 def test_a_key_that_only_looks_like_a_reserved_prefix_is_written() -> None:
-    value: dict[str, Any] = {'_h_label': 1, 'h__x': 2, '__builtin': 3, 'x__h_y': 4, 'inner': [{'_h_': 5}]}
+    value = {'_h_label': 1, 'h__x': 2, '__builtin': 3, 'x__h_y': 4, 'inner': [{'_h_': 5}]}
     encoded = encode_value(value)
     assert encoded == b'{"_h_label":1,"h__x":2,"__builtin":3,"x__h_y":4,"inner":[{"_h_":5}]}'
     assert decode_bytes(encoded, dict[str, Any]) == value
@@ -198,7 +199,7 @@ class _Holder:
 class _Loose:
     anything: Any
     labels: dict[Any, int]
-    bare: dict[Any, Any]
+    bare: dict[Any, Any]  # SAFETY: the record declares loose members on purpose: the test pins that a lone surrogate is refused inside them
 
 
 @pytest.mark.parametrize(
@@ -223,7 +224,7 @@ class _Loose:
         pytest.param(frozenset({_LONE}), id='frozenset_member'),
     ],
 )
-def test_a_lone_surrogate_is_refused_at_every_position_and_the_refusal_says_so(value: object) -> None:
+def test_a_lone_surrogate_is_refused_at_every_position_and_the_refusal_says_so(value: object) -> None:  # SAFETY: the parametrized cases give values of different types
     with pytest.raises(CodecError, match='lone UTF-16 surrogate'):
         encode_value(value)
 
@@ -250,7 +251,7 @@ def _texts_of_the_chain(error: BaseException) -> list[str]:
         pytest.param(['a', {'k': 'secretMARKER\ud800tail'}], id='nested'),
     ],
 )
-def test_the_refusal_of_a_lone_surrogate_holds_no_part_of_the_input_in_it_or_in_its_chain(value: object) -> None:
+def test_the_refusal_of_a_lone_surrogate_holds_no_part_of_the_input_in_it_or_in_its_chain(value: object) -> None:  # SAFETY: the parametrized cases give values of different types
     with pytest.raises(CodecError) as refused:
         encode_value(value)
     for text in _texts_of_the_chain(refused.value):
@@ -283,7 +284,7 @@ def test_a_json_integer_is_read_as_the_float_of_the_same_value() -> None:
         assert decoded == expected and type(decoded) is float
     record = decode_bytes(b'{"value":7,"series":[1,2.5,-4]}', _Reading)
     assert record == _Reading(value=7.0, series=[1.0, 2.5, -4.0])
-    assert type(record.value) is float and all(type(item) is float for item in record.series)  # pyright: ignore[reportAttributeAccessIssue]
+    assert type(record.value) is float and all(type(item) is float for item in record.series)  # pyright: ignore[reportAttributeAccessIssue]  # SAFETY: `record` is the result of `decode_bytes`, which the checker does not narrow to `_Reading`
 
 
 def test_a_bool_is_not_read_as_a_float() -> None:
@@ -303,7 +304,7 @@ def test_a_bool_inside_a_list_a_dict_and_a_record_is_written_and_read_back_as_a_
     assert encode_value({'flag': True}) == b'{"flag":true}'
     for text, tp in [(b'[true,false]', list[bool]), (b'{"flag":true}', dict[str, bool])]:
         decoded = decode_bytes(text, tp)
-        values = list(decoded.values()) if isinstance(decoded, dict) else list(cast('list[bool]', decoded))
+        values = list(decoded.values()) if isinstance(decoded, dict) else list(cast('list[bool]', decoded))  # SAFETY: the isinstance above proves that a decoded list holds booleans
         assert all(type(item) is bool for item in values)
     flags = _Flags(on=True, marks=[False, True], by_name={'a': True, 'b': False})
     assert encode_value(flags) == b'{"on":true,"marks":[false,true],"by_name":{"a":true,"b":false}}'
@@ -320,19 +321,19 @@ def test_an_int_inside_a_list_of_bools_is_refused() -> None:
 # --- the types that a function gives when its annotations are not usable -------------------------------------------
 
 
-def _no_return_annotation(attempt: object, value: int):  # noqa: ANN202 -- the missing annotation is what the test declares  # pyright: ignore[reportMissingParameterType, reportUnknownParameterType]
+def _no_return_annotation(attempt: object, value: int):  # noqa: ANN202 -- the missing annotation is what the test declares  # pyright: ignore[reportMissingParameterType, reportUnknownParameterType]  # SAFETY: the function has no return annotation on purpose: the test pins how the decorator reads that
     return None
 
 
-def _returns_none(attempt: object, value: int) -> None:
+def _returns_none(attempt: object, value: int) -> None:  # SAFETY: the body takes the attempt as the runner passes it: the test does not read it
     return None
 
 
-def _returns_int(attempt: object, value: int) -> int:
+def _returns_int(attempt: object, value: int) -> int:  # SAFETY: the body takes the attempt as the runner passes it: the test does not read it
     return value
 
 
-def _returns_optional_int(attempt: object, value: int) -> int | None:
+def _returns_optional_int(attempt: object, value: int) -> int | None:  # SAFETY: the body takes the attempt as the runner passes it: the test does not read it
     return value
 
 
@@ -341,19 +342,19 @@ def _returns_optional_int(attempt: object, value: int) -> int | None:
     [_returns_none, _returns_int, _returns_optional_int, _no_return_annotation],
     ids=['none', 'int', 'int_or_none', 'no_annotation'],
 )
-def test_a_return_annotation_that_is_no_result_type_gives_the_default_ok_type(function: Any) -> None:
+def test_a_return_annotation_that_is_no_result_type_gives_the_default_ok_type(function: Callable[..., object]) -> None:
     assert extract_callable_types(function) == (int, object, Never, False)
 
 
-def _unresolved_input_with_a_result(  # pyright: ignore[reportUnusedFunction]
-    attempt: object,
+def _unresolved_input_with_a_result(  # pyright: ignore[reportUnusedFunction]  # SAFETY: the annotation `Missing` names no class on purpose: the test pins how the decorator reads an unresolved input type
+    attempt: object,  # SAFETY: the body takes the attempt as the runner passes it: the test does not read it
     value: int,
-    other: 'Missing',  # pyright: ignore[reportUndefinedVariable, reportUnknownParameterType]  # noqa: F821
+    other: 'Missing',  # pyright: ignore[reportUndefinedVariable, reportUnknownParameterType]  # noqa: F821  # SAFETY: the annotation `Missing` names no class on purpose: the test pins how the decorator reads an unresolved input type
 ) -> TaskResult[int]:
     return Ok(value)
 
 
-def _unresolved_input_without_a_return(attempt: object, value: 'Missing'):  # noqa: ANN202 -- the missing annotation is what the test declares  # pyright: ignore[reportUndefinedVariable, reportMissingParameterType, reportUnknownParameterType]  # noqa: F821
+def _unresolved_input_without_a_return(attempt: object, value: 'Missing'):  # noqa: ANN202 -- the missing annotation is what the test declares  # pyright: ignore[reportUndefinedVariable, reportMissingParameterType, reportUnknownParameterType]  # noqa: F821  # SAFETY: the function has no return annotation on purpose: the test pins how the decorator reads that
     return None
 
 
@@ -403,7 +404,7 @@ def test_a_task_whose_input_type_does_not_resolve_makes_the_configuration_invali
         retry=horsies.Retry.none(),
         retention=horsies.Retention.days(1),
     )
-    async def task(attempt: horsies.AsyncAttempt, value: 'NotDefinedHere') -> TaskResult[int]:  # pyright: ignore[reportUndefinedVariable, reportUnknownParameterType]  # noqa: F821
+    async def task(attempt: horsies.AsyncAttempt, value: 'NotDefinedHere') -> TaskResult[int]:  # pyright: ignore[reportUndefinedVariable, reportUnknownParameterType]  # noqa: F821  # SAFETY: the annotation `NotDefinedHere` names no class on purpose: the test pins how the decorator reads an unresolved input type
         return Ok(1)
 
     created = horsies.AsyncHorsies.create(
@@ -422,4 +423,4 @@ def test_a_task_whose_input_type_does_not_resolve_makes_the_configuration_invali
 
 def test_a_read_with_a_type_that_does_not_resolve_fails_and_does_not_fall_back_to_plain_json() -> None:
     with pytest.raises(HorsiesDefect, match="unsupported target type 'NotDefinedHere'"):
-        decode_bytes(b'"2026-01-01"', cast('Any', 'NotDefinedHere'))
+        decode_bytes(b'"2026-01-01"', cast('Any', 'NotDefinedHere'))  # SAFETY: a text that names no class stands in for a type, on purpose

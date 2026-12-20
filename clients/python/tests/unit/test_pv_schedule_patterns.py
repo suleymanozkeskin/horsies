@@ -5,6 +5,7 @@ the checks that `create` runs on a schedule: its catch-up, its target and its in
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from collections.abc import Callable
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -132,7 +133,7 @@ def test_an_hourly_pattern_fires_at_its_minute_with_second_0_and_at_its_minute_a
         ),
     ],
 )
-def test_a_pattern_with_a_value_outside_its_range_is_refused_naming_the_value(make: Any, phrase: str) -> None:
+def test_a_pattern_with_a_value_outside_its_range_is_refused_naming_the_value(make: Callable[[], horsies.SchedulePattern], phrase: str) -> None:
     assert phrase in _refused(make())
 
 
@@ -161,16 +162,16 @@ def test_the_weekday_enum_has_the_seven_days_from_monday_to_sunday() -> None:
 EVERY_MINUTE = horsies.SchedulePattern.interval(timedelta(minutes=1))
 
 
-def _schedule(name: str, target: Any, value: Any, *, catch_up: int = 1, pattern: horsies.SchedulePattern = EVERY_MINUTE) -> Any:
+def _schedule(name: str, target: horsies.Task[Any, Any, Any], value: object, *, catch_up: int = 1, pattern: horsies.SchedulePattern = EVERY_MINUTE) -> horsies.Schedule:  # SAFETY: the cases give a schedule input of any type: the check refuses one that does not fit the target
     return horsies.Schedule(name, target, value, pattern=pattern, timezone=UTC, catch_up=catch_up)
 
 
-def _create(*schedules: Any) -> Any:
+def _create(*schedules: horsies.Schedule) -> horsies.Ok[horsies.AsyncHorsies] | horsies.Err[horsies.InvalidConfig]:
     definitions = horsies.Definitions(tasks=(ok_task, sum_task), schedules=tuple(schedules))
     return horsies.AsyncHorsies.create(definitions, database=horsies.Database(url=URL))
 
 
-def _problems(created: Any) -> list[tuple[horsies.CheckProblemCode, str, str]]:
+def _problems(created: horsies.Ok[horsies.AsyncHorsies] | horsies.Err[horsies.InvalidConfig] | horsies.Ok[horsies.CheckPassed] | horsies.Err[horsies.InvalidConfig]) -> list[tuple[horsies.CheckProblemCode, str, str]]:
     assert isinstance(created, horsies.Err) and isinstance(created.error, horsies.InvalidConfig), created
     return [(p.code, p.subject.text, p.detail) for p in created.error.problems]
 
@@ -204,7 +205,7 @@ def test_a_schedule_input_of_the_wrong_type_is_refused_as_an_input_that_does_not
     assert "does not fit target 'flow_sum'" in problem[2] and 'expected' in problem[2]
 
 
-def _text_target() -> Any:
+def _text_target() -> horsies.Task[Any, Any, Any]:
     @horsies.task(
         'pv_any_input',
         execution=horsies.Execution.SHARED,
@@ -213,21 +214,21 @@ def _text_target() -> Any:
         retry=horsies.Retry.none(),
         retention=horsies.Retention.days(7),
     )
-    async def any_input(attempt: horsies.AsyncAttempt, value: Any) -> horsies.TaskResult[int]:
+    async def any_input(attempt: horsies.AsyncAttempt, value: Any) -> horsies.TaskResult[int]:  # SAFETY: the task declares its input as `Any` on purpose: the test pins that a schedule input of any shape that JSON can hold reaches such a task
         _ = attempt
         return horsies.Ok(1)
 
     return any_input
 
 
-def _self_holding() -> dict[str, Any]:
-    looped: dict[str, Any] = {}
+def _self_holding() -> dict[str, Any]:  # SAFETY: a dict that holds itself: the test builds a loop on purpose
+    looped: dict[str, Any] = {}  # SAFETY: a dict that holds itself: the test builds a loop on purpose
     looped['itself'] = looped
     return looped
 
 
-def _nested(levels: int) -> list[Any]:
-    value: list[Any] = []
+def _nested(levels: int) -> list[object]:  # SAFETY: a list nested to the given depth: the members are lists, to any depth
+    value: list[object] = []
     for _ in range(levels - 1):
         value = [value]
     return value
@@ -242,7 +243,7 @@ def _nested(levels: int) -> list[Any]:
     ],
 )
 def test_a_schedule_input_that_json_cannot_hold_is_refused_at_create_naming_the_target_and_the_cause(
-    value: Any, phrase: str
+    value: object, phrase: str  # SAFETY: the parametrized cases give a schedule input of any type: a text, and dicts and lists that JSON cannot hold
 ) -> None:
     created = horsies.AsyncHorsies.create(
         horsies.Definitions(tasks=(_text_target(),), schedules=(_schedule('pv_bad_input', _text_target(), value),)),
@@ -354,7 +355,7 @@ def test_create_names_a_pattern_that_cannot_be_read_with_the_code_of_its_cause_a
 
 
 @pytest.mark.parametrize('declared', [horsies.check, _create])
-def test_a_malformed_pattern_and_another_problem_of_the_schedule_are_both_reported(declared: Any) -> None:
+def test_a_malformed_pattern_and_another_problem_of_the_schedule_are_both_reported(declared: Callable[[horsies.Definitions], object]) -> None:
     schedule = horsies.Schedule(
         'pv_pattern_and_target',
         target=_no_retention_task,

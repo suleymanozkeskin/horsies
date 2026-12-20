@@ -5,7 +5,7 @@ be changed after they are built."""
 from __future__ import annotations
 
 from datetime import timedelta
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -25,13 +25,13 @@ def _workers() -> horsies.Worker:
     )
 
 
-def _create(*tasks: Any) -> Any:
+def _create(*tasks: horsies.AnyTask) -> horsies.Ok[horsies.AsyncHorsies] | horsies.Err[horsies.InvalidConfig]:
     return horsies.AsyncHorsies.create(
         horsies.Definitions(tasks=tuple(tasks)), database=horsies.Database(url=URL), worker=_workers()
     )
 
 
-def _async_task(name: str, **options: Any) -> Any:
+def _async_task(name: str, **options: Any) -> horsies.AnyTask:
     @horsies.task(
         name,
         retry=horsies.Retry.none(),
@@ -42,10 +42,11 @@ def _async_task(name: str, **options: Any) -> Any:
         _ = attempt
         return horsies.Ok(value.n)
 
-    return body
+    # SAFETY: the options reach the decorator by dict spread, so the checker cannot see the `Task` that it gives
+    return cast('horsies.AnyTask', body)
 
 
-def _blocking_task(name: str, **options: Any) -> Any:
+def _blocking_task(name: str, **options: Any) -> horsies.AnyTask:
     @horsies.task(
         name,
         retry=horsies.Retry.none(),
@@ -56,7 +57,8 @@ def _blocking_task(name: str, **options: Any) -> Any:
         _ = attempt
         return horsies.Ok(value.n)
 
-    return body
+    # SAFETY: the options reach the decorator by dict spread, so the checker cannot see the `Task` that it gives
+    return cast('horsies.AnyTask', body)
 
 
 def test_the_execution_classes_are_isolated_and_shared() -> None:
@@ -84,7 +86,7 @@ def test_a_shared_task_with_a_def_body_and_a_cancel_grace_is_refused_because_a_t
 @pytest.mark.parametrize('execution', [horsies.Execution.SHARED, horsies.Execution.ISOLATED])
 def test_a_task_with_no_timeout_is_a_type_error_that_names_the_argument(execution: horsies.Execution) -> None:
     with pytest.raises(TypeError, match="missing 1 required keyword-only argument: 'timeout'"):
-        horsies.task(  # pyright: ignore[reportCallIssue]
+        horsies.task(  # pyright: ignore[reportCallIssue]  # SAFETY: the decorator call lacks an argument, on purpose
             'pu_no_timeout', execution=execution, retry=horsies.Retry.none(), retention=horsies.Retention.days(7)
         )
 
@@ -122,6 +124,6 @@ def test_the_config_objects_cannot_be_changed_after_they_are_built() -> None:
     database = horsies.Database(url=URL)
     worker = horsies.Worker('w', isolated=horsies.IsolatedProcesses(count=1))
     with pytest.raises(AttributeError):
-        database.url = 'postgresql://other/db'  # pyright: ignore[reportAttributeAccessIssue]
+        database.url = 'postgresql://other/db'  # pyright: ignore[reportAttributeAccessIssue]  # SAFETY: a frozen database refuses an assignment; the test assigns on purpose
     with pytest.raises(AttributeError):
-        worker.name = 'other'  # pyright: ignore[reportAttributeAccessIssue]
+        worker.name = 'other'  # pyright: ignore[reportAttributeAccessIssue]  # SAFETY: a frozen worker refuses an assignment; the test assigns on purpose

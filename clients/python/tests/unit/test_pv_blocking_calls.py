@@ -16,14 +16,14 @@ from tests.flow_support import Num, ok_task
 URL = 'postgresql://user:pw@db.example:1/app?connect_timeout=1'
 
 
-def _app() -> Any:
+def _app() -> horsies.Horsies:
     created = horsies.Horsies.create(horsies.Definitions(tasks=(ok_task,)), database=horsies.Database(url=URL))
     assert isinstance(created, horsies.Ok), created
     return created.value
 
 
-def _missing_run() -> Any:
-    return horsies.TaskRunRef.of_id(horsies.TaskRunId._from_uuid(uuid.uuid4()))  # pyright: ignore[reportPrivateUsage]
+def _missing_run() -> horsies.TaskRunRef[object, object, object]:
+    return horsies.TaskRunRef.of_id(horsies.TaskRunId._from_uuid(uuid.uuid4()))  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
 
 
 _CALLS: list[Any] = [
@@ -39,19 +39,32 @@ _CALLS: list[Any] = [
 @pytest.mark.asyncio
 @pytest.mark.parametrize('call', _CALLS)
 async def test_a_blocking_call_on_a_thread_that_runs_an_event_loop_is_a_defect_that_names_the_event_loop(
-    call: Callable[[Any], Any],
+    call: Callable[[horsies.Horsies], object],
 ) -> None:
     app = _app()
     with pytest.raises(horsies.HorsiesDefect, match='a blocking client call was made on a thread that runs an event loop'):
         call(app)
 
 
-@pytest.mark.parametrize('name', ['send', 'send_keyed', 'start', 'start_keyed', 'cancel', 'pause', 'resume'])
-def test_the_blocking_form_of_a_call_has_the_same_arguments_and_defaults_as_the_async_form(name: str) -> None:
+@pytest.mark.parametrize(
+    ('blocking_form', 'async_form'),
+    [
+        pytest.param(horsies.Horsies.send, horsies.AsyncHorsies.send, id='send'),
+        pytest.param(horsies.Horsies.send_keyed, horsies.AsyncHorsies.send_keyed, id='send_keyed'),
+        pytest.param(horsies.Horsies.start, horsies.AsyncHorsies.start, id='start'),
+        pytest.param(horsies.Horsies.start_keyed, horsies.AsyncHorsies.start_keyed, id='start_keyed'),
+        pytest.param(horsies.Horsies.cancel, horsies.AsyncHorsies.cancel, id='cancel'),
+        pytest.param(horsies.Horsies.pause, horsies.AsyncHorsies.pause, id='pause'),
+        pytest.param(horsies.Horsies.resume, horsies.AsyncHorsies.resume, id='resume'),
+    ],
+)
+def test_the_blocking_form_of_a_call_has_the_same_arguments_and_defaults_as_the_async_form(
+    blocking_form: Callable[..., object], async_form: Callable[..., object]
+) -> None:
     import inspect
 
-    blocking = inspect.signature(getattr(horsies.Horsies, name)).parameters
-    asynchronous = inspect.signature(getattr(horsies.AsyncHorsies, name)).parameters
+    blocking = inspect.signature(blocking_form).parameters
+    asynchronous = inspect.signature(async_form).parameters
     assert [(p.name, p.kind, p.default) for p in blocking.values()] == [
         (p.name, p.kind, p.default) for p in asynchronous.values()
     ]

@@ -664,9 +664,9 @@ def test_caller_tx_extract_affected_from_status(status: object, expected: int) -
 
 
 @pytest.mark.parametrize('status', [pytest.param(-1, id='int_negative'), pytest.param('SELECT', id='tag_no_count'), pytest.param(None, id='none')])
-def test_caller_tx_extract_affected_from_status_refuses_a_status_that_names_no_count(status: object) -> None:
+def test_caller_tx_extract_affected_from_status_refuses_a_status_that_names_no_count(status: object) -> None:  # SAFETY: the parametrized cases give statuses of different types: a number, a text and `None`
     with pytest.raises(HorsiesDefect, match='affected row count'):
-        tx_mod._extract_affected_from_status(status)  # pyright: ignore[reportPrivateUsage]
+        tx_mod._extract_affected_from_status(status)  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
 
 
 @pytest.mark.asyncio

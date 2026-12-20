@@ -13,7 +13,7 @@ import pytest
 
 import horsies
 from horsies._catalog import wire_context as wc
-from horsies.core.durable import _end_kind_from_wf_state  # pyright: ignore[reportPrivateUsage]
+from horsies.core.durable import _end_kind_from_wf_state  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
 from horsies.core.retry_wire import stored_step_options
 
 
@@ -60,11 +60,11 @@ def test_a_task_with_no_retry_stores_no_options() -> None:
 
 
 def test_an_inline_step_with_a_policy_goes_to_the_core_by_the_options_of_its_task() -> None:
-    from horsies.core.durable import _inline_step_retry, _database_step_retry  # pyright: ignore[reportPrivateUsage]
+    from horsies.core.durable import _inline_step_retry, _database_step_retry  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
 
     retry = horsies.Retry.fixed(max_attempts=3, delay=timedelta(seconds=1), on=(FeeBusy,))
-    with_policy = cast('Any', type('T', (), {'_retry': retry, '_timeout': timedelta(seconds=9)})())
-    without = cast('Any', type('T', (), {'_retry': horsies.Retry.none(), '_timeout': timedelta(seconds=9)})())
+    with_policy = cast('Any', type('T', (), {'_retry': retry, '_timeout': timedelta(seconds=9)})())  # SAFETY: a stand-in object with a `_retry` and a `_timeout` takes the place of a step definition
+    without = cast('Any', type('T', (), {'_retry': horsies.Retry.none(), '_timeout': timedelta(seconds=9)})())  # SAFETY: a stand-in object with a `_retry` and a `_timeout` takes the place of a step definition
     inline = _inline_step_retry(with_policy)
     database = _database_step_retry(with_policy)
     assert isinstance(inline, wc.CtxRunInlineStepReqConfigRetryByTaskOptions)
@@ -91,10 +91,10 @@ def test_the_known_workflow_end_states_read_as_their_kinds() -> None:
 def test_a_pattern_refuses_a_time_zone_with_no_iana_name_with_the_missing_code() -> None:
     pattern = horsies.SchedulePattern.daily(hour=3, minute=0)
     start = datetime.datetime(2026, 1, 1, tzinfo=datetime.UTC)
-    refused = pattern.fire_times(cast('Any', datetime.UTC), start, start + timedelta(days=3), 5)
+    refused = pattern.fire_times(cast('Any', datetime.UTC), start, start + timedelta(days=3), 5)  # SAFETY: `datetime.UTC` is a `timezone`, no `ZoneInfo`: the test passes it on purpose
     assert isinstance(refused, horsies.Err)
     assert refused.error.code is horsies.InvalidCallCode.TIME_ZONE_MISSING
-    assert refused.error._field == 'timezone'  # pyright: ignore[reportPrivateUsage]
+    assert refused.error._field == 'timezone'  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
     accepted = pattern.fire_times(ZoneInfo('UTC'), start, start + timedelta(days=3), 5)
     assert isinstance(accepted, horsies.Ok)
     assert len(accepted.value) == 3
@@ -120,7 +120,7 @@ def test_a_code_schedule_with_a_time_zone_that_has_no_iana_name_is_a_defect_at_c
             target=zone_task,
             input=1,
             pattern=horsies.SchedulePattern.daily(hour=3, minute=0),
-            timezone=cast('Any', datetime.UTC),
+            timezone=cast('Any', datetime.UTC),  # SAFETY: `datetime.UTC` is a `timezone`, no `ZoneInfo`: the test passes it on purpose
             catch_up=1,
         )
     assert 'Schedule' in str(raised.value)

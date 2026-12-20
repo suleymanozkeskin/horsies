@@ -49,17 +49,17 @@ from horsies.core.worker import child_main
 
 def test_a_deadline_with_an_unknown_scope_is_a_defect() -> None:
     with pytest.raises(HorsiesDefect, match='TYPO'):
-        horsies.Deadline(cast('Any', 'TYPO'), timedelta(seconds=1))
+        horsies.Deadline(cast('Any', 'TYPO'), timedelta(seconds=1))  # SAFETY: a text that is no scope stands in for it, on purpose
     with pytest.raises(HorsiesDefect, match='TYPO'):
-        deadline_first_attempt_only(cast('Any', SimpleNamespace(_scope='TYPO')), 'ctx.run_step')
+        deadline_first_attempt_only(cast('Any', SimpleNamespace(_scope='TYPO')), 'ctx.run_step')  # SAFETY: a text that is no scope stands in for it, on purpose
 
 
 def test_an_unknown_end_hook_kind_or_a_non_workflow_target_is_a_defect() -> None:
     with pytest.raises(HorsiesDefect, match='UNKNOWN'):
-        _encode_hooks(cast('Any', [SimpleNamespace(_kind='UNKNOWN', _target=SimpleNamespace(name='t'), _deadline=None)]))
+        _encode_hooks(cast('Any', [SimpleNamespace(_kind='UNKNOWN', _target=SimpleNamespace(name='t'), _deadline=None)]))  # SAFETY: a list of stand-in hooks with the members that `_encode_hooks` reads
     with pytest.raises(HorsiesDefect, match='no workflow'):
         _encode_hooks(
-            cast('Any', [SimpleNamespace(_kind='WORKFLOW_VERSION', _target=SimpleNamespace(name='t', version=1), _deadline=None)])
+            cast('Any', [SimpleNamespace(_kind='WORKFLOW_VERSION', _target=SimpleNamespace(name='t', version=1), _deadline=None)])  # SAFETY: a list of stand-in hooks with the members that `_encode_hooks` reads
         )
 
 
@@ -85,15 +85,15 @@ def test_a_deadline_ended_attempt_keeps_its_code_and_ended_by_fact() -> None:
         ended_how=None,
         error_data=None,
     )
-    end = _decode_attempt_end(cast('Any', item), ended_at)
+    end = _decode_attempt_end(cast('Any', item), ended_at)  # SAFETY: a stand-in row with the members that `_decode_attempt_end` reads
     assert isinstance(end, AttemptEndedByHorsies)
     assert end.code is DeadlineCause.DEADLINE_PASSED_BEFORE_ATTEMPT and end.ended_by is EndedBy.RECOVERY
     item.ended_by = None
     with pytest.raises(HorsiesDefect, match='ended_by'):
-        _decode_attempt_end(cast('Any', item), ended_at)
+        _decode_attempt_end(cast('Any', item), ended_at)  # SAFETY: a stand-in row with the members that `_decode_attempt_end` reads
     item.ended_by = 'OTHER'
     with pytest.raises(HorsiesDefect, match='OTHER'):
-        _decode_attempt_end(cast('Any', item), ended_at)
+        _decode_attempt_end(cast('Any', item), ended_at)  # SAFETY: a stand-in row with the members that `_decode_attempt_end` reads
     with pytest.raises(HorsiesDefect, match='ended_by'):
         _attempt_ended_by(None)
 
@@ -160,7 +160,7 @@ def test_an_outcome_unknown_call_again_is_its_own_wire_state_and_maybe_reason() 
 def test_a_maybe_outcome_without_the_core_text_refuses_to_text_instead_of_returning_empty() -> None:
     maybe = MaybeSent(
         reason=LostReply(retry=RetryCondition.SAME_CALL_AGAIN, subject=ReasonSubject(call=CallName.SEND, target=None), detail='lost'),
-        run=cast('Any', object()),
+        run=cast('Any', object()),  # SAFETY: `object()` stands in for the run: the test does not read it
     )
     with pytest.raises(HorsiesDefect, match='no text form'):
         maybe.to_text()

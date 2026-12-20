@@ -79,8 +79,8 @@ class VariantB(pydantic.BaseModel):
     y: str
 
 
-def _input_task(input_type: Any) -> Any:
-    async def body(attempt: horsies.AsyncAttempt, value: Any) -> horsies.TaskResult[int, FlowError]:
+def _input_task(input_type: object) -> horsies.AnyTask:  # SAFETY: `input_type` is a Python type expression, which the standard library has no type for; the test writes it into the annotations of the body
+    async def body(attempt: horsies.AsyncAttempt, value: object) -> horsies.TaskResult[int, FlowError]:
         _ = (attempt, value)
         return horsies.Ok(1)
 
@@ -95,8 +95,8 @@ def _input_task(input_type: Any) -> Any:
     )(body)
 
 
-def _result_task(result_type: Any) -> Any:
-    async def body(attempt: horsies.AsyncAttempt, value: Num) -> Any:
+def _result_task(result_type: object) -> horsies.AnyTask:  # SAFETY: `result_type` is a Python type expression, which the standard library has no type for; the test writes it into the annotations of the body
+    async def body(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult[int]:
         _ = (attempt, value)
         return horsies.Ok(1)
 
@@ -111,7 +111,7 @@ def _result_task(result_type: Any) -> Any:
     )(body)
 
 
-def _created(task: Any) -> Any:
+def _created(task: horsies.AnyTask) -> horsies.Ok[horsies.AsyncHorsies] | horsies.Err[horsies.InvalidConfig]:
     return horsies.AsyncHorsies.create(horsies.Definitions(tasks=(task,)), database=horsies.Database(url=URL))
 
 
@@ -148,7 +148,7 @@ _ACCEPTED_INPUTS: list[Any] = [
 
 
 @pytest.mark.parametrize('input_type', _ACCEPTED_INPUTS)
-def test_an_input_type_that_crosses_the_wire_is_accepted(input_type: Any) -> None:
+def test_an_input_type_that_crosses_the_wire_is_accepted(input_type: object) -> None:  # SAFETY: the parametrized cases are Python type expressions, which the standard library has no type for
     created = _created(_input_task(input_type))
     assert isinstance(created, horsies.Ok), created
 
@@ -168,7 +168,7 @@ _REFUSED_INPUTS: list[Any] = [
 
 @pytest.mark.parametrize(('input_type', 'phrase'), _REFUSED_INPUTS)
 def test_an_input_type_that_cannot_cross_the_wire_is_refused_naming_the_task_the_field_and_the_type(
-    input_type: Any, phrase: str
+    input_type: object, phrase: str  # SAFETY: the parametrized cases are Python type expressions, which the standard library has no type for
 ) -> None:
     created = _created(_input_task(input_type))
     assert isinstance(created, horsies.Err) and isinstance(created.error, horsies.InvalidConfig), created
@@ -190,7 +190,7 @@ def test_a_task_whose_input_is_the_outcome_of_an_upstream_node_is_accepted() -> 
 # --- the bounds of a retry policy ----------------------------------------------------------------------------------
 
 
-def _retrying_task(retry: horsies.Retry) -> Any:
+def _retrying_task(retry: horsies.Retry) -> horsies.AnyTask:
     @horsies.task(
         'pv_retry',
         execution=horsies.Execution.SHARED,

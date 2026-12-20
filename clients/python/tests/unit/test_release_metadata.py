@@ -29,7 +29,7 @@ def _text(relative: str) -> str:
     return (_REPO / relative).read_text(encoding='utf-8')
 
 
-def _toml(relative: str) -> dict[str, object]:
+def _toml(relative: str) -> dict[str, object]:  # SAFETY: a TOML table: text keys, values of the types that the callers check
     return tomllib.loads(_text(relative))
 
 
@@ -65,7 +65,7 @@ def _disagreements() -> list[str]:
         relative = str(manifest.relative_to(_REPO))
         if (match := _CARGO_VERSION_FIELD.search(manifest.read_text(encoding='utf-8'))) and match[1].startswith('0.9'):
             found[relative] = match[1]
-    found['tools/contract-check/Cargo.toml'] = _CARGO_VERSION_FIELD.search(_text('tools/contract-check/Cargo.toml'))[1]  # pyright: ignore[reportOptionalSubscript]
+    found['tools/contract-check/Cargo.toml'] = _CARGO_VERSION_FIELD.search(_text('tools/contract-check/Cargo.toml'))[1]  # pyright: ignore[reportOptionalSubscript]  # SAFETY: the regular expression matches the version line of the file; the assertion of the test reads the match
     lock_files = ['Cargo.lock', *(str(p.relative_to(_REPO)) for p in sorted((_REPO / 'clients/rust/tests').glob('*/Cargo.lock')))]
     for lock in lock_files:
         for name, version in _LOCK_ENTRY.findall(_text(lock)):
@@ -74,7 +74,7 @@ def _disagreements() -> list[str]:
 
     found['clients/python/horsies/__init__.py __version__'] = re.search(
         r"^__version__ = '([^']+)'$", _text('clients/python/horsies/__init__.py'), re.MULTILINE
-    )[1]  # pyright: ignore[reportOptionalSubscript]
+    )[1]  # pyright: ignore[reportOptionalSubscript]  # SAFETY: the regular expression matches the version line of the file; the assertion of the test reads the match
     uv_entries = dict(_LOCK_ENTRY.findall(_text('clients/python/uv.lock')))
     found['clients/python/uv.lock entry horsies'] = uv_entries['horsies']
 
@@ -82,7 +82,7 @@ def _disagreements() -> list[str]:
         found[manifest] = json.loads(_text(manifest))['version']
     found['clients/typescript/horsies/src/_catalog/package_version.ts'] = re.search(
         r'PACKAGE_VERSION = "([^"]+)";', _text('clients/typescript/horsies/src/_catalog/package_version.ts')
-    )[1]  # pyright: ignore[reportOptionalSubscript]
+    )[1]  # pyright: ignore[reportOptionalSubscript]  # SAFETY: the regular expression matches the version line of the file; the assertion of the test reads the match
     bun_lock = _text('clients/typescript/bun.lock')
     for workspace_name in ('@horsies/eslint-plugin', 'horsies'):
         match = re.search(r'"name": "' + re.escape(workspace_name) + r'",\n\s+"version": "([^"]+)"', bun_lock)

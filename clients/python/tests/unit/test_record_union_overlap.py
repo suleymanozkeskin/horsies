@@ -69,8 +69,8 @@ class _ModelB(pydantic.BaseModel):
     x: int
 
 
-def _task(input_type: Any) -> Any:
-    async def body(attempt: horsies.AsyncAttempt, value: Any) -> horsies.TaskResult[int, _Fail]:
+def _task(input_type: object) -> horsies.AnyTask:  # SAFETY: `input_type` is a Python type expression, which the standard library has no type for; the test writes it into the annotations of the body
+    async def body(attempt: horsies.AsyncAttempt, value: object) -> horsies.TaskResult[int, _Fail]:
         _ = (attempt, value)
         return horsies.Ok(1)
 
@@ -85,7 +85,7 @@ def _task(input_type: Any) -> Any:
     )(body)
 
 
-def _create(input_type: Any) -> Any:
+def _create(input_type: object) -> horsies.Ok[horsies.AsyncHorsies] | horsies.Err[horsies.InvalidConfig]:  # SAFETY: `input_type` is a Python type expression, which the standard library has no type for
     return horsies.AsyncHorsies.create(horsies.Definitions(tasks=(_task(input_type),)), database=horsies.Database(url=_URL))
 
 

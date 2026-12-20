@@ -19,7 +19,7 @@ CODES_OF_THE_TASK_FAMILIES = (
 
 
 @pytest.mark.parametrize("profile", [TaskRunEndFailure, StepEndFailure, NodeEndFailure])
-def test_an_end_profile_lists_the_codes_of_the_task_families(profile: object) -> None:
-    listed = set(get_args(profile.__value__))  # type: ignore[attr-defined]
+def test_an_end_profile_lists_the_codes_of_the_task_families(profile: object) -> None:  # SAFETY: the parametrized cases are the `type` aliases of the end profiles
+    listed = set(get_args(profile.__value__))  # type: ignore[attr-defined]  # SAFETY: a `type` alias keeps its union in `__value__`, which the checker does not declare for the alias object
     missing = [code for code in CODES_OF_THE_TASK_FAMILIES if code not in listed]
     assert missing == []

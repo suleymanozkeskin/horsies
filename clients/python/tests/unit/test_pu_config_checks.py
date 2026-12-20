@@ -6,6 +6,7 @@ configuration in one `InvalidConfig`."""
 from __future__ import annotations
 
 from datetime import timedelta
+from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -34,13 +35,13 @@ def _create(
     )
 
 
-def _problems(created: Any) -> list[tuple[horsies.CheckProblemCode, str, str]]:
+def _problems(created: horsies.Ok[horsies.AsyncHorsies] | horsies.Err[horsies.InvalidConfig]) -> list[tuple[horsies.CheckProblemCode, str, str]]:
     assert isinstance(created, horsies.Err), created
     assert isinstance(created.error, horsies.InvalidConfig), created
     return [(p.code, p.subject.text, p.detail) for p in created.error.problems]
 
 
-def _only_problem(created: Any) -> tuple[horsies.CheckProblemCode, str, str]:
+def _only_problem(created: horsies.Ok[horsies.AsyncHorsies] | horsies.Err[horsies.InvalidConfig]) -> tuple[horsies.CheckProblemCode, str, str]:
     problems = _problems(created)
     assert len(problems) == 1, problems
     return problems[0]
@@ -202,7 +203,7 @@ def test_a_number_of_the_cluster_settings_at_its_bounds_is_accepted_and_outside_
     setting: str, accepted: tuple[int, ...], refused: tuple[int, ...], bound: str
 ) -> None:
     def cluster_with(value: int) -> horsies.Cluster:
-        return horsies.Cluster(**{setting: value})  # pyright: ignore[reportArgumentType]
+        return horsies.Cluster(**{setting: value})  # pyright: ignore[reportArgumentType]  # SAFETY: `setting` names the cluster setting of the case; the checker cannot match a dict of keyword arguments to the parameters of `Cluster`
 
     for value in accepted:
         assert isinstance(_create(worker=_shared_worker(cluster=cluster_with(value))), horsies.Ok)
@@ -260,7 +261,7 @@ def test_the_record_days_of_the_cluster_are_whole_days_from_one_to_1825() -> Non
     ],
 )
 def test_a_child_process_count_or_seat_count_at_its_bounds_is_accepted_and_outside_them_is_refused_with_the_bound(
-    make: Any, setting: str, bound: str, accepted: tuple[int, ...], refused: tuple[int, ...]
+    make: Callable[[int], horsies.Worker], setting: str, bound: str, accepted: tuple[int, ...], refused: tuple[int, ...]
 ) -> None:
     definitions = _definitions_for(setting)
     for value in accepted:
@@ -383,7 +384,7 @@ def test_one_problem_is_one_invalid_config_with_one_problem() -> None:
         ),
     ],
 )
-def test_a_negative_setting_is_refused_as_an_invalid_config_and_create_does_not_raise(make: Any) -> None:
+def test_a_negative_setting_is_refused_as_an_invalid_config_and_create_does_not_raise(make: Callable[[], dict[str, Any]]) -> None:  # SAFETY: `make` gives the keyword arguments of `create` for the case: a database or a worker, which are different types
     created = _create(**make())
     assert isinstance(created, horsies.Err) and isinstance(created.error, horsies.InvalidConfig), created
 
@@ -440,7 +441,7 @@ def test_a_queue_priority_outside_1_to_100_is_refused_at_create(priority: int) -
 def test_a_shared_task_timeout_outside_1_second_to_49_days_or_a_cancel_grace_of_zero_is_refused_at_create(
     arguments: dict[str, timedelta],
 ) -> None:
-    options: dict[str, Any] = {'timeout': 5 * SECONDS, 'cancel_grace': SECONDS, **arguments}
+    options: dict[str, Any] = {'timeout': 5 * SECONDS, 'cancel_grace': SECONDS, **arguments}  # SAFETY: the options of the task are keyword arguments of different types; the cases override single options
 
     @horsies.task(
         'pu_timeout',
@@ -505,7 +506,7 @@ def test_a_metrics_port_outside_1_to_65535_is_refused_as_an_invalid_config(port:
 # --- the name of a queue ----------------------------------------------------------------------------------------
 
 
-def _create_with_queue(name: str) -> Any:
+def _create_with_queue(name: str) -> horsies.Ok[horsies.AsyncHorsies] | horsies.Err[horsies.InvalidConfig]:
     @horsies.task(
         'pu_queue_name',
         execution=horsies.Execution.SHARED,

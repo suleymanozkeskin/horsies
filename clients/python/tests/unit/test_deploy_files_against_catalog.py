@@ -25,9 +25,9 @@ from tests.deploy_checks import (
 )
 
 CATALOG = load_catalog()
-DASHBOARD: dict[str, Any] = json.loads((DEPLOY_ROOT / 'grafana' / 'horsies-dashboard.json').read_text())
-ALERTS: dict[str, Any] = yaml.safe_load((DEPLOY_ROOT / 'prometheus' / 'horsies-alerts.yaml').read_text())
-PROMTOOL: dict[str, Any] = yaml.safe_load((DEPLOY_ROOT / 'prometheus' / 'horsies-alerts.test.yaml').read_text())
+DASHBOARD: dict[str, Any] = json.loads((DEPLOY_ROOT / 'grafana' / 'horsies-dashboard.json').read_text())  # SAFETY: the file is parsed JSON or YAML: a mapping with text keys and values of different types, read by key
+ALERTS: dict[str, Any] = yaml.safe_load((DEPLOY_ROOT / 'prometheus' / 'horsies-alerts.yaml').read_text())  # SAFETY: the file is parsed JSON or YAML: a mapping with text keys and values of different types, read by key
+PROMTOOL: dict[str, Any] = yaml.safe_load((DEPLOY_ROOT / 'prometheus' / 'horsies-alerts.test.yaml').read_text())  # SAFETY: the file is parsed JSON or YAML: a mapping with text keys and values of different types, read by key
 
 ALERT_NAMES = (
     'HorsiesOldestWaitingTaskTooOld',
@@ -49,11 +49,11 @@ ALERT_NAMES = (
 DATASOURCE = {'type': 'prometheus', 'uid': '${datasource}'}
 
 
-def _targets() -> list[tuple[int, dict[str, Any]]]:
+def _targets() -> list[tuple[int, dict[str, Any]]]:  # SAFETY: the file is parsed JSON or YAML: a mapping with text keys and values of different types, read by key
     return [(panel['id'], target) for panel in DASHBOARD['panels'] for target in panel.get('targets', [])]
 
 
-def _rules() -> list[dict[str, Any]]:
+def _rules() -> list[dict[str, Any]]:  # SAFETY: the file is parsed JSON or YAML: a mapping with text keys and values of different types, read by key
     return [rule for group in ALERTS['groups'] for rule in group['rules']]
 
 

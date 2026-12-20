@@ -7,7 +7,7 @@ import decimal
 import enum
 import uuid
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Literal
 
 import pydantic
 import pytest
@@ -66,7 +66,7 @@ def _texts_of_the_chain(error: BaseException) -> list[str]:
 
 
 @pytest.mark.parametrize(('raw', 'target'), _REFUSED_READS)
-def test_the_refusal_of_a_read_holds_no_part_of_the_value_in_its_text_or_in_its_chain(raw: bytes, target: Any) -> None:
+def test_the_refusal_of_a_read_holds_no_part_of_the_value_in_its_text_or_in_its_chain(raw: bytes, target: object) -> None:  # SAFETY: the parametrized cases are Python type expressions, which the standard library has no type for
     with pytest.raises(CodecError) as refused:
         decode_bytes(raw, target)
     for text in _texts_of_the_chain(refused.value):

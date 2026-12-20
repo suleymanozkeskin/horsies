@@ -666,6 +666,52 @@ def test_codec_decodes_a_nested_returned_failed_outcome_cause_into_the_typed_rea
     assert innermost.data.text == json.dumps({'reason': 'nested'})
 
 
+@dataclass(frozen=True)
+class _CauseNeedsNumber:
+    number: int
+
+
+def test_codec_keeps_a_returned_declared_error_cause_whose_data_does_not_fit_its_class() -> None:
+    """The cause keeps its data as encoded text: the class of the code is not applied to it here."""
+    envelope = {
+        'v': 1,
+        'kind': 'FAILED_OUTCOME',
+        'outcome': 'FailedOutcomeReturned',
+        'code': BuiltInCode.FAILED_OUTCOME_RETURNED.value,
+        'message': 'outer text',
+        'data_text': None,
+        'ended_at_micros': None,
+        'cause': {
+            'v': 1,
+            'kind': 'DECLARED_ERROR',
+            'outcome': 'ReturnedDeclaredError',
+            'code': 'NEEDS_NUMBER',
+            'message': None,
+            'data_text': json.dumps({'reason': 'not a number'}),
+            'ended_at_micros': None,
+            'cause': None,
+        },
+    }
+
+    outcome = _outcome(
+        BuiltInCode.FAILED_OUTCOME_RETURNED.value,
+        'outer text',
+        json.dumps(envelope).encode(),
+        {'NEEDS_NUMBER': _CauseNeedsNumber},
+        ended_at=datetime(2026, 1, 2, tzinfo=timezone.utc),
+    )
+
+    assert isinstance(outcome, NotCompleted)
+    reason = outcome.reason
+    assert isinstance(reason, horsies.FailedOutcomeReturned)
+    wrapped = reason.cause
+    assert isinstance(wrapped, horsies.FailedOutcomeWithCause)
+    nested = wrapped.cause
+    assert isinstance(nested, horsies.ReturnedDeclaredError)
+    assert nested.code == 'NEEDS_NUMBER'
+    assert nested.data.text == json.dumps({'reason': 'not a number'})
+
+
 def test_codec_decodes_a_returned_outcome_whose_reason_is_an_invalid_call() -> None:
     """A body that returned the NotSent of a refused send: the cause holds the InvalidCall code of that reason."""
     envelope = {
@@ -992,12 +1038,12 @@ def test_a_not_ended_node_with_no_node_name_is_refused_as_a_missing_member() -> 
     assert isinstance(result, Err) and isinstance(result.error, MemberMissing), result
 
 
-def _returned_envelope(payload: dict[str, object]) -> bytes:
+def _returned_envelope(payload: Mapping[str, object]) -> bytes:  # SAFETY: the payload is the stored JSON object of a returned failed outcome: text keys, values that are text, numbers, `None` or nested objects
     return json.dumps(payload).encode()
 
 
 def test_codec_refuses_a_deep_nested_returned_cause_through_the_catalog_failure() -> None:
-    cause: dict[str, object] = {
+    cause = {
         'v': 1,
         'kind': 'DECLARED_ERROR',
         'code': 'WHY',

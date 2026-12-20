@@ -4,7 +4,6 @@ handlers of `ops.on_notice`, and the frozen state values."""
 
 import dataclasses
 from datetime import timedelta
-from typing import Any
 
 import pytest
 
@@ -15,14 +14,14 @@ SECONDS = timedelta(seconds=1)
 URL = 'postgresql://user:pw@db.example/app'
 
 
-def _error_class(code: Any) -> type[horsies.Error]:
-    class Declared(horsies.Error, code=code):
+def _error_class(code: object) -> type[horsies.Error]:  # SAFETY: the cases give a code of any type (text, `None`, a number); the declaration refuses all but text
+    class Declared(horsies.Error, code=code):  # pyright: ignore[reportArgumentType, reportGeneralTypeIssues]  # SAFETY: the cases give a code that is no text (`None`, a number), to see the refusal of the check
         reason: str
 
     return Declared
 
 
-def _task_declaring(name: str, error: Any, retry: horsies.Retry | None = None) -> Any:  # pyright: ignore[reportUnknownParameterType]
+def _task_declaring(name: str, error: object, retry: horsies.Retry | None = None) -> horsies.AnyTask:  # SAFETY: `error` is a declared error class or a union of them, a Python type expression that the standard library has no type for
     @horsies.task(
         name,
         execution=horsies.Execution.SHARED,
@@ -31,18 +30,18 @@ def _task_declaring(name: str, error: Any, retry: horsies.Retry | None = None) -
         retry=retry if retry is not None else horsies.Retry.none(),
         retention=horsies.Retention.days(7),
     )
-    async def declaring(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult[int, error]:  # pyright: ignore[reportInvalidTypeForm, reportReturnType]
+    async def declaring(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult[int, error]:  # pyright: ignore[reportInvalidTypeForm, reportReturnType]  # SAFETY: the declared error class arrives as a variable, which is no type form; the annotation uses it as the error type of the result
         _ = attempt
         return horsies.Ok(value.n)
 
     return declaring
 
 
-def _create(*tasks: Any) -> Any:
+def _create(*tasks: horsies.AnyTask) -> horsies.Ok[horsies.AsyncHorsies] | horsies.Err[horsies.InvalidConfig]:
     return horsies.AsyncHorsies.create(horsies.Definitions(tasks=tuple(tasks)), database=horsies.Database(url=URL))
 
 
-def _problems(created: Any) -> list[tuple[horsies.CheckProblemCode, str, str]]:
+def _problems(created: horsies.Ok[horsies.AsyncHorsies] | horsies.Err[horsies.InvalidConfig]) -> list[tuple[horsies.CheckProblemCode, str, str]]:
     assert isinstance(created, horsies.Err), created
     assert isinstance(created.error, horsies.InvalidConfig), created
     return [(p.code, p.subject.text, p.detail) for p in created.error.problems]
@@ -107,7 +106,7 @@ def test_a_task_with_two_declared_errors_that_are_both_refused_lists_both() -> N
 
 
 @pytest.mark.parametrize('code', [None, 7])
-def test_a_declared_error_whose_code_is_not_text_is_refused(code: Any) -> None:
+def test_a_declared_error_whose_code_is_not_text_is_refused(code: object) -> None:  # SAFETY: the parametrized cases give a code of any type: `None` and a number
     created = _create(_task_declaring('pu_code_type', _error_class(code)))
     assert isinstance(created, horsies.Err), created
 
@@ -155,7 +154,7 @@ def test_a_code_prints_as_its_text_and_equals_that_text() -> None:
 # --- the notice handlers --------------------------------------------------------------------------------------------
 
 
-def _app(*, with_worker: bool) -> Any:
+def _app(*, with_worker: bool) -> horsies.AsyncHorsies:
     worker = horsies.Worker('w', isolated=horsies.IsolatedProcesses(count=1)) if with_worker else None
     created = horsies.AsyncHorsies.create(
         horsies.Definitions(tasks=(ok_task,)), database=horsies.Database(url=URL), worker=worker
@@ -182,14 +181,14 @@ class _Recorder:
     def __init__(self) -> None:
         self.events: list[object] = []
 
-    def record(self, event: object) -> None:
+    def record(self, event: object) -> None:  # SAFETY: the notice handler takes the event as the app passes it: the test records it
         self.events.append(event)
 
 
 def test_a_function_a_bound_method_and_a_lambda_are_each_accepted_as_a_notice_handler() -> None:
     app = _app(with_worker=True)
 
-    def plain(event: object) -> None:
+    def plain(event: object) -> None:  # SAFETY: the notice handler takes the event as the app passes it: the test records it
         _ = event
 
     app.ops.on_notice(plain)
@@ -200,29 +199,29 @@ def test_a_function_a_bound_method_and_a_lambda_are_each_accepted_as_a_notice_ha
 def test_a_notice_handler_that_is_not_callable_is_refused_at_registration() -> None:
     app = _app(with_worker=True)
     with pytest.raises(horsies.HorsiesDefect):
-        app.ops.on_notice(5)  # pyright: ignore[reportArgumentType]
+        app.ops.on_notice(5)  # pyright: ignore[reportArgumentType]  # SAFETY: a number is no notice handler: the test passes it on purpose
 
 
 # --- state values are frozen ----------------------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
-    'name',
+    'cls',
     [
-        'TaskRunState',
-        'WorkflowRunState',
-        'WorkerFacts',
-        'WorkerWithoutSnapshot',
-        'HealthReport',
-        'AttemptOpen',
-        'AttemptEnded',
-        'StepOpen',
-        'StepEnded',
-        'ScheduleState',
-        'QueueState',
+        horsies.TaskRunState,
+        horsies.WorkflowRunState,
+        horsies.WorkerFacts,
+        horsies.WorkerWithoutSnapshot,
+        horsies.HealthReport,
+        horsies.AttemptOpen,
+        horsies.AttemptEnded,
+        horsies.StepOpen,
+        horsies.StepEnded,
+        horsies.ScheduleState,
+        horsies.QueueState,
     ],
+    ids=lambda cls: cls.__name__,
 )
-def test_a_state_or_fact_value_of_the_api_is_a_frozen_dataclass(name: str) -> None:
-    cls = getattr(horsies, name)
+def test_a_state_or_fact_value_of_the_api_is_a_frozen_dataclass(cls: type[object]) -> None:
     assert dataclasses.is_dataclass(cls)
-    assert getattr(cls, '__dataclass_params__').frozen is True
+    assert cls.__dataclass_params__.frozen is True  # pyright: ignore[reportAttributeAccessIssue]  # SAFETY: `@dataclass` sets `__dataclass_params__` on the class; the stub of `DataclassInstance` does not declare it
