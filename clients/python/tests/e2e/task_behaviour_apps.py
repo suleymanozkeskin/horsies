@@ -14,7 +14,7 @@ import sys
 import time
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Any
+from typing import Any, Final
 
 import horsies
 from opentelemetry import trace
@@ -339,12 +339,18 @@ class _NotBeforeError(Exception):
     pass
 
 
+_HELD_BY_THE_CHILD: Final[list[bytearray]] = []
+"""The memory that `raises_after_memory` leaves in its child: the child keeps it resident after the attempt ends, so
+the RSS of the result is above the recycle limit however soon the body's exception is dropped."""
+
+
 @_isolated('lv_raises_after_memory', 30)
 async def raises_after_memory(attempt: horsies.AsyncAttempt, megabytes: int) -> horsies.TaskResult[int]:
     _ = attempt
     held = bytearray(megabytes * 1024 * 1024)
     for index in range(0, len(held), 4096):
         held[index] = 1
+    _HELD_BY_THE_CHILD.append(held)
     raise _NotBeforeError(f'failed holding {len(held)} bytes')
 
 
