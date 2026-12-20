@@ -24,7 +24,7 @@ fn to_ops_error(reason: &impl Reason) -> PayoutOpsError {
     PayoutOpsError {
         code: reason.code().text().to_string(),
         retry_guidance: reason.retry().text().to_string(),
-        detail: reason.detail().to_string(),
+        detail: reason.detail().map(str::to_owned),
     }
 }
 
@@ -112,7 +112,7 @@ async fn backfill_one_slot(app: &Client, slot: DateTime<Utc>, reason: &str) -> R
                 week_id: iso_week_from_slot(slot, PAYOUT_TIMEZONE),
                 refusal_code: full.code().text().to_string(),
                 retry_guidance: full.retry().text().to_string(),
-                detail: full.detail().to_string(),
+                detail: full.detail().map(str::to_owned),
             }))
         }
         FireOutcome::NotFired(other) => Err(to_ops_error(&other)),

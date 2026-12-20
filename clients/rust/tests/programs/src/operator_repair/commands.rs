@@ -2,7 +2,7 @@
 //! make again, so the tool makes it again once.
 
 use horsies::{
-    Client, CommandOutcome, DurableRunRef, QuarantineId, Reason, UnblockReason, VersionMoveOutcome, VersionMoveReason,
+    Client, CommandOutcome, DurableRunRef, QuarantineId, UnblockReason, VersionMoveOutcome, VersionMoveReason,
     WorkflowRunId,
 };
 
@@ -12,7 +12,7 @@ use crate::operator_repair::domain::RepairAction;
 fn unblock_refused(reason: &UnblockReason) -> RepairAction {
     let detail = match reason {
         UnblockReason::RunAlreadyEnded(ended) => format!("run already ended ({:?} at {})", ended.end, ended.ended_at),
-        other => format!("{}: {}", other.code(), other.detail()),
+        other => other.to_string(),
     };
     RepairAction::CommandRefused { command: "unblock", detail }
 }
@@ -23,7 +23,7 @@ fn move_refused(reason: &VersionMoveReason) -> RepairAction {
         VersionMoveReason::RunAlreadyEnded(ended) => {
             format!("run already ended ({:?} at {})", ended.end, ended.ended_at)
         }
-        other => format!("{}: {}", other.code(), other.detail()),
+        other => other.to_string(),
     };
     RepairAction::CommandRefused { command: "move_to_version", detail }
 }

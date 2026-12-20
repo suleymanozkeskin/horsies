@@ -73,8 +73,11 @@ fn reply_for(reason: &impl Reason) -> Reply {
     match reason.retry() {
         // The call is wrong.
         RetryCondition::AfterCallChange => {
-            let detail = reason.detail().to_string();
-            Reply::new(400, [("error", code.to_string()), ("detail", detail)])
+            let reply = Reply::new(400, [("error", code.to_string())]);
+            match reason.detail() {
+                Some(detail) => reply.with("detail", detail.to_string()),
+                None => reply,
+            }
         }
         // The target is gone for good.
         RetryCondition::Never => Reply::new(410, [("error", code.to_string())]),

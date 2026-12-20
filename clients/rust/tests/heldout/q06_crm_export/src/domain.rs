@@ -61,5 +61,5 @@ pub enum StopExportResult {
 pub struct ExportOpsError {
     pub code: String,
     pub retry_guidance: String,
-    pub detail: String,
+    pub detail: Option<String>,
 }

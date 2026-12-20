@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use horsies::{
-    Client, Config, Database, Definitions, Reason, SendOutcome, SharedAsyncProcesses, SharedProcessSpec, Task,
+    Client, Config, Database, Definitions, SendOutcome, SharedAsyncProcesses, SharedProcessSpec, Task,
     WaitAnswer, WaitError, Worker,
 };
 
@@ -48,7 +48,7 @@ pub async fn run(user_name: String, email_address: String) {
         SendOutcome::Sent(sent) => sent.run,
         SendOutcome::NotSent(reason) => {
             app.close().await;
-            exit_with(format!("welcome email not sent: {}: {}", reason.code(), reason.detail()));
+            exit_with(format!("welcome email not sent: {reason}"));
         }
         SendOutcome::MaybeSent(maybe) => {
             app.close().await;

@@ -65,7 +65,7 @@ pub struct RefusedBackfillSlot {
     pub week_id: String,
     pub refusal_code: String,
     pub retry_guidance: String,
-    pub detail: String,
+    pub detail: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,7 +88,7 @@ pub struct AuditResumeReport {
 pub struct PayoutOpsError {
     pub code: String,
     pub retry_guidance: String,
-    pub detail: String,
+    pub detail: Option<String>,
 }
 
 /// The ISO week ("2026-W51") of a planned fire time in the payout time zone.

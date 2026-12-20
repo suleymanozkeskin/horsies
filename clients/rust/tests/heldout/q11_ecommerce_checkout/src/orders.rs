@@ -23,7 +23,7 @@ fn to_ops_error(reason: &impl Reason) -> CheckoutOpsError {
     CheckoutOpsError {
         code: reason.code().text().to_string(),
         retry_guidance: reason.retry().text().to_string(),
-        detail: reason.detail().to_string(),
+        detail: reason.detail().map(str::to_owned),
     }
 }
 
@@ -31,7 +31,7 @@ fn statement_error(err: CallerStatementError) -> CheckoutOpsError {
     CheckoutOpsError {
         code: err.sqlstate,
         retry_guidance: RetryCondition::AfterCallerTransactionRestart.text().to_string(),
-        detail: err.message,
+        detail: Some(err.message),
     }
 }
 
@@ -39,7 +39,7 @@ fn saved_handle_error(detail: String) -> CheckoutOpsError {
     CheckoutOpsError {
         code: SAVED_HANDLE_NOT_A_CHECKOUT_START.to_string(),
         retry_guidance: RetryCondition::Never.text().to_string(),
-        detail,
+        detail: Some(detail),
     }
 }
 

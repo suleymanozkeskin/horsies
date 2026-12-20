@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use horsies::{
-    Client, DurableFunction, KeyedStartOutcome, Once, Reason, ReplyWaitAnswer, SignalDelivery, SignalOutcome,
+    Client, DurableFunction, KeyedStartOutcome, Once, ReplyWaitAnswer, SignalDelivery, SignalOutcome,
     WaitAnswer, WaitError,
 };
 
@@ -30,7 +30,7 @@ pub async fn submit_and_pay_order(app: &Client, order: OrderInput, payment_id: S
             return Err(format!("order key conflict: the key names run {}", conflict.run.id()));
         }
         KeyedStartOutcome::NotStarted(reason) => {
-            return Err(format!("order not started: {}: {}", reason.code(), reason.detail()));
+            return Err(format!("order not started: {reason}"));
         }
         KeyedStartOutcome::MaybeStarted(maybe) => {
             return Err(format!("order run {} not confirmed yet ({}); start again", maybe.run.id(), maybe.reason));
@@ -43,7 +43,7 @@ pub async fn submit_and_pay_order(app: &Client, order: OrderInput, payment_id: S
     let signaled = match app.signal(&run, signal).await {
         SignalOutcome::Signaled(signaled) => signaled,
         SignalOutcome::NotSignaled(reason) => {
-            return Err(format!("payment signal not written: {}: {}", reason.code(), reason.detail()));
+            return Err(format!("payment signal not written: {reason}"));
         }
         SignalOutcome::MaybeSignaled(maybe) => {
             return Err(format!("payment signal not confirmed yet ({}); signal again", maybe.reason));

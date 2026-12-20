@@ -91,7 +91,7 @@ pub enum PerRunUnblockStatus {
     Unblocked { applied: CommandApplied },
     AlreadyEnded,
     SkippedNotCurrentQuarantine,
-    Refused { code: String, detail: String },
+    Refused { code: String, detail: Option<String> },
 }
 
 #[derive(Debug, Clone)]
@@ -127,5 +127,5 @@ pub struct QuarantineSummary {
 pub struct LogisticsOpsError {
     pub code: String,
     pub retry_guidance: String,
-    pub detail: String,
+    pub detail: Option<String>,
 }

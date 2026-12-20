@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use horsies::{Client, Graph, Reason, StartOutcome, StartReason, WaitAnswer, WaitError};
+use horsies::{Client, Graph, StartOutcome, StartReason, WaitAnswer, WaitError};
 
 use crate::graph_fanout::app::{build_app, exit_with};
 use crate::graph_fanout::domain::BatchInput;
@@ -16,7 +16,7 @@ pub async fn run_batch(app: &Client, files: Vec<String>) -> Result<(), String> {
             return Err(format!("batch not started: limit {} full", full.limit));
         }
         StartOutcome::NotStarted(reason) => {
-            return Err(format!("batch not started: {}: {}", reason.code(), reason.detail()));
+            return Err(format!("batch not started: {reason}"));
         }
         // A start with no key: only app.repeat(maybe) with the same run id is safe.
         StartOutcome::MaybeStarted(maybe) => {

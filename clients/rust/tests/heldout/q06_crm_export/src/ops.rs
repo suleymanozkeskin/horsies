@@ -10,7 +10,7 @@ fn to_ops_error(reason: &impl Reason) -> ExportOpsError {
     ExportOpsError {
         code: reason.code().text().to_string(),
         retry_guidance: reason.retry().text().to_string(),
-        detail: reason.detail().to_string(),
+        detail: reason.detail().map(str::to_owned),
     }
 }
 

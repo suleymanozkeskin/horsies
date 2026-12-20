@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use horsies::{Client, HorsiesError, KeyedSendOutcome, Once, Reason, Task, WaitAnswer, WaitError};
+use horsies::{Client, HorsiesError, KeyedSendOutcome, Once, Task, WaitAnswer, WaitError};
 
 use crate::keyed_send::app::{build_app, exit_with};
 use crate::keyed_send::domain::{ReportFormat, ReportInput};
@@ -27,7 +27,7 @@ pub async fn request_report(app: &Client, report_id: String, format: ReportForma
             return Err(format!("key conflict: the key names run {} of another request", conflict.run.id()));
         }
         KeyedSendOutcome::NotSent(reason) => {
-            return Err(format!("report not sent: {}: {}", reason.code(), reason.detail()));
+            return Err(format!("report not sent: {reason}"));
         }
         // The key makes the same send again safe (retry SameCallAgain); the caller sends again.
         KeyedSendOutcome::MaybeSent(maybe) => {

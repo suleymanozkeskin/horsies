@@ -145,7 +145,7 @@ pub enum GenomicsOpsError {
     Refused {
         code: String,
         retry_guidance: String,
-        detail: String,
+        detail: Option<String>,
     },
 }
 
