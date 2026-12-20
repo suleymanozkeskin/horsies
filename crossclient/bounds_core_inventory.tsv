@@ -906,9 +906,9 @@ clients/python/bridge/src/logging/mod.rs	65	DRAIN_POLL_PAUSE	Duration	Duration::
 clients/python/bridge/src/logging/mod.rs	70	MAX_RECORD_TEXT_BYTES	usize	16 * 1024	no
 clients/python/bridge/src/logging/mod.rs	73	MAX_RECORD_FIELDS	usize	32	no
 clients/python/bridge/src/logging/names.rs	43	COUNT	usize	18	no
-clients/python/bridge/src/process_core.rs	47	PRODUCER_RUNTIME_WORKER_THREADS	usize	2	no
-clients/python/bridge/src/process_core.rs	51	MAX_BLOCKING_THREADS	usize	16	yes
-clients/python/bridge/src/process_core.rs	60	ABORT_LOG_DRAIN_BOUND	std::time::Duration	std::time::Duration::from_secs(2)	no
+clients/python/bridge/src/process_core.rs	48	PRODUCER_RUNTIME_WORKER_THREADS	usize	2	no
+clients/python/bridge/src/process_core.rs	52	MAX_BLOCKING_THREADS	usize	16	yes
+clients/python/bridge/src/process_core.rs	61	ABORT_LOG_DRAIN_BOUND	std::time::Duration	std::time::Duration::from_secs(2)	no
 clients/python/bridge/src/test_allocator.rs	21	HELD_BYTES	Cell<isize>	const { Cell::new(0) }	no
 clients/python/bridge/src/test_allocator.rs	23	PEAK_BYTES	Cell<isize>	const { Cell::new(0) }	no
 clients/python/bridge/src/test_allocator.rs	25	ALLOCATIONS	Cell<usize>	const { Cell::new(0) }	no

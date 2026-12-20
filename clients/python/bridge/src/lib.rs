@@ -35,6 +35,7 @@ mod parse_config;
 mod parse_definitions;
 mod process_core;
 mod pure;
+mod run_tasks;
 #[cfg(all(test, not(target_env = "musl")))]
 mod test_allocator;
 mod test_runtime;

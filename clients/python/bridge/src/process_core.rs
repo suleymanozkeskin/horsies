@@ -34,7 +34,8 @@ use std::panic::PanicHookInfo;
 use std::sync::{Arc, Mutex, Once, OnceLock};
 
 use horsies_core::process_runtime::{
-    process_runtime, shape_process_runtime, ProcessRuntime, RuntimeShape, ShapeOutcome, ThreadStart,
+    process_runtime, process_runtime_status, shape_process_runtime, ProcessRuntime,
+    ProcessRuntimeRefusal, ProcessRuntimeStatus, RuntimeShape, ShapeOutcome, ThreadStart,
 };
 use pyo3::prelude::*;
 use tokio::sync::watch;
@@ -222,7 +223,9 @@ pub fn pure_call_refusal() -> Option<CallRefusal> {
 /// stopped still reports its last frames to the worker before it ends
 /// itself. Starts nothing.
 pub fn fork_refusal() -> Option<CallRefusal> {
-    let core = CORE.get()?;
+    let Some(core) = CORE.get() else {
+        return inherited_runtime_refusal();
+    };
     let this_pid = std::process::id();
     match core.pid == this_pid {
         false => Some(CallRefusal::ForkedAfterStart {
@@ -230,6 +233,22 @@ pub fn fork_refusal() -> Option<CallRefusal> {
             this_pid,
         }),
         true => None,
+    }
+}
+
+/// The fork refusal of a process where the core of this module has not
+/// started but the core's runtime runs in the parent: a task or handler
+/// child starts that runtime through the child host, so a process forked
+/// from such a child inherits it. Starts nothing.
+fn inherited_runtime_refusal() -> Option<CallRefusal> {
+    match process_runtime_status() {
+        ProcessRuntimeStatus::NotStarted | ProcessRuntimeStatus::Running => None,
+        ProcessRuntimeStatus::Inherited => match process_runtime() {
+            Err(ProcessRuntimeRefusal::ForkedAfterStart { core_pid, this_pid }) => {
+                Some(CallRefusal::ForkedAfterStart { core_pid, this_pid })
+            }
+            Err(ProcessRuntimeRefusal::StartFailed { .. }) | Ok(_) => None,
+        },
     }
 }
 
@@ -245,7 +264,10 @@ pub fn running_core() -> Option<&'static Core> {
 /// The state of the core in this process. Starts nothing.
 pub fn core_status() -> CoreStatus {
     match CORE.get() {
-        None => CoreStatus::NotStarted,
+        None => match inherited_runtime_refusal() {
+            Some(_) => CoreStatus::Inherited,
+            None => CoreStatus::NotStarted,
+        },
         Some(core) => match (core.pid == std::process::id(), core.stopped_report()) {
             (false, _) => CoreStatus::Inherited,
             (true, Some(_)) => CoreStatus::Stopped,
@@ -348,7 +370,7 @@ fn start_core() -> Result<&'static Core, CallRefusal> {
     // task that this start runs.
     let _rule_in_force = PANIC_RULE.get_or_init(|| PanicRule::StopCore);
     let (log, records) = LogBridge::new();
-    let runtime = start_runtime(log.dispatch().clone()).map_err(CallRefusal::StartFailed)?;
+    let runtime = start_runtime(log.dispatch().clone())?;
     logging::start_forwarder(records, &log.sink()).map_err(|error| {
         CallRefusal::StartFailed(StartFailure::LogForwarderStartFailed {
             cause: error.to_string(),
@@ -369,7 +391,11 @@ fn start_core() -> Result<&'static Core, CallRefusal> {
 /// Shape the core's runtime of the process for a Python process and start
 /// it. A runtime that runs already (an earlier start that failed after it,
 /// at the log forwarder) is used as it is: it has this shape.
-fn start_runtime(dispatch: tracing::Dispatch) -> Result<&'static ProcessRuntime, StartFailure> {
+///
+/// Errors: `ForkedAfterStart` when the runtime runs in another process (a
+/// task child starts it through the child host, and this process is a fork
+/// of that child); `StartFailed` when it could not be built.
+fn start_runtime(dispatch: tracing::Dispatch) -> Result<&'static ProcessRuntime, CallRefusal> {
     let shape = RuntimeShape {
         worker_threads: NonZeroUsize::new(PRODUCER_RUNTIME_WORKER_THREADS)
             .expect("the producer runtime has worker threads"),
@@ -383,8 +409,15 @@ fn start_runtime(dispatch: tracing::Dispatch) -> Result<&'static ProcessRuntime,
     match shape_process_runtime(shape) {
         ShapeOutcome::Shaped | ShapeOutcome::AlreadyRunning => {}
     }
-    process_runtime().map_err(|refusal| StartFailure::RuntimeBuildFailed {
-        cause: refusal.to_string(),
+    process_runtime().map_err(|refusal| match refusal {
+        ProcessRuntimeRefusal::ForkedAfterStart { core_pid, this_pid } => {
+            CallRefusal::ForkedAfterStart { core_pid, this_pid }
+        }
+        ProcessRuntimeRefusal::StartFailed { .. } => {
+            CallRefusal::StartFailed(StartFailure::RuntimeBuildFailed {
+                cause: refusal.to_string(),
+            })
+        }
     })
 }
 

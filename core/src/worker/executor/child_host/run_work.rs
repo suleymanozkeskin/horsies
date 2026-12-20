@@ -1710,7 +1710,6 @@ impl HostStop {
     }
 
     /// The rounds that asked the piece to stop. Pure read.
-    #[cfg(test)]
     fn rounds(&self) -> u32 {
         match *self.lock() {
             StopRecord::NotRequested => 0,
@@ -1833,6 +1832,27 @@ impl HostWork {
                 HostStopState::Requested { cause } => return cause,
                 HostStopState::NotRequested => woken.await,
             }
+        }
+    }
+
+    /// Complete when more than `rounds_seen` cancel rounds have asked the
+    /// piece to stop; at once when that is so already. The value is the
+    /// number of rounds that have asked so far. A host that asks its work
+    /// to stop at each round (a cancel that the work may swallow) calls it
+    /// again with the value it got, until the work ends. Pass 0 before the
+    /// first round. Cancel safe.
+    pub async fn stop_round_after(&self, rounds_seen: u32) -> u32 {
+        loop {
+            let woken = self.stop.woken.notified();
+            tokio::pin!(woken);
+            // Registered before the read, so a round between the read and
+            // the wait still wakes it.
+            woken.as_mut().enable();
+            let rounds = self.stop.rounds();
+            if rounds > rounds_seen {
+                return rounds;
+            }
+            woken.await;
         }
     }
 
@@ -2495,6 +2515,40 @@ mod tests {
             .await
             .expect("the waiter wakes at the end")
             .expect("the waiter ends");
+    }
+
+    /// A host that asks its work to stop at each round (`stop_round_after`)
+    /// sees every round: the three rounds of a run, one after the other, and
+    /// a call with the count seen waits for the next round.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn host_work_sees_each_round_in_order() {
+        let scope = RunScope::new(test_token());
+        let handle = RunHandle {
+            scope: scope.clone(),
+        };
+        let work = handle
+            .register_host_work("host.promise")
+            .expect("an open run takes host-held work");
+        scope.close();
+        let seen = async {
+            let mut counts = Vec::new();
+            let mut rounds_seen = 0;
+            while rounds_seen < 1 + EXTRA_CANCEL_ROUNDS {
+                rounds_seen = work.stop_round_after(rounds_seen).await;
+                counts.push(rounds_seen);
+            }
+            counts
+        };
+        let (counts, rounds_end) = tokio::join!(seen, scope.end_in_rounds());
+        assert_eq!(counts, [1, 2, 3]);
+        assert_eq!(rounds_end, RoundsEnd::Stuck);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(250), work.stop_round_after(3))
+                .await
+                .is_err(),
+            "no fourth round comes"
+        );
+        work.end();
     }
 
     /// A run with nothing alive closes at the idle close: a later

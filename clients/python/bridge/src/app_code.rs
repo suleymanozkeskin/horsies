@@ -56,6 +56,7 @@ use crate::attempt::{CoreAttempt, StopSlot};
 use crate::durable_context::{CoreDurableContext, CoreStepTx, StepTxMsg};
 use crate::parse_config::{req_bool, req_dict, req_item, req_list, req_str};
 use crate::parse_definitions::req_number;
+use crate::run_tasks::RunTasks;
 use crate::value_codec::PyValueCodec;
 
 /// Whether the core watches the `asyncio` event loop of the host.
@@ -622,15 +623,19 @@ impl AsyncTaskFn for PyAsyncTask {
                 return task_unhandled("Python interpreter shutting down");
             };
             let loop_slot = self.loop_slot.clone();
-            let mut body_fut = Box::pin(run_py_coro_on_loop(&self.loop_slot, move |py| {
-                let py_attempt = Py::new(py, attempt)?;
-                let py_input = PyBytes::new(py, &input);
-                let coroutine = callable.bind(py).call1((py_attempt, py_input))?;
-                match held_run {
-                    Some(task_id) => loop_slot.coroutine_of_run(coroutine, task_id),
-                    None => Ok(coroutine),
-                }
-            }));
+            let mut body_fut = Box::pin(run_py_coro_on_loop_of_run(
+                &self.loop_slot,
+                move |py| {
+                    let py_attempt = Py::new(py, attempt)?;
+                    let py_input = PyBytes::new(py, &input);
+                    let coroutine = callable.bind(py).call1((py_attempt, py_input))?;
+                    match held_run {
+                        Some(task_id) => loop_slot.coroutine_of_run(coroutine, task_id),
+                        None => Ok(coroutine),
+                    }
+                },
+                RunTasks::of_current_run(),
+            ));
             let outcome = match cancel_signal {
                 Some(sig) => {
                     tokio::select! {
@@ -930,11 +935,23 @@ type CoroFactory = Box<dyn for<'py> FnOnce(Python<'py>) -> PyResult<Bound<'py, P
 #[pyclass(module = "horsies._core", name = "_PyCoroDone", frozen)]
 struct PyCoroDone {
     reply: PyReplySlot,
+    /// The left work of the run, when the coroutine is the body of an async
+    /// run: the tasks it left are registered with the core before the
+    /// answer is sent.
+    run_tasks: Option<Arc<RunTasks>>,
 }
 
 #[pymethods]
 impl PyCoroDone {
     fn __call__(&self, py: Python<'_>, task: &Bound<'_, PyAny>) -> PyResult<()> {
+        if let Some(run_tasks) = &self.run_tasks {
+            if let Err(error) = task
+                .call_method0("get_loop")
+                .and_then(|event_loop| run_tasks.adopt_alive(py, &event_loop))
+            {
+                error.write_unraisable(py, Some(task));
+            }
+        }
         let Some(tx) = self
             .reply
             .lock()
@@ -991,6 +1008,7 @@ struct PyCoroStart {
     make_coro: Mutex<Option<CoroFactory>>,
     task_holder: Arc<Mutex<Option<Py<PyAny>>>>,
     reply: PyReplySlot,
+    run_tasks: Option<Arc<RunTasks>>,
 }
 
 #[pymethods]
@@ -1053,6 +1071,12 @@ impl PyCoroStart {
                 return;
             }
         };
+        if let Some(run_tasks) = &self.run_tasks {
+            if let Err(err) = run_tasks.mark_context(py, &fresh_ctx) {
+                finish_coro_err(&self.reply, format_py_err(py, &err));
+                return;
+            }
+        }
         let kwargs = PyDict::new(py);
         if let Err(err) = kwargs.set_item("context", fresh_ctx) {
             finish_coro_err(&self.reply, format_py_err(py, &err));
@@ -1075,6 +1099,7 @@ impl PyCoroStart {
             .unwrap_or_else(PoisonError::into_inner) = Some(task.clone().unbind());
         let done = PyCoroDone {
             reply: Arc::clone(&self.reply),
+            run_tasks: self.run_tasks.clone(),
         };
         if let Err(err) = task.call_method1("add_done_callback", (done,)) {
             finish_coro_err(&self.reply, format_py_err(py, &err));
@@ -1123,6 +1148,21 @@ async fn run_py_coro_on_loop<F>(
 where
     F: for<'py> FnOnce(Python<'py>) -> PyResult<Bound<'py, PyAny>> + Send + 'static,
 {
+    run_py_coro_on_loop_of_run(loop_slot, make_coro, None).await
+}
+
+/// [`run_py_coro_on_loop`] for the body of an async run: with `run_tasks`,
+/// the coroutine runs in a context that carries the run's mark, and the
+/// asyncio tasks that it leaves are registered with the core as left work
+/// when it ends.
+async fn run_py_coro_on_loop_of_run<F>(
+    loop_slot: &EventLoopSlot,
+    make_coro: F,
+    run_tasks: Option<Arc<RunTasks>>,
+) -> Result<Py<PyAny>, String>
+where
+    F: for<'py> FnOnce(Python<'py>) -> PyResult<Bound<'py, PyAny>> + Send + 'static,
+{
     let (tx, rx) = oneshot::channel();
     let reply = Arc::new(Mutex::new(Some(tx)));
     let task_holder = Arc::new(Mutex::new(None));
@@ -1141,6 +1181,7 @@ where
             make_coro: Mutex::new(Some(Box::new(make_coro))),
             task_holder: Arc::clone(&task_holder),
             reply: Arc::clone(&reply),
+            run_tasks,
         };
         ev_loop
             .bind(py)

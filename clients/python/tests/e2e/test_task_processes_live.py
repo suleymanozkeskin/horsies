@@ -154,10 +154,6 @@ async def test_a_graph_runs_a_def_task_then_an_async_task_then_a_def_task_and_co
     assert out == horsies.Completed(15)  # ((5 + 1) * 2) + 3
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason='an async attempt ends only after the asyncio tasks it started ended, and a graph successor starts after that: the run completes at the return of the body, the successor reads the marker as absent, and the left task ends 0.6 s later',
-)
 @pytest.mark.e2e
 @pytest.mark.asyncio
 async def test_a_graph_successor_starts_only_after_the_work_its_upstream_left_has_ended(
@@ -274,10 +270,6 @@ async def test_a_task_may_start_its_own_processes_with_the_spawn_and_forkserver_
     assert out_forkserver == horsies.Completed('forkserver:49')
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason='a send from a fork-pool worker that a task opens raises ForkedAfterCoreStart: it raises RuntimeStartFailed (its text names the pids and says to start with exec)',
-)
 @pytest.mark.e2e
 @pytest.mark.asyncio
 async def test_a_send_from_a_fork_pool_in_a_task_raises_forked_after_core_start_and_names_the_pids(db_url: str) -> None:
