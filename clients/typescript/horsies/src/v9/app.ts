@@ -627,7 +627,7 @@ function bridgeConfigProblems(config: {
     if (entry.relayWake.kind === "POLL") {
       const every = entry.relayWake.every.microseconds;
 
-      if (Number.isInteger(every) && every >= 0 && every < RELAY_POLL_EVERY_MINIMUM_MICROS) {
+      if (Number.isInteger(every) && every < RELAY_POLL_EVERY_MINIMUM_MICROS) {
         found.push({
           severity: "PROBLEM",
           code: "VALUE_OUT_OF_BOUND",
