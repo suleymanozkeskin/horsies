@@ -2344,7 +2344,8 @@ impl Client {
         after: Option<OutputPosition>,
         max_wait: Duration,
     ) -> Result<OutputWaitAnswer, OutputWaitReason> {
-        crate::reads::wait_output(&self.shared, run.id(), run.task_name(), after, max_wait).await
+        crate::reads::wait_output(&self.shared, run.id(), run.task_name_str(), after, max_wait)
+            .await
     }
     /// Reads the state of a run. One failed fact: `Err(reason)`.
     pub async fn state<R: RunRef>(&self, run: &R) -> Result<R::State, ReadReason> {
@@ -2366,7 +2367,7 @@ impl Client {
         &self,
         run: &TaskRunRef<In, T, E>,
     ) -> Result<Vec<AttemptFacts>, ReadReason> {
-        crate::reads::attempts(&self.shared, run.id(), run.task_name()).await
+        crate::reads::attempts(&self.shared, run.id(), run.task_name_str()).await
     }
     pub async fn steps<W: WorkflowRef>(
         &self,
@@ -2485,7 +2486,7 @@ impl Client {
         crate::commands::request_end(
             &self.runner(),
             run.id(),
-            run.workflow_name(),
+            run.workflow_name_str(),
             window,
             reason,
         )
@@ -2501,7 +2502,7 @@ impl Client {
         crate::commands::move_to_version(
             &self.runner(),
             run.id(),
-            run.workflow_name(),
+            run.workflow_name_str(),
             version,
             reason,
         )

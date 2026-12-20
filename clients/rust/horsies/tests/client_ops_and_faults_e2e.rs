@@ -215,7 +215,7 @@ async fn queues_limits_schedules_batches_and_list_runs_work_e2e() {
                     run: horsies::AnyRunRef::Task(run),
                     ..
                 } => {
-                    assert_eq!(run.task_name(), "ops_double");
+                    assert_eq!(run.task_name(), horsies::RefFact::Known("ops_double"));
                     run
                 }
                 other => panic!("expected a fired task run, got {other:?}"),
@@ -364,7 +364,10 @@ async fn a_lost_call_read_back_from_its_text_has_the_definition_of_its_runs() {
             };
             match horsies::parse_lost_call(&lost_send.to_text()).expect("a lost send reads back") {
                 horsies::LostCall::Send(read) => {
-                    assert_eq!(read.run.task_name(), DoubleTask::NAME);
+                    assert_eq!(
+                        read.run.task_name(),
+                        horsies::RefFact::Known(DoubleTask::NAME)
+                    );
                     assert_eq!(read.run.id().to_string(), lost_send.run.id().to_string());
                 }
                 other => panic!("expected a lost send, got {other:?}"),
@@ -388,7 +391,7 @@ async fn a_lost_call_read_back_from_its_text_has_the_definition_of_its_runs() {
                     assert!(
                         read.runs
                             .iter()
-                            .all(|run| run.task_name() == DoubleTask::NAME)
+                            .all(|run| run.task_name() == horsies::RefFact::Known(DoubleTask::NAME))
                     );
                 }
                 other => panic!("expected a lost batch, got {other:?}"),
@@ -402,14 +405,23 @@ async fn a_lost_call_read_back_from_its_text_has_the_definition_of_its_runs() {
             match horsies::parse_lost_call(&lost_start.to_text()).expect("a lost start reads back")
             {
                 horsies::LostCall::StartDurable(read) => {
-                    assert_eq!(read.run.workflow_name(), SimpleWf::NAME);
-                    assert_eq!(read.run.workflow_version(), SimpleWf::VERSION);
+                    assert_eq!(
+                        read.run.workflow_name(),
+                        horsies::RefFact::Known(SimpleWf::NAME)
+                    );
+                    assert_eq!(
+                        read.run.workflow_version(),
+                        horsies::RefFact::Known(SimpleWf::VERSION)
+                    );
                 }
                 other => panic!("expected a lost durable start, got {other:?}"),
             }
             let typed = SimpleWf::parse_lost_start(&lost_start.to_text())
                 .expect("the typed parse reads the start");
-            assert_eq!(typed.run.workflow_name(), SimpleWf::NAME);
+            assert_eq!(
+                typed.run.workflow_name(),
+                horsies::RefFact::Known(SimpleWf::NAME)
+            );
             let refused =
                 DoubleTask::parse_lost_send(&lost_start.to_text()).expect_err("a start is no send");
             assert_eq!(refused.code, horsies::ParseLostInvalid::TextOfAnotherKind);

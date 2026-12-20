@@ -177,6 +177,21 @@ def encode_ctx_retention[D, F](ret: Retention | None, days_cls: Callable[..., D]
     return days_cls(days=ret._days)
 
 
+def encode_ctx_location_retention[D, F, N](
+    ret: Retention | None,
+    days_cls: Callable[..., D],
+    forever_cls: type[F],
+    not_known_cls: type[N],
+) -> D | F | N:
+    """Encode a run-location `Retention` into a generated context-wire location retention union.
+    An id-only ref carries `None` and is sent as `not_known` so the core locates its class."""
+    if ret is None:
+        return not_known_cls()
+    if ret._days is None:
+        return forever_cls()
+    return days_cls(days=ret._days)
+
+
 # SAFETY: `wire` is one of the generated retention classes of a context answer (`Days` with a `days` field, or `Forever` with none); the function reads only `days`, and `int()` refuses a value that is no number.
 def decode_ctx_retention(wire: object) -> Retention:
     """Decode a generated context-wire retention union into `Retention`."""
@@ -903,10 +918,11 @@ def _encode_change_member_first(cm: _ChangeMember[Any]) -> wc.CtxWaitFirstReqMem
             sent=wc.CtxWaitFirstReqMembersItemChangeMemberReplySent(
                 receiver=wc.CtxWaitFirstReqMembersItemChangeMemberReplySentReceiver(
                     workflow_run_id=sent.run._uuid,
-                    retention=encode_ctx_retention(
+                    retention=encode_ctx_location_retention(
                         sent._retention,
                         wc.CtxWaitFirstReqMembersItemChangeMemberReplySentReceiverRetentionDays,
                         wc.CtxWaitFirstReqMembersItemChangeMemberReplySentReceiverRetentionForever,
+                        wc.CtxWaitFirstReqMembersItemChangeMemberReplySentReceiverRetentionNotKnown,
                     ),
                 ),
                 dedup_digest=required_dedup_digest(sent, 'ctx.wait'),
@@ -936,10 +952,11 @@ def _encode_change_member_first(cm: _ChangeMember[Any]) -> wc.CtxWaitFirstReqMem
             wc.CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRun(
                 run=wc.CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRun(
                     workflow_run_id=cm._run_uuid,
-                    retention=encode_ctx_retention(
+                    retention=encode_ctx_location_retention(
                         cm._retention,
                         wc.CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionDays,
                         wc.CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionForever,
+                        wc.CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionNotKnown,
                     ),
                 ),
                 fact=fact,
@@ -957,10 +974,11 @@ def _encode_change_member_first(cm: _ChangeMember[Any]) -> wc.CtxWaitFirstReqMem
         watched = wc.CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRun(
             run=wc.CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRun(
                 task_run_id=cm._run_uuid,
-                retention=encode_ctx_retention(
+                retention=encode_ctx_location_retention(
                     cm._retention,
                     wc.CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionDays,
                     wc.CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionForever,
+                    wc.CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionNotKnown,
                 ),
             ),
             fact=tfact,
@@ -992,10 +1010,11 @@ def _encode_change_member_all(cm: _ChangeMember[Any]) -> wc.CtxWaitAllReqMembers
             sent=wc.CtxWaitAllReqMembersItemChangeMemberReplySent(
                 receiver=wc.CtxWaitAllReqMembersItemChangeMemberReplySentReceiver(
                     workflow_run_id=sent.run._uuid,
-                    retention=encode_ctx_retention(
+                    retention=encode_ctx_location_retention(
                         sent._retention,
                         wc.CtxWaitAllReqMembersItemChangeMemberReplySentReceiverRetentionDays,
                         wc.CtxWaitAllReqMembersItemChangeMemberReplySentReceiverRetentionForever,
+                        wc.CtxWaitAllReqMembersItemChangeMemberReplySentReceiverRetentionNotKnown,
                     ),
                 ),
                 dedup_digest=required_dedup_digest(sent, 'ctx.wait'),
@@ -1025,10 +1044,11 @@ def _encode_change_member_all(cm: _ChangeMember[Any]) -> wc.CtxWaitAllReqMembers
             wc.CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRun(
                 run=wc.CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRun(
                     workflow_run_id=cm._run_uuid,
-                    retention=encode_ctx_retention(
+                    retention=encode_ctx_location_retention(
                         cm._retention,
                         wc.CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionDays,
                         wc.CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionForever,
+                        wc.CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionNotKnown,
                     ),
                 ),
                 fact=fact,
@@ -1046,10 +1066,11 @@ def _encode_change_member_all(cm: _ChangeMember[Any]) -> wc.CtxWaitAllReqMembers
         watched = wc.CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRun(
             run=wc.CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunRun(
                 task_run_id=cm._run_uuid,
-                retention=encode_ctx_retention(
+                retention=encode_ctx_location_retention(
                     cm._retention,
                     wc.CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionDays,
                     wc.CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionForever,
+                    wc.CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionNotKnown,
                 ),
             ),
             fact=tfact,
@@ -1578,13 +1599,14 @@ class DurableContextEngine:
         return _SignalRequestParts(
             target=wc.CtxSignalReqTarget(
                 workflow_run_id=run.id._uuid,
-                retention=encode_ctx_retention(
+                retention=encode_ctx_location_retention(
                     retention_of_ref(run),
                     wc.CtxSignalReqTargetRetentionDays,
                     wc.CtxSignalReqTargetRetentionForever,
+                    wc.CtxSignalReqTargetRetentionNotKnown,
                 ),
             ),
-            expected_workflow_name=run.workflow_name or None,
+            expected_workflow_name=run._workflow_name or None,
             signal_name=str(sig_name),
             payload=raw_payload,
             match_key=mk,

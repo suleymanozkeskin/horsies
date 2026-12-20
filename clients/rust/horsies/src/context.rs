@@ -271,8 +271,14 @@ impl NoWaitApp {
         window: Duration,
         reason: &str,
     ) -> EndRequestOutcome<NoWaitRequestEndReason> {
-        crate::commands::request_end(&self.runner, run.id(), run.workflow_name(), window, reason)
-            .await
+        crate::commands::request_end(
+            &self.runner,
+            run.id(),
+            run.workflow_name_str(),
+            window,
+            reason,
+        )
+        .await
     }
     pub async fn move_to_version<In, T, E>(
         &self,
@@ -283,7 +289,7 @@ impl NoWaitApp {
         crate::commands::move_to_version(
             &self.runner,
             run.id(),
-            run.workflow_name(),
+            run.workflow_name_str(),
             version,
             reason,
         )
@@ -2466,8 +2472,14 @@ impl<In: serde::Serialize, T: serde::Serialize, E: Send + Sync + 'static> serde:
         crate::error_codec::serialize_run_end_hook(
             (
                 self.run.id(),
-                self.run.workflow_name(),
-                self.run.workflow_version(),
+                self.run.workflow_name_str(),
+                self.run.workflow_version_opt().unwrap_or_else(|| {
+                    crate::link::defect(
+                        "run end hook input".to_owned(),
+                        "cannot serialize a run end hook whose ref carries no workflow version"
+                            .to_owned(),
+                    )
+                }),
             ),
             &self.input,
             &self.end,
@@ -2494,8 +2506,14 @@ impl<In: serde::Serialize, T: serde::Serialize> serde::Serialize for GraphRunEnd
         crate::error_codec::serialize_run_end_hook(
             (
                 self.run.id(),
-                self.run.workflow_name(),
-                self.run.workflow_version(),
+                self.run.workflow_name_str(),
+                self.run.workflow_version_opt().unwrap_or_else(|| {
+                    crate::link::defect(
+                        "run end hook input".to_owned(),
+                        "cannot serialize a run end hook whose ref carries no workflow version"
+                            .to_owned(),
+                    )
+                }),
             ),
             &self.input,
             &self.end,

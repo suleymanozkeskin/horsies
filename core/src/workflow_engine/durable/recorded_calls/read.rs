@@ -21,7 +21,9 @@ use uuid::Uuid;
 
 use super::send_start::NewRecordedStep;
 use super::{
-    encode_record, RecordedOutcome, RecordedRefusalCode, RecordedStepWrite, RECORDED_CALL_CHECKOUT,
+    encode_record, locate_task_target_in, locate_workflow_target_in, LocatedTaskTarget,
+    LocatedWorkflowTarget, RecordedOutcome, RecordedRefusalCode, RecordedStepWrite, TaskRunTarget,
+    WorkflowRunTarget, RECORDED_CALL_CHECKOUT,
 };
 use crate::broker::claims::{load_retention_classes_in, retention_leaf_name, RetentionClassMeta};
 use crate::broker::core_rows::{
@@ -76,21 +78,55 @@ pub enum RecordedReadTarget {
     },
 }
 
-impl RecordedReadTarget {
+/// A recorded read target whose retention class may be `not_known`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RecordedReadTargetRequest {
+    WorkflowRun {
+        run: WorkflowRunTarget,
+        workflow_name: String,
+    },
+    TaskRun {
+        run: TaskRunTarget,
+        task_name: String,
+    },
+}
+
+impl From<RecordedReadTarget> for RecordedReadTargetRequest {
+    fn from(target: RecordedReadTarget) -> Self {
+        match target {
+            RecordedReadTarget::WorkflowRun { run, workflow_name } => Self::WorkflowRun {
+                run: WorkflowRunTarget::Known(run),
+                workflow_name,
+            },
+            RecordedReadTarget::TaskRun { run, task_name } => Self::TaskRun {
+                run: TaskRunTarget::Known(run),
+                task_name,
+            },
+        }
+    }
+}
+
+impl RecordedReadTargetRequest {
     fn id(&self) -> Uuid {
         match self {
-            Self::WorkflowRun { run, .. } => run.workflow_run_id,
-            Self::TaskRun { run, .. } => run.task_run_id,
+            Self::WorkflowRun { run, .. } => run.workflow_run_id(),
+            Self::TaskRun { run, .. } => run.task_run_id(),
         }
     }
 
-    /// The definition that the caller's ref names.
     fn observed_definition(&self) -> ObservedDefinition<'_> {
         match self {
             Self::WorkflowRun { workflow_name, .. } => ObservedDefinition::Workflow {
                 name: workflow_name,
             },
             Self::TaskRun { task_name, .. } => ObservedDefinition::Task { name: task_name },
+        }
+    }
+
+    fn definition_name(&self) -> &str {
+        match self {
+            Self::WorkflowRun { workflow_name, .. } => workflow_name.as_str(),
+            Self::TaskRun { task_name, .. } => task_name.as_str(),
         }
     }
 }
@@ -205,26 +241,6 @@ struct ReadDigestForm<'a> {
     what: RecordedReadWhat,
 }
 
-fn read_digest(
-    target: &RecordedReadTarget,
-    what: RecordedReadWhat,
-) -> Result<Uuid, DurableBodyError> {
-    let definition = match target {
-        RecordedReadTarget::WorkflowRun { workflow_name, .. } => workflow_name.as_str(),
-        RecordedReadTarget::TaskRun { task_name, .. } => task_name.as_str(),
-    };
-    let form = ReadDigestForm {
-        target: target.id(),
-        definition,
-        what,
-    };
-    Ok(compute_durable_input_digest(
-        DurableStepKind::RecordedRead,
-        "read",
-        &encode_record(&form)?,
-    ))
-}
-
 impl DurableContext {
     fn decode_recorded_read_step(
         &self,
@@ -243,8 +259,18 @@ impl DurableContext {
         target: RecordedReadTarget,
         what: RecordedReadWhat,
     ) -> Result<RecordedRead, DurableBodyError> {
+        self.read_other_run_at_target(target.into(), what).await
+    }
+
+    /// Reads another run whose retention class may be `not_known`.
+    /// Checks replay before locating the target; an absent target is a recorded answer.
+    pub async fn read_other_run_at_target(
+        &mut self,
+        target: RecordedReadTargetRequest,
+        what: RecordedReadWhat,
+    ) -> Result<RecordedRead, DurableBodyError> {
         let target_text = target.id().to_string();
-        let digest = read_digest(&target, what)?;
+        let digest = read_request_digest(&target, what)?;
         let step_seq = match self
             .recorded_call(DurableStepKind::RecordedRead, &target_text, digest)
             .await?
@@ -270,10 +296,10 @@ impl DurableContext {
             .await
             .map_err(BrokerError::from)?;
         let shared: Vec<(Uuid, RunLockMode)> = match &target {
-            RecordedReadTarget::WorkflowRun { run, .. } => {
-                vec![(run.workflow_run_id, RunLockMode::Shared)]
+            RecordedReadTargetRequest::WorkflowRun { run, .. } => {
+                vec![(run.workflow_run_id(), RunLockMode::Shared)]
             }
-            RecordedReadTarget::TaskRun { .. } => Vec::new(),
+            RecordedReadTargetRequest::TaskRun { .. } => Vec::new(),
         };
         let _run = self
             .fence_resolving_with_run_locks(&mut tx, &shared, deadline)
@@ -288,14 +314,7 @@ impl DurableContext {
             deadline,
         )
         .await?;
-        let stored = match &target {
-            RecordedReadTarget::WorkflowRun { run, workflow_name } => {
-                read_workflow_run(&mut tx, self.log, *run, workflow_name, what, deadline).await?
-            }
-            RecordedReadTarget::TaskRun { run, task_name } => {
-                read_task_run(&mut tx, self.log, *run, task_name, what, deadline).await?
-            }
-        };
+        let stored = locate_and_read_target(&mut tx, self.log, &target, what, deadline).await?;
         let write = RecordedStepWrite {
             step_seq: step.step_seq,
             kind: step.kind,
@@ -309,6 +328,76 @@ impl DurableContext {
         self.finish_recorded_call(tx, write, deadline).await?;
         self.decode_recorded_read_step(step.step_seq, &stored)
     }
+}
+
+async fn locate_and_read_target(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    target: &RecordedReadTargetRequest,
+    what: RecordedReadWhat,
+    deadline: WorkDeadline,
+) -> Result<StoredRecordedRead, DurableBodyError> {
+    match target {
+        RecordedReadTargetRequest::WorkflowRun { run, workflow_name } => {
+            match locate_workflow_target_in(tx, log, *run, deadline).await? {
+                LocatedWorkflowTarget::NotFoundAnywhere(reason) => Ok(StoredRecordedRead::Refused(
+                    read_refusal_of_workflow_absence(reason),
+                )),
+                LocatedWorkflowTarget::Located(loc) => {
+                    read_workflow_run(tx, log, loc, workflow_name, what, deadline).await
+                }
+            }
+        }
+        RecordedReadTargetRequest::TaskRun { run, task_name } => {
+            match locate_task_target_in(tx, log, *run, deadline).await? {
+                LocatedTaskTarget::NotFoundAnywhere(reason) => Ok(StoredRecordedRead::Refused(
+                    read_refusal_of_task_absence(reason),
+                )),
+                LocatedTaskTarget::Located(loc) => {
+                    read_task_run(tx, log, loc, task_name, what, deadline).await
+                }
+            }
+        }
+    }
+}
+
+fn read_refusal_of_workflow_absence(reason: WorkflowAbsenceReason) -> RecordedReadRefusal {
+    match reason {
+        WorkflowAbsenceReason::RunNotFound => RecordedReadRefusal::RunNotFound,
+        WorkflowAbsenceReason::RunNotFoundMayStillCommit => {
+            RecordedReadRefusal::RunNotFoundMayStillCommit
+        }
+        WorkflowAbsenceReason::RunDroppedByRetention => RecordedReadRefusal::RunDroppedByRetention,
+    }
+}
+
+fn read_refusal_of_task_absence(
+    reason: crate::core::history::reads::TaskAbsenceReason,
+) -> RecordedReadRefusal {
+    use crate::core::history::reads::TaskAbsenceReason;
+    match reason {
+        TaskAbsenceReason::RunNotFound => RecordedReadRefusal::RunNotFound,
+        TaskAbsenceReason::RunNotFoundMayStillCommit => {
+            RecordedReadRefusal::RunNotFoundMayStillCommit
+        }
+        TaskAbsenceReason::RunDroppedByRetention => RecordedReadRefusal::RunDroppedByRetention,
+    }
+}
+
+fn read_request_digest(
+    target: &RecordedReadTargetRequest,
+    what: RecordedReadWhat,
+) -> Result<Uuid, DurableBodyError> {
+    let form = ReadDigestForm {
+        target: target.id(),
+        definition: target.definition_name(),
+        what,
+    };
+    Ok(compute_durable_input_digest(
+        DurableStepKind::RecordedRead,
+        "read",
+        &encode_record(&form)?,
+    ))
 }
 
 /// The recorded refusal of a target that has no row: the state of the id

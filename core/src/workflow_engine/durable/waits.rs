@@ -42,6 +42,7 @@ use crate::refusal::{ContractDefect, CoreComponent, DefectCause, DefectSubject, 
 use crate::workflow_engine::change_waiters::{
     ChangeMemberRefusal, ObservedFact, SeenToken, WatchedFact,
 };
+use crate::workflow_engine::durable::recorded_calls::{TaskRunTarget, WorkflowRunTarget};
 use crate::workflow_engine::durable::replay::compute_durable_input_digest;
 use crate::workflow_engine::durable::{
     DurableBodyError, DurableHandle, DurableStepKind, DurableStepOutcome,
@@ -96,6 +97,128 @@ pub enum ChangeOfMember {
     },
     /// The reply to a signal that this run sent with a reply type.
     Reply(SentSignalRef),
+}
+
+/// An other-run member whose retention class may be `not_known`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WatchedFactRequest {
+    WorkflowRun {
+        run: WorkflowRunTarget,
+        fact: crate::workflow_engine::change_waiters::WorkflowRunFact,
+    },
+    TaskRun {
+        run: TaskRunTarget,
+        fact: crate::workflow_engine::change_waiters::TaskRunFact,
+    },
+}
+
+impl WatchedFactRequest {
+    pub fn target_id(self) -> Uuid {
+        match self {
+            Self::WorkflowRun { run, .. } => run.workflow_run_id(),
+            Self::TaskRun { run, .. } => run.task_run_id(),
+        }
+    }
+
+    pub fn fact_code(self) -> i16 {
+        use crate::workflow_engine::change_waiters::{TaskRunFact, WorkflowRunFact};
+        match self {
+            Self::WorkflowRun {
+                fact: WorkflowRunFact::End,
+                ..
+            } => 1,
+            Self::WorkflowRun {
+                fact: WorkflowRunFact::State,
+                ..
+            } => 2,
+            Self::WorkflowRun {
+                fact: WorkflowRunFact::PublishedValue { .. },
+                ..
+            } => 3,
+            Self::TaskRun {
+                fact: TaskRunFact::End,
+                ..
+            } => 4,
+            Self::TaskRun {
+                fact: TaskRunFact::PublishedValue { .. },
+                ..
+            } => 5,
+        }
+    }
+
+    pub fn value_name_id(self) -> i32 {
+        use crate::workflow_engine::change_waiters::{TaskRunFact, WorkflowRunFact};
+        match self {
+            Self::WorkflowRun {
+                fact: WorkflowRunFact::PublishedValue { value_name_id },
+                ..
+            }
+            | Self::TaskRun {
+                fact: TaskRunFact::PublishedValue { value_name_id },
+                ..
+            } => value_name_id,
+            Self::WorkflowRun {
+                fact: WorkflowRunFact::End | WorkflowRunFact::State,
+                ..
+            }
+            | Self::TaskRun {
+                fact: TaskRunFact::End,
+                ..
+            } => 0,
+        }
+    }
+}
+
+/// An other-run wait member whose retention class may be `not_known`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChangeOfMemberRequest {
+    Observe {
+        watched: WatchedFactRequest,
+        after: SeenToken,
+    },
+    Reply {
+        receiver: WorkflowRunTarget,
+        dedup_digest: Uuid,
+    },
+}
+
+/// One member of a durable wait whose retention class may be `not_known`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WaitMemberRequest {
+    Step(DurableHandle),
+    Signal(SignalArrival),
+    Change(ChangeOfMemberRequest),
+}
+
+impl From<WaitMember> for WaitMemberRequest {
+    fn from(member: WaitMember) -> Self {
+        match member {
+            WaitMember::Step(handle) => Self::Step(handle),
+            WaitMember::Signal(arrival) => Self::Signal(arrival),
+            WaitMember::Change(ChangeOfMember::Observe { watched, after }) => {
+                let req = match watched {
+                    WatchedFact::WorkflowRun { run, fact } => WatchedFactRequest::WorkflowRun {
+                        run: WorkflowRunTarget::Known(run),
+                        fact,
+                    },
+                    WatchedFact::TaskRun { run, fact } => WatchedFactRequest::TaskRun {
+                        run: TaskRunTarget::Known(run),
+                        fact,
+                    },
+                };
+                Self::Change(ChangeOfMemberRequest::Observe {
+                    watched: req,
+                    after,
+                })
+            }
+            WaitMember::Change(ChangeOfMember::Reply(sent)) => {
+                Self::Change(ChangeOfMemberRequest::Reply {
+                    receiver: WorkflowRunTarget::Known(sent.receiver),
+                    dedup_digest: sent.dedup_digest,
+                })
+            }
+        }
+    }
 }
 
 /// The time bound of a wait.
@@ -224,6 +347,13 @@ pub(super) enum StoredMember {
         after: SeenToken,
     },
     Reply(SentSignalRef),
+    /// An other-run member whose target was not found in any retention class at call time.
+    AbsentChange {
+        target_id: Uuid,
+        fact_code: i16,
+        value_name_id: i32,
+        reason: ChangeMemberRefusal,
+    },
 }
 
 /// The members of one wait step, in input order (a wait for all lists its early
@@ -264,7 +394,8 @@ impl StoredMembers {
                 StoredMember::Step { step_seq } => Some(*step_seq),
                 StoredMember::Signal { .. }
                 | StoredMember::Observe { .. }
-                | StoredMember::Reply(_) => None,
+                | StoredMember::Reply(_)
+                | StoredMember::AbsentChange { .. } => None,
             })
             .collect()
     }
@@ -290,7 +421,7 @@ pub(super) enum WaitAnswerDraft {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct WaitPlan {
     pub kind: StoredWaitKind,
-    pub members: Vec<WaitMember>,
+    pub members: Vec<WaitMemberRequest>,
     pub main_members: usize,
     pub until: WaitUntil,
     pub input_digest: Uuid,
@@ -319,12 +450,12 @@ struct DigestForm<'a> {
 impl WaitPlan {
     pub(super) fn new(
         kind: StoredWaitKind,
-        main: &[WaitMember],
+        main: &[WaitMemberRequest],
         early: &[SignalArrival],
         until: WaitUntil,
     ) -> Result<Self, DurableBodyError> {
         let mut members = main.to_vec();
-        members.extend(early.iter().cloned().map(WaitMember::Signal));
+        members.extend(early.iter().cloned().map(WaitMemberRequest::Signal));
         validate_members(kind, &members, main.len(), until)?;
         let input_digest = digest_of(kind, &members, main.len(), until);
         Ok(Self {
@@ -342,13 +473,19 @@ impl WaitPlan {
             .members
             .iter()
             .filter_map(|member| match member {
-                WaitMember::Change(ChangeOfMember::Observe { watched, .. }) => watched
-                    .workflow_run()
-                    .map(|location| location.workflow_run_id),
-                WaitMember::Change(ChangeOfMember::Reply(sent)) => {
-                    Some(sent.receiver.workflow_run_id)
+                WaitMemberRequest::Change(ChangeOfMemberRequest::Observe {
+                    watched: WatchedFactRequest::WorkflowRun { run, .. },
+                    ..
+                }) => Some(run.workflow_run_id()),
+                WaitMemberRequest::Change(ChangeOfMemberRequest::Reply { receiver, .. }) => {
+                    Some(receiver.workflow_run_id())
                 }
-                WaitMember::Step(_) | WaitMember::Signal(_) => None,
+                WaitMemberRequest::Change(ChangeOfMemberRequest::Observe {
+                    watched: WatchedFactRequest::TaskRun { .. },
+                    ..
+                })
+                | WaitMemberRequest::Step(_)
+                | WaitMemberRequest::Signal(_) => None,
             })
             .collect();
         ids.sort_unstable();
@@ -359,7 +496,7 @@ impl WaitPlan {
 
 fn validate_members(
     kind: StoredWaitKind,
-    members: &[WaitMember],
+    members: &[WaitMemberRequest],
     main_members: usize,
     until: WaitUntil,
 ) -> Result<(), DurableBodyError> {
@@ -376,8 +513,8 @@ fn validate_members(
         ));
     }
     let outside = members.iter().any(|member| match member {
-        WaitMember::Signal(_) | WaitMember::Change(_) => true,
-        WaitMember::Step(_) => false,
+        WaitMemberRequest::Signal(_) | WaitMemberRequest::Change(_) => true,
+        WaitMemberRequest::Step(_) => false,
     });
     match until {
         WaitUntil::NoTimeBound if outside => Err(DurableBodyError::InvalidCall(
@@ -394,7 +531,7 @@ fn validate_members(
     }?;
     let main_signal = members[..main_members]
         .iter()
-        .any(|member| matches!(member, WaitMember::Signal(_)));
+        .any(|member| matches!(member, WaitMemberRequest::Signal(_)));
     if kind == StoredWaitKind::All && main_signal {
         return Err(DurableBodyError::InvalidCall(
             InvalidDurableCall::WaitAllSignalNotEarly,
@@ -402,7 +539,7 @@ fn validate_members(
     }
     let targets = members
         .iter()
-        .filter(|member| matches!(member, WaitMember::Change(_)))
+        .filter(|member| matches!(member, WaitMemberRequest::Change(_)))
         .count();
     if targets > FRONTIER_TARGETS_MAXIMUM {
         return Err(DurableBodyError::InvalidCall(
@@ -414,7 +551,7 @@ fn validate_members(
 
 fn digest_of(
     kind: StoredWaitKind,
-    members: &[WaitMember],
+    members: &[WaitMemberRequest],
     main_members: usize,
     until: WaitUntil,
 ) -> Uuid {
@@ -441,26 +578,29 @@ fn digest_of(
     compute_durable_input_digest(step_kind, "wait", &canonical)
 }
 
-fn digest_member(member: &WaitMember) -> DigestMember<'_> {
+fn digest_member(member: &WaitMemberRequest) -> DigestMember<'_> {
     match member {
-        WaitMember::Step(handle) => DigestMember::Step(handle.step_seq),
-        WaitMember::Signal(SignalArrival::Declared { name, match_key }) => {
+        WaitMemberRequest::Step(handle) => DigestMember::Step(handle.step_seq),
+        WaitMemberRequest::Signal(SignalArrival::Declared { name, match_key }) => {
             let key = match match_key {
                 SignalMatchKey::NoKey => None,
                 SignalMatchKey::Key(text) => Some(text.as_str()),
             };
             DigestMember::Signal(name, key)
         }
-        WaitMember::Signal(SignalArrival::EndRequest) => DigestMember::EndRequest,
-        WaitMember::Change(ChangeOfMember::Observe { watched, after }) => DigestMember::Observe(
-            watched.target_id(),
-            watched.fact_code(),
-            watched.value_name_id(),
-            *after,
-        ),
-        WaitMember::Change(ChangeOfMember::Reply(sent)) => {
-            DigestMember::Reply(sent.receiver.workflow_run_id, sent.dedup_digest)
+        WaitMemberRequest::Signal(SignalArrival::EndRequest) => DigestMember::EndRequest,
+        WaitMemberRequest::Change(ChangeOfMemberRequest::Observe { watched, after }) => {
+            DigestMember::Observe(
+                watched.target_id(),
+                watched.fact_code(),
+                watched.value_name_id(),
+                *after,
+            )
         }
+        WaitMemberRequest::Change(ChangeOfMemberRequest::Reply {
+            receiver,
+            dedup_digest,
+        }) => DigestMember::Reply(receiver.workflow_run_id(), *dedup_digest),
     }
 }
 
@@ -497,14 +637,14 @@ mod pure_tests {
         let signal = WaitMember::Signal(SignalArrival::EndRequest);
         let refused = WaitPlan::new(
             StoredWaitKind::First,
-            &[signal],
+            &[signal.into()],
             &[],
             WaitUntil::NoTimeBound,
         );
         assert!(matches!(refused, Err(DurableBodyError::InvalidCall(_))));
         let work = WaitPlan::new(
             StoredWaitKind::First,
-            &[handle(1)],
+            &[handle(1).into()],
             &[],
             WaitUntil::NoTimeBound,
         );
@@ -514,11 +654,14 @@ mod pure_tests {
     #[test]
     fn the_input_digest_covers_the_until_form_and_not_the_wall_clock() {
         let until = WaitUntil::Bound(GraphTimerTarget::after_duration(Duration::from_secs(60)));
-        let a = WaitPlan::new(StoredWaitKind::First, &[handle(1)], &[], until).expect("plan");
-        let b = WaitPlan::new(StoredWaitKind::First, &[handle(1)], &[], until).expect("plan");
+        let a =
+            WaitPlan::new(StoredWaitKind::First, &[handle(1).into()], &[], until).expect("plan");
+        let b =
+            WaitPlan::new(StoredWaitKind::First, &[handle(1).into()], &[], until).expect("plan");
         assert_eq!(a.input_digest, b.input_digest);
         let other = WaitUntil::Bound(GraphTimerTarget::after_duration(Duration::from_secs(61)));
-        let c = WaitPlan::new(StoredWaitKind::First, &[handle(1)], &[], other).expect("plan");
+        let c =
+            WaitPlan::new(StoredWaitKind::First, &[handle(1).into()], &[], other).expect("plan");
         assert_ne!(a.input_digest, c.input_digest);
     }
 
@@ -530,7 +673,7 @@ mod pure_tests {
         let until = WaitUntil::Bound(GraphTimerTarget::after_duration(Duration::from_secs(5)));
         let early = WaitPlan::new(
             StoredWaitKind::All,
-            &[handle(1)],
+            &[handle(1).into()],
             &[SignalArrival::EndRequest],
             until,
         )
@@ -539,7 +682,7 @@ mod pure_tests {
         assert_eq!(early.members.len(), 2);
         let signal_main = WaitPlan::new(
             StoredWaitKind::All,
-            &[WaitMember::Signal(SignalArrival::EndRequest)],
+            &[WaitMember::Signal(SignalArrival::EndRequest).into()],
             &[],
             until,
         );

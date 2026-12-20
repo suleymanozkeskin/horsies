@@ -151,7 +151,8 @@ pub enum WaitMemberKind {
     /// The reply to a signal that this run sent (`ChangeOf::reply`).
     ChangeReply {
         receiver: OtherRun,
-        receiver_retention: horsies_core::operations::wire::families::sends::values::RetentionWire,
+        receiver_retention:
+            horsies_core::operations::wire::families::sends::values::LocationRetentionWire,
         dedup_digest: uuid::Uuid,
     },
 }
@@ -882,7 +883,7 @@ mod tests {
         let kind = WaitMemberKind::ChangeReply {
             receiver: workflow(4),
             receiver_retention:
-                horsies_core::operations::wire::families::sends::values::RetentionWire::Forever,
+                horsies_core::operations::wire::families::sends::values::LocationRetentionWire::Forever,
             dedup_digest: Uuid::nil(),
         };
         let answer = ChangeAnswer::ReplyNotComing {
@@ -909,7 +910,7 @@ mod tests {
         let kind = WaitMemberKind::ChangeReply {
             receiver: workflow(5),
             receiver_retention:
-                horsies_core::operations::wire::families::sends::values::RetentionWire::Forever,
+                horsies_core::operations::wire::families::sends::values::LocationRetentionWire::Forever,
             dedup_digest: Uuid::nil(),
         };
         let root = Uuid::from_u128(5);

@@ -792,7 +792,7 @@ def _rerun_task_ref_maker(source: TaskRunRef[Any, Any, Any], facts: HeldCallFact
     """The refs of the runs of a task rerun: of the task that the core recorded. A source made from an id has no name,
     so it takes the recorded one; a source with a name must be a run of the recorded task."""
     match facts.runs_of:
-        case TaskRunsOf(task_name=name) if source.task_name in ('', name):
+        case TaskRunsOf(task_name=name) if source._task_name in (None, '', name):
             definition = source._definition
             return lambda made: _task_ref_made(made, name, definition)
         case _:
@@ -808,8 +808,8 @@ def _rerun_workflow_ref_maker(source: AnyWorkflowRunRef, facts: HeldCallFacts) -
     source_form = 'GRAPH' if isinstance(source, GraphRunRef) else 'DURABLE_FUNCTION'
     match facts.runs_of:
         case WorkflowRunsOf(workflow_name=name, version=version, form=form) if (
-            source.workflow_name == ''
-            or (source.workflow_name, source.workflow_version, source_form) == (name, version, form)
+            source._workflow_name in (None, '')
+            or (source._workflow_name, source._workflow_version, source_form) == (name, version, form)
         ):
             definition = source._definition
             return lambda made: _workflow_ref_made(made, name, version, form, definition)

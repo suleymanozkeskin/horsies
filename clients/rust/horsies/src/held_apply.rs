@@ -579,7 +579,7 @@ impl<R: HeldRun> Decode<'_, R> {
                         sent,
                         delivery,
                         buffered,
-                        horsies_core::operations::wire::families::sends::values::RetentionWire::Forever,
+                        horsies_core::operations::wire::families::sends::values::LocationRetentionWire::Forever,
                     ),
                 })
             }
@@ -819,7 +819,10 @@ mod tests {
             SendOutcome::Sent(sent) => {
                 assert!(!sent.already_sent);
                 assert_eq!(sent.run.id().to_string(), run_id(5).to_string());
-                assert_eq!(sent.run.task_name(), "billing.charge");
+                assert_eq!(
+                    sent.run.task_name(),
+                    crate::RefFact::Known("billing.charge")
+                );
             }
             other => panic!("expected Sent, got {other:?}"),
         }
@@ -911,7 +914,7 @@ mod tests {
     async fn a_task_run_read_back_with_no_template_has_the_recorded_task_name() {
         let made =
             <TaskRunRef<(), (), ()> as HeldRun>::made(None, &a_definition(), run_id(5)).await;
-        assert_eq!(made.task_name(), "billing.charge");
+        assert_eq!(made.task_name(), crate::RefFact::Known("billing.charge"));
         assert_eq!(made.id().to_string(), run_id(5).to_string());
     }
 
@@ -921,8 +924,11 @@ mod tests {
         let made =
             <DurableRunRef<(), (), ()> as HeldRun>::made(None, &definition, workflow_run_id(6))
                 .await;
-        assert_eq!(made.workflow_name(), "billing.invoice");
-        assert_eq!(made.workflow_version(), 3);
+        assert_eq!(
+            made.workflow_name(),
+            crate::RefFact::Known("billing.invoice")
+        );
+        assert_eq!(made.workflow_version(), crate::RefFact::Known(3));
     }
 
     #[tokio::test]
@@ -930,8 +936,11 @@ mod tests {
         let definition = a_workflow_definition(WorkflowForm::Graph);
         let made =
             <GraphRunRef<(), ()> as HeldRun>::made(None, &definition, workflow_run_id(7)).await;
-        assert_eq!(made.workflow_name(), "billing.invoice");
-        assert_eq!(made.workflow_version(), 3);
+        assert_eq!(
+            made.workflow_name(),
+            crate::RefFact::Known("billing.invoice")
+        );
+        assert_eq!(made.workflow_version(), crate::RefFact::Known(3));
     }
 
     #[tokio::test]
@@ -947,13 +956,19 @@ mod tests {
             match made {
                 EncodedWorkflowRunRef::Graph(graph) => {
                     assert!(is_graph);
-                    assert_eq!(graph.workflow_name(), "billing.invoice");
-                    assert_eq!(graph.workflow_version(), 3);
+                    assert_eq!(
+                        graph.workflow_name(),
+                        crate::RefFact::Known("billing.invoice")
+                    );
+                    assert_eq!(graph.workflow_version(), crate::RefFact::Known(3));
                 }
                 EncodedWorkflowRunRef::DurableFunction(durable) => {
                     assert!(!is_graph);
-                    assert_eq!(durable.workflow_name(), "billing.invoice");
-                    assert_eq!(durable.workflow_version(), 3);
+                    assert_eq!(
+                        durable.workflow_name(),
+                        crate::RefFact::Known("billing.invoice")
+                    );
+                    assert_eq!(durable.workflow_version(), crate::RefFact::Known(3));
                 }
             }
         }

@@ -379,6 +379,10 @@ export type CtxRetentionWire =
   | { readonly kind: "days"; readonly days: number }
   | { readonly kind: "forever" };
 
+export type CtxLocationRetentionWire =
+  | CtxRetentionWire
+  | { readonly kind: "not_known" };
+
 type CtxEndHookWire =
   | {
       readonly kind: "task";
@@ -481,10 +485,21 @@ export function getTaskRefName(run: TaskRunRef<unknown, unknown, unknown>): stri
   return requiredRefFact(def?.name, "a task run reference", "task name");
 }
 
-/** The retention of a run on the wire. A ref that names none (a run known by its id only) is sent with the default retention of `Definitions`. */
+/** The retention of a run on the wire. */
 export function encodeCtxRetention(ret: Retention | RetentionInternal | undefined): CtxRetentionWire {
   if (ret === undefined) {
     return { kind: "days", days: DEFAULT_RETENTION_DAYS };
+  }
+
+  const fact = retentionFact(ret);
+
+  return fact.kind === "FOREVER" ? { kind: "forever" } : { kind: "days", days: fact.days };
+}
+
+/** The retention of a run location on the wire. An id-only ref carries `undefined` and is sent as `not_known` so the core locates its class. */
+export function encodeCtxLocationRetention(ret: Retention | RetentionInternal | undefined): CtxLocationRetentionWire {
+  if (ret === undefined) {
+    return { kind: "not_known" };
   }
 
   const fact = retentionFact(ret);
@@ -1286,7 +1301,7 @@ function encodeChangeMember(
       sent: {
         receiver: {
           workflowRunId: workflowRunIdToUuid(sent.run),
-          retention: encodeCtxRetention(sent._retention),
+          retention: encodeCtxLocationRetention(sent._retention),
         },
         dedupDigest: sent._dedupDigest,
       },
@@ -1321,7 +1336,7 @@ function encodeChangeMember(
         kind: "workflow_run",
         run: {
           workflowRunId: cm._runUuid,
-          retention: encodeCtxRetention(cm._retention),
+          retention: encodeCtxLocationRetention(cm._retention),
         },
         fact,
       },
@@ -1344,7 +1359,7 @@ function encodeChangeMember(
       kind: "task_run",
       run: {
         taskRunId: cm._runUuid,
-        retention: encodeCtxRetention(cm._retention),
+        retention: encodeCtxLocationRetention(cm._retention),
       },
       fact: taskFact,
     },
@@ -2470,7 +2485,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     const call = encodeCtxSignal({
       target: {
         workflowRunId: workflowRunIdToUuid(run.id),
-        retention: encodeCtxRetention(getRefRetention(run)),
+        retention: encodeCtxLocationRetention(getRefRetention(run)),
       },
       expectedWorkflowName: knownWorkflowName(run) ?? null,
       signalName: sigDef.name,
@@ -2717,7 +2732,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
           kind: "workflow_run",
           run: {
             workflowRunId: workflowRunIdToUuid(run.id),
-            retention: encodeCtxRetention(getRefRetention(run)),
+            retention: encodeCtxLocationRetention(getRefRetention(run)),
           },
           workflowName: getWorkflowRefName(run),
         }
@@ -2725,7 +2740,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
           kind: "task_run",
           run: {
             taskRunId: taskRunIdToUuid(run.id),
-            retention: encodeCtxRetention(getRefRetention(run)),
+            retention: encodeCtxLocationRetention(getRefRetention(run)),
           },
           taskName: getTaskRefName(run),
         };
@@ -3275,7 +3290,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     const call = encodeCtxCommandWorkflowRun({
       target: {
         workflowRunId: workflowRunIdToUuid(run.id),
-        retention: encodeCtxRetention(getRefRetention(run)),
+        retention: encodeCtxLocationRetention(getRefRetention(run)),
       },
       action,
       reason,
@@ -3336,7 +3351,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     const call = encodeCtxCancelTaskRun({
       target: {
         taskRunId: taskRunIdToUuid(run.id),
-        retention: encodeCtxRetention(getRefRetention(run)),
+        retention: encodeCtxLocationRetention(getRefRetention(run)),
       },
       scope: options.scope ?? "STOP_IF_RUNNING",
       reason: options.reason,
@@ -3474,7 +3489,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     const call = encodeCtxRequestEnd({
       target: {
         workflowRunId: workflowRunIdToUuid(run.id),
-        retention: encodeCtxRetention(getRefRetention(run)),
+        retention: encodeCtxLocationRetention(getRefRetention(run)),
       },
       window,
       reason: options.reason,

@@ -39,11 +39,13 @@ use crate::refusal::{CoreComponent, DefectCause, DefectSubject, HorsiesDefect};
 use crate::workflow_engine::change_waiters::TaskRunLocation;
 use crate::workflow_engine::durable::recorded_calls::{
     DurableSignalOrStartRequest, RecordedEndRequest, RecordedRead, RecordedReadTarget,
-    RecordedReadWhat, RecordedReply, RecordedSend, RecordedSignal, RecordedSignalOrStart,
-    RecordedStart, RecordedTaskRunCancel, RecordedWorkflowCommand,
+    RecordedReadTargetRequest, RecordedReadWhat, RecordedReply, RecordedSend, RecordedSignal,
+    RecordedSignalOrStart, RecordedStart, RecordedTaskRunCancel, RecordedWorkflowCommand,
+    SignalTargetRequest, TaskRunTarget, WorkflowRunTarget,
 };
 use crate::workflow_engine::durable::waits::{
-    ReceivedSignal, SignalArrival, WaitAllAnswer, WaitFirstAnswer, WaitMember, WaitUntil,
+    ReceivedSignal, SignalArrival, WaitAllAnswer, WaitFirstAnswer, WaitMember, WaitMemberRequest,
+    WaitUntil,
 };
 use crate::workflow_engine::durable::{
     DurableBodyError, DurableChildRequest, DurableContext, DurableHandle, DurablePublishOutcome,
@@ -89,37 +91,37 @@ pub enum ContextCall {
     },
     Send(TaskSendItem),
     Start(WorkflowStartItem),
-    Signal(SignalSendRequest),
+    Signal(SignalTargetRequest),
     SignalOrStart(DurableSignalOrStartRequest),
     Reply {
         received: ReceivedSignal,
         plain_value: Vec<u8>,
     },
     RequestEnd {
-        target: WorkflowRunLocation,
+        target: WorkflowRunTarget,
         window: Duration,
         reason: String,
     },
     CommandWorkflowRun {
-        target: WorkflowRunLocation,
+        target: WorkflowRunTarget,
         action: WorkflowRunCommandAction,
         reason: String,
     },
     CancelTaskRun {
-        target: TaskRunLocation,
+        target: TaskRunTarget,
         scope: CancelScope,
         reason: String,
     },
     ReadOtherRun {
-        target: RecordedReadTarget,
+        target: RecordedReadTargetRequest,
         what: RecordedReadWhat,
     },
     WaitFirst {
-        members: Vec<WaitMember>,
+        members: Vec<WaitMemberRequest>,
         until: WaitUntil,
     },
     WaitAll {
-        members: Vec<WaitMember>,
+        members: Vec<WaitMemberRequest>,
         early: Vec<SignalArrival>,
         until: WaitUntil,
     },
@@ -218,7 +220,10 @@ pub(crate) fn execute(
                 .map(|()| ContextAnswer::Done),
             ContextCall::Send(item) => context.send(item).await.map(ContextAnswer::Sent),
             ContextCall::Start(item) => context.start(item).await.map(ContextAnswer::Started),
-            ContextCall::Signal(r) => context.signal(r).await.map(ContextAnswer::Signalled),
+            ContextCall::Signal(r) => context
+                .signal_at_target(r)
+                .await
+                .map(ContextAnswer::Signalled),
             ContextCall::SignalOrStart(r) => context
                 .signal_or_start(r)
                 .await
@@ -235,7 +240,7 @@ pub(crate) fn execute(
                 window,
                 reason,
             } => context
-                .request_end(target, window, &reason)
+                .request_end_at_target(target, window, &reason)
                 .await
                 .map(ContextAnswer::EndRequested),
             ContextCall::CommandWorkflowRun {
@@ -243,7 +248,7 @@ pub(crate) fn execute(
                 action,
                 reason,
             } => context
-                .command_workflow_run(target, action, &reason)
+                .command_workflow_run_at_target(target, action, &reason)
                 .await
                 .map(ContextAnswer::Commanded),
             ContextCall::CancelTaskRun {
@@ -251,15 +256,15 @@ pub(crate) fn execute(
                 scope,
                 reason,
             } => context
-                .cancel_task_run(target, scope, &reason)
+                .cancel_task_run_at_target(target, scope, &reason)
                 .await
                 .map(ContextAnswer::TaskCancelled),
             ContextCall::ReadOtherRun { target, what } => context
-                .read_other_run(target, what)
+                .read_other_run_at_target(target, what)
                 .await
                 .map(ContextAnswer::Read),
             ContextCall::WaitFirst { members, until } => context
-                .wait_first(&members, until)
+                .wait_first_at_target(&members, until)
                 .await
                 .map(ContextAnswer::WaitFirst),
             ContextCall::WaitAll {
@@ -267,7 +272,7 @@ pub(crate) fn execute(
                 early,
                 until,
             } => context
-                .wait_all(&members, &early, until)
+                .wait_all_at_target(&members, &early, until)
                 .await
                 .map(ContextAnswer::WaitAll),
         }
@@ -609,7 +614,12 @@ impl DurableContextHandle {
         &self,
         request: SignalSendRequest,
     ) -> Result<RecordedSignal, DurableBodyError> {
-        typed_call!(self, ContextCall::Signal(request), "signal", Signalled)
+        typed_call!(
+            self,
+            ContextCall::Signal(request.into()),
+            "signal",
+            Signalled
+        )
     }
 
     /// Sends a signal to the run of a key, or starts it.
@@ -652,7 +662,7 @@ impl DurableContextHandle {
         typed_call!(
             self,
             ContextCall::RequestEnd {
-                target,
+                target: target.into(),
                 window,
                 reason
             },
@@ -671,7 +681,7 @@ impl DurableContextHandle {
         typed_call!(
             self,
             ContextCall::CommandWorkflowRun {
-                target,
+                target: target.into(),
                 action,
                 reason
             },
@@ -690,7 +700,7 @@ impl DurableContextHandle {
         typed_call!(
             self,
             ContextCall::CancelTaskRun {
-                target,
+                target: target.into(),
                 scope,
                 reason
             },
@@ -707,7 +717,10 @@ impl DurableContextHandle {
     ) -> Result<RecordedRead, DurableBodyError> {
         typed_call!(
             self,
-            ContextCall::ReadOtherRun { target, what },
+            ContextCall::ReadOtherRun {
+                target: target.into(),
+                what
+            },
             "read_other_run",
             Read
         )
@@ -719,6 +732,7 @@ impl DurableContextHandle {
         members: Vec<WaitMember>,
         until: WaitUntil,
     ) -> Result<WaitFirstAnswer, DurableBodyError> {
+        let members: Vec<WaitMemberRequest> = members.into_iter().map(Into::into).collect();
         typed_call!(
             self,
             ContextCall::WaitFirst { members, until },
@@ -734,6 +748,7 @@ impl DurableContextHandle {
         early: Vec<SignalArrival>,
         until: WaitUntil,
     ) -> Result<WaitAllAnswer, DurableBodyError> {
+        let members: Vec<WaitMemberRequest> = members.into_iter().map(Into::into).collect();
         typed_call!(
             self,
             ContextCall::WaitAll {

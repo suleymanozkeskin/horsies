@@ -40,18 +40,19 @@ use crate::operations::wire::context::wait_answers::{
     RecordedCancelWire, RecordedCommandWire, RecordedEndRequestWire, RecordedReadWire,
     WaitAllAnswerWire, WaitFirstAnswerWire,
 };
-use crate::operations::wire::families::sends::values::RetentionWire;
+use crate::operations::wire::families::sends::values::{LocationRetentionWire, RetentionWire};
 use crate::operations::wire::operation::WireAnswer;
 use crate::operations::wire::run::encode_answer;
-use crate::workflow_engine::change_waiters::{
-    TaskRunFact, TaskRunLocation, WatchedFact, WorkflowRunFact,
-};
+use crate::workflow_engine::change_waiters::{TaskRunFact, TaskRunLocation, WorkflowRunFact};
 use crate::workflow_engine::durable::recorded_calls::{
-    RecordedReadTarget, RecordedReadWhat, RecordedRunRefusal, RecordedSend, RecordedSignal,
-    RecordedSignalOrStart, RecordedSignalOrStartRefusal, RecordedStart,
+    RecordedReadTargetRequest, RecordedReadWhat, RecordedRunRefusal, RecordedSend, RecordedSignal,
+    RecordedSignalOrStart, RecordedSignalOrStartRefusal, RecordedStart, TaskRunTarget,
+    WorkflowRunTarget,
 };
 use crate::workflow_engine::durable::registry_cache::ValueNameOwner;
-use crate::workflow_engine::durable::waits::{ChangeOfMember, WaitMember};
+use crate::workflow_engine::durable::waits::{
+    ChangeOfMemberRequest, WaitMemberRequest, WatchedFactRequest,
+};
 use crate::workflow_engine::durable::{
     DurableBodyError, DurableContext, InvalidDurableCall, RecordBegun,
 };
@@ -134,26 +135,40 @@ async fn resolve_run_location(
     context: &DurableContext,
     location: RunLocationWire,
     call: StepCallKind,
-) -> Result<WorkflowRunLocation, DurableBodyError> {
+) -> Result<WorkflowRunTarget, DurableBodyError> {
+    let retention = match location.retention {
+        LocationRetentionWire::Days(days) => RetentionWire::Days(days),
+        LocationRetentionWire::Forever => RetentionWire::Forever,
+        LocationRetentionWire::NotKnown => {
+            return Ok(WorkflowRunTarget::NotKnown(location.workflow_run_id))
+        }
+    };
     let retention_class_id =
-        resolve_retention_id(context, RetentionFamily::Workflow, location.retention, call).await?;
-    Ok(WorkflowRunLocation {
+        resolve_retention_id(context, RetentionFamily::Workflow, retention, call).await?;
+    Ok(WorkflowRunTarget::Known(WorkflowRunLocation {
         workflow_run_id: location.workflow_run_id,
         retention_class_id,
-    })
+    }))
 }
 
 async fn resolve_task_location(
     context: &DurableContext,
     location: TaskLocationWire,
     call: StepCallKind,
-) -> Result<TaskRunLocation, DurableBodyError> {
+) -> Result<TaskRunTarget, DurableBodyError> {
+    let retention = match location.retention {
+        LocationRetentionWire::Days(days) => RetentionWire::Days(days),
+        LocationRetentionWire::Forever => RetentionWire::Forever,
+        LocationRetentionWire::NotKnown => {
+            return Ok(TaskRunTarget::NotKnown(location.task_run_id))
+        }
+    };
     let retention_class_id =
-        resolve_retention_id(context, RetentionFamily::Task, location.retention, call).await?;
-    Ok(TaskRunLocation {
+        resolve_retention_id(context, RetentionFamily::Task, retention, call).await?;
+    Ok(TaskRunTarget::Known(TaskRunLocation {
         task_run_id: location.task_run_id,
         retention_class_id,
-    })
+    }))
 }
 
 async fn resolve_read_other_run(
@@ -165,7 +180,7 @@ async fn resolve_read_other_run(
             let resolved = resolve_run_location(context, run, StepCallKind::ReadOtherRun).await?;
             let owner = ValueNameOwner::Workflow(workflow_name.0.clone());
             (
-                RecordedReadTarget::WorkflowRun {
+                RecordedReadTargetRequest::WorkflowRun {
                     run: resolved,
                     workflow_name: workflow_name.0,
                 },
@@ -176,7 +191,7 @@ async fn resolve_read_other_run(
             let resolved = resolve_task_location(context, run, StepCallKind::ReadOtherRun).await?;
             let owner = ValueNameOwner::Task(task_name.0.clone());
             (
-                RecordedReadTarget::TaskRun {
+                RecordedReadTargetRequest::TaskRun {
                     run: resolved,
                     task_name: task_name.0,
                 },
@@ -198,7 +213,7 @@ async fn resolve_watched_fact(
     context: &DurableContext,
     watched: WatchedFactWire,
     call: StepCallKind,
-) -> Result<WatchedFact, DurableBodyError> {
+) -> Result<WatchedFactRequest, DurableBodyError> {
     match watched {
         WatchedFactWire::WorkflowRun { run, fact } => {
             let resolved_run = resolve_run_location(context, run, call).await?;
@@ -215,7 +230,7 @@ async fn resolve_watched_fact(
                     WorkflowRunFact::PublishedValue { value_name_id }
                 }
             };
-            Ok(WatchedFact::WorkflowRun {
+            Ok(WatchedFactRequest::WorkflowRun {
                 run: resolved_run,
                 fact: resolved_fact,
             })
@@ -234,7 +249,7 @@ async fn resolve_watched_fact(
                     TaskRunFact::PublishedValue { value_name_id }
                 }
             };
-            Ok(WatchedFact::TaskRun {
+            Ok(WatchedFactRequest::TaskRun {
                 run: resolved_run,
                 fact: resolved_fact,
             })
@@ -246,26 +261,26 @@ async fn resolve_wait_members(
     context: &DurableContext,
     members: Vec<WaitMemberWire>,
     call: StepCallKind,
-) -> Result<Vec<WaitMember>, DurableBodyError> {
+) -> Result<Vec<WaitMemberRequest>, DurableBodyError> {
     let mut resolved = Vec::with_capacity(members.len());
     for member in members {
         let converted = match member {
-            WaitMemberWire::Step { handle } => WaitMember::Step(handle.into()),
-            WaitMemberWire::Signal { arrival } => WaitMember::Signal(arrival.into()),
+            WaitMemberWire::Step { handle } => WaitMemberRequest::Step(handle.into()),
+            WaitMemberWire::Signal { arrival } => WaitMemberRequest::Signal(arrival.into()),
             WaitMemberWire::Change { member } => match member {
                 ChangeOfWire::Observe { watched, after } => {
                     let watched = resolve_watched_fact(context, watched, call).await?;
-                    WaitMember::Change(ChangeOfMember::Observe {
+                    WaitMemberRequest::Change(ChangeOfMemberRequest::Observe {
                         watched,
                         after: after.into(),
                     })
                 }
                 ChangeOfWire::Reply { sent } => {
                     let receiver = resolve_run_location(context, sent.receiver, call).await?;
-                    WaitMember::Change(ChangeOfMember::Reply(SentSignalRef {
+                    WaitMemberRequest::Change(ChangeOfMemberRequest::Reply {
                         receiver,
                         dedup_digest: sent.dedup_digest,
-                    }))
+                    })
                 }
             },
         };
@@ -322,7 +337,7 @@ pub(crate) async fn resolve_wire_call(
         WireContextCall::Signal(c) => {
             let target =
                 resolve_run_location(context, c.target.clone(), StepCallKind::Signal).await?;
-            Ok(ContextCall::Signal(c.into_request(target)))
+            Ok(ContextCall::Signal(c.into_target_request(target)))
         }
         WireContextCall::SignalOrStart(c) => {
             let id =

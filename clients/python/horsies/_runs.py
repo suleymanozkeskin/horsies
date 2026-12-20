@@ -182,19 +182,38 @@ class WorkflowRunId:
 
 
 @final
+class NotKnown:
+    """Returned by a run ref getter when the ref was made from an id alone and does not carry that fact."""
+
+    __slots__ = ()
+
+    def __repr__(self) -> str:
+        return 'NotKnown'
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, NotKnown)
+
+    def __hash__(self) -> int:
+        return hash('horsies.NotKnown')
+
+
+NOT_KNOWN: Final = NotKnown()
+
+
+@final
 class TaskRunRef[In, T, E]:
     """Typed reference to a task run (`In`, `T`, `E`). Made by `task.ref(id)` or returned by a send."""
 
     __slots__ = ('_id', '_task_name', '_definition', '_retention')
     _id: TaskRunId
-    _task_name: str
+    _task_name: str | None
     _definition: Task[Any, Any, Any] | None
     _retention: Retention | None
 
     def __init__(
         self,
         run_id: TaskRunId,
-        task_name: str,
+        task_name: str | None,
         definition: Task[Any, Any, Any] | None = None,
         retention: Retention | None = None,
     ) -> None:
@@ -208,13 +227,13 @@ class TaskRunRef[In, T, E]:
         return self._id
 
     @property
-    def task_name(self) -> str:
-        return self._task_name
+    def task_name(self) -> str | NotKnown:
+        return NOT_KNOWN if self._task_name is None else self._task_name
 
     @staticmethod
     def of_id(id: TaskRunId) -> TaskRunRef[EncodedValue, EncodedValue, EncodedError]:
         """Reference from an id alone: skips definition check and leaves stored values encoded."""
-        return TaskRunRef(id, '', None)
+        return TaskRunRef(id, None, None)
 
     def _types(self) -> tuple[In, T, E]:
         raise HorsiesDefect('TaskRunRef._types', 'type-check marker only')
@@ -234,16 +253,16 @@ class _WorkflowRunRefBase:
 
     __slots__ = ('_id', '_workflow_name', '_workflow_version', '_definition', '_retention')
     _id: WorkflowRunId
-    _workflow_name: str
-    _workflow_version: int
+    _workflow_name: str | None
+    _workflow_version: int | None
     _definition: WorkflowDefinition | None
     _retention: Retention | None
 
     def __init__(
         self,
         run_id: WorkflowRunId,
-        workflow_name: str,
-        workflow_version: int,
+        workflow_name: str | None,
+        workflow_version: int | None,
         definition: WorkflowDefinition | None = None,
         retention: Retention | None = None,
     ) -> None:
@@ -258,12 +277,12 @@ class _WorkflowRunRefBase:
         return self._id
 
     @property
-    def workflow_name(self) -> str:
-        return self._workflow_name
+    def workflow_name(self) -> str | NotKnown:
+        return NOT_KNOWN if self._workflow_name is None else self._workflow_name
 
     @property
-    def workflow_version(self) -> int:
-        return self._workflow_version
+    def workflow_version(self) -> int | NotKnown:
+        return NOT_KNOWN if self._workflow_version is None else self._workflow_version
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, _WorkflowRunRefBase) or type(other) is not type(self):
@@ -295,7 +314,7 @@ class DurableRunRef[In, T, E](_WorkflowRunRefBase):
     def of_id(id: WorkflowRunId) -> DurableRunRef[EncodedValue, EncodedValue, EncodedError]:
         """A ref from an id alone: no definition check, stored values left encoded. A run of a graph answers
         `RunOfAnotherDefinition` at its first read."""
-        return DurableRunRef(id, '', 0, None)
+        return DurableRunRef(id, None, None, None)
 
     def _types(self) -> tuple[In, T, E]:
         raise HorsiesDefect('DurableRunRef._types', 'a marker for the type checker; it has no value to give')
@@ -310,7 +329,7 @@ class GraphRunRef[In, T](_WorkflowRunRefBase):
     @staticmethod
     def of_id(id: WorkflowRunId) -> GraphRunRef[EncodedValue, EncodedValue]:
         """A ref from an id alone: no definition check, stored values left encoded."""
-        return GraphRunRef(id, '', 0, None)
+        return GraphRunRef(id, None, None, None)
 
     def _types(self) -> tuple[In, T]:
         raise HorsiesDefect('GraphRunRef._types', 'a marker for the type checker; it has no value to give')

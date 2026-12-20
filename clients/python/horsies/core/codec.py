@@ -433,15 +433,15 @@ def _convert_compound_to_json(value: object, *, depth: int) -> Ok[object] | Err[
     if isinstance(value, TaskRunRef):
         # SAFETY: `isinstance(value, TaskRunRef)` above; the type arguments only exist at run time and the code reads only `id` and `task_name`.
         ref = cast('TaskRunRef[object, object, object]', value)
-        return Ok({'id': ref.id.to_text(), 'task_name': ref.task_name})
+        return Ok({'id': ref.id.to_text(), 'task_name': ref._task_name})
     if isinstance(value, (DurableRunRef, GraphRunRef)):
         # SAFETY: `isinstance(value, (DurableRunRef, GraphRunRef))` above; the type arguments only exist at run time and the code reads only `id`, `workflow_name` and `workflow_version`.
         wf_ref = cast('DurableRunRef[object, object, object]', value)
         return Ok(
             {
                 'id': wf_ref.id.to_text(),
-                'workflow_name': wf_ref.workflow_name,
-                'workflow_version': wf_ref.workflow_version,
+                'workflow_name': wf_ref._workflow_name,
+                'workflow_version': wf_ref._workflow_version,
             }
         )
     if isinstance(value, (list, tuple, frozenset, set)):
@@ -1085,7 +1085,9 @@ def _decode_task_run_ref(value: object) -> Ok[object] | Err[DecodeFailure]:
     if not isinstance(parsed, Ok):
         return Err(ValueRefused('TaskRunRef', 'the id of a TaskRunRef is not the text form of a run id'))
     name = d.get('task_name')
-    if not isinstance(name, str):
+    if name is not None and not isinstance(name, str):
+        return Err(WrongJsonKind('string or null for TaskRunRef.task_name', _found(name)))
+    if 'task_name' not in d:
         return Err(MemberMissing('TaskRunRef', 'task_name'))
     # SAFETY: the type arguments of `TaskRunRef` only exist at run time: the ref is built with the id and the task name that the JSON gives.
     return Ok(cast('TaskRunRef[object, object, object]', TaskRunRef(parsed.value, name, None)))
@@ -1107,10 +1109,14 @@ def _decode_workflow_run_ref(
         return Err(ValueRefused(ref_type.__name__, f'the id of a {ref_type.__name__} is not the text form of a run id'))
     name = d.get('workflow_name')
     version = d.get('workflow_version')
-    if not isinstance(name, str):
+    if 'workflow_name' not in d:
         return Err(MemberMissing(ref_type.__name__, 'workflow_name'))
-    if not isinstance(version, int) or isinstance(version, bool):
+    if 'workflow_version' not in d:
         return Err(MemberMissing(ref_type.__name__, 'workflow_version'))
+    if name is not None and not isinstance(name, str):
+        return Err(WrongJsonKind(f'string or null for {ref_type.__name__}.workflow_name', _found(name)))
+    if version is not None and (not isinstance(version, int) or isinstance(version, bool)):
+        return Err(WrongJsonKind(f'int or null for {ref_type.__name__}.workflow_version', _found(version)))
     return Ok(ref_type(parsed.value, name, version, None))
 
 

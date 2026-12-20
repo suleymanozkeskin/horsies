@@ -647,7 +647,7 @@ def build_signal_call(
         return raw_payload
     req = wo.SignalWorkflowReq(
         run=run.id._uuid,
-        workflow=run.workflow_name or None,
+        workflow=run._workflow_name or None,
         signal=wo.SignalWorkflowReqSignal(
             name=sig_name,
             payload=raw_payload,
@@ -875,14 +875,14 @@ def build_rerun_call(
 
 
 def _ref_for_rerun_task(source: TaskRunRef[Any, Any, Any], new_id: uuid.UUID) -> TaskRunRef[Any, Any, Any]:
-    return TaskRunRef(TaskRunId._from_uuid(new_id), source.task_name, source._definition)
+    return TaskRunRef(TaskRunId._from_uuid(new_id), source._task_name, source._definition)
 
 
 def _ref_for_rerun_wf(source: AnyWorkflowRunRef, new_id: uuid.UUID) -> AnyWorkflowRunRef:
     new_run = WorkflowRunId._from_uuid(new_id)
     if isinstance(source, GraphRunRef):
-        return GraphRunRef(new_run, source.workflow_name, source.workflow_version, source._definition)
-    return DurableRunRef(new_run, source.workflow_name, source.workflow_version, source._definition)
+        return GraphRunRef(new_run, source._workflow_name, source._workflow_version, source._definition)
+    return DurableRunRef(new_run, source._workflow_name, source._workflow_version, source._definition)
 
 
 def decode_rerun_reply(
@@ -1216,7 +1216,7 @@ def build_signal_in_caller_call(
         database=_encode_db(database, wo.SignalWorkflowInCallerReqDatabaseHorsies, wo.SignalWorkflowInCallerReqDatabaseApp),
         call=wo.SignalWorkflowInCallerReqCall(
             run=run.id._uuid,
-            workflow=run.workflow_name or None,
+            workflow=run._workflow_name or None,
             signal=wo.SignalWorkflowInCallerReqCallSignal(
                 name=sig_name, payload=raw_payload, match_key=match_key, dedup_key=dedup_key
             ),
@@ -1305,7 +1305,7 @@ def build_rerun_in_caller_call(
                 reason=reason,
                 key=_encode_once(key, wo.RerunTaskRunInCallerReqCallKey, wo.RerunTaskRunInCallerReqCallKeyKeepWindow, wo.RerunTaskRunInCallerReqCallKeyKeepForever),
                 trace=trace_of(wo.RerunTaskRunInCallerReqCallTrace),
-                task=source.task_name or None,
+                task=source._task_name or None,
             ),
         )
         return wo.encode_rerun_task_run_in_caller(req)
@@ -1314,6 +1314,11 @@ def build_rerun_in_caller_call(
         if isinstance(source, GraphRunRef)
         else wo.RerunWorkflowRunInCallerReqCallWorkflowFormDurableFunction()
     )
+    if source._workflow_name is None or source._workflow_version is None:
+        raise HorsiesDefect(
+            'transaction.rerun',
+            'a workflow rerun in a caller transaction requires a ref with a workflow name and version',
+        )
     wf_req = wo.RerunWorkflowRunInCallerReq(
         database=_encode_db(database, wo.RerunWorkflowRunInCallerReqDatabaseHorsies, wo.RerunWorkflowRunInCallerReqDatabaseApp),
         call=wo.RerunWorkflowRunInCallerReqCall(
@@ -1322,8 +1327,8 @@ def build_rerun_in_caller_call(
             key=_encode_once(key, wo.RerunWorkflowRunInCallerReqCallKey, wo.RerunWorkflowRunInCallerReqCallKeyKeepWindow, wo.RerunWorkflowRunInCallerReqCallKeyKeepForever),
             trace=trace_of(wo.RerunWorkflowRunInCallerReqCallTrace),
             workflow=wo.RerunWorkflowRunInCallerReqCallWorkflow(
-                name=source.workflow_name,
-                version=source.workflow_version,
+                name=source._workflow_name,
+                version=source._workflow_version,
                 form=workflow_form,
             ),
         ),

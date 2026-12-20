@@ -1372,9 +1372,14 @@ export interface CtxSignalReqTargetRetentionForever {
   readonly kind: "forever";
 }
 
+export interface CtxSignalReqTargetRetentionNotKnown {
+  readonly kind: "not_known";
+}
+
 export type CtxSignalReqTargetRetention =
   | CtxSignalReqTargetRetentionDays
-  | CtxSignalReqTargetRetentionForever;
+  | CtxSignalReqTargetRetentionForever
+  | CtxSignalReqTargetRetentionNotKnown;
 
 export interface CtxSignalReqTarget {
   readonly workflowRunId: string;
@@ -1969,9 +1974,14 @@ export interface CtxRequestEndReqTargetRetentionForever {
   readonly kind: "forever";
 }
 
+export interface CtxRequestEndReqTargetRetentionNotKnown {
+  readonly kind: "not_known";
+}
+
 export type CtxRequestEndReqTargetRetention =
   | CtxRequestEndReqTargetRetentionDays
-  | CtxRequestEndReqTargetRetentionForever;
+  | CtxRequestEndReqTargetRetentionForever
+  | CtxRequestEndReqTargetRetentionNotKnown;
 
 export interface CtxRequestEndReqTarget {
   readonly workflowRunId: string;
@@ -2064,9 +2074,14 @@ export interface CtxCommandWorkflowRunReqTargetRetentionForever {
   readonly kind: "forever";
 }
 
+export interface CtxCommandWorkflowRunReqTargetRetentionNotKnown {
+  readonly kind: "not_known";
+}
+
 export type CtxCommandWorkflowRunReqTargetRetention =
   | CtxCommandWorkflowRunReqTargetRetentionDays
-  | CtxCommandWorkflowRunReqTargetRetentionForever;
+  | CtxCommandWorkflowRunReqTargetRetentionForever
+  | CtxCommandWorkflowRunReqTargetRetentionNotKnown;
 
 export interface CtxCommandWorkflowRunReqTarget {
   readonly workflowRunId: string;
@@ -2233,9 +2248,14 @@ export interface CtxCancelTaskRunReqTargetRetentionForever {
   readonly kind: "forever";
 }
 
+export interface CtxCancelTaskRunReqTargetRetentionNotKnown {
+  readonly kind: "not_known";
+}
+
 export type CtxCancelTaskRunReqTargetRetention =
   | CtxCancelTaskRunReqTargetRetentionDays
-  | CtxCancelTaskRunReqTargetRetentionForever;
+  | CtxCancelTaskRunReqTargetRetentionForever
+  | CtxCancelTaskRunReqTargetRetentionNotKnown;
 
 export interface CtxCancelTaskRunReqTarget {
   readonly taskRunId: string;
@@ -2295,9 +2315,14 @@ export interface CtxReadOtherRunReqTargetWorkflowRunRunRetentionForever {
   readonly kind: "forever";
 }
 
+export interface CtxReadOtherRunReqTargetWorkflowRunRunRetentionNotKnown {
+  readonly kind: "not_known";
+}
+
 export type CtxReadOtherRunReqTargetWorkflowRunRunRetention =
   | CtxReadOtherRunReqTargetWorkflowRunRunRetentionDays
-  | CtxReadOtherRunReqTargetWorkflowRunRunRetentionForever;
+  | CtxReadOtherRunReqTargetWorkflowRunRunRetentionForever
+  | CtxReadOtherRunReqTargetWorkflowRunRunRetentionNotKnown;
 
 export interface CtxReadOtherRunReqTargetWorkflowRunRun {
   readonly workflowRunId: string;
@@ -2319,9 +2344,14 @@ export interface CtxReadOtherRunReqTargetTaskRunRunRetentionForever {
   readonly kind: "forever";
 }
 
+export interface CtxReadOtherRunReqTargetTaskRunRunRetentionNotKnown {
+  readonly kind: "not_known";
+}
+
 export type CtxReadOtherRunReqTargetTaskRunRunRetention =
   | CtxReadOtherRunReqTargetTaskRunRunRetentionDays
-  | CtxReadOtherRunReqTargetTaskRunRunRetentionForever;
+  | CtxReadOtherRunReqTargetTaskRunRunRetentionForever
+  | CtxReadOtherRunReqTargetTaskRunRunRetentionNotKnown;
 
 export interface CtxReadOtherRunReqTargetTaskRunRun {
   readonly taskRunId: string;
@@ -3127,9 +3157,14 @@ export interface CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRun
   readonly kind: "forever";
 }
 
+export interface CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionNotKnown {
+  readonly kind: "not_known";
+}
+
 export type CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetention =
   | CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionDays
-  | CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionForever;
+  | CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionForever
+  | CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionNotKnown;
 
 export interface CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRun {
   readonly workflowRunId: string;
@@ -3170,9 +3205,14 @@ export interface CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRunR
   readonly kind: "forever";
 }
 
+export interface CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionNotKnown {
+  readonly kind: "not_known";
+}
+
 export type CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRunRetention =
   | CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionDays
-  | CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionForever;
+  | CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionForever
+  | CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionNotKnown;
 
 export interface CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRun {
   readonly taskRunId: string;
@@ -3237,9 +3277,14 @@ export interface CtxWaitFirstReqMembersItemChangeMemberReplySentReceiverRetentio
   readonly kind: "forever";
 }
 
+export interface CtxWaitFirstReqMembersItemChangeMemberReplySentReceiverRetentionNotKnown {
+  readonly kind: "not_known";
+}
+
 export type CtxWaitFirstReqMembersItemChangeMemberReplySentReceiverRetention =
   | CtxWaitFirstReqMembersItemChangeMemberReplySentReceiverRetentionDays
-  | CtxWaitFirstReqMembersItemChangeMemberReplySentReceiverRetentionForever;
+  | CtxWaitFirstReqMembersItemChangeMemberReplySentReceiverRetentionForever
+  | CtxWaitFirstReqMembersItemChangeMemberReplySentReceiverRetentionNotKnown;
 
 export interface CtxWaitFirstReqMembersItemChangeMemberReplySentReceiver {
   readonly workflowRunId: string;
@@ -3901,9 +3946,14 @@ export interface CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRu
   readonly kind: "forever";
 }
 
+export interface CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionNotKnown {
+  readonly kind: "not_known";
+}
+
 export type CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetention =
   | CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionDays
-  | CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionForever;
+  | CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionForever
+  | CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionNotKnown;
 
 export interface CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRun {
   readonly workflowRunId: string;
@@ -3944,9 +3994,14 @@ export interface CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunRunRet
   readonly kind: "forever";
 }
 
+export interface CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionNotKnown {
+  readonly kind: "not_known";
+}
+
 export type CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunRunRetention =
   | CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionDays
-  | CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionForever;
+  | CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionForever
+  | CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionNotKnown;
 
 export interface CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunRun {
   readonly taskRunId: string;
@@ -4011,9 +4066,14 @@ export interface CtxWaitAllReqMembersItemChangeMemberReplySentReceiverRetentionF
   readonly kind: "forever";
 }
 
+export interface CtxWaitAllReqMembersItemChangeMemberReplySentReceiverRetentionNotKnown {
+  readonly kind: "not_known";
+}
+
 export type CtxWaitAllReqMembersItemChangeMemberReplySentReceiverRetention =
   | CtxWaitAllReqMembersItemChangeMemberReplySentReceiverRetentionDays
-  | CtxWaitAllReqMembersItemChangeMemberReplySentReceiverRetentionForever;
+  | CtxWaitAllReqMembersItemChangeMemberReplySentReceiverRetentionForever
+  | CtxWaitAllReqMembersItemChangeMemberReplySentReceiverRetentionNotKnown;
 
 export interface CtxWaitAllReqMembersItemChangeMemberReplySentReceiver {
   readonly workflowRunId: string;
@@ -8240,12 +8300,18 @@ function encCtxSignalReqTargetRetentionForever(_val: CtxSignalReqTargetRetention
   return {};
 }
 
+function encCtxSignalReqTargetRetentionNotKnown(_val: CtxSignalReqTargetRetentionNotKnown, _enc: WireEncoder): Record<string, WireJson> {
+  return {};
+}
+
 function encCtxSignalReqTargetRetention(val: CtxSignalReqTargetRetention, enc: WireEncoder): Record<string, WireJson> {
   switch (val.kind) {
     case "days":
       return { kind: "days", ...encCtxSignalReqTargetRetentionDays(val, enc) };
     case "forever":
       return { kind: "forever", ...encCtxSignalReqTargetRetentionForever(val, enc) };
+    case "not_known":
+      return { kind: "not_known", ...encCtxSignalReqTargetRetentionNotKnown(val, enc) };
   }
 }
 
@@ -9908,12 +9974,18 @@ function encCtxRequestEndReqTargetRetentionForever(_val: CtxRequestEndReqTargetR
   return {};
 }
 
+function encCtxRequestEndReqTargetRetentionNotKnown(_val: CtxRequestEndReqTargetRetentionNotKnown, _enc: WireEncoder): Record<string, WireJson> {
+  return {};
+}
+
 function encCtxRequestEndReqTargetRetention(val: CtxRequestEndReqTargetRetention, enc: WireEncoder): Record<string, WireJson> {
   switch (val.kind) {
     case "days":
       return { kind: "days", ...encCtxRequestEndReqTargetRetentionDays(val, enc) };
     case "forever":
       return { kind: "forever", ...encCtxRequestEndReqTargetRetentionForever(val, enc) };
+    case "not_known":
+      return { kind: "not_known", ...encCtxRequestEndReqTargetRetentionNotKnown(val, enc) };
   }
 }
 
@@ -10156,12 +10228,18 @@ function encCtxCommandWorkflowRunReqTargetRetentionForever(_val: CtxCommandWorkf
   return {};
 }
 
+function encCtxCommandWorkflowRunReqTargetRetentionNotKnown(_val: CtxCommandWorkflowRunReqTargetRetentionNotKnown, _enc: WireEncoder): Record<string, WireJson> {
+  return {};
+}
+
 function encCtxCommandWorkflowRunReqTargetRetention(val: CtxCommandWorkflowRunReqTargetRetention, enc: WireEncoder): Record<string, WireJson> {
   switch (val.kind) {
     case "days":
       return { kind: "days", ...encCtxCommandWorkflowRunReqTargetRetentionDays(val, enc) };
     case "forever":
       return { kind: "forever", ...encCtxCommandWorkflowRunReqTargetRetentionForever(val, enc) };
+    case "not_known":
+      return { kind: "not_known", ...encCtxCommandWorkflowRunReqTargetRetentionNotKnown(val, enc) };
   }
 }
 
@@ -10586,12 +10664,18 @@ function encCtxCancelTaskRunReqTargetRetentionForever(_val: CtxCancelTaskRunReqT
   return {};
 }
 
+function encCtxCancelTaskRunReqTargetRetentionNotKnown(_val: CtxCancelTaskRunReqTargetRetentionNotKnown, _enc: WireEncoder): Record<string, WireJson> {
+  return {};
+}
+
 function encCtxCancelTaskRunReqTargetRetention(val: CtxCancelTaskRunReqTargetRetention, enc: WireEncoder): Record<string, WireJson> {
   switch (val.kind) {
     case "days":
       return { kind: "days", ...encCtxCancelTaskRunReqTargetRetentionDays(val, enc) };
     case "forever":
       return { kind: "forever", ...encCtxCancelTaskRunReqTargetRetentionForever(val, enc) };
+    case "not_known":
+      return { kind: "not_known", ...encCtxCancelTaskRunReqTargetRetentionNotKnown(val, enc) };
   }
 }
 
@@ -10737,12 +10821,18 @@ function encCtxReadOtherRunReqTargetWorkflowRunRunRetentionForever(_val: CtxRead
   return {};
 }
 
+function encCtxReadOtherRunReqTargetWorkflowRunRunRetentionNotKnown(_val: CtxReadOtherRunReqTargetWorkflowRunRunRetentionNotKnown, _enc: WireEncoder): Record<string, WireJson> {
+  return {};
+}
+
 function encCtxReadOtherRunReqTargetWorkflowRunRunRetention(val: CtxReadOtherRunReqTargetWorkflowRunRunRetention, enc: WireEncoder): Record<string, WireJson> {
   switch (val.kind) {
     case "days":
       return { kind: "days", ...encCtxReadOtherRunReqTargetWorkflowRunRunRetentionDays(val, enc) };
     case "forever":
       return { kind: "forever", ...encCtxReadOtherRunReqTargetWorkflowRunRunRetentionForever(val, enc) };
+    case "not_known":
+      return { kind: "not_known", ...encCtxReadOtherRunReqTargetWorkflowRunRunRetentionNotKnown(val, enc) };
   }
 }
 
@@ -10773,12 +10863,18 @@ function encCtxReadOtherRunReqTargetTaskRunRunRetentionForever(_val: CtxReadOthe
   return {};
 }
 
+function encCtxReadOtherRunReqTargetTaskRunRunRetentionNotKnown(_val: CtxReadOtherRunReqTargetTaskRunRunRetentionNotKnown, _enc: WireEncoder): Record<string, WireJson> {
+  return {};
+}
+
 function encCtxReadOtherRunReqTargetTaskRunRunRetention(val: CtxReadOtherRunReqTargetTaskRunRunRetention, enc: WireEncoder): Record<string, WireJson> {
   switch (val.kind) {
     case "days":
       return { kind: "days", ...encCtxReadOtherRunReqTargetTaskRunRunRetentionDays(val, enc) };
     case "forever":
       return { kind: "forever", ...encCtxReadOtherRunReqTargetTaskRunRunRetentionForever(val, enc) };
+    case "not_known":
+      return { kind: "not_known", ...encCtxReadOtherRunReqTargetTaskRunRunRetentionNotKnown(val, enc) };
   }
 }
 
@@ -13476,12 +13572,18 @@ function encCtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRe
   return {};
 }
 
+function encCtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionNotKnown(_val: CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionNotKnown, _enc: WireEncoder): Record<string, WireJson> {
+  return {};
+}
+
 function encCtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetention(val: CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetention, enc: WireEncoder): Record<string, WireJson> {
   switch (val.kind) {
     case "days":
       return { kind: "days", ...encCtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionDays(val, enc) };
     case "forever":
       return { kind: "forever", ...encCtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionForever(val, enc) };
+    case "not_known":
+      return { kind: "not_known", ...encCtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionNotKnown(val, enc) };
   }
 }
 
@@ -13539,12 +13641,18 @@ function encCtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRunRetent
   return {};
 }
 
+function encCtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionNotKnown(_val: CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionNotKnown, _enc: WireEncoder): Record<string, WireJson> {
+  return {};
+}
+
 function encCtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRunRetention(val: CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRunRetention, enc: WireEncoder): Record<string, WireJson> {
   switch (val.kind) {
     case "days":
       return { kind: "days", ...encCtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionDays(val, enc) };
     case "forever":
       return { kind: "forever", ...encCtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionForever(val, enc) };
+    case "not_known":
+      return { kind: "not_known", ...encCtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionNotKnown(val, enc) };
   }
 }
 
@@ -13642,12 +13750,18 @@ function encCtxWaitFirstReqMembersItemChangeMemberReplySentReceiverRetentionFore
   return {};
 }
 
+function encCtxWaitFirstReqMembersItemChangeMemberReplySentReceiverRetentionNotKnown(_val: CtxWaitFirstReqMembersItemChangeMemberReplySentReceiverRetentionNotKnown, _enc: WireEncoder): Record<string, WireJson> {
+  return {};
+}
+
 function encCtxWaitFirstReqMembersItemChangeMemberReplySentReceiverRetention(val: CtxWaitFirstReqMembersItemChangeMemberReplySentReceiverRetention, enc: WireEncoder): Record<string, WireJson> {
   switch (val.kind) {
     case "days":
       return { kind: "days", ...encCtxWaitFirstReqMembersItemChangeMemberReplySentReceiverRetentionDays(val, enc) };
     case "forever":
       return { kind: "forever", ...encCtxWaitFirstReqMembersItemChangeMemberReplySentReceiverRetentionForever(val, enc) };
+    case "not_known":
+      return { kind: "not_known", ...encCtxWaitFirstReqMembersItemChangeMemberReplySentReceiverRetentionNotKnown(val, enc) };
   }
 }
 
@@ -15847,12 +15961,18 @@ function encCtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRete
   return {};
 }
 
+function encCtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionNotKnown(_val: CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionNotKnown, _enc: WireEncoder): Record<string, WireJson> {
+  return {};
+}
+
 function encCtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetention(val: CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetention, enc: WireEncoder): Record<string, WireJson> {
   switch (val.kind) {
     case "days":
       return { kind: "days", ...encCtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionDays(val, enc) };
     case "forever":
       return { kind: "forever", ...encCtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionForever(val, enc) };
+    case "not_known":
+      return { kind: "not_known", ...encCtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionNotKnown(val, enc) };
   }
 }
 
@@ -15910,12 +16030,18 @@ function encCtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentio
   return {};
 }
 
+function encCtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionNotKnown(_val: CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionNotKnown, _enc: WireEncoder): Record<string, WireJson> {
+  return {};
+}
+
 function encCtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunRunRetention(val: CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunRunRetention, enc: WireEncoder): Record<string, WireJson> {
   switch (val.kind) {
     case "days":
       return { kind: "days", ...encCtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionDays(val, enc) };
     case "forever":
       return { kind: "forever", ...encCtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionForever(val, enc) };
+    case "not_known":
+      return { kind: "not_known", ...encCtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionNotKnown(val, enc) };
   }
 }
 
@@ -16013,12 +16139,18 @@ function encCtxWaitAllReqMembersItemChangeMemberReplySentReceiverRetentionForeve
   return {};
 }
 
+function encCtxWaitAllReqMembersItemChangeMemberReplySentReceiverRetentionNotKnown(_val: CtxWaitAllReqMembersItemChangeMemberReplySentReceiverRetentionNotKnown, _enc: WireEncoder): Record<string, WireJson> {
+  return {};
+}
+
 function encCtxWaitAllReqMembersItemChangeMemberReplySentReceiverRetention(val: CtxWaitAllReqMembersItemChangeMemberReplySentReceiverRetention, enc: WireEncoder): Record<string, WireJson> {
   switch (val.kind) {
     case "days":
       return { kind: "days", ...encCtxWaitAllReqMembersItemChangeMemberReplySentReceiverRetentionDays(val, enc) };
     case "forever":
       return { kind: "forever", ...encCtxWaitAllReqMembersItemChangeMemberReplySentReceiverRetentionForever(val, enc) };
+    case "not_known":
+      return { kind: "not_known", ...encCtxWaitAllReqMembersItemChangeMemberReplySentReceiverRetentionNotKnown(val, enc) };
   }
 }
 
