@@ -110,6 +110,7 @@ from faults.tier2.harness.l49_observe import (
     attempt_recorder,
     claimed_parent_memory,
     cut_end_entries,
+    cut_end_row,
     cut_ends,
     cut_ends_read_state,
     final_sample,
@@ -134,6 +135,8 @@ from faults.tier2.harness.verdicts import (
     L49_BYTES_VARIANT_ENDS_PER_WORKER,
     L49_REPOINT_BOUND_S,
     L49AboveBudgetObservation,
+    L49CutEnd,
+    L49CutEndRow,
     L49CutEnds,
     L49CutEndsRead,
     L49CutNotRepointed,
@@ -143,6 +146,7 @@ from faults.tier2.harness.verdicts import (
     L49PastSpanLayout,
     L49PastSpanObservation,
     L49ShortFailoverObservation,
+    L49SpanEndedEvent,
     L49SpanEventsNotRead,
     L49SpanStartsNotRead,
     L49Variant,
@@ -444,13 +448,82 @@ def _cut_window_diag(cut: L49CutWindow | L49CutNotRepointed) -> dict[str, Any]:
             return {'repointed': False}
 
 
-def _span_ended_ids(poller: SpanEventsPoller) -> frozenset[str]:
-    """One poll; a failed read is an observation error (INCONCLUSIVE)."""
-    match poller.poll():
-        case SpanEventsRead(task_ids=task_ids):
-            return task_ids
-        case SpanEventsReadFailed(cause=cause):
-            raise _L49ObservationError(f'span-ended events: {cause}')
+async def _wait_cut_ends_returning(
+    tier2_env: Tier2FaultEnv,
+    run_id: str,
+    targets: list[tuple[UUID, str, str]],
+    *,
+    deadline_mono: float,
+    bound_s: float,
+) -> dict[str, float]:
+    """Wait until every cut end has its ``_returning.json`` marker (wall time the body returned).
+
+    In 0.9.0, ``AttemptEnded`` telemetry events are removed; ``ops.on_notice`` fires only after
+    commit (so never while ``worker-pg`` is cut). The returning marker gives the exact wall time
+    each cut end finished and entered the worker end path.
+    """
+    seen: dict[str, float] = {}
+    while len(seen) < len(targets):
+        for tid, case_id, _ in targets:
+            tid_s = str(tid)
+            if tid_s in seen:
+                continue
+            path = tier2_env.marker_path(run_id, f'{case_id}_returning.json')
+            if path.exists():
+                try:
+                    data = json.loads(path.read_text(encoding='utf-8'))
+                    ts_wall = data.get('ts_wall') if isinstance(data, dict) else None
+                    if isinstance(ts_wall, (int, float)) and not isinstance(ts_wall, bool):
+                        seen[tid_s] = float(ts_wall)
+                except (OSError, json.JSONDecodeError):
+                    pass
+        if len(seen) >= len(targets):
+            return seen
+        if time.monotonic() >= deadline_mono:
+            not_read = [str(tid) for tid, _, _ in targets if str(tid) not in seen]
+            raise _L49ObservationError(
+                f'{len(not_read)} cut ends not returned {bound_s:g}s after the cut start (beat read bound): '
+                f'{not_read}',
+            )
+        await asyncio.sleep(SAMPLE_POLL_S)
+    return seen
+
+
+def _cut_ends_from_090_sources(
+    reads: list[HeldEndRead],
+    returning_walls: dict[str, float],
+    final_snaps: dict[str, tuple[L49WorkerMetricsSnapshot | None, int]],
+) -> L49CutEndsRead:
+    """Build ``L49CutEndsRead`` from 0.9.0 ``_returning.json`` markers and end-path span metrics."""
+    missing_starts = [read.task_id for read in reads if read.task_id not in returning_walls]
+    if missing_starts:
+        return L49SpanStartsNotRead(
+            cause=f'no returning marker for {len(missing_starts)} cut ends: {missing_starts}',
+        )
+    missing_snaps = [svc for svc, (snap, _) in final_snaps.items() if snap is None]
+    if missing_snaps:
+        return L49SpanEventsNotRead(cause=f'missing final /metrics scrape for {missing_snaps}')
+    ends: list[L49CutEnd] = []
+    for read in reads:
+        row = cut_end_row(read)
+        # In 0.9.0 there is no per-task AttemptRecordEndWriteSpanEnded event;
+        # SPAN_ENDED_METRIC checks exact equality between recovered cut ends
+        # and horsies_end_path_span_ended_total delta per worker.
+        span_event = (
+            L49SpanEndedEvent.ROW_UNCHANGED
+            if row is L49CutEndRow.RECOVERED_WORKER_CRASHED
+            else L49SpanEndedEvent.NOT_EMITTED
+        )
+        ends.append(
+            L49CutEnd(
+                task_id=read.task_id,
+                service=read.service,
+                span_start_wall=returning_walls[read.task_id],
+                span_event=span_event,
+                row=row,
+            ),
+        )
+    return L49CutEnds(ends=tuple(ends))
 
 
 def _past_span_layout_diag(layout: L49PastSpanLayout) -> dict[str, float]:
@@ -1308,25 +1381,27 @@ async def test_l49_above_budget(tier2_env: Tier2FaultEnv) -> None:
                 str(bounds.above_budget_payload_bytes),
             )
 
-        # Until the outage deadline: note when each worker's unheld_ends count is first seen
-        # above its baseline, and which oversized ends emitted their span-ended event.
+        # In 0.9.0, AttemptRecordEndWriteSpanEnded is removed; poll the end-path Prometheus
+        # counters (horsies_end_path_held_ends_refused_total and horsies_end_path_span_ended_total)
+        # directly during the outage.
         unheld_seen_at: dict[str, float | None] = {svc: None for svc in L49_WORKER_SERVICES}
-        span_ended_seen: frozenset[str] = frozenset()
+        span_ended_seen_svcs: set[str] = set()
         outage_deadline = t_outage_start + bounds.short_outage_s
         while time.monotonic() < outage_deadline:
             for svc in L49_WORKER_SERVICES:
                 snap = await asyncio.to_thread(_scrape_worker_metrics, svc)
-                if (
-                    snap is not None
-                    and unheld_seen_at[svc] is None
-                    and snap.unheld_ends_total > baselines[svc].unheld_ends_total
-                ):
-                    unheld_seen_at[svc] = time.monotonic()
-            span_ended_seen = _span_ended_ids(poller)
+                if snap is not None:
+                    if (
+                        unheld_seen_at[svc] is None
+                        and snap.unheld_ends_total > baselines[svc].unheld_ends_total
+                    ):
+                        unheld_seen_at[svc] = time.monotonic()
+                    if snap.span_ended_total > baselines[svc].span_ended_total:
+                        span_ended_seen_svcs.add(svc)
             now = time.monotonic()
             proven_now = [
                 prove_oversized_send(
-                    span_ended_before_repoint=str(oversized_by_svc[svc][0]) in span_ended_seen,
+                    span_ended_before_repoint=svc in span_ended_seen_svcs,
                     unheld_counted_at_mono=unheld_seen_at[svc],
                     repoint_mono=now,
                     single_send_end_bound_s=bounds.single_send_end_bound_s,
@@ -1340,7 +1415,7 @@ async def test_l49_above_budget(tier2_env: Tier2FaultEnv) -> None:
         repoint_mono = time.monotonic()
         send_proofs = {
             svc: prove_oversized_send(
-                span_ended_before_repoint=str(oversized_by_svc[svc][0]) in span_ended_seen,
+                span_ended_before_repoint=svc in span_ended_seen_svcs,
                 unheld_counted_at_mono=unheld_seen_at[svc],
                 repoint_mono=repoint_mono,
                 single_send_end_bound_s=bounds.single_send_end_bound_s,
@@ -1381,7 +1456,7 @@ async def test_l49_above_budget(tier2_env: Tier2FaultEnv) -> None:
             single_attempt[svc] = len(detail.attempts) == 1
             recovered[svc] = (
                 detail.task_row.status == 'FAILED'
-                and detail.task_row.error_code == 'WORKER_CRASHED'
+                and detail.task_row.error_code == 'ATTEMPT_LOST_WITH_WORKER'
                 and len(detail.attempts) == 1
                 and attempt_recorded_by_kind(detail.attempts[0].phases) == 'recovery'
             )
@@ -1389,29 +1464,32 @@ async def test_l49_above_budget(tier2_env: Tier2FaultEnv) -> None:
         for tid, _, _ in small_targets:
             await wait_task_detail(prod_app, tid, timeout_s=TASK_COMPLETE_TIMEOUT_S)
 
-        final_events = poller.final()
-        match final_events:
-            case SpanEventsRead(task_ids=final_ids):
-                span_events_read = True
-            case SpanEventsReadFailed():
-                final_ids = frozenset[str]()
-
         tap_events = await asyncio.to_thread(wire_tap.fetch_events)
         wire_tap_summary = _wire_tap_summary(tap_events)
         sends_by_app = count_sends_above(tap_events.events, bind_body_bytes_floor=bounds.held_budget_bytes)
 
+        final_snaps_by_svc: dict[str, tuple[L49WorkerMetricsSnapshot | None, int]] = {}
         for svc in L49_WORKER_SERVICES:
+            final_snaps_by_svc[svc] = await _final_scrape(svc)
+        span_events_read = all(snap is not None for snap, _ in final_snaps_by_svc.values())
+
+        for svc in L49_WORKER_SERVICES:
+            final_snap, final_failures = final_snaps_by_svc[svc]
+            span_ended_delta = (
+                final_snap.span_ended_total - baselines[svc].span_ended_total
+                if final_snap is not None
+                else 0
+            )
             oversized_ends.append(
                 L49OversizedEnd(
                     service=svc,
                     send_proof=send_proofs[svc],
                     sends_on_wire=sends_by_app.get(L49_WORKER_APPLICATION_NAMES[svc], 0),
-                    span_ended_event=str(oversized_by_svc[svc][0]) in final_ids,
+                    span_ended_event=span_ended_delta >= 1,
                     recovered_worker_crashed=recovered[svc],
                     single_attempt=single_attempt[svc],
                 ),
             )
-            final_snap, final_failures = await _final_scrape(svc)
             worker_ends.append(
                 L49WorkerEnd(
                     service=svc,
@@ -1638,9 +1716,10 @@ async def test_l49_past_span(tier2_env: Tier2FaultEnv) -> None:
             wave_two_release_wall = time.time()
             for _, _, g in wave_two:
                 _write_gate_payload(tier2_env, run_id, g, str(bounds.bytes_variant_payload_bytes))
-            await _wait_cut_ends_read(
+            returning_walls = await _wait_cut_ends_returning(
                 tier2_env,
-                tuple(str(tid) for tid, _, _ in cut_targets),
+                run_id,
+                cut_targets,
                 deadline_mono=t_cut_start + layout.beat_read_bound_s,
                 bound_s=layout.beat_read_bound_s,
             )
@@ -1701,19 +1780,10 @@ async def test_l49_past_span(tier2_env: Tier2FaultEnv) -> None:
                 ),
             )
 
-        cut_ends_read = cut_ends(
-            cut_reads,
-            poller.final(),
-            await asyncio.to_thread(read_attempt_ended_events, _attempt_ended_path(tier2_env), poller.task_ids),
-        )
-        match cut_ends_read:
-            case L49CutEnds(ends=ends):
-                cut_ends_diag = {'read': 'ok', 'ends': cut_end_entries(ends, cut_reads, window, bounds)}
-            case L49SpanEventsNotRead(cause=cause) | L49SpanStartsNotRead(cause=cause):
-                cut_ends_diag = {'read': 'failed', 'cause': cause}
-
+        final_snaps_by_svc: dict[str, tuple[L49WorkerMetricsSnapshot | None, int]] = {}
         for svc in L49_WORKER_SERVICES:
             final_snap, final_failures = await _final_scrape(svc)
+            final_snaps_by_svc[svc] = (final_snap, final_failures)
             worker_ends.append(
                 L49WorkerEnd(
                     service=svc,
@@ -1721,6 +1791,17 @@ async def test_l49_past_span(tier2_env: Tier2FaultEnv) -> None:
                     final=final_sample(baselines[svc], final_snap, scrape_failures=final_failures),
                 ),
             )
+
+        cut_ends_read = _cut_ends_from_090_sources(
+            cut_reads,
+            returning_walls,
+            final_snaps_by_svc,
+        )
+        match cut_ends_read:
+            case L49CutEnds(ends=ends):
+                cut_ends_diag = {'read': 'ok', 'ends': cut_end_entries(ends, cut_reads, window, bounds)}
+            case L49SpanEventsNotRead(cause=cause) | L49SpanStartsNotRead(cause=cause):
+                cut_ends_diag = {'read': 'failed', 'cause': cause}
 
         reaper_end = await asyncio.to_thread(tier2_env.docker.inspect, 'reaper')
         reaper_alive = (

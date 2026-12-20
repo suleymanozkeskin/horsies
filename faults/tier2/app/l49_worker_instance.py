@@ -120,6 +120,16 @@ async def fault_l49_payload(attempt: horsies.AsyncAttempt, payload: dict[str, An
         body = prefix[:max(0, resolved_bytes)]
     else:
         body = prefix + ('x' * (resolved_bytes - len(prefix)))
+    _write_marker(
+        run_id,
+        f'{case_id}_returning.json',
+        {
+            'task_id': db_uuid_of(attempt.run),
+            'case_id': case_id,
+            'worker_host': socket.gethostname(),
+            'ts_wall': time.time(),
+        },
+    )
     return horsies.Ok(body)
 
 
