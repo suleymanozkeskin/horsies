@@ -4893,7 +4893,7 @@ pub(super) fn stop_pending_signal(step_seq: i32, wake_up_generation: i64) -> Dur
     DurableSuspendSignal {
         step_seq,
         wake_up_generation,
-        reason: DurableSuspendReason::WaitingOnStep,
+        reason: DurableSuspendReason::StopPending,
         next_due_at: None,
     }
 }
