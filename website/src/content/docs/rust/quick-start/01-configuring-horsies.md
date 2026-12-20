@@ -12,7 +12,7 @@ This page continues the package of [Getting Started](/horsies/rust/quick-start/g
 ## Prerequisites
 
 - The package of Getting Started.
-- PostgreSQL 14+.
+- PostgreSQL 16 to 18.
 - Rust 1.91+.
 
 ## The File Layout

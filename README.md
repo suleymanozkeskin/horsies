@@ -8,6 +8,8 @@
 
 [**Full Documentation**](https://suleymanozkeskin.github.io/horsies/) | [**PyPI**](https://pypi.org/project/horsies/) | [**GitHub**](https://github.com/suleymanozkeskin/horsies)
 
+Supported PostgreSQL versions: 16 to 18.
+
 ---
 
 This library is a response to frustrations I had with existing task queue and workflow libraries.

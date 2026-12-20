@@ -44,6 +44,7 @@ The refusals are:
 | `DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT` | The checksum of a stored row differs from the text of the build |
 | `SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS` | A migration needs a newer schema version than a live worker has. Stop the named workers, then install again |
 | `DATABASE_OF_OTHER_CLIENT_FAMILY` | The database was installed by another client family |
+| `DATABASE_SERVER_VERSION_UNSUPPORTED` | The PostgreSQL server is older than the minimum supported version, PostgreSQL 16 (`server_version_num` below `160000`). The install reads the server version before it writes anything |
 
 A deadlock or a lock timeout during the install is tried again, with a jittered backoff.
 
@@ -439,8 +440,7 @@ CHECK constraints: 2.
 
 Indexes:
 
-- `horsies_retention_classes_forever_identity`: unique `(family)` where `(kind = 2)`
-- `horsies_retention_classes_period_identity`: unique `(family, period_days)` where `(kind = 1)`
+- `horsies_retention_classes_identity`: CREATE UNIQUE INDEX horsies_retention_classes_identity ON horsies.horsies_retention_classes USING btree (family, period_days) NULLS NOT DISTINCT
 
 #### `horsies_error_codes`
 

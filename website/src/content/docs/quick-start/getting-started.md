@@ -12,7 +12,7 @@ This page builds a program with one task. The program has three files. `tasks.py
 
 ## Prerequisites
 
-- PostgreSQL 14 or later. An empty database is enough. The first worker installs the schema.
+- PostgreSQL 16 to 18. An empty database is enough. The first worker installs the schema.
 - Python 3.13 or later.
 - No libpq. The core of horsies opens every connection of horsies itself. See [psycopg and libpq](/horsies/configuration/broker-connections/#psycopg-and-libpq).
 
