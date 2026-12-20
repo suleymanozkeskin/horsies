@@ -238,7 +238,8 @@ def _queue_name_for_task(task: Task[Any, Any, Any], queue: Queue | None) -> str:
 
     if queue is not None:
         return queue.name
-    if isinstance(task, DatabaseStepTask):
+    # SAFETY: the type says `Task`; a caller that passes a database step task (a refused send) breaks the type, and the core refuses the call.
+    if isinstance(cast('object', task), DatabaseStepTask):
         return '(unknown)'
     # SAFETY: `_execution` holds the resolved queue of the task definition; no public property exposes it.
     return task._execution.queue.name  # pyright: ignore[reportPrivateUsage]
