@@ -253,6 +253,18 @@ uses = [
 ]
 
 [[bound]]
+name = "SEAT_LOSS_EXIT_CODE"
+value = 3
+unit = "exit code"
+kind = "ENGINE_TUNING"
+status = "reasoned"
+reason = "The exit code of a child process that ends because a seat worker was lost with a run. The parent of the child reads any exit of a child that holds runs as the loss of those runs, so the value changes only the number shown in the exit facts of the loss; chosen, no constraint, change freely."
+reason_source = "the seat loss exit of clients/typescript/horsies/src/v9/seat_pool.ts (the parent reads every exit of a child that holds runs as a loss)"
+uses = [
+  { language = "typescript", file = "clients/typescript/horsies/src/v9/seat_pool.ts", name = "SEAT_LOSS_EXIT_CODE", expr = "3" },
+]
+
+[[bound]]
 name = "SEAT_STOP_CELL_BYTES"
 value = 144
 unit = "bytes"
@@ -1302,10 +1314,31 @@ reason = "Unit factor: microseconds per millisecond."
 
 [[structural]]
 language = "typescript"
-file = "clients/typescript/horsies/src/v9/subsurfaces.ts"
-scopes = ["webUiRefusingTestRuntime.handle"]
-values = [501]
-reason = "HTTP status 501 Not Implemented (RFC 9110)."
+file = "clients/typescript/horsies/src/check/record_unions.ts"
+scopes = ["walkSchema"]
+values = [2]
+reason = "The smallest count of record variants that makes a union of records: two."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/horsies/src/v9/run_limit_key.ts"
+scopes = ["isWellFormedText"]
+values = [55296, 56319, 56320, 57343]
+reason = "The UTF-16 surrogate ranges (Unicode standard, section 3.8): high surrogates 0xD800 to 0xDBFF, low surrogates 0xDC00 to 0xDFFF."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/horsies/src/v9/serialize.ts"
+scopes = ["hasLoneSurrogateEscape"]
+values = [2, 6, 7, 8, 12, 16, 55296, 56320, 57343]
+reason = "The layout of a JSON `\\uXXXX` escape (a backslash and `u` take 2 characters, 4 hexadecimal digits end at offset 6; a second escape starts at offset 6 and its digits end at offset 12; radix 16) and the UTF-16 surrogate ranges (Unicode standard, section 3.8): 0xD800 to 0xDFFF, low surrogates from 0xDC00."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/horsies/src/v9/trace_context.ts"
+scopes = ["validTraceId"]
+values = [8, 12, 16, 20]
+reason = "The 8-4-4-4-12 layout of the text of a UUID (RFC 9562 section 4): the groups of a 32-digit trace id end at digit 8, 12, 16 and 20."
 
 [[structural]]
 language = "typescript"
