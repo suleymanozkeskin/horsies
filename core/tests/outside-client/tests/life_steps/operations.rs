@@ -103,7 +103,7 @@ pub(super) async fn send_echo(client: &ClientCore) -> Result<TaskRunId, LifeFail
             input: UserJson::new(INPUT.to_owned())?,
             priority: Some(Int::new(50)?),
             queue: None,
-            retention: RetentionWire::Days(SmallInt::new(RETENTION_DAYS)?),
+            retention: Some(RetentionWire::Days(SmallInt::new(RETENTION_DAYS)?)),
             due: DueWire(TaskSendDue::Immediate),
             deadline: None,
             key: None,
@@ -145,7 +145,7 @@ pub(super) async fn start(
         item: WorkflowItem {
             input: UserJson::new(input.to_owned())?,
             priority: None,
-            retention: RetentionWire::Days(SmallInt::new(RETENTION_DAYS)?),
+            retention: Some(RetentionWire::Days(SmallInt::new(RETENTION_DAYS)?)),
             due: DueWire(TaskSendDue::Immediate),
             deadline: WorkflowDeadlineWire(WorkflowStartDeadline::OfVersion),
             key: None,
