@@ -177,6 +177,17 @@ def encode_ctx_retention[D, F](ret: Retention | None, days_cls: Callable[..., D]
     return days_cls(days=ret._days)
 
 
+def encode_opt_ctx_retention[D, F](
+    ret: Retention | None, days_cls: Callable[..., D], forever_cls: type[F]
+) -> D | F | None:
+    """Encode an optional `Retention` for a context send/start/signal-or-start (`None` lets the core resolve it)."""
+    if ret is None:
+        return None
+    if ret._days is None:
+        return forever_cls()
+    return days_cls(days=ret._days)
+
+
 # SAFETY: `wire` is one of the generated retention classes of a context answer (`Days` with a `days` field, or `Forever` with none); the function reads only `days`, and `int()` refuses a value that is no number.
 def decode_ctx_retention(wire: object) -> Retention:
     """Decode a generated context-wire retention union into `Retention`."""
@@ -194,7 +205,9 @@ def retention_of_ref(ref: TaskRunRef[Any, Any, Any] | AnyWorkflowRunRef) -> Rete
         return ref._retention
     defn = ref._definition
     if defn is not None:
-        return defn._retention
+        from horsies._definitions import resolved_retention
+
+        return resolved_retention(defn._retention)
     return None
 
 
@@ -1338,7 +1351,9 @@ class DurableContextEngine:
         plain_input = _encoded_or_invalid(input_val, CallName.SEND, 'input')
         if isinstance(plain_input, InvalidCall):
             return plain_input
-        ret = retention if retention is not None else task._retention
+        from horsies._definitions import explicit_retention
+
+        ret = retention if retention is not None else explicit_retention(task._retention)
         due: wc.CtxSendReqDue
         if delay is None:
             due = wc.CtxSendReqDueImmediate()
@@ -1383,7 +1398,7 @@ class DurableContextEngine:
             queue_override=queue.name if queue is not None else None,
             priority=priority if priority is not None else task._execution.queue._priority,
             max_attempts=1 if task._retry._kind == 'NONE' else task._retry._max_attempts,
-            retention=encode_ctx_retention(ret, wc.CtxSendReqRetentionDays, wc.CtxSendReqRetentionForever),
+            retention=encode_opt_ctx_retention(ret, wc.CtxSendReqRetentionDays, wc.CtxSendReqRetentionForever),
             plain_input=plain_input,
             due=due,
             deadline=dl,
@@ -1469,7 +1484,9 @@ class DurableContextEngine:
         plain_input = _encoded_or_invalid(input_val, CallName.START, 'input')
         if isinstance(plain_input, InvalidCall):
             return plain_input
-        ret = retention if retention is not None else workflow._retention
+        from horsies._definitions import explicit_retention
+
+        ret = retention if retention is not None else explicit_retention(workflow._retention)
         due: wc.CtxStartReqDue
         if delay is None:
             due = wc.CtxStartReqDueImmediate()
@@ -1508,7 +1525,7 @@ class DurableContextEngine:
             workflow_name=workflow.name,
             version=workflow.version,
             priority_override=priority,
-            retention=encode_ctx_retention(ret, wc.CtxStartReqRetentionDays, wc.CtxStartReqRetentionForever),
+            retention=encode_opt_ctx_retention(ret, wc.CtxStartReqRetentionDays, wc.CtxStartReqRetentionForever),
             plain_input=plain_input,
             due=due,
             deadline=dl,
@@ -1683,14 +1700,16 @@ class DurableContextEngine:
             if dedup_key is None
             else wc.CtxSignalOrStartReqDedupByKey(key=dedup_key)
         )
+        from horsies._definitions import explicit_retention
+
         req = wc.CtxSignalOrStartReq(
             start=wc.CtxSignalOrStartReqStart(
                 workflow_run_id=None,
                 workflow_name=workflow.name,
                 version=workflow.version,
                 priority_override=None,
-                retention=encode_ctx_retention(
-                    workflow._retention,
+                retention=encode_opt_ctx_retention(
+                    explicit_retention(workflow._retention),
                     wc.CtxSignalOrStartReqStartRetentionDays,
                     wc.CtxSignalOrStartReqStartRetentionForever,
                 ),

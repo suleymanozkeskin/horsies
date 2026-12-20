@@ -222,7 +222,15 @@ def compile_app_definitions(
 ) -> BridgeDict:
     """The definitions as the client declares them, for the check of the core: every number and every task option as
     given (the check owns each bound), the retry codes and the declared error codes with each task. Pure."""
-    from horsies._definitions import DatabaseStepTask, DurableFunction, RunLimit, Task, retention_of
+    from horsies._definitions import (
+        DatabaseStepTask,
+        DurableFunction,
+        Retention,
+        RunLimit,
+        Task,
+        resolved_retention,
+        retention_of,
+    )
 
     ret_seen: set[tuple[str, str, int | None]] = set()
     retention_classes: list[BridgeDict] = []
@@ -298,7 +306,7 @@ def compile_app_definitions(
                         t._execution._on_stop_request, t._execution._on_stop_request_is_set
                     ),
                     'retention': (
-                        _retention_dict(retention_of(cast('Task[Any, Any, Any]', t))) if t._retention_is_set else None
+                        _retention_dict(t._retention) if isinstance(t._retention, Retention) else None
                     ),
                     'retry': _declared_retry(t._retry, t._retry_is_set),
                     'declared_error_codes': decl_codes,
@@ -340,7 +348,7 @@ def compile_app_definitions(
             'wake_up_priority': wf_impl._execution.queue._priority if wf_impl._execution._queue_is_set else None,
             'execution_mode': wf_impl._execution.kind.value,
             'run_limit': _run_limit_binding(wf_impl._run_limit),
-            'retention': _retention_dict(retention_of(wf_impl)) if wf_impl._retention_is_set else None,
+            'retention': _retention_dict(wf_impl._retention) if isinstance(wf_impl._retention, Retention) else None,
             'run_deadline_us': None if wf_impl._deadline is None else td_us(wf_impl._deadline),
             'form': form,
             'run_hooks': [_hook_target_dict(h) for h in wf_impl._end_hooks],
@@ -354,7 +362,7 @@ def compile_app_definitions(
         workflow_versions.append(ver_entry)
 
     for sched in definitions._schedules:
-        code_schedule = _compile_code_schedule(sched, _add_ret, definitions._default_retention)
+        code_schedule = _compile_code_schedule(sched, _add_ret, resolved_retention(definitions._default_retention))
         if code_schedule is not None:
             code_schedules.append(code_schedule)
 
@@ -362,7 +370,9 @@ def compile_app_definitions(
         'queues': _queue_declarations(definitions),
         'retention_classes': retention_classes,
         'default_retention': (
-            _retention_dict(definitions._default_retention) if definitions._default_retention_is_set else None
+            _retention_dict(definitions._default_retention)
+            if isinstance(definitions._default_retention, Retention)
+            else None
         ),
         'error_codes': sorted(error_codes),
         'run_limits': run_limits,

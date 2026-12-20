@@ -12284,7 +12284,7 @@ class CreateScheduleReq:
     pattern: object
     timezone: str
     catch_up: int
-    retention: CreateScheduleReqRetention
+    retention: CreateScheduleReqRetention | None = None
     reason: str
 
 
@@ -12331,7 +12331,7 @@ class ChangeScheduleReq:
     pattern: object
     timezone: str
     catch_up: int
-    retention: ChangeScheduleReqRetention
+    retention: ChangeScheduleReqRetention | None = None
     reason: str
 
 
@@ -34752,7 +34752,8 @@ def _enc_CreateScheduleReq(val: CreateScheduleReq, enc: WireEncoder) -> dict[str
     obj['pattern'] = val.pattern
     obj['timezone'] = val.timezone
     obj['catch_up'] = val.catch_up
-    obj['retention'] = _enc_CreateScheduleReqRetention(val.retention, enc)
+    if (v := val.retention) is not None:
+        obj['retention'] = _enc_CreateScheduleReqRetention(v, enc)
     obj['reason'] = val.reason
     return obj
 
@@ -34837,7 +34838,8 @@ def _enc_ChangeScheduleReq(val: ChangeScheduleReq, enc: WireEncoder) -> dict[str
     obj['pattern'] = val.pattern
     obj['timezone'] = val.timezone
     obj['catch_up'] = val.catch_up
-    obj['retention'] = _enc_ChangeScheduleReqRetention(val.retention, enc)
+    if (v := val.retention) is not None:
+        obj['retention'] = _enc_ChangeScheduleReqRetention(v, enc)
     obj['reason'] = val.reason
     return obj
 

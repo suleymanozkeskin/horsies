@@ -676,6 +676,37 @@ class AnyTask:
 
 
 @final
+class _DefaultRetention:
+    """Retention resolved from `Definitions.default_retention` (or 7 days) because the user did not set one."""
+
+    __slots__ = ('_retention',)
+    _retention: Retention
+
+    def __init__(self, retention: Retention) -> None:
+        self._retention = retention
+
+
+type DeclaredRetention = Retention | _DefaultRetention
+"""Either a retention explicitly set by the user (`Retention`), or the resolved default (`_DefaultRetention`)."""
+
+
+def explicit_retention(declared: DeclaredRetention) -> Retention | None:
+    """The retention the user explicitly set, or `None` when it came from a default."""
+    return declared if isinstance(declared, Retention) else None
+
+
+def resolved_retention(declared: DeclaredRetention) -> Retention:
+    """The effective retention: the user's choice, or the resolved default."""
+    return declared if isinstance(declared, Retention) else declared._retention
+
+
+def _initial_declared_retention(retention: Retention | _DefaultRetention | _NotSetType | None) -> DeclaredRetention:
+    if isinstance(retention, Retention | _DefaultRetention):
+        return retention
+    return _DefaultRetention(Retention.days(DEFAULT_RETENTION_DAYS))
+
+
+@final
 class Task[In, T, E](AnyTask):
     """A task with input `In`, output `T`, and declared error union `E`."""
 
@@ -686,7 +717,6 @@ class Task[In, T, E](AnyTask):
         '_retry',
         '_retry_is_set',
         '_retention',
-        '_retention_is_set',
         '_published',
         '_run_limit',
         '_input_type',
@@ -700,8 +730,7 @@ class Task[In, T, E](AnyTask):
     _timeout: timedelta
     _retry: Retry
     _retry_is_set: bool
-    _retention: Retention | None
-    _retention_is_set: bool
+    _retention: DeclaredRetention
     _published: tuple[AnyPublishedValue, ...]
     _run_limit: RunLimit | KeyedRunLimit | None
     _input_type: object
@@ -720,8 +749,7 @@ class Task[In, T, E](AnyTask):
         timeout: timedelta,
         retry: Retry,
         retry_is_set: bool = True,
-        retention: Retention | None,
-        retention_is_set: bool | None = None,
+        retention: Retention | _DefaultRetention | _NotSetType | None,
         published: tuple[AnyPublishedValue, ...],
         run_limit: RunLimit | KeyedRunLimit | None,
     ) -> None:
@@ -731,8 +759,7 @@ class Task[In, T, E](AnyTask):
         self._timeout = timeout
         self._retry = retry
         self._retry_is_set = retry_is_set
-        self._retention = retention
-        self._retention_is_set = (retention is not None) if retention_is_set is None else retention_is_set
+        self._retention = _initial_declared_retention(retention)
         self._published = tuple(published)
         self._run_limit = run_limit
         in_tp, ok_tp, err_tp, is_async = extract_callable_types(body)
@@ -785,7 +812,6 @@ class _WorkflowBase(AnyWorkflow):
         '_execution',
         '_deadline',
         '_retention',
-        '_retention_is_set',
         '_signals',
         '_published',
         '_end_hooks',
@@ -798,8 +824,7 @@ class _WorkflowBase(AnyWorkflow):
     )
     _execution: ResolvedWorkflowExecution
     _deadline: timedelta | None
-    _retention: Retention | None
-    _retention_is_set: bool
+    _retention: DeclaredRetention
     _signals: tuple[type[AnySignal], ...]
     _published: tuple[AnyPublishedValue, ...]
     _end_hooks: tuple[EndHook, ...]
@@ -817,8 +842,7 @@ class _WorkflowBase(AnyWorkflow):
         version: int,
         execution: ResolvedWorkflowExecution,
         deadline: timedelta | None,
-        retention: Retention | None,
-        retention_is_set: bool | None = None,
+        retention: Retention | _DefaultRetention | _NotSetType | None,
         signals: tuple[type[AnySignal], ...],
         published: tuple[AnyPublishedValue, ...],
         end_hooks: tuple[EndHook, ...],
@@ -834,8 +858,7 @@ class _WorkflowBase(AnyWorkflow):
         super().__init__(name, version)
         self._execution = execution
         self._deadline = deadline
-        self._retention = retention
-        self._retention_is_set = (retention is not None) if retention_is_set is None else retention_is_set
+        self._retention = _initial_declared_retention(retention)
         self._signals = tuple(signals)
         self._published = tuple(published)
         self._end_hooks = tuple(end_hooks)
@@ -866,8 +889,7 @@ class DurableFunction[In, T, E](_WorkflowBase):
         body: Callable[..., Any],
         execution: ResolvedWorkflowExecution,
         deadline: timedelta | None,
-        retention: Retention | None,
-        retention_is_set: bool | None = None,
+        retention: Retention | _DefaultRetention | _NotSetType | None,
         signals: tuple[type[AnySignal], ...],
         published: tuple[AnyPublishedValue, ...],
         end_hooks: tuple[EndHook, ...],
@@ -883,7 +905,6 @@ class DurableFunction[In, T, E](_WorkflowBase):
             execution=execution,
             deadline=deadline,
             retention=retention,
-            retention_is_set=retention_is_set,
             signals=signals,
             published=published,
             end_hooks=end_hooks,
@@ -931,8 +952,7 @@ class Graph[In, T](_WorkflowBase):
         builder: Callable[..., Any],
         execution: ResolvedWorkflowExecution,
         deadline: timedelta | None,
-        retention: Retention | None,
-        retention_is_set: bool | None = None,
+        retention: Retention | _DefaultRetention | _NotSetType | None,
         check_inputs: tuple[In, ...],
         signals: tuple[type[AnySignal], ...],
         published: tuple[AnyPublishedValue, ...],
@@ -947,7 +967,6 @@ class Graph[In, T](_WorkflowBase):
             execution=execution,
             deadline=deadline,
             retention=retention,
-            retention_is_set=retention_is_set,
             signals=signals,
             published=published,
             end_hooks=end_hooks,
@@ -978,8 +997,7 @@ class Graph[In, T](_WorkflowBase):
 
 def retention_of(definition: Task[Any, Any, Any] | WorkflowDefinition) -> Retention:
     """The retention of a definition: the one it names, else the default of its `Definitions`, else 7 days."""
-    named = definition._retention
-    return named if named is not None else Retention.days(DEFAULT_RETENTION_DAYS)
+    return resolved_retention(definition._retention)
 
 
 type WorkflowDefinition = DurableFunction[Any, Any, Any] | Graph[Any, Any]
@@ -1033,7 +1051,6 @@ class TaskDecorator:
         '_retry',
         '_retry_is_set',
         '_retention',
-        '_retention_is_set',
         '_cancel_grace',
         '_cancel_grace_is_set',
         '_on_stop_request',
@@ -1048,8 +1065,7 @@ class TaskDecorator:
     _timeout: timedelta
     _retry: Retry
     _retry_is_set: bool
-    _retention: Retention | None
-    _retention_is_set: bool
+    _retention: Retention | _NotSetType
     _cancel_grace: timedelta | None
     _cancel_grace_is_set: bool
     _on_stop_request: OnStopRequest | None
@@ -1067,8 +1083,7 @@ class TaskDecorator:
         timeout: timedelta,
         retry: Retry,
         retry_is_set: bool,
-        retention: Retention | None,
-        retention_is_set: bool,
+        retention: Retention | _NotSetType,
         cancel_grace: timedelta | None,
         cancel_grace_is_set: bool,
         on_stop_request: OnStopRequest | None,
@@ -1084,7 +1099,6 @@ class TaskDecorator:
         self._retry = retry
         self._retry_is_set = retry_is_set
         self._retention = retention
-        self._retention_is_set = retention_is_set
         self._cancel_grace = cancel_grace
         self._cancel_grace_is_set = cancel_grace_is_set
         self._on_stop_request = on_stop_request
@@ -1119,7 +1133,6 @@ class TaskDecorator:
             retry=self._retry,
             retry_is_set=self._retry_is_set,
             retention=self._retention,
-            retention_is_set=self._retention_is_set,
             published=self._published,
             run_limit=self._run_limit,
         )
@@ -1175,7 +1188,6 @@ def task(
 ) -> TaskDecorator:
     queue_is_set = queue is not _NOT_SET
     retry_is_set = retry is not _NOT_SET and retry is not None
-    retention_is_set = retention is not _NOT_SET and retention is not None
     cancel_grace_is_set = cancel_grace is not _NOT_SET and cancel_grace is not None
     on_stop_request_is_set = on_stop_request is not _NOT_SET and on_stop_request is not None
     return TaskDecorator(
@@ -1186,8 +1198,7 @@ def task(
         timeout=timeout,
         retry=Retry.none() if isinstance(retry, _NotSetType) or retry is None else retry,
         retry_is_set=retry_is_set,
-        retention=None if isinstance(retention, _NotSetType) else retention,
-        retention_is_set=retention_is_set,
+        retention=_NOT_SET if retention is None else retention,
         cancel_grace=None if isinstance(cancel_grace, _NotSetType) else cancel_grace,
         cancel_grace_is_set=cancel_grace_is_set,
         on_stop_request=None if isinstance(on_stop_request, _NotSetType) else on_stop_request,
@@ -1207,7 +1218,6 @@ class DurableFunctionDecorator:
         '_queue_is_set',
         '_deadline',
         '_retention',
-        '_retention_is_set',
         '_signals',
         '_published',
         '_end_hooks',
@@ -1222,8 +1232,7 @@ class DurableFunctionDecorator:
     _queue: Queue
     _queue_is_set: bool
     _deadline: timedelta | None
-    _retention: Retention | None
-    _retention_is_set: bool
+    _retention: Retention | _NotSetType
     _signals: tuple[type[AnySignal], ...]
     _published: tuple[AnyPublishedValue, ...]
     _end_hooks: tuple[EndHook, ...]
@@ -1241,8 +1250,7 @@ class DurableFunctionDecorator:
         queue: Queue,
         queue_is_set: bool = True,
         deadline: timedelta | None,
-        retention: Retention | None,
-        retention_is_set: bool | None = None,
+        retention: Retention | _NotSetType,
         signals: tuple[type[AnySignal], ...],
         published: tuple[AnyPublishedValue, ...],
         end_hooks: tuple[EndHook, ...],
@@ -1258,7 +1266,6 @@ class DurableFunctionDecorator:
         self._queue_is_set = queue_is_set
         self._deadline = deadline
         self._retention = retention
-        self._retention_is_set = (retention is not None) if retention_is_set is None else retention_is_set
         self._signals = signals
         self._published = published
         self._end_hooks = end_hooks
@@ -1286,7 +1293,6 @@ class DurableFunctionDecorator:
             execution=resolve_workflow_execution(self._execution_word, body, self._queue, queue_is_set=self._queue_is_set),
             deadline=self._deadline,
             retention=self._retention,
-            retention_is_set=self._retention_is_set,
             signals=self._signals,
             published=self._published,
             end_hooks=self._end_hooks,
@@ -1413,7 +1419,6 @@ def durable_function[B](
     a `WhenFull.WAIT` run limit needs a finite deadline, `LIMITED_WORKFLOW_WITHOUT_DEADLINE`). It has no cancel grace:
     cleanup time belongs on the tasks that do the work. `end_hooks` 0 to 8; `max_steps_per_segment` 1 to 10,000."""
     queue_is_set = queue is not _NOT_SET
-    retention_is_set = retention is not _NOT_SET and retention is not None
     return DurableFunctionDecorator(
         name,
         version=version,
@@ -1421,8 +1426,7 @@ def durable_function[B](
         queue=Queue.DEFAULT if isinstance(queue, _NotSetType) else queue,
         queue_is_set=queue_is_set,
         deadline=deadline,
-        retention=None if isinstance(retention, _NotSetType) else retention,
-        retention_is_set=retention_is_set,
+        retention=_NOT_SET if retention is None else retention,
         signals=signals,
         published=published,
         end_hooks=end_hooks,
@@ -1443,7 +1447,6 @@ class GraphDecorator[In]:
         '_queue_is_set',
         '_deadline',
         '_retention',
-        '_retention_is_set',
         '_check_inputs',
         '_signals',
         '_published',
@@ -1457,8 +1460,7 @@ class GraphDecorator[In]:
     _queue: Queue
     _queue_is_set: bool
     _deadline: timedelta | None
-    _retention: Retention | None
-    _retention_is_set: bool
+    _retention: Retention | _NotSetType
     _check_inputs: tuple[In, ...]
     _signals: tuple[type[Signal[Never]], ...]
     _published: tuple[AnyPublishedValue, ...]
@@ -1475,8 +1477,7 @@ class GraphDecorator[In]:
         queue: Queue,
         queue_is_set: bool = True,
         deadline: timedelta | None,
-        retention: Retention | None,
-        retention_is_set: bool | None = None,
+        retention: Retention | _NotSetType,
         check_inputs: tuple[In, ...],
         signals: tuple[type[Signal[Never]], ...],
         published: tuple[AnyPublishedValue, ...],
@@ -1491,7 +1492,6 @@ class GraphDecorator[In]:
         self._queue_is_set = queue_is_set
         self._deadline = deadline
         self._retention = retention
-        self._retention_is_set = (retention is not None) if retention_is_set is None else retention_is_set
         self._check_inputs = check_inputs
         self._signals = signals
         self._published = published
@@ -1507,7 +1507,6 @@ class GraphDecorator[In]:
             execution=resolve_graph_execution(self._execution_word, self._queue, queue_is_set=self._queue_is_set),
             deadline=self._deadline,
             retention=self._retention,
-            retention_is_set=self._retention_is_set,
             check_inputs=self._check_inputs,
             signals=self._signals,
             published=self._published,
@@ -1535,7 +1534,6 @@ def graph[In](
     """Declares a graph (5 required arguments). `horsies check` validates the graphs of the `check_inputs` (1 to 100).
     Graph signals take no reply."""
     queue_is_set = queue is not _NOT_SET
-    retention_is_set = retention is not _NOT_SET and retention is not None
     return GraphDecorator(
         name,
         version=version,
@@ -1543,8 +1541,7 @@ def graph[In](
         queue=Queue.DEFAULT if isinstance(queue, _NotSetType) else queue,
         queue_is_set=queue_is_set,
         deadline=deadline,
-        retention=None if isinstance(retention, _NotSetType) else retention,
-        retention_is_set=retention_is_set,
+        retention=_NOT_SET if retention is None else retention,
         check_inputs=check_inputs,
         signals=signals,
         published=published,
@@ -1777,12 +1774,11 @@ class Definitions:
     with no database. Queues, run limits, signals and published values come from the definitions that name them.
     `default_retention` (7 days by default) is the retention of a definition that names none."""
 
-    __slots__ = ('_tasks', '_workflows', '_schedules', '_default_retention', '_default_retention_is_set')
+    __slots__ = ('_tasks', '_workflows', '_schedules', '_default_retention')
     _tasks: tuple[AnyTask, ...]
     _workflows: tuple[AnyWorkflow, ...]
     _schedules: tuple[Schedule, ...]
-    _default_retention: Retention
-    _default_retention_is_set: bool
+    _default_retention: DeclaredRetention
 
     def __init__(
         self,
@@ -1795,12 +1791,15 @@ class Definitions:
         self._tasks = tuple(tasks)
         self._workflows = tuple(workflows)
         self._schedules = tuple(schedules)
-        self._default_retention_is_set = not isinstance(default_retention, _NotSetType)
-        resolved = Retention.days(DEFAULT_RETENTION_DAYS) if isinstance(default_retention, _NotSetType) else default_retention
-        self._default_retention = resolved
+        self._default_retention = (
+            _DefaultRetention(Retention.days(DEFAULT_RETENTION_DAYS))
+            if isinstance(default_retention, _NotSetType)
+            else default_retention
+        )
+        resolved = resolved_retention(self._default_retention)
         for item in (*self._tasks, *self._workflows):
-            if isinstance(item, (Task, _WorkflowBase)) and item._retention is None:
-                item._retention = resolved
+            if isinstance(item, (Task, _WorkflowBase)) and isinstance(item._retention, _DefaultRetention):
+                item._retention = _DefaultRetention(resolved)
 
 
 __all__ = [

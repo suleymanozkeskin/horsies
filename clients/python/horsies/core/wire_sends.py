@@ -323,9 +323,11 @@ def _retention_to_send(task: SentTask) -> Retention | None:
     """The retention that a send gives a run of `task` when the call names none. Only sent when the user set one on
     the definition; otherwise the core takes the registered definition's retention class (or refuses a database step
     task with `TASK_NOT_QUEUED` before any retention lookup)."""
+    from horsies._definitions import explicit_retention
+
     match task:
         case Task():
-            return task._retention if task._retention_is_set else None
+            return explicit_retention(task._retention)
         case DatabaseStepTask():
             return None
         case _:
@@ -335,7 +337,9 @@ def _retention_to_send(task: SentTask) -> Retention | None:
 def _workflow_retention_to_send(workflow: WorkflowDefinition) -> Retention | None:
     """The retention that a workflow start gives when the call names none: only when the user set one on the
     definition; otherwise the core takes the registered version's retention class."""
-    return workflow._retention if workflow._retention_is_set else None
+    from horsies._definitions import explicit_retention
+
+    return explicit_retention(workflow._retention)
 
 
 def _core_fact_missing(call: str, what: str) -> HorsiesDefect:
