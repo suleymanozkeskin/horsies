@@ -1,17 +1,16 @@
 //! Scenario TXN-02: the storefront on its own database, relayed by poll and by LISTEN.
 //!
-//! BLOCKED: the Rust client at base 48c85a9f6 has no `Ops::install_outbox` and no `OutboxInstalled` type. The
-//! scenario is complete up to that call; everything after it uses existing client APIs and compiles, but the test is
-//! `#[ignore]` and panics at the missing call so an un-ignored run cannot pass silently. When the client adds the
-//! outbox install call, replace the `panic!` with the call and un-ignore the test.
+//! The application installs the outbox table of its app database with `ops().install_outbox` before its worker
+//! starts, as the Python scenario does.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::time::Duration;
 
 use horsies::{
-    CallAnswer, Client, DurableRunRef, NoError, Once, Reason, ReasonCode, RunEndKind, SendHeld,
-    SendOutcome, SignalOrStartHeld, SignalOrStartOutcome, StartHeld, StartOutcome, TaskRunRef,
+    CallAnswer, Client, DurableRunRef, NoError, Once, OutboxInstallOutcome, Reason, ReasonCode,
+    RunEndKind, SendHeld, SendOutcome, SignalOrStartHeld, SignalOrStartOutcome, StartHeld,
+    StartOutcome, TaskRunRef,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, wait_until};
 use horsies_e2e::helpers::wait_for_end;
@@ -430,7 +429,6 @@ async fn scenario_after_install(
     release_outbox_deletes(app_url).await;
 }
 
-#[allow(unreachable_code)]
 async fn scenario(mode: Mode) {
     let app_database = ScratchDatabase::create("txn02app")
         .await
@@ -468,17 +466,17 @@ async fn scenario(mode: Mode) {
         .get(setup)
         .terminate()
         .expect("the stop of the setup worker");
-    // BLOCKED: Python calls `installed = await app.ops().install_outbox(storefront.SALES_DATABASE)` and asserts
-    // `isinstance(installed, horsies.OutboxInstalled)`. The Rust client at base 48c85a9f6 has no
-    // `Ops::install_outbox` and no `OutboxInstalled` type.
-    panic!("txn_02_storefront is blocked: the Rust client has no ops().install_outbox");
+    let installed = app.ops().install_outbox(program::SALES_DATABASE).await;
+    assert!(
+        matches!(installed, OutboxInstallOutcome::OutboxInstalled),
+        "install_outbox: {installed:?}"
+    );
     scenario_after_install(mode, &mut scenario, &app, &url, &app_url).await;
     app.close().await;
     scenario.finish().expect("the scenario finishes clean");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "blocked: the Rust client at base 48c85a9f6 has no ops().install_outbox"]
 async fn txn_02_storefront_on_its_own_database() {
     scenario(Mode::SharedAsync).await;
 }
