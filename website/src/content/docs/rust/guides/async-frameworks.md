@@ -80,10 +80,10 @@ The worker starts its binary again for each child. Run the service from a binary
 
 | Binary | `main` |
 |--------|--------|
-| The worker binary | Builds the app and calls `horsies::cli::run(app)` from a plain `fn main`. See [CLI Reference](/horsies/rust/cli/#run-the-app) |
-| The service binary | Builds the same app, with the same task registrations, then starts its runtime and serves. It never runs the `worker` command |
+| The worker binary | Builds a `horsies::blocking::Client` and calls `horsies::cli::run(client)` from a plain `fn main`. See [CLI Reference](/horsies/rust/cli/#run-the-app) |
+| The service binary | Builds the same client, with the same task registrations, then starts its runtime and serves. It never runs the `worker` command |
 
-A binary that serves both calls `horsies::child_mode()` first and serves the child, then runs the service or the worker by its own arguments. See [A Binary That Owns Its `main`](/horsies/rust/cli/#a-binary-that-owns-its-main).
+A binary with its own command line builds the client and calls `client.serve().await` when running as a worker. See [CLI Reference](/horsies/rust/cli/).
 
 ## Things to Avoid
 

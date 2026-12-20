@@ -64,7 +64,7 @@ fn build_app(database_url: &str) -> Result<Horsies, Box<dyn std::error::Error>> 
 ./myapp scheduler
 ```
 
-The `scheduler` command, its options and its exit codes are on [CLI Reference](/horsies/rust/cli/#scheduler).
+Configure the scheduler on `horsies::Config`; it runs inside the worker started by `horsies::cli::run(client)` ([CLI Reference](/horsies/rust/cli/#worker)).
 
 ## ScheduleConfig
 

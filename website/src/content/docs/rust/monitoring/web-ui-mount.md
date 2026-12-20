@@ -19,7 +19,7 @@ cargo add horsies --features web
 
 The host app builds its router with `axum` 0.8, the version that the crate uses.
 
-The `horsies web` command of the shipped binary serves the UI of one database with no app: see [CLI Reference](/horsies/rust/cli/#horsies-web).
+Mount the web UI from your app using `client.ops().web_ui(...)`. See [CLI Reference](/horsies/rust/cli/).
 
 ## Mount the Router
 
