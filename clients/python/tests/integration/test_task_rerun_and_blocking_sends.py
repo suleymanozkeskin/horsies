@@ -143,11 +143,6 @@ async def test_a_rerun_of_a_failed_task_keeps_its_input_queue_and_priority_and_n
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-@pytest.mark.xfail(
-    strict=True,
-    reason='origin of a rerun: app.state(rerun).origin is RerunOf(source), but attempt.origin in the body of the '
-    'rerun is SentByCaller (and root_origin SentByCaller with no source)',
-)
 async def test_the_body_of_a_rerun_sees_the_source_as_its_origin(db_url: str) -> None:
     async with await _open(db_url) as rt:
         sent = await rt.app.send(_fails, Payload(label='o', numbers=[]))
@@ -162,11 +157,6 @@ async def test_the_body_of_a_rerun_sees_the_source_as_its_origin(db_url: str) ->
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-@pytest.mark.xfail(
-    strict=True,
-    reason='rerun of a rerun: the rerun call answers Rerun, then run_until_idle raises HorsiesDefect '
-    '"TestRuntimeStepFailed" (a core panic); the rerun of the first failed run, made after it, runs',
-)
 async def test_a_rerun_of_a_rerun_names_the_failed_rerun_as_its_origin_and_keeps_the_first_origin_as_its_root(
     db_url: str,
 ) -> None:
