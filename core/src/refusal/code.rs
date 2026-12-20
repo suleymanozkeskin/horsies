@@ -182,6 +182,7 @@ pub enum RefusalCode {
     /// The process listener holds the most subscriptions it takes, so the worker cannot subscribe the channels of its served routes.
     ListenerSubscriptionLimitReached,
     DatabaseDataCorrupted,
+    DatabaseServerVersionUnsupported,
     /// Two workflow declarations have the same name. A workflow is declared once.
     /// The code of an `InvalidCall` refusal: a call argument failed its boundary check.
     InputRefused,
@@ -488,6 +489,7 @@ impl From<DeployCode> for RefusalCode {
             }
             DeployCode::ListenerSubscriptionLimitReached => Self::ListenerSubscriptionLimitReached,
             DeployCode::DatabaseDataCorrupted => Self::DatabaseDataCorrupted,
+            DeployCode::DatabaseServerVersionUnsupported => Self::DatabaseServerVersionUnsupported,
         }
     }
 }

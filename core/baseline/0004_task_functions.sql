@@ -1,5 +1,5 @@
 -- horsies 0.9.0 task-path SQL functions.
--- Target: PostgreSQL 14 to 18.
+-- Target: PostgreSQL 16 to 18.
 --
 -- Scope:
 --   1. Run-limit helpers (grow, shrink, arrive, move place, remove waiter).

@@ -68,8 +68,8 @@ const EXPECTED_COMPACT_UNCHANGED_CHECKS: usize = 157;
 /// ones, and every relation (the tables, the indexes and the sequences).
 const EXPECTED_FOREIGN_KEYS: i64 = 30;
 const EXPECTED_TABLES: i64 = 66;
-const EXPECTED_INDEXES: i64 = 124;
-const EXPECTED_RELATIONS: i64 = 201;
+const EXPECTED_INDEXES: i64 = 123;
+const EXPECTED_RELATIONS: i64 = 200;
 
 /// Compatibility `uuidv7()` polyfill installed only on PostgreSQL < 18
 /// (PostgreSQL 18 provides built-in `uuidv7()`).

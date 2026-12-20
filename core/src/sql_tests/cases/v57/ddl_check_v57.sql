@@ -412,9 +412,9 @@ SELECT ddl_case('B', 'wake-up: released by the reaper after a worker loss (not c
 -- Retention classes: one forever class per family
 -- class 1 is a seed row; class 2 as in
 INSERT INTO horsies_retention_classes VALUES (2, 1, 2, NULL, NULL);
-SELECT ddl_case('B', 'class: a second forever class of the task family', 'REFUSE horsies_retention_classes_forever_identity',
+SELECT ddl_case('B', 'class: a second forever class of the task family', 'REFUSE horsies_retention_classes_identity',
     $q$INSERT INTO horsies_retention_classes VALUES (5, 1, 2, NULL, NULL)$q$);
-SELECT ddl_case('B', 'class: a second 30-day class of the task family (with the leaf width 2)', 'REFUSE horsies_retention_classes_period_identity', $q$INSERT INTO horsies_retention_classes VALUES (6, 1, 1, 30, 2)$q$);
+SELECT ddl_case('B', 'class: a second 30-day class of the task family (with the leaf width 2)', 'REFUSE horsies_retention_classes_identity', $q$INSERT INTO horsies_retention_classes VALUES (6, 1, 1, 30, 2)$q$);
 SELECT ddl_case('B', 'class: a forever class with a period', 'REFUSE horsies_retention_classes_shape_by_kind',
     $q$INSERT INTO horsies_retention_classes VALUES (7, 2, 2, 30, NULL)$q$);
 

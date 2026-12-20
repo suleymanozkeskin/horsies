@@ -229,7 +229,10 @@ fn deploy_answer(code: DeployCode) -> (StatusCode, ApiCode) {
         | DeployCode::ChildStartHookFailed
         | DeployCode::ChildBootAttemptsExhausted
         | DeployCode::ChildSlotDefectsRepeated
-        | DeployCode::ChildBaselineOverLimit => (SERVER_ERROR, ApiCode::UnexpectedRefusal),
+        | DeployCode::ChildBaselineOverLimit
+        | DeployCode::DatabaseServerVersionUnsupported => {
+            (SERVER_ERROR, ApiCode::UnexpectedRefusal)
+        }
     }
 }
 

@@ -1,5 +1,5 @@
 -- horsies 0.9.0 workflow-path SQL functions.
--- Target: PostgreSQL 14 to 18.
+-- Target: PostgreSQL 16 to 18.
 --
 -- Scope:
 --   1. Leaf-name resolution helper (`horsies_workflow_fact_leaf_name`) for the

@@ -722,7 +722,7 @@ impl TransientCode {
 impl_str_code_boilerplate!(TransientCode, "TransientCode");
 
 // ---------------------------------------------------------------------------
-// 7. DeployCode (57 variants)
+// 7. DeployCode (58 variants)
 // ---------------------------------------------------------------------------
 
 /// Causes of a deployment failure (retry after deployment change).
@@ -786,10 +786,11 @@ pub enum DeployCode {
     AppDatabaseRelayListenNotDelivered,
     ListenerSubscriptionLimitReached,
     DatabaseDataCorrupted,
+    DatabaseServerVersionUnsupported,
 }
 
 impl DeployCode {
-    pub const ALL: [Self; 57] = [
+    pub const ALL: [Self; 58] = [
         Self::DatabaseServerDiskFull,
         Self::DatabaseAuthenticationRefused,
         Self::DatabasePermissionDenied,
@@ -847,6 +848,7 @@ impl DeployCode {
         Self::AppDatabaseRelayListenNotDelivered,
         Self::ListenerSubscriptionLimitReached,
         Self::DatabaseDataCorrupted,
+        Self::DatabaseServerVersionUnsupported,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -912,6 +914,7 @@ impl DeployCode {
             Self::AppDatabaseRelayListenNotDelivered => "APP_DATABASE_RELAY_LISTEN_NOT_DELIVERED",
             Self::ListenerSubscriptionLimitReached => "LISTENER_SUBSCRIPTION_LIMIT_REACHED",
             Self::DatabaseDataCorrupted => "DATABASE_DATA_CORRUPTED",
+            Self::DatabaseServerVersionUnsupported => "DATABASE_SERVER_VERSION_UNSUPPORTED",
         }
     }
 
@@ -982,6 +985,7 @@ impl DeployCode {
             }
             "LISTENER_SUBSCRIPTION_LIMIT_REACHED" => Some(Self::ListenerSubscriptionLimitReached),
             "DATABASE_DATA_CORRUPTED" => Some(Self::DatabaseDataCorrupted),
+            "DATABASE_SERVER_VERSION_UNSUPPORTED" => Some(Self::DatabaseServerVersionUnsupported),
             _ => None,
         }
     }
@@ -3115,7 +3119,7 @@ mod tests {
         assert_eq!(DeadlineCause::ALL.len(), 6);
         assert_eq!(QuarantineReason::ALL.len(), 16);
         assert_eq!(TransientCode::ALL.len(), 16);
-        assert_eq!(DeployCode::ALL.len(), 57);
+        assert_eq!(DeployCode::ALL.len(), 58);
         assert_eq!(InvalidCallCode::ALL.len(), 42);
         assert_eq!(RetryCondition::ALL.len(), 9);
         assert_eq!(RunEndKind::ALL.len(), 4);

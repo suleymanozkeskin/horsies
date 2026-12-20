@@ -45,11 +45,19 @@ impl std::fmt::Display for SchemaContent {
     }
 }
 
-/// A database whose schema `horsies` this build does not install into. The
-/// install changes nothing. Not retryable: the same database is refused
-/// again.
+/// A database whose schema `horsies` this build does not install into, or a
+/// PostgreSQL server below the supported floor. The install changes nothing.
+/// Not retryable: the same database or server is refused again.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum SchemaRefusal {
+    /// The PostgreSQL server is below the minimum supported version
+    /// (`server_version_num` of PostgreSQL 16, 160000). The install read the
+    /// server version before writing anything.
+    #[error(
+        "the PostgreSQL server version {found} is below the minimum supported version \
+         {minimum}; horsies supports PostgreSQL 16 to 18"
+    )]
+    ServerVersionUnsupported { found: i32, minimum: i32 },
     /// The bookkeeping holds a version above the newest of this build, and
     /// a later migration raised `min_compatible_version` above this build's
     /// version: a build older than `minimum` does not work on the database.
@@ -99,6 +107,7 @@ impl SchemaRefusal {
     /// `None` for any other cause. Pure.
     pub const fn schema_versions(&self) -> Option<SchemaVersions> {
         match self {
+            Self::ServerVersionUnsupported { .. } => None,
             Self::SchemaNewer {
                 stored,
                 own,
@@ -125,6 +134,7 @@ impl SchemaRefusal {
     /// The API deploy code of the refusal. Pure.
     pub const fn deploy_code(&self) -> DeployCode {
         match self {
+            Self::ServerVersionUnsupported { .. } => DeployCode::DatabaseServerVersionUnsupported,
             Self::SchemaNewer { .. } => DeployCode::DatabaseSchemaNewerThanClient,
             Self::LiveWorkersBelowMinimum { .. } => {
                 DeployCode::SchemaMigrationBlockedByOlderWorkers

@@ -36,7 +36,7 @@ pub(super) const TRANSIENT_CODES: [RefusalCode; 16] = [
 ];
 
 /// Every code of the `DeployError` class (56).
-pub(super) const DEPLOY_CODES: [RefusalCode; 57] = [
+pub(super) const DEPLOY_CODES: [RefusalCode; 58] = [
     RefusalCode::DatabaseServerDiskFull,
     RefusalCode::DatabaseAuthenticationRefused,
     RefusalCode::DatabasePermissionDenied,
@@ -94,6 +94,7 @@ pub(super) const DEPLOY_CODES: [RefusalCode; 57] = [
     RefusalCode::AppDatabaseRelayListenNotDelivered,
     RefusalCode::ListenerSubscriptionLimitReached,
     RefusalCode::DatabaseDataCorrupted,
+    RefusalCode::DatabaseServerVersionUnsupported,
 ];
 
 /// The three answers of a run that is not there.
@@ -107,7 +108,7 @@ pub(super) const ABSENT_RUN_CODES: [RefusalCode; 3] = [
 /// it is a run of another definition, the name of the expected definition is
 /// no name (`NAME_INVALID`, the one `InvalidCall` code of the request), or the
 /// database could not serve the call.
-pub(super) const READ_REFUSAL_CODES: [RefusalCode; 3 + 1 + 1 + 16 + 57] = join_codes(&[
+pub(super) const READ_REFUSAL_CODES: [RefusalCode; 3 + 1 + 1 + 16 + 58] = join_codes(&[
     &ABSENT_RUN_CODES as &[RefusalCode],
     &[RefusalCode::RunOfAnotherDefinition] as &[RefusalCode],
     &[RefusalCode::NameInvalid] as &[RefusalCode],

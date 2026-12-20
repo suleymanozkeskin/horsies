@@ -12,7 +12,7 @@
 )]
 
 /// The members of the v9 `RefusalCode`, in the order of the stub.
-pub(crate) const V9_REFUSAL_CODES: [&str; 174] = [
+pub(crate) const V9_REFUSAL_CODES: [&str; 175] = [
     "DATABASE_UNREACHABLE",
     "DATABASE_CONNECTION_LOST",
     "DATABASE_POOL_WAIT_TIMED_OUT",
@@ -86,6 +86,7 @@ pub(crate) const V9_REFUSAL_CODES: [&str; 174] = [
     "APP_DATABASE_RELAY_LISTEN_NOT_DELIVERED",
     "LISTENER_SUBSCRIPTION_LIMIT_REACHED",
     "DATABASE_DATA_CORRUPTED",
+    "DATABASE_SERVER_VERSION_UNSUPPORTED",
     "INPUT_REFUSED",
     "PAYLOAD_REFUSED",
     "VALUE_TOO_LARGE",
@@ -503,7 +504,7 @@ pub(crate) const V9_TRANSIENT_CODES: [&str; 16] = [
 ];
 
 /// The `DeployError` codes of the v9 `RefusalCode`.
-pub(crate) const V9_DEPLOY_CODES: [&str; 57] = [
+pub(crate) const V9_DEPLOY_CODES: [&str; 58] = [
     "DATABASE_SERVER_DISK_FULL",
     "DATABASE_AUTHENTICATION_REFUSED",
     "DATABASE_PERMISSION_DENIED",
@@ -561,6 +562,7 @@ pub(crate) const V9_DEPLOY_CODES: [&str; 57] = [
     "APP_DATABASE_RELAY_LISTEN_NOT_DELIVERED",
     "LISTENER_SUBSCRIPTION_LIMIT_REACHED",
     "DATABASE_DATA_CORRUPTED",
+    "DATABASE_SERVER_VERSION_UNSUPPORTED",
 ];
 
 /// The `InvalidCall` codes of the v9 `RefusalCode`.

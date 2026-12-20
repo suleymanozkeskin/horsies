@@ -96,6 +96,7 @@ pub const DEPLOY_CODES: &[RefusalCode] = &[
     RefusalCode::AppDatabaseRelayListenNotDelivered,
     RefusalCode::ListenerSubscriptionLimitReached,
     RefusalCode::DatabaseDataCorrupted,
+    RefusalCode::DatabaseServerVersionUnsupported,
 ];
 
 /// The codes of the class `InvalidCall`.

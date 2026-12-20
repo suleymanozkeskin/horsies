@@ -13,7 +13,8 @@ core/src/broker/history_reads/step_values.rs	44	OUTCOME_KIND_FAILED	i16	2	no
 core/src/broker/history_reads.rs	340	MAX_DRAIN_RELEASES_PER_RUN	usize	32_767	no
 core/src/broker/migrations.rs	92	BASELINE_MIGRATION_VERSION	i64	1	no
 core/src/broker/migrations.rs	96	BASELINE_MIN_COMPATIBLE_VERSION	i64	1	no
-core/src/broker/migrations.rs	100	LIVE_WORKERS_NAMED_MAXIMUM	i64	32	no
+core/src/broker/migrations.rs	100	MINIMUM_SERVER_VERSION_NUM	i32	160_000	no
+core/src/broker/migrations.rs	104	LIVE_WORKERS_NAMED_MAXIMUM	i64	32	no
 core/src/broker/ops/check_live/servers.rs	31	LOCK_ENTRIES_PER_WORKER_BASE	u64	130	no
 core/src/broker/ops/check_live/servers.rs	35	LOCK_ENTRIES_PER_WAKE_UP_SEAT	u64	(FRONTIER_TARGETS_MAXIMUM + 8) as u64	no
 core/src/broker/ops/check_live/servers.rs	38	LOCK_ENTRIES_PER_BATCH	u64	(2 * BATCH_ITEM_MAXIMUM + 16) as u64	no
@@ -578,7 +579,6 @@ core/src/test_runtime/stepping.rs	75	CHILD_EXIT_SIGNAL	i32	9	no
 core/src/test_support/allocator.rs	21	HELD_BYTES	Cell<isize>	const { Cell::new(0) }	no
 core/src/test_support/allocator.rs	24	PEAK_BYTES	Cell<isize>	const { Cell::new(0) }	no
 core/src/test_support/database.rs	53	MAX_PREFIX_BYTES	usize	24	no
-core/src/test_support/database.rs	73	ICU_DATABASE_SERVER_VERSION	i32	150_000	no
 core/src/test_support/log_capture.rs	33	MAX_CAPTURED_EVENTS	usize	10_000	no
 core/src/test_support/mod.rs	35	TEST_KEY_HORIZON	crate::KeyHorizon	match crate::KeyHorizon::from_days(1) {	no
 core/src/test_support/mod.rs	56	TEST_WORK_BOUND	Duration	Duration::from_secs(60)	no
