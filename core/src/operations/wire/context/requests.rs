@@ -392,6 +392,23 @@ context_record! {
 }
 
 impl SignalCall {
+    /// Converts this call into a [`SignalTargetRequest`] with its resolved
+    /// target location (which may be `NotKnown`).
+    pub fn into_target_request(
+        self,
+        target: crate::workflow_engine::durable::recorded_calls::WorkflowRunTarget,
+    ) -> crate::workflow_engine::durable::recorded_calls::SignalTargetRequest {
+        crate::workflow_engine::durable::recorded_calls::SignalTargetRequest {
+            target,
+            expected_workflow_name: self.expected_workflow_name.map(|name| name.0),
+            signal_name: self.signal_name.0,
+            payload: self.payload.0,
+            match_key: self.match_key.into(),
+            dedup: self.dedup.into(),
+            request_id: self.request_id,
+        }
+    }
+
     /// Converts this call into a [`SignalSendRequest`] with its resolved
     /// target location.
     pub fn into_request(self, target: WorkflowRunLocation) -> SignalSendRequest {

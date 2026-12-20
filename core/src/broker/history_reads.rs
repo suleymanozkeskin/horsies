@@ -1180,6 +1180,68 @@ async fn locate_task_run_class_in(
     Ok((None, missing_leaf_classes))
 }
 
+/// The result of locating a task run across retention classes inside a
+/// transaction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TaskLocateOutcome {
+    Found(crate::workflow_engine::change_waiters::TaskRunLocation),
+    Absent(TaskAbsenceReason),
+}
+
+/// Finds the retention class of a task run by its id inside the open
+/// transaction `tx`. Exact twin of `locate_workflow_run_in`. Reads only;
+/// writes nothing and does not end `tx`.
+pub(crate) async fn locate_task_run_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    task_run_id: Uuid,
+    deadline: WorkDeadline,
+) -> Result<TaskLocateOutcome, BrokerError> {
+    if !(is_client_uuid7(task_run_id) || is_engine_uuid8(task_run_id)) {
+        return Ok(TaskLocateOutcome::Absent(TaskAbsenceReason::RunNotFound));
+    }
+    let (located, missing_leaf_classes) =
+        locate_task_run_class_in(tx, log, RetentionFamily::Task, task_run_id, None, deadline)
+            .await?;
+    if let Some(found) = located {
+        return Ok(TaskLocateOutcome::Found(
+            crate::workflow_engine::change_waiters::TaskRunLocation {
+                task_run_id,
+                retention_class_id: found.class_id,
+            },
+        ));
+    }
+    let family_code = RetentionFamily::Task.as_i16();
+    let none_class: Option<i16> = None;
+    let rows = query_in(
+        tx,
+        log,
+        &PROBE_COVERING_RANGES
+            .bind()
+            .value(&family_code)
+            .value(&none_class)
+            .value(&task_run_id)
+            .finish(),
+        deadline,
+    )
+    .await?;
+    let mut observations = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let retention_class_id: i16 = column(row, &PROBE_COVERING_RANGES, "retention_class_id")?;
+        let state: i16 = column(row, &PROBE_COVERING_RANGES, "state")?;
+        let purged_at: Option<DateTime<Utc>> = column(row, &PROBE_COVERING_RANGES, "purged_at")?;
+        observations.push(RangeAbsenceObservation {
+            retention_class_id,
+            state,
+            purged_at,
+            leaf_missing_42p01: missing_leaf_classes.contains(&retention_class_id),
+        });
+    }
+    Ok(TaskLocateOutcome::Absent(classify_covering_ranges(
+        &observations,
+    )))
+}
+
 // ---------------------------------------------------------------------------
 // Public read entry points
 // ---------------------------------------------------------------------------

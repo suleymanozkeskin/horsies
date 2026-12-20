@@ -174,7 +174,9 @@ pub(in crate::workflow_engine::durable) async fn lock_open_wait_targets_in_phase
             let target = match member {
                 StoredMember::Observe { watched, .. } => watched.workflow_run(),
                 StoredMember::Reply(sent) => Some(sent.receiver),
-                StoredMember::Step { .. } | StoredMember::Signal { .. } => None,
+                StoredMember::Step { .. }
+                | StoredMember::Signal { .. }
+                | StoredMember::AbsentChange { .. } => None,
             };
             if let Some(location) = target {
                 locks.push((location.workflow_run_id, RunLockMode::Shared));
@@ -353,7 +355,9 @@ fn change_members(open: &OpenWait) -> impl Iterator<Item = usize> + '_ {
         .take(open.stored.main_members)
         .filter(|(_, member)| match member {
             StoredMember::Observe { .. } | StoredMember::Reply(_) => true,
-            StoredMember::Step { .. } | StoredMember::Signal { .. } => false,
+            StoredMember::Step { .. }
+            | StoredMember::Signal { .. }
+            | StoredMember::AbsentChange { .. } => false,
         })
         .map(|(index, _)| index)
 }
@@ -363,7 +367,9 @@ fn member_run(member: &StoredMember) -> Option<Uuid> {
     match member {
         StoredMember::Observe { watched, .. } => Some(watched.target_id()),
         StoredMember::Reply(sent) => Some(sent.receiver.workflow_run_id),
-        StoredMember::Step { .. } | StoredMember::Signal { .. } => None,
+        StoredMember::Step { .. }
+        | StoredMember::Signal { .. }
+        | StoredMember::AbsentChange { .. } => None,
     }
 }
 

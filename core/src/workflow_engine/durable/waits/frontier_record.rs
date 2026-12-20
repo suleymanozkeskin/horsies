@@ -103,6 +103,17 @@ impl DurableContext {
         members: &[WaitMember],
         until: WaitUntil,
     ) -> Result<WaitFirstAnswer, DurableBodyError> {
+        let requests: Vec<super::WaitMemberRequest> =
+            members.iter().cloned().map(Into::into).collect();
+        self.wait_first_at_target(&requests, until).await
+    }
+
+    /// Waits for the first member whose target retention classes may be `not_known`.
+    pub async fn wait_first_at_target(
+        &mut self,
+        members: &[super::WaitMemberRequest],
+        until: WaitUntil,
+    ) -> Result<WaitFirstAnswer, DurableBodyError> {
         let plan = WaitPlan::new(StoredWaitKind::First, members, &[], until)?;
         let row = self.wait_step_row(&plan).await?;
         match self.ended_wait(&plan, &row).await? {
@@ -115,6 +126,18 @@ impl DurableContext {
     pub async fn wait_all(
         &mut self,
         members: &[WaitMember],
+        early: &[SignalArrival],
+        until: WaitUntil,
+    ) -> Result<WaitAllAnswer, DurableBodyError> {
+        let requests: Vec<super::WaitMemberRequest> =
+            members.iter().cloned().map(Into::into).collect();
+        self.wait_all_at_target(&requests, early, until).await
+    }
+
+    /// Waits for every member whose target retention classes may be `not_known`.
+    pub async fn wait_all_at_target(
+        &mut self,
+        members: &[super::WaitMemberRequest],
         early: &[SignalArrival],
         until: WaitUntil,
     ) -> Result<WaitAllAnswer, DurableBodyError> {
@@ -139,7 +162,7 @@ impl DurableContext {
 
     fn validate_step_members(&self, plan: &WaitPlan) -> Result<(), DurableBodyError> {
         for member in &plan.members {
-            let WaitMember::Step(handle) = member else {
+            let super::WaitMemberRequest::Step(handle) = member else {
                 continue;
             };
             let kind = self.cursor.step(handle.step_seq).map(|step| step.kind);
@@ -298,20 +321,20 @@ impl DurableContext {
     /// Checks the run that a change member observes against the version's
     /// `observed_definitions`: the watched run of an observe member, and the
     /// receiver of the signal of a reply member. Other members observe no run.
-    async fn require_member_observed_in(
+    async fn require_stored_member_observed_in(
         &self,
         tx: &mut Transaction<'_>,
-        member: &WaitMember,
+        member: &StoredMember,
         step_seq: i32,
         deadline: WorkDeadline,
     ) -> Result<(), DurableBodyError> {
         let version = self.version_meta.workflow_version_id;
         match member {
-            WaitMember::Change(ChangeOfMember::Observe { watched, .. }) => {
+            StoredMember::Observe { watched, .. } => {
                 require_observed_target_in(tx, self.log, version, step_seq, *watched, deadline)
                     .await
             }
-            WaitMember::Change(ChangeOfMember::Reply(sent)) => {
+            StoredMember::Reply(sent) => {
                 require_observed_receiver_in(
                     tx,
                     self.log,
@@ -322,7 +345,9 @@ impl DurableContext {
                 )
                 .await
             }
-            WaitMember::Step(_) | WaitMember::Signal(_) => Ok(()),
+            StoredMember::AbsentChange { .. }
+            | StoredMember::Step { .. }
+            | StoredMember::Signal { .. } => Ok(()),
         }
     }
 
@@ -337,13 +362,13 @@ impl DurableContext {
             .fence_with_targets(tx, &plan.workflow_targets(), deadline)
             .await?;
         let (db_now, _) = read_clock_and_stored_value_limit_in(tx, self.log, deadline).await?;
-        for member in &plan.members {
-            self.require_member_observed_in(tx, member, step_seq, deadline)
-                .await?;
-        }
         let stored =
             resolve_stored_members(tx, self.log, self.version_meta.workflow_id, plan, deadline)
                 .await?;
+        for member in &stored.members {
+            self.require_stored_member_observed_in(tx, member, step_seq, deadline)
+                .await?;
+        }
         let due_at = match plan.until {
             WaitUntil::NoTimeBound => None,
             WaitUntil::Bound(target) => Some(target.resolve_due_at(db_now)),
@@ -660,7 +685,9 @@ pub(super) fn registration_of(
             run: sent.receiver,
             fact: WorkflowRunFact::End,
         },
-        StoredMember::Step { .. } | StoredMember::Signal { .. } => return None,
+        StoredMember::Step { .. }
+        | StoredMember::Signal { .. }
+        | StoredMember::AbsentChange { .. } => return None,
     };
     Some(ChangeWaiterRegistration {
         watched,
@@ -829,7 +856,7 @@ impl DurableContext {
         plan: &WaitPlan,
         member: usize,
     ) -> Result<DurableStepOutcome, DurableBodyError> {
-        let Some(WaitMember::Step(handle)) = plan.members.get(member) else {
+        let Some(super::WaitMemberRequest::Step(handle)) = plan.members.get(member) else {
             return Err(record_unreadable(
                 0,
                 "names a step member that the call does not have",
@@ -936,8 +963,10 @@ impl DurableContext {
         let mut answers = Vec::with_capacity(plan.main_members);
         for (index, member) in plan.members.iter().take(plan.main_members).enumerate() {
             answers.push(match member {
-                WaitMember::Step(_) => WaitAllMemberAnswer::Step(self.member_outcome(plan, index)?),
-                WaitMember::Change(_) => {
+                super::WaitMemberRequest::Step(_) => {
+                    WaitAllMemberAnswer::Step(self.member_outcome(plan, index)?)
+                }
+                super::WaitMemberRequest::Change(_) => {
                     let stored = by_member
                         .remove(&index)
                         .ok_or_else(|| record_unreadable(0, "an other-run member has no answer"))?;
@@ -946,7 +975,7 @@ impl DurableContext {
                         .map_err(|detail| record_unreadable(0, &detail))?;
                     WaitAllMemberAnswer::Change(decoded)
                 }
-                WaitMember::Signal(_) => {
+                super::WaitMemberRequest::Signal(_) => {
                     return Err(record_unreadable(0, "a main member is a signal"))
                 }
             });
@@ -961,8 +990,10 @@ fn signal_member_index(
     key_digest: Option<uuid::Uuid>,
 ) -> Option<usize> {
     plan.members.iter().position(|member| match member {
-        WaitMember::Signal(SignalArrival::EndRequest) => name == RESERVED_END_REQUEST_SIGNAL,
-        WaitMember::Signal(SignalArrival::Declared {
+        super::WaitMemberRequest::Signal(SignalArrival::EndRequest) => {
+            name == RESERVED_END_REQUEST_SIGNAL
+        }
+        super::WaitMemberRequest::Signal(SignalArrival::Declared {
             name: member_name,
             match_key,
         }) => {
@@ -972,7 +1003,7 @@ fn signal_member_index(
             };
             member_name == name && member_key == key_digest
         }
-        WaitMember::Step(_) | WaitMember::Change(_) => false,
+        super::WaitMemberRequest::Step(_) | super::WaitMemberRequest::Change(_) => false,
     })
 }
 

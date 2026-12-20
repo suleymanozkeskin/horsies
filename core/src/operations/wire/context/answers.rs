@@ -23,8 +23,8 @@ use crate::host::step_statements::{
     STEP_STATEMENT_ROWS_MAXIMUM,
 };
 use crate::operations::wire::context::members::{
-    name_text_of, AbsenceWire, LongText, MessageText, NameText, RunEndKindWire, RunLocationWire,
-    SentSignalWire, SignalDeliveryWire, StepOutcomeWire,
+    name_text_of, AbsenceWire, KnownRunLocationWire, KnownSentSignalWire, LongText, MessageText,
+    NameText, RunEndKindWire, SignalDeliveryWire, StepOutcomeWire,
 };
 use crate::operations::wire::context::request_members::StepDatumWire;
 use crate::operations::wire::context::scalars::{
@@ -449,7 +449,7 @@ impl From<RecordedSignalRefusal> for RecordedSignalRefusalWire {
 context_union! {
     /// The recorded answer of a signal.
     pub enum RecordedSignalWire, tag "kind" {
-        Accepted = "accepted" { answer: SignalAnswerWire, sent: SentSignalWire },
+        Accepted = "accepted" { answer: SignalAnswerWire, sent: KnownSentSignalWire },
         Refused = "refused" { refusal: RecordedSignalRefusalWire },
     }
 }
@@ -461,8 +461,8 @@ impl RecordedSignalWire {
         match signal {
             RecordedSignal::Accepted { answer, sent } => Self::Accepted {
                 answer: answer.into(),
-                sent: SentSignalWire {
-                    receiver: RunLocationWire {
+                sent: KnownSentSignalWire {
+                    receiver: KnownRunLocationWire {
                         workflow_run_id: sent.receiver.workflow_run_id,
                         retention,
                     },
@@ -521,12 +521,12 @@ context_union! {
             delivery: SignalDeliveryWire,
             buffered: Unsigned32,
             limit: RecordedLimitWire,
-            sent: SentSignalWire,
+            sent: KnownSentSignalWire,
         },
         SignaledOpenRun = "signaled_open_run" {
             workflow_run_id: Uuid,
             answer: SignalAnswerWire,
-            sent: SentSignalWire,
+            sent: KnownSentSignalWire,
         },
         Refused = "refused" { refusal: SignalOrStartRefusalWire },
     }
@@ -553,8 +553,8 @@ impl RecordedSignalOrStartWire {
                 delivery: delivery.into(),
                 buffered: Unsigned32(buffered),
                 limit: limit.into(),
-                sent: SentSignalWire {
-                    receiver: RunLocationWire {
+                sent: KnownSentSignalWire {
+                    receiver: KnownRunLocationWire {
                         workflow_run_id: sent.receiver.workflow_run_id,
                         retention,
                     },
@@ -568,8 +568,8 @@ impl RecordedSignalOrStartWire {
             } => Self::SignaledOpenRun {
                 workflow_run_id,
                 answer: answer.into(),
-                sent: SentSignalWire {
-                    receiver: RunLocationWire {
+                sent: KnownSentSignalWire {
+                    receiver: KnownRunLocationWire {
                         workflow_run_id: sent.receiver.workflow_run_id,
                         retention,
                     },

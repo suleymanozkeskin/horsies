@@ -146,6 +146,66 @@ impl WriteWire for RetentionWire {
     }
 }
 
+/// How long the record of a run at a location is kept: `{"kind": "days", "days": n}`,
+/// `{"kind": "forever"}`, or `{"kind": "not_known"}` for an id-only run reference.
+/// Only requests carry this type; answers always carry [`RetentionWire`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LocationRetentionWire {
+    Days(RetentionDays),
+    Forever,
+    NotKnown,
+}
+
+impl From<RetentionWire> for LocationRetentionWire {
+    fn from(retention: RetentionWire) -> Self {
+        match retention {
+            RetentionWire::Days(days) => Self::Days(days),
+            RetentionWire::Forever => Self::Forever,
+        }
+    }
+}
+
+impl WireShape for LocationRetentionWire {
+    const SHAPE: WireType = WireType::Tagged {
+        tag: TAG,
+        variants: &[
+            WireVariant {
+                tag: "days",
+                fields: &[member::<RetentionDays>("days")],
+            },
+            WireVariant {
+                tag: "forever",
+                fields: &[],
+            },
+            WireVariant {
+                tag: "not_known",
+                fields: &[],
+            },
+        ],
+    };
+}
+
+impl ReadWire for LocationRetentionWire {
+    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
+        match union_tag(from, Self::SHAPE)? {
+            "days" => inner::<RetentionDays>(from, "days").map(Self::Days),
+            "forever" => Ok(Self::Forever),
+            "not_known" => Ok(Self::NotKnown),
+            _ => Err(unknown_variant(from)),
+        }
+    }
+}
+
+impl WriteWire for LocationRetentionWire {
+    fn write(&self, out: &mut WireOut) -> Value {
+        match self {
+            Self::Days(days) => tagged_json("days", vec![("days", days.write(out))]),
+            Self::Forever => tagged_json("forever", Vec::new()),
+            Self::NotKnown => tagged_json("not_known", Vec::new()),
+        }
+    }
+}
+
 /// The keep window of a key: `{"kind": "window", "keep": micros}` (whole
 /// microseconds) or `{"kind": "forever"}`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

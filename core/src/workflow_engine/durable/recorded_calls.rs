@@ -30,8 +30,11 @@ use crate::broker::core_rows::{
     checkout_batch, first_row, query_in, query_unnamed_in, StatementLog,
 };
 use crate::broker::error::BrokerError;
-use crate::broker::workflow_reads::{WorkflowAbsenceReason, WorkflowRunLocation};
+use crate::broker::workflow_reads::{
+    locate_workflow_run_in, WorkflowAbsenceReason, WorkflowReadOutcome, WorkflowRunLocation,
+};
 use crate::core::history::identity::uuid7::{mint_engine_v8_id, uuid7_birth_at};
+use crate::core::history::reads::TaskAbsenceReason;
 use crate::core::value_codec::{
     decode_stored_bytes, encode_stored_bytes, CodecContext, CodecRole, CodecRoot,
     CODEC_HEADER_PLAIN,
@@ -39,6 +42,7 @@ use crate::core::value_codec::{
 use crate::db::{IsolationLevel, ParameterType, Transaction, TypedStatement, WorkDeadline};
 use crate::worker::executor::protocol::WakeUpPhase;
 use crate::workflow_engine::args_merge::{decode_step_error_envelope, encode_step_error_envelope};
+use crate::workflow_engine::change_waiters::TaskRunLocation;
 use crate::workflow_engine::durable::frontier::DurableContext;
 use crate::workflow_engine::durable::replay::{
     compute_durable_input_digest, RecordedStepOutcomeRow, RecordedStepRow, ReplayDecision,
@@ -65,7 +69,10 @@ mod send_start;
 mod signal_or_start;
 
 pub use command::{RecordedTaskRunCancel, RecordedWorkflowCommand};
-pub use read::{RecordedRead, RecordedReadRefusal, RecordedReadTarget, RecordedReadWhat};
+pub use read::{
+    RecordedRead, RecordedReadRefusal, RecordedReadTarget, RecordedReadTargetRequest,
+    RecordedReadWhat,
+};
 pub use send_start::{
     KeptUntil, RecordedLimit, RecordedRunRefusal, RecordedSend, RecordedStart, ReplayedRunState,
 };
@@ -77,6 +84,133 @@ const DOMAIN_RECORDED_COMMAND_ID: &[u8] = b"horsies:0.9:recorded_command_id";
 
 static RECORDED_CALL_CHECKOUT: TypedStatement =
     TypedStatement::new("durable_recorded_call_checkout", "SELECT 1", &[]);
+
+/// A workflow run target whose retention class may be known or not yet located.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkflowRunTarget {
+    Known(WorkflowRunLocation),
+    /// Id-only reference; located inside the transaction after checking replay.
+    NotKnown(Uuid),
+}
+
+impl WorkflowRunTarget {
+    pub const fn workflow_run_id(self) -> Uuid {
+        match self {
+            Self::Known(loc) => loc.workflow_run_id,
+            Self::NotKnown(id) => id,
+        }
+    }
+}
+
+impl From<WorkflowRunLocation> for WorkflowRunTarget {
+    fn from(loc: WorkflowRunLocation) -> Self {
+        Self::Known(loc)
+    }
+}
+
+/// A task run target whose retention class may be known or not yet located.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskRunTarget {
+    Known(TaskRunLocation),
+    /// Id-only reference; located inside the transaction after checking replay.
+    NotKnown(Uuid),
+}
+
+impl TaskRunTarget {
+    pub const fn task_run_id(self) -> Uuid {
+        match self {
+            Self::Known(loc) => loc.task_run_id,
+            Self::NotKnown(id) => id,
+        }
+    }
+}
+
+impl From<TaskRunLocation> for TaskRunTarget {
+    fn from(loc: TaskRunLocation) -> Self {
+        Self::Known(loc)
+    }
+}
+
+/// Result of locating a workflow run target inside an open transaction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocatedWorkflowTarget {
+    Located(WorkflowRunLocation),
+    NotFoundAnywhere(WorkflowAbsenceReason),
+}
+
+/// Result of locating a task run target inside an open transaction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocatedTaskTarget {
+    Located(TaskRunLocation),
+    NotFoundAnywhere(TaskAbsenceReason),
+}
+
+pub(crate) async fn locate_workflow_target_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    target: WorkflowRunTarget,
+    deadline: WorkDeadline,
+) -> Result<LocatedWorkflowTarget, DurableBodyError> {
+    match target {
+        WorkflowRunTarget::Known(loc) => Ok(LocatedWorkflowTarget::Located(loc)),
+        WorkflowRunTarget::NotKnown(id) => match locate_workflow_run_in(tx, log, id, deadline)
+            .await
+            .map_err(|err| DurableBodyError::Broker(err.into_broker()))?
+        {
+            WorkflowReadOutcome::Found(loc) => Ok(LocatedWorkflowTarget::Located(loc)),
+            WorkflowReadOutcome::Absent(reason) => {
+                Ok(LocatedWorkflowTarget::NotFoundAnywhere(reason))
+            }
+        },
+    }
+}
+
+pub(crate) async fn locate_task_target_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    target: TaskRunTarget,
+    deadline: WorkDeadline,
+) -> Result<LocatedTaskTarget, DurableBodyError> {
+    match target {
+        TaskRunTarget::Known(loc) => Ok(LocatedTaskTarget::Located(loc)),
+        TaskRunTarget::NotKnown(id) => {
+            match crate::broker::history_reads::locate_task_run_in(tx, log, id, deadline).await? {
+                crate::broker::history_reads::TaskLocateOutcome::Found(loc) => {
+                    Ok(LocatedTaskTarget::Located(loc))
+                }
+                crate::broker::history_reads::TaskLocateOutcome::Absent(reason) => {
+                    Ok(LocatedTaskTarget::NotFoundAnywhere(reason))
+                }
+            }
+        }
+    }
+}
+
+/// A signal send request whose target retention class may be `not_known`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignalTargetRequest {
+    pub target: WorkflowRunTarget,
+    pub expected_workflow_name: Option<String>,
+    pub signal_name: String,
+    pub payload: Vec<u8>,
+    pub match_key: crate::workflow_engine::signals::SignalMatchKey,
+    pub dedup: crate::workflow_engine::signals::SignalDedup,
+    pub request_id: Uuid,
+}
+
+impl From<SignalSendRequest> for SignalTargetRequest {
+    fn from(request: SignalSendRequest) -> Self {
+        Self {
+            target: WorkflowRunTarget::Known(request.target),
+            expected_workflow_name: request.expected_workflow_name,
+            signal_name: request.signal_name,
+            payload: request.payload,
+            match_key: request.match_key,
+            dedup: request.dedup,
+            request_id: request.request_id,
+        }
+    }
+}
 
 /// The recorded answer of a recorded signal.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -554,9 +688,19 @@ impl DurableContext {
         &mut self,
         request: SignalSendRequest,
     ) -> Result<RecordedSignal, DurableBodyError> {
+        self.signal_at_target(request.into()).await
+    }
+
+    /// Sends a signal to a target whose retention class may be `not_known`.
+    /// Checks replay before locating the target.
+    pub async fn signal_at_target(
+        &mut self,
+        request: SignalTargetRequest,
+    ) -> Result<RecordedSignal, DurableBodyError> {
         let target = request.target;
-        let digest = signal_digest(&request)?;
-        let target_text = target.workflow_run_id.to_string();
+        let target_id = target.workflow_run_id();
+        let target_text = target_id.to_string();
+        let digest = signal_target_digest(&request)?;
         let step_seq = match self
             .recorded_call(DurableStepKind::Signal, &target_text, digest)
             .await?
@@ -566,12 +710,6 @@ impl DurableContext {
             }
             ReplayDecision::NewStep { step_seq } => step_seq,
         };
-        let sender = SignalSender::DurableRun {
-            workflow_run_id: self.wake_up.workflow_run_id(),
-            step_seq,
-        };
-        let prepared = prepare_signal(request, sender)
-            .map_err(|err| DurableBodyError::InvalidCall(InvalidDurableCall::SignalRefused(err)))?;
         let _phase = self.phase.enter(WakeUpPhase::HorsiesDbCall);
         let deadline = self.pool.worker_parent_work_deadline();
         let mut conn = checkout_batch(&self.pool, &RECORDED_CALL_CHECKOUT, deadline).await?;
@@ -582,7 +720,7 @@ impl DurableContext {
         let _run = self
             .fence_resolving_with_run_locks(
                 &mut tx,
-                &[(target.workflow_run_id, RunLockMode::Exclusive)],
+                &[(target_id, RunLockMode::Exclusive)],
                 deadline,
             )
             .await?;
@@ -591,22 +729,22 @@ impl DurableContext {
                 &mut tx, self.log, deadline,
             )
             .await?;
-        let outcome = apply_signal_locked_in_tx(
+        let recorded = locate_and_apply_signal(
             &mut tx,
             self.log,
-            Some(self.codec.as_ref()),
-            &prepared,
+            self.codec.as_ref(),
+            self.wake_up.workflow_run_id(),
+            step_seq,
+            request,
             deadline,
         )
-        .await
-        .map_err(signal_send_failure)?;
-        let recorded = recorded_signal_of(outcome, &prepared, target);
+        .await?;
         let outcome = recorded_signal_outcome(&recorded)?;
         let write = RecordedStepWrite {
             step_seq,
             kind: DurableStepKind::Signal,
             task_run_id: None,
-            target_workflow_run_id: Some(target.workflow_run_id),
+            target_workflow_run_id: Some(target_id),
             input_digest: digest,
             target_text,
             now: db_now,
@@ -614,6 +752,44 @@ impl DurableContext {
         };
         self.finish_recorded_call(tx, write, deadline).await?;
         Ok(recorded)
+    }
+}
+
+async fn locate_and_apply_signal(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    codec: &dyn crate::core::value_codec::ValueCodec,
+    workflow_run_id: Uuid,
+    step_seq: i32,
+    request: SignalTargetRequest,
+    deadline: WorkDeadline,
+) -> Result<RecordedSignal, DurableBodyError> {
+    match locate_workflow_target_in(tx, log, request.target, deadline).await? {
+        LocatedWorkflowTarget::NotFoundAnywhere(reason) => Ok(RecordedSignal::Refused(
+            RecordedSignalRefusal::Absent(reason),
+        )),
+        LocatedWorkflowTarget::Located(loc) => {
+            let concrete = SignalSendRequest {
+                target: loc,
+                expected_workflow_name: request.expected_workflow_name,
+                signal_name: request.signal_name,
+                payload: request.payload,
+                match_key: request.match_key,
+                dedup: request.dedup,
+                request_id: request.request_id,
+            };
+            let sender = SignalSender::DurableRun {
+                workflow_run_id,
+                step_seq,
+            };
+            let prepared = prepare_signal(concrete, sender).map_err(|err| {
+                DurableBodyError::InvalidCall(InvalidDurableCall::SignalRefused(err))
+            })?;
+            let outcome = apply_signal_locked_in_tx(tx, log, Some(codec), &prepared, deadline)
+                .await
+                .map_err(signal_send_failure)?;
+            Ok(recorded_signal_of(outcome, &prepared, loc))
+        }
     }
 }
 
@@ -669,16 +845,42 @@ fn recorded_signal_outcome(recorded: &RecordedSignal) -> Result<RecordedOutcome,
 }
 
 fn signal_digest(request: &SignalSendRequest) -> Result<Uuid, DurableBodyError> {
+    signal_digest_parts(
+        request.target.workflow_run_id,
+        &request.signal_name,
+        &request.payload,
+        &request.match_key,
+        &request.dedup,
+    )
+}
+
+fn signal_target_digest(request: &SignalTargetRequest) -> Result<Uuid, DurableBodyError> {
+    signal_digest_parts(
+        request.target.workflow_run_id(),
+        &request.signal_name,
+        &request.payload,
+        &request.match_key,
+        &request.dedup,
+    )
+}
+
+fn signal_digest_parts(
+    target: Uuid,
+    signal_name: &str,
+    payload: &[u8],
+    match_key: &crate::workflow_engine::signals::SignalMatchKey,
+    dedup: &crate::workflow_engine::signals::SignalDedup,
+) -> Result<Uuid, DurableBodyError> {
     use crate::workflow_engine::signals::{signal_payload_digest, SignalDedup, SignalMatchKey};
     let form = SignalDigestForm {
-        target: request.target.workflow_run_id,
-        name: &request.signal_name,
-        payload_digest: signal_payload_digest(&request.payload),
-        match_key: match &request.match_key {
+        target,
+        name: signal_name,
+        payload_digest: signal_payload_digest(payload),
+        match_key: match match_key {
             SignalMatchKey::NoKey => None,
             SignalMatchKey::Key(text) => Some(text.as_str()),
         },
-        dedup_key: match &request.dedup {
+        dedup_key: match dedup {
             SignalDedup::ByRequestId => None,
             SignalDedup::ByKey(text) => Some(text.as_str()),
         },
@@ -1013,7 +1215,20 @@ impl DurableContext {
         window: Duration,
         reason: &str,
     ) -> Result<RecordedEndRequest, DurableBodyError> {
-        let target_text = target.workflow_run_id.to_string();
+        self.request_end_at_target(target.into(), window, reason)
+            .await
+    }
+
+    /// Requests the end of a workflow run whose retention class may be `not_known`.
+    /// Checks replay before locating the target.
+    pub async fn request_end_at_target(
+        &mut self,
+        target: WorkflowRunTarget,
+        window: Duration,
+        reason: &str,
+    ) -> Result<RecordedEndRequest, DurableBodyError> {
+        let target_id = target.workflow_run_id();
+        let target_text = target_id.to_string();
         let mut digest_input = window.as_micros().to_be_bytes().to_vec();
         digest_input.extend_from_slice(reason.as_bytes());
         let digest = compute_durable_input_digest(
@@ -1030,19 +1245,6 @@ impl DurableContext {
             }
             ReplayDecision::NewStep { step_seq } => step_seq,
         };
-        let command = EndRequestCommand {
-            target,
-            window,
-            command_id: self.recorded_command_id(step_seq),
-            operator_reason: reason.to_owned(),
-            issuer: EndRequestIssuer::DurableRun {
-                workflow_run_id: self.wake_up.workflow_run_id(),
-                step_seq,
-            },
-        };
-        crate::workflow_engine::signals::validate_end_request(&command).map_err(|err| {
-            DurableBodyError::InvalidCall(InvalidDurableCall::EndRequestRefused(err))
-        })?;
         let _phase = self.phase.enter(WakeUpPhase::HorsiesDbCall);
         let deadline = self.pool.worker_parent_work_deadline();
         let mut conn = checkout_batch(&self.pool, &RECORDED_CALL_CHECKOUT, deadline).await?;
@@ -1050,28 +1252,15 @@ impl DurableContext {
             .begin(IsolationLevel::ReadCommitted, deadline)
             .await
             .map_err(BrokerError::from)?;
-        self.lock_run_rows_in_id_order(&mut tx, target, deadline)
+        let (db_now, recorded) = self
+            .apply_end_request_target_in_tx(&mut tx, target, (step_seq, window, reason), deadline)
             .await?;
-        let (db_now, _) =
-            crate::workflow_engine::engine_clock::read_clock_and_stored_value_limit_in(
-                &mut tx, self.log, deadline,
-            )
-            .await?;
-        let outcome = request_end_locked_in_tx(
-            &mut tx,
-            self.log,
-            Some(self.codec.as_ref()),
-            &command,
-            deadline,
-        )
-        .await;
-        let recorded = recorded_end_request(outcome)?;
         let outcome = end_request_outcome(&recorded)?;
         let write = RecordedStepWrite {
             step_seq,
             kind: DurableStepKind::RecordedCommand,
             task_run_id: None,
-            target_workflow_run_id: Some(target.workflow_run_id),
+            target_workflow_run_id: Some(target_id),
             input_digest: digest,
             target_text,
             now: db_now,
@@ -1079,6 +1268,71 @@ impl DurableContext {
         };
         self.finish_recorded_call(tx, write, deadline).await?;
         Ok(recorded)
+    }
+
+    async fn apply_end_request_target_in_tx(
+        &self,
+        tx: &mut Transaction<'_>,
+        target: WorkflowRunTarget,
+        (step_seq, window, reason): (i32, Duration, &str),
+        deadline: WorkDeadline,
+    ) -> Result<(DateTime<Utc>, RecordedEndRequest), DurableBodyError> {
+        let target_id = target.workflow_run_id();
+        self.lock_target_id_order(tx, target_id, deadline).await?;
+        let (db_now, _) =
+            crate::workflow_engine::engine_clock::read_clock_and_stored_value_limit_in(
+                tx, self.log, deadline,
+            )
+            .await?;
+        let recorded = match locate_workflow_target_in(tx, self.log, target, deadline).await? {
+            LocatedWorkflowTarget::NotFoundAnywhere(reason) => RecordedEndRequest::Absent(reason),
+            LocatedWorkflowTarget::Located(loc) => {
+                let command = EndRequestCommand {
+                    target: loc,
+                    window,
+                    command_id: self.recorded_command_id(step_seq),
+                    operator_reason: reason.to_owned(),
+                    issuer: EndRequestIssuer::DurableRun {
+                        workflow_run_id: self.wake_up.workflow_run_id(),
+                        step_seq,
+                    },
+                };
+                crate::workflow_engine::signals::validate_end_request(&command).map_err(|err| {
+                    DurableBodyError::InvalidCall(InvalidDurableCall::EndRequestRefused(err))
+                })?;
+                let outcome = request_end_locked_in_tx(
+                    tx,
+                    self.log,
+                    Some(self.codec.as_ref()),
+                    &command,
+                    deadline,
+                )
+                .await;
+                recorded_end_request(outcome)?
+            }
+        };
+        Ok((db_now, recorded))
+    }
+
+    async fn lock_target_id_order(
+        &self,
+        tx: &mut Transaction<'_>,
+        target_id: Uuid,
+        deadline: WorkDeadline,
+    ) -> Result<(), DurableBodyError> {
+        let own = self.own_location();
+        if target_id == own.workflow_run_id {
+            self.fence_resolving_with_run_locks(tx, &[], deadline)
+                .await?;
+        } else {
+            self.fence_resolving_with_run_locks(
+                tx,
+                &[(target_id, RunLockMode::Exclusive)],
+                deadline,
+            )
+            .await?;
+        }
+        Ok(())
     }
 
     fn recorded_command_id(&self, step_seq: i32) -> Uuid {

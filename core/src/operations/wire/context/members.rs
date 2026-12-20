@@ -29,7 +29,7 @@ use crate::core::defaults::{
 use crate::core::value_codec::STORED_WRAPPER_MAXIMUM;
 use crate::operations::wire::context::scalars::{Int32, SignedMicros};
 use crate::operations::wire::families::reads::codes::Code;
-use crate::operations::wire::families::sends::values::RetentionWire;
+use crate::operations::wire::families::sends::values::{LocationRetentionWire, RetentionWire};
 use crate::operations::wire::scalars::{Decimal, RawBytes, Text, UserJson};
 use crate::workflow_engine::change_waiters::{ChangeMemberRefusal, TaskEndOutcome};
 use crate::workflow_engine::durable::recorded_calls::RecordedReadRefusal;
@@ -250,17 +250,27 @@ context_choice! {
 }
 
 context_record! {
-    /// A workflow run by its id and the retention class that names its leaves.
+    /// A workflow run by its id and the retention class that names its leaves
+    /// (or `not_known` for an id-only request ref).
     pub struct RunLocationWire {
         workflow_run_id: Uuid,
-        retention: RetentionWire,
+        retention: LocationRetentionWire,
     }
 }
 
 context_record! {
-    /// A task run by its id and the retention class that names its leaves.
+    /// A task run by its id and the retention class that names its leaves
+    /// (or `not_known` for an id-only request ref).
     pub struct TaskLocationWire {
         task_run_id: Uuid,
+        retention: LocationRetentionWire,
+    }
+}
+
+context_record! {
+    /// A workflow run returned by an answer: its retention is always known.
+    pub struct KnownRunLocationWire {
+        workflow_run_id: Uuid,
         retention: RetentionWire,
     }
 }
@@ -391,9 +401,17 @@ impl From<ReceivedSignalWire> for ReceivedSignal {
 
 context_record! {
     /// A signal that this run sent with a reply type: the receiving run and the
-    /// identity of the signal in it.
+    /// identity of the signal in it (request form: retention may be `not_known`).
     pub struct SentSignalWire {
         receiver: RunLocationWire,
+        dedup_digest: Uuid,
+    }
+}
+
+context_record! {
+    /// A signal returned by an answer: the receiver's retention is always known.
+    pub struct KnownSentSignalWire {
+        receiver: KnownRunLocationWire,
         dedup_digest: Uuid,
     }
 }

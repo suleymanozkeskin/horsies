@@ -35,8 +35,9 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::{
-    decode_record, encode_record, RecordedOutcome, RecordedRefusalCode, RecordedStepWrite,
-    RECORDED_CALL_CHECKOUT,
+    decode_record, encode_record, locate_task_target_in, locate_workflow_target_in,
+    LocatedTaskTarget, LocatedWorkflowTarget, RecordedOutcome, RecordedRefusalCode,
+    RecordedStepWrite, TaskRunTarget, WorkflowRunTarget, RECORDED_CALL_CHECKOUT,
 };
 use crate::broker::core_rows::{checkout_batch, roll_back};
 use crate::broker::error::BrokerError;
@@ -166,7 +167,20 @@ impl DurableContext {
         action: WorkflowRunCommandAction,
         reason: &str,
     ) -> Result<RecordedWorkflowCommand, DurableBodyError> {
-        let target_text = target.workflow_run_id.to_string();
+        self.command_workflow_run_at_target(target.into(), action, reason)
+            .await
+    }
+
+    /// Commands a workflow run whose retention class may be `not_known`.
+    /// Checks replay before locating the target.
+    pub async fn command_workflow_run_at_target(
+        &mut self,
+        target: WorkflowRunTarget,
+        action: WorkflowRunCommandAction,
+        reason: &str,
+    ) -> Result<RecordedWorkflowCommand, DurableBodyError> {
+        let target_id = target.workflow_run_id();
+        let target_text = target_id.to_string();
         let digest = compute_durable_input_digest(
             DurableStepKind::RecordedCommand,
             &target_text,
@@ -181,31 +195,6 @@ impl DurableContext {
             }
             ReplayDecision::NewStep { step_seq } => step_seq,
         };
-        let command = WorkflowRunCommand {
-            target,
-            command_id: self.recorded_command_id(step_seq),
-            operator_reason: reason.to_owned(),
-            issuer: CommandIssuer::DurableRun {
-                workflow_run_id: self.wake_up.workflow_run_id(),
-                step_seq,
-            },
-            action,
-        };
-        validate_command(&command).map_err(|err| {
-            DurableBodyError::InvalidCall(InvalidDurableCall::CommandRefused(err))
-        })?;
-        self.apply_recorded_command(&command, step_seq, digest)
-            .await
-    }
-
-    /// The frontier transaction of a recorded command: the locks, the command,
-    /// the step, the commit.
-    async fn apply_recorded_command(
-        &mut self,
-        command: &WorkflowRunCommand,
-        step_seq: i32,
-        digest: Uuid,
-    ) -> Result<RecordedWorkflowCommand, DurableBodyError> {
         let _phase = self.phase.enter(WakeUpPhase::HorsiesDbCall);
         let deadline = self.pool.worker_parent_work_deadline();
         let mut conn = checkout_batch(&self.pool, &RECORDED_CALL_CHECKOUT, deadline).await?;
@@ -213,18 +202,38 @@ impl DurableContext {
             .begin(IsolationLevel::ReadCommitted, deadline)
             .await
             .map_err(BrokerError::from)?;
-        self.lock_run_rows_in_id_order(&mut tx, command.target, deadline)
+        self.lock_target_id_order(&mut tx, target_id, deadline)
             .await?;
         let (db_now, _) = read_clock_and_stored_value_limit_in(&mut tx, self.log, deadline).await?;
-        let outcome = run_command_locked_in_tx(&mut tx, self.log, command, deadline).await;
-        let recorded = recorded_command_of(command, outcome)?;
+        let recorded = match locate_workflow_target_in(&mut tx, self.log, target, deadline).await? {
+            LocatedWorkflowTarget::NotFoundAnywhere(reason) => {
+                RecordedWorkflowCommand::Absent(reason)
+            }
+            LocatedWorkflowTarget::Located(loc) => {
+                let command = WorkflowRunCommand {
+                    target: loc,
+                    command_id: self.recorded_command_id(step_seq),
+                    operator_reason: reason.to_owned(),
+                    issuer: CommandIssuer::DurableRun {
+                        workflow_run_id: self.wake_up.workflow_run_id(),
+                        step_seq,
+                    },
+                    action,
+                };
+                validate_command(&command).map_err(|err| {
+                    DurableBodyError::InvalidCall(InvalidDurableCall::CommandRefused(err))
+                })?;
+                let outcome = run_command_locked_in_tx(&mut tx, self.log, &command, deadline).await;
+                recorded_command_of(&command, outcome)?
+            }
+        };
         let write = RecordedStepWrite {
             step_seq,
             kind: DurableStepKind::RecordedCommand,
             task_run_id: None,
-            target_workflow_run_id: Some(command.target.workflow_run_id),
+            target_workflow_run_id: Some(target_id),
             input_digest: digest,
-            target_text: command.target.workflow_run_id.to_string(),
+            target_text,
             now: db_now,
             outcome: command_step_outcome(&recorded)?,
         };
@@ -383,7 +392,20 @@ impl DurableContext {
         scope: CancelScope,
         reason: &str,
     ) -> Result<RecordedTaskRunCancel, DurableBodyError> {
-        let target_text = target.task_run_id.to_string();
+        self.cancel_task_run_at_target(target.into(), scope, reason)
+            .await
+    }
+
+    /// Cancels a task run whose retention class may be `not_known`.
+    /// Checks replay before locating the target.
+    pub async fn cancel_task_run_at_target(
+        &mut self,
+        target: TaskRunTarget,
+        scope: CancelScope,
+        reason: &str,
+    ) -> Result<RecordedTaskRunCancel, DurableBodyError> {
+        let target_id = target.task_run_id();
+        let target_text = target_id.to_string();
         let digest = compute_durable_input_digest(
             DurableStepKind::RecordedCommand,
             &target_text,
@@ -398,30 +420,6 @@ impl DurableContext {
             }
             ReplayDecision::NewStep { step_seq } => step_seq,
         };
-        let cancel = TaskRunCancel {
-            task_run_id: target.task_run_id,
-            retention_class_id: Some(target.retention_class_id),
-            scope,
-            command_id: self.recorded_command_id(step_seq),
-            operator_reason: reason.to_owned(),
-            issuer: CommandIssuer::DurableRun {
-                workflow_run_id: self.wake_up.workflow_run_id(),
-                step_seq,
-            },
-        };
-        validate_task_run_cancel(&cancel)
-            .map_err(|err| DurableBodyError::InvalidCall(InvalidDurableCall::CancelRefused(err)))?;
-        self.apply_recorded_task_cancel(&cancel, (step_seq, digest))
-            .await
-    }
-
-    /// The frontier transaction of a recorded task run cancel: this run's
-    /// row and fence, the cancel, the step, the commit.
-    async fn apply_recorded_task_cancel(
-        &mut self,
-        cancel: &TaskRunCancel,
-        (step_seq, digest): (i32, Uuid),
-    ) -> Result<RecordedTaskRunCancel, DurableBodyError> {
         let _phase = self.phase.enter(WakeUpPhase::HorsiesDbCall);
         let deadline = self.pool.worker_parent_work_deadline();
         let mut conn = checkout_batch(&self.pool, &RECORDED_CALL_CHECKOUT, deadline).await?;
@@ -432,23 +430,43 @@ impl DurableContext {
         self.fence_resolving_with_run_locks(&mut tx, &[], deadline)
             .await?;
         let (db_now, _) = read_clock_and_stored_value_limit_in(&mut tx, self.log, deadline).await?;
-        let (outcome, _writes) = cancel_task_run_in_tx(&mut tx, self.log, cancel, deadline)
-            .await
-            .map_err(|err| task_cancel_failure(cancel, err))?;
-        let recorded = match task_cancel_record_of(cancel, outcome) {
-            TaskCancelRecord::Record(recorded) => recorded,
-            TaskCancelRecord::Defer(cause) => {
-                roll_back(tx, deadline).await?;
-                return Err(DurableBodyError::CallDeferred { step_seq, cause });
+        let recorded = match locate_task_target_in(&mut tx, self.log, target, deadline).await? {
+            LocatedTaskTarget::NotFoundAnywhere(_) => RecordedTaskRunCancel::Absent,
+            LocatedTaskTarget::Located(loc) => {
+                let cancel = TaskRunCancel {
+                    task_run_id: loc.task_run_id,
+                    retention_class_id: Some(loc.retention_class_id),
+                    scope,
+                    command_id: self.recorded_command_id(step_seq),
+                    operator_reason: reason.to_owned(),
+                    issuer: CommandIssuer::DurableRun {
+                        workflow_run_id: self.wake_up.workflow_run_id(),
+                        step_seq,
+                    },
+                };
+                validate_task_run_cancel(&cancel).map_err(|err| {
+                    DurableBodyError::InvalidCall(InvalidDurableCall::CancelRefused(err))
+                })?;
+                let (outcome, _writes) =
+                    cancel_task_run_in_tx(&mut tx, self.log, &cancel, deadline)
+                        .await
+                        .map_err(|err| task_cancel_failure(&cancel, err))?;
+                match task_cancel_record_of(&cancel, outcome) {
+                    TaskCancelRecord::Record(recorded) => recorded,
+                    TaskCancelRecord::Defer(cause) => {
+                        roll_back(tx, deadline).await?;
+                        return Err(DurableBodyError::CallDeferred { step_seq, cause });
+                    }
+                }
             }
         };
         let write = RecordedStepWrite {
             step_seq,
             kind: DurableStepKind::RecordedCommand,
-            task_run_id: Some(cancel.task_run_id),
+            task_run_id: Some(target_id),
             target_workflow_run_id: None,
             input_digest: digest,
-            target_text: cancel.task_run_id.to_string(),
+            target_text,
             now: db_now,
             outcome: task_cancel_step_outcome(&recorded)?,
         };
