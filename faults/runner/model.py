@@ -75,7 +75,6 @@ class Requirement(str, Enum):
     VIRT = 'virt'
     SCALE = 'scale'
     NATIVE_ADDON = 'native-addon'
-    PARITY_RUST_BIN = 'parity-rust-bin'
 
 
 @dataclass(frozen=True, slots=True)

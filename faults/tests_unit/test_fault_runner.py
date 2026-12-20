@@ -601,7 +601,6 @@ def test_missing_requirements_names_all_unmet_capabilities() -> None:
         has_virt=False,
         has_scale=False,
         has_native_addon=False,
-        has_parity_rust_bin=False,
         has_bun=False,
         has_cargo=True,
     )
@@ -641,7 +640,6 @@ def test_missing_requirements_names_all_unmet_capabilities() -> None:
         has_virt=False,
         has_scale=False,
         has_native_addon=False,
-        has_parity_rust_bin=False,
         has_bun=False,
         has_cargo=True,
     )

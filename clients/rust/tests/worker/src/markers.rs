@@ -1,6 +1,5 @@
 //! Marker files: how a task in a worker child and the test that sent it
-//! coordinate across processes (Python `crossclient/parity/snapshot/apps/whole_run_app.py`,
-//! `_first_call`, `_wait_for_marker`).
+//! coordinate across processes.
 //!
 //! The test creates the directory and gives its path to the worker in
 //! [`MARKER_DIR_ENV`]; every child inherits it. A marker is a file in that

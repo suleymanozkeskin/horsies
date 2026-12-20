@@ -155,7 +155,7 @@ jobs:
 
   # The core, the extension module crate, the generators, the Rust client, its
   # derive crate and the test crates of the client on each supported Postgres
-  # major. The end-to-end crates and the parity runs: rust-e2e. The PgBouncer
+  # major. The end-to-end crates: rust-e2e. The PgBouncer
   # lane: rust-pgbouncer. serde_json's arbitrary_precision: rust-arbitrary-precision.
   rust-tests:
     name: rust-tests (Postgres ${{ matrix.postgres }})

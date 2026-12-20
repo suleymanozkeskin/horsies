@@ -138,62 +138,6 @@ jobs:
       - name: Run the unit tests of the cross-client harnesses
         run: uv run --no-sync pytest -c clients/python/pyproject.toml --rootdir . crossclient/perf/ crossclient/test_*.py -v --tb=short
 
-      # The pure tests of the dual-run snapshot: rules, normalize, compare.
-      - name: Run dual-run unit tests
-        run: uv run --no-sync pytest -c clients/python/pyproject.toml --rootdir . crossclient/parity/snapshot/ -m unit -v --tb=short
-
-  dualrun:
-    needs: [scope, python-wheel]
-    # Deferred to client phase
-    if: false
-    # The snapshot tests that need PostgreSQL. Each test creates and drops
-    # its own dualrun_<32 hex> databases on this server.
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: testpassword
-          POSTGRES_DB: horsies
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd pg_isready
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
-        with:
-          version: 0.11.14
-          enable-cache: true
-
-      - name: Download the dev wheel
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: horsies-dev-wheel
-          path: dist
-
-      # The project itself comes from the wheel; every later `uv run` has
-      # --no-sync, so uv does not replace it with a build of the source.
-      - name: Install dependencies and the dev wheel
-        run: |
-          uv sync --dev --no-install-project
-          uv pip install --python clients/python/.venv --no-deps dist/horsies-*.whl
-          # pytest puts clients/python/ first on sys.path, so `import horsies`
-          # loads the source folder; give it the compiled module of the wheel.
-          unzip -o -j dist/horsies-*.whl 'horsies/_core*.so' -d clients/python/horsies
-
-      - name: Run dual-run integration tests
-        env:
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
-        run: uv run --no-sync pytest -c clients/python/pyproject.toml --rootdir . crossclient/parity/snapshot/ -m integration -v --tb=short
-
   extension:
     needs: [scope, python-wheel]
     # Deferred to client phase
@@ -449,9 +393,8 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      # The TypeScript client loads an addon that is built from the core, and
-      # its parity side runs in crossclient/parity/. This file holds the
-      # TypeScript jobs and their runtime versions.
+      # The TypeScript client loads an addon that is built from the core. This
+      # file holds the TypeScript jobs and their runtime versions.
       - name: Decide the TypeScript jobs
         id: decide_typescript
         env:
@@ -463,7 +406,7 @@ jobs:
             exit 0
           fi
           base="$(git merge-base "$BASE_SHA" HEAD)"
-          if git diff --quiet "$base" HEAD -- clients/typescript/ core/ core/derive/ website/src/content/docs/typescript/ crossclient/parity/ Cargo.toml Cargo.lock rust-toolchain.toml .github/workflows/tests.yml; then
+          if git diff --quiet "$base" HEAD -- clients/typescript/ core/ core/derive/ website/src/content/docs/typescript/ Cargo.toml Cargo.lock rust-toolchain.toml .github/workflows/tests.yml; then
             echo 'run_typescript=false' >> "$GITHUB_OUTPUT"
           else
             echo 'run_typescript=true' >> "$GITHUB_OUTPUT"
@@ -830,8 +773,8 @@ jobs:
 
   # The dev addon of the TypeScript client for linux-x64-gnu, built once per
   # run, and its native tests on Bun against PostgreSQL 18. The
-  # jobs typescript-e2e and typescript-parity download the file that this job
-  # uploads: no job builds the addon twice in one run.
+  # job typescript-e2e downloads the file that this job uploads: no job builds
+  # the addon twice in one run.
   typescript-addon:
     needs: scope
     # Deferred to client phase
@@ -1010,88 +953,6 @@ jobs:
         run: |
           ulimit -c 0
           bun test ./tests/e2e/live_worker.test.ts --timeout 120000
-
-  # The parity of the TypeScript client with the Python client
-  # (crossclient/parity): the compare tests, then each scenario on the Python
-  # side and on the TypeScript side (Node and Bun), each on its own new
-  # database. The Python side needs horsies._core, so the job installs the
-  # dev wheel of python-wheel. The Rust side is not built: rust-e2e of
-  # tests-full.yml runs the Rust pairs.
-  typescript-parity:
-    needs: [scope, python-wheel, typescript-addon]
-    # Deferred to client phase
-    if: false
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    permissions:
-      contents: read
-    env:
-      HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
-      HORSIES_NATIVE_ADDON_PATH: ${{ github.workspace }}/clients/typescript/bridge/horsies.linux-x64-gnu.node
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: testpassword
-          POSTGRES_DB: horsies
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd pg_isready
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: ${{ env.TYPESCRIPT_NODE_VERSION }}
-          package-manager-cache: false
-
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version: ${{ env.TYPESCRIPT_BUN_VERSION }}
-
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
-        with:
-          version: 0.11.14
-          enable-cache: true
-
-      - name: Download the dev addon
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: typescript-dev-addon
-          path: clients/typescript/bridge
-
-      - name: Download the dev wheel
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: horsies-dev-wheel
-          path: dist
-
-      - name: Install the workspace from bun.lock
-        working-directory: clients/typescript
-        run: bun install --frozen-lockfile
-
-      # The project itself comes from the wheel; every later `uv run` has
-      # --no-sync, so uv does not replace it with a build of the source.
-      - name: Install the Python dependencies and the dev wheel
-        run: |
-          uv sync --dev --no-install-project
-          uv pip install --python clients/python/.venv --no-deps dist/horsies-*.whl
-          # pytest puts clients/python/ first on sys.path, so `import horsies`
-          # loads the source folder; give it the compiled module of the wheel.
-          unzip -o -j dist/horsies-*.whl 'horsies/_core*.so' -d clients/python/horsies
-
-      - name: Run the compare tests
-        run: uv run --no-sync pytest -c clients/python/pyproject.toml --rootdir . crossclient/parity/test_compare_sides.py -v --tb=short
-
-      - name: Run the TypeScript parity scenarios
-        run: uv run --no-sync pytest -c clients/python/pyproject.toml --rootdir . crossclient/parity/test_parity.py -k typescript -v --tb=short
 
   # Validates faults/manifest.toml and resolves every runnable proof entry across
   # pytest, cargo, TypeScript test titles, and Tier 1 fault rows without
