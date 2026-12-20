@@ -128,6 +128,7 @@ from horsies._runs import (
     InlineStepRun,
     OnQueue,
     PauseReason,
+    RunEndKind,
     RunEnded,
     TaskRunOpen,
     TaskRunQueue,
@@ -221,6 +222,7 @@ from horsies.core.zone_key import zone_key_of
 from horsies.core.codec import (
     decode_bytes,
     cancelled_end,
+    deadline_cause_from_code,
     deadline_passed_end,
     decode_error_outcome,
     encode_value,
@@ -736,6 +738,41 @@ def _open_step_run(kind: StepKind, number: int, run_id: TaskRunId | WorkflowRunI
             return StepHasRun(run=run)
 
 
+def _step_deadline_cause_from_wire(
+    outcome: wo.ReadStepsAnsItemsItemOutcome | wo.ReadStepAnsOutcome | None,
+) -> DeadlineCause | None:
+    match outcome:
+        case (
+            wo.ReadStepAnsOutcomeDeadlinePassed(cause=c)
+            | wo.ReadStepsAnsItemsItemOutcomeDeadlinePassed(cause=c)
+        ):
+            return DeadlineCause(c)
+        case (
+            wo.ReadStepAnsOutcomeSystemFailure(
+                code=wo.ReadStepAnsOutcomeSystemFailureCodeBuiltIn(code=c)
+            )
+            | wo.ReadStepsAnsItemsItemOutcomeSystemFailure(
+                code=wo.ReadStepsAnsItemsItemOutcomeSystemFailureCodeBuiltIn(code=c)
+            )
+        ):
+            return deadline_cause_from_code(c)
+        case wo.ReadStepAnsOutcomeFailed(code=c) | wo.ReadStepsAnsItemsItemOutcomeFailed(code=c):
+            return deadline_cause_from_code(c)
+        case _:
+            return None
+
+
+def _step_end_from_wire(
+    item: wo.ReadStepsAnsItemsItem | wo.ReadStepAns,
+) -> RunEndKind:
+    if item.end is None:
+        raise HorsiesDefect('wire.step', f'core fact missing: a step in state {item.state} has no end')
+    end = run_end_kind_of(item.end, 'wire.step')
+    if end is RunEndKind.FAILED and _step_deadline_cause_from_wire(item.outcome) is not None:
+        return RunEndKind.DEADLINE_PASSED
+    return end
+
+
 def _step_facts_from_wire(item: wo.ReadStepsAnsItemsItem | wo.ReadStepAns) -> StepFacts:
     run_id = _run_id_of_step(item)
     state = StepStateCode(item.state)
@@ -749,13 +786,11 @@ def _step_facts_from_wire(item: wo.ReadStepsAnsItemsItem | wo.ReadStepAns) -> St
                 recorded_at=recorded_at,
             )
         case StepStateCode.SUCCEEDED | StepStateCode.FAILED | StepStateCode.CANCELLED:
-            if item.end is None:
-                raise HorsiesDefect('wire.step', f'core fact missing: step {number} in state {state.value} has no end')
             if item.ended_at is None:
                 raise HorsiesDefect('wire.step', f'core fact missing: step {number} in state {state.value} has no end time')
             return StepEnded(
                 number=number, node=node, kind=kind, run=_ended_step_run(kind, number, run_id), recorded_at=recorded_at,
-                ended_at=item.ended_at, end=run_end_kind_of(item.end, 'wire.step'),
+                ended_at=item.ended_at, end=_step_end_from_wire(item),
             )
         case StepStateCode.SKIPPED:
             return StepSkipped(number=number, node=node, kind=kind, state=state, recorded_at=recorded_at)
@@ -854,6 +889,9 @@ def _decode_step_outcome_wire(
             return Completed(None)
         case wo.ReadStepAnsOutcomeSystemFailure(code=c, message=msg):
             if isinstance(c, wo.ReadStepAnsOutcomeSystemFailureCodeBuiltIn):
+                deadline = deadline_cause_from_code(c.code)
+                if deadline is not None:
+                    return deadline_passed_end(deadline, ended_at())
                 sf_code: BuiltInCode | WorkflowFailureCause = BuiltInCode(c.code)
             else:
                 sf_code = WorkflowFailureCause(c.cause)
