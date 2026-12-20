@@ -243,7 +243,7 @@ runner = "harness-row"
 id = "L27-task-end"
 requires = ["docker-tier2"]
 kind = "ROW"
-note = "Unported 0.8 Tier 2 Docker harness test (test_l27_standby_lost.py); port to 0.9.0 API is a separate follow-up task."
+note = "Linux Docker host (Docker socket); stop synchronous PG16 standby while 2 ISOLATED tasks finalize: proves end-write SyncRep waiters cancel on server clock within [deadline - tol, deadline + E] (recording cancel-to-reply and cancelled-commit count per run), local primary commits emit zero AttemptRecordCompleted while standby is absent, retries_delta >= 2 * expected_tasks across initial + replay, held_ends >= 2 at observe-window end, spans stay within min(RB, F) and W - I, and tasks store once with exact results after pg-standby returns with 0 worker restarts"
 
 [[entry]]
 cell = "task-end-survives-outage/failover-under-load"
@@ -253,7 +253,7 @@ runner = "harness-row"
 id = "L49-bytes-fill"
 requires = ["docker-tier2"]
 kind = "ROW"
-note = "Unported 0.8 Tier 2 Docker harness test (test_l49_failover_under_load.py); port to 0.9.0 API is a separate follow-up task."
+note = "Sync failover under load through PgBouncer (4 workers x 16 busy seats, 4 MiB fast / 32 MiB default): bytes fill first, the claim gate closes at 8 held ends, the worker parent memory within its holding, flush and post-drain bounds (VmRSS on default-bounds, glibc bytes in use from mallinfo2 on fast, which is INCONCLUSIVE and fails the job when the counter is missing or does not see the held results), fused batches <= 64 rows / 8 MiB, queue_full == 0, held count back to 0, no end given up at its span end, every result stored once by the worker; the child RSS slope is diagnostics only. RECONNECT_RAMP not exercised: 16 seats cannot reach the surge threshold of 64 waiting rows (core test worker::finalize_batch::tests::no_surge_flusher_starts_in_the_reconnect_ramp). no claim while the gate is closed not exercised: no claim can succeed in the outage, and the gate opens with the first batch after the repoint. PgBouncer maxwait < I holds by configuration: default_pool_size 44 equals the workers' most client connections"
 
 [[entry]]
 cell = "task-end-survives-outage/failover-under-load"
@@ -263,7 +263,7 @@ runner = "harness-row"
 id = "L49-count-fill"
 requires = ["docker-tier2"]
 kind = "ROW"
-note = "Unported 0.8 Tier 2 Docker harness test (test_l49_failover_under_load.py); port to 0.9.0 API is a separate follow-up task."
+note = "Sync failover under load through PgBouncer (4 workers x 16 busy seats, 64 KiB): the count fills first at 16 held ends per worker; the worker parent memory within its holding and flush bounds on default-bounds (VmRSS); on fast no memory claim: 16 x 64 KiB held is below the 1,802,800 B from which the floor of the glibc bytes in use applies, so VmRSS and the bytes in use are diagnostics; fused batch caps, queue_full == 0, held count back to 0, no end given up at its span end, and every result stored once by the worker; the child RSS slope is diagnostics only. RECONNECT_RAMP not exercised: 16 seats cannot reach the surge threshold of 64 waiting rows (core test worker::finalize_batch::tests::no_surge_flusher_starts_in_the_reconnect_ramp). no claim while the gate is closed not exercised (the byte gate is the bytes-fill case). PgBouncer maxwait < I holds by configuration: default_pool_size 44 equals the workers' most client connections"
 
 [[entry]]
 cell = "task-end-survives-outage/failover-under-load"
@@ -273,7 +273,7 @@ runner = "harness-row"
 id = "L49-above-budget"
 requires = ["docker-tier2"]
 kind = "ROW"
-note = "Unported 0.8 Tier 2 Docker harness test (test_l49_failover_under_load.py); port to 0.9.0 API is a separate follow-up task."
+note = "Sync failover under load through PgBouncer (4 workers x 16 busy seats, 40 MiB fast / 300 MiB default > M): each oversized end's one send is proven to end inside the outage (else INCONCLUSIVE); unheld_ends_total matches, each oversized end is sent at most once on the wire, emits AttemptRecordEndWriteSpanEnded, and is recovered WORKER_CRASHED by recovery"
 
 [[entry]]
 cell = "task-end-survives-outage/failover-under-load"
@@ -283,7 +283,7 @@ runner = "harness-row"
 id = "L49-past-span"
 requires = ["docker-tier2"]
 kind = "ROW"
-note = "Unported 0.8 Tier 2 Docker harness test (test_l49_failover_under_load.py); port to 0.9.0 API is a separate follow-up task."
+note = "Span cut of the main pool with the liveness lock held: after a sync failover, seats 9-16 finish before the cut, the liveness session returns after 6 s fast / 20 s default, and only worker-pg (PgBouncer) stays cut past held_span_s (30 s fast / 119.5 s default). Each worker's 8 cut ends are released in two waves: 4 at the cut, 4 at 18 s fast / 70.5 s default. Each cut end is judged by its own span (start: its AttemptEnded event): an end whose span ended before the repoint emits AttemptRecordEndWriteSpanEnded and recovery writes WORKER_CRASHED; an end whose span is still open 13 s fast / 46 s default after the return of the main pool is stored once by the worker; an end between them is one or the other (or a COMMIT_UNKNOWN give-up whose last send committed), never neither. horsies_finalize_span_ended_total per worker matches its ends with a span-ended event, held_ends returns to 0, workers stay up with 0 restarts. A missing AttemptEnded event is INCONCLUSIVE span_starts_not_read; a cut end not read by the beat read bound (23 s fast / 115 s default) is INCONCLUSIVE post_fault_harness_error; no span ended in the cut is INCONCLUSIVE no_span_ended_in_cut; no span open after the return is INCONCLUSIVE no_span_open_after_return. Not the full failover past the span (on fast the span equals RB, so that ends in exit 79)"
 
 [[entry]]
 cell = "task-end-survives-outage/kill-in-finalize"
@@ -1295,7 +1295,7 @@ id = "L24-owner-gone"
 requires = ["docker-tier2", "profile=default-bounds"]
 kind = "ROW"
 fast_inconclusive_reasons = ["profile_cannot_separate_tolerance_from_overhead"]
-note = "Unported 0.8 Tier 2 Docker harness test (test_l24_l25_sync_failover.py); port to 0.9.0 API is a separate follow-up task."
+note = "Linux Docker host (Docker socket); sync PG16 failover below tolerance with reaper repointed first: proves public.horsies_unheld_worker_owners call delta >= 1 while worker is cut, zero OWNER_GONE recovery, and worker regain with newer generation on default-bounds (O=35s < outage < T=60s; fast reports INCONCLUSIVE when healthy because T=8s <= O=17s)"
 
 [[entry]]
 cell = "child-containment/isolated"
@@ -3443,7 +3443,7 @@ runner = "harness-row"
 id = "L24-no-loss"
 requires = ["docker-tier2"]
 kind = "ROW"
-note = "Unported 0.8 Tier 2 Docker harness test (test_l24_l25_sync_failover.py); port to 0.9.0 API is a separate follow-up task."
+note = "Linux Docker host (Docker socket); sync PG16 failover with profile-derived pg-repl latency toxic D = min(2500ms, end_write_deadline - 350ms) (650ms on fast, 2.5s on default-bounds) + paired async control (synchronous_standby_names='' loses 4/4): proves plain send, keyed send, task end, and workflow advance each independently committed inside [t_kill-D, t_kill] survive, plus held ends and diamond phase-2 stored once on promoted standby"
 
 [[entry]]
 cell = "sync-replication-no-loss/short-failover"
@@ -3453,7 +3453,7 @@ runner = "harness-row"
 id = "L24-deadline-below-rtt"
 requires = ["docker-tier2"]
 kind = "ROW"
-note = "Unported 0.8 Tier 2 Docker harness test (test_l24_l25_sync_failover.py); port to 0.9.0 API is a separate follow-up task."
+note = "Linux Docker host (Docker socket); sync PG16 failover with pg-repl latency toxic D_above = end_write_deadline + 2500ms (3.5s on fast, 32.5s on default-bounds) strictly above the profile's end-write deadline: proves horsies_complete_tasks_fused WorkDeadline cancel + replay never emits AttemptRecordCompleted for an un-replicated end, keeps the end held across fenced primary SIGKILL before D_above elapses, and completes once with exact result after standby promotion with 0 worker restarts"
 
 [[entry]]
 cell = "sync-replication-no-loss/long-failover"
@@ -3463,7 +3463,7 @@ runner = "harness-row"
 id = "L25-no-loss"
 requires = ["docker-tier2"]
 kind = "ROW"
-note = "Unported 0.8 Tier 2 Docker harness test (test_l24_l25_sync_failover.py); port to 0.9.0 API is a separate follow-up task."
+note = "Linux Docker host (Docker socket); sync PG16 failover past exit_upper_bound_s with profile-derived pg-repl latency toxic D = min(2500ms, end_write_deadline - 350ms) (650ms on fast, 2.5s on default-bounds) + paired async control (synchronous_standby_names='' loses 4/4): proves plain send, keyed send, task end, and workflow advance each independently committed inside [t_kill-D, t_kill], plus pre-failover workflow, survive with zero lost commits"
 
 [[entry]]
 cell = "sync-replication-no-loss/frozen-old-primary"
@@ -3474,7 +3474,7 @@ id = "L26"
 requires = ["docker-tier2", "profile=default-bounds"]
 kind = "ROW"
 fast_inconclusive_reasons = ["profile_cannot_prove_held_ends_below_tolerance"]
-note = "Unported 0.8 Tier 2 Docker harness test (test_l26_frozen_old_primary.py); port to 0.9.0 API is a separate follow-up task."
+note = "Linux Docker host (Docker socket); docker pause sync PG16 primary (TCP kept alive) and promote pg-standby while old primary stays paused until cleanup: proves isolated single-connection producer probe (pool_pre_ping=False) ends within [P - 0.25s, P + WORST_END_AFTER_DEADLINE + 2s] with typed CoreServerError(57014) or CoreConnectionError and discards the dead connection before repoint (second probe ends within [P - 0.25s, P + CANCEL_GRACE - 1.5s]), same handle reaches promoted new primary, zero lost commits, held ends and workflow complete once (held during pause proven on default-bounds; worker statements in flight at pause are not separated from repoint on fast), and worker/reaper regain within RB with 0 restarts"
 
 [[entry]]
 cell = "sync-replication-no-loss/standby-lost"
@@ -3484,7 +3484,7 @@ runner = "harness-row"
 id = "L27-standby-lost"
 requires = ["docker-tier2"]
 kind = "ROW"
-note = "Unported 0.8 Tier 2 Docker harness test (test_l27_standby_lost.py); port to 0.9.0 API is a separate follow-up task."
+note = "Linux Docker host (Docker socket); stop synchronous PG16 standby, run 3 delayed short-deadline producer sends plus an ISOLATED worker end, then SIGKILL & fence pg-primary and promote pg-standby: proves producer and worker SyncRep waiters cancel on server clock within [deadline - tol, deadline + E], 3/3 locally committed sends return retryable TaskSendEnqueueFailed (0 Ok), worker emits 0 AttemptRecordCompleted before kill, fault proof confirms unacknowledged primary-only rows are absent on promoted standby (0 acked commits during outage; acknowledged-commit durability is exercised by L24), and the surviving worker stores its held end once on timeline 2 with 0 restarts"
 
 [[entry]]
 cell = "sync-replication-no-loss/under-load"
@@ -3515,7 +3515,7 @@ id = "L24-regain"
 requires = ["docker-tier2", "profile=default-bounds"]
 kind = "ROW"
 fast_inconclusive_reasons = ["profile_cannot_separate_tolerance_from_overhead"]
-note = "Unported 0.8 Tier 2 Docker harness test (test_l24_l25_sync_failover.py); port to 0.9.0 API is a separate follow-up task."
+note = "Linux Docker host (Docker socket); sync PG16 failover below tolerance: proves worker and reaper survive with 0 restarts and regain liveness locks with strictly newer generations within derived RB on default-bounds (O=35s < outage < T=60s; fast reports INCONCLUSIVE when healthy because T=8s <= O=17s)"
 
 [[entry]]
 cell = "liveness-after-failover/past-bound"
@@ -3525,7 +3525,7 @@ runner = "harness-row"
 id = "L25-past-bound"
 requires = ["docker-tier2"]
 kind = "ROW"
-note = "Unported 0.8 Tier 2 Docker harness test (test_l24_l25_sync_failover.py); port to 0.9.0 API is a separate follow-up task."
+note = "Linux Docker host (Docker socket); sync PG16 failover past exit_upper_bound_s: proves worker holding only ended bodies exits 79 in derived [exit_lower, exit_upper] and repointed peer reaper recovers via OWNER_GONE strictly after worker exit 79 and after pg_promoted_epoch + owner_gone_span"
 
 [[entry]]
 cell = "liveness-after-failover/no-claim-before-regain"
@@ -3598,7 +3598,7 @@ runner = "harness-row"
 id = "L28-peered"
 requires = ["docker-tier2"]
 kind = "ROW"
-note = "Unported 0.8 Tier 2 Docker harness test (test_l28_pgbouncer_cancel.py); port to 0.9.0 API is a separate follow-up task."
+note = "Linux Docker host (Docker socket); statement cancel through two peered PgBouncer v1.24.1 transaction-mode processes with deterministic wire-level CancelRequest routing to peer 2: proves warm-connection reuse, pg_locks waiter cleared while locked, retryable CoreServerError(sqlstate=57014) within [P - 0.25s, P + CANCEL_GRACE - 1s], 0 rows committed, and connection discard on follow-up (preventing any late cancel from affecting the next statement)"
 
 [[entry]]
 cell = "pooler-support/cancel"
@@ -3608,7 +3608,7 @@ runner = "harness-row"
 id = "L28-unpeered"
 requires = ["docker-tier2"]
 kind = "ROW"
-note = "Unported 0.8 Tier 2 Docker harness test (test_l28_pgbouncer_cancel.py); port to 0.9.0 API is a separate follow-up task."
+note = "Linux Docker host (Docker socket); statement cancel through two unpeered PgBouncer v1.24.1 transaction-mode processes with deterministic wire-level CancelRequest routing to peer 2: proves warm-connection reuse, pg_locks waiter persists after cancel, retryable CoreConnectionError (OutcomeUnknown) within [P + CANCEL_GRACE - 0.25s, P + WORST_END_AFTER_DEADLINE + 2s], and connection discard on follow-up"
 
 [[entry]]
 cell = "connection-bounds/exhaust"
