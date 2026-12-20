@@ -201,7 +201,6 @@ async fn settle_confirmation(
     receipt: PlacementReceipt,
 ) {
     let (placement, end) = tokio::join!(receipt.placement(), attempt_end(submitted));
-    paths.freed.notify_one();
     let id = confirmation.read.claimed.task_run_id;
     let begun = cell.lock().unwrap_or_else(PoisonError::into_inner).take();
     match (end, begun) {

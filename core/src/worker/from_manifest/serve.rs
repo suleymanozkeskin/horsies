@@ -193,7 +193,7 @@ pub(super) async fn serve_until_stopped(
     };
     let endpoint = booted.serving.telemetry.endpoint.clone();
     let endpoint_thread = endpoint.start();
-    let snapshots = snapshot_loop_of(&booted.serving, &shared);
+    let snapshots = snapshot_loop_of(&booted, &shared);
     open_probes(&booted.serving, &booted.beats);
     let services = run_services(&mut booted, &shared, snapshots, stop, fault).await;
     let schema_stop = booted.beats.liveness.schema_stop();
@@ -279,9 +279,6 @@ async fn run_services(
     fault: LoopFault,
 ) -> ServicesEnd {
     let liveness = &booted.beats.liveness;
-    let connection = &booted.connection;
-    let pool_evictions = || connection.core().oversized_evictions();
-    let failed_beats = || booted.beats.liveness.failed_beats();
     let parts = &mut booted.serving;
     let serve_stop = stop.child_token();
     let supervision = Supervision {
@@ -298,6 +295,7 @@ async fn run_services(
     );
     let registry_refresh = parts.registry_refresh.clone();
     let registry_refresh_stop = serve_stop.clone();
+    let snapshots_stop = serve_stop.clone();
     let joined = tokio::join!(
         raise_serve_stop(stop, liveness, shared.deaths, &serve_stop),
         supervision.run(
@@ -324,7 +322,7 @@ async fn run_services(
         ),
         supervision.run(
             ServiceLoop::WorkerStateSnapshots,
-            snapshots.run(&serve_stop, &pool_evictions, &failed_beats)
+            on_own_task(snapshots.run(snapshots_stop))
         ),
         supervision.run(
             ServiceLoop::FeedSequencer,
@@ -360,7 +358,8 @@ fn notice_services_of<'a>(
 }
 
 /// The snapshot loop of the worker of `parts`.
-fn snapshot_loop_of(parts: &ServingParts, shared: &ServeShared<'_>) -> SnapshotLoop {
+fn snapshot_loop_of(booted: &BootedWorker, shared: &ServeShared<'_>) -> SnapshotLoop {
+    let parts = &booted.serving;
     SnapshotLoop {
         coordinator: Arc::clone(&parts.coordinator),
         children: parts.children.view(),
@@ -372,6 +371,8 @@ fn snapshot_loop_of(parts: &ServingParts, shared: &ServeShared<'_>) -> SnapshotL
         every: parts.snapshot_every,
         pool: Arc::clone(&parts.feed_sequencer.pool),
         log: parts.feed_sequencer.log,
+        pool_evictions: booted.connection.core().oversized_evictions_tally(),
+        liveness: booted.beats.liveness.clone(),
     }
 }
 
@@ -414,7 +415,7 @@ async fn raise_serve_stop(
 struct NoticeServices<'a> {
     coordinator: &'a Arc<WorkerCoordinator>,
     held_commands: &'a WakeSubscription,
-    linger_wakes: &'a LingerWakeNotices,
+    linger_wakes: &'a Arc<LingerWakeNotices>,
     live_wake_ups: &'a LiveWakeUps,
     router: &'a mut StopNoticeRouter,
 }
@@ -435,7 +436,11 @@ impl NoticeServices<'_> {
             ),
             supervision.run(
                 ServiceLoop::LingerWakes,
-                route_linger_wakes(self.linger_wakes, self.live_wake_ups, serve_stop)
+                on_own_task(route_linger_wakes(
+                    Arc::clone(self.linger_wakes),
+                    self.live_wake_ups.clone(),
+                    serve_stop.clone(),
+                ))
             ),
             supervision.run(
                 ServiceLoop::StopNoticeRouter,
@@ -1058,7 +1063,6 @@ async fn settle_attempt(
     receipt: PlacementReceipt,
 ) {
     let (placement, end) = tokio::join!(receipt.placement(), attempt_end(submitted));
-    paths.freed.notify_one();
     let settlement = match end {
         AttemptEnd::LostWithChild(share) => {
             let (settlement, decision) =
@@ -1478,6 +1482,53 @@ pub(super) async fn stop_worker(booted: BootedWorker) -> WorkerStopped {
 #[cfg(test)]
 mod forget_order_tests {
     use super::*;
+
+    /// The body of the async function `name` in `source`: from its signature to
+    /// the first closing brace at the start of a line.
+    fn body_of<'a>(source: &'a str, name: &str) -> &'a str {
+        let start = source
+            .find(&format!("async fn {name}("))
+            .unwrap_or_else(|| panic!("the source has no async fn {name}"));
+        let length = source[start..]
+            .find("\n}\n")
+            .unwrap_or_else(|| panic!("async fn {name} has no closing brace"));
+        &source[start..start + length]
+    }
+
+    /// Both settle paths notify a freed seat once, and only through
+    /// `forget_attempt_then_notify`, after the end write: a notify right after
+    /// `attempt_end` would wake a claim loop that still finds the attempt of
+    /// the freed seat in the worker.
+    #[test]
+    fn the_settle_paths_notify_a_freed_seat_only_after_forgetting_its_attempt() {
+        let settle_paths = [
+            ("settle_attempt", include_str!("serve.rs")),
+            (
+                "settle_confirmation",
+                include_str!("attempt_confirmations.rs"),
+            ),
+        ];
+        for (name, source) in settle_paths {
+            let body = body_of(source, name);
+            assert_eq!(
+                body.matches("freed.notify_one()").count(),
+                1,
+                "{name} notifies the freed seat exactly once"
+            );
+            let notify = body.find("freed.notify_one()").expect("one notify");
+            let forget = body
+                .find("forget_attempt_then_notify(")
+                .unwrap_or_else(|| panic!("{name} forgets through forget_attempt_then_notify"));
+            assert!(
+                forget < notify,
+                "{name} notifies the freed seat inside forget_attempt_then_notify"
+            );
+            assert!(
+                body.find("attempt_end(submitted)").expect("the end wait") < forget,
+                "{name} waits for the end before it forgets"
+            );
+        }
+    }
 
     /// The forgotten attempt leaves the worker before the freed seat wakes its claim loop.
     #[test]
