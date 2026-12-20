@@ -625,7 +625,19 @@ export async function checkSignalsOnce(
         break;
       }
 
-      default:
+      case "CHILD_STEP_RELEASED_EVENT":
+      case "COMMAND_APPLIED_EVENT":
+      case "DUPLICATE_INBOX_ITEM_DROPPED_EVENT":
+      case "END_HOOK_NOT_STARTED_EVENT":
+      case "END_REQUESTED_EVENT":
+      case "STEP_RECORDED_EVENT":
+      case "VERSION_MOVE_REFUSED_EVENT":
+      case "VERSION_MOVED_EVENT":
+      case "WAKE_UP_ENDED_EVENT":
+      case "WORKFLOW_RUN_ENDED_EVENT":
+      case "WORKFLOW_RUN_QUARANTINED_EVENT":
+      case "WORKFLOW_RUN_STARTED_EVENT":
+      case "WORKFLOW_RUN_STATE_CHANGED_EVENT":
         break;
     }
   }

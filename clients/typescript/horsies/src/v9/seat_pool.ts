@@ -66,7 +66,10 @@ function reportStopDefect(cell: SeatStopCell, message: string): void {
     writeSeatStopDefect(cell, message);
   } catch (cause) {
     if (!(cause instanceof HorsiesDefect)) {
-      throw cause;
+      throw new HorsiesDefect(
+        "reportStopDefect",
+        `writing a defect text to the seat stop cell failed with a value that is no HorsiesDefect: ${String(cause)}`,
+      );
     }
 
     writeSeatStopDefect(cell, cause.message);
@@ -80,7 +83,10 @@ function reportStopRequested(cell: SeatStopCell, cause: string, requestedAtUs: b
     writeSeatStopRequested(cell, cause, requestedAtUs);
   } catch (error) {
     if (!(error instanceof HorsiesDefect)) {
-      throw error;
+      throw new HorsiesDefect(
+        "reportStopRequested",
+        `writing a stop request to the seat stop cell failed with a value that is no HorsiesDefect: ${String(error)}`,
+      );
     }
 
     writeSeatStopDefect(cell, error.message);
