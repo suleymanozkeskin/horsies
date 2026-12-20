@@ -20,9 +20,12 @@ from faults.runner.model import (
     Verdict,
 )
 from faults.runner.resolve import (
+    TS_BUN_TEST_IMPORT,
     _extract_fault_row_markers,
+    cargo_package_selector,
     parse_cargo_entry_id,
     python_executable,
+    ts_title_pattern,
 )
 from faults.runner.safety import (
     NATIVE_ADDON_PATH_ENV,
@@ -35,6 +38,9 @@ PYTEST_EXEC_TIMEOUT_S: Final = 900
 CARGO_EXEC_TIMEOUT_S: Final = 900
 TS_E2E_EXEC_TIMEOUT_S: Final = 1800
 TS_UNIT_EXEC_TIMEOUT_S: Final = 300
+TS_BUN_TEST_TIMEOUT_MS: Final = 600_000
+"""The time that `bun test` gives one test (its default is 5 s: a test of a call that waits for `give_up_after` needs more). Below
+the 1800 s of a whole entry."""
 HARNESS_EXEC_TIMEOUT_S: Final = 2400
 
 _CARGO_RESULT_RE: Final = re.compile(
@@ -222,8 +228,10 @@ def _classify_pytest_output(returncode: int, output: str) -> tuple[Verdict, str]
 
 
 def _bun_title_passed(output: str, expected_title: str) -> bool:
+    # Bun prints `✓ ...` on a terminal and `(pass) ...` on a pipe; a test made once per mode ends in ` [mode]`, and the
+    # time of the test follows as ` [123.45ms]`.
     pattern = re.compile(
-        rf'^\s*[✓✔]\s+(?:.*>\s+)?{re.escape(expected_title)}(?:\s+\[[^\]]+\])?\s*$',
+        rf'^\s*(?:[✓✔]|\(pass\))\s+(?:.*>\s+)?{ts_title_pattern(expected_title)}(?:\s+\[[^\]]+\]){{0,2}}\s*$',
         re.MULTILINE,
     )
     return pattern.search(output) is not None
@@ -231,7 +239,7 @@ def _bun_title_passed(output: str, expected_title: str) -> bool:
 
 def _node_title_passed(output: str, expected_title: str) -> bool:
     pattern = re.compile(
-        rf'^\s*[✔✓]\s+{re.escape(expected_title)}\s+\([^)]+\)\s*$',
+        rf'^\s*[✔✓]\s+{ts_title_pattern(expected_title)}(?:\s+\[[^\]]+\])?\s+\([^)]+\)\s*$',
         re.MULTILINE,
     )
     return pattern.search(output) is not None
@@ -273,15 +281,14 @@ def _classify_bun_test_output(
     return Verdict.SETUP_FAILED, f'{label} exited {returncode} with 0 recorded failures: {_tail(output)}'
 
 
-def _classify_ts_e2e_output(
+def _classify_ts_output(
     returncode: int,
     output: str,
     *,
     runtime: str,
     expected_title: str,
-    layer: str,
+    label: str,
 ) -> tuple[Verdict, str]:
-    label = f'ts-e2e {layer!r} ({runtime})'
     if runtime == 'bun':
         return _classify_bun_test_output(
             returncode,
@@ -386,7 +393,7 @@ def _run_cargo_entry(
     env: dict[str, str],
 ) -> EntryResult:
     crate, test_path = parse_cargo_entry_id(entry.id)
-    cmd: list[str] = ['cargo', 'test', '-p', crate]
+    cmd: list[str] = ['cargo', 'test', *cargo_package_selector(crate, entry.cargo_manifest)]
     if env.get('HORSIES_CARGO_OFFLINE') == '1':
         cmd.append('--offline')
     if entry.cargo_features:
@@ -427,83 +434,64 @@ def _run_cargo_entry(
     )
 
 
-def _run_ts_e2e_entry(
+def _ts_test_command(runtime: str, ts_rel: str, title: str) -> list[str]:
+    """The command that runs the one TypeScript test ``title`` of ``ts_rel`` (relative to ``clients/typescript``) on
+    ``runtime``. The title may end in a ``[mode]`` suffix that a test made once per mode adds. Pure."""
+    name = rf'(?:^| ){ts_title_pattern(title)}(?: \[[^\]]*\])?$'
+    match runtime:
+        case 'bun':
+            return ['bun', 'test', ts_rel, '--timeout', str(TS_BUN_TEST_TIMEOUT_MS), '-t', name]
+        case 'node':
+            return [
+                'node',
+                '--import',
+                './tests/support/dev_addon_preload.ts',
+                '--test',
+                f'--test-name-pattern={name}',
+                ts_rel,
+            ]
+        case _:
+            raise ValueError(f'unknown TypeScript runtime: {runtime!r}')
+
+
+def _run_ts_entry(
     repo_root: Path,
     entry: ManifestEntry,
     *,
     runtime: str,
+    timeout_s: int,
     env: dict[str, str],
 ) -> EntryResult:
-    layer, title = entry.id.split('::', 1)
-    pattern = f'^{re.escape(title)}$' if runtime == 'node' else f'(?:^| ){re.escape(title)}$'
-    cmd = ['bun', 'tests/e2e/run.ts', runtime, layer, '--test', pattern]
-    started = time.monotonic()
-    try:
-        proc = subprocess.run(
-            cmd,
-            cwd=str(repo_root / 'clients' / 'typescript'),
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=TS_E2E_EXEC_TIMEOUT_S,
-            check=False,
-        )
-        verdict, detail = _classify_ts_e2e_output(
-            proc.returncode,
-            proc.stdout + '\n' + proc.stderr,
-            runtime=runtime,
-            expected_title=title,
-            layer=layer,
-        )
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        verdict = Verdict.SETUP_FAILED
-        detail = f'ts-e2e {layer!r} ({runtime}) failed to finish: {exc}'
-    elapsed = time.monotonic() - started
-    return EntryResult(
-        cell=entry.cell,
-        guarantee=entry.guarantee,
-        client=entry.client,
-        runner=entry.runner,
-        id=entry.id,
-        kind=entry.kind,
-        verdict=verdict,
-        duration_s=round(elapsed, 3),
-        detail=detail,
-    )
-
-
-def _run_ts_unit_entry(
-    repo_root: Path,
-    entry: ManifestEntry,
-    *,
-    env: dict[str, str],
-) -> EntryResult:
+    """Run one ``ts-e2e`` or ``ts-unit`` entry (id ``<file>::<title>``) on ``runtime`` (``bun`` or ``node``). A file
+    that imports ``bun:test`` cannot run on Node: that entry is ``NOT_EXERCISED`` there."""
     rel_file, title = entry.id.split('::', 1)
     ts_rel = rel_file.removeprefix('clients/typescript/')
-    pattern = f'(?:^| ){re.escape(title)}$'
-    cmd = ['bun', 'test', ts_rel, '-t', pattern]
+    label = f'{entry.runner.value} {ts_rel!r} ({runtime})'
     started = time.monotonic()
-    try:
-        proc = subprocess.run(
-            cmd,
-            cwd=str(repo_root / 'clients' / 'typescript'),
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=TS_UNIT_EXEC_TIMEOUT_S,
-            check=False,
-        )
-        verdict, detail = _classify_bun_test_output(
-            proc.returncode,
-            proc.stdout + '\n' + proc.stderr,
-            expected_title=title,
-            label=f'bun test ({ts_rel})',
-        )
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        verdict = Verdict.SETUP_FAILED
-        detail = f'bun test failed to finish: {exc}'
-    elapsed = time.monotonic() - started
-
+    if runtime == 'node' and TS_BUN_TEST_IMPORT in (repo_root / rel_file).read_text(encoding='utf-8'):
+        verdict = Verdict.NOT_EXERCISED
+        detail = f'{label}: the file imports bun:test, which Node cannot run'
+    else:
+        try:
+            proc = subprocess.run(
+                _ts_test_command(runtime, ts_rel, title),
+                cwd=str(repo_root / 'clients' / 'typescript'),
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=timeout_s,
+                check=False,
+            )
+            verdict, detail = _classify_ts_output(
+                proc.returncode,
+                proc.stdout + '\n' + proc.stderr,
+                runtime=runtime,
+                expected_title=title,
+                label=label,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            verdict = Verdict.SETUP_FAILED
+            detail = f'{label} failed to finish: {exc}'
     return EntryResult(
         cell=entry.cell,
         guarantee=entry.guarantee,
@@ -512,7 +500,7 @@ def _run_ts_unit_entry(
         id=entry.id,
         kind=entry.kind,
         verdict=verdict,
-        duration_s=round(elapsed, 3),
+        duration_s=round(time.monotonic() - started, 3),
         detail=detail,
     )
 
@@ -1053,15 +1041,16 @@ def execute_entries(
                 results.append(_run_cargo_entry(repo_root, entry, env=entry_env))
             case RunnerKind.TS_E2E:
                 results.append(
-                    _run_ts_e2e_entry(
-                        repo_root,
-                        entry,
-                        runtime=ts_runtime,
-                        env=entry_env,
+                    _run_ts_entry(
+                        repo_root, entry, runtime=ts_runtime, timeout_s=TS_E2E_EXEC_TIMEOUT_S, env=entry_env
                     ),
                 )
             case RunnerKind.TS_UNIT:
-                results.append(_run_ts_unit_entry(repo_root, entry, env=entry_env))
+                results.append(
+                    _run_ts_entry(
+                        repo_root, entry, runtime=ts_runtime, timeout_s=TS_UNIT_EXEC_TIMEOUT_S, env=entry_env
+                    ),
+                )
             case RunnerKind.MISSING:
                 results.append(
                     EntryResult(

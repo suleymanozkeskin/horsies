@@ -91,6 +91,7 @@ class ManifestEntry:
     kind: CellKind
     cargo_features: tuple[str, ...] = ()
     cargo_target: str | None = None
+    cargo_manifest: str | None = None
     note: str = ''
 
 
