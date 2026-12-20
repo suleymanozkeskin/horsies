@@ -98,14 +98,18 @@ def _literal_tokens(tp: object) -> list[str] | None:
 
 
 def _record_origin(tp: object) -> type[object] | None:
-    """The record class that `tp` is, or `None` when `tp` is not a record."""
+    """The record class that `tp` is, or `None` when `tp` is not a record. A declared error (a `horsies.Error`
+    subclass) is no record: the decoder selects an error class by its code, so two errors with the same fields in one
+    union (the `E` of a `NodeOutcome`) are told apart."""
+    from horsies._errors import Error
+
     u = unwrap_type(tp)
     origin = get_origin(u)
     candidate: object = origin if isinstance(origin, type) else u
     if not isinstance(candidate, type):
         return None
     record = cast('type[object]', candidate)
-    if record.__module__.startswith('horsies.'):
+    if record.__module__.startswith('horsies.') or issubclass(record, Error):
         return None
     if dataclasses.is_dataclass(record) or _is_pydantic_model_class(record) or typing.is_typeddict(record):
         return record

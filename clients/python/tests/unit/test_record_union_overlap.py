@@ -20,6 +20,14 @@ class _Fail(horsies.Error, code='UNION_CHECK'):
     pass
 
 
+class _PackFailed(horsies.Error, code='UNION_PACK_FAILED'):
+    order_id: str
+
+
+class _ApprovalExpired(horsies.Error, code='UNION_APPROVAL_EXPIRED'):
+    order_id: str
+
+
 @dataclasses.dataclass(frozen=True)
 class _Left:
     path: str
@@ -117,3 +125,9 @@ def test_a_nested_union_in_a_list_names_its_location() -> None:
     (problem,) = created.error.problems
     assert problem.code is horsies.CheckProblemCode.RECORD_UNION_MEMBERS_OVERLAP
     assert 'input[]' in problem.detail
+
+
+def test_a_union_of_declared_errors_with_the_same_fields_is_no_record_union() -> None:
+    # The decoder selects a declared error by its code, so the `E` of a node outcome may hold errors of one shape.
+    outcomes = tuple[horsies.NodeOutcome[int, _PackFailed | _ApprovalExpired], ...]
+    assert isinstance(_create(outcomes), horsies.Ok)
