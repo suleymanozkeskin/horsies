@@ -149,7 +149,16 @@ def run_limit_of(name: PaletteTask) -> horsies.RunLimit | horsies.KeyedRunLimit 
             return REFUSE_LIMIT
         case 'gen_task_wait':
             return WAIT_LIMIT
-        case _:
+        case (
+            'gen_task_none'
+            | 'gen_task_declared'
+            | 'gen_task_loss'
+            | 'gen_task_exponential'
+            | 'gen_task_slow'
+            | 'gen_db_step'
+            | 'gen_db_step_retry'
+            | 'gen_hook_task'
+        ):
             return None
 
 

@@ -99,7 +99,19 @@ def test_each_mode_has_an_app_that_a_worker_locator_names(mode: Mode, monkeypatc
     monkeypatch.setenv(ledger.DATABASE_URL_VARIABLE, 'postgresql://postgres@127.0.0.1:55433/postgres')  # created, never opened
     module_name, _, attribute = locator_of(mode).partition(':')
     assert module_name == module.__name__
-    assert getattr(module, attribute) is live_app(mode)
+    match mode:
+        case 'isolated':
+            assert attribute == 'app_isolated'
+            assert module.app_isolated is live_app(mode)
+        case 'shared_async':
+            assert attribute == 'app_shared_async'
+            assert module.app_shared_async is live_app(mode)
+        case 'shared_thread':
+            assert attribute == 'app_shared_thread'
+            assert module.app_shared_thread is live_app(mode)
+        case 'mixed':
+            assert attribute == 'app_mixed'
+            assert module.app_mixed is live_app(mode)
 
 
 def test_an_unknown_app_name_is_an_attribute_error() -> None:

@@ -36,7 +36,7 @@ from tests.e2e.generated.case import (
 )
 from tests.e2e.generated.case_runner import CaseObserved, run_case
 from tests.e2e.generated.checks import CheckReport, format_report, judge
-from tests.e2e.generated.model import EndCancelled, end_json
+from tests.e2e.generated.model import EndCancelled, Expectation, end_json
 from tests.e2e.generated.test_checks import assert_only
 from tests.e2e.generated.test_model import case_of, durable, entries, result, work
 from tests.e2e.generated.validate import validate
@@ -45,7 +45,7 @@ from tests.e2e.generated.views import JsonObject
 KEY: typing.Final = SendKey('r#k1', 'forever')
 
 
-def answers(found: typing.Any) -> list[str]:
+def answers(found: Expectation) -> list[str]:
     return [str(e['answer']) for e in entries(found) if e['s'] == 'start_run']
 
 

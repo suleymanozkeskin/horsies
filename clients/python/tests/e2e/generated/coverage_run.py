@@ -17,6 +17,7 @@ import asyncio
 import json
 import sys
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -131,6 +132,18 @@ def _merge(arguments: argparse.Namespace) -> int:
     return 0
 
 
+@dataclass(frozen=True)
+class _CommandFailed:
+    message: str
+
+
+def _run_command(arguments: argparse.Namespace) -> int | _CommandFailed:
+    try:
+        return _shard(arguments) if arguments.command == 'shard' else _merge(arguments)
+    except (CatalogReadError, ShardTextError) as failure:
+        return _CommandFailed(message=str(failure))
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog='coverage_run')
     commands = parser.add_subparsers(dest='command', required=True)
@@ -145,11 +158,11 @@ def main(argv: list[str]) -> int:
     merge.add_argument('--out', required=True)
     merge.add_argument('parts', nargs='+')
     arguments = parser.parse_args(argv)
-    try:
-        return _shard(arguments) if arguments.command == 'shard' else _merge(arguments)
-    except (CatalogReadError, ShardTextError) as failure:
-        print(f'coverage_run: {failure}', file=sys.stderr)
+    result = _run_command(arguments)
+    if isinstance(result, _CommandFailed):
+        print(f'coverage_run: {result.message}', file=sys.stderr)
         return 2
+    return result
 
 
 if __name__ == '__main__':

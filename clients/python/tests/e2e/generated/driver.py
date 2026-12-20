@@ -162,7 +162,7 @@ async def live_worker_ids(app: horsies.AsyncHorsies) -> frozenset[object] | Engi
     return frozenset(w.id for w in health.value.workers if w.state is horsies.WorkerStateCode.LIVE)
 
 
-def _signal_payload(kind: SendSignal) -> Any:
+def _signal_payload(kind: SendSignal) -> GenNote | GenTight | GenAsk:
     match kind.signal:
         case 'GenNote':
             return GenNote(text=kind.payload)
@@ -172,9 +172,14 @@ def _signal_payload(kind: SendSignal) -> Any:
             return GenAsk(question=kind.payload)
 
 
-async def _signal(app: horsies.AsyncHorsies, ref: Any, kind: SendSignal) -> object:
+async def _signal(app: horsies.AsyncHorsies, ref: horsies.AnyWorkflowRunRef, kind: SendSignal) -> object:
     """The outside signal of an event. A dedup key is passed only when the event has one."""
     payload = _signal_payload(kind)
+    if isinstance(payload, GenAsk):
+        assert isinstance(ref, horsies.DurableRunRef), f'request-reply signal GenAsk requires a durable run, got {ref}'
+        if kind.dedup_key is None:
+            return await app.signal(ref, payload, match_key=kind.match_key)
+        return await app.signal(ref, payload, match_key=kind.match_key, dedup_key=kind.dedup_key)
     if kind.dedup_key is None:
         return await app.signal(ref, payload, match_key=kind.match_key)
     return await app.signal(ref, payload, match_key=kind.match_key, dedup_key=kind.dedup_key)

@@ -49,12 +49,10 @@ def subject_kind_of(subject: str) -> str:
 def engine_code_of(finding: Finding) -> str | None:
     """The last CamelCase word of the defect text of an `engine_clean` finding. `None` for every other invariant, and for a
     defect text without such a word."""
-    match finding.invariant:
-        case 'engine_clean':
-            found = ENGINE_CODE.findall(str(finding.observed))
-            return found[-1] if found else None
-        case _:
-            return None
+    if finding.invariant == 'engine_clean':
+        found = ENGINE_CODE.findall(str(finding.observed))
+        return found[-1] if found else None
+    return None
 
 
 def difference_path(expected: object, observed: object) -> str:  # SAFETY: the values are JSON data of any type from two observations; the function checks their types before it reads them
@@ -79,11 +77,9 @@ def difference_path(expected: object, observed: object) -> str:  # SAFETY: the v
 
 def difference_of(finding: Finding) -> str | None:
     """Where the observed value differs from the expected one, for `model_end`; `None` for every other invariant."""
-    match finding.invariant:
-        case 'model_end':
-            return difference_path(finding.expected, finding.observed)
-        case _:
-            return None
+    if finding.invariant == 'model_end':
+        return difference_path(finding.expected, finding.observed)
+    return None
 
 
 def signature_of(finding: Finding) -> Signature:
