@@ -17,10 +17,9 @@ import horsies
 import horsies._app as _app
 import horsies._blocking as _blocking
 
+from tests.v10_paths import V10_ROOT as _V10_ROOT
+
 _PY_CLIENT_DIR = pathlib.Path(__file__).resolve().parents[2]
-_V10_ROOT = pathlib.Path(
-    '/Users/suleyman/Desktop/Personal-Projects/task-lib/roadmap/durable-execution/redesign/api/v10'
-)
 
 
 def _pyright_config(tmp_path: pathlib.Path) -> pathlib.Path:

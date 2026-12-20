@@ -541,7 +541,7 @@ logging.basicConfig(stream=sys.stderr, level=logging.INFO, format='LOG %(name)s 
             .lines()
             .rev()
             .find(|line| line.starts_with("LOG "))
-            .unwrap_or_default();
+            .unwrap_or_else(|| panic!("expected a LOG record in stderr:\n{stderr}"));
         assert!(
             last_record.starts_with(&format!(
                 "LOG horsies.bridge ERROR panic in core background task thread rule-test-task: \

@@ -7,9 +7,9 @@ import sys
 
 import horsies
 
-_V10_PY_TESTS_DIR = (
-    '/Users/suleyman/Desktop/Personal-Projects/task-lib/roadmap/durable-execution/redesign/api/v10/tests/python'
-)
+from tests.v10_paths import V10_ROOT
+
+_V10_PY_TESTS_DIR = str(V10_ROOT / 'tests' / 'python')
 
 
 def test_check_finds_the_two_intentional_defects_of_the_v10_fixtures() -> None:

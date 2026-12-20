@@ -33,6 +33,23 @@ use crate::app_code::{
     make_async_stand_in, make_blocking_stand_in, make_db_step_stand_in, parse_app_code,
     parse_workflow_code, EventLoopSlot,
 };
+use crate::defect::custom_defect_py_err;
+
+fn encode_refusal_meta<'py>(
+    py: Python<'py>,
+    subject: &str,
+    refusal: &Refusal,
+) -> PyResult<Bound<'py, PyBytes>> {
+    let rec = refusal_record(refusal, ClientFamily::Python);
+    let bytes = serde_json::to_vec(&rec).map_err(|err| {
+        custom_defect_py_err(
+            py,
+            subject,
+            &format!("the refusal record cannot be serialized: {err}"),
+        )
+    })?;
+    Ok(PyBytes::new(py, &bytes))
+}
 use crate::attempt::PyWireReply;
 use crate::bridge::completion_queue::call_async;
 use crate::bridge::CallKind;
@@ -100,9 +117,8 @@ impl<'py> IntoPyObject<'py> for PyCreateOutcome {
                     }
                     CreateRefusal::Refused(refusal) => {
                         d.set_item("kind", "refused")?;
-                        let rec = refusal_record(&refusal, ClientFamily::Python);
-                        let bytes = serde_json::to_vec(&rec).unwrap_or_default();
-                        d.set_item("refusal_meta", PyBytes::new(py, &bytes))?;
+                        let meta = encode_refusal_meta(py, "CoreTestRuntime.create", &refusal)?;
+                        d.set_item("refusal_meta", meta)?;
                     }
                 }
             }
@@ -133,9 +149,8 @@ impl<'py> IntoPyObject<'py> for PyReplayOutcome {
             }
             Err(refusal) => {
                 d.set_item("ok", false)?;
-                let rec = refusal_record(&refusal, ClientFamily::Python);
-                let bytes = serde_json::to_vec(&rec).unwrap_or_default();
-                d.set_item("refusal_meta", PyBytes::new(py, &bytes))?;
+                let meta = encode_refusal_meta(py, "CoreTestRuntime.replay_test", &refusal)?;
+                d.set_item("refusal_meta", meta)?;
             }
         }
         Ok(d)
