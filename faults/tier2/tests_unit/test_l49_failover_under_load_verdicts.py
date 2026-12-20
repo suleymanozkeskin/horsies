@@ -126,6 +126,8 @@ from faults.tier2.harness.verdicts import (
     L49OutageSamples,
     L49OversizedEnd,
     L49PastSpanObservation,
+    L49PastSpanSelfStopObservation,
+    L49PastSpanWorkerStop,
     L49ShortFailoverObservation,
     L49SpanEndedEvent,
     L49SpanEventsNotRead,
@@ -149,10 +151,12 @@ from faults.tier2.harness.verdicts import (
     WireTapSummary,
     WorkerLifecycle,
     decide_l49_above_budget_verdict,
+    decide_l49_past_span_self_stop_verdict,
     decide_l49_past_span_verdict,
     decide_l49_short_failover_verdict,
     derive_l49_bounds,
     derive_l49_past_span_layout,
+    derive_l49_past_span_self_stop_window,
     L49_REPOINT_BOUND_S,
     l49_beat_read_bound_s,
     l49_cut_end_outcome,
@@ -213,18 +217,17 @@ L49_SERVICES = tuple(f'worker-l49-{i}' for i in range(1, L49_WORKER_COUNT + 1))
 
 def test_finalize_and_pool_mirrors_pinned_to_core() -> None:
     batch_rs = (CORE_SRC / 'worker' / 'finalize_batch.rs').read_text(encoding='utf-8')
-    assert f'pub const FUSED_BATCH_MAX_ROWS: usize = {cfg.FUSED_BATCH_MAX_ROWS};' in batch_rs
+    assert f'pub const END_BATCH_MAX_ROWS: usize = END_BATCH_MAXIMUM;' in batch_rs
     assert (
-        f'pub(crate) const FUSED_BATCH_MAX_BYTES: ByteSize = '
+        f'pub const END_BATCH_MAX_BYTES: ByteSize = '
         f'ByteSize::from_mebibytes({cfg.FUSED_BATCH_MAX_BYTES // MIB});'
     ) in batch_rs
-    # A surge flusher starts only when FUSED_BATCH_MAX_ROWS rows wait.
-    assert 'self.running.surge < bounds.surge && self.queue.len() >= FUSED_BATCH_MAX_ROWS,' in batch_rs
-    assert '.checked_sub(PARENT_POOL_CLAIM_CONNECTIONS)' in batch_rs
+    # A surge flusher starts only when END_BATCH_MAX_ROWS rows wait.
+    assert 'if state.queue.len() >= END_BATCH_MAX_ROWS' in batch_rs
     assert 'const STEADY_FLUSHERS: usize = FINALIZE_BATCH_FLUSHERS as usize;' in batch_rs
 
     batch_tests_rs = (CORE_SRC / 'worker' / 'finalize_batch' / 'tests.rs').read_text(encoding='utf-8')
-    assert 'async fn no_surge_flusher_starts_in_the_reconnect_ramp()' in batch_tests_rs
+    assert 'async fn a_surge_flusher_starts_only_when_a_full_batch_waits()' in batch_tests_rs
 
     flush_rs = (CORE_SRC / 'worker' / 'reconnect_flush.rs').read_text(encoding='utf-8')
     assert (
@@ -257,7 +260,8 @@ def test_finalize_and_pool_mirrors_pinned_to_core() -> None:
     ) in beats_rs
 
     span_rs = (CORE_SRC / 'worker' / 'end_write_span.rs').read_text(encoding='utf-8')
-    assert 'SingleSendSpan(statement_bound.min(finalizing_stale_threshold))' in span_rs
+    assert 'pub const END_RESEND_FIRST_WAIT: Duration = Duration::from_millis(500);' in span_rs
+    assert 'pub const END_RESEND_LONGEST_WAIT: Duration = Duration::from_secs(5);' in span_rs
 
 
 def test_l49_profile_derives_pools_flushers_and_the_pgbouncer_pool() -> None:
@@ -1232,14 +1236,16 @@ def test_past_span_waves_split_each_worker_in_half() -> None:
 def test_past_span_beat_and_send_wait_mirrors_pinned_to_core() -> None:
     beats_rs = (CORE_SRC / 'worker' / 'runner_beats.rs').read_text(encoding='utf-8')
     assert (
-        f'pub(crate) const BEAT_RETRY_MAX_DELAY: Duration = Duration::from_secs({cfg.BEAT_RETRY_MAX_DELAY_MS // 1_000});'
+        f'const BEAT_RETRY_MAX_DELAY: Duration = Duration::from_secs({cfg.BEAT_RETRY_MAX_DELAY_MS // 1_000});'
     ) in beats_rs
-    assert '        .min(BEAT_RETRY_MAX_DELAY)\n        .min(interval)\n' in beats_rs
+    assert 'let max_delay = BEAT_RETRY_MAX_DELAY.min(beat_interval.max(Duration::from_millis(1)));' in beats_rs
     span_rs = (CORE_SRC / 'worker' / 'end_write_span.rs').read_text(encoding='utf-8')
     assert (
-        f'pub(crate) const END_SEND_FIRST_WAIT: Duration = Duration::from_millis({cfg.END_SEND_FIRST_WAIT_MS});'
+        f'pub const END_RESEND_FIRST_WAIT: Duration = Duration::from_millis({cfg.END_SEND_FIRST_WAIT_MS});'
     ) in span_rs
-    assert 'pub(crate) const END_SEND_LONGEST_WAIT: Duration = LIVENESS_PROBE_INTERVAL;' in span_rs
+    assert (
+        f'pub const END_RESEND_LONGEST_WAIT: Duration = Duration::from_secs({cfg.END_SEND_LONGEST_WAIT_MS // 1_000});'
+    ) in span_rs
     assert cfg.END_SEND_LONGEST_WAIT_MS == cfg.LIVENESS_PROBE_INTERVAL_MS
 
 
@@ -2188,11 +2194,11 @@ def test_show_pools_parser_paths() -> None:
 def test_metrics_array_slope_and_startup_parsers() -> None:
     prom = '\n'.join(
         [
-            'horsies_finalize_held_ends 8',
-            'horsies_finalize_held_bytes 33521664',
-            'horsies_finalize_unheld_ends_total 1',
-            'horsies_finalize_span_ended_total 2',
-            'horsies_finalize_queue_full_total 0',
+            'horsies_end_path_held_ends 8',
+            'horsies_end_path_held_bytes 33521664',
+            'horsies_end_path_held_ends_refused_total 1',
+            'horsies_end_path_span_ended_total 2',
+            'horsies_end_path_retries_total{cause="queue_full"} 0',
             'horsies_worker_memory_rss_bytes{process="parent"} 90000000',
             'horsies_worker_memory_rss_bytes{process="children"} 45000000',
             'horsies_worker_seats_in_use 8',
@@ -2218,7 +2224,11 @@ def test_metrics_array_slope_and_startup_parsers() -> None:
 # Wire tap: the proxy (runs an asyncio server on 127.0.0.1)
 # --------------------------------------------------------------------------- #
 
-FUSED_PARSE_BODY = b'\x00SELECT * FROM horsies_complete_tasks_fused($1,$2,$3,$4,TRUE,$5,$6)\x00' + struct.pack('!H', 0)
+FUSED_PARSE_BODY = (
+    b'\x00SELECT * FROM horsies_end_task_run_batch('
+    b'$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20'
+    b')\x00' + struct.pack('!H', 0)
+)
 
 
 def _startup(app: str) -> bytes:
@@ -2228,16 +2238,20 @@ def _startup(app: str) -> bytes:
 
 def _fused_bind_body() -> bytes:
     p0 = struct.pack('!iiiii', 1, 0, 2950, 2, 1) + (b'\x00' * 40)
-    p1 = b'x' * 8
-    p2 = struct.pack('!iiiii', 1, 0, 25, 2, 1) + struct.pack('!i', 3) + b'abc' + struct.pack('!i', 5) + b'defgh'
-    p3 = b'worker-x'
+    p4 = struct.pack('!iiiii', 1, 0, 23, 1, 1) + struct.pack('!ii', 4, 7)
+    p12 = struct.pack('!iiiii', 1, 0, 25, 2, 1) + struct.pack('!i', 3) + b'abc' + struct.pack('!i', 5) + b'defgh'
+    params: list[bytes | None] = [None] * 20
+    params[0] = p0
+    params[4] = p4
+    params[12] = p12
+    encoded_params = b''.join(
+        struct.pack('!i', -1) if p is None else struct.pack('!i', len(p)) + p
+        for p in params
+    )
     return (
         b'\x00\x00'
-        + struct.pack('!HH', 0, 4)
-        + struct.pack('!i', len(p0)) + p0
-        + struct.pack('!i', len(p1)) + p1
-        + struct.pack('!i', len(p2)) + p2
-        + struct.pack('!i', len(p3)) + p3
+        + struct.pack('!HH', 0, len(params))
+        + encoded_params
         + struct.pack('!H', 0)
     )
 
@@ -2319,7 +2333,7 @@ def test_pg_wire_tap_streams_fused_bind_and_closes_upstream_when_client_closes()
             ev = tap.events[0]
             assert ev.application_name == 'fault_l49_w1'
             assert ev.bind_body_bytes == len(bind_body)
-            assert ev.content == BindDecoded(rows=2, envelope_bytes=8, worker_id='worker-x')
+            assert ev.content == BindDecoded(rows=2, envelope_bytes=8, worker_id='7')
             assert ev.end is StatementEnd.READY_FOR_QUERY
         finally:
             await _stop_bounded(tap, upstream)
@@ -2468,3 +2482,73 @@ def test_l49_compose_manifest_plan_and_readme_contracts() -> None:
         assert row_id in readme_text
     assert 'no_surge_flusher_starts_in_the_reconnect_ramp' in readme_text
     assert '`tier2/harness/wire_tap.py` | `fetch_pgbouncer_pool_stats`' in readme_text
+
+
+def test_past_span_self_stop_window_and_verdict_both_profiles() -> None:
+    fast = derive_l49_past_span_self_stop_window(FAST_TIMING)
+    assert fast.self_stop_after_s == FAST_TIMING.self_stop_after_s
+    assert fast.exit_lower_bound_s == 23.0
+    assert fast.exit_upper_bound_s == 27.75
+    assert fast.outage_margin_s == 3.75
+    assert fast.outage_s == 28.75
+
+    default = derive_l49_past_span_self_stop_window(DEFAULT_TIMING)
+    assert default.self_stop_after_s == DEFAULT_TIMING.self_stop_after_s
+    assert default.exit_lower_bound_s == 119.0
+    assert default.exit_upper_bound_s == 152.75
+    assert default.outage_margin_s == 32.75
+    assert default.outage_s == 182.75
+
+    clean = L49PastSpanSelfStopObservation(
+        window=fast,
+        failover=L49FailoverFacts(
+            pre_sync_primary_ready=True,
+            primary_killed_fenced=True,
+            primary_remained_fenced=True,
+            standby_promoted_new_timeline=True,
+            proxies_repointed_verified=True,
+        ),
+        actual_outage_s=fast.outage_s,
+        expected_cut_tasks=32,
+        peak_held_ends_total=32,
+        worker_stops=tuple(
+            L49PastSpanWorkerStop(service=svc, exit_code=5, time_to_exit_s=25.0)
+            for svc in L49_SERVICES
+        ),
+        ack_during_outage_count=0,
+        dead_workers_count=4,
+        recovered_count=32,
+        single_attempt_count=32,
+        recovery_recorded_count=32,
+        reaper_alive_zero_restarts=True,
+        setup_failed=False,
+        post_fault_error=None,
+    )
+    ok = decide_l49_past_span_self_stop_verdict(clean)
+    assert ok.verdict is Verdict.GREEN
+    assert ok.reason == Tier2VerdictReason.ALL_CHECKS_PASSED.value
+
+    assert decide_l49_past_span_self_stop_verdict(replace(clean, setup_failed=True)).verdict is Verdict.SETUP_FAILED
+    assert decide_l49_past_span_self_stop_verdict(replace(clean, post_fault_error='boom')).verdict is Verdict.INCONCLUSIVE
+    assert decide_l49_past_span_self_stop_verdict(replace(clean, actual_outage_s=fast.self_stop_after_s)).verdict is Verdict.INCONCLUSIVE
+    assert decide_l49_past_span_self_stop_verdict(replace(clean, ack_during_outage_count=1)).verdict is Verdict.RED
+    assert decide_l49_past_span_self_stop_verdict(replace(clean, dead_workers_count=3)).verdict is Verdict.RED
+    assert decide_l49_past_span_self_stop_verdict(replace(clean, recovered_count=31)).verdict is Verdict.RED
+    assert decide_l49_past_span_self_stop_verdict(
+        replace(
+            clean,
+            worker_stops=(
+                L49PastSpanWorkerStop(service=L49_SERVICES[0], exit_code=0, time_to_exit_s=25.0),
+                *clean.worker_stops[1:],
+            ),
+        ),
+    ).verdict is Verdict.RED
+    assert decide_l49_past_span_self_stop_verdict(
+        replace(
+            clean,
+            worker_stops=(
+                L49PastSpanWorkerStop(service=L49_SERVICES[0], exit_code=5, time_to_exit_s=28.0),
+                *clean.worker_stops[1:],
+            ),
+        ),
+    ).verdict is Verdict.RED

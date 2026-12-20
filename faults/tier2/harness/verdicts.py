@@ -194,6 +194,7 @@ class Tier2VerdictReason(str, Enum):
     SPAN_STARTS_NOT_READ = 'span_starts_not_read'
     NO_SPAN_ENDED_IN_CUT = 'no_span_ended_in_cut'
     NO_SPAN_OPEN_AFTER_RETURN = 'no_span_open_after_return'
+    NO_WINDOW_BETWEEN_HELD_SPAN_AND_SELF_STOP_AFTER = 'no_window_between_held_span_and_self_stop_after'
     OVERSIZED_SEND_NOT_PROVEN_IN_OUTAGE = 'oversized_send_not_proven_in_outage'
     PRODUCT_DEFECT = 'product_defect'
     ALL_CHECKS_PASSED = 'all_checks_passed'
@@ -4618,6 +4619,11 @@ def l49_beat_read_bound_s(timing: ProfileTiming) -> float:
     return timing.fail_closed_window_s - interval_s - retry_s - L49_PGBOUNCER_SERVER_CONNECT_TIMEOUT_S
 
 
+def l49_past_span_applicable(timing: ProfileTiming) -> bool:
+    """True iff the profile leaves an outage window strictly between ``held_span_s`` and ``self_stop_after_s``. Pure."""
+    return timing.held_span_s < timing.self_stop_after_s
+
+
 def derive_l49_past_span_layout(timing: ProfileTiming) -> L49PastSpanLayout:
     """Derive the return allowance A and the two-wave timeline of ``L49-past-span``. Pure.
 
@@ -5388,6 +5394,66 @@ class L49AboveBudgetObservation:
     post_fault_error: str | None
 
 
+@dataclass(frozen=True, slots=True)
+class L49HeldBoundExceededObservation:
+    """Observables for the 0.9.0 ``L49-above-budget`` row around ``HELD_ENDS_BYTE_BOUND``."""
+
+    failover: L49FailoverFacts
+    ends_to_exceed: int
+    started_count: int
+    refused_bytes_delta: int
+    refused_log_seen: bool
+    worker_exited_code: int | None
+    ack_during_outage_count: int
+    dead_at_set: bool
+    recovered_count: int
+    single_attempt_count: int
+    recovery_recorded_count: int
+    sends_above_per_end_on_wire: int
+    reaper_alive_zero_restarts: bool
+    setup_failed: bool
+    post_fault_error: str | None
+
+
+def decide_l49_held_bound_exceeded_verdict(
+    obs: L49HeldBoundExceededObservation,
+) -> Tier2VerdictDecision:
+    """Decide redesigned ``L49-above-budget`` (real 0.9.0 ``HELD_ENDS_BYTE_BOUND``). Pure."""
+    if obs.setup_failed:
+        return Tier2VerdictDecision(Verdict.SETUP_FAILED, Tier2VerdictReason.SETUP_FAILED.value)
+    if obs.post_fault_error is not None:
+        return _inconclusive(Tier2VerdictReason.POST_FAULT_HARNESS_ERROR)
+    failover_gate = _failover_gate(obs.failover)
+    if failover_gate is not None:
+        return failover_gate
+    if obs.started_count != obs.ends_to_exceed:
+        return _inconclusive(Tier2VerdictReason.WORKER_LOAD_NOT_PROVEN)
+
+    proof = (
+        f'ends_to_exceed={obs.ends_to_exceed}, started={obs.started_count}/{obs.ends_to_exceed}, '
+        f'refused_bytes_delta={obs.refused_bytes_delta}, refused_log={obs.refused_log_seen}, '
+        f'worker_exit={obs.worker_exited_code}, ack_outage={obs.ack_during_outage_count}, '
+        f'dead_at_set={obs.dead_at_set}, recovered={obs.recovered_count}/{obs.ends_to_exceed}, '
+        f'single_att={obs.single_attempt_count}/{obs.ends_to_exceed}, '
+        f'rec_by_recovery={obs.recovery_recorded_count}/{obs.ends_to_exceed}, '
+        f'sends_on_wire={obs.sends_above_per_end_on_wire}, reaper_alive={obs.reaper_alive_zero_restarts}'
+    )
+    ok = (
+        (obs.refused_bytes_delta >= 1 or obs.refused_log_seen)
+        and obs.worker_exited_code == LIVENESS_LOCK_LOST_EXIT_CODE
+        and obs.ack_during_outage_count == 0
+        and obs.dead_at_set
+        and obs.recovered_count == obs.ends_to_exceed
+        and obs.single_attempt_count == obs.ends_to_exceed
+        and obs.recovery_recorded_count == obs.ends_to_exceed
+        and obs.sends_above_per_end_on_wire < obs.ends_to_exceed
+        and obs.reaper_alive_zero_restarts
+    )
+    if ok:
+        return Tier2VerdictDecision(Verdict.GREEN, Tier2VerdictReason.ALL_CHECKS_PASSED.value, fault_proof=proof)
+    return Tier2VerdictDecision(Verdict.RED, Tier2VerdictReason.PRODUCT_DEFECT.value, fault_proof=proof)
+
+
 def decide_l49_above_budget_verdict(obs: L49AboveBudgetObservation) -> Tier2VerdictDecision:
     """Decide ``L49-above-budget``. Pure.
 
@@ -5687,6 +5753,144 @@ def _place_outcome_counts(judged: Sequence[tuple[L49CutEnd, L49CutEndPlace, L49C
         per_outcome = ','.join(f'{o.value}={outcomes.count(o)}' for o in L49CutEndOutcome if o in outcomes)
         parts.append(f'{place.value}={len(outcomes)}({per_outcome})')
     return ', '.join(parts)
+
+
+@dataclass(frozen=True, slots=True)
+class L49PastSpanSelfStopWindow:
+    """0.9.0 ``L49-past-span`` outage window and per-worker self-stop bounds.
+
+    In 0.9.0 the end-write span equals ``self_stop_after`` (``core/src/worker/end_write_span.rs``),
+    so there is no separate window strictly between the span and self-stop. An outage longer than
+    ``self_stop_after`` must stop every worker with exit code ``5`` within its liveness bound.
+    """
+
+    self_stop_after_s: float
+    beat_interval_s: float
+    watch_margin_s: float
+    exit_lower_bound_s: float
+    exit_upper_bound_s: float
+    outage_margin_s: float
+    outage_s: float
+
+
+L49_PAST_SPAN_EARLY_EXIT_MARGIN_S: Final = 1.0
+L49_PAST_SPAN_EXIT_POLL_LAG_BOUND_S: Final = 1.0
+L49_PAST_SPAN_EXIT_UPPER_MARGIN_S: Final = 1.5
+L49_PAST_SPAN_EXIT_WATCH_MARGIN_S: Final = (
+    LIVENESS_WATCH_INTERVAL_MS / 1_000.0
+    + L49_PAST_SPAN_EXIT_POLL_LAG_BOUND_S
+    + L49_PAST_SPAN_EXIT_UPPER_MARGIN_S
+)
+
+
+def derive_l49_past_span_self_stop_window(timing: ProfileTiming) -> L49PastSpanSelfStopWindow:
+    """Derive 0.9.0 ``L49-past-span`` outage and self-stop bounds from profile settings. Pure.
+
+    - ``exit_lower_bound_s``: ``max(0, self_stop_after_s - beat_interval_s - L49_PAST_SPAN_EARLY_EXIT_MARGIN_S)``
+      (last landed beat may be up to one ``beat_interval`` before the cut).
+    - ``exit_upper_bound_s``: ``self_stop_after_s + L49_PAST_SPAN_EXIT_WATCH_MARGIN_S``
+      (liveness watch interval + exit poll lag bound + upper margin).
+    - ``outage_margin_s``: ``L49_PAST_SPAN_EXIT_WATCH_MARGIN_S + beat_interval_s``.
+    - ``outage_s``: ``self_stop_after_s + outage_margin_s`` (strictly past ``exit_upper_bound_s``).
+    """
+    self_stop_after_s = timing.self_stop_after_s
+    beat_interval_s = timing.runner_heartbeat_s
+    exit_lower_bound_s = round(
+        max(0.0, self_stop_after_s - beat_interval_s - L49_PAST_SPAN_EARLY_EXIT_MARGIN_S),
+        2,
+    )
+    exit_upper_bound_s = round(self_stop_after_s + L49_PAST_SPAN_EXIT_WATCH_MARGIN_S, 2)
+    outage_margin_s = round(L49_PAST_SPAN_EXIT_WATCH_MARGIN_S + beat_interval_s, 2)
+    outage_s = round(self_stop_after_s + outage_margin_s, 2)
+    return L49PastSpanSelfStopWindow(
+        self_stop_after_s=self_stop_after_s,
+        beat_interval_s=beat_interval_s,
+        watch_margin_s=round(L49_PAST_SPAN_EXIT_WATCH_MARGIN_S, 2),
+        exit_lower_bound_s=exit_lower_bound_s,
+        exit_upper_bound_s=exit_upper_bound_s,
+        outage_margin_s=outage_margin_s,
+        outage_s=outage_s,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class L49PastSpanWorkerStop:
+    """Exit observation for one worker in 0.9.0 ``L49-past-span``."""
+
+    service: str
+    exit_code: int | None
+    time_to_exit_s: float | None
+
+
+@dataclass(frozen=True, slots=True)
+class L49PastSpanSelfStopObservation:
+    """Observables for the 0.9.0 ``L49-past-span`` self-stop rule under load."""
+
+    window: L49PastSpanSelfStopWindow
+    failover: L49FailoverFacts
+    actual_outage_s: float | None
+    expected_cut_tasks: int
+    peak_held_ends_total: int
+    worker_stops: tuple[L49PastSpanWorkerStop, ...]
+    ack_during_outage_count: int
+    dead_workers_count: int
+    recovered_count: int
+    single_attempt_count: int
+    recovery_recorded_count: int
+    reaper_alive_zero_restarts: bool
+    setup_failed: bool
+    post_fault_error: str | None
+
+
+def decide_l49_past_span_self_stop_verdict(
+    obs: L49PastSpanSelfStopObservation,
+) -> Tier2VerdictDecision:
+    """Decide 0.9.0 ``L49-past-span`` (outage > ``self_stop_after`` under load). Pure."""
+    if obs.setup_failed:
+        return Tier2VerdictDecision(Verdict.SETUP_FAILED, Tier2VerdictReason.SETUP_FAILED.value)
+    if obs.post_fault_error is not None:
+        return _inconclusive(Tier2VerdictReason.POST_FAULT_HARNESS_ERROR)
+    if len(obs.worker_stops) != L49_WORKER_COUNT:
+        return _inconclusive(Tier2VerdictReason.WORKER_LOAD_NOT_PROVEN)
+    failover_gate = _failover_gate(obs.failover)
+    if failover_gate is not None:
+        return failover_gate
+    if obs.actual_outage_s is None or obs.actual_outage_s <= obs.window.self_stop_after_s:
+        return _inconclusive(Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS)
+
+    exits_ok = all(
+        w.exit_code == LIVENESS_LOCK_LOST_EXIT_CODE
+        and w.time_to_exit_s is not None
+        and obs.window.exit_lower_bound_s <= w.time_to_exit_s <= obs.window.exit_upper_bound_s
+        for w in obs.worker_stops
+    )
+    stops_desc = ','.join(
+        f'{w.service}={w.exit_code}@{w.time_to_exit_s}s' for w in obs.worker_stops
+    )
+    proof = (
+        f'outage={obs.actual_outage_s:.2f}s>self_stop_after({obs.window.self_stop_after_s:g}s), '
+        f'margin={obs.window.outage_margin_s:g}s, '
+        f'exit_bound=[{obs.window.exit_lower_bound_s:g},{obs.window.exit_upper_bound_s:g}]s, '
+        f'stops=[{stops_desc}], peak_held={obs.peak_held_ends_total}/{obs.expected_cut_tasks}, '
+        f'ack_outage={obs.ack_during_outage_count}, '
+        f'dead_workers={obs.dead_workers_count}/{L49_WORKER_COUNT}, '
+        f'recovered={obs.recovered_count}/{obs.expected_cut_tasks}, '
+        f'single_att={obs.single_attempt_count}/{obs.expected_cut_tasks}, '
+        f'rec_by_recovery={obs.recovery_recorded_count}/{obs.expected_cut_tasks}, '
+        f'reaper_alive={obs.reaper_alive_zero_restarts}'
+    )
+    ok = (
+        exits_ok
+        and obs.ack_during_outage_count == 0
+        and obs.dead_workers_count == L49_WORKER_COUNT
+        and obs.recovered_count == obs.expected_cut_tasks
+        and obs.single_attempt_count == obs.expected_cut_tasks
+        and obs.recovery_recorded_count == obs.expected_cut_tasks
+        and obs.reaper_alive_zero_restarts
+    )
+    if ok:
+        return Tier2VerdictDecision(Verdict.GREEN, Tier2VerdictReason.ALL_CHECKS_PASSED.value, fault_proof=proof)
+    return Tier2VerdictDecision(Verdict.RED, Tier2VerdictReason.PRODUCT_DEFECT.value, fault_proof=proof)
 
 
 def decide_l49_past_span_verdict(obs: L49PastSpanObservation) -> Tier2VerdictDecision:

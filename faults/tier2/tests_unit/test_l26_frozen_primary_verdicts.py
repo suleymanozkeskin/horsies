@@ -13,28 +13,26 @@ from typing import Any
 import pytest
 
 from horsies import (
-    CoreConnectionError,
-    CoreServerError,
+    CallName,
+    Completed,
     Err as HorsiesErr,
-    Failed,
+    LostReply,
+    MaybeSent,
+    NotSent,
     Ok as HorsiesOk,
-    ReadWaitTimeout,
-    Succeeded,
-    TaskError,
+    ReasonSubject,
+    RetryCondition,
+    TransientCode,
+    TransientError,
 )
-from horsies.monitoring import (
-    AttemptPhasesNotCapturedInfo,
-    NodeEndpointNotTerminalInfo,
-    NodeEndpointTerminalInfo,
-    NodeTimingExactInfo,
-    RunCoverageExactInfo,
-    RunTimingComposedInfo,
-    TaskAttemptDetail,
-    WorkflowEdge,
-    WorkflowNodeDetail,
-    WorkflowNodeSummary,
+
+from faults.tier1.harness.public_api import (
+    AttemptInfo,
+    TaskDetail,
+    TaskRow,
+    WorkflowNodeRow,
     WorkflowRunDetail,
-    WorkflowRunSummary,
+    WorkflowRunRow,
 )
 
 from faults.runner.manifest import load_manifest
@@ -71,7 +69,7 @@ from faults.tier2.harness.verdicts import (
     L26HeldEndsHeldThroughPause,
     L26HeldEndsNotSampledAfterDue,
     Tier2VerdictReason,
-    classify_l26_send_error,
+    classify_l26_send_outcome,
     decide_l26_frozen_primary_verdict,
     derive_l26_frozen_primary_bounds,
     derive_l26_held_ends_due_s,
@@ -356,52 +354,60 @@ def test_scrape_held_ends_sample_failed_read_is_no_partial_sum() -> None:
     assert worker_non_200.endpoint == 'worker'
 
 
-def test_classify_l26_send_error_uses_typed_core_causes() -> None:
-    c_57014 = classify_l26_send_error(
-        is_enqueue_failed=True,
-        retryable=True,
-        cause=CoreServerError(
-            'enqueue_task',
-            '57014',
-            'canceling statement due to user request',
-            True,
+def test_classify_l26_send_outcome_uses_typed_core_causes() -> None:
+    subject = ReasonSubject(call=CallName.SEND, target=None)
+    c_57014 = classify_l26_send_outcome(
+        NotSent(
+            TransientError(
+                code=TransientCode.DATABASE_STATEMENT_TIMED_OUT,
+                subject=subject,
+                detail='canceling statement due to user request',
+            ),
         ),
     )
     assert c_57014.kind is L26FrozenStmtOutcomeKind.REFUSED_AFTER_CANCEL
     assert c_57014.retryable is True
-    assert c_57014.cause_class == 'CoreServerError'
+    assert c_57014.cause_class == 'TransientError'
     assert c_57014.cause_sqlstate == '57014'
 
-    c_other_sql = classify_l26_send_error(
-        is_enqueue_failed=True,
-        retryable=True,
-        cause=CoreServerError('enqueue_task', '55P03', 'lock not available', True),
+    c_other_sql = classify_l26_send_outcome(
+        NotSent(
+            TransientError(
+                code=TransientCode.DATABASE_LOCK_WAIT_TIMED_OUT,
+                subject=subject,
+                detail='lock timeout',
+            ),
+        ),
     )
     assert c_other_sql.kind is L26FrozenStmtOutcomeKind.OTHER_SERVER_ERROR
-    assert c_other_sql.cause_sqlstate == '55P03'
+    assert c_other_sql.retryable is True
 
-    c_conn = classify_l26_send_error(
-        is_enqueue_failed=True,
-        retryable=True,
-        cause=CoreConnectionError('enqueue_task', 'no reply within bound', True),
+    c_conn = classify_l26_send_outcome(
+        NotSent(
+            TransientError(
+                code=TransientCode.DATABASE_UNREACHABLE,
+                subject=subject,
+                detail='no reply within bound',
+            ),
+        ),
     )
     assert c_conn.kind is L26FrozenStmtOutcomeKind.OUTCOME_UNKNOWN
     assert c_conn.retryable is True
-    assert c_conn.cause_class == 'CoreConnectionError'
-    assert c_conn.cause_sqlstate is None
 
-    c_other_enq = classify_l26_send_error(
-        is_enqueue_failed=True,
-        retryable=False,
-        cause=RuntimeError('unexpected'),
+    c_lost = classify_l26_send_outcome(
+        MaybeSent(
+            LostReply(
+                retry=RetryCondition.ONLY_AS_REPEAT,
+                subject=subject,
+                detail='lost reply',
+            ),
+            None,  # type: ignore[arg-type]
+        ),
     )
-    assert c_other_enq.kind is L26FrozenStmtOutcomeKind.OTHER_ENQUEUE_ERROR
+    assert c_lost.kind is L26FrozenStmtOutcomeKind.OUTCOME_UNKNOWN
+    assert c_lost.retryable is True
 
-    c_other_send = classify_l26_send_error(
-        is_enqueue_failed=False,
-        retryable=False,
-        cause=ValueError('validation'),
-    )
+    c_other_send = classify_l26_send_outcome('not-an-outcome')
     assert c_other_send.kind is L26FrozenStmtOutcomeKind.OTHER_SEND_ERROR
 
 
@@ -594,19 +600,17 @@ def test_l26_manifest_markers_and_fault_plan_contract() -> None:
         sys.modules.pop(mod_name, None)
 
 
-def _real_attempt(attempt: int) -> TaskAttemptDetail:
+def _real_attempt(attempt: int) -> AttemptInfo:
     now = datetime(2026, 12, 2, 12, 0, 0, tzinfo=timezone.utc)
-    return TaskAttemptDetail(
+    return AttemptInfo(
         attempt=attempt,
-        outcome='COMPLETED',
-        will_retry=False,
-        error_code=None,
-        error_message=None,
-        failed_reason=None,
-        worker_hostname='worker-1',
+        worker_id='1',
         started_at=now,
         finished_at=now,
-        phases=AttemptPhasesNotCapturedInfo(),
+        error_code=None,
+        outcome='COMPLETED',
+        will_retry=False,
+        worker_hostname='worker-1',
     )
 
 
@@ -617,89 +621,68 @@ def _real_workflow_detail(
     node_statuses: tuple[str, str] = ('COMPLETED', 'COMPLETED'),
 ) -> WorkflowRunDetail:
     now = datetime(2026, 12, 2, 12, 0, 0, tzinfo=timezone.utc)
-    nodes: list[WorkflowNodeSummary] = []
-    for idx, (nid, status) in enumerate(zip(('step_a', 'step_b'), node_statuses, strict=True)):
-        endpoint = (
-            NodeEndpointTerminalInfo(status=status, at=now)
-            if status in ('COMPLETED', 'FAILED', 'SKIPPED')
-            else NodeEndpointNotTerminalInfo()
+    nodes = tuple(
+        WorkflowNodeRow(
+            node_id=nid,
+            node_status=status,
+            node_index=idx,
+            completed_at=now if status == 'COMPLETED' else None,
+            run_id=f'00000000-0000-4000-8000-00000000000{idx}',
         )
-        nodes.append(
-            WorkflowNodeSummary(
-                node_index=idx,
-                node_id=nid,
-                task_name='fault_l36_wf_step_shared_async',
-                node_status=status,
-                is_sub_workflow=False,
-                sub_workflow_id=None,
-                allow_failed_dependencies=False,
-                started_at=now,
-                completed_at=now if status == 'COMPLETED' else None,
-                execution_seconds=0.1 if status == 'COMPLETED' else None,
-                child_total=None,
-                child_failed=None,
-                timing=NodeTimingExactInfo(segments=[], endpoint=endpoint),
-            ),
-        )
+        for idx, (nid, status) in enumerate(zip(('step_a', 'step_b'), node_statuses, strict=True))
+    )
     return WorkflowRunDetail(
-        run=WorkflowRunSummary(
+        run=WorkflowRunRow(
             workflow_id=workflow_id,
-            workflow_name='fault_l26_wf_sample',
-            definition_key='fault_l26_wf.sample.v1',
             status=run_status,
-            created_at=now,
-            completed_at=now if run_status == 'COMPLETED' else None,
-            wall_seconds=1.0,
+            workflow_name='fault_l26_wf_sample',
+            workflow_version=1,
         ),
         nodes=nodes,
-        edges=[WorkflowEdge(from_index=0, to_index=1)],
-        failed_count=0,
-        failed_indices=[],
-        trace_id=None,
-        timing=RunTimingComposedInfo(
-            as_of=now,
-            captured_since=now,
-            coverage=RunCoverageExactInfo(),
-            range_started_at=now,
-            range_ended_at=now,
-            open_segments=False,
-            pauses=[],
-        ),
     )
 
 
-def _real_node_detail(node_index: int, *, attempt_count: int) -> WorkflowNodeDetail:
-    return WorkflowNodeDetail(
-        node_index=node_index,
-        node_id='step_a' if node_index == 0 else 'step_b',
-        task_name='fault_l36_wf_step_shared_async',
-        node_status='COMPLETED',
-        is_sub_workflow=False,
-        node_error=None,
-        task_row=None,
-        attempts=[_real_attempt(i) for i in range(1, attempt_count + 1)],
+def _real_node_task(run_id: str, *, attempt_count: int) -> TaskDetail:
+    now = datetime(2026, 12, 2, 12, 0, 0, tzinfo=timezone.utc)
+    return TaskDetail(
+        task_row=TaskRow(
+            task_id=run_id,
+            task_name='fault_l36_wf_step_shared_async',
+            status='COMPLETED',
+            enqueued_at=now,
+            started_at=now,
+            completed_at=now,
+            failed_at=None,
+            error_code=None,
+            retry_count=0,
+            worker_hostname='worker-1',
+        ),
+        attempts=tuple(_real_attempt(i) for i in range(1, attempt_count + 1)),
+        ref=None,  # type: ignore[arg-type]
     )
 
 
 def test_summarize_inflight_workflow_outcome_with_real_horsies_models() -> None:
     wf_detail = _real_workflow_detail()
     assert not hasattr(wf_detail, 'tasks')
-    node_map: dict[int, WorkflowNodeDetail | None] = {
-        0: _real_node_detail(0, attempt_count=1),
-        1: _real_node_detail(1, attempt_count=1),
+    run_a = '00000000-0000-4000-8000-000000000000'
+    run_b = '00000000-0000-4000-8000-000000000001'
+    task_map: dict[str, TaskDetail | None] = {
+        run_a: _real_node_task(run_a, attempt_count=1),
+        run_b: _real_node_task(run_b, attempt_count=1),
     }
-    seen_calls: list[tuple[str, int]] = []
+    seen_calls: list[str] = []
 
-    async def _read_node(workflow_id: str, node_index: int) -> WorkflowNodeDetail | None:
-        seen_calls.append((workflow_id, node_index))
-        return node_map[node_index]
+    async def _read_node_task(run_id: str) -> TaskDetail | None:
+        seen_calls.append(run_id)
+        return task_map[run_id]
 
     clean = asyncio.run(
         summarize_inflight_workflow_outcome(
-            HorsiesOk(Succeeded(value='l26_wf_abc123:B')),
+            Completed(value='l26_wf_abc123:B'),
             wf_detail,
             expected_output='l26_wf_abc123:B',
-            read_node_detail=_read_node,
+            read_node_task=_read_node_task,
         ),
     )
     assert clean == InflightWorkflowOutcomeSummary(
@@ -708,61 +691,48 @@ def test_summarize_inflight_workflow_outcome_with_real_horsies_models() -> None:
         duplicate_node_runs=0,
         output_exact=True,
     )
-    assert seen_calls == [
-        ('11111111-1111-4111-8111-111111111111', 0),
-        ('11111111-1111-4111-8111-111111111111', 1),
-    ]
+    assert seen_calls == [run_a, run_b]
 
-    # Wrong output, Failed outcome, or ReadError must all report output_exact=False.
+    # Wrong output, Err outcome, or non-Completed read must all report output_exact=False.
     wrong_val = asyncio.run(
         summarize_inflight_workflow_outcome(
-            HorsiesOk(Succeeded(value='l26_wf_abc123:A')),
+            Completed(value='l26_wf_abc123:A'),
             wf_detail,
             expected_output='l26_wf_abc123:B',
-            read_node_detail=_read_node,
+            read_node_task=_read_node_task,
         ),
     )
     assert wrong_val.output_exact is False
 
     failed_outcome = asyncio.run(
         summarize_inflight_workflow_outcome(
-            HorsiesOk(Failed(TaskError(code='L26_FAIL', message='failed'))),
+            HorsiesErr('L26_FAIL'),  # type: ignore[arg-type]
             wf_detail,
             expected_output='l26_wf_abc123:B',
-            read_node_detail=_read_node,
+            read_node_task=_read_node_task,
         ),
     )
     assert failed_outcome.output_exact is False
 
-    read_err = asyncio.run(
-        summarize_inflight_workflow_outcome(
-            HorsiesErr(ReadWaitTimeout(message='timed out')),
-            wf_detail,
-            expected_output='l26_wf_abc123:B',
-            read_node_detail=_read_node,
-        ),
-    )
-    assert read_err.output_exact is False
-
-    # Duplicate attempt count (>1) or missing node detail increments duplicate_node_runs.
-    node_map[1] = _real_node_detail(1, attempt_count=2)
+    # Duplicate attempt count (>1) or missing node task increments duplicate_node_runs.
+    task_map[run_b] = _real_node_task(run_b, attempt_count=2)
     dup = asyncio.run(
         summarize_inflight_workflow_outcome(
-            HorsiesOk(Succeeded(value='l26_wf_abc123:B')),
+            Completed(value='l26_wf_abc123:B'),
             wf_detail,
             expected_output='l26_wf_abc123:B',
-            read_node_detail=_read_node,
+            read_node_task=_read_node_task,
         ),
     )
     assert dup.duplicate_node_runs == 1
 
-    node_map[0] = None
+    task_map[run_a] = None
     missing_and_dup = asyncio.run(
         summarize_inflight_workflow_outcome(
-            HorsiesOk(Succeeded(value='l26_wf_abc123:B')),
+            Completed(value='l26_wf_abc123:B'),
             wf_detail,
             expected_output='l26_wf_abc123:B',
-            read_node_detail=_read_node,
+            read_node_task=_read_node_task,
         ),
     )
     assert missing_and_dup.duplicate_node_runs == 2
@@ -772,14 +742,14 @@ def test_summarize_inflight_workflow_outcome_with_real_horsies_models() -> None:
         run_status='RUNNING',
         node_statuses=('COMPLETED', 'RUNNING'),
     )
-    node_map[0] = _real_node_detail(0, attempt_count=1)
-    node_map[1] = _real_node_detail(1, attempt_count=0)
+    task_map[run_a] = _real_node_task(run_a, attempt_count=1)
+    task_map[run_b] = _real_node_task(run_b, attempt_count=0)
     partial = asyncio.run(
         summarize_inflight_workflow_outcome(
-            HorsiesOk(Succeeded(value='l26_wf_abc123:B')),
+            Completed(value='l26_wf_abc123:B'),
             partial_detail,
             expected_output='l26_wf_abc123:B',
-            read_node_detail=_read_node,
+            read_node_task=_read_node_task,
         ),
     )
     assert partial.completed is False

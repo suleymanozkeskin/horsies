@@ -35,6 +35,7 @@ from faults.tier2.app.l49_profile import (
     L49_SEATS_PER_WORKER,
     L49_SHARED_CHILDREN_PER_WORKER,
     l49_parent_memory_log_name,
+    read_core_held_end_byte_bounds,
 )
 from faults.tier2.app.l49_parent_memory import samples_parent_memory, start_parent_memory_sampler
 
@@ -133,8 +134,79 @@ async def fault_l49_payload(attempt: horsies.AsyncAttempt, payload: dict[str, An
     return horsies.Ok(body)
 
 
-def l49_definitions() -> horsies.Definitions:
-    return horsies.Definitions(tasks=(fault_l49_echo, fault_l49_payload))
+@horsies.task(
+    'fault_l49_payload_isolated',
+    execution=horsies.Execution.ISOLATED,
+    timeout=timedelta(milliseconds=L49_PAYLOAD_TASK_TIMEOUT_MS),
+)
+def fault_l49_payload_isolated(attempt: horsies.Attempt, payload: dict[str, Any]) -> horsies.TaskResult[str]:
+    """Gated ``ISOLATED`` task returning a payload sized from core byte bounds.
+
+    Uses ``ISOLATED`` so each near-maximum result is built and sent in its own child process
+    without blocking a shared async child's event loop (``LOOP_BLOCK_LIMIT``), while still going
+    through the exact same ``OutcomeWriter::write_end -> write_held_end -> HeldEnds::hold`` path.
+    """
+    run_id = str(payload['run_id'])
+    case_id = str(payload['case_id'])
+    gate_name = str(payload['gate_name'])
+    payload_bytes = int(payload['payload_bytes'])
+    hold_timeout_s = float(payload.get('hold_timeout_s', L49_DEFAULT_HOLD_TIMEOUT_S))
+
+    _write_marker(
+        run_id,
+        f'{case_id}_started.json',
+        {
+            'task_id': db_uuid_of(attempt.run),
+            'case_id': case_id,
+            'gate_name': gate_name,
+            'attempt': attempt.number,
+            'pid': os.getpid(),
+            'ppid': os.getppid(),
+            'worker_host': socket.gethostname(),
+            'ts_wall': time.time(),
+        },
+    )
+    gate_path = SHARED_DIR / run_id / gate_name
+    deadline = time.monotonic() + hold_timeout_s
+    while time.monotonic() < deadline and not gate_path.exists():
+        time.sleep(L49_GATE_POLL_S)
+
+    resolved_bytes = payload_bytes
+    if gate_path.exists():
+        raw_gate = gate_path.read_text(encoding='utf-8').strip()
+        if raw_gate.isdigit():
+            resolved_bytes = int(raw_gate)
+
+    prefix = f'{case_id}:'
+    if resolved_bytes <= len(prefix):
+        body = prefix[:max(0, resolved_bytes)]
+    else:
+        body = prefix + ('x' * (resolved_bytes - len(prefix)))
+    _write_marker(
+        run_id,
+        f'{case_id}_returning.json',
+        {
+            'task_id': db_uuid_of(attempt.run),
+            'case_id': case_id,
+            'worker_host': socket.gethostname(),
+            'ts_wall': time.time(),
+        },
+    )
+    return horsies.Ok(body)
+
+
+def l49_definitions(*, include_isolated: bool | None = None) -> horsies.Definitions:
+    want_isolated = (
+        include_isolated
+        if include_isolated is not None
+        else os.environ.get('FAULT_L49_ABOVE_BUDGET', '0') == '1'
+    )
+    tasks = (
+        (fault_l49_echo, fault_l49_payload, fault_l49_payload_isolated)
+        if want_isolated
+        else (fault_l49_echo, fault_l49_payload)
+    )
+    return horsies.Definitions(tasks=tasks)
 
 
 def build_l49_worker_app(
@@ -158,6 +230,8 @@ def build_l49_worker_app(
         pool_size=L49_PARENT_POOL_CONNECTIONS,
         pgbouncer_transaction_mode=use_pgb,
     )
+    above_budget = os.environ.get('FAULT_L49_ABOVE_BUDGET', '0') == '1'
+    core_bounds = read_core_held_end_byte_bounds() if above_budget else None
     claim_lease_ms = timing.claim_lease_ms if timing.claim_lease_ms is not None else 60_000
     l49_worker = (
         horsies.Worker(
@@ -166,6 +240,16 @@ def build_l49_worker_app(
                 count=L49_SHARED_CHILDREN_PER_WORKER,
                 seats_per_process=L49_SEATS_PER_WORKER,
                 max_drain_time=timedelta(seconds=timing.drain_timeout_s),
+            ),
+            isolated=(
+                horsies.IsolatedProcesses(count=core_bounds.ends_to_exceed)
+                if core_bounds is not None
+                else None
+            ),
+            cluster=(
+                horsies.Cluster(stored_value_limit_bytes=core_bounds.stored_value_maximum)
+                if core_bounds is not None
+                else horsies.Cluster()
             ),
             claim_lease=timedelta(milliseconds=claim_lease_ms),
             beat_interval=timedelta(milliseconds=timing.runner_heartbeat_interval_ms),
@@ -177,7 +261,7 @@ def build_l49_worker_app(
         else None
     )
     created = horsies.AsyncHorsies.create(
-        l49_definitions(),
+        l49_definitions(include_isolated=above_budget),
         database=base.database,
         worker=l49_worker,
         telemetry=base.telemetry,

@@ -13,7 +13,23 @@ from uuid import uuid4
 
 import pytest
 
-from horsies import Err, Ok, ReadWaitTimeout, Succeeded, TaskSendEnqueueFailed, TaskSendPayload
+from horsies import (
+    CallName,
+    LostReply,
+    MaybeSent,
+    NotSent,
+    ReasonSubject,
+    RetryCondition,
+    TransientCode,
+    TransientError,
+)
+
+from faults.tier1.harness.compat_api import (
+    Err,
+    Ok,
+    ReadWaitTimeout,
+    Succeeded,
+)
 
 from faults.runner.manifest import load_manifest
 from faults.runner.model import Ok as ManifestOk
@@ -654,9 +670,9 @@ def test_attempt_completed_event_reader_closed_outcomes(tmp_path: Path) -> None:
 
 def test_finalize_counters_scraper_and_wait_held_ends_zero() -> None:
     sample_text = (
-        'horsies_finalize_retries_total{stage="phase1_persist"} 4\n'
-        'horsies_finalize_held_ends 2\n'
-        'horsies_finalize_span_ended_total 0\n'
+        'horsies_end_path_retries_total{cause="send_failed"} 4\n'
+        'horsies_end_path_held_ends 2\n'
+        'horsies_end_path_span_ended_total 0\n'
     )
     parsed = parse_finalize_counters_text(sample_text)
     assert parsed == FinalizeCountersSample(phase1_retries=4, held_ends=2, span_ended=0)
@@ -684,9 +700,9 @@ def test_finalize_counters_scraper_and_wait_held_ends_zero() -> None:
     drain_client = _FakeMetricsClient(
         [
             sample_text,
-            'horsies_finalize_retries_total{stage="phase1_persist"} 4\n'
-            'horsies_finalize_held_ends 0\n'
-            'horsies_finalize_span_ended_total 0\n',
+            'horsies_end_path_retries_total{cause="send_failed"} 4\n'
+            'horsies_end_path_held_ends 0\n'
+            'horsies_end_path_span_ended_total 0\n',
         ],
     )
     drained = asyncio.run(
@@ -744,7 +760,7 @@ def test_wait_task_read_bounded_returns_timeout_as_data() -> None:
         to_out = asyncio.run(
             wait_task_read_bounded(
                 None,  # type: ignore[arg-type]
-                _FakeHandle(Err(ReadWaitTimeout(message='timed out'))),  # type: ignore[arg-type]
+                _FakeHandle(Err(ReadWaitTimeout())),  # type: ignore[arg-type]
                 timeout_s=0.01,
                 min_slice_ms=5,
                 slice_max_ms=10,
@@ -758,37 +774,29 @@ def test_wait_task_read_bounded_returns_timeout_as_data() -> None:
 def test_classify_producer_send_result_variants() -> None:
     assert classify_producer_send_result(Ok('handle')).kind is ProducerSendOutcomeKind.SUCCEEDED
 
-    payload = TaskSendPayload(
-        task_name='l27_probe',
-        queue='default',
-        priority=100,
-        input_json='{}',
-        sent_at=datetime.now(timezone.utc),
-        good_until=None,
-        enqueue_delay_seconds=3600,
-        task_options=None,
+    subject = ReasonSubject(call=CallName.SEND, target=None)
+    transient_err = NotSent(
+        TransientError(
+            code=TransientCode.DATABASE_STATEMENT_TIMED_OUT,
+            subject=subject,
+            detail='sync wait timed out',
+        ),
     )
-    retryable_err = TaskSendEnqueueFailed(
-        task_id=uuid4(),
-        payload=payload,
-        message='sync wait timed out',
-        retryable=True,
-        cause=TimeoutError('sync'),
-    )
-    retryable_cls = classify_producer_send_result(Err(retryable_err))
+    retryable_cls = classify_producer_send_result(transient_err)
     assert retryable_cls.kind is ProducerSendOutcomeKind.RETRYABLE_ENQUEUE_FAILED
-    assert retryable_cls.cause_class == 'TimeoutError'
+    assert retryable_cls.error_type == 'TransientError'
 
-    non_retry_err = TaskSendEnqueueFailed(
-        task_id=uuid4(),
-        payload=payload,
-        message='invalid enqueue',
-        retryable=False,
-        cause=ValueError('bad'),
+    lost_reply = MaybeSent(
+        LostReply(
+            retry=RetryCondition.ONLY_AS_REPEAT,
+            subject=subject,
+            detail='lost reply',
+        ),
+        None,  # type: ignore[arg-type]
     )
-    non_retry_cls = classify_producer_send_result(Err(non_retry_err))
-    assert non_retry_cls.kind is ProducerSendOutcomeKind.NON_RETRYABLE_ENQUEUE_FAILED
-    assert non_retry_cls.cause_class == 'ValueError'
+    lost_cls = classify_producer_send_result(lost_reply)
+    assert lost_cls.kind is ProducerSendOutcomeKind.RETRYABLE_ENQUEUE_FAILED
+    assert lost_cls.error_type == 'LostReply'
 
     class _OtherSendErr:
         pass
