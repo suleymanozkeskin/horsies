@@ -165,6 +165,7 @@ impl CheckProblemCode {
             CheckProblemCode::TimeZoneUnknown => CheckOrigin::CoreStatic,
             CheckProblemCode::CronExpressionMalformed => CheckOrigin::CoreStatic,
             CheckProblemCode::DurationNotWholeSeconds => CheckOrigin::CoreStatic,
+            CheckProblemCode::ScheduleLimitKeyInvalid => CheckOrigin::CoreStatic,
             CheckProblemCode::NodeValueNotRequiredByWaitsFor => CheckOrigin::CoreStatic,
             CheckProblemCode::QuorumNotAboveZero => CheckOrigin::CoreStatic,
             CheckProblemCode::PoolerSessionUrlEqualsDatabaseUrl => CheckOrigin::CoreStatic,

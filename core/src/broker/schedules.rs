@@ -244,8 +244,8 @@ impl ScheduleFiredBy {
     }
 }
 
-/// Closed list of all 5 causes of a refused scheduled fire
-/// (`horsies_schedule_fire_refusals.refusal_cause` `1..=5`).
+/// Closed list of all 7 causes of a refused scheduled fire
+/// (`horsies_schedule_fire_refusals.refusal_cause` `1..=7`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ScheduleRefusalCause {
     /// `1`: The partition id range covering the fire time is closed or absent.
@@ -258,16 +258,22 @@ pub enum ScheduleRefusalCause {
     ValueOverRegisteredLimit,
     /// `5`: The fixed fire UUID is already held by a run with a different request digest.
     FireTimeHeldByAnotherRun,
+    /// `6`: The stored schedule input lacks the target's `InputField` run limit key field or holds a non-canonical key text.
+    LimitKeyInvalid,
+    /// `7`: The stored schedule input cannot be read (codec decode refused, invalid UTF-8, invalid strict JSON, or not a JSON object).
+    StoredInputUnreadable,
 }
 
 impl ScheduleRefusalCause {
-    /// All 5 refused-fire causes in schema-code order (`1..=5`).
-    pub const ALL: [Self; 5] = [
+    /// All 7 refused-fire causes in schema-code order (`1..=7`).
+    pub const ALL: [Self; 7] = [
         Self::IdRangeClosed,
         Self::RunLimitFull,
         Self::QueueNotServedForTaskMode,
         Self::ValueOverRegisteredLimit,
         Self::FireTimeHeldByAnotherRun,
+        Self::LimitKeyInvalid,
+        Self::StoredInputUnreadable,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -277,6 +283,8 @@ impl ScheduleRefusalCause {
             Self::QueueNotServedForTaskMode => "QUEUE_NOT_SERVED_FOR_TASK_MODE",
             Self::ValueOverRegisteredLimit => "VALUE_OVER_REGISTERED_LIMIT",
             Self::FireTimeHeldByAnotherRun => "FIRE_TIME_HELD_BY_ANOTHER_RUN",
+            Self::LimitKeyInvalid => "LIMIT_KEY_INVALID",
+            Self::StoredInputUnreadable => "STORED_INPUT_UNREADABLE",
         }
     }
 
@@ -287,6 +295,8 @@ impl ScheduleRefusalCause {
             Self::QueueNotServedForTaskMode => 3,
             Self::ValueOverRegisteredLimit => 4,
             Self::FireTimeHeldByAnotherRun => 5,
+            Self::LimitKeyInvalid => 6,
+            Self::StoredInputUnreadable => 7,
         }
     }
 
@@ -297,6 +307,8 @@ impl ScheduleRefusalCause {
             3 => Some(Self::QueueNotServedForTaskMode),
             4 => Some(Self::ValueOverRegisteredLimit),
             5 => Some(Self::FireTimeHeldByAnotherRun),
+            6 => Some(Self::LimitKeyInvalid),
+            7 => Some(Self::StoredInputUnreadable),
             _ => None,
         }
     }
@@ -4289,7 +4301,17 @@ pub(crate) async fn fire_schedule_slot_in_tx_with_codec(
         (plan.slots_to_fire, Some(plan.next_fire_at), pending)
     };
 
-    let target = fire_targets::load_fire_target_in_tx(tx, log, &def, codec, deadline).await?;
+    let target = match fire_targets::load_fire_target_in_tx(tx, log, &def, codec, deadline).await {
+        Ok(target) => Ok(target),
+        Err(
+            ScheduleError::InputFieldRunLimitKeyMissing { .. }
+            | ScheduleError::InputFieldRunLimitKeyNotCanonical { .. },
+        ) => Err(ScheduleRefusalCause::LimitKeyInvalid),
+        Err(ScheduleError::InvalidInput { .. } | ScheduleError::Codec(_)) => {
+            Err(ScheduleRefusalCause::StoredInputUnreadable)
+        }
+        Err(other) => return Err(other),
+    };
 
     let mut slot_outcomes = Vec::with_capacity(slots_to_fire.len());
     let mut created_count: i32 = 0;
@@ -4299,6 +4321,31 @@ pub(crate) async fn fire_schedule_slot_in_tx_with_codec(
     let mut deferred_fire_time: Option<DateTime<Utc>> = None;
 
     for fire_time in slots_to_fire {
+        let target = match &target {
+            Ok(target) => target,
+            Err(cause) => {
+                let skipped_for_row = pending_skipped;
+                record_refused_fire_in_tx(
+                    tx,
+                    log,
+                    schedule_name_id,
+                    fire_time,
+                    db_now,
+                    skipped_for_row,
+                    *cause,
+                    deadline,
+                )
+                .await?;
+                pending_skipped = 0;
+                slot_outcomes.push(FireSlotOutcome::Refused {
+                    fire_time,
+                    cause: *cause,
+                    skipped_before: skipped_for_row,
+                    refused_at: db_now,
+                });
+                continue;
+            }
+        };
         let fire_id = try_mint_schedule_fire_id(&def.name, fire_time).map_err(|err| {
             BrokerError::HistoryReadContract(format!(
                 "cannot mint fire_id for schedule {:?} at {fire_time}: {err}",
@@ -4319,7 +4366,7 @@ pub(crate) async fn fire_schedule_slot_in_tx_with_codec(
             },
         };
         let fired =
-            fire_targets::fire_slot_of_scheduler_in_tx(tx, log, &def, &target, &slot, deadline)
+            fire_targets::fire_slot_of_scheduler_in_tx(tx, log, &def, target, &slot, deadline)
                 .await?;
         match fired {
             fire_targets::SlotFired::Fired {

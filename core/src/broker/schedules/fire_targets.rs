@@ -452,10 +452,10 @@ pub(super) fn schedule_input_field_key_json(
         }
     })?;
     let fields: std::collections::HashMap<String, Box<serde_json::value::RawValue>> =
-        serde_json::from_slice(&plain).map_err(|error| {
-            ScheduleError::Broker(BrokerError::HistoryReadContract(format!(
+        serde_json::from_slice(&plain).map_err(|error| ScheduleError::InvalidInput {
+            reason: format!(
                 "the stored input of schedule {schedule_name:?} is not a JSON object: {error}"
-            )))
+            ),
         })?;
     let Some(field_raw) = fields.get(field) else {
         return Err(ScheduleError::InputFieldRunLimitKeyMissing {

@@ -1874,7 +1874,7 @@ pub enum Fire {
     Refused(FireRefused),
 }
 
-/// Why a fire time made no run: one of five causes.
+/// Why a fire time made no run: one of seven causes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FireRefusalCode {
     IdRangeClosed,
@@ -1882,6 +1882,8 @@ pub enum FireRefusalCode {
     QueueNotServedForTaskMode,
     ValueOverRegisteredLimit,
     FireTimeTakenByAnotherRun,
+    LimitKeyInvalid,
+    StoredInputUnreadable,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

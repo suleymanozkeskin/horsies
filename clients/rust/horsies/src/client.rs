@@ -815,6 +815,8 @@ pub enum CheckProblemCode {
     CronExpressionMalformed,
     /// A duration is not a whole number of seconds (the interval of a schedule).
     DurationNotWholeSeconds,
+    /// A code schedule whose input lacks its target's `InputField` run limit key field, or holds a value that is not a canonical key text.
+    ScheduleLimitKeyInvalid,
 }
 
 impl CheckProblemCode {

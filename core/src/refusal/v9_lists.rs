@@ -191,7 +191,7 @@ pub(crate) const V9_REFUSAL_CODES: [&str; 175] = [
 ];
 
 /// The members of the v9 `CheckProblemCode`, in the order of the stub.
-pub(crate) const V9_CHECK_PROBLEM_CODES: [&str; 139] = [
+pub(crate) const V9_CHECK_PROBLEM_CODES: [&str; 140] = [
     "NODE_ID_REPEATED",
     "NODE_ID_INVALID",
     "NODE_VALUE_USED_OUTSIDE_INPUT",
@@ -331,6 +331,7 @@ pub(crate) const V9_CHECK_PROBLEM_CODES: [&str; 139] = [
     "TIME_ZONE_UNKNOWN",
     "CRON_EXPRESSION_MALFORMED",
     "DURATION_NOT_WHOLE_SECONDS",
+    "SCHEDULE_LIMIT_KEY_INVALID",
 ];
 
 /// The members of the v9 `CallName`, in the order of the stub.

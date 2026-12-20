@@ -496,6 +496,7 @@ export const CheckProblemCode = {
   TIME_ZONE_UNKNOWN: "TIME_ZONE_UNKNOWN",
   CRON_EXPRESSION_MALFORMED: "CRON_EXPRESSION_MALFORMED",
   DURATION_NOT_WHOLE_SECONDS: "DURATION_NOT_WHOLE_SECONDS",
+  SCHEDULE_LIMIT_KEY_INVALID: "SCHEDULE_LIMIT_KEY_INVALID",
 } as const;
 
 export type CheckProblemCode = (typeof CheckProblemCode)[keyof typeof CheckProblemCode];

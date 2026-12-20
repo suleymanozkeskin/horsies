@@ -1282,6 +1282,9 @@ class CheckProblemCode(Enum):
     DURATION_NOT_WHOLE_SECONDS = 'DURATION_NOT_WHOLE_SECONDS'
     """A duration is not a whole number of seconds (the interval of a schedule fires at whole seconds)."""
 
+    SCHEDULE_LIMIT_KEY_INVALID = 'SCHEDULE_LIMIT_KEY_INVALID'
+    """A code schedule whose input lacks its target's `InputField` run limit key field, or holds a value that is not a canonical key text (or is not a strict JSON object)."""
+
 
 class ClientFamily(Enum):
     """The client library that installed a database."""

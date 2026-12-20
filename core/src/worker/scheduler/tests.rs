@@ -293,7 +293,26 @@ async fn tick_isolates_paused_and_refused_schedules_without_stalling_healthy_one
     assert_eq!(report.schedules_scanned, 2);
     assert_eq!(report.paused_races, 0);
     assert_eq!(report.slots_fired, 2);
-    assert_eq!(report.failures.len(), 1);
+    assert_eq!(
+        report.failures.len(),
+        0,
+        "a missing limit key writes a refused-fire row instead of failing the tick"
+    );
+
+    let refused_fires = list_fires(
+        &fx.core,
+        StatementLog::Off,
+        &ScheduleFiresPageRequest::first("iso.unsupported_limit", 10).unwrap(),
+    )
+    .await
+    .unwrap();
+    assert!(refused_fires.entries.iter().any(|entry| matches!(
+        entry.kind,
+        crate::broker::schedules::ScheduleFireEntryKind::Refused {
+            cause: crate::broker::schedules::ScheduleRefusalCause::LimitKeyInvalid,
+            ..
+        }
+    )));
 
     let healthy_fires = list_fires(
         &fx.core,

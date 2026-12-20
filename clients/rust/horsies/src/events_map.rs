@@ -505,6 +505,8 @@ fn fire_refusal_notice_of(code: FireRefusalNotice) -> FireRefusalCode {
         FireRefusalNotice::QueueNotServedForTaskMode => FireRefusalCode::QueueNotServedForTaskMode,
         FireRefusalNotice::ValueOverRegisteredLimit => FireRefusalCode::ValueOverRegisteredLimit,
         FireRefusalNotice::FireTimeTakenByAnotherRun => FireRefusalCode::FireTimeTakenByAnotherRun,
+        FireRefusalNotice::LimitKeyInvalid => FireRefusalCode::LimitKeyInvalid,
+        FireRefusalNotice::StoredInputUnreadable => FireRefusalCode::StoredInputUnreadable,
     }
 }
 

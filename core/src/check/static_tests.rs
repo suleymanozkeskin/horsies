@@ -1258,6 +1258,72 @@ rule_case!(
     }
 );
 
+fn fixture_with_keyed_schedule(input: &[u8]) -> Fixture {
+    let mut f = Fixture::clean();
+    let mut lim = limit("lim.tenant", RunLimitScope::InputField);
+    lim.key_field = Some("tenant".to_owned());
+    f.defs.run_limits.push(lim);
+    if let Some(task) = f.defs.tasks.iter_mut().find(|t| t.name == "t.b") {
+        if let crate::broker::registries::TaskPlacement::Queued { run_limit, .. } =
+            &mut task.placement
+        {
+            *run_limit = Some(RunLimitBinding {
+                limit_name: "lim.tenant".to_owned(),
+                scope: RunLimitScope::InputField,
+            });
+        }
+    }
+    f.defs.code_schedules = vec![schedule("s", input.to_vec())];
+    f.scheduler = SchedulerSettings::RunScheduler {
+        check_interval: std::time::Duration::from_secs(5),
+    };
+    f
+}
+
+#[test]
+fn a_schedule_without_the_limit_key_field_is_refused() {
+    let f = fixture_with_keyed_schedule(br#"{"other":"acme"}"#);
+    let Err(invalid) = f.checked() else {
+        panic!("a schedule without its target's limit key field must be refused");
+    };
+    assert!(
+        invalid.problems.problems().iter().any(|p| {
+            p.code == CheckProblemCode::ScheduleLimitKeyInvalid
+                && p.subject.as_str() == "schedule s key field tenant"
+        }),
+        "expected SCHEDULE_LIMIT_KEY_INVALID on 'schedule s key field tenant', got {:?}",
+        invalid.problems.problems()
+    );
+}
+
+#[test]
+fn a_schedule_with_a_non_canonical_limit_key_value_is_refused() {
+    for input in [
+        br#"{"tenant":1.5}"#.as_slice(),
+        br#"{"tenant":-0}"#.as_slice(),
+        br#"{"tenant":true}"#.as_slice(),
+        br#"{"tenant":null}"#.as_slice(),
+        br#"{"tenant":9223372036854775808}"#.as_slice(),
+    ] {
+        let f = fixture_with_keyed_schedule(input);
+        let Err(invalid) = f.checked() else {
+            panic!(
+                "non-canonical key value {:?} must be refused",
+                std::str::from_utf8(input)
+            );
+        };
+        assert!(
+            invalid.problems.problems().iter().any(|p| {
+                p.code == CheckProblemCode::ScheduleLimitKeyInvalid
+                    && p.subject.as_str() == "schedule s key field tenant"
+            }),
+            "expected SCHEDULE_LIMIT_KEY_INVALID for {:?}, got {:?}",
+            std::str::from_utf8(input),
+            invalid.problems.problems()
+        );
+    }
+}
+
 rule_case!(
     a_hook_that_leads_back_is_end_hook_cycle,
     EndHookCycle,

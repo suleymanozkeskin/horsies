@@ -1845,6 +1845,9 @@ pub(crate) fn check_problem_code_to_core(
         CheckProblemCode::DurationNotWholeSeconds => {
             Some(horsies_core::check::CheckProblemCode::DurationNotWholeSeconds)
         }
+        CheckProblemCode::ScheduleLimitKeyInvalid => {
+            Some(horsies_core::check::CheckProblemCode::ScheduleLimitKeyInvalid)
+        }
     }
 }
 
@@ -2261,6 +2264,9 @@ pub(crate) fn check_problem_code_of_core(
         }
         horsies_core::check::CheckProblemCode::DurationNotWholeSeconds => {
             Some(CheckProblemCode::DurationNotWholeSeconds)
+        }
+        horsies_core::check::CheckProblemCode::ScheduleLimitKeyInvalid => {
+            Some(CheckProblemCode::ScheduleLimitKeyInvalid)
         }
     }
 }

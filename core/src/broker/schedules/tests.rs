@@ -2194,3 +2194,242 @@ fn prepare_schedule_definition_refuses_duplicate_object_keys() {
         "unexpected error: {refused}"
     );
 }
+
+#[tokio::test]
+async fn a_stored_schedule_whose_target_limit_changed_writes_refused_fire_rows_and_advances() {
+    let fx = TaskSendFixture::new().await;
+    let cmd = fx.mint_id_at_db_now().await;
+    let created = create_data_schedule(
+        &fx.core,
+        StatementLog::Off,
+        &CreateDataScheduleRequest {
+            name: "task.missing.key".to_owned(),
+            command_id: cmd,
+            operator_reason: "simulate stored schedule whose target gained a keyed limit"
+                .to_owned(),
+            pattern: interval_pattern(60),
+            timezone: "UTC".to_owned(),
+            target: task_target("wait_per_field_task"),
+            plain_input: b"{}".to_vec(),
+            retention_class_id: fx.period_14d_class,
+            catch_up: 5,
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    let schedule = match created {
+        CreateDataScheduleOutcome::Applied {
+            schedule_name_id, ..
+        } => schedule_name_id,
+        other => panic!("unexpected {other:?}"),
+    };
+
+    // First due tick: must NOT return Err (rollback forever); must write a
+    // refused-fire row and advance past the slot.
+    fx.advance_clock(Duration::from_secs(65)).await;
+    let first = fire_schedule_slot(&fx.core, StatementLog::Off, None, schedule, 32)
+        .await
+        .expect("bad limit key at fire time writes a refused-fire row instead of rolling back");
+    let FireScheduleSlotOutcome::Processed {
+        slots: first_slots, ..
+    } = first
+    else {
+        panic!("expected Processed, got {first:?}");
+    };
+    assert!(matches!(
+        first_slots.as_slice(),
+        [FireSlotOutcome::Refused {
+            cause: ScheduleRefusalCause::LimitKeyInvalid,
+            ..
+        }]
+    ));
+
+    // Second due tick: the schedule kept its later ticks and records one
+    // refused-fire row per due tick.
+    fx.advance_clock(Duration::from_secs(60)).await;
+    let second = fire_schedule_slot(&fx.core, StatementLog::Off, None, schedule, 32)
+        .await
+        .expect("second due tick also writes a refused-fire row");
+    let FireScheduleSlotOutcome::Processed {
+        slots: second_slots,
+        ..
+    } = second
+    else {
+        panic!("expected Processed, got {second:?}");
+    };
+    assert!(matches!(
+        second_slots.as_slice(),
+        [FireSlotOutcome::Refused {
+            cause: ScheduleRefusalCause::LimitKeyInvalid,
+            ..
+        }]
+    ));
+
+    let causes: Vec<i16> = sql::query_scalar(
+        "SELECT refusal_cause FROM horsies.horsies_schedule_fire_refusals \
+         WHERE schedule_name_id = $1 ORDER BY fire_time ASC",
+    )
+    .bind(schedule)
+    .fetch_all(&fx.pool)
+    .await
+    .unwrap();
+    assert_eq!(causes, vec![6, 6], "one LIMIT_KEY_INVALID row per due tick");
+}
+
+struct RefusingDecodeCodec;
+
+impl ValueCodec for RefusingDecodeCodec {
+    fn encode(&self, plain: &[u8], _ctx: &CodecContext) -> Vec<u8> {
+        plain.to_vec()
+    }
+
+    fn decode(&self, _stored: &[u8], _ctx: &CodecContext) -> Option<Vec<u8>> {
+        None
+    }
+}
+
+async fn create_keyed_schedule(
+    fx: &TaskSendFixture,
+    name: &str,
+    codec: Option<&dyn ValueCodec>,
+) -> i32 {
+    let cmd = fx.mint_id_at_db_now().await;
+    let created = create_data_schedule(
+        &fx.core,
+        StatementLog::Off,
+        &CreateDataScheduleRequest {
+            name: name.to_owned(),
+            command_id: cmd,
+            operator_reason: "stored input unreadable test".to_owned(),
+            pattern: interval_pattern(60),
+            timezone: "UTC".to_owned(),
+            target: task_target("wait_per_field_task"),
+            plain_input: br#"{"tenant":"acme"}"#.to_vec(),
+            retention_class_id: fx.period_14d_class,
+            catch_up: 5,
+        },
+        codec,
+    )
+    .await
+    .unwrap();
+    match created {
+        CreateDataScheduleOutcome::Applied {
+            schedule_name_id, ..
+        } => schedule_name_id,
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+async fn assert_refused_unreadable_and_advances(
+    fx: &TaskSendFixture,
+    schedule: i32,
+    codec: Option<&dyn ValueCodec>,
+) {
+    fx.advance_clock(Duration::from_secs(65)).await;
+    let first =
+        fire_schedule_slot_with_codec(&fx.core, StatementLog::Off, None, schedule, 32, codec)
+            .await
+            .expect("unreadable stored input writes a refused-fire row instead of rolling back");
+    assert!(matches!(
+        first,
+        FireScheduleSlotOutcome::Processed { ref slots, .. }
+            if matches!(slots.as_slice(), [FireSlotOutcome::Refused { .. }])
+    ));
+    let first_cause: i16 = sql::query_scalar(
+        "SELECT refusal_cause FROM horsies.horsies_schedule_fire_refusals \
+         WHERE schedule_name_id = $1 ORDER BY fire_time ASC LIMIT 1",
+    )
+    .bind(schedule)
+    .fetch_one(&fx.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        first_cause, 7,
+        "expected STORED_INPUT_UNREADABLE (7), got {first_cause}"
+    );
+
+    fx.advance_clock(Duration::from_secs(60)).await;
+    let second =
+        fire_schedule_slot_with_codec(&fx.core, StatementLog::Off, None, schedule, 32, codec)
+            .await
+            .expect("second due tick also writes a refused-fire row");
+    assert!(matches!(
+        second,
+        FireScheduleSlotOutcome::Processed { ref slots, .. }
+            if matches!(slots.as_slice(), [FireSlotOutcome::Refused { .. }])
+    ));
+    let causes: Vec<i16> = sql::query_scalar(
+        "SELECT refusal_cause FROM horsies.horsies_schedule_fire_refusals \
+         WHERE schedule_name_id = $1 ORDER BY fire_time ASC",
+    )
+    .bind(schedule)
+    .fetch_all(&fx.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        causes,
+        vec![7, 7],
+        "one STORED_INPUT_UNREADABLE row per due tick"
+    );
+}
+
+#[tokio::test]
+async fn a_stored_schedule_whose_codec_refuses_writes_stored_input_unreadable_and_advances() {
+    let fx = TaskSendFixture::new().await;
+    let codec = RefusingDecodeCodec;
+    let schedule = create_keyed_schedule(&fx, "unreadable.codec", Some(&codec)).await;
+    assert_refused_unreadable_and_advances(&fx, schedule, Some(&codec)).await;
+}
+
+#[tokio::test]
+async fn a_stored_schedule_whose_input_is_not_an_object_writes_stored_input_unreadable_and_advances(
+) {
+    let fx = TaskSendFixture::new().await;
+    let schedule = create_keyed_schedule(&fx, "unreadable.non_object", None).await;
+    let mut stored = vec![CODEC_HEADER_PLAIN];
+    stored.extend_from_slice(b"42");
+    sql::query(
+        "UPDATE horsies.horsies_schedule_definitions SET input = $2 WHERE schedule_name_id = $1",
+    )
+    .bind(schedule)
+    .bind(stored)
+    .execute(&fx.pool)
+    .await
+    .unwrap();
+    assert_refused_unreadable_and_advances(&fx, schedule, None).await;
+}
+
+#[tokio::test]
+async fn a_stored_schedule_whose_input_is_not_utf8_writes_stored_input_unreadable_and_advances() {
+    let fx = TaskSendFixture::new().await;
+    let schedule = create_keyed_schedule(&fx, "unreadable.utf8", None).await;
+    let stored = vec![CODEC_HEADER_PLAIN, 0xff, 0xfe];
+    sql::query(
+        "UPDATE horsies.horsies_schedule_definitions SET input = $2 WHERE schedule_name_id = $1",
+    )
+    .bind(schedule)
+    .bind(stored)
+    .execute(&fx.pool)
+    .await
+    .unwrap();
+    assert_refused_unreadable_and_advances(&fx, schedule, None).await;
+}
+
+#[tokio::test]
+async fn a_stored_schedule_whose_input_is_not_strict_json_writes_stored_input_unreadable_and_advances(
+) {
+    let fx = TaskSendFixture::new().await;
+    let schedule = create_keyed_schedule(&fx, "unreadable.dupkey", None).await;
+    let mut stored = vec![CODEC_HEADER_PLAIN];
+    stored.extend_from_slice(br#"{"tenant":"a","tenant":"b"}"#);
+    sql::query(
+        "UPDATE horsies.horsies_schedule_definitions SET input = $2 WHERE schedule_name_id = $1",
+    )
+    .bind(schedule)
+    .bind(stored)
+    .execute(&fx.pool)
+    .await
+    .unwrap();
+    assert_refused_unreadable_and_advances(&fx, schedule, None).await;
+}

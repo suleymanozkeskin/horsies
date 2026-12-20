@@ -2690,8 +2690,8 @@ SELECT ddl_case('J', 'refused fire: cause 2, 5 skipped before', 'ACCEPT',
     $q$INSERT INTO horsies_schedule_fire_refusals VALUES ('2026-12-06 10:00+00', now(), 1, 5, 2)$q$);
 SELECT ddl_case('J', 'refused fire: a second event of one fire time (a refused fire time never fires again)', 'REFUSE horsies_schedule_fire_refusals_pkey',
     $q$INSERT INTO horsies_schedule_fire_refusals VALUES ('2026-12-06 10:00+00', now(), 1, 0, 1)$q$);
-SELECT ddl_case('J', 'refused fire: cause 6 (unknown; 5 is FIRE_TIME_HELD_BY_ANOTHER_RUN)', 'REFUSE horsies_schedule_fire_refusals_shape',
-    $q$INSERT INTO horsies_schedule_fire_refusals VALUES ('2026-12-06 11:00+00', now(), 1, 0, 6)$q$);
+SELECT ddl_case('J', 'refused fire: cause 8 (unknown; 7 is STORED_INPUT_UNREADABLE)', 'REFUSE horsies_schedule_fire_refusals_shape',
+    $q$INSERT INTO horsies_schedule_fire_refusals VALUES ('2026-12-06 11:00+00', now(), 1, 0, 8)$q$);
 SELECT ddl_case('J', 'refused fire: a negative skipped count', 'REFUSE horsies_schedule_fire_refusals_shape',
     $q$INSERT INTO horsies_schedule_fire_refusals VALUES ('2026-12-06 12:00+00', now(), 1, -1, 1)$q$);
 SELECT ddl_case('J', 'cluster settings: no batches_at_once', 'REFUSE not_null:batches_at_once',
@@ -2946,8 +2946,8 @@ SELECT ddl_case('K', 'operator command: a run issues a version move (kind 23)', 
 -- (4): refused-fire cause 5, the request digest of a schedule definition
 SELECT ddl_case('K', 'refused fire: cause 5 (the fire time is held by another run)', 'ACCEPT',
     $q$INSERT INTO horsies_schedule_fire_refusals VALUES ('2026-12-06 12:00+00', now(), 1, 0, 5)$q$);
-SELECT ddl_case('K', 'refused fire: cause 6 (unknown)', 'REFUSE horsies_schedule_fire_refusals_shape',
-    $q$INSERT INTO horsies_schedule_fire_refusals VALUES ('2026-12-06 13:00+00', now(), 1, 0, 6)$q$);
+SELECT ddl_case('K', 'refused fire: cause 8 (unknown)', 'REFUSE horsies_schedule_fire_refusals_shape',
+    $q$INSERT INTO horsies_schedule_fire_refusals VALUES ('2026-12-06 13:00+00', now(), 1, 0, 8)$q$);
 SELECT ddl_case('K', 'schedule definition: with its request digest', 'ACCEPT',
     $q$INSERT INTO horsies_schedule_definitions VALUES (40, NULL, uuidv7(), now(), NULL, 1, NULL, NULL, 1, NULL, 1, 1, 1, '\x00', '0 * * * *', 'UTC')$q$);
 SELECT ddl_case('K', 'schedule definition: no request digest', 'REFUSE not_null:request_digest',
@@ -3383,8 +3383,8 @@ SELECT ddl_case('L', 'L13 refused fire: cause 3, queue not served for the mode',
     $q$INSERT INTO horsies_schedule_fire_refusals VALUES ('2026-12-07 11:00+00', now(), 9001, 0, 3)$q$);
 SELECT ddl_case('L', 'L13 refused fire: cause 4, value over the registered limit', 'ACCEPT',
     $q$INSERT INTO horsies_schedule_fire_refusals VALUES ('2026-12-07 12:00+00', now(), 9001, 0, 4)$q$);
-SELECT ddl_case('L', 'L13 refused fire: cause 6 (no such code in )', 'REFUSE horsies_schedule_fire_refusals_shape',
-    $q$INSERT INTO horsies_schedule_fire_refusals VALUES ('2026-12-07 13:00+00', now(), 9001, 0, 6)$q$);
+SELECT ddl_case('L', 'L13 refused fire: cause 8 (no such code in )', 'REFUSE horsies_schedule_fire_refusals_shape',
+    $q$INSERT INTO horsies_schedule_fire_refusals VALUES ('2026-12-07 13:00+00', now(), 9001, 0, 8)$q$);
 SELECT ddl_case('L', 'L13 refused fire: cause 0', 'REFUSE horsies_schedule_fire_refusals_shape',
     $q$INSERT INTO horsies_schedule_fire_refusals VALUES ('2026-12-07 14:00+00', now(), 9001, 0, 0)$q$);
 

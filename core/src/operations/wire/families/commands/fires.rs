@@ -114,6 +114,8 @@ wire_choice!(ScheduleRefusalCause {
     ScheduleRefusalCause::QueueNotServedForTaskMode => "QUEUE_NOT_SERVED_FOR_TASK_MODE",
     ScheduleRefusalCause::ValueOverRegisteredLimit => "VALUE_OVER_REGISTERED_LIMIT",
     ScheduleRefusalCause::FireTimeHeldByAnotherRun => "FIRE_TIME_TAKEN_BY_ANOTHER_RUN",
+    ScheduleRefusalCause::LimitKeyInvalid => "LIMIT_KEY_INVALID",
+    ScheduleRefusalCause::StoredInputUnreadable => "STORED_INPUT_UNREADABLE",
 });
 
 wire_union!(FireIssuer, "kind", {

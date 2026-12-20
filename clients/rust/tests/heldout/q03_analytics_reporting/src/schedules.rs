@@ -24,6 +24,8 @@ fn format_fire_refusal(code: FireRefusalCode) -> &'static str {
         FireRefusalCode::QueueNotServedForTaskMode => "QUEUE_NOT_SERVED_FOR_TASK_MODE",
         FireRefusalCode::ValueOverRegisteredLimit => "VALUE_OVER_REGISTERED_LIMIT",
         FireRefusalCode::FireTimeTakenByAnotherRun => "FIRE_TIME_TAKEN_BY_ANOTHER_RUN",
+        FireRefusalCode::LimitKeyInvalid => "LIMIT_KEY_INVALID",
+        FireRefusalCode::StoredInputUnreadable => "STORED_INPUT_UNREADABLE",
     }
 }
 
