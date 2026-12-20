@@ -515,6 +515,12 @@ fn checked_definition_retention(
     let Some(declared_opt) = declared else {
         return;
     };
+    // A refused class list holds the retention that a definition names (each
+    // retention in use is a class), and has reported it: one value out of
+    // bound is one problem, not one for the class and one for each user.
+    if !classes_valid {
+        return;
+    }
     let kind = match declared_opt {
         Some(retention) => checked_retention(found, owner, retention),
         None => default_retention,
@@ -522,10 +528,9 @@ fn checked_definition_retention(
     let Some(kind) = kind else {
         return;
     };
-    if classes_valid
-        && !classes
-            .iter()
-            .any(|class| class.family == family && class.kind == kind)
+    if !classes
+        .iter()
+        .any(|class| class.family == family && class.kind == kind)
     {
         let text = match kind {
             RetentionKind::Forever => "forever".to_owned(),
