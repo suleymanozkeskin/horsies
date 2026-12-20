@@ -127,12 +127,15 @@ impl LimitKeyValue {
     /// Errors: [`CanonicalKeyError`] when the text cannot be written as a
     /// JSON string.
     fn canonical_bytes(&self) -> Result<Vec<u8>, CanonicalKeyError> {
-        match self {
-            Self::Text(text) => serde_json::to_vec(text).map_err(|cause| CanonicalKeyError {
+        let value = match self {
+            Self::Text(text) => serde_json::Value::String(text.clone()),
+            Self::Int(number) => serde_json::Value::Number((*number).into()),
+        };
+        crate::core::history::identity::key_text::canonical_key_text_of_value(&value)
+            .map(crate::core::history::identity::key_text::CanonicalKeyText::into_bytes)
+            .map_err(|cause| CanonicalKeyError {
                 cause: cause.to_string(),
-            }),
-            Self::Int(number) => Ok(number.to_string().into_bytes()),
-        }
+            })
     }
 }
 
