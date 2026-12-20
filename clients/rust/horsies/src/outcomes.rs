@@ -1399,8 +1399,14 @@ pub enum ReplayCouldNotTestReason {
     ReadFailed,
     /// The run ended while the replay ran.
     RunEndedDuringTest,
-    /// A call of the body was refused during the replay.
-    BodyCallRefused,
+    /// The body called `new_segment` and the call was refused during the replay.
+    BodyNewSegmentRefused,
+    /// The body returned a declared workflow failure during the replay.
+    BodyWorkflowFailed,
+    /// The body called a context method with an argument that the call refuses.
+    BodyCallInvalid,
+    /// The body made a recorded call that the next wake-up makes again.
+    BodyCallDeferred,
     /// A recorded step of the run could not be decoded.
     RecordUnreadable,
 }

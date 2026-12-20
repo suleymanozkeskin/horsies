@@ -13310,7 +13310,7 @@ class ReplayTestAnsCouldNotTestItem:
     workflow_name: str
     workflow_version: int
     step: ReplayTestAnsCouldNotTestItemStep
-    reason: Literal['NO_BODY_IN_THIS_BUILD', 'READ_FAILED', 'RUN_ENDED_DURING_TEST', 'BODY_CALL_REFUSED', 'RECORD_UNREADABLE']
+    reason: Literal['NO_BODY_IN_THIS_BUILD', 'READ_FAILED', 'RUN_ENDED_DURING_TEST', 'BODY_NEW_SEGMENT_REFUSED', 'BODY_WORKFLOW_FAILED', 'BODY_CALL_INVALID', 'BODY_CALL_DEFERRED', 'RECORD_UNREADABLE']
     runs: tuple[uuid.UUID, ...]
     total: int
 
@@ -37112,7 +37112,7 @@ def _dec_ReplayTestAnsCouldNotTestItem(raw: object, dec: WireDecoder) -> ReplayT
     if 'reason' not in obj:
         raise WireDecodeError(f'missing member ReplayTestAnsCouldNotTestItem.reason')
     raw_v = obj['reason']
-    f_reason = cast('Literal[\'NO_BODY_IN_THIS_BUILD\', \'READ_FAILED\', \'RUN_ENDED_DURING_TEST\', \'BODY_CALL_REFUSED\', \'RECORD_UNREADABLE\']', dec.expect_choice(raw_v, ('NO_BODY_IN_THIS_BUILD', 'READ_FAILED', 'RUN_ENDED_DURING_TEST', 'BODY_CALL_REFUSED', 'RECORD_UNREADABLE',), 'ReplayTestAnsCouldNotTestItem.reason'))
+    f_reason = cast('Literal[\'NO_BODY_IN_THIS_BUILD\', \'READ_FAILED\', \'RUN_ENDED_DURING_TEST\', \'BODY_NEW_SEGMENT_REFUSED\', \'BODY_WORKFLOW_FAILED\', \'BODY_CALL_INVALID\', \'BODY_CALL_DEFERRED\', \'RECORD_UNREADABLE\']', dec.expect_choice(raw_v, ('NO_BODY_IN_THIS_BUILD', 'READ_FAILED', 'RUN_ENDED_DURING_TEST', 'BODY_NEW_SEGMENT_REFUSED', 'BODY_WORKFLOW_FAILED', 'BODY_CALL_INVALID', 'BODY_CALL_DEFERRED', 'RECORD_UNREADABLE',), 'ReplayTestAnsCouldNotTestItem.reason'))
     if 'runs' not in obj:
         raise WireDecodeError(f'missing member ReplayTestAnsCouldNotTestItem.runs')
     raw_v = obj['runs']

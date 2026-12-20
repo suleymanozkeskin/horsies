@@ -10953,7 +10953,7 @@ export interface ReplayTestAnsCouldNotTestItem {
   readonly workflowName: string;
   readonly workflowVersion: number;
   readonly step: ReplayTestAnsCouldNotTestItemStep;
-  readonly reason: "NO_BODY_IN_THIS_BUILD" | "READ_FAILED" | "RUN_ENDED_DURING_TEST" | "BODY_CALL_REFUSED" | "RECORD_UNREADABLE";
+  readonly reason: "NO_BODY_IN_THIS_BUILD" | "READ_FAILED" | "RUN_ENDED_DURING_TEST" | "BODY_NEW_SEGMENT_REFUSED" | "BODY_WORKFLOW_FAILED" | "BODY_CALL_INVALID" | "BODY_CALL_DEFERRED" | "RECORD_UNREADABLE";
   readonly runs: ReadonlyArray<string>;
   readonly total: number;
 }
@@ -42159,7 +42159,7 @@ function decReplayTestAnsCouldNotTestItem(raw: WireJson | undefined, dec: WireDe
   }
 
   const rawReason = obj["reason"];
-  const fReason = dec.expectChoice(rawReason, ["NO_BODY_IN_THIS_BUILD", "READ_FAILED", "RUN_ENDED_DURING_TEST", "BODY_CALL_REFUSED", "RECORD_UNREADABLE"] as const, "ReplayTestAnsCouldNotTestItem.reason");
+  const fReason = dec.expectChoice(rawReason, ["NO_BODY_IN_THIS_BUILD", "READ_FAILED", "RUN_ENDED_DURING_TEST", "BODY_NEW_SEGMENT_REFUSED", "BODY_WORKFLOW_FAILED", "BODY_CALL_INVALID", "BODY_CALL_DEFERRED", "RECORD_UNREADABLE"] as const, "ReplayTestAnsCouldNotTestItem.reason");
 
   if (!Object.hasOwn(obj, "runs")) {
     throw new WireDecodeError("missing member ReplayTestAnsCouldNotTestItem.runs");

@@ -1172,7 +1172,10 @@ pub async fn ops(app: Client, worker: WorkerId, at: DateTime<Utc>) {
                 ReplayCouldNotTestReason::NoBodyInThisBuild => "no body",
                 ReplayCouldNotTestReason::ReadFailed => "read failed",
                 ReplayCouldNotTestReason::RunEndedDuringTest => "run ended",
-                ReplayCouldNotTestReason::BodyCallRefused => "call refused",
+                ReplayCouldNotTestReason::BodyNewSegmentRefused => "new segment refused",
+                ReplayCouldNotTestReason::BodyWorkflowFailed => "workflow failed",
+                ReplayCouldNotTestReason::BodyCallInvalid => "call invalid",
+                ReplayCouldNotTestReason::BodyCallDeferred => "call deferred",
                 ReplayCouldNotTestReason::RecordUnreadable => "record unreadable",
             };
             let step = match group.step {

@@ -15,10 +15,12 @@ use std::sync::Arc;
 
 use uuid::Uuid;
 
+use super::invalid_call::InvalidDurableCall;
+use super::segments::NewSegmentError;
 use super::tests::DurableFixture;
 use super::{
-    run_hosted_wake_up, DurableBodyResult, DurableRunOptions, DurableTaskRequest,
-    DurableTurnOutcome,
+    run_hosted_wake_up, DeferredCallCause, DurableBodyError, DurableBodyResult, DurableRunOptions,
+    DurableTaskRequest, DurableTurnOutcome,
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::registries::TEST_DURABLE_SEGMENT_STEPS;
@@ -220,6 +222,67 @@ async fn a_version_with_no_body_could_not_be_tested() {
         (ReplayReachedStep::NoStepReached, 1, [run].as_slice())
     );
     assert!(!report.clean());
+}
+
+/// A body that ends at once with the body error that `refusal` makes, before
+/// its first call.
+fn refusing_body(refusal: fn() -> DurableBodyError) -> Arc<dyn DurableBody> {
+    Arc::new(move |_ctx: DurableContextHandle| -> DurableBodyFuture {
+        Box::pin(async move { Err(refusal()) })
+    })
+}
+
+/// A body that ends with a refused new segment, a returned workflow failure,
+/// an invalid call or a deferred call lists its run under the reason of that
+/// cause, at the first step (no recorded step was met). The four causes are
+/// four reasons.
+#[tokio::test]
+async fn a_body_that_ends_with_a_refused_call_lists_its_run_under_the_reason_of_the_cause() {
+    let refusals: [(fn() -> DurableBodyError, ReplayCouldNotTestReason); 4] = [
+        (
+            || {
+                DurableBodyError::NewSegment(NewSegmentError::NewSegmentWithOpenSteps {
+                    open_steps: 1,
+                })
+            },
+            ReplayCouldNotTestReason::BodyNewSegmentRefused,
+        ),
+        (
+            || DurableBodyError::WorkflowFailed {
+                error_code: "DECLINED".to_owned(),
+                error_message: None,
+                error_data: None,
+            },
+            ReplayCouldNotTestReason::BodyWorkflowFailed,
+        ),
+        (
+            || DurableBodyError::InvalidCall(InvalidDurableCall::SleepNotAboveZero),
+            ReplayCouldNotTestReason::BodyCallInvalid,
+        ),
+        (
+            || DurableBodyError::CallDeferred {
+                step_seq: 2,
+                cause: DeferredCallCause::KeyMovedDuringCall { tries: 3 },
+            },
+            ReplayCouldNotTestReason::BodyCallDeferred,
+        ),
+    ];
+    let fx = DurableFixture::new().await;
+    let run = live_run(&fx).await;
+    for (refusal, expected) in refusals {
+        let report = replay(&fx, code_with(Some(refusing_body(refusal))), 10)
+            .await
+            .expect("the replay runs");
+        let [group] = report.could_not_test.as_slice() else {
+            panic!("one group, got {:?}", report.could_not_test);
+        };
+        assert_eq!(group.reason, expected);
+        assert_eq!(
+            (group.step, group.total, group.runs.as_slice()),
+            (ReplayReachedStep::Step(1), 1, [run].as_slice())
+        );
+        assert!(!report.clean());
+    }
 }
 
 /// Runs over `max_runs` are counted as not tested; a `max_runs` outside its

@@ -196,7 +196,10 @@ fn could_not_test_reason_str(reason: ReplayCouldNotTestReason) -> &'static str {
         ReplayCouldNotTestReason::NoBodyInThisBuild => "NO_BODY_IN_THIS_BUILD",
         ReplayCouldNotTestReason::ReadFailed => "READ_FAILED",
         ReplayCouldNotTestReason::RunEndedDuringTest => "RUN_ENDED_DURING_TEST",
-        ReplayCouldNotTestReason::BodyCallRefused => "BODY_CALL_REFUSED",
+        ReplayCouldNotTestReason::BodyNewSegmentRefused => "BODY_NEW_SEGMENT_REFUSED",
+        ReplayCouldNotTestReason::BodyWorkflowFailed => "BODY_WORKFLOW_FAILED",
+        ReplayCouldNotTestReason::BodyCallInvalid => "BODY_CALL_INVALID",
+        ReplayCouldNotTestReason::BodyCallDeferred => "BODY_CALL_DEFERRED",
         ReplayCouldNotTestReason::RecordUnreadable => "RECORD_UNREADABLE",
     }
 }

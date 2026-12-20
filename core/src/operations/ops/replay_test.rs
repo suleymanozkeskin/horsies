@@ -104,10 +104,16 @@ pub enum ReplayCouldNotTestReason {
     ReadFailed,
     /// The run ended, or its record was dropped, while the test ran.
     RunEndedDuringTest,
-    /// A call of the body was refused (an invalid argument, a refused new
-    /// segment, a call that the next wake-up makes again, a failure that the
-    /// body returned).
-    BodyCallRefused,
+    /// The body called `new_segment` and the call was refused (open steps
+    /// remain, or the carried value is too large or does not encode).
+    BodyNewSegmentRefused,
+    /// The body returned a declared workflow failure.
+    BodyWorkflowFailed,
+    /// The body called a context method with an argument that the call
+    /// refuses.
+    BodyCallInvalid,
+    /// The body made a recorded call that the next wake-up makes again.
+    BodyCallDeferred,
     /// A stored value of the run does not read.
     RecordUnreadable,
 }
@@ -290,11 +296,7 @@ async fn replay_one(
             ..
         }) => RunFinding::CouldNotTest {
             step: ReplayReachedStep::Step(step_after(steps_replayed)),
-            reason: match kind {
-                DryReplayFailure::RunGone => ReplayCouldNotTestReason::RunEndedDuringTest,
-                DryReplayFailure::BodyCallRefused => ReplayCouldNotTestReason::BodyCallRefused,
-                DryReplayFailure::ReadFailed => ReplayCouldNotTestReason::ReadFailed,
-            },
+            reason: could_not_test_reason_of(kind),
         },
         Ok(DryReplayEnd::NotReplayable { kind, .. }) => RunFinding::CouldNotTest {
             step: ReplayReachedStep::NoStepReached,
@@ -307,6 +309,18 @@ async fn replay_one(
             step: ReplayReachedStep::NoStepReached,
             reason: ReplayCouldNotTestReason::ReadFailed,
         },
+    }
+}
+
+/// The reason of a report group for the failure of a dry replay. Pure.
+fn could_not_test_reason_of(kind: DryReplayFailure) -> ReplayCouldNotTestReason {
+    match kind {
+        DryReplayFailure::RunGone => ReplayCouldNotTestReason::RunEndedDuringTest,
+        DryReplayFailure::BodyNewSegmentRefused => ReplayCouldNotTestReason::BodyNewSegmentRefused,
+        DryReplayFailure::BodyWorkflowFailed => ReplayCouldNotTestReason::BodyWorkflowFailed,
+        DryReplayFailure::BodyCallInvalid => ReplayCouldNotTestReason::BodyCallInvalid,
+        DryReplayFailure::BodyCallDeferred => ReplayCouldNotTestReason::BodyCallDeferred,
+        DryReplayFailure::ReadFailed => ReplayCouldNotTestReason::ReadFailed,
     }
 }
 
@@ -439,4 +453,47 @@ pub(crate) async fn read_live_durable_runs(
         None => 0,
     };
     Ok((live, u32::try_from(count).unwrap_or(u32::MAX)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each failure of a dry replay has its own reason in the report, and no
+    /// two failures share one.
+    #[test]
+    fn each_failure_of_a_dry_replay_is_its_own_reason_of_the_report() {
+        let cases = [
+            (
+                DryReplayFailure::RunGone,
+                ReplayCouldNotTestReason::RunEndedDuringTest,
+            ),
+            (
+                DryReplayFailure::BodyNewSegmentRefused,
+                ReplayCouldNotTestReason::BodyNewSegmentRefused,
+            ),
+            (
+                DryReplayFailure::BodyWorkflowFailed,
+                ReplayCouldNotTestReason::BodyWorkflowFailed,
+            ),
+            (
+                DryReplayFailure::BodyCallInvalid,
+                ReplayCouldNotTestReason::BodyCallInvalid,
+            ),
+            (
+                DryReplayFailure::BodyCallDeferred,
+                ReplayCouldNotTestReason::BodyCallDeferred,
+            ),
+            (
+                DryReplayFailure::ReadFailed,
+                ReplayCouldNotTestReason::ReadFailed,
+            ),
+        ];
+        let mut seen = std::collections::BTreeSet::new();
+        for (kind, expected) in cases {
+            let reason = could_not_test_reason_of(kind);
+            assert_eq!(reason, expected, "{kind:?}");
+            assert!(seen.insert(reason), "{reason:?} answers two failures");
+        }
+    }
 }
