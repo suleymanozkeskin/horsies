@@ -156,8 +156,8 @@ import {
   reviveFailedStep,
   unwrapStoredValueBytes,
 } from "./schema.ts";
-import { parseStoredJson } from "./json_text.ts";
-import { schemaOk } from "./schema.ts";
+import { parseJsonText } from "./json_text.ts";
+import { schemaFailed, schemaOk } from "./schema.ts";
 import { storedStepOptionsText } from "./serialize.ts";
 import type { EndedFacts, SchemaResult } from "./schema.ts";
 import { brand } from "./types.ts";
@@ -945,7 +945,13 @@ export function decodeStepOutcome<O, E>(
             : { ok: true as const, bytes: stripPlainHeader(ans.errorData) };
 
         if (plainData.ok && plainData.bytes.byteLength > 0) {
-          parsedData = parseStoredJson(UTF8_DECODER.decode(plainData.bytes), "ctx.step");
+          const parsed = parseErrorData(plainData.bytes);
+
+          if (!parsed.ok) {
+            throw new HorsiesDefect("ctx.step", `the stored error data of a step does not decode: ${parsed.error.message}`);
+          }
+
+          parsedData = parsed.value;
         }
       }
 
@@ -1111,8 +1117,18 @@ function seenOf<V>(value: V, token: ChangeToken): Seen<V> {
 }
 
 /** The declared error data of a failed run (`ERROR_DATA` slot), parsed; `undefined` when the slot is empty. */
-function parseErrorData(bytes: Uint8Array): unknown {
-  return bytes.byteLength > 0 ? parseStoredJson(UTF8_DECODER.decode(bytes), "error data") : undefined;
+function parseErrorData(bytes: Uint8Array): SchemaResult<unknown> {
+  if (bytes.byteLength === 0) {
+    return schemaOk(undefined);
+  }
+
+  const parsed = parseJsonText(UTF8_DECODER.decode(bytes));
+
+  if (!parsed.ok) {
+    return schemaFailed({ kind: "BYTES_NOT_JSON", message: `the error data is not strict JSON: ${parsed.message}` });
+  }
+
+  return schemaOk(parsed.value);
 }
 
 function decodeObservedFact(
@@ -1165,7 +1181,13 @@ function decodeObservedFact(
               return unwrapped.outcome;
             }
 
-            parsedData = parseErrorData(unwrapped.bytes);
+            const parsed = parseErrorData(unwrapped.bytes);
+
+            if (!parsed.ok) {
+              return outcomeOrUnreadable(parsed, "WAIT", ledger);
+            }
+
+            parsedData = parsed.value;
           }
 
           return outcomeOrUnreadable(
@@ -1212,6 +1234,7 @@ function decodeObservedFact(
       const storedErrorData = fact.failure === null ? null : fact.failure.storedErrorData;
       const matchedDeclared = cm._declaredErrors.some((e) => e.code === taskFailure.errorCode);
       let errorBytes: Uint8Array | undefined = undefined;
+      let parsedData: SchemaResult<unknown> | undefined = undefined;
 
       if (storedErrorData !== null && storedErrorData.byteLength > 0 && (matchedDeclared || (cm._isUntyped && cm._declaredErrors.length === 0))) {
         const unwrapped = unwrapOrErased(storedErrorData, valueCodec, "ERROR_DATA", root, "WAIT", "task error data", ledger);
@@ -1221,6 +1244,19 @@ function decodeObservedFact(
         }
 
         errorBytes = unwrapped.bytes;
+        parsedData = parseErrorData(unwrapped.bytes);
+      }
+
+      let parsedValue: unknown = undefined;
+
+      if (parsedData !== undefined) {
+        if (!parsedData.ok) {
+          if (matchedDeclared || taskFailure.errorCode === "FAILED_OUTCOME_RETURNED") {
+            return outcomeOrUnreadable(parsedData, "WAIT", ledger);
+          }
+        } else {
+          parsedValue = parsedData.value;
+        }
       }
 
       if (matchedDeclared) {
@@ -1228,7 +1264,7 @@ function decodeObservedFact(
           reviveDeclaredOrSystemError(
             taskFailure.errorCode,
             failureMessageText(taskFailure.message),
-            errorBytes !== undefined ? parseErrorData(errorBytes) : undefined,
+            parsedValue,
             cm._declaredErrors,
             undefined,
             ledger,
@@ -1238,7 +1274,7 @@ function decodeObservedFact(
         );
       }
 
-      if (cm._isUntyped && cm._declaredErrors.length === 0) {
+      if (cm._isUntyped && cm._declaredErrors.length === 0 && taskFailure.errorCode !== "FAILED_OUTCOME_RETURNED") {
         return makeEncodedError(taskFailure.errorCode, errorBytes);
       }
 
@@ -1247,7 +1283,7 @@ function decodeObservedFact(
           "ChangeOf.end",
           taskFailure.errorCode,
           failureMessageText(taskFailure.message),
-          undefined,
+          taskFailure.errorCode === "FAILED_OUTCOME_RETURNED" ? parsedValue : undefined,
           cm._declaredErrors,
           endedFactsOf(fact),
           ledger,

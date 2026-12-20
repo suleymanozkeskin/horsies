@@ -218,8 +218,8 @@ import {
   notCompleted,
   reviveDeclaredOrSystemError,
 } from "./schema.ts";
-import { parseStoredJson } from "./json_text.ts";
-import { schemaOk } from "./schema.ts";
+import { parseJsonText } from "./json_text.ts";
+import { schemaFailed, schemaOk } from "./schema.ts";
 import type { SchemaFailure, SchemaResult } from "./schema.ts";
 import { serializeDatabaseConfig, serializeDefinitions } from "./serialize.ts";
 import {
@@ -1560,17 +1560,24 @@ function stillOpen<S extends TaskRunStateCode | WorkflowRunStateCode>(state: S, 
   return makeOutcome("STILL_OPEN", { state }, ledger, call);
 }
 
-function parseErrorData(dataBytes: Uint8Array | null): unknown {
+function parseErrorData(dataBytes: Uint8Array | null): SchemaResult<unknown> {
   if (dataBytes === null || dataBytes.byteLength === 0) {
-    return undefined;
+    return schemaOk(undefined);
   }
 
-  return parseStoredJson(UTF8_DECODER.decode(dataBytes), "error data");
+  const text = UTF8_DECODER.decode(dataBytes);
+  const parsed = parseJsonText(text);
+
+  if (!parsed.ok) {
+    return schemaFailed({ kind: "BYTES_NOT_JSON", message: `the error data is not strict JSON: ${parsed.message}` });
+  }
+
+  return schemaOk(parsed.value);
 }
 
 /** A declared error of the run (flat, its code is its `kind`), an encoded error (an untyped ref), or `NOT_COMPLETED`
  * with a `SYSTEM_FAILURE` of the code. */
-function decodeDeclaredOrSystemErrorOutcome(
+export function decodeDeclaredOrSystemErrorOutcome(
   code: string,
   message: string | null,
   dataBytes: Uint8Array | null,
@@ -1580,11 +1587,33 @@ function decodeDeclaredOrSystemErrorOutcome(
   call: CallName,
   ledger: LedgerSlot,
 ): SchemaResult<unknown> {
+  if (code === "FAILED_OUTCOME_RETURNED") {
+    return reviveFromErrorData(code, message ?? undefined, dataBytes, declaredErrors, endedAt, ledger, call);
+  }
+
   if (isUntyped) {
     return schemaOk(makeEncodedErrorV9(code, dataBytes));
   }
 
-  return reviveDeclaredOrSystemError(code, message ?? undefined, parseErrorData(dataBytes), declaredErrors, endedAt, ledger, call);
+  return reviveFromErrorData(code, message ?? undefined, dataBytes, declaredErrors, endedAt, ledger, call);
+}
+
+function reviveFromErrorData(
+  code: string,
+  message: string | undefined,
+  dataBytes: Uint8Array | null,
+  declaredErrors: readonly AnyErrorDefinition[],
+  endedAt: Date,
+  ledger: LedgerSlot,
+  call: CallName,
+): SchemaResult<unknown> {
+  const parsed = parseErrorData(dataBytes);
+
+  if (!parsed.ok) {
+    return parsed;
+  }
+
+  return reviveDeclaredOrSystemError(code, message, parsed.value, declaredErrors, endedAt, ledger, call);
 }
 
 /** `NOT_COMPLETED` of a run that ended with a reason of horsies. */
@@ -1671,7 +1700,7 @@ function decodeTaskWaitEnd(
   if (end.cause.kind === "built_in") {
     if (end.cause.code === "FAILED_OUTCOME_RETURNED") {
       return outcomeOrUnreadable(
-        reviveDeclaredOrSystemError(end.cause.code, end.errorMessage ?? undefined, parseErrorData(dataBytes), declaredErrors, endedAt, ledger, "WAIT"),
+        reviveFromErrorData(end.cause.code, end.errorMessage ?? undefined, dataBytes, declaredErrors, endedAt, ledger, "WAIT"),
         "WAIT",
         ledger,
       );

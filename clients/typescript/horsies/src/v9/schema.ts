@@ -4,8 +4,9 @@
 import { makeDeclaredError, makeOutcome } from "../api/outcomes.ts";
 import type { OutcomeLedger } from "../api/outcomes.ts";
 import { makeEncodedValue, makeWorkflowRunIdFromWire, makeWorkflowRunRef, UTF8_DECODER, UTF8_ENCODER } from "./ids.ts";
-import { IntegralFloat, defineKeyOrder, defineMember, keysInTextOrder, parseJsonText, writeJsonText } from "./json_text.ts";
+import { IntegralFloat, MAX_STORED_JSON_DEPTH, defineKeyOrder, defineMember, keysInTextOrder, parseJsonText, writeJsonText } from "./json_text.ts";
 import type { WireValue } from "./json_text.ts";
+import { isAnyReasonCode } from "./reason_codes.ts";
 import { HorsiesDefect } from "./results.ts";
 import { brand } from "./types.ts";
 import {
@@ -28,7 +29,6 @@ import {
 } from "./value_kinds.ts";
 import type {
   AnyErrorDefinition,
-  AnyReasonCode,
   CallName,
   BuiltInCode,
   Completed,
@@ -771,7 +771,15 @@ function returnedOutcomeFailure(message: string): SchemaResult<ReturnedOutcome> 
   return schemaFailed({ kind: "VALUE_DOES_NOT_FIT", path: "error_data", expected: "a returned failed outcome envelope", message });
 }
 
-function decodeReturnedOutcomeEnvelope(raw: unknown): SchemaResult<ReturnedOutcome> {
+function declaredErrorDataFailure(): SchemaResult<ReturnedOutcome> {
+  return returnedOutcomeFailure("the declared error cause has no data_text; absent data is not the JSON value null");
+}
+
+function decodeReturnedOutcomeEnvelope(raw: unknown, depth = 1): SchemaResult<ReturnedOutcome> {
+  if (depth > MAX_STORED_JSON_DEPTH) {
+    return returnedOutcomeFailure(`the returned failed outcome cause nests deeper than ${MAX_STORED_JSON_DEPTH} levels`);
+  }
+
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
     return returnedOutcomeFailure("the returned failed outcome envelope is not an object");
   }
@@ -788,7 +796,10 @@ function decodeReturnedOutcomeEnvelope(raw: unknown): SchemaResult<ReturnedOutco
   const rawMessage = envelope["message"];
   const message = typeof rawMessage === "string" ? rawMessage : undefined;
   const rawDataText = envelope["data_text"];
-  let encodedText = "null";
+
+  if (rawDataText !== null && rawDataText !== undefined && typeof rawDataText !== "string") {
+    return returnedOutcomeFailure("the returned outcome data_text is not text");
+  }
 
   if (typeof rawDataText === "string") {
     const parsed = parseJsonText(rawDataText);
@@ -796,17 +807,17 @@ function decodeReturnedOutcomeEnvelope(raw: unknown): SchemaResult<ReturnedOutco
     if (!parsed.ok) {
       return schemaFailed({ kind: "BYTES_NOT_JSON", message: `the returned outcome data is not JSON: ${parsed.message}` });
     }
-
-    encodedText = rawDataText;
-  } else if (rawDataText !== null && rawDataText !== undefined) {
-    return returnedOutcomeFailure("the returned outcome data_text is not text");
   }
 
   if (kind === "DECLARED_ERROR") {
+    if (typeof rawDataText !== "string") {
+      return declaredErrorDataFailure();
+    }
+
     return schemaOk({
       kind: "DECLARED_ERROR",
       code,
-      data: makeEncodedValue(UTF8_ENCODER.encode(encodedText)),
+      data: makeEncodedValue(UTF8_ENCODER.encode(rawDataText)),
     });
   }
 
@@ -821,7 +832,7 @@ function decodeReturnedOutcomeEnvelope(raw: unknown): SchemaResult<ReturnedOutco
       return returnedOutcomeFailure("the nested returned outcome cause is not an object");
     }
 
-    const nested = decodeReturnedOutcomeEnvelope(rawCause);
+    const nested = decodeReturnedOutcomeEnvelope(rawCause, depth + 1);
 
     if (!nested.ok) {
       return nested;
@@ -834,10 +845,13 @@ function decodeReturnedOutcomeEnvelope(raw: unknown): SchemaResult<ReturnedOutco
     });
   }
 
-  // SAFETY: the envelope code is a reason code written by the core in the closed reason catalog.
+  if (!isAnyReasonCode(code)) {
+    return returnedOutcomeFailure(`${code} is not a reason code of a returned outcome`);
+  }
+
   return schemaOk({
     kind: "FAILED_OUTCOME",
-    code: code as AnyReasonCode,
+    code,
     ...(message !== undefined ? { detail: message } : {}),
   });
 }

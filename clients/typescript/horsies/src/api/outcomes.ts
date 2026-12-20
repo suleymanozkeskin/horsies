@@ -132,6 +132,18 @@ export function makeOutcome<K extends string, F extends object>(
  * failed outcome. Reading `kind` marks it as looked at in `ledger`; one that nobody looked at when the body ends
  * ends the run as an unlooked failed outcome. Outside a body (`ledger` is `undefined`) it is a frozen plain object.
  */
+export interface DeclaredErrorInfo {
+  readonly code: string;
+  readonly subject: string;
+}
+
+const declaredErrorInfos = new WeakMap<object, DeclaredErrorInfo>();
+
+/** The declared error facts of `value` when `makeDeclaredError` made it; `undefined` for any other value. */
+export function declaredErrorOf(value: object): DeclaredErrorInfo | undefined {
+  return declaredErrorInfos.get(value);
+}
+
 export function makeDeclaredError(
   code: string,
   data: Readonly<Record<string, unknown>>,
@@ -139,7 +151,11 @@ export function makeDeclaredError(
   subject: string,
 ): { readonly kind: string } {
   if (ledger === undefined) {
-    return Object.freeze({ ...data, kind: code });
+    const plain: object = Object.freeze({ ...data, kind: code });
+    declaredErrorInfos.set(plain, { code, subject });
+
+    // SAFETY: the object holds `data` and the `kind` member that the return type names.
+    return plain as { readonly kind: string };
   }
 
   const error: object = { ...data };
@@ -154,6 +170,7 @@ export function makeDeclaredError(
     },
   });
   ledger.registerDeclaredError(error, code, subject);
+  declaredErrorInfos.set(error, { code, subject });
 
   // SAFETY: the object holds `data` and the `kind` accessor that the return type names.
   return Object.freeze(error) as { readonly kind: string };

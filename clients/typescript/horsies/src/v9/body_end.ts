@@ -8,7 +8,8 @@
 // 4. Else the body ended as it chose.
 // `ignore(outcome)` marks an outcome as looked at.
 
-import { FAILED_OUTCOME_KINDS, MAYBE_OUTCOME_KINDS } from "../api/outcomes.ts";
+import { FAILED_OUTCOME_KINDS, MAYBE_OUTCOME_KINDS, declaredErrorOf } from "../api/outcomes.ts";
+import { MAX_STORED_JSON_DEPTH } from "./json_text.ts";
 import { HorsiesDefect } from "./results.ts";
 import type { OutcomeLedger, UnlookedOutcome } from "../api/outcomes.ts";
 
@@ -45,12 +46,21 @@ interface ReturnedFailedOutcomeInfo {
   readonly call: string;
   readonly reasonCode: string;
   readonly reason: Record<string, unknown> | undefined;
+  readonly declaredError: boolean;
 }
 
 /** The failed outcome that `result` is, or `undefined` when `result` is not the failed outcome of a call. */
 function returnedFailedOutcome(result: unknown): ReturnedFailedOutcomeInfo | undefined {
   if (typeof result !== "object" || result === null) {
     return undefined;
+  }
+
+  const declared = declaredErrorOf(result);
+
+  if (declared !== undefined) {
+    const call = declared.subject.split(" ")[0] ?? declared.subject;
+
+    return { kind: declared.code, call, reasonCode: declared.code, reason: undefined, declaredError: true };
   }
 
   // SAFETY: the value is a non-null object, checked first; its members are read as unknown and tested one by one.
@@ -67,12 +77,17 @@ function returnedFailedOutcome(result: unknown): ReturnedFailedOutcomeInfo | und
   }
 
   const rawReason = kind === "ERR" ? record["error"] : record["reason"];
+
+  if (!isReason(rawReason)) {
+    return undefined;
+  }
+
   // SAFETY: isReason checked that rawReason is an object with reason members and string keys.
-  const reason = isReason(rawReason) ? (rawReason as Record<string, unknown>) : undefined;
-  const rawCode = reason?.["code"];
+  const reason = rawReason as Record<string, unknown>;
+  const rawCode = reason["code"];
   const reasonCode = typeof rawCode === "string" && rawCode.length > 0 ? rawCode : kind;
 
-  return { kind, call: callOf(record, kind), reasonCode, reason };
+  return { kind, call: callOf(record, kind), reasonCode, reason, declaredError: false };
 }
 
 /** Judges a finished body. Reads `kind` of `result` (it marks that outcome as looked at). Pure apart from that. */
@@ -161,11 +176,23 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function returnedOutcomeEnvelope(cause: unknown): Record<string, unknown> {
+function returnedOutcomeEnvelope(cause: unknown, depth = 1, seen: Set<object> = new Set()): Record<string, unknown> {
   if (!isObject(cause)) {
     throw new HorsiesDefect("body_end", "the returned failed outcome has no typed cause object");
   }
 
+  if (depth > MAX_STORED_JSON_DEPTH) {
+    throw new HorsiesDefect(
+      "body_end",
+      `the returned failed outcome cause nests deeper than ${MAX_STORED_JSON_DEPTH} levels`,
+    );
+  }
+
+  if (seen.has(cause)) {
+    throw new HorsiesDefect("body_end", "the returned failed outcome cause is cyclic");
+  }
+
+  seen.add(cause);
   const kind = cause["kind"];
   const rawDetail = cause["detail"];
   const detail = typeof rawDetail === "string" ? rawDetail : null;
@@ -218,18 +245,57 @@ function returnedOutcomeEnvelope(cause: unknown): Record<string, unknown> {
       message: detail,
       data_text: null,
       ended_at_micros: null,
-      cause: returnedOutcomeEnvelope(cause["cause"]),
+      cause: returnedOutcomeEnvelope(cause["cause"], depth + 1, seen),
     };
   }
 
   throw new HorsiesDefect("body_end", "the returned failed outcome cause has an unknown kind");
 }
 
+function declaredErrorDataText(result: object): string {
+  const fields: Record<string, unknown> = {};
+
+  for (const [key, value] of Object.entries(result)) {
+    if (key !== "kind" && key !== "ok" && value !== undefined) {
+      fields[key] = value;
+    }
+  }
+
+  try {
+    return JSON.stringify(fields);
+  } catch (error) {
+    throw new HorsiesDefect("body_end", `the declared error cause data cannot be encoded as JSON: ${String(error)}`);
+  }
+}
+
 /** The canonical error data of a failed outcome that a body returned, or `null` for any other value. */
 export function encodeReturnedFailedOutcomeCause(result: unknown): Uint8Array | null {
   const info = returnedFailedOutcome(result);
 
-  if (info === undefined || info.reason === undefined) {
+  if (info === undefined) {
+    return null;
+  }
+
+  if (info.declaredError) {
+    if (!isObject(result)) {
+      throw new HorsiesDefect("body_end", "the declared error cause is not an object");
+    }
+
+    const envelope = {
+      v: 1,
+      kind: "DECLARED_ERROR",
+      outcome: "ReturnedDeclaredError",
+      code: info.reasonCode,
+      message: null,
+      data_text: declaredErrorDataText(result),
+      ended_at_micros: null,
+      cause: null,
+    };
+
+    return new TextEncoder().encode(JSON.stringify(envelope));
+  }
+
+  if (info.reason === undefined) {
     return null;
   }
 

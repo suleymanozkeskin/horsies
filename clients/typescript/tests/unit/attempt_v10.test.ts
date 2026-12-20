@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { ignoreOutcome, makeDeclaredError, makeOutcome, OutcomeLedger } from "../../horsies/src/api/outcomes.ts";
+import { decodeDeclaredOrSystemErrorOutcome } from "../../horsies/src/v9/app.ts";
 import { encodeReturnedFailedOutcomeCause, failureTextOf, judgeBodyEnd } from "../../horsies/src/v9/body_end.ts";
 import { reviveDeclaredOrSystemError } from "../../horsies/src/v9/schema.ts";
 
@@ -217,5 +218,129 @@ describe("end of body", () => {
     const answer = makeOutcome("KEY_CONFLICT", { run: 1 }, ledger, "app.sendKeyed");
 
     assert.deepEqual(judgeBodyEnd(answer, ledger), { kind: "CLEAN" });
+  });
+
+  it("a declared error object returned directly is a returned declared-error outcome", () => {
+    const ledger = new OutcomeLedger();
+    const declared = makeDeclaredError("WHY", { secret: "hidden" }, ledger, "STEP");
+
+    assert.deepEqual(judgeBodyEnd(declared, ledger), {
+      kind: "RETURNED_FAILED_OUTCOME",
+      outcomeKind: "WHY",
+      call: "STEP",
+    });
+  });
+
+  it("a returned cause envelope refuses unknown reason codes, missing declared data, and a deep cause", () => {
+    const endedAt = new Date(0);
+
+    const unknown = reviveDeclaredOrSystemError(
+      "FAILED_OUTCOME_RETURNED",
+      "outer",
+      { v: 1, kind: "FAILED_OUTCOME", code: "NOT_A_REAL_CODE", message: "x", data_text: null, ended_at_micros: null, cause: null },
+      [],
+      endedAt,
+    );
+
+    assert.equal(unknown.ok, false);
+
+    const declaredWithoutData = reviveDeclaredOrSystemError(
+      "FAILED_OUTCOME_RETURNED",
+      "outer",
+      { v: 1, kind: "DECLARED_ERROR", code: "WHY", message: null, data_text: null, ended_at_micros: null, cause: null },
+      [],
+      endedAt,
+    );
+
+    assert.equal(declaredWithoutData.ok, false);
+
+    const missing = reviveDeclaredOrSystemError("FAILED_OUTCOME_RETURNED", "outer", undefined, [], endedAt);
+
+    assert.equal(missing.ok, false);
+
+    let cause: Record<string, unknown> = {
+      v: 1,
+      kind: "DECLARED_ERROR",
+      code: "WHY",
+      message: null,
+      data_text: "{}",
+      ended_at_micros: null,
+      cause: null,
+    };
+
+    for (let index = 0; index < 400; index += 1) {
+      cause = {
+        v: 1,
+        kind: "FAILED_OUTCOME",
+        code: "FAILED_OUTCOME_RETURNED",
+        message: "nested",
+        data_text: null,
+        ended_at_micros: null,
+        cause,
+      };
+    }
+
+    const deep = reviveDeclaredOrSystemError("FAILED_OUTCOME_RETURNED", "outer", cause, [], endedAt);
+
+    assert.equal(deep.ok, false);
+  });
+
+  it("a declared error with no encoded data member has no data, and never null", () => {
+    const ledger = new OutcomeLedger();
+    const declared = makeDeclaredError("OUT_OF_STOCK", {}, ledger, "STEP");
+
+    assert.equal("data" in declared, false);
+  });
+
+  it("an untyped read of FAILED_OUTCOME_RETURNED gives the typed returned reason and invalid data is NOT_READ", () => {
+    const envelope = new TextEncoder().encode(
+      JSON.stringify({
+        v: 1,
+        kind: "FAILED_OUTCOME",
+        code: "UNHANDLED_EXCEPTION",
+        message: "boom",
+        data_text: null,
+        ended_at_micros: null,
+        cause: null,
+      }),
+    );
+
+    const typed = decodeDeclaredOrSystemErrorOutcome(
+      "FAILED_OUTCOME_RETURNED",
+      "outer",
+      envelope,
+      [],
+      new Date(0),
+      true,
+      "WAIT",
+      undefined,
+    );
+
+    assert.equal(typed.ok, true);
+
+    if (typed.ok) {
+      const outcome = typed.value as {
+        readonly kind: string;
+        readonly reason: { readonly kind: string; readonly cause: { readonly kind: string; readonly code: string } };
+      };
+
+      assert.equal(outcome.kind, "NOT_COMPLETED");
+      assert.equal(outcome.reason.kind, "FAILED_OUTCOME_RETURNED");
+      assert.equal(outcome.reason.cause.kind, "FAILED_OUTCOME");
+      assert.equal(outcome.reason.cause.code, "UNHANDLED_EXCEPTION");
+    }
+
+    const invalid = decodeDeclaredOrSystemErrorOutcome(
+      "FAILED_OUTCOME_RETURNED",
+      "outer",
+      new TextEncoder().encode("not json"),
+      [],
+      new Date(0),
+      true,
+      "WAIT",
+      undefined,
+    );
+
+    assert.equal(invalid.ok, false);
   });
 });
