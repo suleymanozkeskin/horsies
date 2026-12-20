@@ -269,20 +269,29 @@ impl<'de> serde::Deserialize<'de> for EncodedError {
         #[derive(serde::Deserialize)]
         struct Parts {
             code: String,
-            data: Option<serde_json::Value>,
+            data: Option<Box<serde_json::value::RawValue>>,
         }
         let parts = Parts::deserialize(deserializer)?;
         let data = match parts.data {
             None => EncodedErrorData::NoData,
-            Some(value)
-                if value.get("kind").and_then(serde_json::Value::as_str)
-                    == Some("ERROR_DATA_ERASED") =>
-            {
-                EncodedErrorData::Erased(ErrorDataErased)
+            Some(raw) => {
+                let erased =
+                    serde_json::from_str::<serde_json::Value>(raw.get()).is_ok_and(|value| {
+                        value.as_object().is_some_and(|members| {
+                            members.len() == 1
+                                && members.get("kind").and_then(serde_json::Value::as_str)
+                                    == Some("ERROR_DATA_ERASED")
+                        })
+                    });
+                match erased {
+                    true => EncodedErrorData::Erased(ErrorDataErased),
+                    false => {
+                        let text = raw.get().to_owned();
+                        let size_bytes = text.len() as u64;
+                        EncodedErrorData::Encoded(EncodedValue { text, size_bytes })
+                    }
+                }
             }
-            Some(value) => EncodedErrorData::Encoded(
-                serde_json::from_value(value).map_err(serde::de::Error::custom)?,
-            ),
         };
         Ok(EncodedError {
             code: parts.code,
@@ -2340,5 +2349,45 @@ mod id_tests {
         let low = FeedPosition::of_core(FeedPositionText::end_of_group(2));
         let high = FeedPosition::of_core(FeedPositionText::end_of_group(10));
         assert!(low < high);
+    }
+
+    /// The data text of an encoded error stays the stored JSON text through
+    /// serde: object key order, a float spelling, whitespace and an integer
+    /// above 64 bits are not rewritten.
+    #[test]
+    fn an_encoded_error_keeps_its_data_text_as_stored() {
+        let data_text = r#"{"b":1,"a":1e2,"huge":340282366920938463463374607431768211455}"#;
+        let json = format!(r#"{{"code":"CARD_DECLINED","data":{data_text}}}"#);
+        let error: EncodedError = serde_json::from_str(&json).expect("reads");
+        let EncodedErrorData::Encoded(value) = &error.data else {
+            panic!("expected encoded data, got {:?}", error.data);
+        };
+        assert_eq!(value.text, data_text);
+        assert_eq!(value.size_bytes, data_text.len() as u64);
+        assert_eq!(serde_json::to_string(&error).expect("writes"), json);
+    }
+
+    /// Only the exact erased marker object is the erased state. An encoded
+    /// object that carries `kind: "ERROR_DATA_ERASED"` beside another member
+    /// stays encoded with its text.
+    #[test]
+    fn an_encoded_error_with_an_erased_marker_and_extra_member_stays_encoded() {
+        let data_text = r#"{"kind":"ERROR_DATA_ERASED","extra":1}"#;
+        let json = format!(r#"{{"code":"CARD_DECLINED","data":{data_text}}}"#);
+        let error: EncodedError = serde_json::from_str(&json).expect("reads");
+        assert_eq!(
+            error.data,
+            EncodedErrorData::Encoded(EncodedValue {
+                text: data_text.to_owned(),
+                size_bytes: data_text.len() as u64,
+            })
+        );
+        let erased: EncodedError =
+            serde_json::from_str(r#"{"code":"CARD_DECLINED","data":{"kind":"ERROR_DATA_ERASED"}}"#)
+                .expect("reads");
+        assert_eq!(erased.data, EncodedErrorData::Erased(ErrorDataErased));
+        let absent: EncodedError =
+            serde_json::from_str(r#"{"code":"CARD_DECLINED"}"#).expect("reads");
+        assert_eq!(absent.data, EncodedErrorData::NoData);
     }
 }
