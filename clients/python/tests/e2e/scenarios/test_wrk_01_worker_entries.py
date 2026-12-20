@@ -58,13 +58,6 @@ WORKER_SEATS: Final = (
 )
 """Seats of the worker profile: isolated, shared async, shared thread."""
 
-BUG_CLI_CHILDREN_OPTIONS: Final = (
-    'BUG: `horsies worker <app>` started under interpreter options starts its child processes without them: the '
-    'child launch by app locator (`compile.py` `_default_child_launch` with `HORSIES_APP_LOCATOR` set) runs '
-    '`sys.executable` with no interpreter options, so every child reads `dev_mode=False` and empty `warnoptions`. '
-    'Smallest reproduction: test_wrk_01_repro_cli_children_keep_interpreter_options.'
-)
-
 
 def expected_report(batch: Batch) -> BatchReport:
     """The specification of CMP-01: a damaged item fails PACK_FAILED; every other order ships."""
@@ -123,11 +116,9 @@ def locator_for(entry: Entry, mode: Mode) -> str:
 @pytest.mark.parametrize('mode', MODE_PARAMS)
 @pytest.mark.parametrize('interpreter_options', OPTION_PARAMS)
 async def test_wrk_01_every_worker_entry_serves_the_batch_with_interpreter_options_on_every_seat_kind(
-    scenario: Scenario, request: pytest.FixtureRequest, entry: Entry, mode: Mode,
+    scenario: Scenario, entry: Entry, mode: Mode,
     interpreter_options: tuple[str, ...],
 ) -> None:
-    if entry is Entry.CLI and interpreter_options:
-        request.node.add_marker(pytest.mark.xfail(strict=True, reason=BUG_CLI_CHILDREN_OPTIONS))
     prog = worker_batch.program(mode)
     helpers_k.install_process_table(scenario.url)
     worker = scenario.workers.start(
@@ -294,7 +285,6 @@ async def test_wrk_01_every_worker_entry_serves_the_batch_with_interpreter_optio
         assert {getattr(w, 'pid', None) for w in health_after.value.workers} <= {worker.pid}, health_after
 
 
-@pytest.mark.xfail(strict=True, reason=BUG_CLI_CHILDREN_OPTIONS)
 @pytest.mark.e2e
 @pytest.mark.asyncio
 async def test_wrk_01_repro_cli_children_keep_interpreter_options(scenario: Scenario) -> None:

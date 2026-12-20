@@ -137,7 +137,6 @@ async def test_publishes_and_reads_conform_in_every_mode(mode: Mode) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.xfail(strict=True, reason='segment_steps_left gives another number on a replay (B1 of the g scenarios); the corpus holds the case')
 async def test_segment_steps_left_gives_the_same_answer_on_every_execution() -> None:
     """DUR-18, D29: the answer at one position of the body is the same on every execution."""
     case = _program(Read('segment_steps_left'), Sleep(1))

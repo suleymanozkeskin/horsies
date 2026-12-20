@@ -214,17 +214,9 @@ async def test_dur_05_a_meter_rolls_into_a_new_segment_on_version_2_through_a_ki
         await inv.check_no_stuck_run(app)
 
 
-BUG_STEPS_LEFT: Final = (
-    'BUG: ctx.segment_steps_left() counts the steps recorded by now, not the steps before the replay position '
-    '(core/src/workflow_engine/durable/replay.rs ReplayCursor::segment_steps_used: highest recorded step). A body '
-    'that branches on it reads a smaller number in every later wake-up and the run is quarantined JOURNAL_MISMATCH.'
-)
-
-
 @pytest.mark.e2e
 @pytest.mark.asyncio
 @pytest.mark.parametrize('mode', MODE_PARAMS)
-@pytest.mark.xfail(strict=True, reason=BUG_STEPS_LEFT)
 async def test_dur_05_repro_segment_steps_left_gives_the_same_number_on_every_replay(
     scenario: Scenario, mode: Mode
 ) -> None:

@@ -168,10 +168,6 @@ async def test_started_runs_and_a_keyed_replay_conform_in_every_mode(mode: Mode)
 
 
 @pytest.mark.asyncio
-@pytest.mark.xfail(
-    strict=True,
-    reason='app.steps of a run that recorded a start refusal (a key conflict) fails with VALUE_CODEC_REFUSED; the corpus holds the case (send_refusal_makes_the_steps_read_fail)',
-)
 async def test_the_steps_of_a_run_with_a_recorded_start_conflict_can_be_read() -> None:
     case = _case(StartRun(durable('r.s0'), KEY), StartRun(durable('r.s1'), KEY))
     observation = await _observed(case)

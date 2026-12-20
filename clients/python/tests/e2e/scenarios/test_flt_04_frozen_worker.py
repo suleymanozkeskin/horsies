@@ -53,11 +53,6 @@ MODE_PARAMS: Final = [
     pytest.param(Mode.ISOLATED, id='isolated'),
 ]
 KEYS: Final = tuple(batch_import.item_key(item) for item in batch_import.ITEMS)
-BUG_HEALTH_DEAD_WORKER_REAPED: Final = (
-    'ops.health does not list a worker that the reaper declared dead and reaped in the same pass; '
-    'the declared-dead state is not observable (core/src/broker/ops/worker_facts.rs READ_WORKER_FACTS '
-    'filters reaped_at IS NULL)'
-)
 
 
 def worker_tree_pids(worker: WorkerProcess) -> set[int]:
@@ -195,7 +190,6 @@ async def test_flt_04_frozen_worker_declared_dead_recovers_and_writes_nothing_on
         )
 
 
-@pytest.mark.xfail(strict=True, reason=BUG_HEALTH_DEAD_WORKER_REAPED)
 @pytest.mark.e2e
 @pytest.mark.asyncio
 async def test_flt_04_health_reads_the_frozen_worker_declared_dead(scenario: Scenario) -> None:

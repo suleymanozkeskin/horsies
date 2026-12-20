@@ -239,18 +239,9 @@ async def test_ctl_06_bug_the_supervisor_signals_the_listener_through_a_recorded
     await run_fleet(scenario, mode, supervisor_signals=True, inline_checkpoint=False)
 
 
-BUG_INLINE_CHECKPOINT_ATTEMPT_ORDER: Final = (
-    'BUG: the inline step checkpoint, whose attempt 1 was lost with the killed worker, has attempt 2 claimed before '
-    'attempt 1 ended: the end of a lost inline step attempt is written after the wake-up that retries it claimed the '
-    'retry. invariants.check_attempt_sequence (no_overlap, README rule 5) rejects it. Smallest reproduction: this '
-    'test (a worker killed while an inline checkpoint step that retries on the loss codes stands at its gate).'
-)
-
-
 @pytest.mark.e2e
 @pytest.mark.asyncio
 @pytest.mark.parametrize('mode', MODE_PARAMS)
-@pytest.mark.xfail(strict=True, reason=BUG_INLINE_CHECKPOINT_ATTEMPT_ORDER)
 async def test_ctl_06_bug_the_worker_dies_while_the_checkpoint_is_an_inline_step(scenario: Scenario, mode: Mode) -> None:
     """The scenario as stated: the checkpoint is an inline step that stands at its gate when the worker is killed."""
     await run_fleet(scenario, mode, supervisor_signals=False, inline_checkpoint=True)
