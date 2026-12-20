@@ -6,28 +6,30 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { processToolDeps, runTool } from "./run.ts";
 import type { serveChildProcess } from "../v9/child_host.ts";
-import type { Definitions, FeedEvent, Horsies, ValueCodec } from "../v9/types.ts";
+import type { Definitions, FeedEvent, Horsies, LogFormat, ValueCodec } from "../v9/types.ts";
 
-type ChildPartsOfApp = Pick<Parameters<typeof serveChildProcess>[0], "noticeHandlers" | "valueCodec" | "childProcessStart">;
+type ChildPartsOfApp = Pick<Parameters<typeof serveChildProcess>[0], "noticeHandlers" | "valueCodec" | "childProcessStart" | "logs">;
 
 const NO_CHILD_PARTS: ChildPartsOfApp = {};
 
 /**
  * What a child process takes from the app that its module exports: the notice handlers that the module registered
- * (the child delivers the notices to them), the value codec, and the child start hook of the worker config.
+ * (the child delivers the notices to them), the value codec, the child start hook of the worker config, and the log format.
  */
 function childPartsOfApp(app: Horsies): ChildPartsOfApp {
-  // SAFETY: `Horsies.create` defines these three members, not enumerable, on every app it returns.
+  // SAFETY: `Horsies.create` defines these four members, not enumerable, on every app it returns.
   const hidden = app as unknown as {
     readonly _noticeHandlers: ReadonlyMap<string, (event: FeedEvent) => void>;
     readonly _valueCodec: ValueCodec | undefined;
     readonly _childProcessStart: (() => Promise<void>) | undefined;
+    readonly _logs: LogFormat | undefined;
   };
 
   return {
     noticeHandlers: hidden._noticeHandlers,
     valueCodec: hidden._valueCodec,
     childProcessStart: hidden._childProcessStart,
+    logs: hidden._logs,
   };
 }
 
@@ -287,6 +289,12 @@ async function run(): Promise<number> {
 
         return CHECK_EXIT_STATUS.PROBLEMS;
       case "OK":
+        // With `--live` the answer of the live check is the whole output, as in the Python command: a passed static check
+        // writes nothing of its own.
+        if (live) {
+          return await runLiveCheck(mod, modulePath);
+        }
+
         for (const finding of result.value.findings) {
           process.stderr.write(problemLine(finding));
         }
@@ -294,10 +302,6 @@ async function run(): Promise<number> {
         process.stdout.write(
           `horsies check passed (${result.value.definitions} definitions, ${result.value.buildersRun} builders run)\n`,
         );
-
-        if (live) {
-          return await runLiveCheck(mod, modulePath);
-        }
 
         return result.value.findings.length > 0 ? CHECK_EXIT_STATUS.FINDINGS : CHECK_EXIT_STATUS.PASSED;
       default:

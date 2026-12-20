@@ -562,6 +562,7 @@ export interface BridgeAddon {
   ): Promise<NativeEnvelope<NativeResetOutcome>>;
   childMode(argv: ReadonlyArray<string>): NativeEnvelope<NativeChildMode>;
   markChildProcess(): NativeEnvelope<undefined>;
+  setLogFormat(format: NativeLogFormat): NativeEnvelope<undefined>;
   serveChild(
     socketFd: number,
     workerPid: number,
@@ -581,6 +582,9 @@ export interface BridgeAddon {
   userCodeLeave(): NativeEnvelope<undefined>;
   endAtMemoryLimit(boundMb: number, measuredMb: number): never;
 }
+
+/** The format of the stderr lines of the core log records, as the addon names it: text, or one JSON object per line. */
+export type NativeLogFormat = "textLogs" | "jsonLogs";
 
 let cachedAddon: BridgeAddon | null = null;
 
