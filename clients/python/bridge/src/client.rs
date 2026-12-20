@@ -82,35 +82,32 @@ pub enum ClientTarget {
     TestRuntime(Arc<RwLock<Option<TestRuntime>>>),
 }
 
-impl ClientTarget {
-    pub fn standalone_arc(&self) -> Option<Arc<ClientCore>> {
-        match self {
-            Self::Standalone(core) => Some(Arc::clone(core)),
-            Self::TestRuntime(_) => None,
-        }
-    }
-}
-
 /// Client handle backing both `AsyncHorsies` and blocking `Horsies`.
 #[pyclass(module = "horsies._core", frozen)]
 pub struct CoreClient {
     target: ClientTarget,
     loop_slot: EventLoopSlot,
+    /// The client of the app for operations that need the client itself (the
+    /// web UI handler): the standalone client, or the app client of the test
+    /// runtime.
+    web_client: Option<Arc<ClientCore>>,
 }
 
 impl CoreClient {
     pub fn from_test_runtime(
         slot: Arc<RwLock<Option<TestRuntime>>>,
+        web_client: Arc<ClientCore>,
         loop_slot: EventLoopSlot,
     ) -> Self {
         Self {
             target: ClientTarget::TestRuntime(slot),
             loop_slot,
+            web_client: Some(web_client),
         }
     }
 
     pub fn standalone_arc(&self) -> Option<Arc<ClientCore>> {
-        self.target.standalone_arc()
+        self.web_client.clone()
     }
 }
 
@@ -211,8 +208,9 @@ impl CoreClient {
                     let py_client = Py::new(
                         py,
                         CoreClient {
-                            target: ClientTarget::Standalone(core_client),
+                            target: ClientTarget::Standalone(Arc::clone(&core_client)),
                             loop_slot,
+                            web_client: Some(core_client),
                         },
                     )?;
                     Ok((Some(py_client), None))

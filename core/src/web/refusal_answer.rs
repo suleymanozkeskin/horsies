@@ -155,7 +155,21 @@ fn transient_answer(code: TransientCode) -> (StatusCode, ApiCode) {
         | TransientCode::DatabaseStatementCompletionUnknown
         | TransientCode::KeyMovedDuringCall
         | TransientCode::DatabaseServerInternalError
-        | TransientCode::AppDatabaseUnreachable => (UNAVAILABLE, ApiCode::DatabaseUnavailable),
+        | TransientCode::AppDatabaseUnreachable
+        | TransientCode::DatabaseConnectionException
+        | TransientCode::DatabaseConnectionRejected
+        | TransientCode::DatabaseConnectionClosed
+        | TransientCode::DatabaseConnectionDiscarded
+        | TransientCode::DatabaseProtocolViolation
+        | TransientCode::DatabaseIdleInTransactionSessionTimeout
+        | TransientCode::DatabaseTransactionResolutionUnknown
+        | TransientCode::DatabaseDeadlockDetected
+        | TransientCode::DatabaseTransactionIntegrityViolation
+        | TransientCode::DatabaseServerAdminShutdown
+        | TransientCode::DatabaseServerCrashShutdown
+        | TransientCode::DatabaseObjectNotInPrerequisiteState
+        | TransientCode::DatabaseObjectInUse
+        | TransientCode::DatabaseStorageFailed => (UNAVAILABLE, ApiCode::DatabaseUnavailable),
     }
 }
 
@@ -163,76 +177,92 @@ fn transient_answer(code: TransientCode) -> (StatusCode, ApiCode) {
 /// have 409 codes of their own; a failure of the database that stays has 500
 /// `READ_FAILED`; a name that is not registered has 404 or 409 as the
 /// command always answered. One arm per code of the closed set.
+macro_rules! deploy_answer_arms {
+    ($code:expr) => {
+        match $code {
+            DeployCode::DatabaseSchemaObjectMissing
+            | DeployCode::DatabaseTableMissing
+            | DeployCode::DatabaseColumnMissing
+            | DeployCode::DatabaseFunctionMissing
+            | DeployCode::DatabaseSchemaMissing => (CONFLICT, ApiCode::DatabaseSchemaObjectMissing),
+            DeployCode::DatabaseSchemaNotOwnChain => (CONFLICT, ApiCode::DatabaseSchemaNotOwnChain),
+            DeployCode::DatabaseSchemaNewerThanClient => {
+                (CONFLICT, ApiCode::DatabaseSchemaNewerThanClient)
+            }
+            DeployCode::DatabaseSchemaOlderThanClient => {
+                (CONFLICT, ApiCode::DatabaseSchemaOlderThanClient)
+            }
+            DeployCode::SchemaMigrationBlockedByOlderWorkers => {
+                (CONFLICT, ApiCode::SchemaMigrationBlockedByOlderWorkers)
+            }
+            DeployCode::DatabaseSchemaVersionDiffersFromClient => {
+                (CONFLICT, ApiCode::DatabaseSchemaVersionDiffersFromClient)
+            }
+            DeployCode::DatabaseOfOtherClientFamily => {
+                (CONFLICT, ApiCode::DatabaseOfOtherClientFamily)
+            }
+            DeployCode::QueueNotRegistered
+            | DeployCode::ScheduleNotRegistered
+            | DeployCode::RunLimitNotRegistered => (NOT_FOUND, ApiCode::ObjectNotFound),
+            DeployCode::WorkflowVersionNotRegistered => (CONFLICT, ApiCode::VersionNotRegistered),
+            DeployCode::DatabaseServerDiskFull
+            | DeployCode::DatabaseAuthenticationRefused
+            | DeployCode::DatabaseAuthorizationSpecificationInvalid
+            | DeployCode::DatabasePermissionDenied
+            | DeployCode::DatabaseReadOnly
+            | DeployCode::DatabaseConfigurationLimitReached
+            | DeployCode::DatabaseDropped
+            | DeployCode::DatabaseConnectionSettingsUnreadable
+            | DeployCode::SessionUrlKeepsNoSessionState
+            | DeployCode::AppDatabaseRelayListenNotDelivered
+            | DeployCode::DatabaseDataCorrupted
+            | DeployCode::DatabaseInstallationNotRecorded
+            | DeployCode::DatabaseInstallationTableMissing
+            | DeployCode::WorkerStoppedDuringCheck
+            | DeployCode::AppDatabaseIsHorsiesDatabase
+            | DeployCode::AppDatabaseOutboxSchemaOld
+            | DeployCode::ListenerSubscriptionLimitReached => (SERVER_ERROR, ApiCode::ReadFailed),
+            DeployCode::TaskNotRegistered
+            | DeployCode::NameNeverRegistered
+            | DeployCode::QueueNotServedForTaskMode
+            | DeployCode::RetentionClassNotRegistered
+            | DeployCode::RunLimitOfDefinitionDiffers
+            | DeployCode::ScheduleTargetNotRegistered
+            | DeployCode::ClusterSettingsNotRegistered
+            | DeployCode::SendsAndStartsTurnedOff
+            | DeployCode::ClientClockSkewTooLarge
+            | DeployCode::ValueOverRegisteredLimit
+            | DeployCode::BatchTooLarge
+            | DeployCode::CallerConnectionOtherDatabase
+            | DeployCode::AppDatabaseReadRefused
+            | DeployCode::RunValueUnreadable
+            | DeployCode::RunErrorCodeUnknown
+            | DeployCode::ValueCodecRefused
+            | DeployCode::EndHookTargetMaximumReached
+            | DeployCode::RunLimitDefinitionConflict
+            | DeployCode::TaskRunLimitConflict
+            | DeployCode::WorkflowFormConflict
+            | DeployCode::VersionDefinitionConflict
+            | DeployCode::ScheduleNameOwnedByData
+            | DeployCode::WorkerHostNameInvalid
+            | DeployCode::RegistryIdRangeExhausted
+            | DeployCode::WorkerPlacementNotOnLinux
+            | DeployCode::WorkerAllowedCpusUnreadable
+            | DeployCode::WorkerTooFewCoresForOwnCore
+            | DeployCode::WorkerCpuTopologyUnreadable
+            | DeployCode::WorkerThreadsUnlisted
+            | DeployCode::WorkerThreadsAboveMaximum
+            | DeployCode::WorkerThreadCpusRefused
+            | DeployCode::ChildStartHookFailed
+            | DeployCode::ChildBootAttemptsExhausted
+            | DeployCode::ChildSlotDefectsRepeated
+            | DeployCode::ChildBaselineOverLimit => (SERVER_ERROR, ApiCode::UnexpectedRefusal),
+        }
+    };
+}
+
 fn deploy_answer(code: DeployCode) -> (StatusCode, ApiCode) {
-    match code {
-        DeployCode::DatabaseSchemaObjectMissing => (CONFLICT, ApiCode::DatabaseSchemaObjectMissing),
-        DeployCode::DatabaseSchemaNotOwnChain => (CONFLICT, ApiCode::DatabaseSchemaNotOwnChain),
-        DeployCode::DatabaseSchemaNewerThanClient => {
-            (CONFLICT, ApiCode::DatabaseSchemaNewerThanClient)
-        }
-        DeployCode::DatabaseSchemaOlderThanClient => {
-            (CONFLICT, ApiCode::DatabaseSchemaOlderThanClient)
-        }
-        DeployCode::SchemaMigrationBlockedByOlderWorkers => {
-            (CONFLICT, ApiCode::SchemaMigrationBlockedByOlderWorkers)
-        }
-        DeployCode::DatabaseSchemaVersionDiffersFromClient => {
-            (CONFLICT, ApiCode::DatabaseSchemaVersionDiffersFromClient)
-        }
-        DeployCode::DatabaseOfOtherClientFamily => (CONFLICT, ApiCode::DatabaseOfOtherClientFamily),
-        DeployCode::QueueNotRegistered
-        | DeployCode::ScheduleNotRegistered
-        | DeployCode::RunLimitNotRegistered => (NOT_FOUND, ApiCode::ObjectNotFound),
-        DeployCode::WorkflowVersionNotRegistered => (CONFLICT, ApiCode::VersionNotRegistered),
-        DeployCode::DatabaseServerDiskFull
-        | DeployCode::DatabaseAuthenticationRefused
-        | DeployCode::DatabasePermissionDenied
-        | DeployCode::DatabaseReadOnly
-        | DeployCode::DatabaseConfigurationLimitReached
-        | DeployCode::DatabaseDropped
-        | DeployCode::DatabaseConnectionSettingsUnreadable
-        | DeployCode::SessionUrlKeepsNoSessionState
-        | DeployCode::AppDatabaseRelayListenNotDelivered
-        | DeployCode::DatabaseDataCorrupted
-        | DeployCode::AppDatabaseIsHorsiesDatabase
-        | DeployCode::AppDatabaseOutboxSchemaOld
-        | DeployCode::ListenerSubscriptionLimitReached => (SERVER_ERROR, ApiCode::ReadFailed),
-        DeployCode::TaskNotRegistered
-        | DeployCode::NameNeverRegistered
-        | DeployCode::QueueNotServedForTaskMode
-        | DeployCode::RetentionClassNotRegistered
-        | DeployCode::RunLimitOfDefinitionDiffers
-        | DeployCode::ScheduleTargetNotRegistered
-        | DeployCode::ClusterSettingsNotRegistered
-        | DeployCode::SendsAndStartsTurnedOff
-        | DeployCode::ClientClockSkewTooLarge
-        | DeployCode::ValueOverRegisteredLimit
-        | DeployCode::BatchTooLarge
-        | DeployCode::CallerConnectionOtherDatabase
-        | DeployCode::AppDatabaseReadRefused
-        | DeployCode::RunValueUnreadable
-        | DeployCode::RunErrorCodeUnknown
-        | DeployCode::ValueCodecRefused
-        | DeployCode::EndHookTargetMaximumReached
-        | DeployCode::RunLimitDefinitionConflict
-        | DeployCode::TaskRunLimitConflict
-        | DeployCode::WorkflowFormConflict
-        | DeployCode::VersionDefinitionConflict
-        | DeployCode::ScheduleNameOwnedByData
-        | DeployCode::WorkerHostNameInvalid
-        | DeployCode::RegistryIdRangeExhausted
-        | DeployCode::WorkerPlacementNotOnLinux
-        | DeployCode::WorkerAllowedCpusUnreadable
-        | DeployCode::WorkerTooFewCoresForOwnCore
-        | DeployCode::WorkerCpuTopologyUnreadable
-        | DeployCode::WorkerThreadsUnlisted
-        | DeployCode::WorkerThreadsAboveMaximum
-        | DeployCode::WorkerThreadCpusRefused
-        | DeployCode::ChildStartHookFailed
-        | DeployCode::ChildBootAttemptsExhausted
-        | DeployCode::ChildSlotDefectsRepeated
-        | DeployCode::ChildBaselineOverLimit => (SERVER_ERROR, ApiCode::UnexpectedRefusal),
-    }
+    deploy_answer_arms!(code)
 }
 
 /// An argument that failed its boundary check: 400, with the web code of the

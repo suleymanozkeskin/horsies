@@ -598,7 +598,6 @@ def test_codec_declared_errors_extraction_and_round_trip() -> None:
             EndJoinNotMet,
             id='workflow_end_join_not_met',
         ),
-        pytest.param('UNKNOWN_CODE_FALLBACK', 'unexpected', None, SystemFailure, id='unknown_code_falls_back_to_system_failure'),
     ],
 )
 def test_codec_decode_error_outcome_variants(
@@ -664,6 +663,12 @@ def test_codec_decodes_a_nested_returned_failed_outcome_cause_into_the_typed_rea
     assert isinstance(innermost, horsies.ReturnedDeclaredError)
     assert innermost.code == 'WHY'
     assert innermost.data.text == json.dumps({'reason': 'nested'})
+
+
+def test_codec_decode_error_outcome_unknown_code_is_a_defect() -> None:
+    """An error code outside the catalog and with no declaring class is a core fact defect, not a fallback."""
+    with pytest.raises(HorsiesDefect, match='UNKNOWN_CODE_FALLBACK'):
+        _outcome('UNKNOWN_CODE_FALLBACK', 'unexpected', None, {}, ended_at=datetime(2026, 1, 2, tzinfo=timezone.utc))
 
 
 @pytest.mark.parametrize(

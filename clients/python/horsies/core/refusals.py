@@ -105,7 +105,8 @@ class ScheduleNameTakenWire:
 
 @dataclass(frozen=True)
 class LostWriteWire:
-    """The reply of a write was lost. `text` is the stored form ('' when the call has none: a call to repeat by itself)."""
+    """The reply of a write was lost (`OutcomeUnknown`). `text` is the stored form, `new_runs` the runs it pre-assigned, and
+    `retry` follows the recorded keying of the call."""
 
     new_runs: tuple[TaskRunId | WorkflowRunId, ...]
     text: str
@@ -113,6 +114,15 @@ class LostWriteWire:
     subject: ReasonSubject
     detail: str
     decoder: LostDecoder | None
+
+
+@dataclass(frozen=True)
+class CallAgainWire:
+    """The reply of a write was lost (`OutcomeUnknownCallAgain`): the same call again is safe and the core stores no
+    lost-call text or pre-assigned run ids for it."""
+
+    subject: ReasonSubject
+    detail: str
 
 
 @dataclass(frozen=True)
@@ -130,7 +140,7 @@ type RepairedWrite = (
 )
 type LostDecoder = Callable[[object, bool], RepairedWrite]
 
-type WireRefusal = Reason | KeyConflictWire | ScheduleNameTakenWire | LostWriteWire | NoV10ReasonWire
+type WireRefusal = Reason | KeyConflictWire | ScheduleNameTakenWire | LostWriteWire | CallAgainWire | NoV10ReasonWire
 
 if TYPE_CHECKING:
     from horsies._codes import ApplyRefusedDeploy, ApplyRefusedInvalid
@@ -224,14 +234,7 @@ def decode_refusal_from_record(
         case 'ScheduleNameTaken':
             return ScheduleNameTakenWire(subject=subject, detail=detail)
         case 'OutcomeUnknownCallAgain':
-            return LostWriteWire(
-                new_runs=(),
-                text='',
-                retry=RetryCondition.SAME_CALL_AGAIN,
-                subject=subject,
-                detail=detail,
-                decoder=None,
-            )
+            return CallAgainWire(subject=subject, detail=detail)
         case _ if cls_name in _NO_V10_REASON_CLASSES:
             return NoV10ReasonWire(refusal_class=cls_name, subject=subject, detail=detail)
         case _:

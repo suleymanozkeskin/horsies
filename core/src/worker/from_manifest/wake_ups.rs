@@ -80,6 +80,7 @@ pub(super) struct WakeUpDispatch {
 }
 
 /// How a worker serves wake-ups.
+#[derive(Clone)]
 pub(super) enum WakeUpService {
     /// Its children run its wake-ups.
     Dispatching(WakeUpDispatch),

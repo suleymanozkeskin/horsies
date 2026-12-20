@@ -113,20 +113,25 @@ impl CoreStopSignal {
 #[napi]
 pub struct CoreClient {
     target: ClientTarget,
+    /// The client of the app for operations that need the client itself (the
+    /// web UI handler): the standalone client, or the app client of the test
+    /// runtime.
+    web_client: Option<Arc<ClientCore>>,
 }
 
 impl CoreClient {
-    pub fn from_test_runtime(slot: Arc<RwLock<Option<TestRuntime>>>) -> Self {
+    pub fn from_test_runtime(
+        slot: Arc<RwLock<Option<TestRuntime>>>,
+        web_client: Arc<ClientCore>,
+    ) -> Self {
         Self {
             target: ClientTarget::TestRuntime(slot),
+            web_client: Some(web_client),
         }
     }
 
     pub fn standalone_arc(&self) -> Option<Arc<ClientCore>> {
-        match &self.target {
-            ClientTarget::Standalone(arc) => Some(Arc::clone(arc)),
-            ClientTarget::TestRuntime(_) => None,
-        }
+        self.web_client.clone()
     }
 }
 
@@ -184,11 +189,12 @@ pub fn create_core_client(
         };
         match check_client(inputs) {
             Ok(checked) => {
-                let core_client = ClientCore::create(checked);
+                let core_client = Arc::new(ClientCore::create(checked));
                 Envelope::Value(NativeClientCreateOutcome {
                     ok: true,
                     client: Some(CoreClient {
-                        target: ClientTarget::Standalone(Arc::new(core_client)),
+                        target: ClientTarget::Standalone(Arc::clone(&core_client)),
+                        web_client: Some(core_client),
                     }),
                     problems: None,
                 })

@@ -91,7 +91,8 @@ use crate::worker::reconnect_flush::LockRegains;
 use crate::worker::recovery::ReaperPassOptions;
 use crate::worker::relay::AppOutboxRelays;
 use crate::worker::runner_beats::{
-    worker_beat_pool, SelfStopHook, WorkerBeatRuntime, WorkerBeatRuntimeConfig,
+    worker_beat_pool, worker_session_beat_pool, SelfStopHook, WorkerBeatRuntime,
+    WorkerBeatRuntimeConfig,
 };
 use crate::worker::scheduler::service::SchedulerConfig;
 use crate::worker::worker::{WorkerCoordinator, WorkerCoordinatorConfig};
@@ -499,6 +500,8 @@ fn bodies_of(ids: &RegisteredIds, definitions: &AppDefinitions) -> RegisteredTas
 pub(super) struct StartedBeats {
     pub(super) runtime: WorkerBeatRuntime,
     pub(super) pool: Arc<CorePool>,
+    /// The session path pool of a split main and session URL.
+    pub(super) session_pool: Option<Arc<CorePool>>,
     pub(super) liveness: LivenessState,
     pub(super) live: LiveDispatches,
     /// The wake-ups that the children hold (their lease frames and the
@@ -526,6 +529,15 @@ impl StartedBeats {
             worker_beat_pool(&plan.process_config, &environment)
                 .map_err(WorkerStartRefused::BeatPool)?,
         );
+        let session_pool = match plan.process_config.effective_session_database_url()
+            == plan.process_config.database_url
+        {
+            true => None,
+            false => Some(Arc::new(
+                worker_session_beat_pool(&plan.process_config, &environment)
+                    .map_err(WorkerStartRefused::BeatPool)?,
+            )),
+        };
         let liveness = LivenessState::new(CancellationToken::new());
         let held = HeldOccupants::default();
         let beat_bell = BeatBell::new();
@@ -542,11 +554,17 @@ impl StartedBeats {
                 ProcessExit::Standard,
             )
         };
-        let runtime = WorkerBeatRuntime::start(Arc::clone(&pool), liveness.clone(), config)
-            .map_err(WorkerStartRefused::BeatThreads)?;
+        let runtime = WorkerBeatRuntime::start_with_session_path(
+            Arc::clone(&pool),
+            session_pool.clone(),
+            liveness.clone(),
+            config,
+        )
+        .map_err(WorkerStartRefused::BeatThreads)?;
         Ok(StartedBeats {
             runtime,
             pool,
+            session_pool,
             liveness,
             live: held.attempts,
             wake_ups: held.wake_ups,
@@ -555,10 +573,13 @@ impl StartedBeats {
         })
     }
 
-    /// Stops the beat threads, then closes the beat pool.
+    /// Stops the beat threads, then closes the beat pools.
     pub(super) fn stop(self) {
         self.runtime.stop();
         self.pool.close();
+        if let Some(session_pool) = self.session_pool {
+            session_pool.close();
+        }
     }
 }
 

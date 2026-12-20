@@ -111,11 +111,11 @@ fn main() -> ExitCode {
                 }
             };
             match runtime.block_on(client.ops().check_live()) {
-                Ok(horsies::LiveCheckAnswer::LiveCheckPassed) => {
+                Ok(horsies::LiveCheckAnswer::LiveCheckPassed { .. }) => {
                     println!("ok: all validations passed");
                     ExitCode::SUCCESS
                 }
-                Ok(horsies::LiveCheckAnswer::LiveCheckFoundProblems { problems }) => {
+                Ok(horsies::LiveCheckAnswer::LiveCheckFoundProblems { problems, .. }) => {
                     let mut has_problem = false;
                     for problem in &problems {
                         if problem.severity == horsies::CheckSeverity::Problem {

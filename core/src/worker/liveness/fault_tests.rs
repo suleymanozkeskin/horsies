@@ -35,8 +35,9 @@ use crate::worker::recovery::owner_gone::{
     declare_stalled_workers_dead, reap_unreaped_workers, OwnerDeathTracker, ReapWorkersOptions,
 };
 use crate::worker::runner_beats::{
-    test_beat_pool, ChildKillOutcome, FnChildKillHook, FnLeaseSink, FnSelfStopHook, SelfStopReason,
-    SelfStopTrigger, WorkerBeatRuntime, WorkerBeatRuntimeConfig,
+    test_beat_pool, worker_beat_pool, worker_session_beat_pool, ChildKillOutcome, FnChildKillHook,
+    FnLeaseSink, FnSelfStopHook, SelfStopReason, SelfStopTrigger, WorkerBeatRuntime,
+    WorkerBeatRuntimeConfig,
 };
 
 /// Forwarding behavior of [`TcpFaultProxy`].
@@ -1687,5 +1688,130 @@ async fn fault_db_clock_step_forward_does_not_kill_live_worker() {
     assert_eq!(stop_calls.load(Ordering::Acquire), 0);
     assert!(gate.is_claim_allowed());
 
+    runtime.stop();
+}
+
+/// A worker with a separate session URL commits a beat only when both paths
+/// answer. After a full outage the claim gate closes; restoring only the
+/// main path lets main beats reach the database, but the gate stays closed
+/// until the session path answers too. The short outage does not self-stop.
+#[tokio::test]
+async fn fault_a_beat_commits_only_when_the_main_and_session_paths_answer() {
+    let db = TestDatabase::create().await;
+    let mut client = db.connect().await;
+    let ids = register_worker(&mut client, &minimal_worker_request("fault-session-path"))
+        .await
+        .expect("register worker");
+    let upstream = resolve_pg_addr(db.url()).await;
+    let main_proxy = TcpFaultProxy::start(upstream).await;
+    let session_proxy = TcpFaultProxy::start(upstream).await;
+    let mut config =
+        crate::core::PostgresConfig::from_database_url(main_proxy.proxy_url_for(db.url()));
+    config.session_database = crate::core::config::SessionDatabase::Separate {
+        url: session_proxy.proxy_url_for(db.url()),
+    };
+    let environment = ConnectionEnvironment::isolated();
+    let main_pool =
+        Arc::new(worker_beat_pool(&config, &environment).expect("the main beat pool builds"));
+    let session_pool = Arc::new(
+        worker_session_beat_pool(&config, &environment).expect("the session beat pool builds"),
+    );
+    let timing = WorkerLivenessTiming::new(
+        Duration::from_millis(120),
+        Duration::from_millis(2_500),
+        Duration::from_millis(300),
+        Duration::from_millis(150),
+    )
+    .expect("valid timing");
+    let liveness = LivenessState::new(CancellationToken::new());
+    let stops = Arc::new(AtomicUsize::new(0));
+    let stops_clone = Arc::clone(&stops);
+    let runtime = WorkerBeatRuntime::start_with_session_path(
+        main_pool,
+        Some(session_pool),
+        liveness.clone(),
+        WorkerBeatRuntimeConfig {
+            worker_id: ids.worker_id,
+            timing,
+            watch_interval: Duration::from_millis(25),
+            statement_log: StatementLog::Off,
+            lease_sink: Arc::new(FnLeaseSink(|_| {})),
+            child_kill_hook: Arc::new(FnChildKillHook(
+                |_reason: &SelfStopReason, _wait: Duration| ChildKillOutcome::AllExited {
+                    killed: 0,
+                },
+            )),
+            self_stop_hook: Arc::new(FnSelfStopHook(move |_| {
+                stops_clone.fetch_add(1, Ordering::AcqRel);
+            })),
+            suspend_watch: None,
+            regains: crate::worker::reconnect_flush::LockRegains::new(),
+        },
+    )
+    .expect("start beat runtime");
+    let gate = runtime.gate();
+    let count_before =
+        wait_for_db_beat_count(&client, ids.worker_id, 2, Duration::from_secs(5)).await;
+
+    // The session path goes down while the main path answers: the main beats
+    // still commit, but the claim gate stays closed.
+    session_proxy.set_mode(ProxyMode::ResetPeer);
+    let closed_deadline = Instant::now() + Duration::from_secs(5);
+    while gate.is_claim_allowed() {
+        assert!(
+            Instant::now() < closed_deadline,
+            "a failed session path must close the claim gate"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let count_main_only = wait_for_db_beat_count(
+        &client,
+        ids.worker_id,
+        count_before + 2,
+        Duration::from_secs(5),
+    )
+    .await;
+    assert!(count_main_only >= count_before + 2);
+    assert!(
+        !gate.is_claim_allowed(),
+        "the claim gate must stay closed while the session path is down"
+    );
+    assert_eq!(
+        stops.load(Ordering::Acquire),
+        0,
+        "the short outage must not self-stop"
+    );
+
+    // The session path answers again: one beat on both paths opens the gate.
+    session_proxy.set_mode(ProxyMode::PassThrough);
+    let open_deadline = Instant::now() + Duration::from_secs(5);
+    while !gate.is_claim_allowed() {
+        assert!(
+            Instant::now() < open_deadline,
+            "a beat that answers on both paths must open the claim gate"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    // The main path goes down while the session path answers: the gate
+    // closes and a restored main path opens it after both paths answer.
+    main_proxy.set_mode(ProxyMode::ResetPeer);
+    let closed_again = Instant::now() + Duration::from_secs(5);
+    while gate.is_claim_allowed() {
+        assert!(
+            Instant::now() < closed_again,
+            "a failed main path must close the claim gate"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    main_proxy.set_mode(ProxyMode::PassThrough);
+    let open_again = Instant::now() + Duration::from_secs(5);
+    while !gate.is_claim_allowed() {
+        assert!(
+            Instant::now() < open_again,
+            "a restored main path must reopen the claim gate"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
     runtime.stop();
 }

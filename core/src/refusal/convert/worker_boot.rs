@@ -120,9 +120,13 @@ fn listener_start_failure(cause: &ListenerStartFailure, site: &CallSite) -> Fail
 /// The failure of a listener that was interrupted: its connection was lost.
 pub(crate) fn interruption_failure(interruption: CheckInterruption) -> Failure {
     match interruption {
-        CheckInterruption::Reconnected | CheckInterruption::Stopped => {
+        CheckInterruption::Reconnected => {
             connection_lost("the listener lost its connection before its probe ended")
         }
+        CheckInterruption::Stopped => deploy(
+            DeployCode::WorkerStoppedDuringCheck,
+            "the worker stopped before its listener probe ended",
+        ),
     }
 }
 

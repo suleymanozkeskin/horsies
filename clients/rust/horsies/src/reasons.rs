@@ -88,6 +88,20 @@ pub enum TransientCode {
     KeyMovedDuringCall,
     AppDatabaseUnreachable,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
 }
 
 /// The causes of a [`DeployError`]: the call is right, but the deployment is not ready for it.
@@ -186,6 +200,14 @@ pub enum DeployCode {
     AppDatabaseIsHorsiesDatabase,
     /// The outbox table of the app database is not the table of this build (pre-1.0: no migration).
     AppDatabaseOutboxSchemaOld,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
+    WorkerStoppedDuringCheck,
 }
 
 /// The causes of an [`InvalidCall`]: a value refused at the boundary. Nothing was written.

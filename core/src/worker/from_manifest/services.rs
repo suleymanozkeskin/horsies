@@ -30,6 +30,7 @@ use std::sync::Arc;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
+use super::supervision::on_own_task;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::OpenPools;
 use crate::caught_future::Panicked;
@@ -98,7 +99,9 @@ impl SchedulerRun {
                     stop.cancelled().await;
                     handle.stop();
                 };
-                let ((), ()) = tokio::join!(service.run(), stopped);
+                let looped = service.clone();
+                let ((), ()) =
+                    tokio::join!(on_own_task(async move { looped.run().await }), stopped);
             }
         }
     }

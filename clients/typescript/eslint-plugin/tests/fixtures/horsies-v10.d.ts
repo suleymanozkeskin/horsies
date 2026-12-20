@@ -1449,7 +1449,7 @@ export type WorkerStateCode = "LIVE" | "DRAIN_REQUESTED" | "STOPPED" | "DECLARED
 export interface ChildProcessFacts {
   readonly pid: number;
   readonly mode: ExecutionKind;
-  readonly state: "SERVING" | "DRAINING" | "KILLED_EXIT_NOT_SEEN";
+  readonly state: "SERVING" | "CLOSING" | "DRAINING" | "KILLED_EXIT_NOT_SEEN";
   readonly occupants: number;
   /** The number of occupants that are stuck. */
   readonly stuck: number;
@@ -2403,11 +2403,14 @@ export interface ReplayIncomplete extends Outcome<"REPLAY_INCOMPLETE"> {
 export interface NotTested<Why extends Reason = ReplayTestReason> extends Outcome<"NOT_TESTED"> {
   readonly reason: Why;
 }
-/** The live check found no problem. */
-export interface LiveCheckPassed extends Outcome<"LIVE_CHECK_PASSED"> {}
-/** The live check found problems (`severity: "PROBLEM"`) or findings (`"FINDING"`). */
+/** The live check found no problem. `installation` is the installation id line of the database. */
+export interface LiveCheckPassed extends Outcome<"LIVE_CHECK_PASSED"> {
+  readonly installation: string;
+}
+/** The live check found problems (`severity: "PROBLEM"`) or findings (`"FINDING"`). `installation` is the installation id line of the database. */
 export interface LiveCheckFoundProblems extends Outcome<"LIVE_CHECK_FOUND_PROBLEMS"> {
   readonly problems: readonly [ConfigProblem, ...ConfigProblem[]];
+  readonly installation: string;
 }
 /** The live check did not run. */
 export interface NotChecked<Why extends Reason = CheckLiveReason> extends Outcome<"NOT_CHECKED"> {

@@ -156,8 +156,8 @@ async fn run(
         .await
         .expect("the live check runs")
     {
-        LiveCheckAnswer::Passed => Vec::new(),
-        LiveCheckAnswer::Problems(findings) => findings
+        LiveCheckAnswer::Passed { .. } => Vec::new(),
+        LiveCheckAnswer::Problems { findings, .. } => findings
             .into_iter()
             .filter(|finding| !depends_on_the_server(finding))
             .collect(),
@@ -482,8 +482,8 @@ async fn codec_findings_of(
         .await
         .expect("the live check runs")
     {
-        LiveCheckAnswer::Passed => 0,
-        LiveCheckAnswer::Problems(findings) => findings
+        LiveCheckAnswer::Passed { .. } => 0,
+        LiveCheckAnswer::Problems { findings, .. } => findings
             .iter()
             .filter(|finding| matches!(finding, LiveFinding::ValueCodecCannotDecode { .. }))
             .count(),
@@ -862,8 +862,8 @@ async fn check_live_waiting_work_on_a_route_with_no_serving_capacity() {
             .await
             .expect("the live check runs")
         {
-            LiveCheckAnswer::Passed => Vec::new(),
-            LiveCheckAnswer::Problems(findings) => findings
+            LiveCheckAnswer::Passed { .. } => Vec::new(),
+            LiveCheckAnswer::Problems { findings, .. } => findings
                 .into_iter()
                 .filter_map(|finding| {
                     let LiveFinding::WaitingWorkOnRouteWithNoCapacity {
@@ -894,8 +894,8 @@ async fn route_findings_of(
         .await
         .expect("the live check runs")
     {
-        LiveCheckAnswer::Passed => Vec::new(),
-        LiveCheckAnswer::Problems(findings) => findings
+        LiveCheckAnswer::Passed { .. } => Vec::new(),
+        LiveCheckAnswer::Problems { findings, .. } => findings
             .into_iter()
             .filter_map(|finding| {
                 let LiveFinding::WaitingWorkOnUnservedRoute { queue, execution } = finding else {
@@ -1434,8 +1434,8 @@ async fn findings_of(fx: &TaskSendFixture, inputs: &LiveCheckInputs<'_>) -> Vec<
         .await
         .expect("the live check runs")
     {
-        LiveCheckAnswer::Passed => Vec::new(),
-        LiveCheckAnswer::Problems(findings) => findings,
+        LiveCheckAnswer::Passed { .. } => Vec::new(),
+        LiveCheckAnswer::Problems { findings, .. } => findings,
     }
 }
 
@@ -1643,8 +1643,13 @@ async fn schedule_input_finding_found(
     let answer = check_live(&harness.pool, StatementLog::Off, &inputs)
         .await
         .expect("the live check runs");
-    matches!(answer, LiveCheckAnswer::Problems(ref list)
-        if list.iter().any(|f| matches!(f, LiveFinding::ScheduleStoredInputDoesNotFit { .. })))
+    matches!(
+        answer,
+        LiveCheckAnswer::Problems { findings: ref list, .. }
+            if list
+                .iter()
+                .any(|f| matches!(f, LiveFinding::ScheduleStoredInputDoesNotFit { .. }))
+    )
 }
 
 #[tokio::test]
@@ -1723,8 +1728,13 @@ async fn a_builder_that_gives_another_shape_for_a_pending_child_is_builder_with_
         let answer = check_live(&harness.pool, StatementLog::Off, &inputs)
             .await
             .expect("the live check runs");
-        let found = matches!(answer, LiveCheckAnswer::Problems(ref list)
-            if list.iter().any(|f| matches!(f, LiveFinding::BuilderWithPendingChildChanged { .. })));
+        let found = matches!(
+            answer,
+            LiveCheckAnswer::Problems { findings: ref list, .. }
+                if list
+                    .iter()
+                    .any(|f| matches!(f, LiveFinding::BuilderWithPendingChildChanged { .. }))
+        );
         assert_eq!(found, expected);
     }
     harness.teardown().await;
@@ -1852,4 +1862,41 @@ fn every_live_finding_has_a_problem_with_a_live_code() {
     for finding in &samples {
         assert_eq!(live_problems_of(finding).code.origin(), CheckOrigin::Live);
     }
+}
+
+/// The live check answer names the installation id that the database
+/// records, so `horsies check --live` can print the line that
+/// `installation reset --current` needs.
+#[tokio::test]
+async fn the_live_check_answer_carries_the_recorded_installation_id() {
+    use crate::broker::installation::{read_installation_on, RecordedInstallation};
+
+    let harness = GraphTestHarness::default_harness().await;
+    let config = config_of(harness.db.url());
+    let declared = declared(&ALL_TASKS, &ALL_WORKFLOWS);
+    let inputs = LiveCheckInputs {
+        declared: &declared,
+        config: &config,
+        workload: WorkerWorkloadKind::WithWorkflows,
+        codec: None,
+        sample: DecodeSample::new(10).expect("a sample"),
+        separate_databases: &[],
+        host: &empty_host(),
+        wake_up_time_limit: WakeUpTimeLimit::NoWorker,
+    };
+    let answer = check_live(&harness.pool, StatementLog::Off, &inputs)
+        .await
+        .expect("the live check runs");
+    let stored = read_installation_on(&harness.pool)
+        .await
+        .expect("the installation id reads");
+    let RecordedInstallation::Recorded(stored_id) = stored else {
+        panic!("expected a recorded installation, met {stored:?}")
+    };
+    let installation = match answer {
+        LiveCheckAnswer::Passed { installation } => installation,
+        LiveCheckAnswer::Problems { installation, .. } => installation,
+    };
+    assert_eq!(installation, RecordedInstallation::Recorded(stored_id));
+    harness.teardown().await;
 }

@@ -3,7 +3,7 @@
 //! the replacement before the drained child ends, the drained child's
 //! occupants end by their own rules, a replacement that fails to boot is
 //! booted again by the boot rules, and a child that drains while another
-//! child of its slot drains starts no third child. Each worker runs in this
+//! child of its slot drains gets its replacement at once. Each worker runs in this
 //! test process, and its children are real processes of the core test
 //! child, on PostgreSQL.
 
@@ -37,6 +37,7 @@ use crate::core::history::reads::detail::TaskRunEndRecord;
 use crate::db::CorePool;
 use crate::test_support::TestDatabase;
 use crate::worker::executor::slots::scripted::TestDir;
+use crate::worker::worker_state::ChildState;
 
 /// The stored options of the task that gets stuck: a thread seat cannot
 /// stop a body, so a body past its one-second timeout is stuck, and its
@@ -92,6 +93,7 @@ impl DrainWorker {
         let mut document = manifest_document_of(database.url(), &command, &children, &tasks);
         document["profiles"]["one_isolated"]["shared_thread"]["max_drain_time_micros"] =
             json!(max_drain_time_micros);
+        document["recovery"]["worker_state_snapshot_interval_micros"] = json!(1_000_000);
         let worker = RunningWorker::start(parsed(&document), definitions);
         let class = registered_class(&database).await;
         let pool = session_core_pool_for_test_url(database.url(), 2);
@@ -208,6 +210,13 @@ async fn a_task_sent_while_a_shared_child_drains_runs_on_its_replacement_before_
     let worker = DrainWorker::start(DRAIN_PAST_THE_NEIGHBOUR_MICROS).await;
     let (stuck, neighbour) = worker.drain_a_child(NEIGHBOUR_PAUSE_MICROS).await;
     worker.until_children(2).await;
+    let (occupants, stuck_occupants) =
+        super::closing_drain_tests::until_health_child(&worker.pool, ChildState::Draining, 1).await;
+    assert_eq!(
+        (occupants, stuck_occupants),
+        (2, 1),
+        "the drained child shows DRAINING"
+    );
     let new = worker
         .send(NEIGHBOUR_BLOCKING_TASK, SHORT_PAUSE_MICROS)
         .await;
@@ -290,36 +299,30 @@ async fn a_replacement_that_fails_to_boot_while_its_slot_drains_is_booted_again_
 /// that the second child drains while the first still does.
 const DRAIN_OF_TWO_CHILDREN_MICROS: u64 = 12_000_000;
 
-/// The wait after the second stuck task began: past its timeout, so its
-/// child drains, and well before the kill of the first draining child.
-const SECOND_DRAIN_SETTLES: Duration = Duration::from_secs(3);
-
 /// A shared thread child drains, and its replacement drains too while the
-/// first still drains: the slot boots no third child until the first
-/// drained child ends. Then the second draining child moves to the drain
-/// of its slot, and a third child boots before the second drained child's
-/// own kill. Each drained child is killed at its own `max_drain_time` with
-/// its stuck task (`TASK_STUCK`) and its neighbour (`NEIGHBOUR_STUCK`).
+/// first still drains: every closed child drains in its own task, so the
+/// slot boots the third child at once, before the first draining child ends.
+/// Each drained child is killed at its own `max_drain_time` with its stuck
+/// task (`TASK_STUCK`) and its neighbour (`NEIGHBOUR_STUCK`). The number of
+/// live children is bounded by the spawner's child-process limit
+/// (`MAX_LIVE_CHILDREN`), which the spawner's own tests pin.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_child_that_drains_while_another_child_of_its_slot_drains_starts_no_third_child() {
+async fn a_child_that_drains_while_another_child_of_its_slot_drains_gets_its_replacement_at_once() {
     let worker = DrainWorker::start(DRAIN_OF_TWO_CHILDREN_MICROS).await;
     let (first_stuck, first_neighbour) = worker.drain_a_child(PAUSE_PAST_EVERY_BOUND_MICROS).await;
     worker.until_children(2).await;
     let (second_stuck, second_neighbour) =
         worker.drain_a_child(PAUSE_PAST_EVERY_BOUND_MICROS).await;
     let second_began = std::time::Instant::now();
-    tokio::time::sleep(SECOND_DRAIN_SETTLES).await;
+    worker.until_children(3).await;
 
     assert!(
         !worker.has_ended(first_stuck).await,
-        "the first child still drains"
+        "the first child still drains when the third child is up"
     );
-    assert_eq!(worker.children(), 2, "no third child while both drain");
-    worker.until_children(3).await;
     assert!(
         second_began.elapsed() < Duration::from_micros(DRAIN_OF_TWO_CHILDREN_MICROS),
-        "the third child booted when the first drained child ended, before the second one's \
-         kill: {:?}",
+        "the third child booted before the first drained child's kill: {:?}",
         second_began.elapsed()
     );
     for (stuck, neighbour) in [

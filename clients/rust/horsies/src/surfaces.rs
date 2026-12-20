@@ -1158,6 +1158,7 @@ fn child_state_of(state: horsies_core::operations::ops::ChildState) -> ChildProc
     use horsies_core::operations::ops::ChildState;
     match state {
         ChildState::Serving => ChildProcessState::Serving,
+        ChildState::Closing => ChildProcessState::Closing,
         ChildState::Draining => ChildProcessState::Draining,
         ChildState::Killed => ChildProcessState::KilledExitNotSeen,
     }
@@ -1276,14 +1277,17 @@ pub(crate) async fn check_live(shared: &ClientShared) -> Result<LiveCheckAnswer,
     use horsies_core::operations::ops::check_live::{CheckLive, LiveCheck as Core};
     use horsies_core::operations::wire::families::feed_ops::NoArguments;
     match shared.link.run::<CheckLive>(NoArguments {}).await {
-        Ok(Core::Passed(_)) => Ok(LiveCheckAnswer::LiveCheckPassed),
-        Ok(Core::Problems(problems)) => Ok(LiveCheckAnswer::LiveCheckFoundProblems {
+        Ok(Core::Passed(_, installation)) => Ok(LiveCheckAnswer::LiveCheckPassed {
+            installation: installation.to_string(),
+        }),
+        Ok(Core::Problems(problems, installation)) => Ok(LiveCheckAnswer::LiveCheckFoundProblems {
             problems: problems
                 .problems
                 .problems()
                 .iter()
                 .map(crate::checks::config_problem_of)
                 .collect(),
+            installation: installation.to_string(),
         }),
         Err(refusal) => Err(refusal_of(refusal)),
     }

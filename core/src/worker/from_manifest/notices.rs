@@ -59,7 +59,7 @@ pub(crate) struct ServingNotices {
     /// The relay notice of the horsies database.
     pub(super) held_commands: WakeSubscription,
     /// The notices of the served wake-up routes, for the linger wakes.
-    pub(super) linger_wakes: LingerWakeNotices,
+    pub(super) linger_wakes: Arc<LingerWakeNotices>,
 }
 
 /// Every subscription of a worker: the stop notices go to the stop notice
@@ -114,7 +114,7 @@ pub(super) async fn subscribe_worker_notices(
     wake_up_route_ids: &BTreeSet<i32>,
 ) -> Result<WorkerNotices, ChannelSubscriptionRefused> {
     let claim_wakes = ClaimWakes::subscribe(listener, routes).await?;
-    let linger_wakes = LingerWakeNotices::subscribe(listener, wake_up_route_ids).await?;
+    let linger_wakes = Arc::new(LingerWakeNotices::subscribe(listener, wake_up_route_ids).await?);
     let stop_channel = fixed_channel(CANCEL_CHANNEL);
     let stop_notices = listener
         .subscribe_payloads(stop_channel.clone(), default_payload_capacity())

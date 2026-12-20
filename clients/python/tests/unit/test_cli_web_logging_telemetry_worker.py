@@ -156,14 +156,14 @@ def test_cli_check_definitions_valid_invalid_and_live_rejected(monkeypatch: pyte
 @pytest.mark.parametrize(
     ('live_outcome', 'expected_rc'),
     [
-        pytest.param(LiveCheckPassed(), cli_mod.EXIT_OK, id='live_ok'),
+        pytest.param(LiveCheckPassed(installation='id'), cli_mod.EXIT_OK, id='live_ok'),
         pytest.param(
-            LiveCheckFoundProblems(problems=(ConfigProblem(code=CheckProblemCode.AUTOVACUUM_NAPTIME_ABOVE_ONE_SECOND, severity='FINDING', subject=CheckSubject(text='db'), detail='warn'),)),
+            LiveCheckFoundProblems(problems=(ConfigProblem(code=CheckProblemCode.AUTOVACUUM_NAPTIME_ABOVE_ONE_SECOND, severity='FINDING', subject=CheckSubject(text='db'), detail='warn'),), installation='id'),
             cli_mod.EXIT_FINDINGS,
             id='live_warning_only_findings',
         ),
         pytest.param(
-            LiveCheckFoundProblems(problems=(ConfigProblem(code=CheckProblemCode.APP_DATABASE_OUTBOX_MISSING, severity='PROBLEM', subject=CheckSubject(text='db'), detail='missing'),)),
+            LiveCheckFoundProblems(problems=(ConfigProblem(code=CheckProblemCode.APP_DATABASE_OUTBOX_MISSING, severity='PROBLEM', subject=CheckSubject(text='db'), detail='missing'),), installation='id'),
             cli_mod.EXIT_REFUSED,
             id='live_problem_refused',
         ),
@@ -241,6 +241,11 @@ def test_cli_worker_exit_codes(
         pytest.param({'kind': 'NO_INSTALLATION_TABLE'}, cli_mod.EXIT_REFUSED, id='reset_no_table'),
         pytest.param({'kind': 'OUTCOME_UNKNOWN', 'message': 'lost'}, cli_mod.EXIT_TRANSIENT, id='reset_outcome_unknown'),
         pytest.param({'kind': 'FAILED', 'message': 'db err'}, cli_mod.EXIT_TRANSIENT, id='reset_failed'),
+        pytest.param(
+            {'kind': 'FAILED', 'message': 'another family', 'code': 'DATABASE_OF_OTHER_CLIENT_FAMILY'},
+            cli_mod.EXIT_REFUSED,
+            id='reset_other_family',
+        ),
     ],
 )
 def test_cli_installation_reset_outcomes(

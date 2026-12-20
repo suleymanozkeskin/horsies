@@ -160,7 +160,7 @@ async fn a_server_that_refuses_a_read_with_completion_unknown_answers_a_transien
     );
     assert_eq!(
         kind_of(&database_failure(&refused("08007").await, &read)),
-        &RefusalKind::Transient(TransientCode::DatabaseConnectionLost)
+        &RefusalKind::Transient(TransientCode::DatabaseTransactionResolutionUnknown)
     );
 }
 
@@ -330,7 +330,7 @@ async fn a_session_that_the_server_ended_during_a_write_is_outcome_unknown_for_e
 #[tokio::test]
 async fn a_session_that_the_server_ended_during_a_read_is_classified_by_its_sqlstate() {
     let expected = [
-        TransientCode::DatabaseServerUnavailable,
+        TransientCode::DatabaseServerAdminShutdown,
         TransientCode::DatabaseConnectionLost,
         TransientCode::DatabaseServerOutOfMemory,
     ];
@@ -359,17 +359,85 @@ async fn a_sqlstate_that_no_classification_knows_is_a_defect() {
     assert_eq!(code.as_str(), "P0001");
 }
 
+#[tokio::test]
+async fn each_split_sqlstate_has_its_own_transient_or_deploy_code_and_no_class_fallback() {
+    let read = site(StatementAccess::ReadOnly, LostReplyRepair::ReadOnly);
+    let write = write_site();
+    for (sqlstate, expected) in [
+        ("08000", TransientCode::DatabaseConnectionException),
+        ("08001", TransientCode::DatabaseUnreachable),
+        ("08003", TransientCode::DatabaseConnectionClosed),
+        ("08004", TransientCode::DatabaseConnectionRejected),
+        ("08006", TransientCode::DatabaseConnectionLost),
+        ("08P01", TransientCode::DatabaseProtocolViolation),
+        (
+            "25P03",
+            TransientCode::DatabaseIdleInTransactionSessionTimeout,
+        ),
+        ("40001", TransientCode::DatabaseTransactionConflict),
+        ("40000", TransientCode::DatabaseTransactionRolledBack),
+        (
+            "40002",
+            TransientCode::DatabaseTransactionIntegrityViolation,
+        ),
+        ("40P01", TransientCode::DatabaseDeadlockDetected),
+        ("53000", TransientCode::DatabaseServerResourcesExhausted),
+        ("58030", TransientCode::DatabaseStorageFailed),
+        ("55000", TransientCode::DatabaseObjectNotInPrerequisiteState),
+        ("55006", TransientCode::DatabaseObjectInUse),
+        ("57P01", TransientCode::DatabaseServerAdminShutdown),
+        ("57P02", TransientCode::DatabaseServerCrashShutdown),
+        ("57P03", TransientCode::DatabaseServerUnavailable),
+    ] {
+        assert_eq!(
+            kind_of(&database_failure(&refused(sqlstate).await, &read)),
+            &RefusalKind::Transient(expected),
+            "SQLSTATE {sqlstate}"
+        );
+    }
+    for (sqlstate, expected) in [
+        (
+            "28000",
+            DeployCode::DatabaseAuthorizationSpecificationInvalid,
+        ),
+        ("28P01", DeployCode::DatabaseAuthenticationRefused),
+        ("42P01", DeployCode::DatabaseTableMissing),
+        ("42703", DeployCode::DatabaseColumnMissing),
+        ("42883", DeployCode::DatabaseFunctionMissing),
+        ("3F000", DeployCode::DatabaseSchemaMissing),
+    ] {
+        assert_eq!(
+            kind_of(&database_failure(&refused(sqlstate).await, &read)),
+            &RefusalKind::Deploy(expected),
+            "SQLSTATE {sqlstate}"
+        );
+    }
+    for sqlstate in ["08999", "40999", "53999", "55999", "57999"] {
+        let answer = database_failure(&refused(sqlstate).await, &write);
+        let DefectCause::UnrecognizedSqlState {
+            sqlstate: UnclassifiedSqlState::Code(code),
+        } = defect_cause(answer)
+        else {
+            panic!("SQLSTATE {sqlstate}: the class prefix chose a known cause");
+        };
+        assert_eq!(code.as_str(), sqlstate);
+    }
+}
+
 #[test]
 fn a_statement_that_never_reached_the_server_never_answers_outcome_unknown() {
-    for cause in [
-        NotSentCause::ConnectionClosed,
-        NotSentCause::ConnectionDiscarded,
+    for (cause, expected) in [
+        (
+            NotSentCause::ConnectionClosed,
+            TransientCode::DatabaseConnectionClosed,
+        ),
+        (
+            NotSentCause::ConnectionDiscarded,
+            TransientCode::DatabaseConnectionDiscarded,
+        ),
     ] {
         let answer = database_failure(&not_sent(cause), &write_site());
-        assert_eq!(
-            kind_of(&answer),
-            &RefusalKind::Transient(TransientCode::DatabaseConnectionLost)
-        );
+        assert_eq!(kind_of(&answer), &RefusalKind::Transient(expected));
     }
 }
 
@@ -574,7 +642,7 @@ fn broker_cases_of_the_database() -> Vec<BrokerCase> {
     vec![
         (
             BrokerError::Statement(closed_statement()),
-            transient(TransientCode::DatabaseConnectionLost),
+            transient(TransientCode::DatabaseConnectionClosed),
         ),
         (
             BrokerError::ConnectionFailed("down".to_owned()),
@@ -727,7 +795,7 @@ fn connect_cases_of_the_settings_and_the_steps() -> Vec<ConnectCase> {
         ),
         (
             ProcessConnectError::SessionCheck(SessionCheckFailure::SessionPool(closed_statement())),
-            transient(TransientCode::DatabaseConnectionLost),
+            transient(TransientCode::DatabaseConnectionClosed),
         ),
     ]
 }
@@ -782,21 +850,21 @@ fn connect_cases_of_the_database() -> Vec<ConnectCase> {
             ProcessConnectError::FamilyReadFailed(
                 FamilyCheckFailure::Statement(closed_statement()),
             ),
-            transient(TransientCode::DatabaseConnectionLost),
+            transient(TransientCode::DatabaseConnectionClosed),
         ),
         (
             ProcessConnectError::InstallationReadFailed(InstallationQueryFailure::Statement(
                 closed_statement(),
             )),
-            transient(TransientCode::DatabaseConnectionLost),
+            transient(TransientCode::DatabaseConnectionClosed),
         ),
         (
             ProcessConnectError::InstallationNotRecorded,
-            deploy(DeployCode::DatabaseSchemaObjectMissing),
+            deploy(DeployCode::DatabaseInstallationNotRecorded),
         ),
         (
             ProcessConnectError::NoInstallationTable,
-            deploy(DeployCode::DatabaseSchemaObjectMissing),
+            deploy(DeployCode::DatabaseInstallationTableMissing),
         ),
     ]
 }

@@ -4154,3 +4154,22 @@ async fn a_refused_new_segment_before_a_wait_is_replayed_and_the_run_completes()
     );
     assert_steps_read_back(&fx, run, 1).await;
 }
+
+#[test]
+fn a_new_call_of_a_run_that_accepted_a_stop_suspends_as_stop_pending() {
+    let signal = super::frontier::stop_pending_signal(4, Some(9));
+    assert_eq!(signal.step_seq, 4);
+    assert_eq!(signal.wake_up_generation, Some(9));
+    assert_eq!(signal.reason, DurableSuspendReason::StopPending);
+    assert_eq!(signal.next_due_at, None);
+}
+
+#[test]
+fn the_stop_pending_suspend_reason_has_its_own_wire_text() {
+    use crate::operations::wire::context::members::SuspendReasonWire;
+    assert_eq!(
+        SuspendReasonWire::from(DurableSuspendReason::StopPending),
+        SuspendReasonWire::StopPending
+    );
+    assert!(SuspendReasonWire::TEXTS.contains(&"STOP_PENDING"));
+}

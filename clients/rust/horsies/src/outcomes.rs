@@ -1432,9 +1432,14 @@ pub enum ReplayAnswer {
 #[derive(Debug, Clone, PartialEq)]
 #[must_use = "a live check answers LiveCheckPassed or LiveCheckFoundProblems"]
 pub enum LiveCheckAnswer {
-    LiveCheckPassed,
+    LiveCheckPassed {
+        /// The installation id line of the database.
+        installation: String,
+    },
     LiveCheckFoundProblems {
         problems: Vec<crate::client::ConfigProblem>,
+        /// The installation id line of the database.
+        installation: String,
     },
 }
 

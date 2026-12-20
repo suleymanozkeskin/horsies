@@ -927,7 +927,13 @@ pub fn reset_installation_async<'env>(
                     message: Some(format!("invalid installation UUID {current_id:?}")),
                 };
             };
-            match reset_installation(&inputs, InstallationId::from_uuid(uuid)).await {
+            match reset_installation(
+                &inputs,
+                InstallationId::from_uuid(uuid),
+                ClientFamily::TypeScript,
+            )
+            .await
+            {
                 Ok(InstallationReset::Reset { previous, current }) => NativeResetOutcome {
                     kind: "RESET".to_owned(),
                     previous: Some(previous.as_uuid().to_string()),
@@ -961,12 +967,17 @@ pub fn reset_installation_async<'env>(
                         ResetAfterFailure::NothingChanged => "FAILED",
                         ResetAfterFailure::MayHaveCommitted => "OUTCOME_UNKNOWN",
                     };
+                    let code = err.code();
+                    let message = match code {
+                        Some(code) => format!("{code}: {err}"),
+                        None => err.to_string(),
+                    };
                     NativeResetOutcome {
                         kind: kind.to_owned(),
                         previous: None,
                         current: None,
                         stored: None,
-                        message: Some(err.to_string()),
+                        message: Some(message),
                     }
                 }
             }

@@ -319,6 +319,7 @@ async fn fire_due_schedule_guarded<Fut>(
 
 /// Long-running 0.9.0 scheduler loop wrapping [`run_scheduler_tick`] and
 /// code-owned schedule synchronization.
+#[derive(Clone)]
 pub struct SchedulerService {
     pool: Arc<CorePool>,
     log: StatementLog,

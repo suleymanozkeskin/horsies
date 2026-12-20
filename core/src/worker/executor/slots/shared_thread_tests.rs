@@ -437,6 +437,7 @@ async fn a_deadline_drains_the_thread_child_beside_a_replacement_and_its_neighbo
                 == DrainingChild::Draining {
                     pid: first_child,
                     runs: 2,
+                    stuck: 1,
                 }
         },
     )

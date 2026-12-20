@@ -242,7 +242,7 @@ pub(super) async fn child_exit_findings(
                     worker_id: worker.worker_id,
                     child_pid: child.pid,
                 }),
-                ChildState::Serving | ChildState::Draining => {}
+                ChildState::Serving | ChildState::Closing | ChildState::Draining => {}
             }
         }
     }

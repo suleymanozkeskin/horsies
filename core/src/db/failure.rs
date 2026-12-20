@@ -143,9 +143,14 @@ pub fn is_undefined_table(sqlstate: Option<&str>) -> bool {
 /// - `40003` (`statement_completion_unknown`) maps to
 ///   [`TransientCode::DatabaseStatementCompletionUnknown`] on read-only calls
 ///   and [`SqlStateClassification::OutcomeUnknown`] on writes.
-/// - `08007` (`transaction_resolution_unknown`) and `None` (transport lost
-///   without a SQLSTATE) map to [`TransientCode::DatabaseConnectionLost`] on
-///   reads and [`SqlStateClassification::OutcomeUnknown`] on writes.
+/// - `08007` (`transaction_resolution_unknown`) maps to
+///   [`TransientCode::DatabaseTransactionResolutionUnknown`] on reads and
+///   [`SqlStateClassification::OutcomeUnknown`] on writes.
+/// - `None` (transport lost without a SQLSTATE) maps to
+///   [`TransientCode::DatabaseConnectionLost`] on reads and
+///   [`SqlStateClassification::OutcomeUnknown`] on writes.
+/// - An unknown SQLSTATE is [`SqlStateClassification::Unrecognized`]; its
+///   class does not choose a known cause.
 pub fn classify_transient_or_deploy(
     sqlstate: Option<&str>,
     is_read_only: bool,
@@ -165,59 +170,59 @@ pub fn classify_transient_or_deploy(
             false => SqlStateClassification::OutcomeUnknown,
         },
         "08007" => match is_read_only {
-            true => SqlStateClassification::Transient(TransientCode::DatabaseConnectionLost),
+            true => SqlStateClassification::Transient(
+                TransientCode::DatabaseTransactionResolutionUnknown,
+            ),
             false => SqlStateClassification::OutcomeUnknown,
         },
-        "40001" | "40P01" => {
-            SqlStateClassification::Transient(TransientCode::DatabaseTransactionConflict)
-        }
-        "40000" | "40002" => {
-            SqlStateClassification::Transient(TransientCode::DatabaseTransactionRolledBack)
+        "40001" => SqlStateClassification::Transient(TransientCode::DatabaseTransactionConflict),
+        "40P01" => SqlStateClassification::Transient(TransientCode::DatabaseDeadlockDetected),
+        "40000" => SqlStateClassification::Transient(TransientCode::DatabaseTransactionRolledBack),
+        "40002" => {
+            SqlStateClassification::Transient(TransientCode::DatabaseTransactionIntegrityViolation)
         }
         "55P03" => SqlStateClassification::Transient(TransientCode::DatabaseLockWaitTimedOut),
         "57014" => SqlStateClassification::Transient(TransientCode::DatabaseStatementTimedOut),
-        "57P01" | "57P02" | "57P03" | "55000" | "55006" => {
-            SqlStateClassification::Transient(TransientCode::DatabaseServerUnavailable)
+        "57P01" => SqlStateClassification::Transient(TransientCode::DatabaseServerAdminShutdown),
+        "57P02" => SqlStateClassification::Transient(TransientCode::DatabaseServerCrashShutdown),
+        "57P03" => SqlStateClassification::Transient(TransientCode::DatabaseServerUnavailable),
+        "55000" => {
+            SqlStateClassification::Transient(TransientCode::DatabaseObjectNotInPrerequisiteState)
         }
+        "55006" => SqlStateClassification::Transient(TransientCode::DatabaseObjectInUse),
         "53300" => SqlStateClassification::Transient(TransientCode::DatabaseConnectionLimitReached),
         "53200" => SqlStateClassification::Transient(TransientCode::DatabaseServerOutOfMemory),
         "53100" => SqlStateClassification::Deploy(DeployCode::DatabaseServerDiskFull),
         "53400" => SqlStateClassification::Deploy(DeployCode::DatabaseConfigurationLimitReached),
-        "53000" | "58030" => {
+        "53000" => {
             SqlStateClassification::Transient(TransientCode::DatabaseServerResourcesExhausted)
         }
-        "08000" | "08001" | "08004" => {
-            SqlStateClassification::Transient(TransientCode::DatabaseUnreachable)
-        }
-        "08003" | "08006" | "08P01" | "25P03" => {
-            SqlStateClassification::Transient(TransientCode::DatabaseConnectionLost)
-        }
+        "58030" => SqlStateClassification::Transient(TransientCode::DatabaseStorageFailed),
+        "08000" => SqlStateClassification::Transient(TransientCode::DatabaseConnectionException),
+        "08001" => SqlStateClassification::Transient(TransientCode::DatabaseUnreachable),
+        "08003" => SqlStateClassification::Transient(TransientCode::DatabaseConnectionClosed),
+        "08004" => SqlStateClassification::Transient(TransientCode::DatabaseConnectionRejected),
+        "08006" => SqlStateClassification::Transient(TransientCode::DatabaseConnectionLost),
+        "08P01" => SqlStateClassification::Transient(TransientCode::DatabaseProtocolViolation),
+        "25P03" => SqlStateClassification::Transient(
+            TransientCode::DatabaseIdleInTransactionSessionTimeout,
+        ),
         "25006" => SqlStateClassification::Deploy(DeployCode::DatabaseReadOnly),
-        "28000" | "28P01" => {
-            SqlStateClassification::Deploy(DeployCode::DatabaseAuthenticationRefused)
+        "28000" => {
+            SqlStateClassification::Deploy(DeployCode::DatabaseAuthorizationSpecificationInvalid)
         }
+        "28P01" => SqlStateClassification::Deploy(DeployCode::DatabaseAuthenticationRefused),
         "42501" => SqlStateClassification::Deploy(DeployCode::DatabasePermissionDenied),
-        "42P01" | "42703" | "42883" | "3F000" => {
-            SqlStateClassification::Deploy(DeployCode::DatabaseSchemaObjectMissing)
-        }
+        "42P01" => SqlStateClassification::Deploy(DeployCode::DatabaseTableMissing),
+        "42703" => SqlStateClassification::Deploy(DeployCode::DatabaseColumnMissing),
+        "42883" => SqlStateClassification::Deploy(DeployCode::DatabaseFunctionMissing),
+        "3F000" => SqlStateClassification::Deploy(DeployCode::DatabaseSchemaMissing),
         "3D000" => SqlStateClassification::Deploy(DeployCode::DatabaseDropped),
         INTERNAL_ERROR_SQLSTATE => {
             SqlStateClassification::Transient(TransientCode::DatabaseServerInternalError)
         }
         "XX001" | "XX002" => SqlStateClassification::Deploy(DeployCode::DatabaseDataCorrupted),
-        _ => match code.get(..2) {
-            Some("08") => SqlStateClassification::Transient(TransientCode::DatabaseConnectionLost),
-            Some("40") => {
-                SqlStateClassification::Transient(TransientCode::DatabaseTransactionRolledBack)
-            }
-            Some("53") => {
-                SqlStateClassification::Transient(TransientCode::DatabaseServerResourcesExhausted)
-            }
-            Some("57") => {
-                SqlStateClassification::Transient(TransientCode::DatabaseServerUnavailable)
-            }
-            _ => SqlStateClassification::Unrecognized,
-        },
+        _ => SqlStateClassification::Unrecognized,
     }
 }
 
@@ -1027,7 +1032,7 @@ mod tests {
         );
         assert_eq!(
             classify_transient_or_deploy(Some("40P01"), false),
-            SqlStateClassification::Transient(TransientCode::DatabaseTransactionConflict)
+            SqlStateClassification::Transient(TransientCode::DatabaseDeadlockDetected)
         );
         assert_eq!(
             classify_transient_or_deploy(Some("25006"), false),
@@ -1043,7 +1048,7 @@ mod tests {
         );
         assert_eq!(
             classify_transient_or_deploy(Some("42P01"), true),
-            SqlStateClassification::Deploy(DeployCode::DatabaseSchemaObjectMissing)
+            SqlStateClassification::Deploy(DeployCode::DatabaseTableMissing)
         );
         assert_eq!(
             classify_transient_or_deploy(Some("3D000"), true),

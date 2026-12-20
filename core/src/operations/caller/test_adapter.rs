@@ -67,6 +67,19 @@ impl TestCallerTransaction {
         &self.client
     }
 
+    /// Checks that `statement` declares every column of its row in order:
+    /// prepares it on the connection and compares the prepared columns with
+    /// its declaration ([`assert_declared_columns`]). A statement of no rows
+    /// declares no column, so it prepares with none. That is the check of
+    /// every caller statement, whether or not a test runs it.
+    pub(crate) async fn check_declared_columns(
+        &self,
+        statement: &CallerStatement,
+    ) -> Result<(), TestDriverError> {
+        let _prepared = self.prepared(statement).await?;
+        Ok(())
+    }
+
     /// `statement` prepared on the connection, after the check that it
     /// declares every column of its row in order
     /// ([`assert_declared_columns`]).
@@ -237,4 +250,106 @@ impl CallerTransaction for TestCallerTransaction {
             },
         }
     }
+}
+
+/// Every caller statement of the core, listed by name here and built by the
+/// module that owns it, prepares through the test adapter with the columns
+/// that it declares. The source scan counts the construction sites of the
+/// listed files: a statement that is added to one of them without a row here
+/// fails this test, as does a declaration that leaves out, adds or moves a
+/// column of its row.
+const EXPECTED_CALLER_STATEMENTS: &[&str] = &[
+    "app_outbox_insert",
+    "app_outbox_insert_notify",
+    "caller_transaction_abort",
+    "enqueue_admit_id_ranges",
+    "enqueue_caller_insert_attempt_queue",
+    "enqueue_caller_insert_task_runs_and_feed",
+    "enqueue_caller_owe_route_notices",
+    "enqueue_load_attempt_routes",
+    "enqueue_load_queues_by_name",
+    "enqueue_load_retention_classes",
+    "enqueue_load_task_registrations",
+    "enqueue_read_clock_and_settings",
+    "enqueue_resolve_period_ranges",
+    "outbox_held_caller_command_insert",
+    "outbox_held_start_read_clock",
+    "outbox_held_start_resolve_ranges",
+    "signal_held_read_clock",
+    "signal_held_resolve_class_ranges",
+    "signal_held_resolve_range",
+    "wf_start_admit_id_ranges",
+    "wf_start_insert_wake_up_queue",
+    "wf_start_insert_workflow_runs_and_feed",
+    "wf_start_load_retention_classes",
+    "wf_start_load_workflow_version",
+    "wf_start_owe_route_notices",
+    "wf_start_read_clock_and_settings",
+    "wf_start_resolve_period_ranges",
+];
+const CALLER_STATEMENT_SOURCES: &[&str] = &[
+    include_str!("../../broker/enqueue_task/caller_tx.rs"),
+    include_str!("../../broker/outbox.rs"),
+    include_str!("../../broker/outbox/held_workflow_calls.rs"),
+    include_str!("signals/held.rs"),
+    include_str!("rollback_only.rs"),
+    include_str!("../../workflow_engine/start_statement/inline.rs"),
+    include_str!("../../workflow_engine/start_statement/insert.rs"),
+];
+
+#[tokio::test]
+async fn every_caller_statement_declares_its_prepared_columns_in_order() {
+    let fixture = crate::test_support::task_send_fixture::TaskSendFixture::new().await;
+    let caller = TestCallerTransaction::begin(fixture.pool.url()).await;
+    let outbox = crate::broker::outbox::AppOutbox::new(
+        crate::core::config::app_databases::AppDatabaseName::parse("caller_column_check")
+            .expect("a valid app database name"),
+        crate::core::config::app_databases::OutboxSchema::public(),
+        crate::broker::outbox::OutboxNotice::NoNotice,
+    );
+    caller
+        .client()
+        .batch_execute(&outbox.install_sql())
+        .await
+        .expect("the test transaction creates the outbox table");
+    let mut statements = Vec::new();
+    statements.extend(crate::broker::enqueue_task::caller_tx_statements_for_column_check());
+    statements.extend(crate::broker::outbox::caller_statements_for_column_check());
+    statements
+        .extend(crate::operations::caller::signals::held::caller_statements_for_column_check());
+    statements
+        .extend(crate::operations::caller::rollback_only::caller_statements_for_column_check());
+    statements.extend(
+        crate::workflow_engine::start_statement::inline::caller_statements_for_column_check(),
+    );
+    statements
+        .extend(crate::workflow_engine::start_statement::insert_statements_for_column_check());
+    let mut names: Vec<&str> = statements.iter().map(CallerStatement::name).collect();
+    names.sort_unstable();
+    let mut expected = EXPECTED_CALLER_STATEMENTS.to_vec();
+    expected.sort_unstable();
+    assert_eq!(names, expected, "the list of every caller statement");
+    let sites: usize = CALLER_STATEMENT_SOURCES
+        .iter()
+        .map(|source| {
+            source.matches("CallerStatement::with_shape(").count()
+                + source.matches("CallerStatement::new(").count()
+        })
+        .sum();
+    assert_eq!(
+        sites, 26,
+        "each caller statement construction site of the core has a row in this test"
+    );
+    for statement in &statements {
+        caller
+            .check_declared_columns(statement)
+            .await
+            .unwrap_or_else(|error| {
+                panic!(
+                    "the caller statement `{}` does not declare its prepared columns: {error}",
+                    statement.name()
+                )
+            });
+    }
+    caller.rollback().await;
 }

@@ -201,7 +201,6 @@ async fn settle_confirmation(
     receipt: PlacementReceipt,
 ) {
     let (placement, end) = tokio::join!(receipt.placement(), attempt_end(submitted));
-    paths.freed.notify_one();
     let id = confirmation.read.claimed.task_run_id;
     let begun = cell.lock().unwrap_or_else(PoisonError::into_inner).take();
     match (end, begun) {
@@ -243,9 +242,11 @@ async fn settle_confirmation(
         ),
     }
     drop(placement);
-    paths.freed.notify_one();
     paths.coordinator.release_held_claim(id);
-    paths.dispatched.attempts.forget(id);
+    super::serve::forget_attempt_then_notify(
+        || paths.dispatched.attempts.forget(id),
+        || paths.freed.notify_one(),
+    );
 }
 
 /// Releases the claim of `confirmation`, never begun, that no child took

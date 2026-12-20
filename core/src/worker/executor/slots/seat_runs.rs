@@ -880,6 +880,10 @@ pub enum CloseReason {
     WakeUpStuck {
         workflow_run_id: Uuid,
     },
+    /// The child said that it ends itself (its core stopped after a panic
+    /// of a core task): no new run goes to it and it follows the slot rule
+    /// of a closed child.
+    EndsItself,
 }
 
 impl fmt::Display for CloseReason {
@@ -905,6 +909,7 @@ impl fmt::Display for CloseReason {
                 f,
                 "the wake-up of workflow run {workflow_run_id} did not stop within its cancel grace"
             ),
+            Self::EndsItself => f.write_str("the child ends itself (its core stopped)"),
         }
     }
 }

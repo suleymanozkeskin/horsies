@@ -105,6 +105,8 @@ reason = "The shortest poll interval of the relay of a separate app database: a 
 reason_source = "roadmap api/v10/python/horsies/_app.pyi `RelayWake` (`poll(every)`: at least 100 ms); core/src/core/config/app_databases/separate.rs `RELAY_POLL_EVERY_MICROS_MIN`"
 uses = [
   { language = "core", file = "core/src/core/config/app_databases/separate.rs", name = "RELAY_POLL_EVERY_MICROS_MIN", expr = "100_000" },
+  { language = "python", file = "clients/python/horsies/core/client_checks/bounds.py", name = "RELAY_POLL_EVERY_MINIMUM_MICROS", expr = "100_000" },
+  { language = "typescript", file = "clients/typescript/horsies/src/v9/app.ts", name = "RELAY_POLL_EVERY_MINIMUM_MICROS", expr = "100_000" },
 ]
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -732,6 +734,34 @@ reason_source = "RFC 793 (a TCP port is a 16-bit number)"
 uses = [
   { language = "python", file = "clients/python/horsies/core/client_checks/bounds.py", name = "METRICS_PORT_MAXIMUM", expr = "65_535" },
   { language = "typescript", file = "clients/typescript/horsies/src/v9/app.ts", name = "METRICS_PORT_MAXIMUM", expr = "65_535" },
+]
+
+[[bound]]
+name = "OTLP_ENDPOINT_MAXIMUM_BYTES"
+value = 2048
+unit = "bytes"
+kind = "STORAGE"
+status = "reasoned"
+reason = "The longest OTLP trace endpoint text of the telemetry settings."
+reason_source = "core/src/client/config.rs `OTLP_ENDPOINT_MAXIMUM_BYTES`"
+uses = [
+  { language = "core", file = "core/src/client/config.rs", name = "OTLP_ENDPOINT_MAXIMUM_BYTES", expr = "2_048" },
+  { language = "python", file = "clients/python/horsies/core/client_checks/bounds.py", name = "OTLP_ENDPOINT_MAXIMUM_BYTES", expr = "2_048" },
+  { language = "typescript", file = "clients/typescript/horsies/src/v9/app.ts", name = "OTLP_ENDPOINT_MAXIMUM_BYTES", expr = "2_048" },
+]
+
+[[bound]]
+name = "OUTBOX_SCHEMA_MAXIMUM_BYTES"
+value = 63
+unit = "bytes"
+kind = "STORAGE"
+status = "reasoned"
+reason = "The longest PostgreSQL identifier of an outbox schema name (`NAMEDATALEN - 1`)."
+reason_source = "core/src/core/config/app_databases/separate.rs `OUTBOX_SCHEMA_MAX_BYTES`"
+uses = [
+  { language = "core", file = "core/src/core/config/app_databases/separate.rs", name = "OUTBOX_SCHEMA_MAX_BYTES", expr = "63" },
+  { language = "python", file = "clients/python/horsies/core/client_checks/bounds.py", name = "OUTBOX_SCHEMA_MAXIMUM_BYTES", expr = "63" },
+  { language = "typescript", file = "clients/typescript/horsies/src/v9/app.ts", name = "OUTBOX_SCHEMA_MAXIMUM_BYTES", expr = "63" },
 ]
 
 [[bound]]

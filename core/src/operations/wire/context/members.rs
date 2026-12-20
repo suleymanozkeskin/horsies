@@ -245,6 +245,7 @@ context_choice! {
         WaitingOnInlineRetry = "WAITING_ON_INLINE_RETRY",
         WaitingOnDatabaseStepRetry = "WAITING_ON_DATABASE_STEP_RETRY",
         WaitingOnOpenWait = "WAITING_ON_OPEN_WAIT",
+        StopPending = "STOP_PENDING",
     }
 }
 

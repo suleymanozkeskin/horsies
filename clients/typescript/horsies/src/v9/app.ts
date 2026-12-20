@@ -228,7 +228,6 @@ import {
   createSchedules,
   decodeWorkflowRunEventRaw,
   isTaskRunRefValue,
-  type WebUiHost,
 } from "./subsurfaces.ts";
 import { firstTextNotUtf8, hasLoneSurrogate, onceKeyText, type TextNotUtf8 } from "./text_utf8.ts";
 import {
@@ -549,6 +548,12 @@ function configProblemsBeforeCore(config: object): readonly ConfigProblem[] {
 const METRICS_PORT_MINIMUM = 1;
 const METRICS_PORT_MAXIMUM = 65_535;
 
+/** The bounds of an OTLP trace endpoint, an app database outbox schema and a relay poll interval that the client
+ * checks before it hands the value to the native bridge. */
+const OTLP_ENDPOINT_MAXIMUM_BYTES = 2_048;
+const OUTBOX_SCHEMA_MAXIMUM_BYTES = 63;
+const RELAY_POLL_EVERY_MINIMUM_MICROS = 100_000;
+
 /** The problem of a `telemetry.metricsPort` outside the TCP ports, as a list, or `undefined`. Pure. */
 function metricsPortProblems(metricsPort: number | undefined): readonly [ConfigProblem, ...ConfigProblem[]] | undefined {
   if (metricsPort === undefined) {
@@ -567,6 +572,64 @@ function metricsPortProblems(metricsPort: number | undefined): readonly [ConfigP
       detail: `telemetry.metricsPort ${String(metricsPort)} is not a TCP port from ${String(METRICS_PORT_MINIMUM)} to ${String(METRICS_PORT_MAXIMUM)}`,
     },
   ];
+}
+
+/** The bound problems of configuration values that the bridge would refuse before the core check: an OTLP trace
+ * endpoint, an app database schema and a relay poll interval, as a non-empty list, or `undefined` when they have none.
+ * Pure. */
+function bridgeConfigProblems(config: {
+  readonly appDatabases?: readonly AppDatabase[] | undefined;
+  readonly telemetry?: Telemetry | undefined;
+}): readonly [ConfigProblem, ...ConfigProblem[]] | undefined {
+  const found: ConfigProblem[] = [];
+  const otlp = config.telemetry?.otlpTraceEndpoint;
+
+  if (otlp !== undefined && !hasLoneSurrogate(otlp)) {
+    const size = UTF8_ENCODER.encode(otlp).byteLength;
+
+    if (size === 0 || size > OTLP_ENDPOINT_MAXIMUM_BYTES) {
+      found.push({
+        severity: "PROBLEM",
+        code: "VALUE_OUT_OF_BOUND",
+        subject: checkSubject("config telemetry.otlp_trace"),
+        detail: `otlp_trace is ${String(size)} bytes; it is 1 to ${String(OTLP_ENDPOINT_MAXIMUM_BYTES)} bytes`,
+      });
+    }
+  }
+
+  for (const entry of config.appDatabases ?? []) {
+    const schema = entry.schema ?? "public";
+
+    if (!hasLoneSurrogate(schema)) {
+      const size = UTF8_ENCODER.encode(schema).byteLength;
+
+      if (size === 0 || size > OUTBOX_SCHEMA_MAXIMUM_BYTES || schema.includes("\0")) {
+        found.push({
+          severity: "PROBLEM",
+          code: "VALUE_OUT_OF_BOUND",
+          subject: checkSubject(`config app_databases.${entry.name}.schema`),
+          detail: `schema is ${String(size)} bytes; it is 1 to ${String(OUTBOX_SCHEMA_MAXIMUM_BYTES)} bytes with no NUL`,
+        });
+      }
+    }
+
+    if (entry.relayWake.kind === "POLL") {
+      const every = entry.relayWake.every.microseconds;
+
+      if (Number.isInteger(every) && every >= 0 && every < RELAY_POLL_EVERY_MINIMUM_MICROS) {
+        found.push({
+          severity: "PROBLEM",
+          code: "VALUE_OUT_OF_BOUND",
+          subject: checkSubject(`config app_databases.${entry.name}.relay_wake.every_micros`),
+          detail: `every is ${String(every)} microseconds; it is at least ${String(RELAY_POLL_EVERY_MINIMUM_MICROS)}`,
+        });
+      }
+    }
+  }
+
+  const [first, ...rest] = found;
+
+  return first === undefined ? undefined : [first, ...rest];
 }
 
 /**
@@ -2799,7 +2862,6 @@ export function createHorsiesApp(
       | ((maxRuns: number) => Promise<ReplayTestOutcome>)
       | undefined;
     /** `TEST_RUNTIME`: the web UI of the app refuses every request (it has no standalone client). Absent: standalone. */
-    readonly webUiHost?: WebUiHost | undefined;
   },
 ): HorsiesApp {
   const ledger: LedgerSlot = options.ledger;
@@ -2810,7 +2872,6 @@ export function createHorsiesApp(
   const feed = createFeed(client, ledger);
 
   const ops = createOps(client, definitions, {
-    webUiHost: options.webUiHost,
     valueCodec: options.valueCodec,
     replayTestFn: options.replayTestFn,
     onNoticeRegister: (name, handler) => {
@@ -4748,6 +4809,7 @@ export const Horsies: HorsiesApi = Object.freeze({
     }
 
     refusedConfigProblems.push(...configProblemsBeforeCore(config));
+    refusedConfigProblems.push(...(bridgeConfigProblems(config) ?? []));
 
     const firstConfig = refusedConfigProblems[0];
 

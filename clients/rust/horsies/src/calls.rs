@@ -17,7 +17,7 @@ use horsies_core::operations::sends::workflow_start::{
 use horsies_core::operations::wire::families::repeat::RepeatRequest;
 use horsies_core::refusal::Refusal as CoreRefusal;
 
-use crate::client::Client;
+use crate::client::{Client, LogFormat};
 use crate::code_sets::*;
 use crate::definitions::{HorsiesError, Once, SignalCall, StartCall, TaskCall, Value};
 use crate::link::CallRunner;
@@ -1248,6 +1248,11 @@ pub(crate) async fn repeat_rerun<R: RunRef, N: FromAnyRefusal>(
 
 /// Runs the worker of `client` until a stop signal (`SIGINT` or `SIGTERM`) or a drain request.
 pub(crate) async fn serve(client: &Client) -> Result<WorkerStopped, ServeReason> {
+    let log_format = match client.shared.logs {
+        LogFormat::Text => horsies_core::telemetry::logs::LogFormat::Text,
+        LogFormat::Json => horsies_core::telemetry::logs::LogFormat::Json,
+    };
+    let _installed = horsies_core::telemetry::logs::install_global_stderr(log_format);
     let pending = client.shared.host.take_pending_child();
     if let Some(pending) = pending {
         let handlers = client.shared.host.take_notice_handlers();

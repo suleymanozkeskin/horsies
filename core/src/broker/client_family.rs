@@ -10,11 +10,13 @@
 //! refuses cannot be stored: a read of one is a defect, and it fails loud.
 //! Reads are not checked.
 //!
-//! A handle that does not install reads the family only after it holds the
-//! install lock in share mode ([`admit_family_on`]): an install holds that
-//! lock in exclusive mode until after its commit, so a concurrent install is
-//! waited out, and a database with no schema `horsies`, or an empty one, is
-//! a database that was never installed.
+//! Every app call, reads included, is admitted on its handle before it runs:
+//! the handle reads the family only after it holds the install lock in share
+//! mode ([`admit_family_on`]). An install holds that lock in exclusive mode
+//! until after its commit, so a concurrent install is waited out, and a
+//! database with no schema `horsies`, or an empty one, is a database that
+//! was never installed. The operator installation reset runs the same
+//! admission before its statement.
 
 use std::time::Duration;
 

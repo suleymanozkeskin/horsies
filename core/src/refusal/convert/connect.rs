@@ -122,10 +122,14 @@ impl RefusalOf for ProcessConnectError {
             ProcessConnectError::SchemaEdited { .. } => {
                 deploy(DeployCode::DatabaseSchemaVersionDiffersFromClient, &detail)
             }
-            ProcessConnectError::SchemaMissing
-            | ProcessConnectError::InstallationNotRecorded
-            | ProcessConnectError::NoInstallationTable => {
+            ProcessConnectError::SchemaMissing => {
                 deploy(DeployCode::DatabaseSchemaObjectMissing, &detail)
+            }
+            ProcessConnectError::InstallationNotRecorded => {
+                deploy(DeployCode::DatabaseInstallationNotRecorded, &detail)
+            }
+            ProcessConnectError::NoInstallationTable => {
+                deploy(DeployCode::DatabaseInstallationTableMissing, &detail)
             }
             ProcessConnectError::InstallLockWaitExpired { .. } => Failure::refused(
                 RefusalKind::Transient(TransientCode::DatabaseLockWaitTimedOut),

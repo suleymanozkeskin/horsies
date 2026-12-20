@@ -18,9 +18,14 @@
 #[cfg(test)]
 mod tests;
 
+use crate::broker::client_family::{admit_family_on, ClientFamily};
+use crate::broker::connect::{family_error, ProcessConnectError};
+use crate::broker::core_rows::StatementLog;
 use crate::broker::installation::{reset_installation_on, InstallationQueryFailure};
 pub use crate::broker::installation::{InstallationId, InstallationReset, ResetAfterFailure};
+use crate::broker::migrations::shipped_chain;
 use crate::broker::pools::{CoreHandle, PoolProfile, PoolSettingsError};
+use crate::catalog::DeployCode;
 use crate::client::ConnectInputs;
 use crate::db::LoopWork;
 
@@ -35,14 +40,66 @@ pub enum ResetInstallationError {
     /// says whether the new id may have been written.
     #[error("the reset has no answer: {0}")]
     NoAnswer(#[source] InstallationQueryFailure),
+    /// The family admission of the database refused the reset: another
+    /// client family, a schema that records no family, a database that was
+    /// never installed, a chain this build does not serve, an install lock
+    /// wait, or a failed read. Nothing was written.
+    #[error("the database admission refused the reset: {0}")]
+    FamilyAdmission(#[source] ProcessConnectError),
 }
 
 impl ResetInstallationError {
     /// What the database may hold after this error.
     pub fn state_after(&self) -> ResetAfterFailure {
         match self {
-            Self::SettingsUnreadable(_) => ResetAfterFailure::NothingChanged,
+            Self::SettingsUnreadable(_) | Self::FamilyAdmission(_) => {
+                ResetAfterFailure::NothingChanged
+            }
             Self::NoAnswer(failure) => failure.reset_state(),
+        }
+    }
+
+    /// The public refusal code of a refused family admission, when it has
+    /// one: for example `DATABASE_OF_OTHER_CLIENT_FAMILY`.
+    pub fn code(&self) -> Option<&'static str> {
+        match self {
+            Self::SettingsUnreadable(_) | Self::NoAnswer(_) => None,
+            Self::FamilyAdmission(error) => match error {
+                ProcessConnectError::FamilyRefused(_) => {
+                    Some(DeployCode::DatabaseOfOtherClientFamily.as_str())
+                }
+                ProcessConnectError::NoClientFamily
+                | ProcessConnectError::SchemaNotOwnChain { .. } => {
+                    Some(DeployCode::DatabaseSchemaNotOwnChain.as_str())
+                }
+                ProcessConnectError::SchemaMissing => {
+                    Some(DeployCode::DatabaseSchemaObjectMissing.as_str())
+                }
+                ProcessConnectError::InstallationNotRecorded => {
+                    Some(DeployCode::DatabaseInstallationNotRecorded.as_str())
+                }
+                ProcessConnectError::NoInstallationTable => {
+                    Some(DeployCode::DatabaseInstallationTableMissing.as_str())
+                }
+                ProcessConnectError::SchemaOlder { .. } => {
+                    Some(DeployCode::DatabaseSchemaOlderThanClient.as_str())
+                }
+                ProcessConnectError::SchemaNewer { .. } => {
+                    Some(DeployCode::DatabaseSchemaNewerThanClient.as_str())
+                }
+                ProcessConnectError::SchemaEdited { .. } => {
+                    Some(DeployCode::DatabaseSchemaVersionDiffersFromClient.as_str())
+                }
+                ProcessConnectError::ConnectionSettingsUnreadable { .. } => {
+                    Some(DeployCode::DatabaseConnectionSettingsUnreadable.as_str())
+                }
+                ProcessConnectError::SettingsRefusedAfterCheck(_)
+                | ProcessConnectError::SchemaInstall(_)
+                | ProcessConnectError::SessionCheck(_)
+                | ProcessConnectError::InstallLockWaitExpired { .. }
+                | ProcessConnectError::FamilyReadFailed(_)
+                | ProcessConnectError::InstallationReadFailed(_) => None,
+            },
         }
     }
 }
@@ -50,23 +107,32 @@ impl ResetInstallationError {
 /// Gives the database of `inputs` a new installation id, if its stored id is
 /// `current`.
 ///
-/// Effects: opens the pools of the settings, runs `horsies_reset_installation`
+/// Effects: opens the pools of the settings, admits a handle of family `own`
+/// on the family and chain of the database, runs `horsies_reset_installation`
 /// once, and closes the pools before it returns. It writes the one
 /// installation row when the stored id is `current`, and nothing otherwise.
 /// It never repeats the statement: after
 /// [`ResetAfterFailure::MayHaveCommitted`] the operator reads the id again.
 ///
-/// Errors: [`ResetInstallationError`].
+/// Errors: [`ResetInstallationError`]; a database of another client family
+/// is refused with `DATABASE_OF_OTHER_CLIENT_FAMILY`, as every other path.
 pub async fn reset_installation(
     inputs: &ConnectInputs,
     current: InstallationId,
+    own: ClientFamily,
 ) -> Result<InstallationReset, ResetInstallationError> {
     let handle = CoreHandle::open(inputs.config(), PoolProfile::Producer, LoopWork::NoLoops)
         .map_err(ResetInstallationError::SettingsUnreadable)?;
+    let log = StatementLog::from_echo(inputs.config().echo);
     let answer = match handle.pools() {
-        Ok(pools) => reset_installation_on(pools.main(), current)
-            .await
-            .map_err(ResetInstallationError::NoAnswer),
+        Ok(pools) => match admit_family_on(pools.main(), own, &shipped_chain(), log).await {
+            Ok(()) => reset_installation_on(pools.main(), current)
+                .await
+                .map_err(ResetInstallationError::NoAnswer),
+            Err(refusal) => Err(ResetInstallationError::FamilyAdmission(family_error(
+                refusal,
+            ))),
+        },
         Err(error) => Err(ResetInstallationError::SettingsUnreadable(error)),
     };
     let _closed = handle.close().await;

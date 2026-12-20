@@ -80,6 +80,7 @@ from horsies.core.codec import extract_signal_reply_type
 from horsies.core.lost_calls import _parse_error
 from horsies.core.outcome_map import WriteVerb, caller_refusal, failed_write, maybe_written, not_read, not_written
 from horsies.core.refusals import (
+    CallAgainWire,
     KeyConflictWire,
     LostWriteWire,
     NoV10ReasonWire,
@@ -427,7 +428,7 @@ class HeldApply:
                 if self.verb not in _CONFLICT_VERBS:
                     raise HorsiesDefect('call_answer', f'the apply of {self.verb.value} answered a key conflict')
                 return KeyConflict(self.make_ref(conflict.existing._uuid))
-            case Reason() | ScheduleNameTakenWire() | LostWriteWire() | NoV10ReasonWire():
+            case Reason() | ScheduleNameTakenWire() | LostWriteWire() | CallAgainWire() | NoV10ReasonWire():
                 return failed_write(refusal, write_verb, decoder=lambda r: r)
             case _:
                 assert_never(refusal)
@@ -822,7 +823,7 @@ def decode_call_answer_reply(answered: bool, meta: bytes, values: bytes, call: D
         match refusal:
             case TransientError() | DeployError() | InvalidCall():
                 return not_read(refusal, CallName.CALL_ANSWER, lambda r: r)
-            case Reason() | KeyConflictWire() | ScheduleNameTakenWire() | LostWriteWire() | NoV10ReasonWire():
+            case Reason() | KeyConflictWire() | ScheduleNameTakenWire() | LostWriteWire() | CallAgainWire() | NoV10ReasonWire():
                 return call._decoder.refused(refusal)
             case _:
                 assert_never(refusal)

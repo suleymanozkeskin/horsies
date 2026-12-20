@@ -33,6 +33,8 @@ use uuid::Uuid;
 
 mod caller_tx;
 
+#[cfg(test)]
+pub(crate) use caller_tx::caller_statements_for_column_check as caller_tx_statements_for_column_check;
 pub(crate) use caller_tx::{
     apply_send_in_caller, load_class_kinds, read_clock, resolve_period_ranges,
 };

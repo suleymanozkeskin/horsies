@@ -29,8 +29,8 @@ pub async fn run_pre_deploy_checks(
     let mut other_live_problems = Vec::new();
 
     match app.ops().check_live().await.map_err(|reason| to_ops_error(&reason))? {
-        LiveCheckAnswer::LiveCheckPassed => {}
-        LiveCheckAnswer::LiveCheckFoundProblems { problems } => {
+        LiveCheckAnswer::LiveCheckPassed { .. } => {}
+        LiveCheckAnswer::LiveCheckFoundProblems { problems, .. } => {
             for problem in problems {
                 let text = format!("{:?} on {}: {}", problem.code, problem.subject, problem.detail);
                 if problem.code == CheckProblemCode::VersionWithOpenRunsRemoved {

@@ -127,10 +127,15 @@ export function decodeStepFacts(item: ReadStepsAnsItemsItem | ReadStepAns): Step
         throw new HorsiesDefect("app.steps", `the core read the step ${item.stepSeq} in ${item.state} and named no end`);
       }
 
+      if (item.endedAt === null) {
+        throw new HorsiesDefect("app.steps", `the core read the step ${item.stepSeq} in ${item.state} and named no end time`);
+      }
+
       return {
         ...common,
         state: "ENDED",
         run: endedStepRun(item),
+        endedAt: microsToDate(item.endedAt),
         end: item.end,
         text: `ENDED ${stateWordOfEnd(item.end)} ${item.end}`,
       };

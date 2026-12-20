@@ -1475,6 +1475,14 @@ impl StepFacts {
             Self::Released(step) => step.recorded_at,
         }
     }
+
+    /// When the step ended; `None` while it is open, was skipped or was released.
+    pub fn ended_at(&self) -> Option<Timestamp> {
+        match self {
+            Self::Ended(step) => Some(step.ended_at),
+            Self::Open(_) | Self::Skipped(_) | Self::Released(_) => None,
+        }
+    }
 }
 
 /// The state of a step whose run ended with `end`: `Completed` is `Succeeded`, `Cancelled` is `Cancelled`, every other
@@ -1508,8 +1516,9 @@ pub enum StepOpenCode {
     Started,
 }
 
-/// A step whose run ended. `end` is the only statement of how it ended: the state word of the step is derived from it
-/// (`StepFacts::state()`: `Completed` is `Succeeded`, `Cancelled` is `Cancelled`, every other end is `Failed`).
+/// A step whose run ended. `ended_at` is when the step ended; `recorded_at` is when its row was first written. `end`
+/// is the only statement of how it ended: the state word of the step is derived from it (`StepFacts::state()`:
+/// `Completed` is `Succeeded`, `Cancelled` is `Cancelled`, every other end is `Failed`).
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct StepEnded {
@@ -1518,6 +1527,7 @@ pub struct StepEnded {
     pub kind: StepKind,
     pub run: StepRun,
     pub recorded_at: Timestamp,
+    pub ended_at: Timestamp,
     pub end: RunEndKind,
 }
 
@@ -1849,6 +1859,7 @@ pub enum TelemetryState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ChildProcessState {
     Serving,
+    Closing,
     Draining,
     KilledExitNotSeen,
 }

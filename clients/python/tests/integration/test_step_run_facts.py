@@ -6,7 +6,7 @@ The pure part decodes step rows of the core's wire form. The database part reads
 from __future__ import annotations
 
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -29,7 +29,9 @@ def _row(
     child_workflow_run_id: uuid.UUID | None = None,
     target_workflow_run_id: uuid.UUID | None = None,
     end: str | None = None,
+    ended_at: datetime | None = None,
 ) -> wo.ReadStepsAnsItemsItem:
+    ended = state in ('SUCCEEDED', 'FAILED', 'CANCELLED')
     return wo.ReadStepsAnsItemsItem(
         workflow_run_id=uuid.uuid4(),
         step_seq=3,
@@ -38,6 +40,7 @@ def _row(
         task_run_id=task_run_id,
         child_workflow_run_id=child_workflow_run_id,
         target_workflow_run_id=target_workflow_run_id,
+        ended_at=ended_at if ended_at is not None else (_NOW if ended else None),
         recorded_at=_NOW,
         end=end,  # pyright: ignore[reportArgumentType]  # SAFETY: every caller passes None or a member of the wire end set
     )
@@ -90,6 +93,20 @@ def test_an_ended_task_step_has_its_run() -> None:
     assert isinstance(facts, horsies.StepEnded)
     assert isinstance(facts.run, horsies.StepHasRun)
     assert str(facts) == 'ENDED FAILED FAILED'
+
+
+def test_an_ended_step_fact_carries_its_end_time_apart_from_recorded_at() -> None:
+    end_time = _NOW + timedelta(seconds=7)
+    facts = _step_facts_from_wire(_row('TASK', 'SUCCEEDED', task_run_id=_RUN_UUID, end='COMPLETED', ended_at=end_time))
+    assert isinstance(facts, horsies.StepEnded)
+    assert facts.recorded_at == _NOW
+    assert facts.ended_at == end_time
+
+
+def test_an_ended_step_without_an_end_time_is_a_defect_that_names_the_step() -> None:
+    row = replace(_row('TASK', 'SUCCEEDED', task_run_id=_RUN_UUID, end='COMPLETED'), ended_at=None)
+    with pytest.raises(horsies.HorsiesDefect, match='step 3 in state SUCCEEDED has no end time'):
+        _step_facts_from_wire(row)
 
 
 @pytest.mark.parametrize('kind', ['TASK', 'INLINE_TASK', 'DATABASE_STEP', 'CHILD'])

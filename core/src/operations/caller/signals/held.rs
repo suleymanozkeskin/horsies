@@ -490,4 +490,23 @@ pub async fn hold_signal_in_outbox<T: CallerTransaction>(
 }
 
 #[cfg(test)]
+/// The caller statements of the held signal, for the declared-column check
+/// of the test adapter.
+pub(crate) fn caller_statements_for_column_check() -> Vec<CallerStatement> {
+    let build = |statement: &TypedStatement, columns: &'static [CallerColumn], shape: RowShape| {
+        crate::core::history::rerun::caller::with_ignored_parameters(statement, columns, shape)
+            .unwrap_or_else(|refused| panic!("statement `{}` builds: {refused}", statement.name()))
+    };
+    vec![
+        build(&READ_CLOCK_AND_LIMIT, CLOCK_COLUMNS, RowShape::One),
+        build(&RESOLVE_WORKFLOW_RANGE, RANGE_COLUMNS, RowShape::One),
+        build(
+            &RESOLVE_WORKFLOW_CLASS_RANGES,
+            CLASS_RANGE_COLUMNS,
+            RowShape::AtMost(RowBound::new(BATCH_ITEM_MAXIMUM).expect("the batch bound")),
+        ),
+    ]
+}
+
+#[cfg(test)]
 mod tests;

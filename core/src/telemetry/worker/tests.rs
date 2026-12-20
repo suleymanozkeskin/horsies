@@ -478,7 +478,7 @@ fn the_error_code_label_holds_the_built_in_codes_of_the_closed_catalog() {
     let _noted = watched.telemetry.attempt_ended(
         &task,
         &placement,
-        &failed_end(SeatEndCode::BodyEnded, "RUN_OUTPUT_SKIPPED"),
+        &failed_end(SeatEndCode::BodyEnded, "CODE_OUTSIDE_THE_CATALOG"),
     );
 
     let codes: Vec<String> = counter_of(&watched, MetricId::TaskAttempts)
@@ -489,7 +489,9 @@ fn the_error_code_label_holds_the_built_in_codes_of_the_closed_catalog() {
         assert!(codes.iter().any(|label| label == code.as_str()), "{code:?}");
     }
     assert!(codes.iter().any(|label| label == "undeclared"));
-    assert!(!codes.iter().any(|label| label == "RUN_OUTPUT_SKIPPED"));
+    assert!(!codes
+        .iter()
+        .any(|label| label == "CODE_OUTSIDE_THE_CATALOG"));
 }
 
 #[test]

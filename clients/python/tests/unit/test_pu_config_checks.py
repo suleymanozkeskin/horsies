@@ -534,3 +534,61 @@ def test_a_queue_name_outside_1_to_255_bytes_is_refused_naming_the_byte_count(na
 def test_a_queue_name_with_a_lone_surrogate_is_refused_as_an_invalid_config() -> None:
     created = _create_with_queue('\ud800')
     assert isinstance(created, horsies.Err), created
+
+
+def test_an_otlp_trace_endpoint_that_the_bridge_refuses_is_an_invalid_config_not_a_raise() -> None:
+    for value in ('', 'x' * 2049):
+        created = _create(telemetry=horsies.Telemetry(otlp_trace_endpoint=value))
+        problems = _problems(created)
+        assert any(
+            code is horsies.CheckProblemCode.VALUE_OUT_OF_BOUND and subject == 'config telemetry.otlp_trace'
+            for code, subject, _ in problems
+        ), problems
+    assert isinstance(_create(telemetry=horsies.Telemetry(otlp_trace_endpoint='http://127.0.0.1:4318')), horsies.Ok)
+
+
+@pytest.mark.parametrize('schema', ['', 'x' * 64, 'a\x00b'])
+def test_an_app_database_schema_that_the_bridge_refuses_is_an_invalid_config_not_a_raise(schema: str) -> None:
+    entry = horsies.AppDatabase(
+        'ledger', url='postgresql://u@h/ledger', relay_wake=horsies.RelayWake.listen_on_database_url(), schema=schema
+    )
+    problems = _problems(_create(app_databases=(entry,)))
+    assert any(
+        code is horsies.CheckProblemCode.VALUE_OUT_OF_BOUND and subject == 'config app_databases.ledger.schema'
+        for code, subject, _ in problems
+    ), problems
+
+
+def test_a_relay_poll_interval_below_100_ms_is_an_invalid_config_not_a_raise() -> None:
+    entry = horsies.AppDatabase(
+        'ledger',
+        url='postgresql://u@h/ledger',
+        relay_wake=horsies.RelayWake.poll(timedelta(milliseconds=99)),
+    )
+    problems = _problems(_create(app_databases=(entry,)))
+    assert any(
+        code is horsies.CheckProblemCode.VALUE_OUT_OF_BOUND
+        and subject == 'config app_databases.ledger.relay_wake.every_micros'
+        for code, subject, _ in problems
+    ), problems
+
+
+@pytest.mark.parametrize('priority', [32_768, -32_769])
+def test_a_queue_priority_outside_the_signed_16_bit_wire_range_is_an_invalid_config_not_a_raise(priority: int) -> None:
+    @horsies.task(
+        'pu_priority_wire',
+        execution=horsies.Execution.SHARED,
+        timeout=5 * SECONDS,
+        cancel_grace=SECONDS,
+        retry=horsies.Retry.none(),
+        retention=horsies.Retention.days(7),
+        queue=horsies.Queue('pu_q', priority=priority),
+    )
+    async def pu_priority_wire(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult[int]:
+        _ = attempt
+        return horsies.Ok(value.n)
+
+    created = horsies.AsyncHorsies.create(
+        horsies.Definitions(tasks=(pu_priority_wire,)), database=horsies.Database(url=URL)
+    )
+    assert isinstance(created, horsies.Err) and isinstance(created.error, horsies.InvalidConfig), created

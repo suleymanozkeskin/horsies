@@ -451,8 +451,14 @@ impl CoreHandle {
 
     /// The connections that the pools of the handle took out for a payload
     /// above the limit, since the handle was built. Opens nothing.
+    #[cfg(test)]
     pub(crate) fn oversized_evictions(&self) -> u64 {
         self.evictions.total()
+    }
+
+    /// The tally that `oversized_evictions` reads, shared with the handle.
+    pub(crate) fn oversized_evictions_tally(&self) -> Arc<OversizedEvictions> {
+        Arc::clone(&self.evictions)
     }
 
     /// The open pools, for a read. An `Idle` handle builds its pools first

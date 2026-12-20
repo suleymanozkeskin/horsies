@@ -1967,6 +1967,9 @@ pub struct ClientShared {
     pub(crate) registry: Arc<Registry>,
     pub(crate) specs: Arc<CallSpecs>,
     pub(crate) host: Arc<HostState>,
+    /// The log format of the client's telemetry settings. The worker
+    /// installs the core log subscriber with this format when it serves.
+    pub(crate) logs: LogFormat,
 }
 
 impl std::fmt::Debug for ClientShared {
@@ -2054,6 +2057,7 @@ impl Client {
             registry: Arc::clone(&self.shared.registry),
             specs: Arc::clone(&self.shared.specs),
             host: Arc::clone(&self.shared.host),
+            logs: self.shared.logs,
         }))
     }
     pub fn schedules(&self) -> &Schedules {
@@ -2484,6 +2488,7 @@ impl Client {
             registry,
             specs,
             host: Arc::new(HostState::new(pending_child)),
+            logs: config.telemetry.logs,
         })))
     }
 
@@ -2528,6 +2533,7 @@ impl Client {
             registry,
             specs,
             host: Arc::new(HostState::new(None)),
+            logs: LogFormat::Text,
         }))
     }
 }

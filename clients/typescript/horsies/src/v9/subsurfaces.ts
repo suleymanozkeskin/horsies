@@ -1730,37 +1730,10 @@ function convertWorkerStateCode(
   }
 }
 
-/** The kind of client behind an app: only a standalone client has a web UI (the native web handler needs it). */
-export type WebUiHost = "STANDALONE" | "TEST_RUNTIME";
-
-/** The code of the answer that a web UI on a test runtime app gives to every request. */
-export const WEB_UI_NOT_ON_TEST_RUNTIME = "WEB_UI_NOT_ON_TEST_RUNTIME";
-
-/** The web UI of a test runtime app: it serves nothing and answers each request with status 501 and its code. Pure. */
-export function webUiRefusingTestRuntime(): WebUi {
-  const body = UTF8_ENCODER.encode(
-    JSON.stringify({
-      code: WEB_UI_NOT_ON_TEST_RUNTIME,
-      detail: "the web UI needs a standalone client; a test runtime app has none",
-    }),
-  );
-
-  return {
-    async handle() {
-      return {
-        status: 501,
-        headers: new Map<string, string>([["content-type", "application/json"]]),
-        body,
-      };
-    },
-  };
-}
-
 export function createOps(
   client: NativeCoreClient,
   _definitions: Definitions,
   options: {
-    readonly webUiHost?: WebUiHost | undefined;
     readonly valueCodec?: ValueCodec | undefined;
     readonly replayTestFn?:
       | ((maxRuns: number) => Promise<ReplayTestOutcome>)
@@ -1978,7 +1951,7 @@ export function createOps(
       const ans = decodeCheckLiveAnswer(reply.meta, reply.values);
 
       if (ans.kind === "passed") {
-        return makeOutcome("LIVE_CHECK_PASSED", {}, ledger, "ops.checkLive");
+        return makeOutcome("LIVE_CHECK_PASSED", { installation: ans.installation }, ledger, "ops.checkLive");
       }
 
       const problems: ConfigProblem[] = ans.problems.map((p) => ({
@@ -1996,7 +1969,7 @@ export function createOps(
 
       return makeOutcome(
         "LIVE_CHECK_FOUND_PROBLEMS",
-        { problems: [first, ...problems.slice(1)] as const },
+        { problems: [first, ...problems.slice(1)] as const, installation: ans.installation },
         ledger,
         "ops.checkLive",
       );
@@ -2106,10 +2079,6 @@ export function createOps(
     },
 
     webUi(webOptions) {
-      if (options.webUiHost === "TEST_RUNTIME") {
-        return webUiRefusingTestRuntime();
-      }
-
       return createWebUi(client, { allowCommands: webOptions.allowCommands });
     },
   };

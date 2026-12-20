@@ -14,8 +14,12 @@
 )]
 
 use std::path::Path;
+use std::sync::Arc;
+
+use tokio_util::sync::CancellationToken;
 
 use super::serve_tests::{assert_nothing_left, assert_stopped_clean, RunningWorker};
+use super::snapshots::SnapshotLoop;
 use super::supervision::{on_own_task, LoopFault};
 use super::tests::{
     definitions, ended_run, parsed, registered_class, send_when_open, worker_document_on,
@@ -196,4 +200,73 @@ async fn a_panic_of_a_unit_of_work_on_its_own_task_is_the_panic_of_its_loop() {
         panic!("the panic of the unit of work reached its loop: {ended:?}");
     };
     assert!(text.contains("the unit of work failed"), "{text}");
+}
+
+/// A service loop that `on_own_task` wraps owns its state: its future is
+/// `Send + 'static`. The bound fails to compile when a loop borrows its
+/// state again.
+fn assert_loop_owns_its_state<Output, Loop, Start>(_start: Start)
+where
+    Loop: std::future::Future<Output = Output> + Send + 'static,
+    Start: FnOnce(SnapshotLoop, CancellationToken) -> Loop,
+{
+}
+
+/// The worker state snapshot loop and the linger wake router own their
+/// state, so the serve runs each on its own task like the other service
+/// loops.
+#[test]
+fn the_snapshot_loop_owns_its_state() {
+    assert_loop_owns_its_state(SnapshotLoop::run);
+}
+
+/// The linger wake router, run on its own task under the stack of a loop,
+/// ends at the serve stop with its routes: a unit of work of the router does
+/// not run under the loop's stack.
+#[test]
+fn the_linger_wake_router_runs_on_its_own_task_under_the_stack_of_its_loop() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .thread_stack_size(RUNTIME_THREAD_STACK_BYTES)
+        .enable_all()
+        .build()
+        .expect("a runtime");
+    let stop = CancellationToken::new();
+    stop.cancel();
+    let end = runtime.block_on(async {
+        let router = on_own_task(crate::worker::linger_wakes::route_linger_wakes(
+            Arc::new(crate::worker::linger_wakes::LingerWakeNotices::of_no_route()),
+            crate::worker::cancel_router::LiveWakeUps::default(),
+            stop,
+        ));
+        let the_loop = UnderLoopStack(Box::pin(router));
+        tokio::spawn(the_loop).await.expect("the loop ends")
+    });
+    assert!(matches!(
+        end,
+        crate::worker::linger_wakes::LingerWakeEnd::RanUntilTheStop(_)
+    ));
+}
+
+/// The serve runs the snapshot loop and the linger wake router each through
+/// `on_own_task`, as it runs the other service loops.
+#[test]
+fn the_serve_runs_the_snapshot_loop_and_the_linger_wake_router_on_their_own_task() {
+    let serve = include_str!("serve.rs");
+    for (service, start) in [
+        ("ServiceLoop::WorkerStateSnapshots", "snapshots.run("),
+        ("ServiceLoop::LingerWakes", "route_linger_wakes("),
+    ] {
+        let at = serve
+            .find(&format!("{service},\n"))
+            .unwrap_or_else(|| panic!("the serve supervises {service}"));
+        let supervised = &serve[at..at + 220];
+        let wrapped = supervised
+            .find("on_own_task(")
+            .unwrap_or_else(|| panic!("{service} runs through on_own_task: {supervised}"));
+        assert!(
+            supervised[wrapped..].contains(start),
+            "{service} wraps {start} in on_own_task: {supervised}"
+        );
+    }
 }

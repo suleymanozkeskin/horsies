@@ -150,10 +150,13 @@ async function runLiveCheck(mod: Record<string, unknown>, modulePath: string): P
 
     switch (outcome.kind) {
       case "LIVE_CHECK_PASSED":
+        process.stdout.write(`installation id: ${outcome.installation}\n`);
         process.stdout.write("horsies live check passed\n");
 
         return CHECK_EXIT_STATUS.PASSED;
       case "LIVE_CHECK_FOUND_PROBLEMS":
+        process.stdout.write(`installation id: ${outcome.installation}\n`);
+
         for (const problem of outcome.problems) {
           process.stderr.write(problemLine(problem));
         }

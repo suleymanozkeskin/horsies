@@ -280,6 +280,48 @@ class RefusalCode(Enum):
 
     DATABASE_SERVER_INTERNAL_ERROR = 'DATABASE_SERVER_INTERNAL_ERROR'
 
+    DATABASE_CONNECTION_EXCEPTION = 'DATABASE_CONNECTION_EXCEPTION'
+    """The code of a `TransientError` refusal: the database could not serve the call."""
+
+    DATABASE_CONNECTION_REJECTED = 'DATABASE_CONNECTION_REJECTED'
+    """The code of a `TransientError` refusal: the database could not serve the call."""
+
+    DATABASE_CONNECTION_CLOSED = 'DATABASE_CONNECTION_CLOSED'
+    """The code of a `TransientError` refusal: the database could not serve the call."""
+
+    DATABASE_CONNECTION_DISCARDED = 'DATABASE_CONNECTION_DISCARDED'
+    """The code of a `TransientError` refusal: the database could not serve the call."""
+
+    DATABASE_PROTOCOL_VIOLATION = 'DATABASE_PROTOCOL_VIOLATION'
+    """The code of a `TransientError` refusal: the database could not serve the call."""
+
+    DATABASE_IDLE_IN_TRANSACTION_SESSION_TIMEOUT = 'DATABASE_IDLE_IN_TRANSACTION_SESSION_TIMEOUT'
+    """The code of a `TransientError` refusal: the database could not serve the call."""
+
+    DATABASE_TRANSACTION_RESOLUTION_UNKNOWN = 'DATABASE_TRANSACTION_RESOLUTION_UNKNOWN'
+    """The code of a `TransientError` refusal: the database could not serve the call."""
+
+    DATABASE_DEADLOCK_DETECTED = 'DATABASE_DEADLOCK_DETECTED'
+    """The code of a `TransientError` refusal: the database could not serve the call."""
+
+    DATABASE_TRANSACTION_INTEGRITY_VIOLATION = 'DATABASE_TRANSACTION_INTEGRITY_VIOLATION'
+    """The code of a `TransientError` refusal: the database could not serve the call."""
+
+    DATABASE_SERVER_ADMIN_SHUTDOWN = 'DATABASE_SERVER_ADMIN_SHUTDOWN'
+    """The code of a `TransientError` refusal: the database could not serve the call."""
+
+    DATABASE_SERVER_CRASH_SHUTDOWN = 'DATABASE_SERVER_CRASH_SHUTDOWN'
+    """The code of a `TransientError` refusal: the database could not serve the call."""
+
+    DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE = 'DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE'
+    """The code of a `TransientError` refusal: the database could not serve the call."""
+
+    DATABASE_OBJECT_IN_USE = 'DATABASE_OBJECT_IN_USE'
+    """The code of a `TransientError` refusal: the database could not serve the call."""
+
+    DATABASE_STORAGE_FAILED = 'DATABASE_STORAGE_FAILED'
+    """The code of a `TransientError` refusal: the database could not serve the call."""
+
     DATABASE_SERVER_DISK_FULL = 'DATABASE_SERVER_DISK_FULL'
     """The code of a `DeployError` refusal: the call is valid and the deployment is not ready."""
 
@@ -473,6 +515,30 @@ class RefusalCode(Enum):
 
     APP_DATABASE_OUTBOX_SCHEMA_OLD = 'APP_DATABASE_OUTBOX_SCHEMA_OLD'
     """The outbox table of the app database is not the table of this build (pre-1.0: no migration)."""
+
+    DATABASE_AUTHORIZATION_SPECIFICATION_INVALID = 'DATABASE_AUTHORIZATION_SPECIFICATION_INVALID'
+    """The code of a `DeployError` refusal: the call is valid and the deployment is not ready."""
+
+    DATABASE_TABLE_MISSING = 'DATABASE_TABLE_MISSING'
+    """The code of a `DeployError` refusal: the call is valid and the deployment is not ready."""
+
+    DATABASE_COLUMN_MISSING = 'DATABASE_COLUMN_MISSING'
+    """The code of a `DeployError` refusal: the call is valid and the deployment is not ready."""
+
+    DATABASE_FUNCTION_MISSING = 'DATABASE_FUNCTION_MISSING'
+    """The code of a `DeployError` refusal: the call is valid and the deployment is not ready."""
+
+    DATABASE_SCHEMA_MISSING = 'DATABASE_SCHEMA_MISSING'
+    """The code of a `DeployError` refusal: the call is valid and the deployment is not ready."""
+
+    DATABASE_INSTALLATION_NOT_RECORDED = 'DATABASE_INSTALLATION_NOT_RECORDED'
+    """The code of a `DeployError` refusal: the call is valid and the deployment is not ready."""
+
+    DATABASE_INSTALLATION_TABLE_MISSING = 'DATABASE_INSTALLATION_TABLE_MISSING'
+    """The code of a `DeployError` refusal: the call is valid and the deployment is not ready."""
+
+    WORKER_STOPPED_DURING_CHECK = 'WORKER_STOPPED_DURING_CHECK'
+    """The code of a `DeployError` refusal: the call is valid and the deployment is not ready."""
 
     INPUT_REFUSED = 'INPUT_REFUSED'
     """Two workflow declarations have the same name. A workflow is declared once.
@@ -1383,6 +1449,78 @@ class BuiltInCode(Enum):
     FAILED_OUTCOME_RETURNED = 'FAILED_OUTCOME_RETURNED'
 
     UNHANDLED_MAYBE_OUTCOME = 'UNHANDLED_MAYBE_OUTCOME'
+
+    TASK_EXCEPTION = 'TASK_EXCEPTION'
+
+    WORKER_CRASHED = 'WORKER_CRASHED'
+
+    DATABASE_ERROR = 'DATABASE_ERROR'
+
+    WORKER_RESOLUTION_ERROR = 'WORKER_RESOLUTION_ERROR'
+
+    WORKER_SERIALIZATION_ERROR = 'WORKER_SERIALIZATION_ERROR'
+
+    RESULT_DESERIALIZATION_ERROR = 'RESULT_DESERIALIZATION_ERROR'
+
+    RUN_ENQUEUE_FAILED = 'RUN_ENQUEUE_FAILED'
+
+    CHILD_GRAPH_LOAD_FAILED = 'CHILD_GRAPH_LOAD_FAILED'
+
+    RUN_RECOVERY_LIMIT_REACHED = 'RUN_RECOVERY_LIMIT_REACHED'
+
+    CHILD_GRAPH_DEPTH_LIMIT_REACHED = 'CHILD_GRAPH_DEPTH_LIMIT_REACHED'
+
+    TASK_BLOCKED_LOOP = 'TASK_BLOCKED_LOOP'
+
+    RUN_START_INCOMPLETE = 'RUN_START_INCOMPLETE'
+
+    START_REFUSED = 'START_REFUSED'
+
+    GRAPH_CONTEXT_MISSING_ID = 'GRAPH_CONTEXT_MISSING_ID'
+
+    NODE_NOT_IN_CONTEXT = 'NODE_NOT_IN_CONTEXT'
+
+    NO_TYPE_AVAILABLE = 'NO_TYPE_AVAILABLE'
+
+    WAIT_TIMEOUT = 'WAIT_TIMEOUT'
+
+    TASK_NOT_FOUND = 'TASK_NOT_FOUND'
+
+    RUN_NOT_FOUND = 'RUN_NOT_FOUND'
+
+    NODE_NOT_FOUND = 'NODE_NOT_FOUND'
+
+    RESULT_NOT_AVAILABLE = 'RESULT_NOT_AVAILABLE'
+
+    RESULT_NOT_READY = 'RESULT_NOT_READY'
+
+    ASYNC_CONTEXT = 'ASYNC_CONTEXT'
+
+    INVALID_INPUT = 'INVALID_INPUT'
+
+    WAIT_INSIDE_TASK = 'WAIT_INSIDE_TASK'
+
+    UNKNOWN_CUSTOM_CODE = 'UNKNOWN_CUSTOM_CODE'
+
+    TASK_CANCELLED = 'TASK_CANCELLED'
+
+    TASK_EXPIRED = 'TASK_EXPIRED'
+
+    RUN_EXPIRED = 'RUN_EXPIRED'
+
+    RUN_FAILED = 'RUN_FAILED'
+
+    RUN_CANCELLED = 'RUN_CANCELLED'
+
+    CHILD_RUN_FAILED = 'CHILD_RUN_FAILED'
+
+    RUN_SUCCESS_CASE_NOT_MET = 'RUN_SUCCESS_CASE_NOT_MET'
+
+    RUN_OUTPUT_SKIPPED = 'RUN_OUTPUT_SKIPPED'
+
+    VALUE_TOO_LARGE_TO_RECORD = 'VALUE_TOO_LARGE_TO_RECORD'
+
+    VALUE_TOO_LARGE_TO_PUBLISH = 'VALUE_TOO_LARGE_TO_PUBLISH'
 
 
 class WorkflowFailureCause(Enum):

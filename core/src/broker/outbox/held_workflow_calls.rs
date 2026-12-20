@@ -1193,6 +1193,20 @@ pub(crate) async fn write_outbox_row_in_caller<T: CallerTransaction>(
 }
 
 #[cfg(test)]
+/// The caller statements of the held workflow start, for the
+/// declared-column check of the test adapter.
+pub(super) fn caller_statements_for_column_check() -> Vec<CallerStatement> {
+    let build = |statement: &TypedStatement, columns: &'static [CallerColumn], shape: RowShape| {
+        crate::core::history::rerun::caller::with_ignored_parameters(statement, columns, shape)
+            .unwrap_or_else(|refused| panic!("statement `{}` builds: {refused}", statement.name()))
+    };
+    vec![
+        build(&READ_CLOCK_AND_LIMIT, CLOCK_COLUMNS, RowShape::One),
+        build(&RESOLVE_WORKFLOW_RANGES, RANGE_COLUMNS, RowShape::One),
+    ]
+}
+
+#[cfg(test)]
 mod pure_tests {
     use super::*;
 

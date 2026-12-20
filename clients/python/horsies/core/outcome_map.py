@@ -52,6 +52,7 @@ from horsies._reasons import (
 from horsies._runs import AnyRunRef, AnyTaskRunRef, AnyWorkflowRunRef, SignalSent, TaskRunId, WorkflowRunId
 from horsies.core.codec_failures import DecodeFailure
 from horsies.core.refusals import (
+    CallAgainWire,
     KeyConflictWire,
     LostDecoder,
     LostWriteWire,
@@ -156,7 +157,7 @@ def maybe_written[R: Reason](
     *,
     decoder: ReasonDecoder[R],
     runs: tuple[AnyRunRef, ...],
-    text: str,
+    text: str | None,
     lost_decoder: LostDecoder | None,
 ) -> MaybeWrittenOutcome:
     """The `Maybe...` outcome of `verb`. `runs` are the typed refs of the runs that the write would have made."""
@@ -219,6 +220,15 @@ def failed_write[R: Reason](
             runs = refs_of(lost.new_runs) if refs_of is not None else ()
             return maybe_written(
                 verb, lost_reply_of(lost), decoder=decoder, runs=runs, text=lost.text, lost_decoder=lost.decoder
+            )
+        case CallAgainWire() as again:
+            return maybe_written(
+                verb,
+                LostReply(retry=RetryCondition.SAME_CALL_AGAIN, subject=again.subject, detail=again.detail),
+                decoder=decoder,
+                runs=(),
+                text=None,
+                lost_decoder=None,
             )
         case KeyConflictWire() as conflict:
             if conflict_ref_of is None:

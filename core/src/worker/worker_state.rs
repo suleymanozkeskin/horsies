@@ -46,14 +46,16 @@ pub(crate) fn stored_child_mode(code: i16) -> Result<ExecutionMode, WorkerStateE
 
 /// Child process lifecycle state (`horsies_worker_states.child_states`).
 ///
-/// Solo-at-once probation model: a child process is serving, draining with
-/// stuck seat occupants, or killed with its exit not yet seen.
+/// A child process is serving, closing with healthy occupants, draining
+/// with stuck seat occupants (its drain clock runs), or killed with its exit
+/// not yet seen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(i16)]
 pub enum ChildState {
     Serving = 1,
     Draining = 2,
     Killed = 3,
+    Closing = 4,
 }
 
 impl ChildState {
@@ -66,6 +68,7 @@ impl ChildState {
             1 => Ok(Self::Serving),
             2 => Ok(Self::Draining),
             3 => Ok(Self::Killed),
+            4 => Ok(Self::Closing),
             other => Err(WorkerStateError::InvalidCode {
                 field: "child_states",
                 code: other,

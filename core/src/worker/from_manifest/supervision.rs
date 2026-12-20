@@ -237,7 +237,7 @@ impl ServiceDeaths {
 /// A panic of `work` is resumed here, so the supervision of the loop sees
 /// it as the panic of its loop. Never cancelled: the loop waits for the end
 /// of its unit before it returns.
-pub(super) async fn on_own_task<F>(work: F) -> F::Output
+pub(crate) async fn on_own_task<F>(work: F) -> F::Output
 where
     F: Future + Send + 'static,
     F::Output: Send + 'static,

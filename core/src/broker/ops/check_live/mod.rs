@@ -68,6 +68,9 @@ pub use registry_conflicts::RegistryConflict;
 
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
+use crate::broker::installation::{
+    read_installation_on, InstallationQueryFailure, RecordedInstallation,
+};
 use crate::broker::outbox::AppOutbox;
 use crate::broker::registries::{RegistrationRequest, RunLimitScope};
 use crate::check::CheckText;
@@ -338,9 +341,17 @@ pub enum TaskReference {
 #[derive(Debug)]
 pub enum LiveCheckAnswer {
     /// No finding.
-    Passed,
+    Passed {
+        /// The installation the check read.
+        installation: RecordedInstallation,
+    },
     /// One or more findings, by check.
-    Problems(Vec<LiveFinding>),
+    Problems {
+        /// The findings of the checks.
+        findings: Vec<LiveFinding>,
+        /// The installation the check read.
+        installation: RecordedInstallation,
+    },
 }
 
 /// Why the check could not run to its end. Findings found before the
@@ -351,6 +362,8 @@ pub enum CheckLiveError {
     Broker(#[from] BrokerError),
     #[error(transparent)]
     Workers(#[from] crate::broker::ops::worker_facts::WorkerFactsError),
+    #[error("the installation id read failed: {0}")]
+    Installation(#[from] InstallationQueryFailure),
 }
 
 /// An in-memory count as the bound of a statement.
@@ -389,9 +402,13 @@ pub async fn check_live(
     findings.extend(workers::child_exit_findings(pool, log).await?);
     findings.extend(workers::orphaned_task_run_findings(pool, log).await?);
     findings.extend(routes::unserved_route_findings(pool, log).await?);
+    let installation = read_installation_on(pool).await?;
     Ok(match findings.is_empty() {
-        true => LiveCheckAnswer::Passed,
-        false => LiveCheckAnswer::Problems(findings),
+        true => LiveCheckAnswer::Passed { installation },
+        false => LiveCheckAnswer::Problems {
+            findings,
+            installation,
+        },
     })
 }
 

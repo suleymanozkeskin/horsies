@@ -856,6 +856,8 @@ pub(crate) mod inline;
 mod insert;
 mod resolve;
 
+#[cfg(test)]
+pub(crate) use insert::caller_statements_for_column_check as insert_statements_for_column_check;
 pub(crate) use resolve::check_start_items;
 
 #[cfg(test)]

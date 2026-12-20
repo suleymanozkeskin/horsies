@@ -46,7 +46,7 @@ macro_rules! impl_str_code_boilerplate {
 }
 
 // ---------------------------------------------------------------------------
-// 1. BuiltInCode (28 variants) + PROCESS_LOSS_CODES (8 variants)
+// 1. BuiltInCode (64 variants) + PROCESS_LOSS_CODES (8 variants)
 // ---------------------------------------------------------------------------
 
 /// Built-in failure codes written by horsies for task runs, attempts, and steps.
@@ -86,6 +86,42 @@ pub enum BuiltInCode {
     /// never names it: the forgotten call may be unkeyed, and a repeat could
     /// write twice.
     UnhandledMaybeOutcome,
+    TaskException,
+    WorkerCrashed,
+    DatabaseError,
+    WorkerResolutionError,
+    WorkerSerializationError,
+    ResultDeserializationError,
+    RunEnqueueFailed,
+    ChildGraphLoadFailed,
+    RunRecoveryLimitReached,
+    ChildGraphDepthLimitReached,
+    TaskBlockedLoop,
+    RunStartIncomplete,
+    StartRefused,
+    GraphContextMissingId,
+    NodeNotInContext,
+    NoTypeAvailable,
+    WaitTimeout,
+    TaskNotFound,
+    RunNotFound,
+    NodeNotFound,
+    ResultNotAvailable,
+    ResultNotReady,
+    AsyncContext,
+    InvalidInput,
+    WaitInsideTask,
+    UnknownCustomCode,
+    TaskCancelled,
+    TaskExpired,
+    RunExpired,
+    RunFailed,
+    RunCancelled,
+    ChildRunFailed,
+    RunSuccessCaseNotMet,
+    RunOutputSkipped,
+    ValueTooLargeToRecord,
+    ValueTooLargeToPublish,
 }
 
 /// The 8 codes of an attempt that a process loss ended and that the attempt did
@@ -102,7 +138,7 @@ pub const PROCESS_LOSS_CODES: [BuiltInCode; 8] = [
 ];
 
 impl BuiltInCode {
-    pub const ALL: [Self; 25] = [
+    pub const ALL: [Self; 61] = [
         Self::UnhandledException,
         Self::ReturnTypeMismatch,
         Self::ReturnNotATaskResult,
@@ -128,6 +164,42 @@ impl BuiltInCode {
         Self::UnhandledFailedOutcome,
         Self::FailedOutcomeReturned,
         Self::UnhandledMaybeOutcome,
+        Self::TaskException,
+        Self::WorkerCrashed,
+        Self::DatabaseError,
+        Self::WorkerResolutionError,
+        Self::WorkerSerializationError,
+        Self::ResultDeserializationError,
+        Self::RunEnqueueFailed,
+        Self::ChildGraphLoadFailed,
+        Self::RunRecoveryLimitReached,
+        Self::ChildGraphDepthLimitReached,
+        Self::TaskBlockedLoop,
+        Self::RunStartIncomplete,
+        Self::StartRefused,
+        Self::GraphContextMissingId,
+        Self::NodeNotInContext,
+        Self::NoTypeAvailable,
+        Self::WaitTimeout,
+        Self::TaskNotFound,
+        Self::RunNotFound,
+        Self::NodeNotFound,
+        Self::ResultNotAvailable,
+        Self::ResultNotReady,
+        Self::AsyncContext,
+        Self::InvalidInput,
+        Self::WaitInsideTask,
+        Self::UnknownCustomCode,
+        Self::TaskCancelled,
+        Self::TaskExpired,
+        Self::RunExpired,
+        Self::RunFailed,
+        Self::RunCancelled,
+        Self::ChildRunFailed,
+        Self::RunSuccessCaseNotMet,
+        Self::RunOutputSkipped,
+        Self::ValueTooLargeToRecord,
+        Self::ValueTooLargeToPublish,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -159,6 +231,42 @@ impl BuiltInCode {
             Self::UnhandledFailedOutcome => "UNHANDLED_FAILED_OUTCOME",
             Self::FailedOutcomeReturned => "FAILED_OUTCOME_RETURNED",
             Self::UnhandledMaybeOutcome => "UNHANDLED_MAYBE_OUTCOME",
+            Self::TaskException => "TASK_EXCEPTION",
+            Self::WorkerCrashed => "WORKER_CRASHED",
+            Self::DatabaseError => "DATABASE_ERROR",
+            Self::WorkerResolutionError => "WORKER_RESOLUTION_ERROR",
+            Self::WorkerSerializationError => "WORKER_SERIALIZATION_ERROR",
+            Self::ResultDeserializationError => "RESULT_DESERIALIZATION_ERROR",
+            Self::RunEnqueueFailed => "RUN_ENQUEUE_FAILED",
+            Self::ChildGraphLoadFailed => "CHILD_GRAPH_LOAD_FAILED",
+            Self::RunRecoveryLimitReached => "RUN_RECOVERY_LIMIT_REACHED",
+            Self::ChildGraphDepthLimitReached => "CHILD_GRAPH_DEPTH_LIMIT_REACHED",
+            Self::TaskBlockedLoop => "TASK_BLOCKED_LOOP",
+            Self::RunStartIncomplete => "RUN_START_INCOMPLETE",
+            Self::StartRefused => "START_REFUSED",
+            Self::GraphContextMissingId => "GRAPH_CONTEXT_MISSING_ID",
+            Self::NodeNotInContext => "NODE_NOT_IN_CONTEXT",
+            Self::NoTypeAvailable => "NO_TYPE_AVAILABLE",
+            Self::WaitTimeout => "WAIT_TIMEOUT",
+            Self::TaskNotFound => "TASK_NOT_FOUND",
+            Self::RunNotFound => "RUN_NOT_FOUND",
+            Self::NodeNotFound => "NODE_NOT_FOUND",
+            Self::ResultNotAvailable => "RESULT_NOT_AVAILABLE",
+            Self::ResultNotReady => "RESULT_NOT_READY",
+            Self::AsyncContext => "ASYNC_CONTEXT",
+            Self::InvalidInput => "INVALID_INPUT",
+            Self::WaitInsideTask => "WAIT_INSIDE_TASK",
+            Self::UnknownCustomCode => "UNKNOWN_CUSTOM_CODE",
+            Self::TaskCancelled => "TASK_CANCELLED",
+            Self::TaskExpired => "TASK_EXPIRED",
+            Self::RunExpired => "RUN_EXPIRED",
+            Self::RunFailed => "RUN_FAILED",
+            Self::RunCancelled => "RUN_CANCELLED",
+            Self::ChildRunFailed => "CHILD_RUN_FAILED",
+            Self::RunSuccessCaseNotMet => "RUN_SUCCESS_CASE_NOT_MET",
+            Self::RunOutputSkipped => "RUN_OUTPUT_SKIPPED",
+            Self::ValueTooLargeToRecord => "VALUE_TOO_LARGE_TO_RECORD",
+            Self::ValueTooLargeToPublish => "VALUE_TOO_LARGE_TO_PUBLISH",
         }
     }
 
@@ -195,6 +303,42 @@ impl BuiltInCode {
             "UNHANDLED_FAILED_OUTCOME" => Some(Self::UnhandledFailedOutcome),
             "FAILED_OUTCOME_RETURNED" => Some(Self::FailedOutcomeReturned),
             "UNHANDLED_MAYBE_OUTCOME" => Some(Self::UnhandledMaybeOutcome),
+            "TASK_EXCEPTION" => Some(Self::TaskException),
+            "WORKER_CRASHED" => Some(Self::WorkerCrashed),
+            "DATABASE_ERROR" => Some(Self::DatabaseError),
+            "WORKER_RESOLUTION_ERROR" => Some(Self::WorkerResolutionError),
+            "WORKER_SERIALIZATION_ERROR" => Some(Self::WorkerSerializationError),
+            "RESULT_DESERIALIZATION_ERROR" => Some(Self::ResultDeserializationError),
+            "RUN_ENQUEUE_FAILED" => Some(Self::RunEnqueueFailed),
+            "CHILD_GRAPH_LOAD_FAILED" => Some(Self::ChildGraphLoadFailed),
+            "RUN_RECOVERY_LIMIT_REACHED" => Some(Self::RunRecoveryLimitReached),
+            "CHILD_GRAPH_DEPTH_LIMIT_REACHED" => Some(Self::ChildGraphDepthLimitReached),
+            "TASK_BLOCKED_LOOP" => Some(Self::TaskBlockedLoop),
+            "RUN_START_INCOMPLETE" => Some(Self::RunStartIncomplete),
+            "START_REFUSED" => Some(Self::StartRefused),
+            "GRAPH_CONTEXT_MISSING_ID" => Some(Self::GraphContextMissingId),
+            "NODE_NOT_IN_CONTEXT" => Some(Self::NodeNotInContext),
+            "NO_TYPE_AVAILABLE" => Some(Self::NoTypeAvailable),
+            "WAIT_TIMEOUT" => Some(Self::WaitTimeout),
+            "TASK_NOT_FOUND" => Some(Self::TaskNotFound),
+            "RUN_NOT_FOUND" => Some(Self::RunNotFound),
+            "NODE_NOT_FOUND" => Some(Self::NodeNotFound),
+            "RESULT_NOT_AVAILABLE" => Some(Self::ResultNotAvailable),
+            "RESULT_NOT_READY" => Some(Self::ResultNotReady),
+            "ASYNC_CONTEXT" => Some(Self::AsyncContext),
+            "INVALID_INPUT" => Some(Self::InvalidInput),
+            "WAIT_INSIDE_TASK" => Some(Self::WaitInsideTask),
+            "UNKNOWN_CUSTOM_CODE" => Some(Self::UnknownCustomCode),
+            "TASK_CANCELLED" => Some(Self::TaskCancelled),
+            "TASK_EXPIRED" => Some(Self::TaskExpired),
+            "RUN_EXPIRED" => Some(Self::RunExpired),
+            "RUN_FAILED" => Some(Self::RunFailed),
+            "RUN_CANCELLED" => Some(Self::RunCancelled),
+            "CHILD_RUN_FAILED" => Some(Self::ChildRunFailed),
+            "RUN_SUCCESS_CASE_NOT_MET" => Some(Self::RunSuccessCaseNotMet),
+            "RUN_OUTPUT_SKIPPED" => Some(Self::RunOutputSkipped),
+            "VALUE_TOO_LARGE_TO_RECORD" => Some(Self::ValueTooLargeToRecord),
+            "VALUE_TOO_LARGE_TO_PUBLISH" => Some(Self::ValueTooLargeToPublish),
             _ => None,
         }
     }
@@ -635,10 +779,24 @@ pub enum TransientCode {
     KeyMovedDuringCall,
     AppDatabaseUnreachable,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
 }
 
 impl TransientCode {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 30] = [
         Self::DatabaseUnreachable,
         Self::DatabaseConnectionLost,
         Self::DatabasePoolWaitTimedOut,
@@ -655,6 +813,20 @@ impl TransientCode {
         Self::KeyMovedDuringCall,
         Self::AppDatabaseUnreachable,
         Self::DatabaseServerInternalError,
+        Self::DatabaseConnectionException,
+        Self::DatabaseConnectionRejected,
+        Self::DatabaseConnectionClosed,
+        Self::DatabaseConnectionDiscarded,
+        Self::DatabaseProtocolViolation,
+        Self::DatabaseIdleInTransactionSessionTimeout,
+        Self::DatabaseTransactionResolutionUnknown,
+        Self::DatabaseDeadlockDetected,
+        Self::DatabaseTransactionIntegrityViolation,
+        Self::DatabaseServerAdminShutdown,
+        Self::DatabaseServerCrashShutdown,
+        Self::DatabaseObjectNotInPrerequisiteState,
+        Self::DatabaseObjectInUse,
+        Self::DatabaseStorageFailed,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -675,6 +847,26 @@ impl TransientCode {
             Self::KeyMovedDuringCall => "KEY_MOVED_DURING_CALL",
             Self::AppDatabaseUnreachable => "APP_DATABASE_UNREACHABLE",
             Self::DatabaseServerInternalError => "DATABASE_SERVER_INTERNAL_ERROR",
+            Self::DatabaseConnectionException => "DATABASE_CONNECTION_EXCEPTION",
+            Self::DatabaseConnectionRejected => "DATABASE_CONNECTION_REJECTED",
+            Self::DatabaseConnectionClosed => "DATABASE_CONNECTION_CLOSED",
+            Self::DatabaseConnectionDiscarded => "DATABASE_CONNECTION_DISCARDED",
+            Self::DatabaseProtocolViolation => "DATABASE_PROTOCOL_VIOLATION",
+            Self::DatabaseIdleInTransactionSessionTimeout => {
+                "DATABASE_IDLE_IN_TRANSACTION_SESSION_TIMEOUT"
+            }
+            Self::DatabaseTransactionResolutionUnknown => "DATABASE_TRANSACTION_RESOLUTION_UNKNOWN",
+            Self::DatabaseDeadlockDetected => "DATABASE_DEADLOCK_DETECTED",
+            Self::DatabaseTransactionIntegrityViolation => {
+                "DATABASE_TRANSACTION_INTEGRITY_VIOLATION"
+            }
+            Self::DatabaseServerAdminShutdown => "DATABASE_SERVER_ADMIN_SHUTDOWN",
+            Self::DatabaseServerCrashShutdown => "DATABASE_SERVER_CRASH_SHUTDOWN",
+            Self::DatabaseObjectNotInPrerequisiteState => {
+                "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE"
+            }
+            Self::DatabaseObjectInUse => "DATABASE_OBJECT_IN_USE",
+            Self::DatabaseStorageFailed => "DATABASE_STORAGE_FAILED",
         }
     }
 
@@ -698,6 +890,28 @@ impl TransientCode {
             "KEY_MOVED_DURING_CALL" => Some(Self::KeyMovedDuringCall),
             "APP_DATABASE_UNREACHABLE" => Some(Self::AppDatabaseUnreachable),
             "DATABASE_SERVER_INTERNAL_ERROR" => Some(Self::DatabaseServerInternalError),
+            "DATABASE_CONNECTION_EXCEPTION" => Some(Self::DatabaseConnectionException),
+            "DATABASE_CONNECTION_REJECTED" => Some(Self::DatabaseConnectionRejected),
+            "DATABASE_CONNECTION_CLOSED" => Some(Self::DatabaseConnectionClosed),
+            "DATABASE_CONNECTION_DISCARDED" => Some(Self::DatabaseConnectionDiscarded),
+            "DATABASE_PROTOCOL_VIOLATION" => Some(Self::DatabaseProtocolViolation),
+            "DATABASE_IDLE_IN_TRANSACTION_SESSION_TIMEOUT" => {
+                Some(Self::DatabaseIdleInTransactionSessionTimeout)
+            }
+            "DATABASE_TRANSACTION_RESOLUTION_UNKNOWN" => {
+                Some(Self::DatabaseTransactionResolutionUnknown)
+            }
+            "DATABASE_DEADLOCK_DETECTED" => Some(Self::DatabaseDeadlockDetected),
+            "DATABASE_TRANSACTION_INTEGRITY_VIOLATION" => {
+                Some(Self::DatabaseTransactionIntegrityViolation)
+            }
+            "DATABASE_SERVER_ADMIN_SHUTDOWN" => Some(Self::DatabaseServerAdminShutdown),
+            "DATABASE_SERVER_CRASH_SHUTDOWN" => Some(Self::DatabaseServerCrashShutdown),
+            "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" => {
+                Some(Self::DatabaseObjectNotInPrerequisiteState)
+            }
+            "DATABASE_OBJECT_IN_USE" => Some(Self::DatabaseObjectInUse),
+            "DATABASE_STORAGE_FAILED" => Some(Self::DatabaseStorageFailed),
             _ => None,
         }
     }
@@ -772,10 +986,18 @@ pub enum DeployCode {
     DatabaseDataCorrupted,
     AppDatabaseIsHorsiesDatabase,
     AppDatabaseOutboxSchemaOld,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
+    WorkerStoppedDuringCheck,
 }
 
 impl DeployCode {
-    pub const ALL: [Self; 59] = [
+    pub const ALL: [Self; 67] = [
         Self::DatabaseServerDiskFull,
         Self::DatabaseAuthenticationRefused,
         Self::DatabasePermissionDenied,
@@ -835,6 +1057,14 @@ impl DeployCode {
         Self::DatabaseDataCorrupted,
         Self::AppDatabaseIsHorsiesDatabase,
         Self::AppDatabaseOutboxSchemaOld,
+        Self::DatabaseAuthorizationSpecificationInvalid,
+        Self::DatabaseTableMissing,
+        Self::DatabaseColumnMissing,
+        Self::DatabaseFunctionMissing,
+        Self::DatabaseSchemaMissing,
+        Self::DatabaseInstallationNotRecorded,
+        Self::DatabaseInstallationTableMissing,
+        Self::WorkerStoppedDuringCheck,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -902,6 +1132,16 @@ impl DeployCode {
             Self::DatabaseDataCorrupted => "DATABASE_DATA_CORRUPTED",
             Self::AppDatabaseIsHorsiesDatabase => "APP_DATABASE_IS_HORSIES_DATABASE",
             Self::AppDatabaseOutboxSchemaOld => "APP_DATABASE_OUTBOX_SCHEMA_OLD",
+            Self::DatabaseAuthorizationSpecificationInvalid => {
+                "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID"
+            }
+            Self::DatabaseTableMissing => "DATABASE_TABLE_MISSING",
+            Self::DatabaseColumnMissing => "DATABASE_COLUMN_MISSING",
+            Self::DatabaseFunctionMissing => "DATABASE_FUNCTION_MISSING",
+            Self::DatabaseSchemaMissing => "DATABASE_SCHEMA_MISSING",
+            Self::DatabaseInstallationNotRecorded => "DATABASE_INSTALLATION_NOT_RECORDED",
+            Self::DatabaseInstallationTableMissing => "DATABASE_INSTALLATION_TABLE_MISSING",
+            Self::WorkerStoppedDuringCheck => "WORKER_STOPPED_DURING_CHECK",
         }
     }
 
@@ -974,6 +1214,16 @@ impl DeployCode {
             "DATABASE_DATA_CORRUPTED" => Some(Self::DatabaseDataCorrupted),
             "APP_DATABASE_IS_HORSIES_DATABASE" => Some(Self::AppDatabaseIsHorsiesDatabase),
             "APP_DATABASE_OUTBOX_SCHEMA_OLD" => Some(Self::AppDatabaseOutboxSchemaOld),
+            "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" => {
+                Some(Self::DatabaseAuthorizationSpecificationInvalid)
+            }
+            "DATABASE_TABLE_MISSING" => Some(Self::DatabaseTableMissing),
+            "DATABASE_COLUMN_MISSING" => Some(Self::DatabaseColumnMissing),
+            "DATABASE_FUNCTION_MISSING" => Some(Self::DatabaseFunctionMissing),
+            "DATABASE_SCHEMA_MISSING" => Some(Self::DatabaseSchemaMissing),
+            "DATABASE_INSTALLATION_NOT_RECORDED" => Some(Self::DatabaseInstallationNotRecorded),
+            "DATABASE_INSTALLATION_TABLE_MISSING" => Some(Self::DatabaseInstallationTableMissing),
+            "WORKER_STOPPED_DURING_CHECK" => Some(Self::WorkerStoppedDuringCheck),
             _ => None,
         }
     }
@@ -3153,14 +3403,14 @@ mod tests {
 
     #[test]
     fn exact_variant_counts_and_string_round_trips() {
-        assert_eq!(BuiltInCode::ALL.len(), 25);
+        assert_eq!(BuiltInCode::ALL.len(), 61);
         assert_eq!(PROCESS_LOSS_CODES.len(), 8);
         assert_eq!(WorkflowFailureCause::ALL.len(), 3);
         assert_eq!(CancelCause::ALL.len(), 11);
         assert_eq!(DeadlineCause::ALL.len(), 6);
         assert_eq!(QuarantineReason::ALL.len(), 16);
-        assert_eq!(TransientCode::ALL.len(), 16);
-        assert_eq!(DeployCode::ALL.len(), 59);
+        assert_eq!(TransientCode::ALL.len(), 30);
+        assert_eq!(DeployCode::ALL.len(), 67);
         assert_eq!(InvalidCallCode::ALL.len(), 42);
         assert_eq!(RetryCondition::ALL.len(), 9);
         assert_eq!(RunEndKind::ALL.len(), 4);

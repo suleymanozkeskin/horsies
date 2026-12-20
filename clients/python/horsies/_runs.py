@@ -1130,14 +1130,16 @@ type OpenStepRun = StepHasRun | StepHasNoRun | StepRunNotMadeYet
 @final
 @dataclass(frozen=True)
 class StepEnded:
-    """A step whose run ended. `end` is the only statement of how it ended: the state word of the step is derived from
-    it (`COMPLETED` is `SUCCEEDED`, `CANCELLED` is `CANCELLED`, every other end is `FAILED`)."""
+    """A step whose run ended. `ended_at` is when the step ended; `recorded_at` is when its row was first written.
+    `end` is the only statement of how it ended: the state word of the step is derived from it (`COMPLETED` is
+    `SUCCEEDED`, `CANCELLED` is `CANCELLED`, every other end is `FAILED`)."""
 
     number: int
     node: str | None
     kind: StepKind
     run: StepRun
     recorded_at: datetime
+    ended_at: datetime
     end: RunEndKind
 
     def __str__(self) -> str:
@@ -1476,7 +1478,7 @@ class ChildProcessFacts:
 
     pid: int
     mode: ExecutionKind
-    state: Literal['SERVING', 'DRAINING', 'KILLED_EXIT_NOT_SEEN']
+    state: Literal['SERVING', 'CLOSING', 'DRAINING', 'KILLED_EXIT_NOT_SEEN']
     occupants: int
     stuck: int
 
