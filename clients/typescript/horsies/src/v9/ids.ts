@@ -866,7 +866,11 @@ function lostRunsOf(text: string): Ok<LostRunsFacts> | Err<InvalidCall<ParseLost
     }
 
     case "WORKFLOW": {
-      if (typeof found.workflowName !== "string" || typeof found.workflowVersion !== "number" || found.workflowForm == null) {
+      if (
+        typeof found.workflowName !== "string" ||
+        typeof found.workflowVersion !== "number" ||
+        (found.workflowForm !== "GRAPH" && found.workflowForm !== "DURABLE_FUNCTION")
+      ) {
         throw new HorsiesDefect("lostCallRuns", "the core named workflow runs and no workflow name, version and form");
       }
 
