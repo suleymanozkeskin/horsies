@@ -84,7 +84,7 @@ async def step_numbers_of_kind(app: horsies.AsyncHorsies, run: Any, kind: horsie
 
 
 async def check_attempts_match_ledger(
-    app: horsies.AsyncHorsies, url: str, runs: dict[tuple[str, str], Any], effect_of_body: dict[str, str] | None = None
+    app: horsies.AsyncHorsies, url: str, runs: dict[tuple[str, str], Any], effect_of_body: dict[str, str] | None = None  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
 ) -> None:
     """history_matches_effects, for task steps: for each `(body, key)` the attempts that `app.attempts` reads are as
     many as the body starts of the ledger, and the completed attempts are as many as the effects of the body (the effect

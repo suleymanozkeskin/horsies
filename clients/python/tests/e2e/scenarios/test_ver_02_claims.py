@@ -69,7 +69,7 @@ async def test_ver_02_a_reorder_quarantines_the_runs_past_it_and_a_fixed_build_a
     ):
         w1 = worker('build1', FIRST_BUILD)
         build1_id = await live_worker_id(app, w1.pid)
-        runs: dict[str, Any] = {}
+        runs: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         for claim in (R1, R2):
             started = await when_range_open(lambda claim=claim: app.start(first.claim_flow, Claim(claim_id=claim)))
             assert isinstance(started, horsies.Started), started
@@ -231,10 +231,10 @@ async def check_deadline_end(app: horsies.AsyncHorsies, run: Any) -> None:
 
 
 async def check_attempts_of_every_step(
-    app: horsies.AsyncHorsies, url: str, first: Any, runs: dict[str, Any]
+    app: horsies.AsyncHorsies, url: str, first: Any, runs: dict[str, Any]  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
 ) -> None:
     """history_matches_effects: each task step of each run has as many attempts as body starts, completed once."""
-    attempts: dict[tuple[str, str], Any] = {}
+    attempts: dict[tuple[str, str], Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     for claim, run in runs.items():
         numbers = {'intake': 1, 'assess': 2, 'review': 3}
         definitions = {'intake': first.intake, 'assess': first.assess, 'review': first.review}

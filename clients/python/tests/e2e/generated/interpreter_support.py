@@ -141,7 +141,7 @@ class HookLog:
 class RunState:
     """What one execution of a durable body has made so far: the handles by label and the summary entries."""
 
-    handles: dict[str, Any]
+    handles: dict[str, Any]  # SAFETY: the handles of the interpreters hold values of different kinds (tasks, workflows, signals) by name
     entries: list[JsonEntry]
 
 
@@ -154,7 +154,7 @@ class WorkflowSet:
     graph: horsies.Graph[RunIn, NodeValue]
 
 
-def payload_text(payload: object) -> str:
+def payload_text(payload: object) -> str:  # SAFETY: the value is the payload or the answer of an app call, of any type; the function checks its type before it reads it
     """The text that a received signal carries."""
     match payload:
         case GenNote(text=text):
@@ -167,7 +167,7 @@ def payload_text(payload: object) -> str:
             raise AssertionError(f'unknown signal payload {payload!r}')
 
 
-def wait_answer(answer: object) -> tuple[int, object] | None:
+def wait_answer(answer: object) -> tuple[int, object] | None:  # SAFETY: the value is the payload or the answer of an app call, of any type; the function checks its type before it reads it
     """The member index and the value of a `wait_first` answer, or `None` for `TimeReached`."""
     if isinstance(answer, horsies.TimeReached):
         return None

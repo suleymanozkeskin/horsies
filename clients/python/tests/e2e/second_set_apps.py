@@ -7,7 +7,6 @@ pooler: it is the direct session url of the same database.
 
 from __future__ import annotations
 
-import os
 import pathlib
 import threading
 from datetime import timedelta
@@ -15,6 +14,7 @@ from typing import Any
 
 import horsies
 from tests.flow_support import FlowError, Num
+from tests import environment
 
 
 @horsies.task(
@@ -46,8 +46,8 @@ DEFINITIONS = horsies.Definitions(tasks=(double_task,), workflows=(double_graph,
 
 
 def database_of_the_worker() -> horsies.Database:
-    session_url = os.environ.get('DATABASE_URL_SESSION')
-    return horsies.Database(url=os.environ['DATABASE_URL'], pooler_session_url=session_url)
+    session_url = environment.optional_variable('DATABASE_URL_SESSION')
+    return horsies.Database(url=environment.required_variable('DATABASE_URL'), pooler_session_url=session_url)
 
 
 def _build() -> horsies.AsyncHorsies:
@@ -71,8 +71,8 @@ def _build_with_notice_handlers() -> horsies.AsyncHorsies:
     """A worker with three `on_notice` handlers: one records the thread and the event, one raises on every event, and
     one records the events too. The files are named by `HORSIES_NOTICE_FIRST_FILE` and `HORSIES_NOTICE_LAST_FILE`."""
     app = _build()
-    first_file = os.environ['HORSIES_NOTICE_FIRST_FILE']
-    last_file = os.environ['HORSIES_NOTICE_LAST_FILE']
+    first_file = environment.required_variable('HORSIES_NOTICE_FIRST_FILE')
+    last_file = environment.required_variable('HORSIES_NOTICE_LAST_FILE')
 
     def first(event: horsies.FeedEvent) -> None:
         thread = threading.current_thread()

@@ -147,7 +147,7 @@ async def test_ctl_04_task_cancel_scopes_on_runs_that_a_durable_function_made(sc
             waited = await app.wait(ref, max_wait=timedelta(0))
             assert isinstance(waited, horsies.NotCompleted) and isinstance(waited.reason, horsies.Cancelled), waited
             fresh_reads.append((ref, waited))
-        task_runs: dict[tuple[str, str], Any] = {('score', CASE): score_ref}
+        task_runs: dict[tuple[str, str], Any] = {('score', CASE): score_ref}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         if isolated and prog.hold_killed is not None and prog.hold_left is not None:
             fresh_reads.append((left_ref, left_end))
             task_runs[('hold_killed', CASE)] = killed_ref

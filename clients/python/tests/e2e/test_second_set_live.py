@@ -32,6 +32,7 @@ from tests.e2e.test_six_programs_live_worker import (
     _wait_for_live_worker,
 )
 from tests.flow_support import Num
+from tests import environment
 
 _PY_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 _APP = 'tests.e2e.second_set_apps:second_set_worker_app'
@@ -49,7 +50,7 @@ def _pooler_url_for(pooler_url: str, database_url: str) -> str:
 async def test_a_worker_behind_a_transaction_pooler_with_a_direct_session_url_runs_a_task_and_a_graph_to_their_results(
     db_url: str,
 ) -> None:
-    pooler_url = os.environ.get(_POOLER_VARIABLE)
+    pooler_url = environment.optional_variable(_POOLER_VARIABLE)
     if not pooler_url:
         pytest.skip(f'{_POOLER_VARIABLE} is not set')
     through_pooler = _pooler_url_for(pooler_url, db_url)

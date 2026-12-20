@@ -104,7 +104,7 @@ async def test_sig_01_tickets_take_buffered_matched_deduplicated_and_offline_rep
     delivered, buffered = horsies.SignalDelivery.DELIVERED, horsies.SignalDelivery.BUFFERED
     async with open_app(prog.definitions, scenario.url) as app:
         killed_worker = await live_worker_id(app, first.pid)
-        runs: dict[str, Any] = {}
+        runs: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         for ticket_id in (T1, T2):
             started = await when_range_open(lambda t=ticket_id: app.start(prog.ticket, TicketIn(ticket_id=t)))
             assert isinstance(started, horsies.Started), started
@@ -188,7 +188,7 @@ async def test_sig_01_tickets_take_buffered_matched_deduplicated_and_offline_rep
         # effects_once, bodies_bounded, history_matches_effects, no_overlap.
         inv.check_effects_once(scenario.url, EXPECTED_EFFECTS)
         inv.check_body_starts(scenario.url, EXPECTED_BODY_STARTS)
-        task_runs: dict[tuple[str, str], Any] = {}
+        task_runs: dict[tuple[str, str], Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         for ticket_id, run in runs.items():
             for number, definition, body, key in (
                 (1, prog.open_ticket, 'open', ticket_id),

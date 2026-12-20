@@ -190,7 +190,7 @@ async def test_lim_03_once_keys_replay_conflict_expire_and_name_the_newest_run_o
         registered = await app.feed.register('lim03', start=horsies.FeedStart.NOW, max_lag=READER_LAG)
         assert isinstance(registered, horsies.ReaderRegistered), registered
         feed_start = registered.position
-        made_by_form: dict[str, list[tuple[str, Any]]] = {}
+        made_by_form: dict[str, list[tuple[str, Any]]] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         for form in forms:
             keys, made_runs = await exercise(app, form, scenario.url)
             made_by_form[form.name] = made_runs

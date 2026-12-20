@@ -58,7 +58,7 @@ def definition_of(prog: Program, child: str) -> Any:
     }[child]
 
 
-def end_text(outcome: object) -> str:
+def end_text(outcome: object) -> str:  # SAFETY: `outcome` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
     """The text of a child outcome, as a reader of `app.wait` or `app.step` states it: kind and exact code."""
     match outcome:
         case horsies.Completed():
@@ -77,7 +77,7 @@ def end_text(outcome: object) -> str:
             raise AssertionError(f'an outcome that no child of the audit has: {outcome!r}')
 
 
-def outcome_signature(outcome: object) -> str:
+def outcome_signature(outcome: object) -> str:  # SAFETY: `outcome` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
     """The exact outcome form: Completed, or NotCompleted with its reason class and code."""
     match outcome:
         case horsies.Completed():
@@ -88,7 +88,7 @@ def outcome_signature(outcome: object) -> str:
             raise AssertionError(f'an outcome that no child of the audit has: {outcome!r}')
 
 
-def end_event_cause(outcome: object) -> object:
+def end_event_cause(outcome: object) -> object:  # SAFETY: `outcome` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
     """The cause that the run's WorkflowRunEndedEvent carries for this outcome."""
     match outcome:
         case horsies.Completed():
@@ -115,7 +115,7 @@ async def test_cmp_03_audit_graph_reads_every_end_of_child_graphs_and_child_dura
         assert isinstance(started, horsies.Started), started
         root = started.run
 
-        children: dict[str, Any] = {}
+        children: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         for name in (*GRAPH_CHILDREN, *DURABLE_CHILDREN):
             definition = definition_of(prog, name)
 
@@ -182,9 +182,9 @@ async def test_cmp_03_audit_graph_reads_every_end_of_child_graphs_and_child_dura
 
         # history_matches_effects: each task run of a child names its one attempt and its end; a skipped task node
         # made no run. The ok and bad nodes of the child graphs, the raising step of d_failed and tally.
-        task_runs: dict[str, Any] = {}
+        task_runs: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         task_ends: dict[str, horsies.RunEndKind] = {}
-        task_origins: dict[str, Any] = {}
+        task_origins: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         for child_name, graph, node_id, task in (
             ('g_ok', children['g_ok'], 'work', prog.ok_work),
             ('g_join', children['g_join'], 'bad', prog.bad_work),

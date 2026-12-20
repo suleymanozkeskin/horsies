@@ -53,12 +53,12 @@ from tests.e2e.generated.live_filter import (
 
 
 def work(path: str, task: str = 'gen_task_none', *script: object) -> Work:
-    return Work(path, task, tuple(script) if script else (ScriptOk(),))  # type: ignore[arg-type]
+    return Work(path, task, tuple(script) if script else (ScriptOk(),))  # type: ignore[arg-type]  # SAFETY: the test builds the case from plain values; the checker cannot match them to the closed types of the case
 
 
 def case_of(body: tuple[object, ...], *, events: tuple[Event, ...] = (), faults: tuple[Fault, ...] = (), mode: Mode = 'isolated') -> Case:
-    program = Durable('r', 1, body, ReturnOk())  # type: ignore[arg-type]
-    return Case(GEN_VERSION, '00000000000000a1', 'live', mode, program, events, faults)  # type: ignore[arg-type]
+    program = Durable('r', 1, body, ReturnOk())  # type: ignore[arg-type]  # SAFETY: the test builds the case from plain values; the checker cannot match them to the closed types of the case
+    return Case(GEN_VERSION, '00000000000000a1', 'live', mode, program, events, faults)  # type: ignore[arg-type]  # SAFETY: the test builds the case from plain values; the checker cannot match them to the closed types of the case
 
 
 def plan_of(case: Case) -> LivePlan:
@@ -74,7 +74,7 @@ def not_live(case: Case) -> NotLive:
 
 
 def signal(window: int, path: str = 'r', name: str = 'GenNote') -> Event:
-    return Event(window, SendSignal(path, name, 'p', None, None))  # type: ignore[arg-type]
+    return Event(window, SendSignal(path, name, 'p', None, None))  # type: ignore[arg-type]  # SAFETY: the test builds the case from plain values; the checker cannot match them to the closed types of the case
 
 
 def test_a_case_of_steps_with_no_timer_and_no_fault_is_live() -> None:
@@ -116,8 +116,8 @@ def test_a_wait_that_its_time_limit_ends_is_not_live_although_the_run_returns_a_
     # seed 511: the run ends FAILED ERR_B in the model before the cancel of window 3; a live run has no clock jump, so the
     # cancel reaches a run that still waits. The wait's word is not in any result, only the model's record of the deadline.
     body = (WaitFirst((ArrivalMember('A', 'GenNote', None),), 2),)
-    program = Durable('r', 1, body, ReturnErr('ERR_B'))  # type: ignore[arg-type]
-    case = Case(GEN_VERSION, '00000000000001ff', 'live', 'shared_async', program, (Event(3, CancelRun('r', 'LET_RUNNING_STEPS_FINISH')),), ())  # type: ignore[arg-type]
+    program = Durable('r', 1, body, ReturnErr('ERR_B'))  # type: ignore[arg-type]  # SAFETY: the test builds the case from plain values; the checker cannot match them to the closed types of the case
+    case = Case(GEN_VERSION, '00000000000001ff', 'live', 'shared_async', program, (Event(3, CancelRun('r', 'LET_RUNNING_STEPS_FINISH')),), ())  # type: ignore[arg-type]  # SAFETY: the test builds the case from plain values; the checker cannot match them to the closed types of the case
     verdict = not_live(case)
     assert (verdict.reason, verdict.detail) == ('timer_decides_a_wait', 'r')
 

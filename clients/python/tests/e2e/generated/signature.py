@@ -57,11 +57,11 @@ def engine_code_of(finding: Finding) -> str | None:
             return None
 
 
-def difference_path(expected: object, observed: object) -> str:
+def difference_path(expected: object, observed: object) -> str:  # SAFETY: the values are JSON data of any type from two observations; the function checks their types before it reads them
     """The keys, joined by `/`, down to the first place where two JSON values differ; a list is entered as `[]` at its first
     differing member. The empty text when the values differ at the top (a different kind or scalar)."""
     if isinstance(expected, dict) and isinstance(observed, dict):
-        expected_keys, observed_keys = cast('dict[str, object]', expected), cast('dict[str, object]', observed)
+        expected_keys, observed_keys = cast('dict[str, object]', expected), cast('dict[str, object]', observed)  # SAFETY: the values are JSON data of any type from two observations; the function checks their types before it reads them
         for key in sorted(set(expected_keys) | set(observed_keys)):
             if key not in expected_keys or key not in observed_keys:
                 return f'/{key}'
@@ -69,7 +69,7 @@ def difference_path(expected: object, observed: object) -> str:
                 return f'/{key}' + difference_path(expected_keys[key], observed_keys[key])
         return ''
     if isinstance(expected, list) and isinstance(observed, list):
-        expected_items, observed_items = cast('list[object]', expected), cast('list[object]', observed)
+        expected_items, observed_items = cast('list[object]', expected), cast('list[object]', observed)  # SAFETY: the values are JSON data of any type from two observations; the function checks their types before it reads them
         for first, second in zip(expected_items, observed_items, strict=False):
             if first != second:
                 return '[]' + difference_path(first, second)

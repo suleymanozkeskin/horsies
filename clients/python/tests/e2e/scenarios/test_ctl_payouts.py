@@ -57,7 +57,7 @@ class Batch:
     label: str
     form: ChildForm
     root: Any
-    children: dict[str, Any]
+    children: dict[str, Any]  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
 
 
 async def start_batch(

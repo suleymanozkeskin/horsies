@@ -34,6 +34,7 @@ from tests.e2e.scenarios.programs.common import (
     facts_of,
     mixed_worker,
 )
+from tests import environment
 
 BULK_CAP: Final = 2
 CLUSTER_CAP: Final = 3
@@ -87,7 +88,7 @@ class Ran:
 class Program:
     mode: Mode
     definitions: horsies.Definitions
-    tasks: dict[str, Any]
+    tasks: dict[str, Any]  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     sweep: horsies.DurableFunction[RunIn, Ran, Any]
     rush: horsies.DurableFunction[RunIn, Ran, Any]
     pause_watch: horsies.DurableFunction[RunIn, Ran, Any]
@@ -99,7 +100,7 @@ class Program:
 def _task(
     name: str, body: str, execution: horsies.Execution, queue: horsies.Queue | None, *, gated: bool
 ) -> Any:
-    options: dict[str, Any] = {'queue': queue} if queue is not None else {}
+    options: dict[str, Any] = {'queue': queue} if queue is not None else {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
 
     @horsies.task(name, execution=execution, timeout=GATED_BODY_TIMEOUT if gated else BODY_TIMEOUT, **options)
     async def run(attempt: horsies.AsyncAttempt, value: StepIn) -> horsies.TaskResult[Stepped]:
@@ -114,7 +115,7 @@ def _task(
     return run
 
 
-def describe(outcome: object) -> str:
+def describe(outcome: object) -> str:  # SAFETY: `outcome` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
     match outcome:
         case horsies.Completed():
             return 'COMPLETED'
@@ -225,11 +226,9 @@ def _worker(name: str, mode: Mode, *, one_seat: bool) -> horsies.Worker:
 
 
 def _app(mode: Mode, *, one_seat: bool) -> horsies.AsyncHorsies:
-    import os
-
     created = horsies.AsyncHorsies.create(
         program(mode).definitions,
-        database=horsies.Database(url=os.environ[ledger.DATABASE_URL_VARIABLE]),
+        database=horsies.Database(url=environment.required_variable(ledger.DATABASE_URL_VARIABLE)),
         worker=_worker(f'que01-{"one-" if one_seat else ""}{mode.value}', mode, one_seat=one_seat),
     )
     assert isinstance(created, horsies.Ok), created

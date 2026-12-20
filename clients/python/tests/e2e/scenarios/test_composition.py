@@ -93,9 +93,9 @@ async def worker_id_of(app: horsies.AsyncHorsies, pid: int) -> horsies.WorkerId:
     return await wait_until(read, bound=WORKER_BOOT_BOUND, what=f'the worker of pid {pid} live in ops.health()')
 
 
-async def order_runs(app: horsies.AsyncHorsies, prog: Program, root: Any) -> dict[str, Any]:
+async def order_runs(app: horsies.AsyncHorsies, prog: Program, root: Any) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     """The durable run of each order node, once every node has made its run."""
-    found: dict[str, Any] = {}
+    found: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     for order in BATCH.orders:
 
         async def read(node: str = f'order_{order.order_id}') -> Any | None:
@@ -126,9 +126,9 @@ async def signal(app: horsies.AsyncHorsies, run: Any, order_id: str) -> None:
     assert isinstance(sent, horsies.Signaled), f'signal to {order_id}: {sent}'
 
 
-async def pack_task_runs(app: horsies.AsyncHorsies, prog: Program, orders: dict[str, Any]) -> dict[str, Any]:
+async def pack_task_runs(app: horsies.AsyncHorsies, prog: Program, orders: dict[str, Any]) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     """The task run of every pack node of every order's child graph, by `<order>:<item>`."""
-    runs: dict[str, Any] = {}
+    runs: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     for order in BATCH.orders:
         graph_id = await inv.step_run_id(app, orders[order.order_id], 2, prog.pack_order)
         assert graph_id is not None, f'{order.order_id} made no child graph'
@@ -199,7 +199,7 @@ async def test_cmp_01_a_graph_of_durable_orders_packing_through_child_graphs_sur
         await inv.check_workflow_end(app, orders['o3'], horsies.RunEndKind.FAILED, failed)
         node = await app.step(root, 'order_o3', prog.fulfil_order)
         assert isinstance(node, horsies.Found) and node.value.outcome == failed, node
-        pack_graphs: dict[str, Any] = {}
+        pack_graphs: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         for order in BATCH.orders:
             graph_id = await inv.step_run_id(app, orders[order.order_id], 2, prog.pack_order)
             assert graph_id is not None, f'{order.order_id} made no child graph'

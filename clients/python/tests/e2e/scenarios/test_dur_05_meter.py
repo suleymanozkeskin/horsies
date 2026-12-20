@@ -142,7 +142,7 @@ async def test_dur_05_a_meter_rolls_into_a_new_segment_on_version_2_through_a_ki
         # history_matches_effects: each bill step has one task run with one completed attempt and its effect.
         bill_steps = [s for s in await inv.steps(app, run) if s.kind is horsies.StepKind.TASK]
         assert len(bill_steps) == TOTAL_USAGES, bill_steps
-        bill_runs: dict[tuple[str, str], Any] = {}
+        bill_runs: dict[tuple[str, str], Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         bill_task_reads: list[tuple[Any, object]] = []
         for number, step in enumerate(bill_steps, start=1):
             usage_id = f'u{number}'

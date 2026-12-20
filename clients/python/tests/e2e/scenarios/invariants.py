@@ -108,7 +108,7 @@ def check_tokens_grow(
     body: str,
     *,
     attempts: Iterable[tuple[Any, ...]] = (),
-    attempts_by_key: Mapping[str, tuple[Any, ...]] = {},
+    attempts_by_key: Mapping[str, tuple[Any, ...]] = {},  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
 ) -> None:
     """no_overlap, from the ledger: the fencing tokens of the starts of one key strictly grow, attempt by attempt,
     and the body of a later attempt never started before the attempt before it ended, nor before its process was gone
@@ -413,7 +413,7 @@ async def check_graph_end_order(app: horsies.AsyncHorsies, run: Any) -> None:
                 raise AssertionError(f'{subject}: unexpected step facts {step}')
 
 
-async def check_workflow_end(app: horsies.AsyncHorsies, run: Any, end: horsies.RunEndKind, outcome: object) -> None:
+async def check_workflow_end(app: horsies.AsyncHorsies, run: Any, end: horsies.RunEndKind, outcome: object) -> None:  # SAFETY: `outcome` is the outcome that the run must have ended with, of any class; the function compares its class and members
     """outcome_everywhere, for one workflow run: app.wait, app.state, the history end event and the feed end event
     agree. A graph run also checks its end order against its nodes."""
     waited = await app.wait(run, max_wait=timedelta(0))
@@ -614,7 +614,7 @@ def _attempt_code_for_wake_up(code: horsies.WakeUpEndCode) -> horsies.BuiltInCod
             return None
 
 
-async def check_origin(app: horsies.AsyncHorsies, run: Any, origin: object) -> None:
+async def check_origin(app: horsies.AsyncHorsies, run: Any, origin: object) -> None:  # SAFETY: `origin` is the origin that the run must have, of any origin class; the function compares it with the read
     """lineage: the origin of a workflow run (its state; the root origin is read inside the run's own code)."""
     state = await app.state(run)
     assert isinstance(state, horsies.Found), state
@@ -727,7 +727,7 @@ def check_body_starts_after_crash(
 
 
 async def check_workflow_not_completed(
-    app: horsies.AsyncHorsies, run: Any, end: horsies.RunEndKind, reason_kind: type, code: object
+    app: horsies.AsyncHorsies, run: Any, end: horsies.RunEndKind, reason_kind: type, code: object  # SAFETY: `code` is the end code that the reason must carry, a code of any catalog
 ) -> None:
     """outcome_everywhere, for a workflow run that ended with no output: `app.wait` reads `NotCompleted(reason)` with a
     reason of type `reason_kind` and the code `code`, `app.state` reads `RunEnded(end)`, and the one end event agrees.

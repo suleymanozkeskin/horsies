@@ -85,7 +85,7 @@ def test_the_retry_policies_come_from_the_spec() -> None:
         'gen_task_fanout': tasks.gen_task_fanout,
     }
     for name, definition in attempts.items():
-        spec = RETRY_SPECS[name]  # type: ignore[index]
+        spec = RETRY_SPECS[name]  # type: ignore[index]  # SAFETY: `attempts` is keyed by plain texts: the palette task names; `RETRY_SPECS` is keyed by the closed `PaletteTask`
         retry = definition._retry
         assert (1 if retry._kind == 'NONE' else retry._max_attempts) == spec.max_attempts, name
 

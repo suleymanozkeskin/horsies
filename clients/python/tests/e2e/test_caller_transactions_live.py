@@ -303,7 +303,7 @@ async def _answer_of(app: horsies.AsyncHorsies, call: horsies.DeferredCall, env:
     """The answer of a held call, once horsies applied it."""
     try:
         return await _eventually(
-            lambda: app.call_answer(call),  # type: ignore[arg-type]
+            lambda: app.call_answer(call),  # type: ignore[arg-type]  # SAFETY: `call` is an `AnyDeferredCall`: `call_answer` has one overload for each verb and takes the narrowed class
             lambda answer: not isinstance(answer, _PENDING),
             f'call_answer of {call!r}',
         )
@@ -313,7 +313,7 @@ async def _answer_of(app: horsies.AsyncHorsies, call: horsies.DeferredCall, env:
         raise AssertionError(f'{failure}; {_database_state(env)}') from failure
 
 
-async def _completed(app: horsies.AsyncHorsies, run: Any, expected: object) -> None:
+async def _completed(app: horsies.AsyncHorsies, run: Any, expected: object) -> None:  # SAFETY: `expected` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
     ended = await app.wait(run, max_wait=_RUN_WAIT)
     assert isinstance(ended, horsies.Completed) and ended.value == expected, ended
 
@@ -680,12 +680,12 @@ async def test_signal_or_start_in_a_caller_transaction(live_env: LiveEnv, form: 
 
 async def _applied_after(app: horsies.AsyncHorsies, call: horsies.DeferredCall, committed_at: float) -> tuple[Any, float]:
     """The answer of a held call once applied, and the seconds from `committed_at` to the read that saw it."""
-    answer = await app.call_answer(call)  # type: ignore[arg-type]
+    answer = await app.call_answer(call)  # type: ignore[arg-type]  # SAFETY: `call` is an `AnyDeferredCall`: `call_answer` has one overload for each verb and takes the narrowed class
     while isinstance(answer, _PENDING):
         waited = time.monotonic() - committed_at
         assert waited < _ANSWER_WAIT.total_seconds(), f'still {answer!r} {waited:.1f} s after the commit'
         await asyncio.sleep(_APPLY_POLL_PAUSE.total_seconds())
-        answer = await app.call_answer(call)  # type: ignore[arg-type]
+        answer = await app.call_answer(call)  # type: ignore[arg-type]  # SAFETY: `call` is an `AnyDeferredCall`: `call_answer` has one overload for each verb and takes the narrowed class
     return answer, time.monotonic() - committed_at
 
 
@@ -965,7 +965,7 @@ def test_blocking_psycopg_caller_transaction_commit_and_rollback(live_env: LiveE
                     assert _markers(live_env, f'{label}{suffix}') == []
 
 
-def _run_ends(app: horsies.Horsies, run: Any, expected: object) -> bool:
+def _run_ends(app: horsies.Horsies, run: Any, expected: object) -> bool:  # SAFETY: `expected` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
     ended = app.wait(run, max_wait=_RUN_WAIT)
     return isinstance(ended, horsies.Completed) and ended.value == expected
 

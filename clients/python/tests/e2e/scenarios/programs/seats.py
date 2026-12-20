@@ -39,7 +39,7 @@ def build_worker(
     child_process_start: horsies.ChildProcessStart | None = None,
 ) -> horsies.Worker:
     """A worker with the child groups that are not None (`isolated` is the number of isolated children)."""
-    groups: dict[str, object] = {}
+    groups: dict[str, object] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     if isolated is not None:
         groups['isolated'] = horsies.IsolatedProcesses(count=isolated)
     if shared_async is not None:
@@ -59,5 +59,5 @@ def build_worker(
         self_stop_after=SELF_STOP_AFTER,
         liveness_margin=LIVENESS_MARGIN,
         shutdown_wait_limit=SHUTDOWN_WAIT_LIMIT,
-        **groups,  # type: ignore[arg-type]
+        **groups,  # type: ignore[arg-type]  # SAFETY: the keyword arguments of the program are built by name at run time: one entry for each group
     )

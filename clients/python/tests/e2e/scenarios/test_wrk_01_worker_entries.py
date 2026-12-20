@@ -94,8 +94,8 @@ def expected_body_starts(batch: Batch) -> dict[tuple[str, str], int]:
     return starts
 
 
-async def order_runs(app: horsies.AsyncHorsies, prog: worker_batch.Program, root: Any) -> dict[str, Any]:
-    found: dict[str, Any] = {}
+async def order_runs(app: horsies.AsyncHorsies, prog: worker_batch.Program, root: Any) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
+    found: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     for order in BATCH.orders:
         async def read(node: str = f'order_{order.order_id}') -> Any | None:
             return await inv.step_run_id(app, root, node, prog.fulfil_order)
@@ -159,7 +159,7 @@ async def test_wrk_01_every_worker_entry_serves_the_batch_with_interpreter_optio
         assert end == horsies.Completed(expected_report(BATCH)), end
         await inv.check_workflow_end(app, root, horsies.RunEndKind.COMPLETED, end)
 
-        order_ends: dict[str, Any] = {}
+        order_ends: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         for order_id in ('o1', 'o2'):
             expected = horsies.Completed(Shipment(order_id=order_id, approver=APPROVER))
             order_end = await wait_for_end(app, orders[order_id], bound=STEP_BOUND)
@@ -176,7 +176,7 @@ async def test_wrk_01_every_worker_entry_serves_the_batch_with_interpreter_optio
         assert isinstance(node, horsies.Found) and node.value.outcome == failed, node
         order_ends['o3'] = o3_end
 
-        child_graphs: dict[str, Any] = {}
+        child_graphs: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         for order in BATCH.orders:
             graph_id = await inv.step_run_id(app, orders[order.order_id], 2, prog.pack_order)
             assert graph_id is not None, f'{order.order_id} made no child graph'
@@ -214,7 +214,7 @@ async def test_wrk_01_every_worker_entry_serves_the_batch_with_interpreter_optio
         inv.check_body_starts(scenario.url, expected_body_starts(BATCH))
 
         # history_matches_effects: every task run, by body and key.
-        task_runs: dict[tuple[str, str], Any] = {}
+        task_runs: dict[tuple[str, str], Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         price_id = await inv.step_run_id(app, root, 'price', prog.price_batch)
         assert price_id is not None, 'price made no run'
         task_runs[('price', BATCH.batch_id)] = prog.price_batch.ref(price_id)

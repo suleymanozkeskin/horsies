@@ -90,22 +90,22 @@ def parse_shard(text: str) -> Shard:
     return Shard(index, count)
 
 
-def _whole(table: dict[str, object], key: str, subject: str, minimum: int) -> int:
+def _whole(table: dict[str, object], key: str, subject: str, minimum: int) -> int:  # SAFETY: a TOML table of a set file: text keys, values of different types that the functions check one by one
     value = table.get(key)
     if not isinstance(value, int) or isinstance(value, bool) or value < minimum:
         raise SetsFileError(subject, f'{key} must be a whole number of at least {minimum}, found {value!r}')
     return value
 
 
-def _skipped(table: dict[str, object], name: str, first: int, count: int) -> tuple[SkippedSeed, ...]:
+def _skipped(table: dict[str, object], name: str, first: int, count: int) -> tuple[SkippedSeed, ...]:  # SAFETY: a TOML table of a set file: text keys, values of different types that the functions check one by one
     entries = table.get('skip_seeds', [])
     if not isinstance(entries, list):
         raise SetsFileError(name, 'skip_seeds is a list of {seed, reason}')
     found: list[SkippedSeed] = []
-    for entry in cast('list[object]', entries):
+    for entry in cast('list[object]', entries):  # SAFETY: a TOML table of a set file: text keys, values of different types that the functions check one by one
         if not isinstance(entry, dict):
             raise SetsFileError(name, 'skip_seeds is a list of {seed, reason}')
-        fields = cast('dict[str, object]', entry)
+        fields = cast('dict[str, object]', entry)  # SAFETY: a TOML table of a set file: text keys, values of different types that the functions check one by one
         seed, reason = fields.get('seed'), fields.get('reason')
         if not isinstance(seed, int) or isinstance(seed, bool) or not isinstance(reason, str) or not reason:
             raise SetsFileError(name, f'a skipped seed needs a whole seed and a reason, found {fields!r}')
@@ -117,7 +117,7 @@ def _skipped(table: dict[str, object], name: str, first: int, count: int) -> tup
     return tuple(found)
 
 
-def _spec(name: SetName, table: dict[str, object]) -> SetSpec:
+def _spec(name: SetName, table: dict[str, object]) -> SetSpec:  # SAFETY: a TOML table of a set file: text keys, values of different types that the functions check one by one
     repeat = _whole(table, 'repeat_cases', name, 0)
     if 'fixed_seeds' in table:
         first = _whole(table, 'first_seed', name, 0)
@@ -135,7 +135,7 @@ def _spec(name: SetName, table: dict[str, object]) -> SetSpec:
     return SetSpec(name, seeds, repeat)
 
 
-def _read(path: pathlib.Path) -> dict[str, object]:
+def _read(path: pathlib.Path) -> dict[str, object]:  # SAFETY: a TOML table of a set file: text keys, values of different types that the functions check one by one
     try:
         with path.open('rb') as handle:
             return tomllib.load(handle)
@@ -159,7 +159,7 @@ def load_sets(path: pathlib.Path = SETS_PATH) -> dict[SetName, SetSpec]:
         table = data.get(name)
         if not isinstance(table, dict):
             raise SetsFileError(path.name, f'the set {name} is missing')
-        found[name] = _spec(name, cast('dict[str, object]', table))
+        found[name] = _spec(name, cast('dict[str, object]', table))  # SAFETY: a TOML table of a set file: text keys, values of different types that the functions check one by one
     return found
 
 

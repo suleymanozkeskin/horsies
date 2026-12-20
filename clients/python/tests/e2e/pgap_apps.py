@@ -10,6 +10,7 @@ from datetime import timedelta
 from typing import Any
 
 import horsies
+from tests import environment
 
 SECOND = timedelta(seconds=1)
 
@@ -36,8 +37,8 @@ class Pair:
     right: Tagged
 
 
-def _options(execution: horsies.Execution) -> dict[str, Any]:
-    options: dict[str, Any] = {
+def _options(execution: horsies.Execution) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
+    options: dict[str, Any] = {  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         'execution': execution,
         'timeout': 20 * SECOND,
         'retry': horsies.Retry.none(),
@@ -105,7 +106,7 @@ def _build() -> horsies.AsyncHorsies:
         workflows=horsies.WorkflowPolicy(wake_up_crash_limit=2),
     )
     created = horsies.AsyncHorsies.create(
-        DEFINITIONS, database=horsies.Database(url=os.environ['DATABASE_URL']), worker=worker
+        DEFINITIONS, database=horsies.Database(url=environment.required_variable('DATABASE_URL')), worker=worker
     )
     assert isinstance(created, horsies.Ok), created
     return created.value

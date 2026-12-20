@@ -105,7 +105,7 @@ async def test_dur_01_orders_pay_cool_off_and_ship_through_a_kill_with_compensat
     first = scenario.workers.start(locator, name='w1')
     async with open_app(prog.definitions, scenario.url) as app:
         killed_worker = await live_worker_id(app, first.pid)
-        runs: dict[str, Any] = {}
+        runs: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         for order_id, order in ORDERS.items():
             started = await when_range_open(lambda order=order: app.start(prog.process_order, order))
             assert isinstance(started, horsies.Started), started
@@ -113,7 +113,7 @@ async def test_dur_01_orders_pay_cool_off_and_ship_through_a_kill_with_compensat
 
         # D is paid first: its cool-off ends while A and B are paid, so the kill finds D's ship body at its gate
         # while A and B sleep.
-        handles: dict[str, Any] = {'D': await signal_payment(app, prog, runs['D'], 'D')}
+        handles: dict[str, Any] = {'D': await signal_payment(app, prog, runs['D'], 'D')}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
 
         async def d_ship_stands() -> bool | None:
             return True if any(s.key == 'D' for s in ledger.body_starts(scenario.url, 'ship')) else None
@@ -168,7 +168,7 @@ async def test_dur_01_orders_pay_cool_off_and_ship_through_a_kill_with_compensat
         await check_fresh_app_reads(prog.definitions, scenario.url, [(runs[o], ends[o]) for o in ORDERS])
 
         # The step runs of each order, by position in the program: reserve, then ship, then the compensations.
-        task_runs: dict[tuple[str, str], Any] = {}
+        task_runs: dict[tuple[str, str], Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         task_steps: dict[str, list[int]] = {}
         for order_id, run in runs.items():
             task_steps[order_id] = await step_numbers_of_kind(app, run, horsies.StepKind.TASK)

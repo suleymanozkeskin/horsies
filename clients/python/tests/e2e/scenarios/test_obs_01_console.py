@@ -64,7 +64,7 @@ EVENT_DEPTH_BOUND: Final = 8
 its run id, about three levels); a deeper value fails the walk loud instead of growing without end."""
 
 
-def carries_text(value: object, texts: tuple[str, ...], depth: int) -> bool:
+def carries_text(value: object, texts: tuple[str, ...], depth: int) -> bool:  # SAFETY: `value` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
     """Whether a text or a whole number of `value` holds one of `texts`. Typed ids and positions (`to_text`) are skipped:
     their text is random and may hold any two letters; so are the members of the closed code sets (`Enum`), which hold no
     payload. Walks dataclass fields, sequences and mappings."""
@@ -233,7 +233,7 @@ async def test_obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_fil
         # Ids that no run has: every read answers RunNotFound, never a retry.
         absent_graph = unknown_workflow_run_ref()
         absent_task = unknown_task_run_ref(born=datetime.now(timezone.utc) - timedelta(days=2))
-        reads: dict[str, Any] = {
+        reads: dict[str, Any] = {  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
             'graph state': await app.state(absent_graph),
             'graph steps': await app.steps(absent_graph, page_size=3),
             'graph step': await app.step(absent_graph, 'first', prog.price_batch),
@@ -295,7 +295,7 @@ def check_positions_dense(events: list[Any]) -> None:
     """The groups of the positions count 1, 2, 3 and so on; the events of a group have the places 0, 1, 2 and so on,
     and the last event of a group is at the end of its group. (The group and the place have no public reader: the
     check reads them from the position itself.)"""
-    groups: dict[int, list[Any]] = {}
+    groups: dict[int, list[Any]] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     for e in events:
         groups.setdefault(e.position._group, []).append(e.position)
     assert sorted(groups) == list(range(1, len(groups) + 1)), f'groups of the feed: {sorted(groups)}'

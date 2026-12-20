@@ -127,7 +127,7 @@ async def test_cmp_02_onboarding_three_levels_deep_survives_a_worker_kill(scenar
         assert end == EXPECTED_ROOT, end
 
         # outcome_everywhere: every run of the tree reads its end through its own wait and state, and the parent's step.
-        migrates: dict[str, Any] = {}
+        migrates: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         for name, run in services.items():
             migrates[name] = await child_run(app, run, 4, prog.migrate, what=f'the run of the migrate graph of {name}')
         await inv.check_workflow_end(app, root, horsies.RunEndKind.COMPLETED, EXPECTED_ROOT)
@@ -160,9 +160,9 @@ async def test_cmp_02_onboarding_three_levels_deep_survives_a_worker_kill(scenar
         # history_matches_effects: every task run of the tree has as many attempts as its body starts, and each
         # completed attempt is its applied effect. The four steps that stood at the gate lost one attempt on the
         # killed worker and completed on the retry; no other attempt is a loss.
-        task_runs: dict[tuple[str, str], Any] = {}
-        task_outcomes: dict[tuple[str, str], object] = {}
-        task_origin: dict[tuple[str, str], Any] = {}
+        task_runs: dict[tuple[str, str], Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
+        task_outcomes: dict[tuple[str, str], object] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
+        task_origin: dict[tuple[str, str], Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         for step in await inv.steps(app, root):
             if isinstance(step, horsies.StepEnded) and step.kind in (horsies.StepKind.INLINE_TASK, horsies.StepKind.TASK):
                 found = await app.step(root, step.number, prog.validate_tenant if step.kind is horsies.StepKind.INLINE_TASK else prog.notify_owner)

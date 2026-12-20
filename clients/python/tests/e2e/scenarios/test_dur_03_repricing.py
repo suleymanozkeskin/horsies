@@ -119,7 +119,7 @@ async def test_dur_03_a_per_creating_run_limit_paces_forty_steps_through_a_worke
         assert len(waits_all) == 1 and isinstance(waits_all[0], horsies.StepEnded), waits_all
         stops = [s for s in steps if s.kind is horsies.StepKind.STOP_STEPS]
         assert len(stops) == 1, stops
-        probe_ends: dict[str, Any] = {}
+        probe_ends: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         for number, region in zip(task_numbers[SKU_COUNT:], range(PROBE_REGIONS), strict=True):
             found = await app.step(run, number, prog.probe)
             assert isinstance(found, horsies.Found), found

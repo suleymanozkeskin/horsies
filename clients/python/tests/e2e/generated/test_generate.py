@@ -133,7 +133,7 @@ def test_every_bound_is_held_over_many_seeds() -> None:
     print('largest values seen:', dict(most))
 
 
-def _walk(value: object, counts: Counter[str]) -> None:
+def _walk(value: object, counts: Counter[str]) -> None:  # SAFETY: the value is a case value of any type; the function walks the fields of a dataclass and the members of a tuple
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
         counts[type(value).__name__] += 1
         for field in dataclasses.fields(value):
@@ -141,7 +141,7 @@ def _walk(value: object, counts: Counter[str]) -> None:
             if field.name in ('palette_task', 'kind', 'point', 'signal', 'at_parent_end', 'limit', 'mode', 'keep', 'hook'):
                 counts[f'{field.name}={getattr(value, field.name)}'] += 1
     elif isinstance(value, tuple):
-        items: tuple[object, ...] = typing.cast('tuple[object, ...]', value)
+        items: tuple[object, ...] = typing.cast('tuple[object, ...]', value)  # SAFETY: the isinstance check above proves a tuple; the members are case values of any type
         for item in items:
             _walk(item, counts)
 

@@ -10,12 +10,12 @@ handler is registered first, so that a handler that fails sits in front of the o
 
 from __future__ import annotations
 
-import os
 from typing import Final
 
 import horsies
 from tests.e2e.scenarios.programs.common import Mode, mixed_worker, worker_app
 from tests.e2e.scenarios.programs.fulfilment import ISOLATED_PROCESSES, SEATS_PER_SHARED_PROCESS, program, uniform
+from tests import environment
 
 NOTICES_VARIABLE: Final = 'HORSIES_E2E_OBS01_NOTICES'
 RAISED_TEXT: Final = 'the notice handler that raises'
@@ -27,7 +27,7 @@ def raising_handler(event: horsies.FeedEvent) -> None:
 
 def recording_handler(event: horsies.FeedEvent) -> None:
     run = getattr(event, 'run', None)
-    with open(os.environ[NOTICES_VARIABLE], 'a', encoding='utf-8') as notices:
+    with open(environment.required_variable(NOTICES_VARIABLE), 'a', encoding='utf-8') as notices:
         notices.write(f'{type(event).__name__} {run.to_text() if run is not None else "-"}\n')
 
 

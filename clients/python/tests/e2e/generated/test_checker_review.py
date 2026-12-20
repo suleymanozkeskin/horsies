@@ -23,14 +23,14 @@ from tests.e2e.generated.case import (
 )
 from tests.e2e.generated.case_runner import CaseObserved, run_case
 from tests.e2e.generated.checks import (
-    _loosen,  # pyright: ignore[reportPrivateUsage]
+    _loosen,  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
     crash_traceable,
     format_report,
     judge,
     model_end,
 )
 from tests.e2e.generated.choices import choices_of
-from tests.e2e.generated.model import Expectation, expect  # pyright: ignore[reportPrivateUsage]
+from tests.e2e.generated.model import Expectation, expect  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
 from tests.e2e.generated.test_checks import load, load_live
 from tests.e2e.generated.test_model import case_of, signal
 from tests.e2e.generated.views import JsonObject
@@ -162,7 +162,7 @@ def test_m7_the_two_refusals_of_a_signal_to_a_run_that_is_ending_or_ended_are_tw
     import horsies
     from datetime import UTC, datetime
 
-    from tests.e2e.generated.driver import _delivery_of  # pyright: ignore[reportPrivateUsage]
+    from tests.e2e.generated.driver import _delivery_of  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
 
     subject = horsies.ReasonSubject(call=horsies.CallName.SIGNAL, target=None)
     ending = horsies.NotSignaled(reason=horsies.SignalRefusedWorkflowRunEnding(subject=subject, detail='ending'))

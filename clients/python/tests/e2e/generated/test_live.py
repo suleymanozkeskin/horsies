@@ -150,7 +150,7 @@ async def test_a_live_keyed_start_answers_a_repeat_with_the_same_input_replayed_
     case = Case(GEN_VERSION, '00000000000000c2', 'live', 'isolated', program, events, (), KeyedStart(False))
     result = await run_live_case(live_plan(case))
     assert isinstance(result, LiveObserved), result
-    assert [e['outcome'] for e in result.observation['events']] == ['replayed', 'key_conflict']  # type: ignore[union-attr]
+    assert [e['outcome'] for e in result.observation['events']] == ['replayed', 'key_conflict']  # type: ignore[union-attr]  # SAFETY: the observation is a JSON object whose shape this test knows; its type does not declare the shape
     judged(case, result)
 
 
@@ -193,4 +193,4 @@ async def test_a_kill_with_no_loss_retry_breaks_model_end_first_and_the_same_kil
     report = judge(case, planted.observation)
     assert not report.passed
     assert report.broken[0] == 'model_end', format_report(report)
-    assert planted.observation['works']['r.s0']['view'] == {'class': 'system_failure', 'code': 'ATTEMPT_LOST_WITH_WORKER'}  # type: ignore[index]
+    assert planted.observation['works']['r.s0']['view'] == {'class': 'system_failure', 'code': 'ATTEMPT_LOST_WITH_WORKER'}  # type: ignore[index]  # SAFETY: the observation is a JSON object whose shape this test knows; its type does not declare the shape

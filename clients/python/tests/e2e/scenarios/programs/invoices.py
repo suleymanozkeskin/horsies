@@ -106,7 +106,7 @@ class ReviewReport:
     tax_chain: str
 
 
-def end_label(outcome: object) -> str:
+def end_label(outcome: object) -> str:  # SAFETY: `outcome` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
     """The code of a node outcome as the review reports it."""
     match outcome:
         case horsies.Completed():

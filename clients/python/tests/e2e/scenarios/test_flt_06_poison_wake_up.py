@@ -117,7 +117,7 @@ async def test_flt_06_a_wake_up_that_kills_its_child_is_quarantined_at_the_crash
         assert isinstance(cancelled, horsies.Applied), cancelled
         poison_end = await wait_for_end(app, poison, bound=STEP_BOUND)
 
-        def cancelled_by_operator(outcome: object) -> bool:
+        def cancelled_by_operator(outcome: object) -> bool:  # SAFETY: `outcome` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
             return (
                 isinstance(outcome, horsies.NotCompleted) and isinstance(outcome.reason, horsies.Cancelled)
                 and outcome.reason.code is horsies.CancelCause.CANCELLED_BY_OPERATOR

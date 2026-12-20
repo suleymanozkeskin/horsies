@@ -33,6 +33,7 @@ from tests.e2e.scenarios.programs.common import (
     mixed_worker,
     worker_app,
 )
+from tests import environment
 
 KILL_GATE: Final = 'render-kill'
 RELEASE_GATE: Final = 'render-release'
@@ -114,7 +115,7 @@ def node_key(job: str, node: int) -> str:
 def fork_helper_then_die() -> None:
     """Fork a helper that holds the descriptors of this process and sleeps, write its pid to the helper folder, then kill
     this process with SIGKILL. Never returns."""
-    folder = os.environ[HELPER_FOLDER_VARIABLE]
+    folder = environment.required_variable(HELPER_FOLDER_VARIABLE)
     helper = os.fork()
     if helper == 0:
         try:

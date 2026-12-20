@@ -28,7 +28,6 @@ from __future__ import annotations
 
 import asyncio
 import functools
-import os
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Final
@@ -52,6 +51,7 @@ from tests.e2e.scenarios.programs.common import (
     facts_of,
     worker_app,
 )
+from tests import environment
 
 LINGER: Final = timedelta(seconds=3)
 """The linger window of the worker: above the delay of compute_fee and check_limits (1 s), below the delay of quote_fx."""
@@ -127,7 +127,7 @@ _COUNT_STARTS: Final = 'SELECT count(*) FROM e2e_db_step_starts WHERE body = %s 
 
 def record_db_step_start(body: str, key: str) -> int:
     """Record a start and give its 1-based number among the starts of this body and key."""
-    url = os.environ[ledger.DATABASE_URL_VARIABLE]
+    url = environment.required_variable(ledger.DATABASE_URL_VARIABLE)
     with psycopg.connect(url, autocommit=True) as connection:
         connection.execute(_START_ROW, (body, key))
         row = connection.execute(_COUNT_STARTS, (body, key)).fetchone()
@@ -136,7 +136,7 @@ def record_db_step_start(body: str, key: str) -> int:
 
 
 async def record_db_step_start_async(body: str, key: str) -> int:
-    url = os.environ[ledger.DATABASE_URL_VARIABLE]
+    url = environment.required_variable(ledger.DATABASE_URL_VARIABLE)
     async with await psycopg.AsyncConnection.connect(url, autocommit=True) as connection:
         await connection.execute(_START_ROW, (body, key))
         cursor = await connection.execute(_COUNT_STARTS, (body, key))
@@ -241,7 +241,7 @@ class FlakyEntry(horsies.Error, code='FLAKY_ENTRY'):
     entry_id: str
 
 
-def describe(outcome: object) -> str:
+def describe(outcome: object) -> str:  # SAFETY: `outcome` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
     """The text of a step outcome that `Posted` carries."""
     match outcome:
         case horsies.Completed(value):
@@ -335,7 +335,7 @@ class Program:
     bad_entry: horsies.DatabaseStepTask[PostingRef, EntryPosted, Any]
 
 
-def _inline_tasks(mode: Mode) -> dict[str, Any]:
+def _inline_tasks(mode: Mode) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     """The inline step tasks and the queued tasks of the program, as `def` bodies on a thread seat and as `async def`
     bodies otherwise. Inline tasks are always shared (an isolated task is refused as an inline step)."""
     shared = horsies.Execution.SHARED
@@ -416,7 +416,7 @@ def _inline_tasks(mode: Mode) -> dict[str, Any]:
     }
 
 
-def _database_steps(mode: Mode, notify: Any, reconcile: Any) -> dict[str, Any]:
+def _database_steps(mode: Mode, notify: Any, reconcile: Any) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     """The four database step tasks. The body of each runs inside the step transaction of the wake-up."""
     flaky_retry = horsies.Retry.fixed(max_attempts=2, delay=RETRY_DELAY, on=(FlakyEntry,))
     if mode.blocking:

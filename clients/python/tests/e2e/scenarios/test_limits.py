@@ -41,7 +41,7 @@ new worker and the wake-up count."""
 MODE_PARAMS: Final = [pytest.param(mode, id=mode.value) for mode in (Mode.ISOLATED, Mode.SHARED_ASYNC)]
 
 
-def is_run_limit_full(refused: object) -> bool:
+def is_run_limit_full(refused: object) -> bool:  # SAFETY: `refused` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
     return (
         isinstance(refused, (horsies.NotSent, horsies.NotStarted))
         and isinstance(refused.reason, horsies.RunLimitFull)
@@ -50,7 +50,7 @@ def is_run_limit_full(refused: object) -> bool:
     )
 
 
-def is_refused_call(outcome: object) -> bool:
+def is_refused_call(outcome: object) -> bool:  # SAFETY: `outcome` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
     """A step or node outcome of a call that the full limit refused: failed by horsies with RUN_LIMIT_FULL."""
     return (
         isinstance(outcome, horsies.NotCompleted)

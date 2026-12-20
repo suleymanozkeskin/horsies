@@ -64,11 +64,11 @@ async def wait_worker_state(
     await wait_until(read, bound=STEP_BOUND, what=what)
 
 
-async def step_refs(app: horsies.AsyncHorsies, prog: Program, run: Any) -> dict[str, Any]:
+async def step_refs(app: horsies.AsyncHorsies, prog: Program, run: Any) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     """The task run ref of each step of the batch, by key: the steps of the run in the order of its code."""
     tasks = sorted((s for s in await inv.steps(app, run) if s.kind is horsies.StepKind.TASK), key=lambda s: s.number)
     assert len(tasks) == len(STEP_ORDER), f'{len(tasks)} task steps: {tasks}'
-    refs: dict[str, Any] = {}
+    refs: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     for key, step in zip(STEP_ORDER, tasks, strict=True):
         assert isinstance(step.run, horsies.StepHasRun), f'step of {key}: {step}'
         definition = prog.held if key in HELD_KEYS else prog.quick

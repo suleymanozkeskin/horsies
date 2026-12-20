@@ -25,6 +25,7 @@ from datetime import datetime, timedelta
 from typing import Final
 
 import psycopg
+from tests import environment
 
 DATABASE_URL_VARIABLE: Final = 'DATABASE_URL'
 """The variable that names the scenario database in a worker process (set by the harness)."""
@@ -116,7 +117,7 @@ class GateTimedOut:
 
 
 def _url() -> str:
-    url = os.environ.get(DATABASE_URL_VARIABLE)
+    url = environment.optional_variable(DATABASE_URL_VARIABLE)
     if url is None:
         raise RuntimeError(f'ledger: {DATABASE_URL_VARIABLE} is not set in this process (the harness sets it)')
     return url

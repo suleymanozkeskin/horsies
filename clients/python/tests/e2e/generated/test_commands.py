@@ -30,12 +30,12 @@ from tests.e2e.generated.views import JsonObject
 
 
 def _case(body: tuple[object, ...], *events: Event, mode: str = 'shared_async') -> Case:
-    program = Durable('r', 1, body, ReturnOk())  # type: ignore[arg-type]
-    return Case(GEN_VERSION, '00000000000000fd', 'test_runtime', mode, program, events, ())  # type: ignore[arg-type]
+    program = Durable('r', 1, body, ReturnOk())  # type: ignore[arg-type]  # SAFETY: the test builds the case from plain values; the checker cannot match them to the closed types of the case
+    return Case(GEN_VERSION, '00000000000000fd', 'test_runtime', mode, program, events, ())  # type: ignore[arg-type]  # SAFETY: the test builds the case from plain values; the checker cannot match them to the closed types of the case
 
 
 def _cancel(window: int, path: str, steps: str = 'STOP_RUNNING_STEPS') -> Event:
-    return Event(window, CancelRun(path, steps))  # type: ignore[arg-type]
+    return Event(window, CancelRun(path, steps))  # type: ignore[arg-type]  # SAFETY: the test builds the case from plain values; the checker cannot match them to the closed types of the case
 
 
 async def _observed(case: Case) -> JsonObject:

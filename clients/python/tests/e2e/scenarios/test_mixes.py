@@ -376,11 +376,11 @@ def all_books_effects(period: str) -> dict[str, set[str]]:
     return {name: {period} for name in (*BOOKS_NODES, 'reconcile')}
 
 
-async def books_node_runs(app: horsies.AsyncHorsies, root: Any) -> dict[str, Any]:
+async def books_node_runs(app: horsies.AsyncHorsies, root: Any) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     """The task run of each of the three nodes that start together, once each has made its run."""
     prog = books.program()
     tasks = {'extract': prog.extract_ledger, 'transform': prog.transform_entries, 'load': prog.load_warehouse}
-    runs: dict[str, Any] = {}
+    runs: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     for node, task in tasks.items():
         run_id = await wait_until(
             lambda node=node, task=task: inv.step_run_id(app, root, node, task), bound=STEP_BOUND, what=f'node {node}'
@@ -389,6 +389,7 @@ async def books_node_runs(app: horsies.AsyncHorsies, root: Any) -> dict[str, Any
     return runs
 
 
+# SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
 async def books_at_their_gates(
     scenario: Scenario, app: horsies.AsyncHorsies, period: str, *, block_seconds: float = 0.0, **options: Any
 ) -> tuple[Any, dict[str, Any]]:
@@ -664,7 +665,7 @@ async def approve(app: horsies.AsyncHorsies, order: Any, dispatch_id: str) -> No
     assert isinstance(sent, horsies.Signaled), f'signal to {dispatch_id}: {sent}'
 
 
-async def pack_runs(app: horsies.AsyncHorsies, order: Any) -> tuple[Any, dict[str, Any]]:
+async def pack_runs(app: horsies.AsyncHorsies, order: Any) -> tuple[Any, dict[str, Any]]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     """The child graph of `fulfil` (step 2) and the task run of each pack node, once they exist."""
     prog = stops.program()
 
@@ -672,7 +673,7 @@ async def pack_runs(app: horsies.AsyncHorsies, order: Any) -> tuple[Any, dict[st
         return await inv.step_run_id(app, order, 2, prog.pack_order)
 
     graph = prog.pack_order.ref(await wait_until(read_graph, bound=STEP_BOUND, what='the child graph pack_order'))
-    runs: dict[str, Any] = {}
+    runs: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     for item in DISPATCH_ITEMS:
 
         async def read_pack(item: str = item) -> Any | None:
@@ -835,7 +836,7 @@ async def run_stopped_dispatch(
     worker = scenario.workers.start(STOPS_LOCATOR, name='w1')
     async with open_app(prog.definitions, scenario.url) as app:
         await live_worker_id(app, worker.pid)
-        options: dict[str, Any] = {} if by_cancel else {'deadline': DISPATCH_DEADLINE}
+        options: dict[str, Any] = {} if by_cancel else {'deadline': DISPATCH_DEADLINE}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         root, order = await dispatch_at_the_quote(scenario, app, dispatch_id, **options)
         root_ending_at, root_end, order_end = await stop_dispatch_while_thread_wake_up_runs(
             scenario, app, root, order, dispatch_id, by_cancel=by_cancel

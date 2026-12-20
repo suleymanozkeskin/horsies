@@ -112,7 +112,7 @@ AFTER_END_EVENTS: Final[frozenset[str]] = frozenset(
 )
 """The history events that may follow the end event of a run (design 4 `history_consistent`: only end-of-run events)."""
 
-Eventish: TypeAlias = 'dict[str, Any]'
+Eventish: TypeAlias = 'dict[str, Any]'  # SAFETY: an event of the observation is a JSON object: text keys, values of any JSON type
 
 
 @dataclass(frozen=True, slots=True)
@@ -169,12 +169,12 @@ class CheckReport:
 # --- small readers of the observation ---------------------------------------------------------------------------
 
 
-def _object(value: object) -> JsonObject:
+def _object(value: object) -> JsonObject:  # SAFETY: the value is read from an observation (JSON data of any type); the function checks its type before it reads it
     assert isinstance(value, dict), value
     return value
 
 
-def _list(value: object) -> list[Any]:
+def _list(value: object) -> list[Any]:  # SAFETY: the value is read from an observation (JSON data of any type); the function checks its type before it reads it
     assert isinstance(value, list), value
     return value
 
@@ -187,18 +187,18 @@ def _works(observation: JsonObject) -> JsonObject:
     return _object(observation['works'])
 
 
-def _attempts(work: object) -> list[JsonObject] | None:
+def _attempts(work: object) -> list[JsonObject] | None:  # SAFETY: the value is read from an observation (JSON data of any type); the function checks its type before it reads it
     """The attempts of a task run, or `None` when the read failed (the defect is in `read_defects`)."""
     attempts = _object(work)['attempts']
     return None if attempts is None else [_object(a) for a in _list(attempts)]
 
 
-def _history(run: object) -> list[JsonObject] | None:
+def _history(run: object) -> list[JsonObject] | None:  # SAFETY: the value is read from an observation (JSON data of any type); the function checks its type before it reads it
     history = _object(run)['history']
     return None if history is None else [_object(e) for e in _list(history)]
 
 
-def _end_word(end: object) -> str:
+def _end_word(end: object) -> str:  # SAFETY: the value is read from an observation (JSON data of any type); the function checks its type before it reads it
     return str(_object(end).get('end'))
 
 

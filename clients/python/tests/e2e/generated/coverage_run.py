@@ -40,7 +40,7 @@ from tests.e2e.generated.palette_spec import CRASH_POINTS
 from tests.e2e.generated.sets import ShardTextError, parse_shard
 
 
-def _record_json(record: CaseCoverage) -> dict[str, Any]:
+def _record_json(record: CaseCoverage) -> dict[str, Any]:  # SAFETY: a coverage record in its JSON form: text keys, values of any JSON type
     return {
         'seed': record.seed,
         'observed': record.observed,
@@ -52,7 +52,7 @@ def _record_json(record: CaseCoverage) -> dict[str, Any]:
     }
 
 
-def _record_of_json(data: dict[str, Any]) -> CaseCoverage:
+def _record_of_json(data: dict[str, Any]) -> CaseCoverage:  # SAFETY: a coverage record in its JSON form: text keys, values of any JSON type
     pairs: tuple[Pair, ...] = tuple((str(d), str(v)) for d, v in data['values'])
     return CaseCoverage(int(data['seed']), bool(data['observed']), str(data['note']), pairs, tuple(data['cells']), tuple(data['armed']), tuple(data['fired']))
 

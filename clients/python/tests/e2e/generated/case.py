@@ -539,12 +539,12 @@ class CaseTextError(Exception):
     """A case text that does not fit the types. Subject and cause are in the message."""
 
 
-def encode_value(value: object) -> JsonValue:
+def encode_value(value: object) -> JsonValue:  # SAFETY: the value is a case value or JSON data of any type; the function checks its type before it reads it
     """Turns a case value into JSON data. Floats and unknown types are refused."""
     if value is None or isinstance(value, (bool, int, str)):
         return value
     if isinstance(value, tuple):
-        items = typing.cast('tuple[object, ...]', value)
+        items = typing.cast('tuple[object, ...]', value)  # SAFETY: the isinstance check above proves a tuple or a list; the members are case values or JSON data of any type
         return [encode_value(item) for item in items]
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
         out: dict[str, JsonValue] = {'t': type(value).__name__}
@@ -554,7 +554,7 @@ def encode_value(value: object) -> JsonValue:
     raise CaseTextError(f'cannot encode a {type(value).__name__}: only int, str, bool, None, tuple and case types')
 
 
-def canonical_json(value: object) -> str:
+def canonical_json(value: object) -> str:  # SAFETY: the value is a case value or JSON data of any type; the function checks its type before it reads it
     """The canonical text of a case value: sorted keys, no spaces, ASCII."""
     return json.dumps(encode_value(value), sort_keys=True, separators=(',', ':'), ensure_ascii=True)
 
@@ -564,11 +564,11 @@ def case_hash(case: Case) -> str:
     return hashlib.sha256(canonical_json(case).encode('ascii')).hexdigest()[:16]
 
 
-def _is_union(origin: object) -> bool:
+def _is_union(origin: object) -> bool:  # SAFETY: the value is a case value or JSON data of any type; the function checks its type before it reads it
     return origin is Union or origin is types.UnionType
 
 
-def decode_value(hint: object, data: object, where: str) -> Any:
+def decode_value(hint: object, data: object, where: str) -> Any:  # SAFETY: the value is a case value or JSON data of any type; the function checks its type before it reads it
     """Turns JSON data into the value of type `hint`. `where` names the place for the message."""
     origin = get_origin(hint)
     if hint is type(None):
@@ -585,7 +585,7 @@ def decode_value(hint: object, data: object, where: str) -> Any:
         if not isinstance(data, list):
             raise CaseTextError(f'{where}: expected a list')
         item_hint = get_args(hint)[0]
-        items = typing.cast('list[object]', data)
+        items = typing.cast('list[object]', data)  # SAFETY: the isinstance check above proves a tuple or a list; the members are case values or JSON data of any type
         return tuple(decode_value(item_hint, item, f'{where}[{index}]') for index, item in enumerate(items))
     if hint is bool:
         if not isinstance(data, bool):
@@ -604,7 +604,7 @@ def decode_value(hint: object, data: object, where: str) -> Any:
     raise CaseTextError(f'{where}: no decoder for {hint!r}')
 
 
-def _decode_union(options: tuple[object, ...], data: object, where: str) -> Any:
+def _decode_union(options: tuple[object, ...], data: object, where: str) -> Any:  # SAFETY: the value is a case value or JSON data of any type; the function checks its type before it reads it
     if data is None and type(None) in options:
         return None
     for plain in (str, int):
@@ -612,17 +612,17 @@ def _decode_union(options: tuple[object, ...], data: object, where: str) -> Any:
             return data
     if not isinstance(data, dict) or 't' not in data:
         raise CaseTextError(f'{where}: expected a tagged object')
-    record = typing.cast('dict[str, object]', data)
+    record = typing.cast('dict[str, object]', data)  # SAFETY: the isinstance check above proves a dict; the keys of a JSON object are text
     for option in options:
         if isinstance(option, type) and option.__name__ == record['t']:
             return _decode_dataclass(option, record, where)
     raise CaseTextError(f'{where}: type {record["t"]!r} is not one of {[getattr(o, "__name__", o) for o in options]}')
 
 
-def _decode_dataclass(cls: type, data: object, where: str) -> Any:
+def _decode_dataclass(cls: type, data: object, where: str) -> Any:  # SAFETY: the value is a case value or JSON data of any type; the function checks its type before it reads it
     if not isinstance(data, dict):
         raise CaseTextError(f'{where}: expected an object')
-    record = typing.cast('dict[str, object]', data)
+    record = typing.cast('dict[str, object]', data)  # SAFETY: the isinstance check above proves a dict; the keys of a JSON object are text
     if record.get('t') != cls.__name__:
         raise CaseTextError(f'{where}: expected type {cls.__name__}, found {record.get("t")!r}')
     hints = get_type_hints(cls, globalns=globals())

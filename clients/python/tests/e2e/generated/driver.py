@@ -190,7 +190,7 @@ def _delivery_word(delivery: horsies.SignalDelivery) -> DeliveryOutcome:
             return 'duplicate'
 
 
-def _delivery_of(answer: object) -> DeliveryOutcome:
+def _delivery_of(answer: object) -> DeliveryOutcome:  # SAFETY: the answer of an app call on the test runtime, of the classes of the call that the function matches
     """The model's delivery word for the engine's answer to an outside signal."""
     match answer:
         case horsies.Signaled(sent=sent):
@@ -215,7 +215,7 @@ def _running_steps(name: RunningStepsName) -> horsies.RunningSteps:
             return horsies.RunningSteps.STOP_RUNNING_STEPS
 
 
-def _command_word(answer: object) -> DeliveryOutcome:
+def _command_word(answer: object) -> DeliveryOutcome:  # SAFETY: the answer of an app call on the test runtime, of the classes of the call that the function matches
     """The model's word for the engine's answer to an outside command."""
     match answer:
         case horsies.Applied():
@@ -230,7 +230,7 @@ def _command_word(answer: object) -> DeliveryOutcome:
             raise AssertionError(f'a command answer that the driver has no word for: {answer!r}')
 
 
-def _move_word(answer: object) -> DeliveryOutcome:
+def _move_word(answer: object) -> DeliveryOutcome:  # SAFETY: the answer of an app call on the test runtime, of the classes of the call that the function matches
     match answer:
         case horsies.VersionMoveRecorded():
             return 'move_recorded'
@@ -436,7 +436,7 @@ async def _start_root(case: Case, pal: Palette, runtime: horsies.TestRuntime) ->
     return await call_root_start(runtime.app, pal, case)
 
 
-def _repeat_word(answer: object) -> DeliveryOutcome:
+def _repeat_word(answer: object) -> DeliveryOutcome:  # SAFETY: the answer of an app call on the test runtime, of the classes of the call that the function matches
     match answer:
         case horsies.Started(already_started=True):
             return 'replayed'
@@ -500,7 +500,7 @@ async def start_root_send(
     if root.lose_first_reply:
         runtime.lose_next_reply(horsies.CallName.SEND)
     task = _task_of(pal, root.work.palette_task)
-    answer = await runtime.app.send_keyed(task, work_input(root.work, 'queued'), key=_once_of(root.key))  # type: ignore[arg-type]
+    answer = await runtime.app.send_keyed(task, work_input(root.work, 'queued'), key=_once_of(root.key))  # type: ignore[arg-type]  # SAFETY: `_task_of` gives the palette task by name as `object`; `send_keyed` takes a `Task`
     match answer:
         case horsies.Sent(already_sent=already_sent, run=run):
             pal.send_log.append(SendRecord('caller', root.work.path, root.work.palette_task, run))

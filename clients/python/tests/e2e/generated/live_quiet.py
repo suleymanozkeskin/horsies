@@ -143,7 +143,7 @@ class Sweep:
     of each task run's last attempt, with the maker of each run."""
 
     open_tasks: tuple[str, ...]
-    histories: dict[str, list[tuple[datetime, object]]]
+    histories: dict[str, list[tuple[datetime, object]]]  # SAFETY: a history is the list of the events of a run: each event is a class of the history of the app
     task_ends: dict[str, datetime | None]
     makers: dict[str, str | None]
 
@@ -160,7 +160,7 @@ async def _sweep(app: horsies.AsyncHorsies, pal: Palette) -> Sweep | QuietDefect
     indexed = await index_runs(app, pal)
     if isinstance(indexed, EngineFailure):
         return indexed
-    histories: dict[str, list[tuple[datetime, object]]] = {}
+    histories: dict[str, list[tuple[datetime, object]]] = {}  # SAFETY: a history is the list of the events of a run: each event is a class of the history of the app
     task_ends: dict[str, datetime | None] = {}
     for path, handle in sorted(indexed.items()):
         if handle.workflow_ref is not None:

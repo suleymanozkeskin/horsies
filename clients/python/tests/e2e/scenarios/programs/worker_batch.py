@@ -76,11 +76,11 @@ class Program:
     summarize: horsies.Task[SummaryIn, BatchReport, Any]
 
 
-def _tasks(mode: Mode) -> dict[str, Any]:
+def _tasks(mode: Mode) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     execution = mode.execution
     price_retry = horsies.Retry.fixed(max_attempts=2, delay=RETRY_DELAY, on=(PricingBusy,))
     pack_retry = horsies.Retry.fixed(max_attempts=3, delay=RETRY_DELAY, on=LOSS_CODES)
-    tasks: dict[str, Any] = {}
+    tasks: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     if mode.blocking:
 
         @horsies.task('wrk01_price_batch', execution=execution, timeout=BODY_TIMEOUT, retry=price_retry)

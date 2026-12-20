@@ -140,13 +140,13 @@ def completed_value(found: Expectation, path: str) -> object:
     return end.value
 
 
-def entries(found: Expectation, path: str = 'r') -> list[dict[str, object]]:
+def entries(found: Expectation, path: str = 'r') -> list[dict[str, object]]:  # SAFETY: a JSON object of the model forms: text keys, values of any JSON type
     value = completed_value(found, path)
     assert isinstance(value, dict)
-    return typing.cast('list[dict[str, object]]', value['entries'])
+    return typing.cast('list[dict[str, object]]', value['entries'])  # SAFETY: a JSON object of the model forms: text keys, values of any JSON type
 
 
-COMPLETED_VIEW: Final[dict[str, object]] = {'class': 'completed'}
+COMPLETED_VIEW: Final[dict[str, object]] = {'class': 'completed'}  # SAFETY: a JSON object of the model forms: text keys, values of any JSON type
 
 
 def run_step(path: str, task: PaletteTaskName = 'gen_task_none', *script: Behaviour, on_fail: OnFail = CONTINUE) -> RunStep:

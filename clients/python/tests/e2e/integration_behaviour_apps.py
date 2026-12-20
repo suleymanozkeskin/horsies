@@ -12,6 +12,7 @@ from datetime import timedelta
 from typing import Any
 
 import horsies
+from tests import environment
 
 Q_CAP_ONE = horsies.Queue('ig_cap_one', priority=10, cap=horsies.Cap.at_most(1))
 Q_CAP_TWO = horsies.Queue('ig_cap_two', priority=10, cap=horsies.Cap.at_most(2))
@@ -259,7 +260,7 @@ def _build(
     )
     created = horsies.AsyncHorsies.create(
         definitions,
-        database=horsies.Database(url=os.environ['DATABASE_URL']),
+        database=horsies.Database(url=environment.required_variable('DATABASE_URL')),
         worker=worker,
         telemetry=telemetry if telemetry is not None else horsies.Telemetry(),
     )
@@ -267,7 +268,7 @@ def _build(
     return created.value
 
 
-_SHORT_LEASE: dict[str, Any] = {
+_SHORT_LEASE: dict[str, Any] = {  # SAFETY: the settings of `Worker` as keyword arguments, of different types
     'claim_lease': timedelta(seconds=3),
     'beat_interval': timedelta(seconds=1),
     'self_stop_after': timedelta(seconds=3),
@@ -299,14 +300,14 @@ def __getattr__(name: str) -> Any:
             return _build(
                 'ig-metrics',
                 isolated=1,
-                telemetry=horsies.Telemetry(metrics_port=int(os.environ['HORSIES_METRICS_PORT'])),
+                telemetry=horsies.Telemetry(metrics_port=int(environment.required_variable('HORSIES_METRICS_PORT'))),
                 **_SHORT_LEASE,
             )
         case 'ig_collector_app':
             return _build(
                 'ig-collector',
                 isolated=1,
-                telemetry=horsies.Telemetry(otlp_trace_endpoint=os.environ['HORSIES_OTLP_ENDPOINT']),
+                telemetry=horsies.Telemetry(otlp_trace_endpoint=environment.required_variable('HORSIES_OTLP_ENDPOINT')),
             )
         case _:
             raise AttributeError(name)

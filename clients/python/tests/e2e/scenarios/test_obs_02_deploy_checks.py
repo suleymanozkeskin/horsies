@@ -64,9 +64,9 @@ async def run_check(url: str, build: int) -> subprocess.CompletedProcess[str]:
     )
 
 
-def problems_of(checked: Any) -> dict[horsies.CheckProblemCode, list[Any]]:
+def problems_of(checked: Any) -> dict[horsies.CheckProblemCode, list[Any]]:  # SAFETY: the problems are collected by code from the result of a check: problem objects of any code, in lists by code
     assert isinstance(checked, horsies.LiveCheckFoundProblems), checked
-    found: dict[horsies.CheckProblemCode, list[Any]] = {}
+    found: dict[horsies.CheckProblemCode, list[Any]] = {}  # SAFETY: the problems are collected by code from the result of a check: problem objects of any code, in lists by code
     for problem in checked.problems:
         found.setdefault(problem.code, []).append(problem)
     return found
@@ -86,7 +86,7 @@ async def test_obs_02_check_live_names_what_a_deploy_would_break_and_the_command
         # The test server has settings of its own that the live check names (they have the subject `server`); they are
         # the same in every check of this scenario. Every other problem belongs to the program.
         baseline = server_problems(await app.ops.check_live())
-        runs: dict[str, Any] = {}
+        runs: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         for label in (P1, P2):
             started = await when_range_open(lambda label=label: app.start(permit.permit_review, Permit(permit_id=label)))
             assert isinstance(started, horsies.Started), started
@@ -191,7 +191,7 @@ def program_problems(checked: Any) -> list[Any]:
     return [p for p in checked.problems if p.subject.text != 'server']
 
 
-def route_problems(checked: Any) -> dict[str, Any]:
+def route_problems(checked: Any) -> dict[str, Any]:  # SAFETY: the problems are collected by code from the result of a check: problem objects of any code, in lists by code
     """The waiting-work-on-an-unserved-route problems by route subject (`queue default ISOLATED`)."""
     return {
         p.subject.text: p for p in program_problems(checked) if p.code is horsies.CheckProblemCode.WAITING_WORK_ON_UNSERVED_ROUTE

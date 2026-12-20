@@ -13,7 +13,6 @@ from `HORSIES_APP_DATABASE_URL` and the horsies database URL from `DATABASE_URL`
 from __future__ import annotations
 
 import functools
-import os
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Final
@@ -31,6 +30,7 @@ from tests.e2e.scenarios.programs.common import (
     WAKE_UP_CRASH_LIMIT,
     facts_of,
 )
+from tests import environment
 
 SALES_DATABASE: Final = 'sales'
 SESSION_WINDOW: Final = timedelta(minutes=5)
@@ -117,7 +117,7 @@ def program() -> Program:
 
 def app_databases_of_env(relay_wake: horsies.RelayWake) -> tuple[horsies.AppDatabase, ...]:
     """The `sales` app database when its URL is in `HORSIES_APP_DATABASE_URL`."""
-    url = os.environ.get(APP_DATABASE_URL_VARIABLE)
+    url = environment.optional_variable(APP_DATABASE_URL_VARIABLE)
     if not url:
         return ()
     return (horsies.AppDatabase(SALES_DATABASE, url=url, relay_wake=relay_wake),)
@@ -139,7 +139,7 @@ def _worker(name: str) -> horsies.Worker:
 def _app(name: str, relay_wake: horsies.RelayWake) -> horsies.AsyncHorsies:
     created = horsies.AsyncHorsies.create(
         program().definitions,
-        database=horsies.Database(url=os.environ['DATABASE_URL']),
+        database=horsies.Database(url=environment.required_variable('DATABASE_URL')),
         worker=_worker(name),
         app_databases=app_databases_of_env(relay_wake),
     )

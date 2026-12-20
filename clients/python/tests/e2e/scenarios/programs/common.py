@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import os
 from datetime import timedelta
 from enum import Enum
 from typing import Final
 
 import horsies
 from tests.e2e.scenarios import ledger
+from tests import environment
 
 
 class Mode(Enum):
@@ -90,7 +90,7 @@ def mixed_worker(name: str, *, isolated: int, shared_seats: int) -> horsies.Work
 
 def worker_app(definitions: horsies.Definitions, worker: horsies.Worker) -> horsies.AsyncHorsies:
     created = horsies.AsyncHorsies.create(
-        definitions, database=horsies.Database(url=os.environ[ledger.DATABASE_URL_VARIABLE]), worker=worker
+        definitions, database=horsies.Database(url=environment.required_variable(ledger.DATABASE_URL_VARIABLE)), worker=worker
     )
     assert isinstance(created, horsies.Ok), created
     return created.value
@@ -99,7 +99,7 @@ def worker_app(definitions: horsies.Definitions, worker: horsies.Worker) -> hors
 def blocking_worker_app(definitions: horsies.Definitions, worker: horsies.Worker) -> horsies.Horsies:
     """The blocking app of a worker, for the `serve_blocking` entry (Horsies.serve())."""
     created = horsies.Horsies.create(
-        definitions, database=horsies.Database(url=os.environ[ledger.DATABASE_URL_VARIABLE]), worker=worker
+        definitions, database=horsies.Database(url=environment.required_variable(ledger.DATABASE_URL_VARIABLE)), worker=worker
     )
     assert isinstance(created, horsies.Ok), created
     return created.value

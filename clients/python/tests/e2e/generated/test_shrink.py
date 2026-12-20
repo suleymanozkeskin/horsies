@@ -46,7 +46,7 @@ OTHER = Signature('model_end', 'PATH', None, '/code')
 
 
 def work(path: str, script: tuple[object, ...] = (ScriptOk(),), task: str = 'gen_task_none') -> Work:
-    return Work(path=path, palette_task=task, script=script)  # type: ignore[arg-type]
+    return Work(path=path, palette_task=task, script=script)  # type: ignore[arg-type]  # SAFETY: the test builds the case from plain values; the checker cannot match them to the closed types of the case
 
 
 def has_declared_error_script(case: Case) -> bool:
@@ -55,7 +55,7 @@ def has_declared_error_script(case: Case) -> bool:
     )
 
 
-async def fails_when(case: Case, predicate: object) -> tuple[Signature, ...]:
+async def fails_when(case: Case, predicate: object) -> tuple[Signature, ...]:  # SAFETY: `predicate` is a callable of the test, of any shape that takes a case; the assert below checks that it is callable
     assert callable(predicate)
     return (TARGET,) if predicate(case) else ()
 
@@ -101,7 +101,7 @@ def test_removing_a_graph_node_removes_the_join_nodes_that_lose_every_member_and
     smaller = graph_without(graph, 'a')
     assert smaller is not None
     assert [n.id for n in smaller.nodes] == ['b', 'c']
-    assert smaller.nodes[0].waits_for is None  # type: ignore[union-attr]
+    assert smaller.nodes[0].waits_for is None  # type: ignore[union-attr]  # SAFETY: `nodes[0]` is a node class of the case; the checker does not know its class here
     assert smaller.end.completes_when == AllOf((Ref('c', False),))
 
 

@@ -23,7 +23,7 @@ ID_RANGE_WAIT_SECONDS = 60.0
 """How long a send may meet `ID_RANGE_NOT_OPEN`: a worker on a loaded machine opens the id range of a fresh database late."""
 
 
-async def _sent(app: horsies.AsyncHorsies, task: Any, value: object, **kwargs: Any) -> Any:
+async def _sent(app: horsies.AsyncHorsies, task: Any, value: object, **kwargs: Any) -> Any:  # SAFETY: `value` is the input of the task, of any type; the send call checks it against the input type of the task
     """The run of a send; a send that meets `ID_RANGE_NOT_OPEN` is made again for up to `ID_RANGE_WAIT_SECONDS`."""
     deadline = time.monotonic() + ID_RANGE_WAIT_SECONDS
     while True:

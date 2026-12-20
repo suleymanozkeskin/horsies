@@ -14,6 +14,7 @@ from datetime import timedelta
 from typing import Any
 
 import horsies
+from tests import environment
 
 Q_TX = horsies.Queue('tx_main', priority=1)
 Q_TX_WF = horsies.Queue('tx_wf', priority=2)
@@ -184,7 +185,7 @@ APP_DATABASE_NAME = 'sales'
 
 def app_databases_of_env() -> tuple[horsies.AppDatabase, ...]:
     """The app database of the test, when its URL is in `HORSIES_APP_DATABASE_URL`. Its outbox is relayed by polling."""
-    url = os.environ.get('HORSIES_APP_DATABASE_URL')
+    url = environment.optional_variable('HORSIES_APP_DATABASE_URL')
     if not url:
         return ()
     return (
@@ -203,7 +204,7 @@ def _build_worker_app() -> horsies.AsyncHorsies:
     )
     created = horsies.AsyncHorsies.create(
         DEFINITIONS,
-        database=horsies.Database(url=os.environ['DATABASE_URL']),
+        database=horsies.Database(url=environment.required_variable('DATABASE_URL')),
         worker=worker,
         app_databases=app_databases_of_env(),
     )

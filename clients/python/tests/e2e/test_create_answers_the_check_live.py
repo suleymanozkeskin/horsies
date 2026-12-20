@@ -115,13 +115,13 @@ def _dependency_twice(g: GraphBuilder, data: _StepIn) -> GraphEnd[int]:
 def _output_sleep(g: GraphBuilder, data: _StepIn) -> GraphEnd[int]:
     a = g.task('a', _g_step, data)
     pause = g.sleep('s', SLEEP, waits_for=AllOf(a))
-    return g.end(output=pause, completes_when=AllOf(pause))  # pyright: ignore[reportArgumentType,reportReturnType] -- a sleep as the output
+    return g.end(output=pause, completes_when=AllOf(pause))  # pyright: ignore[reportArgumentType,reportReturnType] -- a sleep as the output  # SAFETY: a sleep as the output of a graph, which the type refuses; built on purpose
 
 
 def _value_of_sleep(g: GraphBuilder, data: _StepIn) -> GraphEnd[int]:
     a = g.task('a', _g_step, data)
     pause = g.sleep('s', SLEEP, waits_for=AllOf(a))
-    reader = g.task('r', _g_sum, _ListIn(items=values_of([pause])), waits_for=AllOf(pause))  # pyright: ignore[reportArgumentType] -- the value of a sleep
+    reader = g.task('r', _g_sum, _ListIn(items=values_of([pause])), waits_for=AllOf(pause))  # pyright: ignore[reportArgumentType] -- the value of a sleep  # SAFETY: the value of a sleep as an input, which the type refuses; built on purpose
     return g.end(output=reader, completes_when=AllOf(reader))
 
 

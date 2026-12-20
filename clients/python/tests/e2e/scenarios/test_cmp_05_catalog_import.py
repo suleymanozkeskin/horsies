@@ -89,7 +89,7 @@ async def test_cmp_05_children_quarantined_by_a_deploy_bug_hold_their_parents_un
         assert isinstance(rebuilt, horsies.Started), rebuilt
         import_run, rebuild_run = imported.run, rebuilt.run
 
-        children: dict[str, Any] = {
+        children: dict[str, Any] = {  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
             'import/A1': await child_run(app, import_run, 'n_A1', prog.normalize_item, what='the run of n_A1'),
             'import/X2': await child_run(app, import_run, 'n_X2', prog.normalize_item, what='the run of n_X2'),
             'import/X3': await child_run(app, import_run, 'n_X3', prog.normalize_item, what='the run of n_X3'),
@@ -149,7 +149,7 @@ async def test_cmp_05_children_quarantined_by_a_deploy_bug_hold_their_parents_un
             assert isinstance(waited, horsies.Completed), f'{name}: {waited}'
             await inv.check_workflow_end(app, child, horsies.RunEndKind.COMPLETED, waited)
             ends.append((child, waited))
-        expected_nodes: dict[str, tuple[Any, object]] = {
+        expected_nodes: dict[str, tuple[Any, object]] = {  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
             'n_A1': (prog.normalize_item, horsies.Completed(Normalized('A1', 'normalized:A1'))),
             'n_X2': (prog.normalize_item, horsies.Completed(Normalized('X2', 'normalized:X2'))),
             'n_X3': (prog.normalize_item, horsies.Completed(Normalized('X3', 'normalized:X3'))),
@@ -169,7 +169,7 @@ async def test_cmp_05_children_quarantined_by_a_deploy_bug_hold_their_parents_un
 
         # history_matches_effects: every task run of the shape has one completed attempt and its origin, and its
         # body start and effect count.
-        task_runs: dict[tuple[str, str], Any] = {}
+        task_runs: dict[tuple[str, str], Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         task_outcomes: list[tuple[Any, object]] = []
         task_origins: list[tuple[Any, object]] = []
         for name, sku in (('import/A1', 'A1'), ('import/X2', 'X2'), ('import/X3', 'X3'), ('rebuild/X4', 'X4')):
