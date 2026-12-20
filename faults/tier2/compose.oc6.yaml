@@ -406,6 +406,7 @@ services:
     environment:
       FAULT_PROFILE: ${FAULT_PROFILE:-fast}
       FAULT_PGBOUNCER_TRANSACTION_MODE: "1"
+      FAULT_L49_ABOVE_BUDGET: ${FAULT_L49_ABOVE_BUDGET:-0}
       FAULT_DB_URL: postgresql://horsies:horsies@l49-wire-tap:16432/horsies_faults?sslmode=disable&application_name=fault_l49_w1
       FAULT_SESSION_DB_URL: postgresql://horsies:horsies@toxiproxy:15434/horsies_faults?application_name=fault_l49_w1_session
       FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@toxiproxy:15433/horsies_faults?application_name=fault_l49_w1_direct

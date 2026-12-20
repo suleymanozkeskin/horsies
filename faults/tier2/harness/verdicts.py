@@ -194,6 +194,7 @@ class Tier2VerdictReason(str, Enum):
     SPAN_STARTS_NOT_READ = 'span_starts_not_read'
     NO_SPAN_ENDED_IN_CUT = 'no_span_ended_in_cut'
     NO_SPAN_OPEN_AFTER_RETURN = 'no_span_open_after_return'
+    NO_WINDOW_BETWEEN_HELD_SPAN_AND_SELF_STOP_AFTER = 'no_window_between_held_span_and_self_stop_after'
     OVERSIZED_SEND_NOT_PROVEN_IN_OUTAGE = 'oversized_send_not_proven_in_outage'
     PRODUCT_DEFECT = 'product_defect'
     ALL_CHECKS_PASSED = 'all_checks_passed'
@@ -4618,6 +4619,11 @@ def l49_beat_read_bound_s(timing: ProfileTiming) -> float:
     return timing.fail_closed_window_s - interval_s - retry_s - L49_PGBOUNCER_SERVER_CONNECT_TIMEOUT_S
 
 
+def l49_past_span_applicable(timing: ProfileTiming) -> bool:
+    """True iff the profile leaves an outage window strictly between ``held_span_s`` and ``self_stop_after_s``. Pure."""
+    return timing.held_span_s < timing.self_stop_after_s
+
+
 def derive_l49_past_span_layout(timing: ProfileTiming) -> L49PastSpanLayout:
     """Derive the return allowance A and the two-wave timeline of ``L49-past-span``. Pure.
 
@@ -5386,6 +5392,66 @@ class L49AboveBudgetObservation:
     reaper_alive_zero_restarts: bool
     setup_failed: bool
     post_fault_error: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class L49HeldBoundExceededObservation:
+    """Observables for the 0.9.0 ``L49-above-budget`` row around ``HELD_ENDS_BYTE_BOUND``."""
+
+    failover: L49FailoverFacts
+    ends_to_exceed: int
+    started_count: int
+    refused_bytes_delta: int
+    refused_log_seen: bool
+    worker_exited_code: int | None
+    ack_during_outage_count: int
+    dead_at_set: bool
+    recovered_count: int
+    single_attempt_count: int
+    recovery_recorded_count: int
+    sends_above_per_end_on_wire: int
+    reaper_alive_zero_restarts: bool
+    setup_failed: bool
+    post_fault_error: str | None
+
+
+def decide_l49_held_bound_exceeded_verdict(
+    obs: L49HeldBoundExceededObservation,
+) -> Tier2VerdictDecision:
+    """Decide redesigned ``L49-above-budget`` (real 0.9.0 ``HELD_ENDS_BYTE_BOUND``). Pure."""
+    if obs.setup_failed:
+        return Tier2VerdictDecision(Verdict.SETUP_FAILED, Tier2VerdictReason.SETUP_FAILED.value)
+    if obs.post_fault_error is not None:
+        return _inconclusive(Tier2VerdictReason.POST_FAULT_HARNESS_ERROR)
+    failover_gate = _failover_gate(obs.failover)
+    if failover_gate is not None:
+        return failover_gate
+    if obs.started_count != obs.ends_to_exceed:
+        return _inconclusive(Tier2VerdictReason.WORKER_LOAD_NOT_PROVEN)
+
+    proof = (
+        f'ends_to_exceed={obs.ends_to_exceed}, started={obs.started_count}/{obs.ends_to_exceed}, '
+        f'refused_bytes_delta={obs.refused_bytes_delta}, refused_log={obs.refused_log_seen}, '
+        f'worker_exit={obs.worker_exited_code}, ack_outage={obs.ack_during_outage_count}, '
+        f'dead_at_set={obs.dead_at_set}, recovered={obs.recovered_count}/{obs.ends_to_exceed}, '
+        f'single_att={obs.single_attempt_count}/{obs.ends_to_exceed}, '
+        f'rec_by_recovery={obs.recovery_recorded_count}/{obs.ends_to_exceed}, '
+        f'sends_on_wire={obs.sends_above_per_end_on_wire}, reaper_alive={obs.reaper_alive_zero_restarts}'
+    )
+    ok = (
+        (obs.refused_bytes_delta >= 1 or obs.refused_log_seen)
+        and obs.worker_exited_code == LIVENESS_LOCK_LOST_EXIT_CODE
+        and obs.ack_during_outage_count == 0
+        and obs.dead_at_set
+        and obs.recovered_count == obs.ends_to_exceed
+        and obs.single_attempt_count == obs.ends_to_exceed
+        and obs.recovery_recorded_count == obs.ends_to_exceed
+        and obs.sends_above_per_end_on_wire < obs.ends_to_exceed
+        and obs.reaper_alive_zero_restarts
+    )
+    if ok:
+        return Tier2VerdictDecision(Verdict.GREEN, Tier2VerdictReason.ALL_CHECKS_PASSED.value, fault_proof=proof)
+    return Tier2VerdictDecision(Verdict.RED, Tier2VerdictReason.PRODUCT_DEFECT.value, fault_proof=proof)
 
 
 def decide_l49_above_budget_verdict(obs: L49AboveBudgetObservation) -> Tier2VerdictDecision:

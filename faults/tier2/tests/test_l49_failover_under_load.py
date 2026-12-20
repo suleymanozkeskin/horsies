@@ -74,7 +74,7 @@ from faults.tier1.harness.public_api import (
     wait_task_detail,
     wait_worker_state_published,
 )
-from faults.tier1.harness.report import RowRecord
+from faults.tier1.harness.report import RowRecord, Verdict
 from faults.tier1.harness.verdicts import attempt_recorded_by_kind
 from faults.tier2.app.l49_profile import (
     L49_DEFAULT_HOLD_TIMEOUT_S,
@@ -82,14 +82,17 @@ from faults.tier2.app.l49_profile import (
     L49_SEATS_PER_WORKER,
     L49_WORKER_COUNT,
     l49_parent_memory_log_name,
+    read_core_held_end_byte_bounds,
 )
 from faults.tier2.app.l49_worker_instance import (
     EVENTS_DIR_NAME,
     L49_ATTEMPT_ENDED_EVENTS_FILE,
+    L49_COMPLETED_EVENTS_FILE,
     L49_SPAN_ENDED_EVENTS_FILE,
     build_l49_worker_app,
     fault_l49_echo,
     fault_l49_payload,
+    fault_l49_payload_isolated,
 )
 from faults.tier2.harness.l49_observe import (
     AttemptEndedRead,
@@ -142,6 +145,7 @@ from faults.tier2.harness.verdicts import (
     L49CutNotRepointed,
     L49CutWindow,
     L49FailoverFacts,
+    L49HeldBoundExceededObservation,
     L49OversizedEnd,
     L49PastSpanLayout,
     L49PastSpanObservation,
@@ -153,14 +157,17 @@ from faults.tier2.harness.verdicts import (
     L49WorkerEnd,
     L49WorkerObservation,
     OversizedSendProof,
+    Tier2VerdictReason,
     WireTapSummary,
     WorkerLifecycle,
     decide_l49_above_budget_verdict,
+    decide_l49_held_bound_exceeded_verdict,
     decide_l49_past_span_verdict,
     decide_l49_short_failover_verdict,
     derive_l49_bounds,
     is_primary_fence_intact,
     l49_parent_memory_bounds,
+    l49_past_span_applicable,
     l49_past_span_waves,
     l49_variant_shape,
     l49_worker_memory_limit_bytes,
@@ -1281,24 +1288,31 @@ async def test_l49_count_fill(tier2_env: Tier2FaultEnv) -> None:
 @pytest.mark.fault_row('L49-above-budget')
 @pytest.mark.asyncio(loop_scope='session')
 async def test_l49_above_budget(tier2_env: Tier2FaultEnv) -> None:
-    """L49 variant (c): 40 MiB (fast) / 300 MiB (default) above M — one send in the outage, then recovery."""
+    """L49 redesigned around real 0.9.0 ``HELD_ENDS_BYTE_BOUND`` and ``STORED_VALUE_MAXIMUM`` (``ISOLATED``).
+
+    Sizes are read directly from ``core/src`` with no literals: ``ends_to_exceed`` (3) isolated
+    tasks each return ``per_end_payload_bytes`` (~213 MiB) so ``ends_to_exceed - 1`` fit inside
+    ``HELD_ENDS_BYTE_BOUND`` (512 MiB) while the final end exceeds it. Uses ``ISOLATED`` so each
+    near-max result is encoded in its own child process without blocking a shared child's event
+    loop (``LOOP_BLOCK_LIMIT``), while entering the exact same ``HeldEnds::hold`` store.
+    """
     started = time.monotonic()
     started_epoch = int(time.time())
     timing = tier2_env.timing
-    bounds = derive_l49_bounds(timing)
+    core_bounds = read_core_held_end_byte_bounds()
     run_id = tier2_env.new_run_id('l49_above_budget')
-    hold_timeout_s = max(HOLD_TIMEOUT_MIN_S, bounds.held_span_s + HOLD_TIMEOUT_EXTRA_S)
-    memory_limit_bytes = l49_worker_memory_limit_bytes(
-        bounds,
-        payload_bytes=bounds.above_budget_payload_bytes,
-        results_per_worker=1,
+    hold_timeout_s = max(HOLD_TIMEOUT_MIN_S, timing.self_stop_after_s + HOLD_TIMEOUT_EXTRA_S)
+    # Enough room for the parent holding (ends_to_exceed - 1) ends plus concurrent isolated
+    # children encoding and framing per_end_payload_bytes copies without kernel OOM-killing them.
+    memory_limit_bytes = (
+        4 * core_bounds.held_ends_byte_bound
+        + 4 * core_bounds.per_end_payload_bytes
     )
 
     prod_app: horsies.AsyncHorsies | None = None
     ref_map: dict[UUID, Any] = {}
     all_gates: list[str] = []
     expected_task_ids: list[str] = []
-
     setup_failed = False
     post_fault_error: str | None = None
     cleanup_errors: list[str] = []
@@ -1308,22 +1322,55 @@ async def test_l49_above_budget(tier2_env: Tier2FaultEnv) -> None:
     primary_remained_fenced = False
     standby_promoted_new_timeline = False
     proxies_repointed_verified = False
-    all_64_occupied = False
-    oversized_ends: list[L49OversizedEnd] = []
-    worker_ends: list[L49WorkerEnd] = []
-    span_events_read = False
-    wire_tap_summary = WireTapSummary(0, 0, 0, 0, 0)
+    started_count = 0
+    refused_bytes_delta = 0
+    peak_held_ends_seen = 0
+    peak_held_bytes_seen = 0
+    refused_log_seen = False
+    worker_exit_code: int | None = None
+    ack_during_outage_count = 0
+    dead_at_set = False
+    recovered_count = 0
+    single_attempt_count = 0
+    recovery_recorded_count = 0
+    sends_above_per_end_on_wire = 0
     reaper_alive = False
-    send_proof_diag: dict[str, Any] = {}
+    target_svc = 'worker-l49-1'
+    target_app_name = L49_WORKER_APPLICATION_NAMES[target_svc]
 
     try:
         try:
-            prod_app, _, prod_payload, worker_states, baselines = await _start_l49_stack(
-                tier2_env,
-                start_reaper=True,
-                memory_limit_bytes=memory_limit_bytes,
+            await asyncio.to_thread(tier2_env.docker.ensure_running_fresh, 'pgbouncer-l49')
+            await asyncio.to_thread(_wait_pgbouncer_admin_ready)
+            await asyncio.to_thread(tier2_env.docker.ensure_running_fresh, 'l49-wire-tap')
+            wire_tap = WireTapClient(L49_WIRE_TAP_CONTROL_URL)
+            await asyncio.to_thread(wire_tap.wait_ready, timeout_s=WIRE_TAP_READY_TIMEOUT_S)
+
+            since_utc = datetime.now(timezone.utc) - timedelta(seconds=READY_CLOCK_SKEW_S)
+            await asyncio.to_thread(tier2_env.docker.ensure_stopped, target_svc)
+            await asyncio.to_thread(
+                tier2_env.docker.update_memory_limit,
+                target_svc,
+                memory_bytes=memory_limit_bytes,
             )
+            await asyncio.to_thread(tier2_env.docker.ensure_running_fresh, target_svc)
+            tier2_env.started_services.add(target_svc)
+            target_state = await asyncio.to_thread(tier2_env.docker.inspect, target_svc)
+            await tier2_env.start_reaper_ready()
             reaper_base_state = await asyncio.to_thread(tier2_env.docker.inspect, 'reaper')
+
+            prod_app = build_l49_worker_app(
+                db_url=tier2_env.producer_proxy_db_url,
+                session_db_url=None,
+                pgbouncer_transaction_mode=False,
+                with_worker=False,
+            )
+            await wait_worker_state_published(
+                prod_app,
+                hostname=target_state.hostname,
+                since_utc=since_utc,
+                timeout_s=WORKER_READY_TIMEOUT_S,
+            )
             primary_snap = await asyncio.to_thread(
                 fetch_sync_replication_snapshot,
                 tier2_env.primary_direct_db_url,
@@ -1335,105 +1382,127 @@ async def test_l49_above_budget(tier2_env: Tier2FaultEnv) -> None:
             )
             pre_timeline = primary_snap.timeline_id
 
-            all_64_occupied, by_svc, occupied_tids = await _occupy_all_64_seats(
-                tier2_env,
-                prod_app,
-                run_id=run_id,
-                prefix='l49_over',
-                default_payload_bytes=SMALL_BUSY_PAYLOAD_BYTES,
-                hold_timeout_s=hold_timeout_s,
-                worker_states=worker_states,
-                ref_map=ref_map,
-            )
-            expected_task_ids.extend(occupied_tids)
-            for items in by_svc.values():
-                all_gates.extend(g for _, _, g in items)
-            if not all_64_occupied:
-                raise _PreFaultSetupError('Could not occupy all 64 worker seats pre-fault')
+            baseline_snap = await asyncio.to_thread(_scrape_worker_metrics, target_svc)
+            baseline_refused = baseline_snap.unheld_ends_total if baseline_snap is not None else 0
+
+            staged: list[tuple[UUID, str, str]] = []
+            for idx in range(core_bounds.ends_to_exceed):
+                case_id = f'l49_hb_{idx}'
+                gate_name = f'{case_id}_go'
+                all_gates.append(gate_name)
+                sent = await prod_app.send(
+                    fault_l49_payload_isolated,
+                    {
+                        'run_id': run_id,
+                        'case_id': case_id,
+                        'gate_name': gate_name,
+                        'payload_bytes': core_bounds.per_end_payload_bytes,
+                        'hold_timeout_s': hold_timeout_s,
+                    },
+                )
+                if not isinstance(sent, horsies.Sent):
+                    raise _PreFaultSetupError(f'enqueue {case_id} refused: {sent}')
+                tid = UUID(db_uuid_of(sent.run))
+                ref_map[tid] = sent.run
+                expected_task_ids.append(str(tid))
+                staged.append((tid, case_id, gate_name))
+
+            start_deadline = time.monotonic() + SEATS_FILL_TIMEOUT_S
+            while time.monotonic() < start_deadline:
+                ready = [
+                    cid for _, cid, _ in staged
+                    if tier2_env.marker_path(run_id, f'{cid}_started.json').exists()
+                ]
+                started_count = len(ready)
+                if started_count == core_bounds.ends_to_exceed:
+                    break
+                await asyncio.sleep(SEATS_FILL_POLL_S)
+            if started_count != core_bounds.ends_to_exceed:
+                raise _PreFaultSetupError(
+                    f'only {started_count}/{core_bounds.ends_to_exceed} isolated tasks started',
+                )
+            with psycopg.connect(tier2_env.primary_direct_db_url, autocommit=True, connect_timeout=5) as wconn:
+                with wconn.cursor() as wcur:
+                    wcur.execute(
+                        'SELECT worker_id FROM horsies.horsies_workers WHERE hostname = %s '
+                        'ORDER BY worker_id DESC LIMIT 1',
+                        (target_state.hostname,),
+                    )
+                    wrow = wcur.fetchone()
+                    target_worker_db_id = int(wrow[0]) if wrow is not None else None
         except _OPERATIONAL_ERRORS as exc:
             raise _PreFaultSetupError(f'{type(exc).__name__}: {exc}') from exc
 
-        oversized_by_svc = {svc: by_svc[svc][0] for svc in L49_WORKER_SERVICES}
-        small_targets = [item for svc in L49_WORKER_SERVICES for item in by_svc[svc][1:]]
-        poller = SpanEventsPoller(
-            path=_span_events_path(tier2_env),
-            task_ids=frozenset(str(item[0]) for item in oversized_by_svc.values()),
-        )
-
-        wire_tap = WireTapClient(L49_WIRE_TAP_CONTROL_URL)
         await asyncio.to_thread(wire_tap.reset)
+        completed_events_path = tier2_env.shared_dir / EVENTS_DIR_NAME / L49_COMPLETED_EVENTS_FILE
         tier2_env.mark_fault_injected(
-            f'L49 above-budget ({bounds.above_budget_payload_bytes} > M={bounds.held_budget_bytes})',
+            f'L49 above-budget ({core_bounds.ends_to_exceed}x{core_bounds.per_end_payload_bytes}B '
+            f'> HELD_ENDS_BYTE_BOUND={core_bounds.held_ends_byte_bound}B)',
         )
 
-        t_outage_start = time.monotonic()
         primary_killed_fenced, primary_kill_state, standby_promoted_new_timeline = await _cut_and_promote(
             tier2_env,
             pre_timeline,
         )
 
-        # Release exactly one oversized task (> M) per worker in the outage; the 15 small ones stay busy.
-        for svc in L49_WORKER_SERVICES:
-            _write_gate_payload(
-                tier2_env,
-                run_id,
-                oversized_by_svc[svc][2],
-                str(bounds.above_budget_payload_bytes),
-            )
-
-        # In 0.9.0, AttemptRecordEndWriteSpanEnded is removed; poll the end-path Prometheus
-        # counters (horsies_end_path_held_ends_refused_total and horsies_end_path_span_ended_total)
-        # directly during the outage.
-        unheld_seen_at: dict[str, float | None] = {svc: None for svc in L49_WORKER_SERVICES}
-        span_ended_seen_svcs: set[str] = set()
-        outage_deadline = t_outage_start + bounds.short_outage_s
-        while time.monotonic() < outage_deadline:
-            for svc in L49_WORKER_SERVICES:
-                snap = await asyncio.to_thread(_scrape_worker_metrics, svc)
-                if snap is not None:
-                    if (
-                        unheld_seen_at[svc] is None
-                        and snap.unheld_ends_total > baselines[svc].unheld_ends_total
-                    ):
-                        unheld_seen_at[svc] = time.monotonic()
-                    if snap.span_ended_total > baselines[svc].span_ended_total:
-                        span_ended_seen_svcs.add(svc)
-            now = time.monotonic()
-            proven_now = [
-                prove_oversized_send(
-                    span_ended_before_repoint=svc in span_ended_seen_svcs,
-                    unheld_counted_at_mono=unheld_seen_at[svc],
-                    repoint_mono=now,
-                    single_send_end_bound_s=bounds.single_send_end_bound_s,
-                )
-                for svc in L49_WORKER_SERVICES
-            ]
-            if all(p is not OversizedSendProof.NOT_PROVEN for p in proven_now):
-                break
-            await asyncio.sleep(SAMPLE_POLL_S)
-
-        repoint_mono = time.monotonic()
-        send_proofs = {
-            svc: prove_oversized_send(
-                span_ended_before_repoint=svc in span_ended_seen_svcs,
-                unheld_counted_at_mono=unheld_seen_at[svc],
-                repoint_mono=repoint_mono,
-                single_send_end_bound_s=bounds.single_send_end_bound_s,
-            )
-            for svc in L49_WORKER_SERVICES
-        }
-        send_proof_diag = {
-            'outage_s': round(repoint_mono - t_outage_start, 3),
-            'single_send_end_bound_s': bounds.single_send_end_bound_s,
-            'proofs': {svc: p.value for svc, p in send_proofs.items()},
-        }
-
+        # Repoint reaper + producer immediately so the peer reaper stays alive on the promoted
+        # standby while worker-l49-1 remains cut on worker-pg.
         prod_rep = await asyncio.to_thread(
             tier2_env.repoint_proxies,
             REAPER_AND_PROD_PROXIES,
             upstream=STANDBY_UPSTREAM,
             enabled=True,
         )
+
+        # Release isolated tasks staggered slightly so (ends_to_exceed - 1) hold cleanly inside
+        # HELD_ENDS_BYTE_BOUND and the final end trips HeldEnds refusal -> exit 5.
+        for _, _, gate_name in staged:
+            _write_gate_payload(tier2_env, run_id, gate_name, str(core_bounds.per_end_payload_bytes))
+            await asyncio.sleep(1.0)
+
+        # Poll /metrics rapidly and inspect container state until worker-l49-1 exits 5.
+        peak_held_ends_seen = 0
+        peak_held_bytes_seen = 0
+        exit_deadline = time.monotonic() + max(60.0, timing.self_stop_after_s + 30.0)
+        while time.monotonic() < exit_deadline:
+            snap = await asyncio.to_thread(_scrape_worker_metrics, target_svc)
+            if snap is not None:
+                refused_bytes_delta = max(refused_bytes_delta, snap.unheld_ends_total - baseline_refused)
+                peak_held_ends_seen = max(peak_held_ends_seen, snap.held_ends)
+                peak_held_bytes_seen = max(peak_held_bytes_seen, snap.held_bytes)
+            st = await asyncio.to_thread(tier2_env.docker.inspect, target_svc)
+            if not st.running:
+                worker_exit_code = st.exit_code
+                tier2_env.record_worker_exit(
+                    target_svc,
+                    st,
+                    expectation=ExitExpectation.FAIL_CLOSED,
+                )
+                break
+            await asyncio.sleep(0.05)
+
+        # Check ops.on_notice events written for these tasks during the outage (must be 0).
+        if completed_events_path.exists():
+            tracked = frozenset(expected_task_ids)
+            for line in completed_events_path.read_text(encoding='utf-8').splitlines():
+                if not line.strip():
+                    continue
+                try:
+                    obj = json.loads(line)
+                    if isinstance(obj, dict) and obj.get('task_id') in tracked:
+                        ack_during_outage_count += 1
+                except json.JSONDecodeError:
+                    pass
+
+        worker_logs = await asyncio.to_thread(
+            tier2_env.docker.diagnostic_logs,
+            target_svc,
+            tail='all',
+            since=started_epoch,
+            timestamps=True,
+        )
+        refused_log_seen = 'was not held; the worker stops' in worker_logs
+
         work_rep = await asyncio.to_thread(
             tier2_env.repoint_proxies,
             WORKER_PROXIES,
@@ -1442,61 +1511,33 @@ async def test_l49_above_budget(tier2_env: Tier2FaultEnv) -> None:
         )
         proxies_repointed_verified = prod_rep and work_rep
 
-        for _, _, g in small_targets:
-            _write_gate_payload(tier2_env, run_id, g, str(SMALL_BUSY_PAYLOAD_BYTES))
-
-        rec_timeout_s = max(
-            TASK_COMPLETE_TIMEOUT_S,
-            max(timing.running_stale_s, timing.finalizing_stale_s) + timing.check_interval_s + RECOVERY_WAIT_EXTRA_S,
-        )
-        recovered: dict[str, bool] = {}
-        single_attempt: dict[str, bool] = {}
-        for svc in L49_WORKER_SERVICES:
-            detail = await wait_task_detail(prod_app, oversized_by_svc[svc][0], timeout_s=rec_timeout_s)
-            single_attempt[svc] = len(detail.attempts) == 1
-            recovered[svc] = (
+        rec_timeout_s = max(TASK_COMPLETE_TIMEOUT_S, timing.death_span_s + timing.check_interval_s + RECOVERY_WAIT_EXTRA_S)
+        for tid, _, _ in staged:
+            detail = await wait_task_detail(prod_app, tid, timeout_s=rec_timeout_s)
+            if len(detail.attempts) == 1:
+                single_attempt_count += 1
+            if (
                 detail.task_row.status == 'FAILED'
                 and detail.task_row.error_code == 'ATTEMPT_LOST_WITH_WORKER'
                 and len(detail.attempts) == 1
-                and attempt_recorded_by_kind(detail.attempts[0].phases) == 'recovery'
-            )
+            ):
+                recovered_count += 1
+                if attempt_recorded_by_kind(detail.attempts[0].phases) == 'recovery':
+                    recovery_recorded_count += 1
 
-        for tid, _, _ in small_targets:
-            await wait_task_detail(prod_app, tid, timeout_s=TASK_COMPLETE_TIMEOUT_S)
+        if target_worker_db_id is not None:
+            with psycopg.connect(tier2_env.standby_direct_db_url, autocommit=True, connect_timeout=5) as dconn:
+                with dconn.cursor() as dcur:
+                    dcur.execute(
+                        'SELECT dead_at IS NOT NULL FROM horsies.horsies_workers WHERE worker_id = %s',
+                        (target_worker_db_id,),
+                    )
+                    drow = dcur.fetchone()
+                    dead_at_set = bool(drow[0]) if drow is not None else False
 
         tap_events = await asyncio.to_thread(wire_tap.fetch_events)
-        wire_tap_summary = _wire_tap_summary(tap_events)
-        sends_by_app = count_sends_above(tap_events.events, bind_body_bytes_floor=bounds.held_budget_bytes)
-
-        final_snaps_by_svc: dict[str, tuple[L49WorkerMetricsSnapshot | None, int]] = {}
-        for svc in L49_WORKER_SERVICES:
-            final_snaps_by_svc[svc] = await _final_scrape(svc)
-        span_events_read = all(snap is not None for snap, _ in final_snaps_by_svc.values())
-
-        for svc in L49_WORKER_SERVICES:
-            final_snap, final_failures = final_snaps_by_svc[svc]
-            span_ended_delta = (
-                final_snap.span_ended_total - baselines[svc].span_ended_total
-                if final_snap is not None
-                else 0
-            )
-            oversized_ends.append(
-                L49OversizedEnd(
-                    service=svc,
-                    send_proof=send_proofs[svc],
-                    sends_on_wire=sends_by_app.get(L49_WORKER_APPLICATION_NAMES[svc], 0),
-                    span_ended_event=span_ended_delta >= 1,
-                    recovered_worker_crashed=recovered[svc],
-                    single_attempt=single_attempt[svc],
-                ),
-            )
-            worker_ends.append(
-                L49WorkerEnd(
-                    service=svc,
-                    lifecycle=await _lifecycle(tier2_env, svc, worker_states[svc]),
-                    final=final_sample(baselines[svc], final_snap, scrape_failures=final_failures),
-                ),
-            )
+        sends_by_app = count_sends_above(tap_events.events, bind_body_bytes_floor=core_bounds.per_end_payload_bytes)
+        sends_above_per_end_on_wire = sends_by_app.get(target_app_name, 0)
 
         reaper_end = await asyncio.to_thread(tier2_env.docker.inspect, 'reaper')
         reaper_alive = (
@@ -1515,8 +1556,7 @@ async def test_l49_above_budget(tier2_env: Tier2FaultEnv) -> None:
         cleanup_errors = await _cleanup_l49_stack(tier2_env, prod_app, run_id, all_gates)
         log_errors = await _keep_l49_logs(tier2_env, 'L49-above-budget', started_epoch)
 
-    obs = L49AboveBudgetObservation(
-        bounds=bounds,
+    obs = L49HeldBoundExceededObservation(
         failover=L49FailoverFacts(
             pre_sync_primary_ready=pre_sync_ready,
             primary_killed_fenced=primary_killed_fenced,
@@ -1524,28 +1564,39 @@ async def test_l49_above_budget(tier2_env: Tier2FaultEnv) -> None:
             standby_promoted_new_timeline=standby_promoted_new_timeline,
             proxies_repointed_verified=proxies_repointed_verified,
         ),
-        all_64_seats_occupied_pre_fault=all_64_occupied,
-        oversized_ends=tuple(oversized_ends),
-        workers=tuple(worker_ends),
-        span_events_read=span_events_read,
-        wire_tap=wire_tap_summary,
+        ends_to_exceed=core_bounds.ends_to_exceed,
+        started_count=started_count,
+        refused_bytes_delta=refused_bytes_delta,
+        refused_log_seen=refused_log_seen,
+        worker_exited_code=worker_exit_code,
+        ack_during_outage_count=ack_during_outage_count,
+        dead_at_set=dead_at_set,
+        recovered_count=recovered_count,
+        single_attempt_count=single_attempt_count,
+        recovery_recorded_count=recovery_recorded_count,
+        sends_above_per_end_on_wire=sends_above_per_end_on_wire,
         reaper_alive_zero_restarts=reaper_alive,
         setup_failed=setup_failed,
         post_fault_error=post_fault_error,
     )
-    decision = decide_l49_above_budget_verdict(obs)
+    decision = decide_l49_held_bound_exceeded_verdict(obs)
 
     record = RowRecord(
         row='L49-above-budget',
-        fault=f'Sync failover with oversized payloads > M ({bounds.above_budget_payload_bytes} bytes)',
+        fault=(
+            f'Sync failover with {core_bounds.ends_to_exceed}x{core_bounds.per_end_payload_bytes}B '
+            f'ISOLATED ends exceeding HELD_ENDS_BYTE_BOUND ({core_bounds.held_ends_byte_bound}B)'
+        ),
         invariant=(
-            'Each oversized end is sent at most once, inside the outage; unheld_ends equals the oversized '
-            'count; each failed send ends EndWriteSpanEnded and is recovered WORKER_CRASHED by recovery'
+            'Ends passing HELD_ENDS_BYTE_BOUND are refused (not held, not sent), worker stops by '
+            'liveness rule (exit 5), zero false acks during outage, peer reaper sets dead_at and '
+            'recovers all attempts FAILED/ATTEMPT_LOST_WITH_WORKER (1 attempt, recorded by recovery)'
         ),
         clients='Python',
         precondition=(
-            'Synchronous PG16 primary+standby, PgBouncer transaction mode, 4 workers x 16 busy seats, '
-            f'worker memory limit {memory_limit_bytes} bytes'
+            f'Synchronous PG16 primary+standby, PgBouncer transaction mode, worker-l49-1 with '
+            f'{core_bounds.ends_to_exceed} ISOLATED seats, stored_value_limit={core_bounds.stored_value_maximum}B, '
+            f'memory limit {memory_limit_bytes} bytes'
         ),
         verdict=decision.verdict,
         calibrated=(timing.name == 'default-bounds'),
@@ -1555,10 +1606,22 @@ async def test_l49_above_budget(tier2_env: Tier2FaultEnv) -> None:
         fault_proof=decision.fault_proof,
         metrics={
             'profile': timing.name,
-            'worker_memory_limit_bytes': memory_limit_bytes,
-            'send_proof': send_proof_diag,
-            'oversized_ends': [repr(e) for e in oversized_ends],
-            'workers': [repr(w) for w in worker_ends],
+            'core_bounds': {
+                'held_ends_byte_bound': core_bounds.held_ends_byte_bound,
+                'stored_value_maximum': core_bounds.stored_value_maximum,
+                'stored_value_wrapper_margin': core_bounds.stored_value_wrapper_margin,
+                'ends_to_exceed': core_bounds.ends_to_exceed,
+                'per_end_payload_bytes': core_bounds.per_end_payload_bytes,
+            },
+            'refused_bytes_delta': refused_bytes_delta,
+            'peak_held_ends_seen': peak_held_ends_seen,
+            'peak_held_bytes_seen': peak_held_bytes_seen,
+            'refused_log_seen': refused_log_seen,
+            'worker_exit_code': worker_exit_code,
+            'ack_during_outage_count': ack_during_outage_count,
+            'dead_at_set': dead_at_set,
+            'recovered_count': recovered_count,
+            'sends_above_per_end_on_wire': sends_above_per_end_on_wire,
             'cleanup_errors': cleanup_errors,
             'log_errors': log_errors,
             'decision_reason': decision.reason,
@@ -1585,6 +1648,24 @@ async def test_l49_past_span(tier2_env: Tier2FaultEnv) -> None:
     started = time.monotonic()
     started_epoch = int(time.time())
     timing = tier2_env.timing
+    if not l49_past_span_applicable(timing):
+        reason = Tier2VerdictReason.NO_WINDOW_BETWEEN_HELD_SPAN_AND_SELF_STOP_AFTER.value
+        tier2_env.reporter.record(
+            RowRecord(
+                row='L49-past-span',
+                fault=f'Span cut of the main pool strictly between held_span_s and self_stop_after_s ({timing.name})',
+                invariant='Requires a window strictly between held_span_s and self_stop_after_s',
+                clients='Python',
+                precondition=f'Profile {timing.name}: held_span_s={timing.held_span_s:g}s, self_stop_after_s={timing.self_stop_after_s:g}s',
+                verdict=Verdict.NOT_EXERCISED,
+                calibrated=False,
+                summary=f'NOT_EXERCISED ({reason}): held_span_s={timing.held_span_s:g}s >= self_stop_after_s={timing.self_stop_after_s:g}s',
+                duration_s=round(time.monotonic() - started, 2),
+                invariants_ok=True,
+                metrics={'profile': timing.name, 'decision_reason': reason},
+            ),
+        )
+        return
     bounds = derive_l49_bounds(timing)
     layout = bounds.past_span
     run_id = tier2_env.new_run_id('l49_past_span')
