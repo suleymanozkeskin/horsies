@@ -953,16 +953,7 @@ impl PyCoroDone {
         }
         match task.call_method0("exception") {
             Ok(exc) if !exc.is_none() => {
-                let ty_name = exc
-                    .get_type()
-                    .name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_else(|_| "BaseException".to_owned());
-                let msg = exc
-                    .str()
-                    .map(|s| s.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                let _ignored = tx.send(Err(format!("{ty_name}: {msg}")));
+                let _ignored = tx.send(Err(format_py_exception(&exc)));
                 return Ok(());
             }
             Ok(_) => {}
@@ -1641,13 +1632,46 @@ fn stand_in_unhandled(message: &str) -> StandInResult {
     })
 }
 
-fn format_py_err(py: Python<'_>, err: &PyErr) -> String {
-    let msg = match err.value(py).str() {
+fn format_py_exception(exc: &Bound<'_, PyAny>) -> String {
+    let msg = match exc.str() {
         Ok(message) => message.to_string_lossy().into_owned(),
-        Err(read_error) => read_error.to_string(),
+        Err(read_error) => format!("<exception __str__ failed: {read_error}>"),
     };
-    match err.get_type(py).name() {
+    match exc.get_type().name() {
         Ok(name) => format!("{}: {msg}", name.to_string_lossy()),
-        Err(read_error) => format!("{msg} ({read_error})"),
+        Err(read_error) => format!("<exception type name failed: {read_error}>: {msg}"),
+    }
+}
+
+fn format_py_err(py: Python<'_>, err: &PyErr) -> String {
+    format_py_exception(err.value(py))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::CString;
+
+    #[test]
+    fn an_exception_whose_str_raises_reports_the_str_failure() {
+        Python::initialize();
+        Python::attach(|py| {
+            let code = CString::new(
+                "class Broken(Exception):\n    def __str__(self):\n        raise RuntimeError('boom')\nexc = Broken()\n",
+            )
+            .expect("cstr");
+            let globals = PyDict::new(py);
+            py.run(&code, Some(&globals), None).expect("define Broken");
+            let exc = globals
+                .get_item("exc")
+                .expect("read exc")
+                .expect("exc present");
+            let formatted = format_py_exception(&exc);
+            assert!(
+                formatted.starts_with("Broken: <exception __str__ failed:"),
+                "unexpected formatted exception: {formatted}"
+            );
+            assert!(formatted.contains("boom"), "{formatted}");
+        });
     }
 }
