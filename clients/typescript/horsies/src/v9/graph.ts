@@ -56,7 +56,7 @@ interface JoinTreeJson {
 }
 
 /** The mistakes of a graph builder that the check names with a code. */
-export type GraphBuildMistakeCode = "NODE_OF_ANOTHER_BUILDER" | "NODE_VALUE_USED_OUTSIDE_INPUT";
+export type GraphBuildMistakeCode = "NODE_OF_ANOTHER_BUILDER" | "NODE_VALUE_USED_OUTSIDE_INPUT" | "TEXT_NOT_UTF8";
 
 /** A mistake in the code of a graph builder, found while the builder runs. `check` reports it with `code`. */
 export class GraphBuildMistake extends HorsiesDefect {
@@ -592,7 +592,7 @@ export function buildGraphBlueprintJson<I, O>(
 
   function makeNodeBase(id: string, stepSeq: number): NodeInternal {
     if (hasLoneSurrogate(id)) {
-      throw new HorsiesDefect("GraphBuilder", "a node id holds a lone surrogate: surrogates not allowed");
+      throw new GraphBuildMistake("TEXT_NOT_UTF8", `the node id ${JSON.stringify(id)} has a lone surrogate that UTF-8 cannot encode`);
     }
 
     return {
