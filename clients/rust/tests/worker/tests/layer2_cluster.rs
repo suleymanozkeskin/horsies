@@ -411,10 +411,7 @@ async fn test_cluster_cap_holds_across_two_workers() {
     let largest = poll::max_during(
         Duration::from_secs(4),
         Duration::from_millis(50),
-        async || {
-            rows::count_tasks(&database, "e2e_stamp", "CLAIMED").await
-                + rows::count_tasks(&database, "e2e_stamp", "RUNNING").await
-        },
+        async || rows::count_tasks_claimed_or_running(&database, "e2e_stamp").await,
     )
     .await;
     assert!(largest > 0, "the stamps ran");

@@ -208,6 +208,17 @@ pub async fn count_tasks(client: &Client, task_name: &str, status: &str) -> i64 
     .await
 }
 
+/// The number of tasks of `task_name` that are claimed or running, read in one statement so that a task moving from
+/// CLAIMED to RUNNING is counted once.
+pub async fn count_tasks_claimed_or_running(client: &Client, task_name: &str) -> i64 {
+    count(
+        client,
+        &format!("SELECT count(*) FROM {TASK_ROWS} WHERE task_name = $1 AND status IN ('CLAIMED', 'RUNNING')"),
+        &[&task_name],
+    )
+    .await
+}
+
 /// The status of workflow `workflow_id`, or `None` when it has no row.
 pub async fn workflow_status(client: &Client, workflow_id: Uuid) -> Option<String> {
     let statement =
