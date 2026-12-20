@@ -72,7 +72,8 @@ const BOUNDS: readonly Bound[] = [
   { field: "relay POLL every milliseconds", make: (v) => ({ database: { url: URL }, appDatabases: [{ name: "app", url: URL, relayWake: { kind: "POLL", every: milliseconds(v) } }] }) as Config, accepted: [100, 5000], refused: [99, 0] },
 ];
 
-/** The cases that the stub bounds and that `create` accepts: found by runs of this file, each a possible bug. */
+/** The cases that the stub bounds and that `create` accepts: found by runs of this file, each a possible bug. Both are
+ * still accepted by `create` (checked on horsies-build); no open item in items-open-after-train5.md names them. */
 const KEPT_OUTSIDE_THE_STUB = new Set<string>([
   "scheduler.checkInterval seconds=0",
   "scheduler.checkInterval seconds=61",

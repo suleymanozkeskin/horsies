@@ -1,7 +1,7 @@
 // Scenario DUR-05 (durable): a meter rolls into new segments and moves to version 2, with a worker killed before the
 // roll; a run that ignores the segment size quarantines.
-// The second test is the known product defect BUG_STEPS_LEFT (strict xfail in Python): segment_steps_left() counts the
-// steps recorded by now, not the steps before the replay position, so the replayed body reads a different number.
+// The second test pins that segment_steps_left() gives the same number in every replay of a body (it counted the steps
+// recorded by now, not the steps before the replay position, so the replayed body read a different number).
 
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
@@ -409,11 +409,9 @@ describe("DUR-05 a meter rolls into a new segment on version 2 through a kill an
     }, 420_000);
   }
 
-  test.failing("dur_05_repro_segment_steps_left_gives_the_same_number_on_every_replay", async () => {
-    // BUG_STEPS_LEFT: ctx.segment_step_left() counts the steps recorded by now, not the steps before the replay
-    // position (core/src/workflow_engine/durable/replay.rs ReplayCursor::segment_steps_used: highest recorded step).
-    // A body that branches on it reads a smaller number in every later wake-up and the run is quarantined
-    // JOURNAL_MISMATCH. The Python oracle keeps this strict xfail; the test is the scenario's smallest reproduction.
+  test("dur_05_repro_segment_steps_left_gives_the_same_number_on_every_replay", async () => {
+    // A body that branches on ctx.segment_steps_left() must read the same number in every wake-up; a smaller number
+    // in a later wake-up would quarantine the run with JOURNAL_MISMATCH.
     await harness.withScenario("dur05_steps_left_probe", async ({ url, workers }) => {
       const prog = program("shared_async");
       const worker = workers.start("meter:shared_async", { name: "w1" });

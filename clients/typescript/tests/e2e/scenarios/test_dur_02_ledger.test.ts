@@ -1,9 +1,8 @@
 // Scenario DUR-02 (durable): ledger posting through inline steps and database steps, with a worker killed inside an
 // inline step without retry, inside an inline step that retries a loss, and inside an open database-step transaction.
 //
-// The Python client marks the inline retry policy and tx.start in a database step as bugs (BUG_RETRY and BUG_TX_START),
-// and keeps its four tests as strict xfails. They are faithful tests here until the TypeScript client or the shared
-// core fails one; a failure is kept as test.failing with its cause named.
+// The tests are faithful tests of the scenario; a failure that a client or the shared core causes is kept as
+// test.failing with its cause named.
 
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
@@ -127,8 +126,7 @@ function checkAttemptTiming(attempt: H.AttemptEnded, subject: string): void {
 describe("DUR-02 ledger posting through inline steps and database steps", () => {
   for (const mode of MODES) {
     // The retry of the lost `stamp` inline step is claimed when it begins, after the recovery ended the lost attempt
-    // (core `step_attempt_claimed_at`; regression test: test_ts_bug_retry_claim_order.test.ts). The Python client keeps
-    // this test as a strict xfail (BUG_RETRY: its encoding of the inline retry policy) before it reaches the retry.
+    // (core `step_attempt_claimed_at`; regression test: test_ts_bug_retry_claim_order.test.ts).
     test(`dur_02_inline_steps_follow_their_retry_policies_through_two_worker_kills [${mode}]`, async () => {
       await harness.withScenario(`dur02_inline_${mode}`, async ({ url, workers }) => {
         const prog = lp.program(mode);
@@ -428,8 +426,7 @@ describe("DUR-02 ledger posting through inline steps and database steps", () => 
             await invariants.checkTokensGrow(url, body);
           }
 
-          // compute_fee and quote_fx apply the effects `fee` and `fx` (the program's names); the Python test calls its
-          // check with no map and never reaches it (its strict xfail BUG_RETRY stops it before).
+          // compute_fee and quote_fx apply the effects `fee` and `fx` (the program's names).
           await helpers.checkAttemptsMatchLedger(app, url, taskRuns, new Map([["compute_fee", "fee"], ["quote_fx", "fx"]]));
 
           // The two kills each ended one wake-up of the run, with WORKER_LOST on the killed worker and valid times.
@@ -461,11 +458,9 @@ describe("DUR-02 ledger posting through inline steps and database steps", () => 
       });
     }, 420_000);
 
-    // TypeScript finding: the run that tx.start starts inside a database step has origin SENT_BY_CALLER, not
-    // SENT_BY_RUN of the parent workflow run and the database step (the held start of the step transaction carries no
-    // step lineage). Smallest reproduction: test_ts_bug_tx_start_origin.test.ts. The Python client keeps this test as a
-    // strict xfail (BUG_TX_START) because its tx.start raises a HorsiesDefect before it reaches the origin read.
-    test.failing(`dur_02_database_steps_survive_a_worker_kill_in_the_open_transaction [${mode}]`, async () => {
+    // The run that tx.start starts inside a database step has origin SENT_BY_RUN of the parent workflow run and the
+    // database step. Smallest reproduction: test_ts_bug_tx_start_origin.test.ts.
+    test(`dur_02_database_steps_survive_a_worker_kill_in_the_open_transaction [${mode}]`, async () => {
       await harness.withScenario(`dur02_db_${mode}`, async ({ url, workers }) => {
         const prog = lp.program(mode);
 

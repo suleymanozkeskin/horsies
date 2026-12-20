@@ -6,7 +6,9 @@
 // wait edges of `obs02_permit_review` version 1: build 1 declares the step targets {lookup, file_permit,
 // isolated_report}, build 3 {lookup, file_permit}, though the body of the version is the same. The step targets of a
 // durable function come from the body scan (`serialize.ts` `durableStepTargets`) with every task of the build as a
-// candidate, so a task that the body never calls changes the stored definition of the version.
+// candidate, so a task that the body never calls changes the stored definition of the version. Seen on horsies-build
+// (5 of 5 runs fail): the registrar worker is never live in `ops.health()` within 60 s. No open item in
+// items-open-after-train5.md names it.
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";

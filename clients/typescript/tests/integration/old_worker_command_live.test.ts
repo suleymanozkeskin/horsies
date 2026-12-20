@@ -246,6 +246,9 @@ describe("a live worker: the configuration of its telemetry", () => {
     });
   }, LIVE_TEST_TIMEOUT_MS);
 
+  // The JSON case is still a `test.failing`: with `logs: "JSON"` the worker writes the failure of its database start as a
+  // text line (`<time> WARNING horsies.worker the database start failed (...)`), not as a JSON object. No open item in
+  // items-open-after-train5.md names it. Run 5 times on horsies-build: it fails every time.
   for (const [format, expectJson, run] of [["JSON", true, test.failing], ["TEXT", false, test]] as const) {
     run(`the ${format} log format: each line of a worker that cannot reach its database is ${expectJson ? "" : "not "}a JSON object`, async () => {
       await inFolder("logs", async (directory) => {
