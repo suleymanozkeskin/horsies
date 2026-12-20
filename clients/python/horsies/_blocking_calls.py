@@ -278,8 +278,16 @@ def _run_sync(core: _BlockingWire, built: tuple[bytes, bytes] | InvalidCall[Any]
 
 
 def _queue_name_for_task(task: Task[Any, Any, Any], queue: Queue | None) -> str:
+    """The queue label of a send in the producer metrics. A database step task has no queue: the core refuses its
+    send, and the label is the one of a batch that names no single queue."""
+    from horsies._definitions import DatabaseStepTask
+
+    if queue is not None:
+        return queue.name
+    if isinstance(task, DatabaseStepTask):
+        return '(unknown)'
     # SAFETY: `_execution` holds the resolved queue of the task definition; no public property exposes it.
-    return queue.name if queue is not None else task._execution.queue.name  # pyright: ignore[reportPrivateUsage]
+    return task._execution.queue.name  # pyright: ignore[reportPrivateUsage]
 
 
 def _queue_name_for_batch(task: Task[Any, Any, Any], items: Sequence[SendItem[Any] | KeyedSendItem[Any]]) -> str:
