@@ -2,7 +2,7 @@
   "case": {
     "events": [],
     "faults": [],
-    "gen_version": 7,
+    "gen_version": 10,
     "mode": "isolated",
     "program": {
       "end": {
@@ -27,6 +27,7 @@
                 "label": "L1",
                 "t": "StartStep",
                 "work": {
+                  "hook": false,
                   "palette_task": "gen_task_slow",
                   "path": "r.n0.s0",
                   "script": [
@@ -59,6 +60,7 @@
       "path": "r",
       "t": "Graph"
     },
+    "root_send": null,
     "root_start": {
       "t": "PlainStart"
     },

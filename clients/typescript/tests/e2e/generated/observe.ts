@@ -4,7 +4,7 @@
 import * as H from "../../../horsies/src/index.ts";
 
 import { GEN_VERSION } from "./bounds.ts";
-import { durableSpecAt } from "./case.ts";
+import { durableBodies, durableSpecAt } from "./case.ts";
 import type { Case, StopSteps } from "./case.ts";
 import type { Driven } from "./driver.ts";
 import { canonicalJson } from "./json.ts";
@@ -717,9 +717,10 @@ function stopViews(case_: Case, runs: Record<string, JsonObject>, works: Record<
       continue;
     }
 
+    const lastBody = durableBodies(spec).at(-1) ?? [];
     const labelToPath = new Map<string, string>();
 
-    for (const stmt of spec.body) {
+    for (const stmt of lastBody) {
       if (stmt.t === "StartStep") {
         labelToPath.set(stmt.label, stmt.work.path);
       }
@@ -730,7 +731,7 @@ function stopViews(case_: Case, runs: Record<string, JsonObject>, works: Record<
         continue;
       }
 
-      const stmt = spec.body[Number(entry.i)];
+      const stmt = lastBody[Number(entry.i)];
 
       if (stmt === undefined || stmt.t !== "StopSteps") {
         continue;
@@ -811,6 +812,7 @@ export async function observe(
     runtime: case_.runtime,
     drive: {
       started_how: driven.started_how,
+      send_started_how: driven.send_started_how,
       steps: driven.steps,
       ended_all: driven.ended_all,
       windows: driven.windows.map((w) => ({

@@ -31,7 +31,7 @@ describe("generated programs: canonical JSON and views", () => {
 
   test("case text validation refuses keys, types and floats that case.py refuses", () => {
     const good = {
-      gen_version: 7,
+      gen_version: 10,
       seed: "0000000000000001",
       runtime: "test_runtime",
       mode: "isolated",
@@ -39,6 +39,7 @@ describe("generated programs: canonical JSON and views", () => {
       events: [],
       faults: [],
       root_start: { t: "PlainStart" },
+      root_send: null,
       t: "Case",
     };
 
@@ -47,10 +48,58 @@ describe("generated programs: canonical JSON and views", () => {
     assert.equal(parseCase(text).seed, good.seed);
     assert.throws(() => parseCase(JSON.stringify({ ...good, extra: 1 })), CaseTextError);
     assert.throws(() => parseCase(JSON.stringify({ ...good, root_start: undefined })), CaseTextError);
-    assert.throws(() => parseCase(JSON.stringify({ ...good, gen_version: "7" })), CaseTextError);
-    assert.throws(() => parseCase(text.replace('"gen_version":7', '"gen_version":7.0')), CaseTextError);
+    assert.throws(() => parseCase(JSON.stringify({ ...good, root_send: undefined })), CaseTextError);
+    assert.throws(() => parseCase(JSON.stringify({ ...good, gen_version: "10" })), CaseTextError);
+    assert.throws(() => parseCase(text.replace('"gen_version":10', '"gen_version":10.0')), CaseTextError);
+    assert.throws(() => parseCase(JSON.stringify({ ...good, program: { t: "Durable", path: "r", version: 3, body: [], ending: { t: "ReturnOk" } } })), CaseTextError);
     assert.throws(
       () => parseCase(JSON.stringify({ ...good, events: [{ t: "Event", window: 0, kind: { t: "Unknown" } }] })),
+      CaseTextError,
+    );
+  });
+
+  test("version 10 productions are read: hook, new segment, version moves and root send", () => {
+    const work = {
+      t: "Work",
+      path: "q",
+      palette_task: "gen_task_none",
+      script: [{ t: "ScriptOk" }],
+      hook: true,
+    };
+    const good = {
+      gen_version: 10,
+      seed: "0000000000000002",
+      runtime: "test_runtime",
+      mode: "isolated",
+      program: {
+        t: "Durable",
+        path: "r",
+        version: 2,
+        body: [],
+        ending: { t: "NewSegment", version: 1, body: [], ending: { t: "ReturnOk" } },
+      },
+      events: [{ t: "Event", window: 0, kind: { t: "MoveToVersion", path: "r", version: 1 } }],
+      faults: [],
+      root_start: { t: "PlainStart" },
+      root_send: {
+        t: "KeyedSendRoot",
+        work,
+        key: { t: "SendKey", text: "gen-send-2", keep: "long" },
+        lose_first_reply: true,
+      },
+      t: "Case",
+    };
+    const parsed = parseCase(JSON.stringify(good));
+
+    assert.equal(parsed.gen_version, 10);
+    assert.equal(parsed.events[0]?.kind.t, "MoveToVersion");
+    assert.equal(parsed.root_send?.work.hook, true);
+    assert.throws(
+      () => parseCase(JSON.stringify({ ...good, root_send: { ...good.root_send, work: { ...work, hook: undefined } } })),
+      CaseTextError,
+    );
+    assert.throws(
+      () => parseCase(JSON.stringify({ ...good, program: { ...good.program, version: 3 } })),
       CaseTextError,
     );
   });
@@ -143,11 +192,12 @@ describe("generated programs: canonical JSON and views", () => {
 describe("generated programs: one case on the test runtime", () => {
   test("a one-step durable run is observed in the model forms", async () => {
     const case_: Case = {
-      gen_version: 7,
+      gen_version: 10,
       seed: "0000000000000001",
       runtime: "test_runtime",
       mode: "isolated",
       root_start: { t: "PlainStart" },
+      root_send: null,
       program: {
         t: "Durable",
         path: "r",
@@ -161,6 +211,7 @@ describe("generated programs: one case on the test runtime", () => {
               path: "r.s0",
               palette_task: "gen_task_none",
               script: [{ t: "ScriptOk" }],
+              hook: false,
             },
             on_fail: { t: "OnFailContinue" },
           },

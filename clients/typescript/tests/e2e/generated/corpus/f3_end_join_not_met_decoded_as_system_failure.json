@@ -2,7 +2,7 @@
   "case": {
     "events": [],
     "faults": [],
-    "gen_version": 7,
+    "gen_version": 10,
     "mode": "isolated",
     "program": {
       "body": [
@@ -29,6 +29,7 @@
                 "t": "TaskNode",
                 "waits_for": null,
                 "work": {
+                  "hook": false,
                   "palette_task": "gen_task_none",
                   "path": "r.s0.n0",
                   "script": [
@@ -57,6 +58,7 @@
       "t": "Durable",
       "version": 1
     },
+    "root_send": null,
     "root_start": {
       "t": "PlainStart"
     },

@@ -2,7 +2,7 @@
   "case": {
     "events": [],
     "faults": [],
-    "gen_version": 7,
+    "gen_version": 10,
     "mode": "isolated",
     "program": {
       "end": {
@@ -31,6 +31,7 @@
           "t": "TaskNode",
           "waits_for": null,
           "work": {
+            "hook": false,
             "palette_task": "gen_task_none",
             "path": "r.n0",
             "script": [
@@ -56,6 +57,7 @@
             "t": "AllOf"
           },
           "work": {
+            "hook": false,
             "palette_task": "gen_task_none",
             "path": "r.n1",
             "script": [
@@ -77,6 +79,7 @@
                 },
                 "t": "RunStep",
                 "work": {
+                  "hook": false,
                   "palette_task": "gen_task_none",
                   "path": "r.n2.s0",
                   "script": [
@@ -123,6 +126,7 @@
       "path": "r",
       "t": "Graph"
     },
+    "root_send": null,
     "root_start": {
       "t": "PlainStart"
     },

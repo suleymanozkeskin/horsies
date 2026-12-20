@@ -198,6 +198,165 @@ async function addTasks(
   return null;
 }
 
+function firstPath(value: unknown): string | null {
+  if (value !== null && typeof value === "object" && !Array.isArray(value)) {
+    const record = value as Record<string, unknown>;
+
+    if (typeof record["path"] === "string") {
+      return record["path"];
+    }
+
+    for (const item of Object.values(record)) {
+      const found = firstPath(item);
+
+      if (found !== null) {
+        return found;
+      }
+    }
+
+    return null;
+  }
+
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const found = firstPath(item);
+
+      if (found !== null) {
+        return found;
+      }
+    }
+  }
+
+  return null;
+}
+
+async function stepsOf(
+  app: any,
+  ref: unknown,
+): Promise<Array<{ readonly number: number | null; readonly node: string | null }> | EngineFailure> {
+  const listed: Array<{ readonly number: number | null; readonly node: string | null }> = [];
+  let after: unknown;
+
+  for (let page = 0; page < PAGE_BOUND; page += 1) {
+    const answer = await app.steps(ref, { pageSize: PAGE_SIZE, ...(after !== undefined ? { after } : {}) });
+    const kind = String(asRecord(answer).kind ?? "");
+
+    if (kind === "NOT_READ") {
+      return listed;
+    }
+
+    if (kind !== "FOUND") {
+      return { call: "app.steps", detail: JSON.stringify(answer) };
+    }
+
+    const value = asRecord(asRecord(answer).value);
+
+    for (const step of value.items as any[]) {
+      const number = typeof step.number === "number" ? step.number : null;
+      const node = typeof step.node === "string" ? step.node : null;
+
+      if (number !== null || node !== null) {
+        listed.push({ number, node });
+      }
+    }
+
+    after = value.nextPage;
+
+    if (after === undefined) {
+      return listed;
+    }
+  }
+
+  return { call: "app.steps", detail: `more than ${PAGE_BOUND} pages` };
+}
+
+async function discoverHookRuns(
+  app: any,
+  maker: string,
+  ref: unknown,
+): Promise<Map<string, RunHandle> | EngineFailure> {
+  const found = new Map<string, RunHandle>();
+  const steps = await stepsOf(app, ref);
+
+  if (isEngineFailure(steps)) {
+    return steps;
+  }
+
+  for (const step of steps as Array<{ readonly number: number | null; readonly node: string | null }>) {
+    const options = step.node !== null ? { node: step.node } : step.number !== null ? { step: step.number } : null;
+
+    if (options === null) {
+      continue;
+    }
+
+    let answer: unknown;
+
+    try {
+      answer = await app.endHooks(ref, options);
+    } catch (error) {
+      const name = error instanceof Error ? error.name : "";
+
+      if (error instanceof H.HorsiesDefect || name === "HorsiesDefect" || error instanceof TypeError || error instanceof RangeError) {
+        continue;
+      }
+
+      throw error;
+    }
+
+    if (asRecord(answer).kind !== "FOUND") {
+      continue;
+    }
+
+    const runs = asRecord(asRecord(asRecord(answer).value).runs) as unknown;
+
+    for (const hookId of runs as any[]) {
+      if (asRecord(hookId).kind !== "TASK_RUN_ID") {
+        continue;
+      }
+
+      const taskRef = H.TaskRunRef.ofId(hookId as never);
+      const read = await app.input(taskRef);
+
+      if (asRecord(read).kind !== "FOUND") {
+        continue;
+      }
+
+      const value = asRecord(asRecord(read).value);
+
+      if (typeof value.text !== "string") {
+        continue;
+      }
+
+      let data: unknown;
+
+      try {
+        data = JSON.parse(value.text) as unknown;
+      } catch {
+        continue;
+      }
+
+      const subject = firstPath(data);
+
+      if (subject === null) {
+        continue;
+      }
+
+      const path = `${subject}.hook`;
+
+      found.set(path, {
+        path,
+        kind: "task",
+        name: "gen_hook_task",
+        workflowRef: null,
+        taskRef,
+        maker: subject,
+      });
+    }
+  }
+
+  return found;
+}
+
 async function indexPass(app: any, pal: Palette): Promise<Map<string, RunHandle> | EngineFailure | RunMadeDuringIndexing> {
   const listed = await pages(app, H.RunFilter.workflowRuns());
 
@@ -263,6 +422,33 @@ async function indexPass(app: any, pal: Palette): Promise<Map<string, RunHandle>
 
     if (handle !== undefined) {
       found.set(started.childPath, { ...handle, maker: started.sender });
+    }
+  }
+
+  for (const hook of pal.hookLog.records) {
+    if (!found.has(hook.path)) {
+      found.set(hook.path, {
+        path: hook.path,
+        kind: "task",
+        name: "gen_hook_task",
+        workflowRef: null,
+        taskRef: hook.run,
+        maker: hook.subject,
+      });
+    }
+  }
+
+  for (const maker of makers) {
+    const discovered = await discoverHookRuns(app, maker.path, maker.ref);
+
+    if (isEngineFailure(discovered)) {
+      return discovered;
+    }
+
+    for (const [path, handle] of (discovered as Map<string, RunHandle>).entries()) {
+      if (!found.has(path)) {
+        found.set(path, handle);
+      }
     }
   }
 

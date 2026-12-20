@@ -11,8 +11,8 @@ import {
   TIME_UNIT_SECONDS,
   WINDOW_REAL_SECONDS_MAXIMUM,
 } from "./bounds.ts";
-import { runInput } from "./case.ts";
-import type { Case, Event, Fault, RepeatStart, SendSignal } from "./case.ts";
+import { runInput, workInputOf } from "./case.ts";
+import type { Case, Event, Fault, RepeatStart, SendKey, SendSignal } from "./case.ts";
 import type { Palette } from "./palette.ts";
 import { KEY_KEEP_LONG_UNITS } from "./tasks.ts";
 import { indexRuns, openRunCount } from "./runs.ts";
@@ -41,9 +41,14 @@ export type DeliveryOutcome =
   | "applied"
   | "already_in_target_state"
   | "run_already_ended"
-  | "not_allowed_in_state";
+  | "not_allowed_in_state"
+  | "move_recorded"
+  | "version_not_registered"
+  | "version_move_changes_run_limit"
+  | "version_move_drops_buffered_signal";
 
 export type StartedHow = "started" | "replayed" | "maybe_started";
+export type SendStartedHow = "sent" | "replayed" | "maybe_started";
 
 export interface EventReport {
   readonly index: number;
@@ -63,6 +68,7 @@ export interface Driven {
   readonly kind: "driven";
   readonly root: RunHandle;
   readonly started_how: StartedHow;
+  readonly send_started_how: SendStartedHow | null;
   readonly steps: number;
   readonly windows: readonly WindowReport[];
   readonly faults: readonly FaultReport[];
@@ -250,7 +256,30 @@ function commandWord(answer: unknown): { readonly outcome: DeliveryOutcome; read
   throw new Error(`a command answer that the driver has no word for: ${JSON.stringify(answer)}`);
 }
 
-async function sendEvent(app: any, pal: Palette, index: number, event: Event): Promise<EventReport | DriverEngineFailure> {
+function moveWord(answer: unknown): { readonly outcome: DeliveryOutcome; readonly answer: string } {
+  const rec = asRecord(answer);
+  const kind = String(rec.kind ?? "");
+
+  if (kind === "VERSION_MOVE_RECORDED") {
+    return { outcome: "move_recorded", answer: "VersionMoveRecorded" };
+  }
+
+  if (kind === "NOT_APPLIED") {
+    const reasonKind = String(asRecord(rec.reason).kind ?? "");
+
+    if (reasonKind === "RUN_ALREADY_ENDED") {
+      return { outcome: "run_already_ended", answer: "NotApplied" };
+    }
+
+    if (reasonKind === "COMMAND_NOT_ALLOWED_IN_STATE") {
+      return { outcome: "not_allowed_in_state", answer: "NotApplied" };
+    }
+  }
+
+  throw new Error(`a move-to-version answer that the driver has no word for: ${JSON.stringify(answer)}`);
+}
+
+export async function sendEvent(app: any, pal: Palette, index: number, event: Event): Promise<EventReport | DriverEngineFailure> {
   const kind = event.kind;
   const indexed = await indexRuns(app, pal);
 
@@ -294,6 +323,34 @@ async function sendEvent(app: any, pal: Palette, index: number, event: Event): P
       return { index, window: event.window, outcome: mapped.outcome, answer: mapped.answer };
     }
 
+    case "PauseRun": {
+      const answer = await app.pause(target.workflowRef, { reason: "generated case" });
+      const mapped = commandWord(answer);
+
+      return { index, window: event.window, outcome: mapped.outcome, answer: mapped.answer };
+    }
+
+    case "ResumeRun": {
+      const answer = await app.resume(target.workflowRef, { reason: "generated case" });
+      const mapped = commandWord(answer);
+
+      return { index, window: event.window, outcome: mapped.outcome, answer: mapped.answer };
+    }
+
+    case "MoveToVersion": {
+      if (target.kind !== "durable") {
+        throw new Error(`a version move of a non-durable run ${kind.path}`);
+      }
+
+      const answer = await app.moveToVersion(target.workflowRef, {
+        version: kind.version,
+        reason: "generated case",
+      });
+      const mapped = moveWord(answer);
+
+      return { index, window: event.window, outcome: mapped.outcome, answer: mapped.answer };
+    }
+
     case "RepeatStart":
       throw new Error("a repeat of the root start is sent by repeatStart");
   }
@@ -303,11 +360,23 @@ function rootKey(case_: Case): H.Once {
   return H.Once(`gen-root-${case_.seed}`, { keep: H.Duration.hours(KEY_KEEP_LONG_UNITS) });
 }
 
-function rootWorkflow(case_: Case, pal: Palette): unknown {
-  return case_.program.t === "Durable" ? pal.workflows.durableV1 : pal.workflows.graph;
+function onceOfKey(key: SendKey): H.Once {
+  if (key.keep === "forever") {
+    return H.Once.forever(key.text);
+  }
+
+  return H.Once(key.text, { keep: H.Duration.hours(KEY_KEEP_LONG_UNITS) });
 }
 
-async function callRootStart(app: any, pal: Palette, case_: Case): Promise<unknown> {
+function rootWorkflow(case_: Case, pal: Palette): unknown {
+  if (case_.program.t === "Durable") {
+    return case_.program.version === 1 ? pal.workflows.durableV1 : pal.workflows.durableV2;
+  }
+
+  return pal.workflows.graph;
+}
+
+export async function callRootStart(app: any, pal: Palette, case_: Case): Promise<unknown> {
   const workflow = rootWorkflow(case_, pal);
   const input = runInput(case_.program);
 
@@ -327,7 +396,7 @@ async function startRoot(runtime: any, case_: Case, pal: Palette): Promise<unkno
   return await callRootStart(runtime.app, pal, case_);
 }
 
-async function repeatStart(app: any, pal: Palette, case_: Case, index: number, event: Event): Promise<EventReport> {
+export async function repeatStart(app: any, pal: Palette, case_: Case, index: number, event: Event): Promise<EventReport> {
   const kind = event.kind as RepeatStart;
   const given = runInput(case_.program);
   const sent = kind.same_input ? given : { text: `${given.text} ` };
@@ -571,6 +640,48 @@ async function jumpTo(runtime: any, targetMs: number, window: number): Promise<D
   return null;
 }
 
+async function startRootSend(
+  case_: Case,
+  pal: Palette,
+  runtime: any,
+): Promise<SendStartedHow | null | DriverEngineFailure> {
+  const root = case_.root_send;
+
+  if (root === null) {
+    return null;
+  }
+
+  if (root.lose_first_reply) {
+    runtime.loseNextReply("SEND");
+  }
+
+  const task = pal.tasks.byName[root.work.palette_task];
+  const answer = await runtime.app.sendKeyed(
+    task,
+    workInputOf(root.work, "queued"),
+    { key: onceOfKey(root.key) },
+  );
+  const rec = asRecord(answer);
+  const kind = String(rec.kind ?? "");
+
+  if (kind === "SENT") {
+    pal.sendLog.records.push({
+      sender: "caller",
+      workPath: root.work.path,
+      taskName: root.work.palette_task,
+      run: rec.run as never,
+    });
+
+    return rec.alreadySent === true ? "replayed" : "sent";
+  }
+
+  if (kind === "MAYBE_SENT") {
+    return "maybe_started";
+  }
+
+  return engineFailure("app.send_keyed", JSON.stringify(answer));
+}
+
 export async function drive(case_: Case, pal: Palette, runtime: any): Promise<DriveResult> {
   const counter = new Counter(case_.faults);
   const base = await runtime.clock.now();
@@ -598,7 +709,22 @@ export async function drive(case_: Case, pal: Palette, runtime: any): Promise<Dr
     return engineFailure("app.start", JSON.stringify(started));
   }
 
-  return await windows(case_, pal, runtime, counter, (asRecord(base).value as Date).getTime(), startedRec.run, startedHow);
+  const sendStarted = await startRootSend(case_, pal, runtime);
+
+  if (isEngineFailure(sendStarted)) {
+    return sendStarted;
+  }
+
+  return await windows(
+    case_,
+    pal,
+    runtime,
+    counter,
+    (asRecord(base).value as Date).getTime(),
+    startedRec.run,
+    startedHow,
+    sendStarted,
+  );
 }
 
 async function windows(
@@ -609,6 +735,7 @@ async function windows(
   baseMs: number,
   rootRef: unknown,
   startedHow: StartedHow,
+  sendStartedHow: SendStartedHow | null,
 ): Promise<DriveResult> {
   const reports: WindowReport[] = [];
   const events: EventReport[] = [];
@@ -684,6 +811,7 @@ async function windows(
     kind: "driven",
     root,
     started_how: startedHow,
+    send_started_how: sendStartedHow,
     steps: counter.steps,
     windows: reports,
     faults: case_.faults.map((_, index) => counter.reports[index] as FaultReport),

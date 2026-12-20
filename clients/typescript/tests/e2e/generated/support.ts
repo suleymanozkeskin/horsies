@@ -45,6 +45,20 @@ export class StartLog {
   }
 }
 
+export interface HookRecord {
+  readonly path: string;
+  readonly subject: string;
+  readonly run: TaskRunRef<unknown, unknown, unknown>;
+}
+
+export class HookLog {
+  readonly records: HookRecord[] = [];
+
+  clear(): void {
+    this.records.length = 0;
+  }
+}
+
 export class RunState {
   readonly handles = new Map<string, any>();
   readonly entries: any[] = [];
