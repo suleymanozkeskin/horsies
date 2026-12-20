@@ -1481,10 +1481,23 @@ isolated_grace_task!(
     "one_ms_grace",
     Duration::from_millis(1)
 );
-// The largest cancel grace that a definition may name: `i64::MAX` milliseconds.
+// The largest cancel grace that a definition may name: `i64::MAX` microseconds (the stored form is whole microseconds
+// in a signed 64-bit number; the check's bound of `cancel_grace_micros` is 1 to 9,223,372,036,854,775,807).
 isolated_grace_task!(
     LargestGraceTask,
     "largest_grace",
+    Duration::from_micros(i64::MAX as u64)
+);
+// One microsecond above the largest.
+isolated_grace_task!(
+    PastLargestGraceTask,
+    "past_largest_grace",
+    Duration::from_micros(i64::MAX as u64 + 1)
+);
+// `i64::MAX` milliseconds: 1,000 times the largest.
+isolated_grace_task!(
+    LargestInMillisecondsGraceTask,
+    "largest_in_milliseconds_grace",
     Duration::from_millis(i64::MAX as u64)
 );
 
@@ -1512,7 +1525,6 @@ fn isolated_only_worker() -> Config {
 }
 
 #[test]
-#[ignore = "known bug: Client::create accepts Database::pool_size(0); the core manifest parse refuses it (database.pool_size, 1 to 10,000)"]
 fn a_database_pool_size_outside_the_core_bound_is_refused_by_create() {
     for refused in [0, u32::MAX] {
         let err = Client::create(
@@ -1652,13 +1664,37 @@ fn the_smallest_cancel_grace_of_an_isolated_task_is_accepted() {
 }
 
 #[test]
-#[ignore = "known bug: the core's check refuses cancel_grace(i64::MAX ms) with one ValueOutOfBound (the bound of `cancel_grace_micros` is 1..=9223372036854775807 microseconds); the spec names no maximum"]
 fn the_largest_cancel_grace_of_an_isolated_task_is_accepted() {
     Client::create(
         Definitions::new().task::<LargestGraceTask>(),
         isolated_only_worker(),
     )
     .expect("the largest cancel grace is accepted");
+}
+
+#[test]
+fn a_cancel_grace_above_the_largest_is_one_value_out_of_bound_problem_with_the_bound_in_its_text() {
+    for (task, micros) in [
+        (
+            Definitions::new().task::<PastLargestGraceTask>(),
+            "9223372036854775808",
+        ),
+        (
+            Definitions::new().task::<LargestInMillisecondsGraceTask>(),
+            "9223372036854775807000",
+        ),
+    ] {
+        let err = Client::create(task, isolated_only_worker())
+            .expect_err("a cancel grace above the bound must fail");
+        let problems = listed(&err);
+        assert_eq!(problems.len(), 1, "{err:?}");
+        assert_eq!(problems[0].0, CheckProblemCode::ValueOutOfBound, "{err:?}");
+        assert_eq!(
+            problems[0].2,
+            format!("`cancel_grace_micros` is {micros}; the bound is 1..=9223372036854775807"),
+            "{err:?}"
+        );
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, HorsiesError, Serialize, Deserialize)]
