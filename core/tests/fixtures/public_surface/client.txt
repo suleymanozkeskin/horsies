@@ -78,6 +78,7 @@ use PreloadImports
 use PreloadSettings
 use ProcessExit
 use ProcessRole
+use QueueDefaults
 use RecoveryFailure
 use RecoveryFuture
 use RecycleAboveMemory
@@ -92,7 +93,6 @@ use RelayOutcome
 use RelayPollEveryMicros
 use RelayWakeManifest
 use Remembered
-use QueueDefaults
 use RepairCounts
 use RepairCountsSnapshot
 use RepairEvent
