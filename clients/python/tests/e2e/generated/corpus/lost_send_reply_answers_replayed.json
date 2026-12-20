@@ -49,9 +49,9 @@
     }
   ],
   "name": "lost_send_reply_answers_replayed",
-  "reason": "core item 62: a lost-reply repair answers what the first call caused (already_sent false for the task run this call sent); the engine answers replayed today",
+  "reason": "core item 62: a lost-reply repair answers what the first call caused (already_sent false for the task run this call sent); the engine answers replayed today Fixed: the case passes on the merged tree and stays as a regression case.",
   "saved_on": "2026-12-19",
-  "status": "open",
+  "status": "fixed",
   "target": {
     "difference": null,
     "engine_code": null,

@@ -70,9 +70,9 @@
     }
   ],
   "name": "graph_output_of_durable_child_loses_entries",
-  "reason": "to triage, model or product: a graph whose output node is a durable child completes with {path} only; the model expects the child's summary {path, entries}. The palette types a graph node value as the union WorkOut | RunSummary | GenNote | GenTight; a decoder that takes the first member that fits would drop the entries",
+  "reason": "to triage, model or product: a graph whose output node is a durable child completes with {path} only; the model expects the child's summary {path, entries}. The palette types a graph node value as the union WorkOut | RunSummary | GenNote | GenTight; a decoder that takes the first member that fits would drop the entries Fixed: the case passes on the merged tree and stays as a regression case.",
   "saved_on": "2026-12-19",
-  "status": "open",
+  "status": "fixed",
   "target": {
     "difference": "/value/entries",
     "engine_code": null,

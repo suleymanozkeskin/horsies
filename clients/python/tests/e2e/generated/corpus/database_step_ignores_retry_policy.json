@@ -56,9 +56,9 @@
     }
   ],
   "name": "database_step_ignores_retry_policy",
-  "reason": "a database step with a retry policy (2 attempts on its declared error) runs once after a declared error (decisions line 589); fixed by landing train 2",
+  "reason": "a database step with a retry policy (2 attempts on its declared error) runs once after a declared error (decisions line 589); fixed by landing train 2 Fixed: the case passes on the merged tree and stays as a regression case.",
   "saved_on": "2026-12-19",
-  "status": "open",
+  "status": "fixed",
   "target": {
     "difference": null,
     "engine_code": null,

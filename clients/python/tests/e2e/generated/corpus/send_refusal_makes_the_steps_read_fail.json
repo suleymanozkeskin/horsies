@@ -61,9 +61,9 @@
     }
   ],
   "name": "send_refusal_makes_the_steps_read_fail",
-  "reason": "app.steps of a durable run that recorded a refused send (a full REFUSE limit, or a key that names a run made from another work) answers NotRead(DeployError VALUE_CODEC_REFUSED): malformed stored value codec header Some(123); the recorded refusal is stored as JSON text, not with the value codec header",
+  "reason": "app.steps of a durable run that recorded a refused send (a full REFUSE limit, or a key that names a run made from another work) answers NotRead(DeployError VALUE_CODEC_REFUSED): malformed stored value codec header Some(123); the recorded refusal is stored as JSON text, not with the value codec header Fixed: the case passes on the merged tree and stays as a regression case.",
   "saved_on": "2026-12-19",
-  "status": "open",
+  "status": "fixed",
   "target": {
     "difference": null,
     "engine_code": "DeployError",

@@ -43,9 +43,9 @@
     }
   ],
   "name": "history_read_after_unconsumed_signal",
-  "reason": "app.history of a durable run raises HistoryReadContract after an outside signal was left unconsumed (decisions item 4); fixed by landing train 2",
+  "reason": "app.history of a durable run raises HistoryReadContract after an outside signal was left unconsumed (decisions item 4); fixed by landing train 2 Fixed: the case passes on the merged tree and stays as a regression case.",
   "saved_on": "2026-12-19",
-  "status": "open",
+  "status": "fixed",
   "target": {
     "difference": null,
     "engine_code": "HistoryReadContract",
