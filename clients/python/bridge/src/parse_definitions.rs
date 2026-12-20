@@ -32,8 +32,8 @@ use horsies_core::check::{
     DeclaredRunDeadline, DeclaredRunLimit, DeclaredScheduleTarget, DeclaredSign, DeclaredSignal,
     DeclaredStripes, DeclaredTargetRetention, DeclaredTask, DeclaredTaskPlacement,
     DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion,
-    DurableBodyScan, RecordLiteralField, RecordMemberShape, RecordUnionDeclaration,
-    RetryCodeDeclaration,
+    DefinitionDefaults, DurableBodyScan, RecordLiteralField, RecordMemberShape,
+    RecordUnionDeclaration, RetryCodeDeclaration,
 };
 use horsies_core::definitions::{
     ExecutionMode, RetentionFamily, RunLimitBinding, RunLimitScope, RunLimitWhenFull, WaitTarget,
@@ -60,6 +60,7 @@ pub fn parse_declared_definitions(dict: &Bound<'_, PyDict>) -> PyResult<Declared
             "retention class",
             parse_retention_class,
         )?,
+        default_retention: parse_retention(&req_dict(dict, "default_retention")?)?,
         error_codes: extract_str_list(&req_list(dict, "error_codes")?)?,
         run_limits: each_dict(&req_list(dict, "run_limits")?, "run limit", parse_run_limit)?,
         tasks: each_dict(&req_list(dict, "tasks")?, "task", parse_task)?,
@@ -430,6 +431,30 @@ pub fn check_problems_to_py<'py>(
     Ok(list)
 }
 
+/// The defaults that each definition uses, as Python dicts: `subject` (the
+/// text of the definition) and `used`, a list of `option` (the wire text of
+/// the option) and `value` (the text that `check` prints).
+pub fn check_defaults_to_py<'py>(
+    py: Python<'py>,
+    defaults: &[DefinitionDefaults],
+) -> PyResult<Bound<'py, PyList>> {
+    let list = PyList::empty(py);
+    for definition in defaults {
+        let used = PyList::empty(py);
+        for default in &definition.used {
+            let entry = PyDict::new(py);
+            entry.set_item("option", default.option().as_text())?;
+            entry.set_item("value", default.value_text())?;
+            used.append(entry)?;
+        }
+        let item = PyDict::new(py);
+        item.set_item("subject", definition.subject.rendered())?;
+        item.set_item("used", used)?;
+        list.append(item)?;
+    }
+    Ok(list)
+}
+
 /// The stored step-options text that the core writes from a declared retry
 /// policy and timeout, or none for no retry. Pure.
 pub(crate) fn stored_step_options(
@@ -553,6 +578,7 @@ fn parse_task(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredTask> {
                 None => DeclaredCancelGrace::NotSet,
                 Some(micros) => DeclaredCancelGrace::Microseconds(micros),
             },
+            retention: parse_retention(&req_dict(dict, "retention")?)?,
         },
         "DATABASE_STEP" => DeclaredTaskPlacement::DatabaseStep,
         other => {
@@ -655,6 +681,7 @@ fn parse_workflow_version(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredWorkflow
         wake_up_priority: req_number(dict, "wake_up_priority")?,
         execution_mode: parse_execution_mode(&req_str(dict, "execution_mode")?)?,
         run_limit: parse_run_limit_binding(opt_dict(dict, "run_limit")?.as_ref())?,
+        retention: parse_retention(&req_dict(dict, "retention")?)?,
         run_deadline,
         body: parse_version_body(dict)?,
         run_hooks: each_dict(

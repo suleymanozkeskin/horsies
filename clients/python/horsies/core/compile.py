@@ -57,6 +57,7 @@ if TYPE_CHECKING:
         Cluster,
         ConfigProblem,
         Database,
+        DefinitionDefaults,
         InvalidConfig,
         Scheduler,
         Telemetry,
@@ -275,6 +276,7 @@ def compile_app_definitions(
                     'run_limit': _run_limit_binding(t._run_limit),
                     'timeout_micros': td_us(t._timeout),
                     'cancel_grace_micros': _compiled_cancel_grace_micros(t._execution.kind, t._execution._on_stop_request, t._execution._cancel_grace),
+                    'retention': _retention_dict(retention_of(cast('Task[Any, Any, Any]', t))),
                     'retry': retry_declaration(t._retry),
                     'declared_error_codes': decl_codes,
                     'published_value_names': [p.name for p in t._published],
@@ -315,6 +317,7 @@ def compile_app_definitions(
             'wake_up_priority': wf_impl._execution.queue._priority,
             'execution_mode': wf_impl._execution.kind.value,
             'run_limit': _run_limit_binding(wf_impl._run_limit),
+            'retention': _retention_dict(retention_of(wf_impl)),
             'run_deadline_us': None if wf_impl._deadline is None else td_us(wf_impl._deadline),
             'form': form,
             'run_hooks': [_hook_target_dict(h) for h in wf_impl._end_hooks],
@@ -335,6 +338,7 @@ def compile_app_definitions(
     app_defs: BridgeDict = {
         'queues': _queue_declarations(definitions),
         'retention_classes': retention_classes,
+        'default_retention': _retention_dict(definitions._default_retention),
         'error_codes': sorted(error_codes),
         'run_limits': run_limits,
         'tasks': tasks_list,
@@ -1110,6 +1114,22 @@ def decode_config_problems(raw_problems: object) -> tuple[ConfigProblem, ...]:
         )
         for p in items
     )
+
+
+# SAFETY: `raw_defaults` is the `defaults` value of a core answer (a `BridgeDict` value, so `object`): a list of dicts with the string key `subject` and the list `used` of dicts with the string keys `option` and `value`.
+def decode_defaults(raw_defaults: object) -> tuple[DefinitionDefaults, ...]:
+    """The defaults of a passed core check answer, as public records. Pure."""
+    from horsies._app import CheckSubject, DefaultedOption, DefinitionDefaults, UsedDefault
+
+    # SAFETY: the core answer lists dicts with the string key `subject` and the list `used` of dicts with `option` and `value`.
+    items = cast('list[dict[str, Any]]', raw_defaults)
+    decoded: list[DefinitionDefaults] = []
+    for item in items:
+        used = [UsedDefault(option=DefaultedOption(entry['option']), value=entry['value']) for entry in item['used']]
+        if not used:
+            raise HorsiesDefect('app.check', f"core fact broken: the definition {item['subject']} is listed with no default")
+        decoded.append(DefinitionDefaults(subject=CheckSubject(text=item['subject']), used=(used[0], *used[1:])))
+    return tuple(decoded)
 
 
 # SAFETY: `raw_problems` is the `problems` value of a core answer (a `BridgeDict` value, so `object`): a list of dicts with the string keys `code`, `severity`, `subject` and `detail`.

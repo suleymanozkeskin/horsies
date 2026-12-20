@@ -49,6 +49,7 @@ from horsies.core.client_checks.bounds import definition_bounds
 from horsies.core.compile import (
     compile_check_inputs,
     decode_config_problems,
+    decode_defaults,
     decode_invalid_config,
     host_findings,
     host_problems_that_block,
@@ -520,6 +521,34 @@ class CheckSubject:
     text: str
 
 
+class DefaultedOption(Enum):
+    """An option of a definition that has a default."""
+
+    QUEUE = 'QUEUE'
+    RETRY = 'RETRY'
+    RETENTION = 'RETENTION'
+    CANCEL_GRACE = 'CANCEL_GRACE'
+
+
+@final
+@dataclass(frozen=True)
+class UsedDefault:
+    """A default that a definition uses: the option, and its value as `check` prints it (`default (priority 50)`,
+    `none (at most one attempt)`, `7 days`, `forever`, `5 s`)."""
+
+    option: DefaultedOption
+    value: str
+
+
+@final
+@dataclass(frozen=True)
+class DefinitionDefaults:
+    """The defaults that one definition uses: at least one."""
+
+    subject: CheckSubject
+    used: tuple[UsedDefault, *tuple[UsedDefault, ...]]
+
+
 @final
 @dataclass(frozen=True)
 class ConfigProblem:
@@ -562,12 +591,14 @@ class CheckPassed:
     """`check` found no problem that blocks a start.
 
     `findings` is every finding of that check. The tuple is empty when the check found none.
-    A passed check always states it.
+    A passed check always states it. `defaults` lists the defaults that each definition uses (queue, retry, retention,
+    cancel grace), in the order of the definitions.
     """
 
     definitions: int
     builders_run: int
     findings: tuple[ConfigProblem, ...]
+    defaults: tuple[DefinitionDefaults, ...]
 
 
 def check(definitions: Definitions) -> Ok[CheckPassed] | Err[InvalidConfig]:
@@ -602,6 +633,7 @@ def check(definitions: Definitions) -> Ok[CheckPassed] | Err[InvalidConfig]:
                 # SAFETY: when `ok` is true the core puts the count of the builders it ran under `builders_run` as an int.
                 builders_run=int(cast('int', raw['builders_run'])),
                 findings=(*core_findings, *findings_of_host),
+                defaults=decode_defaults(raw['defaults']),
             )
         )
     core_problems = (
