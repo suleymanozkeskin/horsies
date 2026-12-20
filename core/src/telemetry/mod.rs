@@ -28,7 +28,7 @@ mod deploy_names_tests;
 pub mod endpoint;
 pub mod exposition;
 pub mod fleet;
-pub mod hierarchy;
+pub(crate) mod hierarchy;
 pub mod labels;
 pub mod listen;
 pub mod logs;
