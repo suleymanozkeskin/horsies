@@ -623,7 +623,8 @@ export function buildGraphBlueprintJson<I, O>(
       const stepSeq = nextStepSeq++;
       const { staticInputJson, bindings } = splitInputAndBindings(inputSchemaOf(task), taskInput, builderId);
       const runLimitKeyField = extractRunLimitKeyField(task);
-      const wholeValueInput = bindings.length === 1 && bindings[0]!.NODE_VALUE?.field === "";
+      const [onlyBinding] = bindings;
+      const wholeValueInput = bindings.length === 1 && onlyBinding?.NODE_VALUE?.field === "";
       const limitKeyJsonText = nodeLimitKeyJson(task, taskInput, boundFieldsOf(bindings), wholeValueInput);
 
       nodes.push({
@@ -674,7 +675,8 @@ export function buildGraphBlueprintJson<I, O>(
       const stepSeq = nextStepSeq++;
       const { staticInputJson, bindings } = splitInputAndBindings(inputSchemaOf(workflow), childInput, builderId);
       const runLimitKeyField = extractRunLimitKeyField(workflow);
-      const wholeValueInput = bindings.length === 1 && bindings[0]!.NODE_VALUE?.field === "";
+      const [onlyBinding] = bindings;
+      const wholeValueInput = bindings.length === 1 && onlyBinding?.NODE_VALUE?.field === "";
       const limitKeyJsonText = nodeLimitKeyJson(workflow, childInput, boundFieldsOf(bindings), wholeValueInput);
 
       nodes.push({
