@@ -283,6 +283,12 @@ impl TaskFacts {
 /// the narrow form cannot hold.
 type DeclaredEdit = Box<dyn FnOnce(&mut DeclaredDefinitions)>;
 
+/// Whether the config of a fixture has a worker.
+enum WorkerPresence {
+    Present,
+    Absent,
+}
+
 struct Fixture {
     defs: AppDefinitions,
     blueprints: Vec<BuiltBlueprint>,
@@ -292,6 +298,7 @@ struct Fixture {
     family: ClientFamily,
     code: Option<AppCode>,
     worker: WorkerSettings,
+    worker_presence: WorkerPresence,
     database_url: String,
     session_url: Option<String>,
     scheduler: SchedulerSettings,
@@ -314,6 +321,7 @@ impl Fixture {
             family: ClientFamily::Python,
             code: None,
             worker: clean_worker(),
+            worker_presence: WorkerPresence::Present,
             database_url: "postgresql://u@h/d".to_owned(),
             session_url: None,
             scheduler: SchedulerSettings::NoScheduler,
@@ -334,10 +342,13 @@ impl Fixture {
     }
 
     /// The answer of `check_client` for the fixture, whose config has a
-    /// worker.
+    /// worker unless `worker_presence` says it has none.
     fn checked(self) -> Result<crate::check::CheckedClient, crate::check::InvalidConfig> {
         let code = self.code.unwrap_or_else(|| code_of(&self.defs));
-        let worker = WorkerChoice::Worker(Box::new(self.worker));
+        let worker = match self.worker_presence {
+            WorkerPresence::Present => WorkerChoice::Worker(Box::new(self.worker)),
+            WorkerPresence::Absent => WorkerChoice::NoWorker,
+        };
         let config = ClientConfigData {
             database: crate::client::DatabaseSettings {
                 session: match self.session_url {
@@ -2888,6 +2899,80 @@ fn a_scheduler_check_interval_outside_1_to_60_whole_seconds_is_refused_by_the_ch
         };
         assert!(!fixture.problems().is_empty(), "{interval:?}");
     }
+}
+
+/// The problems of `fixture` as their codes and their subjects: none when
+/// the check passes.
+fn codes_and_subjects(fixture: Fixture) -> Vec<(CheckProblemCode, String)> {
+    match fixture.checked() {
+        Ok(_) => Vec::new(),
+        Err(invalid) => invalid
+            .problems
+            .problems()
+            .iter()
+            .map(|problem| (problem.code, problem.subject.as_str().to_owned()))
+            .collect(),
+    }
+}
+
+/// The problems of a fixture whose config has no worker and a scheduler of
+/// `interval`.
+fn scheduler_problems_without_worker(
+    interval: std::time::Duration,
+) -> Vec<(CheckProblemCode, String)> {
+    let mut fixture = Fixture::clean();
+    fixture.worker_presence = WorkerPresence::Absent;
+    fixture.scheduler = SchedulerSettings::RunScheduler {
+        check_interval: interval,
+    };
+    codes_and_subjects(fixture)
+}
+
+#[test]
+fn a_scheduler_check_interval_outside_1_to_60_whole_seconds_is_refused_with_no_worker() {
+    for (interval, code) in [
+        (
+            std::time::Duration::ZERO,
+            CheckProblemCode::DurationNotAboveZero,
+        ),
+        (
+            std::time::Duration::from_secs(61),
+            CheckProblemCode::ValueOutOfBound,
+        ),
+        (
+            std::time::Duration::from_millis(1_500),
+            CheckProblemCode::DurationNotWholeSeconds,
+        ),
+    ] {
+        assert_eq!(
+            scheduler_problems_without_worker(interval),
+            vec![(code, "scheduler".to_owned())],
+            "{interval:?}"
+        );
+    }
+}
+
+#[test]
+fn a_scheduler_check_interval_of_1_and_of_60_seconds_is_accepted_with_no_worker() {
+    for seconds in [1, 60] {
+        assert_eq!(
+            scheduler_problems_without_worker(std::time::Duration::from_secs(seconds)),
+            Vec::new(),
+            "{seconds} s"
+        );
+    }
+}
+
+#[test]
+fn a_scheduler_check_interval_outside_its_bound_has_the_subject_scheduler_with_a_worker() {
+    let mut fixture = Fixture::clean();
+    fixture.scheduler = SchedulerSettings::RunScheduler {
+        check_interval: std::time::Duration::from_secs(61),
+    };
+    assert_eq!(
+        codes_and_subjects(fixture),
+        vec![(CheckProblemCode::ValueOutOfBound, "scheduler".to_owned())]
+    );
 }
 
 // --- one cause, one problem; every problem reported (independent review of the check) ---

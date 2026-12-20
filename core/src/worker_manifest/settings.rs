@@ -685,6 +685,16 @@ fn scheduler_of(
     })
 }
 
+/// The refusals of the scheduler choice of `settings`: none for no scheduler
+/// and for a check interval of whole seconds from 1 to 60. A process with no
+/// worker has a scheduler choice too, so the check reads it on its own.
+/// Pure.
+pub(crate) fn scheduler_refusals(settings: &SchedulerSettings) -> Vec<WorkerSettingRefused> {
+    let mut refusals = Vec::new();
+    let _choice = scheduler_of(settings, &mut refusals);
+    refusals
+}
+
 /// The wake-up settings of the recovery section: the policy, or the core
 /// defaults of a worker of no workflow, with every refusal in `refusals`.
 fn wake_up_micros(

@@ -793,7 +793,9 @@ const created = Horsies.create(definitions, {
 });
 
 if (created.kind !== "OK") {
-  throw new Error(`scenario worker app refused: ${JSON.stringify(created.error.problems)}`);
+  const lines = created.error.problems.map((problem) => `[${problem.severity}] ${problem.code} (${problem.subject.text}): ${problem.detail}`);
+
+  throw new Error(`scenario worker app refused: ${lines.join("; ")}`);
 }
 
 if (built.setup !== undefined) {

@@ -2,11 +2,6 @@
 // a database URL that the configuration refuses, a port with no server, and work that no live worker serves.
 // The `horsies check --live` command follows the table and the line form of the Python command (regression test:
 // test_ts_bug_check_cli_contract.test.ts).
-// TypeScript finding (test.failing): the registrar worker (build 1) is refused with VERSION_DEFINITION_CONFLICT on the
-// wait edges of `obs02_permit_review` version 1: build 1 declares the step targets {lookup, file_permit,
-// isolated_report}, build 3 {lookup, file_permit}, though the body of the version is the same. The step targets of a
-// durable function come from the body scan (`serialize.ts` `durableStepTargets`) with every task of the build as a
-// candidate, so a task that the body never calls changes the stored definition of the version.
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -137,7 +132,7 @@ function expectedExit(server: readonly Problem[]): number {
   return server.length > 0 ? EXIT_FINDINGS : EXIT_OK;
 }
 
-test.failing("obs_02_check_live_names_what_a_deploy_would_break_and_the_command_exits_by_the_kind_of_problem", async () => {
+test("obs_02_check_live_names_what_a_deploy_would_break_and_the_command_exits_by_the_kind_of_problem", async () => {
   await harness.withScenario("obs02_deploy_checks", async ({ url, workers: manager }) => {
     const permit = program(PERMIT_BUILD);
     const notice = program(NOTICE_BUILD);
@@ -190,6 +185,46 @@ test.failing("obs_02_check_live_names_what_a_deploy_would_break_and_the_command_
           ["REFERENCED_TASK_REMOVED", "PROBLEM", helpersH.must(permit.filePermit, "missing file_permit").name, waitsOn],
           ["REFERENCED_TASK_REMOVED", "PROBLEM", helpersH.must(permit.lookup, "missing lookup").name, waitsOn],
         ]);
+
+        // The command: the exit code says the worst kind of problem (none 0, findings 1, problems 2) and the lines name
+        // each problem. The build that drops the version exits 2 and prints the four problems of the program.
+        const sameRun = runCheck(url, PERMIT_BUILD);
+
+        assert.equal(sameRun.status, expectedExit(baseline), `${String(sameRun.status)}: ${sameRun.stderr}`);
+        assert.ok(!sameRun.stderr.includes("VERSION_WITH_OPEN_RUNS_REMOVED"), sameRun.stderr);
+
+        const dropRun = runCheck(url, NOTICE_BUILD);
+
+        assert.equal(dropRun.status, EXIT_REFUSED, `${String(dropRun.status)}: ${dropRun.stderr}`);
+
+        for (const [code, , subject, detail] of removed) {
+          assert.ok(
+            dropRun.stderr.includes(`[PROBLEM] ${code} (${subject}): ${detail}`),
+            `${code}: ${dropRun.stderr}`,
+          );
+        }
+
+        // A URL that the configuration refuses never reaches the database: the app module raises (exit 5) and the
+        // message names the cause. A port with no server is a transient fault of the connect (exit 3).
+        const scheme = runCheck("postgresql+psycopg://postgres@127.0.0.1:55433/postgres", PERMIT_BUILD);
+
+        assert.equal(scheme.status, EXIT_IMPORT_ERROR, scheme.stderr);
+        assert.ok(scheme.stderr.includes('invalid database_url scheme "postgresql+psycopg"'), scheme.stderr);
+
+        // The parameter joins the query of the test URL (which may already hold one, as `?sslmode=disable`).
+        const setting = runCheck(`${url}${url.includes("?") ? "&" : "?"}keepalives=1`, PERMIT_BUILD);
+
+        assert.equal(setting.status, EXIT_IMPORT_ERROR, setting.stderr);
+        assert.ok(setting.stderr.includes("the parameter keepalives is refused"), setting.stderr);
+
+        const unreachable = runCheck(UNREACHABLE_URL, PERMIT_BUILD);
+
+        assert.equal(unreachable.status, EXIT_TRANSIENT, unreachable.stderr);
+        assert.ok(unreachable.stderr.includes("DATABASE_UNREACHABLE"), unreachable.stderr);
+
+        for (const refused of [scheme, setting, unreachable]) {
+          assert.equal(refused.stdout, "", refused.stdout);
+        }
 
         // Work that no live worker serves. The live worker has shared async children only: a task of the isolated
         // route waits, and the check says so. After the worker stops, a task of the shared async route waits too.
@@ -281,45 +316,6 @@ test.failing("obs_02_check_live_names_what_a_deploy_would_break_and_the_command_
         });
         await invariants.checkNoStuckRun(app);
         assert.deepEqual(programProblems(await app.ops.checkLive()), []);
-
-        // The command: the exit code says the worst kind of problem (none 0, findings 1, problems 2) and the lines name
-        // each problem. The build that drops the version exits 2 and prints the four problems of the program.
-        const sameRun = runCheck(url, PERMIT_BUILD);
-
-        assert.equal(sameRun.status, expectedExit(baseline), `${String(sameRun.status)}: ${sameRun.stderr}`);
-        assert.ok(!sameRun.stderr.includes("VERSION_WITH_OPEN_RUNS_REMOVED"), sameRun.stderr);
-
-        const dropRun = runCheck(url, NOTICE_BUILD);
-
-        assert.equal(dropRun.status, EXIT_REFUSED, `${String(dropRun.status)}: ${dropRun.stderr}`);
-
-        for (const [code, , subject, detail] of removed) {
-          assert.ok(
-            dropRun.stderr.includes(`[PROBLEM] ${code} (${subject}): ${detail}`),
-            `${code}: ${dropRun.stderr}`,
-          );
-        }
-
-        // A URL that the configuration refuses never reaches the database: the app module raises (exit 5) and the
-        // message names the cause. A port with no server is a transient fault of the connect (exit 3).
-        const scheme = runCheck("postgresql+psycopg://postgres@127.0.0.1:55433/postgres", PERMIT_BUILD);
-
-        assert.equal(scheme.status, EXIT_IMPORT_ERROR, scheme.stderr);
-        assert.ok(scheme.stderr.includes('invalid database_url scheme "postgresql+psycopg"'), scheme.stderr);
-
-        const setting = runCheck(`${url}?keepalives=1`, PERMIT_BUILD);
-
-        assert.equal(setting.status, EXIT_IMPORT_ERROR, setting.stderr);
-        assert.ok(setting.stderr.includes("the parameter keepalives is refused"), setting.stderr);
-
-        const unreachable = runCheck(UNREACHABLE_URL, PERMIT_BUILD);
-
-        assert.equal(unreachable.status, EXIT_TRANSIENT, unreachable.stderr);
-        assert.ok(unreachable.stderr.includes("DATABASE_UNREACHABLE"), unreachable.stderr);
-
-        for (const refused of [scheme, setting, unreachable]) {
-          assert.equal(refused.stdout, "", refused.stdout);
-        }
       });
     });
   });

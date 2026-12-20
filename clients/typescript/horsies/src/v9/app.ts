@@ -2,6 +2,7 @@
 // `createHorsiesApp`, and `Horsies.create`.
 
 import { withChildStartHook } from "./child_start_hook.ts";
+import { applyLogFormat } from "./log_format.ts";
 import { readSeatMarker } from "./seat_marker.ts";
 import path from "node:path";
 import { sendTrace } from "./trace_context.ts";
@@ -293,6 +294,7 @@ import type {
   HorsiesApi,
   InvalidConfig,
   KeyedRun,
+  LogFormat,
   Ok,
   Once,
   Origin,
@@ -2877,6 +2879,8 @@ export function createHorsiesApp(
     readonly valueCodec?: ValueCodec | undefined;
     /** The `worker.childProcessStart.run` of the config: a task child of the worker runs it once, at its start. */
     readonly childProcessStart?: (() => Promise<void>) | undefined;
+    /** The `telemetry.logs` of the config: the format of the stderr lines of the log of the worker and of its children. Absent: text. */
+    readonly logs?: LogFormat | undefined;
     readonly replayTestFn?:
       | ((maxRuns: number) => Promise<ReplayTestOutcome>)
       | undefined;
@@ -4712,6 +4716,7 @@ export function createHorsiesApp(
           ...childState,
           definitions,
           valueCodec: options.valueCodec,
+          logs: options.logs,
           noticeHandlers,
           seatTarget: { kind: "PROGRAM_SCRIPT", scriptPath: path.resolve(command.workingDirectory, script) },
         });
@@ -4730,6 +4735,8 @@ export function createHorsiesApp(
         // SAFETY: the refusal is an invalid-call reason of `serve`, with the sibling code named above.
         return makeErr(refusal as ServeFaults, ledger, "app.serve");
       }
+
+      applyLogFormat(options.logs ?? "TEXT");
 
       const addon = getAddon();
       const stopSignal = new addon.CoreStopSignal();
@@ -4787,6 +4794,7 @@ export function createHorsiesApp(
   Object.defineProperty(app, "_definitions", { value: definitions, enumerable: false });
   Object.defineProperty(app, "_valueCodec", { value: options.valueCodec, enumerable: false });
   Object.defineProperty(app, "_childProcessStart", { value: options.childProcessStart, enumerable: false });
+  Object.defineProperty(app, "_logs", { value: options.logs, enumerable: false });
 
   return app;
 }
@@ -4881,6 +4889,7 @@ export const Horsies: HorsiesApi = Object.freeze({
       createHorsiesApp(outcome.client, definitions, {
         valueCodec: config.valueCodec,
         childProcessStart: config.worker?.childProcessStart?.run,
+        logs: config.telemetry?.logs,
       }),
     );
   },

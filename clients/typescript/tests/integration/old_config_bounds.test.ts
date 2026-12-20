@@ -1,6 +1,5 @@
 // The bounds that the stub of the configuration names, checked through `Horsies.create`: a value on a bound is
-// accepted, and a value outside it is a config problem. A bound that `create` does not hold is a `test.failing`:
-// bun fails it when it starts to pass. Needs the addon (HORSIES_NATIVE_ADDON_PATH); no database is opened.
+// accepted, and a value outside it is a config problem. Needs the addon (HORSIES_NATIVE_ADDON_PATH); no database is opened.
 
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
@@ -72,12 +71,6 @@ const BOUNDS: readonly Bound[] = [
   { field: "relay POLL every milliseconds", make: (v) => ({ database: { url: URL }, appDatabases: [{ name: "app", url: URL, relayWake: { kind: "POLL", every: milliseconds(v) } }] }) as Config, accepted: [100, 5000], refused: [99, 0] },
 ];
 
-/** The cases that the stub bounds and that `create` accepts: found by runs of this file, each a possible bug. */
-const KEPT_OUTSIDE_THE_STUB = new Set<string>([
-  "scheduler.checkInterval seconds=0",
-  "scheduler.checkInterval seconds=61",
-]);
-
 for (const bound of BOUNDS) {
   describe(`the bound of ${bound.field}`, () => {
     for (const value of bound.accepted) {
@@ -87,10 +80,7 @@ for (const bound of BOUNDS) {
     }
 
     for (const value of bound.refused) {
-      const label = `${bound.field}=${value}`;
-      const define = KEPT_OUTSIDE_THE_STUB.has(label) ? test.failing : test;
-
-      define(`${value} is refused`, () => {
+      test(`${value} is refused`, () => {
         assert.equal(create(bound.make(value)), "ERR");
       });
     }

@@ -773,6 +773,34 @@ fn read_body_function(
     Some((context_name, body))
 }
 
+/// The index of the first token of the item that holds `fn function` (its attributes come first), or `None` when the
+/// impl has no such function. The item starts after the `;` or the `{..}` group that ends the item before it.
+fn body_item_start(items: &[TokenTree], function: &str) -> Option<usize> {
+    let at = items.windows(2).position(|pair| {
+        ident_text(Some(&pair[0])).is_some_and(|text| text == "fn")
+            && ident_text(Some(&pair[1])).is_some_and(|text| text == function)
+    })?;
+    let previous_end = items[..at].iter().rposition(|token| {
+        is_punct(Some(token), ';')
+            || matches!(token, TokenTree::Group(group) if group.delimiter() == Delimiter::Brace)
+    });
+    Some(previous_end.map_or(0, |end| end + 1))
+}
+
+/// The items of the impl with `#[deny(unused_must_use)]` on the body function (`run` or `build`): a body that drops an
+/// outcome does not compile, whatever lints the crate of the body sets. The Rust client has no run-time check of
+/// dropped outcomes; this attribute is the check. Pure.
+fn items_with_denied_must_use(items: &[TokenTree], function: &str) -> Vec<TokenTree> {
+    let Some(start) = body_item_start(items, function) else {
+        return items.to_vec();
+    };
+    let attribute: TokenStream = quote::quote!(#[deny(unused_must_use)]);
+    let mut output: Vec<TokenTree> = items[..start].to_vec();
+    output.extend(attribute);
+    output.extend(items[start..].iter().cloned());
+    output
+}
+
 fn read_impl(head: &[TokenTree], items: &[TokenTree]) -> Result<ImplParts, &'static str> {
     let (kind, self_type) = read_head(head).ok_or(
         "#[horsies::workflow] goes on `impl DurableFunction`, `impl BlockingDurableFunction` or `impl Graph`",
@@ -883,7 +911,9 @@ pub(crate) fn expand(arguments: &TokenStream, item: TokenStream) -> TokenStream 
             );
         ),
     };
-    let mut inner = body.stream();
+    let mut inner: TokenStream = items_with_denied_must_use(&items, parts.kind.body_function())
+        .into_iter()
+        .collect();
     inner.extend(facts);
     let mut output: TokenStream = head.iter().cloned().collect();
     output.extend([TokenTree::Group(proc_macro2::Group::new(
@@ -1075,6 +1105,58 @@ mod tests {
             .map(|segment| segment.target.to_string())
             .collect();
         assert_eq!(texts, ["Next < A >"]);
+    }
+
+    fn expanded(source: &str) -> String {
+        let tokens = TokenStream::from_str(source).expect("the impl parses");
+        expand(&TokenStream::new(), tokens).to_string()
+    }
+
+    #[test]
+    fn the_body_function_of_each_form_is_denied_unused_must_use() {
+        let attribute = "# [deny (unused_must_use)]";
+        let durable = expanded(
+            "impl DurableFunction for Pay { const NAME: &'static str = \"pay\"; async fn run(ctx: WorkflowContext, value: In) -> Out { ctx.run_step(Charge::call(value)).await; } }",
+        );
+        assert!(
+            durable.contains(&format!("{attribute} async fn run")),
+            "{durable}"
+        );
+        let blocking = expanded(
+            "impl BlockingDurableFunction for Pay { const NAME: &'static str = \"pay\"; pub fn run(ctx: WorkflowContext, value: In) -> Out { } }",
+        );
+        assert!(
+            blocking.contains(&format!("{attribute} pub fn run")),
+            "{blocking}"
+        );
+        let graph = expanded(
+            "impl Graph for Plan { const NAME: &'static str = \"plan\"; fn build(g: Builder) -> Out { } }",
+        );
+        assert!(graph.contains(&format!("{attribute} fn build")), "{graph}");
+    }
+
+    #[test]
+    fn the_attribute_stands_before_the_body_function_and_after_the_item_before_it() {
+        let text = expanded(
+            "impl DurableFunction for Pay { fn spec() -> S { S::new() } #[doc = \"the body\"] async fn run(ctx: WorkflowContext, value: In) -> Out { } }",
+        );
+        assert!(
+            text.contains("} # [deny (unused_must_use)] # [doc = \"the body\"] async fn run"),
+            "{text}"
+        );
+        assert_eq!(text.matches("deny (unused_must_use)").count(), 1, "{text}");
+    }
+
+    #[test]
+    fn only_the_body_function_is_denied() {
+        let text = expanded(
+            "impl DurableFunction for Pay { const NAME: &'static str = \"pay\"; fn spec() -> S { S::new() } async fn run(ctx: WorkflowContext, value: In) -> Out { } }",
+        );
+        let at_spec = text.find("fn spec").expect("spec is kept");
+        let at_deny = text
+            .find("deny (unused_must_use)")
+            .expect("the attribute is written");
+        assert!(at_spec < at_deny, "{text}");
     }
 
     #[test]

@@ -9,6 +9,7 @@ import { installDetachedFailureHandlers } from "./detached_failures.ts";
 import { createHostCallbacks } from "./app.ts";
 import { withChildStartHook } from "./child_start_hook.ts";
 import { getAddon, unwrapAsync, unwrapSync, wrapNativeCallback } from "./bridge.ts";
+import { applyLogFormat } from "./log_format.ts";
 import { createSeatRunner } from "./seat_pool.ts";
 import { loopMarksOn, runtimeCulpritMethod } from "./loop_marks.ts";
 import type { NativeNoticeAnswer, NativeNoticeInvocation } from "./bridge.ts";
@@ -16,7 +17,7 @@ import { HorsiesDefect } from "./results.ts";
 import type { SeatTarget } from "./seat_marker.ts";
 import { serializeDefinitions } from "./serialize.ts";
 import { decodeFeedEventJson } from "./subsurfaces.ts";
-import type { Definitions, FeedEvent, ValueCodec } from "./types.ts";
+import type { Definitions, FeedEvent, LogFormat, ValueCodec } from "./types.ts";
 
 const LOOP_TURNED_INTERVAL_MS = 100;
 const DEFAULT_FLUSH_BOUND_MS = 5_000;
@@ -121,8 +122,12 @@ export async function serveChildProcess(options: {
   /** What a seat worker thread loads again: the CLI module and app name, or the user program script. */
   readonly seatTarget?: SeatTarget | undefined;
   readonly flushBoundMs?: number | undefined;
+  /** The `telemetry.logs` of the app: the format of the stderr lines of the log of this process. Absent: text. */
+  readonly logs?: LogFormat | undefined;
 }): Promise<number> {
   const addon = getAddon();
+
+  applyLogFormat(options.logs ?? "TEXT");
 
   const serialized = serializeDefinitions(options.definitions, {
     valueCodec: options.valueCodec,
