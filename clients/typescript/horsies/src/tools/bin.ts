@@ -285,7 +285,7 @@ async function run(): Promise<number> {
         // With `--live` the answer of the live check is the whole output, as in the Python command: a passed static check
         // writes nothing of its own.
         if (live) {
-          return await runLiveCheck(mod, modulePath);
+          return await runLiveCheck(mod, modulePath, exits);
         }
 
         for (const finding of result.value.findings) {
@@ -300,10 +300,6 @@ async function run(): Promise<number> {
           for (const used of definition.used) {
             process.stdout.write(defaultLine(definition, used));
           }
-        }
-
-        if (live) {
-          return await runLiveCheck(mod, modulePath, exits);
         }
 
         return exits.ofListed(result.value.findings);
