@@ -92,6 +92,8 @@ export const OUTPUT_CHUNK_BYTES_MAXIMUM = 65_536;
 
 export const RECORDED_VALUE_MAXIMUM = 1_048_576;
 
+export const MAX_VALUE_JSON_DEPTH = 200;
+
 export const KEY_TEXT_PLAIN_MAXIMUM = 255;
 
 export const MATCH_KEY_PLAIN_MAXIMUM = 255;

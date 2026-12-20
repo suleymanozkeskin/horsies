@@ -20,7 +20,8 @@ use crate::check::merge::merge_problems;
 use crate::check::rules::{config_problems, definition_problems, DefinitionsUnderCheck};
 use crate::check::{
     BuiltBlueprint, CheckPassed, CheckProblem, CheckSeverity, CheckedClient, ClientInputs,
-    DurableBodyScan, InvalidConfig, ProblemList, WakeUpTimeLimit, CHECK_PROBLEM_LIST_MAXIMUM,
+    DurableBodyScan, InvalidConfig, ProblemList, RecordUnionDeclaration, WakeUpTimeLimit,
+    CHECK_PROBLEM_LIST_MAXIMUM,
 };
 use crate::client::config::CheckedWorker;
 use crate::client::ClientConfig;
@@ -36,6 +37,8 @@ pub struct DefinitionInputs<'a> {
     pub blueprints: &'a [BuiltBlueprint],
     /// The scan of the body of each durable function version.
     pub body_scans: &'a [DurableBodyScan],
+    /// The record unions of the declared types, sent by the client that read them.
+    pub record_unions: &'a [RecordUnionDeclaration],
     /// The problems of the checks that only the host can run.
     pub host_problems: &'a [ClientCheckProblem],
 }
@@ -116,6 +119,7 @@ pub fn check_definitions(input: &DefinitionInputs<'_>) -> Result<CheckPassed, In
         code: input.code,
         blueprints: input.blueprints,
         body_scans: input.body_scans,
+        record_unions: input.record_unions,
         wake_up_time_limit: WakeUpTimeLimit::NoWorker,
     });
     let merged = merge_problems(
@@ -158,6 +162,7 @@ pub fn check_client(inputs: ClientInputs) -> Result<CheckedClient, InvalidConfig
         host_problems,
         blueprints,
         body_scans,
+        record_unions,
     } = inputs;
     let (built, mut problems) = config_problems(&config, &definitions);
     let defined = definition_problems(&DefinitionsUnderCheck {
@@ -166,6 +171,7 @@ pub fn check_client(inputs: ClientInputs) -> Result<CheckedClient, InvalidConfig
         code: &code,
         blueprints: &blueprints,
         body_scans: &body_scans,
+        record_unions: &record_unions,
         wake_up_time_limit: wake_up_time_limit_of(built.worker.as_ref()),
     });
     problems.extend(defined.problems);

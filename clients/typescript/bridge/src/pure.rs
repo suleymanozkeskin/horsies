@@ -701,6 +701,7 @@ pub fn check_definitions_static(
             code: &code,
             blueprints: &bundle.blueprints,
             body_scans: &bundle.body_scans,
+            record_unions: &bundle.record_unions,
             host_problems: &bundle.host_problems,
         };
         match check_definitions(&inputs) {

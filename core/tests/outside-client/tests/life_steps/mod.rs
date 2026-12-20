@@ -147,6 +147,7 @@ pub fn created_client(url: &str, worker: WorkerChoice) -> Result<ClientCore, Lif
         host_problems: Vec::new(),
         blueprints: Vec::new(),
         body_scans: Vec::new(),
+        record_unions: Vec::new(),
     };
     let checked = check_client(inputs).map_err(LifeFailure::Invalid)?;
     Ok(ClientCore::create(checked))

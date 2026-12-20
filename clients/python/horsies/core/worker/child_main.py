@@ -16,13 +16,14 @@ from __future__ import annotations
 # pyright: reportPrivateUsage=false
 
 import asyncio
+import errno
 import os
 import signal
 import sys
 import threading
 from types import FrameType
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, NoReturn
 
 import horsies._core as _core
 from horsies._reasons import HorsiesDefect
@@ -72,6 +73,40 @@ def _extract_app_parts(app_obj: object) -> AppParts:
     )
 
 
+def _boot_failure_cause(error: BaseException) -> tuple[str, str | None]:
+    """The core boot failure cause of an error before the child host starts: a resource shortage for EMFILE,
+    ENFILE, ENOMEM or EAGAIN, else the event loop creation failure."""
+    if isinstance(error, OSError) and error.errno is not None:
+        shortage = {
+            errno.EMFILE: 'EMFILE',
+            errno.ENFILE: 'ENFILE',
+            errno.ENOMEM: 'ENOMEM',
+            errno.EAGAIN: 'EAGAIN',
+        }.get(error.errno)
+        if shortage is not None:
+            return ('RESOURCE_SHORTAGE', shortage)
+    return ('TASK_LOOP_CREATE_FAILED', None)
+
+
+def _report_boot_failure(socket_fd: int, error: BaseException) -> NoReturn:
+    """Write the core's `boot_failed` frame of an error before the child host starts, then exit with the boot
+    failed exit code."""
+    cause, shortage = _boot_failure_cause(error)
+    error_name = type(error).__name__
+    detail = f'{error_name}: {error}'
+    frame = _core.encode_boot_failed_frame(cause, shortage, error_name, detail)
+    view = memoryview(frame)
+    try:
+        while view:
+            written = os.write(socket_fd, view)
+            if written <= 0:
+                break
+            view = view[written:]
+    except OSError:
+        pass
+    os._exit(_core.protocol_numbers().boot_failed_exit_code)
+
+
 # SAFETY: `app_obj` is the object that the locator names, of any type; `_extract_app_parts` refuses anything but `AsyncHorsies` or `Horsies`.
 def run_child_with_app(socket_fd: int, worker_pid: int, app_obj: object) -> int:
     """Serve a child host on `socket_fd` for `worker_pid` using an already-loaded app object. The signal
@@ -81,7 +116,10 @@ def run_child_with_app(socket_fd: int, worker_pid: int, app_obj: object) -> int:
     definitions, worker, value_codec, notice_handlers = _extract_app_parts(app_obj)
     host_loop = _core.CoreHostLoop()
 
-    loop = asyncio.new_event_loop()
+    try:
+        loop = asyncio.new_event_loop()
+    except BaseException as error:
+        _report_boot_failure(socket_fd, error)
     asyncio.set_event_loop(loop)
     code_dict = compile_app_code(
         definitions,

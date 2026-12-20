@@ -151,8 +151,10 @@ def test_a_driver_result_without_an_integer_row_count_is_a_defect() -> None:
         _generic_rowcount(SimpleNamespace(rowcount='3'))
 
 
-def test_a_driver_that_cannot_tell_its_row_count_gives_zero_rows() -> None:
-    assert _generic_rowcount(SimpleNamespace(rowcount=-1)) == 0
+def test_a_driver_that_cannot_tell_its_row_count_is_a_defect_and_a_non_negative_count_is_returned() -> None:
+    with pytest.raises(HorsiesDefect) as raised:
+        _generic_rowcount(SimpleNamespace(rowcount=-1))
+    assert 'rowcount -1' in raised.value.cause
     assert _generic_rowcount(SimpleNamespace(rowcount=4)) == 4
 
 

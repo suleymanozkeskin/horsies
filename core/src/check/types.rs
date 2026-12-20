@@ -22,7 +22,7 @@ use crate::broker::terminalization::truncate_utf8_to_bytes;
 use crate::check::blueprint::BuiltBlueprint;
 use crate::check::client_problem::ClientCheckProblem;
 use crate::check::declared::DeclaredDefinitions;
-use crate::check::inputs::DurableBodyScan;
+use crate::check::inputs::{DurableBodyScan, RecordUnionDeclaration};
 use crate::check::problem_code::CheckProblemCode;
 use crate::client::{ClientConfig, ClientConfigData};
 use crate::host::AppCode;
@@ -189,6 +189,8 @@ pub struct ClientInputs {
     pub blueprints: Vec<BuiltBlueprint>,
     /// The scan of the body of each durable function version.
     pub body_scans: Vec<DurableBodyScan>,
+    /// The record unions of the declared types, sent by the client that read them.
+    pub record_unions: Vec<RecordUnionDeclaration>,
 }
 
 /// Inputs that passed every static check. Only the code of [`crate::check`]

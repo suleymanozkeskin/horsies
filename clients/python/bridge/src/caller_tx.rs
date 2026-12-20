@@ -409,28 +409,66 @@ fn statement_value_to_py<'py>(
     PyTuple::new(py, [ty.into_pyobject(py)?.into_any(), obj])
 }
 
+fn driver_answer_item<'py>(
+    dict: &Bound<'py, PyDict>,
+    key: &str,
+    subject: &str,
+) -> Option<Bound<'py, PyAny>> {
+    match dict.get_item(key) {
+        Ok(item) => item,
+        Err(err) => panic!("client defect: cannot read {subject}.{key}: {err}"),
+    }
+}
+
+fn required_driver_text(dict: &Bound<'_, PyDict>, key: &str, subject: &str) -> String {
+    match driver_answer_item(dict, key, subject) {
+        Some(value) if !value.is_none() => match value.extract::<String>() {
+            Ok(text) => text,
+            Err(err) => panic!("client defect: {subject}.{key} is not text: {err}"),
+        },
+        _ => panic!("client defect: {subject} names no {key}"),
+    }
+}
+
+fn optional_driver_text(dict: &Bound<'_, PyDict>, key: &str, subject: &str) -> Option<String> {
+    match driver_answer_item(dict, key, subject) {
+        None => None,
+        Some(value) if value.is_none() => None,
+        Some(value) => match value.extract::<String>() {
+            Ok(text) => Some(text),
+            Err(err) => panic!("client defect: {subject}.{key} is not text: {err}"),
+        },
+    }
+}
+
+fn required_driver_bool(dict: &Bound<'_, PyDict>, key: &str, subject: &str) -> bool {
+    match driver_answer_item(dict, key, subject) {
+        Some(value) if !value.is_none() => match value.extract::<bool>() {
+            Ok(flag) => flag,
+            Err(err) => panic!("client defect: {subject}.{key} is not a bool: {err}"),
+        },
+        _ => panic!("client defect: {subject} names no {key}"),
+    }
+}
+
+fn required_driver_count(dict: &Bound<'_, PyDict>, key: &str, subject: &str) -> u64 {
+    match driver_answer_item(dict, key, subject) {
+        Some(value) if !value.is_none() => match value.extract::<u64>() {
+            Ok(count) => count,
+            Err(err) => {
+                panic!("client defect: {subject}.{key} is not a whole non-negative count: {err}")
+            }
+        },
+        _ => panic!("client defect: {subject} names no {key}"),
+    }
+}
+
 fn decode_driver_error(dict: &Bound<'_, PyDict>) -> PyDriverError {
-    let sqlstate: Option<String> = dict
-        .get_item("sqlstate")
-        .ok()
-        .flatten()
-        .and_then(|v| v.extract().ok());
-    let lost_connection: bool = dict
-        .get_item("lost_connection")
-        .ok()
-        .flatten()
-        .and_then(|v| v.extract().ok())
-        .unwrap_or(false);
-    let message: String = dict
-        .get_item("message")
-        .ok()
-        .flatten()
-        .and_then(|v| v.extract().ok())
-        .unwrap_or_else(|| "driver runner failed".to_owned());
+    let subject = "driver error answer";
     PyDriverError {
-        sqlstate,
-        lost_connection,
-        message,
+        sqlstate: optional_driver_text(dict, "sqlstate", subject),
+        lost_connection: required_driver_bool(dict, "lost_connection", subject),
+        message: required_driver_text(dict, "message", subject),
     }
 }
 
@@ -444,23 +482,13 @@ fn decode_driver_answer(
     let dict = answer
         .cast::<PyDict>()
         .map_err(|_| driver_err("driver runner must return dict"))?;
-    let ok: bool = dict
-        .get_item("ok")
-        .ok()
-        .flatten()
-        .and_then(|v| v.extract().ok())
-        .unwrap_or(false);
+    let ok = required_driver_bool(dict, "ok", "driver answer");
     if !ok {
         return Err(decode_driver_error(dict));
     }
     match shape {
         RowShape::NoRows => {
-            let affected: u64 = dict
-                .get_item("affected")
-                .ok()
-                .flatten()
-                .and_then(|v| v.extract().ok())
-                .unwrap_or(0);
+            let affected = required_driver_count(dict, "affected", "driver answer NO_ROWS");
             Ok(CallerResult::Affected(affected))
         }
         RowShape::One => {
@@ -622,15 +650,12 @@ fn driver_err(message: &str) -> PyDriverError {
 }
 
 fn format_py_err(py: Python<'_>, err: &PyErr) -> String {
-    let ty = err
-        .get_type(py)
-        .name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|_| "Exception".to_owned());
-    let msg = err
-        .value(py)
-        .str()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    format!("{ty}: {msg}")
+    let msg = match err.value(py).str() {
+        Ok(message) => message.to_string_lossy().into_owned(),
+        Err(read_error) => read_error.to_string(),
+    };
+    match err.get_type(py).name() {
+        Ok(name) => format!("{}: {msg}", name.to_string_lossy()),
+        Err(read_error) => format!("{msg} ({read_error})"),
+    }
 }

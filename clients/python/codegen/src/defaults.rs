@@ -26,6 +26,7 @@ use horsies_core::values::{
     KEY_TEXT_PLAIN_MAXIMUM, MATCH_KEY_PLAIN_MAXIMUM, OUTPUT_CHUNK_BYTES_MAXIMUM,
     RECORDED_VALUE_MAXIMUM, STORED_VALUE_MAXIMUM,
 };
+use horsies_core::MAX_VALUE_JSON_DEPTH;
 
 use crate::python_text::{string_literal, GENERATED_HEADER};
 
@@ -122,6 +123,7 @@ fn wire_bound_entries() -> Vec<ConstEntry> {
         int_const("STORED_VALUE_MAXIMUM", STORED_VALUE_MAXIMUM),
         int_const("OUTPUT_CHUNK_BYTES_MAXIMUM", OUTPUT_CHUNK_BYTES_MAXIMUM),
         int_const("RECORDED_VALUE_MAXIMUM", RECORDED_VALUE_MAXIMUM),
+        int_const("MAX_VALUE_JSON_DEPTH", MAX_VALUE_JSON_DEPTH),
         int_const("KEY_TEXT_PLAIN_MAXIMUM", KEY_TEXT_PLAIN_MAXIMUM),
         int_const("MATCH_KEY_PLAIN_MAXIMUM", MATCH_KEY_PLAIN_MAXIMUM),
         int_const("GRAPH_BLUEPRINT_DATA_VERSION", GRAPH_BLUEPRINT_DATA_VERSION),
@@ -186,5 +188,6 @@ mod tests {
         assert!(rendered.contains("WORKFLOW_MAX_STEPS_PER_SEGMENT: Final[int] = 1000\n"));
         assert!(rendered.contains("QUEUE_DEFAULT_PRIORITY: Final[int] = 50\n"));
         assert!(rendered.contains("CLUSTER_STORED_VALUE_LIMIT_BYTES: Final[int] = 8388608\n"));
+        assert!(rendered.contains("MAX_VALUE_JSON_DEPTH: Final[int] = 200\n"));
     }
 }

@@ -18,7 +18,7 @@ use horsies_core::check::{
     DeclaredRetentionClass, DeclaredRunDeadline, DeclaredRunLimit, DeclaredScheduleTarget,
     DeclaredSignal, DeclaredStripes, DeclaredTargetRetention, DeclaredTask, DeclaredTaskPlacement,
     DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion,
-    RetryCodeDeclaration,
+    RecordUnionDeclaration, RetryCodeDeclaration,
 };
 use horsies_core::definitions::{
     DeclaredDatabaseStepOptions, DeclaredMaxDelay, DeclaredMicroseconds, DeclaredRetry,
@@ -63,6 +63,9 @@ pub(crate) struct Compiled {
     /// The definitions as this client declares them: the core's check reads every number against its bound.
     pub(crate) definitions: DeclaredDefinitions,
     pub(crate) parts: AppCodeParts,
+    /// The record union shapes of the declared types: the Rust client cannot inspect serde types, so its check
+    /// states the rule `RECORD_UNION_MEMBERS_OVERLAP` in its docs and sends an empty list.
+    pub(crate) record_unions: Vec<RecordUnionDeclaration>,
     pub(crate) blueprints: Vec<BuiltBlueprint>,
     /// The problems with a code of the core that this client finds in what the core does not receive: a schedule
     /// pattern that the core's pattern parse refuses (the core receives the schedules whose pattern it reads), and a
@@ -1312,6 +1315,7 @@ pub(crate) fn compile(
     Compiled {
         definitions,
         parts,
+        record_unions: Vec::new(),
         blueprints,
         refusals: problems,
         client_problems,

@@ -531,6 +531,7 @@ export const CheckProblemCode = {
   SCHEDULE_OPTION_NOT_FOR_TARGET: "SCHEDULE_OPTION_NOT_FOR_TARGET",
   TEXT_NOT_UTF8: "TEXT_NOT_UTF8",
   APP_DATABASE_NAME_REPEATED: "APP_DATABASE_NAME_REPEATED",
+  RECORD_UNION_MEMBERS_OVERLAP: "RECORD_UNION_MEMBERS_OVERLAP",
 } as const;
 
 export type CheckProblemCode = (typeof CheckProblemCode)[keyof typeof CheckProblemCode];

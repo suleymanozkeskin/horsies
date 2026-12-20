@@ -460,12 +460,20 @@ def test_a_shared_task_timeout_outside_1_second_to_49_days_or_a_cancel_grace_of_
 
 
 @pytest.mark.parametrize(
-    'interval',
-    [pytest.param(timedelta(0), id='0s'), pytest.param(timedelta(seconds=61), id='61s'), pytest.param(timedelta(milliseconds=500), id='500ms')],
+    ('interval', 'code'),
+    [
+        pytest.param(timedelta(0), horsies.CheckProblemCode.DURATION_NOT_ABOVE_ZERO, id='0s'),
+        pytest.param(timedelta(seconds=-1), horsies.CheckProblemCode.DURATION_NOT_ABOVE_ZERO, id='negative'),
+        pytest.param(timedelta(milliseconds=500), horsies.CheckProblemCode.DURATION_NOT_WHOLE_SECONDS, id='500ms'),
+        pytest.param(timedelta(seconds=61), horsies.CheckProblemCode.VALUE_OUT_OF_BOUND, id='61s'),
+    ],
 )
-def test_a_scheduler_check_interval_outside_1_to_60_whole_seconds_is_refused_at_create(interval: timedelta) -> None:
+def test_a_scheduler_check_interval_outside_1_to_60_whole_seconds_is_refused_at_create(
+    interval: timedelta, code: horsies.CheckProblemCode
+) -> None:
     created = _create(scheduler=horsies.Scheduler(check_interval=interval))
-    assert isinstance(created, horsies.Err), created
+    problem_code, _, _ = _only_problem(created)
+    assert problem_code is code
 
 
 def test_a_negative_scheduler_check_interval_is_one_duration_not_above_zero() -> None:
@@ -531,9 +539,11 @@ def test_a_queue_name_outside_1_to_255_bytes_is_refused_naming_the_byte_count(na
     assert f'a name is 1 to 255 bytes; the name `{name}` has {size} bytes' in problems[0][2]
 
 
-def test_a_queue_name_with_a_lone_surrogate_is_refused_as_an_invalid_config() -> None:
+def test_a_queue_name_with_a_lone_surrogate_is_refused_as_text_not_utf8() -> None:
     created = _create_with_queue('\ud800')
-    assert isinstance(created, horsies.Err), created
+    code, subject, detail = _only_problem(created)
+    assert code is horsies.CheckProblemCode.TEXT_NOT_UTF8
+    assert subject == 'queue name' and 'lone surrogate' in detail
 
 
 def test_an_otlp_trace_endpoint_that_the_bridge_refuses_is_an_invalid_config_not_a_raise() -> None:

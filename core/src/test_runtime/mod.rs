@@ -83,7 +83,7 @@ use crate::broker::pools::{CoreHandle, PoolProfile, PoolSettingsError};
 use crate::broker::registries::{QueueDeclaration, TaskKind, WorkflowForm};
 use crate::check::{
     check_client, BuiltBlueprint, CheckProblem, CheckedClient, ClientInputs, DeclaredDefinitions,
-    DurableBodyScan, InvalidConfig,
+    DurableBodyScan, InvalidConfig, RecordUnionDeclaration,
 };
 use crate::client::SchedulerSettings;
 use crate::client::{
@@ -129,6 +129,7 @@ pub struct TestRuntimeInputs {
     pub host_problems: Vec<crate::check::ClientCheckProblem>,
     pub blueprints: Vec<BuiltBlueprint>,
     pub body_scans: Vec<DurableBodyScan>,
+    pub record_unions: Vec<RecordUnionDeclaration>,
 }
 
 impl TestRuntimeInputs {
@@ -142,6 +143,7 @@ impl TestRuntimeInputs {
             host_problems: Vec::new(),
             blueprints: Vec::new(),
             body_scans: Vec::new(),
+            record_unions: Vec::new(),
         }
     }
 }
@@ -755,6 +757,7 @@ fn checked_inputs_of(
         host_problems,
         blueprints,
         body_scans,
+        record_unions,
     } = inputs;
     wrap_database_steps(&mut code, &definitions, stand_ins);
     let kit = CodeKit::of(&code);
@@ -767,6 +770,7 @@ fn checked_inputs_of(
         host_problems,
         blueprints,
         body_scans,
+        record_unions,
     })
     .map_err(TestRuntimeError::InvalidConfig)?;
     Ok(CheckedInputs {

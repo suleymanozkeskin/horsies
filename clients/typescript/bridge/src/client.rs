@@ -186,6 +186,7 @@ pub fn create_core_client(
             host_problems: bundle.host_problems,
             blueprints: bundle.blueprints,
             body_scans: bundle.body_scans,
+            record_unions: bundle.record_unions,
         };
         match check_client(inputs) {
             Ok(checked) => {

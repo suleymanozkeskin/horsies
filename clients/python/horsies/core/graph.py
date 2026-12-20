@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Final, Protocol, TypeIs, cast
 from horsies.core.bridge_dict import BridgeDict
 from horsies._catalog.defaults import GRAPH_BLUEPRINT_DATA_VERSION
 from horsies._class_markers import signal_name_of
+from horsies.core.deadline_scope import deadline_first_attempt_only
 from horsies.core.run_limit_key import limit_key_field, limit_key_json
 from horsies._outcomes import Err
 from horsies._reasons import HorsiesDefect
@@ -78,7 +79,7 @@ def _encode_timer(until: timedelta | datetime) -> BridgeDict:
 def _encode_task_deadline(deadline: Deadline | None) -> BridgeDict | None:
     if deadline is None:
         return None
-    scope = 'BEFORE_FIRST_ATTEMPT' if deadline._scope == 'FIRST_ATTEMPT' else 'BEFORE_EVERY_ATTEMPT'
+    scope = 'BEFORE_FIRST_ATTEMPT' if deadline_first_attempt_only(deadline, 'GraphBuilder') else 'BEFORE_EVERY_ATTEMPT'
     start_by = deadline._start_by
     if isinstance(start_by, timedelta):
         return {'AFTER_DUE': {'micros': max(0, _timedelta_to_micros(start_by)), 'scope': scope}}
@@ -100,18 +101,25 @@ def _encode_child_deadline(deadline: timedelta | datetime | None) -> object:
 
 
 def _encode_hooks(hooks: Sequence[EndHook]) -> list[BridgeDict]:
+    from horsies._definitions import AnyWorkflow
+
     out: list[BridgeDict] = []
     for hook in hooks:
-        if hook._kind == 'TASK':
-            if hook._deadline is None:
-                dl: str | dict[str, dict[str, int]] = 'NO_DEADLINE'
-            else:
-                us = _timedelta_to_micros(hook._deadline)
-                dl = {'AFTER_END': {'micros': max(0, us)}}
-            out.append({'TASK': {'task_name': hook._target.name, 'deadline': dl}})
-        else:
-            version = getattr(hook._target, 'version', 1)
-            out.append({'WORKFLOW_VERSION': {'workflow_name': hook._target.name, 'version': version}})
+        match hook._kind:
+            case 'TASK':
+                if hook._deadline is None:
+                    dl: str | dict[str, dict[str, int]] = 'NO_DEADLINE'
+                else:
+                    us = _timedelta_to_micros(hook._deadline)
+                    dl = {'AFTER_END': {'micros': max(0, us)}}
+                out.append({'TASK': {'task_name': hook._target.name, 'deadline': dl}})
+            case 'WORKFLOW_VERSION':
+                target = hook._target
+                if not isinstance(target, AnyWorkflow):
+                    raise HorsiesDefect('end_hook', f'a workflow end hook names {type(target).__name__}, which is no workflow')
+                out.append({'WORKFLOW_VERSION': {'workflow_name': target.name, 'version': target.version}})
+            case other:
+                raise HorsiesDefect('end_hook', f'the end hook has the kind {other!r}, which this client does not know')
     return out
 
 

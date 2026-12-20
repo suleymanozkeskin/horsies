@@ -121,12 +121,10 @@ kind = "CALLER_CAP"
 status = "open"
 no_limit = "none: a value nested deeper is refused (`CodecError` in Python, a refusal of the walk in the bridge)."
 question = "Limits the nesting of arrays and objects in a value that user code builds (the outermost level is 1). Above it the value is refused. The core states it as a copy of the 0.8 Python client `MAX_TYPED_JSON_DEPTH`; the stored text allows more (`STORED_JSON_NESTING_MAXIMUM`, 300, which holds 200 user levels and 16 engine levels). The recursion of the walk is the real limit: state its stack depth, or lift the cap and bound the walk."
-conflict = "The Python client held 300 (clients/python/horsies/core/codec.py) and now holds 200. The Python bridge clients/python/bridge/src/encode/mod.rs:285 `MAX_USER_VALUE_DEPTH` is 300 and clients/python/bridge/src/encode/walk.rs:43 `MAX_NESTING` is 200: a value of 201 to 300 levels passes the first check of the bridge and meets the second. Core list: change the 300 of the bridge to the named core constant."
 uses = [
-  { language = "python", file = "clients/python/horsies/core/codec.py", name = "MAX_ENCODE_DEPTH", expr = "200" },
   { language = "core", file = "core/src/core/codec/user_value.rs", name = "MAX_VALUE_JSON_DEPTH", expr = "200" },
-  { language = "core", file = "clients/python/bridge/src/encode/walk.rs", name = "MAX_NESTING", expr = "200" },
-  { language = "core", file = "clients/python/bridge/src/encode/mod.rs", name = "MAX_USER_VALUE_DEPTH", expr = "300" },
+  { language = "python-generated", file = "clients/python/horsies/_catalog/defaults.py", name = "MAX_VALUE_JSON_DEPTH", expr = "200" },
+  { language = "typescript-generated", file = "clients/typescript/horsies/src/_catalog/defaults.ts", name = "MAX_VALUE_JSON_DEPTH", expr = "200" },
 ]
 
 [[bound]]
@@ -185,18 +183,6 @@ uses = [
   { language = "core", file = "core/src/check/inputs.rs", name = "CHILD_NESTING_WALK_DEPTH_MAXIMUM", expr = "32" },
   { language = "python-generated", file = "clients/python/horsies/_catalog/defaults.py", name = "CHILD_NESTING_WALK_DEPTH_MAXIMUM", expr = "32" },
   { language = "typescript-generated", file = "clients/typescript/horsies/src/_catalog/defaults.ts", name = "CHILD_NESTING_WALK_DEPTH_MAXIMUM", expr = "32" },
-]
-
-[[bound]]
-name = "HELPER_SCAN_DEPTH_MAXIMUM"
-value = 8
-unit = "depth"
-kind = "CALLER_CAP"
-status = "open"
-no_limit = "none: the scan stops at the depth and reports no finding for the deeper functions."
-question = "Limits how many plain functions deep the Python body scan follows a function that is given the context of the body. Past it the scan stops silently: a clock read or a raw `await` in a helper at depth 9 is not found. No reason for 8 is written. Give a reason, or report `BODY_SCAN_BOUND_REACHED` at the limit, as the other scan bounds do."
-uses = [
-  { language = "python", file = "clients/python/horsies/core/client_checks/durable_scan.py", name = "_MAX_HELPER_SCAN_DEPTH", expr = "8" },
 ]
 
 [[bound]]

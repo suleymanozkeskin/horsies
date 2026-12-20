@@ -17,12 +17,13 @@
 use std::sync::{Mutex, PoisonError};
 
 use horsies_core::frame_protocol::{
-    decode_parent_frame, encode_preload_frame, ChildLogLevel, ChildProgram, EncodedFrame,
-    FrameReader, ParentFrame, PreloadFrame, PreloadReason, ProcessId, BAD_ARGUMENTS_EXIT_CODE,
-    BAD_PARENT_FRAME_EXIT_CODE, BOOT_FAILED_EXIT_CODE, CHILD_HOOK_FAILED_EXIT_CODE,
-    CORE_STOPPED_EXIT_CODE, MAX_BODY_BYTES, MAX_META_BYTES, PARENT_GONE_EXIT_CODE,
-    PROTOCOL_MISMATCH_EXIT_CODE, PROTOCOL_VERSION, REPARENT_FAILED_EXIT_CODE,
-    RUN_LEASE_ENDED_EXIT_CODE, SPAWN_REQUEST_BYTE,
+    decode_parent_frame, encode_child_frame, encode_preload_frame, BootDetail, BootErrorName,
+    BootFailedFrame, ChildFrame, ChildLogLevel, ChildProgram, EncodedFrame, FrameReader,
+    ParentFrame, PreloadFrame, PreloadReason, ProcessId, ReportedBootCause, ShortageErrno,
+    BAD_ARGUMENTS_EXIT_CODE, BAD_PARENT_FRAME_EXIT_CODE, BOOT_FAILED_EXIT_CODE,
+    CHILD_HOOK_FAILED_EXIT_CODE, CORE_STOPPED_EXIT_CODE, MAX_BODY_BYTES, MAX_META_BYTES,
+    PARENT_GONE_EXIT_CODE, PROTOCOL_MISMATCH_EXIT_CODE, PROTOCOL_VERSION,
+    REPARENT_FAILED_EXIT_CODE, RUN_LEASE_ENDED_EXIT_CODE, SPAWN_REQUEST_BYTE,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -162,6 +163,56 @@ fn encode_fork_failed<'py>(py: Python<'py>, reason: &str) -> PyResult<Bound<'py,
     )
 }
 
+/// Encode a child `boot_failed` frame: `cause` is the cause name
+/// (`APP_LOAD_FAILED`, `CHILD_POOL_SETUP_FAILED`, `RESOURCE_SHORTAGE`,
+/// `TASK_LOOP_CREATE_FAILED`, `THREAD_START_REFUSED`), `errno` is required
+/// for `RESOURCE_SHORTAGE` (`EMFILE`, `ENFILE`, `ENOMEM` or `EAGAIN`).
+/// Returns the bytes to write on the child socket. Pure.
+#[pyfunction]
+fn encode_boot_failed_frame<'py>(
+    py: Python<'py>,
+    cause: &str,
+    errno: Option<&str>,
+    error_name: &str,
+    detail: &str,
+) -> PyResult<Bound<'py, PyBytes>> {
+    refuse_by_fork_rule()?;
+    let parsed_cause = match cause {
+        "APP_LOAD_FAILED" => ReportedBootCause::AppLoadFailed,
+        "CHILD_POOL_SETUP_FAILED" => ReportedBootCause::ChildPoolSetupFailed,
+        "TASK_LOOP_CREATE_FAILED" => ReportedBootCause::TaskLoopCreateFailed,
+        "THREAD_START_REFUSED" => ReportedBootCause::ThreadStartRefused,
+        "RESOURCE_SHORTAGE" => {
+            let shortage = match errno {
+                Some("EMFILE") => ShortageErrno::Emfile,
+                Some("ENFILE") => ShortageErrno::Enfile,
+                Some("ENOMEM") => ShortageErrno::Enomem,
+                Some("EAGAIN") => ShortageErrno::Eagain,
+                other => {
+                    return Err(PyValueError::new_err(format!(
+                    "RESOURCE_SHORTAGE needs errno EMFILE, ENFILE, ENOMEM or EAGAIN, not {other:?}"
+                )))
+                }
+            };
+            ReportedBootCause::ResourceShortage(shortage)
+        }
+        other => {
+            return Err(PyValueError::new_err(format!(
+                "unknown boot failure cause {other:?}"
+            )))
+        }
+    };
+    let frame = ChildFrame::BootFailed(BootFailedFrame {
+        cause: parsed_cause,
+        error_name: BootErrorName::cut(error_name),
+        detail: BootDetail::cut(detail),
+    });
+    let encoded = encode_child_frame(&frame).map_err(|error| {
+        PyValueError::new_err(format!("boot_failed frame encode failed: {error}"))
+    })?;
+    frame_bytes(py, &encoded)
+}
+
 #[pyfunction]
 fn decode_init_frame<'py>(
     py: Python<'py>,
@@ -243,6 +294,7 @@ pub fn add_frames(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(encode_preload_refused, module)?)?;
     module.add_function(wrap_pyfunction!(encode_child_forked, module)?)?;
     module.add_function(wrap_pyfunction!(encode_fork_failed, module)?)?;
+    module.add_function(wrap_pyfunction!(encode_boot_failed_frame, module)?)?;
     module.add_function(wrap_pyfunction!(decode_init_frame, module)?)?;
     Ok(())
 }

@@ -21,6 +21,7 @@ mod modes;
 mod names;
 mod parse;
 mod parse_task;
+mod record_unions;
 mod references;
 mod scans;
 mod tasks;
@@ -37,7 +38,10 @@ pub(crate) use config::database_problem_code as database_problem_code_for_test;
 
 use crate::broker::client_family::ClientFamily;
 use crate::check::declared::DeclaredDefinitions;
-use crate::check::{BuiltBlueprint, CheckProblem, CheckSeverity, DurableBodyScan, WakeUpTimeLimit};
+use crate::check::{
+    BuiltBlueprint, CheckProblem, CheckSeverity, DurableBodyScan, RecordUnionDeclaration,
+    WakeUpTimeLimit,
+};
 use crate::client::config::CheckedWorker;
 use crate::client::{ClientConfigData, ConnectInputs};
 use crate::host::AppCode;
@@ -50,6 +54,8 @@ pub(crate) struct DefinitionsUnderCheck<'a> {
     pub code: &'a AppCode,
     pub blueprints: &'a [BuiltBlueprint],
     pub body_scans: &'a [DurableBodyScan],
+    /// The record unions of the declared types, sent by the client that read them.
+    pub record_unions: &'a [RecordUnionDeclaration],
     /// The wake-up time limit of the worker of the config; none for a check of
     /// definitions alone.
     pub wake_up_time_limit: WakeUpTimeLimit,
@@ -91,6 +97,7 @@ pub(crate) fn definition_problems(input: &DefinitionsUnderCheck<'_>) -> Definiti
     references::execution_mode_problems(defs, input.code, input.family, &mut found);
     references::implementation_problems(defs, input.code, &mut found);
     scans::scan_problems(input, &mut found);
+    record_unions::record_union_problems(input.record_unions, &mut found);
     graphs::blueprint_problems(defs, input.blueprints, &mut found);
     let problems = found.into_problems();
     let refused_by_a_problem = problems

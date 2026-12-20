@@ -135,3 +135,11 @@ The changes of each release are in the [changelog](https://github.com/suleymanoz
 ## License
 
 MIT
+
+## Record unions at check
+
+The core check refuses a union of records whose members a decoder cannot tell apart (`RECORD_UNION_MEMBERS_OVERLAP`): one
+JSON object fits two members and an untagged decoder takes the first. The Python and TypeScript clients send the shapes
+of their record unions to the check. The Rust client cannot inspect serde types, so a Rust `#[serde(untagged)]` enum of
+structs must keep its variants' required fields disjoint or add a required literal tag field with different values for
+each variant (serde ignores unknown fields by default).

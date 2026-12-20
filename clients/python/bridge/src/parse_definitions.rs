@@ -32,7 +32,8 @@ use horsies_core::check::{
     DeclaredRunDeadline, DeclaredRunLimit, DeclaredScheduleTarget, DeclaredSign, DeclaredSignal,
     DeclaredStripes, DeclaredTargetRetention, DeclaredTask, DeclaredTaskPlacement,
     DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion,
-    DurableBodyScan, RetryCodeDeclaration,
+    DurableBodyScan, RecordLiteralField, RecordMemberShape, RecordUnionDeclaration,
+    RetryCodeDeclaration,
 };
 use horsies_core::definitions::{
     ExecutionMode, RetentionFamily, RunLimitBinding, RunLimitScope, RunLimitWhenFull, WaitTarget,
@@ -252,6 +253,44 @@ fn parse_stripes(cap: &Bound<'_, PyDict>) -> PyResult<DeclaredStripes> {
     Ok(match opt_number(cap, "stripes")? {
         None => DeclaredStripes::Default,
         Some(count) => DeclaredStripes::Count(count),
+    })
+}
+
+/// The record unions of the declared types, as the compile of the package
+/// read them ([`RecordUnionDeclaration`]).
+///
+/// Errors: `ValueError` for an entry that is not shaped as the wire form.
+pub fn parse_record_unions(list: &Bound<'_, PyList>) -> PyResult<Vec<RecordUnionDeclaration>> {
+    each_dict(list, "record union", |d| {
+        Ok(RecordUnionDeclaration {
+            subject: req_str(d, "subject")?,
+            location: req_str(d, "location")?,
+            members: each_dict(
+                &req_list(d, "members")?,
+                "record union member",
+                parse_record_member,
+            )?,
+        })
+    })
+}
+
+/// One record member of a record union: its accepted, required and literal
+/// fields.
+fn parse_record_member(dict: &Bound<'_, PyDict>) -> PyResult<RecordMemberShape> {
+    Ok(RecordMemberShape {
+        name: req_str(dict, "name")?,
+        fields: extract_str_list(&req_list(dict, "fields")?)?,
+        required: extract_str_list(&req_list(dict, "required")?)?,
+        literals: each_dict(
+            &req_list(dict, "literals")?,
+            "record union literal",
+            |literal| {
+                Ok(RecordLiteralField {
+                    name: req_str(literal, "name")?,
+                    values: extract_str_list(&req_list(literal, "values")?)?,
+                })
+            },
+        )?,
     })
 }
 

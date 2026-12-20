@@ -88,6 +88,8 @@ pub(crate) use crate::core::{
 };
 pub(crate) use crate::core::{AppConfig, HorsiesError};
 // A user value kept as its stored text: a sub-workflow summary output, the `data` of a task error.
+/// The deepest nesting of a value that user code builds (stored-value and wire bound).
+pub use crate::core::codec::MAX_VALUE_JSON_DEPTH;
 pub(crate) use crate::core::codec::{JsonText, JsonTextRefused};
 // Stored value codec boundary, framing constants, and pre-codec digests.
 pub(crate) use crate::core::value_codec::{

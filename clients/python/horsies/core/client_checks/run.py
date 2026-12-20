@@ -11,6 +11,7 @@ from horsies.core.client_checks.client_only import python_language_problems
 from horsies.core.client_checks.definition_read import read_definition_problems
 from horsies.core.client_checks.durable_scan import DurableBodyScan, scan_durable_body
 from horsies.core.client_checks.graph_check import GraphBlueprint, check_graph_workflow
+from horsies.core.client_checks.record_unions import RecordUnionWire, read_record_unions
 from horsies.core.client_checks.subject import HostProblem, workflow_subject
 
 if TYPE_CHECKING:
@@ -24,6 +25,7 @@ class ClientCheckFindings:
 
     blueprints: list[GraphBlueprint]
     body_scans: list[DurableBodyScan]
+    record_unions: list[RecordUnionWire]
     host_problems: list[HostProblem]
 
 
@@ -56,4 +58,9 @@ def run_client_checks(definitions: Definitions) -> ClientCheckFindings:
             blueprints.extend(graph_blueprints)
             problems.extend(graph_problems)
             problems.extend(body_unreadable_problems(graph._builder, workflow_subject(graph.name, graph.version)))
-    return ClientCheckFindings(blueprints=blueprints, body_scans=body_scans, host_problems=problems)
+    return ClientCheckFindings(
+        blueprints=blueprints,
+        body_scans=body_scans,
+        record_unions=read_record_unions(definitions),
+        host_problems=problems,
+    )

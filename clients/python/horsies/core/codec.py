@@ -18,6 +18,7 @@ from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Final, Literal, Never, Protocol, TypeIs, cast, get_args, get_origin, runtime_checkable
 
 import horsies._core as _core
+from horsies._catalog.defaults import MAX_VALUE_JSON_DEPTH
 from horsies._class_markers import error_code_mark_of, error_code_of
 from horsies._outcomes import Completed, Err, NodeNotEnded, NotCompleted, Ok
 from horsies._reasons import (
@@ -44,6 +45,7 @@ from horsies._reasons import (
     HorsiesDefect,
     NodeSkipped,
     ReasonSubject,
+    RunEndReason,
     SystemFailure,
 )
 from horsies.core.end_kind import run_end_kind_of
@@ -59,6 +61,7 @@ from horsies.core.codec_failures import (
     NoUnionBranch,
     NumberNotFinite,
     ObjectKeyNotText,
+    TextNotUtf8,
     TypeCannotCrossWire,
     ValueRefused,
     WrongJsonKind,
@@ -85,7 +88,7 @@ if TYPE_CHECKING:
 
 _END_SUBJECT: Final[ReasonSubject] = ReasonSubject(call=CallName.WAIT, target=None)
 
-MAX_ENCODE_DEPTH: Final[int] = 200
+MAX_ENCODE_DEPTH: Final[int] = MAX_VALUE_JSON_DEPTH
 """The most levels of arrays and objects in a value that user code builds (the outermost is level 1): `MAX_VALUE_JSON_DEPTH` of the core."""
 
 MAX_STORED_JSON_DEPTH: Final[int] = 300
@@ -96,9 +99,14 @@ _WORKFLOW_FAILURE_VALUES: Final[frozenset[str]] = frozenset(c.value for c in Wor
 _CANCEL_CAUSE_VALUES: Final[frozenset[str]] = frozenset(c.value for c in CancelCause)
 _DEADLINE_CAUSE_VALUES: Final[frozenset[str]] = frozenset(c.value for c in DeadlineCause)
 
-def make_encoded_value(raw: bytes) -> EncodedValue:
-    """Wrap raw UTF-8 JSON bytes as an `EncodedValue`."""
-    return EncodedValue(text=raw.decode('utf-8', errors='replace'), size_bytes=len(raw))
+def make_encoded_value(raw: bytes, subject: str = 'codec.decode') -> EncodedValue:
+    """Wrap raw UTF-8 JSON bytes as an `EncodedValue`. Bytes that are not UTF-8 are a defect naming `subject` and the
+    byte offset of the first invalid sequence."""
+    try:
+        text = raw.decode('utf-8')
+    except UnicodeDecodeError as err:
+        raise HorsiesDefect(subject, f'the stored bytes are not UTF-8: byte {err.start} does not start a valid sequence') from err
+    return EncodedValue(text=text, size_bytes=len(raw))
 
 
 class NodeBindingPlaceholder:
@@ -499,7 +507,11 @@ def decode_bytes(
     """
     unwrapped = unwrap_type(target_type)
     if unwrapped is EncodedValue:
-        return Ok(make_encoded_value(raw))
+        try:
+            text = raw.decode('utf-8')
+        except UnicodeDecodeError as err:
+            return Err(TextNotUtf8(err.start))
+        return Ok(EncodedValue(text=text, size_bytes=len(raw)))
     parsed = parse_json_bytes(raw)
     if isinstance(parsed, Err):
         return parsed
@@ -640,6 +652,33 @@ def _decode_union(
     return Err(NoUnionBranch(_found(raw_value), tuple(tried)))
 
 
+def _not_completed_reason(value: object) -> RunEndReason | None:
+    """The reason of a `NotCompleted` value, else `None`."""
+    if type(value) is NotCompleted:
+        return value.reason
+    return None
+
+
+# SAFETY: `members` are type expressions of the union; `unwrap_type` and `get_origin`/`get_args` read their typing form and ignore a form they cannot read.
+def _has_not_completed_member(members: tuple[object, ...], reason_cls: type) -> bool:
+    """True when `members` names `NotCompleted` with `reason_cls` as its reason (or a bare `NotCompleted`)."""
+    for member in members:
+        unwrapped = unwrap_type(member)
+        if unwrapped is NotCompleted:
+            return True
+        if get_origin(unwrapped) is not NotCompleted:
+            continue
+        args = get_args(unwrapped)
+        if not args:
+            return True
+        reason = unwrap_type(args[0])
+        if reason is reason_cls or get_origin(reason) is reason_cls:
+            return True
+        if isinstance(reason, type) and issubclass(reason, reason_cls):
+            return True
+    return False
+
+
 # SAFETY: `d` is a JSON object from the core with fixed keys: each key is read with `.get` and checked with `isinstance` before use. `members` are type expressions of the union.
 def _try_decode_graph_outcome_union(
     d: dict[str, object],
@@ -652,18 +691,13 @@ def _try_decode_graph_outcome_union(
         return _NOT_HANDLED
     has_ok_member = any(get_origin(unwrap_type(m)) is Completed for m in members)
     has_not_ended_member = any(unwrap_type(m) is NodeNotEnded for m in members)
-    has_outcome_member = (
-        has_ok_member or has_not_ended_member or any(get_origin(unwrap_type(m)) is NotCompleted for m in members)
-    )
-    if not has_outcome_member:
-        return _NOT_HANDLED
     match kind:
         case 'not_ended' if has_not_ended_member:
             node_name = d.get('node_id')
             if not isinstance(node_name, str):
                 return Err(MemberMissing('graph not_ended outcome', 'node_id'))
             return Ok(NodeNotEnded(node=node_name))
-        case 'ok' if 'value' in d:
+        case 'ok' if has_ok_member and 'value' in d:
             for m in members:
                 u = unwrap_type(m)
                 if get_origin(u) is Completed:
@@ -674,7 +708,7 @@ def _try_decode_graph_outcome_union(
                         return inner
                     return Ok(Completed(inner.value))
             return _NOT_HANDLED
-        case 'skipped':
+        case 'skipped' if _has_not_completed_member(members, NodeSkipped):
             node_name = d.get('node_id')
             if not isinstance(node_name, str):
                 return Err(MemberMissing('graph skipped outcome', 'node_id'))
@@ -688,18 +722,36 @@ def _try_decode_graph_outcome_union(
                 )
             )
         case 'cancelled':
+            deadline_cause = _optional_text(d.get('deadline_cause'))
+            cancel_cause = _optional_text(d.get('cancel_cause'))
+            if deadline_cause is not None and not _has_not_completed_member(members, DeadlinePassed):
+                return _NOT_HANDLED
+            if cancel_cause is not None and not _has_not_completed_member(members, Cancelled):
+                return _NOT_HANDLED
+            if deadline_cause is None and cancel_cause is None and not (
+                _has_not_completed_member(members, DeadlinePassed) or _has_not_completed_member(members, Cancelled)
+            ):
+                return _NOT_HANDLED
             return Ok(
                 cancelled_ordeadline_passed_end(
                     'graph.node_outcome',
                     ended_at=_optional_instant(d.get('ended_at'), 'graph.node_outcome'),
-                    cancel_cause=_optional_text(d.get('cancel_cause')),
-                    deadline_cause=_optional_text(d.get('deadline_cause')),
+                    cancel_cause=cancel_cause,
+                    deadline_cause=deadline_cause,
                 )
             )
         case 'err':
-            return _decode_graph_err_object(d, members, error_map=error_map)
+            result = _decode_graph_err_object(d, members, error_map=error_map)
+            if isinstance(result, Ok):
+                reason = _not_completed_reason(result.value)
+                if reason is not None and not _has_not_completed_member(members, type(reason)):
+                    return _NOT_HANDLED
+            return result
         case 'released':
-            return Ok(_decode_released_node_outcome(d))
+            decoded = _decode_released_node_outcome(d)
+            if not _has_not_completed_member(members, ChildStepReleased):
+                return _NOT_HANDLED
+            return Ok(decoded)
         case _:
             return _NOT_HANDLED
 
@@ -1822,12 +1874,12 @@ def decode_error_outcome(
     if code in _BUILTIN_CODE_VALUES:
         return Ok(system_failure_end(BuiltInCode(code), message, require_ended_at(ended_at, subject, code)))
     if return_encoded:
-        return Ok(
-            EncodedError(
-                code=code,
-                data=None if data_bytes is None else make_encoded_value(data_bytes),
-            )
-        )
+        if data_bytes is None:
+            return Ok(EncodedError(code=code, data=None))
+        decoded = decode_bytes(data_bytes, EncodedValue)
+        if isinstance(decoded, Err):
+            return decoded
+        return Ok(EncodedError(code=code, data=cast('EncodedValue', decoded.value)))
     err_cls = error_map.get(code)
     if err_cls is not None:
         if data_bytes is not None:

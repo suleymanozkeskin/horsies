@@ -30,7 +30,7 @@ const fn rule(
 }
 
 /// The rules, grouped by kind of mistake.
-pub const RULES: [Rule; 32] = [
+pub const RULES: [Rule; 33] = [
     rule(
         "NODE_VALUE_USED_OUTSIDE_INPUT",
         "The builder of a graph uses the value of a node as a plain value instead of placing it in the input of a node.",
@@ -252,6 +252,13 @@ pub const RULES: [Rule; 32] = [
         "TEXT_NOT_UTF8",
         "A text is not valid UTF-8 (a name, a node id, a worker command); the subject names which text.",
         Replace("give a text that UTF-8 can encode"),
+        NoFloorList,
+        Clients::All,
+    ),
+    rule(
+        "RECORD_UNION_MEMBERS_OVERLAP",
+        "A union of records has two members that a decoder cannot tell apart: one input fits both, and the decoder takes the first member.",
+        Replace("give the members a required literal field with different values, or make their required fields differ"),
         NoFloorList,
         Clients::All,
     ),

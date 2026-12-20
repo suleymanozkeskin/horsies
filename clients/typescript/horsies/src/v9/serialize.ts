@@ -16,6 +16,8 @@ import { scanBody } from "../check/body_scan.ts";
 import type { ParseProgram } from "../check/body_scan.ts";
 import { problemsOfScan, toHostProblemDtos } from "../check/host_problems.ts";
 import { durableStepTargets } from "./wait_targets.ts";
+import { collectRecordUnions } from "../check/record_unions.ts";
+import type { RecordUnionWire } from "../check/record_unions.ts";
 import type { BodyCheckProblem } from "../check/host_problems.ts";
 import { parseJsonText } from "./json_text.ts";
 import { encodeSchemaBytes, fromWireJsonValue } from "./schema.ts";
@@ -32,6 +34,7 @@ import type {
   EndHookInternal,
   ExecutionInternal,
   GraphDefinitionInternal,
+  PublishedValueInternal,
   QueueInternal,
   RetentionInternal,
   RetryInternal,
@@ -44,12 +47,60 @@ import type {
 } from "./definitions.ts";
 import type {
   AnyErrorDefinition,
+  AnyPublishedValue,
+  AnySignal,
   Cluster,
   Database,
   Definitions,
   Duration,
+  Schema,
   ValueCodec,
 } from "./types.ts";
+
+/** The schema of the published value declaration `published`. Pure. */
+function publishedSchema(published: AnyPublishedValue): Schema<unknown> {
+  // SAFETY: `definePublishedValue` is the only maker of a published value declaration, and it gives each one its schema.
+  return (published as PublishedValueInternal<unknown>)._schema;
+}
+
+/** One declared type of a definition and where it stands in the definition: `input`, `output`, `published:<name>`,
+ * `signal:<name>` or `signal_reply:<name>`. */
+interface DeclaredType {
+  readonly location: string;
+  readonly schema: Schema<unknown>;
+}
+
+/** The input, the output and the published values of a definition, as declared types. Pure. */
+function definitionTypes(
+  signature: { readonly input: Schema<unknown>; readonly output: Schema<unknown> },
+  published: readonly AnyPublishedValue[],
+): DeclaredType[] {
+  return [
+    { location: "input", schema: signature.input },
+    { location: "output", schema: signature.output },
+    ...published.map((value) => ({ location: `published:${value.name}`, schema: publishedSchema(value) })),
+  ];
+}
+
+/** The payload of each signal of a workflow, and the reply of each signal that declares one, as declared types. Pure. */
+function signalTypes(signals: readonly AnySignal[]): DeclaredType[] {
+  return signals.flatMap((signal) => {
+    // SAFETY: public branded handle was constructed by this package (`defineSignal`) with its internal schemas.
+    const internal = signal as unknown as SignalDefinitionInternal<string, unknown, unknown>;
+    const payload: DeclaredType = { location: `signal:${internal.name}`, schema: internal._payloadSchema };
+
+    return internal._replySchema === undefined
+      ? [payload]
+      : [payload, { location: `signal_reply:${internal.name}`, schema: internal._replySchema }];
+  });
+}
+
+/** Adds the record unions of each declared type in `types` to `out`, under the check subject `subject`. */
+function collectDeclaredRecordUnions(subject: string, types: readonly DeclaredType[], out: RecordUnionWire[]): void {
+  for (const declared of types) {
+    collectRecordUnions(subject, declared.location, declared.schema, out);
+  }
+}
 
 /** `true` when JSON text holds the escape of a lone surrogate (a high surrogate escape not followed by a low
  * surrogate escape, or a low surrogate escape alone). An escaped backslash before `u` is valid text. Pure. */
@@ -409,6 +460,7 @@ export function serializeDefinitions(
   const workflowVersionsDto: unknown[] = [];
   const blueprintsDto: unknown[] = [];
   const bodyScansDto: unknown[] = [];
+  const recordUnionsDto: RecordUnionWire[] = [];
   const hostProblemsDto: unknown[] = [];
   const codeSchedulesDto: unknown[] = [];
 
@@ -503,6 +555,8 @@ export function serializeDefinitions(
       // SAFETY: public branded handle was constructed by this package with its internal metadata.
       const def = impl._definition as TaskDefinitionInternal<unknown, unknown, unknown>;
 
+      collectDeclaredRecordUnions(`task ${def.name}`, definitionTypes(def._signature, def._published), recordUnionsDto);
+
       registeredTaskNames.push(def.name);
 
       if (def._execution._mode === "SHARED_THREAD") {
@@ -546,6 +600,8 @@ export function serializeDefinitions(
 
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = impl._definition as DatabaseStepTaskDefinitionInternal<unknown, unknown, unknown>;
+
+    collectDeclaredRecordUnions(`task ${def.name}`, definitionTypes(def._signature, []), recordUnionsDto);
 
     registeredDbStepNames.push(def.name);
 
@@ -638,6 +694,13 @@ export function serializeDefinitions(
     if (impl._kind === "DURABLE_FUNCTION") {
       // SAFETY: public branded handle was constructed by this package with its internal metadata.
       const durDef = def as DurableFunctionDefinitionInternal<unknown, unknown, unknown>;
+      const workflowSubject = `workflow ${durDef.name} version ${durDef.version}`;
+
+      collectDeclaredRecordUnions(
+        workflowSubject,
+        [...definitionTypes(durDef._signature, durDef._published), ...signalTypes(durDef._signals)],
+        recordUnionsDto,
+      );
 
       for (const errDef of durDef._signature.errors ?? []) {
         errorCodes.add(errDef.code);
@@ -735,6 +798,13 @@ export function serializeDefinitions(
     } else {
       // SAFETY: public branded handle was constructed by this package with its internal metadata.
       const graphDef = def as GraphDefinitionInternal<unknown, unknown>;
+      const workflowSubject = `workflow ${graphDef.name} version ${graphDef.version}`;
+
+      collectDeclaredRecordUnions(
+        workflowSubject,
+        [...definitionTypes(graphDef._signature, graphDef._published), ...signalTypes(graphDef._signals)],
+        recordUnionsDto,
+      );
 
       registeredGraphKeys.push(`${graphDef.name}@${graphDef.version}`);
       graphManifestEntries.push({
@@ -945,6 +1015,7 @@ export function serializeDefinitions(
       cluster_settings: serializeClusterSettings(options?.cluster),
     },
     body_scans: bodyScansDto,
+    record_unions: recordUnionsDto,
     blueprints: blueprintsDto,
     host_problems: hostProblemsDto,
   };

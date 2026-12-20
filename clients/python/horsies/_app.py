@@ -27,6 +27,7 @@ from horsies._outcomes import Err, Ok
 from horsies._reasons import (
     CallName,
     CheckProblemCode as CheckProblemCode,
+    HorsiesDefect,
     DeployError,
     InvalidCall,
     QuarantineReason,
@@ -538,7 +539,7 @@ class InvalidConfig(_RetryAfterCallChange):
     __slots__ = ('_problems',)
 
     def __init__(self, *, problems: tuple[ConfigProblem, *tuple[ConfigProblem, ...]], call: CallName) -> None:
-        listed = '; '.join(f'{problem.code} {problem.subject.text}' for problem in problems)
+        listed = '; '.join(f'{problem.code} {problem.subject.text}: {problem.detail}' for problem in problems)
         super().__init__(
             code=ReasonCode.INVALID_CONFIG,
             subject=ReasonSubject(call=call, target=None),
@@ -589,7 +590,10 @@ def check(definitions: Definitions) -> Ok[CheckPassed] | Err[InvalidConfig]:
     findings_of_host = host_findings(inputs['host_problems'])
     inputs['host_problems'] = host_problems_that_block(inputs['host_problems'])
     raw = _core.check_definitions(inputs)
-    if raw.get('ok') and not bounds:
+    ok = required_field(raw, 'ok', 'app.check')
+    if not isinstance(ok, bool):
+        raise HorsiesDefect('app.check', f'core fact broken: the check answer ok is {ok!r}, not a bool')
+    if ok and not bounds:
         core_findings = decode_config_problems(raw['findings'])
         return Ok(
             CheckPassed(
@@ -602,7 +606,7 @@ def check(definitions: Definitions) -> Ok[CheckPassed] | Err[InvalidConfig]:
         )
     core_problems = (
         ()
-        if raw.get('ok')
+        if ok
         else decode_invalid_config(required_field(raw, 'problems', 'app.check'), CallName.CHECK).problems
     )
     problems = (*core_problems, *bounds, *findings_of_host)
@@ -962,7 +966,6 @@ class ReplayReport:
 
     tested: int
     not_tested: int
-    groups: tuple[ReplayQuarantineGroup, ...]
     could_not_test: tuple[ReplayCouldNotTestGroup, ...]
 
 
@@ -982,7 +985,10 @@ class WorkerStopped:
 def decode_serve_outcome(
     raw: dict[str, object],
 ) -> Ok[WorkerStopped] | Err[InvalidCall[ServeInvalid] | DeployError[ServeDeploy] | TransientError[ServeTransient]]:
-    if raw.get('ok'):
+    ok = required_field(raw, 'ok', 'app.serve')
+    if not isinstance(ok, bool):
+        raise HorsiesDefect('app.serve', f'core fact broken: the serve answer ok is {ok!r}, not a bool')
+    if ok:
         cause = WorkerStopCause(str(raw['cause']))
         # SAFETY: when `ok` is true the core puts the stop time in microseconds under `stopped_at_us` as an int.
         us = int(cast('int', raw['stopped_at_us']))

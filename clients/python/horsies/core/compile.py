@@ -10,7 +10,7 @@ import json
 import sys
 from collections.abc import Callable, Mapping
 from datetime import timedelta
-from typing import TYPE_CHECKING, Any, Final, Literal, TypedDict, cast
+from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
 import horsies._core as _core
 from horsies.core.bridge_dict import BridgeDict
@@ -45,7 +45,7 @@ from horsies.core.codec import (
 )
 from horsies.core.retry_wire import retry_declaration, td_us
 from horsies.core.worker.child_entry import child_launch_arguments
-from horsies.core.worker.rerun_entry import read_worker_entry
+from horsies.core.worker.rerun_entry import interpreter_options, read_worker_entry
 from horsies.core.settings import app_locator_from_environment
 from horsies.core.durable import _declared_signal_name, workflow_hook_version, wrap_async_durable_body, wrap_blocking_durable_body
 from horsies.core.graph import GraphBuildState
@@ -767,7 +767,8 @@ def _default_child_launch() -> BridgeDict:
     locator program here; `serve()` refuses that entry before any child starts."""
     app_locator = app_locator_from_environment()
     if app_locator:
-        locator_args = ['-m', 'horsies.core.worker.child_main', '--app', app_locator]
+        options = list(interpreter_options(list(sys.orig_argv)))
+        locator_args = [*options, '-m', 'horsies.core.worker.child_main', '--app', app_locator]
         return {'command': {'program': sys.executable, 'args': locator_args}, 'preload': None, 'log_level': 'INFO'}
     entry = read_worker_entry(list(sys.orig_argv), interactive=bool(sys.flags.interactive))
     rerun_args = child_launch_arguments(entry)
@@ -912,29 +913,6 @@ def _targets_of_unresolved_calls(
     return targets
 
 
-class _BlueprintTaskBody(TypedDict):
-    task_name: str
-
-
-class _BlueprintChildBody(TypedDict):
-    workflow_name: str
-
-
-class _BlueprintNodeBody(TypedDict, total=False):
-    TASK: _BlueprintTaskBody
-    CHILD_WORKFLOW: _BlueprintChildBody
-
-
-class _BlueprintNode(TypedDict, total=False):
-    body: _BlueprintNodeBody
-
-
-class _BlueprintDocument(TypedDict, total=False):
-    """The parts of a graph blueprint document that the wait edges read."""
-
-    nodes: list[_BlueprintNode]
-
-
 def _version_entries(app_defs: BridgeDict) -> list[BridgeDict]:
     """The `workflow_versions` list that `compile_app_definitions` put in `app_defs`."""
     # SAFETY: `compile_app_definitions` builds `workflow_versions` as the list of the version entries (`BridgeDict`).
@@ -955,22 +933,43 @@ def _version_key(entry: BridgeDict) -> tuple[str, int]:
 
 
 def _blueprint_targets(raw_json: str, key: tuple[str, int]) -> list[tuple[str, str]]:
-    """The tasks and the child workflows that the nodes of a blueprint name."""
+    """The tasks and the child workflows that the nodes of a blueprint name. A missing core member is a defect."""
+    subject = f'graph {key[0]} v{key[1]}'
     try:
-        # SAFETY: the text is the blueprint that `_core.parse_graph_blueprint_data` accepted in `check_graph_workflow`: an object with `nodes`, each node with a `body` keyed by the node kind.
-        doc = cast('_BlueprintDocument', json.loads(raw_json))
+        parsed = json.loads(raw_json)
     except json.JSONDecodeError as error:
-        raise HorsiesDefect(
-            f'graph {key[0]} v{key[1]}',
-            f'the blueprint JSON that the core returned is not JSON: {error}',
-        ) from error
+        raise HorsiesDefect(subject, f'the blueprint JSON that the core returned is not JSON: {error}') from error
+    if not isinstance(parsed, dict):
+        raise HorsiesDefect(subject, f'core fact broken: the blueprint JSON is {type(parsed).__name__}, not an object')
+    raw_nodes = required_field(cast('Mapping[str, object]', parsed), 'nodes', subject)
+    if not isinstance(raw_nodes, list):
+        raise HorsiesDefect(subject, f'core fact broken: the blueprint member nodes is {type(raw_nodes).__name__}, not a list')
     found_targets: list[tuple[str, str]] = []
-    for node in doc.get('nodes', []):
-        body = node.get('body', {})
+    for raw_node in cast('list[object]', raw_nodes):
+        if not isinstance(raw_node, dict):
+            raise HorsiesDefect(subject, f'core fact broken: a blueprint node is {type(raw_node).__name__}, not an object')
+        raw_body = required_field(cast('Mapping[str, object]', raw_node), 'body', subject)
+        if isinstance(raw_body, str):
+            continue
+        if not isinstance(raw_body, dict):
+            raise HorsiesDefect(subject, f'core fact broken: a blueprint node body is {type(raw_body).__name__}, neither an object nor a text')
+        body = cast('Mapping[str, object]', raw_body)
         if 'TASK' in body:
-            found_targets.append(('TASK', body['TASK']['task_name']))
+            task = body['TASK']
+            if not isinstance(task, dict):
+                raise HorsiesDefect(subject, f'core fact broken: a blueprint TASK body is {type(task).__name__}, not an object')
+            name = required_field(cast('Mapping[str, object]', task), 'task_name', subject)
+            if not isinstance(name, str):
+                raise HorsiesDefect(subject, f'core fact broken: a blueprint TASK task_name is {name!r}, not text')
+            found_targets.append(('TASK', name))
         elif 'CHILD_WORKFLOW' in body:
-            found_targets.append(('WORKFLOW', body['CHILD_WORKFLOW']['workflow_name']))
+            child = body['CHILD_WORKFLOW']
+            if not isinstance(child, dict):
+                raise HorsiesDefect(subject, f'core fact broken: a blueprint CHILD_WORKFLOW body is {type(child).__name__}, not an object')
+            child_name = required_field(cast('Mapping[str, object]', child), 'workflow_name', subject)
+            if not isinstance(child_name, str):
+                raise HorsiesDefect(subject, f'core fact broken: a blueprint CHILD_WORKFLOW workflow_name is {child_name!r}, not text')
+            found_targets.append(('WORKFLOW', child_name))
     return found_targets
 
 
@@ -1037,6 +1036,7 @@ def compile_check_inputs(definitions: Definitions) -> BridgeDict:
         'host_problems': host_problems,
         'blueprints': blueprints,
         'body_scans': body_scans,
+        'record_unions': found.record_unions,
     }
 
 
@@ -1074,6 +1074,7 @@ def compile_client_inputs(
         'host_problems': host_problems,
         'blueprints': blueprints,
         'body_scans': body_scans,
+        'record_unions': found.record_unions,
     }
 
 
@@ -1089,6 +1090,7 @@ def compile_test_runtime_inputs(definitions: Definitions) -> BridgeDict:
         'host_problems': host_problems,
         'blueprints': blueprints,
         'body_scans': body_scans,
+        'record_unions': found.record_unions,
     }
 
 
@@ -1196,7 +1198,10 @@ def client_refusal(
     core_problems: tuple[ConfigProblem, ...] = ()
     if definition_found.core_can_read:
         raw = _core.check_definitions(compile_check_inputs(definitions))
-        if not raw.get('ok'):
+        ok = required_field(raw, 'ok', 'client_refusal')
+        if not isinstance(ok, bool):
+            raise HorsiesDefect('client_refusal', f'core fact broken: the check answer ok is {ok!r}, not a bool')
+        if not ok:
             core_problems = decode_invalid_config(required_field(raw, 'problems', 'client_refusal'), call).problems
     problems = (*core_problems, *bounds)
     return PublicInvalidConfig(problems=(problems[0], *problems[1:]), call=call)

@@ -42,7 +42,7 @@ use crate::errors::refusal_error;
 use crate::parse_config::{req_dict, req_list};
 use crate::parse_definitions::{
     check_problems_to_py, parse_blueprints, parse_body_scans, parse_declared_definitions,
-    parse_host_problems,
+    parse_host_problems, parse_record_unions,
 };
 use crate::process_core::core_for_call;
 
@@ -211,6 +211,7 @@ fn parse_test_runtime_inputs(
     let host_problems = parse_host_problems(&req_list(inputs, "host_problems")?)?;
     let blueprints = parse_blueprints(&req_list(inputs, "blueprints")?)?;
     let body_scans = parse_body_scans(&req_list(inputs, "body_scans")?)?;
+    let record_unions = parse_record_unions(&req_list(inputs, "record_unions")?)?;
     Ok(TestRuntimeInputs {
         family: ClientFamily::Python,
         definitions,
@@ -218,6 +219,7 @@ fn parse_test_runtime_inputs(
         host_problems,
         blueprints,
         body_scans,
+        record_unions,
     })
 }
 

@@ -114,15 +114,12 @@ fn build_context_dict<'py>(py: Python<'py>, ctx: &CodecContext) -> PyResult<Boun
 }
 
 fn format_py_err(py: Python<'_>, err: &PyErr) -> String {
-    let ty = err
-        .get_type(py)
-        .name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|_| "Exception".to_owned());
-    let msg = err
-        .value(py)
-        .str()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|_| String::new());
-    format!("{ty}: {msg}")
+    let msg = match err.value(py).str() {
+        Ok(message) => message.to_string_lossy().into_owned(),
+        Err(read_error) => read_error.to_string(),
+    };
+    match err.get_type(py).name() {
+        Ok(name) => format!("{}: {msg}", name.to_string_lossy()),
+        Err(read_error) => format!("{msg} ({read_error})"),
+    }
 }

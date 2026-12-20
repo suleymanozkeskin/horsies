@@ -115,6 +115,7 @@ from horsies._runs import (
     WorkflowRunStateCode,
 )
 from horsies.core.codec_failures import DecodeFailure
+from horsies.core.deadline_scope import deadline_first_attempt_only
 from horsies.core.retry_wire import stored_step_options
 from horsies.core.text_refusal import key_refusal, text_refusal
 from horsies.core.end_kind import run_end_kind_of
@@ -349,6 +350,8 @@ def _handle_unanswered(
             raise HorsiesDefect(subj, cause)
         case wc.CtxUnansweredReplyFailed(error=err):
             match err:
+                case wc.CtxUnansweredReplyFailedErrorSuspend():
+                    raise _HorsiesSuspend()
                 case wc.CtxUnansweredReplyFailedErrorInvalidCall(detail=detail, code=code, field=field):
                     if allow_invalid_call:
                         return _make_invalid(call, code, field, detail)
@@ -362,11 +365,30 @@ def _handle_unanswered(
                             subject=_subject(call),
                             detail=detail,
                         )
-                    raise _HorsiesSuspend()
+                    refusal_name = type(ref).__name__.rpartition('Refusal')[-1] or type(ref).__name__
+                    raise HorsiesDefect(f'ctx.{call.value}', f'new_segment refused ({refusal_name}): {detail}')
                 case wc.CtxUnansweredReplyFailedErrorRunNotActive():
                     raise _HorsiesSuspend()
+                case wc.CtxUnansweredReplyFailedErrorQuarantine(detail=detail, reason=reason):
+                    raise HorsiesDefect(f'ctx.{call.value}', f'the run is quarantined ({reason}): {detail}')
+                case wc.CtxUnansweredReplyFailedErrorWorkflowFailed(detail=detail, error_code=error_code):
+                    raise HorsiesDefect(f'ctx.{call.value}', f'the workflow failed ({error_code}): {detail}')
+                case wc.CtxUnansweredReplyFailedErrorWakeUpTimeLimit(detail=detail, step_seq=step_seq):
+                    raise HorsiesDefect(f'ctx.{call.value}', f'the wake-up time limit fired at step {step_seq}: {detail}')
+                case wc.CtxUnansweredReplyFailedErrorLostClaim(detail=detail):
+                    raise HorsiesDefect(f'ctx.{call.value}', f'the wake-up claim was lost: {detail}')
+                case wc.CtxUnansweredReplyFailedErrorRunAbsent(detail=detail):
+                    raise HorsiesDefect(f'ctx.{call.value}', f'the run is absent: {detail}')
+                case wc.CtxUnansweredReplyFailedErrorCallDeferred(detail=detail, step_seq=step_seq):
+                    raise HorsiesDefect(f'ctx.{call.value}', f'the call of step {step_seq} was deferred: {detail}')
+                case wc.CtxUnansweredReplyFailedErrorVersionMoveRefused(detail=detail):
+                    raise HorsiesDefect(f'ctx.{call.value}', f'the version move was refused: {detail}')
+                case wc.CtxUnansweredReplyFailedErrorVersionMoveSuperseded(detail=detail):
+                    raise HorsiesDefect(f'ctx.{call.value}', f'another version move committed: {detail}')
+                case wc.CtxUnansweredReplyFailedErrorBroker(detail=detail):
+                    raise HorsiesDefect(f'ctx.{call.value}', f'the core failed: {detail}')
                 case _:
-                    raise _HorsiesSuspend()
+                    assert_never(err)
         case _:
             assert_never(unans)
 
@@ -375,7 +397,7 @@ def encode_step_deadline(deadline: Deadline | None) -> wc.CtxRunStepReqDeadline 
     if deadline is None:
         return None
     scope: Literal['BEFORE_FIRST_ATTEMPT', 'BEFORE_EVERY_ATTEMPT'] = (
-        'BEFORE_FIRST_ATTEMPT' if deadline._scope == 'FIRST_ATTEMPT' else 'BEFORE_EVERY_ATTEMPT'
+        'BEFORE_FIRST_ATTEMPT' if deadline_first_attempt_only(deadline, 'ctx.run_step') else 'BEFORE_EVERY_ATTEMPT'
     )
     if isinstance(deadline._start_by, timedelta):
         return wc.CtxRunStepReqDeadlineAfterDue(duration=deadline._start_by, scope=scope)
@@ -386,7 +408,7 @@ def encode_start_step_deadline(deadline: Deadline | None) -> wc.CtxStartStepReqD
     if deadline is None:
         return None
     scope: Literal['BEFORE_FIRST_ATTEMPT', 'BEFORE_EVERY_ATTEMPT'] = (
-        'BEFORE_FIRST_ATTEMPT' if deadline._scope == 'FIRST_ATTEMPT' else 'BEFORE_EVERY_ATTEMPT'
+        'BEFORE_FIRST_ATTEMPT' if deadline_first_attempt_only(deadline, 'ctx.start_step') else 'BEFORE_EVERY_ATTEMPT'
     )
     if isinstance(deadline._start_by, timedelta):
         return wc.CtxStartStepReqDeadlineAfterDue(duration=deadline._start_by, scope=scope)
@@ -402,11 +424,14 @@ def _encode_hooks_for[T, W, A, N](
 ) -> list[T | W]:
     out: list[T | W] = []
     for hook in hooks:
-        if hook._kind == 'TASK':
-            dl = no_dl_cls() if hook._deadline is None else after_cls(length=hook._deadline)
-            out.append(task_cls(task_name=hook._target.name, deadline=dl))
-        else:
-            out.append(wf_cls(workflow_name=hook._target.name, version=workflow_hook_version(hook)))
+        match hook._kind:
+            case 'TASK':
+                dl = no_dl_cls() if hook._deadline is None else after_cls(length=hook._deadline)
+                out.append(task_cls(task_name=hook._target.name, deadline=dl))
+            case 'WORKFLOW_VERSION':
+                out.append(wf_cls(workflow_name=hook._target.name, version=workflow_hook_version(hook)))
+            case other:
+                raise HorsiesDefect('end_hook', f'the end hook has the kind {other!r}, which this client does not know')
     return out
 
 
@@ -1324,7 +1349,7 @@ class DurableContextEngine:
         dl: wc.CtxSendReqDeadline | None = None
         if deadline is not None:
             scope: Literal['BEFORE_FIRST_ATTEMPT', 'BEFORE_EVERY_ATTEMPT'] = (
-                'BEFORE_FIRST_ATTEMPT' if deadline._scope == 'FIRST_ATTEMPT' else 'BEFORE_EVERY_ATTEMPT'
+                'BEFORE_FIRST_ATTEMPT' if deadline_first_attempt_only(deadline, 'ctx.send') else 'BEFORE_EVERY_ATTEMPT'
             )
             dl = (
                 wc.CtxSendReqDeadlineAfterDue(duration=deadline._start_by, scope=scope)

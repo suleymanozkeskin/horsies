@@ -250,14 +250,7 @@ async def test_dur_02_inline_steps_follow_their_retry_policies_through_two_worke
         lost_stamps = inv.check_lost_then_retried(attempts['stamp'], worker=id_w2, subject='stamp')
         assert lost_stamps == 1, attempts['stamp']
 
-        inline_effects = {
-            'fee': {ENTRY}, 'fx': {ENTRY}, 'stamp': {ENTRY},
-        }
-        applied: dict[str, set[str]] = {}
-        for effect in ledger.effects(scenario.url):
-            if effect.effect in inline_effects:
-                applied.setdefault(effect.effect, set()).add(effect.key)
-        assert applied == inline_effects, applied
+        inv.check_effects_once(scenario.url, {'fee': {ENTRY}, 'fx': {ENTRY}, 'stamp': {ENTRY}})
         expected_inline_starts = {
             ('compute_fee', ENTRY): 3, ('quote_fx', ENTRY): 2, ('check_limits', ENTRY): 2,
             ('sign', ENTRY): 1, ('stamp', ENTRY): 2,

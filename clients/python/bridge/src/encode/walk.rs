@@ -12,7 +12,7 @@
 //! credits and bytes, and then gives the thread back with the state of the
 //! walk kept in an explicit stack of frames (one frame for each container
 //! and for each long string that is being written). The stack is as deep as
-//! the value, which `MAX_NESTING` bounds. The calling thread runs between
+//! the value, which `MAX_VALUE_JSON_DEPTH` bounds. The calling thread runs between
 //! two steps, and the walk holds the GIL only inside a step.
 //!
 //! A step reads a `dict` and the fields of a record whole before it writes
@@ -24,6 +24,7 @@
 //! from the stack when it ends the step: the walk keeps no path on the way
 //! down, so the position costs nothing for a value that is written.
 
+use horsies_core::MAX_VALUE_JSON_DEPTH;
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::ffi;
 use pyo3::prelude::*;
@@ -36,11 +37,6 @@ use super::plan::{
 use super::text::{
     push_bool, push_escaped, push_float, push_i64, push_u64, FloatStop, WalkRefusal,
 };
-
-/// The deepest nesting of lists, tuples, dicts and records that the walk
-/// writes: `MAX_TYPED_JSON_DEPTH` of the Python codec. A value nested deeper
-/// is refused (`WalkRefusal::TooDeep`).
-const MAX_NESTING: usize = 200;
 
 /// The characters of a non-ASCII string that the walk converts to UTF-8 in
 /// one piece. A string longer than this is converted piece by piece, so the
@@ -228,7 +224,7 @@ fn refused(reason: WalkRefusal) -> Stop {
 
 /// The depth inside a container that sits at `depth`.
 fn enter(depth: usize) -> Result<usize, Stop> {
-    match depth < MAX_NESTING {
+    match depth < MAX_VALUE_JSON_DEPTH {
         true => Ok(depth + 1),
         false => Err(refused(WalkRefusal::TooDeep)),
     }
@@ -305,20 +301,27 @@ pub(super) fn str_keyed_entries(dict: &Bound<'_, PyDict>, rule: KeyRule) -> Opti
 /// position (one more than a step shows, so a longer key is known to be cut).
 /// Only the head is converted, so a long key is not copied whole.
 fn key_label(key: &Bound<'_, PyString>) -> String {
-    let length = key.len().unwrap_or(0).min(MAX_SEGMENT_CHARS + 1);
-    let Ok(count) = ssize(length) else {
-        return String::new();
+    let length = match key.len() {
+        Ok(length) => length.min(MAX_SEGMENT_CHARS + 1),
+        Err(err) => panic!("client defect: cannot read the length of a dict key: {err}"),
+    };
+    let count = match ssize(length) {
+        Ok(count) => count,
+        Err(err) => {
+            panic!("client defect: the length {length} of a dict key does not fit isize: {err}")
+        }
     };
     // SAFETY: `key` is a live `str`; the range is inside it. The call
     // returns a new reference, or null with an exception set.
     let raw = unsafe { ffi::PyUnicode_Substring(key.as_ptr(), 0, count) };
     // SAFETY: `raw` is a new reference or null, as above.
-    match unsafe { Bound::from_owned_ptr_or_err(key.py(), raw) } {
-        Ok(head) => match head.cast_into::<PyString>() {
-            Ok(head) => head.to_string_lossy().into_owned(),
-            Err(_) => String::new(),
-        },
-        Err(_) => String::new(),
+    let head = match unsafe { Bound::from_owned_ptr_or_err(key.py(), raw) } {
+        Ok(head) => head,
+        Err(err) => panic!("client defect: cannot read the head of a dict key: {err}"),
+    };
+    match head.cast_into::<PyString>() {
+        Ok(head) => head.to_string_lossy().into_owned(),
+        Err(err) => panic!("client defect: the head of a dict key is not text: {err}"),
     }
 }
 

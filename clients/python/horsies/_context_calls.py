@@ -47,6 +47,8 @@ from horsies.core.wire_sends import (
 
 def _attempt_task_uuid(core_attempt: _core.CoreAttempt) -> UUID:
     text = core_attempt.task_run_id
+    if text is None:
+        raise HorsiesDefect('attempt.run', 'core fact missing: this attempt names no task run')
     try:
         return UUID(text)
     except ValueError as err:
@@ -57,7 +59,7 @@ def _attempt_retention_class(core_attempt: _core.CoreAttempt, call: str) -> int:
     """The retention class of the claim of the attempt. A core attempt that names none is a defect: the client does
     not try classes to find one."""
     value = core_attempt.retention_class_id
-    if value < 1:
+    if value is None or value < 1:
         raise HorsiesDefect(call, 'core fact missing: this attempt names no retention class of its claim')
     return value
 
@@ -338,7 +340,10 @@ class AsyncAttempt:
     @property
     def operation_key(self) -> str:
         """The same in every attempt of this task run; pass it alone to an outside system as its equality key."""
-        return self._core.operation_key
+        key = self._core.operation_key
+        if key is None:
+            raise HorsiesDefect('attempt.operation_key', 'core fact missing: this attempt names no operation key')
+        return key
 
     @property
     def fencing_token(self) -> int:
@@ -360,7 +365,10 @@ class AsyncAttempt:
     @property
     def number(self) -> int:
         """The 1-based attempt number (1 to 32,767)."""
-        return self._core.attempt
+        number = self._core.attempt
+        if number is None:
+            raise HorsiesDefect('attempt.number', 'core fact missing: this attempt names no attempt number')
+        return number
 
     @property
     def worker(self) -> WorkerId | RanOnTestRuntime:
@@ -1178,7 +1186,10 @@ class Attempt:
     @property
     def operation_key(self) -> str:
         """The same in every attempt of this task run; pass it alone to an outside system as its equality key."""
-        return self._core.operation_key
+        key = self._core.operation_key
+        if key is None:
+            raise HorsiesDefect('attempt.operation_key', 'core fact missing: this attempt names no operation key')
+        return key
 
     @property
     def fencing_token(self) -> int:
@@ -1200,7 +1211,10 @@ class Attempt:
     @property
     def number(self) -> int:
         """The 1-based attempt number (1 to 32,767)."""
-        return self._core.attempt
+        number = self._core.attempt
+        if number is None:
+            raise HorsiesDefect('attempt.number', 'core fact missing: this attempt names no attempt number')
+        return number
 
     @property
     def worker(self) -> WorkerId | RanOnTestRuntime:

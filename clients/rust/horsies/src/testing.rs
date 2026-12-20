@@ -210,6 +210,7 @@ impl TestRuntime {
         );
         inputs.host_problems = compiled.client_problems;
         inputs.blueprints = compiled.blueprints;
+        inputs.record_unions = compiled.record_unions;
         let created = crate::link::with_defects(
             horsies_core::testing::TestRuntime::create(inputs, &settings.database_url)
                 .wake_up_crash_limit(settings.wake_up_crash_limit)

@@ -63,6 +63,7 @@ from horsies.core.codec import (
     extract_signal_reply_type,
     is_never_type,
     )
+from horsies.core.deadline_scope import deadline_first_attempt_only
 from horsies.core.text_refusal import key_refusal, text_refusal
 from horsies.core.declared_members import undeclared_member
 from horsies.core.end_kind import run_end_kind_of
@@ -116,7 +117,7 @@ def _encode_task_deadline[A, D](
     if deadline is None:
         return None
     scope: Literal['first_attempt', 'every_attempt'] = (
-        'first_attempt' if deadline._scope == 'FIRST_ATTEMPT' else 'every_attempt'
+        'first_attempt' if deadline_first_attempt_only(deadline, 'send') else 'every_attempt'
     )
     if isinstance(deadline._start_by, timedelta):
         return after_cls(after=deadline._start_by, scope=scope)

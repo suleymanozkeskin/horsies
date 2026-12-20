@@ -38,8 +38,9 @@ pub use declared::{
     DeclaredWorkflowVersion,
 };
 pub use inputs::{
-    BodyKind, DurableBodyScan, RetryCodeDeclaration, WakeUpTimeLimit, BODY_SCAN_DEPTH_MAXIMUM,
-    BODY_SCAN_SOURCE_MAXIMUM_BYTES, CHECK_INPUT_LIST_MAXIMUM, CHILD_NESTING_WALK_DEPTH_MAXIMUM,
+    BodyKind, DurableBodyScan, RecordLiteralField, RecordMemberShape, RecordUnionDeclaration,
+    RetryCodeDeclaration, WakeUpTimeLimit, BODY_SCAN_DEPTH_MAXIMUM, BODY_SCAN_SOURCE_MAXIMUM_BYTES,
+    CHECK_INPUT_LIST_MAXIMUM, CHILD_NESTING_WALK_DEPTH_MAXIMUM,
 };
 pub use merge::merge_problems;
 pub use origin::CheckOrigin;

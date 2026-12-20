@@ -476,6 +476,7 @@ pub fn create_test_runtime<'env>(
             host_problems: bundle.host_problems,
             blueprints: bundle.blueprints,
             body_scans: bundle.body_scans,
+            record_unions: bundle.record_unions,
         })
     })();
     match parsed {

@@ -313,4 +313,6 @@ pub enum CheckProblemCode {
     TextNotUtf8,
     /// The configuration lists one app database name twice.
     AppDatabaseNameRepeated,
+    /// A union of records has two members that a decoder cannot tell apart: one input fits both, and the decoder takes the first member.
+    RecordUnionMembersOverlap,
 }

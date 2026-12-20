@@ -8,7 +8,6 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use chrono::DateTime;
 use horsies_core::catalog::BuiltInCode;
 use horsies_core::client::{AttemptHandle, ClientFamily};
 use horsies_core::events::{encode_event, AnyEvent, FeedNotice};
@@ -18,7 +17,7 @@ use horsies_core::host::{
     AsyncTaskFn, BlockingTaskFn, BuiltInTaskCode, ChildHookFailure, ChildStartFacts,
     ChildStartFuture, ChildStartHook, CodeRegistrationRefused, CustomCode, DatabaseStepBody,
     DatabaseStepBodyError, DatabaseStepFuture, DatabaseStepTx, DurableBody, DurableBodyFuture,
-    DurableBodyResult, DurableContextHandle, EndRequested, EventHandlerRefused, EventHandlerSet,
+    DurableBodyResult, DurableContextHandle, EndRunCancelled, EventHandlerRefused, EventHandlerSet,
     GraphBuildContext, GraphBuildUserError, GraphTextBuilder, GraphTextFuture, HandlerError,
     HostBodyEnd, NamedChildStartHook, OperationalCode, RawTaskResult, RegisteredTask, ResultBlocks,
     ReturnedFailedOutcome, RunStopRequest, StoredValueOwner, StoredValueTypeCheck, TaskError,
@@ -1264,13 +1263,7 @@ fn decode_durable_answer(ans: NativeDurableAnswer) -> HostBodyEnd {
             );
             match Uuid::parse_str(&cmd_str) {
                 Ok(command_id) => {
-                    let cancelled = EndRequested {
-                        requested_at: DateTime::UNIX_EPOCH,
-                        window_ends_at: DateTime::UNIX_EPOCH,
-                        command_id,
-                        reason: String::new(),
-                    }
-                    .end_run_cancelled();
+                    let cancelled = EndRunCancelled::of_command_id(command_id);
                     HostBodyEnd::Returned(DurableBodyResult::CancelledByEndRequest(cancelled))
                 }
                 Err(err) => HostBodyEnd::Raised {

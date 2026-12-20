@@ -234,17 +234,13 @@ def _runs_of_wire(definition: Any, subject: str) -> RunsOf:
         case 'Task':
             return TaskRunsOf(definition.task_name)
         case 'Workflow':
-            form_name = type(definition.form).__name__
-            match form_name:
-                case name if name.endswith('Graph'):
+            match _wire_suffix(definition.form, 'Form', subject):
+                case 'Graph':
                     form: Literal['GRAPH', 'DURABLE_FUNCTION'] = 'GRAPH'
-                case name if name.endswith('DurableFunction'):
+                case 'DurableFunction':
                     form = 'DURABLE_FUNCTION'
-                case _:
-                    raise HorsiesDefect(
-                        subject,
-                        f'the core named the workflow form {definition.form!r}, which is neither GRAPH nor DURABLE_FUNCTION',
-                    )
+                case other:
+                    raise HorsiesDefect(subject, f'the core named the workflow form {other}, which this client does not know')
             return WorkflowRunsOf(definition.workflow_name, definition.version, form)
         case 'SignalTarget':
             return SignalTargetRunsOf()

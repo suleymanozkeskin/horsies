@@ -378,6 +378,7 @@ impl Fixture {
             host_problems: self.host_problems,
             blueprints: self.blueprints,
             body_scans: self.body_scans,
+            record_unions: Vec::new(),
         };
         check_client(inputs)
     }
@@ -2219,6 +2220,7 @@ fn check_definitions_answers_a_list_of_findings_alone_as_passed_with_the_finding
         code: &code,
         blueprints: &[],
         body_scans: &[],
+        record_unions: &[],
         host_problems: &findings,
     };
     let passed = crate::check::check_definitions(&inputs).expect("findings alone pass");
@@ -2248,6 +2250,7 @@ fn check_definitions_lists_a_finding_beside_a_blocking_problem_in_invalid_config
         code: &code,
         blueprints: &[],
         body_scans: &[],
+        record_unions: &[],
         host_problems: &found,
     };
     let invalid =
@@ -2278,6 +2281,7 @@ fn a_discarded_outcome_is_a_finding_and_does_not_stop_create() {
         code: &code,
         blueprints: &[],
         body_scans: &[],
+        record_unions: &[],
         host_problems: &findings,
     };
     let passed = crate::check::check_definitions(&inputs).expect("a finding passes");
@@ -3248,6 +3252,7 @@ fn a_grace_on_a_blocking_shared_task_is_refused_by_the_core_in_both_entries() {
         code: &code,
         blueprints: &[],
         body_scans: &[],
+        record_unions: &[],
         host_problems: &[],
     };
     let Err(invalid) = crate::check::check_definitions(&inputs) else {
@@ -3310,6 +3315,7 @@ fn a_queue_declared_twice_is_repeated_in_the_definitions_alone() {
         code: &code,
         blueprints: &[],
         body_scans: &[],
+        record_unions: &[],
         host_problems: &[],
     };
     let Err(invalid) = crate::check::check_definitions(&inputs) else {
