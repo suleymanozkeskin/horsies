@@ -51,6 +51,55 @@ impl ValueCodec for NeverDecodesCodec {
 }
 
 /// The refusal record that the wire `call_answer` of `record` answers.
+/// Set in the process that
+/// [`the_outbox_names_tests_run_in_a_process_of_their_own`] starts.
+const OWN_PROCESS_ENV: &str = "HORSIES_TEST_OUTBOX_NAMES_OWN_PROCESS";
+
+/// Whether this process is the one that
+/// [`the_outbox_names_tests_run_in_a_process_of_their_own`] started. A test of
+/// this module runs its calls there only, and returns at once elsewhere: a
+/// client call refuses to run in a process that runs task bodies, and the
+/// in-process child host tests of this test binary mark its process so (the
+/// role belongs to the process).
+fn in_own_process() -> bool {
+    std::env::var_os(OWN_PROCESS_ENV).is_some()
+}
+
+/// Runs the tests of this module in a process of their own, where no child
+/// host booted, and asserts that they passed. The started process names its
+/// databases with a prefix of its own that the parent's does not begin (the
+/// parent's without its last `_`, then `o_`), so neither process drops or
+/// clones the other's template database.
+#[test]
+fn the_outbox_names_tests_run_in_a_process_of_their_own() {
+    if in_own_process() {
+        return;
+    }
+    let parent_prefix = crate::test_support::database_name_prefix();
+    let own_prefix = format!("{}o_", parent_prefix.trim_end_matches('_'));
+    assert!(
+        crate::test_support::is_valid_prefix(&own_prefix),
+        "the database prefix {own_prefix:?} of the own process is longer than a test prefix may be"
+    );
+    let run = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+        .args(["worker::relay::outbox_names_tests::", "--test-threads=4"])
+        .env(OWN_PROCESS_ENV, "1")
+        .env(crate::test_support::DATABASE_PREFIX_VARIABLE, &own_prefix)
+        .output()
+        .expect("the test process runs");
+    let report = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        run.status.success(),
+        "{:?}: {report}{}",
+        run.status,
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert!(
+        report.contains("test result: ok.") && report.contains(" passed; 0 failed"),
+        "the outbox names tests did not run: {report}"
+    );
+}
+
 async fn wire_answer_refusal(client: &ClientCore, record: &DeferredCallRecord) -> Value {
     let call_text = record.to_text().expect("the record writes");
     refused(call(client, "call_answer", json!({ "call": call_text }), &[]).await)
@@ -181,6 +230,9 @@ fn durable_target() -> Value {
 #[tokio::test]
 async fn a_version_2_outbox_send_of_an_unknown_task_is_refused_at_apply_and_read_with_call_answer()
 {
+    if !in_own_process() {
+        return;
+    }
     let fx = TaskSendFixture::new().await;
     let app = AppOutboxFixture::new().await;
     let mut defs = outbox_definitions();
@@ -230,6 +282,9 @@ async fn a_version_2_outbox_send_of_an_unknown_task_is_refused_at_apply_and_read
 
 #[tokio::test]
 async fn version_2_outbox_task_send_batch_and_rerun_resolve_names_and_apply() {
+    if !in_own_process() {
+        return;
+    }
     let fx = TaskSendFixture::new().await;
     let app = AppOutboxFixture::new().await;
     let client = client_with_definitions(
@@ -359,6 +414,9 @@ async fn version_2_outbox_task_send_batch_and_rerun_resolve_names_and_apply() {
 
 #[tokio::test]
 async fn version_2_outbox_start_signal_and_signal_or_start_resolve_names_and_apply() {
+    if !in_own_process() {
+        return;
+    }
     let durable = WorkflowSpecConfig {
         form: WorkflowForm::DurableFunction,
         ..WorkflowSpecConfig::graph(DURABLE)
@@ -496,6 +554,9 @@ async fn version_2_outbox_start_signal_and_signal_or_start_resolve_names_and_app
 
 #[tokio::test]
 async fn a_version_2_outbox_workflow_rerun_resolves_its_source_and_applies() {
+    if !in_own_process() {
+        return;
+    }
     let h = crate::operations::sends::workflow_start::fixture::harness().await;
     let app = AppOutboxFixture::new().await;
     let mut defs = durable_definitions();
@@ -544,6 +605,9 @@ async fn a_version_2_outbox_workflow_rerun_resolves_its_source_and_applies() {
 
 #[tokio::test]
 async fn an_outbox_task_rerun_of_an_erased_source_answers_apply_refused_run_value_unreadable() {
+    if !in_own_process() {
+        return;
+    }
     let fx = TaskSendFixture::new().await;
     let app = AppOutboxFixture::new().await;
     let client = client_with_definitions(
@@ -588,6 +652,9 @@ async fn an_outbox_task_rerun_of_an_erased_source_answers_apply_refused_run_valu
 
 #[tokio::test]
 async fn an_outbox_workflow_rerun_of_an_erased_source_answers_apply_refused_run_value_unreadable() {
+    if !in_own_process() {
+        return;
+    }
     let h = crate::operations::sends::workflow_start::fixture::harness().await;
     let app = AppOutboxFixture::new().await;
     let mut defs = durable_definitions();
@@ -636,6 +703,9 @@ async fn an_outbox_workflow_rerun_of_an_erased_source_answers_apply_refused_run_
 
 #[tokio::test]
 async fn an_outbox_task_send_or_batch_whose_input_decode_is_erased_answers_value_erased() {
+    if !in_own_process() {
+        return;
+    }
     let fx = TaskSendFixture::new().await;
     let app = AppOutboxFixture::new().await;
     let client = client_with_definitions_and_codec(
@@ -706,6 +776,9 @@ async fn an_outbox_task_send_or_batch_whose_input_decode_is_erased_answers_value
 
 #[tokio::test]
 async fn an_outbox_start_or_batch_whose_input_decode_is_erased_answers_value_erased() {
+    if !in_own_process() {
+        return;
+    }
     let h = GraphTestHarness::new(
         HarnessConfig::default().with_workflow(WorkflowSpecConfig::graph("wf.app")),
     )
@@ -781,6 +854,9 @@ async fn an_outbox_start_or_batch_whose_input_decode_is_erased_answers_value_era
 
 #[tokio::test]
 async fn an_outbox_task_rerun_of_an_open_absent_source_answers_run_not_found_may_still_commit() {
+    if !in_own_process() {
+        return;
+    }
     let fx = TaskSendFixture::new().await;
     let app = AppOutboxFixture::new().await;
     let client = client_with_definitions(
@@ -827,6 +903,9 @@ async fn an_outbox_task_rerun_of_an_open_absent_source_answers_run_not_found_may
 #[tokio::test]
 async fn an_outbox_workflow_rerun_of_an_open_absent_source_answers_run_not_found_may_still_commit()
 {
+    if !in_own_process() {
+        return;
+    }
     let h = crate::operations::sends::workflow_start::fixture::harness().await;
     let app = AppOutboxFixture::new().await;
     let mut defs = durable_definitions();
@@ -875,6 +954,9 @@ async fn an_outbox_workflow_rerun_of_an_open_absent_source_answers_run_not_found
 
 #[tokio::test]
 async fn an_outbox_workflow_rerun_with_an_input_its_codec_cannot_decode_answers_apply_refused() {
+    if !in_own_process() {
+        return;
+    }
     let h = crate::operations::sends::workflow_start::fixture::harness().await;
     let app = AppOutboxFixture::new().await;
     let mut defs = durable_definitions();
@@ -922,6 +1004,9 @@ async fn an_outbox_workflow_rerun_with_an_input_its_codec_cannot_decode_answers_
 
 #[tokio::test]
 async fn an_outbox_workflow_rerun_whose_prepare_refuses_the_input_answers_apply_refused_deploy() {
+    if !in_own_process() {
+        return;
+    }
     let h = crate::operations::sends::workflow_start::fixture::harness().await;
     let app = AppOutboxFixture::new().await;
     let mut defs = durable_definitions();
