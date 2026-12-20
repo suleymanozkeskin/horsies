@@ -1279,11 +1279,13 @@ impl<D: Task> TaskSpec<D> {
     /// No call: the default queue.
     pub fn queue(mut self, queue: Queue) -> TaskSpec<D> {
         self.draft.queue = queue;
+        self.draft.queue_set = true;
         self
     }
     /// No call: no retry, at most one attempt.
     pub fn retry(mut self, retry: Retry<D::Error>) -> TaskSpec<D> {
         self.draft.retry = retry.data();
+        self.draft.retry_set = true;
         self
     }
     /// No call: the default retention of the app (`Definitions::default_retention`).
@@ -1300,6 +1302,7 @@ impl<D: Task> TaskSpec<D> {
     /// What an isolated body does at a stop request. No call: `OnStopRequest::KillAfterGrace`.
     pub fn on_stop_request(mut self, on_stop_request: OnStopRequest) -> TaskSpec<D> {
         self.draft.on_stop_request = on_stop_request;
+        self.draft.on_stop_request_set = true;
         self
     }
     pub fn publish<V: Value>(mut self, value: PublishedValue<V>) -> TaskSpec<D> {
@@ -1331,10 +1334,12 @@ impl<D: BlockingTask> BlockingTaskSpec<D> {
     }
     pub fn queue(mut self, queue: Queue) -> BlockingTaskSpec<D> {
         self.draft.queue = queue;
+        self.draft.queue_set = true;
         self
     }
     pub fn retry(mut self, retry: Retry<D::Error>) -> BlockingTaskSpec<D> {
         self.draft.retry = retry.data();
+        self.draft.retry_set = true;
         self
     }
     pub fn retention(mut self, retention: Retention) -> BlockingTaskSpec<D> {
@@ -1348,6 +1353,7 @@ impl<D: BlockingTask> BlockingTaskSpec<D> {
     }
     pub fn on_stop_request(mut self, on_stop_request: OnStopRequest) -> BlockingTaskSpec<D> {
         self.draft.on_stop_request = on_stop_request;
+        self.draft.on_stop_request_set = true;
         self
     }
     pub fn publish<V: Value>(mut self, value: PublishedValue<V>) -> BlockingTaskSpec<D> {
@@ -1731,6 +1737,7 @@ macro_rules! durable_function_spec {
             /// No call: the default queue.
             pub fn queue(mut self, queue: Queue) -> $spec<D> {
                 self.draft.shared.queue = queue;
+                self.draft.shared.queue_set = true;
                 self
             }
             /// No call: the default retention of the app.
@@ -1854,6 +1861,7 @@ impl<D: Graph> GraphSpec<D> {
     }
     pub fn queue(mut self, queue: Queue) -> GraphSpec<D> {
         self.draft.shared.queue = queue;
+        self.draft.shared.queue_set = true;
         self
     }
     pub fn retention(mut self, retention: Retention) -> GraphSpec<D> {
@@ -2192,6 +2200,7 @@ impl Definitions {
     /// The retention of a definition that names none. No call: `Retention::days(7)`. `horsies::check` prints it.
     pub fn default_retention(mut self, retention: Retention) -> Definitions {
         self.registry.default_retention = retention;
+        self.registry.default_retention_set = true;
         for defaulted in &self.defaulted {
             match *defaulted {
                 DefaultedRetention::Task(index) => {
@@ -2294,10 +2303,13 @@ pub(crate) struct TaskDraft {
     execution: Execution,
     timeout: Duration,
     queue: Queue,
+    queue_set: bool,
     retry: RetryData,
+    retry_set: bool,
     retention: Option<Retention>,
     cancel_grace: Option<Duration>,
     on_stop_request: OnStopRequest,
+    on_stop_request_set: bool,
     published: Vec<&'static str>,
     run_limit: Option<RunLimitData>,
 }
@@ -2308,14 +2320,17 @@ impl TaskDraft {
             execution,
             timeout,
             queue: Queue::DEFAULT,
+            queue_set: false,
             retry: RetryData {
                 policy: RetryPolicy::NoRetry,
                 on_errors: Vec::new(),
                 on_built_in: Vec::new(),
             },
+            retry_set: false,
             retention: None,
             cancel_grace: None,
             on_stop_request: OnStopRequest::KillAfterGrace,
+            on_stop_request_set: false,
             published: Vec::new(),
             run_limit: None,
         }
@@ -2323,6 +2338,7 @@ impl TaskDraft {
 
     fn resolve(self, form: BodyForm, default_retention: Retention) -> ResolvedSpec<TaskSpecData> {
         let kind = execution_kind_of(self.execution, form);
+        let cancel_grace_set = self.cancel_grace.is_some();
         let cancel_grace = match (self.cancel_grace, kind) {
             (Some(grace), _) => Some(grace),
             (None, ExecutionKind::SharedThread) => None,
@@ -2330,18 +2346,24 @@ impl TaskDraft {
                 Some(DEFAULT_CANCEL_GRACE)
             }
         };
+        let retention_set = self.retention.is_some();
         ResolvedSpec {
-            retention_is_default: self.retention.is_none(),
+            retention_is_default: !retention_set,
             data: TaskSpecData {
                 execution: ExecutionData {
                     queue: self.queue,
+                    queue_set: self.queue_set,
                     kind,
                     cancel_grace,
+                    cancel_grace_set,
                     on_stop_request: self.on_stop_request,
+                    on_stop_request_set: self.on_stop_request_set,
                 },
                 timeout: self.timeout,
                 retry: self.retry,
+                retry_set: self.retry_set,
                 retention: self.retention.unwrap_or(default_retention),
+                retention_set,
                 published: self.published,
                 run_limit: self.run_limit,
             },
@@ -2389,6 +2411,7 @@ struct WorkflowShared {
     execution: Execution,
     deadline: RunDeadline,
     queue: Queue,
+    queue_set: bool,
     retention: Option<Retention>,
     signals: Vec<SignalSpecData>,
     published: Vec<&'static str>,
@@ -2403,6 +2426,7 @@ impl WorkflowShared {
             execution,
             deadline,
             queue: Queue::DEFAULT,
+            queue_set: false,
             retention: None,
             signals: Vec::new(),
             published: Vec::new(),
@@ -2447,15 +2471,18 @@ impl DurableDraft {
         default_retention: Retention,
     ) -> ResolvedSpec<DurableFunctionSpecData> {
         let shared = self.shared;
+        let retention_set = shared.retention.is_some();
         ResolvedSpec {
-            retention_is_default: shared.retention.is_none(),
+            retention_is_default: !retention_set,
             data: DurableFunctionSpecData {
                 execution: WorkflowExecutionData {
                     queue: shared.queue,
+                    queue_set: shared.queue_set,
                     kind: execution_kind_of(shared.execution, form),
                 },
                 deadline: shared.deadline_length(),
                 retention: shared.retention.unwrap_or(default_retention),
+                retention_set,
                 signals: shared.signals,
                 published: shared.published,
                 end_hooks: shared.end_hooks,
@@ -2494,15 +2521,18 @@ impl GraphDraft {
     /// A graph has no body form: its builder runs in the wake-up, so `Execution::Shared` is an async seat.
     fn resolve(self, default_retention: Retention) -> ResolvedSpec<GraphSpecData> {
         let shared = self.shared;
+        let retention_set = shared.retention.is_some();
         ResolvedSpec {
-            retention_is_default: shared.retention.is_none(),
+            retention_is_default: !retention_set,
             data: GraphSpecData {
                 execution: WorkflowExecutionData {
                     queue: shared.queue,
+                    queue_set: shared.queue_set,
                     kind: execution_kind_of(shared.execution, BodyForm::Async),
                 },
                 deadline: shared.deadline_length(),
                 retention: shared.retention.unwrap_or(default_retention),
+                retention_set,
                 signals: shared.signals,
                 published: shared.published,
                 end_hooks: shared.end_hooks,

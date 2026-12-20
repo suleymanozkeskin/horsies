@@ -95,15 +95,19 @@ impl RetryData {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ExecutionData {
     pub(crate) queue: Queue,
+    pub(crate) queue_set: bool,
     pub(crate) kind: ExecutionKind,
     pub(crate) cancel_grace: Option<Duration>,
+    pub(crate) cancel_grace_set: bool,
     pub(crate) on_stop_request: OnStopRequest,
+    pub(crate) on_stop_request_set: bool,
 }
 
 /// Where and how a workflow runs.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct WorkflowExecutionData {
     pub(crate) queue: Queue,
+    pub(crate) queue_set: bool,
     pub(crate) kind: ExecutionKind,
 }
 
@@ -113,7 +117,9 @@ pub(crate) struct TaskSpecData {
     pub(crate) execution: ExecutionData,
     pub(crate) timeout: Duration,
     pub(crate) retry: RetryData,
+    pub(crate) retry_set: bool,
     pub(crate) retention: Retention,
+    pub(crate) retention_set: bool,
     pub(crate) published: Vec<&'static str>,
     pub(crate) run_limit: Option<RunLimitData>,
 }
@@ -158,6 +164,7 @@ pub(crate) struct DurableFunctionSpecData {
     pub(crate) execution: WorkflowExecutionData,
     pub(crate) deadline: Option<Duration>,
     pub(crate) retention: Retention,
+    pub(crate) retention_set: bool,
     pub(crate) signals: Vec<SignalSpecData>,
     pub(crate) published: Vec<&'static str>,
     pub(crate) end_hooks: Vec<EndHookTargetData>,
@@ -181,6 +188,7 @@ pub(crate) struct GraphSpecData {
     pub(crate) execution: WorkflowExecutionData,
     pub(crate) deadline: Option<Duration>,
     pub(crate) retention: Retention,
+    pub(crate) retention_set: bool,
     pub(crate) signals: Vec<SignalSpecData>,
     pub(crate) published: Vec<&'static str>,
     pub(crate) end_hooks: Vec<EndHookTargetData>,
@@ -274,6 +282,13 @@ impl WorkflowEntry {
         match &self.kind {
             WorkflowKindEntry::Durable { spec, .. } => spec.retention,
             WorkflowKindEntry::Graph { spec, .. } => spec.retention,
+        }
+    }
+
+    pub(crate) fn retention_set(&self) -> bool {
+        match &self.kind {
+            WorkflowKindEntry::Durable { spec, .. } => spec.retention_set,
+            WorkflowKindEntry::Graph { spec, .. } => spec.retention_set,
         }
     }
 
@@ -373,6 +388,7 @@ pub(crate) struct Registry {
     pub(crate) schedules: Vec<CodeScheduleEntry>,
     /// The retention of a definition that names none.
     pub(crate) default_retention: Retention,
+    pub(crate) default_retention_set: bool,
 }
 
 /// Lightweight, body-free call metadata for a task (shared with `Client`, `NoWaitApp`, and `WorkflowContext`).
@@ -507,6 +523,7 @@ impl Registry {
             workflows: Vec::new(),
             schedules: Vec::new(),
             default_retention: Retention::days(7),
+            default_retention_set: false,
         }
     }
 

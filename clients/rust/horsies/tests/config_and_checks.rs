@@ -1919,7 +1919,18 @@ fn a_declared_number_outside_its_bound_is_one_core_problem_at_check_and_create()
         ),
         (
             || Definitions::new().task::<RetentionAboveBoundTask>(),
-            one_out_of_bound("retention classes", "retention days", "20000", "1..=18250"),
+            vec![
+                (
+                    CheckProblemCode::ValueOutOfBound,
+                    "retention classes".to_owned(),
+                    "`retention days` is 20000; the bound is 1..=18250".to_owned(),
+                ),
+                (
+                    CheckProblemCode::ValueOutOfBound,
+                    "task retention_above_bound".to_owned(),
+                    "`retention days` is 20000; the bound is 1..=18250".to_owned(),
+                ),
+            ],
         ),
     ];
     for (definitions, expected) in cases {
@@ -2654,15 +2665,9 @@ fn check_lists_every_default_that_a_definition_uses() {
             default_of(DefaultedOption::CancelGrace, "5 s"),
         ]
     );
-    // `HighQueueTask` names a queue, a cancel grace of 2 s, and the values `Retry::none()` and 7 days: the last two are
-    // the default values, so they are listed.
-    assert_eq!(
-        used_of(&passed, "task high_queue_task"),
-        vec![
-            default_of(DefaultedOption::Retry, "none (at most one attempt)"),
-            default_of(DefaultedOption::Retention, "7 days"),
-        ]
-    );
+    // `HighQueueTask` sets its queue, cancel grace, `Retry::none()`, and `Retention::days(7)` explicitly, so none of
+    // them are listed as defaults.
+    assert_eq!(used_of(&passed, "task high_queue_task"), vec![]);
     assert_eq!(
         used_of(&passed, "task db_step_task"),
         vec![default_of(
@@ -2703,5 +2708,51 @@ fn a_default_retention_of_the_definitions_is_the_retention_that_check_lists() {
     assert!(
         used_of(&passed, "task all_defaults_task")
             .contains(&default_of(DefaultedOption::Retention, "30 days"))
+    );
+}
+
+struct IsolatedDefaultGraceTask;
+impl Task for IsolatedDefaultGraceTask {
+    const NAME: &'static str = "isolated_default_grace_task";
+    type Input = ();
+    type Output = ();
+    type Error = NoError;
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+    }
+    async fn run(_attempt: Attempt, _input: ()) -> Result<(), AttemptStop<NoError>> {
+        Ok(())
+    }
+}
+
+struct IsolatedLeaveToBodyTask;
+impl Task for IsolatedLeaveToBodyTask {
+    const NAME: &'static str = "isolated_leave_to_body_task";
+    type Input = ();
+    type Output = ();
+    type Error = NoError;
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+            .on_stop_request(OnStopRequest::LeaveToBody)
+    }
+    async fn run(_attempt: Attempt, _input: ()) -> Result<(), AttemptStop<NoError>> {
+        Ok(())
+    }
+}
+
+#[test]
+fn isolated_takes_default_cancel_grace_only_when_not_leave_to_body() {
+    let defs = Definitions::new()
+        .task::<IsolatedDefaultGraceTask>()
+        .task::<IsolatedLeaveToBodyTask>();
+    let passed = horsies::check(&defs).expect("the definitions pass the check");
+    assert!(
+        used_of(&passed, "task isolated_default_grace_task")
+            .contains(&default_of(DefaultedOption::CancelGrace, "5 s"))
+    );
+    assert!(
+        !used_of(&passed, "task isolated_leave_to_body_task")
+            .iter()
+            .any(|(option, _)| *option == DefaultedOption::CancelGrace)
     );
 }
