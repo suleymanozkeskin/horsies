@@ -393,7 +393,7 @@ fn hand_built_values_outside_their_bounds_are_refused() -> Result<(), LifeFailur
         other => return Err(LifeFailure::unexpected(step, &other)),
     }
     match UserJson::new("not json".to_owned()) {
-        Err(refused) if refused.invalid_call() == InvalidCallCode::InputRefused => Ok(()),
+        Err(refused) if refused.invalid_call() == InvalidCallCode::InputNotJson => Ok(()),
         other => Err(LifeFailure::unexpected(step, &other)),
     }
 }
