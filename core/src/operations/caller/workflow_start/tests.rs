@@ -20,9 +20,11 @@ use uuid::Uuid;
 
 use super::*;
 use crate::broker::core_rows::{checkout_batch, roll_back, StatementLog};
+use crate::broker::outbox::call_names::{decode_outbox_start, OutboxRetention};
 use crate::broker::outbox::{
-    call_answer_horsies, call_answer_outbox, ensure_app_outbox_schema, AppOutbox,
-    AppliedCommandOutcome, CallAnswerOutcome, HeldCallOrigin,
+    call_answer_horsies, call_answer_outbox, decode_held_workflow_payload,
+    ensure_app_outbox_schema, outbox_start_row, AppOutbox, AppliedCommandOutcome,
+    CallAnswerOutcome, HeldCallOrigin, HeldWorkflowKind,
 };
 use crate::broker::pools::{open_pools_for_test_url, session_core_pool_for_test_url};
 use crate::catalog::TransientCode;
@@ -454,7 +456,6 @@ async fn a_start_is_held_on_the_caller_transaction_and_the_relay_starts_the_run(
     let op = StartWorkflowInCaller::new(
         prepared.clone(),
         test_definition_of(std::slice::from_ref(&prepared)),
-        CallerDatabase::Horsies,
         main_database(),
     );
     let answer = run_driver(&h, &on, op, true).await.expect("held");
@@ -485,7 +486,6 @@ async fn a_start_writes_the_same_row_through_the_adapter_and_through_the_core_tr
         let op = StartWorkflowInCaller::new(
             keyed.clone(),
             test_definition_of(std::slice::from_ref(&keyed)),
-            CallerDatabase::Horsies,
             main_database(),
         );
         let answer = match commit_through {
@@ -520,7 +520,6 @@ async fn a_batch_of_a_thousand_starts_is_held_as_one_row_and_the_relay_starts_ev
     let op = StartWorkflowBatchInCaller::new(
         prepared.clone(),
         test_definition_of(&prepared.items),
-        CallerDatabase::Horsies,
         main_database(),
     );
     let answer = run_driver(&h, &on, op, true).await.expect("held");
@@ -549,17 +548,32 @@ async fn a_start_on_a_separate_app_database_is_deferred_into_its_outbox() {
         .expect("install the outbox");
     let prepared = prepared_start(&h, "{\"outbox\":1}");
     let run = prepared.workflow_run_id;
-    let op = StartWorkflowInCaller::new(
-        prepared.clone(),
-        test_definition_of(std::slice::from_ref(&prepared)),
-        CallerDatabase::App(outbox.clone()),
-        main_database(),
-    );
+    let row = outbox_start_row(&outbox, &prepared, OutboxRetention::Days(14)).expect("a row");
+    let op = StartWorkflowInCaller::new_outbox(row);
     let mut caller = TestCallerTransaction::begin(app_db.url()).await;
     let answer = dispatch_caller(&on, op, &mut caller, &FaultSeam::Production)
         .await
         .expect("deferred");
     caller.commit().await;
+    let stored: Vec<u8> = crate::test_support::connect(app_db.url())
+        .await
+        .query_one(
+            "SELECT payload FROM horsies_app_outbox WHERE command_id = $1",
+            &[&run],
+        )
+        .await
+        .expect("the stored row")
+        .get(0);
+    assert_eq!(
+        decode_outbox_start(&stored)
+            .expect("the names decoder reads the row")
+            .workflow_run_id,
+        run
+    );
+    assert!(
+        decode_held_workflow_payload(HeldWorkflowKind::Start, &stored).is_err(),
+        "the held decoder refuses an outbox row"
+    );
     let HeldCallAnswer::AppOutbox { call } = answer else {
         panic!("an app database defers its calls");
     };
@@ -599,7 +613,6 @@ async fn a_start_with_an_old_run_id_is_refused_for_its_clock_skew_and_writes_not
     let op = StartWorkflowInCaller::new(
         prepared.clone(),
         test_definition_of(std::slice::from_ref(&prepared)),
-        CallerDatabase::Horsies,
         main_database(),
     );
     let refusal = run_driver(&h, &on, op, true).await.expect_err("too old");
@@ -618,7 +631,6 @@ async fn a_start_of_a_class_that_is_not_a_workflow_class_is_refused() {
     let op = StartWorkflowInCaller::new(
         prepared.clone(),
         test_definition_of(std::slice::from_ref(&prepared)),
-        CallerDatabase::Horsies,
         main_database(),
     );
     let refusal = run_driver(&h, &on, op, true)

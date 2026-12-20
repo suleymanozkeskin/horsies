@@ -74,6 +74,15 @@ impl DispatchedAttempts {
         let _forgotten = self.lock().remove(&task_run_id);
     }
 
+    /// The task runs whose attempt the worker keeps now: the runs that its
+    /// task claim skips ([`ClaimAttemptsRequest::runs_held_by_worker`]).
+    /// Bounded by the attempts in flight.
+    ///
+    /// [`ClaimAttemptsRequest::runs_held_by_worker`]: crate::broker::claims::ClaimAttemptsRequest::runs_held_by_worker
+    pub(super) fn held_runs(&self) -> Vec<Uuid> {
+        self.lock().keys().copied().collect()
+    }
+
     /// Whether the worker keeps the attempt of `task_run_id` now.
     #[cfg(test)]
     pub(super) fn keeps(&self, task_run_id: Uuid) -> bool {
@@ -217,6 +226,13 @@ impl DispatchedWakeUps {
     pub(super) fn held_count(&self) -> usize {
         let held = self.lock();
         held.begun.len().saturating_add(held.awaiting_begin.len())
+    }
+
+    /// Whether the worker holds the run `workflow_run_id` now, begun or
+    /// claimed and waiting for its fresh child.
+    #[cfg(test)]
+    pub(super) fn holds_run(&self, workflow_run_id: Uuid) -> bool {
+        self.lock().holds(workflow_run_id)
     }
 
     /// Forgets the wake-up of `workflow_run_id`: its end was settled, or

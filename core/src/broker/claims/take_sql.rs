@@ -78,6 +78,7 @@ pub(super) static CLAIM_ATTEMPTS_SIMPLE: TypedStatement = TypedStatement::new(
                AND e.due_at <= horsies.horsies_now() \
                AND (e.deadline IS NULL OR e.deadline > horsies.horsies_now()) \
                AND NOT coalesce(e.task_name_id = ANY($4::int4[]), false) \
+               AND e.task_run_id <> ALL($17::uuid[]) \
              ORDER BY e.due_at, e.task_run_id \
              LIMIT $5 \
              FOR UPDATE OF e SKIP LOCKED \
@@ -228,6 +229,7 @@ pub(super) static CLAIM_ATTEMPTS_SIMPLE: TypedStatement = TypedStatement::new(
         ParameterType::Int2Array, // queue_pool_ids
         ParameterType::Int2,      // cluster_pool_id
         ParameterType::Bool,      // only_without_permit_pools
+        ParameterType::UuidArray, // $17 runs_held_by_worker
     ],
 );
 
@@ -293,6 +295,7 @@ pub(super) static CLAIM_ATTEMPTS_CAPPED: TypedStatement = TypedStatement::new(
                AND e.due_at <= horsies.horsies_now() \
                AND (e.deadline IS NULL OR e.deadline > horsies.horsies_now()) \
                AND NOT coalesce(e.task_name_id = ANY($5::int4[]), false) \
+               AND e.task_run_id <> ALL($18::uuid[]) \
              ORDER BY e.due_at, e.task_run_id \
              LIMIT least($6, p.queue_limit) \
              FOR UPDATE OF e SKIP LOCKED \
@@ -457,6 +460,7 @@ pub(super) static CLAIM_ATTEMPTS_CAPPED: TypedStatement = TypedStatement::new(
         ParameterType::Int2Array, // queue_pool_ids
         ParameterType::Int2,      // cluster_pool_id
         ParameterType::Bool,      // only_without_permit_pools
+        ParameterType::UuidArray, // $18 runs_held_by_worker
     ],
 );
 

@@ -155,6 +155,9 @@ from horsies._runs import (
     ChangeToken,
     ChildProcessFacts,
     CreatedByNoRun,
+    DrainClock,
+    DrainClockRunning,
+    NoDrainClock,
     EncodedError,
     ErrorDataErased,
     EncodedValue,
@@ -1749,6 +1752,18 @@ def _parse_worker_id_trusted(text: str) -> WorkerId:
 
 
 # SAFETY: `st` is the worker state of one of two answers, one generated class in each (`wire_ops`); the function reads the class name suffix only.
+def _drain_clock(drain: object) -> DrainClock:
+    match drain:
+        case wo.ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrainNoDrainClock():
+            return NoDrainClock()
+        case wo.ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrainRunning(
+            started_at=started_at, deadline=deadline
+        ):
+            return DrainClockRunning(started_at=started_at, deadline=deadline)
+        case _:
+            raise HorsiesDefect('wire.drain_clock', f'core returned an unknown drain clock {type(drain).__name__!r}')
+
+
 def _worker_state_code(st: object) -> WorkerStateCode:
     name = type(st).__name__
     if name.endswith('Live'):
@@ -1780,6 +1795,7 @@ def decode_health_reply(answered: bool, meta: bytes, values: bytes) -> HealthOut
                     state=cp.state,
                     occupants=cp.occupants,
                     stuck=cp.stuck_occupants,
+                    drain=_drain_clock(cp.drain),
                 )
                 for cp in s.child_processes
             )

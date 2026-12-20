@@ -1,15 +1,17 @@
-//! A test probe of the order between the end write of an attempt and the
-//! notice of its freed seat.
+//! A test probe of the order between the end write of an attempt or a
+//! wake-up and the notice of its freed seat.
 //!
-//! A test arms one hold for a task name on one settle path ([`arm`]). The
-//! next settle task of an attempt of that task on that path waits after the
-//! end of the attempt came back and before the worker writes the end, until
-//! the test releases it ([`before_end_write`]); it binds the hold to its
-//! worker. From then on, each wake of that worker's claim loop on a freed
-//! seat reports whether the worker still keeps the held attempt
-//! ([`claim_loop_woke_on_a_freed_seat`]). A task name that no test armed
-//! never waits, so tests that run in parallel in this process do not meet
-//! each other's holds. Test builds only.
+//! A test arms one hold for a name (a task name, or a workflow name for a
+//! wake-up) on one settle path ([`arm`]). The next settle task of a run of
+//! that name on that path waits after the end of the run came back and
+//! before the worker writes the end, until the test releases it
+//! ([`before_end_write`]); it binds the hold to its worker. From then on,
+//! each wake of that worker's claim loop on a freed seat reports whether the
+//! worker still keeps the held run ([`claim_loop_woke_on_a_freed_seat`]). A
+//! name that no test armed never waits, so tests that run in parallel in this
+//! process do not meet each other's holds. A hold waits at one point of the
+//! settle task ([`HoldPoint`]): before the end write, or after it and before
+//! the worker forgets the run. Test builds only.
 
 #![deny(
     clippy::too_many_lines,
@@ -28,7 +30,7 @@ use uuid::Uuid;
 
 use super::child_exits::Dispatched;
 
-/// The settle path of an attempt.
+/// The settle path of an attempt or a wake-up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum SettlePath {
     /// The settle task of a dispatched attempt (`serve::settle_attempt`).
@@ -36,16 +38,31 @@ pub(super) enum SettlePath {
     /// The settle task of a fresh-process confirmation
     /// (`attempt_confirmations::settle_confirmation`).
     Confirmation,
+    /// The settle task of a dispatched wake-up (`wake_ups::settle_wake_up`);
+    /// the held run is the workflow run of the wake-up.
+    WakeUp,
+}
+
+/// Where the settle task waits while a test holds it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum HoldPoint {
+    /// After the end came back, before the worker writes the end
+    /// ([`before_end_write`]).
+    BeforeEndWrite,
+    /// After the end write returned, before the worker forgets the run
+    /// ([`before_forget`]): the database holds the end, and the next attempt
+    /// of a retrying run when the end owes one.
+    BeforeForget,
 }
 
 /// What the claim loop found when it woke on a freed seat.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum FreedSeatWake {
-    /// The worker still keeps the held attempt: the seat's attempt is not
-    /// forgotten yet.
-    AttemptStillKept,
-    /// The worker forgot the held attempt.
-    AttemptForgotten,
+    /// The worker still keeps the held run: the seat's attempt or wake-up
+    /// is not forgotten yet.
+    HeldRunStillKept,
+    /// The worker forgot the held run.
+    HeldRunForgotten,
 }
 
 /// The wakes that one armed hold buffers for its test. Engine tuning: the
@@ -62,15 +79,17 @@ enum HoldState {
         reached: oneshot::Sender<Uuid>,
         release: oneshot::Receiver<()>,
     },
-    /// The settle task of `task_run` of the worker whose dispatched
-    /// attempts are at `worker` reached the hold.
-    Bound { worker: usize, task_run: Uuid },
+    /// The settle task of `run` (a task run, or the workflow run of a
+    /// wake-up, by the hold's path) of the worker whose dispatched runs are
+    /// at `worker` reached the hold.
+    Bound { worker: usize, run: Uuid },
 }
 
 /// One armed hold.
 struct ArmedHold {
     task_name: String,
     path: SettlePath,
+    point: HoldPoint,
     state: HoldState,
     wakes: mpsc::Sender<FreedSeatWake>,
 }
@@ -93,19 +112,26 @@ fn worker_of(dispatched: &Arc<Dispatched>) -> usize {
 pub(super) struct SeatNotifyHold {
     task_name: String,
     path: SettlePath,
+    point: HoldPoint,
     reached: Option<oneshot::Receiver<Uuid>>,
     release: Option<oneshot::Sender<()>>,
     wakes: mpsc::Receiver<FreedSeatWake>,
 }
 
-/// Arms one hold for the next settle task of an attempt of `task_name` on
-/// `path`.
+/// Arms one hold before the end write for the next settle task of a run of
+/// `task_name` on `path` ([`arm_at`] with [`HoldPoint::BeforeEndWrite`]).
+pub(super) fn arm(task_name: &str, path: SettlePath) -> SeatNotifyHold {
+    arm_at(task_name, path, HoldPoint::BeforeEndWrite)
+}
+
+/// Arms one hold at `point` for the next settle task of a run of `task_name`
+/// on `path`.
 ///
 /// # Panics
 ///
-/// When a hold of that name and path is armed already: each test arms its
-/// own once.
-pub(super) fn arm(task_name: &str, path: SettlePath) -> SeatNotifyHold {
+/// When a hold of that name, path and point is armed already: each test arms
+/// its own once.
+pub(super) fn arm_at(task_name: &str, path: SettlePath, point: HoldPoint) -> SeatNotifyHold {
     let (reached_sender, reached) = oneshot::channel();
     let (release, release_receiver) = oneshot::channel();
     let (wakes_sender, wakes) = mpsc::channel(WAKES_BUFFERED);
@@ -113,12 +139,13 @@ pub(super) fn arm(task_name: &str, path: SettlePath) -> SeatNotifyHold {
     assert!(
         !holds
             .iter()
-            .any(|hold| hold.task_name == task_name && hold.path == path),
-        "a seat notify hold of {task_name} on {path:?} was armed twice"
+            .any(|hold| hold.task_name == task_name && hold.path == path && hold.point == point),
+        "a seat notify hold of {task_name} on {path:?} at {point:?} was armed twice"
     );
     holds.push(ArmedHold {
         task_name: task_name.to_owned(),
         path,
+        point,
         state: HoldState::Waiting {
             reached: reached_sender,
             release: release_receiver,
@@ -128,6 +155,7 @@ pub(super) fn arm(task_name: &str, path: SettlePath) -> SeatNotifyHold {
     SeatNotifyHold {
         task_name: task_name.to_owned(),
         path,
+        point,
         reached: Some(reached),
         release: Some(release),
         wakes,
@@ -195,7 +223,11 @@ impl SeatNotifyHold {
 
 impl Drop for SeatNotifyHold {
     fn drop(&mut self) {
-        armed().retain(|hold| !(hold.task_name == self.task_name && hold.path == self.path));
+        armed().retain(|hold| {
+            !(hold.task_name == self.task_name
+                && hold.path == self.path
+                && hold.point == self.point)
+        });
     }
 }
 
@@ -208,6 +240,42 @@ pub(super) async fn before_end_write(
     task_run: Uuid,
     dispatched: &Arc<Dispatched>,
 ) {
+    wait_at(
+        HoldPoint::BeforeEndWrite,
+        path,
+        task_name,
+        task_run,
+        dispatched,
+    )
+    .await;
+}
+
+/// The probe of a settle task after its end write returned: as
+/// [`before_end_write`], called before the worker forgets the run.
+pub(super) async fn before_forget(
+    path: SettlePath,
+    task_name: &str,
+    task_run: Uuid,
+    dispatched: &Arc<Dispatched>,
+) {
+    wait_at(
+        HoldPoint::BeforeForget,
+        path,
+        task_name,
+        task_run,
+        dispatched,
+    )
+    .await;
+}
+
+/// Waits while a test holds the settle task of `task_run` at `point`.
+async fn wait_at(
+    point: HoldPoint,
+    path: SettlePath,
+    task_name: &str,
+    task_run: Uuid,
+    dispatched: &Arc<Dispatched>,
+) {
     let taken = {
         let mut holds = armed();
         holds
@@ -215,12 +283,13 @@ pub(super) async fn before_end_write(
             .find(|hold| {
                 hold.task_name == task_name
                     && hold.path == path
+                    && hold.point == point
                     && matches!(hold.state, HoldState::Waiting { .. })
             })
             .map(|hold| {
                 let bound = HoldState::Bound {
                     worker: worker_of(dispatched),
-                    task_run,
+                    run: task_run,
                 };
                 std::mem::replace(&mut hold.state, bound)
             })
@@ -244,25 +313,25 @@ pub(super) async fn before_end_write(
 pub(super) fn claim_loop_woke_on_a_freed_seat(dispatched: &Arc<Dispatched>) {
     let worker = worker_of(dispatched);
     for hold in armed().iter() {
-        let HoldState::Bound {
-            worker: bound,
-            task_run,
-        } = hold.state
-        else {
+        let HoldState::Bound { worker: bound, run } = hold.state else {
             continue;
         };
         if bound != worker {
             continue;
         }
-        let wake = match dispatched.attempts.keeps(task_run) {
-            true => FreedSeatWake::AttemptStillKept,
-            false => FreedSeatWake::AttemptForgotten,
+        let kept = match hold.path {
+            SettlePath::Attempt | SettlePath::Confirmation => dispatched.attempts.keeps(run),
+            SettlePath::WakeUp => dispatched.wake_ups.holds_run(run),
+        };
+        let wake = match kept {
+            true => FreedSeatWake::HeldRunStillKept,
+            false => FreedSeatWake::HeldRunForgotten,
         };
         match hold.wakes.try_send(wake) {
             Ok(()) | Err(mpsc::error::TrySendError::Closed(_)) => {}
             Err(mpsc::error::TrySendError::Full(_)) => panic!(
                 "the claim loop woke on a freed seat more than {WAKES_BUFFERED} times while a \
-                 test held the settle of task run {task_run}"
+                 test held the settle of run {run}"
             ),
         }
     }

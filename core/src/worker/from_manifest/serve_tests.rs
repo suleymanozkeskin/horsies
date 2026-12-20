@@ -35,6 +35,7 @@ use super::*;
 use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::outbox::{
     call_answer_outbox, ensure_app_outbox_schema, outbox_send_in_tx, AppOutbox, CallAnswerOutcome,
+    FIXTURE_RETENTION,
 };
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::broker::registries::{
@@ -342,6 +343,7 @@ async fn commit_held_send(
         StatementLog::Off,
         outbox,
         &prepared,
+        FIXTURE_RETENTION,
         deadline,
     )
     .await

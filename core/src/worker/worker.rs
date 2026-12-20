@@ -593,15 +593,23 @@ impl WorkerCoordinator {
     }
 
     /// [`Self::run_claim_turn_of`] over the routes of every execution mode
-    /// that the worker serves.
+    /// that the worker serves, for a caller that holds no attempt across its
+    /// turns: it ends every attempt it claims before its next turn, so the
+    /// claim skips no run.
     pub async fn run_claim_turn(
         &self,
         stop: &CancellationToken,
         room: NonZeroUsize,
         begin_room: BeginRoom,
     ) -> Result<WorkerClaimTurn, WorkerCoordinatorError> {
-        self.run_claim_turn_of(stop, ClaimedModes::EveryServedMode, room, begin_room)
-            .await
+        self.run_claim_turn_of(
+            stop,
+            ClaimedModes::EveryServedMode,
+            room,
+            begin_room,
+            Vec::new(),
+        )
+        .await
     }
 
     /// Executes one claim -> missing-body check -> pre-begin input decode ->
@@ -613,13 +621,18 @@ impl WorkerCoordinator {
     /// claimed attempts only into `begin_room` (the free seats of each
     /// mode); the others stay claimed in `claimed_ahead`. When no route of
     /// the worker is named by `modes`, it claims nothing and returns an empty
-    /// turn.
+    /// turn. The claim skips `runs_held_by_worker`, the runs whose earlier
+    /// attempt this worker still holds
+    /// ([`ClaimAttemptsRequest::runs_held_by_worker`]).
+    ///
+    /// [`ClaimAttemptsRequest::runs_held_by_worker`]: crate::broker::claims::ClaimAttemptsRequest::runs_held_by_worker
     pub async fn run_claim_turn_of(
         &self,
         stop: &CancellationToken,
         modes: ClaimedModes<'_>,
         room: NonZeroUsize,
         begin_room: BeginRoom,
+        runs_held_by_worker: Vec<Uuid>,
     ) -> Result<WorkerClaimTurn, WorkerCoordinatorError> {
         let routes: Vec<ClaimRouteInput> = self
             .routes
@@ -645,6 +658,7 @@ impl WorkerCoordinator {
             limit: self.claim_limit.min_usize(room),
             lease: self.claim_lease,
             skipped_task_name_ids: skipped,
+            runs_held_by_worker,
         };
 
         let pass = run_claim_and_begin_pass(

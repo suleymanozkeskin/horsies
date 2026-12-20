@@ -110,7 +110,7 @@ import { HorsiesDefect, isWireReason, makeInvalidCall, makeLostReply, refusalFro
 import type { WireRefusal } from "./results.ts";
 import { encodeSchemaBytes } from "./schema.ts";
 import { DurationNotWholeMicroseconds, wholeMicrosOrRefusal } from "./units.ts";
-import { convertFeedEventNotice, convertWorkflowRunNotice, dateToMicros, microsToDate, taskRunStatus, workflowRunStatus } from "./wire_convert.ts";
+import { convertDrainClock, convertFeedEventNotice, convertWorkflowRunNotice, dateToMicros, microsToDate, taskRunStatus, workflowRunStatus } from "./wire_convert.ts";
 import { brand } from "./types.ts";
 
 export { convertWorkflowRunNotice } from "./wire_convert.ts";
@@ -1800,6 +1800,7 @@ export function createOps(
             state: cp.state,
             occupants: cp.occupants,
             stuck: cp.stuckOccupants,
+            drain: convertDrainClock(cp.drain),
           }));
 
           const facts: WorkerFacts = {

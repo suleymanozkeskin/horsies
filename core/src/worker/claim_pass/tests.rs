@@ -124,6 +124,7 @@ async fn claim_pass_begins_hosted_tasks_and_releases_unhosted_bodies() {
         limit: crate::broker::claims::ClaimLimit::from_constant(4),
         lease: Duration::from_secs(60),
         skipped_task_name_ids: SkippedTaskNameIds::none(),
+        runs_held_by_worker: Vec::new(),
     };
 
     let stop = CancellationToken::new();
@@ -230,6 +231,7 @@ async fn claim_pass_handles_codec_refusal_unstarted_and_erased_input_after_begin
         limit: crate::broker::claims::ClaimLimit::from_constant(4),
         lease: Duration::from_secs(60),
         skipped_task_name_ids: SkippedTaskNameIds::none(),
+        runs_held_by_worker: Vec::new(),
     };
 
     // 1. PanickingCodec fails pre-begin decode -> released unstarted (state = 1), NOT begun!
@@ -408,6 +410,7 @@ async fn a_scheduled_task_runs_input_is_decoded_at_its_claim_under_the_schedules
         limit: crate::broker::claims::ClaimLimit::from_constant(4),
         lease: Duration::from_secs(60),
         skipped_task_name_ids: SkippedTaskNameIds::none(),
+        runs_held_by_worker: Vec::new(),
     };
     let bodies = RegisteredTaskBodies::from_ids([(
         fx.ids.task_names["plain_task"],
@@ -514,6 +517,7 @@ async fn an_empty_claim_pass_reports_nothing() {
         limit: crate::broker::claims::ClaimLimit::from_constant(4),
         lease: Duration::from_secs(60),
         skipped_task_name_ids: SkippedTaskNameIds::none(),
+        runs_held_by_worker: Vec::new(),
     };
 
     let out = run_claim_and_begin_pass(

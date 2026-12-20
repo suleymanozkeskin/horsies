@@ -128,6 +128,7 @@ async fn begin_the_run_on(database: &TestDatabase, pool: &CorePool, worker_id: i
         limit: ClaimLimit::from_constant(1),
         lease: LOST_WORKER_CLAIM_LEASE,
         skipped_task_name_ids: SkippedTaskNameIds::none(),
+        runs_held_by_worker: Vec::new(),
     };
     let claimed = claim_attempts(pool, StatementLog::Off, &request)
         .await

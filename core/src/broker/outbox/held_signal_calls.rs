@@ -714,8 +714,7 @@ pub(crate) fn outbox_signal_or_start_row(
     retention: super::call_names::OutboxRetention,
 ) -> Result<super::call_names::OutboxRow, OutboxError> {
     use super::call_names::{
-        encode_outbox_signal_or_start, unclassed_entry, OutboxOnce, OutboxRow, OutboxSignalOrStart,
-        OutboxStartItem,
+        encode_outbox_signal_or_start, unclassed_entry, OutboxRow, OutboxSignalOrStart,
     };
     use super::DeferredVerb;
     let start = &prepared.start;
@@ -727,24 +726,7 @@ pub(crate) fn outbox_signal_or_start_row(
         PayloadBound::StoredMaximum,
     )
     .map_err(|error| outbox_error_of(SignalOrStartHeldError::from(error)))?;
-    let item = OutboxStartItem {
-        workflow_run_id: command_id,
-        workflow_name: start.workflow_name.clone(),
-        version: start.version.expect("a test start names its version"),
-        priority_override: start.priority_override,
-        retention,
-        encoded_input: start.encoded_input.clone(),
-        started_at: start.started_at,
-        due: start.due,
-        deadline: start.deadline,
-        once: start.once.as_ref().map(|once| OutboxOnce {
-            key_digest: Some(once.key_digest),
-            encoded_text: once.encoded_key_text.clone(),
-            keep_micros: once.keep_micros,
-        }),
-        declared_run_limit: start.declared_run_limit.clone(),
-        trace: start.trace.clone(),
-    };
+    let item = super::names_test_rows::outbox_start_item_of(start, retention);
     let payload = encode_outbox_signal_or_start(&OutboxSignalOrStart {
         start: item,
         values,

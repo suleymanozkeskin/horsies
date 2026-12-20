@@ -71,6 +71,10 @@ pub(super) const CRASH_ONCE_FLOW: &str = "app.flows.crash_once";
 /// that holds the settle task of its crashed wake-up (`forget_hold`): no
 /// other test arms or meets a hold of this name.
 pub(super) const HELD_CRASH_ONCE_FLOW: &str = "app.flows.crash_once_held";
+/// A durable function with a name of its own and no task step, for the test
+/// that holds the settle task of its wake-up (`seat_notify_probe`): no other
+/// run on its worker frees a seat while the hold waits.
+pub(super) const SEAT_NOTIFY_FLOW: &str = "app.flows.seat_notify";
 /// The input of the task step of [`DURABLE_FLOW`].
 pub(super) const STEP_INPUT: &[u8] = br#"{"n":1}"#;
 /// The sleep of [`DURABLE_FLOW`] between its task step and its record.
@@ -233,6 +237,7 @@ fn test_app() -> ChildApp {
         (DURABLE_FLOW, durable_flow()),
         (CRASH_ONCE_FLOW, crash_once_flow()),
         (HELD_CRASH_ONCE_FLOW, crash_once_flow()),
+        (SEAT_NOTIFY_FLOW, seat_notify_flow()),
         (
             LINGER_FLOW,
             step_then_wait_flow(PAUSE_TASK, StepEnd::MustSucceed),
@@ -582,6 +587,19 @@ fn crash_flag_of(input: &[u8]) -> Result<PathBuf, DurableBodyError> {
         Some(path) => Ok(PathBuf::from(path)),
         None => Err(code_raised("the input names no crash_flag")),
     }
+}
+
+/// The durable function of [`SEAT_NOTIFY_FLOW`]: it starts no task step, so
+/// no other run on its worker notifies the shared freed-seat signal while a
+/// test holds the settle task of its wake-up.
+fn seat_notify_flow() -> Arc<dyn DurableBody> {
+    Arc::new(|ctx: DurableContextHandle| -> DurableBodyFuture {
+        Box::pin(async move {
+            let recorded = ctx.record(|| b"1".to_vec()).await?;
+            let _value = succeeded("the recorded value", recorded)?;
+            Ok(DurableBodyResult::Completed(FLOW_OUTPUT.to_vec()))
+        })
+    })
 }
 
 /// The output of `what`, which the test app expects to succeed.

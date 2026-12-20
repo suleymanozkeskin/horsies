@@ -872,64 +872,6 @@ pub(super) fn range_not_open(
 // The outbox write on a separate app database
 // ---------------------------------------------------------------------------
 
-#[cfg(test)]
-/// Writes one start as an outbox row of kind 1 in the caller's open
-/// transaction on a separate app database, under the shared call lock. The
-/// relay applies it on the horsies database after the commit; its command id
-/// is the new run's id.
-pub(crate) async fn outbox_start_in_tx(
-    app_tx: &mut Transaction<'_>,
-    log: StatementLog,
-    outbox: &AppOutbox,
-    item: &PreparedWorkflowStart,
-    deadline: WorkDeadline,
-) -> Result<DeferredCallRecord, OutboxError> {
-    let payload = encode_start_payload(item, HeldCallOrigin::Caller)?;
-    let held = HeldWrite {
-        command_id: item.workflow_run_id,
-        verb: DeferredVerb::of(
-            CallerCommandKind::WorkflowStart,
-            Keying::of_once(&item.once),
-        ),
-        payload: &payload,
-        definition: test_definition_of(std::slice::from_ref(item)),
-    };
-    let entries = run_entries_of(std::slice::from_ref(item));
-    write_outbox_row(app_tx, log, outbox, &held, entries, deadline).await
-}
-
-#[cfg(test)]
-/// Writes a start batch of `1..=BATCH_ITEM_MAXIMUM` items as one outbox row
-/// of kind 6 (the relay applies it all or none). The command id is
-/// `explicit_command_id`, else the first item's run id.
-pub(crate) async fn outbox_start_batch_in_tx(
-    app_tx: &mut Transaction<'_>,
-    log: StatementLog,
-    outbox: &AppOutbox,
-    batch: &PreparedWorkflowStartBatch,
-    explicit_command_id: Option<Uuid>,
-    deadline: WorkDeadline,
-) -> Result<DeferredCallRecord, OutboxError> {
-    let payload = encode_start_batch_payload(batch, HeldCallOrigin::Caller)?;
-    let first = batch.items.first().map(|item| item.workflow_run_id);
-    let Some(command_id) = explicit_command_id.or(first) else {
-        return Err(
-            StartWorkflowError::Validation(WorkflowStartValidationError::BatchEmpty).into(),
-        );
-    };
-    let held = HeldWrite {
-        command_id,
-        verb: DeferredVerb::of(
-            CallerCommandKind::WorkflowStartBatch,
-            batch_keying(&batch.items),
-        ),
-        payload: &payload,
-        definition: test_definition_of(&batch.items),
-    };
-    let entries = run_entries_of(&batch.items);
-    write_outbox_row(app_tx, log, outbox, &held, entries, deadline).await
-}
-
 /// Inserts one outbox row of a held call kind on the app database and names
 /// the call for `call_answer_outbox`.
 pub(super) async fn write_outbox_row(

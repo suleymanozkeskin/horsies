@@ -250,6 +250,7 @@ async fn a_delayed_row_is_pending_and_a_claimed_row_is_not() {
             limit: crate::broker::claims::ClaimLimit::from_constant(1),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
+            runs_held_by_worker: Vec::new(),
         },
     )
     .await

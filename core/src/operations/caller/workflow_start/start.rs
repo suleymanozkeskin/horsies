@@ -6,6 +6,13 @@
 //! on the horsies database, or deferred into the outbox of a separate app
 //! database. The relay applies it after the caller's commit. The operations
 //! never commit and never roll back the caller's transaction.
+//!
+//! Each row has one form, by where it is written: a held row on the horsies
+//! database has the prepared form ([`encode_start_payload`],
+//! [`encode_start_batch_payload`]), and an outbox row has the names form that
+//! the call builds ([`OutboxRow`]): an outbox row stores names, and the relay
+//! resolves the ids when it moves the row. A prepared start is never written
+//! into an outbox.
 
 #![deny(
     clippy::too_many_lines,
@@ -19,15 +26,13 @@
 use crate::broker::outbox::call_names::OutboxRow;
 use crate::broker::outbox::{
     batch_keying, encode_start_batch_payload, encode_start_payload, hold_starts_in_caller,
-    run_entries_of, write_outbox_row_in_caller, CallerCommandKind, DeferredCallRecord,
-    DeferredCallStorage, DeferredVerb, HeldCallOrigin, HeldWrite, HeldWriteError, Keying,
-    RunDefinition,
+    run_entries_of, CallerCommandKind, DeferredCallRecord, DeferredCallStorage, DeferredVerb,
+    HeldCallOrigin, HeldWrite, HeldWriteError, Keying, RunDefinition,
 };
 use crate::client::Connected;
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::history::rerun::caller::OwedAtCommit;
 use crate::core::history::rerun::{CallerCommit, CallerTransaction};
-use crate::operations::caller::database::CallerDatabase;
 use crate::operations::caller::runner::CallerRun;
 use crate::operations::caller::workflow_start::answer::{
     held_failure, transaction_site, HeldCallAnswer,
@@ -39,49 +44,31 @@ use crate::refusal_set;
 use crate::workflow_engine::start::{PreparedWorkflowStart, PreparedWorkflowStartBatch};
 use uuid::Uuid;
 
-/// What the held write of a start needs: the command, where it goes and the
-/// name that `call_answer` finds it under.
-struct HeldTarget<'a> {
-    database: &'a CallerDatabase,
-    main_database: &'a AppDatabaseName,
-}
-
-/// Writes `items` as the held row `held`, on the database `target` names,
-/// with what the caller's transaction owes at its commit: the relay notice
-/// of a row on the horsies database, nothing for an outbox row.
-async fn write_held<T: CallerTransaction>(
+/// Writes `items` as the held row `held` on the horsies database, with what
+/// the caller's transaction owes at its commit: the relay notice of the row.
+/// `main_database` is the name that the deferred call record holds.
+async fn hold_on_horsies<T: CallerTransaction>(
     run: &mut CallerRun<'_, T>,
-    target: &HeldTarget<'_>,
+    main_database: &AppDatabaseName,
     held: &HeldWrite<'_>,
     items: &[PreparedWorkflowStart],
 ) -> Result<CallerCommit<HeldCallAnswer>, HeldWriteError> {
-    match target.database {
-        CallerDatabase::Horsies => {
-            let caller_transaction = hold_starts_in_caller(run, held, items).await?;
-            Ok(CallerCommit::new(
-                HeldCallAnswer::SameDatabase {
-                    call: DeferredCallRecord {
-                        app_database: target.main_database.clone(),
-                        storage: DeferredCallStorage::SameDbHeld,
-                        verb: held.verb,
-                        command_id: held.command_id,
-                        caller_transaction: Some(caller_transaction),
-                        run_entries: run_entries_of(items),
-                        definition: held.definition.clone(),
-                    },
-                    caller_transaction_xid: caller_transaction.as_i64(),
-                },
-                OwedAtCommit::Notices(caller_transaction),
-            ))
-        }
-        CallerDatabase::App(outbox) => {
-            let call = write_outbox_row_in_caller(run, outbox, held, run_entries_of(items)).await?;
-            Ok(CallerCommit::new(
-                HeldCallAnswer::AppOutbox { call },
-                OwedAtCommit::Nothing,
-            ))
-        }
-    }
+    let caller_transaction = hold_starts_in_caller(run, held, items).await?;
+    Ok(CallerCommit::new(
+        HeldCallAnswer::SameDatabase {
+            call: DeferredCallRecord {
+                app_database: main_database.clone(),
+                storage: DeferredCallStorage::SameDbHeld,
+                verb: held.verb,
+                command_id: held.command_id,
+                caller_transaction: Some(caller_transaction),
+                run_entries: run_entries_of(items),
+                definition: held.definition.clone(),
+            },
+            caller_transaction_xid: caller_transaction.as_i64(),
+        },
+        OwedAtCommit::Notices(caller_transaction),
+    ))
 }
 
 /// A start of one root workflow run in the caller's transaction (v9: Python
@@ -90,49 +77,46 @@ async fn write_held<T: CallerTransaction>(
 /// forms).
 #[derive(Debug, Clone)]
 enum StartSource {
-    Prepared(PreparedWorkflowStart),
+    /// The start is held on the horsies database in the prepared form;
+    /// `main_database` is the name that the deferred call record holds.
+    Prepared {
+        prepared: PreparedWorkflowStart,
+        definition: RunDefinition,
+        main_database: AppDatabaseName,
+    },
+    /// The start is the outbox row in the names form, built at the call, on a
+    /// separate app database.
     Outbox(OutboxRow),
 }
 
 #[derive(Debug, Clone)]
 pub struct StartWorkflowInCaller {
     source: StartSource,
-    definition: RunDefinition,
-    database: CallerDatabase,
-    main_database: AppDatabaseName,
     origin: HeldCallOrigin,
 }
 
 impl StartWorkflowInCaller {
-    /// The start of `prepared` in a transaction on `database`;
+    /// The start of `prepared` in a transaction on the horsies database;
     /// `main_database` is the name of the horsies database for its record.
     pub(crate) fn new(
         prepared: PreparedWorkflowStart,
         definition: RunDefinition,
-        database: CallerDatabase,
         main_database: AppDatabaseName,
     ) -> Self {
         Self {
-            source: StartSource::Prepared(prepared),
-            definition,
-            database,
-            main_database,
+            source: StartSource::Prepared {
+                prepared,
+                definition,
+                main_database,
+            },
             origin: HeldCallOrigin::Caller,
         }
     }
 
-    /// The outbox call `row` in a transaction on `database`.
-    pub(crate) fn new_outbox(
-        row: OutboxRow,
-        definition: RunDefinition,
-        database: CallerDatabase,
-        main_database: AppDatabaseName,
-    ) -> Self {
+    /// The outbox call `row` in a transaction on a separate app database.
+    pub(crate) const fn new_outbox(row: OutboxRow) -> Self {
         Self {
             source: StartSource::Outbox(row),
-            definition,
-            database,
-            main_database,
             origin: HeldCallOrigin::Caller,
         }
     }
@@ -149,8 +133,12 @@ impl StartWorkflowInCaller {
     ) -> Result<CallerCommit<HeldCallAnswer>, crate::refusal::Failure> {
         let site = transaction_site(Self::CALL);
         let origin = self.origin;
-        let prepared = match self.source {
-            StartSource::Prepared(prepared) => prepared,
+        let (prepared, definition, main_database) = match self.source {
+            StartSource::Prepared {
+                prepared,
+                definition,
+                main_database,
+            } => (prepared, definition, main_database),
             StartSource::Outbox(row) => {
                 let mut run = CallerRun::new(caller);
                 return row
@@ -171,16 +159,17 @@ impl StartWorkflowInCaller {
                 Keying::of_once(&prepared.once),
             ),
             payload: &payload,
-            definition: self.definition.clone(),
-        };
-        let target = HeldTarget {
-            database: &self.database,
-            main_database: &self.main_database,
+            definition,
         };
         let mut run = CallerRun::new(caller);
-        write_held(&mut run, &target, &held, std::slice::from_ref(&prepared))
-            .await
-            .map_err(|error| held_failure(error, &site))
+        hold_on_horsies(
+            &mut run,
+            &main_database,
+            &held,
+            std::slice::from_ref(&prepared),
+        )
+        .await
+        .map_err(|error| held_failure(error, &site))
     }
 }
 
@@ -198,14 +187,14 @@ impl CallerOperation for StartWorkflowInCaller {
 
     fn target(&self) -> SubjectTarget {
         let run_id = match &self.source {
-            StartSource::Prepared(prepared) => prepared.workflow_run_id,
+            StartSource::Prepared { prepared, .. } => prepared.workflow_run_id,
             StartSource::Outbox(row) => row.command_id,
         };
         SubjectTarget::Run(RunId::Workflow(WorkflowRunId::new(run_id)))
     }
 
     fn is_outbox_call(&self) -> bool {
-        matches!(self.database, CallerDatabase::App(_))
+        matches!(self.source, StartSource::Outbox(_))
     }
 
     fn apply<'a, T: CallerTransaction>(
@@ -221,48 +210,46 @@ impl CallerOperation for StartWorkflowInCaller {
 /// transaction (v9: `transaction.start_batch`).
 #[derive(Debug, Clone)]
 enum StartBatchSource {
-    Prepared(PreparedWorkflowStartBatch),
+    /// The batch is held on the horsies database in the prepared form;
+    /// `main_database` is the name that the deferred call record holds.
+    Prepared {
+        prepared: PreparedWorkflowStartBatch,
+        definition: RunDefinition,
+        main_database: AppDatabaseName,
+    },
+    /// The batch is the outbox row in the names form, built at the call, on a
+    /// separate app database.
     Outbox(OutboxRow),
 }
 
 #[derive(Debug, Clone)]
 pub struct StartWorkflowBatchInCaller {
     source: StartBatchSource,
-    definition: RunDefinition,
-    database: CallerDatabase,
-    main_database: AppDatabaseName,
     origin: HeldCallOrigin,
 }
 
 impl StartWorkflowBatchInCaller {
-    /// The start of the batch `prepared` in a transaction on `database`.
+    /// The start of the batch `prepared` in a transaction on the horsies
+    /// database.
     pub(crate) fn new(
         prepared: PreparedWorkflowStartBatch,
         definition: RunDefinition,
-        database: CallerDatabase,
         main_database: AppDatabaseName,
     ) -> Self {
         Self {
-            source: StartBatchSource::Prepared(prepared),
-            definition,
-            database,
-            main_database,
+            source: StartBatchSource::Prepared {
+                prepared,
+                definition,
+                main_database,
+            },
             origin: HeldCallOrigin::Caller,
         }
     }
 
-    /// The outbox call `row` in a transaction on `database`.
-    pub(crate) fn new_outbox(
-        row: OutboxRow,
-        definition: RunDefinition,
-        database: CallerDatabase,
-        main_database: AppDatabaseName,
-    ) -> Self {
+    /// The outbox call `row` in a transaction on a separate app database.
+    pub(crate) const fn new_outbox(row: OutboxRow) -> Self {
         Self {
             source: StartBatchSource::Outbox(row),
-            definition,
-            database,
-            main_database,
             origin: HeldCallOrigin::Caller,
         }
     }
@@ -279,8 +266,12 @@ impl StartWorkflowBatchInCaller {
     ) -> Result<CallerCommit<HeldCallAnswer>, crate::refusal::Failure> {
         let site = transaction_site(Self::CALL);
         let origin = self.origin;
-        let prepared = match self.source {
-            StartBatchSource::Prepared(prepared) => prepared,
+        let (prepared, definition, main_database) = match self.source {
+            StartBatchSource::Prepared {
+                prepared,
+                definition,
+                main_database,
+            } => (prepared, definition, main_database),
             StartBatchSource::Outbox(row) => {
                 let mut run = CallerRun::new(caller);
                 return row
@@ -301,14 +292,10 @@ impl StartWorkflowBatchInCaller {
                 batch_keying(&prepared.items),
             ),
             payload: &payload,
-            definition: self.definition.clone(),
-        };
-        let target = HeldTarget {
-            database: &self.database,
-            main_database: &self.main_database,
+            definition,
         };
         let mut run = CallerRun::new(caller);
-        write_held(&mut run, &target, &held, &prepared.items)
+        hold_on_horsies(&mut run, &main_database, &held, &prepared.items)
             .await
             .map_err(|error| held_failure(error, &site))
     }
@@ -343,7 +330,7 @@ impl CallerOperation for StartWorkflowBatchInCaller {
     }
 
     fn is_outbox_call(&self) -> bool {
-        matches!(self.database, CallerDatabase::App(_))
+        matches!(self.source, StartBatchSource::Outbox(_))
     }
 
     fn apply<'a, T: CallerTransaction>(

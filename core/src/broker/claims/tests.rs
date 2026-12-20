@@ -119,6 +119,7 @@ async fn claim_respects_queue_pause_and_resume() {
             limit: crate::broker::claims::ClaimLimit::from_constant(4),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
+            runs_held_by_worker: Vec::new(),
         },
     )
     .await
@@ -150,6 +151,7 @@ async fn claim_respects_queue_pause_and_resume() {
             limit: crate::broker::claims::ClaimLimit::from_constant(4),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
+            runs_held_by_worker: Vec::new(),
         },
     )
     .await
@@ -324,6 +326,7 @@ async fn claim_enforces_queue_cap_cluster_cap_unlimited_and_release_frees_permit
             limit: crate::broker::claims::ClaimLimit::from_constant(5),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
+            runs_held_by_worker: Vec::new(),
         },
     )
     .await
@@ -358,6 +361,7 @@ async fn claim_enforces_queue_cap_cluster_cap_unlimited_and_release_frees_permit
             limit: crate::broker::claims::ClaimLimit::from_constant(5),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
+            runs_held_by_worker: Vec::new(),
         },
     )
     .await
@@ -389,6 +393,7 @@ async fn claim_enforces_queue_cap_cluster_cap_unlimited_and_release_frees_permit
             limit: crate::broker::claims::ClaimLimit::from_constant(5),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
+            runs_held_by_worker: Vec::new(),
         },
     )
     .await
@@ -435,6 +440,7 @@ async fn claim_unlimited_cluster_claims_without_stripe_rows() {
             limit: crate::broker::claims::ClaimLimit::from_constant(5),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
+            runs_held_by_worker: Vec::new(),
         },
     )
     .await
@@ -617,6 +623,7 @@ async fn claim_skips_task_names_under_force_generic_plan_and_uses_claim_index() 
             limit: crate::broker::claims::ClaimLimit::from_constant(4),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::from_ids([task_a_id]).unwrap(),
+            runs_held_by_worker: Vec::new(),
         },
     )
     .await
@@ -709,6 +716,7 @@ async fn claim_route_priority_order_and_concurrent_skip_locked_isolation() {
             limit: crate::broker::claims::ClaimLimit::from_constant(3),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
+            runs_held_by_worker: Vec::new(),
         },
     )
     .await
@@ -734,6 +742,7 @@ async fn claim_route_priority_order_and_concurrent_skip_locked_isolation() {
         limit: crate::broker::claims::ClaimLimit::from_constant(12),
         lease: Duration::from_secs(60),
         skipped_task_name_ids: SkippedTaskNameIds::none(),
+        runs_held_by_worker: Vec::new(),
     };
     let req2 = ClaimAttemptsRequest {
         worker_id: w2_id,
@@ -904,6 +913,7 @@ async fn begin_attempt_batch_group_a_all_classifications() {
             limit: crate::broker::claims::ClaimLimit::from_constant(10),
             lease: Duration::from_secs(600),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
+            runs_held_by_worker: Vec::new(),
         },
     )
     .await
@@ -1463,6 +1473,7 @@ async fn begin_attempt_batch_group_b_workflow_states() {
             limit: crate::broker::claims::ClaimLimit::from_constant(10),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
+            runs_held_by_worker: Vec::new(),
         },
     )
     .await
@@ -1577,6 +1588,7 @@ async fn renew_attempt_leases_and_poll_attempt_stop_states() {
             limit: crate::broker::claims::ClaimLimit::from_constant(3),
             lease: Duration::from_secs(30),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
+            runs_held_by_worker: Vec::new(),
         },
     )
     .await
@@ -1864,6 +1876,7 @@ async fn a_queue_name_of_255_bytes_registers_sends_and_claims_and_256_bytes_is_r
             limit: crate::broker::claims::ClaimLimit::from_constant(1),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
+            runs_held_by_worker: Vec::new(),
         },
     )
     .await
@@ -1897,6 +1910,7 @@ fn claim_request(
         limit: crate::broker::claims::ClaimLimit::try_from(limit).expect("positive claim limit"),
         lease: Duration::from_secs(60),
         skipped_task_name_ids: SkippedTaskNameIds::none(),
+        runs_held_by_worker: Vec::new(),
     }
 }
 
@@ -2194,6 +2208,7 @@ async fn a_dead_worker_is_reported_before_an_exhausted_cluster() {
         limit: crate::broker::claims::ClaimLimit::from_constant(4),
         lease: Duration::from_secs(60),
         skipped_task_name_ids: SkippedTaskNameIds::none(),
+        runs_held_by_worker: Vec::new(),
     };
     for payload in [b"{}", b"{}"] {
         send_cap_task(&fx, "unlim_task", payload).await;

@@ -19,8 +19,10 @@ use uuid::Uuid;
 use super::*;
 use crate::broker::core_rows::{checkout_batch, roll_back, StatementLog};
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
+use crate::broker::outbox::call_names::{decode_outbox_task_send, OutboxRetention};
 use crate::broker::outbox::{
-    ensure_app_outbox_schema, AppOutbox, CallerBatchOutcome, CallerSendOutcome, HeldCallOrigin,
+    decode_caller_command_payload, ensure_app_outbox_schema, outbox_send_row, AppOutbox,
+    CallerBatchOutcome, CallerCommandKind, CallerSendOutcome, HeldCallOrigin,
 };
 use crate::broker::pools::{open_pools_for_test_url, session_core_pool_for_test_url};
 use crate::catalog::{DeployCode, TransientCode};
@@ -109,7 +111,7 @@ async fn an_unkeyed_send_is_written_inline_and_commits_and_rolls_back_with_the_c
         let mut caller = TestCallerTransaction::begin(fixture.pool.url()).await;
         let outcome = dispatch_caller(
             &on,
-            SendTaskInCaller::new(send, horsies(), name()),
+            SendTaskInCaller::new(send, name()),
             &mut caller,
             &FaultSeam::Production,
         )
@@ -143,7 +145,7 @@ async fn an_inline_send_of_a_limited_task_waits_in_state_7_and_takes_no_limit_lo
     let mut caller = TestCallerTransaction::begin(fixture.pool.url()).await;
     dispatch_caller(
         &on,
-        SendTaskInCaller::new(send, horsies(), name()),
+        SendTaskInCaller::new(send, name()),
         &mut caller,
         &FaultSeam::Production,
     )
@@ -205,7 +207,7 @@ async fn write_through_own_transaction(
         let mut own = OwnTransaction::new(&mut transaction, deadline);
         dispatch_caller(
             on,
-            SendTaskBatchInCaller::new(batch, horsies(), name()),
+            SendTaskBatchInCaller::new(batch, name()),
             &mut own,
             &FaultSeam::Production,
         )
@@ -229,7 +231,7 @@ async fn a_batch_of_1000_items_is_written_inline_through_both_adapters_with_the_
     let mut caller = TestCallerTransaction::begin(fixture.pool.url()).await;
     let answer = dispatch_caller(
         &on,
-        SendTaskBatchInCaller::new(driver_batch, horsies(), name()),
+        SendTaskBatchInCaller::new(driver_batch, name()),
         &mut caller,
         &FaultSeam::Production,
     )
@@ -269,7 +271,7 @@ async fn a_keyed_send_is_held_for_the_relay_and_writes_no_run_inline() {
     let mut caller = TestCallerTransaction::begin(fixture.pool.url()).await;
     let outcome = dispatch_caller(
         &on,
-        SendTaskInCaller::new(send, horsies(), name()),
+        SendTaskInCaller::new(send, name()),
         &mut caller,
         &FaultSeam::Production,
     )
@@ -305,10 +307,11 @@ async fn a_send_in_the_outbox_of_a_separate_app_database_is_queued_there() {
     let send = SendTask::prepare(&item(&fixture, "plain_task", b"{\"o\":1}"), &config())
         .expect("prepares");
     let id = send.task_run_id().uuid();
+    let row = outbox_send_row(&outbox, send.prepared(), OutboxRetention::Days(14)).expect("a row");
     let mut caller = TestCallerTransaction::begin(app_db.url()).await;
     let outcome = dispatch_caller(
         &on,
-        SendTaskInCaller::new(send, CallerDatabase::App(outbox), name()),
+        SendTaskInCaller::new_outbox(row, name()),
         &mut caller,
         &FaultSeam::Production,
     )
@@ -328,6 +331,22 @@ async fn a_send_in_the_outbox_of_a_separate_app_database_is_queued_there() {
             .await
             .expect("count the queued calls");
     assert_eq!(queued, 1);
+    let stored: Vec<u8> =
+        sql::query_scalar("SELECT payload FROM horsies_app_outbox WHERE command_id = $1")
+            .bind(id)
+            .fetch_one(&app_test_pool)
+            .await
+            .expect("the stored payload");
+    assert_eq!(
+        decode_outbox_task_send(&stored)
+            .expect("the names decoder reads the row")
+            .task_run_id,
+        id
+    );
+    assert!(
+        decode_caller_command_payload(CallerCommandKind::TaskSend, &stored).is_err(),
+        "the held decoder refuses an outbox row"
+    );
     assert_eq!(count_runs(&fixture, id).await, 0);
 }
 
@@ -371,7 +390,7 @@ async fn a_statement_that_fails_with_40001_answers_caller_transaction_failed_and
     let kind = refused_kind(
         dispatch_caller(
             &on,
-            SendTaskInCaller::new(send, horsies(), name()),
+            SendTaskInCaller::new(send, name()),
             &mut caller,
             &FaultSeam::Production,
         )
@@ -417,7 +436,7 @@ async fn a_send_of_an_unregistered_task_in_the_callers_transaction_is_refused_be
     let kind = refused_kind(
         dispatch_caller(
             &on,
-            SendTaskInCaller::new(send, horsies(), name()),
+            SendTaskInCaller::new(send, name()),
             &mut caller,
             &FaultSeam::Production,
         )
@@ -447,7 +466,7 @@ async fn an_unreachable_database_before_the_callers_statements_is_caller_transac
     let kind = refused_kind(
         dispatch_caller(
             &unreachable,
-            SendTaskInCaller::new(send, horsies(), name()),
+            SendTaskInCaller::new(send, name()),
             &mut caller,
             &FaultSeam::Production,
         )

@@ -94,12 +94,19 @@ mod held_signal_calls;
 mod held_workflow_calls;
 mod held_workflow_reruns;
 #[cfg(test)]
+mod names_test_rows;
+#[cfg(test)]
 mod own_transaction_calls;
 pub(crate) mod task_caller;
 #[cfg(test)]
+pub(crate) use names_test_rows::{
+    outbox_send_batch_in_tx, outbox_send_batch_row, outbox_send_in_tx, outbox_send_row,
+    outbox_start_batch_in_tx, outbox_start_batch_row, outbox_start_in_tx, outbox_start_item_of,
+    outbox_start_row, FIXTURE_RETENTION,
+};
+#[cfg(test)]
 pub(crate) use own_transaction_calls::{
-    outbox_rerun_prepared_in_tx, outbox_send_batch_in_tx, outbox_send_in_tx,
-    send_batch_in_caller_tx, send_in_caller_tx,
+    outbox_rerun_prepared_in_tx, send_batch_in_caller_tx, send_in_caller_tx,
 };
 
 pub(crate) use app_outbox::AppOutboxStatements;
@@ -133,9 +140,7 @@ pub(crate) use held_workflow_calls::{
     HeldWriteError,
 };
 #[cfg(test)]
-pub(crate) use held_workflow_calls::{
-    outbox_start_batch_in_tx, outbox_start_in_tx, start_batch_in_caller_tx, start_in_caller_tx,
-};
+pub(crate) use held_workflow_calls::{start_batch_in_caller_tx, start_in_caller_tx};
 pub(crate) use held_workflow_reruns::{
     decode_workflow_rerun_payload, encode_workflow_rerun_answer, encode_workflow_rerun_payload,
     WorkflowRerunCommand,
@@ -4650,9 +4655,16 @@ mod tests {
             .begin(IsolationLevel::ReadCommitted, app_deadline)
             .await
             .expect("begin app tx");
-        let call = outbox_send_in_tx(&mut app_tx, StatementLog::Off, &outbox, &item, app_deadline)
-            .await
-            .expect("insert app outbox row");
+        let call = outbox_send_in_tx(
+            &mut app_tx,
+            StatementLog::Off,
+            &outbox,
+            &item,
+            FIXTURE_RETENTION,
+            app_deadline,
+        )
+        .await
+        .expect("insert app outbox row");
 
         // While app_tx is open, concurrent call_answer_outbox MUST return
         // NotCommittedYet immediately without blocking!
@@ -4692,6 +4704,7 @@ mod tests {
             StatementLog::Off,
             &outbox,
             &rb_item,
+            FIXTURE_RETENTION,
             app_deadline,
         )
         .await

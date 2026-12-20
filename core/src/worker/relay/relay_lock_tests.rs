@@ -22,7 +22,9 @@ use super::{
     CLAIM_OUTBOX_COMMAND_SLOT,
 };
 use crate::broker::core_rows::{checkout_batch, StatementLog};
-use crate::broker::outbox::{ensure_app_outbox_schema, outbox_send_in_tx, AppOutbox};
+use crate::broker::outbox::{
+    ensure_app_outbox_schema, outbox_send_in_tx, AppOutbox, FIXTURE_RETENTION,
+};
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::defaults::{LOCK_NS_APP_OUTBOX_RELAY, RELAY_BATCH};
@@ -127,9 +129,16 @@ async fn queue_rows(w: &World, rows: usize) -> Vec<Uuid> {
         let id = mint_task_id_at(base_micros + offset).expect("a task run id");
         item.task_run_id = Some(id);
         let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).expect("a send");
-        let _call = outbox_send_in_tx(&mut tx, StatementLog::Off, &w.outbox, &prepared, deadline)
-            .await
-            .expect("an outbox row");
+        let _call = outbox_send_in_tx(
+            &mut tx,
+            StatementLog::Off,
+            &w.outbox,
+            &prepared,
+            FIXTURE_RETENTION,
+            deadline,
+        )
+        .await
+        .expect("an outbox row");
         ids.push(id);
     }
     tx.commit(deadline).await.expect("commit the outbox rows");

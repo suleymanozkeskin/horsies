@@ -384,6 +384,15 @@ pub struct ClaimAttemptsRequest {
     pub limit: ClaimLimit,
     pub lease: Duration,
     pub skipped_task_name_ids: SkippedTaskNameIds,
+    /// The task runs whose earlier attempt the claiming worker still holds
+    /// (dispatched, until its end is written and its run is forgotten). The
+    /// claim skips their entries: the end write of an attempt that retries
+    /// commits the next attempt of the same run, due at once when its retry
+    /// interval is zero, and a doorbell for its route, before the worker
+    /// forgets the earlier attempt; a run has at most one attempt held by one
+    /// worker. A skipped entry stays due for every worker. Bounded by the
+    /// attempts that the worker holds.
+    pub runs_held_by_worker: Vec<Uuid>,
 }
 
 /// One claimed attempt row returned by [`claim_attempts`].

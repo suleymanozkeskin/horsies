@@ -90,6 +90,7 @@ async fn claim(
         limit: crate::broker::claims::ClaimLimit::try_from(limit).expect("positive claim limit"),
         lease,
         skipped_task_name_ids: SkippedTaskNameIds::none(),
+        runs_held_by_worker: Vec::new(),
     };
     claim_attempts(&fx.core, StatementLog::Off, &request)
         .await

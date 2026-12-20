@@ -993,6 +993,7 @@ impl GraphTestHarness {
             limit: crate::broker::claims::ClaimLimit::from_constant(1),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
+            runs_held_by_worker: Vec::new(),
         };
         let claimed = claim_attempts(&self.pool, StatementLog::Off, &req)
             .await
