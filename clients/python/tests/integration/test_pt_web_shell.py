@@ -6,17 +6,19 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import MutableMapping
 from typing import Any
 
 import pytest
 
 import horsies
 import horsies._core as _core
+from horsies.core.web import AsgiWebUi
 from tests.integration.test_web_ui_routes import _open, _web
 
 
 async def _asgi_get(
-    asgi: Any, path: str, *, root_path: str = '', raw_path: bytes | None = None, query: bytes = b''
+    asgi: horsies.AsgiApp, path: str, *, root_path: str = '', raw_path: bytes | None = None, query: bytes = b''
 ) -> tuple[int, dict[str, str], bytes]:
     status = 0
     headers: dict[str, str] = {}
@@ -28,7 +30,7 @@ async def _asgi_get(
         first, sent = not sent, True
         return {'type': 'http.request', 'body': b'', 'more_body': False} if first else {'type': 'http.disconnect'}
 
-    async def send(message: dict[str, Any]) -> None:  # SAFETY: the ASGI protocol types the message and the scope as dicts of any value
+    async def send(message: MutableMapping[str, Any]) -> None:  # SAFETY: the ASGI protocol types the message and the scope as dicts of any value
         nonlocal status
         if message['type'] == 'http.response.start':
             status = int(message['status'])
@@ -50,7 +52,7 @@ async def _asgi_get(
     return status, headers, b''.join(chunks)
 
 
-async def _meta(asgi: Any) -> dict[str, Any]:  # SAFETY: the ASGI protocol types the message and the scope as dicts of any value
+async def _meta(asgi: horsies.AsgiApp) -> dict[str, Any]:  # SAFETY: the ASGI protocol types the message and the scope as dicts of any value
     status, headers, body = await _asgi_get(asgi, '/api/meta')
     assert status == 200 and headers['content-type'].startswith('application/json'), (status, headers, body)
     return json.loads(body)
@@ -108,7 +110,7 @@ async def test_the_meta_route_of_a_view_only_app_reports_the_commands_as_disable
     assert meta['actions_disabled_reason'] == 'DEPLOYMENT_SWITCH'
 
 
-def _request(path: str, grant: Any, *, base_path: str = '') -> Any:
+def _request(path: str, grant: _core.AccessGrant, *, base_path: str = '') -> _core.WebRequest:
     return _core.WebRequest(
         method='GET',
         path=path,
@@ -127,7 +129,8 @@ async def test_the_meta_route_answers_403_not_authorized_when_the_view_is_refuse
         horsies.Definitions(), database=horsies.Database(url='postgresql://u@127.0.0.1:1/never_reached')
     )
     assert isinstance(created, horsies.Ok), created
-    web: Any = created.value.ops.web_ui(allow_commands=True)
+    web = created.value.ops.web_ui(allow_commands=True)
+    assert isinstance(web, AsgiWebUi), web
     refused = await web._handler.handle_async(
         _request('/api/meta', _core.AccessGrant(view='REFUSED', act='NOT_ASKED'))
     )

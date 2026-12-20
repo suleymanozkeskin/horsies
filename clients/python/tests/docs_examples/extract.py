@@ -309,13 +309,25 @@ def read_blocks(page: Path, text: str) -> Ok[tuple[Block, ...]] | Err[tuple[Extr
     return Ok(tuple(blocks))
 
 
-def _needs_function_body(code: str) -> bool:
-    """Return True when the code uses ``await`` or ``return`` outside a function."""
+@dataclass(frozen=True)
+class RunsAsWritten:
+    """The code compiles at module level."""
+
+
+@dataclass(frozen=True)
+class NeedsFunctionBody:
+    """The code does not compile at module level: it uses ``await`` or ``return`` outside a function."""
+
+    compile_error: str
+
+
+def _function_body_need(code: str) -> RunsAsWritten | NeedsFunctionBody:
+    """Compiles the code at module level. It runs no code."""
     try:
         compile(code, '<block>', 'exec')
-    except SyntaxError:
-        return True
-    return False
+    except SyntaxError as error:
+        return NeedsFunctionBody(compile_error=str(error))
+    return RunsAsWritten()
 
 
 def _wrap_in_async_function(text: str) -> str:
@@ -351,7 +363,7 @@ def render_page_files(blocks: tuple[Block, ...]) -> dict[str, str]:
         bodies[name] = (
             bodies.get(name, '') + f'# source: {block.page.as_posix()}:{block.line}\n{block.code}\n\n'
         )
-        if block.title is None and _needs_function_body(block.code):
+        if block.title is None and isinstance(_function_body_need(block.code), NeedsFunctionBody):
             wrapped.add(name)
     return {
         name: _wrap_in_async_function(body) if name in wrapped else body

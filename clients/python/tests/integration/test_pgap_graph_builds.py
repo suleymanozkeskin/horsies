@@ -5,14 +5,14 @@ builder that raises, a stored input that does not decode into the input type, an
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass
-from datetime import timedelta
-from typing import Any
 
 import pytest
 
 import horsies
 from tests.flow_support import Num, end_of, node_of, open_runtime, run_idle, run_state_of, start_graph
+from tests.task_support import WEEK, shared_graph, shared_task
 
 
 @dataclass(frozen=True)
@@ -40,34 +40,13 @@ class Fixes:
     node_id = 'bad\ud800id'
 
 
-def _shared(name: str) -> Any:
-    return horsies.task(
-        name,
-        execution=horsies.Execution.SHARED,
-        timeout=timedelta(seconds=10),
-        cancel_grace=timedelta(seconds=1),
-        retry=horsies.Retry.none(),
-        retention=horsies.Retention.days(7),
-    )
-
-
-@_shared('pgap_gb_const')
+@shared_task('pgap_gb_const', retention=WEEK)
 async def _const(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult[int]:
     _ = attempt
     return horsies.Ok(value.n)
 
 
-def _graph_options(name: str) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
-    return {
-        'name': name,
-        'version': 1,
-        'execution': horsies.Execution.SHARED,
-        'deadline': timedelta(minutes=30),
-        'retention': horsies.Retention.days(7),
-    }
-
-
-@horsies.graph(**_graph_options('pgap_gb_raising'), check_inputs=(Plan(n=1),))
+@shared_graph('pgap_gb_raising', check_input=Plan(n=1), retention=WEEK)
 def _raising(g: horsies.GraphBuilder, data: Plan) -> horsies.GraphEnd[int]:
     if Fixes.builder_raises and data.n == 2:
         raise RuntimeError('the builder cannot build for this input')
@@ -75,25 +54,25 @@ def _raising(g: horsies.GraphBuilder, data: Plan) -> horsies.GraphEnd[int]:
     return g.end(output=only, completes_when=horsies.AllOf(only))
 
 
-@horsies.graph(**_graph_options('pgap_gb_guarded'), check_inputs=(Guarded(n=1),))
+@shared_graph('pgap_gb_guarded', check_input=Guarded(n=1), retention=WEEK)
 def _guarded(g: horsies.GraphBuilder, data: Guarded) -> horsies.GraphEnd[int]:
     only = g.task('only', _const, Num(n=data.n))
     return g.end(output=only, completes_when=horsies.AllOf(only))
 
 
-@horsies.graph(**_graph_options('pgap_gb_node_id'), check_inputs=(Plan(n=1),))
+@shared_graph('pgap_gb_node_id', check_input=Plan(n=1), retention=WEEK)
 def _node_id(g: horsies.GraphBuilder, data: Plan) -> horsies.GraphEnd[int]:
     only = g.task(Fixes.node_id if data.n == 2 else 'only', _const, Num(n=data.n))
     return g.end(output=only, completes_when=horsies.AllOf(only))
 
 
-@horsies.graph(**_graph_options('pgap_gb_child'), check_inputs=(Guarded(n=1),))
+@shared_graph('pgap_gb_child', check_input=Guarded(n=1), retention=WEEK)
 def _child(g: horsies.GraphBuilder, data: Guarded) -> horsies.GraphEnd[int]:
     only = g.task('only', _const, Num(n=data.n))
     return g.end(output=only, completes_when=horsies.AllOf(only))
 
 
-@horsies.graph(**_graph_options('pgap_gb_parent'), check_inputs=(Plan(n=1),))
+@shared_graph('pgap_gb_parent', check_input=Plan(n=1), retention=WEEK)
 def _parent(g: horsies.GraphBuilder, data: Plan) -> horsies.GraphEnd[int]:
     first = g.task('first', _const, Num(n=data.n))
     inner = g.child('inner', _child, Guarded(n=first.value()), waits_for=horsies.AllOf(first))
@@ -105,13 +84,13 @@ DEFINITIONS = horsies.Definitions(
 )
 
 
-async def _quarantine_of(runtime: horsies.TestRuntime, run: Any) -> horsies.Quarantine:
+async def _quarantine_of(runtime: horsies.TestRuntime, run: horsies.AnyWorkflowRunRef) -> horsies.Quarantine:
     state = await run_state_of(runtime, run)
     assert isinstance(state, horsies.WorkflowRunQuarantined), state
     return state.quarantine
 
 
-async def _unblock(runtime: horsies.TestRuntime, run: Any) -> None:
+async def _unblock(runtime: horsies.TestRuntime, run: horsies.AnyWorkflowRunRef) -> None:
     quarantine = await _quarantine_of(runtime, run)
     unblocked = await runtime.app.unblock(run, quarantine=quarantine.id, reason='the cause is fixed')
     assert isinstance(unblocked, horsies.Applied), unblocked
@@ -119,7 +98,7 @@ async def _unblock(runtime: horsies.TestRuntime, run: Any) -> None:
 
 
 @pytest.fixture(autouse=True)
-def _causes_are_present() -> Any:
+def _causes_are_present() -> Iterator[None]:
     Fixes.builder_raises, Fixes.input_accepted, Fixes.node_id = True, True, 'bad\ud800id'
     yield
     Fixes.builder_raises, Fixes.input_accepted, Fixes.node_id = True, True, 'bad\ud800id'

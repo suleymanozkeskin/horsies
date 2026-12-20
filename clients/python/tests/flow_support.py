@@ -177,6 +177,14 @@ def is_open_step(facts: horsies.StepFacts) -> bool:
     return isinstance(facts, horsies.StepOpen)
 
 
+def task_run_id_of_step(facts: horsies.StepFacts) -> horsies.TaskRunId:
+    """The id of the task run that a step made. The test fails (`AssertionError`) when the step has no task run."""
+    assert isinstance(facts, (horsies.StepEnded, horsies.StepOpen)), facts
+    assert isinstance(facts.run, horsies.StepHasRun), facts
+    assert isinstance(facts.run.run, horsies.TaskRunId), facts
+    return facts.run.run
+
+
 async def attempt_times_of_step(runtime: horsies.TestRuntime, facts: horsies.StepFacts) -> tuple[datetime, datetime]:
     """`(began_at, ended_at)` of the one attempt of the task run that a step made."""
     assert isinstance(facts, (horsies.StepEnded, horsies.StepOpen)), facts

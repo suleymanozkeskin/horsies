@@ -7,45 +7,36 @@ from __future__ import annotations
 
 import asyncio
 from datetime import timedelta
-from typing import Any
+from typing import Any, Never
 
 import psycopg
 import pytest
 
 import horsies
 from tests.flow_support import open_runtime, run_idle, table_count
+from tests.task_support import shared_task
 
 
-def _task(name: str, **kwargs: Any) -> Any:
-    return horsies.task(
-        name,
-        execution=horsies.Execution.SHARED,
-        timeout=timedelta(seconds=10),
-        cancel_grace=timedelta(seconds=1),
-        retry=horsies.Retry.none(),
-        **kwargs,
-    )
-
-
-@_task('fs3_double', retention=horsies.Retention.days(7))
+@shared_task('fs3_double', retention=horsies.Retention.days(7))
 async def _double(attempt: horsies.AsyncAttempt, value: int) -> horsies.TaskResult[int]:
     _ = attempt
     return horsies.Ok(value * 2)
 
 
-@_task('fs3_double_14', retention=horsies.Retention.days(14))
+@shared_task('fs3_double_14', retention=horsies.Retention.days(14))
 async def _double_14(attempt: horsies.AsyncAttempt, value: int) -> horsies.TaskResult[int]:
     _ = attempt
     return horsies.Ok(value * 2)
 
 
-@_task('fs3_echo', retention=horsies.Retention.days(7))
+@shared_task('fs3_echo', retention=horsies.Retention.days(7))
+# SAFETY: the echo task takes any value: the tests send values that the codec accepts and values that it refuses
 async def _echo(attempt: horsies.AsyncAttempt, value: Any) -> horsies.TaskResult[Any]:
     _ = attempt
     return horsies.Ok(value)
 
 
-@_task('a', retention=horsies.Retention.days(7))
+@shared_task('a', retention=horsies.Retention.days(7))
 async def _one_character(attempt: horsies.AsyncAttempt, value: int) -> horsies.TaskResult[int]:
     _ = attempt
     return horsies.Ok(value + 1)
@@ -65,7 +56,7 @@ def _blocking_app(db_url: str, **kwargs: Any) -> horsies.Horsies:
     return created.value
 
 
-async def _state(runtime: horsies.TestRuntime, run: Any) -> horsies.TaskRunState:
+async def _state(runtime: horsies.TestRuntime, run: horsies.AnyTaskRunRef) -> horsies.TaskRunState:
     found = await runtime.app.state(run)
     assert isinstance(found, horsies.Found), found
     return found.value
@@ -94,7 +85,7 @@ async def test_a_send_with_a_delay_of_zero_is_sent_due_at_once_and_runs_without_
         assert isinstance(sent, horsies.Sent), sent
         state = await _state(runtime, sent.run)
 
-        def blocking() -> Any:
+        def blocking() -> horsies.SendOutcome[horsies.TaskRunRef[int, int, Never]]:
             with _blocking_app(db_url) as sync_app:
                 return sync_app.send(_double, 5, delay=timedelta(0))
 
@@ -183,7 +174,7 @@ async def test_a_blocking_send_with_a_delay_outside_a_loop_is_sent_due_after_its
     runtime = await _open(db_url)
     async with runtime:
 
-        def blocking() -> Any:
+        def blocking() -> horsies.SendOutcome[horsies.TaskRunRef[int, int, Never]]:
             with _blocking_app(db_url) as sync_app:
                 return sync_app.send(_double, 6, delay=timedelta(seconds=5))
 
@@ -214,7 +205,7 @@ async def test_a_blocking_send_with_a_delay_outside_a_loop_is_sent_due_after_its
     ],
 )
 async def test_the_detail_of_a_refused_input_names_the_cause_and_holds_no_value_of_the_input(
-    db_url: str, secret: Any, cause: str
+    db_url: str, secret: object, cause: str  # SAFETY: a pytest case value: a payload that the codec refuses, of any type
 ) -> None:
     runtime = await _open(db_url)
     async with runtime:

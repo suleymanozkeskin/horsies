@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timedelta, timezone
-from typing import Any
 
 import psycopg
 import pytest
@@ -28,7 +27,7 @@ from tests.flow_support import (
 MINUTE = timedelta(minutes=1)
 
 
-def _graph(name: str, **kwargs: Any) -> Any:
+def _graph(name: str) -> horsies.GraphDecorator[Num]:
     return horsies.graph(
         name,
         version=1,
@@ -36,7 +35,6 @@ def _graph(name: str, **kwargs: Any) -> Any:
         deadline=timedelta(minutes=60),
         retention=horsies.Retention.days(7),
         check_inputs=(Num(n=1),),
-        **kwargs,
     )
 
 
@@ -246,7 +244,8 @@ async def test_concurrent_starts_under_one_key_give_one_run_and_with_two_inputs_
         )
         rows = await table_count(db_url, 'horsies_workflow_runs')
     assert all(isinstance(s, horsies.Started) for s in same), same
-    assert len({s.run.id for s in same}) == 1 and sum(1 for s in same if not s.already_started) == 1, same
+    same_starts = [s for s in same if isinstance(s, horsies.Started)]
+    assert len({s.run.id for s in same_starts}) == 1 and sum(1 for s in same_starts if not s.already_started) == 1, same
     kinds = sorted(type(m).__name__ for m in mixed)
     assert kinds == ['KeyConflict', 'Started'], mixed
     assert rows == 2
@@ -260,7 +259,8 @@ async def test_concurrent_unkeyed_starts_of_one_graph_make_distinct_runs(db_url:
         started = await asyncio.gather(*(runtime.app.start(_two_nodes, Num(n=1)) for _ in range(4)))
         rows = await table_count(db_url, 'horsies_workflow_runs')
     assert all(isinstance(s, horsies.Started) for s in started), started
-    assert len({s.run.id for s in started}) == 4 and rows == 4
+    started_runs = [s for s in started if isinstance(s, horsies.Started)]
+    assert len({s.run.id for s in started_runs}) == 4 and rows == 4
 
 
 # --- refused and failed starts write nothing

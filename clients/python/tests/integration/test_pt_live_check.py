@@ -9,7 +9,6 @@ import subprocess
 import sys
 import textwrap
 from pathlib import Path
-from typing import Any
 
 import psycopg
 import pytest
@@ -25,7 +24,7 @@ def _database_name(url: str) -> str:
     return url.rsplit('/', 1)[1].split('?', 1)[0]
 
 
-async def _check_live(db_url: str, worker: horsies.Worker | None = None) -> Any:
+async def _check_live(db_url: str, worker: horsies.Worker | None = None) -> horsies.LiveCheckOutcome:
     runtime = await open_runtime(DEFINITIONS, db_url)
     async with runtime:
         created = horsies.AsyncHorsies.create(DEFINITIONS, database=horsies.Database(url=db_url), worker=worker)

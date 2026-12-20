@@ -14,6 +14,7 @@ import pytest
 import horsies
 from tests.flow_support import FlowError, Num, open_runtime, run_idle, table_count
 from tests.ss_support import uuid_of
+from tests.task_support import shared_task
 
 
 @horsies.task(
@@ -39,13 +40,17 @@ async def _open(db_url: str) -> horsies.TestRuntime:
     return await open_runtime(DEFINITIONS, db_url)
 
 
-async def _state(runtime: horsies.TestRuntime, run: Any) -> horsies.TaskRunState:
+async def _state(runtime: horsies.TestRuntime, run: horsies.AnyTaskRunRef) -> horsies.TaskRunState:
     found = await runtime.app.state(run)
     assert isinstance(found, horsies.Found), found
     return found.value
 
 
-def _refused_call(outcome: Any, code: horsies.InvalidCallCode, field_in_detail: str) -> None:
+def _refused_call(
+    outcome: horsies.SendOutcome[horsies.AnyTaskRunRef] | horsies.KeyedSendOutcome[horsies.AnyTaskRunRef],
+    code: horsies.InvalidCallCode,
+    field_in_detail: str,
+) -> None:
     assert isinstance(outcome, horsies.NotSent | horsies.NotStarted), outcome
     reason = outcome.reason
     assert isinstance(reason, horsies.InvalidCall), outcome
@@ -262,15 +267,8 @@ async def test_a_keyed_send_stores_its_key_and_the_keep_window_of_one_day_on_the
 # --- the retention of a run -------------------------------------------------------------------------------------
 
 
-def _task_with_retention(days: int) -> Any:
-    @horsies.task(
-        'ss5_retention',
-        execution=horsies.Execution.SHARED,
-        timeout=timedelta(seconds=10),
-        cancel_grace=timedelta(seconds=1),
-        retry=horsies.Retry.none(),
-        retention=horsies.Retention.days(days),
-    )
+def _task_with_retention(days: int) -> horsies.Task[Num, int, FlowError]:
+    @shared_task('ss5_retention', retention=horsies.Retention.days(days))
     async def retained(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult[int, FlowError]:
         _ = attempt
         return horsies.Ok(value.n)
