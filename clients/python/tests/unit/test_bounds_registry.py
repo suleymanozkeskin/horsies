@@ -60,6 +60,7 @@ UNITS: Final[frozenset[str]] = frozenset(
         'handlers',
         'depth',
         'threshold',
+        'exit code',
     }
 )
 
