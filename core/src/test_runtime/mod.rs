@@ -618,8 +618,7 @@ impl TestRuntime {
             Ok(Ok(work)) => Ok(work == stepping::StepWork::Ran),
             Ok(Err(error)) => Err(StepFailure::Engine(error)),
             Err(crash) => {
-                self.shared
-                    .replace_worker(&mut state)
+                Box::pin(self.shared.replace_worker(&mut state))
                     .await
                     .map_err(|cause| StepFailure::RecoveryFailed {
                         point: crash.point,
@@ -640,8 +639,7 @@ impl TestRuntime {
             return Err(RunUntilIdleError::MaxStepsOutOfRange { max_steps });
         }
         for steps_run in 0..max_steps {
-            let ran = self
-                .step()
+            let ran = Box::pin(self.step())
                 .await
                 .map_err(|cause| RunUntilIdleError::Step { steps_run, cause })?;
             if !ran {
@@ -657,8 +655,7 @@ impl TestRuntime {
     /// Errors: [`StepError::Engine`] names a failed recovery.
     pub async fn lose_worker(&self) -> Result<(), StepError> {
         let mut state = self.shared.engine.lock().await;
-        self.shared
-            .replace_worker(&mut state)
+        Box::pin(self.shared.replace_worker(&mut state))
             .await
             .map_err(|cause| StepError::Engine {
                 stage: "recovery of the lost worker",

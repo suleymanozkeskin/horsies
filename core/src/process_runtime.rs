@@ -57,18 +57,26 @@ pub const PRODUCER_THREAD_NAME: &str = "horsies-core";
 ///
 /// Measured need, debug build, Linux x86_64, smallest size that passes:
 /// - the wake-up of a graph with three levels of nested joins, run by the
-///   test runtime: 2,048 KiB overflows, 2,112 KiB passes;
+///   test runtime: 2,048 KiB overflows, 2,112 KiB passes (measured before
+///   item 112; not re-measured on base `04ca2cf37` because
+///   `test_runtime::tests::definitions()` fails check with 20 problems after
+///   `0f979bd3b`);
 /// - the apply of a held signal-or-start, from the relay down to the first
-///   statement: 896 KiB overflows, 960 KiB passes;
+///   statement (after item 112 boxing): 640 KiB overflows, 704 KiB passes
+///   (down from 896 KiB / 960 KiB before boxing; margin 11.6 times at 8 MiB);
 /// - the whole chain of a worker for a held signal-or-start, from its serve
-///   to the first statement: 2,108,928 bytes (read from the frame prologues
-///   of the debug build); it overran the 2 MiB of tokio;
+///   to the first statement: 2,108,928 bytes before item 112 (read from the
+///   frame prologues of the debug build); `run_services`, `boot_worker`, and
+///   the relay/held-call/wake-up boundaries are now boxed and guarded by
+///   `deny(clippy::large_futures)` (`future-size-threshold = 16384`);
 /// - the TypeScript graph integration test with nested joins
 ///   (`durable_and_graph.test.ts`, Bun): 2,048 KiB ends in SIGSEGV (exit 139,
 ///   inside the nested-joins test), 2,112 KiB passes (8/8, confirmed across
-///   three runs; margin 3.9 times at 8 MiB).
+///   three runs; margin 3.9 times at 8 MiB; not re-measured on horsies-build
+///   because `clients/typescript/node_modules` is absent).
 ///
-/// Margin: 8 MiB is 3.8 times the deepest measured need (2.1 MiB). The
+/// Margin: 8 MiB is at least 3.8 times the deepest measured need (2.1 MiB),
+/// so the 8 MiB value stays. The
 /// tests `a_graph_with_nested_joins_completes_on_threads_of_half_the_runtime_stack`
 /// and `a_held_signal_or_start_is_applied_on_threads_of_half_the_runtime_stack`
 /// run the two deepest paths on threads of half of this size, so a change

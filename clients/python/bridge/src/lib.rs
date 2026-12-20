@@ -19,6 +19,8 @@
 //! - Child processes serve through `serve_child_blocking` (`child`) and Linux
 //!   preload parents speak the preload frame protocol (`frames`).
 
+#![cfg_attr(not(test), deny(clippy::large_futures))]
+
 mod app_code;
 mod attempt;
 mod bridge;

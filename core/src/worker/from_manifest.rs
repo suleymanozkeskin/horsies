@@ -538,14 +538,14 @@ async fn run_worker_with(
     let fault = start.loop_fault;
     #[cfg(not(test))]
     let fault = supervision::LoopFault::default();
-    let booted = match boot::boot_worker(start, schedule, &stop).await? {
+    let booted = match Box::pin(boot::boot_worker(start, schedule, &stop)).await? {
         boot::Booted::Serving(booted) => booted,
         boot::Booted::StoppedDuringBoot(stopped) => {
             return Ok(WorkerRunEnd::StoppedDuringBoot(*stopped));
         }
     };
     log_boot_step(BootStep::Serving);
-    Ok(serve::serve_until_stopped(*booted, &stop, fault).await)
+    Ok(Box::pin(serve::serve_until_stopped(*booted, &stop, fault)).await)
 }
 
 /// Logs that the boot reached `step`.

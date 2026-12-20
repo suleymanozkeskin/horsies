@@ -12,6 +12,7 @@
 //!   lint `clippy::undocumented_unsafe_blocks` refuses one without it.
 
 #![deny(clippy::undocumented_unsafe_blocks)]
+#![cfg_attr(not(test), deny(clippy::large_futures))]
 #![allow(
     clippy::needless_pass_by_value,
     reason = "napi-derive exports take owned N-API values by value"

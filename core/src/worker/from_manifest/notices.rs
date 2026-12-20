@@ -203,7 +203,7 @@ async fn relay_until_answered(coordinator: &Arc<WorkerCoordinator>, stop: &Cance
         let pass = on_own_task(async move {
             #[cfg(test)]
             super::loop_tasks::unit_runs(super::supervision::ServiceLoop::HeldCommandRelay);
-            pass_coordinator.relay_held_commands().await
+            Box::pin(pass_coordinator.relay_held_commands()).await
         });
         match pass.await {
             Ok(report) if report.total_processed() >= RELAY_BATCH => {}

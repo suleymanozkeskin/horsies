@@ -27,6 +27,7 @@
 //! `[lints.rust]`, and `clippy::unused_result_ok` in CI. `let _ = ..` is the documented deliberate discard.
 
 #![allow(unused_variables, dead_code)]
+#![cfg_attr(not(test), deny(clippy::large_futures))]
 #![allow(
     clippy::result_large_err,
     clippy::type_complexity,

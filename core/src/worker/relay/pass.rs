@@ -296,7 +296,8 @@ pub(crate) async fn relay_same_db_commands(
     let mut report = RelayPassReport::default();
     let mut position = PassPosition::Start;
     while report.total_processed() < answer_bound {
-        let Some(read) = relay_next_held_command(horsies_pool, inputs, position).await? else {
+        let Some(read) = Box::pin(relay_next_held_command(horsies_pool, inputs, position)).await?
+        else {
             break;
         };
         position = PassPosition::After(read.cursor);
@@ -350,7 +351,7 @@ async fn relay_next_held_command(
         return Ok(None);
     };
     let command_id = command.cursor.last_read.command_id;
-    let applied = apply_command_inside_locked_tx(
+    let applied = Box::pin(apply_command_inside_locked_tx(
         &mut tx,
         pool,
         inputs.log,
@@ -359,7 +360,7 @@ async fn relay_next_held_command(
         command.kind,
         command.payload.as_deref(),
         deadline,
-    )
+    ))
     .await;
     let finished = finish_command(tx, inputs, command_id, applied, deadline).await;
     Ok(Some(HeldCommandRead {
@@ -576,7 +577,10 @@ pub(crate) async fn relay_app_outbox(
             break;
         };
         let more_after_page = rows.len() >= RELAY_BATCH;
-        match (page_relay.relay(&rows, &mut report).await, more_after_page) {
+        match (
+            Box::pin(page_relay.relay(&rows, &mut report)).await,
+            more_after_page,
+        ) {
             (PassStep::Continue, true) => position = PassPosition::After(cursor),
             (PassStep::Continue, false) | (PassStep::Stop, _) => break,
         }
@@ -603,7 +607,13 @@ impl OutboxPageRelay<'_> {
                 return PassStep::Stop;
             }
             let source = (self.app_pool, self.outbox);
-            let end = relay_outbox_row(self.horsies_pool, source, self.inputs, row).await;
+            let end = Box::pin(relay_outbox_row(
+                self.horsies_pool,
+                source,
+                self.inputs,
+                row,
+            ))
+            .await;
             match report.record(end) {
                 PassStep::Continue => {}
                 PassStep::Stop => return PassStep::Stop,
