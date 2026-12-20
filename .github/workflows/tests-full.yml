@@ -40,11 +40,11 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-    # The floor and the newest supported major: PostgreSQL 16 and 18.
+    # Every supported major: PostgreSQL 16, 17 and 18.
     strategy:
       fail-fast: false
       matrix:
-        postgres: ['16', '18']
+        postgres: ['16', '17', '18']
     services:
       postgres:
         image: postgres:${{ matrix.postgres }}
@@ -166,7 +166,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        postgres: ['16', '18']
+        postgres: ['16', '17', '18']
     services:
       postgres:
         image: postgres:${{ matrix.postgres }}
