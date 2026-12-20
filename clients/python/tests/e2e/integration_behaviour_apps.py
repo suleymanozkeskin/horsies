@@ -13,6 +13,7 @@ from typing import Any
 
 import horsies
 from tests import environment
+from tests.task_support import WEEK, isolated_task
 
 Q_CAP_ONE = horsies.Queue('ig_cap_one', priority=10, cap=horsies.Cap.at_most(1))
 Q_CAP_TWO = horsies.Queue('ig_cap_two', priority=10, cap=horsies.Cap.at_most(2))
@@ -44,14 +45,16 @@ def append_line(path: str, text: str) -> None:
         handle.write(text + '\n')
 
 
-def _isolated(name: str, timeout_s: float, **kwargs: Any) -> Any:
-    return horsies.task(
+def _isolated(
+    name: str, timeout_s: float, queue: horsies.Queue = horsies.Queue.DEFAULT, retry: horsies.Retry | None = None
+) -> horsies.TaskDecorator:
+    return isolated_task(
         name,
-        execution=horsies.Execution.ISOLATED,
         timeout=timedelta(seconds=timeout_s),
         cancel_grace=timedelta(milliseconds=500),
-        retention=horsies.Retention.days(7),
-        **kwargs,
+        retention=WEEK,
+        queue=queue,
+        retry=retry,
     )
 
 

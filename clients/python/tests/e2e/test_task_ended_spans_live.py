@@ -10,7 +10,7 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Never
 
 import pytest
 from opentelemetry import trace
@@ -243,14 +243,27 @@ async def test_a_graph_node_span_is_in_the_trace_of_the_start_of_its_graph(db_ur
 @pytest.mark.e2e
 @pytest.mark.asyncio
 async def test_a_carrier_over_the_bound_is_refused_as_an_invalid_call(db_url: str) -> None:
+    from opentelemetry.context.context import Context
     from opentelemetry.propagate import get_global_textmap, set_global_textmap
+    from opentelemetry.propagators.textmap import (
+        CarrierT,
+        Getter,
+        Setter,
+        TextMapPropagator,
+        default_getter,
+        default_setter,
+    )
 
-    class _HugePropagator:
-        def inject(self, carrier: dict[str, str], context: Any = None, setter: Any = None) -> None:
-            carrier['traceparent'] = 'x' * 5_000
+    class _HugePropagator(TextMapPropagator):
+        def inject(
+            self, carrier: CarrierT, context: Context | None = None, setter: Setter[CarrierT] = default_setter
+        ) -> None:
+            setter.set(carrier, 'traceparent', 'x' * 5_000)
 
-        def extract(self, carrier: dict[str, str], context: Any = None, getter: Any = None) -> Any:
-            return context
+        def extract(
+            self, carrier: CarrierT, context: Context | None = None, getter: Getter[CarrierT] = default_getter
+        ) -> Context:
+            return context if context is not None else Context()
 
         def fields(self) -> tuple[str, ...]:
             return ('traceparent',)
@@ -308,7 +321,7 @@ async def test_a_shared_task_that_its_child_ended_at_its_deadline_has_one_span_w
     ],
 )
 async def test_a_task_that_its_child_completed_has_one_span_in_the_trace_of_its_send(
-    db_url: str, task: Any, task_name: str, execution: str
+    db_url: str, task: horsies.Task[int, int, Never], task_name: str, execution: str
 ) -> None:
     server, collector = _start_collector()
     try:

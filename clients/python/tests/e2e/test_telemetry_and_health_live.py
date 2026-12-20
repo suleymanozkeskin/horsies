@@ -11,9 +11,10 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Generator
+from collections.abc import Callable, Generator
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Literal
 
 import pytest
 
@@ -57,12 +58,28 @@ def _hold_port_on_localhost() -> list[socket.socket]:
     raise AssertionError('no port is free on both 127.0.0.1 and ::1')
 
 
-def _http_get(port: int, path: str) -> tuple[int, bytes] | None:
+@dataclass(frozen=True)
+class HttpAnswered:
+    """The server answered: its status and its body."""
+
+    status: int
+    body: bytes
+
+
+@dataclass(frozen=True)
+class HttpNotReached:
+    """No answer: the connection failed or ended with an error of the network."""
+
+    cause: str
+
+
+def _http_get(port: int, path: str) -> HttpAnswered | HttpNotReached:
+    """One GET of `http://localhost:<port><path>` with a timeout of 5 s. It does not raise for a failed connection."""
     try:
         with urllib.request.urlopen(f'http://localhost:{port}{path}', timeout=5) as answer:
-            return answer.status, answer.read()
-    except (urllib.error.URLError, OSError):
-        return None
+            return HttpAnswered(status=answer.status, body=answer.read())
+    except (urllib.error.URLError, OSError) as error:
+        return HttpNotReached(cause=str(error))
 
 
 async def _worker_facts(app: horsies.AsyncHorsies) -> list[horsies.WorkerFacts]:
@@ -71,7 +88,9 @@ async def _worker_facts(app: horsies.AsyncHorsies) -> list[horsies.WorkerFacts]:
     return [w for w in health.value.workers if isinstance(w, horsies.WorkerFacts)]
 
 
-async def _facts_until(app: horsies.AsyncHorsies, condition: Any, *, seconds: float = 60) -> horsies.WorkerFacts:
+async def _facts_until(
+    app: horsies.AsyncHorsies, condition: Callable[[horsies.WorkerFacts], bool], *, seconds: float = 60
+) -> horsies.WorkerFacts:
     deadline = time.monotonic() + seconds
     last: list[horsies.WorkerFacts] = []
     while time.monotonic() < deadline:
@@ -185,15 +204,30 @@ def _hold_connections(port: int, count: int) -> list[socket.socket]:
     return held
 
 
-def _closed_by_the_server(connection: socket.socket, seconds: float) -> bool:
-    """True when the server closed the connection and sent nothing."""
+@dataclass(frozen=True)
+class ClosedByTheServer:
+    """The server closed the connection and sent nothing: an orderly close, or a reset of the connection."""
+
+    how: Literal['orderly', 'reset']
+
+
+@dataclass(frozen=True)
+class NotClosedByTheServer:
+    """Within the wait the server sent a byte, or did nothing."""
+
+    how: Literal['sent data', 'silent']
+
+
+def _server_end_of(connection: socket.socket, seconds: float) -> ClosedByTheServer | NotClosedByTheServer:
+    """Waits up to `seconds` for one byte or the end of the connection. It does not close the connection."""
     connection.settimeout(seconds)
     try:
-        return connection.recv(1) == b''
+        received = connection.recv(1)
     except (socket.timeout, TimeoutError):
-        return False
+        return NotClosedByTheServer(how='silent')
     except OSError:
-        return True
+        return ClosedByTheServer(how='reset')
+    return ClosedByTheServer(how='orderly') if received == b'' else NotClosedByTheServer(how='sent data')
 
 
 @pytest.mark.e2e
@@ -219,7 +253,7 @@ async def test_a_busy_metrics_port_leaves_the_worker_running_tasks_and_the_endpo
             holder.close()
     assert (first, second) == (horsies.Completed(2), horsies.Completed(3))
     assert down.telemetry_state == 'DOWN' and serving.telemetry_state == 'SERVING'
-    assert answer is not None and answer[0] == 200 and b'horsies_' in answer[1], answer
+    assert isinstance(answer, HttpAnswered) and answer.status == 200 and b'horsies_' in answer.body, answer
 
 
 @pytest.mark.e2e
@@ -236,14 +270,14 @@ async def test_a_slow_scrape_client_holds_the_endpoint_without_stopping_tasks_an
             try:
                 (over,) = _hold_connections(port, 1)
                 try:
-                    over_closed = await asyncio.to_thread(_closed_by_the_server, over, 3.0)
+                    over_closed = await asyncio.to_thread(_server_end_of, over, 3.0)
                 finally:
                     over.close()
                 during = await _end(app, await _sent(app, apps.isolated_quick, 1))
                 started = time.monotonic()
                 closed = await asyncio.gather(
                     *(
-                        asyncio.to_thread(_closed_by_the_server, connection, ENDPOINT_REQUEST_TIMEOUT_S + 6.0)
+                        asyncio.to_thread(_server_end_of, connection, ENDPOINT_REQUEST_TIMEOUT_S + 6.0)
                         for connection in held
                     )
                 )
@@ -253,14 +287,36 @@ async def test_a_slow_scrape_client_holds_the_endpoint_without_stopping_tasks_an
                     connection.close()
             answer = await asyncio.to_thread(_http_get, port, '/metrics')
             after = await _end(app, await _sent(app, apps.isolated_quick, 2))
-    assert over_closed, 'a connection over the bound was not closed at once'
+    assert isinstance(over_closed, ClosedByTheServer), ('a connection over the bound was not closed at once', over_closed)
     assert during == horsies.Completed(2) and after == horsies.Completed(3)
-    assert all(closed), closed
+    assert all(isinstance(end, ClosedByTheServer) for end in closed), closed
     assert closed_after <= ENDPOINT_REQUEST_TIMEOUT_S + 6.0
-    assert answer is not None and answer[0] == 200 and b'horsies_' in answer[1], answer
+    assert isinstance(answer, HttpAnswered) and answer.status == 200 and b'horsies_' in answer.body, answer
 
 
 # --- the trace exporter
+
+
+@dataclass(frozen=True)
+class NoClientYet:
+    """No client connected within the timeout of the listener."""
+
+
+@dataclass(frozen=True)
+class ListenerClosed:
+    """The listening socket failed or was closed."""
+
+    cause: str
+
+
+def _accepted_client(server: socket.socket) -> socket.socket | NoClientYet | ListenerClosed:
+    """Accepts one client. The server socket has a timeout, so the wait for a client is bounded by it."""
+    try:
+        return server.accept()[0]
+    except (socket.timeout, TimeoutError):
+        return NoClientYet()
+    except OSError as error:
+        return ListenerClosed(cause=str(error))
 
 
 @contextlib.contextmanager
@@ -275,12 +331,13 @@ def _collector_that_never_answers() -> Generator[tuple[int, list[socket.socket]]
 
     def accept_loop() -> None:
         while not stop.is_set():
-            try:
-                accepted.append(server.accept()[0])
-            except (socket.timeout, TimeoutError):
-                continue
-            except OSError:
-                return
+            match _accepted_client(server):
+                case socket.socket() as client:
+                    accepted.append(client)
+                case NoClientYet():
+                    pass
+                case ListenerClosed():
+                    return
 
     thread = threading.Thread(target=accept_loop, daemon=True)
     thread.start()

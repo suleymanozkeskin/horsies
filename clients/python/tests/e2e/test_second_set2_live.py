@@ -5,14 +5,15 @@ from __future__ import annotations
 
 import asyncio
 import pathlib
-from typing import Any
+from datetime import datetime
+from typing import Never
 
 import pytest
 
 import horsies
 from tests.e2e import second_set2_apps as apps
-from tests.e2e.test_six_programs_live_worker import _producer, _running_worker, _wait_for_live_worker
 from tests.e2e.test_cluster_live import _sent
+from tests.e2e.test_six_programs_live_worker import _producer, _running_worker, _wait_for_live_worker
 from tests.e2e.test_task_processes_live import _end, _until
 
 
@@ -24,11 +25,11 @@ def _lines(path: pathlib.Path) -> list[list[str]]:
     return [line.split(':') for line in path.read_text(encoding='utf-8').split('\n') if line] if path.exists() else []
 
 
-async def _attempt_times(app: horsies.AsyncHorsies, run: Any) -> tuple[Any, Any]:
+async def _attempt_times(app: horsies.AsyncHorsies, run: horsies.AnyTaskRunRef) -> tuple[datetime, datetime]:
     found = await app.attempts(run)
     assert isinstance(found, horsies.Found) and found.value, found
     attempt = found.value[-1]
-    assert isinstance(attempt, horsies.AttemptEnded), attempt
+    assert isinstance(attempt, horsies.AttemptEnded) and attempt.began_at is not None, attempt
     return attempt.began_at, attempt.end.ended_at
 
 
@@ -269,7 +270,9 @@ KINDS = ['shared', 'isolated']
 ENDS_WITHIN_GRACE, STARTS_MORE_IN_GRACE, ALIVE_AFTER_GRACE, SWALLOWS_EVERY_CANCEL, PAST_THE_DEADLINE = range(5)
 
 
-async def _left_run(db_url: str, kind: str, which: int, path: pathlib.Path, label: str, *, wait_seconds: float = 30) -> Any:
+async def _left_run(
+    db_url: str, kind: apps.LeftKind, which: int, path: pathlib.Path, label: str, *, wait_seconds: float = 30
+) -> tuple[horsies.TaskWaitOutcome[str, Never], list[list[str]], list[list[str]]]:
     async with _running_worker(_locator('s2_three_thread_seats_app'), db_url):
         async with _producer(apps.S2_DEFS, db_url) as app:
             await _wait_for_live_worker(app)
@@ -291,7 +294,7 @@ LEFT_WORK_REASON = (
 @pytest.mark.xfail(strict=True, reason=f'work that ends within the grace: {LEFT_WORK_REASON}')
 @pytest.mark.parametrize('kind', KINDS)
 async def test_work_that_an_async_body_leaves_and_that_ends_within_the_grace_runs_to_its_end_before_the_run_ends(
-    db_url: str, tmp_path: pathlib.Path, kind: str
+    db_url: str, tmp_path: pathlib.Path, kind: apps.LeftKind
 ) -> None:
     out, at_end, _ = await _left_run(db_url, kind, ENDS_WITHIN_GRACE, tmp_path / 'left', 'a')
     assert out == horsies.Completed('returned'), out
@@ -303,7 +306,7 @@ async def test_work_that_an_async_body_leaves_and_that_ends_within_the_grace_run
 @pytest.mark.xfail(strict=True, reason=f'work started during the grace: {LEFT_WORK_REASON}')
 @pytest.mark.parametrize('kind', KINDS)
 async def test_a_task_that_the_left_work_starts_during_the_grace_is_waited_for_before_the_run_ends(
-    db_url: str, tmp_path: pathlib.Path, kind: str
+    db_url: str, tmp_path: pathlib.Path, kind: apps.LeftKind
 ) -> None:
     out, at_end, _ = await _left_run(db_url, kind, STARTS_MORE_IN_GRACE, tmp_path / 'left', 'b')
     assert out == horsies.Completed('returned'), out
@@ -315,7 +318,7 @@ async def test_a_task_that_the_left_work_starts_during_the_grace_is_waited_for_b
 @pytest.mark.xfail(strict=True, reason=f'work alive after the grace: {LEFT_WORK_REASON}')
 @pytest.mark.parametrize('kind', KINDS)
 async def test_left_work_that_is_alive_after_the_grace_is_cancelled_and_sees_the_cancel_before_the_run_ends(
-    db_url: str, tmp_path: pathlib.Path, kind: str
+    db_url: str, tmp_path: pathlib.Path, kind: apps.LeftKind
 ) -> None:
     out, at_end, _ = await _left_run(db_url, kind, ALIVE_AFTER_GRACE, tmp_path / 'left', 'c')
     assert out == horsies.Completed('returned'), out
@@ -330,7 +333,7 @@ async def test_left_work_that_is_alive_after_the_grace_is_cancelled_and_sees_the
 @pytest.mark.xfail(strict=True, reason=f'work that swallows every cancel: {LEFT_WORK_REASON}')
 @pytest.mark.parametrize('kind', KINDS)
 async def test_left_work_that_swallows_every_cancel_makes_the_run_stuck_after_the_cancel_rounds(
-    db_url: str, tmp_path: pathlib.Path, kind: str
+    db_url: str, tmp_path: pathlib.Path, kind: apps.LeftKind
 ) -> None:
     out, at_end, later = await _left_run(db_url, kind, SWALLOWS_EVERY_CANCEL, tmp_path / 'left', 'd', wait_seconds=40)
     assert isinstance(out, horsies.NotCompleted) and isinstance(out.reason, horsies.SystemFailure), (out, later)
@@ -342,7 +345,7 @@ async def test_left_work_that_swallows_every_cancel_makes_the_run_stuck_after_th
 @pytest.mark.asyncio
 @pytest.mark.parametrize('kind', KINDS)
 async def test_a_deadline_that_passes_while_left_work_runs_does_not_change_the_result_that_the_body_returned(
-    db_url: str, tmp_path: pathlib.Path, kind: str
+    db_url: str, tmp_path: pathlib.Path, kind: apps.LeftKind
 ) -> None:
     out, _, later = await _left_run(db_url, kind, PAST_THE_DEADLINE, tmp_path / 'left', 'e')
     assert out == horsies.Completed('returned'), out
