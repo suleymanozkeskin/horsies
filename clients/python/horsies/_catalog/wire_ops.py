@@ -2085,6 +2085,9 @@ __all__ = [
     'ReadHealthAnsWorkersWorkersItemReportedWorkerStateDeclaredDead',
     'ReadHealthAnsWorkersWorkersItemReportedWorkerState',
     'ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotSeats',
+    'ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrainNoDrainClock',
+    'ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrainRunning',
+    'ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrain',
     'ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItem',
     'ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot',
     'ReadHealthAnsWorkersWorkersItemReportedWorker',
@@ -13115,12 +13118,27 @@ class ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotSeats:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrainNoDrainClock:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrainRunning:
+    started_at: datetime
+    deadline: datetime
+
+
+type ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrain = ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrainNoDrainClock | ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrainRunning
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItem:
     pid: int
     mode: Literal['ISOLATED', 'SHARED_ASYNC', 'SHARED_THREAD']
     state: Literal['SERVING', 'DRAINING', 'KILLED_EXIT_NOT_SEEN', 'CLOSING']
     occupants: int
     stuck_occupants: int
+    drain: ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrain
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -36576,6 +36594,37 @@ def _dec_ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotSeats(raw: object,
     )
 
 
+def _dec_ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrainNoDrainClock(raw: object, dec: WireDecoder) -> ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrainNoDrainClock:
+    _ = dec.expect_dict(raw, 'ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrainNoDrainClock')
+    return ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrainNoDrainClock()
+
+
+def _dec_ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrainRunning(raw: object, dec: WireDecoder) -> ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrainRunning:
+    obj = dec.expect_dict(raw, 'ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrainRunning')
+    if 'started_at' not in obj:
+        raise WireDecodeError(f'missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrainRunning.started_at')
+    raw_v = obj['started_at']
+    f_started_at = dec.expect_epoch_micros(raw_v, 'ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrainRunning.started_at')
+    if 'deadline' not in obj:
+        raise WireDecodeError(f'missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrainRunning.deadline')
+    raw_v = obj['deadline']
+    f_deadline = dec.expect_epoch_micros(raw_v, 'ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrainRunning.deadline')
+    return ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrainRunning(
+        started_at=f_started_at,
+        deadline=f_deadline,
+    )
+
+
+def _dec_ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrain(raw: object, dec: WireDecoder) -> ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrain:
+    obj = dec.expect_dict(raw, 'ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrain')
+    tag_val = dec.expect_str(obj.get('kind'), 'ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrain.kind')
+    if tag_val == 'no_drain_clock':
+        return _dec_ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrainNoDrainClock(obj, dec)
+    elif tag_val == 'running':
+        return _dec_ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrainRunning(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrain')
+
+
 def _dec_ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItem(raw: object, dec: WireDecoder) -> ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItem:
     obj = dec.expect_dict(raw, 'ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItem')
     if 'pid' not in obj:
@@ -36598,12 +36647,17 @@ def _dec_ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItem
         raise WireDecodeError(f'missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItem.stuck_occupants')
     raw_v = obj['stuck_occupants']
     f_stuck_occupants = dec.expect_int(raw_v, 'ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItem.stuck_occupants')
+    if 'drain' not in obj:
+        raise WireDecodeError(f'missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItem.drain')
+    raw_v = obj['drain']
+    f_drain = _dec_ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrain(raw_v, dec)
     return ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItem(
         pid=f_pid,
         mode=f_mode,
         state=f_state,
         occupants=f_occupants,
         stuck_occupants=f_stuck_occupants,
+        drain=f_drain,
     )
 
 
