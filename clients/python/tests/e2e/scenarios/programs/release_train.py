@@ -177,7 +177,7 @@ def describe(outcome: object) -> str:  # SAFETY: `outcome` is a value of any typ
             return f'OTHER {outcome!r}'
 
 
-def _gated_break_core(facts: ledger.AttemptFacts, value: BuildIn) -> Any:
+def _gated_break_core(facts: ledger.AttemptFacts, value: BuildIn) -> horsies.TaskResult[Built, BuildBroken]:
     """The task of `build_c`: stands at the gate, then fails with its declared error (no effect)."""
     ledger.record_start('break', value.name, facts)
     closed = ledger.wait_gate(TRAIN_GATE)
@@ -186,13 +186,13 @@ def _gated_break_core(facts: ledger.AttemptFacts, value: BuildIn) -> Any:
     return horsies.Err(BuildBroken(name=value.name))
 
 
-def _lint_core(facts: ledger.AttemptFacts, value: LintIn) -> Any:
+def _lint_core(facts: ledger.AttemptFacts, value: LintIn) -> horsies.TaskResult[Linted, LintFailed]:
     ledger.record_start('lint_attempts', value.train_id, facts)
     ledger.apply_effect('lint_attempts', value.train_id, facts)
     return horsies.Err(LintFailed(train_id=value.train_id))
 
 
-def _inner_break_core(facts: ledger.AttemptFacts, value: BuildIn) -> Any:
+def _inner_break_core(facts: ledger.AttemptFacts, value: BuildIn) -> horsies.TaskResult[Built, BuildBroken]:
     ledger.record_start('inner_break', value.name, facts)
     return horsies.Err(BuildBroken(name=value.name))
 

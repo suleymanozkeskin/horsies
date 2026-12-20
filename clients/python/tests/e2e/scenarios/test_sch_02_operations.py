@@ -168,7 +168,12 @@ async def test_sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedu
             assert len({f.fire_time for f in fires}) == len(fires), f'{name}: a fire time listed twice'
             assert len({f.run for f in fires}) == len(fires), f'{name}: one run for two fire times: {fires}'
             for fire in fires:
-                ref = target.ref(fire.run)
+                if isinstance(target, horsies.Task):
+                    assert isinstance(fire.run, horsies.TaskRunId), fire
+                    ref = target.ref(fire.run)
+                else:
+                    assert isinstance(fire.run, horsies.WorkflowRunId), fire
+                    ref = target.ref(fire.run)
                 await inv.check_origin(app, ref, horsies.ScheduledFire(schedule=name, fire_time=fire.fire_time))
                 expected = horsies.Completed(Done(label=name))
                 if name == 'tick':

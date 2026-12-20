@@ -21,10 +21,10 @@ from datetime import timedelta
 from typing import Any, Final
 
 import horsies
+from tests import environment
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.helpers_e import effect_core, sync_task
 from tests.e2e.scenarios.programs.common import Mode, mixed_worker, worker_app
-from tests import environment
 
 BUILD_VARIABLE: Final = 'HORSIES_E2E_VER01_BUILD'
 UNPATCHED_BUILD: Final = 1
@@ -83,7 +83,7 @@ def program(mode: Mode, build: int) -> Program:
     assert not mode.blocking, 'VER-01 runs on async bodies (isolated and shared_async)'
     assert build in (UNPATCHED_BUILD, PATCHED_BUILD), build
     execution = mode.execution
-    def check_core(facts: ledger.AttemptFacts, value: Check) -> Any:
+    def check_core(facts: ledger.AttemptFacts, value: Check) -> horsies.TaskResult[Checked]:
         ledger.record_start(value.kind, value.loan_id, facts)
         ledger.apply_effect(value.kind, value.loan_id, facts)
         return horsies.Ok(Checked(loan_id=value.loan_id, kind=value.kind))

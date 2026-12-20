@@ -119,12 +119,12 @@ ORDER_STEP_SHIP: Final = 5
 approval wait (4), ship (5)."""
 
 
-async def order_ref(app: horsies.AsyncHorsies, prog: Program, root: Any, order_id: str) -> Any | None:
+async def order_ref(app: horsies.AsyncHorsies, prog: Program, root: horsies.AnyWorkflowRunRef, order_id: str) -> Any | None:
     run_id = await inv.step_run_id(app, root, f'order_{order_id}', prog.fulfil_order)
     return None if run_id is None else prog.fulfil_order.ref(run_id)
 
 
-async def drive(rt: horsies.TestRuntime, prog: Program, root: Any) -> Any:
+async def drive(rt: horsies.TestRuntime, prog: Program, root: horsies.AnyWorkflowRunRef) -> Any:
     """Run the engine until idle, send each sound order its approval once its run exists, and advance the clock past
     the death span, until the batch ends. Gives the end of the batch."""
     signaled: set[str] = set()
@@ -148,7 +148,7 @@ async def drive(rt: horsies.TestRuntime, prog: Program, root: Any) -> Any:
     raise AssertionError(f'the batch is not ended after {DRIVE_ROUNDS} rounds')
 
 
-async def task_runs_of(app: horsies.AsyncHorsies, prog: Program, root: Any) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
+async def task_runs_of(app: horsies.AsyncHorsies, prog: Program, root: horsies.AnyWorkflowRunRef) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     """The task run of every body of the program, by `<body>:<key>`."""
     runs: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
 
@@ -220,7 +220,7 @@ async def live_worker_ids(app: horsies.AsyncHorsies) -> set[Any]:
     return {w.id for w in health.value.workers if w.state is horsies.WorkerStateCode.LIVE}
 
 
-async def workflow_runs_of(app: horsies.AsyncHorsies, prog: Program, root: Any) -> list[Any]:
+async def workflow_runs_of(app: horsies.AsyncHorsies, prog: Program, root: horsies.AnyWorkflowRunRef) -> list[Any]:
     """The batch, each order, and each order's child graph."""
     runs: list[Any] = [root]
     for order in BATCH.orders:

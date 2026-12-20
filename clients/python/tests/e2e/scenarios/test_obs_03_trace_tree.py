@@ -109,7 +109,7 @@ async def wait_order_open(app: horsies.AsyncHorsies, run: Any, order_id: str) ->
     await wait_until(read, bound=STEP_BOUND, what=f'the approval wait of {order_id}')
 
 
-async def order_runs(app: horsies.AsyncHorsies, prog: Program, root: Any) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
+async def order_runs(app: horsies.AsyncHorsies, prog: Program, root: horsies.AnyWorkflowRunRef) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     found: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     for order in BATCH.orders:
 

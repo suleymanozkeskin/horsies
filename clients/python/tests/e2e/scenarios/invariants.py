@@ -622,7 +622,7 @@ async def check_origin(app: horsies.AsyncHorsies, run: Any, origin: object) -> N
 
 
 async def check_end_reads(
-    app: horsies.AsyncHorsies, run: Any, end: horsies.RunEndKind, matches: Callable[[Any], bool], *, subject: str
+    app: horsies.AsyncHorsies, run: Any, end: horsies.RunEndKind, matches: Callable[[object], bool], *, subject: str
 ) -> Any:
     """outcome_everywhere, for a run whose outcome carries a reason that has no equality (a refusal, an end join, a
     cancel cause): `app.wait` gives an outcome that `matches` accepts, `app.state` reads the end, and a workflow run's

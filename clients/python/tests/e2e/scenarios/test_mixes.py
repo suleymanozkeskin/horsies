@@ -225,7 +225,7 @@ async def test_mix_01_a_cancel_while_the_thread_step_runs_ends_the_run_after_the
             thread_effect='score',
         )
 
-        def cancelled_by_operator(waited: Any) -> bool:
+        def cancelled_by_operator(waited: object) -> bool:  # SAFETY: the outcome of `app.wait`, of the kind of the run; the function narrows it by `isinstance`
             return (
                 isinstance(waited, horsies.NotCompleted) and isinstance(waited.reason, horsies.Cancelled)
                 and waited.reason.code is horsies.CancelCause.CANCELLED_BY_OPERATOR
@@ -257,7 +257,7 @@ async def test_mix_01_a_deadline_while_the_thread_step_runs_ends_the_run_after_t
             thread_effect='score',
         )
 
-        def deadline_passed(waited: Any) -> bool:
+        def deadline_passed(waited: object) -> bool:  # SAFETY: the outcome of `app.wait`, of the kind of the run; the function narrows it by `isinstance`
             return (
                 isinstance(waited, horsies.NotCompleted) and isinstance(waited.reason, horsies.DeadlinePassed)
                 and waited.reason.code is horsies.DeadlineCause.WORKFLOW_RUN_DEADLINE_PASSED
@@ -496,7 +496,7 @@ async def test_mix_02_a_cancel_while_the_thread_node_runs_ends_the_graph_after_t
             thread_gate=books.LOAD_GATE, thread_effect='load',
         )
 
-        def cancelled_by_operator(waited: Any) -> bool:
+        def cancelled_by_operator(waited: object) -> bool:  # SAFETY: the outcome of `app.wait`, of the kind of the run; the function narrows it by `isinstance`
             return (
                 isinstance(waited, horsies.NotCompleted) and isinstance(waited.reason, horsies.Cancelled)
                 and waited.reason.code is horsies.CancelCause.CANCELLED_BY_OPERATOR
@@ -528,7 +528,7 @@ async def test_mix_02_a_deadline_while_the_thread_node_runs_ends_the_graph_after
             thread_gate=books.LOAD_GATE, thread_effect='load',
         )
 
-        def deadline_passed(waited: Any) -> bool:
+        def deadline_passed(waited: object) -> bool:  # SAFETY: the outcome of `app.wait`, of the kind of the run; the function narrows it by `isinstance`
             return (
                 isinstance(waited, horsies.NotCompleted) and isinstance(waited.reason, horsies.DeadlinePassed)
                 and waited.reason.code is horsies.DeadlineCause.WORKFLOW_RUN_DEADLINE_PASSED
@@ -782,7 +782,7 @@ async def check_stopped_dispatch(
     no seal, no ship, no report) and its last wake-up ended its run."""
     prog = stops.program()
 
-    def cancelled_by_parent(waited: Any) -> bool:
+    def cancelled_by_parent(waited: object) -> bool:  # SAFETY: the outcome of `app.wait`, of the kind of the run; the function narrows it by `isinstance`
         return (
             isinstance(waited, horsies.NotCompleted) and isinstance(waited.reason, horsies.Cancelled)
             and waited.reason.code is horsies.CancelCause.CANCELLED_BY_PARENT
@@ -842,13 +842,13 @@ async def run_stopped_dispatch(
             scenario, app, root, order, dispatch_id, by_cancel=by_cancel
         )
 
-        def cancelled_by_operator(waited: Any) -> bool:
+        def cancelled_by_operator(waited: object) -> bool:  # SAFETY: the outcome of `app.wait`, of the kind of the run; the function narrows it by `isinstance`
             return (
                 isinstance(waited, horsies.NotCompleted) and isinstance(waited.reason, horsies.Cancelled)
                 and waited.reason.code is horsies.CancelCause.CANCELLED_BY_OPERATOR
             )
 
-        def deadline_passed(waited: Any) -> bool:
+        def deadline_passed(waited: object) -> bool:  # SAFETY: the outcome of `app.wait`, of the kind of the run; the function narrows it by `isinstance`
             return (
                 isinstance(waited, horsies.NotCompleted) and isinstance(waited.reason, horsies.DeadlinePassed)
                 and waited.reason.code is horsies.DeadlineCause.WORKFLOW_RUN_DEADLINE_PASSED

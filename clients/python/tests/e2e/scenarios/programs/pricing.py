@@ -20,12 +20,12 @@ from __future__ import annotations
 import functools
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Any, Final
+from typing import Any, Final, Never
 
 import horsies
+from tests import environment
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import BODY_TIMEOUT, Mode, facts_of, mixed_worker, worker_app
-from tests import environment
 
 VERSIONS_VARIABLE: Final = 'HORSIES_E2E_VER03_VERSIONS'
 ALL_VERSIONS: Final = (1, 2, 3)
@@ -75,7 +75,7 @@ class Program:
     tasks: dict[str, Any]  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
 
 
-def _step_task(name: str, effect: str, execution: horsies.Execution) -> Any:
+def _step_task(name: str, effect: str, execution: horsies.Execution) -> horsies.Task[Label, Step, Never]:
     @horsies.task(name, execution=execution, timeout=BODY_TIMEOUT)
     async def body(attempt: horsies.AsyncAttempt, value: Label) -> horsies.TaskResult[Step]:
         await ledger.record_start_async(effect, value.label, facts_of(attempt))

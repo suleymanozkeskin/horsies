@@ -20,7 +20,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import timedelta
 from enum import Enum
-from typing import Any, Final
+from typing import Final
 
 import psutil
 
@@ -243,7 +243,9 @@ def producer(definitions: horsies.Definitions, database_url: str) -> horsies.Asy
     return created.value
 
 
-def _id_range_not_open(outcome: Any) -> bool:
+def _id_range_not_open(
+    outcome: object,  # SAFETY: the outcome of any call of the app; the function narrows with `isinstance`
+) -> bool:
     if not isinstance(outcome, (horsies.NotSent, horsies.NotStarted)):
         return False
     reason = outcome.reason

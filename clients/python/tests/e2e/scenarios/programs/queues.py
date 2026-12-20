@@ -23,7 +23,7 @@ from __future__ import annotations
 import functools
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Any, Final
+from typing import Any, Final, Never
 
 import horsies
 from tests.e2e.scenarios import ledger
@@ -99,7 +99,7 @@ class Program:
 
 def _task(
     name: str, body: str, execution: horsies.Execution, queue: horsies.Queue | None, *, gated: bool
-) -> Any:
+) -> horsies.Task[StepIn, Stepped, Never]:
     options: dict[str, Any] = {'queue': queue} if queue is not None else {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
 
     @horsies.task(name, execution=execution, timeout=GATED_BODY_TIMEOUT if gated else BODY_TIMEOUT, **options)

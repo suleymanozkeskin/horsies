@@ -72,7 +72,7 @@ async def count_events(app: horsies.AsyncHorsies, run: Any, kind: type) -> int:
     return len(inv.events_of(await inv.history(app, run), kind))
 
 
-async def wait_for_checkpoint(app: horsies.AsyncHorsies, url: str, root: Any) -> None:
+async def wait_for_checkpoint(app: horsies.AsyncHorsies, url: str, root: horsies.AnyWorkflowRunRef) -> None:
     """Wait until the inline step stands at its gate; a supervisor that ends first fails the wait at once."""
 
     async def read() -> bool | None:
@@ -247,7 +247,7 @@ async def test_ctl_06_bug_the_worker_dies_while_the_checkpoint_is_an_inline_step
     await run_fleet(scenario, mode, supervisor_signals=False, inline_checkpoint=True)
 
 
-async def wait_for_starts(app: horsies.AsyncHorsies, root: Any, url: str, body: str, key: str, count: int) -> None:
+async def wait_for_starts(app: horsies.AsyncHorsies, root: horsies.AnyWorkflowRunRef, url: str, body: str, key: str, count: int) -> None:
     """Wait until `body` started `count` times for `key`; a supervisor that ends first fails the wait at once."""
 
     async def read() -> bool | None:

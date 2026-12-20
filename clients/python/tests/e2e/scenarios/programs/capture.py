@@ -121,7 +121,7 @@ class Program:
     late_capture: horsies.Task[HoldIn, Held, Any]
 
 
-def _make_capture_blocking(name: str, policy: horsies.Retry, execution: horsies.Execution) -> Any:
+def _make_capture_blocking(name: str, policy: horsies.Retry, execution: horsies.Execution) -> horsies.Task[CaptureIn, Captured, CaptureError]:
     @horsies.task(name, execution=execution, timeout=BODY_TIMEOUT_LONG, retry=policy, published=(PROGRESS,))
     def capture(attempt: horsies.Attempt, value: CaptureIn) -> horsies.TaskResult[Captured, CaptureError]:
         facts = facts_of(attempt)
@@ -148,7 +148,7 @@ def _make_capture_blocking(name: str, policy: horsies.Retry, execution: horsies.
     return capture
 
 
-def _make_capture_async(name: str, policy: horsies.Retry, execution: horsies.Execution) -> Any:
+def _make_capture_async(name: str, policy: horsies.Retry, execution: horsies.Execution) -> horsies.Task[CaptureIn, Captured, CaptureError]:
     @horsies.task(name, execution=execution, timeout=BODY_TIMEOUT_LONG, retry=policy, published=(PROGRESS,))
     async def capture(attempt: horsies.AsyncAttempt, value: CaptureIn) -> horsies.TaskResult[Captured, CaptureError]:
         facts = facts_of(attempt)

@@ -19,7 +19,7 @@ from __future__ import annotations
 import functools
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Any, Final
+from typing import Any, Final, Never
 
 import horsies
 from tests.e2e.scenarios import ledger
@@ -81,7 +81,7 @@ class Program:
     stamp: Any
 
 
-def _stamp_task(name: str, effect: str, execution: horsies.Execution) -> Any:
+def _stamp_task(name: str, effect: str, execution: horsies.Execution) -> horsies.Task[Stamp, Stamped, Never]:
     @horsies.task(name, execution=execution, timeout=BODY_TIMEOUT)
     async def body(attempt: horsies.AsyncAttempt, value: Stamp) -> horsies.TaskResult[Stamped]:
         await ledger.record_start_async(effect, value.key, facts_of(attempt))

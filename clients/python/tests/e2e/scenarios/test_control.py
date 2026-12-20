@@ -463,18 +463,21 @@ async def drive_claim_three(
     return run
 
 
-def position_of(events: list[tuple[Any, Any]], kind: type, **fields: object) -> int:
-    """The index of the one event of type `kind` whose fields equal `fields`."""
-    found = [
-        i for i, (_, e) in enumerate(events)
-        if isinstance(e, kind) and all(getattr(e, name) == value for name, value in fields.items())
-    ]
-    assert len(found) == 1, f'{kind.__name__} {fields}: {len(found)} events'
+def position_of(events: list[tuple[Any, Any]], kind: type) -> int:
+    """The index of the one event of type `kind`."""
+    found = [i for i, (_, e) in enumerate(events) if isinstance(e, kind)]
+    assert len(found) == 1, f'{kind.__name__}: {len(found)} events'
     return found[0]
 
 
 def cause_position(events: list[tuple[Any, Any]], cause: horsies.StateChangeCause) -> int:
-    return position_of(events, horsies.WorkflowRunStateChangedEvent, cause=cause)
+    found = [
+        i
+        for i, (_, e) in enumerate(events)
+        if isinstance(e, horsies.WorkflowRunStateChangedEvent) and e.cause is cause
+    ]
+    assert len(found) == 1, f'WorkflowRunStateChangedEvent cause={cause}: {len(found)} events'
+    return found[0]
 
 
 def claims_entry(mode: Mode, cooperative: bool) -> str:

@@ -67,7 +67,7 @@ def kill_child(worker: WorkerProcess, pid: int) -> None:
     os.kill(pid, signal.SIGKILL)
 
 
-async def task_step_run(app: horsies.AsyncHorsies, root: Any, number: int, task: Any) -> Any:
+async def task_step_run(app: horsies.AsyncHorsies, root: horsies.AnyWorkflowRunRef, number: int, task: Any) -> Any:
     """The task run of the step `number` of `root`, once the step made it."""
 
     async def read() -> Any | None:

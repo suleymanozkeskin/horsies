@@ -153,6 +153,7 @@ async def test_sch_01_a_scheduler_fires_a_graph_a_durable_and_a_limited_flow_wit
         fresh_reads: list[tuple[Any, object]] = [(held.run, horsies.Completed(Done(label='holder')))]
         for name, target in (('rollup', prog.daily_rollup), ('sync', prog.sync_accounts), ('quota', prog.quota_check)):
             for fire in fired[name]:
+                assert isinstance(fire.run, horsies.WorkflowRunId), fire
                 ref = target.ref(fire.run)
                 await inv.check_origin(app, ref, horsies.ScheduledFire(schedule=name, fire_time=fire.fire_time))
                 expected = horsies.Completed(Done(label=name))
@@ -166,6 +167,7 @@ async def test_sch_01_a_scheduler_fires_a_graph_a_durable_and_a_limited_flow_wit
         assert len(hooks.value.items) == len(ended_quota_runs), (len(hooks.value.items), len(ended_quota_runs))
         origins = set()
         for item in hooks.value.items:
+            assert isinstance(item.run, horsies.WorkflowRunId), item
             ref = prog.quota_report.ref(item.run)
             state = await app.state(ref)
             assert isinstance(state, horsies.Found) and isinstance(state.value.origin, horsies.EndHookOf), state

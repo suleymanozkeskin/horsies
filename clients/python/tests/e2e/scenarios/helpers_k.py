@@ -96,9 +96,29 @@ def direct_child_pids(worker_pid: int) -> set[int]:
         return set()
 
 
+@dataclass(frozen=True)
+class _ProcessAlive:
+    pass
+
+
+@dataclass(frozen=True)
+class _ProcessZombie:
+    pass
+
+
+@dataclass(frozen=True)
+class _ProcessGone:
+    cause: str
+
+
+def _process_state(pid: int) -> _ProcessAlive | _ProcessZombie | _ProcessGone:
+    try:
+        status = psutil.Process(pid).status()
+    except psutil.NoSuchProcess as missing:
+        return _ProcessGone(cause=str(missing))
+    return _ProcessZombie() if status == psutil.STATUS_ZOMBIE else _ProcessAlive()
+
+
 def process_alive(pid: int) -> bool:
     """True while `pid` exists and is not a zombie."""
-    try:
-        return psutil.Process(pid).status() != psutil.STATUS_ZOMBIE
-    except psutil.NoSuchProcess:
-        return False
+    return isinstance(_process_state(pid), _ProcessAlive)

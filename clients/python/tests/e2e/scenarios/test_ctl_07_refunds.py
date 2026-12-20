@@ -121,13 +121,13 @@ async def test_ctl_07_reruns_of_a_failed_graph_and_a_cancelled_durable_run(scena
             assert rerun_input.value == source_input.value, (rerun, rerun_input, source_input)
 
         # outcome_everywhere: every source and rerun on wait, state, end event and a fresh app.
-        def is_end_join_not_met(waited: Any) -> bool:
+        def is_end_join_not_met(waited: object) -> bool:  # SAFETY: the outcome of `app.wait`, of the kind of the run; the function narrows it by `isinstance`
             return (
                 isinstance(waited, horsies.NotCompleted) and isinstance(waited.reason, horsies.EndJoinNotMet)
                 and waited.reason.code is horsies.ReasonCode.END_JOIN_NOT_MET
             )
 
-        def is_cancelled_by_operator(waited: Any) -> bool:
+        def is_cancelled_by_operator(waited: object) -> bool:  # SAFETY: the outcome of `app.wait`, of the kind of the run; the function narrows it by `isinstance`
             return (
                 isinstance(waited, horsies.NotCompleted) and isinstance(waited.reason, horsies.Cancelled)
                 and waited.reason.code is horsies.CancelCause.CANCELLED_BY_OPERATOR

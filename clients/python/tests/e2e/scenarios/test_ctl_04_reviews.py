@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import time
+from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Final
 
@@ -53,12 +54,26 @@ async def check_one_cancelled_attempt(app: horsies.AsyncHorsies, run: Any, *, su
     assert attempt.end.cause is OPERATOR_CANCEL, f'{subject}: {attempt.end}'
 
 
-def process_alive(pid: int) -> bool:
+@dataclass(frozen=True)
+class _ProcessExists:
+    pass
+
+
+@dataclass(frozen=True)
+class _ProcessMissing:
+    cause: str
+
+
+def _probe_process(pid: int) -> _ProcessExists | _ProcessMissing:
     try:
         os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    return True
+    except ProcessLookupError as missing:
+        return _ProcessMissing(cause=str(missing))
+    return _ProcessExists()
+
+
+def process_alive(pid: int) -> bool:
+    return isinstance(_probe_process(pid), _ProcessExists)
 
 
 @pytest.mark.e2e

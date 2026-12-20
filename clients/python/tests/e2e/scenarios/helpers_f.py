@@ -25,7 +25,7 @@ async def start_workflow(app: horsies.AsyncHorsies, workflow: Any, value: object
     return started.run
 
 
-async def wait_state(app: horsies.AsyncHorsies, run: Any, wanted: object, what: str) -> None:  # SAFETY: `wanted` is the state that the run must reach, a state class or a state code of any kind
+async def wait_state(app: horsies.AsyncHorsies, run: horsies.AnyRunRef, wanted: object, what: str) -> None:  # SAFETY: `wanted` is the state that the run must reach, a state class or a state code of any kind
     """Wait until the state of `run` equals `wanted`."""
 
     async def read() -> bool | None:
@@ -36,7 +36,7 @@ async def wait_state(app: horsies.AsyncHorsies, run: Any, wanted: object, what: 
     await wait_until(read, bound=STEP_BOUND, what=what)
 
 
-async def wait_end(app: horsies.AsyncHorsies, run: Any, *, bound: timedelta = STEP_BOUND) -> Any:
+async def wait_end(app: horsies.AsyncHorsies, run: horsies.AnyRunRef, *, bound: timedelta = STEP_BOUND) -> Any:
     """The outcome of a run that must end within `bound`; a run that stays open fails with its description."""
     outcome = await app.wait(run, max_wait=bound)
     if isinstance(outcome, horsies.StillOpen):
@@ -83,7 +83,7 @@ def change_times(
     ]
 
 
-async def check_cancelled_by_reads(app: horsies.AsyncHorsies, run: Any, cause: horsies.CancelCause) -> None:
+async def check_cancelled_by_reads(app: horsies.AsyncHorsies, run: horsies.AnyRunRef, cause: horsies.CancelCause) -> None:
     """outcome_everywhere for a workflow run that ended cancelled, by the reads that need no history: `app.wait` and
     `app.state`."""
     waited = await app.wait(run, max_wait=timedelta(0))

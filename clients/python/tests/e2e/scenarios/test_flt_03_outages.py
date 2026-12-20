@@ -69,7 +69,7 @@ async def wait_for_beat_after(app: horsies.AsyncHorsies, pid: int, moment: datet
     await wait_until(read, bound=STEP_BOUND, what=f'a beat of worker {pid} after the outage')
 
 
-async def region_runs(app: horsies.AsyncHorsies, prog: Program, root: Any) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
+async def region_runs(app: horsies.AsyncHorsies, prog: Program, root: horsies.AnyWorkflowRunRef) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     """The runs of the scenario, as refs, once every first-wave step has made its run: the five task runs of the first
     wave by key, and the workflow runs `d_child`, `g_child`, `d_leaf` and `g_in_d`."""
     runs: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key

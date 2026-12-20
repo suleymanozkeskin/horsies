@@ -13,7 +13,7 @@ from __future__ import annotations
 import functools
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Any, Final
+from typing import Any, Final, Never
 
 import horsies
 from tests.e2e.scenarios import ledger
@@ -34,7 +34,7 @@ class Charged:
     ref: str
 
 
-def effect_key(ref: str, task_run: Any) -> str:
+def effect_key(ref: str, task_run: horsies.TaskRunId) -> str:
     return f'{ref}:{task_run}'
 
 
@@ -49,7 +49,7 @@ class Program:
     checkout: horsies.DurableFunction[OrderIn, Charged, Any]
 
 
-def _body(effect: str, execution: horsies.Execution, name: str) -> Any:
+def _body(effect: str, execution: horsies.Execution, name: str) -> horsies.Task[OrderIn, Charged, Never]:
     @horsies.task(name, execution=execution, timeout=BODY_TIMEOUT)
     async def body(attempt: horsies.AsyncAttempt, value: OrderIn) -> horsies.TaskResult[Charged]:
         key = effect_key(value.ref, attempt.run)

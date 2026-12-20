@@ -94,7 +94,7 @@ def expected_body_starts(batch: Batch) -> dict[tuple[str, str], int]:
     return starts
 
 
-async def order_runs(app: horsies.AsyncHorsies, prog: worker_batch.Program, root: Any) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
+async def order_runs(app: horsies.AsyncHorsies, prog: worker_batch.Program, root: horsies.AnyWorkflowRunRef) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     found: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     for order in BATCH.orders:
         async def read(node: str = f'order_{order.order_id}') -> Any | None:

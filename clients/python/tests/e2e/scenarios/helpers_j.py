@@ -6,7 +6,7 @@ from __future__ import annotations
 import contextlib
 import pathlib
 from datetime import timedelta
-from typing import Any, Final, Literal
+from typing import Final, Literal
 
 import psutil
 import pytest
@@ -57,7 +57,7 @@ def helper_pids(folder: pathlib.Path) -> list[int]:
     return sorted(int(path.name) for path in folder.iterdir())
 
 
-async def attempts_of_run(app: horsies.AsyncHorsies, run: Any) -> tuple[horsies.AttemptEnded, ...]:
+async def attempts_of_run(app: horsies.AsyncHorsies, run: horsies.AnyTaskRunRef) -> tuple[horsies.AttemptEnded, ...]:
     """The attempts of a task run, every one ended (a scenario reads them after the end of its workflow run)."""
     found = await inv.attempts(app, run)
     for attempt in found:

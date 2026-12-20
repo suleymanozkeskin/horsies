@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 from datetime import timedelta
-from typing import Any, Final
+from typing import Any, Final, Never, overload
 
 import horsies
 from tests.e2e.scenarios import invariants as inv
@@ -37,49 +37,84 @@ STEP_BOUND: Final = timedelta(seconds=60)
 DATABASE_STEP_CONNECTIONS: Final = 2
 """Connections per shared child process for database steps (a shared group refuses a database step without them)."""
 
-type Core = Callable[[ledger.AttemptFacts, Any], Any]
+type Core[In, T, E: horsies.Error] = Callable[[ledger.AttemptFacts, In], horsies.TaskResult[T, E]]
 """The sync body of a task: the facts of the attempt and the input give the task result."""
 
 
-def sync_task(
+@overload
+def sync_task[In, T](
     name: str,
     mode: Mode,
-    core: Core,
+    core: Core[In, T, Never],
     *,
-    input_type: type,
-    ok_type: type,
-    error_type: type | None = None,
+    input_type: type[In],
+    ok_type: type[T],
+    error_type: None = None,
     retry: horsies.Retry | None = None,
     timeout: timedelta = BODY_TIMEOUT,
     shared: bool = False,
-    published: tuple[Any, ...] = (),
-) -> Any:
+    published: tuple[horsies.AnyPublishedValue, ...] = (),
+) -> horsies.Task[In, T, Never]: ...
+
+
+@overload
+def sync_task[In, T, E: horsies.Error](
+    name: str,
+    mode: Mode,
+    core: Core[In, T, E],
+    *,
+    input_type: type[In],
+    ok_type: type[T],
+    error_type: type[E],
+    retry: horsies.Retry | None = None,
+    timeout: timedelta = BODY_TIMEOUT,
+    shared: bool = False,
+    published: tuple[horsies.AnyPublishedValue, ...] = (),
+) -> horsies.Task[In, T, E]: ...
+
+
+def sync_task[In, T, E: horsies.Error](
+    name: str,
+    mode: Mode,
+    core: Core[In, T, E],
+    *,
+    input_type: type[In],
+    ok_type: type[T],
+    error_type: type[E] | None = None,
+    retry: horsies.Retry | None = None,
+    timeout: timedelta = BODY_TIMEOUT,
+    shared: bool = False,
+    published: tuple[horsies.AnyPublishedValue, ...] = (),
+) -> horsies.Task[In, T, E]:
     """The task `name` whose body is `core`. A thread seat runs `core` directly; every other seat kind runs it on a
     worker thread of the body (the ledger blocks). `shared=True` declares it on a shared seat whatever the mode (an
     inline step is never isolated)."""
-    result_type: Any = horsies.TaskResult[ok_type] if error_type is None else horsies.TaskResult[ok_type, error_type]
+    # SAFETY: the result type is a Python type expression that the body annotation takes at run time; it is built from `ok_type` and `error_type`
+    result_type: object = horsies.TaskResult[ok_type] if error_type is None else horsies.TaskResult[ok_type, error_type]
     execution = horsies.Execution.SHARED if shared else mode.execution
     policy = retry if retry is not None else horsies.Retry.none()
     if mode.blocking:
 
-        def blocking_body(attempt: Any, value: Any) -> Any:
+        def blocking_body(attempt: horsies.Attempt, value: In) -> horsies.TaskResult[T, E]:
             return core(facts_of(attempt), value)
 
         blocking_body.__annotations__ = {'attempt': horsies.Attempt, 'value': input_type, 'return': result_type}
         return horsies.task(name, execution=execution, timeout=timeout, retry=policy, published=published)(blocking_body)
 
-    async def async_body(attempt: Any, value: Any) -> Any:
+    async def async_body(attempt: horsies.AsyncAttempt, value: In) -> horsies.TaskResult[T, E]:
         return await asyncio.to_thread(core, facts_of(attempt), value)
 
     async_body.__annotations__ = {'attempt': horsies.AsyncAttempt, 'value': input_type, 'return': result_type}
     return horsies.task(name, execution=execution, timeout=timeout, retry=policy, published=published)(async_body)
 
 
-def effect_core(body: str, key_of: Callable[[Any], str], result_of: Callable[[Any], Any], *, gate: str | None = None) -> Core:
+def effect_core[In, T](
+    body: str, key_of: Callable[[In], str], result_of: Callable[[In], T], *, gate: str | None = None
+) -> Core[In, T, Never]:
     """A core that records its start under `body`, waits at `gate` when it has one, applies the effect `body` under the
     business key `key_of(value)`, and returns `Ok(result_of(value))`."""
 
-    def core(facts: ledger.AttemptFacts, value: Any) -> Any:
+    def core(facts: ledger.AttemptFacts, value: In) -> horsies.TaskResult[T, Never]:
         key = key_of(value)
         ledger.record_start(body, key, facts)
         if gate is not None:

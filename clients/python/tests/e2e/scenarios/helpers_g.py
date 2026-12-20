@@ -84,9 +84,9 @@ def worker_app_with_scheduler(definitions: horsies.Definitions, worker: horsies.
 UTC: Final = ZoneInfo('UTC')
 
 
-async def history_of(app: horsies.AsyncHorsies, name: str) -> list[Any]:
+async def history_of(app: horsies.AsyncHorsies, name: str) -> list[horsies.Fire]:
     """The fire history of a schedule: every entry (a fired run or a refusal), oldest first."""
-    entries: list[Any] = []
+    entries: list[horsies.Fire] = []
     after: horsies.PageCursor | None = None
     for _ in range(inv.PAGE_BOUND):
         found = await app.schedules.fires(name, page_size=inv.PAGE_SIZE, after=after)
@@ -104,8 +104,8 @@ ONLY_ID_RANGE_CLOSED: Final = frozenset({horsies.ReasonCode.ID_RANGE_CLOSED})
 
 
 async def fires_of(
-    app: horsies.AsyncHorsies, name: str, *, allowed: frozenset[Any] = ONLY_ID_RANGE_CLOSED
-) -> list[Any]:
+    app: horsies.AsyncHorsies, name: str, *, allowed: frozenset[horsies.ReasonCode] = ONLY_ID_RANGE_CLOSED
+) -> list[horsies.FiredRun]:
     """The fires of a schedule that made a run. A refusal whose code is not in `allowed` fails the read."""
     entries = await history_of(app, name)
     for entry in entries:
@@ -132,9 +132,9 @@ async def pass_database_time(app: horsies.AsyncHorsies, span: timedelta, what: s
 
 
 async def wait_fires(
-    app: horsies.AsyncHorsies, name: str, count: int, *, allowed: frozenset[Any] = ONLY_ID_RANGE_CLOSED
-) -> list[Any]:
-    async def read() -> list[Any] | None:
+    app: horsies.AsyncHorsies, name: str, count: int, *, allowed: frozenset[horsies.ReasonCode] = ONLY_ID_RANGE_CLOSED
+) -> list[horsies.FiredRun]:
+    async def read() -> list[horsies.FiredRun] | None:
         fires = await fires_of(app, name, allowed=allowed)
         return fires if len(fires) >= count else None
 
@@ -161,9 +161,15 @@ def datetime_key(value: datetime) -> str:
     return value.astimezone(UTC).isoformat()
 
 
-async def check_catch_up(
-    app: horsies.AsyncHorsies, target: Any, fires_after: list[Any], last_before: datetime, step: timedelta, catch_up: int,
-    *, subject: str,
+async def check_catch_up[In, T, E](
+    app: horsies.AsyncHorsies,
+    target: horsies.DurableFunction[In, T, E] | horsies.Graph[In, T],
+    fires_after: list[horsies.FiredRun],
+    last_before: datetime,
+    step: timedelta,
+    catch_up: int,
+    *,
+    subject: str,
 ) -> None:
     """The fires that follow a pause or a downtime. The scheduler makes the newest `catch_up` due fire times of its
     check in one pass, oldest first, as consecutive fire times; the older due fire times are skipped and counted in
@@ -172,6 +178,7 @@ async def check_catch_up(
     assert len(fires_after) >= catch_up, f'{subject}: {len(fires_after)} fires after {last_before}, catch-up {catch_up}'
     made_at: list[datetime] = []
     for fire in fires_after:
+        assert isinstance(fire.run, horsies.WorkflowRunId), fire
         state = await app.state(target.ref(fire.run))
         assert isinstance(state, horsies.Found), state
         made_at.append(state.value.started_at)
