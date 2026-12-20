@@ -11,22 +11,18 @@ use horsies_e2e::ledger;
 use horsies_e2e::liveness::STEP_BOUND;
 use horsies_e2e::mix;
 use horsies_e2e::programs::approvals::{
-    self as program, Expense, FinanceApproval, ManagerApproval, Payment, COOL_OFF,
-    FINANCE_APPROVAL, MANAGER_APPROVAL,
+    self as program, COOL_OFF, Expense, FINANCE_APPROVAL, FinanceApproval, MANAGER_APPROVAL,
+    ManagerApproval, Payment,
 };
-use horsies_e2e::selection::{Mode, Program, Selection};
 use horsies_e2e::scenario_per_mode;
+use horsies_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
-const E1: &str = "E1";
-const E2: &str = "E2";
+const FIRST_EXPENSE: &str = "E1";
+const SECOND_EXPENSE: &str = "E2";
 const EB: &str = "EB";
 
-async fn node_facts(
-    app: &horsies::Client,
-    run: &program::ExpenseRef,
-    node: &str,
-) -> StepFacts {
+async fn node_facts(app: &horsies::Client, run: &program::ExpenseRef, node: &str) -> StepFacts {
     let facts: Vec<StepFacts> = invariants::steps(app, run)
         .await
         .into_iter()
@@ -54,12 +50,12 @@ async fn scenario(mode: Mode) {
         program::expense_call(
             mode,
             Expense {
-                expense_id: E1.to_owned(),
+                expense_id: FIRST_EXPENSE.to_owned(),
             },
         )
     })
     .await;
-    wait_body_keys(&url, "submit", &[E1], 1).await;
+    wait_body_keys(&url, "submit", &[FIRST_EXPENSE], 1).await;
 
     // 1. Signals before the manager node is ready are buffered; the same dedup key is a duplicate; a signal of
     // another match key stays in the buffer.
@@ -71,7 +67,7 @@ async fn scenario(mode: Mode) {
             &run,
             MANAGER_APPROVAL
                 .with(approval.clone())
-                .match_key(E1)
+                .match_key(FIRST_EXPENSE)
                 .dedup_key("m1"),
         )
         .await;
@@ -86,7 +82,7 @@ async fn scenario(mode: Mode) {
             &run,
             MANAGER_APPROVAL
                 .with(approval)
-                .match_key(E1)
+                .match_key(FIRST_EXPENSE)
                 .dedup_key("m1"),
         )
         .await;
@@ -103,7 +99,7 @@ async fn scenario(mode: Mode) {
                 .with(ManagerApproval {
                     approver: "manager-b".to_owned(),
                 })
-                .match_key(E2),
+                .match_key(SECOND_EXPENSE),
         )
         .await;
     match other {
@@ -148,18 +144,21 @@ async fn scenario(mode: Mode) {
         .await;
     match full {
         SignalOutcome::NotSignaled(reason) => {
-            assert!(matches!(reason, SignalReason::SignalBufferFull(_)), "{reason:?}")
+            assert!(
+                matches!(reason, SignalReason::SignalBufferFull(_)),
+                "{reason:?}"
+            )
         }
         other => panic!("full finance buffer: {other:?}"),
     }
 
     // 3. Open the first run; it ends. The second run is cancelled (its submit never ran).
-    ledger::open_gate(&url, &program::gate_name("submit", E1))
+    ledger::open_gate(&url, &program::gate_name("submit", FIRST_EXPENSE))
         .await
-        .expect("the submit E1 gate opens");
+        .expect("the submit FIRST_EXPENSE gate opens");
     let end = wait_for_end(&app, &run, STEP_BOUND).await;
     let expected = Payment {
-        expense_id: E1.to_owned(),
+        expense_id: FIRST_EXPENSE.to_owned(),
         approver: "manager-a".to_owned(),
     };
     match end {
@@ -181,7 +180,10 @@ async fn scenario(mode: Mode) {
         "cancel second: {cancelled:?}"
     );
     let second_end = wait_for_end(&app, &second, STEP_BOUND).await;
-    assert!(matches!(second_end, Err(WaitError::NotCompleted(_))), "{second_end:?}");
+    assert!(
+        matches!(second_end, Err(WaitError::NotCompleted(_))),
+        "{second_end:?}"
+    );
     ledger::open_gate(&url, &program::gate_name("submit", EB))
         .await
         .expect("the submit EB gate opens");
@@ -201,13 +203,17 @@ async fn scenario(mode: Mode) {
     let records: Vec<(chrono::DateTime<chrono::Utc>, StepStateCode)> = events
         .iter()
         .filter_map(|row| match row.event {
-            WorkflowRunEvent::StepRecorded {
-                step, state, ..
-            } if step == sleep_number => Some((row.at, state)),
+            WorkflowRunEvent::StepRecorded { step, state, .. } if step == sleep_number => {
+                Some((row.at, state))
+            }
             _ => None,
         })
         .collect();
-    let began = records.iter().map(|(at, _)| *at).min().expect("a sleep step record");
+    let began = records
+        .iter()
+        .map(|(at, _)| *at)
+        .min()
+        .expect("a sleep step record");
     let ended = records
         .iter()
         .filter(|(_, state)| *state == StepStateCode::Succeeded)
@@ -254,14 +260,18 @@ async fn scenario(mode: Mode) {
     fresh.close().await;
     invariants::check_effects_once(
         &url,
-        &effect_set(&[("submit", &[E1]), ("pay", &[E1]), ("audit", &[E1])]),
+        &effect_set(&[
+            ("submit", &[FIRST_EXPENSE]),
+            ("pay", &[FIRST_EXPENSE]),
+            ("audit", &[FIRST_EXPENSE]),
+        ]),
     )
     .await;
     let starts = [
-        (body_key("submit", E1), 1),
+        (body_key("submit", FIRST_EXPENSE), 1),
         (body_key("submit", EB), 1),
-        (body_key("pay", E1), 1),
-        (body_key("audit", E1), 1),
+        (body_key("pay", FIRST_EXPENSE), 1),
+        (body_key("audit", FIRST_EXPENSE), 1),
     ]
     .into_iter()
     .collect();
