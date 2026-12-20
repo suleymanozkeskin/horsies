@@ -771,9 +771,9 @@ def lost_held_end_entry(lost: LostHeldEnd) -> dict[str, object]:
 # ``recorded_by.kind`` of the phase record of an attempt that the worker or recovery recorded.
 RECORDED_BY_WORKER: Final = 'worker'
 RECORDED_BY_RECOVERY: Final = 'recovery'
-# The final task row of a cut end that recovery recorded as crashed.
+# The final task row of a cut end that recovery recorded as lost with its worker.
 RECOVERED_STATUS: Final = 'FAILED'
-RECOVERED_ERROR_CODE: Final = 'WORKER_CRASHED'
+RECOVERED_ERROR_CODE: Final = 'ATTEMPT_LOST_WITH_WORKER'
 
 
 def cut_end_row(read: HeldEndRead) -> L49CutEndRow:

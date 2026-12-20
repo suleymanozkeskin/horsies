@@ -951,6 +951,14 @@ impl CorePool {
         self.deadlines.worker_parent_work_deadline()
     }
 
+    /// The deadline of one send of the durable end path that starts now,
+    /// before its checkout: the shorter of `span_left` and one runner
+    /// heartbeat interval on a worker pool (or `pool_timeout_seconds` on a
+    /// pool without worker loops, [`LoopWork::NoLoops`]).
+    pub(crate) fn end_write_deadline_within(&self, span_left: Duration) -> WorkDeadline {
+        self.deadlines.end_write_deadline_within(span_left)
+    }
+
     /// The deadline of the creation of one partition leaf that starts now,
     /// before its checkout: `lock_steps` lock waits of `lock_wait` each (the
     /// leaf function waits for its locks in sequence and answers `BUSY` at

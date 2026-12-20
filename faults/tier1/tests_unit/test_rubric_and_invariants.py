@@ -1426,9 +1426,9 @@ def test_decide_l09_verdict_all_outcomes() -> None:
 
 def test_decide_l10_verdict_all_outcomes() -> None:
     dense = tuple(range(1, 22))
-    assert decide_l10_verdict(L10Observation(21, 21, 'FAILED', 'WORKER_CRASHED', dense, True, True)).verdict is Verdict.GREEN
-    assert decide_l10_verdict(L10Observation(21, 0, 'FAILED', 'WORKER_CRASHED', dense, True, True)).verdict is Verdict.INCONCLUSIVE
-    assert decide_l10_verdict(L10Observation(21, 21, 'FAILED', 'WORKER_CRASHED', dense, False, True)).verdict is Verdict.RED
+    assert decide_l10_verdict(L10Observation(21, 21, 'FAILED', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', dense, True, True)).verdict is Verdict.GREEN
+    assert decide_l10_verdict(L10Observation(21, 0, 'FAILED', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', dense, True, True)).verdict is Verdict.INCONCLUSIVE
+    assert decide_l10_verdict(L10Observation(21, 21, 'FAILED', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', dense, False, True)).verdict is Verdict.RED
 
 
 def test_decide_l16_verdict_all_outcomes(monkeypatch: pytest.MonkeyPatch) -> None:

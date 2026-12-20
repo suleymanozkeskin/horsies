@@ -1568,7 +1568,7 @@ def test_lost_held_ends_keep_the_ends_not_stored_once_or_given_up() -> None:
         't2',
         stored_once=False,
         status='FAILED',
-        error_code='WORKER_CRASHED',
+        error_code='ATTEMPT_LOST_WITH_WORKER',
         recorded_by=RecordedBy(kind='recovery'),
     )
     no_event = _held_read('t3', stored_once=False, attempts=2, recorded_by=RecordedByNotCaptured())
@@ -1592,7 +1592,7 @@ def test_lost_held_end_entry_names_row_recorder_and_last_send() -> None:
         't2',
         stored_once=False,
         status='FAILED',
-        error_code='WORKER_CRASHED',
+        error_code='ATTEMPT_LOST_WITH_WORKER',
         recorded_by=RecordedBy(kind='recovery'),
     )
     event = SpanEndedEvent(task_id='t2', last_send=SpanEndLastSend.COMMIT_UNKNOWN, worker_host='w2')
@@ -1600,7 +1600,7 @@ def test_lost_held_end_entry_names_row_recorder_and_last_send() -> None:
         'task_id': 't2',
         'service': 'worker-l49-2',
         'final_status': 'FAILED',
-        'error_code': 'WORKER_CRASHED',
+        'error_code': 'ATTEMPT_LOST_WITH_WORKER',
         'attempts': 1,
         'recorded_by': 'recovery',
         'stored_once': False,
@@ -1670,7 +1670,7 @@ def _recovered_read(task_id: str, **overrides: Any) -> HeldEndRead:
         task_id,
         stored_once=False,
         status='FAILED',
-        error_code='WORKER_CRASHED',
+        error_code='ATTEMPT_LOST_WITH_WORKER',
         recorded_by=RecordedBy(kind='recovery'),
     )
     return replace(base, **overrides)
@@ -1771,7 +1771,7 @@ def test_cut_end_entries_name_place_outcome_and_row() -> None:
             'row': 'recovered_worker_crashed',
             'outcome': 'given_up_and_recovered',
             'final_status': 'FAILED',
-            'error_code': 'WORKER_CRASHED',
+            'error_code': 'ATTEMPT_LOST_WITH_WORKER',
             'attempts': 1,
             'recorded_by': 'recovery',
         },

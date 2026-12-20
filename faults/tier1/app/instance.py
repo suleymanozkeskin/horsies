@@ -132,14 +132,17 @@ def _runtime_of(attempt: horsies.Attempt | horsies.AsyncAttempt) -> _LegacyRunti
     )
 
 
-def _redesigned_retry(policy: _LegacyRetryPolicy | None) -> horsies.Retry:
+def _redesigned_retry(
+    policy: _LegacyRetryPolicy | None,
+    retry_on: tuple[horsies.BuiltInCode, ...] | None = None,
+) -> horsies.Retry:
     if policy is None:
         return horsies.Retry.none()
-    _ = policy
+    codes = (horsies.BuiltInCode.ATTEMPT_LOST_WITH_WORKER,) if retry_on is None else retry_on
     return horsies.Retry.fixed(
         max_attempts=policy.max_attempts,
         delay=timedelta(seconds=1),
-        on=(horsies.BuiltInCode.ATTEMPT_LOST_WITH_WORKER,),
+        on=codes,
     )
 
 
@@ -172,11 +175,12 @@ class _TaskBuilder:
         timeout_ms: int | None = None,
         cancel_grace_ms: int | None = None,
         retry_policy: _LegacyRetryPolicy | None = None,
+        retry_on: tuple[horsies.BuiltInCode, ...] | None = None,
         declared_error: type[Any] | None = None,
     ) -> Any:
         timeout = timedelta(seconds=60) if timeout_ms is None else timedelta(milliseconds=timeout_ms)
         new_execution = _redesigned_execution(execution)
-        retry = _redesigned_retry(retry_policy)
+        retry = _redesigned_retry(retry_policy, retry_on=retry_on)
         cancel_grace = None if cancel_grace_ms is None else timedelta(milliseconds=cancel_grace_ms)
 
         def decorate(body: Any) -> horsies.Task[Any, Any, Any]:
@@ -1073,6 +1077,17 @@ def fault_l7_blackhole(
         [1] * 20,
         retry_for=[OperationalCode.WORKER_CRASHED],
         jitter=False,
+    ),
+    retry_on=(
+        horsies.BuiltInCode.ATTEMPT_CRASHED_ITS_CHILD_PROCESS,
+        horsies.BuiltInCode.ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS,
+        horsies.BuiltInCode.ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED,
+        horsies.BuiltInCode.ATTEMPT_LOST_WITH_WORKER,
+        horsies.BuiltInCode.ATTEMPT_LOST_AT_WORKER_SHUTDOWN,
+        horsies.BuiltInCode.ATTEMPT_LOST_SEAT_LEASE_EXPIRED,
+        horsies.BuiltInCode.ATTEMPT_LOST_SEAT_DEFECT,
+        horsies.BuiltInCode.NEIGHBOUR_BLOCKED_LOOP,
+        horsies.BuiltInCode.NEIGHBOUR_STUCK,
     ),
 )
 def fault_l10_poison(runtime: TaskRuntime, *, run_id: str) -> Result[str, TaskError]:

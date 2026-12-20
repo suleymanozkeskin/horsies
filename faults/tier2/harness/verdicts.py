@@ -67,7 +67,8 @@ L24_STATS_FLUSH_ALLOWANCE_S: Final = 10.5
 # Allowance for standby promotion + reaper reconnect before its unheld-owner probe window begins.
 L24_REAPER_CONNECT_ALLOWANCE_S: Final = 5.0
 
-# Named margins for L25 exit bounds and outage derivation from RB, probe interval, and watch interval.
+# Named margins for L25 exit bounds and outage derivation from 0.9.0 self_stop_after,
+# beat_interval, and watch interval.
 L25_LIVENESS_PROBE_INTERVAL_S: Final = LIVENESS_PROBE_INTERVAL_MS / 1_000.0
 L25_LIVENESS_WATCH_INTERVAL_S: Final = LIVENESS_WATCH_INTERVAL_MS / 1_000.0
 L25_EARLY_EXIT_MARGIN_S: Final = 1.0
@@ -352,15 +353,21 @@ def derive_l24_outage_window(timing: ProfileTiming) -> L24OutageWindow:
 
 
 def derive_l25_outage_window(timing: ProfileTiming) -> L25OutageWindow:
-    """Derive L25 exit bounds and worker partition duration strictly from profile RB. Pure."""
-    regain_bound_s = timing.liveness_regain_bound_s
-    owner_gone_span_s = timing.owner_gone_span_s
+    """Derive L25 exit bounds and worker partition duration from 0.9.0 recovery settings. Pure.
+
+    In 0.9.0 the worker self-stops with exit code 5 at ``self_stop_after`` after its last
+    landed beat (up to one ``beat_interval`` before the partition start), and the peer reaper
+    declares it dead via ``OwnerDeathTracker`` after ``death_span``
+    (``self_stop_after + beat_interval + child_kill_wait + liveness_margin``).
+    """
+    self_stop_after_s = timing.self_stop_after_s
+    owner_gone_span_s = timing.death_span_s
     exit_lower_bound_s = round(
-        max(0.0, regain_bound_s - L25_LIVENESS_PROBE_INTERVAL_S - L25_EARLY_EXIT_MARGIN_S),
+        max(0.0, self_stop_after_s - timing.runner_heartbeat_s - L25_EARLY_EXIT_MARGIN_S),
         2,
     )
     exit_upper_bound_s = round(
-        regain_bound_s
+        self_stop_after_s
         + L25_LIVENESS_WATCH_INTERVAL_S
         + L25_EXIT_POLL_LAG_BOUND_S
         + L25_EXIT_UPPER_MARGIN_S,
@@ -369,7 +376,7 @@ def derive_l25_outage_window(timing: ProfileTiming) -> L25OutageWindow:
     nominal_outage_s = round(exit_upper_bound_s + L25_OUTAGE_PAST_UPPER_BOUND_MARGIN_S, 2)
     exit_wait_cutoff_s = round(max(nominal_outage_s, exit_upper_bound_s + L25_EXIT_WAIT_EXTRA_S), 2)
     return L25OutageWindow(
-        regain_bound_s=regain_bound_s,
+        regain_bound_s=self_stop_after_s,
         owner_gone_span_s=owner_gone_span_s,
         exit_lower_bound_s=exit_lower_bound_s,
         exit_upper_bound_s=exit_upper_bound_s,
@@ -2034,6 +2041,65 @@ def classify_l28_send_error(
     )
 
 
+def classify_l28_send_outcome(outcome: object) -> L28SendErrorClassification:
+    """Classify a 0.9.0 ``send()`` outcome without parsing English error text. Pure."""
+    from horsies import LostReply, MaybeSent, NotSent, RetryCondition, TransientError
+
+    if isinstance(outcome, NotSent):
+        reason = outcome.reason
+        if isinstance(reason, TransientError):
+            retryable = reason.retry is RetryCondition.LATER
+            code_name = reason.code.name
+            if code_name == 'DATABASE_STATEMENT_TIMED_OUT':
+                return L28SendErrorClassification(
+                    kind=L28SendErrorKind.SERVER_57014,
+                    retryable=retryable,
+                    cause_class=type(reason).__name__,
+                    cause_sqlstate=L28_PG_QUERY_CANCELED_SQLSTATE,
+                )
+            if code_name in (
+                'DATABASE_CONNECTION_LOST',
+                'DATABASE_CONNECTION_CLOSED',
+                'DATABASE_CONNECTION_DISCARDED',
+                'DATABASE_STATEMENT_COMPLETION_UNKNOWN',
+            ):
+                return L28SendErrorClassification(
+                    kind=L28SendErrorKind.CONNECTION_ERROR,
+                    retryable=retryable,
+                    cause_class=f'{type(reason).__name__}({code_name})',
+                )
+            return L28SendErrorClassification(
+                kind=L28SendErrorKind.OTHER_SERVER_ERROR,
+                retryable=retryable,
+                cause_class=f'{type(reason).__name__}({code_name})',
+            )
+        return L28SendErrorClassification(
+            kind=L28SendErrorKind.OTHER_SEND_ERROR,
+            retryable=False,
+            cause_class=type(reason).__name__,
+        )
+
+    if isinstance(outcome, MaybeSent):
+        reason = outcome.reason
+        if isinstance(reason, LostReply):
+            return L28SendErrorClassification(
+                kind=L28SendErrorKind.CONNECTION_ERROR,
+                retryable=True,
+                cause_class=f'{type(reason).__name__}({reason.retry.name})',
+            )
+        return L28SendErrorClassification(
+            kind=L28SendErrorKind.OTHER_ENQUEUE_ERROR,
+            retryable=False,
+            cause_class=type(reason).__name__,
+        )
+
+    return L28SendErrorClassification(
+        kind=L28SendErrorKind.NOT_AN_ERROR,
+        retryable=False,
+        cause_class=type(outcome).__name__,
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class L28CancelBounds:
     """Profile-derived timing bounds for L28 peered (57014) vs unpeered (OutcomeUnknown) cancel."""
@@ -3686,6 +3752,68 @@ def classify_l26_send_error(
         kind=L26FrozenStmtOutcomeKind.OTHER_ENQUEUE_ERROR,
         retryable=retryable,
         cause_class=cause_class,
+    )
+
+
+def classify_l26_send_outcome(outcome: object) -> L26SendErrorClassification:
+    """Classify a 0.9.0 ``send()`` outcome for L26 without parsing error text. Pure."""
+    from horsies import LostReply, MaybeSent, NotSent, RetryCondition, TransientError
+
+    if isinstance(outcome, NotSent):
+        reason = outcome.reason
+        if isinstance(reason, TransientError):
+            retryable = reason.retry is RetryCondition.LATER
+            code_name = reason.code.name
+            if code_name == 'DATABASE_STATEMENT_TIMED_OUT':
+                return L26SendErrorClassification(
+                    kind=L26FrozenStmtOutcomeKind.REFUSED_AFTER_CANCEL,
+                    retryable=retryable,
+                    cause_class=type(reason).__name__,
+                    cause_sqlstate='57014',
+                )
+            if code_name in (
+                'DATABASE_UNREACHABLE',
+                'DATABASE_CONNECTION_LOST',
+                'DATABASE_CONNECTION_CLOSED',
+                'DATABASE_CONNECTION_DISCARDED',
+                'DATABASE_CONNECTION_EXCEPTION',
+                'DATABASE_POOL_WAIT_TIMED_OUT',
+                'DATABASE_STATEMENT_COMPLETION_UNKNOWN',
+            ):
+                return L26SendErrorClassification(
+                    kind=L26FrozenStmtOutcomeKind.OUTCOME_UNKNOWN,
+                    retryable=retryable,
+                    cause_class=f'{type(reason).__name__}({code_name})',
+                )
+            return L26SendErrorClassification(
+                kind=L26FrozenStmtOutcomeKind.OTHER_SERVER_ERROR,
+                retryable=retryable,
+                cause_class=f'{type(reason).__name__}({code_name})',
+            )
+        return L26SendErrorClassification(
+            kind=L26FrozenStmtOutcomeKind.OTHER_SEND_ERROR,
+            retryable=False,
+            cause_class=type(reason).__name__,
+        )
+
+    if isinstance(outcome, MaybeSent):
+        reason = outcome.reason
+        if isinstance(reason, LostReply):
+            return L26SendErrorClassification(
+                kind=L26FrozenStmtOutcomeKind.OUTCOME_UNKNOWN,
+                retryable=True,
+                cause_class=f'{type(reason).__name__}({reason.retry.name})',
+            )
+        return L26SendErrorClassification(
+            kind=L26FrozenStmtOutcomeKind.OTHER_ENQUEUE_ERROR,
+            retryable=False,
+            cause_class=type(reason).__name__,
+        )
+
+    return L26SendErrorClassification(
+        kind=L26FrozenStmtOutcomeKind.OTHER_SEND_ERROR,
+        retryable=False,
+        cause_class=type(outcome).__name__,
     )
 
 

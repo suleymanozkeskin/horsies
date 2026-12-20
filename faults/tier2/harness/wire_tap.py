@@ -55,7 +55,7 @@ MAX_RECORDED_ERRORS: Final = 100
 WIRE_TAP_READY_POLL_S: Final = 0.2
 WIRE_TAP_REQUEST_TIMEOUT_S: Final = 5.0
 
-FUSED_STATEMENT_SUBSTRING: Final = b'horsies_complete_tasks_fused'
+FUSED_STATEMENT_SUBSTRING: Final = b'horsies_end_task_run_batch'
 
 PGBOUNCER_ADMIN_DATABASE: Final = 'pgbouncer'
 PGBOUNCER_POOLED_DATABASE: Final = 'horsies_faults'
@@ -302,11 +302,19 @@ class L49WorkerMetricsSnapshot:
 def parse_l49_worker_metrics(text: str) -> L49WorkerMetricsSnapshot:
     """Parse L49 gauges and counters from worker Prometheus ``/metrics`` text. Pure."""
     return L49WorkerMetricsSnapshot(
-        held_ends=int(round(parse_prometheus_counter_sum(text, 'horsies_finalize_held_ends'))),
-        held_bytes=int(round(parse_prometheus_counter_sum(text, 'horsies_finalize_held_bytes'))),
-        unheld_ends_total=int(round(parse_prometheus_counter_sum(text, 'horsies_finalize_unheld_ends_total'))),
-        span_ended_total=int(round(parse_prometheus_counter_sum(text, 'horsies_finalize_span_ended_total'))),
-        queue_full_total=int(round(parse_prometheus_counter_sum(text, 'horsies_finalize_queue_full_total'))),
+        held_ends=int(round(parse_prometheus_counter_sum(text, 'horsies_end_path_held_ends'))),
+        held_bytes=int(round(parse_prometheus_counter_sum(text, 'horsies_end_path_held_bytes'))),
+        unheld_ends_total=int(round(parse_prometheus_counter_sum(text, 'horsies_end_path_held_ends_refused_total'))),
+        span_ended_total=int(round(parse_prometheus_counter_sum(text, 'horsies_end_path_span_ended_total'))),
+        queue_full_total=int(
+            round(
+                parse_prometheus_counter_sum(
+                    text,
+                    'horsies_end_path_retries_total',
+                    labels={'cause': 'queue_full'},
+                ),
+            ),
+        ),
         parent_rss_bytes=int(
             round(
                 parse_prometheus_counter_sum(
@@ -445,8 +453,8 @@ async def _parse_fused_bind_streaming(
             rows = parse_pg_array_dim(head)
             if plen > head_len:
                 await fwd.skip_and_forward(plen - head_len)
-        elif idx == 2:
-            # $3: TextArray (binary) -> 20-byte header + N * (4-byte elem_len + elem_bytes)
+        elif idx in (12, 13):
+            # $13 results: TextArray, $14 error_datas: TextArray
             if plen >= 20:
                 head = await fwd.read_and_forward_exact(20)
                 arr_rows = parse_pg_array_dim(head)
@@ -466,13 +474,16 @@ async def _parse_fused_bind_streaming(
                     await fwd.skip_and_forward(plen - consumed)
             else:
                 await fwd.skip_and_forward(plen)
-        elif idx == 3:
-            # $4: worker_id (Text)
-            take = min(plen, WORKER_ID_MAX_BYTES)
-            wbytes = await fwd.read_and_forward_exact(take)
-            worker_id = wbytes.decode('utf-8', errors='replace')
-            if plen > take:
-                await fwd.skip_and_forward(plen - take)
+        elif idx == 4:
+            # $5: worker_ids (Int4Array, binary: 20-byte header + N*(4-byte len + 4-byte int4))
+            if plen >= 28:
+                head = await fwd.read_and_forward_exact(28)
+                wid_int = struct.unpack('!i', head[24:28])[0]
+                worker_id = str(wid_int)
+                if plen > 28:
+                    await fwd.skip_and_forward(plen - 28)
+            else:
+                await fwd.skip_and_forward(plen)
         else:
             await fwd.skip_and_forward(plen)
 

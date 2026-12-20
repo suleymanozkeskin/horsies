@@ -56,6 +56,10 @@ impl CoreEndBatchWriter {
 }
 
 impl EndBatchWriter for CoreEndBatchWriter {
+    fn end_write_deadline(&self, span_left: std::time::Duration) -> WorkDeadline {
+        self.pool.end_write_deadline_within(span_left)
+    }
+
     async fn write_batch(
         &self,
         batch: &EndBatch,

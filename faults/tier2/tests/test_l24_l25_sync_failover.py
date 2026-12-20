@@ -31,9 +31,11 @@ Per-cell manifest rows produced by this module:
   latency-``D`` sync commit probes (plain send, keyed send, task end, workflow advance) across a
   long failover past ``exit_upper_bound_s``.
 - ``L25-past-bound`` (``liveness-after-failover/past-bound``): proves worker holding only ended
-  bodies exits ``79`` inside derived ``[exit_lower_bound_s, exit_upper_bound_s]`` and peer
-  reaper recovers via ``OWNER_GONE`` strictly after worker exit ``79`` and strictly after
-  ``pg_promoted_epoch + owner_gone_span`` on the promoted standby's single PostgreSQL clock.
+  bodies self-stops with exit ``5`` inside derived ``[exit_lower_bound_s, exit_upper_bound_s]``
+  (from 0.9.0 ``self_stop_after`` and ``beat_interval``) and peer reaper declares it dead after
+  ``death_span`` and recovers both tasks as ``FAILED`` / ``ATTEMPT_LOST_WITH_WORKER`` strictly
+  after worker exit ``5`` and strictly after ``pg_promoted_epoch + death_span`` on the promoted
+  standby's single PostgreSQL clock.
 """
 
 from __future__ import annotations
@@ -43,34 +45,14 @@ import http.client
 import json
 import time
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Any, Final, Literal, assert_never
 from uuid import UUID
 
 import psycopg
 import pytest
 
-from horsies import (
-    Err,
-    Failed,
-    Ok,
-    OnError,
-    ReadResult,
-    Succeeded,
-    TaskError,
-    TaskHandle,
-    TaskNode,
-    WorkflowHandle,
-    WorkflowSpec,
-    is_ok,
-)
-from horsies.monitoring import (
-    MonitoringQueryDatabaseOperationFailed,
-    MonitoringQueryHistoryContractViolation,
-    TaskDetail,
-    WorkflowNodeDetail,
-    WorkflowRunDetail,
-    get_workflow_node,
-)
+import horsies
 
 from faults.tier1.app import instance
 from faults.tier1.app.instance import (
@@ -79,9 +61,18 @@ from faults.tier1.app.instance import (
     app,
     fault_echo,
     fault_l21_regain_finalize,
-    fault_l36_wf_join,
-    fault_l36_wf_step_isolated,
     fault_l36_wf_step_shared_async,
+)
+from faults.tier1.harness.compat_api import (
+    Failed,
+    Ok,
+    ReadResult,
+    Succeeded,
+    TaskError,
+    TaskHandle,
+    WorkflowHandle,
+    is_ok,
+    send_task,
 )
 from faults.tier1.harness.db import fetch_pg_clock_epoch
 from faults.tier1.harness.docker_ctl import ContainerState
@@ -99,11 +90,15 @@ from faults.tier1.harness.public_api import (
     TRANSIENT_READ_RETRY_S,
     MonitoringReadError,
     MonitoringReadErrorKind,
+    TaskDetail,
+    WorkflowRunDetail,
     count_live_tasks,
+    db_uuid_of,
     read_task_detail,
     read_workflow_detail,
     task_attempt_started_epoch,
     task_terminal_epoch,
+    worker_db_id_of,
 )
 from faults.tier1.harness.report import RowRecord
 from faults.tier1.harness.verdicts import (
@@ -113,6 +108,7 @@ from faults.tier1.harness.verdicts import (
     parse_docker_rfc3339_epoch,
     parse_owner_gone_lock_free_epoch,
 )
+from faults.tier2.app import instance as tier2_instance
 from faults.tier2.harness.held_ends import (
     HeldEndsWaitNotRun,
     HeldEndsWaitResult,
@@ -229,9 +225,9 @@ L25_TASK_NAME: Final = 'fault_l21_regain_finalize'
 L25_EXIT_POLL_S: Final = 0.25
 L25_RECOVERY_EXTRA_S: Final = 25.0
 
-FINALIZE_RETRIES_METRIC: Final = 'horsies_finalize_retries_total'
-FINALIZE_PHASE1_STAGE: Final = 'phase1_persist'
-COMPLETE_TASKS_QUERY_SUBSTRING: Final = 'horsies_complete_tasks_fused'
+FINALIZE_RETRIES_METRIC: Final = 'horsies_end_path_retries_total'
+FINALIZE_RESEND_CAUSE: Final = 'send_failed'
+COMPLETE_TASKS_QUERY_SUBSTRING: Final = 'COMMIT'
 DEADLINE_BELOW_RTT_SYNCREP_WAIT_TIMEOUT_S: Final = 15.0
 DEADLINE_BELOW_RTT_ACK_POLL_TIMEOUT_S: Final = 15.0
 DEADLINE_BELOW_RTT_TERMINAL_WAIT_MIN_S: Final = 60.0
@@ -290,17 +286,17 @@ class _PreFaultSetupError(RuntimeError):
 class _BurstStagedHandles:
     """Pre-staged tasks/workflow and burst-committed handles for the latency-D commit burst."""
 
-    sync_end_handle: TaskHandle[Any, Any]
+    sync_end_handle: TaskHandle
     sync_end_tid: str
     sync_end_gate: str
-    sync_wf_handle: WorkflowHandle[str]
+    sync_wf_handle: WorkflowHandle
     sync_wf_uuid: UUID
     sync_wf_id: str
     sync_wf_gate: str
-    burst_plain_handle: TaskHandle[Any, Any] | None = None
+    burst_plain_handle: TaskHandle | None = None
     burst_plain_tid: str = ''
     burst_plain_label: str = ''
-    burst_keyed_handle: TaskHandle[Any, Any] | None = None
+    burst_keyed_handle: TaskHandle | None = None
     burst_keyed_tid: str = ''
     burst_keyed_key: str = ''
     burst_keyed_label: str = ''
@@ -324,7 +320,7 @@ class _BurstAckTimestamps:
 class _WfAdvanceStaged:
     """Pre-staged 2-node shared-async workflow (step_a completed, step_b gated) for wf_advance proof."""
 
-    sync_wf_handle: WorkflowHandle[str]
+    sync_wf_handle: WorkflowHandle
     sync_wf_uuid: UUID
     sync_wf_id: str
     sync_wf_gate: str
@@ -373,7 +369,7 @@ def _scrape_held_and_ended_bodies(
 
 
 def _scrape_phase1_finalize_retries_and_held(client: WorkerMetricsClient) -> tuple[bool, int, int]:
-    """Read ``horsies_finalize_retries_total{stage="phase1_persist"}`` and ``horsies_finalize_held_ends``."""
+    """Read ``horsies_end_path_retries_total{cause="send_failed"}`` and ``horsies_end_path_held_ends``."""
     try:
         text = client.get_metrics_text()
         retries = int(
@@ -381,7 +377,7 @@ def _scrape_phase1_finalize_retries_and_held(client: WorkerMetricsClient) -> tup
                 parse_prometheus_counter_sum(
                     text,
                     FINALIZE_RETRIES_METRIC,
-                    labels={'stage': FINALIZE_PHASE1_STAGE},
+                    labels={'cause': FINALIZE_RESEND_CAUSE},
                 ),
             ),
         )
@@ -391,14 +387,19 @@ def _scrape_phase1_finalize_retries_and_held(client: WorkerMetricsClient) -> tup
 
 
 def _read_unheld_owners_calls_safe(db_url: str) -> tuple[bool, int, str | None]:
-    """Read schema-qualified ``public.horsies_unheld_worker_owners`` calls without crashing on DB errors."""
+    """Read ``horsies.horsies_workers`` scan count (0.9.0 ``owner_gone.rs`` ``READ_LIVE_WORKERS``)."""
     try:
-        enabled, calls = fetch_schema_plpgsql_function_calls(
-            db_url,
-            funcname=UNHELD_OWNERS_FUNC_NAME,
-            schemaname=PUBLIC_SCHEMA_NAME,
-        )
-        return enabled, calls, None
+        with psycopg.connect(db_url, autocommit=True, connect_timeout=5) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT COALESCE(seq_scan, 0) + COALESCE(idx_scan, 0) "
+                    "FROM pg_stat_user_tables "
+                    "WHERE schemaname = 'horsies' AND relname = 'horsies_workers'",
+                )
+                row = cur.fetchone()
+        if row is None:
+            return False, 0, 'horsies.horsies_workers not found in pg_stat_user_tables'
+        return True, int(row[0]), None
     except _STATS_PROBE_ERRORS as exc:
         return False, 0, f'{type(exc).__name__}: {exc}'
 
@@ -470,7 +471,7 @@ async def _read_workflow_detail_retry(
 
 
 async def _wait_task_read_bounded(
-    handle: TaskHandle[Any, Any],
+    handle: TaskHandle,
     *,
     timeout_s: float,
 ) -> tuple[ReadResult[Any, TaskError[Any]] | None, TaskDetail | None, bool]:
@@ -487,64 +488,18 @@ async def _wait_task_read_bounded(
     return outcome.read, outcome.detail, outcome.timed_out
 
 
-def _build_tier2_diamond_workflow(
+def _build_tier2_diamond_input(
     *,
     run_id: str,
     wf_label: str,
     step_a_gate: str,
     hold_timeout_s: float,
-) -> WorkflowSpec[str]:
-    node_a = TaskNode(
-        function=fault_l36_wf_step_isolated,
-        kwargs={
-            'run_id': run_id,
-            'wf_label': wf_label,
-            'step': 'A',
-            'gate_name': step_a_gate,
-            'sleep_ms': 0,
-            'hold_timeout_s': hold_timeout_s,
-        },
-        node_id='step_a',
-    )
-    node_b = TaskNode(
-        function=fault_l36_wf_step_isolated,
-        kwargs={
-            'run_id': run_id,
-            'wf_label': wf_label,
-            'step': 'B',
-            'gate_name': '',
-            'sleep_ms': 0,
-            'hold_timeout_s': hold_timeout_s,
-        },
-        waits_for=[node_a],
-        node_id='step_b',
-    )
-    node_c = TaskNode(
-        function=fault_l36_wf_step_isolated,
-        kwargs={
-            'run_id': run_id,
-            'wf_label': wf_label,
-            'step': 'C',
-            'gate_name': '',
-            'sleep_ms': 0,
-            'hold_timeout_s': hold_timeout_s,
-        },
-        waits_for=[node_a],
-        node_id='step_c',
-    )
-    node_d = TaskNode(
-        function=fault_l36_wf_join,
-        kwargs={'wf_label': wf_label},
-        waits_for=[node_b, node_c],
-        args_from={'left': node_b, 'right': node_c},
-        node_id='step_d',
-    )
-    return app.workflow(
-        name=f'fault_tier2_{wf_label}',
-        nodes=[node_a, node_b, node_c, node_d],
-        on_error=OnError.FAIL,
-        output=node_d,
-        definition_key=f'fault_tier2.{wf_label}.v1',
+) -> tier2_instance.L24DiamondInput:
+    return tier2_instance.L24DiamondInput(
+        run_id=run_id,
+        wf_label=wf_label,
+        step_a_gate=step_a_gate,
+        hold_timeout_s=hold_timeout_s,
     )
 
 
@@ -569,74 +524,27 @@ def _attempt_completed_event_seen(tier2_env: Tier2FaultEnv, task_id: str) -> boo
     return False
 
 
-def _build_tier2_burst_workflow(
+def _build_tier2_burst_input(
     *,
     run_id: str,
     wf_label: str,
     step_b_gate: str,
     hold_timeout_s: float,
-) -> WorkflowSpec[str]:
-    """2-node shared-async workflow (step_a completes in setup -> step_b gated) for workflow-advance commit proof.
-
-    Completing ``step_b`` during the latency-D burst commits ``horsies_run_node_finish``
-    (transitioning ``sync_wf`` from ``ACTIVE`` to ``COMPLETED``) without spawning any additional
-    child task that could enter ``worker`` during the failover outage.
-    """
-    node_a = TaskNode(
-        function=fault_l36_wf_step_shared_async,
-        kwargs={
-            'run_id': run_id,
-            'wf_label': wf_label,
-            'step': 'A',
-            'gate_name': '',
-            'sleep_ms': 0,
-            'hold_timeout_s': hold_timeout_s,
-        },
-        node_id='step_a',
-    )
-    node_b = TaskNode(
-        function=fault_l36_wf_step_shared_async,
-        kwargs={
-            'run_id': run_id,
-            'wf_label': wf_label,
-            'step': 'B',
-            'gate_name': step_b_gate,
-            'sleep_ms': 0,
-            'hold_timeout_s': hold_timeout_s,
-        },
-        waits_for=[node_a],
-        node_id='step_b',
-    )
-    return app.workflow(
-        name=f'fault_tier2_burst_{wf_label}',
-        nodes=[node_a, node_b],
-        on_error=OnError.FAIL,
-        output=node_b,
-        definition_key=f'fault_tier2_burst.{wf_label}.v1',
+) -> tier2_instance.L26PairInput:
+    """2-node shared-async workflow input (step_a completes in setup -> step_b gated)."""
+    return tier2_instance.L26PairInput(
+        run_id=run_id,
+        wf_label=wf_label,
+        step_b_gate=step_b_gate,
+        hold_timeout_s=hold_timeout_s,
     )
 
 
-async def _read_workflow_node_detail(
-    workflow_id: str,
-    node_index: int,
-) -> WorkflowNodeDetail | None:
-    """Read per-node detail and attempt history through ``horsies.monitoring.get_workflow_node``."""
-    result = await get_workflow_node(instance.app, workflow_id, node_index)
-    match result:
-        case Ok(ok_value=detail):
-            return detail
-        case Err(err_value=MonitoringQueryDatabaseOperationFailed() as err):
-            raise MonitoringReadError(
-                MonitoringReadErrorKind.DATABASE_OPERATION_FAILED,
-                f'get_workflow_node({workflow_id}, {node_index}) database failure: {err.message}',
-            )
-        case Err(err_value=MonitoringQueryHistoryContractViolation() as err):
-            raise MonitoringReadError(
-                MonitoringReadErrorKind.HISTORY_CONTRACT_VIOLATION,
-                f'get_workflow_node({workflow_id}, {node_index}) history contract violation: {err.message}',
-            )
-        case _ as unreachable:
-            assert_never(unreachable)
+async def _read_node_task_detail(node_run_id: str | None) -> TaskDetail | None:
+    """Read per-node attempt history through public ``read_task_detail``."""
+    if node_run_id is None:
+        return None
+    return await _read_task_detail_retry(UUID(node_run_id))
 
 
 async def _wait_workflow_terminal(
@@ -698,7 +606,8 @@ async def _stage_burst_workload(
     """Stage gated shared-async ``sync_end_task`` and 2-node ``sync_wf`` ready to commit on gate release."""
     end_label = f'{prefix}_end_{run_id[-6:]}'
     end_gate = f'{prefix}_end_go'
-    sent_end = await fault_l36_wf_step_shared_async.send_async(
+    sent_end = await send_task(
+        fault_l36_wf_step_shared_async,
         run_id=run_id,
         wf_label=end_label,
         step='END',
@@ -715,18 +624,20 @@ async def _stage_burst_workload(
 
     wf_label = f'{prefix}_wf_{run_id[-6:]}'
     wf_gate = f'{prefix}_wf_go'
-    wf_spec = _build_tier2_burst_workflow(
-        run_id=run_id,
-        wf_label=wf_label,
-        step_b_gate=wf_gate,
-        hold_timeout_s=hold_timeout_s,
+    wf_res = await tier2_instance.app.start(
+        tier2_instance.fault_l26_pair,
+        _build_tier2_burst_input(
+            run_id=run_id,
+            wf_label=wf_label,
+            step_b_gate=wf_gate,
+            hold_timeout_s=hold_timeout_s,
+        ),
     )
-    wf_res = await wf_spec.start_async()
-    if not is_ok(wf_res):
+    if not isinstance(wf_res, horsies.Started):
         raise _PreFaultSetupError(f'{prefix} burst sync_wf start failed: {wf_res}')
-    wf_handle = wf_res.ok_value
-    wf_uuid = wf_handle.workflow_id
-    wf_id = str(wf_uuid)
+    wf_handle = WorkflowHandle(wf_res.run)
+    wf_id = str(wf_handle.workflow_id)
+    wf_uuid = UUID(wf_id)
     if expected_workflow_ids is not None:
         expected_workflow_ids.append(wf_id)
 
@@ -785,7 +696,7 @@ async def _execute_commit_burst(
 
     async def _do_plain_send() -> tuple[float, float]:
         t0 = time.monotonic()
-        res = await fault_echo.send_async(label=plain_label)
+        res = await send_task(fault_echo, label=plain_label)
         t_ack = time.monotonic()
         if not is_ok(res):
             raise RuntimeError(f'{prefix} burst plain_send failed: {res}')
@@ -797,22 +708,28 @@ async def _execute_commit_burst(
 
     async def _do_keyed_send() -> tuple[float, float]:
         t0 = time.monotonic()
-        res = await fault_echo.with_options(idempotency_key=keyed_key).send_async(label=keyed_label)
+        res = await app.send_keyed(
+            fault_echo,
+            {'label': keyed_label},
+            key=horsies.Once(keyed_key, keep=timedelta(hours=1)),
+        )
         t_ack = time.monotonic()
-        if not is_ok(res):
+        if not isinstance(res, horsies.Sent):
             raise RuntimeError(f'{prefix} burst keyed_send failed: {res}')
-        staged.burst_keyed_handle = res.ok_value
-        staged.burst_keyed_tid = str(res.ok_value.task_id)
+        staged.burst_keyed_handle = TaskHandle(res.run)
+        staged.burst_keyed_tid = str(staged.burst_keyed_handle.task_id)
         if expected_task_ids is not None:
             expected_task_ids.append(staged.burst_keyed_tid)
         if register_keyed:
             async def _replay_probe() -> str:
-                rep = await fault_echo.with_options(idempotency_key=keyed_key).send_async(
-                    label=keyed_label,
+                rep = await app.send_keyed(
+                    fault_echo,
+                    {'label': keyed_label},
+                    key=horsies.Once(keyed_key, keep=timedelta(hours=1)),
                 )
-                if not is_ok(rep):
+                if not isinstance(rep, horsies.Sent):
                     raise RuntimeError(f'Keyed burst replay probe failed for {keyed_key!r}: {rep}')
-                return str(rep.ok_value.task_id)
+                return db_uuid_of(rep.run)
 
             tier2_env.register_keyed_send(
                 keyed_key,
@@ -942,10 +859,14 @@ async def _verify_keyed_send_replay(
     expected_task_id: str,
 ) -> tuple[bool, str | None]:
     """Repeat a keyed send against the promoted standby and verify it replays ``expected_task_id``."""
-    replayed = await fault_echo.with_options(idempotency_key=key).send_async(label=label)
-    if not is_ok(replayed):
+    replayed = await app.send_keyed(
+        fault_echo,
+        {'label': label},
+        key=horsies.Once(key, keep=timedelta(hours=1)),
+    )
+    if not isinstance(replayed, horsies.Sent):
         return False, None
-    replayed_id = str(replayed.ok_value.task_id)
+    replayed_id = db_uuid_of(replayed.run)
     return replayed_id == expected_task_id, replayed_id
 
 
@@ -955,15 +876,22 @@ async def _run_pre_failover_committed_echo(
     label: str,
     idempotency_key: str | None,
     expected_task_ids: list[str],
-) -> tuple[TaskHandle[Any, Any], str]:
+) -> tuple[TaskHandle, str]:
     """Send and complete one echo task before failover; return ``(handle, task_id)``."""
     if idempotency_key is not None:
-        sent = await fault_echo.with_options(idempotency_key=idempotency_key).send_async(label=label)
+        raw_sent = await app.send_keyed(
+            fault_echo,
+            {'label': label},
+            key=horsies.Once(idempotency_key, keep=timedelta(hours=1)),
+        )
+        if not isinstance(raw_sent, horsies.Sent):
+            raise _PreFaultSetupError(f'pre-failover keyed send {label!r} failed: {raw_sent}')
+        handle = TaskHandle(raw_sent.run)
     else:
-        sent = await fault_echo.send_async(label=label)
-    if not is_ok(sent):
-        raise _PreFaultSetupError(f'pre-failover send {label!r} failed: {sent}')
-    handle = sent.ok_value
+        sent = await send_task(fault_echo, label=label)
+        if not is_ok(sent):
+            raise _PreFaultSetupError(f'pre-failover send {label!r} failed: {sent}')
+        handle = sent.ok_value
     tid = str(handle.task_id)
     expected_task_ids.append(tid)
     read, detail, timed_out = await _wait_task_read_bounded(
@@ -981,10 +909,14 @@ async def _run_pre_failover_committed_echo(
         )
     if idempotency_key is not None:
         async def _replay_probe() -> str:
-            res = await fault_echo.with_options(idempotency_key=idempotency_key).send_async(label=label)
-            if not is_ok(res):
+            res = await app.send_keyed(
+                fault_echo,
+                {'label': label},
+                key=horsies.Once(idempotency_key, keep=timedelta(hours=1)),
+            )
+            if not isinstance(res, horsies.Sent):
                 raise RuntimeError(f'Keyed replay probe failed for {idempotency_key!r}: {res}')
-            return str(res.ok_value.task_id)
+            return db_uuid_of(res.run)
 
         tier2_env.register_keyed_send(idempotency_key, [tid], replay_probe=_replay_probe)
     return handle, tid
@@ -1155,18 +1087,20 @@ async def _stage_wf_advance_workload(
     """Stage the 2-node shared-async workflow (step_a completed, step_b gated) for ``wf_advance`` proof."""
     wf_label = f'{prefix}_wf_{run_id[-6:]}'
     wf_gate = f'{prefix}_wf_go'
-    wf_spec = _build_tier2_burst_workflow(
-        run_id=run_id,
-        wf_label=wf_label,
-        step_b_gate=wf_gate,
-        hold_timeout_s=hold_timeout_s,
+    wf_res = await tier2_instance.app.start(
+        tier2_instance.fault_l26_pair,
+        _build_tier2_burst_input(
+            run_id=run_id,
+            wf_label=wf_label,
+            step_b_gate=wf_gate,
+            hold_timeout_s=hold_timeout_s,
+        ),
     )
-    wf_res = await wf_spec.start_async()
-    if not is_ok(wf_res):
+    if not isinstance(wf_res, horsies.Started):
         raise _PreFaultSetupError(f'{prefix} burst sync_wf start failed: {wf_res}')
-    wf_handle = wf_res.ok_value
-    wf_uuid = wf_handle.workflow_id
-    wf_id = str(wf_uuid)
+    wf_handle = WorkflowHandle(wf_res.run)
+    wf_id = str(wf_handle.workflow_id)
+    wf_uuid = UUID(wf_id)
     if expected_workflow_ids is not None:
         expected_workflow_ids.append(wf_id)
 
@@ -1253,7 +1187,7 @@ async def _verify_wf_advance_survived(
     )
     if wf_survived and wf_detail is not None:
         for wf_node in wf_detail.nodes:
-            nd = await _read_workflow_node_detail(staged.sync_wf_id, wf_node.node_index)
+            nd = await _read_node_task_detail(wf_node.run_id)
             if nd is None or len(nd.attempts) != 1:
                 return False
     return wf_survived
@@ -1303,7 +1237,7 @@ async def _run_single_kind_sync_probe(
         # Warm the runner's broker pool on the freshly reset primary before installing latency D.
         await _read_task_detail_retry(UUID(int=0))
 
-        handle: TaskHandle[Any, Any] | None = None
+        handle: TaskHandle | None = None
         expected_label = f'{prefix}_{kind}:{run_id}'
         keyed_key = f'{prefix}_{kind}_key_{run_id}'
 
@@ -1311,7 +1245,8 @@ async def _run_single_kind_sync_probe(
             await tier2_env.start_worker_ready()
             end_label = f'{prefix}_end_{run_id[-6:]}'
             end_gate = f'{prefix}_end_go'
-            sent_end = await fault_l36_wf_step_shared_async.send_async(
+            sent_end = await send_task(
+                fault_l36_wf_step_shared_async,
                 run_id=run_id,
                 wf_label=end_label,
                 step='END',
@@ -1339,20 +1274,22 @@ async def _run_single_kind_sync_probe(
 
         t0 = time.monotonic()
         if kind == 'plain_send':
-            res = await fault_echo.send_async(label=expected_label)
+            res = await send_task(fault_echo, label=expected_label)
             t_ack = time.monotonic()
             if not is_ok(res):
                 raise RuntimeError(f'{prefix} plain_send probe failed: {res}')
             handle = res.ok_value
             ack_wait_s = round(t_ack - t0, 3)
         elif kind == 'keyed_send':
-            res = await fault_echo.with_options(idempotency_key=keyed_key).send_async(
-                label=expected_label,
+            res = await app.send_keyed(
+                fault_echo,
+                {'label': expected_label},
+                key=horsies.Once(keyed_key, keep=timedelta(hours=1)),
             )
             t_ack = time.monotonic()
-            if not is_ok(res):
+            if not isinstance(res, horsies.Sent):
                 raise RuntimeError(f'{prefix} keyed_send probe failed: {res}')
-            handle = res.ok_value
+            handle = TaskHandle(res.run)
             ack_wait_s = round(t_ack - t0, 3)
         elif kind == 'task_end':
             assert handle is not None and end_gate is not None
@@ -1607,9 +1544,9 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
     worker_restart_base = 0
     reaper_restart_base = 0
 
-    pre_echo_handle: TaskHandle[Any, Any] | None = None
+    pre_echo_handle: TaskHandle | None = None
     pre_echo_label = f'l24_pre_echo:{run_id}'
-    pre_keyed_handle: TaskHandle[Any, Any] | None = None
+    pre_keyed_handle: TaskHandle | None = None
     pre_keyed_tid = ''
     pre_keyed_key = f'l24_key_{run_id}'
     pre_keyed_label = f'l24_pre_keyed:{run_id}'
@@ -1626,7 +1563,7 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
     pre_completed_workflow_ok = False
     held_tasks_started_before_fault = False
     inflight_wf_step_a_started_before_fault = False
-    held_handles: list[TaskHandle[Any, Any]] = []
+    held_handles: list[TaskHandle] = []
     expected_held_payloads: dict[str, str] = {}
 
     wf_repl_latency_toxic_verified = False
@@ -1727,17 +1664,19 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
             )
             pre_keyed_send_ok = True
 
-            pre_wf_spec = _build_tier2_diamond_workflow(
-                run_id=run_id,
-                wf_label=pre_wf_label,
-                step_a_gate='',
-                hold_timeout_s=hold_timeout_s,
+            pre_wf_res = await tier2_instance.app.start(
+                tier2_instance.fault_l24_diamond,
+                _build_tier2_diamond_input(
+                    run_id=run_id,
+                    wf_label=pre_wf_label,
+                    step_a_gate='',
+                    hold_timeout_s=hold_timeout_s,
+                ),
             )
-            pre_wf_res = await pre_wf_spec.start_async()
-            if not is_ok(pre_wf_res):
+            if not isinstance(pre_wf_res, horsies.Started):
                 raise _PreFaultSetupError(f'pre-failover workflow start failed: {pre_wf_res}')
-            pre_wf_uuid = pre_wf_res.ok_value.workflow_id
-            pre_wf_id = str(pre_wf_uuid)
+            pre_wf_id = db_uuid_of(pre_wf_res.run)
+            pre_wf_uuid = UUID(pre_wf_id)
             expected_workflow_ids.append(pre_wf_id)
             pre_wf_detail = await _wait_workflow_terminal(
                 pre_wf_uuid,
@@ -1751,7 +1690,8 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
 
             # 3. Enqueue 2 ISOLATED held-end tasks + gated diamond workflow + burst shared-async tasks.
             for idx in range(L24_HELD_TASK_COUNT):
-                sent = await fault_l21_regain_finalize.send_async(
+                sent = await send_task(
+                    fault_l21_regain_finalize,
                     run_id=run_id,
                     case_id=case_id,
                     item_idx=idx,
@@ -1765,17 +1705,19 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
                 expected_task_ids.append(tid)
                 expected_held_payloads[tid] = f'l21_ok:{case_id}:{idx}'
 
-            inflight_wf_spec = _build_tier2_diamond_workflow(
-                run_id=run_id,
-                wf_label=inflight_wf_label,
-                step_a_gate=f'{case_id}_wf_go',
-                hold_timeout_s=hold_timeout_s,
+            inflight_wf_res = await tier2_instance.app.start(
+                tier2_instance.fault_l24_diamond,
+                _build_tier2_diamond_input(
+                    run_id=run_id,
+                    wf_label=inflight_wf_label,
+                    step_a_gate=f'{case_id}_wf_go',
+                    hold_timeout_s=hold_timeout_s,
+                ),
             )
-            inflight_wf_res = await inflight_wf_spec.start_async()
-            if not is_ok(inflight_wf_res):
+            if not isinstance(inflight_wf_res, horsies.Started):
                 raise _PreFaultSetupError(f'in-flight workflow start failed: {inflight_wf_res}')
-            inflight_wf_uuid = inflight_wf_res.ok_value.workflow_id
-            inflight_wf_id = str(inflight_wf_uuid)
+            inflight_wf_id = db_uuid_of(inflight_wf_res.run)
+            inflight_wf_uuid = UUID(inflight_wf_id)
             expected_workflow_ids.append(inflight_wf_id)
 
             for idx in range(L24_HELD_TASK_COUNT):
@@ -1825,8 +1767,8 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
             liveness_before = liveness_by_worker_id(
                 await asyncio.to_thread(fetch_worker_liveness_rows, tier2_env.primary_direct_db_url),
             )
-            w_row = liveness_before.get(worker_id)
-            r_row = liveness_before.get(reaper_id)
+            w_row = liveness_before.get(str(worker_db_id_of(worker_id)))
+            r_row = liveness_before.get(str(worker_db_id_of(reaper_id)))
             if w_row is None or not w_row.lock_held or r_row is None or not r_row.lock_held:
                 raise _PreFaultSetupError(
                     f'Missing pre-failover liveness locks: worker={w_row}, reaper={r_row}',
@@ -2138,14 +2080,11 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
                     for wf_node in inflight_wf_after.nodes:
                         if wf_node.node_status == 'COMPLETED':
                             inflight_wf_completed_nodes += 1
-                        node_detail = await _read_workflow_node_detail(
-                            inflight_wf_id,
-                            wf_node.node_index,
-                        )
+                        node_detail = await _read_node_task_detail(wf_node.run_id)
                         if node_detail is None or len(node_detail.attempts) != 1:
                             inflight_wf_duplicate_node_runs += 1
                     expected_join = f'{inflight_wf_label}:joined:{inflight_wf_label}:B+{inflight_wf_label}:C'
-                    wf_result = await inflight_wf_res.ok_value.get_async(wait_ms=WORKFLOW_RESULT_WAIT_MS)
+                    wf_result = await WorkflowHandle(inflight_wf_res.run).get_async(wait_ms=WORKFLOW_RESULT_WAIT_MS)
                     inflight_wf_join_output_exact = (
                         is_ok(wf_result)
                         and isinstance(wf_result.ok_value, Succeeded)
@@ -2627,9 +2566,9 @@ async def test_l25_sync_failover_past_regain_bound(tier2_env: Tier2FaultEnv) -> 
     worker_restart_base = 0
     reaper_restart_base = 0
 
-    pre_echo_handle: TaskHandle[Any, Any] | None = None
+    pre_echo_handle: TaskHandle | None = None
     pre_echo_label = f'l25_pre_echo:{run_id}'
-    pre_keyed_handle: TaskHandle[Any, Any] | None = None
+    pre_keyed_handle: TaskHandle | None = None
     pre_keyed_tid = ''
     pre_keyed_key = f'l25_key_{run_id}'
     pre_keyed_label = f'l25_pre_keyed:{run_id}'
@@ -2641,7 +2580,7 @@ async def test_l25_sync_failover_past_regain_bound(tier2_env: Tier2FaultEnv) -> 
     pre_keyed_send_ok = False
     pre_completed_workflow_ok = False
 
-    held_handles: list[TaskHandle[Any, Any]] = []
+    held_handles: list[TaskHandle] = []
     held_task_ids: list[str] = []
     held_tasks_started_before_fault = False
     returning_markers_match_sent = False
@@ -2750,17 +2689,19 @@ async def test_l25_sync_failover_past_regain_bound(tier2_env: Tier2FaultEnv) -> 
             )
             pre_keyed_send_ok = True
 
-            pre_wf_spec = _build_tier2_diamond_workflow(
-                run_id=run_id,
-                wf_label=pre_wf_label,
-                step_a_gate='',
-                hold_timeout_s=hold_timeout_s,
+            pre_wf_res = await tier2_instance.app.start(
+                tier2_instance.fault_l24_diamond,
+                _build_tier2_diamond_input(
+                    run_id=run_id,
+                    wf_label=pre_wf_label,
+                    step_a_gate='',
+                    hold_timeout_s=hold_timeout_s,
+                ),
             )
-            pre_wf_res = await pre_wf_spec.start_async()
-            if not is_ok(pre_wf_res):
+            if not isinstance(pre_wf_res, horsies.Started):
                 raise _PreFaultSetupError(f'pre-failover workflow start failed: {pre_wf_res}')
-            pre_wf_uuid = pre_wf_res.ok_value.workflow_id
-            pre_wf_id = str(pre_wf_uuid)
+            pre_wf_id = db_uuid_of(pre_wf_res.run)
+            pre_wf_uuid = UUID(pre_wf_id)
             expected_workflow_ids.append(pre_wf_id)
             pre_wf_detail = await _wait_workflow_terminal(
                 pre_wf_uuid,
@@ -2774,7 +2715,8 @@ async def test_l25_sync_failover_past_regain_bound(tier2_env: Tier2FaultEnv) -> 
 
             # 3. Enqueue 2 ISOLATED held-end tasks on worker + stage burst shared-async tasks.
             for idx in range(L25_HELD_TASK_COUNT):
-                sent = await fault_l21_regain_finalize.send_async(
+                sent = await send_task(
+                    fault_l21_regain_finalize,
                     run_id=run_id,
                     case_id=case_id,
                     item_idx=idx,
@@ -2826,8 +2768,8 @@ async def test_l25_sync_failover_past_regain_bound(tier2_env: Tier2FaultEnv) -> 
             liveness_before = liveness_by_worker_id(
                 await asyncio.to_thread(fetch_worker_liveness_rows, tier2_env.primary_direct_db_url),
             )
-            w_row = liveness_before.get(worker_id)
-            r_row = liveness_before.get(reaper_id)
+            w_row = liveness_before.get(str(worker_db_id_of(worker_id)))
+            r_row = liveness_before.get(str(worker_db_id_of(reaper_id)))
             if w_row is None or not w_row.lock_held or r_row is None or not r_row.lock_held:
                 raise _PreFaultSetupError(
                     f'Missing pre-failover liveness locks: worker={w_row}, reaper={r_row}',
@@ -3084,17 +3026,62 @@ async def test_l25_sync_failover_past_regain_bound(tier2_env: Tier2FaultEnv) -> 
 
                     evidence = classify_recovery_evidence(error_code, error_data)
                     evidence_kinds.append(evidence)
-                    if status == 'FAILED' and error_code == 'WORKER_CRASHED':
+                    if status == 'FAILED' and error_code == 'ATTEMPT_LOST_WITH_WORKER':
                         worker_crashed_count += 1
                     if attempts_count == 1:
                         single_attempt_tasks_count += 1
                     if attempts_count == 1 and rec_by == 'recovery':
                         recovery_recorded_tasks_count += 1
 
+                    # In 0.9.0 OwnerDeathTracker declares death via horsies_workers.dead_at after
+                    # death_span with unchanged beat_count and emits ATTEMPT_LOST_WITH_WORKER
+                    # (no liveness_lock_free_since field in TaskError.data and no beat-age path).
+                    dead_at_epoch: float | None = None
+                    if status == 'FAILED' and error_code == 'ATTEMPT_LOST_WITH_WORKER' and worker_id:
+                        try:
+                            with psycopg.connect(
+                                tier2_env.standby_direct_db_url,
+                                autocommit=True,
+                                connect_timeout=5,
+                            ) as dead_conn:
+                                with dead_conn.cursor() as dead_cur:
+                                    dead_cur.execute(
+                                        'SELECT EXTRACT(EPOCH FROM dead_at)::double precision '
+                                        'FROM horsies.horsies_workers WHERE worker_id = %s',
+                                        (worker_db_id_of(worker_id),),
+                                    )
+                                    dead_row = dead_cur.fetchone()
+                                    if dead_row is not None and dead_row[0] is not None:
+                                        dead_at_epoch = float(dead_row[0])
+                        except _STATS_PROBE_ERRORS:
+                            dead_at_epoch = None
+
                     lock_free_epoch: float | None = None
                     lock_free_to_terminal_s: float | None = None
                     promoted_to_terminal_s: float | None = None
-                    if evidence is RecoveryEvidenceKind.OWNER_GONE:
+                    if dead_at_epoch is not None and pg_promoted_epoch is not None:
+                        owner_gone_evidence_count += 1
+                        lock_free_epoch = pg_promoted_epoch
+                        owner_gone_lock_free_epochs_parsed_count += 1
+                        if term_epoch is not None and pg_worker_exit_epoch is not None:
+                            bounds = evaluate_l25_owner_gone_bounds(
+                                lock_free_epoch=lock_free_epoch,
+                                term_epoch=term_epoch,
+                                pg_promoted_epoch=pg_promoted_epoch,
+                                pg_worker_exit_epoch=pg_worker_exit_epoch,
+                                owner_gone_span_s=window.owner_gone_span_s,
+                            )
+                            lock_free_to_terminal_s = round(dead_at_epoch - pg_promoted_epoch, 3)
+                            promoted_to_terminal_s = round(term_epoch - pg_promoted_epoch, 3)
+                            if bounds.lock_free_after_promotion:
+                                owner_gone_lock_free_after_promotion_count += 1
+                            if bounds.eligible_after_exit:
+                                owner_gone_not_eligible_before_exit_count += 1
+                            if bounds.terminal_after_lock_free_span:
+                                owner_gone_terminal_after_span_count += 1
+                            if bounds.terminal_after_promotion_span:
+                                owner_gone_terminal_after_promotion_span_count += 1
+                    elif evidence is RecoveryEvidenceKind.OWNER_GONE:
                         owner_gone_evidence_count += 1
                         lock_free_epoch = parse_owner_gone_lock_free_epoch(error_data)
                         if lock_free_epoch is not None:
@@ -3505,9 +3492,10 @@ async def test_l25_sync_failover_past_regain_bound(tier2_env: Tier2FaultEnv) -> 
             f'{L25_HELD_TASK_COUNT} ISOLATED held ends only'
         ),
         invariant=(
-            'Worker exits 79 within derived [exit_lower, exit_upper]; repointed peer reaper '
-            'recovers both tasks as FAILED/WORKER_CRASHED via OWNER_GONE (1 attempt, recorded by '
-            'recovery) strictly after worker exit 79 and after pg_promoted_epoch + owner_gone_span'
+            'Worker self-stops with exit 5 within derived [exit_lower, exit_upper] (from 0.9.0 '
+            'self_stop_after and beat_interval); repointed peer reaper declares it dead after '
+            'death_span and recovers both tasks as FAILED/ATTEMPT_LOST_WITH_WORKER (1 attempt, '
+            'recorded by recovery) strictly after worker exit 5 and after pg_promoted_epoch + death_span'
         ),
         clients='Python',
         precondition=precondition_label,
@@ -3583,7 +3571,7 @@ async def test_l24_deadline_below_rtt_no_acknowledged_loss(tier2_env: Tier2Fault
     pre_primary_timeline = 0
     worker_restart_base = 0
     baseline_retries = 0
-    end_handle: TaskHandle[Any, Any] | None = None
+    end_handle: TaskHandle | None = None
     end_tid = ''
 
     repl_latency_toxic_verified = False
@@ -3639,7 +3627,8 @@ async def test_l24_deadline_below_rtt_no_acknowledged_loss(tier2_env: Tier2Fault
             await tier2_env.start_worker_ready()
             worker_restart_base = (await asyncio.to_thread(tier2_env.docker.inspect, 'worker')).restart_count
 
-            sent_end = await fault_l36_wf_step_shared_async.send_async(
+            sent_end = await send_task(
+                fault_l36_wf_step_shared_async,
                 run_id=run_id,
                 wf_label=end_label,
                 step='END',

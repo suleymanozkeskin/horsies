@@ -1,11 +1,11 @@
 """Worker application for Tier 2 Fault Row L49 (4 workers x 16 busy seats through PgBouncer).
 
-Configures a single 16-seat ``SHARED_ASYNC`` worker profile (``fault-l49``) with an explicit
-parent pool of ``L49_PARENT_POOL_CONNECTIONS`` connections (flusher bound ``L49_FLUSHER_BOUND``:
-the steady flushers and the surge flushers) and transaction-mode PgBouncer split URLs, plus gated
-payload tasks and public ``AttemptEnded`` and ``AttemptRecorded`` telemetry capture. In the worker
-parent of an L49 worker service, it starts the parent memory sampler
-(``faults.tier2.app.l49_parent_memory``).
+Configures a single 16-seat ``SHARED`` async worker profile (``fault-l49``) with an explicit
+parent pool of ``L49_PARENT_POOL_CONNECTIONS`` connections and transaction-mode PgBouncer split
+URLs, plus gated payload tasks and ``ops.on_notice`` capture of committed ``TaskRunEndedEvent``
+records. Note: 0.9.0 removed ``horsies.telemetry.on_event(AttemptEnded |
+AttemptRecordEndWriteSpanEnded)``, so ``l49_attempt_ended.jsonl`` and
+``l49_end_write_span_ended.jsonl`` are not emitted by the worker API.
 """
 
 from __future__ import annotations
@@ -17,29 +17,16 @@ import socket
 import time
 from datetime import timedelta
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
-from horsies import (
-    ChildPreload,
-    Execution,
-    Horsies,
-    Ok,
-    ParentPool,
-    PoolSize,
-    Result,
-    SharedAsyncChildren,
-    TaskError,
-    TaskRuntime,
-    WorkerProfile,
-)
-from horsies.telemetry import (
-    AttemptEnded,
-    AttemptRecordCompleted,
-    AttemptRecorded,
-    AttemptRecordEndWriteSpanEnded,
-)
+import horsies
 
-from faults.tier1.app.config import build_app_config, load_profile_timing
+from faults.tier1.app.config import (
+    FAIL_CLOSED_WINDOW_DIVISOR,
+    build_app_config,
+    load_profile_timing,
+)
+from faults.tier1.harness.public_api import db_uuid_of
 from faults.tier2.app.l49_profile import (
     L49_DEFAULT_HOLD_TIMEOUT_S,
     L49_ECHO_TASK_TIMEOUT_MS,
@@ -79,125 +66,38 @@ def _write_marker(run_id: str, filename: str, payload: dict[str, object]) -> Non
     os.replace(tmp, path)
 
 
-def build_l49_worker_app(
-    *,
-    db_url: str | None = None,
-    session_db_url: str | None = None,
-    pgbouncer_transaction_mode: bool | None = None,
-) -> Horsies:
-    """Build the L49 ``Horsies`` app with the 16-seat ``fault-l49`` profile."""
-    timing = load_profile_timing()
-    use_pgb = (
-        pgbouncer_transaction_mode
-        if pgbouncer_transaction_mode is not None
-        else os.environ.get('FAULT_PGBOUNCER_TRANSACTION_MODE', '0') == '1'
-    )
-    base = build_app_config(
-        profile_name=timing.name,
-        db_url=db_url,
-        session_db_url=session_db_url,
-        pgbouncer_transaction_mode=use_pgb,
-    )
-    l49_profile = WorkerProfile(
-        shared_async=SharedAsyncChildren(count=L49_SHARED_CHILDREN_PER_WORKER, seats=L49_SEATS_PER_WORKER),
-        pool=ParentPool(max_size=PoolSize(connections=L49_PARENT_POOL_CONNECTIONS)),
-        drain_timeout=timedelta(seconds=timing.drain_timeout_s),
-        preload=ChildPreload.LIBRARY,
-    )
-    profiles = dict(base.worker_profiles)
-    profiles['fault-l49'] = l49_profile
-    cfg = base.model_copy(
-        update={
-            'worker_profiles': profiles,
-        },
-    )
-    return Horsies(cfg)
-
-
-app = build_l49_worker_app()
-
-if samples_parent_memory(os.environ):
-    start_parent_memory_sampler(SHARED_DIR / EVENTS_DIR_NAME / l49_parent_memory_log_name(socket.gethostname()))
-
-
-@app.on_event(AttemptEnded)
-def record_l49_attempt_ended(event: AttemptEnded) -> None:
-    """Persist when each end reached the worker: a held end starts its end-write span there."""
-    _append_jsonl(
-        L49_ATTEMPT_ENDED_EVENTS_FILE,
-        {
-            'task_id': str(event.task_id),
-            'attempt': event.attempt,
-            'at_wall': event.at.timestamp(),
-            'worker_host': socket.gethostname(),
-        },
-    )
-
-
-@app.on_event(AttemptRecorded)
-def _record_l49_attempt_events(event: AttemptRecorded) -> None:
-    """Persist public ``AttemptRecorded`` events for L49 verification."""
-    match event.record:
-        case AttemptRecordEndWriteSpanEnded(last_send=last_send):
-            _append_jsonl(
-                L49_SPAN_ENDED_EVENTS_FILE,
-                {
-                    'task_id': str(event.task_id),
-                    'task_name': event.task_name,
-                    'attempt': event.attempt,
-                    'last_send': last_send,
-                    'worker_host': socket.gethostname(),
-                    'ts_wall': time.time(),
-                },
-            )
-        case AttemptRecordCompleted():
-            _append_jsonl(
-                L49_COMPLETED_EVENTS_FILE,
-                {
-                    'task_id': str(event.task_id),
-                    'task_name': event.task_name,
-                    'attempt': event.attempt,
-                    'worker_host': socket.gethostname(),
-                    'ts_wall': time.time(),
-                },
-            )
-        case _:
-            return
-
-
-@app.task(
-    name='fault_l49_echo',
-    execution=Execution.SHARED_ASYNC,
-    timeout_ms=L49_ECHO_TASK_TIMEOUT_MS,
+@horsies.task(
+    'fault_l49_echo',
+    execution=horsies.Execution.SHARED,
+    timeout=timedelta(milliseconds=L49_ECHO_TASK_TIMEOUT_MS),
 )
-async def fault_l49_echo(*, label: str) -> Result[str, TaskError]:
-    """Lightweight ``SHARED_ASYNC`` healthcheck / claim-gate probe task."""
-    return Ok(label)
+async def fault_l49_echo(attempt: horsies.AsyncAttempt, payload: dict[str, Any]) -> horsies.TaskResult[str]:
+    """Lightweight ``SHARED`` async healthcheck / claim-gate probe task."""
+    _ = attempt
+    return horsies.Ok(str(payload['label']))
 
 
-@app.task(
-    name='fault_l49_payload',
-    execution=Execution.SHARED_ASYNC,
-    timeout_ms=L49_PAYLOAD_TASK_TIMEOUT_MS,
+@horsies.task(
+    'fault_l49_payload',
+    execution=horsies.Execution.SHARED,
+    timeout=timedelta(milliseconds=L49_PAYLOAD_TASK_TIMEOUT_MS),
 )
-async def fault_l49_payload(
-    runtime: TaskRuntime,
-    *,
-    run_id: str,
-    case_id: str,
-    gate_name: str,
-    payload_bytes: int,
-    hold_timeout_s: float = L49_DEFAULT_HOLD_TIMEOUT_S,
-) -> Result[str, TaskError]:
-    """Gated ``SHARED_ASYNC`` task returning a deterministic payload of ``payload_bytes`` chars."""
+async def fault_l49_payload(attempt: horsies.AsyncAttempt, payload: dict[str, Any]) -> horsies.TaskResult[str]:
+    """Gated ``SHARED`` async task returning a deterministic payload of ``payload_bytes`` chars."""
+    run_id = str(payload['run_id'])
+    case_id = str(payload['case_id'])
+    gate_name = str(payload['gate_name'])
+    payload_bytes = int(payload['payload_bytes'])
+    hold_timeout_s = float(payload.get('hold_timeout_s', L49_DEFAULT_HOLD_TIMEOUT_S))
+
     _write_marker(
         run_id,
         f'{case_id}_started.json',
         {
-            'task_id': str(runtime.task_id),
+            'task_id': db_uuid_of(attempt.run),
             'case_id': case_id,
             'gate_name': gate_name,
-            'attempt': runtime.attempt.value,
+            'attempt': attempt.number,
             'pid': os.getpid(),
             'ppid': os.getppid(),
             'worker_host': socket.gethostname(),
@@ -220,4 +120,90 @@ async def fault_l49_payload(
         body = prefix[:max(0, resolved_bytes)]
     else:
         body = prefix + ('x' * (resolved_bytes - len(prefix)))
-    return Ok(body)
+    _write_marker(
+        run_id,
+        f'{case_id}_returning.json',
+        {
+            'task_id': db_uuid_of(attempt.run),
+            'case_id': case_id,
+            'worker_host': socket.gethostname(),
+            'ts_wall': time.time(),
+        },
+    )
+    return horsies.Ok(body)
+
+
+def l49_definitions() -> horsies.Definitions:
+    return horsies.Definitions(tasks=(fault_l49_echo, fault_l49_payload))
+
+
+def build_l49_worker_app(
+    *,
+    db_url: str | None = None,
+    session_db_url: str | None = None,
+    pgbouncer_transaction_mode: bool | None = None,
+    with_worker: bool = True,
+) -> horsies.AsyncHorsies:
+    """Build the L49 ``AsyncHorsies`` app with the 16-seat ``fault-l49`` profile."""
+    timing = load_profile_timing()
+    use_pgb = (
+        pgbouncer_transaction_mode
+        if pgbouncer_transaction_mode is not None
+        else os.environ.get('FAULT_PGBOUNCER_TRANSACTION_MODE', '0') == '1'
+    )
+    base = build_app_config(
+        profile_name=timing.name,
+        db_url=db_url,
+        session_db_url=session_db_url if use_pgb else None,
+        pool_size=L49_PARENT_POOL_CONNECTIONS,
+        pgbouncer_transaction_mode=use_pgb,
+    )
+    claim_lease_ms = timing.claim_lease_ms if timing.claim_lease_ms is not None else 60_000
+    l49_worker = (
+        horsies.Worker(
+            'fault-l49',
+            shared_async=horsies.SharedAsyncProcesses(
+                count=L49_SHARED_CHILDREN_PER_WORKER,
+                seats_per_process=L49_SEATS_PER_WORKER,
+                max_drain_time=timedelta(seconds=timing.drain_timeout_s),
+            ),
+            claim_lease=timedelta(milliseconds=claim_lease_ms),
+            beat_interval=timedelta(milliseconds=timing.runner_heartbeat_interval_ms),
+            self_stop_after=timedelta(milliseconds=timing.running_stale_threshold_ms // FAIL_CLOSED_WINDOW_DIVISOR),
+            liveness_margin=timedelta(milliseconds=timing.crashed_worker_recovery_grace_ms),
+            shutdown_wait_limit=timedelta(seconds=timing.drain_timeout_s),
+        )
+        if with_worker
+        else None
+    )
+    created = horsies.AsyncHorsies.create(
+        l49_definitions(),
+        database=base.database,
+        worker=l49_worker,
+        telemetry=base.telemetry,
+    )
+    if not isinstance(created, horsies.Ok):
+        raise RuntimeError(f'l49 app create refused: {created.error}')
+    target = created.value
+    if with_worker:
+        def _on_notice(event: horsies.FeedEvent) -> None:
+            if not isinstance(event, horsies.TaskRunEndedEvent):
+                return
+            _append_jsonl(
+                L49_COMPLETED_EVENTS_FILE,
+                {
+                    'task_id': db_uuid_of(event.run),
+                    'end': event.end.value,
+                    'worker_host': socket.gethostname(),
+                    'ts_wall': time.time(),
+                },
+            )
+
+        target.ops.on_notice(_on_notice)
+    return target
+
+
+app = build_l49_worker_app()
+
+if samples_parent_memory(os.environ):
+    start_parent_memory_sampler(SHARED_DIR / EVENTS_DIR_NAME / l49_parent_memory_log_name(socket.gethostname()))

@@ -27,27 +27,32 @@ import asyncio
 import http.client
 import json
 import time
+from datetime import timedelta
 from pathlib import Path
 from typing import Any, Final
+from uuid import UUID, uuid4
 
 import psycopg
 import pytest
 
-from horsies import Horsies, Ok, Result, Succeeded, TaskError, TaskHandle, is_ok
+import horsies
 
-from faults.tier1.app.config import build_app_config
+from faults.tier1.app import instance as tier1_instance
 from faults.tier1.app.instance import (
     ATTEMPT_COMPLETED_EVENTS_FILE,
     EVENTS_DIR_NAME,
     app,
+    fault_echo,
     fault_l1_finalize,
 )
+from faults.tier1.harness.compat_api import Ok, Succeeded, TaskHandle, is_ok, send_task
 from faults.tier1.harness.db import wait_postgres
 from faults.tier1.harness.docker_ctl import ContainerState
 from faults.tier1.harness.invariants import ExitExpectation
 from faults.tier1.harness.metrics import WorkerMetricsClient
 from faults.tier1.harness.public_api import (
     MonitoringReadError,
+    db_uuid_of,
     list_task_ids_by_name,
 )
 from faults.tier1.harness.report import RowRecord
@@ -72,10 +77,10 @@ from faults.tier2.harness.replication import (
     SYNC_STANDBY_APP_NAME,
     SyncRepWaiterTracker,
     fetch_node_role_and_timeline,
-    fetch_sync_rep_waiter_sample_on_cursor,
     fetch_sync_replication_snapshot,
     is_sync_standby_absent,
     is_synchronous_primary_ready,
+    parse_sync_rep_waiter_sample,
     promote_standby,
     wait_sync_standby_absent,
     wait_sync_standby_ready,
@@ -111,9 +116,30 @@ ALL_PROXIES: Final[tuple[str, ...]] = (
 WORKER_PROXIES: Final[tuple[str, ...]] = ('worker-pg', 'worker-session-pg')
 PRODUCER_PROXIES: Final[tuple[str, ...]] = ('producer-pg',)
 
-COMPLETE_TASKS_QUERY_SUBSTRING: Final = 'horsies_complete_tasks_fused'
-ENQUEUE_TASK_QUERY_SUBSTRING: Final = 'horsies_enqueue_task'
-L27_PROBE_TASK_NAME: Final = 'fault_l27_unacked_send_probe'
+COMPLETE_TASKS_QUERY_SUBSTRING: Final = 'COMMIT'
+ENQUEUE_TASK_QUERY_SUBSTRING: Final = 'COMMIT'
+L27_WORKER_APP_NAME: Final = 'fault_worker'
+L27_PRODUCER_APP_NAME: Final = 'fault_producer_proxy'
+L27_PROBE_TASK_NAME: Final = 'fault_echo'
+
+_SYNC_REP_BY_APP_SQL: Final = """
+WITH sample AS (
+    SELECT (EXTRACT(EPOCH FROM now()) * 1000000)::bigint AS sample_now_us
+)
+SELECT
+    s.sample_now_us,
+    a.pid,
+    (EXTRACT(EPOCH FROM a.query_start) * 1000000)::bigint AS query_start_us,
+    a.query
+FROM sample s
+LEFT JOIN pg_stat_activity a
+  ON a.datname = current_database()
+ AND a.pid <> pg_backend_pid()
+ AND a.wait_event = 'SyncRep'
+ AND a.application_name = %s
+ AND COALESCE(a.query, '') LIKE %s
+ORDER BY a.query_start NULLS LAST, a.pid NULLS LAST
+"""
 
 STANDBY_STOP_POLL_S: Final = 0.2
 STANDBY_STOP_VERIFY_TIMEOUT_S: Final = 15.0
@@ -179,10 +205,6 @@ class _PreFaultSetupError(RuntimeError):
     """Raised when L27 setup fails before fault injection."""
 
 
-def _l27_unacked_send_probe_fn(*, label: str) -> Result[str, TaskError]:
-    return Ok(label)
-
-
 def _events_file_path(tier2_env: Tier2FaultEnv) -> Path:
     return tier2_env.shared_dir / EVENTS_DIR_NAME / ATTEMPT_COMPLETED_EVENTS_FILE
 
@@ -211,32 +233,97 @@ def _count_attempt_completed_events(
     return seen, False, None
 
 
+async def _count_task_ended_feed_events(
+    client: horsies.AsyncHorsies,
+    task_ids: list[str],
+    *,
+    timeout_s: float,
+) -> tuple[int, bool, str | None]:
+    """Read the durable sequenced feed for ``TaskRunEndedEvent`` rows matching ``task_ids``.
+
+    In 0.9.0, ``ops.on_notice`` is best-effort local delivery driven by ``FeedTap`` only when
+    ``COMMIT`` returns ``Ok(())``; an ``AlreadyApplied`` replay after a cancelled
+    ``SyncRepWaitForLSN`` commit emits no new pending feed row. The durable feed carries the
+    committed ``TaskRunEndedEvent`` from the original local commit.
+    """
+    target_ids = frozenset(task_ids)
+    reader = f'l27-end-{uuid4().hex}'
+    registered = await client.feed.register(
+        reader,
+        start=horsies.FeedStart.OLDEST,
+        max_lag=timedelta(minutes=5),
+    )
+    match registered:
+        case horsies.ReaderRegistered(position=position):
+            pass
+        case horsies.ReaderAlreadyRegistered(position=position):
+            pass
+        case other:
+            return 0, True, f'feed register {reader} refused: {other!r}'
+
+    seen: set[str] = set()
+    deadline = time.monotonic() + timeout_s
+    try:
+        while len(seen) < len(target_ids):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.0:
+                break
+            wait = timedelta(milliseconds=max(100, int(min(remaining, 1.0) * 1_000)))
+            outcome = await client.feed.read(reader, after=position, max_wait=wait)
+            match outcome:
+                case horsies.FeedWindow(events=events, last_position=last_position):
+                    position = last_position
+                    for item in events:
+                        if isinstance(item.event, horsies.TaskRunEndedEvent):
+                            tid = db_uuid_of(item.event.run)
+                            if tid in target_ids:
+                                seen.add(tid)
+                case horsies.FeedEmpty(position=last_position):
+                    position = last_position
+                case other:
+                    return len(seen), True, f'feed read {reader} failed: {other!r}'
+        return len(seen), False, None
+    finally:
+        await client.feed.unregister(reader)
+
+
 async def _build_warm_app(
     db_url: str,
     *,
     pool_timeout_seconds: int,
-) -> Horsies:
-    """Create a dedicated ``Horsies`` handle and run ``install_schema_async`` while standby is up."""
-    cfg = build_app_config(
-        db_url=db_url,
-        session_db_url=db_url,
-        pool_timeout_seconds=pool_timeout_seconds,
+) -> horsies.AsyncHorsies:
+    """Create a dedicated ``AsyncHorsies`` handle (``give_up_after=0``) while standby is up."""
+    created = horsies.AsyncHorsies.create(
+        tier1_instance.definitions,
+        database=horsies.Database(
+            url=db_url,
+            pool_size=2,
+            acquire_timeout=timedelta(seconds=pool_timeout_seconds),
+        ),
+        give_up_after=timedelta(0),
     )
-    handle_app = Horsies(cfg)
-    ready = await handle_app.install_schema_async()
-    if not is_ok(ready):
-        await handle_app.get_broker().close_async()
-        raise _PreFaultSetupError(f'Warm handle schema check failed on {db_url}: {ready}')
+    if not isinstance(created, horsies.Ok):
+        raise _PreFaultSetupError(f'Warm handle create refused for {db_url}: {created.error}')
+    handle_app = created.value
+    warm = await handle_app.ops.health()
+    if not isinstance(warm, horsies.Found):
+        await handle_app.close()
+        raise _PreFaultSetupError(f'Warm handle health check failed on {db_url}: {warm}')
     return handle_app
 
 
-async def _close_app_safely(handle_app: Horsies | None, cleanup_errors: list[str], *, label: str) -> None:
+async def _close_app_safely(
+    handle_app: horsies.AsyncHorsies | None,
+    cleanup_errors: list[str],
+    *,
+    label: str,
+) -> None:
     if handle_app is None:
         return
     try:
-        await handle_app.get_broker().close_async()
+        await handle_app.close()
     except CLEANUP_OPERATIONAL_ERRORS as exc:
-        cleanup_errors.append(f'{label}: close broker: {type(exc).__name__}: {exc}')
+        cleanup_errors.append(f'{label}: close app: {type(exc).__name__}: {exc}')
 
 
 async def _disable_proxies(tier2_env: Tier2FaultEnv, proxy_names: tuple[str, ...]) -> None:
@@ -266,21 +353,17 @@ def _sample_waiters_once_on_conn(
     *,
     query_substrings: tuple[str, ...],
     trackers: tuple[SyncRepWaiterTracker, ...],
+    app_names: tuple[str, ...] = (L27_WORKER_APP_NAME,),
 ) -> bool:
-    """Take one atomic server-clock sample on ``conn`` and record into ``trackers``.
-
-    Returns True on success, False if the query failed (without falsely closing active waiters).
-    """
+    """Take atomic server-clock samples on ``conn`` filtered by ``application_name`` and record into ``trackers``."""
     try:
         with conn.cursor() as cur:
-            sample = fetch_sync_rep_waiter_sample_on_cursor(
-                cur,
-                query_substrings=query_substrings,
-            )
+            for tracker, app_name, sub in zip(trackers, app_names, query_substrings, strict=False):
+                cur.execute(_SYNC_REP_BY_APP_SQL, (app_name, f'%{sub}%'))
+                sample = parse_sync_rep_waiter_sample(cur.fetchall())
+                tracker.record_sample(sample)
     except (psycopg.Error, ValueError):
         return False
-    for tracker in trackers:
-        tracker.record_sample(sample)
     return True
 
 
@@ -310,8 +393,8 @@ async def test_l27_task_end_standby_lost_then_returns(tier2_env: Tier2FaultEnv) 
         timeout_s=METRICS_SCRAPE_TIMEOUT_S,
     )
 
-    primary_obs_app: Horsies | None = None
-    staged_handles: dict[str, TaskHandle[Any, Any]] = {}
+    primary_obs_app: horsies.AsyncHorsies | None = None
+    staged_handles: dict[str, TaskHandle] = {}
     setup_error: str | None = None
     post_fault_error: str | None = None
 
@@ -393,7 +476,8 @@ async def test_l27_task_end_standby_lost_then_returns(tier2_env: Tier2FaultEnv) 
             worker_restart_base = (await asyncio.to_thread(tier2_env.docker.inspect, 'worker')).restart_count
 
             for cid in case_ids:
-                sent = await fault_l1_finalize.send_async(
+                sent = await send_task(
+                    fault_l1_finalize,
                     run_id=run_id,
                     case_id=cid,
                     hold_timeout_s=hold_timeout_s,
@@ -576,7 +660,7 @@ async def test_l27_task_end_standby_lost_then_returns(tier2_env: Tier2FaultEnv) 
                     for handle in staged_handles.values():
                         detail = await read_task_detail_retry(
                             primary_obs_app,
-                            handle.task_id,
+                            UUID(handle.task_id),
                             timeout_s=bounds.primary_local_commit_poll_timeout_s,
                         )
                         if detail is not None and detail.task_row.status == 'COMPLETED':
@@ -667,34 +751,18 @@ async def test_l27_task_end_standby_lost_then_returns(tier2_env: Tier2FaultEnv) 
                     ):
                         final_worker_recorded_count += 1
 
-                ack_deadline = time.monotonic() + bounds.ack_poll_timeout_s
-                while True:
-                    ack_after, ev_err_post, ev_reason_post = _count_attempt_completed_events(
-                        events_path,
-                        expected_task_ids,
-                        allow_partial_last_line=True,
-                    )
-                    if ev_err_post:
-                        event_read_failed_after_return = True
-                        event_read_error_after_return = ev_reason_post
-                        break
-                    ack_after_return_count = ack_after
-                    if ack_after_return_count >= len(expected_task_ids) or time.monotonic() >= ack_deadline:
-                        break
-                    await asyncio.sleep(bounds.waiter_poll_s)
-
-                # Strict final read of AttemptRecordCompleted after standby return.
-                ack_final, ev_err_final, ev_reason_final = _count_attempt_completed_events(
-                    events_path,
+                # After standby return, verify committed TaskRunEndedEvent rows on the durable
+                # feed (ops.on_notice intentionally skips AlreadyApplied replays after a cancelled
+                # SyncRepWaitForLSN commit, and is kept only for ack_while_standby_stopped == 0).
+                ack_after, ev_err_post, ev_reason_post = await _count_task_ended_feed_events(
+                    app,
                     expected_task_ids,
-                    allow_partial_last_line=False,
+                    timeout_s=bounds.ack_poll_timeout_s,
                 )
-                if ev_err_final:
+                ack_after_return_count = ack_after
+                if ev_err_post:
                     event_read_failed_after_return = True
-                    if event_read_error_after_return is None:
-                        event_read_error_after_return = ev_reason_final
-                else:
-                    ack_after_return_count = ack_final
+                    event_read_error_after_return = ev_reason_post
 
                 held_wait = await wait_held_ends_zero(
                     metrics_client,
@@ -975,9 +1043,9 @@ async def test_l27_standby_lost_no_unreplicated_ack_across_failover(tier2_env: T
         timeout_s=METRICS_SCRAPE_TIMEOUT_S,
     )
 
-    primary_obs_app: Horsies | None = None
-    probe_producer_app: Horsies | None = None
-    end_handle: TaskHandle[Any, Any] | None = None
+    primary_obs_app: horsies.AsyncHorsies | None = None
+    probe_producer_app: horsies.AsyncHorsies | None = None
+    end_handle: TaskHandle | None = None
     end_tid = ''
     setup_error: str | None = None
     post_fault_error: str | None = None
@@ -1082,16 +1150,16 @@ async def test_l27_standby_lost_no_unreplicated_ack_across_failover(tier2_env: T
                 tier2_env.producer_proxy_db_url,
                 pool_timeout_seconds=L27_PRODUCER_POOL_TIMEOUT_S,
             )
-
-            probe_task_ref = probe_producer_app.task(name=L27_PROBE_TASK_NAME)(
-                _l27_unacked_send_probe_fn,
+            primary_probe_ids_before = set(
+                await list_task_ids_by_name(primary_obs_app, task_name=L27_PROBE_TASK_NAME),
             )
 
             # 3. Start worker and stage one gated ISOLATED task.
             await tier2_env.start_worker_ready()
             worker_restart_base = (await asyncio.to_thread(tier2_env.docker.inspect, 'worker')).restart_count
 
-            sent_end = await fault_l1_finalize.send_async(
+            sent_end = await send_task(
+                fault_l1_finalize,
                 run_id=run_id,
                 case_id=end_case_id,
                 hold_timeout_s=hold_timeout_s,
@@ -1119,7 +1187,7 @@ async def test_l27_standby_lost_no_unreplicated_ack_across_failover(tier2_env: T
             # Warm runner's main app pool before fault injection.
             await read_task_detail_retry(
                 app,
-                end_handle.task_id,
+                UUID(end_handle.task_id),
                 timeout_s=bounds.primary_local_commit_poll_timeout_s,
             )
         except (_PreFaultSetupError, *_OPERATIONAL_ERRORS) as exc:
@@ -1170,6 +1238,7 @@ async def test_l27_standby_lost_no_unreplicated_ack_across_failover(tier2_env: T
                                 ENQUEUE_TASK_QUERY_SUBSTRING,
                             ),
                             trackers=(end_tracker, producer_tracker),
+                            app_names=(L27_WORKER_APP_NAME, L27_PRODUCER_APP_NAME),
                         )
                         if not ok_w:
                             waiter_sample_failures += 1
@@ -1184,10 +1253,10 @@ async def test_l27_standby_lost_no_unreplicated_ack_across_failover(tier2_env: T
                     nonlocal producer_sends_other_errors
                     for idx in range(L27_PRODUCER_SEND_COUNT):
                         producer_sends_attempted += 1
-                        res = await probe_task_ref.with_options(
-                            delay_seconds=L27_PROBE_ENQUEUE_DELAY_S,
-                        ).send_async(
-                            label=f'{run_id}_p{idx}',
+                        res = await probe_producer_app.send(
+                            fault_echo,
+                            {'label': f'{run_id}_p{idx}'},
+                            delay=timedelta(seconds=L27_PROBE_ENQUEUE_DELAY_S),
                         )
                         classified = classify_producer_send_result(res)
                         match classified.kind:
@@ -1277,7 +1346,7 @@ async def test_l27_standby_lost_no_unreplicated_ack_across_failover(tier2_env: T
 
                         primary_end_detail = await read_task_detail_retry(
                             primary_obs_app,
-                            end_handle.task_id,
+                            UUID(end_handle.task_id),
                             timeout_s=bounds.primary_local_commit_poll_timeout_s,
                         )
                         if (
@@ -1328,6 +1397,7 @@ async def test_l27_standby_lost_no_unreplicated_ack_across_failover(tier2_env: T
                             ENQUEUE_TASK_QUERY_SUBSTRING,
                         ),
                         trackers=(end_tracker, producer_tracker),
+                        app_names=(L27_WORKER_APP_NAME, L27_PRODUCER_APP_NAME),
                     )
                     if not final_waiter_sample_ok:
                         waiter_sample_failures += 1
@@ -1347,7 +1417,7 @@ async def test_l27_standby_lost_no_unreplicated_ack_across_failover(tier2_env: T
                     primary_obs_app,
                     task_name=L27_PROBE_TASK_NAME,
                 )
-                producer_primary_committed_count = len(primary_probe_ids)
+                producer_primary_committed_count = len(set(primary_probe_ids) - primary_probe_ids_before)
 
                 # Strict final pre-kill reads of AttemptRecordCompleted and worker /metrics.
                 event_sample_count += 1
@@ -1424,11 +1494,11 @@ async def test_l27_standby_lost_no_unreplicated_ack_across_failover(tier2_env: T
                     raise RuntimeError('L27-standby-lost producer-pg repoint read-back failed')
 
                 standby_probe_ids = await list_task_ids_by_name(app, task_name=L27_PROBE_TASK_NAME)
-                standby_had_unacked_send_count = len(standby_probe_ids)
+                standby_had_unacked_send_count = len(set(standby_probe_ids) - primary_probe_ids_before)
 
                 pre_repoint_detail = await read_task_detail_retry(
                     app,
-                    end_handle.task_id,
+                    UUID(end_handle.task_id),
                     timeout_s=bounds.primary_local_commit_poll_timeout_s,
                 )
                 pre_repoint_end_completed = (

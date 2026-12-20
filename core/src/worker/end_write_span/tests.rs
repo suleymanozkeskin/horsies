@@ -63,6 +63,10 @@ impl ScriptedWrite {
 }
 
 impl EndBatchWriter for ScriptedWrite {
+    fn end_write_deadline(&self, span_left: Duration) -> WorkDeadline {
+        WorkDeadline::end_write(Duration::from_secs(5), span_left)
+    }
+
     async fn write_batch(
         &self,
         batch: &EndBatch,

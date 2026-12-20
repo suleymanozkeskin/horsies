@@ -1278,7 +1278,7 @@ def decide_l10_verdict(obs: L10Observation) -> VerdictDecision:
     expected_dense = tuple(range(1, obs.expected_attempts + 1))
     ok = (
         obs.status == 'FAILED'
-        and obs.error_code == 'WORKER_CRASHED'
+        and obs.error_code == 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS'
         and obs.attempts == expected_dense
         and obs.marker_body_runs == obs.expected_attempts
         and obs.worker_running

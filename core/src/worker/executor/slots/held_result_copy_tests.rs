@@ -112,6 +112,10 @@ struct ScriptedSends {
 }
 
 impl EndBatchWriter for ScriptedSends {
+    fn end_write_deadline(&self, span_left: std::time::Duration) -> WorkDeadline {
+        WorkDeadline::end_write(std::time::Duration::from_secs(5), span_left)
+    }
+
     async fn write_batch(
         &self,
         batch: &EndBatch,

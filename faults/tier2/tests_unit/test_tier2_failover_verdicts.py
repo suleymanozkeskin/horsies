@@ -397,6 +397,7 @@ def test_bound_derivations_fence_and_l25_order_helpers() -> None:
     for timing in (FAST_TIMING, DEFAULT_BOUNDS_TIMING):
         w25 = derive_l25_outage_window(timing)
         assert w25.exit_lower_bound_s < w25.regain_bound_s < w25.exit_upper_bound_s < w25.nominal_outage_s
+        assert w25.owner_gone_span_s == timing.death_span_s
         assert w25.exit_wait_cutoff_s >= w25.nominal_outage_s
 
     fast_repl = derive_sync_repl_latency_bounds(FAST_TIMING)
