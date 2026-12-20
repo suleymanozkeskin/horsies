@@ -235,6 +235,12 @@ async fn cancelled_step_error(
     .expect("the first wake-up runs");
     let _ = fx.complete_one_queued_task(b"\"x\"").await;
     let meta = DurableStepMetadata::for_target("work.echo").encode();
+    let _covered = crate::test_support::partitions::covered_workflow_range(
+        &fx.pool,
+        fx.wf_rc_id,
+        chrono::Utc::now(),
+    )
+    .await;
     fx.db
         .client()
         .execute(

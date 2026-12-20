@@ -1332,6 +1332,7 @@ async fn begin_attempt_batch_group_b_workflow_states() {
     // Seed 5 origin=4 task runs with the core id generator and enqueue them
     // into horsies_attempt_queue.
     async fn seed_step_task(
+        core: &CorePool,
         client: &tokio_postgres::Client,
         wf_id: Uuid,
         wf_class: i16,
@@ -1348,6 +1349,8 @@ async fn begin_attempt_batch_group_b_workflow_states() {
             )
             .await
             .unwrap();
+        let _covered =
+            crate::test_support::partitions::covered_task_range(core, wf_class, Utc::now()).await;
         let task_id = mint_task_id().expect("mint a step task run id");
         client
             .execute(
@@ -1389,6 +1392,7 @@ async fn begin_attempt_batch_group_b_workflow_states() {
     }
 
     let s_active = seed_step_task(
+        &core,
         &client,
         wf_active,
         wf_class,
@@ -1399,6 +1403,7 @@ async fn begin_attempt_batch_group_b_workflow_states() {
     )
     .await;
     let s_paused = seed_step_task(
+        &core,
         &client,
         wf_paused,
         wf_class,
@@ -1409,6 +1414,7 @@ async fn begin_attempt_batch_group_b_workflow_states() {
     )
     .await;
     let s_quar = seed_step_task(
+        &core,
         &client,
         wf_quarantined,
         wf_class,
@@ -1419,6 +1425,7 @@ async fn begin_attempt_batch_group_b_workflow_states() {
     )
     .await;
     let s_ending = seed_step_task(
+        &core,
         &client,
         wf_ending,
         wf_class,
@@ -1429,6 +1436,7 @@ async fn begin_attempt_batch_group_b_workflow_states() {
     )
     .await;
     let s_missing = seed_step_task(
+        &core,
         &client,
         wf_missing_leaf,
         wf_class,

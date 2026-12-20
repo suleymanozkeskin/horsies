@@ -530,6 +530,12 @@ async fn the_changed_steps_update_probes_the_key_and_fetches_by_row_id_per_step_
         "{leaf} was never analyzed"
     );
     assert_probe_per_step(&observer, &leaf, "the rows of one build, never analyzed").await;
+    let _covered = crate::test_support::partitions::covered_workflow_range(
+        &h.pool,
+        h.workflow_class_id,
+        chrono::Utc::now(),
+    )
+    .await;
     let run_ids: Vec<Uuid> = (0..OTHER_RUN_ROWS)
         .map(|_| mint_task_id().expect("mint a run id"))
         .collect();
