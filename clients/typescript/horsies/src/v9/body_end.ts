@@ -38,23 +38,6 @@ function isReason(value: unknown): value is { readonly kind: string; readonly su
   );
 }
 
-/** The code of the reason of a failed outcome: `reason.code`, or `error.code` of an `Err` whose error is a reason of
- * horsies. Every failed outcome kind carries a reason, so a failed outcome without one is a defect of the client. */
-function reasonCodeOf(outcome: Record<string, unknown>, kind: string): string {
-  const reason = kind === "ERR" ? outcome["error"] : outcome["reason"];
-
-  if (typeof reason === "object" && reason !== null) {
-    // SAFETY: the reason is a non-null object, checked first; its `code` is read as unknown and tested.
-    const code = (reason as Record<string, unknown>)["code"];
-
-    if (typeof code === "string") {
-      return code;
-    }
-  }
-
-  throw new HorsiesDefect("judgeBodyEnd", `the returned failed outcome ${kind} carries no reason code`);
-}
-
 interface ReturnedFailedOutcomeInfo {
   readonly kind: string;
   readonly call: string;
@@ -87,14 +70,22 @@ function returnedFailedOutcome(result: unknown, ledger: OutcomeLedger | undefine
     return undefined;
   }
 
-  // An `Err` ends the body with a declared error; it is a failed outcome only when its error is a reason of horsies.
-  if (kind === "ERR" && !isReason(record["error"])) {
+  // The reason of a failed outcome: `reason`, or the error of an `Err` (an `Err` whose error is not a reason of horsies
+  // ends the body with a declared error). Every outcome that a call gives carries a reason with a string code, so a
+  // value without one is not the failed outcome of a call: the body returned a value that is not a task result.
+  const rawReason = kind === "ERR" ? record["error"] : record["reason"];
+
+  if (!isReason(rawReason)) {
     return undefined;
   }
 
-  const reasonCode = reasonCodeOf(record, kind);
-  // SAFETY: `reasonCodeOf` checked that the reason (or the error of an `Err`) is a non-null object with a string code.
-  const reason = (kind === "ERR" ? record["error"] : record["reason"]) as Record<string, unknown>;
+  // SAFETY: `isReason` checked that the reason is a non-null object with its members; `code` is read and tested.
+  const reason = rawReason as Record<string, unknown>;
+  const reasonCode = reason["code"];
+
+  if (typeof reasonCode !== "string") {
+    return undefined;
+  }
 
   // The call is the one that made the outcome in this body (the Python client's `call_of`); an outcome that no call of
   // this body made is named by its kind, as the Python client names it by its class.
