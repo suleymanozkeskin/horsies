@@ -67,6 +67,8 @@ def end_text(outcome: object) -> str:
             return 'FAILED EndJoinNotMet'
         case horsies.NotCompleted(horsies.SystemFailure() as reason):
             return f'FAILED {reason.code.value}'
+        case horsies.NotCompleted(horsies.FailedOutcomeReturned() as reason):
+            return f'FAILED {reason.code.value}'
         case horsies.NotCompleted(horsies.Cancelled() as reason):
             return f'CANCELLED {reason.code.value}'
         case horsies.NotCompleted(horsies.DeadlinePassed() as reason):

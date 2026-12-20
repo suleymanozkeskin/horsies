@@ -93,6 +93,8 @@ def describe(outcome: object) -> str:
             return 'FAILED EndJoinNotMet'
         case horsies.NotCompleted(horsies.SystemFailure(code=code)):
             return f'FAILED {code.value}'
+        case horsies.NotCompleted(horsies.FailedOutcomeReturned() as returned):
+            return f'FAILED {returned.code.value}'
         case horsies.NotCompleted(horsies.Cancelled(code=code)):
             return f'CANCELLED {code.value}'
         case horsies.NotCompleted(horsies.DeadlinePassed(code=code)):
