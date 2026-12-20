@@ -269,7 +269,10 @@ const LOOPS_THAT_RUN_A_UNIT_AT_ONCE: [ServiceLoop; 8] = [
 /// serve chain. The worker runs the scheduler, turns its recovery at the
 /// shortest beat interval and renews held claims at a short claim lease, so
 /// each loop of [`LOOPS_THAT_RUN_A_UNIT_AT_ONCE`] runs a unit within the
-/// wait. The probe counts the units of every worker of this test process.
+/// wait. The probe counts the units of every worker of this test process,
+/// so the test reads the counts before its worker starts, waits until its
+/// worker served a task, and then until each count rose past its start. A
+/// unit of any worker in a serve's task fails the test.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn every_service_loop_runs_its_work_outside_the_task_of_the_serve() {
     use super::fresh_child_tests::SHORT_CLAIM_LEASE_MICROS;
@@ -286,14 +289,21 @@ async fn every_service_loop_runs_its_work_outside_the_task_of_the_serve() {
     document["recovery"]["beat_interval_micros"] = serde_json::json!(BEAT_INTERVAL_MIN_MICROS);
     document["claim"]["claim_lease"] =
         serde_json::json!({"kind": "MICROSECONDS", "micros": SHORT_CLAIM_LEASE_MICROS});
+    let at_start = LOOPS_THAT_RUN_A_UNIT_AT_ONCE.map(|service| units_of(service).ran);
     let worker = RunningWorker::start(parsed(&document), definitions());
+    let class = registered_class(&database).await;
+    let pool = session_core_pool_for_test_url(database.url(), 2);
+    let run = send_when_open(&pool, class, b"{}").await;
+    assert_eq!(ended_run(&pool, run).await.outcome, RunEndKind::Completed);
+    pool.close();
     until(
-        "each loop of the worker runs a unit of work",
+        "each loop runs a unit of work while the worker serves",
         END_WAIT,
         || async {
             LOOPS_THAT_RUN_A_UNIT_AT_ONCE
                 .iter()
-                .all(|service| units_of(*service).ran > 0)
+                .zip(at_start)
+                .all(|(service, ran)| units_of(*service).ran > ran)
         },
     )
     .await;
