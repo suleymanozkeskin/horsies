@@ -19,7 +19,7 @@ import psycopg
 import pytest
 import pytest_asyncio
 
-from horsies import Horsies, Succeeded, is_ok
+import horsies
 
 from faults.tier1.app import instance
 from faults.tier1.app.config import ProfileTiming, build_app_config, load_profile_timing
@@ -37,7 +37,7 @@ from faults.tier1.harness.invariants import (
     WorkerExitObservation,
     check_all_invariants,
 )
-from faults.tier1.harness.public_api import wait_worker_state_published
+from faults.tier1.harness.public_api import db_uuid_of, wait_worker_state_published, worker_db_id_of
 from faults.tier1.harness.report import (
     PROOF_REQUIRED_VERDICTS,
     BaselineReporter,
@@ -115,6 +115,29 @@ LIVENESS_POLL_ERRORS: Final[tuple[type[BaseException], ...]] = (
     OSError,
     TimeoutError,
 )
+
+
+def wait_for_schema_installed(db_url: str, *, timeout_s: float = POSTGRES_READY_TIMEOUT_S) -> None:
+    """Wait until a worker has installed the Horsies baseline schema in ``db_url``."""
+    deadline = time.monotonic() + timeout_s
+    last_error: Exception | None = None
+    while time.monotonic() < deadline:
+        try:
+            with psycopg.connect(db_url, autocommit=True, connect_timeout=3) as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "SELECT EXISTS (SELECT 1 FROM horsies.horsies_migrations WHERE version >= 1) "
+                        "AND EXISTS (SELECT 1 FROM horsies.horsies_workers)"
+                    )
+                    row = cur.fetchone()
+                    if row is not None and bool(row[0]):
+                        return
+        except psycopg.Error as exc:
+            last_error = exc
+        time.sleep(0.25)
+    raise RuntimeError(
+        f'Horsies schema was not installed within {timeout_s}s (last_error={last_error!r})',
+    )
 
 
 def _write_atomic_marker(path: Path, text: str = '1') -> None:
@@ -262,20 +285,16 @@ class Tier2FaultEnv:
             time.sleep(poll_s)
 
     async def install_schema_fresh(self) -> None:
-        """Install Horsies schema on a freshly initialized primary using a fresh broker handle."""
-        fresh_app = Horsies(
-            build_app_config(
-                db_url=self.primary_direct_db_url,
-                session_db_url=self.primary_direct_db_url,
-            ),
-        )
-        broker = fresh_app.get_broker()
+        """Install the Horsies schema on the active primary by starting one worker, then stop it."""
+        self.docker.ensure_running_fresh('worker')
         try:
-            schema = await fresh_app.install_schema_async()
-            if not is_ok(schema):
-                raise RuntimeError(f'Failed to initialize Horsies schema on primary: {schema}')
+            await asyncio.to_thread(
+                wait_for_schema_installed,
+                self.primary_direct_db_url,
+                timeout_s=POSTGRES_READY_TIMEOUT_S,
+            )
         finally:
-            await broker.close_async()
+            self.docker.ensure_stopped('worker')
         ensure_external_tables(self.primary_direct_db_url)
 
     async def reset_replication_cluster(self) -> SyncReplicationSnapshot:
@@ -348,22 +367,26 @@ class Tier2FaultEnv:
         raise TimeoutError(f'Marker {path} did not appear within {timeout_s}s')
 
     async def wait_healthcheck(self, *, timeout_s: float = DEFAULT_HEALTHCHECK_TIMEOUT_S) -> str:
+        """Send ``fault_healthcheck`` and wait until a live worker completes it."""
         deadline = time.monotonic() + timeout_s
         last_err: object = None
         while time.monotonic() < deadline:
-            sent = await instance.fault_healthcheck.send_async()
-            if not is_ok(sent):
-                last_err = sent.err_value
+            sent = await instance.app.send(instance.fault_healthcheck, {})
+            if not isinstance(sent, horsies.Sent):
+                last_err = sent
                 await asyncio.sleep(HEALTHCHECK_RETRY_SLEEP_S)
                 continue
-            handle = sent.ok_value
+            run = sent.run
             remaining_ms = max(
                 HEALTHCHECK_MIN_SLICE_MS,
                 int((deadline - time.monotonic()) * 1_000),
             )
-            read = await handle.get_async(wait_ms=min(HEALTHCHECK_SLICE_MS, remaining_ms))
-            if is_ok(read) and isinstance(read.ok_value, Succeeded):
-                return str(handle.task_id)
+            read = await instance.app.wait(
+                run,
+                max_wait=timedelta(milliseconds=min(HEALTHCHECK_SLICE_MS, remaining_ms)),
+            )
+            if isinstance(read, horsies.Completed):
+                return db_uuid_of(run)
             last_err = read
             await asyncio.sleep(HEALTHCHECK_RETRY_SLEEP_S)
         raise TimeoutError(f'Worker did not complete healthcheck within {timeout_s}s: {last_err}')
@@ -412,13 +435,14 @@ class Tier2FaultEnv:
     ) -> WorkerLivenessRow:
         """Wait until ``worker_id`` holds a granted advisory lock with ``generation >= min_generation``."""
         target = db_url or self.active_direct_db_url
+        db_worker_id = str(worker_db_id_of(worker_id))
         deadline = time.monotonic() + timeout_s
         last_rows: dict[str, WorkerLivenessRow] = {}
         while time.monotonic() < deadline:
             try:
                 rows = liveness_by_worker_id(fetch_worker_liveness_rows(target))
                 last_rows = rows
-                row = rows.get(worker_id)
+                row = rows.get(db_worker_id)
                 if row is not None and row.lock_held and row.generation >= min_generation:
                     return row
             except LIVENESS_POLL_ERRORS:
@@ -792,16 +816,9 @@ async def tier2_env() -> AsyncGenerator[Tier2FaultEnv, None]:
         timeout_s=SYNC_READY_TIMEOUT_S,
     )
 
-    check_report = instance.app.check(live=False)
-    if check_report.refusals:
-        raise RuntimeError(
-            f'App failed static check(live=False):\n{check_report.format_diagnostic()}',
-        )
-
-    schema = await instance.app.install_schema_async()
-    if not is_ok(schema):
-        raise RuntimeError(f'Failed to initialize Horsies schema: {schema}')
-    ensure_external_tables(primary_direct_db_url)
+    check_report = horsies.check(instance.definitions)
+    if not isinstance(check_report, horsies.Ok):
+        raise RuntimeError(f'App failed static check: {check_report}')
 
     global _ACTIVE_ENV
     env = Tier2FaultEnv(
@@ -818,6 +835,7 @@ async def tier2_env() -> AsyncGenerator[Tier2FaultEnv, None]:
         worker_metrics_url=worker_metrics_url,
         reaper_metrics_url=reaper_metrics_url,
     )
+    await env.install_schema_fresh()
     _ACTIVE_ENV = env
     try:
         yield env

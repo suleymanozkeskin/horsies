@@ -12,20 +12,17 @@ from pathlib import Path
 from typing import Any, Final
 from uuid import UUID
 
-from horsies import (
+import horsies
+
+from faults.tier1.harness.compat_api import (
     Err,
-    Horsies,
     Ok,
     ReadDatabaseError,
     ReadResult,
     ReadWaitTimeout,
     TaskError,
     TaskHandle,
-    TaskSendEnqueueFailed,
-    TaskSendError,
 )
-from horsies.monitoring import TaskDetail
-
 from faults.tier1.harness.metrics import (
     WorkerMetricsClient,
     parse_held_ends,
@@ -35,6 +32,7 @@ from faults.tier1.harness.public_api import (
     TERMINAL_TASK_STATUSES,
     MonitoringReadError,
     MonitoringReadErrorKind,
+    TaskDetail,
     read_task_detail,
 )
 
@@ -75,7 +73,7 @@ class BoundedTaskRead:
 
 
 async def read_task_detail_retry(
-    target_app: Horsies,
+    target_app: horsies.AsyncHorsies,
     task_id: UUID,
     *,
     timeout_s: float = DEFAULT_READ_RETRY_TIMEOUT_S,
@@ -96,8 +94,8 @@ async def read_task_detail_retry(
 
 
 async def wait_task_read_bounded(
-    target_app: Horsies,
-    handle: TaskHandle[Any, Any],
+    target_app: horsies.AsyncHorsies,
+    handle: TaskHandle,
     *,
     timeout_s: float,
     read_retry_timeout_s: float = DEFAULT_READ_RETRY_TIMEOUT_S,
@@ -422,25 +420,39 @@ class ProducerSendClassification:
 
 
 def classify_producer_send_result(
-    result: Ok[Any] | Err[TaskSendError],
+    result: object,
 ) -> ProducerSendClassification:
-    """Classify a ``send_async`` ``Result`` against the closed ``TaskSendError`` union. Pure."""
+    """Classify a producer send outcome against the redesigned public outcome union. Pure."""
     match result:
+        case horsies.Sent():
+            return ProducerSendClassification(kind=ProducerSendOutcomeKind.SUCCEEDED)
         case Ok():
             return ProducerSendClassification(kind=ProducerSendOutcomeKind.SUCCEEDED)
-        case Err(err_value=TaskSendEnqueueFailed(retryable=True) as err):
+        case horsies.NotSent(reason=horsies.TransientError() as reason):
             return ProducerSendClassification(
                 kind=ProducerSendOutcomeKind.RETRYABLE_ENQUEUE_FAILED,
-                error_type=type(err).__name__,
-                cause_class=type(err.cause).__name__,
+                error_type=type(reason).__name__,
+                cause_class=str(reason.code),
             )
-        case Err(err_value=TaskSendEnqueueFailed(retryable=False) as err):
+        case horsies.NotSent(reason=horsies.DeployError() as reason):
             return ProducerSendClassification(
                 kind=ProducerSendOutcomeKind.NON_RETRYABLE_ENQUEUE_FAILED,
-                error_type=type(err).__name__,
-                cause_class=type(err.cause).__name__,
+                error_type=type(reason).__name__,
+                cause_class=str(reason.code),
+            )
+        case horsies.NotSent(reason=reason):
+            return ProducerSendClassification(
+                kind=ProducerSendOutcomeKind.OTHER_SEND_ERROR,
+                error_type=type(reason).__name__,
+                cause_class=None,
             )
         case Err(err_value=other):
+            return ProducerSendClassification(
+                kind=ProducerSendOutcomeKind.OTHER_SEND_ERROR,
+                error_type=type(other).__name__,
+                cause_class=None,
+            )
+        case other:
             return ProducerSendClassification(
                 kind=ProducerSendOutcomeKind.OTHER_SEND_ERROR,
                 error_type=type(other).__name__,

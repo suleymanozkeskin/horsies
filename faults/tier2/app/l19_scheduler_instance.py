@@ -1,26 +1,19 @@
-"""Scheduler application for Tier 2 Fault Row L19 (``schedule-slot-once/clock``).
+"""Worker application for Tier 2 Fault Row L19 (``schedule-slot-once/clock``).
 
-Configures two distinct 5-second interval schedules pointing at existing worker tasks
-(``fault_l9_echo_9a`` for latest-only and ``fault_l9_echo_9b`` for catch-up) so every scheduled
-task row in ``horsies_tasks`` / ``horsies_task_history`` is unambiguously attributable to its
-schedule even if a defect wrote a non-deterministic task ID.
+Defines two distinct 5-second interval schedules that target the L19 echo tasks. The
+redesigned worker owns the scheduler: starting this app as ``worker-l19`` both registers
+the code schedules and fires them on the database clock.
 """
 
 from __future__ import annotations
 
 from datetime import timedelta
 from typing import Final
+from zoneinfo import ZoneInfo
 
-from horsies import (
-    Horsies,
-    IntervalSchedule,
-    Ok,
-    Result,
-    ScheduleConfig,
-    TaskError,
-    TaskSchedule,
-)
+import horsies
 
+from faults.tier1.app import instance
 from faults.tier1.app.config import build_app_config
 from faults.tier2.harness.faketime import L19_SCHEDULE_INTERVAL_S
 
@@ -32,42 +25,44 @@ L19_SCHEDULE_CHECK_INTERVAL_S: Final = 1
 L19_SCHEDULE_MAX_CATCHUP_RUNS: Final = 20
 
 
-def build_l19_scheduler_app() -> Horsies:
-    """Build the ``Horsies`` app carrying the two L19 recurring schedules."""
-    base = build_app_config()
-    schedule_cfg = ScheduleConfig(
-        enabled=True,
-        check_interval_seconds=L19_SCHEDULE_CHECK_INTERVAL_S,
-        schedules=[
-            TaskSchedule(
-                name=L19_SCHEDULE_LATEST_NAME,
-                task_name=L19_SCHEDULE_LATEST_TASK,
-                pattern=IntervalSchedule(every=timedelta(seconds=L19_SCHEDULE_INTERVAL_S)),
-                kwargs={'label': L19_SCHEDULE_LATEST_NAME},
-                catch_up_missed=False,
-            ),
-            TaskSchedule(
-                name=L19_SCHEDULE_CATCHUP_NAME,
-                task_name=L19_SCHEDULE_CATCHUP_TASK,
-                pattern=IntervalSchedule(every=timedelta(seconds=L19_SCHEDULE_INTERVAL_S)),
-                kwargs={'label': L19_SCHEDULE_CATCHUP_NAME},
-                catch_up_missed=True,
-                max_catch_up_runs=L19_SCHEDULE_MAX_CATCHUP_RUNS,
-            ),
-        ],
+def build_l19_definitions() -> horsies.Definitions:
+    """Definitions with the two echo tasks and their two code schedules."""
+    task_latest = instance.fault_l9_echo_9a
+    task_catchup = instance.fault_l9_echo_9b
+    schedules = (
+        horsies.Schedule(
+            L19_SCHEDULE_LATEST_NAME,
+            task_latest,
+            {'label': L19_SCHEDULE_LATEST_NAME},
+            pattern=horsies.SchedulePattern.interval(timedelta(seconds=L19_SCHEDULE_INTERVAL_S)),
+            timezone=ZoneInfo('UTC'),
+            catch_up=1,
+        ),
+        horsies.Schedule(
+            L19_SCHEDULE_CATCHUP_NAME,
+            task_catchup,
+            {'label': L19_SCHEDULE_CATCHUP_NAME},
+            pattern=horsies.SchedulePattern.interval(timedelta(seconds=L19_SCHEDULE_INTERVAL_S)),
+            timezone=ZoneInfo('UTC'),
+            catch_up=L19_SCHEDULE_MAX_CATCHUP_RUNS,
+        ),
     )
-    cfg = base.model_copy(update={'schedule': schedule_cfg})
-    sched_app = Horsies(cfg)
+    return horsies.Definitions(tasks=(task_latest, task_catchup), schedules=schedules)
 
-    @sched_app.task(name=L19_SCHEDULE_LATEST_TASK)
-    def _l19_latest_task(*, label: str) -> Result[str, TaskError]:
-        return Ok(label)
 
-    @sched_app.task(name=L19_SCHEDULE_CATCHUP_TASK)
-    def _l19_catchup_task(*, label: str) -> Result[str, TaskError]:
-        return Ok(label)
-
-    return sched_app
+def build_l19_scheduler_app() -> horsies.AsyncHorsies:
+    """Build the redesigned worker app that carries the two L19 recurring schedules."""
+    cfg = build_app_config()
+    created = horsies.AsyncHorsies.create(
+        build_l19_definitions(),
+        database=cfg.database,
+        worker=cfg.worker,
+        telemetry=cfg.telemetry,
+        scheduler=horsies.Scheduler(check_interval=timedelta(seconds=L19_SCHEDULE_CHECK_INTERVAL_S)),
+    )
+    if not isinstance(created, horsies.Ok):
+        raise RuntimeError(f'l19 scheduler app create refused: {created.error}')
+    return created.value
 
 
 app = build_l19_scheduler_app()
