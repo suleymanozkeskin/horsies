@@ -420,7 +420,9 @@ function defineHookTask(
     timeout: bodyTimeout(),
     retry: Retry.none(),
   };
+
   const task = defineTask(declaration as never);
+
   const hookBody = async (
     attempt: {
       readonly operationKey: string;

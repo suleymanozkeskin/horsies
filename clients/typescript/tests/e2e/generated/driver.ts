@@ -48,6 +48,7 @@ export type DeliveryOutcome =
   | "version_move_drops_buffered_signal";
 
 export type StartedHow = "started" | "replayed" | "maybe_started";
+
 export type SendStartedHow = "sent" | "replayed" | "maybe_started";
 
 export interface EventReport {
@@ -346,6 +347,7 @@ export async function sendEvent(app: any, pal: Palette, index: number, event: Ev
         version: kind.version,
         reason: "generated case",
       });
+
       const mapped = moveWord(answer);
 
       return { index, window: event.window, outcome: mapped.outcome, answer: mapped.answer };
@@ -656,11 +658,13 @@ async function startRootSend(
   }
 
   const task = pal.tasks.byName[root.work.palette_task];
+
   const answer = await runtime.app.sendKeyed(
     task,
     workInputOf(root.work, "queued"),
     { key: onceOfKey(root.key) },
   );
+
   const rec = asRecord(answer);
   const kind = String(rec.kind ?? "");
 

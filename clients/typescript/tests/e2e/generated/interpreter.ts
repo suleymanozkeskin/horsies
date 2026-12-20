@@ -190,8 +190,10 @@ export interface BuildOptions {
 export function buildWorkflows(options: BuildOptions): WorkflowSet {
   const { tasks, plan, logs } = options;
   const inlineOK = inlineAllowed(plan);
+
   const hooksOf = (work: Work): readonly unknown[] | undefined =>
     work.hook ? [EndHook.task(tasks.gen_hook_task as never)] : undefined;
+
   const stepOptions = (work: Work): { readonly endHooks?: readonly unknown[] | undefined } => {
     const endHooks = hooksOf(work);
 
@@ -371,6 +373,7 @@ export function buildWorkflows(options: BuildOptions): WorkflowSet {
     const c = asRecord(ctx);
     const stepIn = runInput(child);
     const definition = workflowOf(child);
+
     const outcome: unknown = key === null
       ? await (c.start as (w: unknown, i: unknown) => Promise<unknown>)(definition, stepIn)
       : await (c.startKeyed as (w: unknown, i: unknown, o: unknown) => Promise<unknown>)(definition, stepIn, { key: onceOf(key) });
@@ -707,7 +710,9 @@ export function buildWorkflows(options: BuildOptions): WorkflowSet {
           body: spec.ending.body,
           ending: spec.ending.ending,
         };
+
         const target = spec.ending.version === 1 ? durableV1 : durableV2;
+
         const made = (c.newSegment as (w: unknown, i: unknown) => unknown)(target, runInput(nextSpec)) as {
           readonly kind: string;
           readonly value?: unknown;

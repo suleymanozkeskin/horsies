@@ -8,6 +8,7 @@ export const HOLD_VARIABLE = "HORSIES_GEN_HOLD";
 export const PLANT_VARIABLE = "HORSIES_GEN_PLANT";
 
 export type HoldStage = "before_effect" | "after_effect";
+
 export type HeldGate = readonly [HoldStage, string];
 
 export const BODY_TIMEOUT = Duration.seconds(30);

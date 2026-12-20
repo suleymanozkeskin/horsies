@@ -193,6 +193,7 @@ class GeneratedWorker {
     }
 
     const table = new Map<number, ProcessRow>();
+
     const rows = parseProcessTable({
       status: listing.status,
       signal: listing.signal,

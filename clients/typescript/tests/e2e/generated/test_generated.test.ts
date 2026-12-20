@@ -66,6 +66,7 @@ describe("generated programs: canonical JSON and views", () => {
       script: [{ t: "ScriptOk" }],
       hook: true,
     };
+
     const good = {
       gen_version: 10,
       seed: "0000000000000002",
@@ -89,6 +90,7 @@ describe("generated programs: canonical JSON and views", () => {
       },
       t: "Case",
     };
+
     const parsed = parseCase(JSON.stringify(good));
 
     assert.equal(parsed.gen_version, 10);

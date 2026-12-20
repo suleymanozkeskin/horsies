@@ -124,6 +124,7 @@ test(
     const verdicts = JSON.parse(readFileSync(verdictsPath, "utf8")) as {
       readonly results: readonly { readonly id: string; readonly outcome: string; readonly message: string }[];
     };
+
     const passedCount = verdicts.results.filter((verdict) => verdict.outcome === "passed").length;
     const knownCount = verdicts.results.filter((verdict) => verdict.outcome === "known").length;
     const failedCount = verdicts.results.filter((verdict) => verdict.outcome === "failed").length;
