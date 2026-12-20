@@ -40,8 +40,8 @@ def _deep(levels: int) -> Any:
     return value
 
 
-def _dict_that_holds_itself() -> dict[str, Any]:
-    looped: dict[str, Any] = {}
+def _dict_that_holds_itself() -> dict[str, Any]:  # SAFETY: a dict that holds itself: the test builds a loop on purpose
+    looped: dict[str, Any] = {}  # SAFETY: a dict that holds itself: the test builds a loop on purpose
     looped['self'] = looped
     return looped
 

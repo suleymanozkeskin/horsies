@@ -88,12 +88,12 @@ class Web:
         chunks: list[bytes] = []
         sent = False
 
-        async def receive() -> dict[str, Any]:
+        async def receive() -> dict[str, Any]:  # SAFETY: the ASGI protocol types the message and the scope as dicts of any value
             nonlocal sent
             first, sent = not sent, True
             return {'type': 'http.request', 'body': body if first else b'', 'more_body': False}
 
-        async def send(message: dict[str, Any]) -> None:
+        async def send(message: dict[str, Any]) -> None:  # SAFETY: the ASGI protocol types the message and the scope as dicts of any value
             nonlocal status
             if message['type'] == 'http.response.start':
                 status = int(message['status'])
@@ -138,7 +138,7 @@ async def _idle(rt: horsies.TestRuntime) -> None:
 
 def _ids(db_url: str, table: str) -> list[str]:
     with psycopg.connect(db_url) as connection:
-        rows = connection.execute(f'SELECT id FROM horsies.{table} ORDER BY id').fetchall()  # pyright: ignore[reportArgumentType, reportCallIssue]
+        rows = connection.execute(f'SELECT id FROM horsies.{table} ORDER BY id').fetchall()  # pyright: ignore[reportArgumentType, reportCallIssue]  # SAFETY: psycopg types the query as a literal string; the query here is built by the test (a constant or a formatted text)
     return [str(row[0]) for row in rows]
 
 
@@ -223,11 +223,11 @@ async def test_a_later_migration_that_stays_compatible_is_a_match_and_a_later_on
         app, web = await _web(db_url, allow_commands=True)
         async with app:
             with psycopg.connect(db_url, autocommit=True) as connection:
-                connection.execute(insert.format(minimum=1))  # pyright: ignore[reportArgumentType, reportCallIssue]
+                connection.execute(insert.format(minimum=1))  # pyright: ignore[reportArgumentType, reportCallIssue]  # SAFETY: psycopg types the query as a literal string; the query here is built by the test (a constant or a formatted text)
             _, compatible = await web.get('/api/meta')
             compatible_cancel, _ = await web.command(f'/api/tasks/{_ids(db_url, "horsies_task_runs")[0]}/cancel', CANCEL_TASK_BODY)
             with psycopg.connect(db_url, autocommit=True) as connection:
-                connection.execute('UPDATE horsies.horsies_migrations SET min_compatible_version = 2 WHERE version = 2')  # pyright: ignore[reportCallIssue]
+                connection.execute('UPDATE horsies.horsies_migrations SET min_compatible_version = 2 WHERE version = 2')  # pyright: ignore[reportCallIssue]  # SAFETY: psycopg types the query as a literal string; the query here is built by the test (a constant or a formatted text)
         later_app, later_web = await _web(db_url, allow_commands=True)  # a new handle reads the schema again
         async with later_app:
             _, newer = await later_web.get('/api/meta')
@@ -440,12 +440,12 @@ async def test_the_event_stream_answers_the_current_position_and_then_the_events
                 chunks: list[bytes] = []
                 done = False
 
-                async def receive() -> dict[str, Any]:
+                async def receive() -> dict[str, Any]:  # SAFETY: the ASGI protocol types the message and the scope as dicts of any value
                     nonlocal done
                     first, done = not done, True
                     return {'type': 'http.request', 'body': b'', 'more_body': False} if first else {'type': 'http.disconnect'}
 
-                async def send(message: dict[str, Any]) -> None:
+                async def send(message: dict[str, Any]) -> None:  # SAFETY: the ASGI protocol types the message and the scope as dicts of any value
                     nonlocal status
                     if message['type'] == 'http.response.start':
                         status = int(message['status'])
@@ -456,7 +456,7 @@ async def test_the_event_stream_answers_the_current_position_and_then_the_events
                     'type': 'http', 'method': 'GET', 'path': '/api/events', 'raw_path': b'/api/events',
                     'query_string': query.encode('ascii'), 'headers': [], 'root_path': '',
                 }
-                await asgi(scope, receive, send)  # pyright: ignore[reportArgumentType]
+                await asgi(scope, receive, send)  # pyright: ignore[reportArgumentType]  # SAFETY: the ASGI protocol types the message and the scope as dicts of any value
                 assert status == 200, status
                 return b''.join(chunks).decode('utf-8')
 

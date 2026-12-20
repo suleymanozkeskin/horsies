@@ -90,7 +90,7 @@ async def _open(db_url: str) -> horsies.TestRuntime:
 
 def _query(db_url: str, query: str) -> list[tuple[Any, ...]]:
     with psycopg.connect(db_url) as connection:
-        return connection.execute(query).fetchall()  # pyright: ignore[reportArgumentType, reportCallIssue]
+        return connection.execute(query).fetchall()  # pyright: ignore[reportArgumentType, reportCallIssue]  # SAFETY: psycopg types the query as a literal string; the query here is built by the test (a constant or a formatted text)
 
 
 def _mode_of_task(db_url: str, name: str) -> int:
@@ -156,9 +156,9 @@ async def test_the_database_refuses_an_execution_mode_outside_the_known_modes(db
     async with await _open(db_url):
         with psycopg.connect(db_url, autocommit=True) as connection:
             with pytest.raises(psycopg.errors.CheckViolation, match='horsies_task_names_mode_known'):
-                connection.execute("UPDATE horsies.horsies_task_names SET execution_mode = 4 WHERE name = 'ecs_async'")  # pyright: ignore[reportArgumentType]
+                connection.execute("UPDATE horsies.horsies_task_names SET execution_mode = 4 WHERE name = 'ecs_async'")  # pyright: ignore[reportArgumentType]  # SAFETY: psycopg types the query as a literal string; the query here is built by the test (a constant or a formatted text)
             with pytest.raises(psycopg.errors.CheckViolation, match='horsies_workflow_versions_mode_known'):
-                connection.execute('UPDATE horsies.horsies_workflow_versions SET execution_mode = 0')  # pyright: ignore[reportArgumentType]
+                connection.execute('UPDATE horsies.horsies_workflow_versions SET execution_mode = 0')  # pyright: ignore[reportArgumentType]  # SAFETY: psycopg types the query as a literal string; the query here is built by the test (a constant or a formatted text)
         assert _mode_of_task(db_url, 'ecs_async') == SHARED_ASYNC_MODE
 
 

@@ -32,7 +32,7 @@ def _sleeping_graph(g: horsies.GraphBuilder, data: Num) -> horsies.GraphEnd[int]
 DEFINITIONS = horsies.Definitions(tasks=(ok_task,), workflows=(_sleeping_graph,))
 
 
-def _blocking_calls(db_url: str) -> dict[str, Any]:
+def _blocking_calls(db_url: str) -> dict[str, Any]:  # SAFETY: the answers of the blocking calls, by call name: outcomes of different classes
     created = horsies.Horsies.create(DEFINITIONS, database=horsies.Database(url=db_url))
     assert isinstance(created, horsies.Ok), created
     with created.value as app:

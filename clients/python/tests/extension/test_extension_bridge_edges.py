@@ -26,7 +26,7 @@ CONCURRENT_AWAITS = 1_000
 
 def _own_loop_in_a_thread(factory: Any, body: Any) -> Any:
     """Runs `body()` (an async function) on a new event loop of `factory` in its own thread and gives its result."""
-    box: dict[str, Any] = {}
+    box: dict[str, Any] = {}  # SAFETY: the box holds the result or the error of the body that the thread ran, of any type
 
     def run() -> None:
         loop = factory()
@@ -139,14 +139,14 @@ async def test_a_cancel_reaches_an_awaited_write_and_the_write_runs_to_its_end_w
         elapsed = time.monotonic() - started
         assert await _until(lambda: _run_count(db_url) == 1, seconds=20), 'the cancelled write was never written'
         replay = await rt.app.send_keyed(_ext_echo, 'cancelled', key=key)
-        read = asyncio.create_task(rt.app.wait(horsies.TaskRunRef.of_id(replay.run.id), max_wait=timedelta(seconds=3)))  # type: ignore[union-attr]
+        read = asyncio.create_task(rt.app.wait(horsies.TaskRunRef.of_id(replay.run.id), max_wait=timedelta(seconds=3)))  # type: ignore[union-attr]  # SAFETY: the keyed send gave a `Sent` here: the first send of this test is written, so the replay is its run
         await asyncio.sleep(0.05)
         read.cancel()
         with pytest.raises(asyncio.CancelledError):
             await read
         later = await rt.app.ops.database_time()
         with psycopg.connect(db_url) as connection:
-            runs = connection.execute('SELECT count(*) FROM horsies.horsies_task_runs').fetchall()  # pyright: ignore[reportArgumentType]
+            runs = connection.execute('SELECT count(*) FROM horsies.horsies_task_runs').fetchall()  # pyright: ignore[reportArgumentType]  # SAFETY: psycopg types the query as a literal string; the query here is built by the test (a constant or a formatted text)
     assert elapsed < 2.0, f'the cancel took {elapsed:.2f}s'
     assert isinstance(replay, horsies.Sent) and replay.already_sent, 'the cancelled write was written'
     assert runs == [(1,)] and isinstance(later, horsies.Found)
@@ -242,7 +242,7 @@ def _writes_waiting_for_the_lock(db_url: str) -> int:
         "AND c.relname = 'horsies_task_runs' AND NOT l.granted"
     )
     with psycopg.connect(db_url) as connection:
-        ((count,),) = connection.execute(query).fetchall()  # pyright: ignore[reportArgumentType]
+        ((count,),) = connection.execute(query).fetchall()  # pyright: ignore[reportArgumentType]  # SAFETY: psycopg types the query as a literal string; the query here is built by the test (a constant or a formatted text)
     return int(count)
 
 
@@ -258,7 +258,7 @@ async def _until(condition: Any, *, seconds: float) -> bool:
 
 def _run_count(db_url: str) -> int:
     with psycopg.connect(db_url) as connection:
-        ((count,),) = connection.execute('SELECT count(*) FROM horsies.horsies_task_runs').fetchall()  # pyright: ignore[reportArgumentType]
+        ((count,),) = connection.execute('SELECT count(*) FROM horsies.horsies_task_runs').fetchall()  # pyright: ignore[reportArgumentType]  # SAFETY: psycopg types the query as a literal string; the query here is built by the test (a constant or a formatted text)
     return int(count)
 
 

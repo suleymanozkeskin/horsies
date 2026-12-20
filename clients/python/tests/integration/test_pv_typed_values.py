@@ -158,7 +158,7 @@ async def test_each_supported_type_is_written_in_its_wire_form_and_reads_back_as
 async def test_an_int_that_a_float_type_receives_is_stored_as_the_int_and_read_by_the_task_as_a_float(db_url: str) -> None:
     runtime = await _open(db_url)
     async with runtime:
-        sent = await runtime.app.send(_echo_float, 1)  # pyright: ignore[reportArgumentType]
+        sent = await runtime.app.send(_echo_float, 1)  # pyright: ignore[reportArgumentType]  # SAFETY: the test sends an `int` to a task whose input is a `float` on purpose: it pins that the int is read as the float of the same value
         assert isinstance(sent, horsies.Sent), sent
         stored = await runtime.app.input(horsies.TaskRunRef.of_id(sent.run.id))
         await run_idle(runtime)

@@ -70,12 +70,12 @@ async def _open(db_url: str) -> horsies.TestRuntime:
 
 def _sql(db_url: str, statement: str) -> None:
     with psycopg.connect(db_url, autocommit=True) as connection:
-        connection.execute(statement)  # pyright: ignore[reportArgumentType, reportCallIssue]
+        connection.execute(statement)  # pyright: ignore[reportArgumentType, reportCallIssue]  # SAFETY: psycopg types the query as a literal string; the query here is built by the test (a constant or a formatted text)
 
 
 def _rows(db_url: str, query: str) -> list[tuple[Any, ...]]:
     with psycopg.connect(db_url) as connection:
-        return connection.execute(query).fetchall()  # pyright: ignore[reportArgumentType, reportCallIssue]
+        return connection.execute(query).fetchall()  # pyright: ignore[reportArgumentType, reportCallIssue]  # SAFETY: psycopg types the query as a literal string; the query here is built by the test (a constant or a formatted text)
 
 
 async def _send_through_a_second_handle(db_url: str) -> Any:

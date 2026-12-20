@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import pathlib
 
-from tests.typing.test_v10_typecheck import _pyright_errors_of_probe  # pyright: ignore[reportPrivateUsage]
+from tests.typing.test_v10_typecheck import _pyright_errors_of_probe  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
 
 _PROBE_HEAD = """\
 from dataclasses import dataclass

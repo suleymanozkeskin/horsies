@@ -28,6 +28,7 @@ from tests.skill_examples import (
     write_modules,
     pyright_errors,
 )
+from tests import environment
 
 MODULES = all_modules()
 
@@ -55,7 +56,7 @@ def test_every_skill_block_type_checks_in_strict_mode(tmp_path: Path) -> None:
 def test_every_skill_module_imports_and_its_run_blocks_pass(module: SkillModule, tmp_path: Path) -> None:
     write_modules([module], tmp_path)
     admin_url, db_name, db_url = create_temp_database()
-    previous = os.environ.get('DATABASE_URL')
+    previous = environment.optional_variable('DATABASE_URL')
     os.environ['DATABASE_URL'] = db_url
     try:
         loaded = _load(module, tmp_path)

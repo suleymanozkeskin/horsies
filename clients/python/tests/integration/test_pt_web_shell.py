@@ -23,12 +23,12 @@ async def _asgi_get(
     chunks: list[bytes] = []
     sent = False
 
-    async def receive() -> dict[str, Any]:
+    async def receive() -> dict[str, Any]:  # SAFETY: the ASGI protocol types the message and the scope as dicts of any value
         nonlocal sent
         first, sent = not sent, True
         return {'type': 'http.request', 'body': b'', 'more_body': False} if first else {'type': 'http.disconnect'}
 
-    async def send(message: dict[str, Any]) -> None:
+    async def send(message: dict[str, Any]) -> None:  # SAFETY: the ASGI protocol types the message and the scope as dicts of any value
         nonlocal status
         if message['type'] == 'http.response.start':
             status = int(message['status'])
@@ -36,7 +36,7 @@ async def _asgi_get(
         elif message['type'] == 'http.response.body':
             chunks.append(bytes(message.get('body', b'')))
 
-    scope: dict[str, Any] = {
+    scope: dict[str, Any] = {  # SAFETY: the ASGI protocol types the message and the scope as dicts of any value
         'type': 'http',
         'method': 'GET',
         'path': path,
@@ -50,7 +50,7 @@ async def _asgi_get(
     return status, headers, b''.join(chunks)
 
 
-async def _meta(asgi: Any) -> dict[str, Any]:
+async def _meta(asgi: Any) -> dict[str, Any]:  # SAFETY: the ASGI protocol types the message and the scope as dicts of any value
     status, headers, body = await _asgi_get(asgi, '/api/meta')
     assert status == 200 and headers['content-type'].startswith('application/json'), (status, headers, body)
     return json.loads(body)

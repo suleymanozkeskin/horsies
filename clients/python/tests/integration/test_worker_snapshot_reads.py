@@ -63,12 +63,12 @@ def _seed(db_url: str) -> None:
             "INSERT INTO horsies.horsies_workers SELECT (jsonb_populate_record(NULL::horsies.horsies_workers, "
             "to_jsonb(w) || '{\"worker_id\": 2}')).* FROM horsies.horsies_workers w WHERE worker_id = 1"
         )
-        connection.execute(SNAPSHOT, (1, '1 hour', 111, 0, 0, 1))  # pyright: ignore[reportArgumentType]
-        connection.execute(SNAPSHOT, (1, '1 minute', 111, 3, 1, 3))  # pyright: ignore[reportArgumentType]
-        connection.execute(SNAPSHOT, (2, '1 day', 222, 5, 0, 1))  # pyright: ignore[reportArgumentType]
+        connection.execute(SNAPSHOT, (1, '1 hour', 111, 0, 0, 1))  # pyright: ignore[reportArgumentType]  # SAFETY: psycopg types the query as a literal string; the query here is built by the test (a constant or a formatted text)
+        connection.execute(SNAPSHOT, (1, '1 minute', 111, 3, 1, 3))  # pyright: ignore[reportArgumentType]  # SAFETY: psycopg types the query as a literal string; the query here is built by the test (a constant or a formatted text)
+        connection.execute(SNAPSHOT, (2, '1 day', 222, 5, 0, 1))  # pyright: ignore[reportArgumentType]  # SAFETY: psycopg types the query as a literal string; the query here is built by the test (a constant or a formatted text)
 
 
-async def _workers(rt: horsies.TestRuntime) -> dict[int, Any]:
+async def _workers(rt: horsies.TestRuntime) -> dict[int, Any]:  # SAFETY: the workers by id: facts of different worker states
     health = await rt.app.ops.health()
     assert isinstance(health, horsies.Found), health
     return {w.pid: w for w in health.value.workers if isinstance(w, horsies.WorkerFacts)}
@@ -113,9 +113,9 @@ async def test_the_database_refuses_a_stored_telemetry_state_or_negative_count_t
     async with await _open(db_url):
         with psycopg.connect(db_url, autocommit=True) as connection:
             with pytest.raises(psycopg.errors.CheckViolation, match='horsies_worker_states_telemetry_known'):
-                connection.execute(SNAPSHOT, (1, '1 minute', 111, 0, 0, 9))  # pyright: ignore[reportArgumentType]
+                connection.execute(SNAPSHOT, (1, '1 minute', 111, 0, 0, 9))  # pyright: ignore[reportArgumentType]  # SAFETY: psycopg types the query as a literal string; the query here is built by the test (a constant or a formatted text)
             with pytest.raises(psycopg.errors.CheckViolation, match='horsies_worker_states_counts'):
-                connection.execute(SNAPSHOT, (1, '1 minute', 111, -1, 0, 1))  # pyright: ignore[reportArgumentType]
+                connection.execute(SNAPSHOT, (1, '1 minute', 111, -1, 0, 1))  # pyright: ignore[reportArgumentType]  # SAFETY: psycopg types the query as a literal string; the query here is built by the test (a constant or a formatted text)
 
 
 # --- the live check of the connections of a worker profile

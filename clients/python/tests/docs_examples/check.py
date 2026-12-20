@@ -55,7 +55,7 @@ class PyrightNotRun:
     cause: str
 
 
-def pyright_config(repo_root: Path) -> dict[str, object]:
+def pyright_config(repo_root: Path) -> dict[str, object]:  # SAFETY: a pyright config is a JSON object of settings of different types
     return {
         'include': ['.'],
         'extraPaths': [str(repo_root / CLIENT_DIR)],
@@ -74,14 +74,14 @@ def page_line_of(file_lines: list[str], file_line: int) -> tuple[str, int] | Non
     return None
 
 
-def _start_line(diagnostic: dict[str, Any]) -> int:
+def _start_line(diagnostic: dict[str, Any]) -> int:  # SAFETY: a diagnostic of pyright is a JSON object: text keys, values of any JSON type that the function reads by key
     """The 1-based file line of a pyright diagnostic; line 1 when pyright gives no range."""
-    range_: dict[str, Any] = diagnostic.get('range', {})
-    start: dict[str, Any] = range_.get('start', {})
+    range_: dict[str, Any] = diagnostic.get('range', {})  # SAFETY: a diagnostic of pyright is a JSON object: text keys, values of any JSON type that the function reads by key
+    start: dict[str, Any] = range_.get('start', {})  # SAFETY: a diagnostic of pyright is a JSON object: text keys, values of any JSON type that the function reads by key
     return int(start.get('line', 0)) + 1
 
 
-def findings_of(output_dir: Path, diagnostics: list[dict[str, Any]]) -> tuple[Finding, ...]:
+def findings_of(output_dir: Path, diagnostics: list[dict[str, Any]]) -> tuple[Finding, ...]:  # SAFETY: a diagnostic of pyright is a JSON object: text keys, values of any JSON type that the function reads by key
     found: list[Finding] = []
     for diagnostic in diagnostics:
         file = Path(str(diagnostic['file']))

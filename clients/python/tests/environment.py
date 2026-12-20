@@ -49,3 +49,18 @@ def notice_marker_file() -> str | None:
 def otlp_endpoint() -> str:
     """Return `HORSIES_OTLP_ENDPOINT`, the trace endpoint of the live tracing test app; a missing variable raises `KeyError`."""
     return os.environ['HORSIES_OTLP_ENDPOINT']
+
+
+def required_variable(name: str) -> str:
+    """Return the environment variable `name`; a missing variable raises `KeyError`, as `os.environ[name]` does."""
+    return os.environ[name]
+
+
+def optional_variable(name: str) -> str | None:
+    """Return the environment variable `name`, or None when it is not set. An empty value stays an empty text."""
+    return os.environ.get(name)
+
+
+def variable_or(name: str, default: str) -> str:
+    """Return the environment variable `name`, or `default` when it is not set. An empty value stays an empty text."""
+    return os.environ.get(name, default)
