@@ -364,76 +364,14 @@ async fn probe_spec(mode: Mode) {
     }
 }
 
-async fn probe_quarantine(mode: Mode) {
-    let mut scenario = Scenario::start(WORKER, "dur05probe")
-        .await
-        .expect("the scenario starts");
-    let url = scenario.url.clone();
-    let selection = Selection::standard(Program::Meter, mode);
-    let worker = scenario
-        .workers
-        .start(selection, "w1", &[])
-        .expect("the worker starts");
-    let worker_pid = scenario.workers.pid(worker);
-    let app = producer(program::definitions(mode), &url).expect("the app");
-    let _worker = live_worker_id(&app, worker_pid).await;
-    let started = when_range_open(async || {
-        app.start(program::probe_call(
-            mode,
-            ProbeIn {
-                name: "probe".to_owned(),
-            },
-        ))
-        .await
-    })
-    .await;
-    let run = match started {
-        StartOutcome::Started(started) => started.run,
-        other => panic!("the start of steps_left_probe: {other:?}"),
-    };
-    let quarantined = wait_until(
-        async || match app.state(&run).await {
-            Ok(state) => match state.state {
-                WorkflowRunStatus::Quarantined(quarantined) => Some(quarantined),
-                WorkflowRunStatus::Ended(ended) => {
-                    panic!("the probe ended instead of quarantining: {ended:?}")
-                }
-                _other => None,
-            },
-            Err(reason) => panic!("state of probe: {reason}"),
-        },
-        STEP_BOUND,
-        "the steps_left_probe quarantined",
-    )
-    .await;
-    assert_eq!(quarantined.quarantine.reason, QuarantineReason::JournalMismatch);
-    let steps = invariants::steps(&app, &run).await;
-    assert_eq!(steps.len(), 1, "the recorded steps: {steps:?}");
-    assert_eq!(steps[0].kind(), StepKind::Sleep);
-    app.close().await;
-    scenario.finish().expect("no child process leaked");
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "DEFECT: ctx.segment_steps_left() counts the steps recorded by now, not the steps before the replay position; the probe reads 1000 before its sleep and 999 after the replay, branches on the difference, and the run is quarantined JOURNAL_MISMATCH instead of completing with left_at_start = 1000."]
 async fn dur_05_repro_segment_steps_left_gives_the_same_number_on_every_replay_shared_async() {
     probe_spec(Mode::SharedAsync).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "DEFECT: ctx.segment_steps_left() counts the steps recorded by now, not the steps before the replay position; the probe reads 1000 before its sleep and 999 after the replay, branches on the difference, and the run is quarantined JOURNAL_MISMATCH instead of completing with left_at_start = 1000."]
 async fn dur_05_repro_segment_steps_left_gives_the_same_number_on_every_replay_shared_thread() {
     probe_spec(Mode::SharedThread).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn known_defect_the_steps_left_probe_is_quarantined_journal_mismatch_shared_async() {
-    probe_quarantine(Mode::SharedAsync).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn known_defect_the_steps_left_probe_is_quarantined_journal_mismatch_shared_thread() {
-    probe_quarantine(Mode::SharedThread).await;
 }
 
 scenario_per_mode!(
