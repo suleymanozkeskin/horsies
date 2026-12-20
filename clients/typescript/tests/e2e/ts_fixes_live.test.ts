@@ -292,13 +292,14 @@ describe("a live worker ends and refuses as the spec says", () => {
 });
 
 describe("a worker with a bad schedule", () => {
-  const BAD_SCHEDULES: ReadonlyArray<readonly [string, string, string]> = [
-    ["a time zone that does not exist", `"Nope/Zone"`, `SchedulePattern.hourly({ minute: 0 })`],
-    ["a cron text of four fields", `"UTC"`, `SchedulePattern.cron("0 0 * *")`],
-    ["an hourly minute of 60", `"UTC"`, `SchedulePattern.hourly({ minute: 60 })`],
+  // The code of each cause: the core names one code for one cause, and the worker prints it.
+  const BAD_SCHEDULES: ReadonlyArray<readonly [string, string, string, string]> = [
+    ["a time zone that does not exist", `"Nope/Zone"`, `SchedulePattern.hourly({ minute: 0 })`, "TIME_ZONE_UNKNOWN"],
+    ["a cron text of four fields", `"UTC"`, `SchedulePattern.cron("0 0 * *")`, "CRON_EXPRESSION_MALFORMED"],
+    ["an hourly minute of 60", `"UTC"`, `SchedulePattern.hourly({ minute: 60 })`, "VALUE_OUT_OF_BOUND"],
   ];
 
-  for (const [label, timezone, pattern] of BAD_SCHEDULES) {
+  for (const [label, timezone, pattern, code] of BAD_SCHEDULES) {
     test(`${label} stops the worker before it serves, with INVALID_CONFIG`, async () => {
       const directory = mkdtempSync(path.join(tmpdir(), "horsies-ts-fixes-sched-"));
 
@@ -324,7 +325,7 @@ describe("a worker with a bad schedule", () => {
             const ended = await endedWithin(worker.ended);
 
             assert.equal(ended.code, 4, worker.stderr());
-            assert.match(worker.stderr(), /REFUSED INVALID_CONFIG VALUE_OUT_OF_BOUND/u);
+            assert.match(worker.stderr(), new RegExp(`REFUSED INVALID_CONFIG ${code}`, "u"));
           } finally {
             worker.child.kill("SIGKILL");
           }
