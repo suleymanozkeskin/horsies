@@ -218,6 +218,10 @@ function pythonCorpusDir(options: RunnerOptions): string {
   return path.join(options.pythonRoot, "clients/python/tests/e2e/generated/corpus");
 }
 
+export function runGeneratedBridge(options: RunnerOptions, args: readonly string[]): void {
+  runPythonHelper(options, args);
+}
+
 function runPythonHelper(options: RunnerOptions, args: readonly string[]): void {
   const pythonPath = path.join(options.pythonRoot, "clients/python");
   const gitRoot = path.resolve(import.meta.dirname, "../../../../..");

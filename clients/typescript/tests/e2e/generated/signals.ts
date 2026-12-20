@@ -1,6 +1,6 @@
 // The wire schemas and signals of the palette (the same definitions as the Python palette).
 
-import { definePublishedValue, defineSignal, h } from "../../../horsies/src/index.ts";
+import { Patch, definePublishedValue, defineSignal, h } from "../../../horsies/src/index.ts";
 
 export const SIGNAL_BUFFER_LIMITS = { GenNote: 4, GenTight: 1, GenAsk: 4 } as const;
 
@@ -31,6 +31,8 @@ export const GEN_PUBLISHED = definePublishedValue({
   name: "gen_published",
   value: h.object({ text: h.string() }),
 });
+
+export const GEN_PATCH = Patch("gen_patch");
 
 export const RunInSchema = h.object({ text: h.string() });
 

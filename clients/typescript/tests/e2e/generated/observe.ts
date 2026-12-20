@@ -4,7 +4,7 @@
 import * as H from "../../../horsies/src/index.ts";
 
 import { GEN_VERSION } from "./bounds.ts";
-import { durableSpecAt } from "./case.ts";
+import { durableBodies, durableSpecAt } from "./case.ts";
 import type { Case, StopSteps } from "./case.ts";
 import type { Driven } from "./driver.ts";
 import { canonicalJson } from "./json.ts";
@@ -702,56 +702,80 @@ async function ledgerJson(url: string): Promise<JsonObject> {
   return { starts, effects, repeats, db_rows: dbRows };
 }
 
+/** A `StopSteps` records no view in its body: the views are the final views of the stopped steps, as the observer reads
+ * them. Every completed end value that is the summary of a durable run gets them: the end value of the durable run
+ * itself, and the end value of a graph that repeats it as its output. */
 function stopViews(case_: Case, runs: Record<string, JsonObject>, works: Record<string, JsonObject>): void {
-  for (const [path, run] of Object.entries(runs)) {
-    const spec = durableSpecAt(case_.program, path);
+  for (const run of Object.values(runs)) {
     const end = run.end;
 
-    if (spec === null || !isRecord(end) || end.end !== "COMPLETED") {
+    if (!isRecord(end) || end.end !== "COMPLETED") {
       continue;
     }
 
     const value = end.value;
 
-    if (!isRecord(value) || !Array.isArray(value.entries)) {
+    if (isRecord(value) && Array.isArray(value.entries)) {
+      fillSummaryStopViews(case_, value, works);
+    }
+  }
+}
+
+/** Sets `views` on the `StopSteps` entries of the durable run summary `summary`, named by its `path`. */
+function fillSummaryStopViews(case_: Case, summary: JsonObject, works: Record<string, JsonObject>): void {
+  const path = summary.path;
+
+  if (typeof path !== "string") {
+    throw new Error("a run summary with entries has no path text");
+  }
+
+  const spec = durableSpecAt(case_.program, path);
+
+  if (spec === null) {
+    return;
+  }
+
+  const lastBody = durableBodies(spec).at(-1) ?? [];
+  const labelToPath = new Map<string, string>();
+
+  for (const stmt of lastBody) {
+    if (stmt.t === "StartStep") {
+      labelToPath.set(stmt.label, stmt.work.path);
+    }
+  }
+
+  const entries = summary.entries;
+
+  if (!Array.isArray(entries)) {
+    throw new Error(`${path}: the summary entries are not a list`);
+  }
+
+  for (const entry of entries) {
+    if (!isRecord(entry)) {
       continue;
     }
 
-    const labelToPath = new Map<string, string>();
+    const stmt = lastBody[Number(entry.i)];
 
-    for (const stmt of spec.body) {
-      if (stmt.t === "StartStep") {
-        labelToPath.set(stmt.label, stmt.work.path);
-      }
+    if (stmt === undefined || stmt.t !== "StopSteps") {
+      continue;
     }
 
-    for (const entry of value.entries) {
-      if (!isRecord(entry)) {
-        continue;
+    entry.views = (stmt as StopSteps).labels.map((label) => {
+      const workPath = labelToPath.get(label);
+
+      if (workPath === undefined) {
+        throw new Error(`${path}: stop label ${label} names no step`);
       }
 
-      const stmt = spec.body[Number(entry.i)];
+      const work = works[workPath];
 
-      if (stmt === undefined || stmt.t !== "StopSteps") {
-        continue;
+      if (work === undefined) {
+        throw new Error(`${path}: no task run for stopped step ${workPath}`);
       }
 
-      entry.views = (stmt as StopSteps).labels.map((label) => {
-        const workPath = labelToPath.get(label);
-
-        if (workPath === undefined) {
-          throw new Error(`${path}: stop label ${label} names no step`);
-        }
-
-        const work = works[workPath];
-
-        if (work === undefined) {
-          throw new Error(`${path}: no task run for stopped step ${workPath}`);
-        }
-
-        return work.view as JsonValue;
-      });
-    }
+      return work.view as JsonValue;
+    });
   }
 }
 
@@ -811,6 +835,7 @@ export async function observe(
     runtime: case_.runtime,
     drive: {
       started_how: driven.started_how,
+      send_started_how: driven.send_started_how,
       steps: driven.steps,
       ended_all: driven.ended_all,
       windows: driven.windows.map((w) => ({

@@ -2,7 +2,7 @@
   "case": {
     "events": [],
     "faults": [],
-    "gen_version": 7,
+    "gen_version": 10,
     "mode": "isolated",
     "program": {
       "body": [
@@ -17,6 +17,7 @@
                 },
                 "t": "RunStep",
                 "work": {
+                  "hook": false,
                   "palette_task": "gen_task_none",
                   "path": "r.s0.s0",
                   "script": [
@@ -61,6 +62,7 @@
       "t": "Durable",
       "version": 1
     },
+    "root_send": null,
     "root_start": {
       "t": "PlainStart"
     },
@@ -95,9 +97,9 @@
     }
   ],
   "name": "f1_quarantined_child_stops_later_publish",
-  "reason": "TypeScript client finding F1 surface: a child that returns a failed outcome is quarantined instead of ending FAILED, the parent waits on it past the end and keeps the earlier published value; the model expects the later publish.",
+  "reason": "Fixed in the TypeScript client; the case must pass. The finding was: a child that returns a failed outcome is quarantined instead of ending FAILED, the parent waits on it past the end and keeps the earlier published value; the model expects the later publish.",
   "saved_on": "2026-12-19",
-  "status": "open",
+  "status": "fixed",
   "target": {
     "difference": "",
     "engine_code": null,

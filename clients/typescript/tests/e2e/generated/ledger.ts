@@ -3,6 +3,8 @@
 import { Client } from "pg";
 
 export const DATABASE_URL_VARIABLE = "DATABASE_URL";
+export const GATE_POLL_MS = 100;
+export const GATE_BOUND_MS = 300_000;
 export const DB_ROWS_TABLE = "public.e2e_db_rows";
 export const DB_ROWS_SCHEMA = "CREATE TABLE IF NOT EXISTS public.e2e_db_rows (id bigserial PRIMARY KEY, key text NOT NULL)";
 export const DB_ROW_INSERT = `INSERT INTO ${DB_ROWS_TABLE} (key) VALUES ($1)`;
@@ -102,6 +104,34 @@ export async function install(url: string): Promise<void> {
   await withClient(url, async (client) => {
     await client.query(SCHEMA);
   });
+}
+
+export async function openGate(url: string, gate: string): Promise<void> {
+  await withClient(url, async (client) => {
+    await client.query("INSERT INTO e2e_gates (gate) VALUES ($1) ON CONFLICT DO NOTHING", [gate]);
+  });
+}
+
+export async function waitGate(gate: string): Promise<{ readonly gate: string } | undefined> {
+  const started = performance.now();
+
+  for (;;) {
+    const found = await withClient(databaseUrl(), async (client) => {
+      const rows = await client.query("SELECT 1 FROM e2e_gates WHERE gate = $1", [gate]);
+
+      return rows.rows.length > 0;
+    });
+
+    if (found) {
+      return undefined;
+    }
+
+    if (performance.now() - started >= GATE_BOUND_MS) {
+      return { gate };
+    }
+
+    await new Promise<void>((resolve) => setTimeout(resolve, GATE_POLL_MS));
+  }
 }
 
 const START_SQL =
