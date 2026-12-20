@@ -308,7 +308,7 @@ impl SnapshotLoop {
 mod tests {
     use super::*;
     use crate::core::task::ExecutionMode;
-    use crate::worker::worker_state::{ChildProcessFact, ChildState};
+    use crate::worker::worker_state::{ChildDrainClock, ChildProcessFact, ChildState};
 
     fn facts() -> StaticFacts {
         StaticFacts::of_process("default", vec![1, 2], Utc::now())
@@ -333,6 +333,10 @@ mod tests {
                 state: ChildState::Draining,
                 occupants: 3,
                 stuck: 0,
+                drain: ChildDrainClock::Running {
+                    started_at: chrono::DateTime::from_timestamp(1_800_000_100, 0).expect("a time"),
+                    deadline: chrono::DateTime::from_timestamp(1_800_000_400, 0).expect("a time"),
+                },
             }],
         };
         let held = HeldWork {

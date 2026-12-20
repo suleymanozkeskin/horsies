@@ -222,7 +222,12 @@ impl FeedSequencerLoop {
     pub(super) async fn run(&self, stop: &CancellationToken) {
         let looped = self.clone();
         let stop = stop.clone();
-        on_own_task(async move { looped.run_turns(stop).await }).await;
+        on_own_task(async move {
+            #[cfg(test)]
+            super::loop_tasks::unit_runs(super::supervision::ServiceLoop::FeedSequencer);
+            looped.run_turns(stop).await;
+        })
+        .await;
     }
 
     /// The turns of the loop, on its own task: [`FeedSequencerLoop::run`]

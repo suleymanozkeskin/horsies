@@ -184,11 +184,13 @@ impl AppOutboxRelays {
         }
         let mut relays = JoinSet::new();
         for relay in &self.relays {
-            let _task = relays.spawn(relay_until_stopped(
-                Arc::clone(relay),
-                inputs.clone(),
-                stop.clone(),
-            ));
+            let relayed = relay_until_stopped(Arc::clone(relay), inputs.clone(), stop.clone());
+            #[cfg(test)]
+            let relayed = crate::worker::from_manifest::loop_tasks::reporting(
+                crate::worker::from_manifest::ServiceLoop::AppOutboxRelays,
+                relayed,
+            );
+            let _task = relays.spawn(relayed);
         }
         while let Some(ended) = relays.join_next().await {
             match ended {

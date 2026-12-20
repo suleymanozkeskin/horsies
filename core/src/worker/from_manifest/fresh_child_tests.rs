@@ -41,7 +41,7 @@ use crate::worker::executor::slots::scripted::{
 /// The stored options of an isolated task whose retry policy retries the
 /// loss in a reused child twice, 600 s apart: no retry comes due while a
 /// test waits, so the test moves the due time of the retry itself.
-const RETRIES_A_REUSED_CHILD_LOSS: &str = r#"{"retry_policy":{"max_retries":2,"intervals_micros":[600000000,600000000],"backoff_strategy":"fixed","jitter_percent":0,"max_delay_micros":null,"retry_for":["ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED"]},"good_until":null,"timeout_micros":null,"execution":"ISOLATED","cancel_grace_micros":null}"#;
+pub(super) const RETRIES_A_REUSED_CHILD_LOSS: &str = r#"{"retry_policy":{"max_retries":2,"intervals_micros":[600000000,600000000],"backoff_strategy":"fixed","jitter_percent":0,"max_delay_micros":null,"retry_for":["ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED"]},"good_until":null,"timeout_micros":null,"execution":"ISOLATED","cancel_grace_micros":null}"#;
 
 /// Counts the end of the run `$1`, and the superseded row of its attempt 2
 /// (its retry lost again).
@@ -81,7 +81,7 @@ fn runs_by_child(pid_file: &Path) -> Vec<(libc::pid_t, Uuid)> {
 }
 
 /// The child of every pid in `pid_file` ended.
-fn every_child_ended(pid_file: &Path) {
+pub(super) fn every_child_ended(pid_file: &Path) {
     for pid in recorded_pids(pid_file) {
         assert!(process_ended(pid), "the child {pid} ended");
     }
