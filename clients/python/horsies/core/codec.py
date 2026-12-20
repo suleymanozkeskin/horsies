@@ -24,14 +24,19 @@ from horsies._reasons import (
     AnyCode,
     BuiltInCode,
     CallName,
+    CallerTransactionCode,
     CancelCause,
     Cancelled,
     DeadlineCause,
+    DeployCode,
+    InvalidCallCode,
+    ReasonCode,
     ReturnedDeclaredError,
     FailedOutcome,
     FailedOutcomeReturned,
     FailedOutcomeWithCause,
     ReturnedOutcome,
+    TransientCode,
     WorkflowFailureCause,
     ChildStepReleased,
     DeadlinePassed,
@@ -82,6 +87,9 @@ _END_SUBJECT: Final[ReasonSubject] = ReasonSubject(call=CallName.WAIT, target=No
 
 MAX_ENCODE_DEPTH: Final[int] = 200
 """The most levels of arrays and objects in a value that user code builds (the outermost is level 1): `MAX_VALUE_JSON_DEPTH` of the core."""
+
+MAX_STORED_JSON_DEPTH: Final[int] = 300
+"""The most levels of a stored JSON text: `STORED_JSON_NESTING_MAXIMUM`, the core `MAX_JSON_DEPTH` (core/src/core/codec/strict_read.rs)."""
 
 _BUILTIN_CODE_VALUES: Final[frozenset[str]] = frozenset(c.value for c in BuiltInCode)
 _WORKFLOW_FAILURE_VALUES: Final[frozenset[str]] = frozenset(c.value for c in WorkflowFailureCause)
@@ -406,7 +414,7 @@ def parse_json_bytes(raw: bytes) -> Ok[object] | Err[BytesNotJson]:
     try:
         text = raw.decode('utf-8')
         return Ok(json.loads(text))
-    except (UnicodeDecodeError, json.JSONDecodeError) as err:
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as err:
         return Err(BytesNotJson(str(err)))
 
 
@@ -1445,7 +1453,44 @@ def _returned_code_text(code: object) -> str:
     return value if isinstance(value, str) else str(code)
 
 
-def _returned_outcome_envelope(cause: ReturnedOutcome) -> dict[str, object]:
+_REASON_CODE_ENUMS: Final[tuple[type[enum.StrEnum], ...]] = (
+    TransientCode,
+    DeployCode,
+    CallerTransactionCode,
+    InvalidCallCode,
+    ReasonCode,
+    BuiltInCode,
+    WorkflowFailureCause,
+    CancelCause,
+    DeadlineCause,
+)
+
+
+def _reason_code_of_text(code: str) -> AnyCode | None:
+    """The reason code member with the text `code`, or `None` when no closed reason catalog lists it."""
+    for code_enum in _REASON_CODE_ENUMS:
+        try:
+            return code_enum(code)
+        except ValueError:
+            continue
+    return None
+
+
+def _returned_outcome_envelope(
+    cause: ReturnedOutcome,
+    *,
+    seen: set[int] | None = None,
+    depth: int = 1,
+) -> dict[str, object]:
+    if seen is None:
+        seen = set()
+    if depth > MAX_STORED_JSON_DEPTH:
+        raise HorsiesDefect(
+            'failed outcome',
+            f'the returned failed outcome cause nests deeper than {MAX_STORED_JSON_DEPTH} levels',
+        )
+    if id(cause) in seen:
+        raise HorsiesDefect('failed outcome', 'the returned failed outcome cause is cyclic')
     if isinstance(cause, ReturnedDeclaredError):
         return {
             'v': 1,
@@ -1468,6 +1513,8 @@ def _returned_outcome_envelope(cause: ReturnedOutcome) -> dict[str, object]:
             'ended_at_micros': None,
             'cause': None,
         }
+    seen.add(id(cause))
+    nested = _returned_outcome_envelope(cause.cause, seen=seen, depth=depth + 1)
     return {
         'v': 1,
         'kind': 'FAILED_OUTCOME',
@@ -1476,7 +1523,7 @@ def _returned_outcome_envelope(cause: ReturnedOutcome) -> dict[str, object]:
         'message': cause.detail,
         'data_text': None,
         'ended_at_micros': None,
-        'cause': _returned_outcome_envelope(cause.cause),
+        'cause': nested,
     }
 
 
@@ -1497,13 +1544,15 @@ def encode_failed_outcome_error_data(outcome: object) -> bytes | None:
         raw_message = getattr(outcome, 'message', None)
         if not isinstance(message, str):
             message = raw_message if isinstance(raw_message, str) else None
+        if data is None:
+            raise HorsiesDefect('failed outcome', 'the declared error has no encoded data for its returned outcome envelope')
         envelope: dict[str, object] = {
             'v': 1,
             'kind': 'DECLARED_ERROR',
             'outcome': cls.__name__,
             'code': code,
             'message': message,
-            'data_text': None if data is None else data.decode('utf-8'),
+            'data_text': data.decode('utf-8'),
             'ended_at_micros': None,
             'cause': None,
         }
@@ -1547,7 +1596,15 @@ def _decode_returned_outcome_envelope(
     envelope: Mapping[str, object],
     error_map: Mapping[str, type],
     fallback_ended_at: datetime | None,
+    depth: int = 1,
 ) -> Ok[ReturnedOutcome] | Err[DecodeFailure]:
+    if depth > MAX_STORED_JSON_DEPTH:
+        return Err(
+            ValueRefused(
+                'returned failed outcome',
+                f'the returned failed outcome cause nests deeper than {MAX_STORED_JSON_DEPTH} levels',
+            )
+        )
     kind = envelope.get('kind')
     code = envelope.get('code')
     if envelope.get('v') != 1 or not isinstance(kind, str) or not isinstance(code, str):
@@ -1555,6 +1612,8 @@ def _decode_returned_outcome_envelope(
     raw_message = envelope.get('message')
     message = raw_message if isinstance(raw_message, str) else None
     raw_data_text = envelope.get('data_text')
+    if raw_data_text is not None and not isinstance(raw_data_text, str):
+        return Err(ValueRefused('returned failed outcome', 'the returned outcome data_text is not text'))
     data_bytes: bytes | None = None
     if isinstance(raw_data_text, str):
         data_bytes = raw_data_text.encode('utf-8')
@@ -1562,19 +1621,24 @@ def _decode_returned_outcome_envelope(
         if isinstance(parsed, Err):
             return parsed
     raw_micros = envelope.get('ended_at_micros')
-    inner_ended_at = (
-        datetime.fromtimestamp(raw_micros / 1_000_000, tz=timezone.utc)
-        if isinstance(raw_micros, int) and not isinstance(raw_micros, bool)
-        else fallback_ended_at
-    )
+    inner_ended_at = fallback_ended_at
+    if isinstance(raw_micros, int) and not isinstance(raw_micros, bool):
+        try:
+            inner_ended_at = datetime.fromtimestamp(raw_micros / 1_000_000, tz=timezone.utc)
+        except (OverflowError, ValueError, OSError) as cause:
+            return Err(ValueRefused('returned failed outcome', f'ended_at_micros {raw_micros} is out of range: {cause}'))
     if kind == 'DECLARED_ERROR':
-        if data_bytes is not None:
-            try:
-                decode_bytes(data_bytes, error_map.get(code, object))
-            except HorsiesDefect:
-                pass
         if data_bytes is None:
-            data_bytes = b'null'
+            return Err(
+                ValueRefused(
+                    'returned failed outcome',
+                    'the declared error cause has no data_text; absent data is not the JSON value null',
+                )
+            )
+        try:
+            decode_bytes(data_bytes, error_map.get(code, object))
+        except HorsiesDefect:
+            pass
         return Ok(ReturnedDeclaredError(code=code, data=make_encoded_value(data_bytes)))
     if kind != 'FAILED_OUTCOME':
         return Err(ValueRefused('returned failed outcome', f'unknown returned failed outcome kind {kind!r}'))
@@ -1583,10 +1647,15 @@ def _decode_returned_outcome_envelope(
         if not isinstance(raw_cause, dict):
             return Err(ValueRefused('returned failed outcome', 'the nested returned cause is not an object'))
         # SAFETY: checked above to be a dict; its keys are read as object keys below.
-        nested = _decode_returned_outcome_envelope(cast('Mapping[str, object]', raw_cause), error_map, inner_ended_at)
+        nested = _decode_returned_outcome_envelope(
+            cast('Mapping[str, object]', raw_cause), error_map, inner_ended_at, depth + 1
+        )
         if isinstance(nested, Err):
             return nested
         return Ok(FailedOutcomeWithCause(detail=message, cause=nested.value))
+    reason_code = _reason_code_of_text(code)
+    if reason_code is None:
+        return Err(ValueRefused('returned failed outcome', f'{code!r} is not a reason code of a returned outcome'))
     decoded = decode_error_outcome(
         code,
         message,
@@ -1596,8 +1665,7 @@ def _decode_returned_outcome_envelope(
     )
     if isinstance(decoded, Err):
         return decoded
-    # SAFETY: the code text is a reason code of the core catalog read from the stored envelope.
-    return Ok(FailedOutcome(code=cast('AnyCode', code), detail=message))
+    return Ok(FailedOutcome(code=reason_code, detail=message))
 
 
 def _decode_returned_failed_outcome(
@@ -1607,7 +1675,7 @@ def _decode_returned_failed_outcome(
 ) -> Ok[ReturnedOutcome] | Err[DecodeFailure]:
     try:
         parsed: object = json.loads(data_bytes.decode('utf-8'))
-    except (UnicodeDecodeError, json.JSONDecodeError) as cause:
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as cause:
         return Err(BytesNotJson(detail=str(cause)))
     if not isinstance(parsed, dict):
         return Err(WrongJsonKind(expected='object', found=_found(parsed)))
