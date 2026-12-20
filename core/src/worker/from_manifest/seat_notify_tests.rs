@@ -24,28 +24,35 @@
 use std::path::Path;
 use std::time::Duration;
 
+use serde_json::json;
+
 use super::exit_tests::until_count;
 use super::fresh_child_tests::{every_child_ended, RETRIES_A_REUSED_CHILD_LOSS};
 use super::seat_notify_probe::{arm, arm_at, FreedSeatWake, HoldPoint, SeatNotifyHold, SettlePath};
 use super::serve_tests::{assert_nothing_left, assert_stopped_clean, RunningWorker};
-use super::test_child::{core_test_child_command, SEAT_NOTIFY_FLOW};
-use super::tests::{
-    definitions, ended_run, parsed, registered_class, send_item_when_open, worker_document_on,
-    worker_manifest_on, END_WAIT,
+use super::test_child::{
+    core_test_child_command, HELD_CRASH_ONCE_FLOW, LEAF_FLOW, SEAT_NOTIFY_FLOW,
 };
+use super::tests::{
+    definitions, ended_run, parsed, registered_class, send_item_when_open, until,
+    worker_document_on, worker_manifest_on, END_WAIT,
+};
+use super::wake_up_seat_tests::{manifest_of, Children};
 use super::wake_up_tests::{
-    durable_definitions, durable_version, ended_workflow_run, start_when_open, workflow_class,
+    durable_definitions, durable_version, ended_workflow_run, start_when_open, wake_up_records,
+    workflow_class,
 };
 use super::*;
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::broker::registries::{TaskOptionsSpec, WorkflowDeclaration, WorkflowForm};
-use crate::catalog::{RunEndKind, WorkflowRunState};
+use crate::catalog::{RunEndKind, SeatEndCode, WorkflowRunState};
 use crate::core::history::enqueue::TaskSendItem;
 use crate::test_support::TestDatabase;
 use crate::worker::config::CLAIM_POLL_INTERVAL;
 use crate::worker::executor::slots::scripted::{
     child_answering_every_run, isolated_child_dying_at_its_run, TestDir,
 };
+use crate::worker::executor::slots::ExecutionMode;
 
 /// The definitions of [`durable_definitions`] with [`SEAT_NOTIFY_FLOW`].
 fn definitions_with_the_seat_notify_flow() -> AppDefinitions {
@@ -59,6 +66,25 @@ fn definitions_with_the_seat_notify_flow() -> AppDefinitions {
     definitions
         .workflow_versions
         .push(durable_version(SEAT_NOTIFY_FLOW));
+    definitions
+}
+
+/// The definitions of [`durable_definitions`] with [`LEAF_FLOW`] and
+/// [`HELD_CRASH_ONCE_FLOW`] on shared async wake-ups, for the wake-up
+/// confirmation seat-notify test.
+fn definitions_with_the_confirmation_flows() -> AppDefinitions {
+    let mut definitions = durable_definitions();
+    for name in [LEAF_FLOW, HELD_CRASH_ONCE_FLOW] {
+        definitions.workflows.push(WorkflowDeclaration {
+            name: name.to_owned(),
+            form: WorkflowForm::DurableFunction,
+            signals: Vec::new(),
+            published_value_names: Vec::new(),
+        });
+        let mut version = durable_version(name);
+        version.execution_mode = ExecutionMode::SharedAsync;
+        definitions.workflow_versions.push(version);
+    }
     definitions
 }
 
@@ -328,5 +354,116 @@ async fn a_retry_that_the_end_write_committed_is_not_claimed_while_the_worker_ke
     assert_eq!(retried.final_attempt, Some(2), "the retry ran once, alone");
     let _stopped = worker.stop().await;
     every_child_ended(Path::new(&pid_file));
+    database.drop().await;
+}
+
+/// Starts a shared-only worker, warms its child with [`LEAF_FLOW`], crashes
+/// [`HELD_CRASH_ONCE_FLOW`] once in that reused child so the run waits on its
+/// `ISOLATED` route with seat end 16, and stops the worker cleanly.
+async fn leave_a_run_lost_in_a_reused_child(
+    database: &TestDatabase,
+) -> (crate::db::CorePool, uuid::Uuid) {
+    let first_pids = TestDir::new();
+    let first_command = core_test_child_command(first_pids.path());
+    let shared_only = Children {
+        isolated: 0,
+        shared_async: 1,
+        shared_thread: 0,
+    };
+    let first = RunningWorker::start(
+        manifest_of(database, &first_command, &shared_only, &[]),
+        definitions_with_the_confirmation_flows(),
+    );
+    let class = workflow_class(database).await;
+    let pool = session_core_pool_for_test_url(database.url(), 2);
+    let warm = start_when_open(&pool, LEAF_FLOW, class, b"{}").await;
+    assert_eq!(
+        ended_workflow_run(&pool, warm).await.run.state,
+        WorkflowRunState::Completed
+    );
+    let flags = TestDir::new();
+    let flag = flags.file("crash-once");
+    std::fs::write(&flag, b"").expect("write the crash flag");
+    let input = json!({ "crash_flag": flag }).to_string();
+    let run = start_when_open(&pool, HELD_CRASH_ONCE_FLOW, class, input.as_bytes()).await;
+    until("the run waits on its ISOLATED route", END_WAIT, || async {
+        let entry: Option<(i16, i16)> = database
+            .client()
+            .query_opt(
+                "SELECT q.state, r.execution_mode FROM horsies.horsies_wake_up_queue q \
+                 JOIN horsies.horsies_claim_routes r ON r.route_id = q.route_id \
+                 WHERE q.workflow_run_id = $1",
+                &[&run],
+            )
+            .await
+            .expect("read the wake-up entry")
+            .map(|row| (row.get(0), row.get(1)));
+        let records = wake_up_records(database, run).await;
+        entry == Some((1, ExecutionMode::Isolated.to_db_code()))
+            && records.iter().map(|(code, _)| *code).collect::<Vec<_>>()
+                == [SeatEndCode::LostInReusedChildProcess]
+    })
+    .await;
+    let first_stopped = first.stop().await;
+    assert_stopped_clean(&first_stopped);
+    (pool, run)
+}
+
+/// A wake-up confirmation (`confirmations::settle_confirmation`): a run lost
+/// in a reused shared child (seat end 16) waits on its `ISOLATED` route until
+/// a worker with isolated capacity claims it and runs it alone in a fresh
+/// child. The probe holds the settle task of that confirmation twice: before
+/// it settles the end, and after it settled the end and before it forgets the
+/// run. No wake of the claim loop finds the run kept in either hold; once the
+/// settle task forgets the run, the claim loop wakes and finds it forgotten.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_claim_loop_woken_by_the_freed_seat_of_a_wake_up_confirmation_finds_it_forgotten() {
+    let database = TestDatabase::create_empty().await;
+    let (pool, run) = leave_a_run_lost_in_a_reused_child(&database).await;
+    let mut hold = arm(HELD_CRASH_ONCE_FLOW, SettlePath::WakeUpConfirmation);
+    let mut late = arm_at(
+        HELD_CRASH_ONCE_FLOW,
+        SettlePath::WakeUpConfirmation,
+        HoldPoint::BeforeForget,
+    );
+    let second_pids = TestDir::new();
+    let second_command = core_test_child_command(second_pids.path());
+    let isolated_only = Children {
+        isolated: 1,
+        shared_async: 0,
+        shared_thread: 0,
+    };
+    let second = RunningWorker::start(
+        manifest_of(&database, &second_command, &isolated_only, &[]),
+        definitions_with_the_confirmation_flows(),
+    );
+    assert_eq!(hold.reached(END_WAIT).await, run);
+    assert_no_wake_finds_the_run_kept(&mut hold).await;
+    hold.release();
+    assert_eq!(late.reached(END_WAIT).await, run);
+    assert_no_wake_finds_the_run_kept(&mut hold).await;
+    late.release();
+    assert_eq!(
+        hold.next_wake(END_WAIT).await,
+        FreedSeatWake::HeldRunForgotten,
+        "the claim loop wakes on the freed seat once the confirmation is forgotten"
+    );
+    let detail = ended_workflow_run(&pool, run).await;
+    assert_eq!(detail.run.state, WorkflowRunState::Completed);
+    let records: Vec<SeatEndCode> = wake_up_records(&database, run)
+        .await
+        .into_iter()
+        .map(|(code, _)| code)
+        .collect();
+    assert_eq!(
+        records,
+        [
+            SeatEndCode::LostInReusedChildProcess,
+            SeatEndCode::WorkflowRunEnded,
+        ]
+    );
+    pool.close();
+    let second_stopped = second.stop().await;
+    assert_stopped_clean(&second_stopped);
     database.drop().await;
 }

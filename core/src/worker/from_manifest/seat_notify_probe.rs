@@ -41,6 +41,10 @@ pub(super) enum SettlePath {
     /// The settle task of a dispatched wake-up (`wake_ups::settle_wake_up`);
     /// the held run is the workflow run of the wake-up.
     WakeUp,
+    /// The settle task of a fresh-process wake-up confirmation
+    /// (`confirmations::settle_confirmation`); the held run is the workflow
+    /// run of the confirmation.
+    WakeUpConfirmation,
 }
 
 /// Where the settle task waits while a test holds it.
@@ -321,7 +325,9 @@ pub(super) fn claim_loop_woke_on_a_freed_seat(dispatched: &Arc<Dispatched>) {
         }
         let kept = match hold.path {
             SettlePath::Attempt | SettlePath::Confirmation => dispatched.attempts.keeps(run),
-            SettlePath::WakeUp => dispatched.wake_ups.holds_run(run),
+            SettlePath::WakeUp | SettlePath::WakeUpConfirmation => {
+                dispatched.wake_ups.holds_run(run)
+            }
         };
         let wake = match kept {
             true => FreedSeatWake::HeldRunStillKept,
