@@ -23,6 +23,7 @@ use horsies_e2e::programs::deploy_check::{
     VERDICT_SIGNAL, Verdict,
 };
 use horsies_e2e::selection::{Build, Mode, Program, Selection};
+use horsies_program_test_support::database::url_with_query_parameter;
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const END_BOUND: Duration = Duration::from_secs(60);
@@ -144,9 +145,11 @@ async fn run_scenario() {
             "{invalid}"
         ),
     }
+    let keepalives_url = url_with_query_parameter(&url, "keepalives", "1")
+        .expect("the scenario URL takes a query parameter");
     let setting = Client::create(
         deploy_check::definitions(Mode::SharedAsync, Build::DeployPermit),
-        Config::new(Database::new(format!("{url}?keepalives=1"))),
+        Config::new(Database::new(keepalives_url)),
     );
     match setting {
         Ok(_) => panic!("the keepalives URL was accepted"),

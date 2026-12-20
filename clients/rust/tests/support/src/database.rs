@@ -205,6 +205,15 @@ pub fn url_with_database(server_url: &str, database: &str) -> String {
     url.to_string()
 }
 
+/// `url` with the query parameter `name=value` after the parameters that it has. The URL is read and written by
+/// `Url`, so a query that is already present stays. Panics for a URL that does not parse.
+pub fn url_with_query_parameter(url: &str, name: &str, value: &str) -> String {
+    let mut parsed =
+        Url::parse(url).unwrap_or_else(|error| panic!("the database URL does not parse: {error}"));
+    parsed.query_pairs_mut().append_pair(name, value);
+    parsed.to_string()
+}
+
 /// A connection to `url`, driven on the current runtime. Panics when the
 /// connect fails; the message names the database, not the password.
 pub async fn connect(url: &str) -> Client {
@@ -282,6 +291,36 @@ mod tests {
         assert!(!is_valid_prefix("9r_"));
         assert!(!is_valid_prefix("a_name_that_is_far_too_long_"));
         assert!(!is_valid_prefix(""));
+    }
+
+    #[test]
+    fn a_parameter_is_added_to_a_url_without_a_query() {
+        assert_eq!(
+            url_with_query_parameter(
+                "postgresql://postgres@127.0.0.1:55432/app",
+                "keepalives",
+                "1"
+            ),
+            "postgresql://postgres@127.0.0.1:55432/app?keepalives=1"
+        );
+    }
+
+    #[test]
+    fn a_parameter_is_added_after_the_query_that_the_url_has() {
+        assert_eq!(
+            url_with_query_parameter(
+                "postgresql://postgres@127.0.0.1:55432/app?sslmode=disable",
+                "keepalives",
+                "1"
+            ),
+            "postgresql://postgres@127.0.0.1:55432/app?sslmode=disable&keepalives=1"
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "the database URL does not parse")]
+    fn a_url_that_does_not_parse_panics_with_the_cause() {
+        let _ = url_with_query_parameter("not a url", "keepalives", "1");
     }
 
     #[test]
