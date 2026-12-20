@@ -5,9 +5,9 @@ use std::time::Duration;
 
 use horsies::{
     CommandOutcome, DurableRunEndReason, GraphRunEndReason, KeyedRerunOutcome, Once, Origin,
-    PageRequest, RerunOutcome, RunEndKind, RunFilter, RunId, RunSummary, RunningSteps,
-    SendOutcome, StartOutcome, TaskRunEndReason, WaitAnswer, WaitError, WorkflowRef,
-    WorkflowRerunReason, WorkflowRunStatus,
+    PageRequest, RerunOutcome, RunEndKind, RunFilter, RunId, RunSummary, RunningSteps, SendOutcome,
+    StartOutcome, TaskRunEndReason, WaitAnswer, WaitError, WorkflowRef, WorkflowRerunReason,
+    WorkflowRunStatus,
 };
 use horsies_e2e::harness::{Scenario, producer, wait_for_workers, wait_until, when_range_open};
 use horsies_e2e::helpers::wait_for_end;
@@ -32,7 +32,10 @@ struct Sources {
     flow: Option<RefundFlowRef>,
 }
 
-async fn start_workflow<C: horsies::StartCall>(app: &horsies::Client, call: impl Fn() -> C) -> C::Run {
+async fn start_workflow<C: horsies::StartCall>(
+    app: &horsies::Client,
+    call: impl Fn() -> C,
+) -> C::Run {
     match when_range_open(async || app.start(call()).await).await {
         StartOutcome::Started(started) => started.run,
         other => panic!("start workflow: {other:?}"),
@@ -61,7 +64,11 @@ async fn wait_task_end(
     match app.wait(run, STEP_BOUND).await {
         Ok(WaitAnswer::Completed(value)) => Ok(value),
         Ok(WaitAnswer::StillOpen(open)) => {
-            panic!("task run {} did not end: still open in {:?}", run.id(), open.state)
+            panic!(
+                "task run {} did not end: still open in {:?}",
+                run.id(),
+                open.state
+            )
         }
         Err(failure) => Err(failure),
     }
@@ -118,13 +125,7 @@ async fn run_sources(
             )
         })
         .await;
-        wait_body_started(
-            url,
-            "flow",
-            FLOW,
-            "the flow step standing at its gate",
-        )
-        .await;
+        wait_body_started(url, "flow", FLOW, "the flow step standing at its gate").await;
         let open_refused = app.rerun(&flow_run, "the flow is open").await;
         match open_refused {
             RerunOutcome::NotRerun(WorkflowRerunReason::RerunRefusedSourceNotEnded(_)) => {}
@@ -236,7 +237,10 @@ async fn ctl_07_reruns_of_a_failed_graph_and_a_cancelled_durable_run() {
         .await;
     match again {
         KeyedRerunOutcome::Rerun(rerun) => {
-            assert!(rerun.already_rerun, "the second keyed rerun is not already rerun");
+            assert!(
+                rerun.already_rerun,
+                "the second keyed rerun is not already rerun"
+            );
             assert_eq!(rerun.run.id(), graph_rerun1.id(), "the keyed rerun id");
         }
         other => panic!("second keyed rerun of the graph: {other:?}"),

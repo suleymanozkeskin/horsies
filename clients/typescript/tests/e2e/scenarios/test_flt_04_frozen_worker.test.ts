@@ -1,11 +1,8 @@
 // Scenario FLT-04: a SIGSTOPped worker with durable steps in flight is declared dead, its steps retry on another
 // worker, and it writes nothing when it continues.
 //
-// The second test reads the state of the frozen worker from `ops.health` after its declaration. It stays `test.failing`
-// for the core bug `BUG_HEALTH_DEAD_WORKER_REAPED` (the Python original marks it strict xfail): `ops.health` does not
-// list a worker that the reaper declared dead and reaped in the same pass; the declared-dead state is not observable
-// (`core/src/broker/ops/worker_facts.rs` READ_WORKER_FACTS filters `reaped_at IS NULL`). The test itself is the
-// smallest reproduction.
+// The second test reads the state of the frozen worker from `ops.health` after its declaration: the declared-dead
+// worker stays readable (it was absent once, because the reaper reaped it in the pass that declared it dead).
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -305,7 +302,7 @@ describe("FLT-04 frozen worker", () => {
     }, 240_000);
   }
 
-  test.failing("flt_04_health_reads_the_frozen_worker_declared_dead", async () => {
+  test("flt_04_health_reads_the_frozen_worker_declared_dead", async () => {
     const prog = program("shared_async");
     const locator = "batch_import:shared_async";
 

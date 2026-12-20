@@ -20,9 +20,9 @@ use std::time::Duration;
 use horsies::{
     AllOf, AnyOf, Attempt, AttemptStop, DefinitionRef, Definitions, DurableFunction,
     DurableFunctionSpec, DurableRunRef, Execution, Graph, GraphBuilder, GraphCall, GraphEnd,
-    GraphNodeEndReason, GraphRunRef, GraphSpec, HorsiesError, NodeEndReason, NoError, NodeOutcome,
-    NodeOutcomeValue, QuorumOf, RunStop, Signal, Task, TaskRunRef, TaskSpec, Worker, WorkflowContext,
-    outcomes_of,
+    GraphNodeEndReason, GraphRunRef, GraphSpec, HorsiesError, NoError, NodeEndReason, NodeOutcome,
+    NodeOutcomeValue, QuorumOf, RunStop, Signal, Task, TaskRunRef, TaskSpec, Worker,
+    WorkflowContext, outcomes_of,
 };
 use serde::{Deserialize, Serialize};
 
@@ -150,9 +150,7 @@ pub struct Go {
 
 pub const GO: Signal<Go, Infallible> = Signal::new("cmp08_go", 1);
 
-pub fn describe_graph_outcome(
-    outcome: NodeOutcome<Built, NoError, GraphNodeEndReason>,
-) -> String {
+pub fn describe_graph_outcome(outcome: NodeOutcome<Built, NoError, GraphNodeEndReason>) -> String {
     match outcome {
         NodeOutcome::Completed(_) => "COMPLETED".to_owned(),
         NodeOutcome::Failed(never) => match never {},
@@ -176,9 +174,7 @@ pub fn describe_graph_outcome(
     }
 }
 
-pub fn describe_test_outcome(
-    outcome: NodeOutcome<Tested, SuiteFailed, NodeEndReason>,
-) -> String {
+pub fn describe_test_outcome(outcome: NodeOutcome<Tested, SuiteFailed, NodeEndReason>) -> String {
     match outcome {
         NodeOutcome::Completed(_) => "COMPLETED".to_owned(),
         NodeOutcome::Failed(_) => "DECLARED TEST_FAILED".to_owned(),
@@ -199,9 +195,7 @@ pub fn describe_test_outcome(
     }
 }
 
-pub fn describe_lint_outcome(
-    outcome: NodeOutcome<Linted, LintFailed, NodeEndReason>,
-) -> String {
+pub fn describe_lint_outcome(outcome: NodeOutcome<Linted, LintFailed, NodeEndReason>) -> String {
     match outcome {
         NodeOutcome::Completed(_) => "COMPLETED".to_owned(),
         NodeOutcome::Failed(_) => "DECLARED LINT_FAILED".to_owned(),
@@ -277,18 +271,18 @@ macro_rules! async_program {
                     value: BuildIn,
                 ) -> Result<Built, AttemptStop<BuildBroken>> {
                     let facts = BodyAttempt::of_attempt(&attempt);
-                    if let Err(error) =
-                        ledger::record_start("break", &value.name, &facts).await
-                    {
+                    if let Err(error) = ledger::record_start("break", &value.name, &facts).await {
                         ledger_defect("break", &value.name, &error);
                     }
                     match ledger::wait_gate(TRAIN_GATE).await {
-                        Ok(GateAnswer::Open) => Err(BuildBroken::BuildBroken {
-                            name: value.name,
+                        Ok(GateAnswer::Open) => {
+                            Err(BuildBroken::BuildBroken { name: value.name }.into())
                         }
-                        .into()),
                         Ok(GateAnswer::TimedOut(closed)) => {
-                            panic!("break {}: the gate {} was never opened", value.name, closed.gate)
+                            panic!(
+                                "break {}: the gate {} was never opened",
+                                value.name, closed.gate
+                            )
                         }
                         Err(error) => ledger_defect("break", &value.name, &error),
                     }
@@ -707,14 +701,9 @@ macro_rules! async_program {
                     let first = g.task_after(
                         "first",
                         ProbeNoteTask::call(first_input),
-                        AnyOf::new()
-                            .completed(&nodes[0])
-                            .completed(&nodes[1]),
+                        AnyOf::new().completed(&nodes[0]).completed(&nodes[1]),
                     );
-                    g.end(
-                        &first,
-                        AllOf::new().completed(&first).ended(&nodes[1]),
-                    )
+                    g.end(&first, AllOf::new().completed(&first).ended(&nodes[1]))
                 }
             }
 

@@ -20,8 +20,8 @@ use horsies::{
     AllOf, Attempt, AttemptStop, DefinitionRef, Definitions, DurableFunction, DurableFunctionCall,
     DurableFunctionSpec, DurableRunRef, Execution, FirstOf1, Graph, GraphBuilder, GraphCall,
     GraphEnd, GraphNodeEndReason, GraphRunRef, GraphSpec, HorsiesError, NoError, NodeEndReason,
-    NodeOutcome, NodeOutcomeValue, RunDeadline, RunStop, Signal, Task, TaskRunRef, TaskSpec, Worker,
-    WorkflowContext, outcomes_of,
+    NodeOutcome, NodeOutcomeValue, RunDeadline, RunStop, Signal, Task, TaskRunRef, TaskSpec,
+    Worker, WorkflowContext, outcomes_of,
 };
 use serde::{Deserialize, Serialize};
 
@@ -96,9 +96,7 @@ fn describe_failure(code: &str) -> String {
 }
 
 /// The end text that `Tally` carries for a graph child: the end kind and its exact code (`COMPLETED` has none).
-pub fn describe_graph_child(
-    outcome: NodeOutcome<WorkDone, NoError, GraphNodeEndReason>,
-) -> String {
+pub fn describe_graph_child(outcome: NodeOutcome<WorkDone, NoError, GraphNodeEndReason>) -> String {
     match outcome {
         NodeOutcome::Completed(_) => "COMPLETED".to_owned(),
         NodeOutcome::Failed(never) => match never {},
@@ -123,9 +121,7 @@ pub fn describe_graph_child(
 }
 
 /// The end text for a durable child.
-pub fn describe_durable_child(
-    outcome: NodeOutcome<WorkDone, NoError, NodeEndReason>,
-) -> String {
+pub fn describe_durable_child(outcome: NodeOutcome<WorkDone, NoError, NodeEndReason>) -> String {
     match outcome {
         NodeOutcome::Completed(_) => "COMPLETED".to_owned(),
         NodeOutcome::Failed(never) => match never {},

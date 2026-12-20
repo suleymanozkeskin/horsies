@@ -189,7 +189,7 @@ def test_a_defective_definition_gives_exactly_its_check_refusal(mutation: Defini
     [m for m in DEFINITION_MUTATIONS if isinstance(m.expected, AcceptedAgainstSpec)],
     ids=lambda m: m.name,
 )
-@pytest.mark.xfail(strict=True, reason='the spec refuses a retry `max_attempts` outside 2..=32,767 and the engine accepts it')
+@pytest.mark.xfail(strict=True, reason='an entry that the spec refuses and the engine accepts is a known finding; no mutation is of that kind now (the engine refuses a retry `max_attempts` outside 2..=32,767), so this test has no case')
 def test_the_spec_refuses_a_definition_that_the_engine_accepts(mutation: DefinitionMutation) -> None:
     assert isinstance(mutation.expected, AcceptedAgainstSpec)
     _assert_check(_checked(mutation), Refuses(mutation.expected.codes))

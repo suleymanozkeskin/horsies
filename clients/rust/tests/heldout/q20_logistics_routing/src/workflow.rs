@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use horsies::{
-    DurableFunction, DurableFunctionSpec, Execution, HorsiesError, Patch, Queue, Retention, RunStop, StepError, Task,
-    WorkflowContext,
+    DurableFunction, DurableFunctionSpec, Execution, HorsiesError, Patch, Queue, Retention,
+    RunStop, StepError, Task, WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
 
@@ -31,7 +31,9 @@ pub enum RouteShipmentError {
 fn partner_stop(step: &str, error: RoutingTaskError) -> RunStop<RouteShipmentError> {
     let step = step.to_string();
     match error {
-        RoutingTaskError::ShipmentRejected { detail } => RouteShipmentError::ShipmentRejected { step, detail }.into(),
+        RoutingTaskError::ShipmentRejected { detail } => {
+            RouteShipmentError::ShipmentRejected { step, detail }.into()
+        }
         RoutingTaskError::PartnerUnavailable { message } => {
             RouteShipmentError::PartnerUnavailable { step, message }.into()
         }
@@ -111,7 +113,10 @@ impl DurableFunction for RouteShipmentV1 {
             .patch(CUSTOMS_BEFORE_CARRIER_PATCH)
     }
 
-    async fn run(ctx: WorkflowContext, input: Self::Input) -> Result<Self::Output, RunStop<Self::Error>> {
+    async fn run(
+        ctx: WorkflowContext,
+        input: Self::Input,
+    ) -> Result<Self::Output, RunStop<Self::Error>> {
         let (customs, booking) = if ctx.patch_applies(CUSTOMS_BEFORE_CARRIER_PATCH).await {
             let customs = run_customs(&ctx, &input).await?;
             let booking = run_carrier(&ctx, &input, Some(customs.declaration_id.clone())).await?;
@@ -121,8 +126,13 @@ impl DurableFunction for RouteShipmentV1 {
             let customs = run_customs(&ctx, &input).await?;
             (customs, booking)
         };
-        let receipt =
-            run_hub_dispatch(&ctx, &input.shipment_id, &booking.booking_id, &customs.declaration_id).await?;
+        let receipt = run_hub_dispatch(
+            &ctx,
+            &input.shipment_id,
+            &booking.booking_id,
+            &customs.declaration_id,
+        )
+        .await?;
         Ok(ShipmentRouteOutput {
             shipment_id: input.shipment_id,
             declaration_id: customs.declaration_id,
@@ -149,11 +159,19 @@ impl DurableFunction for RouteShipmentV2 {
             .retention(Retention::days(180))
     }
 
-    async fn run(ctx: WorkflowContext, input: Self::Input) -> Result<Self::Output, RunStop<Self::Error>> {
+    async fn run(
+        ctx: WorkflowContext,
+        input: Self::Input,
+    ) -> Result<Self::Output, RunStop<Self::Error>> {
         let customs = run_customs(&ctx, &input).await?;
         let booking = run_carrier(&ctx, &input, Some(customs.declaration_id.clone())).await?;
-        let receipt =
-            run_hub_dispatch(&ctx, &input.shipment_id, &booking.booking_id, &customs.declaration_id).await?;
+        let receipt = run_hub_dispatch(
+            &ctx,
+            &input.shipment_id,
+            &booking.booking_id,
+            &customs.declaration_id,
+        )
+        .await?;
         Ok(ShipmentRouteOutput {
             shipment_id: input.shipment_id,
             declaration_id: customs.declaration_id,

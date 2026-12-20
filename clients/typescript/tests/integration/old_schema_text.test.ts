@@ -1,6 +1,6 @@
 // The text that the schema writes and reads: the order of the members, the escapes of a string, the values that an object
-// refuses, the numbers that h.int() reads, and an array with a hole. `test.failing` marks a promise that the schema of
-// 0.9.0 does not keep: bun fails it when it starts to pass. The file needs no addon and no database.
+// refuses, the numbers that h.int() reads, and an array with a hole. A promise that the schema of
+// 0.9.0 does not keep would be a `test.failing`; none is left. The file needs no addon and no database.
 
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";

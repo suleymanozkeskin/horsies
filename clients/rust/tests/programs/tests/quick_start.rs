@@ -4,7 +4,9 @@ mod common;
 
 use std::time::Duration;
 
-use horsies::{SendOutcome, Task, TestRuntime, TestSettings, WaitAnswer, WorkerEntry, WorkerStateCode};
+use horsies::{
+    SendOutcome, Task, TestRuntime, TestSettings, WaitAnswer, WorkerEntry, WorkerStateCode,
+};
 use horsies_program_test_support::database::ScratchDatabase;
 use standard_programs::quick_start::domain::WelcomeEmailInput;
 use standard_programs::quick_start::main::definitions;
@@ -17,27 +19,35 @@ const WAIT: Duration = Duration::from_secs(5);
 /// The longest wait of a live test for the end of a run.
 const LIVE_WAIT: Duration = Duration::from_secs(30);
 
-
 fn ada() -> WelcomeEmailInput {
-    WelcomeEmailInput { user_name: "ada".to_owned(), email_address: "ada@example.com".to_owned() }
+    WelcomeEmailInput {
+        user_name: "ada".to_owned(),
+        email_address: "ada@example.com".to_owned(),
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_welcome_email_is_sent_and_its_receipt_is_waited_for_on_the_test_runtime() -> TestResult {
     let database = ScratchDatabase::create("quick_rt").await?;
-    TestRuntime::run(definitions(), TestSettings::new(database.url()), async |rt| -> TestResult {
-        let sent = match rt.app().send(SendWelcomeEmail::call(ada())).await {
-            SendOutcome::Sent(sent) => sent,
-            SendOutcome::NotSent(reason) => return Err(reason.into()),
-            SendOutcome::MaybeSent(maybe) => return Err(format!("the send is not confirmed: {}", maybe.reason).into()),
-        };
-        rt.run_until_idle(100).await?;
-        let WaitAnswer::Completed(receipt) = rt.app().wait(&sent.run, WAIT).await? else {
-            return Err("the run is still open after the due work ran".into());
-        };
-        assert_eq!(receipt.message_id, "message-ada");
-        Ok(())
-    })
+    TestRuntime::run(
+        definitions(),
+        TestSettings::new(database.url()),
+        async |rt| -> TestResult {
+            let sent = match rt.app().send(SendWelcomeEmail::call(ada())).await {
+                SendOutcome::Sent(sent) => sent,
+                SendOutcome::NotSent(reason) => return Err(reason.into()),
+                SendOutcome::MaybeSent(maybe) => {
+                    return Err(format!("the send is not confirmed: {}", maybe.reason).into());
+                }
+            };
+            rt.run_until_idle(100).await?;
+            let WaitAnswer::Completed(receipt) = rt.app().wait(&sent.run, WAIT).await? else {
+                return Err("the run is still open after the due work ran".into());
+            };
+            assert_eq!(receipt.message_id, "message-ada");
+            Ok(())
+        },
+    )
     .await
 }
 
@@ -47,7 +57,9 @@ async fn a_welcome_email_is_sent_and_its_receipt_is_waited_for_on_a_live_worker(
     let sent = match live.app.send(SendWelcomeEmail::call(ada())).await {
         SendOutcome::Sent(sent) => sent,
         SendOutcome::NotSent(reason) => return Err(reason.into()),
-        SendOutcome::MaybeSent(maybe) => return Err(format!("the send is not confirmed: {}", maybe.reason).into()),
+        SendOutcome::MaybeSent(maybe) => {
+            return Err(format!("the send is not confirmed: {}", maybe.reason).into());
+        }
     };
     let WaitAnswer::Completed(receipt) = live.app.wait(&sent.run, LIVE_WAIT).await? else {
         return Err("the run is still open".into());

@@ -141,7 +141,9 @@ pub struct TreeStopReport {
 pub enum GenomicsOpsError {
     Validation(CohortValidationError),
     /// The cohort key names a run that was started from another sample list.
-    CohortStartedWithOtherSamples { existing_run_id: String },
+    CohortStartedWithOtherSamples {
+        existing_run_id: String,
+    },
     Refused {
         code: String,
         retry_guidance: String,

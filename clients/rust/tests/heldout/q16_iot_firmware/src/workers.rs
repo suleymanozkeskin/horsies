@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use horsies::{
-    Client, Config, Database, Definitions, InvalidConfig, IsolatedProcesses, ServeReason, SharedAsyncProcesses,
-    SharedProcessSpec, Worker, WorkerStopCause, WorkerStopped,
+    Client, Config, Database, Definitions, InvalidConfig, IsolatedProcesses, ServeReason,
+    SharedAsyncProcesses, SharedProcessSpec, Worker, WorkerStopCause, WorkerStopped,
 };
 
 use super::tasks::{CompressFirmwareDelta, SendTelemetryPing, SignFirmwareNative};
@@ -58,7 +58,9 @@ pub fn create_worker_client(database_url: &str, worker: Worker) -> Result<Client
 }
 
 /// Runs a fleet worker until daily deploy sends a stop signal or an operator requests a drain.
-pub async fn serve_until_deploy_stop(app: &Client) -> Result<(&'static str, WorkerStopped), ServeReason> {
+pub async fn serve_until_deploy_stop(
+    app: &Client,
+) -> Result<(&'static str, WorkerStopped), ServeReason> {
     let stopped = app.serve().await?;
     let cause_text = match stopped.cause {
         WorkerStopCause::StopSignal => "stop_signal",

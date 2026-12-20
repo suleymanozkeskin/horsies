@@ -156,7 +156,7 @@ async def test_a_graph_runs_a_def_task_then_an_async_task_then_a_def_task_and_co
 
 @pytest.mark.xfail(
     strict=True,
-    reason='an async attempt ends only after the asyncio tasks it started ended, and a graph successor starts after that: the run completes at the return of the body, the successor reads the marker as absent, and the left task ends 0.6 s later',
+    reason='an async attempt ends only after the asyncio tasks it started ended, and a graph successor starts after that: the run completes at the return of the body, the successor reads the marker as absent, and the left task ends 0.6 s later (open item: task processes, items-open-after-train5.md; seen on horsies-build, 5 of 5 runs: the successor returns absent)',
 )
 @pytest.mark.e2e
 @pytest.mark.asyncio
@@ -276,7 +276,7 @@ async def test_a_task_may_start_its_own_processes_with_the_spawn_and_forkserver_
 
 @pytest.mark.xfail(
     strict=True,
-    reason='a send from a fork-pool worker that a task opens raises ForkedAfterCoreStart: it raises RuntimeStartFailed (its text names the pids and says to start with exec)',
+    reason='a send from a fork-pool worker that a task opens raises ForkedAfterCoreStart: it raises RuntimeStartFailed (its text names the pids and says to start with exec) (open item: task processes, items-open-after-train5.md; seen on horsies-build, 5 of 5 runs)',
 )
 @pytest.mark.e2e
 @pytest.mark.asyncio

@@ -336,7 +336,9 @@ describe("MOD-06 boot faults", () => {
   for (const mode of MODES) {
     // Python strict xfail, kept failing in TypeScript for the same limitation: a child whose module import throws
     // EMFILE ends before it is ready with exit code 1, and the worker reports only `the child ended before it was
-    // ready: child died: exit code 1`; the boot failure line does not name EMFILE or the task event loop.
+    // ready: child died: exit code 1`; the boot failure line does not name EMFILE or the task event loop (open item:
+    // Python item 7 of items-open-after-train5.md; the lines seen are "Child boot attempt N/3 failed on slot 0: the child
+    // ended before it was ready: child died: exit code 1"; fails 5 of 5 runs).
     test.failing(`mod_06_a_child_that_cannot_create_its_loop_reports_the_loop_as_the_cause [${mode}]`, async () => {
       await harness.withScenario(`mod06_loop_cause_${mode}`, async ({ workers }) => {
         const locator = `boot_faults:${mode}`;

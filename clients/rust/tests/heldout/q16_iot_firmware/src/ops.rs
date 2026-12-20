@@ -1,10 +1,12 @@
 use horsies::{
-    AttemptEnd, AttemptEndCode, AttemptEnded, AttemptFacts, BuiltInCode, CheckProblemCode, Client, CommandApplied, CommandOutcome, EndedBy, HealthCheckName,
-    HealthCheckStatus, LiveCheckAnswer, Reason, TaskRunId, TaskRunRef, WorkerEntry, WorkerId, WorkerStateCode,
+    AttemptEnd, AttemptEndCode, AttemptEnded, AttemptFacts, BuiltInCode, CheckProblemCode, Client,
+    CommandApplied, CommandOutcome, EndedBy, HealthCheckName, HealthCheckStatus, LiveCheckAnswer,
+    Reason, TaskRunId, TaskRunRef, WorkerEntry, WorkerId, WorkerStateCode,
 };
 
 use super::domain::{
-    AttemptCrashEntry, CrashCauseCategory, FleetHealthSnapshot, FleetOpsError, HealthCheckSummary, WorkerDrainStatus,
+    AttemptCrashEntry, CrashCauseCategory, FleetHealthSnapshot, FleetOpsError, HealthCheckSummary,
+    WorkerDrainStatus,
 };
 
 fn to_ops_error(reason: &impl Reason) -> FleetOpsError {
@@ -17,32 +19,46 @@ fn to_ops_error(reason: &impl Reason) -> FleetOpsError {
 
 fn classify_builtin_code(code: BuiltInCode) -> (CrashCauseCategory, &'static str) {
     match code {
-        BuiltInCode::AttemptCrashedItsChildProcess => {
-            (CrashCauseCategory::NativeTaskCrashedOwnProcess, "attempt crashed its own child process")
-        }
-        BuiltInCode::AttemptLostWithSharedChildProcess => {
-            (CrashCauseCategory::CollateralSharedProcessLoss, "lost when shared child process died")
-        }
-        BuiltInCode::AttemptLostWhenReusedChildProcessDied => {
-            (CrashCauseCategory::CollateralSharedProcessLoss, "lost when reused child process died")
-        }
-        BuiltInCode::NeighbourBlockedLoop => {
-            (CrashCauseCategory::CollateralSharedProcessLoss, "neighbour blocked shared event loop")
-        }
-        BuiltInCode::NeighbourStuck => {
-            (CrashCauseCategory::CollateralSharedProcessLoss, "neighbour stuck in shared process")
-        }
-        BuiltInCode::AttemptLostWithWorker => (CrashCauseCategory::WorkerOrHostLost, "attempt lost with worker host"),
-        BuiltInCode::AttemptLostAtWorkerShutdown => {
-            (CrashCauseCategory::WorkerOrHostLost, "attempt lost at worker shutdown")
-        }
-        BuiltInCode::AttemptLostSeatLeaseExpired => {
-            (CrashCauseCategory::WorkerOrHostLost, "attempt lost when seat lease expired")
-        }
-        BuiltInCode::AttemptLostSeatDefect => (CrashCauseCategory::WorkerOrHostLost, "attempt lost to seat defect"),
-        BuiltInCode::WorkerCrashed | BuiltInCode::RunRecoveryLimitReached => {
-            (CrashCauseCategory::WorkerOrHostLost, "attempt lost to a worker crash or its recovery limit")
-        }
+        BuiltInCode::AttemptCrashedItsChildProcess => (
+            CrashCauseCategory::NativeTaskCrashedOwnProcess,
+            "attempt crashed its own child process",
+        ),
+        BuiltInCode::AttemptLostWithSharedChildProcess => (
+            CrashCauseCategory::CollateralSharedProcessLoss,
+            "lost when shared child process died",
+        ),
+        BuiltInCode::AttemptLostWhenReusedChildProcessDied => (
+            CrashCauseCategory::CollateralSharedProcessLoss,
+            "lost when reused child process died",
+        ),
+        BuiltInCode::NeighbourBlockedLoop => (
+            CrashCauseCategory::CollateralSharedProcessLoss,
+            "neighbour blocked shared event loop",
+        ),
+        BuiltInCode::NeighbourStuck => (
+            CrashCauseCategory::CollateralSharedProcessLoss,
+            "neighbour stuck in shared process",
+        ),
+        BuiltInCode::AttemptLostWithWorker => (
+            CrashCauseCategory::WorkerOrHostLost,
+            "attempt lost with worker host",
+        ),
+        BuiltInCode::AttemptLostAtWorkerShutdown => (
+            CrashCauseCategory::WorkerOrHostLost,
+            "attempt lost at worker shutdown",
+        ),
+        BuiltInCode::AttemptLostSeatLeaseExpired => (
+            CrashCauseCategory::WorkerOrHostLost,
+            "attempt lost when seat lease expired",
+        ),
+        BuiltInCode::AttemptLostSeatDefect => (
+            CrashCauseCategory::WorkerOrHostLost,
+            "attempt lost to seat defect",
+        ),
+        BuiltInCode::WorkerCrashed | BuiltInCode::RunRecoveryLimitReached => (
+            CrashCauseCategory::WorkerOrHostLost,
+            "attempt lost to a worker crash or its recovery limit",
+        ),
         BuiltInCode::TaskCancelled | BuiltInCode::RunCancelled => {
             (CrashCauseCategory::Cancelled, "task or run cancelled")
         }
@@ -53,9 +69,10 @@ fn classify_builtin_code(code: BuiltInCode) -> (CrashCauseCategory, &'static str
         | BuiltInCode::WaitTimeout
         | BuiltInCode::TaskExpired
         | BuiltInCode::RunExpired
-        | BuiltInCode::InlineStepStoppedByWakeUpTimeLimit => {
-            (CrashCauseCategory::TimeoutOrBlockedLoop, "attempt timed out or blocked its runtime")
-        }
+        | BuiltInCode::InlineStepStoppedByWakeUpTimeLimit => (
+            CrashCauseCategory::TimeoutOrBlockedLoop,
+            "attempt timed out or blocked its runtime",
+        ),
         BuiltInCode::UnhandledException
         | BuiltInCode::ReturnTypeMismatch
         | BuiltInCode::ReturnNotATaskResult
@@ -95,9 +112,10 @@ fn classify_builtin_code(code: BuiltInCode) -> (CrashCauseCategory, &'static str
         | BuiltInCode::RunSuccessCaseNotMet
         | BuiltInCode::RunOutputSkipped
         | BuiltInCode::ValueTooLargeToRecord
-        | BuiltInCode::ValueTooLargeToPublish => {
-            (CrashCauseCategory::OtherBuiltInFailure, "other built-in task failure")
-        }
+        | BuiltInCode::ValueTooLargeToPublish => (
+            CrashCauseCategory::OtherBuiltInFailure,
+            "other built-in task failure",
+        ),
     }
 }
 
@@ -126,13 +144,23 @@ fn worker_state_label(state: WorkerStateCode) -> &'static str {
 /// end (`ended_how`) are read from the ended attempt, once, for every kind of end.
 fn classify_attempt_end(ended: Option<AttemptEnded>) -> (CrashCauseCategory, String, bool) {
     let Some(ended) = ended else {
-        return (CrashCauseCategory::StillRunning, "attempt still running".to_string(), false);
+        return (
+            CrashCauseCategory::StillRunning,
+            "attempt still running".to_string(),
+            false,
+        );
     };
     match ended.end {
-        AttemptEnd::Completed { .. } => (CrashCauseCategory::Completed, "completed".to_string(), false),
-        AttemptEnd::Failed { error, .. } => {
-            (CrashCauseCategory::DeclaredTaskError, format!("declared error: {}", error.code), false)
-        }
+        AttemptEnd::Completed { .. } => (
+            CrashCauseCategory::Completed,
+            "completed".to_string(),
+            false,
+        ),
+        AttemptEnd::Failed { error, .. } => (
+            CrashCauseCategory::DeclaredTaskError,
+            format!("declared error: {}", error.code),
+            false,
+        ),
         AttemptEnd::EndedByHorsies { code, ended_by, .. } => {
             let (category, label) = match code {
                 AttemptEndCode::BuiltIn(code) => classify_builtin_code(code),
@@ -164,7 +192,10 @@ pub async fn inspect_task_crash_attempts(
 ) -> Result<Vec<AttemptCrashEntry>, FleetOpsError> {
     let run_id: TaskRunId = run_id_text.parse().map_err(|err| to_ops_error(&err))?;
     let run_ref = TaskRunRef::of_id(run_id);
-    let attempts = app.attempts(&run_ref).await.map_err(|err| to_ops_error(&err))?;
+    let attempts = app
+        .attempts(&run_ref)
+        .await
+        .map_err(|err| to_ops_error(&err))?;
 
     let mut entries = Vec::with_capacity(attempts.len());
     for attempt in attempts {
@@ -173,7 +204,10 @@ pub async fn inspect_task_crash_attempts(
             AttemptFacts::Open(_) => classify_attempt_end(None),
             AttemptFacts::ReleasedAtDrain(released) => (
                 CrashCauseCategory::ReleasedAtDrain,
-                format!("released at a drain at {:?}; a worker claims attempt {number} again", released.released_at),
+                format!(
+                    "released at a drain at {:?}; a worker claims attempt {number} again",
+                    released.released_at
+                ),
                 false,
             ),
             AttemptFacts::Ended(ended) => classify_attempt_end(Some(ended)),
@@ -211,13 +245,20 @@ pub async fn drain_remote_worker(
     };
 
     let report = app.ops().health().await.map_err(|err| to_ops_error(&err))?;
-    let found = report.workers.into_iter().find(|w| worker_entry_id(w) == &worker_id);
+    let found = report
+        .workers
+        .into_iter()
+        .find(|w| worker_entry_id(w) == &worker_id);
 
     let (observed_state, seats_busy, seats_total) = match found {
-        Some(WorkerEntry::Reported(facts)) => {
-            (worker_state_label(facts.state).to_string(), facts.seats_busy, facts.seats_total)
+        Some(WorkerEntry::Reported(facts)) => (
+            worker_state_label(facts.state).to_string(),
+            facts.seats_busy,
+            facts.seats_total,
+        ),
+        Some(WorkerEntry::WithoutSnapshot { state, .. }) => {
+            (worker_state_label(state).to_string(), 0, 0)
         }
-        Some(WorkerEntry::WithoutSnapshot { state, .. }) => (worker_state_label(state).to_string(), 0, 0),
         None => ("stopped_and_exited".to_string(), 0, 0),
     };
 
@@ -246,7 +287,11 @@ fn worker_entry_state(entry: &WorkerEntry) -> WorkerStateCode {
 
 /// Whether a live-check problem is a disagreement between workers on how a task runs.
 fn is_mode_disagreement(code: CheckProblemCode) -> bool {
-    matches!(code, CheckProblemCode::WorkersDisagreeOnTaskMode | CheckProblemCode::WorkersDisagreeOnTaskQueueOrOptions)
+    matches!(
+        code,
+        CheckProblemCode::WorkersDisagreeOnTaskMode
+            | CheckProblemCode::WorkersDisagreeOnTaskQueueOrOptions
+    )
 }
 
 /// Watches fleet health AND runs `check_live()` to catch task-mode disagreements between workers
@@ -275,18 +320,32 @@ pub async fn watch_fleet_health(app: &Client) -> Result<FleetHealthSnapshot, Fle
                 HealthCheckStatus::Passing => true,
                 HealthCheckStatus::Failing => false,
             };
-            HealthCheckSummary { name: health_check_name(check.name).to_string(), passing, detail: check.detail }
+            HealthCheckSummary {
+                name: health_check_name(check.name).to_string(),
+                passing,
+                detail: check.detail,
+            }
         })
         .collect();
 
     let mut mode_disagreements = Vec::new();
     let mut other_live_problems = Vec::new();
 
-    match app.ops().check_live().await.map_err(|err| to_ops_error(&err))? {
+    match app
+        .ops()
+        .check_live()
+        .await
+        .map_err(|err| to_ops_error(&err))?
+    {
         LiveCheckAnswer::LiveCheckPassed { .. } => {}
         LiveCheckAnswer::LiveCheckFoundProblems { problems, .. } => {
             for problem in problems {
-                let entry = format!("{} on {}: {}", problem.code.text(), problem.subject, problem.detail);
+                let entry = format!(
+                    "{} on {}: {}",
+                    problem.code.text(),
+                    problem.subject,
+                    problem.detail
+                );
                 match is_mode_disagreement(problem.code) {
                     true => mode_disagreements.push(entry),
                     false => other_live_problems.push(entry),

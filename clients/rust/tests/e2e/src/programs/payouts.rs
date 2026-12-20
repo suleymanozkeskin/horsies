@@ -7,8 +7,8 @@ use horsies::{
     AllOf, Attempt, AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec,
     BlockingTask, BlockingTaskSpec, ChildAtParentEnd, Definitions, DurableFunction,
     DurableFunctionCall, DurableFunctionSpec, DurableRunRef, Execution, Graph, GraphBuilder,
-    GraphEnd, GraphRunRef, GraphSpec, NoError, RunDeadline, RunStop,
-    StopRequestAnswer, Task, TaskRunRef, TaskSpec, Worker, WorkflowContext,
+    GraphEnd, GraphRunRef, GraphSpec, NoError, RunDeadline, RunStop, StopRequestAnswer, Task,
+    TaskRunRef, TaskSpec, Worker, WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
 
@@ -96,10 +96,7 @@ macro_rules! async_program {
                     TaskSpec::new($execution, GATED_BODY_TIMEOUT)
                 }
 
-                async fn run(
-                    attempt: Attempt,
-                    value: Label,
-                ) -> Result<Done, AttemptStop<NoError>> {
+                async fn run(attempt: Attempt, value: Label) -> Result<Done, AttemptStop<NoError>> {
                     start_only("payout", &value.label, &attempt).await;
                     let gate = gate_name("payout", &value.label);
                     match ledger::wait_gate_or_stop(&gate, || stopped(&attempt)).await {
@@ -108,7 +105,7 @@ macro_rules! async_program {
                             return Ok(Done {
                                 stage: "payout".to_owned(),
                                 label: value.label,
-                            })
+                            });
                         }
                         Ok(StoppableGateAnswer::TimedOut(closed)) => {
                             panic!(
@@ -162,11 +159,8 @@ macro_rules! async_program {
 
                 fn build(g: &mut GraphBuilder, value: Label) -> GraphEnd<Done> {
                     let paid = g.task("payout", Payout::call(value.clone()));
-                    let closed = g.task_after(
-                        "close",
-                        Close::call(value),
-                        AllOf::new().completed(&paid),
-                    );
+                    let closed =
+                        g.task_after("close", Close::call(value), AllOf::new().completed(&paid));
                     g.end(&closed, AllOf::new().completed(&closed))
                 }
             }
@@ -185,10 +179,7 @@ macro_rules! async_program {
                     DurableFunctionSpec::new($execution, WORKFLOW_DEADLINE)
                 }
 
-                async fn run(
-                    ctx: WorkflowContext,
-                    value: Label,
-                ) -> Result<Done, RunStop<NoError>> {
+                async fn run(ctx: WorkflowContext, value: Label) -> Result<Done, RunStop<NoError>> {
                     match ctx.run_step(Payout::call(value.clone())).await {
                         Ok(_) => {}
                         Err(failure) => return Err(failure.into()),
@@ -281,9 +272,7 @@ macro_rules! async_program {
                             }
                         }
                     }
-                    Ok(Paid {
-                        label: value.label,
-                    })
+                    Ok(Paid { label: value.label })
                 }
             }
 
@@ -321,10 +310,7 @@ pub mod shared_thread {
             BlockingTaskSpec::new(Execution::Shared, GATED_BODY_TIMEOUT)
         }
 
-        fn run(
-            attempt: blocking::Attempt,
-            value: Label,
-        ) -> Result<Done, AttemptStop<NoError>> {
+        fn run(attempt: blocking::Attempt, value: Label) -> Result<Done, AttemptStop<NoError>> {
             start_only_blocking("payout", &value.label, &attempt);
             let gate = gate_name("payout", &value.label);
             match ledger::wait_gate_or_stop_blocking(&gate, || stopped_blocking(&attempt)) {
@@ -333,7 +319,7 @@ pub mod shared_thread {
                     return Ok(Done {
                         stage: "payout".to_owned(),
                         label: value.label,
-                    })
+                    });
                 }
                 Ok(StoppableGateAnswer::TimedOut(closed)) => {
                     panic!(
@@ -406,10 +392,7 @@ pub mod shared_thread {
             BlockingDurableFunctionSpec::new(Execution::Shared, WORKFLOW_DEADLINE)
         }
 
-        fn run(
-            ctx: blocking::WorkflowContext,
-            value: Label,
-        ) -> Result<Done, RunStop<NoError>> {
+        fn run(ctx: blocking::WorkflowContext, value: Label) -> Result<Done, RunStop<NoError>> {
             match ctx.run_step(Payout::call(value.clone())) {
                 Ok(_) => {}
                 Err(failure) => return Err(failure.into()),
@@ -435,10 +418,7 @@ pub mod shared_thread {
             BlockingDurableFunctionSpec::new(Execution::Shared, WORKFLOW_DEADLINE)
         }
 
-        fn run(
-            ctx: blocking::WorkflowContext,
-            value: PlanIn,
-        ) -> Result<Paid, RunStop<NoError>> {
+        fn run(ctx: blocking::WorkflowContext, value: PlanIn) -> Result<Paid, RunStop<NoError>> {
             let cancel_input = Label {
                 label: child_label(&value.label, "cancel"),
             };
@@ -450,10 +430,8 @@ pub mod shared_thread {
             };
             match value.child_form {
                 ChildForm::Durable => {
-                    let started_cancel = ctx.start_child(
-                        ChildDurable::call(cancel_input),
-                        ChildAtParentEnd::Cancel,
-                    );
+                    let started_cancel =
+                        ctx.start_child(ChildDurable::call(cancel_input), ChildAtParentEnd::Cancel);
                     let started_keep = ctx.start_child(
                         ChildDurable::call(keep_input),
                         ChildAtParentEnd::KeepRunning,
@@ -471,14 +449,10 @@ pub mod shared_thread {
                     }
                 }
                 ChildForm::Graph => {
-                    let started_cancel = ctx.start_child(
-                        ChildGraph::call(cancel_input),
-                        ChildAtParentEnd::Cancel,
-                    );
-                    let started_keep = ctx.start_child(
-                        ChildGraph::call(keep_input),
-                        ChildAtParentEnd::KeepRunning,
-                    );
+                    let started_cancel =
+                        ctx.start_child(ChildGraph::call(cancel_input), ChildAtParentEnd::Cancel);
+                    let started_keep = ctx
+                        .start_child(ChildGraph::call(keep_input), ChildAtParentEnd::KeepRunning);
                     match ctx.run_child(ChildGraph::call(waited_input)) {
                         Ok(_) => {}
                         Err(failure) => return Err(failure.into()),
@@ -492,9 +466,7 @@ pub mod shared_thread {
                     }
                 }
             }
-            Ok(Paid {
-                label: value.label,
-            })
+            Ok(Paid { label: value.label })
         }
     }
 

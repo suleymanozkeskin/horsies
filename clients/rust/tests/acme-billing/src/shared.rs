@@ -1,8 +1,6 @@
 //! horsies declarations and the plain records of acme-billing. Pure values; no client.
 
-use horsies::{
-    HorsiesError, NodeOutcomeValue, PublishedValue, Queue, RunLimit, Signal, WhenFull,
-};
+use horsies::{HorsiesError, NodeOutcomeValue, PublishedValue, Queue, RunLimit, Signal, WhenFull};
 use serde::{Deserialize, Serialize};
 
 // Queues (priority 1 is the highest). A definition that names no queue uses the default queue.

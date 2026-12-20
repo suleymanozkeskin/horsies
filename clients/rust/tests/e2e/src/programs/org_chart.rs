@@ -3,8 +3,8 @@
 
 use horsies::{
     Attempt, AttemptStop, Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec,
-    DurableRunRef, EndHook, Execution, NoError, RunEndHookInput, RunStop,
-    Task, TaskSpec, Worker, WorkflowContext,
+    DurableRunRef, EndHook, Execution, NoError, RunEndHookInput, RunStop, Task, TaskSpec, Worker,
+    WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
 
@@ -106,10 +106,7 @@ pub mod shared_async {
             DurableFunctionSpec::new(EXECUTION, WORKFLOW_DEADLINE)
         }
 
-        async fn run(
-            ctx: WorkflowContext,
-            value: Walk,
-        ) -> Result<Depth, RunStop<NoError>> {
+        async fn run(ctx: WorkflowContext, value: Walk) -> Result<Depth, RunStop<NoError>> {
             let key = format!("{}:{}", value.label, value.level);
             match ctx.run_step(Visit::call(Stamp { key })).await {
                 Ok(_) => {}
@@ -187,10 +184,7 @@ pub mod shared_async {
             spec.end_hook(EndHook::workflow(Chain1::definition()))
         }
 
-        async fn run(
-            ctx: WorkflowContext,
-            _value: C0,
-        ) -> Result<Done, RunStop<NoError>> {
+        async fn run(ctx: WorkflowContext, _value: C0) -> Result<Done, RunStop<NoError>> {
             match ctx
                 .run_step(StampTask::call(Stamp {
                     key: "0".to_owned(),
@@ -218,10 +212,7 @@ pub mod shared_async {
             spec.end_hook(EndHook::workflow(Chain2::definition()))
         }
 
-        async fn run(
-            ctx: WorkflowContext,
-            _value: C1,
-        ) -> Result<Done, RunStop<NoError>> {
+        async fn run(ctx: WorkflowContext, _value: C1) -> Result<Done, RunStop<NoError>> {
             match ctx
                 .run_step(StampTask::call(Stamp {
                     key: "1".to_owned(),
@@ -249,10 +240,7 @@ pub mod shared_async {
             spec.end_hook(EndHook::workflow(Chain3::definition()))
         }
 
-        async fn run(
-            ctx: WorkflowContext,
-            _value: C2,
-        ) -> Result<Done, RunStop<NoError>> {
+        async fn run(ctx: WorkflowContext, _value: C2) -> Result<Done, RunStop<NoError>> {
             match ctx
                 .run_step(StampTask::call(Stamp {
                     key: "2".to_owned(),
@@ -280,10 +268,7 @@ pub mod shared_async {
             spec.end_hook(EndHook::workflow(Chain4::definition()))
         }
 
-        async fn run(
-            ctx: WorkflowContext,
-            _value: C3,
-        ) -> Result<Done, RunStop<NoError>> {
+        async fn run(ctx: WorkflowContext, _value: C3) -> Result<Done, RunStop<NoError>> {
             match ctx
                 .run_step(StampTask::call(Stamp {
                     key: "3".to_owned(),
@@ -311,10 +296,7 @@ pub mod shared_async {
             spec.end_hook(EndHook::workflow(Chain5::definition()))
         }
 
-        async fn run(
-            ctx: WorkflowContext,
-            _value: C4,
-        ) -> Result<Done, RunStop<NoError>> {
+        async fn run(ctx: WorkflowContext, _value: C4) -> Result<Done, RunStop<NoError>> {
             match ctx
                 .run_step(StampTask::call(Stamp {
                     key: "4".to_owned(),
@@ -342,10 +324,7 @@ pub mod shared_async {
             spec.end_hook(EndHook::workflow(Chain6::definition()))
         }
 
-        async fn run(
-            ctx: WorkflowContext,
-            _value: C5,
-        ) -> Result<Done, RunStop<NoError>> {
+        async fn run(ctx: WorkflowContext, _value: C5) -> Result<Done, RunStop<NoError>> {
             match ctx
                 .run_step(StampTask::call(Stamp {
                     key: "5".to_owned(),
@@ -373,10 +352,7 @@ pub mod shared_async {
             spec.end_hook(EndHook::workflow(Chain7::definition()))
         }
 
-        async fn run(
-            ctx: WorkflowContext,
-            _value: C6,
-        ) -> Result<Done, RunStop<NoError>> {
+        async fn run(ctx: WorkflowContext, _value: C6) -> Result<Done, RunStop<NoError>> {
             match ctx
                 .run_step(StampTask::call(Stamp {
                     key: "6".to_owned(),
@@ -404,10 +380,7 @@ pub mod shared_async {
             spec.end_hook(EndHook::workflow(Chain8::definition()))
         }
 
-        async fn run(
-            ctx: WorkflowContext,
-            _value: C7,
-        ) -> Result<Done, RunStop<NoError>> {
+        async fn run(ctx: WorkflowContext, _value: C7) -> Result<Done, RunStop<NoError>> {
             match ctx
                 .run_step(StampTask::call(Stamp {
                     key: "7".to_owned(),
@@ -435,10 +408,7 @@ pub mod shared_async {
             spec.end_hook(EndHook::workflow(Chain9::definition()))
         }
 
-        async fn run(
-            ctx: WorkflowContext,
-            _value: C8,
-        ) -> Result<Done, RunStop<NoError>> {
+        async fn run(ctx: WorkflowContext, _value: C8) -> Result<Done, RunStop<NoError>> {
             match ctx
                 .run_step(StampTask::call(Stamp {
                     key: "8".to_owned(),
@@ -466,10 +436,7 @@ pub mod shared_async {
             spec.end_hook(EndHook::workflow(Chain10::definition()))
         }
 
-        async fn run(
-            ctx: WorkflowContext,
-            _value: C9,
-        ) -> Result<Done, RunStop<NoError>> {
+        async fn run(ctx: WorkflowContext, _value: C9) -> Result<Done, RunStop<NoError>> {
             match ctx
                 .run_step(StampTask::call(Stamp {
                     key: "9".to_owned(),
@@ -497,10 +464,7 @@ pub mod shared_async {
             spec.end_hook(EndHook::workflow(Chain11::definition()))
         }
 
-        async fn run(
-            ctx: WorkflowContext,
-            _value: C10,
-        ) -> Result<Done, RunStop<NoError>> {
+        async fn run(ctx: WorkflowContext, _value: C10) -> Result<Done, RunStop<NoError>> {
             match ctx
                 .run_step(StampTask::call(Stamp {
                     key: "10".to_owned(),
@@ -528,10 +492,7 @@ pub mod shared_async {
             spec.end_hook(EndHook::workflow(Chain12::definition()))
         }
 
-        async fn run(
-            ctx: WorkflowContext,
-            _value: C11,
-        ) -> Result<Done, RunStop<NoError>> {
+        async fn run(ctx: WorkflowContext, _value: C11) -> Result<Done, RunStop<NoError>> {
             match ctx
                 .run_step(StampTask::call(Stamp {
                     key: "11".to_owned(),
@@ -559,10 +520,7 @@ pub mod shared_async {
             spec.end_hook(EndHook::workflow(Chain13::definition()))
         }
 
-        async fn run(
-            ctx: WorkflowContext,
-            _value: C12,
-        ) -> Result<Done, RunStop<NoError>> {
+        async fn run(ctx: WorkflowContext, _value: C12) -> Result<Done, RunStop<NoError>> {
             match ctx
                 .run_step(StampTask::call(Stamp {
                     key: "12".to_owned(),
@@ -590,10 +548,7 @@ pub mod shared_async {
             spec.end_hook(EndHook::workflow(Chain14::definition()))
         }
 
-        async fn run(
-            ctx: WorkflowContext,
-            _value: C13,
-        ) -> Result<Done, RunStop<NoError>> {
+        async fn run(ctx: WorkflowContext, _value: C13) -> Result<Done, RunStop<NoError>> {
             match ctx
                 .run_step(StampTask::call(Stamp {
                     key: "13".to_owned(),
@@ -621,10 +576,7 @@ pub mod shared_async {
             spec.end_hook(EndHook::workflow(Chain15::definition()))
         }
 
-        async fn run(
-            ctx: WorkflowContext,
-            _value: C14,
-        ) -> Result<Done, RunStop<NoError>> {
+        async fn run(ctx: WorkflowContext, _value: C14) -> Result<Done, RunStop<NoError>> {
             match ctx
                 .run_step(StampTask::call(Stamp {
                     key: "14".to_owned(),
@@ -652,10 +604,7 @@ pub mod shared_async {
             spec.end_hook(EndHook::workflow(Chain16::definition()))
         }
 
-        async fn run(
-            ctx: WorkflowContext,
-            _value: C15,
-        ) -> Result<Done, RunStop<NoError>> {
+        async fn run(ctx: WorkflowContext, _value: C15) -> Result<Done, RunStop<NoError>> {
             match ctx
                 .run_step(StampTask::call(Stamp {
                     key: "15".to_owned(),
@@ -683,10 +632,7 @@ pub mod shared_async {
             spec.end_hook(EndHook::workflow(Chain17::definition()))
         }
 
-        async fn run(
-            ctx: WorkflowContext,
-            _value: C16,
-        ) -> Result<Done, RunStop<NoError>> {
+        async fn run(ctx: WorkflowContext, _value: C16) -> Result<Done, RunStop<NoError>> {
             match ctx
                 .run_step(StampTask::call(Stamp {
                     key: "16".to_owned(),
@@ -714,10 +660,7 @@ pub mod shared_async {
             spec.end_hook(EndHook::workflow(Chain18::definition()))
         }
 
-        async fn run(
-            ctx: WorkflowContext,
-            _value: C17,
-        ) -> Result<Done, RunStop<NoError>> {
+        async fn run(ctx: WorkflowContext, _value: C17) -> Result<Done, RunStop<NoError>> {
             match ctx
                 .run_step(StampTask::call(Stamp {
                     key: "17".to_owned(),
@@ -745,10 +688,7 @@ pub mod shared_async {
             spec.end_hook(EndHook::workflow(Chain19::definition()))
         }
 
-        async fn run(
-            ctx: WorkflowContext,
-            _value: C18,
-        ) -> Result<Done, RunStop<NoError>> {
+        async fn run(ctx: WorkflowContext, _value: C18) -> Result<Done, RunStop<NoError>> {
             match ctx
                 .run_step(StampTask::call(Stamp {
                     key: "18".to_owned(),
@@ -776,10 +716,7 @@ pub mod shared_async {
             spec.end_hook(EndHook::workflow(Chain20::definition()))
         }
 
-        async fn run(
-            ctx: WorkflowContext,
-            _value: C19,
-        ) -> Result<Done, RunStop<NoError>> {
+        async fn run(ctx: WorkflowContext, _value: C19) -> Result<Done, RunStop<NoError>> {
             match ctx
                 .run_step(StampTask::call(Stamp {
                     key: "19".to_owned(),
@@ -807,10 +744,7 @@ pub mod shared_async {
             spec.end_hook(EndHook::workflow(Chain21::definition()))
         }
 
-        async fn run(
-            ctx: WorkflowContext,
-            _value: C20,
-        ) -> Result<Done, RunStop<NoError>> {
+        async fn run(ctx: WorkflowContext, _value: C20) -> Result<Done, RunStop<NoError>> {
             match ctx
                 .run_step(StampTask::call(Stamp {
                     key: "20".to_owned(),
@@ -838,10 +772,7 @@ pub mod shared_async {
             spec.end_hook(EndHook::workflow(Chain22::definition()))
         }
 
-        async fn run(
-            ctx: WorkflowContext,
-            _value: C21,
-        ) -> Result<Done, RunStop<NoError>> {
+        async fn run(ctx: WorkflowContext, _value: C21) -> Result<Done, RunStop<NoError>> {
             match ctx
                 .run_step(StampTask::call(Stamp {
                     key: "21".to_owned(),
@@ -869,10 +800,7 @@ pub mod shared_async {
             spec.end_hook(EndHook::workflow(Chain23::definition()))
         }
 
-        async fn run(
-            ctx: WorkflowContext,
-            _value: C22,
-        ) -> Result<Done, RunStop<NoError>> {
+        async fn run(ctx: WorkflowContext, _value: C22) -> Result<Done, RunStop<NoError>> {
             match ctx
                 .run_step(StampTask::call(Stamp {
                     key: "22".to_owned(),
@@ -900,10 +828,7 @@ pub mod shared_async {
             spec.end_hook(EndHook::workflow(Chain24::definition()))
         }
 
-        async fn run(
-            ctx: WorkflowContext,
-            _value: C23,
-        ) -> Result<Done, RunStop<NoError>> {
+        async fn run(ctx: WorkflowContext, _value: C23) -> Result<Done, RunStop<NoError>> {
             match ctx
                 .run_step(StampTask::call(Stamp {
                     key: "23".to_owned(),
@@ -931,10 +856,7 @@ pub mod shared_async {
             spec.end_hook(EndHook::workflow(Chain25::definition()))
         }
 
-        async fn run(
-            ctx: WorkflowContext,
-            _value: C24,
-        ) -> Result<Done, RunStop<NoError>> {
+        async fn run(ctx: WorkflowContext, _value: C24) -> Result<Done, RunStop<NoError>> {
             match ctx
                 .run_step(StampTask::call(Stamp {
                     key: "24".to_owned(),
@@ -962,10 +884,7 @@ pub mod shared_async {
             spec.end_hook(EndHook::workflow(Chain26::definition()))
         }
 
-        async fn run(
-            ctx: WorkflowContext,
-            _value: C25,
-        ) -> Result<Done, RunStop<NoError>> {
+        async fn run(ctx: WorkflowContext, _value: C25) -> Result<Done, RunStop<NoError>> {
             match ctx
                 .run_step(StampTask::call(Stamp {
                     key: "25".to_owned(),
@@ -993,10 +912,7 @@ pub mod shared_async {
             spec.end_hook(EndHook::workflow(Chain27::definition()))
         }
 
-        async fn run(
-            ctx: WorkflowContext,
-            _value: C26,
-        ) -> Result<Done, RunStop<NoError>> {
+        async fn run(ctx: WorkflowContext, _value: C26) -> Result<Done, RunStop<NoError>> {
             match ctx
                 .run_step(StampTask::call(Stamp {
                     key: "26".to_owned(),
@@ -1024,10 +940,7 @@ pub mod shared_async {
             spec.end_hook(EndHook::workflow(Chain28::definition()))
         }
 
-        async fn run(
-            ctx: WorkflowContext,
-            _value: C27,
-        ) -> Result<Done, RunStop<NoError>> {
+        async fn run(ctx: WorkflowContext, _value: C27) -> Result<Done, RunStop<NoError>> {
             match ctx
                 .run_step(StampTask::call(Stamp {
                     key: "27".to_owned(),
@@ -1055,10 +968,7 @@ pub mod shared_async {
             spec.end_hook(EndHook::workflow(Chain29::definition()))
         }
 
-        async fn run(
-            ctx: WorkflowContext,
-            _value: C28,
-        ) -> Result<Done, RunStop<NoError>> {
+        async fn run(ctx: WorkflowContext, _value: C28) -> Result<Done, RunStop<NoError>> {
             match ctx
                 .run_step(StampTask::call(Stamp {
                     key: "28".to_owned(),
@@ -1086,10 +996,7 @@ pub mod shared_async {
             spec.end_hook(EndHook::workflow(Chain30::definition()))
         }
 
-        async fn run(
-            ctx: WorkflowContext,
-            _value: C29,
-        ) -> Result<Done, RunStop<NoError>> {
+        async fn run(ctx: WorkflowContext, _value: C29) -> Result<Done, RunStop<NoError>> {
             match ctx
                 .run_step(StampTask::call(Stamp {
                     key: "29".to_owned(),
@@ -1117,10 +1024,7 @@ pub mod shared_async {
             spec.end_hook(EndHook::workflow(Chain31::definition()))
         }
 
-        async fn run(
-            ctx: WorkflowContext,
-            _value: C30,
-        ) -> Result<Done, RunStop<NoError>> {
+        async fn run(ctx: WorkflowContext, _value: C30) -> Result<Done, RunStop<NoError>> {
             match ctx
                 .run_step(StampTask::call(Stamp {
                     key: "30".to_owned(),
@@ -1148,10 +1052,7 @@ pub mod shared_async {
             spec.end_hook(EndHook::workflow(Chain32::definition()))
         }
 
-        async fn run(
-            ctx: WorkflowContext,
-            _value: C31,
-        ) -> Result<Done, RunStop<NoError>> {
+        async fn run(ctx: WorkflowContext, _value: C31) -> Result<Done, RunStop<NoError>> {
             match ctx
                 .run_step(StampTask::call(Stamp {
                     key: "31".to_owned(),
@@ -1179,10 +1080,7 @@ pub mod shared_async {
             spec.end_hook(EndHook::workflow(Chain33::definition()))
         }
 
-        async fn run(
-            ctx: WorkflowContext,
-            _value: C32,
-        ) -> Result<Done, RunStop<NoError>> {
+        async fn run(ctx: WorkflowContext, _value: C32) -> Result<Done, RunStop<NoError>> {
             match ctx
                 .run_step(StampTask::call(Stamp {
                     key: "32".to_owned(),
@@ -1209,10 +1107,7 @@ pub mod shared_async {
             DurableFunctionSpec::new(EXECUTION, WORKFLOW_DEADLINE)
         }
 
-        async fn run(
-            ctx: WorkflowContext,
-            _value: C33,
-        ) -> Result<Done, RunStop<NoError>> {
+        async fn run(ctx: WorkflowContext, _value: C33) -> Result<Done, RunStop<NoError>> {
             match ctx
                 .run_step(StampTask::call(Stamp {
                     key: "33".to_owned(),

@@ -11,20 +11,18 @@ use horsies::{
     WorkflowRunEndCancel, WorkflowRunEvent, WorkflowRunId, WorkflowRunStatus,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
-use horsies_e2e::helpers::{
-    child_run, wait_body_keys, wait_effect_keys, wait_for_end,
-};
+use horsies_e2e::helpers::{child_run, wait_body_keys, wait_effect_keys, wait_for_end};
 use horsies_e2e::invariants::{
     self, StepAddress, body_key, completed_text, effect_set, workflow_id,
 };
 use horsies_e2e::ledger;
 use horsies_e2e::liveness::STEP_BOUND;
 use horsies_e2e::programs::campaign::{
-    self as program, Campaign, Done, Launched, WaveDurableRef, WaveGraphRef, CAMPAIGN_ID,
-    WAVE_LABELS, gate_name, hook_key,
+    self as program, CAMPAIGN_ID, Campaign, Done, Launched, WAVE_LABELS, WaveDurableRef,
+    WaveGraphRef, gate_name, hook_key,
 };
-use horsies_e2e::selection::{Mode, Program, Selection};
 use horsies_e2e::scenario_per_mode;
+use horsies_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const KEPT: [&str; 2] = ["send", "report"];
@@ -260,7 +258,11 @@ async fn scenario(mode: Mode) {
                 )
                 .await;
                 let state = match app
-                    .step(&root, step_of(label), program::audit_report_definition(mode))
+                    .step(
+                        &root,
+                        step_of(label),
+                        program::audit_report_definition(mode),
+                    )
                     .await
                 {
                     Ok(state) => state,
@@ -307,11 +309,9 @@ async fn scenario(mode: Mode) {
                 match state.outcome {
                     Some(Err(StepError::NotCompleted(not_completed))) => {
                         match not_completed.reason {
-                            ChildStepEndReason::ChildStepReleased(released) => assert_eq!(
-                                &released.child,
-                                run.id(),
-                                "{label}: released outcome"
-                            ),
+                            ChildStepEndReason::ChildStepReleased(released) => {
+                                assert_eq!(&released.child, run.id(), "{label}: released outcome")
+                            }
                             other => panic!("{label}: outcome reason {other:?}"),
                         }
                     }
@@ -340,11 +340,9 @@ async fn scenario(mode: Mode) {
                 match state.outcome {
                     Some(Err(StepError::NotCompleted(not_completed))) => {
                         match not_completed.reason {
-                            GraphChildStepEndReason::ChildStepReleased(released) => assert_eq!(
-                                &released.child,
-                                run.id(),
-                                "{label}: released outcome"
-                            ),
+                            GraphChildStepEndReason::ChildStepReleased(released) => {
+                                assert_eq!(&released.child, run.id(), "{label}: released outcome")
+                            }
                             other => panic!("{label}: outcome reason {other:?}"),
                         }
                     }
@@ -430,7 +428,10 @@ async fn scenario(mode: Mode) {
             Child::Durable(run) => invariants::read_text(&fresh, run).await,
             Child::Graph(run) => invariants::read_text(&fresh, run).await,
         };
-        assert_eq!(read, expected_text, "{label}: a fresh app read another outcome");
+        assert_eq!(
+            read, expected_text,
+            "{label}: a fresh app read another outcome"
+        );
     }
     fresh.close().await;
 

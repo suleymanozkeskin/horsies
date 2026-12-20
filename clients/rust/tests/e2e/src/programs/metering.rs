@@ -15,9 +15,7 @@ use horsies::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::programs::common::{
-    BODY_TIMEOUT, WORKFLOW_DEADLINE, apply, mixed_worker, start_only,
-};
+use crate::programs::common::{BODY_TIMEOUT, WORKFLOW_DEADLINE, apply, mixed_worker, start_only};
 use crate::selection::Mode;
 
 pub const SIGNAL_WINDOW: Duration = Duration::from_secs(5 * 60);
@@ -155,7 +153,10 @@ macro_rules! async_program {
                 ) -> Result<Metered, RunStop<MeterError>> {
                     let mut total: i64 = 0;
                     for _ in 0..EVENTS_PER_SESSION {
-                        match ctx.wait_first((USAGE.arrival(), CLOSE.arrival()), SIGNAL_WINDOW).await {
+                        match ctx
+                            .wait_first((USAGE.arrival(), CLOSE.arrival()), SIGNAL_WINDOW)
+                            .await
+                        {
                             FirstOf2::First(received) => {
                                 total += received.payload.units;
                             }
@@ -253,10 +254,7 @@ pub fn worker(mode: Mode) -> Worker {
     mixed_worker(&format!("sig02-{}", mode.name()), ISOLATED_PROCESSES)
 }
 
-pub fn meter_call(
-    mode: Mode,
-    input: MeterIn,
-) -> DurableFunctionCall<MeterIn, Metered, MeterError> {
+pub fn meter_call(mode: Mode, input: MeterIn) -> DurableFunctionCall<MeterIn, Metered, MeterError> {
     match mode {
         Mode::Isolated => isolated::meter_call(input),
         Mode::SharedAsync => shared_async::meter_call(input),

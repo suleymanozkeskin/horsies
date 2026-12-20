@@ -13,11 +13,9 @@ use horsies_e2e::helpers::wait_for_end;
 use horsies_e2e::invariants::{self, StepAddress, body_key, completed_text, effect_set};
 use horsies_e2e::ledger;
 use horsies_e2e::liveness::STEP_BOUND;
-use horsies_e2e::programs::reviews::{
-    self as program, Done, Label, ReviewRef, Reviewed, TaskRef,
-};
-use horsies_e2e::selection::{Mode, Program, Selection};
+use horsies_e2e::programs::reviews::{self as program, Done, Label, ReviewRef, Reviewed, TaskRef};
 use horsies_e2e::scenario_per_mode;
+use horsies_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const CASE: &str = "R1";
@@ -151,11 +149,9 @@ async fn wait_task_completed_done(app: &Client, run: &TaskRef) -> Done {
 
 fn check_task_state_cancelled(state: &horsies::TaskRunStatus, subject: &str) {
     match state {
-        TaskRunStatus::Ended(ended) => assert_eq!(
-            ended.end,
-            RunEndKind::Cancelled,
-            "{subject}: state {state}"
-        ),
+        TaskRunStatus::Ended(ended) => {
+            assert_eq!(ended.end, RunEndKind::Cancelled, "{subject}: state {state}")
+        }
         other => panic!("{subject}: state {other}"),
     }
 }
@@ -202,13 +198,7 @@ async fn scenario(mode: Mode) {
         stages.extend(["hold_killed", "hold_left"]);
     }
     for stage in stages {
-        wait_body_started(
-            &url,
-            stage,
-            CASE,
-            &format!("{stage} standing at its gate"),
-        )
-        .await;
+        wait_body_started(&url, stage, CASE, &format!("{stage} standing at its gate")).await;
     }
     let score_ref = step_task_ref(&app, &root, program::score_step(mode), program::score_ref).await;
     let notify_ref = step_task_ref(&app, &root, 1, program::notify_ref).await;
@@ -229,7 +219,11 @@ async fn scenario(mode: Mode) {
         other => panic!("cancel a step task: {other:?}"),
     }
     let score_attempts = invariants::attempts(&app, &score_ref).await;
-    assert_eq!(score_attempts.len(), 1, "score attempts: {score_attempts:?}");
+    assert_eq!(
+        score_attempts.len(),
+        1,
+        "score attempts: {score_attempts:?}"
+    );
     assert!(
         matches!(score_attempts[0], AttemptFacts::Open(_)),
         "score attempt: {:?}",
@@ -256,8 +250,7 @@ async fn scenario(mode: Mode) {
 
     // 3. Isolated seats: a body that ignores the stop request is killed after its grace; hold_left runs on.
     if isolated {
-        let killed_ref =
-            step_task_ref(&app, &root, 2, program::hold_killed_ref).await;
+        let killed_ref = step_task_ref(&app, &root, 2, program::hold_killed_ref).await;
         let killed_pid = ledger::body_starts(&url, Some("hold_killed"))
             .await
             .expect("body starts of hold_killed")
@@ -459,13 +452,7 @@ async fn ctl_04_leave_to_body_task_is_not_killed_after_its_grace() {
     }
     let root = start_review(&app, mode, CASE).await;
     for stage in ["score", "notify", "hold_killed", "hold_left"] {
-        wait_body_started(
-            &url,
-            stage,
-            CASE,
-            &format!("{stage} standing at its gate"),
-        )
-        .await;
+        wait_body_started(&url, stage, CASE, &format!("{stage} standing at its gate")).await;
     }
     let killed_ref = step_task_ref(&app, &root, 2, program::hold_killed_ref).await;
     let left_ref = step_task_ref(&app, &root, 3, program::hold_left_ref).await;

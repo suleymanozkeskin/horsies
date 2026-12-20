@@ -13,12 +13,11 @@ use std::time::Duration;
 use horsies::blocking;
 use horsies::{
     AllOf, Attempt, AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec,
-    BlockingTask, BlockingTaskSpec, Definitions, DurableFunction,
-    DurableFunctionSpec, DurableRunRef, Execution, FirstOf1, Graph, GraphBuilder, GraphCall,
-    GraphChildEndReason, GraphEnd, GraphRunRef, GraphSpec, HorsiesError,
-    NoError, NodeEndReason, NodeOutcome, NodeOutcomeValue, NodeValue, RunStop, Signal, StepError,
-    Task,
-    TaskRunRef, TaskSpec, Worker, WorkflowContext, outcomes_of, values_of,
+    BlockingTask, BlockingTaskSpec, Definitions, DurableFunction, DurableFunctionSpec,
+    DurableRunRef, Execution, FirstOf1, Graph, GraphBuilder, GraphCall, GraphChildEndReason,
+    GraphEnd, GraphRunRef, GraphSpec, HorsiesError, NoError, NodeEndReason, NodeOutcome,
+    NodeOutcomeValue, NodeValue, RunStop, Signal, StepError, Task, TaskRunRef, TaskSpec, Worker,
+    WorkflowContext, outcomes_of, values_of,
 };
 use serde::{Deserialize, Serialize};
 
@@ -495,14 +494,11 @@ macro_rules! async_plan {
                     {
                         FirstOf1::First(received) => received.payload.approver,
                         FirstOf1::TimeReached(_) => {
-                            return Err(OrderError::ApprovalExpired { order_id }.into())
+                            return Err(OrderError::ApprovalExpired { order_id }.into());
                         }
                     };
                     match ctx
-                        .run_step(ShipOrder::call(ShipIn {
-                            order_id,
-                            approver,
-                        }))
+                        .run_step(ShipOrder::call(ShipIn { order_id, approver }))
                         .await
                     {
                         Ok(shipment) => Ok(shipment),
@@ -794,8 +790,7 @@ pub mod shared_thread {
         type Error = OrderError;
 
         fn spec() -> BlockingDurableFunctionSpec<Self> {
-            BlockingDurableFunctionSpec::new(Execution::Shared, WORKFLOW_DEADLINE)
-                .signal(APPROVED)
+            BlockingDurableFunctionSpec::new(Execution::Shared, WORKFLOW_DEADLINE).signal(APPROVED)
         }
 
         fn run(
@@ -823,19 +818,14 @@ pub mod shared_thread {
                 }
                 Err(StepError::Failed(never)) => match never {},
             }
-            let approver = match ctx.wait_first(
-                (APPROVED.arrival_matching(&order_id),),
-                APPROVAL_WINDOW,
-            ) {
-                FirstOf1::First(received) => received.payload.approver,
-                FirstOf1::TimeReached(_) => {
-                    return Err(OrderError::ApprovalExpired { order_id }.into())
-                }
-            };
-            match ctx.run_step(ShipOrder::call(ShipIn {
-                order_id,
-                approver,
-            })) {
+            let approver =
+                match ctx.wait_first((APPROVED.arrival_matching(&order_id),), APPROVAL_WINDOW) {
+                    FirstOf1::First(received) => received.payload.approver,
+                    FirstOf1::TimeReached(_) => {
+                        return Err(OrderError::ApprovalExpired { order_id }.into());
+                    }
+                };
+            match ctx.run_step(ShipOrder::call(ShipIn { order_id, approver })) {
                 Ok(shipment) => Ok(shipment),
                 Err(failure) => Err(failure.into()),
             }
@@ -1120,8 +1110,7 @@ pub mod mixed {
         type Error = OrderError;
 
         fn spec() -> BlockingDurableFunctionSpec<Self> {
-            BlockingDurableFunctionSpec::new(Execution::Shared, WORKFLOW_DEADLINE)
-                .signal(APPROVED)
+            BlockingDurableFunctionSpec::new(Execution::Shared, WORKFLOW_DEADLINE).signal(APPROVED)
         }
 
         fn run(
@@ -1149,19 +1138,14 @@ pub mod mixed {
                 }
                 Err(StepError::Failed(never)) => match never {},
             }
-            let approver = match ctx.wait_first(
-                (APPROVED.arrival_matching(&order_id),),
-                APPROVAL_WINDOW,
-            ) {
-                FirstOf1::First(received) => received.payload.approver,
-                FirstOf1::TimeReached(_) => {
-                    return Err(OrderError::ApprovalExpired { order_id }.into())
-                }
-            };
-            match ctx.run_step(ShipOrder::call(ShipIn {
-                order_id,
-                approver,
-            })) {
+            let approver =
+                match ctx.wait_first((APPROVED.arrival_matching(&order_id),), APPROVAL_WINDOW) {
+                    FirstOf1::First(received) => received.payload.approver,
+                    FirstOf1::TimeReached(_) => {
+                        return Err(OrderError::ApprovalExpired { order_id }.into());
+                    }
+                };
+            match ctx.run_step(ShipOrder::call(ShipIn { order_id, approver })) {
                 Ok(shipment) => Ok(shipment),
                 Err(failure) => Err(failure.into()),
             }
@@ -1258,10 +1242,7 @@ pub fn definitions(plan: Plan) -> Definitions {
 }
 
 pub fn worker(plan: Plan) -> Worker {
-    mixed_worker(
-        &format!("cmp01-{}", plan.name()),
-        ISOLATED_PROCESSES,
-    )
+    mixed_worker(&format!("cmp01-{}", plan.name()), ISOLATED_PROCESSES)
 }
 
 pub fn fulfil_batch_call(plan: Plan, input: Batch) -> GraphCall<Batch, BatchReport> {

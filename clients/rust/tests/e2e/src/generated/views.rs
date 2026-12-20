@@ -3,7 +3,7 @@
 use horsies::{
     CodeSet, NoError, ReasonCode, ReturnedDeclaredError, ReturnedOutcome, StepError, WaitError,
 };
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::generated::case_model::canonical_json;
 use crate::generated::palette_types::GenError;
@@ -316,7 +316,10 @@ pub fn view_of_graph_child_outcome(
     }
 }
 
-pub fn view_of_wait_error<E, N: ReasonView>(error: &WaitError<E, N>, declared: impl Fn(&E) -> Value) -> Value {
+pub fn view_of_wait_error<E, N: ReasonView>(
+    error: &WaitError<E, N>,
+    declared: impl Fn(&E) -> Value,
+) -> Value {
     match error {
         WaitError::Failed(error) => declared(error),
         WaitError::NotCompleted(not_completed) => not_completed.reason.view(),
@@ -421,7 +424,11 @@ pub fn view_of_raw_outcome(raw: &Value) -> Value {
     }
 }
 
-pub fn digest_of_bound(bind: &[crate::generated::palette_types::BoundSpec], values: &[Value], outcomes: &[Value]) -> Option<String> {
+pub fn digest_of_bound(
+    bind: &[crate::generated::palette_types::BoundSpec],
+    values: &[Value],
+    outcomes: &[Value],
+) -> Option<String> {
     if bind.is_empty() {
         return None;
     }

@@ -326,8 +326,9 @@ def test_a_worker_with_no_child_process_group_is_refused_with_both_the_no_child_
 
 @pytest.mark.xfail(
     strict=True,
-    reason='every independent problem of one worker is in one InvalidConfig: a worker with a claim lease of 0, a '
-    'prefetch buffer above its bound and a self stop that is not above the beat interval lists the first problem only',
+    reason='open item: core item 64 (every refusal inside one worker section is reported). A worker with a claim lease '
+    'of 0, a prefetch buffer above its bound and a self stop that is not above the beat interval lists two problems '
+    '(DURATION_NOT_ABOVE_ZERO and VALUE_OUT_OF_BOUND); SELF_STOP_NOT_ABOVE_BEAT_INTERVAL is not listed with them',
 )
 def test_several_independent_problems_of_one_worker_are_one_invalid_config_that_lists_each() -> None:
     worker = _shared_worker(
@@ -339,21 +340,17 @@ def test_several_independent_problems_of_one_worker_are_one_invalid_config_that_
     created = _create(worker=worker)
     problems = _problems(created)
     codes = [code for code, _, _ in problems]
-    assert codes.count(horsies.CheckProblemCode.VALUE_OUT_OF_BOUND) == 2
+    assert codes.count(horsies.CheckProblemCode.DURATION_NOT_ABOVE_ZERO) == 1
+    assert codes.count(horsies.CheckProblemCode.VALUE_OUT_OF_BOUND) == 1
     assert codes.count(horsies.CheckProblemCode.SELF_STOP_NOT_ABOVE_BEAT_INTERVAL) == 1
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason='every independent problem of one configuration is in one InvalidConfig: a problem of the database stops '
-    'the check, so the problems of the worker are not listed',
-)
 def test_independent_problems_of_the_database_and_of_the_worker_are_listed_in_one_invalid_config() -> None:
     created = _create(
         database=horsies.Database(url='mysql://h/d'), worker=_shared_worker(claim_lease=timedelta(0))
     )
     codes = {code for code, _, _ in _problems(created)}
-    assert codes == {horsies.CheckProblemCode.DATABASE_URL_MALFORMED, horsies.CheckProblemCode.VALUE_OUT_OF_BOUND}
+    assert codes == {horsies.CheckProblemCode.DATABASE_URL_MALFORMED, horsies.CheckProblemCode.DURATION_NOT_ABOVE_ZERO}
 
 
 def test_one_problem_is_one_invalid_config_with_one_problem() -> None:

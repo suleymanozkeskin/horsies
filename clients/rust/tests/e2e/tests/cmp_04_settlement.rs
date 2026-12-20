@@ -7,23 +7,21 @@ use std::time::Duration;
 use horsies::{
     AttemptEnd, AttemptFacts, BuiltInCode, Client, CommandOutcome, DurableRunEndReason,
     GraphRunEndReason, Origin, RunEndKind, RunId, RunningSteps, StartOutcome, StepError, StepFacts,
-    StepKind, WaitError, WorkflowRunStatus, WorkflowRunId,
+    StepKind, WaitError, WorkflowRunId, WorkflowRunStatus,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
-use horsies_e2e::helpers::{
-    child_run, suspended_in_step_of_kind, wait_body_keys, wait_for_end,
-};
+use horsies_e2e::helpers::{child_run, suspended_in_step_of_kind, wait_body_keys, wait_for_end};
 use horsies_e2e::invariants::{
     self, BodyKey, StepAddress, body_key, completed_text, effect_set, task_id, workflow_id,
 };
 use horsies_e2e::ledger;
 use horsies_e2e::liveness::{RECOVERY_BOUND, STEP_BOUND};
 use horsies_e2e::programs::settlement::{
-    self as program, AccountFrozen, Accounts, Done, FROZEN_REASON, Settled, Settlement,
-    ACCOUNTS, BATCH_ID, LEDGERS,
+    self as program, ACCOUNTS, AccountFrozen, Accounts, BATCH_ID, Done, FROZEN_REASON, LEDGERS,
+    Settled, Settlement,
 };
-use horsies_e2e::selection::{Mode, Program, Selection};
 use horsies_e2e::scenario_per_mode;
+use horsies_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const END_BOUND: Duration = Duration::from_secs(RECOVERY_BOUND.as_secs() + 60);
@@ -34,10 +32,7 @@ struct Spec {
 }
 
 fn spec() -> Vec<&'static str> {
-    ACCOUNTS
-        .into_iter()
-        .chain(LEDGERS)
-        .collect()
+    ACCOUNTS.into_iter().chain(LEDGERS).collect()
 }
 
 fn spec_of(name: &str) -> Spec {
@@ -131,20 +126,18 @@ fn describe_durable_wait(
         Err(WaitError::Failed(AccountFrozen::AccountFrozen { reason, .. })) => {
             format!("DECLARED ACCOUNT_FROZEN {reason}")
         }
-        Err(WaitError::NotCompleted(not_completed)) => {
-            describe_durable_run(not_completed.reason)
-        }
+        Err(WaitError::NotCompleted(not_completed)) => describe_durable_run(not_completed.reason),
         Err(WaitError::NotRead(reason)) => panic!("a durable child cannot be read: {reason:?}"),
     }
 }
 
-fn describe_graph_wait(outcome: Result<Done, WaitError<horsies::NoError, GraphRunEndReason>>) -> String {
+fn describe_graph_wait(
+    outcome: Result<Done, WaitError<horsies::NoError, GraphRunEndReason>>,
+) -> String {
     match outcome {
         Ok(_) => "COMPLETED".to_owned(),
         Err(WaitError::Failed(never)) => match never {},
-        Err(WaitError::NotCompleted(not_completed)) => {
-            describe_graph_run(not_completed.reason)
-        }
+        Err(WaitError::NotCompleted(not_completed)) => describe_graph_run(not_completed.reason),
         Err(WaitError::NotRead(reason)) => panic!("a graph child cannot be read: {reason:?}"),
     }
 }
@@ -249,20 +242,30 @@ impl Child {
         }
     }
 
-    async fn fail(&self, app: &Client, reason: &str) -> CommandOutcome<horsies::WorkflowCommandReason> {
+    async fn fail(
+        &self,
+        app: &Client,
+        reason: &str,
+    ) -> CommandOutcome<horsies::WorkflowCommandReason> {
         match self {
             Child::Durable(run) => app.fail(run, RunningSteps::StopRunningSteps, reason).await,
             Child::Graph(run) => app.fail(run, RunningSteps::StopRunningSteps, reason).await,
         }
     }
 
-    async fn cancel(&self, app: &Client, reason: &str) -> CommandOutcome<horsies::WorkflowCommandReason> {
+    async fn cancel(
+        &self,
+        app: &Client,
+        reason: &str,
+    ) -> CommandOutcome<horsies::WorkflowCommandReason> {
         match self {
             Child::Durable(run) => {
-                app.cancel(run, RunningSteps::StopRunningSteps, reason).await
+                app.cancel(run, RunningSteps::StopRunningSteps, reason)
+                    .await
             }
             Child::Graph(run) => {
-                app.cancel(run, RunningSteps::StopRunningSteps, reason).await
+                app.cancel(run, RunningSteps::StopRunningSteps, reason)
+                    .await
             }
         }
     }
@@ -545,10 +548,7 @@ async fn scenario(mode: Mode) {
             .iter()
             .filter(|start| start.body == "ledger" && start.key == name)
             .count();
-        assert!(
-            (1..=2).contains(&count),
-            "ledger {name}: {count} starts"
-        );
+        assert!((1..=2).contains(&count), "ledger {name}: {count} starts");
         let _previous = expected.insert(body_key("ledger", name), count);
     }
     invariants::check_body_starts(&url, &expected).await;

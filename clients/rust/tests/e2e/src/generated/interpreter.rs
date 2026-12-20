@@ -10,14 +10,14 @@ use horsies::{
     Pending, QuorumOf, RunStop, SignalReceived, SleepNode, StepEndHookInput, StepError,
     StepNotCompleted, WorkflowContext,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use crate::generated::case_model::{
-    canonical_run, Behaviour, Bound, Join as CaseJoin, Node as CaseNode, OnFail, Run, Work,
-};
 use crate::generated::case_model::canonical_json;
-use crate::generated::logs::{with_logs, ReadRecord};
-use crate::generated::palette::{PaletteOps, KEY_KEEP_LONG_UNITS};
+use crate::generated::case_model::{
+    Behaviour, Bound, Join as CaseJoin, Node as CaseNode, OnFail, Run, Work, canonical_run,
+};
+use crate::generated::logs::{ReadRecord, with_logs};
+use crate::generated::palette::{KEY_KEEP_LONG_UNITS, PaletteOps};
 use crate::generated::palette_types::{
     BoundSpec, GenError, PaletteNodeValue, RunIn, ScriptStep, TaskOutput, WorkIn,
 };
@@ -27,8 +27,10 @@ use crate::generated::views::{
 use crate::generated::wait_dispatch::arrival_member;
 
 pub type StepResult = Result<TaskOutput, StepError<GenError>>;
-pub type DurableChildResult = Result<PaletteNodeValue, StepError<GenError, horsies::DurableChildEndReason>>;
-pub type GraphChildResult = Result<PaletteNodeValue, StepError<horsies::NoError, horsies::GraphChildEndReason>>;
+pub type DurableChildResult =
+    Result<PaletteNodeValue, StepError<GenError, horsies::DurableChildEndReason>>;
+pub type GraphChildResult =
+    Result<PaletteNodeValue, StepError<horsies::NoError, horsies::GraphChildEndReason>>;
 pub type DurablePending = Pending<DurableChildResult>;
 pub type GraphPending = Pending<GraphChildResult>;
 pub type StepPending = Pending<StepResult>;
@@ -116,7 +118,9 @@ pub fn first_of_1<A: Into<MemberAnswer>>(answer: FirstOf1<A>) -> WaitResult {
     }
 }
 
-pub fn first_of_2<A: Into<MemberAnswer>, B: Into<MemberAnswer>>(answer: FirstOf2<A, B>) -> WaitResult {
+pub fn first_of_2<A: Into<MemberAnswer>, B: Into<MemberAnswer>>(
+    answer: FirstOf2<A, B>,
+) -> WaitResult {
     match answer {
         FirstOf2::First(a) => WaitResult {
             winner: Some(0),
@@ -257,11 +261,9 @@ fn after_failure_step(
             StepError::Failed(declared) => {
                 Flow::Stop(RunStop::ReturnedDeclaredError(declared.clone()))
             }
-            StepError::NotCompleted(not_completed) => {
-                Flow::Stop(RunStop::StepNotCompleted(StepNotCompleted::Step(
-                    not_completed.clone(),
-                )))
-            }
+            StepError::NotCompleted(not_completed) => Flow::Stop(RunStop::StepNotCompleted(
+                StepNotCompleted::Step(not_completed.clone()),
+            )),
         },
     }
 }
@@ -286,9 +288,9 @@ fn after_failure_durable(
             StepError::Failed(declared) => {
                 Flow::Stop(RunStop::ReturnedDeclaredError(declared.clone()))
             }
-            StepError::NotCompleted(not_completed) => Flow::Stop(
-                RunStop::StepNotCompleted(StepNotCompleted::DurableChild(not_completed.clone())),
-            ),
+            StepError::NotCompleted(not_completed) => Flow::Stop(RunStop::StepNotCompleted(
+                StepNotCompleted::DurableChild(not_completed.clone()),
+            )),
         },
     }
 }
@@ -495,8 +497,12 @@ fn value_marker(node: &NodeRef) -> Value {
 fn outcome_marker(node: &NodeRef) -> Value {
     match node {
         NodeRef::Task(node) => serde_json::to_value(node.outcome()).expect("an outcome marker"),
-        NodeRef::GraphChild(node) => serde_json::to_value(node.outcome()).expect("an outcome marker"),
-        NodeRef::SignalWait(node) => serde_json::to_value(node.outcome()).expect("an outcome marker"),
+        NodeRef::GraphChild(node) => {
+            serde_json::to_value(node.outcome()).expect("an outcome marker")
+        }
+        NodeRef::SignalWait(node) => {
+            serde_json::to_value(node.outcome()).expect("an outcome marker")
+        }
         NodeRef::Sleep(node) => serde_json::to_value(node.outcome()).expect("an outcome marker"),
         NodeRef::Join(node) => serde_json::to_value(node.outcome()).expect("an outcome marker"),
     }
@@ -547,7 +553,12 @@ pub fn build_graph(
 ) -> horsies::GraphEnd<PaletteNodeValue> {
     let run = crate::generated::case_model::parse_run(&input.text)
         .unwrap_or_else(|cause| panic!("graph input is not a run: {cause}"));
-    let Run::Graph { nodes: case_nodes, end, .. } = run else {
+    let Run::Graph {
+        nodes: case_nodes,
+        end,
+        ..
+    } = run
+    else {
         panic!("graph input is not a graph");
     };
     let mut nodes: BTreeMap<String, NodeRef> = BTreeMap::new();
@@ -569,7 +580,9 @@ pub fn build_graph(
                     (None, true) => g.task(id.clone(), call),
                     (None, false) => g.task_with_end_hooks(id.clone(), call, hooks),
                     (Some(join), true) => g.task_after(id.clone(), call, join),
-                    (Some(join), false) => g.task_after_with_end_hooks(id.clone(), call, join, hooks),
+                    (Some(join), false) => {
+                        g.task_after_with_end_hooks(id.clone(), call, join, hooks)
+                    }
                 };
                 nodes.insert(id, NodeRef::Task(created));
             }
@@ -582,7 +595,12 @@ pub fn build_graph(
                 let child_path = child.path().to_owned();
                 match child.as_ref() {
                     Run::Durable { version, .. } => {
-                        let call = (ops.durable_call)(*version, RunIn { text: canonical_run(&child) });
+                        let call = (ops.durable_call)(
+                            *version,
+                            RunIn {
+                                text: canonical_run(&child),
+                            },
+                        );
                         let created = match wait_join {
                             None => g.child(id.clone(), call),
                             Some(join) => g.child_after(id.clone(), call, join),
@@ -591,7 +609,9 @@ pub fn build_graph(
                         nodes.insert(id, NodeRef::Task(created));
                     }
                     Run::Graph { .. } => {
-                        let call = (ops.graph_call)(RunIn { text: canonical_run(&child) });
+                        let call = (ops.graph_call)(RunIn {
+                            text: canonical_run(&child),
+                        });
                         let created = match wait_join {
                             None => g.child(id.clone(), call),
                             Some(join) => g.child_after(id.clone(), call, join),

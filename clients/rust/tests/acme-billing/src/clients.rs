@@ -70,7 +70,11 @@ impl StripeClient {
         idempotency_key: &str,
     ) -> StripeRefundOutcome {
         let _ = (reason, idempotency_key);
-        StripeRefundOutcome { id: format!("re_{charge_id}"), rejected: false, reason: String::new() }
+        StripeRefundOutcome {
+            id: format!("re_{charge_id}"),
+            rejected: false,
+            reason: String::new(),
+        }
     }
 
     pub async fn list_overdue(&self, lookback_hours: u32) -> Vec<OverdueInvoice> {
@@ -107,13 +111,20 @@ impl LedgerClient {
         idempotency_key: &str,
     ) -> LedgerPostOutcome {
         let _ = (tenant_id, charge_id, amount_cents, idempotency_key);
-        LedgerPostOutcome { entry_id: format!("le_{invoice_id}"), rejected: false, reason: String::new() }
+        LedgerPostOutcome {
+            entry_id: format!("le_{invoice_id}"),
+            rejected: false,
+            reason: String::new(),
+        }
     }
 
     pub async fn compare_account(&self, tenant_id: &str, account_id: &str) -> LedgerCompareOutcome {
         let _ = tenant_id;
         let diff_cents = if account_id.contains("drift") { 100 } else { 0 };
-        LedgerCompareOutcome { diff_cents, api_down: false }
+        LedgerCompareOutcome {
+            diff_cents,
+            api_down: false,
+        }
     }
 
     /// Saves the summary only when `fencing_token` is above the token stored for the tenant (the
@@ -127,7 +138,13 @@ impl LedgerClient {
         total_discrepancy_cents: i64,
         fencing_token: u64,
     ) {
-        let _ = (tenant_id, checked, failed, total_discrepancy_cents, fencing_token);
+        let _ = (
+            tenant_id,
+            checked,
+            failed,
+            total_discrepancy_cents,
+            fencing_token,
+        );
     }
 }
 

@@ -16,7 +16,8 @@ const WORKER_BINARY: &str = env!("CARGO_BIN_EXE_billing-worker");
 const SECOND_WORKER_WAIT: Duration = Duration::from_secs(30);
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_billing_worker_replays_a_served_database_then_serves_and_stops_on_sigterm() -> TestResult {
+async fn the_billing_worker_replays_a_served_database_then_serves_and_stops_on_sigterm()
+-> TestResult {
     // The first worker makes the schema; the worker under test starts on that database.
     let live = start_billing_worker("acme_worker_live").await?;
     let second = WorkerProcess::spawn(Path::new(WORKER_BINARY), live.database_url(), &[])?;

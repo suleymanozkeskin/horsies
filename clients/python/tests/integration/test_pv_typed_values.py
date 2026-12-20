@@ -259,7 +259,7 @@ async def test_the_data_of_a_declared_error_is_stored_in_its_wire_form_and_the_e
 
 @pytest.mark.xfail(
     strict=True,
-    reason='open decision: a declared error whose data cannot be stored keeps its code (the 0.8 form), or ends the run as RETURN_TYPE_MISMATCH (the form that the client answers today and that the next test pins for the dict case)',
+    reason='open decision (typed values, items-open-after-train5.md): a declared error whose data cannot be stored keeps its code (the 0.8 form), or ends the run as RETURN_TYPE_MISMATCH (the form that the client answers today: seen NotCompleted(SystemFailure(RETURN_TYPE_MISMATCH)) with the text of the encode refusal, for all six values)',
 )
 @pytest.mark.integration
 @pytest.mark.asyncio

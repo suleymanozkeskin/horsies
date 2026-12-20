@@ -13,9 +13,7 @@ use horsies_e2e::invariants::{
 };
 use horsies_e2e::liveness::STEP_BOUND;
 use horsies_e2e::mix;
-use horsies_e2e::programs::failures::{
-    self as program, Catalogue, CatalogueIn, CatalogueRef,
-};
+use horsies_e2e::programs::failures::{self as program, Catalogue, CatalogueIn, CatalogueRef};
 use horsies_e2e::selection::{Mode, Program, Selection};
 use horsies_e2e::{scenario_per_mode, scenario_per_mode_ignored};
 
@@ -63,8 +61,15 @@ fn expected_end(name: &str, mode: Mode) -> String {
 fn expected_attempts(name: &str) -> usize {
     match name {
         "exhausts" => 3,
-        "raises" | "wrong_type" | "unencodable" | "returns_none" | "times_out" | "too_large"
-        | "drops_refusal" | "returns_refusal" | "blocked_by_deadline" => 1,
+        "raises"
+        | "wrong_type"
+        | "unencodable"
+        | "returns_none"
+        | "times_out"
+        | "too_large"
+        | "drops_refusal"
+        | "returns_refusal"
+        | "blocked_by_deadline" => 1,
         other => panic!("the catalogue has no step {other}"),
     }
 }
@@ -139,10 +144,7 @@ async fn scenario_with(mode: Mode, names: &[&str]) {
     let _id = live_worker_id(&app, pid).await;
     let (run, end) = run_names(&app, mode, names).await;
     let expected = Catalogue {
-        ends: names
-            .iter()
-            .map(|name| expected_end(name, mode))
-            .collect(),
+        ends: names.iter().map(|name| expected_end(name, mode)).collect(),
     };
     match end {
         Ok(actual) => assert_eq!(actual, expected, "failure_catalogue end"),

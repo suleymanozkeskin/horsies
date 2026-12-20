@@ -279,8 +279,7 @@ async fn scenario(mode: Mode) {
     let lines = log_lines(&mut scenario, worker);
     assert!(alive, "loop1: the worker stopped: {lines:?}");
     assert_eq!(read_budget(&budget), "0", "loop1: the loop did not fail");
-    // The e2e worker installs no tracing subscriber, so the core's "Child boot attempt" log lines are not written to
-    // the log file; the budget file shows that exactly one boot failed.
+    // The budget file shows that exactly one boot failed.
     let _previous = pairs.insert("loop1".to_owned(), pair);
     drain_worker(scenario.workers.get(worker));
 
@@ -444,7 +443,7 @@ async fn scenario_loop_cause(mode: Mode) {
     let _ = wait_for_exit(&mut scenario, worker).await;
     let boots: Vec<String> = log_lines(&mut scenario, worker)
         .into_iter()
-        .filter(|line| line.starts_with("Child boot attempt"))
+        .filter(|line| line.contains("Child boot attempt"))
         .collect();
     assert_eq!(boots.len(), CHILD_BOOT_ATTEMPTS as usize, "{boots:?}");
     let causes = ["EMFILE", "event loop for async tasks"];

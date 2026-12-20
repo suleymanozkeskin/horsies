@@ -15,8 +15,7 @@ use horsies::{
     DurableFunctionSpec, DurableRunRef, Execution, FirstOf1, Graph, GraphBuilder, GraphCall,
     GraphChildEndReason, GraphEnd, GraphRunRef, GraphSpec, HorsiesError, NoError, NodeEndReason,
     NodeOutcome, NodeOutcomeValue, NodeValue, Reason, Retry, RunStop, Signal, StepError, Task,
-    TaskRunRef,
-    TaskSpec, Worker, WorkflowContext, outcomes_of, values_of,
+    TaskRunRef, TaskSpec, Worker, WorkflowContext, outcomes_of, values_of,
 };
 use serde::{Deserialize, Serialize};
 

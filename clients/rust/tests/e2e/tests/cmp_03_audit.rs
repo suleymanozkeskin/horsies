@@ -17,8 +17,8 @@ use horsies_e2e::programs::audit::{
     self as program, AUDIT_ID, AuditIn, ChildDurableRef, ChildGraphRef, DURABLE_CHILDREN,
     GRAPH_CHILDREN, Tally,
 };
-use horsies_e2e::selection::{Mode, Program, Selection};
 use horsies_e2e::scenario_per_mode;
+use horsies_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 

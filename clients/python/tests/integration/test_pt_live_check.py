@@ -72,7 +72,7 @@ def _server_connection_limit(db_url: str) -> int:
 
 @pytest.mark.xfail(
     strict=True,
-    reason='a worker that needs more connections than the server allows is a live check problem CONNECTIONS_ABOVE_SERVER_LIMIT: the check of an app with such a Worker reports the server settings only (the core reads the worker profiles of its own config, and the Python client gives it none)',
+    reason='open item: core item 6 (the bridges never set AppConfig.worker_profiles). A worker that needs more connections than the server allows is a live check problem CONNECTIONS_ABOVE_SERVER_LIMIT: the check of an app with such a Worker reports the server findings only (seen: SYNCHRONOUS_REPLICATION_OFF and the autovacuum finding, no CONNECTIONS_ABOVE_SERVER_LIMIT; the core reads the worker profiles of its own config, and the Python client gives it none)',
 )
 @pytest.mark.integration
 @pytest.mark.asyncio

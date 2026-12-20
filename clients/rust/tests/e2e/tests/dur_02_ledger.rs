@@ -8,18 +8,18 @@ use horsies::{
     RunFilter, RunId, RunSummary, StartOutcome, StepError, StepKind, WorkflowRunEvent,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
-use horsies_e2e::helpers::{check_attempts_match_ledger, wait_for_end, AttemptsOfBody};
+use horsies_e2e::helpers::{AttemptsOfBody, check_attempts_match_ledger, wait_for_end};
 use horsies_e2e::invariants::{
-    self, BodyKey, StepAddress, body_key, completed_text, effect_set, task_id, PAGE_SIZE,
+    self, BodyKey, PAGE_SIZE, StepAddress, body_key, completed_text, effect_set, task_id,
 };
 use horsies_e2e::ledger;
 use horsies_e2e::liveness::RECOVERY_BOUND;
 use horsies_e2e::programs::ledger_posting::{
-    self as program, FeeServiceBusy, Posted, PostingRef, GATE_POST_ENTRY, GATE_SIGN, GATE_STAMP,
-    POST_ENTRY_OPEN,
+    self as program, FeeServiceBusy, GATE_POST_ENTRY, GATE_SIGN, GATE_STAMP, POST_ENTRY_OPEN,
+    Posted, PostingRef,
 };
+use horsies_e2e::scenario_per_mode;
 use horsies_e2e::selection::{Mode, Program, Selection};
-use horsies_e2e::{scenario_per_mode, scenario_per_mode_ignored};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const ENTRY: &str = "p1";
@@ -74,7 +74,13 @@ fn expected_rows() -> Vec<(String, String, i32)> {
     ]
 }
 
-async fn wait_for_body(app: &Client, url: &str, body: &str, count: usize, what: &str) -> Vec<ledger::BodyStart> {
+async fn wait_for_body(
+    app: &Client,
+    url: &str,
+    body: &str,
+    count: usize,
+    what: &str,
+) -> Vec<ledger::BodyStart> {
     let _ = app;
     wait_until(
         async || {
@@ -100,11 +106,7 @@ fn check_attempt_end(attempt: &AttemptFacts, expected_code: Option<&str>, subjec
     }
 }
 
-async fn attempts_of_step(
-    app: &Client,
-    name: &str,
-    id: horsies::TaskRunId,
-) -> Vec<AttemptFacts> {
+async fn attempts_of_step(app: &Client, name: &str, id: horsies::TaskRunId) -> Vec<AttemptFacts> {
     match name {
         "compute_fee" => invariants::attempts(app, &program::compute_fee_ref(id)).await,
         "quote_fx" => invariants::attempts(app, &program::quote_fx_ref(id)).await,
@@ -167,7 +169,10 @@ async fn scenario(mode: Mode) {
         .expect("the second worker starts");
     let w2_pid = scenario.workers.pid(w2);
     let id_w2 = live_worker_id(&app, w2_pid).await;
-    assert!(pids_w1.contains(&sign_starts[0].pid), "sign pid not in killed tree");
+    assert!(
+        pids_w1.contains(&sign_starts[0].pid),
+        "sign pid not in killed tree"
+    );
     ledger::open_gate(&url, GATE_SIGN)
         .await
         .expect("the sign gate opens");
@@ -191,7 +196,10 @@ async fn scenario(mode: Mode) {
         .expect("the third worker starts");
     let w3_pid = scenario.workers.pid(w3);
     let id_w3 = live_worker_id(&app, w3_pid).await;
-    assert!(pids_w2.contains(&stamp_starts[0].pid), "stamp pid not in killed tree");
+    assert!(
+        pids_w2.contains(&stamp_starts[0].pid),
+        "stamp pid not in killed tree"
+    );
     ledger::open_gate(&url, GATE_STAMP)
         .await
         .expect("the stamp gate opens");
@@ -221,7 +229,10 @@ async fn scenario(mode: Mode) {
         .start(selection, "w4", &[])
         .expect("the fourth worker starts");
     let _id_w4 = live_worker_id(&app, scenario.workers.pid(w4)).await;
-    assert!(pids_w3.contains(&open_starts[0].pid), "post_entry pid not in killed tree");
+    assert!(
+        pids_w3.contains(&open_starts[0].pid),
+        "post_entry pid not in killed tree"
+    );
     assert_eq!(
         program::ledger_rows(&url).await,
         Vec::<(String, String, i32)>::new(),
@@ -289,7 +300,10 @@ async fn scenario(mode: Mode) {
     )
     .await;
     invariants::check_body_starts(&url, &expected_body_starts()).await;
-    assert_eq!(program::db_step_starts(&url).await, expected_db_step_starts());
+    assert_eq!(
+        program::db_step_starts(&url).await,
+        expected_db_step_starts()
+    );
     assert_eq!(program::ledger_rows(&url).await, expected_rows());
     for body in ["compute_fee", "quote_fx", "check_limits", "stamp"] {
         invariants::check_tokens_grow(&url, body, &[]).await;
@@ -362,7 +376,11 @@ async fn scenario(mode: Mode) {
     let lost_stamps = invariants::check_lost_then_retried(&attempts["stamp"], &id_w2, "stamp");
     assert_eq!(lost_stamps, 1, "stamp: {:?}", attempts["stamp"]);
     let post = &attempts["post_entry"];
-    assert_eq!(post.len(), 1, "a lost database step consumes no attempt: {post:?}");
+    assert_eq!(
+        post.len(),
+        1,
+        "a lost database step consumes no attempt: {post:?}"
+    );
     check_attempt_end(&post[0], None, "post_entry");
     let reject = &attempts["reject_entry"];
     assert_eq!(reject.len(), 1, "{reject:?}");
@@ -386,9 +404,7 @@ async fn scenario(mode: Mode) {
     // The wake-ups that a kill ended name the killed worker and only it.
     for row in invariants::history(&app, &run).await {
         if let WorkflowRunEvent::WakeUpEnded {
-            ended_how,
-            worker,
-            ..
+            ended_how, worker, ..
         } = row.event
             && ended_how == horsies::WakeUpEndCode::WorkerLost
         {
@@ -457,9 +473,7 @@ async fn retry_repro(mode: Mode) {
     let url = scenario.url.clone();
     program::install_rows(&url).await;
     for gate in [GATE_SIGN, GATE_STAMP, GATE_POST_ENTRY] {
-        ledger::open_gate(&url, gate)
-            .await
-            .expect("a gate opens");
+        ledger::open_gate(&url, gate).await.expect("a gate opens");
     }
     let selection = Selection::standard(Program::LedgerPosting, mode);
     let worker = scenario
@@ -503,9 +517,7 @@ async fn tx_start_repro() {
     let url = scenario.url.clone();
     program::install_rows(&url).await;
     for gate in [GATE_SIGN, GATE_STAMP, GATE_POST_ENTRY] {
-        ledger::open_gate(&url, gate)
-            .await
-            .expect("a gate opens");
+        ledger::open_gate(&url, gate).await.expect("a gate opens");
     }
     let selection = Selection::standard(Program::LedgerPosting, mode);
     let worker = scenario
@@ -550,9 +562,8 @@ async fn tx_start_repro() {
     scenario.finish().expect("no child process leaked");
 }
 
-scenario_per_mode_ignored!(
+scenario_per_mode!(
     scenario,
-    ignore = "Open defects outside the fixed database-step panic: the retried inline attempt is claimed before the previous attempt ends (core item 71) on isolated and shared async, and the shared thread blocking body reads attempt 1 on every attempt (BUG_THREAD_ATTEMPT_FACTS); the database-step panic defect is fixed.",
     [
         Isolated => dur_02_ledger_posting_through_inline_and_database_steps_survives_three_kills_isolated,
         SharedAsync => dur_02_ledger_posting_through_inline_and_database_steps_survives_three_kills_shared_async,
@@ -565,13 +576,6 @@ scenario_per_mode!(
     [
         Isolated => dur_02_repro_inline_and_database_step_retries_follow_the_task_policy_isolated,
         SharedAsync => dur_02_repro_inline_and_database_step_retries_follow_the_task_policy_shared_async,
-    ]
-);
-
-scenario_per_mode_ignored!(
-    retry_repro,
-    ignore = "Open defect BUG_THREAD_ATTEMPT_FACTS: the blocking inline step body of the shared thread seat reads attempt 1 on every attempt, so the retry policy does not count attempts.",
-    [
         SharedThread => dur_02_repro_inline_and_database_step_retries_follow_the_task_policy_shared_thread,
     ]
 );

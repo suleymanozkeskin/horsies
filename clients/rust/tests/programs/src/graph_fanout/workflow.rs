@@ -2,7 +2,9 @@
 
 use std::time::Duration;
 
-use horsies::{AllOf, Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, Retention, Task, outcomes_of};
+use horsies::{
+    AllOf, Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, Retention, Task, outcomes_of,
+};
 
 use crate::graph_fanout::domain::{BatchInput, BatchSummary, ProcessFileInput};
 use crate::graph_fanout::shared::{BATCH, SummarizeInput};
@@ -18,7 +20,9 @@ impl Graph for ProcessBatch {
     type Output = BatchSummary;
 
     fn spec() -> GraphSpec<Self> {
-        let two_files = BatchInput { files: vec!["a.csv".to_string(), "b.csv".to_string()] };
+        let two_files = BatchInput {
+            files: vec!["a.csv".to_string(), "b.csv".to_string()],
+        };
         GraphSpec::new(Execution::Shared, Duration::from_secs(3_600), two_files)
             .check_input(BatchInput { files: Vec::new() })
             .queue(BATCH)
@@ -30,9 +34,16 @@ impl Graph for ProcessBatch {
             .files
             .into_iter()
             .enumerate()
-            .map(|(i, file_name)| g.task(format!("file_{i}"), ProcessFile::call(ProcessFileInput { file_name })))
+            .map(|(i, file_name)| {
+                g.task(
+                    format!("file_{i}"),
+                    ProcessFile::call(ProcessFileInput { file_name }),
+                )
+            })
             .collect();
-        let summarize_call = Summarize::call(SummarizeInput { outcomes: outcomes_of(&file_nodes) });
+        let summarize_call = Summarize::call(SummarizeInput {
+            outcomes: outcomes_of(&file_nodes),
+        });
         let summary = if file_nodes.is_empty() {
             g.task("summarize", summarize_call)
         } else {

@@ -7,8 +7,8 @@ use horsies::{
 };
 use horsies_program_test_support::database::ScratchDatabase;
 use horsies_queue_mismatch_tests::{
-    default_defs, multi_queue_defs, sender_config, worker_config, ConflictingFastCompute,
-    FastCompute, OutOfRangeQueueTask, Ping, SlowCompute, UNUSED_DATABASE_URL,
+    ConflictingFastCompute, FastCompute, OutOfRangeQueueTask, Ping, SlowCompute,
+    UNUSED_DATABASE_URL, default_defs, multi_queue_defs, sender_config, worker_config,
 };
 
 #[test]
@@ -90,19 +90,26 @@ fn valid_then_invalid_definition_poisons_client_create() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn valid_definitions_reach_broker_on_test_database() -> Result<(), Box<dyn std::error::Error>> {
+async fn valid_definitions_reach_broker_on_test_database() -> Result<(), Box<dyn std::error::Error>>
+{
     let database = ScratchDatabase::create("queue_guard").await?;
-    TestRuntime::run(default_defs(), TestSettings::new(database.url()), async |rt| -> Result<(), Box<dyn std::error::Error>> {
-        let sent = match rt.app().send(Ping::call(())).await {
-            SendOutcome::Sent(sent) => sent,
-            other => return Err(format!("expected Sent, got {other:?}").into()),
-        };
-        rt.run_until_idle(50).await?;
-        let WaitAnswer::Completed(reply) = rt.app().wait(&sent.run, Duration::from_secs(5)).await? else {
-            return Err("the Ping run is still open".into());
-        };
-        assert_eq!(reply, "pong");
-        Ok(())
-    })
+    TestRuntime::run(
+        default_defs(),
+        TestSettings::new(database.url()),
+        async |rt| -> Result<(), Box<dyn std::error::Error>> {
+            let sent = match rt.app().send(Ping::call(())).await {
+                SendOutcome::Sent(sent) => sent,
+                other => return Err(format!("expected Sent, got {other:?}").into()),
+            };
+            rt.run_until_idle(50).await?;
+            let WaitAnswer::Completed(reply) =
+                rt.app().wait(&sent.run, Duration::from_secs(5)).await?
+            else {
+                return Err("the Ping run is still open".into());
+            };
+            assert_eq!(reply, "pong");
+            Ok(())
+        },
+    )
     .await
 }

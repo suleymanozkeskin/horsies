@@ -58,7 +58,12 @@ pub fn clear() {
     });
 }
 
-pub fn snapshots() -> (Vec<ReadRecord>, Vec<SendRecord>, Vec<StartRecord>, Vec<HookRecord>) {
+pub fn snapshots() -> (
+    Vec<ReadRecord>,
+    Vec<SendRecord>,
+    Vec<StartRecord>,
+    Vec<HookRecord>,
+) {
     with_logs(|logs| {
         (
             logs.reads.clone(),

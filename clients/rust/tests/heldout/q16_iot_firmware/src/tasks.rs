@@ -2,15 +2,17 @@ use std::time::Duration;
 
 use horsies::blocking;
 use horsies::{
-    Attempt, AttemptStop, BlockingTask, BlockingTaskSpec, Execution, HorsiesError, OnStopRequest, PROCESS_LOSS_CODES, Queue,
-    Retention, Retry, Task, TaskSpec,
+    Attempt, AttemptStop, BlockingTask, BlockingTaskSpec, Execution, HorsiesError, OnStopRequest,
+    PROCESS_LOSS_CODES, Queue, Retention, Retry, Task, TaskSpec,
 };
 use serde::{Deserialize, Serialize};
 
-use super::clients::{FirmwareDeltaCompressor, FleetClientError, FleetGatewayClient, NativeSigningLibrary};
+use super::clients::{
+    FirmwareDeltaCompressor, FleetClientError, FleetGatewayClient, NativeSigningLibrary,
+};
 use super::domain::{
-    DeltaCompressInput, DeltaCompressOutput, FirmwareSignInput, FirmwareSignOutput, TelemetryPingInput,
-    TelemetryPingOutput,
+    DeltaCompressInput, DeltaCompressOutput, FirmwareSignInput, FirmwareSignOutput,
+    TelemetryPingInput, TelemetryPingOutput,
 };
 
 pub const FAST_FLEET_QUEUE: Queue = Queue::new("iot.fast_telemetry", 10);
@@ -43,25 +45,29 @@ fn telemetry_error(err: FleetClientError) -> TelemetryError {
     match err {
         FleetClientError::GatewayUnavailable(message)
         | FleetClientError::HsmUnavailable(message)
-        | FleetClientError::InvalidFirmwareImage(message) => TelemetryError::GatewayUnavailable { message },
+        | FleetClientError::InvalidFirmwareImage(message) => {
+            TelemetryError::GatewayUnavailable { message }
+        }
     }
 }
 
 fn signing_error(err: FleetClientError) -> SigningError {
     match err {
-        FleetClientError::HsmUnavailable(message) | FleetClientError::GatewayUnavailable(message) => {
-            SigningError::HsmUnavailable { message }
+        FleetClientError::HsmUnavailable(message)
+        | FleetClientError::GatewayUnavailable(message) => SigningError::HsmUnavailable { message },
+        FleetClientError::InvalidFirmwareImage(detail) => {
+            SigningError::InvalidFirmwareImage { detail }
         }
-        FleetClientError::InvalidFirmwareImage(detail) => SigningError::InvalidFirmwareImage { detail },
     }
 }
 
 fn delta_error(err: FleetClientError) -> DeltaError {
     match err {
-        FleetClientError::GatewayUnavailable(message) | FleetClientError::HsmUnavailable(message) => {
-            DeltaError::StorageUnavailable { message }
+        FleetClientError::GatewayUnavailable(message)
+        | FleetClientError::HsmUnavailable(message) => DeltaError::StorageUnavailable { message },
+        FleetClientError::InvalidFirmwareImage(detail) => {
+            DeltaError::InvalidFirmwareImage { detail }
         }
-        FleetClientError::InvalidFirmwareImage(detail) => DeltaError::InvalidFirmwareImage { detail },
     }
 }
 
@@ -86,10 +92,17 @@ impl Task for SendTelemetryPing {
             .cancel_grace(Duration::from_secs(10))
     }
 
-    async fn run(attempt: Attempt, input: Self::Input) -> Result<Self::Output, AttemptStop<Self::Error>> {
+    async fn run(
+        attempt: Attempt,
+        input: Self::Input,
+    ) -> Result<Self::Output, AttemptStop<Self::Error>> {
         let gateway = FleetGatewayClient::connect();
         gateway
-            .ack_device_ping(&input.device_id, &input.firmware_version, attempt.operation_key())
+            .ack_device_ping(
+                &input.device_id,
+                &input.firmware_version,
+                attempt.operation_key(),
+            )
             .await
             .map_err(|err| AttemptStop::Failed(telemetry_error(err)))
     }
@@ -119,9 +132,14 @@ impl BlockingTask for SignFirmwareNative {
             .on_stop_request(OnStopRequest::KillAfterGrace)
     }
 
-    fn run(attempt: blocking::Attempt, input: Self::Input) -> Result<Self::Output, AttemptStop<Self::Error>> {
+    fn run(
+        attempt: blocking::Attempt,
+        input: Self::Input,
+    ) -> Result<Self::Output, AttemptStop<Self::Error>> {
         let signer = NativeSigningLibrary::load();
-        signer.sign_image(&input, attempt.operation_key()).map_err(|err| AttemptStop::Failed(signing_error(err)))
+        signer
+            .sign_image(&input, attempt.operation_key())
+            .map_err(|err| AttemptStop::Failed(signing_error(err)))
     }
 }
 
@@ -149,7 +167,10 @@ impl Task for CompressFirmwareDelta {
             .on_stop_request(OnStopRequest::KillAfterGrace)
     }
 
-    async fn run(attempt: Attempt, input: Self::Input) -> Result<Self::Output, AttemptStop<Self::Error>> {
+    async fn run(
+        attempt: Attempt,
+        input: Self::Input,
+    ) -> Result<Self::Output, AttemptStop<Self::Error>> {
         let compressor = FirmwareDeltaCompressor::connect();
         compressor
             .build_delta(&input, attempt.operation_key())

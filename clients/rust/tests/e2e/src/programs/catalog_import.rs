@@ -181,11 +181,7 @@ macro_rules! async_program {
                 key = |input: &ReportIn| input.catalog_id.clone(),
                 result = |input: ReportIn| Report {
                     catalog_id: input.catalog_id,
-                    items: input
-                        .items
-                        .into_iter()
-                        .map(NodeValue::into_inner)
-                        .collect(),
+                    items: input.items.into_iter().map(NodeValue::into_inner).collect(),
                     sharded: input.sharded.into_inner(),
                 },
                 gate = None,

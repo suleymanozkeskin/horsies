@@ -1,6 +1,6 @@
 // The task children of `horsies worker <module>`: the worker starts its children with the arguments of the CLI plus the
-// socket descriptor and its pid, so the command must start such a process as a child. `test.failing` marks the promise
-// that 0.9.0 does not keep: bun fails it when it starts to pass. The test stops every process that it started, by pid.
+// socket descriptor and its pid, so the command must start such a process as a child. A promise that 0.9.0 does not keep would be a
+// `test.failing`; none is left. The test stops every process that it started, by pid.
 // Needs the addon (HORSIES_NATIVE_ADDON_PATH) and the test database (HORSIES_TEST_DATABASE_URL).
 
 import assert from "node:assert/strict";

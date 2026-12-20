@@ -18,8 +18,8 @@ use horsies::{
 use serde::{Deserialize, Serialize};
 
 use crate::programs::common::{
-    GATED_BODY_TIMEOUT, WORKFLOW_DEADLINE, apply, apply_blocking, mixed_worker,
-    start_only, start_only_blocking, wait_at_gate, wait_at_gate_blocking,
+    GATED_BODY_TIMEOUT, WORKFLOW_DEADLINE, apply, apply_blocking, mixed_worker, start_only,
+    start_only_blocking, wait_at_gate, wait_at_gate_blocking,
 };
 use crate::selection::Mode;
 
@@ -111,12 +111,7 @@ macro_rules! async_program {
                     input: TicketIn,
                 ) -> Result<Opened, AttemptStop<NoError>> {
                     start_only("open", &input.ticket_id, &attempt).await;
-                    wait_at_gate(
-                        "open",
-                        &input.ticket_id,
-                        &open_gate(&input.ticket_id),
-                    )
-                    .await;
+                    wait_at_gate("open", &input.ticket_id, &open_gate(&input.ticket_id)).await;
                     Ok(Opened {
                         ticket_id: input.ticket_id,
                     })
@@ -163,17 +158,14 @@ macro_rules! async_program {
                 type Error = TicketError;
 
                 fn spec() -> DurableFunctionSpec<Self> {
-                    DurableFunctionSpec::new($execution, WORKFLOW_DEADLINE)
-                        .signal(CUSTOMER_REPLY)
+                    DurableFunctionSpec::new($execution, WORKFLOW_DEADLINE).signal(CUSTOMER_REPLY)
                 }
 
                 async fn run(
                     ctx: WorkflowContext,
                     input: TicketIn,
                 ) -> Result<Transcript, RunStop<TicketError>> {
-                    let _opened = ctx
-                        .run_step(OpenTicket::call(input.clone()))
-                        .await?;
+                    let _opened = ctx.run_step(OpenTicket::call(input.clone())).await?;
                     let mut texts: Vec<String> = Vec::new();
                     for number in 1..=REPLIES_PER_TICKET {
                         let text = match ctx
@@ -214,7 +206,9 @@ macro_rules! async_program {
                     .durable_function::<Ticket>()
             }
 
-            pub fn ticket_call(input: TicketIn) -> DurableFunctionCall<TicketIn, Transcript, TicketError> {
+            pub fn ticket_call(
+                input: TicketIn,
+            ) -> DurableFunctionCall<TicketIn, Transcript, TicketError> {
                 Ticket::call(input)
             }
         }
@@ -264,10 +258,7 @@ pub mod shared_thread {
             BlockingTaskSpec::new(Execution::Shared, GATED_BODY_TIMEOUT)
         }
 
-        fn run(
-            attempt: blocking::Attempt,
-            input: LogIn,
-        ) -> Result<Logged, AttemptStop<NoError>> {
+        fn run(attempt: blocking::Attempt, input: LogIn) -> Result<Logged, AttemptStop<NoError>> {
             let key = log_key(&input.ticket_id, input.number);
             start_only_blocking("log", &key, &attempt);
             if input.number == REPLIES_PER_TICKET {

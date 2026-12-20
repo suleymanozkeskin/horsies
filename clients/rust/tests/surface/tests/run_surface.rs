@@ -5,7 +5,9 @@ use horsies_surface_tests::fixtures::ChargeError;
 
 #[test]
 fn error_codes_match_the_derive_output() {
-    let declined = ChargeError::CardDeclined { code: "declined".to_owned() };
+    let declined = ChargeError::CardDeclined {
+        code: "declined".to_owned(),
+    };
     assert_eq!(declined.code(), "CARD_DECLINED");
     assert_eq!(ChargeError::GatewayTimeout.code(), "GATEWAY_TIMEOUT");
 }

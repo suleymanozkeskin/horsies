@@ -1,6 +1,6 @@
-// Smallest reproduction of the TypeScript product finding that DUR-02 (the database-steps test) hits: a workflow run
-// that tx.start starts inside a database step has origin SENT_BY_CALLER, not SENT_BY_RUN of the parent workflow run
-// and the database step (the held start of the step transaction carries no step lineage).
+// Smallest reproduction of the finding that DUR-02 (the database-steps test) hit: a workflow run that tx.start starts
+// inside a database step has origin SENT_BY_RUN of the parent workflow run and the database step (the held start of the
+// step transaction once carried no step lineage, so the origin read SENT_BY_CALLER).
 
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
@@ -77,7 +77,7 @@ const DEFINITIONS = Definitions({
 });
 
 describe("TypeScript finding: tx.start inside a database step", () => {
-  test.failing("smallest reproduction: the started run has origin SENT_BY_RUN of the parent run and step", async () => {
+  test("smallest reproduction: the started run has origin SENT_BY_RUN of the parent run and step", async () => {
     await withTempDatabase("ts_bug_tx_start_origin", async (url) => {
       const created = await TestRuntime.create(DEFINITIONS, { url });
 

@@ -1,6 +1,6 @@
 use crate::domain::{
-    CarrierBooking, CarrierBookingInput, CustomsClearance, CustomsClearanceInput,
-    HubDispatchInput, HubDispatchReceipt,
+    CarrierBooking, CarrierBookingInput, CustomsClearance, CustomsClearanceInput, HubDispatchInput,
+    HubDispatchReceipt,
 };
 
 #[derive(Debug, Clone)]

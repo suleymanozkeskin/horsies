@@ -9,20 +9,18 @@ use horsies::{
     WorkflowRunEvent,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
-use horsies_e2e::helpers::{
-    AttemptsOfBody, check_attempts_match_ledger, wait_for_end,
-};
+use horsies_e2e::helpers::{AttemptsOfBody, check_attempts_match_ledger, wait_for_end};
 use horsies_e2e::invariants::{
-    self, StepAddress, body_key, completed_text, effect_set, task_id, PAGE_SIZE,
+    self, PAGE_SIZE, StepAddress, body_key, completed_text, effect_set, task_id,
 };
 use horsies_e2e::ledger;
 use horsies_e2e::liveness::{RECOVERY_BOUND, STEP_BOUND};
 use horsies_e2e::programs::repricing::{
-    self as program, Price, Probe, RepriceIn, Repriced, GATED_SKUS, LIMIT_MAX_OPEN, LIMIT_NAME,
-    PRICE_GATE, PROBES_NEEDED, PROBE_REGIONS, SKU_COUNT,
+    self as program, GATED_SKUS, LIMIT_MAX_OPEN, LIMIT_NAME, PRICE_GATE, PROBE_REGIONS,
+    PROBES_NEEDED, Price, Probe, RepriceIn, Repriced, SKU_COUNT,
 };
-use horsies_e2e::selection::{Mode, Program, Selection};
 use horsies_e2e::scenario_per_mode;
+use horsies_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 
@@ -275,14 +273,8 @@ async fn scenario(mode: Mode) {
         let id = task_id(made, "probe step");
         probe_refs.push(program::probe_task_ref(id));
     }
-    for (number, sku) in task_numbers[..SKU_COUNT as usize]
-        .iter()
-        .zip(0..SKU_COUNT)
-    {
-        let found = match app
-            .step(&run, *number, program::price_definition())
-            .await
-        {
+    for (number, sku) in task_numbers[..SKU_COUNT as usize].iter().zip(0..SKU_COUNT) {
+        let found = match app.step(&run, *number, program::price_definition()).await {
             Ok(found) => found,
             Err(reason) => panic!("price step {number}: {reason}"),
         };
@@ -309,10 +301,7 @@ async fn scenario(mode: Mode) {
     assert_eq!(stops.len(), 1, "{stops:?}");
     for (index, number) in task_numbers[SKU_COUNT as usize..].iter().enumerate() {
         let region = u32::try_from(index).expect("the region fits u32");
-        let found = match app
-            .step(&run, *number, program::probe_definition())
-            .await
-        {
+        let found = match app.step(&run, *number, program::probe_definition()).await {
             Ok(found) => found,
             Err(reason) => panic!("probe step {number}: {reason}"),
         };
@@ -324,16 +313,14 @@ async fn scenario(mode: Mode) {
             );
         } else {
             match found.outcome {
-                Some(Err(StepError::NotCompleted(not_completed))) => {
-                    match not_completed.reason {
-                        NodeEndReason::Cancelled(cancelled) => assert_eq!(
-                            cancelled.code,
-                            NodeEndCancel::StoppedByWorkflowCode,
-                            "probe region {region}: cancel code"
-                        ),
-                        other => panic!("probe region {region}: reason {other:?}"),
-                    }
-                }
+                Some(Err(StepError::NotCompleted(not_completed))) => match not_completed.reason {
+                    NodeEndReason::Cancelled(cancelled) => assert_eq!(
+                        cancelled.code,
+                        NodeEndCancel::StoppedByWorkflowCode,
+                        "probe region {region}: cancel code"
+                    ),
+                    other => panic!("probe region {region}: reason {other:?}"),
+                },
                 other => panic!("probe region {region}: outcome {other:?}"),
             }
         }
@@ -391,10 +378,7 @@ async fn scenario(mode: Mode) {
     let all_sku_refs: Vec<&str> = all_skus.iter().map(String::as_str).collect();
     invariants::check_effects_once(
         &url,
-        &effect_set(&[
-            ("price", &all_sku_refs),
-            ("probe", &completing_regions),
-        ]),
+        &effect_set(&[("price", &all_sku_refs), ("probe", &completing_regions)]),
     )
     .await;
     let mut expected_starts = BTreeMap::new();
@@ -417,11 +401,7 @@ async fn scenario(mode: Mode) {
             attempts,
         });
     }
-    for (region, probe_ref) in probe_refs
-        .iter()
-        .take(PROBES_NEEDED as usize)
-        .enumerate()
-    {
+    for (region, probe_ref) in probe_refs.iter().take(PROBES_NEEDED as usize).enumerate() {
         let attempts = invariants::attempts(&app, probe_ref).await;
         attempts_runs.push(AttemptsOfBody {
             label: body_key("probe", &region.to_string()),
@@ -455,11 +435,7 @@ async fn scenario(mode: Mode) {
     let _lost_wake_ups = invariants::check_lost_wake_ups(&app, &run, &killed_worker).await;
 
     // The wait_all_list step ended once, after the last price effect; the wake-ups ran on the three workers only.
-    let last_effect = applied
-        .values()
-        .max()
-        .cloned()
-        .expect("the price effects");
+    let last_effect = applied.values().max().cloned().expect("the price effects");
     let history = invariants::history(&app, &run).await;
     let ended_all: Vec<DateTime<Utc>> = history
         .iter()

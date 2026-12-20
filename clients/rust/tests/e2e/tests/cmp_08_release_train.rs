@@ -7,9 +7,9 @@ use std::time::Duration;
 
 use horsies::{
     ChildStepEndReason, Client, DefinitionRef, DurableRunEndReason, GraphChildStepEndReason,
-    GraphRunEndReason, NodeEndReason, Origin, RunEndKind, RunId, SignalDelivery,
-    SignalOutcome, StartOutcome, StepError, StepFacts, WaitAnswer, WaitError, WorkflowRef,
-    WorkflowRunId, WorkflowRunStatus,
+    GraphRunEndReason, NodeEndReason, Origin, RunEndKind, RunId, SignalDelivery, SignalOutcome,
+    StartOutcome, StepError, StepFacts, WaitAnswer, WaitError, WorkflowRef, WorkflowRunId,
+    WorkflowRunStatus,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
 use horsies_e2e::helpers::{
@@ -22,11 +22,11 @@ use horsies_e2e::ledger;
 use horsies_e2e::liveness::{RECOVERY_BOUND, STEP_BOUND};
 use horsies_e2e::mix;
 use horsies_e2e::programs::release_train::{
-    self as program, Audit, BuildRef, Go, LintFailed, Note, QuorumValue, TestRef, Train,
-    NOTED_BUILDS, TRAIN_GATE, TRAIN_ID, GO,
+    self as program, Audit, BuildRef, GO, Go, LintFailed, NOTED_BUILDS, Note, QuorumValue,
+    TRAIN_GATE, TRAIN_ID, TestRef, Train,
 };
-use horsies_e2e::selection::{Mode, Program, Selection};
 use horsies_e2e::scenario_per_mode;
+use horsies_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const END_BOUND: Duration = Duration::from_secs(RECOVERY_BOUND.as_secs() + 60);
@@ -353,21 +353,11 @@ async fn node_step_number(app: &Client, root: &program::ReleaseTrainRef, node: &
     }
 }
 
-async fn node_outcome_text(
-    app: &Client,
-    root: &program::ReleaseTrainRef,
-    node: &str,
-) -> String {
+async fn node_outcome_text(app: &Client, root: &program::ReleaseTrainRef, node: &str) -> String {
     match node {
-        "build_a" => {
-            graph_child_step_text(app, root, node, program::build_ok_definition()).await
-        }
-        "build_b" => {
-            graph_child_step_text(app, root, node, program::build_hold_definition()).await
-        }
-        "build_c" => {
-            graph_child_step_text(app, root, node, program::build_fail_definition()).await
-        }
+        "build_a" => graph_child_step_text(app, root, node, program::build_ok_definition()).await,
+        "build_b" => graph_child_step_text(app, root, node, program::build_hold_definition()).await,
+        "build_c" => graph_child_step_text(app, root, node, program::build_fail_definition()).await,
         "test_x" | "test_y" | "test_z" => test_child_step_text(app, root, node).await,
         "docs" => graph_child_step_text(app, root, node, program::docs_definition()).await,
         "announce_docs" => announce_child_step_text(app, root, node).await,
@@ -416,7 +406,9 @@ async fn scenario(mode: Mode) {
         other => panic!("the start of release_train: {other:?}"),
     };
     let mut children: BTreeMap<&'static str, Child> = BTreeMap::new();
-    for node in ["build_a", "build_b", "build_c", "test_x", "test_y", "test_z", "deep"] {
+    for node in [
+        "build_a", "build_b", "build_c", "test_x", "test_y", "test_z", "deep",
+    ] {
         let found = child_run(
             &app,
             &root,
@@ -449,7 +441,11 @@ async fn scenario(mode: Mode) {
         .kill_tree()
         .expect("the kill of the first worker");
     assert!(
-        !scenario.workers.get(first).alive().expect("poll the killed worker"),
+        !scenario
+            .workers
+            .get(first)
+            .alive()
+            .expect("poll the killed worker"),
         "the killed worker is still alive"
     );
 
@@ -521,7 +517,11 @@ async fn scenario(mode: Mode) {
         docs_state.facts
     );
     let announce_state = match app
-        .step(&root, "announce_docs".to_owned(), program::announce_docs_definition())
+        .step(
+            &root,
+            "announce_docs".to_owned(),
+            program::announce_docs_definition(),
+        )
         .await
     {
         Ok(state) => state,
@@ -533,7 +533,11 @@ async fn scenario(mode: Mode) {
         announce_state.facts
     );
     let publish = match app
-        .step(&root, "publish_docs".to_owned(), program::publish_definition())
+        .step(
+            &root,
+            "publish_docs".to_owned(),
+            program::publish_definition(),
+        )
         .await
     {
         Ok(state) => state,
@@ -602,9 +606,7 @@ async fn scenario(mode: Mode) {
     .await;
     let inner = program::inner_ref(workflow_id(inner, "the inner graph"));
     let inner_end = match app.wait(&inner, Duration::ZERO).await {
-        Err(WaitError::NotCompleted(not_completed)) => {
-            describe_graph_run_end(not_completed.reason)
-        }
+        Err(WaitError::NotCompleted(not_completed)) => describe_graph_run_end(not_completed.reason),
         other => panic!("inner graph end: {other:?}"),
     };
     assert_eq!(inner_end, "FAILED EndJoinNotMet", "inner graph");
@@ -733,13 +735,7 @@ async fn scenario(mode: Mode) {
         Child::Durable(run) => run.clone(),
         Child::Graph(_) => panic!("test_x is a durable function"),
     };
-    let x_step = child_run(
-        &app,
-        &test_x,
-        StepAddress::Number(1),
-        "the step of test_x",
-    )
-    .await;
+    let x_step = child_run(&app, &test_x, StepAddress::Number(1), "the step of test_x").await;
     let x_step = program::test_gated_task_ref(task_id(x_step, "test_x step"));
     let facts = invariants::attempts(&app, &x_step).await;
     let lost = invariants::check_lost_then_retried(&facts, &killed_worker, "test_x step");
@@ -805,14 +801,12 @@ async fn scenario_probe(mode: Mode) -> (Scenario, Client, program::AnyProbeRef, 
         other => panic!("the start of any_probe: {other:?}"),
     };
     let read = wait_until(
-        async || {
-            match app
-                .step(&root, "first".to_owned(), program::probe_note_definition())
-                .await
-            {
-                Ok(state) if matches!(state.facts, StepFacts::Ended(_)) => Some(state),
-                Ok(_) | Err(_) => None,
-            }
+        async || match app
+            .step(&root, "first".to_owned(), program::probe_note_definition())
+            .await
+        {
+            Ok(state) if matches!(state.facts, StepFacts::Ended(_)) => Some(state),
+            Ok(_) | Err(_) => None,
         },
         STEP_BOUND,
         "the node first ended",
@@ -835,13 +829,7 @@ async fn cmp_08_bug_a_node_behind_an_any_of_join_reads_a_member_that_has_not_end
         Some(Ok(note)) => assert_eq!(note, expected),
         other => panic!("the node first: {other:?}"),
     }
-    let held = child_run(
-        &app,
-        &root,
-        StepAddress::Node("held"),
-        "the run of held",
-    )
-    .await;
+    let held = child_run(&app, &root, StepAddress::Node("held"), "the run of held").await;
     let held = program::build_hold_ref(workflow_id(held, "held"));
     let sent = app
         .signal(

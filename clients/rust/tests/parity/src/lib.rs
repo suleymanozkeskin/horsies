@@ -8,13 +8,13 @@ use std::time::Duration;
 
 use chrono_tz::Tz;
 use horsies::{
-    blocking, AllOf, Attempt, AttemptStop, BlockingTask, BlockingTaskSpec, Client, Config,
-    Database, Definitions, Execution, Graph, GraphBuilder, GraphEnd, GraphNodeEndReason,
-    GraphRunRef, GraphSpec, HorsiesError, InvalidConfig, IsolatedProcesses, CommandOutcome, KeyedSendOutcome,
-    NoError, NodeOutcome, NodeOutcomeValue, OnStopRequest, Once, Queue, Retention, Retry, RunDeadline,
-    RerunOutcome, RunningSteps, Schedule, SchedulePattern, Scheduler, SendOutcome, SharedAsyncProcesses,
-    SharedProcessSpec, SharedThreadProcesses, StartOutcome, StopRequestAnswer, Task, TaskRunRef, TaskSpec, WaitError, Worker,
-    WorkflowPolicy,
+    blocking, AllOf, Attempt, AttemptStop, BlockingTask, BlockingTaskSpec, Client, CommandOutcome,
+    Config, Database, Definitions, Execution, Graph, GraphBuilder, GraphEnd, GraphNodeEndReason,
+    GraphRunRef, GraphSpec, HorsiesError, InvalidConfig, IsolatedProcesses, KeyedSendOutcome,
+    NoError, NodeOutcome, NodeOutcomeValue, OnStopRequest, Once, Queue, RerunOutcome, Retention,
+    Retry, RunDeadline, RunningSteps, Schedule, SchedulePattern, Scheduler, SendOutcome,
+    SharedAsyncProcesses, SharedProcessSpec, SharedThreadProcesses, StartOutcome,
+    StopRequestAnswer, Task, TaskRunRef, TaskSpec, WaitError, Worker, WorkflowPolicy,
 };
 use serde::{Deserialize, Serialize};
 
@@ -122,7 +122,8 @@ impl Task for Refuse {
     async fn run(_attempt: Attempt, input: ValueInput) -> Result<i64, AttemptStop<ParityCode>> {
         Err(ParityCode::Refused {
             detail: format!("refused {}", input.value),
-        }.into())
+        }
+        .into())
     }
 }
 
@@ -143,7 +144,8 @@ impl Task for Transient {
     async fn run(_attempt: Attempt, input: ValueInput) -> Result<i64, AttemptStop<ParityCode>> {
         Err(ParityCode::Transient {
             detail: format!("transient {}", input.value),
-        }.into())
+        }
+        .into())
     }
 }
 
@@ -188,7 +190,8 @@ impl Task for Double {
             | NodeOutcome::NotCompleted(_)
             | NodeOutcome::NodeNotEnded(_) => Err(ParityCode::UpstreamFailed {
                 detail: "the upstream failed".to_owned(),
-            }.into()),
+            }
+            .into()),
         }
     }
 }
@@ -207,14 +210,18 @@ impl Task for DoubleChild {
             .retry(Retry::none())
             .retention(Retention::days(7))
     }
-    async fn run(_attempt: Attempt, input: DoubleChildInput) -> Result<i64, AttemptStop<ParityCode>> {
+    async fn run(
+        _attempt: Attempt,
+        input: DoubleChildInput,
+    ) -> Result<i64, AttemptStop<ParityCode>> {
         match input.upstream.into_inner() {
             NodeOutcome::Completed(value) => Ok(value * 2),
             NodeOutcome::Failed(_)
             | NodeOutcome::NotCompleted(_)
             | NodeOutcome::NodeNotEnded(_) => Err(ParityCode::UpstreamFailed {
                 detail: "the upstream child failed".to_owned(),
-            }.into()),
+            }
+            .into()),
         }
     }
 }
@@ -253,7 +260,8 @@ impl Task for RefuseAsync {
     async fn run(_attempt: Attempt, input: ValueInput) -> Result<i64, AttemptStop<ParityCode>> {
         Err(ParityCode::Refused {
             detail: format!("refused {}", input.value),
-        }.into())
+        }
+        .into())
     }
 }
 
@@ -272,7 +280,8 @@ impl Task for TransientAsync {
     async fn run(_attempt: Attempt, input: ValueInput) -> Result<i64, AttemptStop<ParityCode>> {
         Err(ParityCode::Transient {
             detail: format!("transient {}", input.value),
-        }.into())
+        }
+        .into())
     }
 }
 
@@ -334,7 +343,8 @@ impl BlockingTask for RefuseThread {
     fn run(_attempt: blocking::Attempt, input: ValueInput) -> Result<i64, AttemptStop<ParityCode>> {
         Err(ParityCode::Refused {
             detail: format!("refused {}", input.value),
-        }.into())
+        }
+        .into())
     }
 }
 
@@ -353,7 +363,8 @@ impl BlockingTask for TransientThread {
     fn run(_attempt: blocking::Attempt, input: ValueInput) -> Result<i64, AttemptStop<ParityCode>> {
         Err(ParityCode::Transient {
             detail: format!("transient {}", input.value),
-        }.into())
+        }
+        .into())
     }
 }
 
@@ -1052,8 +1063,7 @@ pub async fn run_sends(client: &Client, scenario: &Scenario) -> Result<Vec<Strin
             serde_json::json!({"kind": "task", "index": index, "id": item.id_text()}).to_string(),
         );
     }
-    let mut runs: Vec<GraphRunRef<(), i64>> =
-        Vec::with_capacity(scenario.workflows.len());
+    let mut runs: Vec<GraphRunRef<(), i64>> = Vec::with_capacity(scenario.workflows.len());
     for (index, workflow) in scenario.workflows.iter().enumerate() {
         let outcome = match *workflow {
             CHAIN_NAME => client.start(ParityChain::call(())).await,

@@ -88,10 +88,7 @@ macro_rules! include_holds_async {
                     .on_stop_request(OnStopRequest::KillAfterGrace)
             }
 
-            async fn run(
-                attempt: Attempt,
-                value: Label,
-            ) -> Result<Done, AttemptStop<NoError>> {
+            async fn run(attempt: Attempt, value: Label) -> Result<Done, AttemptStop<NoError>> {
                 start_only("hold_killed", &value.label, &attempt).await;
                 let gate = gate_name("hold_killed", &value.label);
                 match ledger::wait_gate(&gate).await {
@@ -126,10 +123,7 @@ macro_rules! include_holds_async {
                     .on_stop_request(OnStopRequest::LeaveToBody)
             }
 
-            async fn run(
-                attempt: Attempt,
-                value: Label,
-            ) -> Result<Done, AttemptStop<NoError>> {
+            async fn run(attempt: Attempt, value: Label) -> Result<Done, AttemptStop<NoError>> {
                 start_only("hold_left", &value.label, &attempt).await;
                 let gate = gate_name("hold_left", &value.label);
                 match ledger::wait_gate(&gate).await {
@@ -203,10 +197,7 @@ macro_rules! async_program {
                     TaskSpec::new($execution, GATED_BODY_TIMEOUT)
                 }
 
-                async fn run(
-                    attempt: Attempt,
-                    value: Label,
-                ) -> Result<Done, AttemptStop<NoError>> {
+                async fn run(attempt: Attempt, value: Label) -> Result<Done, AttemptStop<NoError>> {
                     start_only("score", &value.label, &attempt).await;
                     let gate = gate_name("score", &value.label);
                     match ledger::wait_gate_or_stop(&gate, || stopped(&attempt)).await {
@@ -215,7 +206,7 @@ macro_rules! async_program {
                             return Ok(Done {
                                 stage: "score".to_owned(),
                                 label: value.label,
-                            })
+                            });
                         }
                         Ok(StoppableGateAnswer::TimedOut(closed)) => {
                             panic!(
@@ -242,37 +233,25 @@ macro_rules! async_program {
                 type Error = NoError;
 
                 fn spec() -> TaskSpec<Self> {
-                    TaskSpec::new($execution, GATED_BODY_TIMEOUT)
-                        .on_stop_request($notify_stop)
+                    TaskSpec::new($execution, GATED_BODY_TIMEOUT).on_stop_request($notify_stop)
                 }
 
-                async fn run(
-                    attempt: Attempt,
-                    value: Label,
-                ) -> Result<Done, AttemptStop<NoError>> {
+                async fn run(attempt: Attempt, value: Label) -> Result<Done, AttemptStop<NoError>> {
                     start_only("notify", &value.label, &attempt).await;
                     let gate = gate_name("notify", &value.label);
                     match ledger::wait_gate_or_stop(&gate, || stopped(&attempt)).await {
                         Ok(StoppableGateAnswer::Open) => {}
-                        Ok(StoppableGateAnswer::Stopped(_)) => {
-                            match attempt.stop_request() {
-                                StopRequestAnswer::StopRequested(requested) => {
-                                    let key = format!(
-                                        "{}:{}",
-                                        value.label,
-                                        stop_cause_text(requested.cause)
-                                    );
-                                    apply("saw_stop", &key, &attempt).await;
-                                    return Err(requested.into());
-                                }
-                                StopRequestAnswer::NoStopRequest => {
-                                    panic!(
-                                        "notify {}: stopped with no stop request",
-                                        value.label
-                                    )
-                                }
+                        Ok(StoppableGateAnswer::Stopped(_)) => match attempt.stop_request() {
+                            StopRequestAnswer::StopRequested(requested) => {
+                                let key =
+                                    format!("{}:{}", value.label, stop_cause_text(requested.cause));
+                                apply("saw_stop", &key, &attempt).await;
+                                return Err(requested.into());
                             }
-                        }
+                            StopRequestAnswer::NoStopRequest => {
+                                panic!("notify {}: stopped with no stop request", value.label)
+                            }
+                        },
                         Ok(StoppableGateAnswer::TimedOut(closed)) => {
                             panic!(
                                 "notify {}: the gate {} was never opened",
@@ -316,11 +295,9 @@ macro_rules! async_program {
                 type Error = NoError;
 
                 fn spec() -> DurableFunctionSpec<Self> {
-                    DurableFunctionSpec::new($execution, WORKFLOW_DEADLINE)
-                        .end_hook(EndHook::task::<Archived, NoError>(
-                            ArchiveCase::definition(),
-                            None,
-                        ))
+                    DurableFunctionSpec::new($execution, WORKFLOW_DEADLINE).end_hook(
+                        EndHook::task::<Archived, NoError>(ArchiveCase::definition(), None),
+                    )
                 }
 
                 async fn run(
@@ -333,9 +310,7 @@ macro_rules! async_program {
                     }
                     send_holds_async!($holds, ctx, value);
                     match ctx.run_step(Score::call(value.clone())).await {
-                        Ok(_) => Ok(Reviewed {
-                            label: value.label,
-                        }),
+                        Ok(_) => Ok(Reviewed { label: value.label }),
                         Err(failure) => Err(failure.into()),
                     }
                 }
@@ -385,10 +360,7 @@ pub mod shared_thread {
             BlockingTaskSpec::new(Execution::Shared, GATED_BODY_TIMEOUT)
         }
 
-        fn run(
-            attempt: blocking::Attempt,
-            value: Label,
-        ) -> Result<Done, AttemptStop<NoError>> {
+        fn run(attempt: blocking::Attempt, value: Label) -> Result<Done, AttemptStop<NoError>> {
             start_only_blocking("score", &value.label, &attempt);
             let gate = gate_name("score", &value.label);
             match ledger::wait_gate_or_stop_blocking(&gate, || stopped_blocking(&attempt)) {
@@ -397,7 +369,7 @@ pub mod shared_thread {
                     return Ok(Done {
                         stage: "score".to_owned(),
                         label: value.label,
-                    })
+                    });
                 }
                 Ok(StoppableGateAnswer::TimedOut(closed)) => {
                     panic!(
@@ -427,21 +399,14 @@ pub mod shared_thread {
             BlockingTaskSpec::new(Execution::Shared, GATED_BODY_TIMEOUT)
         }
 
-        fn run(
-            attempt: blocking::Attempt,
-            value: Label,
-        ) -> Result<Done, AttemptStop<NoError>> {
+        fn run(attempt: blocking::Attempt, value: Label) -> Result<Done, AttemptStop<NoError>> {
             start_only_blocking("notify", &value.label, &attempt);
             let gate = gate_name("notify", &value.label);
             match ledger::wait_gate_or_stop_blocking(&gate, || stopped_blocking(&attempt)) {
                 Ok(StoppableGateAnswer::Open) => {}
                 Ok(StoppableGateAnswer::Stopped(_)) => match attempt.stop_request() {
                     StopRequestAnswer::StopRequested(requested) => {
-                        let key = format!(
-                            "{}:{}",
-                            value.label,
-                            stop_cause_text(requested.cause)
-                        );
+                        let key = format!("{}:{}", value.label, stop_cause_text(requested.cause));
                         apply_blocking("saw_stop", &key, &attempt);
                         return Err(requested.into());
                     }
@@ -490,25 +455,18 @@ pub mod shared_thread {
         type Error = NoError;
 
         fn spec() -> BlockingDurableFunctionSpec<Self> {
-            BlockingDurableFunctionSpec::new(Execution::Shared, WORKFLOW_DEADLINE)
-                .end_hook(EndHook::task::<Archived, NoError>(
-                    ArchiveCase::definition(),
-                    None,
-                ))
+            BlockingDurableFunctionSpec::new(Execution::Shared, WORKFLOW_DEADLINE).end_hook(
+                EndHook::task::<Archived, NoError>(ArchiveCase::definition(), None),
+            )
         }
 
-        fn run(
-            ctx: blocking::WorkflowContext,
-            value: Label,
-        ) -> Result<Reviewed, RunStop<NoError>> {
+        fn run(ctx: blocking::WorkflowContext, value: Label) -> Result<Reviewed, RunStop<NoError>> {
             match ctx.send(NotifyAnalyst::call(value.clone())) {
                 Ok(_) => {}
                 Err(failure) => return Err(failure.into()),
             }
             match ctx.run_step(Score::call(value.clone())) {
-                Ok(_) => Ok(Reviewed {
-                    label: value.label,
-                }),
+                Ok(_) => Ok(Reviewed { label: value.label }),
                 Err(failure) => Err(failure.into()),
             }
         }

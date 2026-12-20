@@ -21,10 +21,17 @@ pub enum SupportError {
 impl fmt::Display for SupportError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            SupportError::ServerUrlMissing => formatter.write_str("HORSIES_TEST_DATABASE_URL names the test server"),
-            SupportError::ServerUrlInvalid { cause } => write!(formatter, "the test server URL is invalid: {cause}"),
+            SupportError::ServerUrlMissing => {
+                formatter.write_str("HORSIES_TEST_DATABASE_URL names the test server")
+            }
+            SupportError::ServerUrlInvalid { cause } => {
+                write!(formatter, "the test server URL is invalid: {cause}")
+            }
             SupportError::PrefixInvalid { prefix } => {
-                write!(formatter, "HORSIES_TEST_DATABASE_PREFIX {prefix:?} is not a lowercase identifier of at most 24 bytes that ends in `_`")
+                write!(
+                    formatter,
+                    "HORSIES_TEST_DATABASE_PREFIX {prefix:?} is not a lowercase identifier of at most 24 bytes that ends in `_`"
+                )
             }
             SupportError::Server { subject, cause } => write!(formatter, "{subject}: {cause}"),
             SupportError::Process { subject, cause } => write!(formatter, "{subject}: {cause}"),

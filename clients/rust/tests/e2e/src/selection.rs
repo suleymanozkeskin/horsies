@@ -14,7 +14,6 @@ pub const BUILD_VARIABLE: &str = "HORSIES_E2E_BUILD";
 /// The scenario programs that a worker can serve.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Program {
-
     /// CMP-02: tenant onboarding three levels deep.
     Onboarding,
     /// CMP-03: a graph whose children end every way.

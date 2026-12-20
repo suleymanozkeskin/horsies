@@ -4,24 +4,24 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use crate::harness::{WORKER_BOOT_BOUND, WorkerRef, Workers};
+use crate::mix::kill_child;
 use chrono::{DateTime, Utc};
 use horsies::{
     AttemptEnd, AttemptFacts as AttemptRead, Client, Config, Database, KeyedStartOutcome,
     PageRequest, Reason, RunFilter, RunSummary, StartOutcome, TaskRunStatus, WakeUpEndCode,
-    WorkflowRunEvent, WorkerEntry, WorkerStateCode,
+    WorkerEntry, WorkerStateCode, WorkflowRunEvent,
 };
-use crate::harness::{Workers, WorkerRef, WORKER_BOOT_BOUND};
-use crate::mix::kill_child;
 use horsies_program_test_support::database::ScratchDatabase;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use crate::generated::case_model::{canonical_run, Case, EventKind, RootStart, Run};
+use crate::generated::case_model::{Case, EventKind, RootStart, Run, canonical_run};
 use crate::generated::driver::{
-    send_event, DriveFailure, Driven, EventReport, FaultReport, WindowReport,
+    DriveFailure, Driven, EventReport, FaultReport, WindowReport, send_event,
 };
 use crate::generated::ledger_gen;
 use crate::generated::logs;
-use crate::generated::observe::{index_runs, open_run_count, HandleKind, PaletteRef, RunHandle};
+use crate::generated::observe::{HandleKind, PaletteRef, RunHandle, index_runs, open_run_count};
 use crate::generated::palette::PaletteOps;
 use crate::generated::palette_types::RunIn;
 
@@ -156,7 +156,9 @@ async fn wait_live_worker(app: &Client, pid: u32) -> Result<(), LiveFailure> {
             return Err(LiveFailure::Stuck {
                 window: 0,
                 waiting_for: "second_worker",
-                detail: format!("the worker of pid {pid} was not live within {WORKER_BOOT_BOUND:?}"),
+                detail: format!(
+                    "the worker of pid {pid} was not live within {WORKER_BOOT_BOUND:?}"
+                ),
             });
         }
         tokio::time::sleep(POLL).await;
@@ -172,10 +174,7 @@ async fn start_worker(
     app: &Client,
 ) -> Result<WorkerRef, LiveFailure> {
     let binary = worker_binary();
-    let mut env: Vec<(&str, &str)> = vec![
-        ("HORSIES_GEN_MODE", mode_text),
-        ("RUST_BACKTRACE", "1"),
-    ];
+    let mut env: Vec<(&str, &str)> = vec![("HORSIES_GEN_MODE", mode_text), ("RUST_BACKTRACE", "1")];
     if hold_text != "[]" {
         env.push(("HORSIES_GEN_HOLD", hold_text));
     }
@@ -428,13 +427,24 @@ impl Sweep {
 
 enum Quiet {
     Idle(BTreeSet<String>),
-    Busy { subject: String, cause: String },
-    Defect { call: String, subject: String, text: String },
+    Busy {
+        subject: String,
+        cause: String,
+    },
+    Defect {
+        call: String,
+        subject: String,
+        text: String,
+    },
 }
 
 enum SweepOutcome {
     Sweep(Sweep),
-    Defect { call: String, subject: String, text: String },
+    Defect {
+        call: String,
+        subject: String,
+        text: String,
+    },
 }
 
 async fn quiet_sweep(app: &Client, ops: &PaletteOps) -> Result<SweepOutcome, LiveFailure> {
@@ -496,7 +506,8 @@ async fn quiet_sweep(app: &Client, ops: &PaletteOps) -> Result<SweepOutcome, Liv
             histories.insert(path.clone(), events);
         } else {
             let task_ref = handle.task_ref();
-            let attempts = match crate::generated::observe::captured(app.attempts(&task_ref)).await {
+            let attempts = match crate::generated::observe::captured(app.attempts(&task_ref)).await
+            {
                 Err(text) => {
                     return Ok(SweepOutcome::Defect {
                         call: "app.attempts".to_owned(),
@@ -595,7 +606,9 @@ fn judge_sweep(sweep: &Sweep) -> Quiet {
             };
         };
         let WorkflowRunEvent::WakeUpEnded {
-            ended_how, began_at, ..
+            ended_how,
+            began_at,
+            ..
         } = last
         else {
             return Quiet::Busy {
@@ -635,8 +648,16 @@ fn judge_sweep(sweep: &Sweep) -> Quiet {
 async fn read_quiet(app: &Client, ops: &PaletteOps) -> Result<Quiet, LiveFailure> {
     let first = match quiet_sweep(app, ops).await? {
         SweepOutcome::Sweep(sweep) => sweep,
-        SweepOutcome::Defect { call, subject, text } => {
-            return Ok(Quiet::Defect { call, subject, text });
+        SweepOutcome::Defect {
+            call,
+            subject,
+            text,
+        } => {
+            return Ok(Quiet::Defect {
+                call,
+                subject,
+                text,
+            });
         }
     };
     let judged = judge_sweep(&first);
@@ -645,8 +666,16 @@ async fn read_quiet(app: &Client, ops: &PaletteOps) -> Result<Quiet, LiveFailure
     }
     let second = match quiet_sweep(app, ops).await? {
         SweepOutcome::Sweep(sweep) => sweep,
-        SweepOutcome::Defect { call, subject, text } => {
-            return Ok(Quiet::Defect { call, subject, text });
+        SweepOutcome::Defect {
+            call,
+            subject,
+            text,
+        } => {
+            return Ok(Quiet::Defect {
+                call,
+                subject,
+                text,
+            });
         }
     };
     if first.fingerprint() != second.fingerprint() {
@@ -769,15 +798,22 @@ async fn fire_due(
         faults.kills += 1;
         match fault.form.as_str() {
             "kill_worker_tree_before_effect" | "kill_worker_tree_after_effect" => {
-                let alive = workers.get(owner).alive().map_err(|error| LiveFailure::Engine {
-                    call: "worker.alive".to_owned(),
-                    detail: error.to_string(),
-                })?;
-                if alive {
-                    let _exit = workers.get(owner).kill_tree().map_err(|error| LiveFailure::Engine {
-                        call: "worker.kill".to_owned(),
+                let alive = workers
+                    .get(owner)
+                    .alive()
+                    .map_err(|error| LiveFailure::Engine {
+                        call: "worker.alive".to_owned(),
                         detail: error.to_string(),
                     })?;
+                if alive {
+                    let _exit =
+                        workers
+                            .get(owner)
+                            .kill_tree()
+                            .map_err(|error| LiveFailure::Engine {
+                                call: "worker.kill".to_owned(),
+                                detail: error.to_string(),
+                            })?;
                     faults.replacements += 1;
                     let name = format!("replacement{}", faults.replacements);
                     if let Err(failure) =
@@ -895,7 +931,8 @@ pub async fn run_live_case(case: &Case, plan_json: &Value) -> Result<Value, Stri
     let ops = crate::generated::palette::ops(case.mode);
     let definitions = (ops.definitions)();
     let config = Config::new(Database::new(url.clone()));
-    let app = Client::create(definitions, config).map_err(|invalid| format!("invalid config: {invalid}"))?;
+    let app = Client::create(definitions, config)
+        .map_err(|invalid| format!("invalid config: {invalid}"))?;
     let logs = std::env::temp_dir().join(format!(
         "horsies-genrs-live-{}-{}",
         std::process::id(),
@@ -978,11 +1015,22 @@ async fn run_live_inner(
         start_worker(workers, handles, "first", mode_text, &plan.hold_text, app).await?;
         root_id = start_root_live(app, ops, case).await?;
     } else {
-        let opener = start_worker(workers, handles, "range_opener", mode_text, &plan.hold_text, app).await?;
-        let _ = workers.get(opener).terminate().map_err(|error| LiveFailure::Engine {
-            call: "worker.terminate".to_owned(),
-            detail: error.to_string(),
-        })?;
+        let opener = start_worker(
+            workers,
+            handles,
+            "range_opener",
+            mode_text,
+            &plan.hold_text,
+            app,
+        )
+        .await?;
+        let _ = workers
+            .get(opener)
+            .terminate()
+            .map_err(|error| LiveFailure::Engine {
+                call: "worker.terminate".to_owned(),
+                detail: error.to_string(),
+            })?;
         root_id = start_root_live(app, ops, case).await?;
         events.extend(send_window(app, ops, case, 0).await?);
         start_worker(workers, handles, "first", mode_text, &plan.hold_text, app).await?;
@@ -990,7 +1038,11 @@ async fn run_live_inner(
     let mut reports = Vec::new();
     let event_windows: BTreeSet<i64> = case.events.iter().map(|event| event.window).collect();
     let mut faults = Faults {
-        reports: plan.faults.iter().map(|fault| fault_report(fault, case)).collect(),
+        reports: plan
+            .faults
+            .iter()
+            .map(|fault| fault_report(fault, case))
+            .collect(),
         pending: (0..plan.faults.len()).collect(),
         faults: plan.faults.clone(),
         kills: 0,
@@ -1059,14 +1111,18 @@ async fn run_live_inner(
         working_steps: 0,
         advances: 0,
     });
-    let open_runs = open_run_count(app).await.map_err(|failure| LiveFailure::Engine {
-        call: failure.call,
-        detail: failure.detail,
-    })?;
-    let indexed = index_runs(app, ops).await.map_err(|failure| LiveFailure::Engine {
-        call: failure.call,
-        detail: failure.detail,
-    })?;
+    let open_runs = open_run_count(app)
+        .await
+        .map_err(|failure| LiveFailure::Engine {
+            call: failure.call,
+            detail: failure.detail,
+        })?;
+    let indexed = index_runs(app, ops)
+        .await
+        .map_err(|failure| LiveFailure::Engine {
+            call: failure.call,
+            detail: failure.detail,
+        })?;
     let _root = indexed.values().find(|handle: &&RunHandle| {
         handle.kind != HandleKind::Task
             && handle

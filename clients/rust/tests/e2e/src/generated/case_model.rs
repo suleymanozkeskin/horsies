@@ -76,7 +76,9 @@ pub enum Bound {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "t")]
 pub enum Member {
-    PendingMember { label: String },
+    PendingMember {
+        label: String,
+    },
     ArrivalMember {
         label: String,
         signal: String,
@@ -157,7 +159,9 @@ pub enum FinalEnding {
 #[serde(tag = "t")]
 pub enum Ending {
     ReturnOk {},
-    ReturnErr { code: String },
+    ReturnErr {
+        code: String,
+    },
     BodyRaises {},
     NewSegment {
         version: u8,
@@ -419,7 +423,9 @@ pub fn child_runs(run: &Run) -> Vec<&Run> {
                             found.push(child.as_ref())
                         }
                         Stmt::StartRun { child, .. }
-                            if !found.iter().any(|existing: &&Run| *existing == child.as_ref()) =>
+                            if !found
+                                .iter()
+                                .any(|existing: &&Run| *existing == child.as_ref()) =>
                         {
                             found.push(child.as_ref());
                         }

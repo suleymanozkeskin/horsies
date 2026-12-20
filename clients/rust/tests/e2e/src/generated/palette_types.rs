@@ -25,7 +25,11 @@ pub enum GenError {
 }
 
 impl GenError {
-    pub fn new(error_code: impl Into<String>, path: impl Into<String>, trail: Vec<String>) -> GenError {
+    pub fn new(
+        error_code: impl Into<String>,
+        path: impl Into<String>,
+        trail: Vec<String>,
+    ) -> GenError {
         GenError::Gen(GenErrorData {
             error_code: error_code.into(),
             path: path.into(),

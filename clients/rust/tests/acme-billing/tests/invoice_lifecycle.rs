@@ -18,9 +18,9 @@ use billing::tasks::payments::{
 };
 use billing::workflows::invoice_lifecycle::{APPROVAL_WINDOW, CHARGE_NOTICE, InvoiceLifecycle};
 use horsies::{
-    AttemptStop,
-    Attempt, CallName, CrashPoint, DurableFunction, DurableRunRef, NoError, ReplyWaitAnswer,
-    RunEndHookInput, SignalOutcome, StartOutcome, TestRuntime, TestSettings, WaitAnswer, WaitError,
+    Attempt, AttemptStop, CallName, CrashPoint, DurableFunction, DurableRunRef, NoError,
+    ReplyWaitAnswer, RunEndHookInput, SignalOutcome, StartOutcome, TestRuntime, TestSettings,
+    WaitAnswer, WaitError,
 };
 
 type InvoiceRun = DurableRunRef<InvoiceInput, InvoiceReceipt, InvoiceError>;
@@ -41,7 +41,10 @@ fn invoice(invoice_id: &str, amount_cents: i64) -> InvoiceInput {
 
 // Stand-in bodies: a test calls no outside service.
 
-async fn email_sent(_attempt: Attempt, _input: InvoiceEmailInput) -> Result<(), AttemptStop<NoError>> {
+async fn email_sent(
+    _attempt: Attempt,
+    _input: InvoiceEmailInput,
+) -> Result<(), AttemptStop<NoError>> {
     Ok(())
 }
 
@@ -52,7 +55,10 @@ async fn metrics_recorded(
     Ok(())
 }
 
-async fn card_charged(_attempt: Attempt, input: ChargeInput) -> Result<ChargeReceipt, AttemptStop<ChargeError>> {
+async fn card_charged(
+    _attempt: Attempt,
+    input: ChargeInput,
+) -> Result<ChargeReceipt, AttemptStop<ChargeError>> {
     let charge_id = format!("ch_{}", input.invoice_id);
     Ok(ChargeReceipt {
         charge_id,
@@ -79,7 +85,9 @@ async fn period_closed(
 
 /// The settings of a test runtime on the test database that the environment names.
 fn settings() -> TestResult<TestSettings> {
-    Ok(TestSettings::new(std::env::var("HORSIES_TEST_DATABASE_URL")?))
+    Ok(TestSettings::new(std::env::var(
+        "HORSIES_TEST_DATABASE_URL",
+    )?))
 }
 
 /// The stand-in bodies of every test.
@@ -103,7 +111,9 @@ async fn start_invoice(rt: &TestRuntime, input: InvoiceInput) -> TestResult<Invo
     match rt.app().start(InvoiceLifecycle::call(input)).await {
         StartOutcome::Started(started) => Ok(started.run),
         StartOutcome::NotStarted(reason) => Err(reason.into()),
-        StartOutcome::MaybeStarted(maybe) => Err(format!("the start is not confirmed: {}", maybe.reason).into()),
+        StartOutcome::MaybeStarted(maybe) => {
+            Err(format!("the start is not confirmed: {}", maybe.reason).into())
+        }
     }
 }
 
