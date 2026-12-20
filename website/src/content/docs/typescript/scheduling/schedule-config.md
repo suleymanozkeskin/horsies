@@ -382,9 +382,12 @@ Each call takes a `reason` of 1 to 1,024 bytes. The name of the schedule is the 
 |-------|------|-------|
 | `horsies check`, `Horsies.create` | `DEFINITION_REFERENCED_NOT_LISTED` | The target is not in `Definitions`. |
 | `horsies check`, `Horsies.create` | `SCHEDULE_INPUT_DOES_NOT_FIT` | The input does not fit the input type of the target. |
+| `horsies check`, `Horsies.create` | `SCHEDULE_LIMIT_KEY_INVALID` | The schedule input lacks the target's `InputField` run-limit key field, holds a non-canonical key value, is not valid UTF-8, or is not strict JSON. |
 | `Horsies.create` | `VALUE_OUT_OF_BOUND` | The time zone is not an IANA name, or the pattern does not parse. The `detail` names the cause (`TIME_ZONE_MISSING` or `TEXT_FORM_MALFORMED`) and the subject names the schedule. |
 | `horsies check --live` | `SCHEDULE_STORED_INPUT_DOES_NOT_FIT` | The stored input is larger than the stored value limit of the cluster. |
 | `app.serve()` | `SCHEDULE_NAME_OWNED_BY_DATA` | A data schedule has the name of a code schedule. Remove the data schedule or rename the code schedule. |
 | `schedules.change`, `schedules.remove` | `SCHEDULE_OWNED_BY_CODE` | The schedule is a code schedule. Change the definition and deploy. |
 | `schedules.*` | `SCHEDULE_WAS_REMOVED` | The schedule existed and is removed. |
 | `schedules.fire` | `NOT_A_FIRE_TIME_OF_PATTERN` | `fireTime` is not a fire time of the pattern. |
+| Scheduled fire (refused fire row) | `LIMIT_KEY_INVALID` | The stored schedule input lacks the target's `InputField` run-limit key field or holds a non-canonical key text. The fire row is recorded and the schedule advances. |
+| Scheduled fire (refused fire row) | `STORED_INPUT_UNREADABLE` | The stored schedule input cannot be read (codec decode refused, invalid UTF-8, invalid strict JSON, or not a JSON object). The fire row is recorded and the schedule advances. |

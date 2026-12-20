@@ -9,6 +9,8 @@ tags: [rust, workflow, WorkflowDefinition, WorkflowSpecBuilder, WorkflowHandle, 
 
 A workflow is a DAG of task nodes and sub-workflow nodes. The client builds the spec as data: `WorkflowSpecBuilder::build` checks it with the rules and the `HRS-xxx` codes of the Python client before anything is written. A builder comes from an app (`app.workflow_builder(name)`, or `rt.workflow_builder(name)` in a task body), and resolves each task node against the tasks of that app. The statuses, the joins, the failure propagation, pause and resume are on [Workflow Semantics](/horsies/concepts/workflows/workflow-semantics/).
 
+`#[horsies::workflow]` puts `#[deny(unused_must_use)]` on the body function it owns (`run` of a durable function, `build` of a graph), so a workflow body that drops an outcome does not compile regardless of the crate's lint settings. There is no run-time check for dropped outcomes. Because `impl Task` has no attribute macro, task bodies enforce the same rule when the crate sets `unused_must_use = "deny"`.
+
 ## Define and Start a Workflow
 
 ```rust

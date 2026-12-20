@@ -12,7 +12,7 @@ One binary of a Rust app is the producer, the worker and each child of the worke
 ## Prerequisites
 
 - Rust 1.91 or later.
-- A PostgreSQL database for the app. A database belongs to one client: the core refuses a database that the Python client installed.
+- PostgreSQL 16 to 18. Older servers are refused with `DATABASE_SERVER_VERSION_UNSUPPORTED`. A database belongs to one client: the core refuses a database that the Python client installed.
 
 ## Add the Crate
 

@@ -7,7 +7,7 @@ tags: [rust, observability, tracing, opentelemetry]
 
 # Tracing Setup
 
-The feature `otel` makes the Rust client open the spans of [Tracing](/horsies/observability/tracing/) and record the producer metrics `horsies.task.sent` and `horsies.task.send.duration`. The client uses the global tracer provider, meter provider and propagator of `opentelemetry` 0.33. Your SDK decides what is exported and where. Without the feature, no OpenTelemetry crate is compiled.
+The feature `otel` makes the Rust client open the spans of [Tracing](/horsies/observability/tracing/) and record the producer metrics `horsies.task.sent`, `horsies.task.send.duration`, `horsies.workflow.started`, and `horsies.workflow.start.duration`. The client uses the global tracer provider, meter provider and propagator of `opentelemetry` 0.33. Your SDK decides what is exported and where. Without the feature, no OpenTelemetry crate is compiled.
 
 ## Add the Feature
 
@@ -98,12 +98,14 @@ A worker child exits after `horsies::cli::run` returns. A batch span processor e
 
 ## Producer Metrics
 
-Each task send that reached the database calls records, with the global meter:
+Each task send and workflow start that reaches the database records, with the global meter:
 
 | Metric | Kind | Attributes |
 |--------|------|------------|
 | `horsies.task.sent` | counter | `horsies.task.name`, `horsies.queue`, `horsies.result`: `ok`, or the send error code |
 | `horsies.task.send.duration` | histogram, seconds | `horsies.queue` |
+| `horsies.workflow.started` | counter | `horsies.workflow.name`, `horsies.result`: `ok`, or the start error code |
+| `horsies.workflow.start.duration` | histogram, seconds | `horsies.workflow.name` |
 
 The names, units, help texts, attribute keys and bucket bounds are those of the [Metric Reference](/horsies/observability/metric-reference/).
 
