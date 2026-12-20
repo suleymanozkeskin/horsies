@@ -33,6 +33,7 @@ from horsies import (
     GraphBuilder,
     GraphEnd,
     HorsiesDefect,
+    InvalidCallCode,
     NodeOutcome,
     NodeSkipped,
     Ok,
@@ -663,6 +664,34 @@ def test_codec_decodes_a_nested_returned_failed_outcome_cause_into_the_typed_rea
     assert isinstance(innermost, horsies.ReturnedDeclaredError)
     assert innermost.code == 'WHY'
     assert innermost.data.text == json.dumps({'reason': 'nested'})
+
+
+def test_codec_decodes_a_returned_outcome_whose_reason_is_an_invalid_call() -> None:
+    """A body that returned the NotSent of a refused send: the cause holds the InvalidCall code of that reason."""
+    envelope = {
+        'v': 1,
+        'kind': 'FAILED_OUTCOME',
+        'outcome': 'NotSent',
+        'code': InvalidCallCode.COUNT_OUT_OF_RANGE.value,
+        'message': 'priority 1000 is out of range',
+        'data_text': None,
+        'ended_at_micros': None,
+        'cause': None,
+    }
+    outcome = _outcome(
+        BuiltInCode.FAILED_OUTCOME_RETURNED.value,
+        'the code returned the failed outcome NotSent (COUNT_OUT_OF_RANGE) of the call SEND',
+        json.dumps(envelope).encode(),
+        {},
+        ended_at=datetime(2026, 1, 2, tzinfo=timezone.utc),
+    )
+    assert isinstance(outcome, NotCompleted)
+    reason = outcome.reason
+    assert isinstance(reason, horsies.FailedOutcomeReturned)
+    cause = reason.cause
+    assert isinstance(cause, horsies.FailedOutcome)
+    assert cause.code is InvalidCallCode.COUNT_OUT_OF_RANGE
+    assert cause.detail == 'priority 1000 is out of range'
 
 
 def test_codec_decode_error_outcome_unknown_code_is_a_defect() -> None:

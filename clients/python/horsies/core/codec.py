@@ -1782,18 +1782,11 @@ def _decode_returned_outcome_envelope(
         if isinstance(nested, Err):
             return nested
         return Ok(FailedOutcomeWithCause(detail=message, cause=nested.value))
+    # The code is the reason code of the returned outcome (of any reason catalog: an invalid call, a transient fault,
+    # a deploy problem, a built-in end), not the code of a run end, so it is checked against the reason catalogs only.
     reason_code = _reason_code_of_text(code)
     if reason_code is None:
         return Err(ValueRefused('returned failed outcome', f'{code!r} is not a reason code of a returned outcome'))
-    decoded = decode_error_outcome(
-        code,
-        message,
-        data_bytes,
-        error_map,
-        ended_at=inner_ended_at,
-    )
-    if isinstance(decoded, Err):
-        return decoded
     return Ok(FailedOutcome(code=reason_code, detail=message))
 
 
