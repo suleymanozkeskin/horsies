@@ -172,6 +172,10 @@ const DEFINITION_TAG_TASK: u8 = 1;
 const DEFINITION_TAG_WORKFLOW: u8 = 2;
 /// The tag of a [`RunDefinition::SignalTarget`] in the text form.
 const DEFINITION_TAG_SIGNAL_TARGET: u8 = 3;
+/// The tag of a [`RunDefinition::TaskById`] in the text form.
+const DEFINITION_TAG_TASK_BY_ID: u8 = 4;
+/// The tag of a [`RunDefinition::WorkflowById`] in the text form.
+const DEFINITION_TAG_WORKFLOW_BY_ID: u8 = 5;
 
 /// The tag of a [`DeferredRunEntry::InClass`] in the text form.
 const RUN_ENTRY_TAG_IN_CLASS: u8 = 1;
@@ -1155,6 +1159,13 @@ pub enum RunDefinition {
     /// A run that the caller named in a signal. The call creates no run and
     /// the caller's request holds no definition of the target.
     SignalTarget,
+    /// A task run that the caller named by id alone in a rerun. The relay
+    /// locates it on the horsies database when it applies the row.
+    TaskById,
+    /// A workflow run that the caller named by id alone in a rerun. `form`
+    /// comes from the caller's ref type; the relay locates the run on the
+    /// horsies database when it applies the row.
+    WorkflowById { form: WorkflowForm },
 }
 
 impl RunDefinition {
@@ -1184,6 +1195,20 @@ impl RunDefinition {
                 buf.push(DEFINITION_TAG_SIGNAL_TARGET);
                 Ok(())
             }
+            Self::TaskById => {
+                buf.push(DEFINITION_TAG_TASK_BY_ID);
+                Ok(())
+            }
+            Self::WorkflowById { form } => {
+                buf.push(DEFINITION_TAG_WORKFLOW_BY_ID);
+                buf.push(
+                    u8::try_from(form.as_i16()).map_err(|_| TextFormError::Malformed {
+                        expected: TextFormKind::DeferredCall,
+                        reason: "workflow form code does not fit one byte",
+                    })?,
+                );
+                Ok(())
+            }
         }
     }
 
@@ -1208,6 +1233,12 @@ impl RunDefinition {
                 })
             }
             DEFINITION_TAG_SIGNAL_TARGET => Ok(Self::SignalTarget),
+            DEFINITION_TAG_TASK_BY_ID => Ok(Self::TaskById),
+            DEFINITION_TAG_WORKFLOW_BY_ID => {
+                let form = WorkflowForm::from_i16(i16::from(reader.read_u8()?))
+                    .map_err(|_| malformed("unknown deferred call workflow form"))?;
+                Ok(Self::WorkflowById { form })
+            }
             _ => Err(malformed("unknown deferred call definition tag")),
         }
     }
@@ -3776,6 +3807,13 @@ mod tests {
                 form: WorkflowForm::DurableFunction,
             },
             RunDefinition::SignalTarget,
+            RunDefinition::TaskById,
+            RunDefinition::WorkflowById {
+                form: WorkflowForm::Graph,
+            },
+            RunDefinition::WorkflowById {
+                form: WorkflowForm::DurableFunction,
+            },
         ];
         for definition in definitions {
             let mut record = record_with_entries(vec![DeferredRunEntry::in_class(

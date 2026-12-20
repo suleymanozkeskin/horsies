@@ -101,6 +101,10 @@ wire_union!(RunDefinition, "kind", {
         form: WorkflowForm = *form,
     },
     RunDefinition::SignalTarget => "signal_target" {},
+    RunDefinition::TaskById => "task_by_id" {},
+    RunDefinition::WorkflowById { form } => "workflow_by_id" {
+        form: WorkflowForm = *form,
+    },
 });
 
 /// The text form of a deferred call record. A record that an operation

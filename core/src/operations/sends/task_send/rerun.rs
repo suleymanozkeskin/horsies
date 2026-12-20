@@ -115,7 +115,7 @@ impl RerunTaskRun {
 
 /// The command id and the run id of a rerun: the ones the request names, or
 /// new ones. The run id is the command id when the request names neither.
-fn assigned_ids(
+pub(crate) fn assigned_ids(
     request: &TaskRerunRequest,
 ) -> Result<(Uuid, Uuid), crate::core::history::rerun::TaskRerunError> {
     use crate::core::history::enqueue::SendValidationError;

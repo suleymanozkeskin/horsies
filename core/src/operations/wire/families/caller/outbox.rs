@@ -48,7 +48,7 @@ use crate::operations::caller::workflow_start::{
     StartWorkflowBatchInCaller, StartWorkflowInCaller,
 };
 use crate::operations::sends::signals::{SignalOrStartWorkflow, SignalWorkflow};
-use crate::operations::sends::task_send::{RerunTaskRun, SendTask, SendTaskBatch};
+use crate::operations::sends::task_send::{SendTask, SendTaskBatch};
 use crate::operations::wire::families::caller::{contract_of, SignalOrStartWorkflowInCaller};
 use crate::operations::wire::families::sends::build::{
     signal_keys, task_trace, workflow_trace, CallContract,
@@ -645,15 +645,17 @@ pub(crate) fn task_rerun(
     outbox: &AppOutbox,
 ) -> Result<OutboxRow, BuildFailure> {
     let defs = context.checked.definitions();
-    let Some(name) = request.task.as_ref() else {
-        return Err(invalid_name(
-            CallField::Task,
-            "task rerun names no source task definition",
-        )
-        .into());
+    let (source_name, definition) = match request.task.as_ref() {
+        Some(name) => {
+            let _task = task_declaration(defs, name.as_str())?;
+            let owned = name.as_str().to_owned();
+            (
+                Some(owned.clone()),
+                RunDefinition::Task { task_name: owned },
+            )
+        }
+        None => (None, RunDefinition::TaskById),
     };
-    let _task = task_declaration(defs, name.as_str())?;
-    let source_name = name.as_str().to_owned();
     let mut rerun = TaskRerunRequest::new(request.source.uuid(), 1, request.reason.0.clone());
     rerun.command_id = request.run.map(|run| run.uuid());
     rerun.once = request.key.as_ref().map(|key| key.0.clone());
@@ -665,22 +667,21 @@ pub(crate) fn task_rerun(
                 trace_id: trace.trace_id,
                 trace_carrier: trace.carrier.clone(),
             });
-    let op = RerunTaskRun::prepare(rerun, source_name.clone()).map_err(BuildFailure::Refused)?;
-    let new_id = op.new_run().uuid();
-    let once = op
-        .request()
+    let (_command_id, new_id) = crate::operations::sends::task_send::rerun::assigned_ids(&rerun)
+        .map_err(|error| BuildFailure::Failed(error.failure(&build_site(CallName::Rerun))))?;
+    let once = rerun
         .once
         .as_ref()
         .map(|once| encode_rerun_key(context, new_id, once, CallName::Rerun))
         .transpose()?;
-    let trace = op.request().trace.clone();
+    let trace = rerun.trace;
     let payload_struct = OutboxTaskRerun {
         new_task_run_id: new_id,
         source_task_run_id: request.source.uuid(),
         operator_reason: request.reason.0.clone(),
         key: once.clone(),
         trace,
-        source_task_name: source_name.clone(),
+        source_task_name: source_name,
     };
     let payload = encode_outbox_task_rerun(&payload_struct)
         .map_err(|error| BuildFailure::Failed(error.failure(&build_site(CallName::Rerun))))?;
@@ -690,11 +691,55 @@ pub(crate) fn task_rerun(
         command_id: new_id,
         verb: DeferredVerb::of(CallerCommandKind::TaskRerun, keying),
         payload,
-        definition: RunDefinition::Task {
-            task_name: source_name,
-        },
+        definition,
         run_entries: unclassed_entry(new_id),
     })
+}
+
+struct WorkflowRerunTarget {
+    target: Option<(String, i16)>,
+    form: WorkflowForm,
+    definition: RunDefinition,
+}
+
+fn workflow_rerun_target_of(
+    defs: &AppDefinitions,
+    request: &RerunWorkflowRunRequest,
+) -> Result<WorkflowRerunTarget, BuildFailure> {
+    match (request.workflow.as_ref(), request.form) {
+        (Some(target), declared_form) => {
+            let form = workflow_form_of(defs, target)?;
+            if declared_form.is_some_and(|other| other != form) {
+                return Err(invalid_name(
+                    CallField::Workflow,
+                    "workflow form differs from the workflow definition",
+                )
+                .into());
+            }
+            let name = target.name.as_str().to_owned();
+            let version = to_i16(target.version.0);
+            let definition = RunDefinition::Workflow {
+                workflow_name: name.clone(),
+                version,
+                form,
+            };
+            Ok(WorkflowRerunTarget {
+                target: Some((name, version)),
+                form,
+                definition,
+            })
+        }
+        (None, Some(form)) => Ok(WorkflowRerunTarget {
+            target: None,
+            form,
+            definition: RunDefinition::WorkflowById { form },
+        }),
+        (None, None) => Err(invalid_name(
+            CallField::Workflow,
+            "workflow rerun in an app outbox names neither a workflow definition nor a workflow form",
+        )
+        .into()),
+    }
 }
 
 /// The outbox call of a workflow rerun.
@@ -703,18 +748,11 @@ pub(crate) fn workflow_rerun(
     context: &BuildContext<'_>,
     outbox: &AppOutbox,
 ) -> Result<OutboxRow, BuildFailure> {
-    let defs = context.checked.definitions();
-    let Some(target) = request.workflow.as_ref() else {
-        return Err(Failure::refused(
-            RefusalKind::InvalidCall {
-                code: InvalidCallCode::NameInvalid,
-                field: CallField::Workflow,
-            },
-            "workflow rerun names no source workflow definition",
-        )
-        .into());
-    };
-    let form = workflow_form_of(defs, target)?;
+    let WorkflowRerunTarget {
+        target,
+        form,
+        definition,
+    } = workflow_rerun_target_of(context.checked.definitions(), request)?;
     let reason_bytes = request.reason.0.len();
     if !(1..=OPERATOR_REASON_MAXIMUM).contains(&reason_bytes) {
         return Err(BuildFailure::Failed(
@@ -745,15 +783,13 @@ pub(crate) fn workflow_rerun(
         .map(|key| encode_rerun_key(context, command_id, &key.0, CallName::Rerun))
         .transpose()?;
     let trace = request.trace.as_ref().map(workflow_trace);
-    let version = to_i16(target.version.0);
     let payload_struct = OutboxWorkflowRerun {
         new_workflow_run_id: command_id,
         source_workflow_run_id: request.source.uuid(),
         operator_reason: request.reason.0.clone(),
         key: once.clone(),
         trace,
-        workflow_name: target.name.as_str().to_owned(),
-        version,
+        target,
         form,
     };
     let payload = encode_outbox_workflow_rerun(&payload_struct)
@@ -764,11 +800,7 @@ pub(crate) fn workflow_rerun(
         command_id,
         verb: DeferredVerb::of(CallerCommandKind::WorkflowRerun, keying),
         payload,
-        definition: RunDefinition::Workflow {
-            workflow_name: target.name.as_str().to_owned(),
-            version,
-            form,
-        },
+        definition,
         run_entries: unclassed_entry(command_id),
     })
 }
