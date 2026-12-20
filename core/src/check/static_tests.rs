@@ -2793,6 +2793,63 @@ fn the_check_builds_the_stored_options_of_the_declared_task() {
     assert_eq!(stored, &expected);
 }
 
+/// An isolated task left to its body stores no cancel grace, whatever grace
+/// it declared: the stored grace is also the choice to kill the child after
+/// it. An isolated task that is killed after its grace stores the grace.
+#[test]
+fn an_isolated_task_left_to_its_body_stores_no_cancel_grace() {
+    use crate::check::declared::DeclaredOnStopRequest;
+    use crate::core::task::declared_options::{
+        DeclaredMicroseconds, DeclaredRetry, DeclaredTaskOptions, RetryCodeScope,
+    };
+    let stored_grace_of = |on_stop: DeclaredOnStopRequest| -> DeclaredMicroseconds {
+        let mut fixture = Fixture::clean();
+        fixture.defs.tasks[0] = task("t.a", ExecutionMode::Isolated);
+        fixture.declared_edits.push(Box::new(move |d| {
+            if let DeclaredTaskPlacement::Queued {
+                execution_mode,
+                cancel_grace,
+                on_stop_request,
+                ..
+            } = &mut d.tasks[0].placement
+            {
+                *execution_mode = ExecutionMode::Isolated;
+                *cancel_grace = DeclaredCancelGrace::Microseconds(1_000_000.into());
+                *on_stop_request = on_stop;
+            }
+        }));
+        let checked = fixture.checked().expect("the declaration passes the check");
+        let stored = &checked.definitions().tasks[0].options;
+        let with_grace = |grace: DeclaredMicroseconds| {
+            TaskOptionsSpec::of_declared(DeclaredTaskOptions {
+                task_name: "t.a".to_owned(),
+                queue: "default".to_owned(),
+                execution: ExecutionMode::Isolated,
+                timeout_micros: DeclaredMicroseconds::Set(30_000_000),
+                cancel_grace_micros: grace,
+                retry: DeclaredRetry::NoRetry,
+                retry_codes: RetryCodeScope::Declared(Vec::new()),
+            })
+            .expect("the expected options build")
+        };
+        match stored == &with_grace(DeclaredMicroseconds::NotSet) {
+            true => DeclaredMicroseconds::NotSet,
+            false => {
+                assert_eq!(stored, &with_grace(DeclaredMicroseconds::Set(1_000_000)));
+                DeclaredMicroseconds::Set(1_000_000)
+            }
+        }
+    };
+    assert_eq!(
+        stored_grace_of(DeclaredOnStopRequest::LeaveToBody),
+        DeclaredMicroseconds::NotSet
+    );
+    assert_eq!(
+        stored_grace_of(DeclaredOnStopRequest::KillAfterGrace),
+        DeclaredMicroseconds::Set(1_000_000)
+    );
+}
+
 /// A durable function whose segment limit is outside its bound is one
 /// `VALUE_OUT_OF_BOUND`: a client registers no body under a limit that the
 /// code registry cannot hold, and the check does not report the missing body

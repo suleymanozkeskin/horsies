@@ -25,8 +25,8 @@ use super::found::Found;
 use super::parse::{bounded, bounded_duration, DurationUnit};
 use crate::broker::registries::{ExecutionMode, TaskDeclaration, TaskOptionsSpec, TaskPlacement};
 use crate::check::declared::{
-    DeclaredBackoff, DeclaredCancelGrace, DeclaredMaxDelayMicros, DeclaredTask,
-    DeclaredTaskPlacement, DeclaredTaskRetry,
+    DeclaredBackoff, DeclaredCancelGrace, DeclaredMaxDelayMicros, DeclaredOnStopRequest,
+    DeclaredTask, DeclaredTaskPlacement, DeclaredTaskRetry,
 };
 use crate::check::defaults::effective_cancel_grace;
 use crate::check::{CheckProblemCode, RetryCodeDeclaration};
@@ -107,7 +107,8 @@ pub(super) fn checked_task(task: &DeclaredTask, found: &mut Found) -> Option<Tas
                 .unwrap_or_else(|| DEFAULT_QUEUE_NAME.to_owned());
             let effective_grace =
                 effective_cancel_grace(*execution_mode, *on_stop_request, cancel_grace);
-            let grace = checked_grace(found, &owner, *execution_mode, &effective_grace);
+            let grace = checked_grace(found, &owner, *execution_mode, &effective_grace)
+                .map(|checked| stored_cancel_grace(*execution_mode, *on_stop_request, checked));
             let declared = DeclaredTaskOptions {
                 task_name: task.name.clone(),
                 queue: resolved_queue.clone(),
@@ -186,6 +187,26 @@ fn checked_grace(
             )
             .map(DeclaredMicroseconds::Set)
         }
+    }
+}
+
+/// The cancel grace that is stored for a task: the stored grace is also the
+/// choice to kill the child after it, so an isolated task left to its body
+/// stores none, whatever grace it declared. Pure.
+const fn stored_cancel_grace(
+    mode: ExecutionMode,
+    on_stop_request: DeclaredOnStopRequest,
+    checked: DeclaredMicroseconds,
+) -> DeclaredMicroseconds {
+    match (mode, on_stop_request) {
+        (ExecutionMode::Isolated, DeclaredOnStopRequest::LeaveToBody) => {
+            DeclaredMicroseconds::NotSet
+        }
+        (
+            ExecutionMode::Isolated,
+            DeclaredOnStopRequest::NotSet | DeclaredOnStopRequest::KillAfterGrace,
+        )
+        | (ExecutionMode::SharedAsync | ExecutionMode::SharedThread, _) => checked,
     }
 }
 
