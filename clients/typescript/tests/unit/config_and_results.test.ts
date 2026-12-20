@@ -278,6 +278,18 @@ describe("Horsies.create pure configuration validation", () => {
     assert.equal(poll.kind, "ERR");
     assert.ok(poll.error.problems.some((p) => p.code === "VALUE_OUT_OF_BOUND" && p.subject.text === "config app_databases.ledger.relay_wake.every_micros"));
 
+    const negativePoll = Horsies.create(taskOnlyDefs, {
+      database: { url: VALID_DB_URL },
+      appDatabases: [{
+        name: "ledger",
+        url: VALID_APP_DB_URL,
+        relayWake: { kind: "POLL", every: Duration.microseconds(-1) },
+      }],
+    });
+
+    assert.equal(negativePoll.kind, "ERR");
+    assert.ok(negativePoll.error.problems.some((p) => p.code === "VALUE_OUT_OF_BOUND" && p.subject.text === "config app_databases.ledger.relay_wake.every_micros"));
+
     const wideQueue = Queue("wide", { priority: 32_768 });
 
     const task = defineTask({
