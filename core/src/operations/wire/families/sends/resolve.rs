@@ -41,12 +41,11 @@ use crate::core::history::rerun::TaskRerunError;
 use crate::db::{ParameterType, TypedStatement};
 use crate::operations::wire::families::sends::values::RetentionWire;
 use crate::operations::wire::operation::BuildContext;
-use crate::operations::wire::read::ShapeCause;
 use crate::operations::{CallName, CallSite, LostReplyRepair, StatementAccess};
 use crate::refusal::convert::database::defect;
 use crate::refusal::{
     ContractDefect, CoreComponent, DefectCause, DefectSubject, Failure, HorsiesDefect, RefusalKind,
-    RefusalOf, StoredWhat, WirePath, WorkflowRunId,
+    RefusalOf, StoredWhat, WorkflowRunId,
 };
 use crate::worker::retry::stored_max_retries;
 use crate::workflow_engine::start::PrepareWorkflowStartConfig;
@@ -138,12 +137,23 @@ pub(crate) async fn retention_class_id(
 /// priority of the queue that the task is registered on.
 pub(crate) static TASK_DEFAULTS: TypedStatement = TypedStatement::new(
     "wire_task_send_defaults",
-    "SELECT q.priority AS queue_priority, o.options AS task_options \
+    "SELECT q.priority AS queue_priority, o.options AS task_options, \
+            t.retention_class_id AS retention_class_id \
      FROM horsies.horsies_task_names t \
      JOIN horsies.horsies_task_options o ON o.options_id = t.options_id \
      LEFT JOIN horsies.horsies_queues q ON q.queue_id = t.queue_id \
      WHERE t.name = $1",
     &[ParameterType::Text],
+);
+
+/// The registered retention class of a workflow version.
+pub(crate) static WORKFLOW_DEFAULT_RETENTION: TypedStatement = TypedStatement::new(
+    "wire_workflow_default_retention",
+    "SELECT v.retention_class_id \
+     FROM horsies.horsies_workflow_versions v \
+     JOIN horsies.horsies_workflows w ON w.workflow_id = v.workflow_id \
+     WHERE w.name = $1 AND v.version = $2",
+    &[ParameterType::Text, ParameterType::Int2],
 );
 
 /// The priority of the queue that is registered under a name.
@@ -155,12 +165,14 @@ pub(crate) static QUEUE_PRIORITY: TypedStatement = TypedStatement::new(
 
 /// What the registry gives a send for the facts that the call leaves out: the
 /// attempts of the task, the priority of the queue that the task is
-/// registered on, and the priorities of the queues that the items name.
+/// registered on, the priorities of the queues that the items name, and the
+/// task's registered retention class (if any).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TaskSendDefaults {
     pub max_attempts: i16,
     pub(crate) task_queue_priority: i16,
     pub(crate) named_queues: HashMap<String, i16>,
+    pub(crate) retention_class_id: Option<i16>,
 }
 
 impl TaskSendDefaults {
@@ -180,39 +192,130 @@ impl TaskSendDefaults {
     }
 }
 
-/// The defect of a queued task send that carries no retention.
-pub(crate) fn missing_retention(call: CallName, path: &str) -> Failure {
-    Failure::Defect(HorsiesDefect {
-        subject: DefectSubject::Call(call),
-        cause: DefectCause::CallShapeRefused {
-            path: WirePath::new(&format!("{path} ({})", ShapeCause::MemberMissing.words())),
-        },
+/// The registered default retention class of `task_name`, or
+/// `DeployError(RETENTION_CLASS_NOT_REGISTERED)` when none was registered.
+pub(crate) fn task_default_retention_class_id(
+    task_name: &str,
+    class_id: Option<i16>,
+) -> Result<i16, Failure> {
+    class_id.ok_or_else(|| {
+        Failure::refused(
+            RefusalKind::Deploy(DeployCode::RetentionClassNotRegistered),
+            &format!("task {task_name} has no registered retention class"),
+        )
     })
 }
 
-/// Requires a retention on a single queued task send.
-pub(crate) fn require_retention(
+/// The registered default retention class of workflow `workflow_name` version
+/// `version`.
+///
+/// Errors: `DeployError(WORKFLOW_VERSION_NOT_REGISTERED)` when the version is
+/// absent; `DeployError(RETENTION_CLASS_NOT_REGISTERED)` when it has no
+/// registered retention class.
+pub(crate) async fn workflow_default_retention_class_id(
+    on: &Connected,
     call: CallName,
-    retention: Option<RetentionWire>,
-    path: &str,
-) -> Result<RetentionWire, Failure> {
-    retention.ok_or_else(|| missing_retention(call, path))
+    workflow_name: &str,
+    version: i16,
+) -> Result<i16, Failure> {
+    let site = build_site(call);
+    let pools = on.open_pools().map_err(|error| error.failure(&site))?;
+    let pool = pools.main();
+    let deadline = pool.caller_work_deadline();
+    let mut connection = checkout_batch(pool, &WORKFLOW_DEFAULT_RETENTION, deadline)
+        .await
+        .map_err(|error| error.failure(&site))?;
+    let name_text = workflow_name.to_owned();
+    let bound = WORKFLOW_DEFAULT_RETENTION
+        .bind()
+        .value(&name_text)
+        .value(&version)
+        .finish();
+    let rows = query_on(&mut connection, on.statement_log(), &bound, deadline)
+        .await
+        .map_err(|error| error.failure(&site))?;
+    let Some(row) = first_row(rows) else {
+        return Err(Failure::refused(
+            RefusalKind::Deploy(DeployCode::WorkflowVersionNotRegistered),
+            &format!("workflow {workflow_name} version {version} is not registered"),
+        ));
+    };
+    let class_id: Option<i16> = column(&row, &WORKFLOW_DEFAULT_RETENTION, "retention_class_id")
+        .map_err(|error| error.failure(&site))?;
+    class_id.ok_or_else(|| {
+        Failure::refused(
+            RefusalKind::Deploy(DeployCode::RetentionClassNotRegistered),
+            &format!(
+                "workflow {workflow_name} version {version} has no registered retention class"
+            ),
+        )
+    })
 }
 
-/// Requires a retention on every item of a queued task send batch.
-pub(crate) fn require_batch_retentions(
+/// Resolves the retention class id of each task send item: explicit values via
+/// [`retention_class_id`], absent values via `default_class_id`.
+pub(crate) async fn resolve_task_retention_classes(
+    on: &Connected,
     call: CallName,
-    retentions: impl IntoIterator<Item = Option<RetentionWire>>,
-) -> Result<Vec<RetentionWire>, Failure> {
-    let mut out = Vec::new();
-    for (idx, retention) in retentions.into_iter().enumerate() {
-        out.push(require_retention(
-            call,
-            retention,
-            &format!("args.items[{idx}].retention"),
-        )?);
+    task_name: &str,
+    default_class_id: Option<i16>,
+    retentions: &[Option<RetentionWire>],
+) -> Result<Vec<i16>, Failure> {
+    let mut read: HashMap<RetentionWire, i16> = HashMap::new();
+    let mut ids = Vec::with_capacity(retentions.len());
+    for retention in retentions {
+        let id = match retention {
+            Some(ret) => match read.get(ret) {
+                Some(id) => *id,
+                None => {
+                    let id = retention_class_id(on, call, RetentionFamily::Task, *ret).await?;
+                    let _earlier: Option<i16> = read.insert(*ret, id);
+                    id
+                }
+            },
+            None => task_default_retention_class_id(task_name, default_class_id)?,
+        };
+        ids.push(id);
     }
-    Ok(out)
+    Ok(ids)
+}
+
+/// Resolves the retention class id of each workflow start item: explicit
+/// values via [`retention_class_id`], absent values via the version's
+/// registered default class (read at most once).
+pub(crate) async fn resolve_workflow_retention_classes(
+    on: &Connected,
+    call: CallName,
+    workflow_name: &str,
+    version: i16,
+    retentions: &[Option<RetentionWire>],
+) -> Result<Vec<i16>, Failure> {
+    let mut read: HashMap<RetentionWire, i16> = HashMap::new();
+    let mut default_class: Option<i16> = None;
+    let mut ids = Vec::with_capacity(retentions.len());
+    for retention in retentions {
+        let id = match retention {
+            Some(ret) => match read.get(ret) {
+                Some(id) => *id,
+                None => {
+                    let id = retention_class_id(on, call, RetentionFamily::Workflow, *ret).await?;
+                    let _earlier: Option<i16> = read.insert(*ret, id);
+                    id
+                }
+            },
+            None => match default_class {
+                Some(id) => id,
+                None => {
+                    let id = workflow_default_retention_class_id(on, call, workflow_name, version)
+                        .await?;
+                    default_class = Some(id);
+                    id
+                }
+            },
+        };
+        ids.push(id);
+    }
+    Ok(ids)
 }
 
 /// The defaults of a send of the task `task_name`, with the queues `queues`
@@ -258,6 +361,8 @@ pub(crate) async fn task_send_defaults(
     })?;
     let options: Vec<u8> =
         column(&row, &TASK_DEFAULTS, "task_options").map_err(|error| error.failure(&site))?;
+    let retention_class_id: Option<i16> =
+        column(&row, &TASK_DEFAULTS, "retention_class_id").map_err(|error| error.failure(&site))?;
     let max_attempts = max_attempts_of_options(&options)?;
     let mut named_queues = HashMap::new();
     for queue in queues {
@@ -283,6 +388,7 @@ pub(crate) async fn task_send_defaults(
         max_attempts,
         task_queue_priority,
         named_queues,
+        retention_class_id,
     })
 }
 

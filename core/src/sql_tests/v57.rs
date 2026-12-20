@@ -66,7 +66,7 @@ const EXPECTED_COMPACT_UNCHANGED_CHECKS: usize = 164;
 /// counted from the catalog by `v57_baseline_object_counts`: the foreign keys,
 /// the tables with the partitioned parents, the indexes with the partitioned
 /// ones, and every relation (the tables, the indexes and the sequences).
-const EXPECTED_FOREIGN_KEYS: i64 = 30;
+const EXPECTED_FOREIGN_KEYS: i64 = 32;
 const EXPECTED_TABLES: i64 = 66;
 const EXPECTED_INDEXES: i64 = 123;
 const EXPECTED_RELATIONS: i64 = 200;

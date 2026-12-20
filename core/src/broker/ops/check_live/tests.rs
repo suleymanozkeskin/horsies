@@ -77,6 +77,7 @@ fn declared(tasks: &[&str], workflows: &[(&str, &[&str])]) -> RegistrationReques
                     queue_name: "default".to_owned(),
                     execution_mode: ExecutionMode::SharedAsync,
                     run_limit: None,
+                    retention: None,
                 },
                 options: TaskOptionsSpec::from_encoded(b"{}".to_vec()),
                 published_value_names: Vec::new(),
@@ -111,6 +112,7 @@ fn declared(tasks: &[&str], workflows: &[(&str, &[&str])]) -> RegistrationReques
                 run_hooks: Vec::new(),
                 step_definitions: Vec::new(),
                 signals: signals.iter().map(|signal| (*signal).to_owned()).collect(),
+                retention: None,
             })
             .collect(),
         code_schedules: Vec::new(),

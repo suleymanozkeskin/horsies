@@ -256,7 +256,7 @@ fn checked_task_entry(
         }
         crate::check::declared::DeclaredTaskPlacement::DatabaseStep => None,
     };
-    checked_definition_retention(
+    let resolved_retention = checked_definition_retention(
         found,
         &format!("task {}", task.name),
         RetentionFamily::Task,
@@ -265,7 +265,13 @@ fn checked_task_entry(
         listed_classes,
         classes_valid,
     );
-    checked_task(task, found)
+    let mut declaration = checked_task(task, found)?;
+    if let crate::broker::registries::TaskPlacement::Queued { retention, .. } =
+        &mut declaration.placement
+    {
+        *retention = resolved_retention;
+    }
+    Some(declaration)
 }
 
 fn checked_version_entry(
@@ -279,7 +285,7 @@ fn checked_version_entry(
         "workflow {} version {}",
         version.workflow_name, version.version
     );
-    checked_definition_retention(
+    let retention = checked_definition_retention(
         found,
         &owner,
         RetentionFamily::Workflow,
@@ -288,7 +294,9 @@ fn checked_version_entry(
         listed_classes,
         classes_valid,
     );
-    checked_version(version, found)
+    let mut declaration = checked_version(version, found)?;
+    declaration.retention = retention;
+    Some(declaration)
 }
 
 /// The definitions that registration reads, built from `declared`, or none
@@ -511,17 +519,12 @@ fn checked_definition_retention(
     default_retention: Option<RetentionKind>,
     classes: &[RetentionClassDeclaration],
     classes_valid: bool,
-) {
-    let Some(declared_opt) = declared else {
-        return;
-    };
+) -> Option<RetentionKind> {
+    let declared_opt = declared?;
     let kind = match declared_opt {
         Some(retention) => checked_retention(found, owner, retention),
         None => default_retention,
-    };
-    let Some(kind) = kind else {
-        return;
-    };
+    }?;
     if classes_valid
         && !classes
             .iter()
@@ -537,6 +540,7 @@ fn checked_definition_retention(
             &format!("retention `{text}` is not in the declared retention classes"),
         );
     }
+    Some(kind)
 }
 
 fn checked_version(
@@ -585,6 +589,7 @@ fn checked_version(
         run_hooks: hooks?,
         step_definitions: version.step_definitions.clone(),
         signals: version.signals.clone(),
+        retention: None,
     })
 }
 

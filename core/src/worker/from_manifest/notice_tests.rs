@@ -168,6 +168,7 @@ fn task_on(name: &str, queue: &str) -> TaskDeclaration {
             queue_name: queue.to_owned(),
             execution_mode: ExecutionMode::Isolated,
             run_limit: None,
+            retention: None,
         },
         options: TaskOptionsSpec::from_encoded(b"{}".to_vec()),
         published_value_names: Vec::new(),

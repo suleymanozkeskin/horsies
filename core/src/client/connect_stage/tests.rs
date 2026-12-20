@@ -10,6 +10,7 @@ fn task(name: &str, queue: Option<&str>, published: &[&str]) -> TaskDeclaration 
             queue_name: queue_name.to_owned(),
             execution_mode: ExecutionMode::Isolated,
             run_limit: None,
+            retention: None,
         },
         None => TaskPlacement::DatabaseStep,
     };

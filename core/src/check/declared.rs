@@ -769,6 +769,7 @@ mod widened_for_tests {
                 queue_name,
                 execution_mode,
                 run_limit,
+                retention: _,
             } => DeclaredTaskPlacement::Queued {
                 queue_name: Some(queue_name.clone()),
                 execution_mode: *execution_mode,

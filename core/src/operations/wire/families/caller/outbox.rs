@@ -60,7 +60,7 @@ use crate::operations::wire::families::sends::requests::{
 };
 use crate::operations::wire::families::sends::resolve::build_site;
 use crate::operations::wire::families::sends::resolve::{
-    max_attempts_of_options, require_retention, send_config, start_config, stored_value_limit,
+    max_attempts_of_options, send_config, start_config, stored_value_limit,
 };
 use crate::operations::wire::families::sends::values::RetentionWire;
 use crate::operations::wire::operation::{BuildContext, BuildFailure};
@@ -148,6 +148,30 @@ fn check_retention(
         .ok_or_else(|| invalid_name(field, "retention is not in this app's definitions"))
 }
 
+fn resolve_outbox_retention(
+    defs: &AppDefinitions,
+    family: RetentionFamily,
+    explicit: Option<RetentionWire>,
+    declared_default: Option<RetentionKind>,
+    owner: &str,
+) -> Result<OutboxRetention, Failure> {
+    let retention = match explicit {
+        Some(wire) => retention_of(wire),
+        None => match declared_default {
+            Some(RetentionKind::Period { days }) => OutboxRetention::Days(days),
+            Some(RetentionKind::Forever) => OutboxRetention::Forever,
+            None => {
+                return Err(Failure::refused(
+                    RefusalKind::Deploy(DeployCode::RetentionClassNotRegistered),
+                    &format!("{owner} has no registered retention class"),
+                ));
+            }
+        },
+    };
+    check_retention(defs, family, retention, CallField::Retention)?;
+    Ok(retention)
+}
+
 fn check_run_limit(
     defs: &AppDefinitions,
     limit: Option<&DeclaredRunLimitBinding>,
@@ -178,10 +202,10 @@ fn check_run_limit(
     }
 }
 
-fn workflow_form_of(
-    defs: &AppDefinitions,
+fn workflow_version_declaration<'a>(
+    defs: &'a AppDefinitions,
     target: &WorkflowTarget,
-) -> Result<WorkflowForm, Failure> {
+) -> Result<&'a crate::broker::registries::WorkflowVersionDeclaration, Failure> {
     let Some(workflow) = defs
         .workflows
         .iter()
@@ -208,7 +232,7 @@ fn workflow_form_of(
         ));
     };
     let _queue = queue_declaration(defs, &declared.wake_up_queue, CallField::Workflow)?;
-    Ok(workflow.form)
+    Ok(declared)
 }
 
 fn check_signal(
@@ -266,11 +290,14 @@ fn raw_task_item(
     item: &TaskItem,
     trace: Option<&TaskSendTrace>,
     context: &BuildContext<'_>,
-    call: CallName,
-    retention_path: &str,
-) -> Result<(TaskSendItem, RetentionWire), Failure> {
+) -> Result<(TaskSendItem, OutboxRetention), Failure> {
     let task = task_declaration(defs, task_name)?;
-    let Some(default_queue) = task.queue_name() else {
+    let TaskPlacement::Queued {
+        queue_name: default_queue,
+        retention: declared_retention,
+        ..
+    } = &task.placement
+    else {
         return Err(invalid_name(CallField::Task, "task is not a queued task"));
     };
     let _default = queue_declaration(defs, default_queue, CallField::Task)?;
@@ -278,9 +305,13 @@ fn raw_task_item(
     if let Some(queue) = queue_override.as_deref() {
         let _queue = queue_declaration(defs, queue, CallField::Task)?;
     }
-    let retention_wire = require_retention(call, item.retention, retention_path)?;
-    let retention = retention_of(retention_wire);
-    check_retention(defs, RetentionFamily::Task, retention, CallField::Retention)?;
+    let retention = resolve_outbox_retention(
+        defs,
+        RetentionFamily::Task,
+        item.retention,
+        *declared_retention,
+        &format!("task {task_name}"),
+    )?;
     let declared_run_limit = item
         .run_limit
         .as_ref()
@@ -309,14 +340,14 @@ fn raw_task_item(
             trace: trace.cloned(),
             sent_at: item.sent_at,
         },
-        retention_wire,
+        retention,
     ))
 }
 
 fn outbox_task_item(
     prepared: &PreparedTaskSend,
     item: &TaskItem,
-    retention: RetentionWire,
+    retention: OutboxRetention,
     trace: Option<&TaskSendTrace>,
 ) -> OutboxTaskItem {
     let once = prepared.once.as_ref().map(|once| OutboxOnce {
@@ -329,7 +360,7 @@ fn outbox_task_item(
         task_name: prepared.task_name.clone(),
         queue_override: item.queue.as_ref().map(|queue| queue.0.clone()),
         priority: item.priority.map(|priority| to_i16(priority.0)),
-        retention: retention_of(retention),
+        retention,
         encoded_input: prepared.encoded_input.clone(),
         sent_at: prepared.sent_at,
         due: prepared.due,
@@ -358,8 +389,6 @@ pub(crate) fn send(
         &request.item,
         trace.as_ref(),
         context,
-        CallName::Send,
-        "args.call.item.retention",
     )?;
     let config = send_config(context);
     let send = SendTask::prepare(&raw, &config).map_err(prepare_task_refusal)?;
@@ -391,15 +420,13 @@ pub(crate) fn send_batch(
     let trace: Option<TaskSendTrace> = request.trace.as_ref().map(task_trace);
     let mut raw_items = Vec::with_capacity(request.items.0.len());
     let mut retentions = Vec::with_capacity(request.items.0.len());
-    for (idx, item) in request.items.0.iter().enumerate() {
+    for item in &request.items.0 {
         let (raw, retention) = raw_task_item(
             defs,
             request.task.name.as_str(),
             item,
             trace.as_ref(),
             context,
-            CallName::SendBatch,
-            &format!("args.call.items[{idx}].retention"),
         )?;
         raw_items.push(raw);
         retentions.push(retention);
@@ -442,34 +469,41 @@ fn raw_start_item(
     item: &WorkflowItem,
     trace: Option<&crate::workflow_engine::start::WorkflowStartTrace>,
     creating_run: Option<Uuid>,
-) -> Result<WorkflowStartItem, Failure> {
-    let _form = workflow_form_of(defs, target)?;
-    let retention = retention_of(item.retention);
-    check_retention(
+) -> Result<(WorkflowStartItem, OutboxRetention), Failure> {
+    let declared = workflow_version_declaration(defs, target)?;
+    let retention = resolve_outbox_retention(
         defs,
         RetentionFamily::Workflow,
-        retention,
-        CallField::Retention,
+        item.retention,
+        declared.retention,
+        &format!(
+            "workflow {} version {}",
+            target.name.as_str(),
+            target.version.0
+        ),
     )?;
     let declared_run_limit = item
         .run_limit
         .as_ref()
         .map(|limit| limit.declared(creating_run));
     check_run_limit(defs, declared_run_limit.as_ref(), CallField::Workflow)?;
-    Ok(WorkflowStartItem {
-        workflow_run_id: item.run.map(|run| run.uuid()),
-        workflow_name: target.name.as_str().to_owned(),
-        version: Some(to_i16(target.version.0)),
-        priority_override: item.priority.map(|priority| to_i16(priority.0)),
-        retention_class_id: 1,
-        plain_input: item.input.0.clone(),
-        due: item.due.of_workflow(),
-        deadline: item.deadline.0,
-        once: item.key.as_ref().map(|key| key.0.clone()),
-        declared_run_limit,
-        trace: trace.cloned(),
-        started_at: item.started_at,
-    })
+    Ok((
+        WorkflowStartItem {
+            workflow_run_id: item.run.map(|run| run.uuid()),
+            workflow_name: target.name.as_str().to_owned(),
+            version: Some(to_i16(target.version.0)),
+            priority_override: item.priority.map(|priority| to_i16(priority.0)),
+            retention_class_id: 1,
+            plain_input: item.input.0.clone(),
+            due: item.due.of_workflow(),
+            deadline: item.deadline.0,
+            once: item.key.as_ref().map(|key| key.0.clone()),
+            declared_run_limit,
+            trace: trace.cloned(),
+            started_at: item.started_at,
+        },
+        retention,
+    ))
 }
 
 fn prepare_start(
@@ -478,25 +512,27 @@ fn prepare_start(
     trace: Option<&crate::workflow_engine::start::WorkflowStartTrace>,
     context: &BuildContext<'_>,
     contract: CallContract,
-) -> Result<PreparedWorkflowStart, BuildFailure> {
-    let raw = raw_start_item(
+) -> Result<(PreparedWorkflowStart, OutboxRetention), BuildFailure> {
+    let (raw, retention) = raw_start_item(
         context.checked.definitions(),
         target,
         item,
         trace,
         context.creating_run,
     )?;
-    prepare_workflow_start(&raw, &start_config(context)).map_err(|error| {
+    let prepared = prepare_workflow_start(&raw, &start_config(context)).map_err(|error| {
         contract.refused(
             SubjectTarget::NoTarget,
             error.failure(&build_site(contract.call)),
         )
-    })
+    })?;
+    Ok((prepared, retention))
 }
 
 fn outbox_start_item(
     prepared: &PreparedWorkflowStart,
     item: &WorkflowItem,
+    retention: OutboxRetention,
     trace: Option<&crate::workflow_engine::start::WorkflowStartTrace>,
 ) -> OutboxStartItem {
     let once = prepared.once.as_ref().map(|once| OutboxOnce {
@@ -509,7 +545,7 @@ fn outbox_start_item(
         workflow_name: prepared.workflow_name.clone(),
         version: prepared.version.unwrap_or(0),
         priority_override: item.priority.map(|priority| to_i16(priority.0)),
-        retention: retention_of(item.retention),
+        retention,
         encoded_input: prepared.encoded_input.clone(),
         started_at: prepared.started_at,
         due: prepared.due,
@@ -528,14 +564,14 @@ pub(crate) fn start(
 ) -> Result<OutboxRow, BuildFailure> {
     let trace = request.trace.as_ref().map(workflow_trace);
     let contract = contract_of::<StartWorkflowInCaller>();
-    let prepared = prepare_start(
+    let (prepared, retention) = prepare_start(
         &request.workflow,
         &request.item,
         trace.as_ref(),
         context,
         contract,
     )?;
-    let item = outbox_start_item(&prepared, &request.item, trace.as_ref());
+    let item = outbox_start_item(&prepared, &request.item, retention, trace.as_ref());
     let payload = encode_outbox_start(&item)
         .map_err(|error| BuildFailure::Failed(error.failure(&build_site(CallName::Start))))?;
     let keying = Keying::of_once(&prepared.once);
@@ -563,14 +599,17 @@ pub(crate) fn start_batch(
     let contract = contract_of::<StartWorkflowBatchInCaller>();
     let defs = context.checked.definitions();
     let mut raw_items = Vec::with_capacity(request.items.0.len());
+    let mut retentions = Vec::with_capacity(request.items.0.len());
     for item in &request.items.0 {
-        raw_items.push(raw_start_item(
+        let (raw, retention) = raw_start_item(
             defs,
             &request.workflow,
             item,
             trace.as_ref(),
             context.creating_run,
-        )?);
+        )?;
+        raw_items.push(raw);
+        retentions.push(retention);
     }
     let batch =
         prepare_workflow_start_batch(&WorkflowStartBatch::new(raw_items), &start_config(context))
@@ -584,7 +623,10 @@ pub(crate) fn start_batch(
         .items
         .iter()
         .zip(request.items.0.iter())
-        .map(|(prepared_item, item)| outbox_start_item(prepared_item, item, trace.as_ref()))
+        .zip(retentions)
+        .map(|((prepared_item, item), retention)| {
+            outbox_start_item(prepared_item, item, retention, trace.as_ref())
+        })
         .collect();
     let payload = encode_outbox_start_batch(&items)
         .map_err(|error| BuildFailure::Failed(error.failure(&build_site(CallName::StartBatch))))?;
@@ -731,7 +773,8 @@ pub(crate) fn workflow_rerun(
         )
         .into());
     };
-    let form = workflow_form_of(defs, target)?;
+    let _declared = workflow_version_declaration(defs, target)?;
+    let form = target.form;
     let reason_bytes = request.reason.0.len();
     if !(1..=OPERATOR_REASON_MAXIMUM).contains(&reason_bytes) {
         return Err(BuildFailure::Failed(
@@ -881,14 +924,14 @@ pub(crate) fn signal_or_start(
     )?;
     let trace = request.trace.as_ref().map(workflow_trace);
     let contract = contract_of::<SignalOrStartWorkflowInCaller>();
-    let prepared_start = prepare_start(
+    let (prepared_start, retention) = prepare_start(
         &request.workflow,
         &request.item,
         trace.as_ref(),
         context,
         contract,
     )?;
-    let start_item = outbox_start_item(&prepared_start, &request.item, trace.as_ref());
+    let start_item = outbox_start_item(&prepared_start, &request.item, retention, trace.as_ref());
     let (match_key, dedup) = signal_keys(&request.signal);
     let call = crate::workflow_engine::signals::SignalOrStartRequest {
         start: prepared_start.clone(),

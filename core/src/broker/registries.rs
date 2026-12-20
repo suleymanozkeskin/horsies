@@ -738,6 +738,9 @@ pub enum TaskPlacement {
         queue_name: String,
         execution_mode: ExecutionMode,
         run_limit: Option<RunLimitBinding>,
+        /// The task's resolved retention (its own value, or the app's
+        /// `default_retention` as checked), or `None` when not set.
+        retention: Option<RetentionKind>,
     },
     /// A task that runs inside the transaction of its workflow's wake-up
     /// (`TaskKind::DatabaseStep`).
@@ -859,6 +862,9 @@ pub struct WorkflowVersionDeclaration {
     /// version as `signal_name_ids`; a move of a run to a version that does
     /// not accept a signal that the run buffers is refused.
     pub signals: Vec<String>,
+    /// The version's resolved retention (its own value, or the app's
+    /// `default_retention` as checked), or `None` when not set.
+    pub retention: Option<RetentionKind>,
 }
 
 #[cfg(test)]
@@ -3073,6 +3079,22 @@ async fn register_worker_in_tx(
         };
         let kind_code = task.kind().as_i16();
         let mode_code = task.execution_mode().map(ExecutionMode::to_db_code);
+        let retention_class_id = match &task.placement {
+            TaskPlacement::Queued {
+                retention: Some(kind),
+                ..
+            } => ids
+                .retention_classes
+                .get(&RetentionClassDeclaration {
+                    family: RetentionFamily::Task,
+                    kind: *kind,
+                })
+                .copied(),
+            TaskPlacement::Queued {
+                retention: None, ..
+            }
+            | TaskPlacement::DatabaseStep => None,
+        };
 
         let existing = tx
             .query_opt(
@@ -3105,7 +3127,8 @@ async fn register_worker_in_tx(
                          registered_by = $3, \
                          queue_id = $4, \
                          kind = $5, \
-                         execution_mode = $6 \
+                         execution_mode = $6, \
+                         retention_class_id = $7 \
                      WHERE task_name_id = $1",
                     &[
                         &existing_id,
@@ -3114,6 +3137,7 @@ async fn register_worker_in_tx(
                         &queue_id,
                         &kind_code,
                         &mode_code,
+                        &retention_class_id,
                     ],
                 )
                 .await?;
@@ -3124,8 +3148,9 @@ async fn register_worker_in_tx(
                 tx.execute(
                     "INSERT INTO horsies.horsies_task_names ( \
                          task_name_id, options_id, registered_by, run_limit_id, \
-                         queue_id, kind, execution_mode, run_limit_scope, name \
-                     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+                         queue_id, kind, execution_mode, run_limit_scope, name, \
+                         retention_class_id \
+                     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
                     &[
                         &new_id,
                         &options_id,
@@ -3136,6 +3161,7 @@ async fn register_worker_in_tx(
                         &mode_code,
                         &run_limit_scope,
                         &task.name,
+                        &retention_class_id,
                     ],
                 )
                 .await?;
@@ -3338,14 +3364,22 @@ async fn register_worker_in_tx(
             None => {
                 let new_id =
                     next_int_id(tx, "horsies_workflow_versions", "workflow_version_id").await?;
+                let retention_class_id = wv.retention.and_then(|kind| {
+                    ids.retention_classes
+                        .get(&RetentionClassDeclaration {
+                            family: RetentionFamily::Workflow,
+                            kind,
+                        })
+                        .copied()
+                });
                 tx.execute(
                     "INSERT INTO horsies.horsies_workflow_versions ( \
                          workflow_version_id, workflow_id, run_deadline_length, run_limit_id, \
                          wake_up_queue_id, wake_up_priority, version, execution_mode, \
                          run_limit_scope, run_deadline_kind, hook_target_ids, signal_name_ids, \
-                         registered_at \
+                         registered_at, retention_class_id \
                      ) VALUES ($1, $2, $9::int8 * interval '1 microsecond', $3, $4, $5, $6, $7, \
-                               $8, $10, NULL, $11, horsies.horsies_now())",
+                               $8, $10, NULL, $11, horsies.horsies_now(), $12)",
                     &[
                         &new_id,
                         &workflow_id,
@@ -3358,6 +3392,7 @@ async fn register_worker_in_tx(
                         &run_deadline_micros,
                         &run_deadline_kind,
                         &signal_name_ids,
+                        &retention_class_id,
                     ],
                 )
                 .await?;
@@ -3860,6 +3895,33 @@ async fn ensure_worker_is_live(
     }
 }
 
+async fn lookup_retention_class_id(
+    tx: &Transaction<'_>,
+    family: RetentionFamily,
+    kind: RetentionKind,
+) -> Result<Option<i16>, RegistrationError> {
+    let family_code = family.as_i16();
+    let row = match kind {
+        RetentionKind::Period { days } => {
+            tx.query_opt(
+                "SELECT retention_class_id FROM horsies.horsies_retention_classes \
+                 WHERE family = $1 AND kind = 1 AND period_days = $2",
+                &[&family_code, &days],
+            )
+            .await?
+        }
+        RetentionKind::Forever => {
+            tx.query_opt(
+                "SELECT retention_class_id FROM horsies.horsies_retention_classes \
+                 WHERE family = $1 AND kind = 2",
+                &[&family_code],
+            )
+            .await?
+        }
+    };
+    Ok(row.map(|r| r.get(0)))
+}
+
 async fn takeover_dead_task_registrations_in_tx(
     tx: &Transaction<'_>,
     worker_id: i32,
@@ -3921,6 +3983,16 @@ async fn takeover_dead_task_registrations_in_tx(
         let options_id = ensure_task_options(tx, &task.options, &mut options_cache).await?;
         let kind_code = task.kind().as_i16();
         let mode_code = task.execution_mode().map(ExecutionMode::to_db_code);
+        let retention_class_id = match &task.placement {
+            TaskPlacement::Queued {
+                retention: Some(kind),
+                ..
+            } => lookup_retention_class_id(tx, RetentionFamily::Task, *kind).await?,
+            TaskPlacement::Queued {
+                retention: None, ..
+            }
+            | TaskPlacement::DatabaseStep => None,
+        };
 
         if let (Some(qid), Some(mode)) = (queue_id, task.execution_mode()) {
             let _ = ensure_attempt_route(tx, qid, mode, &mut attempt_route_cache).await?;
@@ -3942,13 +4014,14 @@ async fn takeover_dead_task_registrations_in_tx(
                      registered_by = $3, \
                      queue_id = $4, \
                      kind = $5, \
-                     execution_mode = $6 \
+                     execution_mode = $6, \
+                     retention_class_id = $7 \
                  FROM horsies.horsies_workers AS w \
                  WHERE t.name = $1 \
                    AND t.registered_by = w.worker_id \
                    AND (w.dead_at IS NOT NULL OR w.stopped_at IS NOT NULL) \
-                   AND (t.options_id, t.queue_id, t.kind, t.execution_mode) \
-                       IS DISTINCT FROM ($2, $4, $5, $6) \
+                   AND (t.options_id, t.queue_id, t.kind, t.execution_mode, t.retention_class_id) \
+                       IS DISTINCT FROM ($2, $4, $5, $6, $7) \
                  RETURNING t.task_name_id",
                 &[
                     &task.name,
@@ -3957,6 +4030,7 @@ async fn takeover_dead_task_registrations_in_tx(
                     &queue_id,
                     &kind_code,
                     &mode_code,
+                    &retention_class_id,
                 ],
             )
             .await?

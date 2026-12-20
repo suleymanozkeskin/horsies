@@ -525,6 +525,7 @@ fn registration_request(
                     queue_name: "default".to_owned(),
                     execution_mode: ExecutionMode::SharedAsync,
                     run_limit,
+                    retention: None,
                 },
                 options: TaskOptionsSpec::from_encoded(options),
                 published_value_names: Vec::new(),
@@ -625,6 +626,7 @@ fn registration_request(
             run_hooks: wf.run_hooks,
             step_definitions,
             signals: version_signals,
+            retention: None,
         });
     }
 

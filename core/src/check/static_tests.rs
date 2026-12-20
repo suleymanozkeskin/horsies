@@ -85,6 +85,7 @@ fn task(name: &str, mode: ExecutionMode) -> TaskDeclaration {
             queue_name: "default".to_owned(),
             execution_mode: mode,
             run_limit: None,
+            retention: None,
         },
         options: TaskOptionsSpec::from_encoded(b"{}".to_vec()),
         published_value_names: Vec::new(),
@@ -104,6 +105,7 @@ fn version(name: &str, steps: Vec<WaitTarget>, signals: &[&str]) -> WorkflowVers
         run_hooks: Vec::new(),
         step_definitions: steps,
         signals: signals.iter().map(|signal| (*signal).to_owned()).collect(),
+        retention: None,
     }
 }
 

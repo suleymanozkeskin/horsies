@@ -63,6 +63,7 @@ fn moving_deploy() -> RegistrationRequest {
                 queue_name: "secondary".to_owned(),
                 execution_mode: ExecutionMode::Isolated,
                 run_limit: None,
+                retention: None,
             },
             options: TaskOptionsSpec::from_encoded(b"opts:plain_task:next".to_vec()),
             published_value_names: vec![],

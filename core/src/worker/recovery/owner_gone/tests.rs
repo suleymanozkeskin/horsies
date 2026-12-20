@@ -114,6 +114,7 @@ fn full_worker_request(name: &str) -> RegistrationRequest {
                 queue_name: "capped-q".to_owned(),
                 execution_mode: ExecutionMode::Isolated,
                 run_limit: None,
+                retention: None,
             },
             options: TaskOptionsSpec::from_encoded(b"opts".to_vec()),
             published_value_names: vec![],
@@ -140,6 +141,7 @@ fn full_worker_request(name: &str) -> RegistrationRequest {
             run_hooks: vec![],
             step_definitions: vec![],
             signals: vec![],
+            retention: None,
         }],
         code_schedules: vec![],
         cluster_settings: ClusterSettingsDeclaration {

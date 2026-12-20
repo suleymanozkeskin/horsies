@@ -81,6 +81,7 @@ fn outbox_workflow() -> (
         run_hooks: Vec::new(),
         step_definitions: Vec::new(),
         signals: vec!["go".to_owned()],
+        retention: None,
     };
     (workflow, version)
 }
@@ -110,6 +111,7 @@ pub(crate) fn outbox_definitions() -> crate::worker::from_manifest::AppDefinitio
                 queue_name: "default".to_owned(),
                 execution_mode: ExecutionMode::Isolated,
                 run_limit: None,
+                retention: None,
             },
             options: TaskOptionsSpec::from_encoded(br#"{"retry_policy":null}"#.to_vec()),
             published_value_names: Vec::new(),

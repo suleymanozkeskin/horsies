@@ -1874,6 +1874,7 @@ mod tests {
                     run_hooks: vec![],
                     step_definitions: vec![],
                     signals: vec![],
+                    retention: None,
                 }],
                 code_schedules: vec![],
                 cluster_settings: ClusterSettingsDeclaration {

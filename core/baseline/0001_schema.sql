@@ -216,6 +216,8 @@ CREATE TABLE horsies_task_names (
                                           -- that the send, start and step statements read from the binding row
                                           -- without a join
     name text NOT NULL,
+    retention_class_id smallint NULL,     -- kind 1: the task's registered retention class (its own value, or the
+                                          -- app's default_retention as registered); kind 2: NULL
     CONSTRAINT horsies_task_names_pkey PRIMARY KEY (task_name_id),
     CONSTRAINT horsies_task_names_name_key UNIQUE (name),
     CONSTRAINT horsies_task_names_mode_known CHECK (execution_mode IN (1, 2, 3)),
@@ -287,6 +289,8 @@ CREATE TABLE horsies_workflow_versions (
                                           -- a signal that the new version does not accept is refused
     registered_at timestamptz NOT NULL,   -- horsies_now() of the registration that wrote the version; never changed
                                           -- (no default: every insert names the value)
+    retention_class_id smallint NULL,     -- the version's registered retention class (its own value, or the app's
+                                          -- default_retention as registered)
     CONSTRAINT horsies_workflow_versions_pkey PRIMARY KEY (workflow_version_id),
     CONSTRAINT horsies_workflow_versions_identity UNIQUE (workflow_id, version),
     CONSTRAINT horsies_workflow_versions_version_positive CHECK (version >= 1),
@@ -2883,12 +2887,16 @@ ALTER TABLE horsies_task_names
     ADD CONSTRAINT horsies_task_names_registered_by_fkey FOREIGN KEY (registered_by) REFERENCES horsies_workers,
     ADD CONSTRAINT horsies_task_names_run_limit_fkey FOREIGN KEY (run_limit_id, run_limit_scope)
         REFERENCES horsies_run_limits (run_limit_id, scope),
-    ADD CONSTRAINT horsies_task_names_queue_fkey FOREIGN KEY (queue_id) REFERENCES horsies_queues;
+    ADD CONSTRAINT horsies_task_names_queue_fkey FOREIGN KEY (queue_id) REFERENCES horsies_queues,
+    ADD CONSTRAINT horsies_task_names_retention_class_fkey FOREIGN KEY (retention_class_id)
+        REFERENCES horsies_retention_classes;
 ALTER TABLE horsies_workflow_versions
     ADD CONSTRAINT horsies_workflow_versions_workflow_fkey FOREIGN KEY (workflow_id) REFERENCES horsies_workflows,
     ADD CONSTRAINT horsies_workflow_versions_run_limit_fkey FOREIGN KEY (run_limit_id, run_limit_scope)
         REFERENCES horsies_run_limits (run_limit_id, scope),
-    ADD CONSTRAINT horsies_workflow_versions_queue_fkey FOREIGN KEY (wake_up_queue_id) REFERENCES horsies_queues;
+    ADD CONSTRAINT horsies_workflow_versions_queue_fkey FOREIGN KEY (wake_up_queue_id) REFERENCES horsies_queues,
+    ADD CONSTRAINT horsies_workflow_versions_retention_class_fkey FOREIGN KEY (retention_class_id)
+        REFERENCES horsies_retention_classes;
 ALTER TABLE horsies_hook_targets
     ADD CONSTRAINT horsies_hook_targets_task_fkey FOREIGN KEY (task_name_id) REFERENCES horsies_task_names,
     ADD CONSTRAINT horsies_hook_targets_version_fkey FOREIGN KEY (workflow_version_id)

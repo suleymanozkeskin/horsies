@@ -161,14 +161,14 @@ impl WorkflowTarget {
 }
 
 /// One workflow run to start: the v9 `input`, `key`, `deadline`, `delay`,
-/// `priority` (none: the version's wake-up priority) and `retention` (the
-/// version's retention when the call names none), the run limit that the
-/// workflow declares, the start time and the run id that the client minted.
+/// `priority` (none: the version's wake-up priority) and `retention` (none:
+/// the version's registered retention class), the run limit that the workflow
+/// declares, the start time and the run id that the client minted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkflowItem {
     pub input: UserJson,
     pub priority: Option<WakeUpPriority>,
-    pub retention: RetentionWire,
+    pub retention: Option<RetentionWire>,
     pub due: DueWire,
     pub deadline: WorkflowDeadlineWire,
     pub key: Option<OnceWire>,
@@ -180,7 +180,7 @@ pub struct WorkflowItem {
 wire_request!(WorkflowItem {
     input: UserJson => CallField::Input,
     priority: Option<WakeUpPriority> => CallField::Priority,
-    retention: RetentionWire => CallField::Retention,
+    retention: Option<RetentionWire> => CallField::Retention,
     due: DueWire => CallField::Delay,
     deadline: WorkflowDeadlineWire => CallField::Deadline,
     key: Option<OnceWire> => CallField::Key,

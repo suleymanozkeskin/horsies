@@ -137,6 +137,7 @@ pub(super) fn definitions() -> AppDefinitions {
                 queue_name: "default".to_owned(),
                 execution_mode: ExecutionMode::Isolated,
                 run_limit: None,
+                retention: None,
             },
             options: TaskOptionsSpec::from_encoded(b"{}".to_vec()),
             published_value_names: Vec::new(),

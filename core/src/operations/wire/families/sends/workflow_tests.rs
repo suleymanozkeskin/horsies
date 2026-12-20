@@ -74,6 +74,53 @@ async fn a_wire_start_answers_started_by_the_first_copy() {
     assert_eq!(item["limit"]["kind"], "unlimited");
 }
 
+#[tokio::test]
+async fn a_wire_start_with_no_retention_uses_the_registered_version_class_or_refuses() {
+    let h = harness().await;
+    let client = client_on(h.db.url());
+    let input = b"{}";
+    let mut item = workflow_item(whole(input));
+    item["retention"] = Value::Null;
+    let reply = call(
+        &client,
+        "start_workflow",
+        start_args(GRAPH, item.clone()),
+        input,
+    )
+    .await;
+    assert_eq!(refused(reply)["code"], "RETENTION_CLASS_NOT_REGISTERED");
+    let class_id: i16 = h
+        .db
+        .client()
+        .query_one(
+            "SELECT retention_class_id FROM horsies.horsies_retention_classes WHERE family = 2 ORDER BY retention_class_id LIMIT 1",
+            &[],
+        )
+        .await
+        .expect("read workflow retention class")
+        .get(0);
+    h.db.client()
+        .execute(
+            "UPDATE horsies.horsies_workflow_versions SET retention_class_id = $1",
+            &[&class_id],
+        )
+        .await
+        .expect("set version default class");
+    let (answer, _) =
+        answered(call(&client, "start_workflow", start_args(GRAPH, item), input).await);
+    let run = run_of(&answer["answer"]["item"]);
+    let stored: i16 =
+        h.db.client()
+            .query_one(
+                "SELECT retention_class_id FROM horsies.horsies_workflow_runs WHERE id = $1",
+                &[&run],
+            )
+            .await
+            .expect("read workflow run class")
+            .get(0);
+    assert_eq!(stored, class_id);
+}
+
 /// The stored deadline of the run `run`.
 async fn stored_deadline(h: &GraphTestHarness, run: Uuid) -> Option<chrono::DateTime<chrono::Utc>> {
     h.db.client()

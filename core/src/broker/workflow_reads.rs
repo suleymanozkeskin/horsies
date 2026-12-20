@@ -4081,6 +4081,7 @@ mod tests {
                     run_hooks: vec![],
                     step_definitions: vec![],
                     signals: vec![],
+                    retention: None,
                 },
                 WorkflowVersionDeclaration {
                     workflow_name: "reads.durable".to_owned(),
@@ -4098,6 +4099,7 @@ mod tests {
                     run_hooks: vec![],
                     step_definitions: vec![],
                     signals: vec![],
+                    retention: None,
                 },
             ],
             code_schedules: vec![],

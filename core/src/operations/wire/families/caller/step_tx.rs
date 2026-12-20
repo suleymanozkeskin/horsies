@@ -54,8 +54,8 @@ use crate::operations::wire::families::caller::database::{
 };
 use crate::operations::wire::families::caller::InCaller;
 use crate::operations::wire::families::sends::build::{
-    signal_keys, task_send_item, task_trace, workflow_start_item, workflow_target, workflow_trace,
-    CallContract,
+    narrow, signal_keys, task_send_item, task_trace, workflow_start_item, workflow_target,
+    workflow_trace, CallContract,
 };
 use crate::operations::wire::families::sends::requests::{
     RerunTaskRunRequest, RerunWorkflowRunRequest, SendTaskBatchRequest, SendTaskRequest,
@@ -63,9 +63,9 @@ use crate::operations::wire::families::sends::requests::{
     StartWorkflowRequest,
 };
 use crate::operations::wire::families::sends::resolve::{
-    max_attempts_of_options, mint_failure, require_batch_retentions, require_retention,
-    rerun_limit_in, IdSource, TaskSendDefaults, FIRST_WORKFLOW_CLASS, FOREVER_CLASS, PERIOD_CLASS,
-    QUEUE_PRIORITY, TASK_DEFAULTS,
+    max_attempts_of_options, mint_failure, rerun_limit_in, task_default_retention_class_id,
+    IdSource, TaskSendDefaults, FIRST_WORKFLOW_CLASS, FOREVER_CLASS, PERIOD_CLASS, QUEUE_PRIORITY,
+    TASK_DEFAULTS, WORKFLOW_DEFAULT_RETENTION,
 };
 use crate::operations::wire::families::sends::values::RetentionWire;
 use crate::operations::wire::operation::BuildFailure;
@@ -236,24 +236,118 @@ async fn retention_class_id_in(
     column(&row, statement, "retention_class_id").map_err(|error| error.failure(&site))
 }
 
-async fn retention_class_ids_in(
+async fn workflow_default_retention_class_id_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     deadline: WorkDeadline,
     call: CallName,
-    family: RetentionFamily,
-    retentions: &[RetentionWire],
+    workflow_name: &str,
+    version: i16,
+) -> Result<i16, Failure> {
+    let site = build_site(call);
+    let name_text = workflow_name.to_owned();
+    let bound = WORKFLOW_DEFAULT_RETENTION
+        .bind()
+        .value(&name_text)
+        .value(&version)
+        .finish();
+    let rows = query_in(tx, log, &bound, deadline)
+        .await
+        .map_err(|error| error.failure(&site))?;
+    let Some(row) = first_row(rows) else {
+        return Err(Failure::refused(
+            RefusalKind::Deploy(DeployCode::WorkflowVersionNotRegistered),
+            &format!("workflow {workflow_name} version {version} is not registered"),
+        ));
+    };
+    let class_id: Option<i16> = column(&row, &WORKFLOW_DEFAULT_RETENTION, "retention_class_id")
+        .map_err(|error| error.failure(&site))?;
+    class_id.ok_or_else(|| {
+        Failure::refused(
+            RefusalKind::Deploy(DeployCode::RetentionClassNotRegistered),
+            &format!(
+                "workflow {workflow_name} version {version} has no registered retention class"
+            ),
+        )
+    })
+}
+
+async fn resolve_task_retention_classes_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    deadline: WorkDeadline,
+    call: CallName,
+    task_name: &str,
+    default_class_id: Option<i16>,
+    retentions: &[Option<RetentionWire>],
 ) -> Result<Vec<i16>, Failure> {
     let mut read: HashMap<RetentionWire, i16> = HashMap::new();
     let mut ids = Vec::with_capacity(retentions.len());
     for retention in retentions {
-        let id = match read.get(retention) {
-            Some(id) => *id,
-            None => {
-                let id = retention_class_id_in(tx, log, deadline, call, family, *retention).await?;
-                let _earlier: Option<i16> = read.insert(*retention, id);
-                id
-            }
+        let id = match retention {
+            Some(ret) => match read.get(ret) {
+                Some(id) => *id,
+                None => {
+                    let id =
+                        retention_class_id_in(tx, log, deadline, call, RetentionFamily::Task, *ret)
+                            .await?;
+                    let _earlier: Option<i16> = read.insert(*ret, id);
+                    id
+                }
+            },
+            None => task_default_retention_class_id(task_name, default_class_id)?,
+        };
+        ids.push(id);
+    }
+    Ok(ids)
+}
+
+async fn resolve_workflow_retention_classes_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    deadline: WorkDeadline,
+    call: CallName,
+    workflow_name: &str,
+    version: i16,
+    retentions: &[Option<RetentionWire>],
+) -> Result<Vec<i16>, Failure> {
+    let mut read: HashMap<RetentionWire, i16> = HashMap::new();
+    let mut default_class: Option<i16> = None;
+    let mut ids = Vec::with_capacity(retentions.len());
+    for retention in retentions {
+        let id = match retention {
+            Some(ret) => match read.get(ret) {
+                Some(id) => *id,
+                None => {
+                    let id = retention_class_id_in(
+                        tx,
+                        log,
+                        deadline,
+                        call,
+                        RetentionFamily::Workflow,
+                        *ret,
+                    )
+                    .await?;
+                    let _earlier: Option<i16> = read.insert(*ret, id);
+                    id
+                }
+            },
+            None => match default_class {
+                Some(id) => id,
+                None => {
+                    let id = workflow_default_retention_class_id_in(
+                        tx,
+                        log,
+                        deadline,
+                        call,
+                        workflow_name,
+                        version,
+                    )
+                    .await?;
+                    default_class = Some(id);
+                    id
+                }
+            },
         };
         ids.push(id);
     }
@@ -290,6 +384,8 @@ async fn task_send_defaults_in(
     })?;
     let options: Vec<u8> =
         column(&row, &TASK_DEFAULTS, "task_options").map_err(|error| error.failure(&site))?;
+    let retention_class_id: Option<i16> =
+        column(&row, &TASK_DEFAULTS, "retention_class_id").map_err(|error| error.failure(&site))?;
     let max_attempts = max_attempts_of_options(&options)?;
     let mut named_queues = HashMap::new();
     for queue in queues {
@@ -315,6 +411,7 @@ async fn task_send_defaults_in(
         max_attempts,
         task_queue_priority,
         named_queues,
+        retention_class_id,
     })
 }
 
@@ -399,15 +496,18 @@ pub(crate) async fn run_send(
     )
     .await
     .map_err(|f| build_err::<SendTaskInCaller>(f.into()))?;
-    let retention = require_retention(
-        call,
-        request.call.item.retention,
-        "args.call.item.retention",
-    )
-    .map_err(|f| build_err::<SendTaskInCaller>(f.into()))?;
-    let class = retention_class_id_in(tx, log, deadline, call, RetentionFamily::Task, retention)
-        .await
-        .map_err(|f| build_err::<SendTaskInCaller>(f.into()))?;
+    let class = match request.call.item.retention {
+        Some(retention) => {
+            retention_class_id_in(tx, log, deadline, call, RetentionFamily::Task, retention)
+                .await
+                .map_err(|f| build_err::<SendTaskInCaller>(f.into()))?
+        }
+        None => task_default_retention_class_id(
+            request.call.task.name.as_str(),
+            defaults.retention_class_id,
+        )
+        .map_err(|f| build_err::<SendTaskInCaller>(f.into()))?,
+    };
     let run = item_id_from(ids, request.call.item.run.map(|run| run.uuid()), call)
         .map_err(|f| build_err::<SendTaskInCaller>(f.into()))?;
     let item = task_send_item(
@@ -454,13 +554,24 @@ pub(crate) async fn run_send_batch(
     )
     .await
     .map_err(|f| build_err::<SendTaskBatchInCaller>(f.into()))?;
-    let retentions =
-        require_batch_retentions(call, request.call.items.0.iter().map(|i| i.retention))
-            .map_err(|f| build_err::<SendTaskBatchInCaller>(f.into()))?;
-    let classes =
-        retention_class_ids_in(tx, log, deadline, call, RetentionFamily::Task, &retentions)
-            .await
-            .map_err(|f| build_err::<SendTaskBatchInCaller>(f.into()))?;
+    let retentions: Vec<_> = request
+        .call
+        .items
+        .0
+        .iter()
+        .map(|item| item.retention)
+        .collect();
+    let classes = resolve_task_retention_classes_in(
+        tx,
+        log,
+        deadline,
+        call,
+        request.call.task.name.as_str(),
+        defaults.retention_class_id,
+        &retentions,
+    )
+    .await
+    .map_err(|f| build_err::<SendTaskBatchInCaller>(f.into()))?;
     let mut items = Vec::with_capacity(classes.len());
     for (item, class) in request.call.items.0.into_iter().zip(classes) {
         let run = item_id_from(ids, item.run.map(|run| run.uuid()), call)
@@ -494,16 +605,28 @@ pub(crate) async fn run_start(
     let (tx, log, deadline, codec, limit, creating_run, _pool) = step_tx.caller_parts();
     let contract = contract_of::<StartWorkflowInCaller>();
     let definition = request.call.workflow.definition();
-    let class = retention_class_id_in(
-        tx,
-        log,
-        deadline,
-        contract.call,
-        RetentionFamily::Workflow,
-        request.call.item.retention,
-    )
-    .await
-    .map_err(|f| build_err::<StartWorkflowInCaller>(f.into()))?;
+    let class = match request.call.item.retention {
+        Some(retention) => retention_class_id_in(
+            tx,
+            log,
+            deadline,
+            contract.call,
+            RetentionFamily::Workflow,
+            retention,
+        )
+        .await
+        .map_err(|f| build_err::<StartWorkflowInCaller>(f.into()))?,
+        None => workflow_default_retention_class_id_in(
+            tx,
+            log,
+            deadline,
+            contract.call,
+            request.call.workflow.name.as_str(),
+            narrow(request.call.workflow.version.0),
+        )
+        .await
+        .map_err(|f| build_err::<StartWorkflowInCaller>(f.into()))?,
+    };
     let run = item_id_from(
         ids,
         request.call.item.run.map(|run| run.uuid()),
@@ -552,12 +675,13 @@ pub(crate) async fn run_start_batch(
         .iter()
         .map(|item| item.retention)
         .collect();
-    let classes = retention_class_ids_in(
+    let classes = resolve_workflow_retention_classes_in(
         tx,
         log,
         deadline,
         contract.call,
-        RetentionFamily::Workflow,
+        request.call.workflow.name.as_str(),
+        narrow(request.call.workflow.version.0),
         &retentions,
     )
     .await
@@ -668,16 +792,28 @@ pub(crate) async fn run_signal_or_start(
     let (tx, log, deadline, codec, limit, creating_run, _pool) = step_tx.caller_parts();
     let contract = contract_of::<SignalOrStartWorkflowInCaller>();
     let definition = request.call.workflow.definition();
-    let class = retention_class_id_in(
-        tx,
-        log,
-        deadline,
-        contract.call,
-        RetentionFamily::Workflow,
-        request.call.item.retention,
-    )
-    .await
-    .map_err(|f| build_err::<SignalOrStartWorkflowInCaller>(f.into()))?;
+    let class = match request.call.item.retention {
+        Some(retention) => retention_class_id_in(
+            tx,
+            log,
+            deadline,
+            contract.call,
+            RetentionFamily::Workflow,
+            retention,
+        )
+        .await
+        .map_err(|f| build_err::<SignalOrStartWorkflowInCaller>(f.into()))?,
+        None => workflow_default_retention_class_id_in(
+            tx,
+            log,
+            deadline,
+            contract.call,
+            request.call.workflow.name.as_str(),
+            narrow(request.call.workflow.version.0),
+        )
+        .await
+        .map_err(|f| build_err::<SignalOrStartWorkflowInCaller>(f.into()))?,
+    };
     let run = item_id_from(
         ids,
         request.call.item.run.map(|run| run.uuid()),
