@@ -1176,6 +1176,21 @@ async fn hold_ddl_lock(url: &str, relation: &str) -> tokio_postgres::Client {
     holder
 }
 
+/// Releases the advisory DDL lock on `relation` synchronously before
+/// returning, avoiding the race where dropping `tokio_postgres::Client` closes
+/// the backend asynchronously while the next pass already checks the lock.
+async fn release_ddl_lock(holder: tokio_postgres::Client, relation: &str) {
+    let released: bool = holder
+        .query_one(
+            "SELECT pg_advisory_unlock($1::integer, hashtext($2::text))",
+            &[&LOCK_NS_PARTITION_DDL, &relation],
+        )
+        .await
+        .expect("release the DDL lock")
+        .get(0);
+    assert!(released, "the DDL lock of {relation} was held");
+}
+
 async fn init_feed_counter(fx: &TaskSendFixture) {
     sql::query(
         "INSERT INTO horsies.horsies_feed_counter (next_position, dropped_below) \
@@ -1237,7 +1252,7 @@ async fn a_leaf_creation_that_another_session_holds_is_left_to_it_and_made_at_th
         "no range row before every leaf of the window is attached"
     );
 
-    drop(holder);
+    release_ddl_lock(holder, leaf.as_str()).await;
     let later = ensure_partition_coverage(&fx.core, StatementLog::Off, &CoverageOptions::default())
         .await
         .expect("the next coverage pass");
@@ -1278,7 +1293,7 @@ async fn a_detach_that_another_session_holds_is_left_to_it_and_dropped_at_the_ne
         "no detach ran"
     );
 
-    drop(holder);
+    release_ddl_lock(holder, parent.as_str()).await;
     let later = drop_expired_ranges(&fx.core, StatementLog::Off, &DropOptions::default())
         .await
         .expect("the next drop pass");
@@ -1313,7 +1328,7 @@ async fn a_feed_leaf_creation_that_another_session_holds_is_left_to_it() {
     assert!(report.units_held_by_another_worker >= 1, "{report:?}");
     assert!(report.feed_leaves_created.is_empty(), "{report:?}");
 
-    drop(holder);
+    release_ddl_lock(holder, FEED_EVENTS).await;
     let later = ensure_partition_coverage(&fx.core, StatementLog::Off, &CoverageOptions::default())
         .await
         .expect("the next coverage pass");
@@ -2144,7 +2159,7 @@ async fn a_leaf_held_by_another_session_does_not_stop_the_classes_after_it() {
     assert!(report.units_held_by_another_worker >= 1, "{report:?}");
     assert!(!relation_exists(&pool, held_leaf.as_str()).await);
     assert!(relation_exists(&pool, later_leaf.as_str()).await);
-    drop(holder);
+    release_ddl_lock(holder, held_leaf.as_str()).await;
     core.close();
 }
 

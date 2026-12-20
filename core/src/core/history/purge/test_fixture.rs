@@ -522,10 +522,13 @@ impl BlockedPurge {
             .await
             .expect("hold the row of a task run of an ended tree");
         let pool: Arc<CorePool> = Arc::new(session_core_pool_for_test_url(leaf.h.db.url(), 4));
-        let purge =
-            tokio::spawn(
-                async move { try_purge_until_idle(&pool, &PurgeOptions::default()).await },
-            );
+        // Keep the intentionally blocked delete batch waiting while the test
+        // checks every other path under heavy host load.
+        let options = PurgeOptions {
+            batch_statement_timeout: Duration::from_secs(60),
+            ..PurgeOptions::default()
+        };
+        let purge = tokio::spawn(async move { try_purge_until_idle(&pool, &options).await });
         let batch_backend = backend_blocked_by(&observer, backend_pid(&holder).await).await;
         BlockedPurge {
             holder,
@@ -556,15 +559,53 @@ impl BlockedPurge {
     }
 }
 
+/// Runs `step` and fails if any PostgreSQL backend waits on a lock held by
+/// `blocker_pid` while `step` executes. Unlike a wall-clock ceiling, this
+/// checks the real lock graph and does not fail on a slow unblocked query
+/// under heavy CPU load.
+async fn finishes_not_blocked_by<T>(
+    observer: &Client,
+    blocker_pid: i32,
+    what: &str,
+    step: impl std::future::Future<Output = T>,
+) -> T {
+    let mut step = std::pin::pin!(step);
+    let mut tick = tokio::time::interval(POLL);
+    loop {
+        tokio::select! {
+            value = &mut step => return value,
+            _ = tick.tick() => {
+                let waiting: Vec<i32> = observer
+                    .query(
+                        "SELECT pid FROM pg_stat_activity \
+                         WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid))",
+                        &[&blocker_pid],
+                    )
+                    .await
+                    .expect("read pg_blocking_pids")
+                    .into_iter()
+                    .map(|row| row.get(0))
+                    .collect();
+                assert!(
+                    waiting.is_empty(),
+                    "{what} waited on lock held by backend {blocker_pid}: blocked pids {waiting:?}"
+                );
+            }
+        }
+    }
+}
+
 /// Every other path of the engine goes on beside a hanging batch: a close
 /// pass answers busy at once, a second purge pass answers that another
 /// session holds the lock, reads of the trees answer found, a new run starts
 /// in the current range, and the run that pins the range ends.
-pub(crate) async fn assert_other_paths_go_on(leaf: &PinnedLeaf) {
+pub(crate) async fn assert_other_paths_go_on(leaf: &PinnedLeaf, blocked: &BlockedPurge) {
     let class = leaf.h.workflow_class_id;
     let range_id = range_id_of(leaf.client(), leaf.pinning, class).await;
+    let observer = &blocked.observer;
+    let batch_backend = blocked.batch_backend;
 
-    let close = finishes_without_waiting("the close pass", async {
+    let close = finishes_not_blocked_by(observer, batch_backend, "the close pass", async {
         close_eligible_ranges(&leaf.pool, StatementLog::Off, &CloseOptions::default())
             .await
             .expect("a close pass")
@@ -572,7 +613,7 @@ pub(crate) async fn assert_other_paths_go_on(leaf: &PinnedLeaf) {
     .await;
     assert!(close.busy_count() >= 1, "{close:?}");
 
-    let second = finishes_without_waiting("the second purge pass", async {
+    let second = finishes_not_blocked_by(observer, batch_backend, "the second purge pass", async {
         run_purge_pass(&leaf.pool, StatementLog::Off, &PurgeOptions::default())
             .await
             .expect("a second pass")
@@ -596,9 +637,18 @@ pub(crate) async fn assert_other_paths_go_on(leaf: &PinnedLeaf) {
             WorkflowReadOutcome::Found(_)
         ));
     }
-    let _started = finishes_without_waiting("a start in the current range", async {
-        leaf.start_in_the_current_range().await
-    })
+    let _started = finishes_not_blocked_by(
+        observer,
+        batch_backend,
+        "a start in the current range",
+        async { leaf.start_in_the_current_range().await },
+    )
     .await;
-    finishes_without_waiting("the end of the pinning run", leaf.end_the_pinning_run()).await;
+    finishes_not_blocked_by(
+        observer,
+        batch_backend,
+        "the end of the pinning run",
+        leaf.end_the_pinning_run(),
+    )
+    .await;
 }

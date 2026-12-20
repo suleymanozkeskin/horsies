@@ -351,11 +351,27 @@ fn start_probe_child(runs: usize) -> ProbeChild {
     }
 }
 
-/// Print [`LEASE_SENT_MARKER`]: the probe sends the lease that must end it
-/// right after, so the time the test counts from the line is no longer
-/// than the time from the receipt.
+/// The monotonic clock of the operating system in nanoseconds. Parent and
+/// child share it, so the time from the child's lease send to its exit carries
+/// no pipe-read scheduling lag.
+fn monotonic_nanos() -> u64 {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `ts` is a valid, aligned out-parameter for `clock_gettime`.
+    let rc = unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
+    assert_eq!(rc, 0, "clock_gettime(CLOCK_MONOTONIC) failed");
+    let secs = u64::try_from(ts.tv_sec).expect("monotonic seconds are non-negative");
+    let nsecs = u64::try_from(ts.tv_nsec).expect("monotonic nanoseconds are non-negative");
+    secs.saturating_mul(1_000_000_000).saturating_add(nsecs)
+}
+
+/// Print [`LEASE_SENT_MARKER`] with the OS monotonic timestamp in nanoseconds:
+/// the probe sends the lease that must end it right after, so the test measures
+/// `(parent_exit_mono - probe_sent_mono)` without pipe-read lag.
 fn mark_lease_sent() {
-    println!("{LEASE_SENT_MARKER}");
+    println!("{LEASE_SENT_MARKER} {}", monotonic_nanos());
     let _flushed = std::io::stdout().flush();
 }
 
@@ -945,7 +961,11 @@ fn probe_with_stderr(case: &str, env: &[(&str, String)], stderr: ProbeStderr) ->
     for _ in 0..MAX_PROBE_LINES {
         match lines.next() {
             Some(Ok(line)) if line.contains(LEASE_SENT_MARKER) => {
-                sent = Some(Instant::now());
+                let marker_ns = line
+                    .split_once(LEASE_SENT_MARKER)
+                    .and_then(|(_, rest)| rest.trim().parse::<u64>().ok())
+                    .unwrap_or_else(|| panic!("no monotonic timestamp in {line:?}"));
+                sent = Some(marker_ns);
                 break;
             }
             Some(Ok(_other_line)) => {}
@@ -953,7 +973,7 @@ fn probe_with_stderr(case: &str, env: &[(&str, String)], stderr: ProbeStderr) ->
             None => break,
         }
     }
-    let Some(sent) = sent else {
+    let Some(sent_ns) = sent else {
         panic!(
             "the probe {case} ended or wrote {MAX_PROBE_LINES} lines before it sent its lease: \
              {:?}",
@@ -964,7 +984,7 @@ fn probe_with_stderr(case: &str, env: &[(&str, String)], stderr: ProbeStderr) ->
     // never waits on a full pipe.
     let drain = std::thread::spawn(move || lines.take(MAX_PROBE_LINES).for_each(drop));
     let status = process.wait().expect("the probe process ends");
-    let after_lease_sent = sent.elapsed();
+    let after_lease_sent = Duration::from_nanos(monotonic_nanos().saturating_sub(sent_ns));
     let _drained = drain.join();
     ProbeRun {
         code: status.code(),
