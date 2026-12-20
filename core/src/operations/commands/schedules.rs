@@ -196,7 +196,8 @@ impl RefusalOf for ScheduleError {
             ScheduleError::InputFieldRunLimitNotSupported { .. } => {
                 invalid_call(InvalidCallCode::InputRefused, CallField::Target, &detail)
             }
-            ScheduleError::InputFieldRunLimitKeyMissing { .. } => {
+            ScheduleError::InputFieldRunLimitKeyMissing { .. }
+            | ScheduleError::InputFieldRunLimitKeyNotCanonical { .. } => {
                 invalid_call(InvalidCallCode::InputRefused, CallField::Input, &detail)
             }
             ScheduleError::Page(page) => {

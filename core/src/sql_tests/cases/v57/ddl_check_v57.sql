@@ -2209,9 +2209,9 @@ SELECT ddl_case('I', 'removed: the fire record window: no column schedule_fire_r
 SELECT ddl_case('I', 'cluster settings: batches_at_once 10,001 (the bound is 10,000)', 'REFUSE horsies_cluster_settings_batches_range',
     $q$INSERT INTO horsies_cluster_settings VALUES (now(), 1048576, 7, NULL, 30, 30, 30, 10001)$q$);
 SELECT ddl_case('I', '/schedule state: a resumed schedule (resumed_at) with 4 fire times skipped since its last fire', 'ACCEPT',
-    $q$INSERT INTO horsies_schedule_state VALUES (1, now(), now(), now(), NULL, uuidv7(), NULL, 1, 4, 1, decode(repeat('ab', 32), 'hex'), now())$q$);
+    $q$INSERT INTO horsies_schedule_state VALUES (1, now(), now(), now(), NULL, uuidv7(), NULL, 1, 4, 1, decode(repeat('ab', 32), 'hex'), now(), false)$q$);
 SELECT ddl_case('I', 'schedule state: a negative skipped count', 'REFUSE horsies_schedule_state_skipped_nonnegative',
-    $q$INSERT INTO horsies_schedule_state VALUES (2, now(), NULL, NULL, NULL, NULL, NULL, 0, -1, 1, decode(repeat('ab', 32), 'hex'), now())$q$);
+    $q$INSERT INTO horsies_schedule_state VALUES (2, now(), NULL, NULL, NULL, NULL, NULL, 0, -1, 1, decode(repeat('ab', 32), 'hex'), now(), false)$q$);
 
 -- and (3): the drain request of a worker
 SELECT ddl_case('I', 'worker: a live worker with a drain request and its command', 'ACCEPT',
@@ -3245,11 +3245,11 @@ SELECT ddl_case('L', 'L10 the operator command sweep mark table is gone', 'REFUS
 
 -- L11: the schedule state by schedule_name_id, with the pause as its firing state
 SELECT ddl_case('L', 'L11 schedule state: firing', 'ACCEPT',
-    $q$INSERT INTO horsies_schedule_state VALUES (9001, now(), NULL, NULL, NULL, NULL, NULL, 0, 0, 1, decode(repeat('ab', 32), 'hex'), now())$q$);
+    $q$INSERT INTO horsies_schedule_state VALUES (9001, now(), NULL, NULL, NULL, NULL, NULL, 0, 0, 1, decode(repeat('ab', 32), 'hex'), now(), false)$q$);
 SELECT ddl_case('L', 'L11 schedule state: the same schedule again', 'REFUSE horsies_schedule_state_pkey',
-    $q$INSERT INTO horsies_schedule_state VALUES (9001, now(), NULL, NULL, NULL, NULL, NULL, 0, 0, 1, decode(repeat('ab', 32), 'hex'), now())$q$);
+    $q$INSERT INTO horsies_schedule_state VALUES (9001, now(), NULL, NULL, NULL, NULL, NULL, 0, 0, 1, decode(repeat('ab', 32), 'hex'), now(), false)$q$);
 SELECT ddl_case('L', 'L11 FK schedule state: unknown schedule name', 'REFUSE horsies_schedule_state_name_fkey',
-    $q$INSERT INTO horsies_schedule_state VALUES (9999, now(), NULL, NULL, NULL, NULL, NULL, 0, 0, 1, decode(repeat('ab', 32), 'hex'), now())$q$);
+    $q$INSERT INTO horsies_schedule_state VALUES (9999, now(), NULL, NULL, NULL, NULL, NULL, 0, 0, 1, decode(repeat('ab', 32), 'hex'), now(), false)$q$);
 SELECT ddl_case('L', 'L11 schedule state: paused with its time and command', 'ACCEPT',
     $q$UPDATE horsies_schedule_state SET firing_state = 2, paused_at = now(), pause_command_id = uuidv7() WHERE schedule_name_id = 9001$q$);
 SELECT ddl_case('L', 'L11 schedule state: paused without its command', 'REFUSE horsies_schedule_state_pause_by_state',
@@ -3961,7 +3961,7 @@ SELECT ddl_case('W', 'w53 removed: the fire record row of a fire that made a run
 SELECT ddl_case('W', 'w54 removed: the fire record row of a refused fire (horsies_schedule_fire_refusals, part W of )', 'REFUSE undefined_table:horsies_schedule_fires',
     $q$INSERT INTO horsies_schedule_fires VALUES (NULL, NULL, now(), now(), 1, 1, 2, 1, 2, 1)$q$);
 SELECT ddl_case('W', 'w56 schedule state: resumed, skipped count', 'ACCEPT',
-    $q$INSERT INTO horsies_schedule_state VALUES (1, now(), now(), now(), NULL, uuidv7(), NULL, 3, 1, 1, decode(repeat('ab', 32), 'hex'), now())$q$);
+    $q$INSERT INTO horsies_schedule_state VALUES (1, now(), now(), now(), NULL, uuidv7(), NULL, 3, 1, 1, decode(repeat('ab', 32), 'hex'), now(), false)$q$);
 SELECT ddl_width('schedule state: a 7-byte name, its last fire, resumed_at, a skipped count', 'horsies_schedule_state');
 -- the worker rows of the next widths stand alone (the seed workers and what references them go)
 TRUNCATE horsies_workers CASCADE;
@@ -4150,7 +4150,7 @@ SELECT ddl_case('W', 'w110 worker snapshot: typed, two child processes, one task
     $q$INSERT INTO horsies_worker_states (worker_id, snapshot_at, worker_started_at, memory_bytes, children_memory_bytes, pid, cpu_millicores, attempts_running, attempts_claimed, wake_ups_running, seats_isolated, seats_shared_async, seats_shared_thread, seats_down, child_process_count, tasks_without_body_count, telemetry_state, handler_child_state, queue_ids, child_pids, child_modes, child_states, child_occupants, child_stuck, tasks_without_body, hostname, profile_name) VALUES (9001, now(), now(), 104857600, 209715200, 4001, 250, 3, 1, 2, 4, 2, 0, 0, 2, 1, 3, 1, '{1,2}', '{5001,5002}', '{2,3}', '{1,1}', '{12,3}', '{0,0}', '{7}', 'host-a', 'default')$q$);
 SELECT ddl_width('worker snapshot: typed columns, two child processes, two queues, one task name without a body', 'horsies_worker_states');
 SELECT ddl_case('W', 'w111 schedule state: paused (its time and command)', 'ACCEPT',
-    $q$INSERT INTO horsies_schedule_state VALUES (9001, now(), now(), now(), now(), uuidv7(), uuidv7(), 3, 1, 2, decode(repeat('ab', 32), 'hex'), now())$q$);
+    $q$INSERT INTO horsies_schedule_state VALUES (9001, now(), now(), now(), now(), uuidv7(), uuidv7(), 3, 1, 2, decode(repeat('ab', 32), 'hex'), now(), false)$q$);
 SELECT ddl_width('schedule state: by schedule_name_id, paused (paused_at, pause_command_id, firing_state)', 'horsies_schedule_state');
 SELECT ddl_case('W', 'w112 sweep mark: one record kind', 'ACCEPT', $q$INSERT INTO horsies_sweep_marks VALUES (now(), 1)$q$);
 SELECT ddl_width('sweep mark: one row per record kind', 'horsies_sweep_marks');

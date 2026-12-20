@@ -1882,16 +1882,34 @@ async fn a_deferred_schedule_fire_is_retried_when_the_id_range_opens() {
         ensure_partition_coverage(&fx.core, StatementLog::Off, &CoverageOptions::default())
             .await
             .expect("open the id range");
+    // One whole interval passes before the range opens: the deferred fire is
+    // still kept and fires at its own fire time, never lost to catch-up.
+    fx.advance_clock(Duration::from_secs(60)).await;
     let retried = fire_schedule_slot(&fx.core, StatementLog::Off, None, schedule, 32)
         .await
         .expect("the retry");
-    let FireScheduleSlotOutcome::Processed { slots, .. } = retried else {
+    let FireScheduleSlotOutcome::Processed {
+        slots,
+        has_more_due,
+        next_fire_at,
+        ..
+    } = retried
+    else {
         panic!("expected a processed retry, got {retried:?}");
     };
     assert!(matches!(
         slots.as_slice(),
         [FireSlotOutcome::Fired { fire_time: fired_at, .. }] if fired_at == fire_time
     ));
+    assert!(
+        has_more_due,
+        "the next due slot follows after the deferred fire"
+    );
+    assert_eq!(next_fire_at, *fire_time + ChronoDuration::seconds(60));
+    let after_retry = get_schedule(&fx.core, StatementLog::Off, "deferred.range")
+        .await
+        .unwrap();
+    assert_eq!(after_retry.skipped_since_fire, 0);
     let refusals: i64 = sql::query_scalar(
         "SELECT count(*) FROM horsies.horsies_schedule_fire_refusals WHERE schedule_name_id = $1",
     )
@@ -1900,4 +1918,12 @@ async fn a_deferred_schedule_fire_is_retried_when_the_id_range_opens() {
     .await
     .unwrap();
     assert_eq!(refusals, 0);
+    let next = fire_schedule_slot(&fx.core, StatementLog::Off, None, schedule, 32)
+        .await
+        .expect("the next slot");
+    assert!(matches!(
+        next,
+        FireScheduleSlotOutcome::Processed { slots, .. }
+            if matches!(slots.as_slice(), [FireSlotOutcome::Fired { fire_time: fired_at, .. }] if *fired_at == *fire_time + ChronoDuration::seconds(60))
+    ));
 }

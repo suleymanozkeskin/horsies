@@ -621,7 +621,7 @@ async fn schedules_give_the_age_of_each_last_run_and_group_data_schedules() {
         sql::query(
             "INSERT INTO horsies.horsies_schedule_state ( \
                  schedule_name_id, next_fire_at, last_fire_at, last_fire_subject_id, \
-                 fire_count, skipped_since_fire, firing_state, config_hash, updated_at \
+                 fire_count, skipped_since_fire, firing_state, config_hash, updated_at, fire_deferred \
              ) VALUES ( \
                  $1, \
                  clock_timestamp() + interval '60 seconds', \
@@ -629,7 +629,7 @@ async fn schedules_give_the_age_of_each_last_run_and_group_data_schedules() {
                       ELSE clock_timestamp() - make_interval(secs => $2::double precision) END, \
                  CASE WHEN $2::bigint IS NULL THEN NULL ELSE gen_random_uuid() END, \
                  CASE WHEN $2::bigint IS NULL THEN 0 ELSE 1 END, \
-                 0, 1, decode(repeat('00', 32), 'hex'), horsies.horsies_now() \
+                 0, 1, decode(repeat('00', 32), 'hex'), horsies.horsies_now(), false \
              )",
         )
         .bind(id)

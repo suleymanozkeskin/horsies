@@ -425,9 +425,10 @@ fn declared_fire_limit(
     }
 }
 
-/// The plain canonical JSON bytes of the top-level field `field` of the
+/// The plain canonical key text bytes of the top-level field `field` of the
 /// stored schedule input, decoded with the app codec under the schedule's
-/// synthetic root. Pure.
+/// synthetic root. The field value must be a JSON string or a signed 64-bit
+/// integer. Pure.
 pub(super) fn schedule_input_field_key_json(
     codec: Option<&dyn crate::core::value_codec::ValueCodec>,
     schedule_name: &str,
@@ -435,6 +436,7 @@ pub(super) fn schedule_input_field_key_json(
     field: &str,
 ) -> Result<Vec<u8>, ScheduleError> {
     use crate::core::history::identity::fingerprint::schedule_codec_root;
+    use crate::core::history::identity::key_text::canonical_key_text_of_value;
     use crate::core::value_codec::{decode_stored_bytes, CodecContext, CodecRole};
     let context = CodecContext::new(
         CodecRole::StoredScheduleInput,
@@ -452,11 +454,13 @@ pub(super) fn schedule_input_field_key_json(
             field: field.to_owned(),
         });
     };
-    serde_json::to_vec(field_value).map_err(|error| {
-        ScheduleError::Broker(BrokerError::HistoryReadContract(format!(
-            "the field {field:?} of the stored input of schedule {schedule_name:?} does not write as JSON: {error}"
-        )))
-    })
+    canonical_key_text_of_value(field_value)
+        .map(|key| key.into_bytes())
+        .map_err(|refused| ScheduleError::InputFieldRunLimitKeyNotCanonical {
+            schedule_name: schedule_name.to_owned(),
+            field: field.to_owned(),
+            reason: refused.to_string(),
+        })
 }
 
 /// The root start of a workflow fire: the fixed fire id, the pinned version,
@@ -984,6 +988,56 @@ mod pure_tests {
             Err(ScheduleError::InputFieldRunLimitKeyMissing { schedule_name, field })
                 if schedule_name == "sched" && field == "missing"
         ));
+    }
+
+    #[test]
+    fn an_input_field_value_that_is_not_a_canonical_key_text_refuses_the_fire() {
+        use crate::core::value_codec::CODEC_HEADER_PLAIN;
+        for text in [
+            r#"{"tenant":null}"#,
+            r#"{"tenant":1.5}"#,
+            r#"{"tenant":[1]}"#,
+            r#"{"tenant":{"a":1}}"#,
+            r#"{"tenant":true}"#,
+            r#"{"tenant":9223372036854775808}"#,
+        ] {
+            let mut bad = vec![CODEC_HEADER_PLAIN];
+            bad.extend_from_slice(text.as_bytes());
+            let refused = declared_fire_limit(
+                "wf",
+                1,
+                Some(2),
+                Some("lim".to_owned()),
+                Some("tenant"),
+                ("sched", &bad),
+                None,
+            )
+            .expect_err("a non-canonical key value is refused");
+            assert!(
+                matches!(
+                    refused,
+                    ScheduleError::InputFieldRunLimitKeyNotCanonical { .. }
+                ),
+                "{text}: {refused:?}"
+            );
+        }
+        let mut escaped = vec![CODEC_HEADER_PLAIN];
+        escaped.extend_from_slice(br#"{"tenant":"a\u0062"}"#);
+        let canonical = declared_fire_limit(
+            "wf",
+            1,
+            Some(2),
+            Some("lim".to_owned()),
+            Some("tenant"),
+            ("sched", &escaped),
+            None,
+        )
+        .expect("a text key")
+        .expect("a limit");
+        assert_eq!(
+            canonical,
+            DeclaredRunLimit::input_field("lim", "tenant", br#""ab""#)
+        );
     }
 
     #[test]

@@ -21,7 +21,7 @@ use horsies_core::operations::wire::families::sends::values::{
     WorkflowStartDeadline,
 };
 use horsies_core::operations::wire::scalars::{
-    Int, Items, Span, Text, UserJson, micros_of_instant,
+    Int, Items, KeyTextWire, Span, Text, UserJson, micros_of_instant,
 };
 use horsies_core::operations::wire::shape::JSON_INTEGER_MAXIMUM;
 use horsies_core::refusal::RegisteredName;
@@ -82,6 +82,21 @@ pub(crate) fn user_json(
         invalid_call(
             call,
             crate::link::invalid_call_code_of_core(refused.invalid_call()),
+            field,
+            refused.to_string(),
+        )
+    })
+}
+
+pub(crate) fn key_text_wire(
+    call: CallName,
+    field: &str,
+    bytes: &[u8],
+) -> Result<KeyTextWire, InvalidCall> {
+    KeyTextWire::new(bytes).map_err(|refused| {
+        invalid_call(
+            call,
+            InvalidCallCode::InputRefused,
             field,
             refused.to_string(),
         )
@@ -492,7 +507,7 @@ pub(crate) fn run_limit_wire_of(
         ScopeData::InputField { field, key } => RunLimitWire::InputField {
             limit: name,
             field: text(call, "input", field)?,
-            value: user_json(call, "input", limit_key_json_of(call, key, input)?)?,
+            value: key_text_wire(call, "input", &limit_key_json_of(call, key, input)?)?,
         },
     }))
 }

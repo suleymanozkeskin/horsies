@@ -25,7 +25,7 @@ use crate::core::history::identity::keys::IDEMPOTENCY_KEY_MAX_BYTES;
 pub use crate::core::task::{DeadlineScope, SendOnce, SendOnceError};
 use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
 use crate::operations::wire::scalars::{
-    RawBytes, SmallInt, Span, Text, TextAboveBound, UserJson, UserJsonRefused,
+    KeyTextWire, RawBytes, SmallInt, Span, Text, TextAboveBound, UserJson, UserJsonRefused,
 };
 use crate::operations::wire::shape::{
     WireField, WireShape, WireType, WireVariant, JSON_INTEGER_MAXIMUM,
@@ -478,7 +478,7 @@ pub enum RunLimitWire {
     InputField {
         limit: RegisteredName,
         field: Text<REGISTRY_NAME_MAX_BYTES>,
-        value: UserJson,
+        value: KeyTextWire,
     },
     /// The limit `limit` keyed by the creating run.
     CreatingRun { limit: RegisteredName },
@@ -494,7 +494,7 @@ impl RunLimitWire {
                 limit,
                 field,
                 value,
-            } => DeclaredRunLimit::input_field(limit.as_str(), &field.0, &value.0),
+            } => DeclaredRunLimit::input_field(limit.as_str(), &field.0, value.as_bytes()),
             Self::CreatingRun { limit } => {
                 DeclaredRunLimit::creating_run(limit.as_str(), creating_run)
             }
@@ -515,7 +515,7 @@ impl WireShape for RunLimitWire {
                 fields: &[
                     member::<RegisteredName>("limit"),
                     member::<Text<REGISTRY_NAME_MAX_BYTES>>("field"),
-                    member::<UserJson>("value"),
+                    member::<KeyTextWire>("value"),
                 ],
             },
             WireVariant {

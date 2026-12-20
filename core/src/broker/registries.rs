@@ -3745,11 +3745,11 @@ async fn register_worker_in_tx(
                     "INSERT INTO horsies.horsies_schedule_state ( \
                          schedule_name_id, next_fire_at, last_fire_at, resumed_at, paused_at, \
                          last_fire_subject_id, pause_command_id, fire_count, skipped_since_fire, \
-                         firing_state, config_hash, updated_at \
+                         firing_state, config_hash, updated_at, fire_deferred \
                      ) VALUES ( \
                          $1, $2, NULL, NULL, NULL, \
                          NULL, NULL, 0, 0, \
-                         1, $3, horsies.horsies_now() \
+                         1, $3, horsies.horsies_now(), false \
                      )",
                     &[&schedule_name_id, &next_fire_at, &config_hash_slice],
                 )
@@ -3760,7 +3760,8 @@ async fn register_worker_in_tx(
                 if stored_hash.as_slice() != config_hash_slice {
                     tx.execute(
                         "UPDATE horsies.horsies_schedule_state \
-                         SET next_fire_at = $2, config_hash = $3, updated_at = horsies.horsies_now() \
+                         SET next_fire_at = $2, config_hash = $3, updated_at = horsies.horsies_now(), \
+                             fire_deferred = false \
                          WHERE schedule_name_id = $1",
                         &[&schedule_name_id, &next_fire_at, &config_hash_slice],
                     )

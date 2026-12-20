@@ -763,7 +763,7 @@ async fn a_step_and_a_child_at_a_full_wait_limit_wait_in_line_and_start_in_order
 #[tokio::test]
 async fn a_per_key_limit_of_a_workflow_keeps_one_line_per_key_value() {
     let h = harness().await;
-    let key = |value: &[u8]| DeclaredRunLimit::input_field("lim.keyed", "region", value);
+    let key = |value: &[u8]| DeclaredRunLimit::input_field("lim.keyed", "tenant", value);
     let first_eu = start_item(&h, &item_with_limit(&h, "dur.keyed", key(b"\"eu\""))).await;
     let second_eu = start_item(&h, &item_with_limit(&h, "dur.keyed", key(b"\"eu\""))).await;
     let first_us = start_item(&h, &item_with_limit(&h, "dur.keyed", key(b"\"us\""))).await;
