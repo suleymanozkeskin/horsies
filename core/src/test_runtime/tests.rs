@@ -794,7 +794,7 @@ pub(super) async fn runtime_with(
 ) -> TestRuntime {
     match TestRuntime::create(definitions, database.url()).await {
         Ok(runtime) => runtime,
-        Err(refused) => panic!("the test runtime was refused: {refused}"),
+        Err(refused) => panic!("the test runtime was refused: {refused}: {refused:?}"),
     }
 }
 
