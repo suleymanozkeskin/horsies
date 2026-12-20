@@ -765,7 +765,10 @@ mod pure_tests {
             .expect("values");
         let run = prepared.target.workflow_run_id;
         let bytes = encode_outbox_signal_payload(run, "wf.held", &values).expect("encode");
-        assert_eq!(bytes.first(), Some(&super::super::call_names::OUTBOX_PAYLOAD_VERSION));
+        assert_eq!(
+            bytes.first(),
+            Some(&super::super::call_names::OUTBOX_PAYLOAD_VERSION)
+        );
         let (command, origin) =
             decode_held_signal_payload(HeldSignalKind::Signal, &bytes).expect("decode");
         assert_eq!(origin, HeldCallOrigin::Caller);
