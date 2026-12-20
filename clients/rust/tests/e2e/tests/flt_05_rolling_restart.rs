@@ -233,7 +233,7 @@ async fn scenario(mode: Mode) {
     let first_end = match first_long {
         AttemptFacts::Ended(ended) => match &ended.end {
             AttemptEnd::EndedByHorsies { code, .. } => {
-                assert_eq!(*code, BuiltInCode::AttemptLostAtWorkerShutdown, "{ended:?}");
+                assert_eq!(*code, horsies::AttemptEndCode::BuiltIn(BuiltInCode::AttemptLostAtWorkerShutdown), "{ended:?}");
                 invariants::attempt_end_time(&ended.end)
             }
             other => panic!("first attempt of {LONG_KEY}: {other:?}"),

@@ -161,6 +161,9 @@ fn describe_durable_step(
             horsies::ChildStepEndReason::SystemFailure(reason) => {
                 format!("FAILED {}", reason.code.text())
             }
+            horsies::ChildStepEndReason::FailedOutcomeReturned(reason) => {
+                format!("FAILED {}", horsies::Reason::code(reason).text())
+            }
             horsies::ChildStepEndReason::Cancelled(reason) => {
                 format!("CANCELLED {}", reason.code.text())
             }
@@ -186,6 +189,9 @@ fn describe_graph_step(
             horsies::GraphChildStepEndReason::NodeSkipped(_) => "SKIPPED".to_owned(),
             horsies::GraphChildStepEndReason::SystemFailure(reason) => {
                 format!("FAILED {}", reason.code.text())
+            }
+            horsies::GraphChildStepEndReason::FailedOutcomeReturned(reason) => {
+                format!("FAILED {}", horsies::Reason::code(reason).text())
             }
             horsies::GraphChildStepEndReason::Cancelled(reason) => {
                 format!("CANCELLED {}", reason.code.text())
@@ -393,7 +399,7 @@ async fn scenario(mode: Mode) {
                 AttemptFacts::Ended(ended) => matches!(
                     &ended.end,
                     AttemptEnd::EndedByHorsies { code, .. }
-                        if *code == BuiltInCode::UnhandledException
+                        if *code == horsies::AttemptEndCode::BuiltIn(BuiltInCode::UnhandledException)
                 ),
                 _ => false,
             })
@@ -575,7 +581,7 @@ async fn scenario(mode: Mode) {
         match attempt {
             AttemptFacts::Ended(ended) => match &ended.end {
                 AttemptEnd::EndedByHorsies { code, .. } => {
-                    assert_eq!(*code, BuiltInCode::UnhandledException, "{ended:?}")
+                    assert_eq!(*code, horsies::AttemptEndCode::BuiltIn(BuiltInCode::UnhandledException), "{ended:?}")
                 }
                 other => panic!("flaky attempt ended {other:?}"),
             },
@@ -600,7 +606,7 @@ async fn scenario(mode: Mode) {
         for attempt in invariants::attempts(&app, &node_task).await {
             if let AttemptFacts::Ended(ended) = &attempt
                 && let AttemptEnd::EndedByHorsies {
-                    code: BuiltInCode::AttemptLostWithWorker,
+                    code: horsies::AttemptEndCode::BuiltIn(BuiltInCode::AttemptLostWithWorker),
                     ..
                 } = &ended.end
             {

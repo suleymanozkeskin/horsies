@@ -42,7 +42,11 @@ fn check_first_attempt_lost(
             code: found,
             ended_by: _,
             ..
-        } => assert_eq!(*found, code, "{subject}: {ended:?}"),
+        } => assert_eq!(
+            *found,
+            horsies::AttemptEndCode::BuiltIn(code),
+            "{subject}: {ended:?}"
+        ),
         other => panic!("{subject}: {other:?}"),
     }
 }

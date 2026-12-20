@@ -131,7 +131,7 @@ fn lost_attempt_is_recovered(facts: &[AttemptFacts], worker: &WorkerId, subject:
                 AttemptEnd::EndedByHorsies { code, ended_by, .. } => {
                     assert_eq!(
                         *code,
-                        BuiltInCode::AttemptLostWithWorker,
+                        horsies::AttemptEndCode::BuiltIn(BuiltInCode::AttemptLostWithWorker),
                         "{subject}: {:?}",
                         ended.end
                     );

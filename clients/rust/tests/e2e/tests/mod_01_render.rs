@@ -68,7 +68,8 @@ fn check_first_attempt_end(mode: Mode, key: &BodyKey, attempt: &AttemptEnded, wo
     };
     match &attempt.end {
         AttemptEnd::EndedByHorsies { code, .. } => assert_eq!(
-            *code, expected,
+            *code,
+            horsies::AttemptEndCode::BuiltIn(expected),
             "{}: ended {code}, expected {expected}",
             key.1
         ),

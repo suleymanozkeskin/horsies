@@ -588,7 +588,6 @@ fn attempt_error_data_of(error_data: &Option<DecodedValue>) -> EncodedErrorData 
 }
 
 fn attempt_end_of(entry: &PublicTaskAttempt, ended_at: Timestamp) -> AttemptEnd {
-    let ended_how = entry.ended_how.map(built_in_code_of_core);
     match &entry.cause {
         CoreEndCause::NoCause => AttemptEnd::Completed { ended_at },
         CoreEndCause::DeclaredError(code) => AttemptEnd::Failed {
@@ -599,7 +598,7 @@ fn attempt_end_of(entry: &PublicTaskAttempt, ended_at: Timestamp) -> AttemptEnd 
             ended_at,
         },
         CoreEndCause::BuiltIn(code) => AttemptEnd::EndedByHorsies {
-            code: built_in_code_of_core(*code),
+            code: AttemptEndCode::BuiltIn(built_in_code_of_core(*code)),
             ended_by: ended_by_of(entry.ended_by),
             ended_at,
         },
@@ -612,8 +611,8 @@ fn attempt_end_of(entry: &PublicTaskAttempt, ended_at: Timestamp) -> AttemptEnd 
             "the attempts read gives the stop request end as its cancel cause, never as StoppedAtStopRequest"
                 .to_owned(),
         ),
-        CoreEndCause::Deadline(_) => AttemptEnd::EndedByHorsies {
-            code: ended_how.unwrap_or(BuiltInCode::TaskTimeout),
+        CoreEndCause::Deadline(cause) => AttemptEnd::EndedByHorsies {
+            code: AttemptEndCode::DeadlinePassed(mirror::deadline_cause_of_core(*cause)),
             ended_by: ended_by_of(entry.ended_by),
             ended_at,
         },
@@ -942,6 +941,35 @@ mod attempt_tests {
             returned_failed_outcome_end("WAIT", None, Some(&invalid), ended_at),
             EndRead::Unreadable(_)
         ));
+    }
+
+    fn final_row_ended_by(cause: CoreEndCause) -> PublicTaskAttempt {
+        PublicTaskAttempt {
+            ended_by: Some(horsies_core::catalog::EndedBy::Recovery),
+            cause,
+            ..row(TaskAttemptEntryStatus::Final(
+                horsies_core::catalog::RunEndKind::Failed,
+            ))
+        }
+    }
+
+    #[test]
+    fn an_attempt_ended_by_a_passed_deadline_reads_with_its_deadline_cause() {
+        let ended = attempt_facts_of(&final_row_ended_by(CoreEndCause::Deadline(
+            horsies_core::catalog::DeadlineCause::DeadlinePassedWaitingForLimitPlace,
+        )));
+        assert_eq!(
+            ended.to_string(),
+            "ENDED BY_HORSIES DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE"
+        );
+    }
+
+    #[test]
+    fn an_attempt_ended_by_a_built_in_code_reads_with_that_code() {
+        let ended = attempt_facts_of(&final_row_ended_by(CoreEndCause::BuiltIn(
+            horsies_core::catalog::BuiltInCode::TaskStuck,
+        )));
+        assert_eq!(ended.to_string(), "ENDED BY_HORSIES TASK_STUCK");
     }
 
     #[test]

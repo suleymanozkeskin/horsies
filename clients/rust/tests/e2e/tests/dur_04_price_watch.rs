@@ -308,7 +308,7 @@ async fn scenario(mode: Mode) {
                 AttemptEnd::EndedByHorsies {
                     code, ended_by, ..
                 } => {
-                    assert_eq!(*code, BuiltInCode::AttemptLostWithWorker);
+                    assert_eq!(*code, horsies::AttemptEndCode::BuiltIn(BuiltInCode::AttemptLostWithWorker));
                     assert_eq!(*ended_by, EndedBy::Recovery);
                 }
                 other => panic!("lost persist end: {other:?}"),

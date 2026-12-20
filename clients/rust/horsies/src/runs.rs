@@ -1314,7 +1314,7 @@ pub enum AttemptEnd {
         ended_at: Timestamp,
     },
     EndedByHorsies {
-        code: BuiltInCode,
+        code: AttemptEndCode,
         ended_by: EndedBy,
         ended_at: Timestamp,
     },
@@ -1322,6 +1322,30 @@ pub enum AttemptEnd {
         cause: CancelCause,
         ended_at: Timestamp,
     },
+}
+
+/// What horsies wrote as the end of an attempt: a built-in code, or the deadline cause of a task run whose deadline
+/// passed. A passed deadline is no failure code, so it has its own variant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AttemptEndCode {
+    BuiltIn(BuiltInCode),
+    DeadlinePassed(DeadlineCause),
+}
+
+impl AttemptEndCode {
+    /// The stable code text (`"TASK_STUCK"`, `"DEADLINE_PASSED_BEFORE_ATTEMPT"`).
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::BuiltIn(code) => code.text(),
+            Self::DeadlinePassed(cause) => ReasonCode::from(cause).text(),
+        }
+    }
+}
+
+impl fmt::Display for AttemptEndCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.text())
+    }
 }
 
 /// One attempt of a task run: open, released at a drain, or ended. An attempt that is not ended has no end and no exit
@@ -1344,7 +1368,7 @@ impl fmt::Display for AttemptFacts {
                 AttemptEnd::Completed { .. } => f.write_str("ENDED COMPLETED"),
                 AttemptEnd::Failed { .. } => f.write_str("ENDED FAILED"),
                 AttemptEnd::EndedByHorsies { code, .. } => {
-                    write!(f, "ENDED BY_HORSIES {}", code.text())
+                    write!(f, "ENDED BY_HORSIES {code}")
                 }
                 AttemptEnd::Cancelled { cause, .. } => {
                     write!(f, "ENDED CANCELLED {}", cause.text())

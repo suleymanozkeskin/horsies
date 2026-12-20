@@ -39,7 +39,7 @@ fn span(number: u32, claimed: u32, began: u32, ended: u32, end: SpanEnd) -> Atte
 
 fn lost(ended_by: EndedBy) -> SpanEnd {
     SpanEnd::EndedByHorsies {
-        code: BuiltInCode::AttemptLostWithWorker,
+        code: horsies::AttemptEndCode::BuiltIn(BuiltInCode::AttemptLostWithWorker),
         ended_by,
     }
 }
