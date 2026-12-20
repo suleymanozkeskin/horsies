@@ -9,6 +9,7 @@ import { convertDrainClock } from "../../horsies/src/v9/wire_convert.ts";
 
 describe("the drain clock of a child process", () => {
   it("reads a wire child process without a clock as NO_DRAIN_CLOCK", () => {
+
     const read: DrainClock = convertDrainClock({ kind: "no_drain_clock" });
     assert.deepEqual(read, { kind: "NO_DRAIN_CLOCK" });
   });
@@ -16,11 +17,13 @@ describe("the drain clock of a child process", () => {
   it("reads a running wire clock with its start and its deadline as dates", () => {
     const startedAtMicros = Date.UTC(2026, 11, 20, 12, 0, 0) * 1_000;
     const deadlineMicros = Date.UTC(2026, 11, 20, 12, 5, 0) * 1_000;
+
     const read: DrainClock = convertDrainClock({
       kind: "running",
       startedAt: startedAtMicros,
       deadline: deadlineMicros,
     });
+
     assert.deepEqual(read, {
       kind: "RUNNING",
       startedAt: new Date(Date.UTC(2026, 11, 20, 12, 0, 0)),

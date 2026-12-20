@@ -18,10 +18,10 @@ use crate::client::config::{CheckedWorker, DurationSettingRefused};
 use crate::client::{ClientConfigData, ConnectInputs, ConnectInputsRefused, WorkerChoice};
 use crate::core::PostgresConfigError;
 use crate::worker_manifest::{
-    scheduler_refusals, BeatAndSelfStopAfter, ClaimSection, ClusterWideCap, CustomQueueManifest, Isolated,
-    Queues, RecoveryManifest, SharedAsync, SharedThread, WakeUpCrashLimitChoice, WorkerClaimManifest,
-    WorkerManifest, WorkerManifestParts, WorkerProfileManifest, WorkerSections, WorkerSettingCause,
-    WorkerSettingField, WorkerSettingRefused,
+    scheduler_refusals, BeatAndSelfStopAfter, ClaimSection, ClusterWideCap, CustomQueueManifest,
+    Isolated, Queues, RecoveryManifest, SharedAsync, SharedThread, WakeUpCrashLimitChoice,
+    WorkerClaimManifest, WorkerManifest, WorkerManifestParts, WorkerProfileManifest,
+    WorkerSections, WorkerSettingCause, WorkerSettingField, WorkerSettingRefused,
 };
 
 /// The code of a refusal of the database settings. A URL that cannot be parsed
