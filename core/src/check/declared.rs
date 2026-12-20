@@ -211,6 +211,9 @@ pub enum DeclaredTaskPlacement {
         execution_mode: ExecutionMode,
         run_limit: Option<RunLimitBinding>,
         cancel_grace: DeclaredCancelGrace,
+        /// The retention of the runs of the task: the one the task names, or
+        /// the default retention of the definitions.
+        retention: DeclaredRetention,
     },
     /// A task that runs inside the transaction of its workflow's wake-up.
     DatabaseStep,
@@ -515,6 +518,9 @@ pub struct DeclaredWorkflowVersion {
     pub wake_up_priority: DeclaredNumber,
     pub execution_mode: ExecutionMode,
     pub run_limit: Option<RunLimitBinding>,
+    /// The retention of the runs of the version: the one the workflow names,
+    /// or the default retention of the definitions.
+    pub retention: DeclaredRetention,
     pub run_deadline: DeclaredRunDeadline,
     pub body: DeclaredVersionBody,
     pub run_hooks: Vec<DeclaredHookTarget>,
@@ -672,6 +678,9 @@ pub struct DeclaredDefinitions {
     /// The queues that the tasks and the workflows of the app name.
     pub queues: Vec<DeclaredQueue>,
     pub retention_classes: Vec<DeclaredRetentionClass>,
+    /// The retention of a definition that names none. `check` lists a
+    /// definition whose retention is this one as using the default.
+    pub default_retention: DeclaredRetention,
     pub error_codes: Vec<String>,
     pub run_limits: Vec<DeclaredRunLimit>,
     pub tasks: Vec<DeclaredTask>,
@@ -693,6 +702,12 @@ mod widened_for_tests {
     /// The timeout of a widened task: 30 seconds, below the wake-up time
     /// limit of the test workers, so an inline step of it is allowed.
     const WIDENED_TIMEOUT_MICROS: i64 = 30_000_000;
+
+    /// The default retention of a widened fixture: 7 days, the default of
+    /// the definitions.
+    fn widened_default_retention() -> DeclaredRetention {
+        DeclaredRetention::Days(7.into())
+    }
 
     fn retention_of(kind: RetentionKind) -> DeclaredRetention {
         match kind {
@@ -733,6 +748,7 @@ mod widened_for_tests {
                 execution_mode: *execution_mode,
                 run_limit: run_limit.clone(),
                 cancel_grace: DeclaredCancelGrace::NotSet,
+                retention: widened_default_retention(),
             },
             TaskPlacement::DatabaseStep => DeclaredTaskPlacement::DatabaseStep,
         };
@@ -768,6 +784,7 @@ mod widened_for_tests {
             wake_up_priority: version.wake_up_priority.into(),
             execution_mode: version.execution_mode,
             run_limit: version.run_limit.clone(),
+            retention: widened_default_retention(),
             run_deadline: match version.run_deadline {
                 crate::broker::registries::WorkflowRunDeadline::AfterDue(length) => {
                     DeclaredRunDeadline::AfterDueMicros(DeclaredNumber::microseconds_of(length))
@@ -852,6 +869,7 @@ mod widened_for_tests {
                         retention: retention_of(class.kind),
                     })
                     .collect(),
+                default_retention: widened_default_retention(),
                 error_codes: defs.error_codes.clone(),
                 run_limits: defs
                     .run_limits

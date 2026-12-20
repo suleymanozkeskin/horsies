@@ -16,6 +16,7 @@ use std::time::Duration;
 use crate::broker::client_family::ClientFamily;
 use crate::check::client_problem::ClientCheckProblem;
 use crate::check::declared::DeclaredDefinitions;
+use crate::check::defaults::used_defaults;
 use crate::check::merge::merge_problems;
 use crate::check::rules::{config_problems, definition_problems, DefinitionsUnderCheck};
 use crate::check::{
@@ -139,6 +140,7 @@ pub fn check_definitions(input: &DefinitionInputs<'_>) -> Result<CheckPassed, In
         ),
         builders_run: count_of(input.blueprints.len()),
         findings,
+        defaults: used_defaults(input.definitions),
     })
 }
 

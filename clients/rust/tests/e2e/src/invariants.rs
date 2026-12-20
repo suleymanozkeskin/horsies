@@ -929,9 +929,9 @@ pub enum SpanEnd {
     Completed,
     Failed,
     Cancelled,
-    /// Ended by horsies with a built-in code, by the worker or by recovery.
+    /// Ended by horsies with a built-in code or a deadline cause, by the worker or by recovery.
     EndedByHorsies {
-        code: BuiltInCode,
+        code: horsies::AttemptEndCode,
         ended_by: EndedBy,
     },
     ReleasedAtDrain,
@@ -1066,7 +1066,7 @@ pub fn check_lost_spans(spans: &[AttemptSpan], worker: &str, subject: &str) -> u
             "{subject}: an earlier attempt is not ended: {span:?}"
         );
         if let SpanEnd::EndedByHorsies {
-            code: BuiltInCode::AttemptLostWithWorker,
+            code: horsies::AttemptEndCode::BuiltIn(BuiltInCode::AttemptLostWithWorker),
             ended_by,
         } = &span.end
         {
@@ -1091,7 +1091,7 @@ pub fn check_lost_spans(spans: &[AttemptSpan], worker: &str, subject: &str) -> u
         !matches!(
             last.end,
             SpanEnd::EndedByHorsies {
-                code: BuiltInCode::AttemptLostWithWorker,
+                code: horsies::AttemptEndCode::BuiltIn(BuiltInCode::AttemptLostWithWorker),
                 ..
             }
         ),
@@ -1116,7 +1116,7 @@ fn ended_by_code(attempt: &AttemptRead, code: BuiltInCode) -> Option<EndedBy> {
         SpanEnd::EndedByHorsies {
             code: found,
             ended_by,
-        } if found == code => Some(ended_by),
+        } if found == horsies::AttemptEndCode::BuiltIn(code) => Some(ended_by),
         SpanEnd::EndedByHorsies { .. }
         | SpanEnd::Completed
         | SpanEnd::Failed

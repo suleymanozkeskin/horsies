@@ -543,7 +543,7 @@ fn count_lost_attempts(
                     assert_eq!(attempt.number(), 1);
                 }
                 AttemptEnd::EndedByHorsies { code, ended_by, .. } => {
-                    assert_eq!(*code, expected_code, "{label}: {attempt}");
+                    assert_eq!(*code, horsies::AttemptEndCode::BuiltIn(expected_code), "{label}: {attempt}");
                     assert_eq!(*ended_by, expected_ended_by, "{label}: {attempt}");
                     lost += 1;
                     let (body, key) = label.split_once(':').expect("a label with a body and key");

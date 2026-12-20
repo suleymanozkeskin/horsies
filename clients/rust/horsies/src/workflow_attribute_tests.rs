@@ -1,7 +1,11 @@
 //! `#[horsies::workflow]` on a durable function: the facts it writes into `BODY_FACTS`.
 
+use std::time::Duration;
+
+use crate::definitions::{BodyRead, UnnamedTargets};
 use crate::{
-    BodyFacts, DurableFunction, DurableFunctionSpec, NoError, Patch, RunStop, Task, WorkflowContext,
+    BodyFacts, DurableFunction, DurableFunctionSpec, Execution, NoError, Patch, RunDeadline,
+    RunStop, Task, WorkflowContext,
 };
 
 const NEW_FLOW: Patch = Patch::new("new-flow");
@@ -58,4 +62,43 @@ fn two_equal_workflow_names_pass_the_segment_assertion_and_two_other_names_fail_
     const _: () = BodyFacts::assert_same_workflow("billing", "billing");
     let refused = std::panic::catch_unwind(|| BodyFacts::assert_same_workflow("billing", "other"));
     assert!(refused.is_err());
+}
+
+/// A durable function whose body nests groups deeper than the scan walks: 131 nested parentheses.
+pub(crate) struct DeepBody;
+
+#[crate::workflow]
+impl DurableFunction for DeepBody {
+    const NAME: &'static str = "deep_body";
+    const VERSION: u16 = 1;
+    type Input = ();
+    type Output = ();
+    type Error = NoError;
+    fn spec() -> DurableFunctionSpec<Self> {
+        DurableFunctionSpec::new(
+            Execution::Shared,
+            RunDeadline::After(Duration::from_secs(60)),
+        )
+    }
+    #[rustfmt::skip]
+    async fn run(_ctx: WorkflowContext, _input: ()) -> Result<(), RunStop<NoError>> {
+        let _total: u32 = 1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + 1))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))));
+        Ok(())
+    }
+}
+
+#[test]
+fn a_body_nested_deeper_than_the_scan_walks_is_written_as_cut_short_and_can_call_every_definition()
+{
+    let facts: BodyFacts = DeepBody::BODY_FACTS;
+    assert_eq!(facts.read(), BodyRead::CutShort { depth_limit: 128 });
+    assert_eq!(facts.unnamed_tasks(), UnnamedTargets::Some);
+    assert_eq!(facts.unnamed_children(), UnnamedTargets::Some);
+}
+
+#[test]
+fn a_body_that_the_scan_read_to_its_end_names_the_targets_it_reads() {
+    let facts: BodyFacts = Billing::BODY_FACTS;
+    assert_eq!(facts.read(), BodyRead::Finished);
+    assert_eq!(facts.unnamed_tasks(), UnnamedTargets::None);
 }

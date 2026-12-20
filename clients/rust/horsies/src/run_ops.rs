@@ -341,12 +341,32 @@ mod tests {
         }
     }
 
+    /// A step that ended with a returned failed outcome: the core writes its code and the cause envelope as data.
+    fn returned_failed_outcome_step() -> PublicWorkflowStep {
+        let envelope = r#"{"v":1,"kind":"FAILED_OUTCOME","outcome":"FailedOutcome","code":"UNHANDLED_EXCEPTION","message":null,"data_text":null,"ended_at_micros":null,"cause":null}"#;
+        PublicWorkflowStep {
+            state: WorkflowStepState::Failed,
+            end: Some(horsies_core::catalog::RunEndKind::Failed),
+            outcome: Some(PublicStepOutcome::Failed {
+                code: "FAILED_OUTCOME_RETURNED".to_owned(),
+                message: Some("the code returned a failed outcome".to_owned()),
+                data: Some(DecodedValue::Decoded(envelope.as_bytes().to_vec())),
+            }),
+            ..succeeded_step("null")
+        }
+    }
+
     /// A typed read through a ref of type `R`: the readers come from the type, not from the value.
     fn read_through<R: RunRef>(
         _ref_of_any_origin: &R,
         step: &PublicWorkflowStep,
     ) -> Option<<R as RunRef>::StepOutcome> {
         R::step_outcome(step).unwrap_or_default()
+    }
+
+    /// A typed read through the ref type `R` alone: the readers come from the type.
+    fn read_by_type<R: RunRef>(step: &PublicWorkflowStep) -> Option<<R as RunRef>::StepOutcome> {
+        R::step_outcome(step).expect("the step reads")
     }
 
     #[test]
@@ -382,6 +402,38 @@ mod tests {
         match read_through(&by_id, &step) {
             Some(Ok(value)) => assert_eq!(value.text, "{\"a\": 1}"),
             other => panic!("the value stays encoded: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_durable_function_step_that_returned_a_failed_outcome_reads_as_failed_outcome_returned() {
+        let step = returned_failed_outcome_step();
+        let read = read_by_type::<DurableRunRef<String, String, NoError>>(&step)
+            .expect("the step has an outcome");
+        match read {
+            Err(StepError::NotCompleted(not_completed)) => {
+                assert_eq!(
+                    not_completed.reason.code(),
+                    ReasonCode::FailedOutcomeReturned
+                );
+            }
+            other => panic!("a returned failed outcome is a NotCompleted end: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_graph_step_that_returned_a_failed_outcome_reads_as_failed_outcome_returned() {
+        let step = returned_failed_outcome_step();
+        let read =
+            read_by_type::<GraphRunRef<String, String>>(&step).expect("the step has an outcome");
+        match read {
+            Err(StepError::NotCompleted(not_completed)) => {
+                assert_eq!(
+                    not_completed.reason.code(),
+                    ReasonCode::FailedOutcomeReturned
+                );
+            }
+            other => panic!("a returned failed outcome is a NotCompleted end: {other:?}"),
         }
     }
 }

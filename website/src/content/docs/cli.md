@@ -90,8 +90,21 @@ The static check validates the definitions with no database connection. It runs 
 | Output | Stream |
 |--------|--------|
 | `check passed: <N> definitions, <M> builders` | stdout, when the check found no problem |
+| `[DEFAULT] <option> (<subject>): <value>` | stdout, after the passed line, for each default that a definition uses |
 | `[PROBLEM] <CODE> (<subject>): <detail>` | stderr, for each problem |
 | `[FINDING] <CODE> (<subject>): <detail>` | stderr, for each finding |
+
+A definition uses a default when the value of the option is the default value. The options are `queue` (the default queue: `default`, priority 50, no cap), `retry` (none: at most one attempt), `retention` (the `default_retention` of the `Definitions`, 7 days when it names none) and `cancel_grace` (5 s). A definition that uses no default has no line.
+
+```text
+check passed: 2 definitions, 0 builders
+[DEFAULT] queue (task charge): default (priority 50)
+[DEFAULT] retry (task charge): none (at most one attempt)
+[DEFAULT] retention (task charge): 7 days
+[DEFAULT] cancel_grace (task charge): 5 s
+[DEFAULT] queue (workflow order version 1): default (priority 50)
+[DEFAULT] retention (workflow order version 1): 7 days
+```
 
 `--live` runs the static check first. If it finds a problem, the command stops with the exit code 2 and reads nothing from the database. Otherwise it reads the database and its server settings and prints `live check passed`, or the problems and findings of the database. A problem blocks. A finding is advice.
 

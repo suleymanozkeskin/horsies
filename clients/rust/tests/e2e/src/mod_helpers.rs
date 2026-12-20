@@ -139,7 +139,14 @@ pub async fn attempts_of_run<In, T, E>(
 /// The built-in code of an attempt that horsies ended.
 pub fn end_code(attempt: &AttemptEnded) -> BuiltInCode {
     match &attempt.end {
-        AttemptEnd::EndedByHorsies { code, .. } => *code,
+        AttemptEnd::EndedByHorsies {
+            code: horsies::AttemptEndCode::BuiltIn(code),
+            ..
+        } => *code,
+        AttemptEnd::EndedByHorsies {
+            code: horsies::AttemptEndCode::DeadlinePassed(cause),
+            ..
+        } => panic!("the attempt ended with the deadline cause {cause:?}, not with a built-in code"),
         other => panic!("the attempt ended with {other:?}, not by horsies"),
     }
 }

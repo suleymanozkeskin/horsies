@@ -141,6 +141,15 @@ impl QuarantineId {
     }
 }
 
+/// The worker of an attempt as its body sees it: the worker process that claimed it, or the test runtime that ran it
+/// (no worker process claimed it, so it has no `WorkerId`). Python and TypeScript write this as the union
+/// `WorkerId | RanOnTestRuntime`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum AttemptWorker {
+    Worker(WorkerId),
+    RanOnTestRuntime,
+}
+
 impl WorkerId {
     pub(crate) fn of_core(core: WorkerIdText) -> WorkerId {
         WorkerId::of_text_form(core)
@@ -1375,7 +1384,7 @@ pub enum AttemptEnd {
         ended_at: Timestamp,
     },
     EndedByHorsies {
-        code: BuiltInCode,
+        code: AttemptEndCode,
         ended_by: EndedBy,
         ended_at: Timestamp,
     },
@@ -1383,6 +1392,30 @@ pub enum AttemptEnd {
         cause: CancelCause,
         ended_at: Timestamp,
     },
+}
+
+/// What horsies wrote as the end of an attempt: a built-in code, or the deadline cause of a task run whose deadline
+/// passed. A passed deadline is no failure code, so it has its own variant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AttemptEndCode {
+    BuiltIn(BuiltInCode),
+    DeadlinePassed(DeadlineCause),
+}
+
+impl AttemptEndCode {
+    /// The stable code text (`"TASK_STUCK"`, `"DEADLINE_PASSED_BEFORE_ATTEMPT"`).
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::BuiltIn(code) => code.text(),
+            Self::DeadlinePassed(cause) => ReasonCode::from(cause).text(),
+        }
+    }
+}
+
+impl fmt::Display for AttemptEndCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.text())
+    }
 }
 
 /// One attempt of a task run: open, released at a drain, or ended. An attempt that is not ended has no end and no exit
@@ -1405,7 +1438,7 @@ impl fmt::Display for AttemptFacts {
                 AttemptEnd::Completed { .. } => f.write_str("ENDED COMPLETED"),
                 AttemptEnd::Failed { .. } => f.write_str("ENDED FAILED"),
                 AttemptEnd::EndedByHorsies { code, .. } => {
-                    write!(f, "ENDED BY_HORSIES {}", code.text())
+                    write!(f, "ENDED BY_HORSIES {code}")
                 }
                 AttemptEnd::Cancelled { cause, .. } => {
                     write!(f, "ENDED CANCELLED {}", cause.text())
@@ -2136,6 +2169,38 @@ pub enum WorkerExitCode {
     UsageInvalid,
 }
 
+impl WorkerExitCode {
+    /// The process exit status of this code: `Stopped` 0, `ConfigInvalid` 1, `WorkerConfigMissing` 2,
+    /// `DeploymentProblem` 3, `DatabaseUnreachable` 4, `SelfStoppedByLiveness` 5, `ModuleImportFailed` 6,
+    /// `SelfStoppedBySchema` 7, `UsageInvalid` 64. The numbers are the same in the three clients.
+    pub const fn number(self) -> u8 {
+        match self {
+            Self::Stopped => 0,
+            Self::ConfigInvalid => 1,
+            Self::WorkerConfigMissing => 2,
+            Self::DeploymentProblem => 3,
+            Self::DatabaseUnreachable => 4,
+            Self::SelfStoppedByLiveness => 5,
+            Self::ModuleImportFailed => 6,
+            Self::SelfStoppedBySchema => 7,
+            Self::UsageInvalid => 64,
+        }
+    }
+
+    /// The exit code of a worker process whose `serve` was refused: a transient refusal is `DatabaseUnreachable`, a
+    /// deploy refusal is `DeploymentProblem`, a missing worker setting is `WorkerConfigMissing`. The match names every
+    /// reason and every code of `serve`, so a new one fails the build.
+    pub fn of_serve_reason(reason: &ServeReason) -> WorkerExitCode {
+        match reason {
+            ServeReason::InvalidCall(invalid) => match invalid.code {
+                ServeInvalid::WorkerConfigMissing => WorkerExitCode::WorkerConfigMissing,
+            },
+            ServeReason::DeployError(_) => WorkerExitCode::DeploymentProblem,
+            ServeReason::TransientError(_) => WorkerExitCode::DatabaseUnreachable,
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Run events: one family for the history of a workflow run and the event feed
 // ---------------------------------------------------------------------------------------------------------------------
@@ -2654,5 +2719,68 @@ mod partial_eq_tests {
             StopRequestAnswer::NoStopRequest
         );
         assert_eq!(StepEnd::<u32, u32, ()>::Ended(Ok(5)), StepEnd::Ended(Ok(5)));
+    }
+}
+
+#[cfg(test)]
+mod worker_exit_code_tests {
+    use super::*;
+    use crate::reasons::{CallName, DeployError, InvalidCall, ReasonSubject, TransientError};
+
+    fn subject() -> ReasonSubject {
+        ReasonSubject {
+            call: CallName::Serve,
+            target: None,
+        }
+    }
+
+    #[test]
+    fn each_worker_exit_code_has_its_number_in_the_order_of_the_three_clients() {
+        let numbers = [
+            (WorkerExitCode::Stopped, 0),
+            (WorkerExitCode::ConfigInvalid, 1),
+            (WorkerExitCode::WorkerConfigMissing, 2),
+            (WorkerExitCode::DeploymentProblem, 3),
+            (WorkerExitCode::DatabaseUnreachable, 4),
+            (WorkerExitCode::SelfStoppedByLiveness, 5),
+            (WorkerExitCode::ModuleImportFailed, 6),
+            (WorkerExitCode::SelfStoppedBySchema, 7),
+            (WorkerExitCode::UsageInvalid, 64),
+        ];
+        for (code, number) in numbers {
+            assert_eq!(code.number(), number, "{code:?}");
+        }
+    }
+
+    #[test]
+    fn a_refused_serve_gives_the_exit_code_of_its_reason() {
+        let missing = ServeReason::InvalidCall(InvalidCall {
+            code: ServeInvalid::WorkerConfigMissing,
+            field: "worker".to_owned(),
+            subject: subject(),
+            detail: "no worker".to_owned(),
+        });
+        let deploy = ServeReason::DeployError(DeployError {
+            code: ServeDeploy::DatabaseAuthenticationRefused,
+            subject: subject(),
+            detail: "refused".to_owned(),
+        });
+        let transient = ServeReason::TransientError(TransientError {
+            code: ServeTransient::DatabaseUnreachable,
+            subject: subject(),
+            detail: "no route".to_owned(),
+        });
+        assert_eq!(
+            WorkerExitCode::of_serve_reason(&missing),
+            WorkerExitCode::WorkerConfigMissing
+        );
+        assert_eq!(
+            WorkerExitCode::of_serve_reason(&deploy),
+            WorkerExitCode::DeploymentProblem
+        );
+        assert_eq!(
+            WorkerExitCode::of_serve_reason(&transient),
+            WorkerExitCode::DatabaseUnreachable
+        );
     }
 }

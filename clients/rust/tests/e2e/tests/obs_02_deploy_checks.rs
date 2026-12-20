@@ -1,10 +1,9 @@
 //! Scenario OBS-02: deploy checks. `ops().check_live` with open runs that a deploy would break, a database URL that
 //! the configuration refuses, a port with no server, and work that no live worker serves.
 //!
-//! GAP: the Rust client has no `horsies check --live` CLI binary and no app-module locator in this crate. The Python
-//! CLI checks (exit codes 0/1/2/3/5 and their stderr lines) have no Rust counterpart here. The in-process causes that
-//! the CLI reports (malformed URL, refused URL setting, unreachable port) are checked through `Client::create` and
-//! `ops().check_live`.
+//! The command line `check --live` of a Rust program (`horsies::cli::run`) is the scenario `cli_01_commands`: its exit
+//! codes 0/1/2/3 and its output lines. This scenario checks the in-process causes that the command reports (malformed
+//! URL, refused URL setting, unreachable port) through `Client::create` and `ops().check_live`.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -24,6 +23,7 @@ use horsies_e2e::programs::deploy_check::{
     VERDICT_SIGNAL, Verdict,
 };
 use horsies_e2e::selection::{Build, Mode, Program, Selection};
+use horsies_program_test_support::database::url_with_query_parameter;
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const END_BOUND: Duration = Duration::from_secs(60);
@@ -145,9 +145,11 @@ async fn run_scenario() {
             "{invalid}"
         ),
     }
+    let keepalives_url = url_with_query_parameter(&url, "keepalives", "1")
+        .expect("the scenario URL takes a query parameter");
     let setting = Client::create(
         deploy_check::definitions(Mode::SharedAsync, Build::DeployPermit),
-        Config::new(Database::new(format!("{url}?keepalives=1"))),
+        Config::new(Database::new(keepalives_url)),
     );
     match setting {
         Ok(_) => panic!("the keepalives URL was accepted"),

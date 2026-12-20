@@ -196,6 +196,7 @@ pub(crate) fn live_check_of(
                 definitions,
                 builders_run: LIVE_CHECK_BUILDERS_RUN,
                 findings: Vec::new(),
+                defaults: Vec::new(),
             },
             installation,
         ),
@@ -414,6 +415,7 @@ mod tests {
                     definitions: 3,
                     builders_run: LIVE_CHECK_BUILDERS_RUN,
                     findings: Vec::new(),
+                    defaults: Vec::new(),
                 },
                 RecordedInstallation::Recorded(
                     crate::broker::installation::InstallationId::from_uuid(uuid::Uuid::nil())

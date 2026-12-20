@@ -510,7 +510,7 @@ async fn test_a_killed_worker_loses_its_runs_and_a_retry_policy_recovers_them() 
         matches!(
             ended_attempt_of(&attempts[0]).end,
             AttemptEnd::EndedByHorsies {
-                code: BuiltInCode::AttemptLostWithWorker,
+                code: horsies::AttemptEndCode::BuiltIn(BuiltInCode::AttemptLostWithWorker),
                 ..
             }
         ),

@@ -1,14 +1,17 @@
 //! The check of a config and its definitions, and the conversion of its problems to the v9 types.
 
 use horsies_core::check::{
-    CheckProblem, CheckSeverity as CoreSeverity, CheckedClient, ClientInputs, DefinitionInputs,
-    InvalidConfig as CoreInvalidConfig, check_client, check_definitions, merge_problems,
+    CheckProblem, CheckSeverity as CoreSeverity, CheckedClient, ClientInputs,
+    DefaultedOption as CoreDefaultedOption, DefinitionDefaults as CoreDefinitionDefaults,
+    DefinitionInputs, InvalidConfig as CoreInvalidConfig, check_client, check_definitions,
+    merge_problems,
 };
 use horsies_core::client::ClientFamily;
 use horsies_core::host::{AppCode, ChildCommand};
 
 use crate::client::{
     CheckPassed, CheckProblemCode, CheckSeverity, CheckSubject, Cluster, Config, ConfigProblem,
+    DefaultedOption, DefinitionDefaults, UsedDefault,
 };
 use crate::compile::compile;
 use crate::config_data::client_config_data;
@@ -39,6 +42,28 @@ pub(crate) fn config_problem_of(problem: &CheckProblem) -> ConfigProblem {
     }
 }
 
+/// The defaults of one definition, as the core lists them.
+fn definition_defaults_of(defaults: &CoreDefinitionDefaults) -> DefinitionDefaults {
+    DefinitionDefaults {
+        subject: CheckSubject {
+            text: defaults.subject.rendered(),
+        },
+        used: defaults
+            .used
+            .iter()
+            .map(|used| UsedDefault {
+                option: match used.option() {
+                    CoreDefaultedOption::Queue => DefaultedOption::Queue,
+                    CoreDefaultedOption::Retry => DefaultedOption::Retry,
+                    CoreDefaultedOption::Retention => DefaultedOption::Retention,
+                    CoreDefaultedOption::CancelGrace => DefaultedOption::CancelGrace,
+                },
+                value: used.value_text(),
+            })
+            .collect(),
+    }
+}
+
 /// The `InvalidConfig` of `problems`: the list, and a detail text that names every item.
 pub(crate) fn invalid_config_of(call: CallName, problems: Vec<ConfigProblem>) -> InvalidConfig {
     let mut detail = format!("invalid horsies config ({} item(s))", problems.len());
@@ -58,19 +83,24 @@ pub(crate) fn invalid_config_of(call: CallName, problems: Vec<ConfigProblem>) ->
 }
 
 /// The answer of the core, with the refusals of the compile listed beside the problems of the core. A refusal is a
-/// problem that this client finds in what the core does not receive (`Compiled::refusals`).
+/// problem that this client finds in what the core does not receive (`Compiled::refusals`). `findings_of` gives the
+/// findings of a passed answer: with a refusal the answer is invalid, and it lists those findings beside the refusals.
 fn answer_with_refusals<Passed>(
     call: CallName,
     core: Result<Passed, CoreInvalidConfig>,
     refusals: &[CheckProblem],
+    findings_of: impl Fn(&Passed) -> &[CheckProblem],
 ) -> Result<Passed, InvalidConfig> {
     let listed = |problems: &[CheckProblem]| problems.iter().map(config_problem_of).collect();
     match (core, refusals.is_empty()) {
         (Ok(passed), true) => Ok(passed),
         (Err(invalid), true) => Err(invalid_config_of(call, listed(invalid.problems.problems()))),
-        (Ok(_passed), false) => Err(invalid_config_of(
+        (Ok(passed), false) => Err(invalid_config_of(
             call,
-            listed(&merge_problems(refusals.to_vec(), Vec::new())),
+            listed(&merge_problems(
+                refusals.to_vec(),
+                findings_of(&passed).to_vec(),
+            )),
         )),
         (Err(invalid), false) => Err(invalid_config_of(
             call,
@@ -113,14 +143,18 @@ pub(crate) fn check_definitions_only(registry: &Registry) -> Result<CheckPassed,
         record_unions: &compiled.record_unions,
         host_problems: &compiled.client_problems,
     };
-    let answer = check_definitions(&inputs).map(|passed| CheckPassed {
+    let passed = answer_with_refusals(
+        CallName::Check,
+        check_definitions(&inputs),
+        &compiled.refusals,
+        |passed| passed.findings.as_slice(),
+    )?;
+    Ok(CheckPassed {
         definitions: passed.definitions,
         builders_run: passed.builders_run,
-        // The core's check gives no findings yet; the body-scan findings come with the check producer of the
-        // `#[horsies::workflow]` macro (waits for it).
-        findings: Vec::new(),
-    });
-    answer_with_refusals(CallName::Check, answer, &compiled.refusals)
+        findings: passed.findings.iter().map(config_problem_of).collect(),
+        defaults: passed.defaults.iter().map(definition_defaults_of).collect(),
+    })
 }
 
 /// Checks `config` and the definitions of `registry`: the core's check over what this client declares.
@@ -165,7 +199,7 @@ pub(crate) fn check_config(
         body_scans: Vec::new(),
         record_unions: compiled.record_unions,
     };
-    answer_with_refusals(CallName::Create, check_client(inputs), &refusals)
+    answer_with_refusals(CallName::Create, check_client(inputs), &refusals, |_| &[])
 }
 
 #[cfg(test)]

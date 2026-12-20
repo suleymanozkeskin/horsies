@@ -47,7 +47,11 @@ def test_a_passing_check_prints_the_counts_on_stdout_and_nothing_on_stderr_and_e
     code = cli_mod.main(['check', '_pu_cli_ok:DEFS'])
     captured = capsys.readouterr()
     assert code == cli_mod.EXIT_OK
-    assert captured.out == 'check passed: 1 definitions, 0 builders\n'
+    # The task names its queue, its retention and its cancel grace. `Retry.none()` is the default value, so it is listed.
+    assert captured.out == (
+        'check passed: 1 definitions, 0 builders\n'
+        '[DEFAULT] retry (task pu_cli_task): none (at most one attempt)\n'
+    )
     assert captured.err == ''
 
 

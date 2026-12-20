@@ -185,6 +185,9 @@ fn describe_graph_child_end(reason: GraphChildStepEndReason) -> String {
         GraphChildStepEndReason::SystemFailure(reason) => {
             format!("FAILED {}", reason.code.text())
         }
+        GraphChildStepEndReason::FailedOutcomeReturned(reason) => {
+            format!("FAILED {}", horsies::Reason::code(&reason).text())
+        }
         GraphChildStepEndReason::Cancelled(reason) => {
             format!("CANCELLED {}", reason.code.text())
         }
@@ -202,6 +205,9 @@ fn describe_child_step_end(reason: ChildStepEndReason) -> String {
         ChildStepEndReason::NodeSkipped(_) => "SKIPPED".to_owned(),
         ChildStepEndReason::SystemFailure(reason) => {
             format!("FAILED {}", reason.code.text())
+        }
+        ChildStepEndReason::FailedOutcomeReturned(reason) => {
+            format!("FAILED {}", horsies::Reason::code(&reason).text())
         }
         ChildStepEndReason::Cancelled(reason) => format!("CANCELLED {}", reason.code.text()),
         ChildStepEndReason::DeadlinePassed(reason) => {

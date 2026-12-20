@@ -970,10 +970,20 @@ impl UnnamedTargets {
     }
 }
 
+/// How far the scan of `#[horsies::workflow]` read a body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BodyRead {
+    /// The scan read every token of the body.
+    Finished,
+    /// The scan met a group nested deeper than `depth_limit` and stopped. Its facts hold what it read before.
+    CutShort { depth_limit: usize },
+}
+
 /// What `#[horsies::workflow]` records about a durable body or a graph builder: the patches it reads and the step
 /// targets it names. Only the attribute writes it.
 #[derive(Debug, Clone, Copy)]
 pub struct BodyFacts {
+    read: BodyRead,
     patches: &'static [Patch],
     task_targets: &'static [&'static str],
     child_targets: &'static [&'static str],
@@ -987,6 +997,7 @@ impl BodyFacts {
     #[doc(hidden)]
     pub const fn written_by_workflow_attribute() -> BodyFacts {
         BodyFacts {
+            read: BodyRead::Finished,
             patches: &[],
             task_targets: &[],
             child_targets: &[],
@@ -1009,6 +1020,7 @@ impl BodyFacts {
         context_passed_on: usize,
     ) -> BodyFacts {
         BodyFacts {
+            read: BodyRead::Finished,
             patches,
             task_targets,
             child_targets,
@@ -1016,6 +1028,32 @@ impl BodyFacts {
             unresolved_child_sites,
             context_passed_on,
         }
+    }
+
+    /// The facts of a body that the scan could not read to its end, because it nests groups deeper than
+    /// `depth_limit`: the patches and step targets that the scan read before it stopped. The body may call any task
+    /// and any child workflow, so `unnamed_tasks` and `unnamed_children` are `UnnamedTargets::Some`.
+    #[doc(hidden)]
+    pub const fn written_by_workflow_attribute_cut_short(
+        patches: &'static [Patch],
+        task_targets: &'static [&'static str],
+        child_targets: &'static [&'static str],
+        depth_limit: usize,
+    ) -> BodyFacts {
+        BodyFacts {
+            read: BodyRead::CutShort { depth_limit },
+            patches,
+            task_targets,
+            child_targets,
+            unresolved_task_sites: 0,
+            unresolved_child_sites: 0,
+            context_passed_on: 0,
+        }
+    }
+
+    /// How far the scan read the body.
+    pub(crate) fn read(&self) -> BodyRead {
+        self.read
     }
 
     /// Fails the build when two workflow names differ (`NEW_SEGMENT_OF_ANOTHER_WORKFLOW`): `new_segment::<D>` names a
@@ -1048,12 +1086,22 @@ impl BodyFacts {
     /// Whether the body can call a task that it does not name: a step method with another argument, or a context
     /// that the body passes on.
     pub(crate) fn unnamed_tasks(&self) -> UnnamedTargets {
-        UnnamedTargets::of(self.unresolved_task_sites + self.context_passed_on)
+        match self.read {
+            BodyRead::Finished => {
+                UnnamedTargets::of(self.unresolved_task_sites + self.context_passed_on)
+            }
+            BodyRead::CutShort { .. } => UnnamedTargets::Some,
+        }
     }
 
     /// As `unnamed_tasks`, for child workflows.
     pub(crate) fn unnamed_children(&self) -> UnnamedTargets {
-        UnnamedTargets::of(self.unresolved_child_sites + self.context_passed_on)
+        match self.read {
+            BodyRead::Finished => {
+                UnnamedTargets::of(self.unresolved_child_sites + self.context_passed_on)
+            }
+            BodyRead::CutShort { .. } => UnnamedTargets::Some,
+        }
     }
 
     /// The tasks and children that the body names at a call site, as wait targets of its version.
@@ -1073,7 +1121,10 @@ impl BodyFacts {
 // ---------------------------------------------------------------------------------------------------------------------
 
 /// A task with an `async fn` body (a shared async seat or an isolated child process). Its timeout is 1 s to 49.7
-/// days; a length in a definition is whole microseconds, at most 100,000 years.
+/// days. A length in a definition is whole microseconds in a signed 64-bit number (at most 9,223,372,036,854,775,807
+/// microseconds, about 292,000 years); a deadline is at most 100,000 years, and a cancel grace is at most the
+/// 64-bit maximum. `horsies::check` and `Client::create` refuse a length outside its bound with
+/// `VALUE_OUT_OF_BOUND`.
 pub trait Task: Sized + Send + Sync + 'static {
     const NAME: &'static str;
     type Input: Value;
@@ -1989,8 +2040,7 @@ impl Schedule {
 pub struct Definitions {
     names: Vec<String>,
     registry: Registry,
-    default_retention: Retention,
-    /// The entries that follow `default_retention`, so a later `default_retention` call reaches them.
+    /// The entries that follow the default retention of the registry, so a later `default_retention` call reaches them.
     defaulted: Vec<DefaultedRetention>,
 }
 
@@ -1999,13 +2049,12 @@ impl Definitions {
         Definitions {
             names: Vec::new(),
             registry: Registry::new(),
-            default_retention: Retention::days(7),
             defaulted: Vec::new(),
         }
     }
     pub fn task<D: Task>(mut self) -> Definitions {
         crate::error_codec::register_error::<D::Error>();
-        let resolved = D::spec().into_resolved(BodyForm::Async, self.default_retention);
+        let resolved = D::spec().into_resolved(BodyForm::Async, self.registry.default_retention);
         self.add_task_entry(
             TaskEntry {
                 name: D::NAME,
@@ -2022,7 +2071,7 @@ impl Definitions {
     }
     pub fn blocking_task<D: BlockingTask>(mut self) -> Definitions {
         crate::error_codec::register_error::<D::Error>();
-        let resolved = D::spec().into_resolved(BodyForm::Blocking, self.default_retention);
+        let resolved = D::spec().into_resolved(BodyForm::Blocking, self.registry.default_retention);
         self.add_task_entry(
             TaskEntry {
                 name: D::NAME,
@@ -2067,10 +2116,12 @@ impl Definitions {
     }
     pub fn durable_function<D: DurableFunction>(mut self) -> Definitions {
         crate::error_codec::register_error::<D::Error>();
-        let mut resolved = D::spec().into_resolved(BodyForm::Async, self.default_retention);
+        let mut resolved =
+            D::spec().into_resolved(BodyForm::Async, self.registry.default_retention);
         resolved.data.body_targets = D::BODY_FACTS.step_targets();
         resolved.data.body_unnamed_tasks = D::BODY_FACTS.unnamed_tasks();
         resolved.data.body_unnamed_children = D::BODY_FACTS.unnamed_children();
+        resolved.data.body_read = D::BODY_FACTS.read();
         self.add_workflow_entry(
             WorkflowEntry {
                 name: D::NAME,
@@ -2090,10 +2141,12 @@ impl Definitions {
     }
     pub fn blocking_durable_function<D: BlockingDurableFunction>(mut self) -> Definitions {
         crate::error_codec::register_error::<D::Error>();
-        let mut resolved = D::spec().into_resolved(BodyForm::Blocking, self.default_retention);
+        let mut resolved =
+            D::spec().into_resolved(BodyForm::Blocking, self.registry.default_retention);
         resolved.data.body_targets = D::BODY_FACTS.step_targets();
         resolved.data.body_unnamed_tasks = D::BODY_FACTS.unnamed_tasks();
         resolved.data.body_unnamed_children = D::BODY_FACTS.unnamed_children();
+        resolved.data.body_read = D::BODY_FACTS.read();
         self.add_workflow_entry(
             WorkflowEntry {
                 name: D::NAME,
@@ -2113,7 +2166,8 @@ impl Definitions {
     }
     pub fn graph<D: Graph>(mut self) -> Definitions {
         crate::error_codec::register_error::<NoError>();
-        let resolved = D::spec().into_resolved(self.default_retention);
+        let mut resolved = D::spec().into_resolved(self.registry.default_retention);
+        resolved.data.body_read = D::BODY_FACTS.read();
         self.add_workflow_entry(
             WorkflowEntry {
                 name: D::NAME,
@@ -2137,7 +2191,7 @@ impl Definitions {
     }
     /// The retention of a definition that names none. No call: `Retention::days(7)`. `horsies::check` prints it.
     pub fn default_retention(mut self, retention: Retention) -> Definitions {
-        self.default_retention = retention;
+        self.registry.default_retention = retention;
         for defaulted in &self.defaulted {
             match *defaulted {
                 DefaultedRetention::Task(index) => {
@@ -2412,6 +2466,7 @@ impl DurableDraft {
                 body_targets: Vec::new(),
                 body_unnamed_tasks: UnnamedTargets::None,
                 body_unnamed_children: UnnamedTargets::None,
+                body_read: BodyRead::Finished,
             },
         }
     }
@@ -2453,6 +2508,7 @@ impl GraphDraft {
                 end_hooks: shared.end_hooks,
                 run_limit: shared.run_limit,
                 waits_on: shared.waits_on,
+                body_read: BodyRead::Finished,
                 check_inputs: self.check_inputs,
             },
         }

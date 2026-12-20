@@ -171,6 +171,8 @@ pub(crate) struct DurableFunctionSpecData {
     pub(crate) body_unnamed_tasks: crate::definitions::UnnamedTargets,
     /// Whether the body can call a child workflow that its call sites do not name.
     pub(crate) body_unnamed_children: crate::definitions::UnnamedTargets,
+    /// How far the scan of the body read it.
+    pub(crate) body_read: crate::definitions::BodyRead,
 }
 
 /// The spec of a graph version.
@@ -184,6 +186,8 @@ pub(crate) struct GraphSpecData {
     pub(crate) end_hooks: Vec<EndHookTargetData>,
     pub(crate) run_limit: Option<RunLimitData>,
     pub(crate) waits_on: Vec<WaitTargetData>,
+    /// How far the scan of the builder read it.
+    pub(crate) body_read: crate::definitions::BodyRead,
     pub(crate) check_inputs: Vec<Result<Vec<u8>, String>>,
 }
 
@@ -316,6 +320,14 @@ impl WorkflowEntry {
         }
     }
 
+    /// How far the scan of the body (a durable function) or of the builder (a graph) read it.
+    pub(crate) fn body_read(&self) -> crate::definitions::BodyRead {
+        match &self.kind {
+            WorkflowKindEntry::Durable { spec, .. } => spec.body_read,
+            WorkflowKindEntry::Graph { spec, .. } => spec.body_read,
+        }
+    }
+
     /// The kinds of definition that the body of a durable function can call without naming them; none for a graph.
     pub(crate) fn body_unnamed(
         &self,
@@ -359,6 +371,8 @@ pub(crate) struct Registry {
     pub(crate) database_steps: Vec<DatabaseStepEntry>,
     pub(crate) workflows: Vec<WorkflowEntry>,
     pub(crate) schedules: Vec<CodeScheduleEntry>,
+    /// The retention of a definition that names none.
+    pub(crate) default_retention: Retention,
 }
 
 /// Lightweight, body-free call metadata for a task (shared with `Client`, `NoWaitApp`, and `WorkflowContext`).
@@ -492,6 +506,7 @@ impl Registry {
             database_steps: Vec::new(),
             workflows: Vec::new(),
             schedules: Vec::new(),
+            default_retention: Retention::days(7),
         }
     }
 

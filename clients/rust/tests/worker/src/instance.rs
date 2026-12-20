@@ -6,6 +6,7 @@ use horsies::{
     Cap, Cluster, Config, Database, IsolatedProcesses, Queue, Scheduler, SharedAsyncProcesses,
     SharedProcessSpec, SharedThreadProcesses, Worker, WorkflowPolicy,
 };
+use horsies_test_support::database::url_with_query_parameter;
 
 /// The database URL of the worker binary.
 pub const DATABASE_URL_ENV: &str = "HORSIES_RUST_E2E_DATABASE_URL";
@@ -306,8 +307,42 @@ fn with_short_connect_timeout(url: &str) -> String {
     match url.contains("connect_timeout=") {
         true => url.to_owned(),
         false => {
-            let separator = if url.contains('?') { '&' } else { '?' };
-            format!("{url}{separator}connect_timeout={CONNECT_TIMEOUT_SECS}")
+            url_with_query_parameter(url, "connect_timeout", &CONNECT_TIMEOUT_SECS.to_string())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_url_without_a_query_gets_the_connect_timeout() {
+        assert_eq!(
+            with_short_connect_timeout("postgresql://postgres@127.0.0.1:55433/app"),
+            "postgresql://postgres@127.0.0.1:55433/app?connect_timeout=1"
+        );
+    }
+
+    #[test]
+    fn a_url_with_a_query_gets_the_connect_timeout_after_it() {
+        assert_eq!(
+            with_short_connect_timeout("postgresql://postgres@127.0.0.1:55433/app?sslmode=disable"),
+            "postgresql://postgres@127.0.0.1:55433/app?sslmode=disable&connect_timeout=1"
+        );
+    }
+
+    #[test]
+    fn a_url_with_an_empty_query_gets_the_connect_timeout_as_its_only_parameter() {
+        assert_eq!(
+            with_short_connect_timeout("postgresql://postgres@127.0.0.1:55433/app?"),
+            "postgresql://postgres@127.0.0.1:55433/app?connect_timeout=1"
+        );
+    }
+
+    #[test]
+    fn a_url_that_has_a_connect_timeout_keeps_it() {
+        let url = "postgresql://postgres@127.0.0.1:55433/app?connect_timeout=7";
+        assert_eq!(with_short_connect_timeout(url), url);
     }
 }

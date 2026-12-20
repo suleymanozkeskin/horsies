@@ -616,11 +616,16 @@ fn failed_read(
         return match stored {
             Some(stored) => match plain_of(codec, &stored, root, CoreCodecRole::ErrorData) {
                 Ok(plain) => match crate::error_codec::returned_outcome_from_bytes(&plain) {
-                    Ok(cause) => EndRead::Other(EndWire::FailedOutcomeReturned {
-                        cause,
-                        detail: message.unwrap_or_default(),
-                        ended_at,
-                    }),
+                    Ok(cause) => match message {
+                        Some(detail) => EndRead::Other(EndWire::FailedOutcomeReturned {
+                            cause,
+                            detail,
+                            ended_at,
+                        }),
+                        None => EndRead::Unreadable(
+                            "a FAILED_OUTCOME_RETURNED end holds no message".to_owned(),
+                        ),
+                    },
                     Err(cause) => EndRead::Unreadable(format!(
                         "the returned failed outcome has no valid cause envelope: {cause}"
                     )),
@@ -1124,6 +1129,41 @@ mod tests {
         assert_eq!(defect.subject, "ChangeOf::end");
         assert!(
             defect.cause.contains("holds no cause envelope"),
+            "{}",
+            defect.cause
+        );
+    }
+
+    #[test]
+    fn a_returned_failed_outcome_end_with_no_message_is_a_defect_of_the_stored_end() {
+        let kind = WaitMemberKind::ChangeEnd { run: task(6) };
+        let root =
+            CoreCodecRoot::TaskRun(horsies_core::refusal::TaskRunId::new(Uuid::from_u128(6)));
+        let envelope = br#"{"v":1,"kind":"FAILED_OUTCOME","outcome":"FailedOutcome","code":"UNHANDLED_EXCEPTION","message":null,"data_text":null,"ended_at_micros":null,"cause":null}"#;
+        let failed = ChangeAnswer::Observed(ObservedFact::TaskEnded {
+            outcome: TaskEndOutcome::Failed,
+            ended_at: instant(),
+            cancel_cause: None,
+            deadline_cause: None,
+            failure: Some(TaskEndFailure {
+                failure: EndFailure {
+                    code: "FAILED_OUTCOME_RETURNED".to_owned(),
+                    message: FailureMessage::NotGiven,
+                },
+                stored_error_data: Some(stored(envelope, root, CoreCodecRole::ErrorData)),
+            }),
+            stored_result: None,
+        });
+        let defect = defect_of(move || {
+            let _ = decode_end::<String, crate::NoError, TaskRunEndReason, ChangeOfTaskEndReason>(
+                &kind,
+                failed,
+                &PlainCodec,
+            );
+        });
+        assert_eq!(defect.subject, "ChangeOf::end");
+        assert!(
+            defect.cause.contains("holds no message"),
             "{}",
             defect.cause
         );

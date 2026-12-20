@@ -14,7 +14,7 @@ import { firstSendOptionRefusal } from "./send_option_checks.ts";
 import { runLimitWireOf } from "./run_limit_key.ts";
 import { whileRunning } from "./detached_failures.ts";
 import { definitionTextProblems } from "./definition_texts.ts";
-import { configProblemOf, problemsOfRefusedCheck } from "./native_problems.ts";
+import { configProblemOf, definitionDefaultsOf, problemsOfRefusedCheck } from "./native_problems.ts";
 import { deadlineFact, onceFact, retentionFact } from "./definitions.ts";
 import { CLIENT_DEFAULTS } from "../_catalog/defaults.ts";
 import {
@@ -681,14 +681,16 @@ export function check(definitions: Definitions): Ok<CheckPassed> | Err<InvalidCo
       outcome.definitions === undefined || outcome.definitions === null
       || outcome.buildersRun === undefined || outcome.buildersRun === null
       || outcome.findings === undefined || outcome.findings === null
+      || outcome.defaults === undefined || outcome.defaults === null
     ) {
-      throw new HorsiesDefect("app.check", "core fact missing: a passed check names no definition count, builder count or findings");
+      throw new HorsiesDefect("app.check", "core fact missing: a passed check names no definition count, builder count, findings or defaults");
     }
 
     return ok({
       definitions: outcome.definitions,
       buildersRun: outcome.buildersRun,
       findings: outcome.findings.map((finding) => configProblemOf(finding, "app.check")),
+      defaults: definitionDefaultsOf(outcome.defaults, "app.check"),
     });
   }
 

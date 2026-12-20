@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use horsies::{AttemptEnd, Client, WaitAnswer, WakeUpEndCode};
+use horsies::{AttemptEnd, Client, WaitAnswer, WakeUpEndCode, WorkerExitCode};
 use horsies_e2e::harness::{
     Scenario, WORKER_BOOT_BOUND, WorkerExit, WorkerRef, live_worker_id, producer, try_wait_until,
 };
@@ -25,9 +25,9 @@ const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const CHILD_BOOT_ATTEMPTS: u32 = 3;
 /// The counted failed boots after which a worker with no other slot that can serve stops.
 const EVERY_BOOT_FAILS: u32 = 100;
-/// The public worker exit code `DEPLOYMENT_PROBLEM` (the Rust `e2e-worker` binary maps a refused serve to 1).
-#[allow(dead_code)]
-const DEPLOYMENT_PROBLEM_EXIT_CODE: i32 = 3;
+/// The public worker exit code `DEPLOYMENT_PROBLEM`: the `e2e-worker` binary maps a refused serve with
+/// `WorkerExitCode::of_serve_reason`.
+const DEPLOYMENT_PROBLEM_EXIT_CODE: i32 = WorkerExitCode::DeploymentProblem.number() as i32;
 
 struct Pair {
     tag: String,
@@ -409,10 +409,11 @@ async fn scenario_hook_exit(mode: Mode) {
     );
     let (code, _seconds) = wait_for_exit(&mut scenario, worker).await;
     let lines = log_lines(&mut scenario, worker);
-    // The Rust `e2e-worker` binary maps a refused serve to its generic failure code 1, not the public CLI exit code
-    // `DEPLOYMENT_PROBLEM` (3); the refusal names `ChildStartHookFailed`.
-    let _public_code = DEPLOYMENT_PROBLEM_EXIT_CODE;
-    assert_ne!(code, 0, "exit code {code}: {lines:?}");
+    // A refused serve exits with the public code `DEPLOYMENT_PROBLEM`; the refusal names `ChildStartHookFailed`.
+    assert_eq!(
+        code, DEPLOYMENT_PROBLEM_EXIT_CODE,
+        "exit code {code}: {lines:?}"
+    );
     assert!(
         lines
             .iter()
@@ -472,12 +473,13 @@ scenario_per_mode!(
     ]
 );
 
-// Python strict xfail: a child that cannot create its event loop at boot reports its cause. The Rust e2e worker
-// installs no tracing subscriber (its log file holds no core log lines) and has no event loop failure hook; the loop
-// fault ends the child through the start hook before it is ready.
+// Python strict xfail: a child that cannot create its event loop at boot reports its cause. The Rust worker writes
+// the core's log lines (the other scenarios of this file read its `Child boot attempt` lines), but the Rust client has
+// no child event loop failure hook: the loop fault ends the child through the start hook, and the worker log of that
+// fault holds no `Child boot attempt` line.
 horsies_e2e::scenario_per_mode_ignored!(
     scenario_loop_cause,
-    ignore = "the Rust e2e worker has no log subscriber and no child event loop failure hook: the boot line does not name the loop cause",
+    ignore = "the Rust client has no child event loop failure hook: the loop fault ends the child through the start hook and the worker log holds no `Child boot attempt` line that names the loop cause",
     [
         Isolated => mod_06_bug_child_that_cannot_create_its_loop_reports_the_loop_as_the_cause_isolated,
         SharedAsync => mod_06_bug_child_that_cannot_create_its_loop_reports_the_loop_as_the_cause_shared_async,

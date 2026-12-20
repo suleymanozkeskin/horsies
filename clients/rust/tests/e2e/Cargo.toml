@@ -17,6 +17,10 @@ name = "e2e-worker"
 path = "src/bin/e2e_worker.rs"
 
 [[bin]]
+name = "e2e-cli"
+path = "src/bin/e2e_cli.rs"
+
+[[bin]]
 name = "generated-driver"
 path = "src/bin/generated_driver.rs"
 

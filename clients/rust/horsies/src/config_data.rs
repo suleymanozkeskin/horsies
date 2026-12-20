@@ -12,7 +12,7 @@ use horsies_core::client::{
     WorkerSettings, WorkflowPolicySettings,
 };
 use horsies_core::host::{AppCodec, ChildCommand};
-use horsies_core::manifest::core_database_url;
+use horsies_core::manifest::{PoolSize, core_database_url};
 use horsies_core::worker_manifest::{ChildProgram, WorkerLogLevel};
 
 use crate::client::{
@@ -42,10 +42,20 @@ impl ConfigRefusal {
 }
 
 /// The database settings of `database`: the defaults where the call set nothing.
-fn database_settings(database: &Database) -> DatabaseSettings {
+///
+/// Errors: `ValueOutOfBound` for a pool size outside the core's bound (1 to 10,000 connections).
+fn database_settings(database: &Database) -> Result<DatabaseSettings, ConfigRefusal> {
     let mut settings = DatabaseSettings::with_defaults(core_database_url(&database.url));
     if let Some(size) = database.pool_size {
-        settings.pool_size = size;
+        settings.pool_size = PoolSize::try_from(size)
+            .map_err(|bound| {
+                ConfigRefusal::new(
+                    CheckProblemCode::ValueOutOfBound,
+                    "database.pool_size",
+                    format!("pool_size is {size}; {bound}"),
+                )
+            })?
+            .get();
     }
     if let Some(timeout) = database.acquire_timeout {
         settings.acquire_timeout = timeout;
@@ -60,7 +70,7 @@ fn database_settings(database: &Database) -> DatabaseSettings {
         settings.session = SessionConnection::PoolerSessionUrl(core_database_url(url));
     }
     settings.log_statements = database.log_statements;
-    settings
+    Ok(settings)
 }
 
 fn telemetry_settings(config: &Config) -> Result<TelemetrySettings, ConfigRefusal> {
@@ -261,7 +271,7 @@ pub(crate) fn client_config_data(
         },
     };
     Ok(ClientConfigData {
-        database: database_settings(&config.database),
+        database: database_settings(&config.database)?,
         app_databases: app_databases_manifest(&config.app_databases)?,
         worker,
         scheduler,
