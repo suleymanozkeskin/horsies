@@ -9961,7 +9961,7 @@ export interface CreateScheduleReq {
   readonly pattern: WireJson;
   readonly timezone: string;
   readonly catchUp: number;
-  readonly retention: CreateScheduleReqRetention;
+  readonly retention?: CreateScheduleReqRetention | null | undefined;
   readonly reason: string;
 }
 
@@ -10007,7 +10007,7 @@ export interface ChangeScheduleReq {
   readonly pattern: WireJson;
   readonly timezone: string;
   readonly catchUp: number;
-  readonly retention: ChangeScheduleReqRetention;
+  readonly retention?: ChangeScheduleReqRetention | null | undefined;
   readonly reason: string;
 }
 
@@ -39046,7 +39046,12 @@ function encCreateScheduleReq(val: CreateScheduleReq, enc: WireEncoder): Record<
   obj["pattern"] = val.pattern;
   obj["timezone"] = val.timezone;
   obj["catch_up"] = val.catchUp;
-  obj["retention"] = encCreateScheduleReqRetention(val.retention, enc);
+
+  if (val.retention !== undefined && val.retention !== null) {
+    const vRetention = val.retention;
+    obj["retention"] = encCreateScheduleReqRetention(vRetention, enc);
+  }
+
   obj["reason"] = val.reason;
 
   return obj;
@@ -39137,7 +39142,12 @@ function encChangeScheduleReq(val: ChangeScheduleReq, enc: WireEncoder): Record<
   obj["pattern"] = val.pattern;
   obj["timezone"] = val.timezone;
   obj["catch_up"] = val.catchUp;
-  obj["retention"] = encChangeScheduleReqRetention(val.retention, enc);
+
+  if (val.retention !== undefined && val.retention !== null) {
+    const vRetention = val.retention;
+    obj["retention"] = encChangeScheduleReqRetention(vRetention, enc);
+  }
+
   obj["reason"] = val.reason;
 
   return obj;

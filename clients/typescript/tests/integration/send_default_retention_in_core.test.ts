@@ -7,6 +7,7 @@ import {
   Duration,
   Retention,
   Retry,
+  SchedulePattern,
   TestRuntime,
   defineDurableFunction,
   defineTask,
@@ -111,6 +112,17 @@ describe("send and start default retention lives in the core", () => {
         const sentExplicit = assertOk(await rt.app.send(defaultTask, { n: 2 }, { retention: Retention.forever() }));
         const startedDefault = assertOk(await rt.app.start(defaultWorkflow, { n: 3 }));
         const startedExplicit = assertOk(await rt.app.start(defaultWorkflow, { n: 4 }, { retention: Retention.forever() }));
+        assertOk(
+          await rt.app.schedules.create({
+            name: "ts.sr.default.sched",
+            target: defaultTask,
+            input: { n: 5 },
+            pattern: SchedulePattern.interval(Duration.hours(1)),
+            timezone: "UTC",
+            catchUp: 1,
+            reason: "default retention",
+          }),
+        );
 
         // SAFETY: opaque run ids built by this package carry their backing UUID in `_uuid`.
         const uuidOf = (id: object): string => (id as { readonly _uuid: string })._uuid;
@@ -119,6 +131,25 @@ describe("send and start default retention lives in the core", () => {
         assert.deepEqual(await classOfRun(dbUrl, "horsies_task_runs", uuidOf(sentExplicit.run.id)), { kind: 2, period_days: null });
         assert.deepEqual(await classOfRun(dbUrl, "horsies_workflow_runs", uuidOf(startedDefault.run.id)), { kind: 1, period_days: 30 });
         assert.deepEqual(await classOfRun(dbUrl, "horsies_workflow_runs", uuidOf(startedExplicit.run.id)), { kind: 2, period_days: null });
+
+        const client = new Client({ connectionString: dbUrl });
+
+        await client.connect();
+
+        try {
+          const schedRes = await client.query<{ kind: number; period_days: number | null }>(
+            "SELECT c.kind, c.period_days FROM horsies.horsies_schedule_definitions d " +
+              "JOIN horsies.horsies_schedule_names n ON n.schedule_name_id = d.schedule_name_id " +
+              "JOIN horsies.horsies_retention_classes c ON c.retention_class_id = d.retention_class_id " +
+              "WHERE n.name = $1",
+            ["ts.sr.default.sched"],
+          );
+
+          assert.equal(schedRes.rows.length, 1);
+          assert.deepEqual(schedRes.rows[0], { kind: 1, period_days: 30 });
+        } finally {
+          await client.end();
+        }
       } finally {
         await rt.close();
       }

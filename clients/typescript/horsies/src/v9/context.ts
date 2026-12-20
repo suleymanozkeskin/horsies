@@ -492,6 +492,14 @@ export function encodeCtxRetention(ret: Retention | RetentionInternal | undefine
   return fact.kind === "FOREVER" ? { kind: "forever" } : { kind: "days", days: fact.days };
 }
 
+function encodeOptCtxRetention(ret: Retention | RetentionInternal | undefined): CtxRetentionWire | null {
+  if (ret === undefined) {
+    return null;
+  }
+
+  return encodeCtxRetention(ret);
+}
+
 function decodeCtxRetention(wire: CtxRetentionWire): RetentionInternal {
   if (wire.kind === "forever") {
     return Object.freeze({ [brand]: "Retention" as const, _kind: "FOREVER" as const });
@@ -2254,7 +2262,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
         queueOverride: options?.queue?.name ?? null,
         priority: options?.priority ?? def._execution._queue._priority,
         maxAttempts: def._maxAttempts,
-        retention: encodeCtxRetention(options?.retention ?? def._retention),
+        retention: encodeOptCtxRetention(options?.retention ?? def._retention),
         plainInput,
         due: encodeCtxDue(options?.delay),
         deadline: encodeStepDeadline(options?.deadline),
@@ -2371,7 +2379,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
         workflowName: def.name,
         version: def.version,
         priorityOverride: options?.priority ?? null,
-        retention: encodeCtxRetention(options?.retention ?? def._retention),
+        retention: encodeOptCtxRetention(options?.retention ?? def._retention),
         plainInput,
         due: encodeCtxDue(options?.delay),
         deadline:
@@ -2584,7 +2592,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
           workflowName: def.name,
           version: def.version,
           priorityOverride: options.priority ?? null,
-          retention: encodeCtxRetention(options.retention ?? def._retention),
+          retention: encodeOptCtxRetention(options.retention ?? def._retention),
           plainInput,
           due: encodeCtxDue(options.delay),
           deadline:
