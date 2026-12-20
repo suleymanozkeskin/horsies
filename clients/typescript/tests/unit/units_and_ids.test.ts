@@ -12,6 +12,7 @@ import {
   Duration,
   FeedPosition,
   h,
+  NOT_KNOWN,
   parseLostCall,
   PageCursor,
   QuarantineId,
@@ -406,7 +407,8 @@ describe("opaque text IDs, parsers, and refs via native bridge", () => {
     const untypedTaskRef = TaskRunRef.ofId(taskId.value);
 
     assert.equal(untypedTaskRef.id.toText(), formattedTaskRunId);
-    assert.throws(() => untypedTaskRef.taskName, /a ref from an id carries no task name/u);
+    assert.equal(untypedTaskRef.taskName, NOT_KNOWN);
+    assert.deepEqual(untypedTaskRef.taskName, { kind: "NOT_KNOWN" });
 
     const untypedWfRef = DurableRunRef.ofId(wfId.value);
     const untypedGraphRef = GraphRunRef.ofId(wfId.value);
@@ -415,8 +417,10 @@ describe("opaque text IDs, parsers, and refs via native bridge", () => {
     assert.equal(untypedGraphRef.form, "GRAPH");
 
     assert.equal(untypedWfRef.id.toText(), formattedWorkflowRunId);
-    assert.throws(() => untypedWfRef.workflowName, /a ref from an id carries no workflow name/u);
-    assert.throws(() => untypedWfRef.workflowVersion, /a ref from an id carries no workflow version/u);
+    assert.equal(untypedWfRef.workflowName, NOT_KNOWN);
+    assert.equal(untypedWfRef.workflowVersion, NOT_KNOWN);
+    assert.equal(untypedGraphRef.workflowName, NOT_KNOWN);
+    assert.equal(untypedGraphRef.workflowVersion, NOT_KNOWN);
 
     const queue = Queue("default", { priority: 1 });
 

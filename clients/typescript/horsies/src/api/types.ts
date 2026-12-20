@@ -485,11 +485,16 @@ export interface PageCursor extends TextId<"PageCursor"> {}
 export type PageCursorApi = TextIdParser<PageCursor>;
 
 
+/** Returned by a run ref getter (`taskName`, `workflowName`, `workflowVersion`) when the ref was made from an id alone. */
+export interface NotKnown {
+  readonly kind: "NOT_KNOWN";
+}
+
 /** A run of one task, with the types of its input, value and declared errors. Made by `task.ref(id)` or given by an
  * outcome. A call by this ref checks the task of the run (`RUN_OF_ANOTHER_DEFINITION`) and decodes its values. */
 export interface TaskRunRef<I, O, E> {
   readonly id: TaskRunId;
-  readonly taskName: string;
+  readonly taskName: string | NotKnown;
   readonly [phantom]?: readonly [I, O, E];
 }
 /** A run of one durable function (name and version). `form` tells it apart from a graph run, so a call that takes
@@ -497,16 +502,16 @@ export interface TaskRunRef<I, O, E> {
 export interface DurableRunRef<I, O, E> {
   readonly form: "DURABLE_FUNCTION";
   readonly id: WorkflowRunId;
-  readonly workflowName: string;
-  readonly workflowVersion: number;
+  readonly workflowName: string | NotKnown;
+  readonly workflowVersion: number | NotKnown;
   readonly [phantom]?: readonly [I, O, E];
 }
 /** A run of one graph (name and version). A graph has no declared errors and takes no end request. */
 export interface GraphRunRef<I, O> {
   readonly form: "GRAPH";
   readonly id: WorkflowRunId;
-  readonly workflowName: string;
-  readonly workflowVersion: number;
+  readonly workflowName: string | NotKnown;
+  readonly workflowVersion: number | NotKnown;
   readonly [phantom]?: readonly [I, O];
 }
 /** A run of a workflow of either form. A call that takes it is valid for both forms. */

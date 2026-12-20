@@ -11,7 +11,9 @@ import {
   GraphRunRef,
   h,
   implement,
+  NOT_KNOWN,
   ok,
+  Once,
   Retention,
   TaskRunRef,
   TestRuntime,
@@ -45,16 +47,6 @@ const DEFINITIONS = Definitions({
   ],
 });
 
-function readFails(read: () => unknown): string {
-  try {
-    read();
-  } catch (thrown) {
-    return thrown instanceof Error ? thrown.name : "non-error";
-  }
-
-  return "no throw";
-}
-
 describe("a run ref made from an id alone carries no made-up name or version", () => {
   test("its name and version are not readable, and are not copied by a spread", async () => {
     await withTempDatabase("ref_from_id", async (databaseUrl) => {
@@ -71,11 +63,12 @@ describe("a run ref made from an id alone carries no made-up name or version", (
         const graph = GraphRunRef.ofId(started.run.id);
         const taskRef = TaskRunRef.ofId(TASK.ref(started.run.id as never).id);
 
-        assert.equal(readFails(() => durable.workflowName), "HorsiesDefect");
-        assert.equal(readFails(() => durable.workflowVersion), "HorsiesDefect");
-        assert.equal(readFails(() => graph.workflowName), "HorsiesDefect");
-        assert.equal(readFails(() => taskRef.taskName), "HorsiesDefect");
-        assert.equal("workflowName" in JSON.parse(JSON.stringify(durable)), false);
+        assert.equal(durable.workflowName, NOT_KNOWN);
+        assert.equal(durable.workflowVersion, NOT_KNOWN);
+        assert.equal(graph.workflowName, NOT_KNOWN);
+        assert.equal(graph.workflowVersion, NOT_KNOWN);
+        assert.equal(taskRef.taskName, NOT_KNOWN);
+        assert.deepEqual(durable.workflowName, { kind: "NOT_KNOWN" });
       } finally {
         await created.value.close();
       }
@@ -140,6 +133,69 @@ describe("a run ref made from an id alone carries no made-up name or version", (
         assert.equal(signaled.kind, "NOT_SIGNALED", JSON.stringify(signaled));
         assert.equal((signaled as unknown as { reason: { code?: string; kind: string } }).reason.kind, "RUN_NOT_FOUND");
       } finally {
+        await rt.close();
+      }
+    });
+  });
+
+  test("rerun of an id-only ref locates the run outside and inside a caller transaction (unkeyed and keyed)", async () => {
+    await withTempDatabase("ref_rerun_of_id", async (databaseUrl) => {
+      const created = await TestRuntime.create(DEFINITIONS, { url: databaseUrl });
+
+      assert.ok(created.kind === "OK", JSON.stringify(created));
+
+      const rt = created.value;
+      const { Client } = await import("pg");
+      const pg = new Client({ connectionString: databaseUrl });
+
+      await pg.connect();
+
+      try {
+        const startedWf = await rt.app.start(WAITING, { label: "wf" });
+        const startedTask = await rt.app.send(TASK, 41);
+
+        assert.ok(startedWf.kind === "STARTED" && startedTask.kind === "SENT");
+
+        const wfById = DurableRunRef.ofId(startedWf.run.id);
+        const taskById = TaskRunRef.ofId(startedTask.run.id);
+
+        await rt.app.cancel(wfById, { runningSteps: "STOP_RUNNING_STEPS", reason: "end-for-rerun" });
+        await rt.app.cancel(taskById, { scope: "STOP_IF_RUNNING", reason: "end-for-rerun" });
+        await rt.runUntilIdle({ maxSteps: 1000 });
+
+        // Outside caller transaction: both locate by id.
+        const wfRerun = await rt.app.rerun(wfById, { reason: "outside-wf" });
+        const taskRerun = await rt.app.rerun(taskById, { reason: "outside-task" });
+
+        assert.equal(wfRerun.kind, "RERUN", JSON.stringify(wfRerun));
+        assert.equal(taskRerun.kind, "RERUN", JSON.stringify(taskRerun));
+
+        // Inside caller transaction on horsies db (unkeyed inline + keyed held).
+        await pg.query("BEGIN");
+
+        const txWf = await rt.app.inTransaction(pg, (tx) => tx.rerun(wfById, { reason: "tx-wf" }));
+        const txTask = await rt.app.inTransaction(pg, (tx) => tx.rerun(taskById, { reason: "tx-task" }));
+
+        const txWfKeyed = await rt.app.inTransaction(pg, (tx) =>
+          tx.rerunKeyed(wfById, { key: Once.forever("nk-wf-rerun-key"), reason: "tx-wf-keyed" }),
+        );
+
+        const txTaskKeyed = await rt.app.inTransaction(pg, (tx) =>
+          tx.rerunKeyed(taskById, { key: Once.forever("nk-task-rerun-key"), reason: "tx-task-keyed" }),
+        );
+
+        await pg.query("COMMIT");
+
+        assert.equal(txWf.kind, "COMMITTED", JSON.stringify(txWf));
+        assert.equal(txTask.kind, "COMMITTED", JSON.stringify(txTask));
+        assert.equal(txWfKeyed.kind, "COMMITTED", JSON.stringify(txWfKeyed));
+        assert.equal(txTaskKeyed.kind, "COMMITTED", JSON.stringify(txTaskKeyed));
+        assert.equal((txWf as unknown as { value: { kind: string } }).value.kind, "RERUN_ON_COMMIT");
+        assert.equal((txTask as unknown as { value: { kind: string } }).value.kind, "RERUN_ON_COMMIT");
+        assert.equal((txWfKeyed as unknown as { value: { kind: string } }).value.kind, "RERUN_HELD");
+        assert.equal((txTaskKeyed as unknown as { value: { kind: string } }).value.kind, "RERUN_HELD");
+      } finally {
+        await pg.end();
         await rt.close();
       }
     });

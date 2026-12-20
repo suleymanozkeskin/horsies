@@ -166,7 +166,11 @@ export const TestRuntime: T.TestRuntimeApi = engine_TestRuntime;
 
 import { h as engine_h } from "../v9/schema.ts";
 import { parseLostWrite } from "../v9/definitions.ts";
-import { DurableRunRef as engine_DurableRunRef, GraphRunRef as engine_GraphRunRef } from "../v9/ids.ts";
+import {
+  DurableRunRef as engine_DurableRunRef,
+  GraphRunRef as engine_GraphRunRef,
+  NOT_KNOWN as engine_NOT_KNOWN,
+} from "../v9/ids.ts";
 import { ignoreOutcome } from "./outcomes.ts";
 
 export const h: T.hApi = engine_h;
@@ -177,6 +181,7 @@ export declare namespace h {
 
 export const DurableRunRef: T.DurableRunRefApi = engine_DurableRunRef;
 export const GraphRunRef: T.GraphRunRefApi = engine_GraphRunRef;
+export const NOT_KNOWN: T.NotKnown = engine_NOT_KNOWN;
 
 /** Reads a stored lost write of any call; see `parseLostWrite` for the run ids. */
 export function parseLostCall(text: string): ReturnType<T.parseLostCallApi> {
