@@ -178,7 +178,7 @@ impl TestRuntime {
         };
         let area = ValueArea::new(&call.values);
         let reader = Reader::root(args, area);
-        let result = self.run_operation(operation, &reader).await;
+        let result = Box::pin(self.run_operation(operation, &reader)).await;
         reply_of(result, self.app().family())
     }
 
@@ -231,7 +231,7 @@ impl TestRuntime {
             }
             TestOperation::Step => {
                 read_or_raise(args.only_members(&[]));
-                let ran = self.step().await.map_err(step_refusal)?;
+                let ran = Box::pin(self.step()).await.map_err(step_refusal)?;
                 Ok(answered(json!(ran)))
             }
             TestOperation::RunUntilIdle => {
@@ -242,15 +242,16 @@ impl TestRuntime {
                     1,
                     i64::from(RUN_UNTIL_IDLE_STEPS_MAXIMUM),
                 );
-                let steps = self
-                    .run_until_idle(u32::try_from(max_steps).unwrap_or(1))
+                let steps = Box::pin(self.run_until_idle(u32::try_from(max_steps).unwrap_or(1)))
                     .await
                     .map_err(run_until_idle_refusal)?;
                 Ok(answered(json!(steps)))
             }
             TestOperation::LoseWorker => {
                 read_or_raise(args.only_members(&[]));
-                self.lose_worker().await.map_err(lose_worker_refusal)?;
+                Box::pin(self.lose_worker())
+                    .await
+                    .map_err(lose_worker_refusal)?;
                 Ok(answered(Value::Null))
             }
         }

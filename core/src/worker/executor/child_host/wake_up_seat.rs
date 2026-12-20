@@ -672,7 +672,7 @@ async fn engine_turn(turn: WakeUpTurn, context: WakeUpTurnContext) -> WakeUpBody
                     turn.code_name, turn.code_version
                 );
             };
-            durable_turn(turn, body, max_steps_per_segment, context).await
+            Box::pin(durable_turn(turn, body, max_steps_per_segment, context)).await
         }
         WakeUpCode::Graph(builder) => graph_turn(turn, builder, context).await,
     }

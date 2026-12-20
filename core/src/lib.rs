@@ -1,4 +1,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used))]
+// Keep async futures on production paths under the clippy.toml threshold
+// (`future-size-threshold = 16384`) so nested futures cannot regrow stack overflows.
+#![cfg_attr(not(test), deny(clippy::large_futures))]
 // Temporary while task-path, workflow-engine, and observability modules are deferred.
 #![allow(dead_code, unused_imports)]
 // The futures of `serve` nest deeply: the layout of a test that awaits it passes the default limit.

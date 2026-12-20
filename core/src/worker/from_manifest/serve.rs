@@ -302,40 +302,40 @@ async fn run_services(
     let snapshots_loop =
         super::loop_tasks::reporting(ServiceLoop::WorkerStateSnapshots, snapshots_loop);
     let joined = tokio::join!(
-        raise_serve_stop(stop, liveness, shared.deaths, &serve_stop),
-        supervision.run(
+        Box::pin(raise_serve_stop(stop, liveness, shared.deaths, &serve_stop)),
+        Box::pin(supervision.run(
             ServiceLoop::ClaimLoop,
             claim_loop(&serving, claim_wakes, &serve_stop)
-        ),
-        supervision.run(
+        )),
+        Box::pin(supervision.run(
             ServiceLoop::RecoveryTurns,
             recovery_loop(&parts.coordinator, parts.recovery, &serve_stop)
-        ),
-        supervision.run(
+        )),
+        Box::pin(supervision.run(
             ServiceLoop::ClaimRenewal,
             renew_claims_loop(&parts.coordinator, &serve_stop)
-        ),
-        supervision.run(
+        )),
+        Box::pin(supervision.run(
             ServiceLoop::RegistryRefresh,
             on_own_task(async move {
                 #[cfg(test)]
                 super::loop_tasks::unit_runs(ServiceLoop::RegistryRefresh);
                 run_registry_refresh(&registry_refresh, &registry_refresh_stop).await;
             })
-        ),
-        supervision.run(
+        )),
+        Box::pin(supervision.run(
             ServiceLoop::Scheduler,
             parts.scheduler.run_until(&serve_stop)
-        ),
-        supervision.run(
+        )),
+        Box::pin(supervision.run(
             ServiceLoop::WorkerStateSnapshots,
             on_own_task(snapshots_loop)
-        ),
-        supervision.run(
+        )),
+        Box::pin(supervision.run(
             ServiceLoop::FeedSequencer,
             parts.feed_sequencer.run(&serve_stop)
-        ),
-        notices.run(&supervision),
+        )),
+        Box::pin(notices.run(&supervision)),
     );
     parts.telemetry.endpoint.stopping();
     joined.8
@@ -1402,9 +1402,7 @@ async fn recovery_loop(
             super::loop_tasks::unit_runs(ServiceLoop::RecoveryTurns);
             match turn {
                 RecoveryTurn::Full => {
-                    turn_coordinator
-                        .run_recovery_turn(Instant::now(), &turn_stop)
-                        .await
+                    Box::pin(turn_coordinator.run_recovery_turn(Instant::now(), &turn_stop)).await
                 }
                 RecoveryTurn::DeathWatch => {
                     turn_coordinator

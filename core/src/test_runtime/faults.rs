@@ -142,7 +142,7 @@ impl RuntimeShared {
         .map_err(|error| error.to_string())?;
         let old = std::mem::replace(&mut state.worker, fresh);
         old.abandon().await;
-        super::recovery::recover_dead_peers(&state.worker)
+        Box::pin(super::recovery::recover_dead_peers(&state.worker))
             .await
             .map_err(|error| error.to_string())
     }
@@ -175,7 +175,7 @@ impl TestFaultHooks for RuntimeShared {
     fn recover_after_crash(&self, point: CrashPoint) -> RecoveryFuture<'_> {
         Box::pin(async move {
             let mut state = self.engine.lock().await;
-            self.replace_worker(&mut state)
+            Box::pin(self.replace_worker(&mut state))
                 .await
                 .map_err(|cause| RecoveryFailure { point, cause })
         })
