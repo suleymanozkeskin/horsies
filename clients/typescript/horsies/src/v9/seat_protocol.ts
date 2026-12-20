@@ -56,6 +56,12 @@ export type SeatToMain =
     };
 
 /** The text of a thrown value: `Name: message` for an `Error`, else its text. */
+/** The exit code of a seat worker that ends itself after a defect of its own protocol code: a message outside the
+ * protocol, a run on a busy seat, a result post that throws. The pool reads any end of a seat worker that holds a run as
+ * the loss of the seat, so correctness does not depend on the value; it shows in the cause that the pool gives. Engine
+ * tuning: a number apart from `1` (an uncaught error) and from the code that a body picks for itself. */
+export const SEAT_WORKER_DEFECT_EXIT_CODE = 4;
+
 export function seatFailureText(cause: unknown): string {
   return cause instanceof Error ? `${cause.name}: ${cause.message}` : String(cause);
 }

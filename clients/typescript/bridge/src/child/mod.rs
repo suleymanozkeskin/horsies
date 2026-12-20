@@ -4,6 +4,7 @@
 pub mod exit;
 pub mod loop_watch;
 pub mod memory_limit;
+pub mod seat_end;
 
 use std::ffi::OsString;
 use std::sync::Arc;

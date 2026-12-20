@@ -598,6 +598,10 @@ export interface BridgeAddon {
   userCodeEnter(): NativeEnvelope<undefined>;
   userCodeLeave(): NativeEnvelope<undefined>;
   endAtMemoryLimit(boundMb: number, measuredMb: number): never;
+  /** Ends this child at once with the core's code `SEAT_LOST` (85): a seat was lost while the child held runs. */
+  endAtSeatLoss(cause: string): never;
+  /** Ends this child at once, before it is ready, with the core's code `BAD_ARGUMENTS` (73): its seats cannot start. */
+  endAtSeatSetupRefused(cause: string): never;
 }
 
 /** The format of the stderr lines of the core log records, as the addon names it: text, or one JSON object per line. */

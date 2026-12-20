@@ -286,6 +286,7 @@ import type {
   Definitions,
   Duration,
   EncodedError,
+  EndedBy,
   ErrorDataErased,
   EncodedValue,
   EndHooksStarted,
@@ -1965,7 +1966,25 @@ export function decodeAttemptEnd(
 
   const code: BuiltInCode | DeadlineCause = cause.kind === "built_in" ? cause.code : cause.cause;
 
-  return { kind: "ATTEMPT_ENDED_BY_HORSIES", code, endedBy: item.endedBy === "RECOVERY" ? "RECOVERY" : "WORKER", endedAt };
+  return { kind: "ATTEMPT_ENDED_BY_HORSIES", code, endedBy: attemptEndedBy(item.endedBy), endedAt };
+}
+
+/** The recorder of the end of an attempt that horsies ended. The core always names it for such an attempt: a missing or
+ * unknown value is a defect of the core fact, never read as `WORKER` (the Python form: `_attempt_ended_by`). */
+function attemptEndedBy(endedBy: ReadAttemptsAnsAttemptsItem["endedBy"]): EndedBy {
+  switch (endedBy) {
+    case "WORKER":
+      return "WORKER";
+    case "RECOVERY":
+      return "RECOVERY";
+    case null:
+      throw new HorsiesDefect("app.attempts", "core fact missing: an ended attempt has no endedBy");
+    default:
+      throw new HorsiesDefect(
+        "app.attempts",
+        `core fact broken: the endedBy of an ended attempt is ${JSON.stringify(endedBy satisfies never)}`,
+      );
+  }
 }
 
 /** The text form of the end of an attempt: `ENDED COMPLETED`, `ENDED FAILED`, `ENDED BY_HORSIES <code>`, `ENDED CANCELLED <cause>`. */

@@ -16,6 +16,7 @@ import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
 
 import type { NativeEnvelope } from "../native/call/envelope.ts";
+import { getAddon } from "./bridge.ts";
 import type {
   NativeAttemptMeta,
   NativeStopRequested,
@@ -48,11 +49,6 @@ import {
 /** How often the main thread writes the attempt's stop request into a busy worker's shared cell. Engine tuning: the
  * cause and the time are the core's, so correctness does not depend on this interval. */
 const STOP_POLL_INTERVAL_MS = 5;
-
-/** The exit code of a child that ends because a seat worker was lost with a run. Engine tuning: the parent of the child
- * reads any exit of a child that holds runs as the loss of those runs, so correctness does not depend on the value;
- * the value shows in the exit facts of the loss. */
-const SEAT_LOSS_EXIT_CODE = 3;
 
 /** The answer of a body that did not run or whose worker ended before its result: a task that ended unhandled. */
 function unhandledAnswer(message: string): NativeTaskAnswer {
@@ -90,6 +86,70 @@ function reportStopRequested(cell: SeatStopCell, cause: string, requestedAtUs: b
     }
 
     writeSeatStopDefect(cell, error.message);
+  }
+}
+
+/** What a seat worker thread needs to start: the target it loads and the preload files it keeps. */
+export interface SeatSetup {
+  readonly target: SeatTarget;
+  readonly preloads: readonly string[];
+}
+
+/** The answer of [`checkSeatSetup`]: the setup, or why no seat can start with it. */
+export type SeatSetupCheck =
+  | { readonly kind: "READY"; readonly setup: SeatSetup }
+  | { readonly kind: "REFUSED"; readonly message: string };
+
+/** The facts of the process that decide the preload files of a seat worker. */
+export interface SeatProcessFacts {
+  readonly isBun: boolean;
+  readonly execArgv: readonly string[];
+  readonly bunOptions: string | undefined;
+}
+
+/** The facts of this process. */
+export function currentSeatProcessFacts(): SeatProcessFacts {
+  return { isBun: "bun" in process.versions, execArgv: process.execArgv, bunOptions: process.env["BUN_OPTIONS"] };
+}
+
+/** Reads the setup that every seat worker of this child starts with: the load target and, on Bun, the preload files.
+ * Both are the same for every seat of the child, so a refusal is the same for every run. Reads the process facts and
+ * calls `targetOf`; starts nothing. A target that cannot be named and an option text that cannot be read are `REFUSED`
+ * with their cause. */
+export function checkSeatSetup(targetOf: () => SeatTarget, facts: SeatProcessFacts = currentSeatProcessFacts()): SeatSetupCheck {
+  try {
+    const target = targetOf();
+    const preloads = facts.isBun ? bunPreloads(facts.execArgv, facts.bunOptions) : [];
+
+    return { kind: "READY", setup: { target, preloads } };
+  } catch (cause) {
+    return { kind: "REFUSED", message: seatFailureText(cause) };
+  }
+}
+
+/** What `attempt.metadata()` of the bridge gave: its value, or the text of its failure. */
+type AttemptMetadataRead =
+  | { readonly kind: "READ"; readonly envelope: NativeEnvelope<NativeAttemptMeta> }
+  | { readonly kind: "FAILED"; readonly message: string };
+
+/** Reads the metadata of the attempt of `inv` from the bridge. A call that throws, and an envelope that holds a thrown
+ * code, are both a failure of the bridge: the answer says `FAILED`, it never throws. */
+function readAttemptMetadata(inv: NativeTaskInvocation): AttemptMetadataRead {
+  let envelope: NativeEnvelope<NativeAttemptMeta>;
+
+  try {
+    envelope = inv.attempt.metadata();
+  } catch (cause) {
+    return { kind: "FAILED", message: `the metadata of the attempt failed: ${seatFailureText(cause)}` };
+  }
+
+  switch (envelope.kind) {
+    case "value":
+      return { kind: "READ", envelope };
+    case "thrown":
+      return { kind: "FAILED", message: `the metadata of the attempt failed: ${JSON.stringify(envelope.thrown)}` };
+    default:
+      return envelope satisfies never;
   }
 }
 
@@ -170,16 +230,18 @@ class SeatPool {
   }
 
   #startOnNewSlot(inv: NativeTaskInvocation): Promise<NativeTaskAnswer> {
+    const check = checkSeatSetup(this.#targetOf);
+
+    if (check.kind === "REFUSED") {
+      return this.#refuseStart(check.message);
+    }
+
     let slot: SeatSlot;
 
     try {
-      slot = this.#spawnSlot();
+      slot = this.#spawnSlot(check.setup);
     } catch (cause) {
-      const message = `the seat worker did not start: ${seatFailureText(cause)}`;
-
-      this.#endChild(message);
-
-      return Promise.resolve(unhandledAnswer(message));
+      return this.#refuseStart(seatFailureText(cause));
     }
 
     return new Promise<NativeTaskAnswer>((resolve) => {
@@ -187,6 +249,15 @@ class SeatPool {
 
       slot.current = job;
     });
+  }
+
+  /** A seat worker that cannot start is a loss of the seat: the child ends, so the core's blame rule applies. */
+  #refuseStart(cause: string): Promise<NativeTaskAnswer> {
+    const message = `the seat worker did not start: ${cause}`;
+
+    this.#endChild(message);
+
+    return Promise.resolve(unhandledAnswer(message));
   }
 
   #makeJob(inv: NativeTaskInvocation, resolve: (answer: NativeTaskAnswer) => void): ActiveJob {
@@ -197,7 +268,7 @@ class SeatPool {
     return { id, inv, resolve, timer: undefined, finished: false };
   }
 
-  #spawnSlot(): SeatSlot {
+  #spawnSlot(setup: SeatSetup): SeatSlot {
     const stopCell = newSeatStopCell();
 
     const marker: SeatMarker = {
@@ -208,15 +279,13 @@ class SeatPool {
 
     this.#nextSeatIndex += 1;
 
-    const preloads = "bun" in process.versions ? bunPreloads(process.execArgv, process.env["BUN_OPTIONS"]) : [];
-
     const init: SeatWorkerInit = {
       workerData: {
         [SEAT_MARKER_KEY]: marker,
-        [SEAT_TARGET_KEY]: this.#targetOf(),
+        [SEAT_TARGET_KEY]: setup.target,
         [SEAT_ARGV_KEY]: [...process.argv],
       },
-      ...(preloads.length > 0 ? { preload: preloads } : {}),
+      ...(setup.preloads.length > 0 ? { preload: setup.preloads } : {}),
     };
 
     const worker = this.#startWorker(SEAT_WORKER_ENTRY, init);
@@ -251,14 +320,12 @@ class SeatPool {
     // The poll never keeps the child alive: the child ends with its host, whatever its seats hold.
     job.timer.unref();
 
-    let metadata: NativeEnvelope<NativeAttemptMeta>;
+    const read = readAttemptMetadata(job.inv);
 
-    try {
-      metadata = job.inv.attempt.metadata();
-    } catch (cause) {
-      slot.current = undefined;
-      this.#finishJob(job, unhandledAnswer(`the metadata of the attempt failed: ${seatFailureText(cause)}`));
-      this.#release(slot);
+    if (read.kind === "FAILED") {
+      // The failure is in our bridge, not in the body: the run is lost with its seat, as when the worker ends. The child
+      // ends, so that the core's blame rule applies; no answer that blames the body goes out first.
+      this.#onSlotLost(slot, read.message);
 
       return;
     }
@@ -269,7 +336,7 @@ class SeatPool {
       jobId: job.id,
       taskName: job.inv.taskName,
       input: job.inv.input,
-      metadata,
+      metadata: read.envelope,
     });
   }
 
@@ -529,10 +596,10 @@ export interface SeatRunner {
 }
 
 /** Ends this process after a seat worker was lost with a run: the parent of the child then ends the attempts of the
- * child as lost. Effects: writes the cause to stderr and exits the process. */
+ * child as lost. Effects: the addon writes the cause to stderr and ends the process at once with the core's code
+ * `SEAT_LOST` (the immediate exit of a child: no exit handler of Node or Bun runs while other seats run bodies). */
 function endChildProcess(message: string): void {
-  process.stderr.write(`horsies child: ${message}; the child process ends so that its runs end as lost\n`);
-  process.exit(SEAT_LOSS_EXIT_CODE);
+  getAddon().endAtSeatLoss(message);
 }
 
 /** What a seat runner takes from its caller besides the target. */

@@ -5,10 +5,23 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { describe, test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { Worker } from "node:worker_threads";
 
 import type { NativeTaskInvocation } from "../../horsies/src/v9/bridge.ts";
-import { createSeatRunner, type SeatWorkerHandle, type SeatWorkerStarter } from "../../horsies/src/v9/seat_pool.ts";
+import { Definitions, Duration, Retention, Retry, defineTask, h, implement, ok } from "../../horsies/src/index.ts";
+import { declaresThreadTasks } from "../../horsies/src/v9/child_host.ts";
+import {
+  checkSeatSetup,
+  createSeatRunner,
+  type SeatProcessFacts,
+  type SeatWorkerHandle,
+  type SeatWorkerStarter,
+} from "../../horsies/src/v9/seat_pool.ts";
 import { SEAT_PROTOCOL_VERSION, type SeatTarget } from "../../horsies/src/v9/seat_marker.ts";
+
+/** The entry of a real seat worker thread that serves the task `hold` (`tests/support/seat_worker_fixture.ts`). */
+const SEAT_WORKER_FIXTURE = fileURLToPath(new URL("../support/seat_worker_fixture.ts", import.meta.url));
 
 const TARGET: SeatTarget = { kind: "PROGRAM_SCRIPT", scriptPath: "/nonexistent/horsies/seat/program.ts" };
 
@@ -44,15 +57,47 @@ interface CountedRun {
   readonly wireCalls: () => number;
 }
 
-function countedRun(taskName: string): CountedRun {
+/** What `attempt.metadata()` does in a played run: it answers, throws, or answers with a thrown envelope. */
+type MetadataBehaviour = "ANSWERS" | "ANSWERS_ATTEMPT_FACTS" | "THROWS" | "ANSWERS_THROWN_ENVELOPE";
+
+function metadataOf(behaviour: MetadataBehaviour): () => unknown {
+  switch (behaviour) {
+    case "ANSWERS":
+      return () => ({ kind: "value", value: {} });
+    case "ANSWERS_ATTEMPT_FACTS":
+      // The facts that a real seat worker reads to make the attempt of its body.
+      return () => ({
+        kind: "value",
+        value: { taskRunId: "00000000-0000-0000-0000-000000000001", taskName: "hold", attempt: 1, operationKey: "k", fencingToken: 1n, workerId: 1 },
+      });
+
+    case "THROWS":
+      return () => {
+        throw new Error("the bridge metadata call failed");
+      };
+
+    case "ANSWERS_THROWN_ENVELOPE":
+      return () => ({
+        kind: "thrown",
+        thrown: { code: "CLIENT_DEFECT", subject: "CoreAttempt.metadata", rule: "the metadata envelope is thrown" },
+      });
+    default:
+      return behaviour satisfies never;
+  }
+}
+
+/** The stored input of a task whose input is `h.none()`. */
+const NONE_INPUT = new TextEncoder().encode("null");
+
+function countedRun(taskName: string, metadata: MetadataBehaviour = "ANSWERS", input: Uint8Array = new Uint8Array()): CountedRun {
   let stopPolls = 0;
   let wireCalls = 0;
 
   const inv = {
     taskName,
-    input: new Uint8Array(),
+    input,
     attempt: {
-      metadata: () => ({ kind: "value", value: {} }),
+      metadata: metadataOf(metadata),
       stopRequest: () => {
         stopPolls += 1;
 
@@ -121,6 +166,22 @@ describe("the seat runner", () => {
     assert.equal(ended.length, 1, JSON.stringify(ended));
     assert.match(ended[0] ?? "", /did not start: Error: the child has no script argument/u);
     assert.equal(answer.kind, "UNHANDLED");
+  });
+
+  test("ends the child, and not the body, when a seat worker thread cannot start", async () => {
+    const ended: string[] = [];
+
+    const runner = createSeatRunner(() => TARGET, {
+      endChild: (message) => ended.push(message),
+      startWorker: () => {
+        throw new Error("the thread limit of the process is reached");
+      },
+    });
+
+    const answer = await runner.run(countedRun("work").inv);
+
+    assert.equal(answer.kind, "UNHANDLED");
+    assert.deepEqual(ended, ["the seat worker did not start: Error: the thread limit of the process is reached"]);
   });
 
   test("ends the child before it answers when a worker ends while it holds a run", async () => {
@@ -213,6 +274,57 @@ describe("the seat runner", () => {
     runner.close();
   });
 
+  for (const behaviour of ["THROWS", "ANSWERS_THROWN_ENVELOPE"] as const) {
+    test(`ends the child, and not the body, when the metadata of the attempt fails (${behaviour}), on a new worker`, async () => {
+      const order: string[] = [];
+      const played = playedPool();
+      const runner = createSeatRunner(() => TARGET, { endChild: (message) => order.push(`end: ${message}`), startWorker: played.start });
+      const run = countedRun("work", behaviour);
+      const answering = runner.run(run.inv).then((answer) => order.push(`answer: ${answer.kind}`));
+      const worker = played.workers[0];
+
+      assert.ok(worker !== undefined);
+      worker.say({ kind: "ready", seatIndex: 0 });
+      await answering;
+
+      assert.equal(order.length, 2, JSON.stringify(order));
+      assert.match(order[0] ?? "", /^end: the metadata of the attempt failed: /u);
+      assert.equal(order[1], "answer: UNHANDLED");
+      assert.equal(worker.terminated, true);
+      assert.deepEqual(worker.posted, [], "a run whose metadata failed reached the seat worker");
+
+      const pollsAtEnd = run.stopPolls();
+
+      await tick(30);
+      assert.equal(run.stopPolls(), pollsAtEnd, "the stop poll ran after the run ended");
+    });
+
+    test(`ends the child, and not the body, when the metadata of the attempt fails (${behaviour}), on a reused worker`, async () => {
+      const order: string[] = [];
+      const played = playedPool();
+      const runner = createSeatRunner(() => TARGET, { endChild: (message) => order.push(`end: ${message}`), startWorker: played.start });
+      const first = runner.run(countedRun("first").inv);
+      const worker = played.workers[0];
+
+      assert.ok(worker !== undefined);
+      worker.say({ kind: "ready", seatIndex: 0 });
+      worker.say({ kind: "result", jobId: 1, answer: { kind: "OK" } });
+      assert.equal((await first).kind, "OK");
+
+      const second = await runner.run(countedRun("second", behaviour).inv);
+
+      assert.equal(second.kind, "UNHANDLED");
+      assert.equal(order.length, 1, JSON.stringify(order));
+      assert.match(order[0] ?? "", /^end: the metadata of the attempt failed: /u);
+      assert.equal(worker.terminated, true);
+      assert.deepEqual(
+        worker.posted.filter((message) => message["kind"] === "run").map((message) => message["jobId"]),
+        [1],
+        "the second run reached the seat worker",
+      );
+    });
+  }
+
   test("ends its runs and stops polling the stop request when the host ends", async () => {
     const played = playedPool();
     const runner = createSeatRunner(() => TARGET, { startWorker: played.start });
@@ -235,5 +347,149 @@ describe("the seat runner", () => {
     assert.equal(run.stopPolls(), pollsAtClose, "the stop poll ran after the host ended");
     assert.equal((await runner.run(countedRun("later").inv)).kind, "UNHANDLED");
     assert.equal(played.workers.length, 1);
+  });
+});
+
+type FixtureMode = "HOLD" | "RETURN_THEN_FAIL_RESULT_POST";
+
+/** The longest wait of a test for the pool to end the child after a defect of a real seat worker. A bound of the test:
+ * a worker that ends itself is seen within milliseconds, a swallowed defect is never seen. */
+const END_CHILD_BOUND_MS = 2_000;
+
+interface RealSeat {
+  readonly runner: ReturnType<typeof createSeatRunner>;
+  readonly workers: Worker[];
+  readonly ended: string[];
+}
+
+/** A pool whose seat workers are real threads that run the fixture; `ended` collects what the pool gives to `endChild`. */
+function realSeatPool(mode: FixtureMode): RealSeat {
+  const workers: Worker[] = [];
+  const ended: string[] = [];
+
+  const runner = createSeatRunner(() => TARGET, {
+    endChild: (message) => ended.push(message),
+    startWorker: (_entry, init) => {
+      // The preload of the pool (Bun: the dev addon of the test run) goes to the worker as in a real child.
+      const worker = new Worker(SEAT_WORKER_FIXTURE, {
+        workerData: { ...init.workerData, fixtureMode: mode },
+        ...(init.preload === undefined ? {} : { preload: [...init.preload] }),
+      });
+
+      workers.push(worker);
+
+      return worker;
+    },
+  });
+
+  return { runner, workers, ended };
+}
+
+async function untilEnded(ended: readonly string[]): Promise<void> {
+  const deadline = Date.now() + END_CHILD_BOUND_MS;
+
+  while (ended.length === 0 && Date.now() < deadline) {
+    await tick(10);
+  }
+}
+
+describe("a defect of the protocol code of a real seat worker", () => {
+  test("a message outside the protocol ends the seat worker, and the pool ends the child", async () => {
+    const seat = realSeatPool("HOLD");
+    const answering = seat.runner.run(countedRun("hold", "ANSWERS_ATTEMPT_FACTS", NONE_INPUT).inv);
+
+    await tick(300);
+    seat.workers[0]?.postMessage({ kind: "not-a-message" });
+    await untilEnded(seat.ended);
+
+    assert.equal(seat.ended.length, 1, `the pool did not end the child: ${JSON.stringify(seat.ended)}`);
+    assert.match(seat.ended[0] ?? "", /the seat worker ended with exit code 4/u);
+    assert.equal((await answering).kind, "UNHANDLED");
+    seat.runner.close();
+  });
+
+  test("a run posted to a busy seat ends the seat worker, and the pool ends the child", async () => {
+    const seat = realSeatPool("HOLD");
+    const answering = seat.runner.run(countedRun("hold", "ANSWERS_ATTEMPT_FACTS", NONE_INPUT).inv);
+
+    await tick(300);
+    seat.workers[0]?.postMessage({
+      kind: "run",
+      protocol: SEAT_PROTOCOL_VERSION,
+      jobId: 99,
+      taskName: "hold",
+      input: new Uint8Array(),
+      metadata: { kind: "value", value: {} },
+    });
+    await untilEnded(seat.ended);
+
+    assert.equal(seat.ended.length, 1, `the pool did not end the child: ${JSON.stringify(seat.ended)}`);
+    assert.match(seat.ended[0] ?? "", /the seat worker ended with exit code 4/u);
+    assert.equal((await answering).kind, "UNHANDLED");
+    seat.runner.close();
+  });
+
+  test("a result post that throws ends the seat worker, and the pool ends the child", async () => {
+    const seat = realSeatPool("RETURN_THEN_FAIL_RESULT_POST");
+    const answering = seat.runner.run(countedRun("hold", "ANSWERS_ATTEMPT_FACTS", NONE_INPUT).inv);
+
+    await untilEnded(seat.ended);
+
+    assert.equal(seat.ended.length, 1, `the pool did not end the child: ${JSON.stringify(seat.ended)}`);
+    assert.match(seat.ended[0] ?? "", /the seat worker ended with exit code 4/u);
+    assert.equal((await answering).kind, "UNHANDLED");
+    seat.runner.close();
+  });
+});
+
+const NODE_FACTS: SeatProcessFacts = { isBun: false, execArgv: ["--preload", "ignored.ts"], bunOptions: "-r ignored.ts" };
+
+function bunFacts(execArgv: readonly string[], bunOptions: string | undefined): SeatProcessFacts {
+  return { isBun: true, execArgv, bunOptions };
+}
+
+describe("the seat setup that a child checks once", () => {
+  test("is the target, and on Node no preload file", () => {
+    assert.deepEqual(checkSeatSetup(() => TARGET, NODE_FACTS), { kind: "READY", setup: { target: TARGET, preloads: [] } });
+  });
+
+  test("is the target and the preload files of the flags and of BUN_OPTIONS on Bun", () => {
+    assert.deepEqual(checkSeatSetup(() => TARGET, bunFacts(["-r", "a.ts"], "--import=b.ts")), {
+      kind: "READY",
+      setup: { target: TARGET, preloads: ["a.ts", "b.ts"] },
+    });
+  });
+
+  test("is refused, with its cause, when the target cannot be named", () => {
+    const check = checkSeatSetup(() => {
+      throw new Error("the child has no script argument");
+    }, NODE_FACTS);
+
+    assert.deepEqual(check, { kind: "REFUSED", message: "Error: the child has no script argument" });
+  });
+
+  test("is refused, with its cause, when BUN_OPTIONS has a quote that is not closed", () => {
+    const check = checkSeatSetup(() => TARGET, bunFacts([], "--preload 'a.ts"));
+
+    assert.equal(check.kind, "REFUSED");
+    assert.match(check.kind === "REFUSED" ? check.message : "", /quote that is not closed/u);
+  });
+
+  test("is not read from BUN_OPTIONS on Node", () => {
+    assert.equal(checkSeatSetup(() => TARGET, { isBun: false, execArgv: [], bunOptions: "--preload 'a.ts" }).kind, "READY");
+  });
+});
+
+describe("an app that declares thread tasks", () => {
+  const OPTIONS = { timeout: Duration.seconds(30), retry: Retry.none(), retention: Retention.days(1) } as const;
+  const thread = defineTask({ name: "on_thread", input: h.none(), output: h.int(), execution: "SHARED_THREAD", ...OPTIONS });
+  const asyncTask = defineTask({ name: "on_loop", input: h.none(), output: h.int(), execution: "SHARED_ASYNC", ...OPTIONS });
+
+  test("is read from the execution mode of its tasks", () => {
+    assert.equal(declaresThreadTasks(Definitions({ tasks: [implement(asyncTask, async () => ok(1))] })), false);
+    assert.equal(
+      declaresThreadTasks(Definitions({ tasks: [implement(asyncTask, async () => ok(1)), implement(thread, async () => ok(1))] })),
+      true,
+    );
   });
 });

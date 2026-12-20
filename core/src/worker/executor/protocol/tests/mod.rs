@@ -1663,6 +1663,18 @@ fn the_core_stopped_code_is_a_named_child_code() {
     );
 }
 
+/// The code of a child that lost a seat is a code of the protocol, apart from
+/// the codes of the worker process and from the other child codes.
+#[test]
+fn the_seat_lost_code_is_a_named_child_code() {
+    assert_eq!(super::SEAT_LOST_EXIT_CODE, 85);
+    assert_eq!(
+        ChildExitCode::from_code(super::SEAT_LOST_EXIT_CODE),
+        Some(ChildExitCode::SeatLost)
+    );
+    assert_eq!(ChildExitCode::SeatLost.code(), super::SEAT_LOST_EXIT_CODE);
+}
+
 /// The code of a child above its memory limit is a code of the protocol,
 /// apart from the codes of the worker process and from the other child codes.
 #[test]
