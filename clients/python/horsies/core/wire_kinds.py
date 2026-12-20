@@ -10,6 +10,7 @@ from horsies._reasons import HorsiesDefect
 from horsies._runs import RunForm, TaskRunId, WorkflowRunId
 
 
+# SAFETY: `kind` is the run kind text that the core wrote; the match takes `task` and `workflow` and refuses any other value with `HorsiesDefect`.
 def wire_run_id(kind: object, uid: uuid.UUID, subject: str) -> TaskRunId | WorkflowRunId:
     """The run id for a wire run kind (`task` or `workflow`); any other kind is a defect."""
     match kind:
@@ -21,6 +22,7 @@ def wire_run_id(kind: object, uid: uuid.UUID, subject: str) -> TaskRunId | Workf
             raise HorsiesDefect(subject, f'core fact broken: the run kind {other!r} is neither task nor workflow')
 
 
+# SAFETY: `form` is the workflow form text that the core wrote; the match takes `GRAPH` and `DURABLE_FUNCTION` and refuses any other value with `HorsiesDefect`.
 def wire_run_form(form: object, subject: str) -> Literal[RunForm.GRAPH, RunForm.DURABLE_FUNCTION]:
     """The run form for a wire form text (`GRAPH` or `DURABLE_FUNCTION`); any other text is a defect."""
     match form:

@@ -241,6 +241,7 @@ def _pydantic_input_keys(tp: type[_PydanticModel]) -> frozenset[str]:
     return frozenset(keys)
 
 
+# SAFETY: `alias` is the `validation_alias` of a pydantic field (`str`, `AliasPath`, `AliasChoices` or `None` in pydantic); the match takes each of those and raises `HorsiesDefect` for any other.
 def _validation_alias_keys(alias: object) -> tuple[str, ...]:
     """The top-level keys of a pydantic validation alias: a text, the first step of an `AliasPath` when it is a key,
     each choice of `AliasChoices`. `None`: the field has no validation alias."""
@@ -418,6 +419,7 @@ def _under(failure: EncodeFailure, parent: str) -> EncodeFailure:
     return failure.under(parent) if isinstance(failure, MemberNotInType) else failure
 
 
+# SAFETY: `present` maps the member names of a value to the member values; the function reads only the names.
 def _undeclared_members(declared: Sequence[str], present: Mapping[str, object]) -> list[str]:
     return [name for name in present if name not in declared]
 
@@ -463,6 +465,7 @@ def _convert_compound_to_json(value: object, *, depth: int) -> Ok[object] | Err[
         return _native_fields(text_keyed, depth=depth)
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
         names = [f.name for f in dataclasses.fields(value)]
+        # SAFETY: an instance `__dict__` maps member names (text) to values.
         extra = _undeclared_members(names, cast('Mapping[str, object]', getattr(value, '__dict__', {})))
         if extra:
             return Err(MemberNotInType(extra[0]))
@@ -470,6 +473,7 @@ def _convert_compound_to_json(value: object, *, depth: int) -> Ok[object] | Err[
         return _native_fields({name: getattr(value, name) for name in names}, depth=depth)
     if _is_pydantic_model_instance(value):
         fields_dict = type(value).model_fields
+        # SAFETY: `model_extra` of a pydantic model instance maps the names of its extra members (text) to their values, or is `None` when the model keeps none.
         extra_members = cast('Mapping[str, object] | None', getattr(value, 'model_extra', None)) or {}
         extra = [*extra_members, *_undeclared_members([*fields_dict, *extra_members], vars(value))]
         if extra:
@@ -652,6 +656,7 @@ def _decode_union(
     return Err(NoUnionBranch(_found(raw_value), tuple(tried)))
 
 
+# SAFETY: `value` is a user value of any type; the function gives its reason only when its class is exactly `NotCompleted`.
 def _not_completed_reason(value: object) -> RunEndReason | None:
     """The reason of a `NotCompleted` value, else `None`."""
     if type(value) is NotCompleted:
@@ -1007,8 +1012,10 @@ def model_problems(err: ValueError) -> str:
     errors = getattr(err, 'errors', None)
     if not callable(errors):
         return 'the model refused the value'
+    # SAFETY: `ValidationError.errors()` of pydantic gives a list of dicts with the keys `loc`, `msg` and `type`.
     problems = cast('list[dict[str, Any]]', errors(include_url=False, include_context=False, include_input=False))
     return '; '.join(
+        # SAFETY: the `loc` of a pydantic error is a tuple of the parts of the path to the refused member.
         f'{".".join(str(part) for part in cast("list[object]", p["loc"])) or "<root>"}: {p["msg"]}' for p in problems
     )
 
@@ -1058,6 +1065,7 @@ def _decode_structured_type(
                 if key not in declared:
                     return Err(MemberNotInType(str(key)))
         try:
+            # SAFETY: `value` is parsed JSON of unknown shape; `model_validate` takes any input and validates it itself.
             return Ok(tp.model_validate(cast('object', value)))
         except ValueError as err:  # pydantic `ValidationError` is a `ValueError`: the model refuses the content
             return Err(ValueRefused(tp.__name__, f'{tp.__name__} validation failed: {model_problems(err)}'))
@@ -1106,6 +1114,7 @@ def _decode_workflow_run_ref(
     return Ok(ref_type(parsed.value, name, version, None))
 
 
+# SAFETY: `hint` is a type hint from `typing.get_type_hints`: the standard library has no type for it.
 def _is_class_var(hint: object) -> bool:
     return hint is typing.ClassVar or get_origin(hint) is typing.ClassVar
 
@@ -1553,6 +1562,7 @@ def extract_declared_error_payload(err_obj: object) -> Ok[tuple[str, str | None,
     return Ok((code, message, data_bytes.value))
 
 
+# SAFETY: `reason` is the reason of a returned failed outcome, of any reason class; the function gives the extra data text of the classes that have it and `None` for any other.
 def _reason_extra_data_text(reason: object) -> str | None:
     if isinstance(reason, EndJoinNotMet):
         return json.dumps(
@@ -1577,6 +1587,7 @@ def _reason_extra_data_text(reason: object) -> str | None:
     return None
 
 
+# SAFETY: `code` is a reason code of a returned failed outcome, a member of a code catalog or any other value that its author set; the function reads its text.
 def _returned_code_text(code: object) -> str:
     value = getattr(code, 'value', None)
     return value if isinstance(value, str) else str(code)
@@ -1596,15 +1607,16 @@ _REASON_CODE_ENUMS: Final[tuple[type[enum.StrEnum], ...]] = (
 
 
 def _reason_code_of_text(code: str) -> AnyCode | None:
-    """The reason code member with the text `code`, or `None` when no closed reason catalog lists it."""
+    """The reason code member with the text `code`, or `None` when no closed reason catalog lists it. A text that two
+    catalogs list gives the member of the first catalog in `_REASON_CODE_ENUMS`."""
     for code_enum in _REASON_CODE_ENUMS:
-        try:
-            return code_enum(code)
-        except ValueError:
-            continue
+        for member in code_enum:
+            if member.value == code:
+                return member
     return None
 
 
+# SAFETY: the envelope is the stored JSON object of a returned failed outcome: text keys, and values that are text, numbers, `None` or nested objects; `json.dumps` writes it.
 def _returned_outcome_envelope(
     cause: ReturnedOutcome,
     *,
@@ -1656,6 +1668,7 @@ def _returned_outcome_envelope(
     }
 
 
+# SAFETY: `outcome` is the value that a task body returned, of any type; the function gives `None` for a value that is no failed outcome.
 def encode_failed_outcome_error_data(outcome: object) -> bytes | None:
     """The canonical JSON text of a failed outcome that a body returned, as the
     core stores it in the end's `error_data`. Returns `None` when the value is
@@ -1675,6 +1688,7 @@ def encode_failed_outcome_error_data(outcome: object) -> bytes | None:
             message = raw_message if isinstance(raw_message, str) else None
         if data is None:
             raise HorsiesDefect('failed outcome', 'the declared error has no encoded data for its returned outcome envelope')
+        # SAFETY: the envelope is the stored JSON object of a returned failed outcome: text keys, and values that are text, numbers, `None` or nested objects; `json.dumps` writes it.
         envelope: dict[str, object] = {
             'v': 1,
             'kind': 'DECLARED_ERROR',
@@ -1694,6 +1708,7 @@ def encode_failed_outcome_error_data(outcome: object) -> bytes | None:
     code = reason_code_of_failed_outcome(outcome)
     raw_detail = getattr(reason, 'detail', None)
     detail = raw_detail if isinstance(raw_detail, str) else None
+    # SAFETY: the envelope is the stored JSON object of a returned failed outcome: text keys, and values that are text, numbers, `None` or nested objects; `json.dumps` writes it.
     cause: dict[str, object] | None = None
     if code == BuiltInCode.FAILED_OUTCOME_RETURNED.value:
         nested = getattr(reason, 'cause', None)
@@ -1721,6 +1736,7 @@ def encode_failed_outcome_error_data(outcome: object) -> bytes | None:
     return json.dumps(envelope, separators=(',', ':'), sort_keys=True).encode('utf-8')
 
 
+# SAFETY: `envelope` is the parsed JSON object of a stored returned failed outcome: the function checks each member before it uses it.
 def _decode_returned_outcome_envelope(
     envelope: Mapping[str, object],
     error_map: Mapping[str, type],
@@ -1764,10 +1780,6 @@ def _decode_returned_outcome_envelope(
                     'the declared error cause has no data_text; absent data is not the JSON value null',
                 )
             )
-        try:
-            decode_bytes(data_bytes, error_map.get(code, object))
-        except HorsiesDefect:
-            pass
         return Ok(ReturnedDeclaredError(code=code, data=make_encoded_value(data_bytes)))
     if kind != 'FAILED_OUTCOME':
         return Err(ValueRefused('returned failed outcome', f'unknown returned failed outcome kind {kind!r}'))
@@ -1775,9 +1787,12 @@ def _decode_returned_outcome_envelope(
         raw_cause = envelope.get('cause')
         if not isinstance(raw_cause, dict):
             return Err(ValueRefused('returned failed outcome', 'the nested returned cause is not an object'))
-        # SAFETY: checked above to be a dict; its keys are read as object keys below.
         nested = _decode_returned_outcome_envelope(
-            cast('Mapping[str, object]', raw_cause), error_map, inner_ended_at, depth + 1
+            # SAFETY: the isinstance above proves a dict; the keys of a JSON object are text.
+            cast('Mapping[str, object]', raw_cause),
+            error_map,
+            inner_ended_at,
+            depth + 1,
         )
         if isinstance(nested, Err):
             return nested
@@ -1801,6 +1816,7 @@ def _decode_returned_failed_outcome(
         return Err(BytesNotJson(detail=str(cause)))
     if not isinstance(parsed, dict):
         return Err(WrongJsonKind(expected='object', found=_found(parsed)))
+    # SAFETY: the isinstance above proves a dict; the keys of a JSON object are text.
     envelope = cast('dict[str, object]', parsed)
     return _decode_returned_outcome_envelope(envelope, error_map, ended_at)
 
@@ -1873,6 +1889,7 @@ def decode_error_outcome(
         decoded = decode_bytes(data_bytes, EncodedValue)
         if isinstance(decoded, Err):
             return decoded
+        # SAFETY: `decode_bytes` with the target `EncodedValue` gives a value of that type.
         return Ok(EncodedError(code=code, data=cast('EncodedValue', decoded.value)))
     err_cls = error_map.get(code)
     if err_cls is not None:
@@ -1885,6 +1902,7 @@ def decode_error_outcome(
     )
 
 
+# SAFETY: `member` is a member of a hook input that the core wrote: a JSON object whose values are read one by one and checked.
 def _hook_text_fact(member: Mapping[str, object], key: str, part: str) -> str:
     """The text `key` of the `part` member of a hook input. The core writes it for every end kind that reads it
     (`core/src/workflow_engine/hooks/input_text.rs`); a missing or non-text value is a defect."""

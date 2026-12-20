@@ -12,20 +12,22 @@ import sys
 from typing import NoReturn
 
 import horsies._core as _core
+from horsies.core.worker.arguments import BadArguments
 from horsies.core.worker.child_entry import MODULE_KIND, SCRIPT_KIND, ChildStart, record_child_start
-from horsies.core.worker.child_main import install_child_signal_handlers
+from horsies.core.worker.child_main import install_child_signal_handlers, write_bad_arguments_line
 
 
-def _read_child_words(words: list[str]) -> tuple[str, str, list[str], ChildStart] | None:
-    """`(kind, target, program arguments, start)` from the words after the module name."""
+def _read_child_words(words: list[str]) -> tuple[str, str, list[str], ChildStart] | BadArguments:
+    """`(kind, target, program arguments, start)` from the words after the module name; `BadArguments` when the words
+    are not `script|module TARGET [ARGUMENTS...] FD WORKER_PID` with `FD >= 0` and `WORKER_PID > 0`."""
     if len(words) < 4 or words[0] not in (SCRIPT_KIND, MODULE_KIND):
-        return None
+        return BadArguments(f'expected a kind ({SCRIPT_KIND} or {MODULE_KIND}), a target, a socket fd and a worker pid, got {words!r}')
     try:
         start = ChildStart(socket_fd=int(words[-2]), worker_pid=int(words[-1]))
     except ValueError:
-        return None
+        return BadArguments(f'the socket fd and the worker pid must be integers, got {words[-2]!r} and {words[-1]!r}')
     if start.socket_fd < 0 or start.worker_pid <= 0:
-        return None
+        return BadArguments(f'the socket fd must not be negative and the worker pid must be positive, got {start.socket_fd} and {start.worker_pid}')
     return words[0], words[1], words[2:-2], start
 
 
@@ -35,7 +37,8 @@ def main(words: list[str]) -> NoReturn:
     install_child_signal_handlers()
     numbers = _core.protocol_numbers()
     parsed = _read_child_words(words)
-    if parsed is None:
+    if isinstance(parsed, BadArguments):
+        write_bad_arguments_line(parsed.cause)
         os._exit(numbers.bad_arguments_exit_code)
     kind, target, program_arguments, start = parsed
     record_child_start(start)

@@ -12,6 +12,10 @@ class _ErrorCodeMark(Protocol):
     __horsies_error_code__: str
 
 
+class _ErrorCodeAsSet(Protocol):
+    __horsies_error_code__: object
+
+
 class _SignalMark(Protocol):
     __horsies_signal_name__: str
     __horsies_signal_buffer_limit__: int
@@ -30,7 +34,9 @@ def error_code_mark_of(cls: type) -> ErrorCodeMark | None:
     """The error-code mark of `cls`, or `None` when the class is not marked."""
     if not hasattr(cls, '__horsies_error_code__'):
         return None
-    return ErrorCodeMark(getattr(cls, '__horsies_error_code__'))
+    # SAFETY: the `hasattr` above proves the attribute; `_ErrorCodeAsSet` declares it as the value that the author set.
+    marked = cast('type[_ErrorCodeAsSet]', cls)
+    return ErrorCodeMark(marked.__horsies_error_code__)
 
 
 def error_code_of(cls: type) -> str | None:

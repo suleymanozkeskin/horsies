@@ -406,6 +406,7 @@ def _exec_sqlalchemy_sync(conn: _SqlAlchemySyncDriver, statement: _Statement) ->
     return _ReturnedRows(_normalize_rows(res.fetchall()))
 
 
+# SAFETY: `res` is the result object of a DB-API driver of the caller, of any class; the function reads its `rowcount` and refuses a result without a non-negative integer one with `HorsiesDefect`.
 def _generic_rowcount(res: object) -> int:
     """The affected-row count of the result of a statement: its DB-API `rowcount`. A result with no non-negative integer
     `rowcount` (for example `-1`, which means the driver cannot tell) is a defect of the driver adapter."""

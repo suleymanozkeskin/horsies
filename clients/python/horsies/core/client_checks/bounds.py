@@ -14,6 +14,7 @@ problem carries a code of the client only.
 from __future__ import annotations
 
 import dataclasses
+import re
 from collections.abc import Mapping, Sequence
 from datetime import timedelta
 from typing import TYPE_CHECKING, Final, Literal, cast
@@ -52,13 +53,13 @@ def _out_of_bound(subject: str, detail: str) -> ConfigProblem:
     return _problem(CheckProblemCode.VALUE_OUT_OF_BOUND, subject, detail)
 
 
+_LONE_SURROGATE: Final = re.compile(r'[\ud800-\udfff]')
+"""A code point in the surrogate range: the only code points that UTF-8 cannot encode."""
+
+
 def is_unencodable_text(text: str) -> bool:
     """`True` when UTF-8 cannot encode `text` (a lone surrogate)."""
-    try:
-        text.encode('utf-8')
-    except UnicodeEncodeError:
-        return True
-    return False
+    return _LONE_SURROGATE.search(text) is not None
 
 
 def _unencodable_problem(subject: str, what: str) -> ConfigProblem:
@@ -264,6 +265,7 @@ def definition_bounds(definitions: Definitions) -> DefinitionBounds:
     return DefinitionBounds(problems=tuple(found), core_can_read=not unencodable)
 
 
+# SAFETY: `error_type` is a Python type expression (class, alias, generic, `Annotated`, union): the standard library has no type for it, and the function reads it only through `declared_error_classes`.
 def _error_code_problems(subject: str, error_type: object) -> list[ConfigProblem]:
     problems: list[ConfigProblem] = []
     for cls in declared_error_classes(error_type):
@@ -288,6 +290,7 @@ def _is_duration_micros_field(path: str) -> bool:
     return key.endswith('_us') or key == 'every_micros'
 
 
+# SAFETY: `value` is a value of the compiled client settings (a number, text, list or mapping); the function reports a number outside its bound and walks into lists and mappings.
 def _integer_problems(path: str, value: object, found: list[ConfigProblem]) -> None:
     """A whole number of the compiled settings below 0 or above `WIRE_INTEGER_MAXIMUM`, and the same in a nested list
     or mapping. A duration in microseconds below zero is `DURATION_NOT_ABOVE_ZERO`. A boolean is not a number here."""
@@ -311,15 +314,18 @@ def _integer_problems(path: str, value: object, found: list[ConfigProblem]) -> N
             found.append(_out_of_bound(f'config {path}', f'{path} is {value}; it is 0 to {WIRE_INTEGER_MAXIMUM}'))
         return
     if isinstance(value, Mapping):
+        # SAFETY: the isinstance above proves a mapping; the compiled client settings have text keys.
         for key, item in cast('Mapping[str, object]', value).items():
             _integer_problems(f'{path}.{key}', item, found)
         return
     if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
+        # SAFETY: the isinstance above proves a sequence; the compiled client settings hold their lists as sequences.
         for index, item in enumerate(cast('Sequence[object]', value)):
             _integer_problems(f'{path}[{index}]', item, found)
 
 
 def config_bound_problems(
+    # SAFETY: `config` is the compiled client settings from `compile_client_config`: a mapping from section name to a value that each section reads and checks by its own type.
     config: Mapping[str, object], duplicate_app_databases: tuple[str, ...] = ()
 ) -> list[ConfigProblem]:
     """The bound problems of the compiled settings (`compile_client_config`), which are not declarations and which the
@@ -342,6 +348,7 @@ def config_bound_problems(
                 f'app database `{name}` is listed twice; each app database has one entry',
             )
         )
+    # SAFETY: `compile_client_config` always writes the `telemetry` section as a mapping.
     telemetry = cast('Mapping[str, object]', config['telemetry'])
     logs = telemetry['logs']
     if logs not in {log_format.value for log_format in LogFormat}:
@@ -405,6 +412,7 @@ def config_bound_problems(
                     )
     scheduler = config.get('scheduler')
     if isinstance(scheduler, Mapping):
+        # SAFETY: the isinstance above proves a mapping; `compile_client_config` writes `check_interval_us` as an integer in the scheduler section.
         interval_us = cast('int', cast('Mapping[str, object]', scheduler)['check_interval_us'])
         low = SCHEDULER_INTERVAL_MINIMUM // timedelta(microseconds=1)
         high = SCHEDULER_INTERVAL_MAXIMUM // timedelta(microseconds=1)
@@ -431,6 +439,7 @@ def config_bound_problems(
                     f'check_interval is {timedelta(microseconds=interval_us)}; it is whole seconds from 1 to 60',
                 )
             )
+    # SAFETY: `compile_client_config` always writes the `database` section as a mapping.
     database = cast('Mapping[str, object]', config['database'])
     url = database['url']
     if isinstance(url, str) and is_unencodable_text(url):
@@ -441,6 +450,7 @@ def config_bound_problems(
         )
     worker = config.get('worker')
     if isinstance(worker, Mapping):
+        # SAFETY: the isinstance above proves a mapping; the compiled client settings have text keys.
         name = cast('Mapping[str, object]', worker)['name']
         if isinstance(name, str) and is_unencodable_text(name):
             found.append(_unencodable_problem('config worker.name', 'worker name'))
