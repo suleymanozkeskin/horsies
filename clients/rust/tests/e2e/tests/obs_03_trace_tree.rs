@@ -1,12 +1,8 @@
-//! Scenario OBS-03: the CMP-01 programme exports its attempt spans to a local collector, with no payload attribute;
-//! the full run, wake-up and step trace tree with child links is a strict xfail for the missing spans.
+//! Scenario OBS-03: the CMP-01 programme exports its attempt spans to a local collector, with no payload attribute,
+//! and the collected spans form one trace tree of run, wake-up and step spans with child runs under their parent
+//! step (the trace hierarchy of the core).
 //!
-//! GAP in the core:
-//! - the core exports per-attempt task spans only: it creates no workflow-run, wake-up or step span, so the collected
-//!   spans do not form the catalog trace tree with child runs under their parent step (the Python original marks this
-//!   as a strict xfail with `BUG_NO_TRACE_TREE`). The second test is ignored with that reason.
-//!
-//! The first test is active: the start runs under a caller active span and carries its trace id.
+//! The start runs under a caller active span and carries its trace id.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::future::Future;
@@ -14,12 +10,6 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use horsies::{Client, RunEndKind, SignalOutcome, StartOutcome, StepFacts, StepKind};
-use opentelemetry::propagation::text_map_propagator::FieldIter;
-use opentelemetry::propagation::{Extractor, Injector, TextMapPropagator};
-use opentelemetry::trace::{
-    SpanContext, SpanId, TraceContextExt, TraceFlags, TraceId, TraceState,
-};
-use opentelemetry::{Context as OtelContext, global};
 use horsies_e2e::harness::{
     Scenario, WorkerExit, producer, wait_for_workers, wait_until, when_range_open,
 };
@@ -35,6 +25,10 @@ use horsies_e2e::programs::fulfilment::{
 };
 use horsies_e2e::programs::observed_fulfilment::{self, OTLP_ENDPOINT_VARIABLE};
 use horsies_e2e::selection::{Build, Mode, Program, Selection};
+use opentelemetry::propagation::text_map_propagator::FieldIter;
+use opentelemetry::propagation::{Extractor, Injector, TextMapPropagator};
+use opentelemetry::trace::{SpanContext, SpanId, TraceContextExt, TraceFlags, TraceId, TraceState};
+use opentelemetry::{Context as OtelContext, global};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const APPROVER: &str = "obs03approver7f3a";
@@ -125,11 +119,6 @@ const ALLOWED_ATTRIBUTE_KEYS: [&str; 12] = [
 ];
 
 const PAYLOAD_LIKE_KEYS: [&str; 6] = ["input", "output", "result", "payload", "value", "approver"];
-
-const BUG_NO_TRACE_TREE: &str = "the core exports only per-attempt task spans (horsies.task.*): it creates no \
-workflow run, wake-up or step span, and the graph task runs of the CMP-01 programme store no trace carrier, so the \
-collected spans do not form the catalog trace tree with child runs under their parent step (core/src/telemetry/otlp.rs \
-exports attempt spans only; the core adds no workflow span of its own)";
 
 fn batch() -> Batch {
     Batch {
@@ -528,7 +517,6 @@ async fn obs_03_exports_attempt_spans_without_payloads() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "BUG_NO_TRACE_TREE: the core exports per-attempt task spans only: no workflow run, wake-up or step span"]
 async fn obs_03_collector_has_one_trace_tree_of_run_wake_up_and_step_spans() {
     let result = run_scenario(
         Scenario::start(WORKER, "obs03tree")
@@ -536,7 +524,9 @@ async fn obs_03_collector_has_one_trace_tree_of_run_wake_up_and_step_spans() {
             .expect("the scenario starts"),
     )
     .await;
-    let root_trace = result.state_trace_id.as_deref().unwrap_or("");
+    let root_trace = result
+        .state_trace_id
+        .as_deref()
+        .expect("the state of the root run names its trace id");
     check_trace_tree(&result.spans, root_trace);
-    let _ = BUG_NO_TRACE_TREE;
 }
