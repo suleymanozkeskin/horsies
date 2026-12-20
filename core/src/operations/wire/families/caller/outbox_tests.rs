@@ -103,7 +103,11 @@ impl OutboxFixture {
             .expect("the outbox row");
         assert_eq!(row.get::<_, i16>(0), kind);
         let payload: Vec<u8> = row.get(1);
-        assert_eq!(payload.first().copied(), Some(3), "payload version 3: the names form");
+        assert_eq!(
+            payload.first().copied(),
+            Some(3),
+            "payload version 3: the names form"
+        );
         answer
     }
 }
