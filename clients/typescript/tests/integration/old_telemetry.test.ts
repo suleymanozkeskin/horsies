@@ -196,7 +196,7 @@ describe("the trace id of the caller's span", () => {
 });
 
 describe("the producer metrics of the catalog", () => {
-  test.failing("a send that the core takes is one point of horsies.task.sent with the result ok (no metric is recorded)", async () => {
+  test("a send that the core takes is one point of horsies.task.sent with the result ok", async () => {
     await withRuntime("oldtel4", async (runtime) => {
       const sent = (await runtime.app.send(Work, 1 as never)) as unknown as { readonly kind: string };
 
@@ -205,14 +205,14 @@ describe("the producer metrics of the catalog", () => {
     });
   });
 
-  test.failing("a send has a point of horsies.task.send.duration with the bucket bounds of the catalog (no metric is recorded)", async () => {
+  test("a send has a point of horsies.task.send.duration with the bucket bounds of the catalog", async () => {
     await withRuntime("oldtel5", async (runtime) => {
       ignoreOutcome(await runtime.app.send(Work, 1 as never));
       assert.ok(metricNames(await collected()).includes("horsies.task.send.duration"));
     });
   });
 
-  test.failing("a start that the core takes is a point of horsies.workflow.started and of horsies.workflow.start.duration (no metric is recorded)", async () => {
+  test("a start that the core takes is a point of horsies.workflow.started and of horsies.workflow.start.duration", async () => {
     await withRuntime("oldtel7", async (runtime) => {
       const started = (await runtime.app.start(Flow, 1 as never)) as unknown as { readonly kind: string };
       const names = metricNames(await collected());
@@ -223,12 +223,17 @@ describe("the producer metrics of the catalog", () => {
     });
   });
 
-  test("a refusal before the database records no point of horsies.task.sent", async () => {
+  test("a refusal before the database records horsies.task.sent with result INVALID_CALL", async () => {
     await withRuntime("oldtel6", async (runtime) => {
       const refused = (await runtime.app.send(Work, 1 as never, { priority: 0 } as never)) as unknown as { readonly kind: string };
 
       assert.equal(refused.kind, "NOT_SENT");
-      assert.equal(metricNames(await collected()).includes("horsies.task.sent"), false);
+      const metrics = await collected();
+      const taskSent = metrics.scopeMetrics.flatMap((scope) => scope.metrics).find((metric) => metric.descriptor.name === "horsies.task.sent");
+
+      assert.ok(taskSent !== undefined);
+      assert.equal(taskSent.dataPoints.length, 1);
+      assert.equal(taskSent.dataPoints[0]?.attributes["horsies.result"], "INVALID_CALL");
     });
   });
 });

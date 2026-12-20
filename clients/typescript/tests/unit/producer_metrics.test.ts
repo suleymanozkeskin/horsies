@@ -1,0 +1,342 @@
+// Unit tests pinning producer metrics against the core metric catalog.
+
+import assert from "node:assert/strict";
+import { afterEach, beforeEach, describe, test } from "node:test";
+
+import * as otel from "@opentelemetry/api";
+import { AggregationTemporality, MeterProvider, MetricReader, type ResourceMetrics } from "@opentelemetry/sdk-metrics";
+
+import {
+  AllOf,
+  Definitions,
+  Once,
+  Queue,
+  Retention,
+  defineGraph,
+  defineTask,
+  implement,
+} from "../../horsies/src/index.ts";
+import {
+  QUEUE_ATTRIBUTE,
+  RESULT_ATTRIBUTE,
+  TASK_ATTRIBUTE,
+  TASK_SEND_DURATION_BUCKET_BOUNDS_SECONDS,
+  TASK_SEND_DURATION_NAME,
+  TASK_SENT_NAME,
+  WORKFLOW_ATTRIBUTE,
+  WORKFLOW_START_DURATION_BUCKET_BOUNDS_SECONDS,
+  WORKFLOW_START_DURATION_NAME,
+  WORKFLOW_STARTED_NAME,
+} from "../../horsies/src/_catalog/producer_metrics.ts";
+import { requireDevAddon } from "../../horsies/src/native/dev-addon.ts";
+import { createHorsiesApp } from "../../horsies/src/v9/app.ts";
+import type { NativeCoreClient, NativeWireReply } from "../../horsies/src/v9/bridge.ts";
+import { ok } from "../../horsies/src/v9/results.ts";
+import { h } from "../../horsies/src/v9/schema.ts";
+import { Duration } from "../../horsies/src/v9/units.ts";
+
+requireDevAddon();
+
+class CollectReader extends MetricReader {
+  constructor() {
+    super({ aggregationTemporalitySelector: () => AggregationTemporality.CUMULATIVE });
+  }
+
+  protected override async onForceFlush(): Promise<void> {
+    return undefined;
+  }
+
+  protected override async onShutdown(): Promise<void> {
+    return undefined;
+  }
+}
+
+const RUN_ID = "01950000-0000-7000-8000-000000000001";
+const ENCODER = new TextEncoder();
+
+function jsonMeta(body: object): Uint8Array {
+  return ENCODER.encode(JSON.stringify(body));
+}
+
+function sendReplayedReply(): NativeWireReply {
+  return {
+    answered: true,
+    meta: jsonMeta({ answer: { item: { kind: "replayed", run: RUN_ID, end: null, kept_until: null } } }),
+    values: new Uint8Array(),
+  };
+}
+
+function sendBatchReplayedReply(): NativeWireReply {
+  return {
+    answered: true,
+    meta: jsonMeta({ answer: { items: [{ kind: "replayed", run: RUN_ID, end: null, kept_until: null }] } }),
+    values: new Uint8Array(),
+  };
+}
+
+function startReplayedReply(): NativeWireReply {
+  return {
+    answered: true,
+    meta: jsonMeta({
+      answer: {
+        answer: { item: { kind: "replayed", run: RUN_ID, end: null, kept_until: null } },
+        copy: { kind: "first_copy" },
+      },
+    }),
+    values: new Uint8Array(),
+  };
+}
+
+function startBatchReplayedReply(): NativeWireReply {
+  return {
+    answered: true,
+    meta: jsonMeta({
+      answer: {
+        answer: { items: [{ kind: "replayed", run: RUN_ID, end: null, kept_until: null }] },
+        copy: { kind: "first_copy" },
+      },
+    }),
+    values: new Uint8Array(),
+  };
+}
+
+function runLimitFullReply(call: "SEND" | "START"): NativeWireReply {
+  return {
+    answered: false,
+    meta: jsonMeta({
+      class: "RunLimitFull",
+      code: "RUN_LIMIT_FULL",
+      retry: "NO_RETRY",
+      subject: { call, target: null },
+      detail: "limit full",
+      limit: "payments",
+      max_open: 1,
+    }),
+    values: new Uint8Array(),
+  };
+}
+
+function keyConflictReply(call: "SEND" | "START"): NativeWireReply {
+  return {
+    answered: false,
+    meta: jsonMeta({
+      class: "KeyConflict",
+      code: "KEY_CONFLICT",
+      retry: "NO_RETRY",
+      subject: { call, target: null },
+      detail: "key conflict",
+      existing: { kind: call === "SEND" ? "task" : "workflow", id: RUN_ID },
+    }),
+    values: new Uint8Array(),
+  };
+}
+
+function lostReply(call: "SEND" | "START"): NativeWireReply {
+  return {
+    answered: false,
+    meta: jsonMeta({
+      class: "OutcomeUnknown",
+      code: "OUTCOME_UNKNOWN",
+      retry: "ONLY_AS_REPEAT",
+      subject: { call, target: null },
+      detail: "connection dropped",
+      lost_call: {
+        call,
+        keying: "UNKEYED",
+        text: "lost-token",
+        new_runs: [{ kind: call === "SEND" ? "task" : "workflow", id: RUN_ID }],
+      },
+    }),
+    values: new Uint8Array(),
+  };
+}
+
+const Payments = Queue("payments", { priority: 1 });
+const Express = Queue("express", { priority: 1 });
+
+const Charge = defineTask({
+  name: "charge",
+  input: h.int(),
+  output: h.int(),
+  execution: "SHARED_ASYNC",
+  queue: Payments,
+  timeout: Duration.seconds(10),
+  retention: Retention.days(1),
+});
+
+const Order = defineGraph({
+  name: "order",
+  version: 1,
+  input: h.int(),
+  output: h.int(),
+  execution: "SHARED_ASYNC",
+  queue: Payments,
+  deadline: Duration.minutes(5),
+  retention: Retention.days(1),
+});
+
+const DEFS = Definitions({
+  tasks: [implement(Charge, async (_a, i) => ok(i))],
+  workflows: [
+    implement(Order, {
+      checkInputs: [1],
+      build(g, input) {
+        const only = g.task("only", Charge, input);
+
+        return g.end({ output: only, completesWhen: AllOf([only]) });
+      },
+    }),
+  ],
+});
+
+function fakeClient(reply: NativeWireReply): NativeCoreClient {
+  return {
+    runWire: () => Promise.resolve({ kind: "value", value: reply }),
+  } as unknown as NativeCoreClient;
+}
+
+function findMetric(metrics: ResourceMetrics, name: string) {
+  for (const scope of metrics.scopeMetrics) {
+    for (const metric of scope.metrics) {
+      if (metric.descriptor.name === name) {
+        return metric;
+      }
+    }
+  }
+
+  return undefined;
+}
+
+function attrKey(attrs: otel.Attributes): string {
+  return JSON.stringify(Object.keys(attrs).sort().map((k) => [k, attrs[k]]));
+}
+
+let reader: CollectReader;
+
+beforeEach(() => {
+  reader = new CollectReader();
+  otel.metrics.setGlobalMeterProvider(new MeterProvider({ readers: [reader] }));
+});
+
+afterEach(() => {
+  otel.metrics.disable();
+});
+
+describe("producer metrics of the core catalog", () => {
+  test("send and start record counters and duration histograms with catalog labels and outcomes", async () => {
+    const okApp = createHorsiesApp(fakeClient(sendReplayedReply()), DEFS, {});
+    const sent = (await okApp.send(Charge, 1)) as unknown as { readonly kind: string };
+
+    assert.equal(sent.kind, "SENT");
+    assert.equal(((await okApp.send(Charge, 2, { queue: Express })) as unknown as { readonly kind: string }).kind, "SENT");
+    assert.equal(((await okApp.send(Charge, "bad" as never)) as unknown as { readonly kind: string }).kind, "NOT_SENT");
+
+    const limitApp = createHorsiesApp(fakeClient(runLimitFullReply("SEND")), DEFS, {});
+
+    assert.equal(((await limitApp.send(Charge, 4)) as unknown as { readonly kind: string }).kind, "NOT_SENT");
+
+    const conflictApp = createHorsiesApp(fakeClient(keyConflictReply("SEND")), DEFS, {});
+
+    assert.equal(((await conflictApp.sendKeyed(Charge, 5, { key: Once.forever("k1") })) as unknown as { readonly kind: string }).kind, "KEY_CONFLICT");
+
+    const lostApp = createHorsiesApp(fakeClient(lostReply("SEND")), DEFS, {});
+
+    assert.equal(((await lostApp.send(Charge, 6)) as unknown as { readonly kind: string }).kind, "MAYBE_SENT");
+
+    const batchApp = createHorsiesApp(fakeClient(sendBatchReplayedReply()), DEFS, {});
+
+    assert.equal(((await batchApp.sendBatch(Charge, [{ input: 1 }])) as unknown as { readonly kind: string }).kind, "BATCH_SENT");
+
+    const startOkApp = createHorsiesApp(fakeClient(startReplayedReply()), DEFS, {});
+
+    assert.equal(((await startOkApp.start(Order, 1)) as unknown as { readonly kind: string }).kind, "STARTED");
+
+    const startLimitApp = createHorsiesApp(fakeClient(runLimitFullReply("START")), DEFS, {});
+
+    assert.equal(((await startLimitApp.start(Order, 2)) as unknown as { readonly kind: string }).kind, "NOT_STARTED");
+
+    const startLostApp = createHorsiesApp(fakeClient(lostReply("START")), DEFS, {});
+
+    assert.equal(((await startLostApp.start(Order, 3)) as unknown as { readonly kind: string }).kind, "MAYBE_STARTED");
+
+    const startBatchApp = createHorsiesApp(fakeClient(startBatchReplayedReply()), DEFS, {});
+
+    assert.equal(((await startBatchApp.startBatch(Order, [{ input: 1 }])) as unknown as { readonly kind: string }).kind, "BATCH_STARTED");
+
+    const metrics = (await reader.collect()).resourceMetrics;
+    const taskSent = findMetric(metrics, TASK_SENT_NAME);
+
+    assert.ok(taskSent !== undefined, "expected horsies.task.sent");
+    assert.equal(taskSent.descriptor.unit, "1");
+
+    const sentCounts = new Map(taskSent.dataPoints.map((dp) => [attrKey(dp.attributes), dp.value]));
+
+    assert.deepEqual(
+      sentCounts,
+      new Map([
+        [attrKey({ [TASK_ATTRIBUTE]: "charge", [QUEUE_ATTRIBUTE]: "payments", [RESULT_ATTRIBUTE]: "ok" }), 2],
+        [attrKey({ [TASK_ATTRIBUTE]: "charge", [QUEUE_ATTRIBUTE]: "express", [RESULT_ATTRIBUTE]: "ok" }), 1],
+        [attrKey({ [TASK_ATTRIBUTE]: "charge", [QUEUE_ATTRIBUTE]: "payments", [RESULT_ATTRIBUTE]: "INVALID_CALL" }), 1],
+        [attrKey({ [TASK_ATTRIBUTE]: "charge", [QUEUE_ATTRIBUTE]: "payments", [RESULT_ATTRIBUTE]: "RUN_LIMIT_FULL" }), 1],
+        [attrKey({ [TASK_ATTRIBUTE]: "charge", [QUEUE_ATTRIBUTE]: "payments", [RESULT_ATTRIBUTE]: "KEY_CONFLICT" }), 1],
+        [attrKey({ [TASK_ATTRIBUTE]: "charge", [QUEUE_ATTRIBUTE]: "payments", [RESULT_ATTRIBUTE]: "OUTCOME_UNKNOWN" }), 1],
+      ]),
+    );
+
+    const taskDur = findMetric(metrics, TASK_SEND_DURATION_NAME);
+
+    assert.ok(taskDur !== undefined, "expected horsies.task.send.duration");
+    assert.equal(taskDur.descriptor.unit, "s");
+
+    const durCounts = new Map(
+      taskDur.dataPoints.map((dp) => {
+        const val = dp.value as { readonly count: number; readonly buckets: { readonly boundaries: readonly number[] } };
+
+        assert.deepEqual(val.buckets.boundaries, [...TASK_SEND_DURATION_BUCKET_BOUNDS_SECONDS]);
+
+        return [attrKey(dp.attributes), val.count];
+      }),
+    );
+
+    assert.deepEqual(
+      durCounts,
+      new Map([
+        [attrKey({ [QUEUE_ATTRIBUTE]: "payments" }), 6],
+        [attrKey({ [QUEUE_ATTRIBUTE]: "express" }), 1],
+      ]),
+    );
+
+    const wfStarted = findMetric(metrics, WORKFLOW_STARTED_NAME);
+
+    assert.ok(wfStarted !== undefined, "expected horsies.workflow.started");
+    assert.equal(wfStarted.descriptor.unit, "1");
+
+    const wfCounts = new Map(wfStarted.dataPoints.map((dp) => [attrKey(dp.attributes), dp.value]));
+
+    assert.deepEqual(
+      wfCounts,
+      new Map([
+        [attrKey({ [WORKFLOW_ATTRIBUTE]: "order", [RESULT_ATTRIBUTE]: "ok" }), 2],
+        [attrKey({ [WORKFLOW_ATTRIBUTE]: "order", [RESULT_ATTRIBUTE]: "RUN_LIMIT_FULL" }), 1],
+        [attrKey({ [WORKFLOW_ATTRIBUTE]: "order", [RESULT_ATTRIBUTE]: "OUTCOME_UNKNOWN" }), 1],
+      ]),
+    );
+
+    const wfDur = findMetric(metrics, WORKFLOW_START_DURATION_NAME);
+
+    assert.ok(wfDur !== undefined, "expected horsies.workflow.start.duration");
+    assert.equal(wfDur.descriptor.unit, "s");
+
+    const wfDurCounts = new Map(
+      wfDur.dataPoints.map((dp) => {
+        const val = dp.value as { readonly count: number; readonly buckets: { readonly boundaries: readonly number[] } };
+
+        assert.deepEqual(val.buckets.boundaries, [...WORKFLOW_START_DURATION_BUCKET_BOUNDS_SECONDS]);
+
+        return [attrKey(dp.attributes), val.count];
+      }),
+    );
+
+    assert.deepEqual(wfDurCounts, new Map([[attrKey({ [WORKFLOW_ATTRIBUTE]: "order" }), 4]]));
+  });
+});

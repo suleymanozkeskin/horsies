@@ -5,6 +5,7 @@ import { withChildStartHook } from "./child_start_hook.ts";
 import { readSeatMarker } from "./seat_marker.ts";
 import path from "node:path";
 import { sendTrace } from "./trace_context.ts";
+import { recordTaskSend, recordWorkflowStart, startProducerTimer } from "./producer_metrics.ts";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { CHILD_MODE_FLAG } from "./child_flag.ts";
@@ -2912,8 +2913,17 @@ export function createHorsiesApp(
     sendOptions: SendOptions | KeyedSendOptions | undefined,
     key: Once | undefined,
   ): Promise<object> => {
+    const startedAt = startProducerTimer();
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as unknown as TaskDefinitionInternal<I, O, E>;
+    const queueName = sendOptions?.queue?.name ?? def._execution._queue.name;
+
+    const record = (outcome: object): object => {
+      recordTaskSend(task.name, queueName, outcome, startedAt);
+
+      return outcome;
+    };
+
     const subject = key === undefined ? "app.send" : "app.sendKeyed";
 
     const refs: WriteRefs = {
@@ -2936,13 +2946,13 @@ export function createHorsiesApp(
     const notUtf8 = firstTextNotUtf8({ key: onceKeyText(key) });
 
     if (notUtf8 !== undefined) {
-      return notWritten(spec, "TEXT_NOT_UTF8", "SEND", notUtf8.message, notUtf8.field);
+      return record(notWritten(spec, "TEXT_NOT_UTF8", "SEND", notUtf8.message, notUtf8.field));
     }
 
     const optionRefusal = firstSendOptionRefusal(sendOptions);
 
     if (optionRefusal !== undefined) {
-      return notWritten(spec, optionRefusal.code, "SEND", optionRefusal.message, optionRefusal.field);
+      return record(notWritten(spec, optionRefusal.code, "SEND", optionRefusal.message, optionRefusal.field));
     }
 
     let inputBytes: Uint8Array;
@@ -2952,13 +2962,13 @@ export function createHorsiesApp(
       const encodedInputBytes = encodeSchemaBytes(def._signature.input, input);
 
       if (!encodedInputBytes.ok) {
-        return notWritten(spec, "INPUT_REFUSED", "SEND", encodedInputBytes.error.message, "input");
+        return record(notWritten(spec, "INPUT_REFUSED", "SEND", encodedInputBytes.error.message, "input"));
       }
 
       inputBytes = encodedInputBytes.value;
       runLimit = encodeRunLimitOption(def._runLimit, input);
     } catch (err) {
-      return notWritten(spec, "INPUT_REFUSED", "SEND", err, "input");
+      return record(notWritten(spec, "INPUT_REFUSED", "SEND", err, "input"));
     }
 
     const encoded = encodingDurations(() =>
@@ -2979,7 +2989,7 @@ export function createHorsiesApp(
     );
 
     if (encoded instanceof DurationNotWholeMicroseconds) {
-      return notWritten(spec, "DURATION_NOT_WHOLE_MICROSECONDS", "SEND", encoded, encoded.field);
+      return record(notWritten(spec, "DURATION_NOT_WHOLE_MICROSECONDS", "SEND", encoded, encoded.field));
     }
 
     const call = encoded;
@@ -2987,12 +2997,12 @@ export function createHorsiesApp(
     const reply = await unwrapAsync(subject, () => client.runWire(call.meta, call.values));
 
     if (!reply.answered) {
-      return failedWrite(refusalFromWireMeta(reply.meta), spec);
+      return record(failedWrite(refusalFromWireMeta(reply.meta), spec));
     }
 
     const ans = decodeSendTaskAnswer(reply.meta, reply.values);
 
-    return sentOutcome(refs.task(makeTaskRunIdFromUuid(ans.item.run)), ans.item.kind === "replayed");
+    return record(sentOutcome(refs.task(makeTaskRunIdFromUuid(ans.item.run)), ans.item.kind === "replayed"));
   };
 
   /** Starts one workflow run (`start`, `startKeyed`). */
@@ -3002,6 +3012,14 @@ export function createHorsiesApp(
     startOptions: StartOptions | KeyedStartOptions | undefined,
     key: Once | undefined,
   ): Promise<object> => {
+    const startedAt = startProducerTimer();
+
+    const record = (outcome: object): object => {
+      recordWorkflowStart(workflow.name, outcome, startedAt);
+
+      return outcome;
+    };
+
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = workflow as unknown as DurableFunctionDefinitionInternal<I, O, E> | GraphDefinitionInternal<I, O>;
     const subject = key === undefined ? "app.start" : "app.startKeyed";
@@ -3026,13 +3044,13 @@ export function createHorsiesApp(
     const notUtf8 = firstTextNotUtf8({ key: onceKeyText(key) });
 
     if (notUtf8 !== undefined) {
-      return notWritten(spec, "TEXT_NOT_UTF8", "START", notUtf8.message, notUtf8.field);
+      return record(notWritten(spec, "TEXT_NOT_UTF8", "START", notUtf8.message, notUtf8.field));
     }
 
     const startOptionRefusal = firstSendOptionRefusal(startOptions);
 
     if (startOptionRefusal !== undefined) {
-      return notWritten(spec, startOptionRefusal.code, "START", startOptionRefusal.message, startOptionRefusal.field);
+      return record(notWritten(spec, startOptionRefusal.code, "START", startOptionRefusal.message, startOptionRefusal.field));
     }
 
     let inputBytes: Uint8Array;
@@ -3042,13 +3060,13 @@ export function createHorsiesApp(
       const encodedInputBytes = encodeSchemaBytes(def._signature.input, input);
 
       if (!encodedInputBytes.ok) {
-        return notWritten(spec, "INPUT_REFUSED", "START", encodedInputBytes.error.message, "input");
+        return record(notWritten(spec, "INPUT_REFUSED", "START", encodedInputBytes.error.message, "input"));
       }
 
       inputBytes = encodedInputBytes.value;
       runLimit = encodeRunLimitOption(def._runLimit, input);
     } catch (err) {
-      return notWritten(spec, "INPUT_REFUSED", "START", err, "input");
+      return record(notWritten(spec, "INPUT_REFUSED", "START", err, "input"));
     }
 
     const encoded = encodingDurations(() =>
@@ -3068,7 +3086,7 @@ export function createHorsiesApp(
     );
 
     if (encoded instanceof DurationNotWholeMicroseconds) {
-      return notWritten(spec, "DURATION_NOT_WHOLE_MICROSECONDS", "START", encoded, encoded.field);
+      return record(notWritten(spec, "DURATION_NOT_WHOLE_MICROSECONDS", "START", encoded, encoded.field));
     }
 
     const call = encoded;
@@ -3076,17 +3094,19 @@ export function createHorsiesApp(
     const reply = await unwrapAsync(subject, () => client.runWire(call.meta, call.values));
 
     if (!reply.answered) {
-      return failedWrite(refusalFromWireMeta(reply.meta), spec);
+      return record(failedWrite(refusalFromWireMeta(reply.meta), spec));
     }
 
     const ans = decodeStartWorkflowAnswer(reply.meta, reply.values);
     const item = ans.answer.item;
 
-    return makeOutcome(
-      "STARTED",
-      { run: refs.workflow(makeWorkflowRunIdFromUuid(item.run)), alreadyStarted: item.kind === "replayed" },
-      undefined,
-      subject,
+    return record(
+      makeOutcome(
+        "STARTED",
+        { run: refs.workflow(makeWorkflowRunIdFromUuid(item.run)), alreadyStarted: item.kind === "replayed" },
+        undefined,
+        subject,
+      ),
     );
   };
 
@@ -3096,8 +3116,24 @@ export function createHorsiesApp(
     items: readonly (SendItem<I> | KeyedSendItem<I>)[],
     keyed: boolean,
   ): Promise<object> => {
+    const startedAt = startProducerTimer();
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as unknown as TaskDefinitionInternal<I, O, E>;
+    const queueNames = new Set(items.map((item) => item.queue?.name ?? def._execution._queue.name));
+
+    const queueName =
+      queueNames.size === 0
+        ? def._execution._queue.name
+        : queueNames.size === 1
+          ? [...queueNames][0]!
+          : "(unknown)";
+
+    const record = (outcome: object): object => {
+      recordTaskSend(task.name, queueName, outcome, startedAt);
+
+      return outcome;
+    };
+
     const subject = keyed ? "app.sendBatchKeyed" : "app.sendBatch";
 
     const refs: WriteRefs = {
@@ -3122,20 +3158,20 @@ export function createHorsiesApp(
       const notUtf8 = firstTextNotUtf8({ items: onceKeyText("key" in item ? item.key : undefined) });
 
       if (notUtf8 !== undefined) {
-        return notWritten(spec, "TEXT_NOT_UTF8", "SEND_BATCH", notUtf8.message, notUtf8.field);
+        return record(notWritten(spec, "TEXT_NOT_UTF8", "SEND_BATCH", notUtf8.message, notUtf8.field));
       }
 
       const optionRefusal = firstSendOptionRefusal(item);
 
       if (optionRefusal !== undefined) {
-        return notWritten(spec, optionRefusal.code, "SEND_BATCH", optionRefusal.message, "items");
+        return record(notWritten(spec, optionRefusal.code, "SEND_BATCH", optionRefusal.message, "items"));
       }
 
       try {
         const encodedInputBytes = encodeSchemaBytes(def._signature.input, item.input);
 
         if (!encodedInputBytes.ok) {
-          return notWritten(spec, "INPUT_REFUSED", "SEND_BATCH", encodedInputBytes.error.message, "items");
+          return record(notWritten(spec, "INPUT_REFUSED", "SEND_BATCH", encodedInputBytes.error.message, "items"));
         }
 
         const inputBytes = encodedInputBytes.value;
@@ -3152,12 +3188,14 @@ export function createHorsiesApp(
           runLimit,
         });
       } catch (err) {
-        return notWritten(
-          spec,
-          err instanceof DurationNotWholeMicroseconds ? "DURATION_NOT_WHOLE_MICROSECONDS" : "INPUT_REFUSED",
-          "SEND_BATCH",
-          err,
-          "items",
+        return record(
+          notWritten(
+            spec,
+            err instanceof DurationNotWholeMicroseconds ? "DURATION_NOT_WHOLE_MICROSECONDS" : "INPUT_REFUSED",
+            "SEND_BATCH",
+            err,
+            "items",
+          ),
         );
       }
     }
@@ -3166,13 +3204,15 @@ export function createHorsiesApp(
     const reply = await unwrapAsync(subject, () => client.runWire(call.meta, call.values));
 
     if (!reply.answered) {
-      return failedWrite(refusalFromWireMeta(reply.meta), spec);
+      return record(failedWrite(refusalFromWireMeta(reply.meta), spec));
     }
 
     const ans = decodeSendTaskBatchAnswer(reply.meta, reply.values);
 
-    return batchSentOutcome(
-      ans.items.map((it) => sentOutcome(refs.task(makeTaskRunIdFromUuid(it.run)), it.kind === "replayed")),
+    return record(
+      batchSentOutcome(
+        ans.items.map((it) => sentOutcome(refs.task(makeTaskRunIdFromUuid(it.run)), it.kind === "replayed")),
+      ),
     );
   };
 
@@ -3182,6 +3222,14 @@ export function createHorsiesApp(
     items: readonly (StartItem<I> | KeyedStartItem<I>)[],
     keyed: boolean,
   ): Promise<object> => {
+    const startedAt = startProducerTimer();
+
+    const record = (outcome: object): object => {
+      recordWorkflowStart(workflow.name, outcome, startedAt);
+
+      return outcome;
+    };
+
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = workflow as unknown as DurableFunctionDefinitionInternal<I, O, E> | GraphDefinitionInternal<I, O>;
     const subject = keyed ? "app.startBatchKeyed" : "app.startBatch";
@@ -3208,20 +3256,20 @@ export function createHorsiesApp(
       const notUtf8 = firstTextNotUtf8({ items: onceKeyText("key" in item ? item.key : undefined) });
 
       if (notUtf8 !== undefined) {
-        return notWritten(spec, "TEXT_NOT_UTF8", "START_BATCH", notUtf8.message, notUtf8.field);
+        return record(notWritten(spec, "TEXT_NOT_UTF8", "START_BATCH", notUtf8.message, notUtf8.field));
       }
 
       const optionRefusal = firstSendOptionRefusal(item);
 
       if (optionRefusal !== undefined) {
-        return notWritten(spec, optionRefusal.code, "START_BATCH", optionRefusal.message, "items");
+        return record(notWritten(spec, optionRefusal.code, "START_BATCH", optionRefusal.message, "items"));
       }
 
       try {
         const encodedInputBytes = encodeSchemaBytes(def._signature.input, item.input);
 
         if (!encodedInputBytes.ok) {
-          return notWritten(spec, "INPUT_REFUSED", "START_BATCH", encodedInputBytes.error.message, "items");
+          return record(notWritten(spec, "INPUT_REFUSED", "START_BATCH", encodedInputBytes.error.message, "items"));
         }
 
         const inputBytes = encodedInputBytes.value;
@@ -3237,12 +3285,14 @@ export function createHorsiesApp(
           runLimit,
         });
       } catch (err) {
-        return notWritten(
-          spec,
-          err instanceof DurationNotWholeMicroseconds ? "DURATION_NOT_WHOLE_MICROSECONDS" : "INPUT_REFUSED",
-          "START_BATCH",
-          err,
-          "items",
+        return record(
+          notWritten(
+            spec,
+            err instanceof DurationNotWholeMicroseconds ? "DURATION_NOT_WHOLE_MICROSECONDS" : "INPUT_REFUSED",
+            "START_BATCH",
+            err,
+            "items",
+          ),
         );
       }
     }
@@ -3256,25 +3306,27 @@ export function createHorsiesApp(
     const reply = await unwrapAsync(subject, () => client.runWire(call.meta, call.values));
 
     if (!reply.answered) {
-      return failedWrite(refusalFromWireMeta(reply.meta), spec);
+      return record(failedWrite(refusalFromWireMeta(reply.meta), spec));
     }
 
     const ans = decodeStartWorkflowBatchAnswer(reply.meta, reply.values);
 
-    return makeOutcome(
-      "BATCH_STARTED",
-      {
-        answers: ans.answer.items.map((it) =>
-          makeOutcome(
-            "STARTED",
-            { run: refs.workflow(makeWorkflowRunIdFromUuid(it.run)), alreadyStarted: it.kind === "replayed" },
-            undefined,
-            subject,
+    return record(
+      makeOutcome(
+        "BATCH_STARTED",
+        {
+          answers: ans.answer.items.map((it) =>
+            makeOutcome(
+              "STARTED",
+              { run: refs.workflow(makeWorkflowRunIdFromUuid(it.run)), alreadyStarted: it.kind === "replayed" },
+              undefined,
+              subject,
+            ),
           ),
-        ),
-      },
-      undefined,
-      subject,
+        },
+        undefined,
+        subject,
+      ),
     );
   };
 
