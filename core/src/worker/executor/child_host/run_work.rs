@@ -77,6 +77,7 @@ use super::frame_writer::FrameWriter;
 use crate::core::task::fencing::{
     AttemptPlace, FencingToken, FencingTokenRefused, TaskAttempt, TaskAttemptRefused, TestRunPlace,
 };
+use crate::core::task::AttemptLineage;
 use crate::events::{AttemptNumber, MaxRetries};
 pub(super) use crate::worker::executor::protocol::ISOLATED_LEFTOVER_GRACE;
 use crate::worker::executor::protocol::{
@@ -199,9 +200,11 @@ pub enum TestRunCancel {
 
 /// The facts that a test run installs: the attempt facts and the cancel
 /// state that a body reads in place of a worker's run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TestRunFacts {
     task_id: uuid::Uuid,
+    operation_chain_root: uuid::Uuid,
+    lineage: AttemptLineage,
     attempt: AttemptNumber,
     max_retries: MaxRetries,
     cancel: TestRunCancel,
@@ -210,11 +213,13 @@ pub struct TestRunFacts {
 
 impl TestRunFacts {
     /// The facts of attempt `attempt` of task `task_id`, whose retry budget
-    /// is `max_retries`, with no cancel requested. The run is the first of its
-    /// operation chain: its operation key is `task_id`.
+    /// is `max_retries`, with no cancel requested. The run is a plain send
+    /// and the first of its operation chain: its operation key is `task_id`.
     pub fn new(task_id: uuid::Uuid, attempt: AttemptNumber, max_retries: MaxRetries) -> Self {
         Self {
             task_id,
+            operation_chain_root: task_id,
+            lineage: AttemptLineage::of_plain_send(),
             attempt,
             max_retries,
             cancel: TestRunCancel::NotRequested,
@@ -231,26 +236,48 @@ impl TestRunFacts {
         }
     }
 
+    /// These facts for a run whose operation chain starts at the task run
+    /// `operation_chain_root` and whose lineage (rerun epoch, origin and
+    /// root origin) is `lineage`, as its claimed row states them.
+    pub(crate) fn in_lineage(
+        self,
+        operation_chain_root: uuid::Uuid,
+        lineage: AttemptLineage,
+    ) -> Self {
+        Self {
+            operation_chain_root,
+            lineage,
+            ..self
+        }
+    }
+
     /// These facts with the cancel state `cancel`.
     pub fn with_cancel(self, cancel: TestRunCancel) -> Self {
         Self { cancel, ..self }
     }
 
-    fn scope(&self) -> RunScope {
+    fn scope(self) -> RunScope {
+        let cancel = self.cancel;
         let scope = RunScope::new(
-            TaskAttempt::new(self.task_id, self.task_id, self.attempt, self.max_retries)
-                .placed(AttemptPlace::TestRun(self.place)),
+            TaskAttempt::new(
+                self.task_id,
+                self.operation_chain_root,
+                self.attempt,
+                self.max_retries,
+            )
+            .with_lineage(self.lineage)
+            .placed(AttemptPlace::TestRun(self.place)),
         );
-        self.fire_requested_cancel(&scope.cancel_signal());
+        fire_requested_cancel(cancel, &scope.cancel_signal());
         scope
     }
+}
 
-    fn fire_requested_cancel(&self, signal: &RunCancelSignal) {
-        match self.cancel {
-            TestRunCancel::NotRequested => {}
-            TestRunCancel::Requested { cause } => {
-                let _fired: Fire = signal.fire(cause);
-            }
+fn fire_requested_cancel(cancel: TestRunCancel, signal: &RunCancelSignal) {
+    match cancel {
+        TestRunCancel::NotRequested => {}
+        TestRunCancel::Requested { cause } => {
+            let _fired: Fire = signal.fire(cause);
         }
     }
 }
@@ -2753,5 +2780,67 @@ mod stop_request_tests {
             assert_eq!(run_stop_request(), RunStopRequest::NotRequested);
         })
         .await;
+    }
+}
+
+#[cfg(test)]
+mod lineage_tests {
+    use super::*;
+    use crate::core::task::{AttemptOrigin, RerunEpoch, RootOrigin};
+    use crate::refusal::{RunId, TaskRunId};
+
+    fn attempt_number() -> AttemptNumber {
+        AttemptNumber::try_from(1).expect("an attempt number")
+    }
+
+    fn no_retries() -> MaxRetries {
+        MaxRetries::try_from(0).expect("a retry budget")
+    }
+
+    #[tokio::test]
+    async fn a_test_run_that_is_a_plain_send_reads_a_send_by_a_caller_that_starts_its_own_chain() {
+        let task = uuid::Uuid::from_u128(11);
+        let facts = TestRunFacts::new(task, attempt_number(), no_retries());
+        let seen =
+            with_test_run_scope(facts, async { run_task_attempt().expect("in a run") }).await;
+        assert_eq!(seen.origin(), &AttemptOrigin::SentByCaller);
+        assert_eq!(
+            seen.root_origin(),
+            &RootOrigin::Known(AttemptOrigin::SentByCaller)
+        );
+        assert_eq!(seen.rerun_epoch(), RerunEpoch::NotARerun);
+        assert_eq!(seen.fencing_token().operation_chain_root(), task);
+    }
+
+    #[tokio::test]
+    async fn a_test_run_of_a_rerun_reads_its_source_as_its_origin_and_the_chain_of_its_first_run() {
+        let first = uuid::Uuid::from_u128(1);
+        let second = uuid::Uuid::from_u128(2);
+        let third = uuid::Uuid::from_u128(3);
+        let epoch = RerunEpoch::of_stored(Some(2)).expect("an epoch");
+        let lineage = AttemptLineage::new(
+            epoch,
+            AttemptOrigin::RerunOf {
+                source: RunId::Task(TaskRunId::new(second)),
+            },
+            RootOrigin::Known(AttemptOrigin::SentByCaller),
+        );
+        let facts =
+            TestRunFacts::new(third, attempt_number(), no_retries()).in_lineage(first, lineage);
+        let seen =
+            with_test_run_scope(facts, async { run_task_attempt().expect("in a run") }).await;
+        assert_eq!(
+            seen.origin(),
+            &AttemptOrigin::RerunOf {
+                source: RunId::Task(TaskRunId::new(second))
+            }
+        );
+        assert_eq!(
+            seen.root_origin(),
+            &RootOrigin::Known(AttemptOrigin::SentByCaller)
+        );
+        assert_eq!(seen.rerun_epoch(), epoch);
+        assert_eq!(seen.fencing_token().operation_chain_root(), first);
+        assert_eq!(seen.fencing_token().value(), (2 << 16) | 1);
     }
 }

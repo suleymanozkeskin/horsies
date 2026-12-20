@@ -37,7 +37,7 @@ use crate::client::connect_stage::value_codec_of;
 use crate::client::connected::ConnectedScope;
 use crate::client::{AttemptApp, AttemptHandle, Connected, FaultSeam};
 use crate::core::lifecycle::AttemptFence;
-use crate::core::task::{RawTaskResult, RegisteredTask};
+use crate::core::task::{AttemptLineage, RawTaskResult, RegisteredTask};
 use crate::core::OperationalCode;
 use crate::events::{AttemptNumber, MaxRetries};
 use crate::feed::sequencer::{sequence_once, SequenceBatch, SequencerOutcome};
@@ -600,6 +600,7 @@ fn view_of(attempt: &PreparedBegunAttempt) -> AttemptView {
         workflow_run_id: attempt.workflow_run_id,
         retention_class_id: attempt.retention_class_id,
         input: attempt.decoded_input.clone().unwrap_or_default(),
+        rerun_epoch: attempt.lineage.rerun_epoch(),
         origin: attempt.lineage.origin().clone(),
         root_origin: attempt.lineage.root_origin().clone(),
         operation_key: attempt
@@ -665,7 +666,8 @@ async fn run_registered_task(
 }
 
 /// The facts of the run of `view` that its body reads in the scope of the
-/// test run: the attempt, the retry budget and the retention class of its
+/// test run: the attempt, the retry budget, the retention class and the
+/// lineage (rerun epoch, origin, root origin and operation chain) of its
 /// row. Pure.
 ///
 /// A view that holds a number outside its bound is a defect of the claim
@@ -679,8 +681,14 @@ fn test_run_facts_of(view: &AttemptView) -> TestRunFacts {
         .ok()
         .and_then(|retries| MaxRetries::try_from(retries).ok())
         .expect("the claimed retry budget is inside its bound");
+    let lineage = AttemptLineage::new(
+        view.rerun_epoch,
+        view.origin.clone(),
+        view.root_origin.clone(),
+    );
     TestRunFacts::new(view.task_run_id, attempt, max_retries)
         .of_runtime_run(view.retention_class_id)
+        .in_lineage(view.operation_key, lineage)
 }
 
 /// The result of a body in the terms of a stand-in result. Pure.

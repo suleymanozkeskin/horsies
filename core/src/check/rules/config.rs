@@ -18,8 +18,8 @@ use crate::client::config::{CheckedWorker, DurationSettingRefused};
 use crate::client::{ClientConfigData, ConnectInputs, ConnectInputsRefused, WorkerChoice};
 use crate::core::PostgresConfigError;
 use crate::worker_manifest::{
-    scheduler_refusals, ClaimSection, ClusterWideCap, CustomQueueManifest, Isolated, Queues,
-    RecoveryManifest, SharedAsync, SharedThread, WakeUpCrashLimitChoice, WorkerClaimManifest,
+    scheduler_refusals, BeatAndSelfStopAfter, ClaimSection, ClusterWideCap, CustomQueueManifest, Isolated,
+    Queues, RecoveryManifest, SharedAsync, SharedThread, WakeUpCrashLimitChoice, WorkerClaimManifest,
     WorkerManifest, WorkerManifestParts, WorkerProfileManifest, WorkerSections, WorkerSettingCause,
     WorkerSettingField, WorkerSettingRefused,
 };
@@ -187,6 +187,7 @@ fn section_problems(
     defs: &DeclaredDefinitions,
     found: &mut Found,
 ) {
+    beat_and_self_stop_problems(&sections.beat_and_self_stop, found);
     if let Ok(recovery) = &sections.recovery {
         recovery_problems(recovery, defs, found);
     }
@@ -201,9 +202,14 @@ fn section_problems(
     }
 }
 
-fn recovery_problems(recovery: &RecoveryManifest, defs: &DeclaredDefinitions, found: &mut Found) {
-    let beat = recovery.beat_interval_micros.0.get();
-    let self_stop = recovery.self_stop_after_micros.0.get();
+/// `SELF_STOP_NOT_ABOVE_BEAT_INTERVAL` for a self-stop time that is not
+/// above the beat interval. Runs whenever both settings are inside their
+/// bounds, also when another setting of the recovery section is refused.
+fn beat_and_self_stop_problems(pair: &BeatAndSelfStopAfter, found: &mut Found) {
+    let BeatAndSelfStopAfter::Both { beat, self_stop } = pair else {
+        return;
+    };
+    let (beat, self_stop) = (beat.0.get(), self_stop.0.get());
     if self_stop <= beat {
         found.add(
             CheckProblemCode::SelfStopNotAboveBeatInterval,
@@ -211,6 +217,9 @@ fn recovery_problems(recovery: &RecoveryManifest, defs: &DeclaredDefinitions, fo
             &format!("self_stop_after is {self_stop} ms; the beat interval is {beat} ms"),
         );
     }
+}
+
+fn recovery_problems(recovery: &RecoveryManifest, defs: &DeclaredDefinitions, found: &mut Found) {
     match (
         &recovery.wake_up_crash_limit,
         defs.workflow_versions.is_empty(),

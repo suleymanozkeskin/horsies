@@ -171,10 +171,6 @@ async def test_the_config_is_inside_head_and_the_base_tag_comes_with_it(db_url: 
     assert page.index('<base href=') < page.index('</head>')
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason='the base tag comes before every reference to an asset of the page: the built page names its script and style in head as ./assets/... and the base tag is written after them, so a deep link such as /workflows/some-run-id asks for /workflows/assets/... (seen: the base tag at offset 389, the first asset reference at 269). Open item: web shell base tag, items-open-after-train5.md',
-)
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_the_base_tag_comes_before_every_reference_to_an_asset(db_url: str) -> None:

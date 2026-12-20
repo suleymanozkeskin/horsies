@@ -8,6 +8,7 @@ from __future__ import annotations
 import subprocess
 import sys
 import textwrap
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -21,14 +22,46 @@ _PY_CLIENT_DIR = Path(__file__).resolve().parents[2]
 DEFINITIONS = horsies.Definitions(tasks=(ok_task,))
 
 
+@horsies.task(
+    'pt_live_check_one',
+    execution=horsies.Execution.SHARED,
+    timeout=timedelta(seconds=10),
+    cancel_grace=timedelta(seconds=1),
+    retention=horsies.Retention.days(7),
+)
+async def _one(attempt: horsies.AsyncAttempt, value: int) -> horsies.TaskResult[int]:
+    _ = attempt
+    return horsies.Ok(value)
+
+
+@horsies.graph(
+    'pt_live_check_graph',
+    version=1,
+    execution=horsies.Execution.SHARED,
+    deadline=timedelta(minutes=30),
+    retention=horsies.Retention.days(7),
+    check_inputs=(1,),
+)
+def _graph(g: horsies.GraphBuilder, data: int) -> horsies.GraphEnd[int]:
+    only = g.task('only', _one, data)
+    return g.end(output=only, completes_when=horsies.AllOf(only))
+
+
+WORKFLOW_DEFINITIONS = horsies.Definitions(tasks=(_one,), workflows=(_graph,))
+"""The connections of the children of a worker depend on its workload: a worker that serves tasks only has children
+that hold no connection, and a worker that serves a graph has children that hold their own pools."""
+
+
 def _database_name(url: str) -> str:
     return url.rsplit('/', 1)[1].split('?', 1)[0]
 
 
-async def _check_live(db_url: str, worker: horsies.Worker | None = None) -> Any:
-    runtime = await open_runtime(DEFINITIONS, db_url)
+async def _check_live(
+    db_url: str, worker: horsies.Worker | None = None, definitions: horsies.Definitions = DEFINITIONS
+) -> Any:
+    runtime = await open_runtime(definitions, db_url)
     async with runtime:
-        created = horsies.AsyncHorsies.create(DEFINITIONS, database=horsies.Database(url=db_url), worker=worker)
+        created = horsies.AsyncHorsies.create(definitions, database=horsies.Database(url=db_url), worker=worker)
         assert isinstance(created, horsies.Ok), created
         async with created.value as app:
             return await app.ops.check_live()
@@ -70,10 +103,6 @@ def _server_connection_limit(db_url: str) -> int:
     return int(row[0])
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason='open item: core item 6 (the bridges never set AppConfig.worker_profiles). A worker that needs more connections than the server allows is a live check problem CONNECTIONS_ABOVE_SERVER_LIMIT: the check of an app with such a Worker reports the server findings only (seen: SYNCHRONOUS_REPLICATION_OFF and the autovacuum finding, no CONNECTIONS_ABOVE_SERVER_LIMIT; the core reads the worker profiles of its own config, and the Python client gives it none)',
-)
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_a_worker_that_needs_more_connections_than_the_server_allows_is_a_problem_with_its_subject_and_text(
@@ -81,13 +110,28 @@ async def test_a_worker_that_needs_more_connections_than_the_server_allows_is_a_
 ) -> None:
     if _server_connection_limit(db_url) >= 1024:
         pytest.skip('the test server allows as many connections as the largest worker needs')
-    worker = horsies.Worker('wide', isolated=horsies.IsolatedProcesses(count=1024))
-    outcome = await _check_live(db_url, worker)
+    worker = horsies.Worker(
+        'wide',
+        isolated=horsies.IsolatedProcesses(count=1024),
+        workflows=horsies.WorkflowPolicy(wake_up_crash_limit=2),
+    )
+    outcome = await _check_live(db_url, worker, WORKFLOW_DEFINITIONS)
     assert isinstance(outcome, horsies.LiveCheckFoundProblems), outcome
     found = [p for p in outcome.problems if p.code is horsies.CheckProblemCode.CONNECTIONS_ABOVE_SERVER_LIMIT]
     assert len(found) == 1, outcome.problems
     assert found[0].severity == 'PROBLEM' and found[0].subject.text.startswith('profile wide on ')
     assert 'needs ' in found[0].detail and 'the server allows' in found[0].detail
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_the_children_of_a_worker_that_serves_tasks_only_hold_no_connection_so_their_count_is_no_connection_problem(
+    db_url: str,
+) -> None:
+    worker = horsies.Worker('wide-tasks', isolated=horsies.IsolatedProcesses(count=1024))
+    outcome = await _check_live(db_url, worker)
+    problems = outcome.problems if isinstance(outcome, horsies.LiveCheckFoundProblems) else ()
+    assert horsies.CheckProblemCode.CONNECTIONS_ABOVE_SERVER_LIMIT not in {p.code for p in problems}, problems
 
 
 # --- a check that is not live does not connect ----------------------------------------------------------------------

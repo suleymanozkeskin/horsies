@@ -324,12 +324,6 @@ def test_a_worker_with_no_child_process_group_is_refused_with_both_the_no_child_
 # --- every problem of one configuration in one answer -------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason='open item: core item 64 (every refusal inside one worker section is reported). A worker with a claim lease '
-    'of 0, a prefetch buffer above its bound and a self stop that is not above the beat interval lists two problems '
-    '(DURATION_NOT_ABOVE_ZERO and VALUE_OUT_OF_BOUND); SELF_STOP_NOT_ABOVE_BEAT_INTERVAL is not listed with them',
-)
 def test_several_independent_problems_of_one_worker_are_one_invalid_config_that_lists_each() -> None:
     worker = _shared_worker(
         claim_lease=timedelta(0),
