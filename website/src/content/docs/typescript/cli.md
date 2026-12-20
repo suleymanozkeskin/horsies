@@ -41,7 +41,17 @@ horsies check app.ts
 horsies check passed (1 definitions, 0 builders run)
 ```
 
-The check runs the definitions and the builders of the graphs on their check inputs. It opens no database connection. Each finding is one line on stderr:
+The check runs the definitions and the builders of the graphs on their check inputs. It opens no database connection. After the passed line, each default that a definition uses is one line on stdout: `[DEFAULT] <option> (<subject>): <value>`. A definition uses a default when the value of the option is the default value. The options are `queue` (the default queue: `default`, priority 50, no cap), `retry` (none: at most one attempt), `retention` (the `defaultRetention` of the `Definitions`, 7 days when it names none) and `cancel_grace` (5 s).
+
+```text
+horsies check passed (1 definitions, 0 builders run)
+[DEFAULT] queue (task charge): default (priority 50)
+[DEFAULT] retry (task charge): none (at most one attempt)
+[DEFAULT] retention (task charge): 7 days
+[DEFAULT] cancel_grace (task charge): 5 s
+```
+
+Each finding is one line on stderr:
 
 ```text
 [PROBLEM] [EXECUTION_MODE_BODY_KIND_MISMATCH] task slow: a shared thread definition needs a blocking body

@@ -102,8 +102,8 @@ core/src/check/rules/parse.rs	52	CAP_BOUND	(i64, i64)	(1, i32::MAX as i64)	yes
 core/src/check/rules/parse.rs	56	CATCH_UP_BOUND	(i64, i64)	(1, i32::MAX as i64)	yes
 core/src/check/rules/parse.rs	60	DEADLINE_LENGTH_BOUND	(i64, i64)	(1, DEADLINE_LENGTH_MAXIMUM.as_micros() as i64)	no
 core/src/check/rules/parse_task.rs	53	DATABASE_STEP_TIMEOUT_BOUND	(i64, i64)	(MIN_TASK_TIMEOUT_MICROS as i64, i64::MAX)	no
-core/src/check/types.rs	33	CHECK_TEXT_MAXIMUM_BYTES	usize	1_024	no
-core/src/check/types.rs	36	CHECK_PROBLEM_LIST_MAXIMUM	usize	10_000	no
+core/src/check/types.rs	34	CHECK_TEXT_MAXIMUM_BYTES	usize	1_024	no
+core/src/check/types.rs	37	CHECK_PROBLEM_LIST_MAXIMUM	usize	10_000	no
 core/src/client/config.rs	35	OTLP_ENDPOINT_MAXIMUM_BYTES	usize	2_048	yes
 core/src/client/connected/schema_watch.rs	33	SCHEMA_CHECK_INTERVAL	Duration	Duration::from_secs(30)	no
 core/src/client/defaults.rs	22	DAY_SECONDS	u64	86_400	no
@@ -384,18 +384,18 @@ core/src/core/task/exception_text.rs	20	MAX_EXCEPTION_TEXT_BYTES	usize	16 * 1024
 core/src/core/task/exception_text.rs	24	MAX_TRACEBACK_BYTES	usize	64 * 1024	no
 core/src/core/task/execution.rs	13	MIN_CANCEL_GRACE_MICROS	i64	1	no
 core/src/core/task/execution.rs	17	MAX_CANCEL_GRACE_MICROS	i64	i64::MAX	no
-core/src/core/task/options.rs	11	DEFAULT_CANCEL_GRACE_MICROS	u64	1_000_000	yes
-core/src/core/task/options.rs	37	MAX_RETRIES	u32	32_766	no
-core/src/core/task/options.rs	41	MIN_RETRIES	u32	1	no
-core/src/core/task/options.rs	45	RETRY_POLICY_ATTEMPTS_MINIMUM	i64	MIN_RETRIES as i64 + 1	yes
-core/src/core/task/options.rs	49	RETRY_POLICY_ATTEMPTS_MAXIMUM	i64	MAX_RETRIES as i64 + 1	yes
-core/src/core/task/options.rs	65	MIN_MAX_ATTEMPTS	i16	1	no
-core/src/core/task/options.rs	68	MAX_MAX_ATTEMPTS	i16	32_767	no
-core/src/core/task/options.rs	71	DEFAULT_FIXED_JITTER_PERCENT	u8	0	no
-core/src/core/task/options.rs	74	MIN_RETRY_INTERVAL_MICROS	u64	1_000_000	yes
-core/src/core/task/options.rs	77	MAX_RETRY_DURATION_MICROS	u64	i64::MAX as u64	no
-core/src/core/task/options.rs	80	MAX_JITTER_PERCENT	u8	100	no
-core/src/core/task/options.rs	83	NANOS_PER_MICRO	u32	1_000	no
+core/src/core/task/options.rs	12	DEFAULT_CANCEL_GRACE_MICROS	u64	5_000_000	yes
+core/src/core/task/options.rs	38	MAX_RETRIES	u32	32_766	no
+core/src/core/task/options.rs	42	MIN_RETRIES	u32	1	no
+core/src/core/task/options.rs	46	RETRY_POLICY_ATTEMPTS_MINIMUM	i64	MIN_RETRIES as i64 + 1	yes
+core/src/core/task/options.rs	50	RETRY_POLICY_ATTEMPTS_MAXIMUM	i64	MAX_RETRIES as i64 + 1	yes
+core/src/core/task/options.rs	66	MIN_MAX_ATTEMPTS	i16	1	no
+core/src/core/task/options.rs	69	MAX_MAX_ATTEMPTS	i16	32_767	no
+core/src/core/task/options.rs	72	DEFAULT_FIXED_JITTER_PERCENT	u8	0	no
+core/src/core/task/options.rs	75	MIN_RETRY_INTERVAL_MICROS	u64	1_000_000	yes
+core/src/core/task/options.rs	78	MAX_RETRY_DURATION_MICROS	u64	i64::MAX as u64	no
+core/src/core/task/options.rs	81	MAX_JITTER_PERCENT	u8	100	no
+core/src/core/task/options.rs	84	NANOS_PER_MICRO	u32	1_000	no
 core/src/core/task/result_blocks.rs	21	RESULT_BLOCK_BYTES	usize	1 << 20	no
 core/src/core/task/result_blocks.rs	77	MIN_STORED_SIZE	u64	2 * 1024 * 1024	no
 core/src/core/value_codec.rs	27	VALUE_CODEC_HEADER_LENGTH	usize	1	no
