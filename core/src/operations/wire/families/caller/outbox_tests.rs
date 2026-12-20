@@ -1,6 +1,6 @@
 //! One test for each outbox call of a caller transaction with the horsies pool
 //! unreachable: the call checks only the app's definitions and writes one
-//! version 2 row to the app database outbox.
+//! version 3 row (the names form) to the app database outbox.
 
 #![deny(
     clippy::too_many_lines,
@@ -103,7 +103,7 @@ impl OutboxFixture {
             .expect("the outbox row");
         assert_eq!(row.get::<_, i16>(0), kind);
         let payload: Vec<u8> = row.get(1);
-        assert_eq!(payload.first().copied(), Some(2), "payload version 2");
+        assert_eq!(payload.first().copied(), Some(3), "payload version 3: the names form");
         answer
     }
 }

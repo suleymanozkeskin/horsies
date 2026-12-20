@@ -1,4 +1,4 @@
-//! The relay's resolution of version 2 outbox rows: names on the horsies
+//! The relay's resolution of version 3 outbox rows: names on the horsies
 //! database, an unknown name as an apply refusal read with `call_answer`, and
 //! the source or target of a rerun or signal read at the relay.
 

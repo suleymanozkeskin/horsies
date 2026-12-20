@@ -1,4 +1,4 @@
-//! Resolves the names of an outbox row (payload version 2) on the horsies
+//! Resolves the names of an outbox row (payload version 3) on the horsies
 //! database when the relay applies it. An unknown name is an apply refusal;
 //! the row stays until its answer is committed.
 
@@ -60,7 +60,7 @@ static READ_STORED_LIMIT: TypedStatement = TypedStatement::new(
     &[],
 );
 
-/// Why a version 2 outbox payload did not resolve to a prepared call.
+/// Why a version 3 outbox payload did not resolve to a prepared call.
 pub(super) enum ResolveError {
     Refused(CallRefusedAtApply),
     Database(BrokerError),
@@ -72,7 +72,7 @@ impl From<BrokerError> for ResolveError {
     }
 }
 
-/// The prepared call that a version 2 outbox payload resolves to.
+/// The prepared call that a version 3 outbox payload resolves to.
 pub(super) enum ResolvedOutbox {
     TaskSend(Box<PreparedTaskSend>),
     TaskSendBatch(PreparedTaskSendBatch),
@@ -612,7 +612,7 @@ fn map_workflow_rerun_refusal(
     }
 }
 
-/// Resolves a version 2 outbox payload of `kind` into its prepared call.
+/// Resolves a version 3 outbox payload of `kind` into its prepared call.
 pub(super) async fn resolve_outbox_call(
     tx: &mut Transaction<'_>,
     pool: &CorePool,

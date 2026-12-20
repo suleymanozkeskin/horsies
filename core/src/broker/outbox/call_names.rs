@@ -1,8 +1,9 @@
-//! The names form of a separate app database outbox row (payload version 2):
+//! The names form of a separate app database outbox row (payload version 3):
 //! names, the encoded input and the pre-assigned run id. The relay resolves the
 //! names on the horsies database when it applies the row.
 //!
-//! Same-database held rows keep payload version 1 (the prepared form).
+//! Same-database held rows keep the prepared form (`COMMAND_PAYLOAD_VERSION`,
+//! version 2). The relay tells the two forms apart by the first byte alone.
 
 #![deny(
     clippy::too_many_lines,
@@ -39,7 +40,14 @@ use crate::db::WorkDeadline;
 use crate::operations::caller::runner::CallerRun;
 use crate::workflow_engine::start::{WorkflowStartDeadline, WorkflowStartDue, WorkflowStartTrace};
 
-pub(super) const OUTBOX_PAYLOAD_VERSION: u8 = 2;
+/// The first byte of a names-form outbox payload. The relay reads the first
+/// byte to choose the decoder, so it differs from the prepared form's
+/// `COMMAND_PAYLOAD_VERSION`.
+pub(crate) const OUTBOX_PAYLOAD_VERSION: u8 = 3;
+const _: () = assert!(
+    OUTBOX_PAYLOAD_VERSION != super::COMMAND_PAYLOAD_VERSION,
+    "the names form and the prepared form of a held call need different first bytes",
+);
 
 /// The retention of an outbox item: the call's retention name, resolved to its
 /// class id at the relay.

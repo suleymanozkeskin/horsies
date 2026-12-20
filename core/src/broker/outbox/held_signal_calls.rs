@@ -413,7 +413,7 @@ pub(crate) fn encode_signal_payload(
 }
 
 /// The payload of a signal in the outbox of a separate app database (kind 2):
-/// version 2, the target run and the values, with the target class 0 and the
+/// version 3 (the names form), the target run and the values, with the target class 0 and the
 /// target flag not yet located. The relay locates the target when it applies
 /// the row.
 pub(crate) fn encode_outbox_signal_payload(

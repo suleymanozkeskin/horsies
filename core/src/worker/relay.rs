@@ -576,7 +576,7 @@ async fn apply_command_inside_locked_tx(
     let Some(payload_bytes) = payload else {
         return refused_result(&CallRefusedAtApply::PayloadMalformed).await;
     };
-    if payload_bytes.first() == Some(&2) {
+    if payload_bytes.first() == Some(&crate::broker::outbox::call_names::OUTBOX_PAYLOAD_VERSION) {
         return apply_outbox_names_command(
             tx,
             pool,
