@@ -749,7 +749,12 @@ async fn an_isolated_run_opens_its_scope_with_its_facts_and_its_stored_carrier()
         lineage: crate::core::task::AttemptLineage::of_plain_send(),
         origin: 1,
         workflow: RunWorkflow::NotInWorkflow,
-        work: IsolatedWork::Run,
+        work: IsolatedWork::Run {
+            cancel_grace_micros: crate::worker::executor::protocol::CancelGraceMicros::new(
+                crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+            )
+            .expect("default grace"),
+        },
         trace: carrier_trace(),
         input: TaskInputText::new("{}".to_owned()),
     };

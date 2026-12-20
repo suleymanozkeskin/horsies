@@ -215,7 +215,12 @@ pub(super) fn run_frame(task: &ClaimedTask) -> ParentFrame {
             lineage: task.lineage.clone(),
             origin: task.origin,
             workflow: crate::worker::executor::protocol::RunWorkflow::NotInWorkflow,
-            work: IsolatedWork::Run,
+            work: IsolatedWork::Run {
+                cancel_grace_micros: crate::worker::executor::protocol::CancelGraceMicros::new(
+                    crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+                )
+                .expect("default grace"),
+            },
             input: input(),
             trace: crate::events::RunTrace::NoCarrier,
         },
@@ -1143,7 +1148,19 @@ pub(super) fn submit_isolated(
     task: &ClaimedTask,
     deadline: IsolatedDeadline,
 ) -> oneshot::Receiver<AttemptEnd> {
-    queued(pool.submit(task, input(), IsolatedWork::Run, deadline))
+    queued(
+        pool.submit(
+            task,
+            input(),
+            IsolatedWork::Run {
+                cancel_grace_micros: crate::worker::executor::protocol::CancelGraceMicros::new(
+                    crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+                )
+                .expect("default grace"),
+            },
+            deadline,
+        ),
+    )
 }
 
 /// Queue `task` on an isolated pool, with the stop of an operator cancel.
@@ -1153,7 +1170,20 @@ pub(super) fn submit_isolated_with_cancel_stop(
     deadline: IsolatedDeadline,
     cancel_stop: IsolatedCancelStop,
 ) -> oneshot::Receiver<AttemptEnd> {
-    queued(pool.submit_with_cancel_stop(task, input(), IsolatedWork::Run, deadline, cancel_stop))
+    queued(
+        pool.submit_with_cancel_stop(
+            task,
+            input(),
+            IsolatedWork::Run {
+                cancel_grace_micros: crate::worker::executor::protocol::CancelGraceMicros::new(
+                    crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+                )
+                .expect("default grace"),
+            },
+            deadline,
+            cancel_stop,
+        ),
+    )
 }
 
 /// The one answer of a task, within [`ANSWER_WAIT`].

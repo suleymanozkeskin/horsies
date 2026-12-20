@@ -783,15 +783,25 @@ fn a_parent_gone_in_the_middle_of_a_frame_is_the_end_of_the_stream() {
     }
 }
 
-/// After a body returned with work left, the child ends that work (the grace
-/// and the cancel rounds) well inside the parent's backstop.
+/// After a body returned with work left, the child ends that work (the task's
+/// grace and the cancel rounds) well inside the parent's backstop.
 #[test]
 fn the_parent_waits_past_the_end_of_left_work_and_the_marker() {
     let rounds =
         super::run_work::CANCEL_ROUND_INTERVAL * (1 + super::run_work::EXTRA_CANCEL_ROUNDS);
-    let child_end = super::run_work::ISOLATED_LEFTOVER_GRACE + rounds;
-    let backstop = crate::worker::executor::slots::isolated::ISOLATED_LEFTOVER_BACKSTOP;
-    assert!(backstop > child_end, "{backstop:?} <= {child_end:?}");
+    for micros in [
+        crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+        3_000_000,
+        5_000_000,
+    ] {
+        let grace = crate::worker::executor::protocol::CancelGraceMicros::new(micros).unwrap();
+        let child_end = Duration::from_micros(micros) + rounds;
+        let backstop = crate::worker::executor::slots::isolated::isolated_leftover_backstop(grace);
+        assert!(
+            backstop > child_end,
+            "grace={micros}: {backstop:?} <= {child_end:?}"
+        );
+    }
 }
 
 /// Set only in the process that

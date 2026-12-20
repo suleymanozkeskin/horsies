@@ -14,7 +14,13 @@
 //! Nothing is pickled: each frame is built from a fixed set of fields, and a
 //! field outside that set makes the frame malformed.
 //!
-//! Version 20 ([`PROTOCOL_VERSION`]) keeps the framing and the content of
+//! Version 21 ([`PROTOCOL_VERSION`]) keeps the framing of version 20.
+//! `IsolatedWork::Run` carries `cancel_grace_micros`, so an isolated child
+//! waits the task's declared cancel grace (or `DEFAULT_CANCEL_GRACE_MICROS`
+//! when none is declared) for left work before cancelling it, matching shared
+//! async children.
+//!
+//! Version 20 ([`PROTOCOL_VERSION`] before version 21) keeps the framing and the content of
 //! version 19, and adds the run span trace id, the run span id and the
 //! wake-up span id to the wake-up run frames. A peer of version 19 is refused
 //! at boot.
@@ -294,10 +300,7 @@ pub use reader::{
     FRAME_READ_BUFFER_BYTES, READ_BUFFER_BOUND,
 };
 pub use run_workflow::{NegativeWorkflowNodeIndex, RunWorkflow, WorkflowNodeIndex};
-pub use timing::{
-    END_PROGRESS_INTERVAL, END_WORK_PER_BYTE, ISOLATED_LEFTOVER_GRACE, LOOP_BLOCK_LIMIT,
-    STUCK_REPORT_DELAY,
-};
+pub use timing::{END_PROGRESS_INTERVAL, END_WORK_PER_BYTE, LOOP_BLOCK_LIMIT, STUCK_REPORT_DELAY};
 pub use values::MemoryLimit;
 pub use values::{
     BlockedWhere, BootDetail, BootErrorName, BoundedCount, BoundedText, DispatchNumber,
@@ -308,4 +311,4 @@ pub use values::{
 
 /// The version of the frame content. `init` and `ready` carry it; a child
 /// or a parent that reads another number stops with a named mismatch.
-pub const PROTOCOL_VERSION: u32 = 20;
+pub const PROTOCOL_VERSION: u32 = 21;

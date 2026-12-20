@@ -79,7 +79,6 @@ use crate::core::task::fencing::{
 };
 use crate::core::task::AttemptLineage;
 use crate::events::{AttemptNumber, MaxRetries};
-pub(super) use crate::worker::executor::protocol::ISOLATED_LEFTOVER_GRACE;
 use crate::worker::executor::protocol::{
     BlockedWhere, EndWork, IsolatedEndPathFrame, LeftoverName, LoopHoldsTasks, StuckWork,
     END_WORK_BOUND, MAX_LEFTOVER_TASK_NAMES,

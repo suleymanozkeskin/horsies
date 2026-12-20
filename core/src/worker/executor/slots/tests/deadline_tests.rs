@@ -89,7 +89,12 @@ async fn end_of(
     let receiver = match pool.submit(
         claimed,
         TaskInputText::new("{}".to_owned()),
-        IsolatedWork::Run,
+        IsolatedWork::Run {
+            cancel_grace_micros: crate::worker::executor::protocol::CancelGraceMicros::new(
+                crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+            )
+            .expect("default grace"),
+        },
         deadline,
     ) {
         Submitted::Queued(receiver) => receiver,

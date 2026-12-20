@@ -310,10 +310,15 @@ pub enum StoredOptionsRefusal {
 }
 
 /// What an isolated child does with the task of a run frame. The parent
-/// holds the deadline of an isolated task, so the frame carries none.
+/// holds the deadline of an isolated task, so the frame carries none; it
+/// carries `cancel_grace_micros` so the child waits the task's cancel grace
+/// (or the core default when none is declared) for left work before
+/// cancelling it, matching shared async children.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IsolatedWork {
-    Run,
+    Run {
+        cancel_grace_micros: CancelGraceMicros,
+    },
     Refusal(StoredOptionsRefusal),
 }
 
@@ -1024,7 +1029,7 @@ enum RefusalWire<'a> {
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum IsolatedWorkWire<'a> {
-    Run,
+    Run { cancel_grace_micros: u64 },
     Refusal { refusal: RefusalWire<'a> },
 }
 
@@ -1183,7 +1188,11 @@ fn refusal_wire(refusal: &StoredOptionsRefusal) -> RefusalWire<'_> {
 
 fn isolated_work_wire(work: &IsolatedWork) -> IsolatedWorkWire<'_> {
     match work {
-        IsolatedWork::Run => IsolatedWorkWire::Run,
+        IsolatedWork::Run {
+            cancel_grace_micros,
+        } => IsolatedWorkWire::Run {
+            cancel_grace_micros: cancel_grace_micros.get(),
+        },
         IsolatedWork::Refusal(refusal) => IsolatedWorkWire::Refusal {
             refusal: refusal_wire(refusal),
         },
@@ -1987,8 +1996,10 @@ fn decode_refusal(refusal: &Fields<'_>) -> Result<StoredOptionsRefusal, Malforme
 fn decode_isolated_work(work: &Fields<'_>) -> Result<IsolatedWork, MalformedFrame> {
     match work.kind()? {
         "run" => {
-            work.only(&["kind"])?;
-            Ok(IsolatedWork::Run)
+            work.only(&["kind", "cancel_grace_micros"])?;
+            Ok(IsolatedWork::Run {
+                cancel_grace_micros: work.bounded_count("cancel_grace_micros")?,
+            })
         }
         "refusal" => {
             work.only(&["kind", "refusal"])?;

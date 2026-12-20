@@ -413,11 +413,22 @@ fn isolated_route(class: ExecutionMode, options: &StoredOptions) -> DispatchRout
         }),
     };
     match bounds {
-        Ok((deadline, cancel_stop)) => DispatchRoute::Isolated {
-            work: IsolatedWork::Run,
-            deadline,
-            cancel_stop,
-        },
+        Ok((deadline, cancel_stop)) => {
+            let cancel_grace_micros = match cancel_stop {
+                IsolatedCancelStop::KillAfterGrace(grace) => grace,
+                IsolatedCancelStop::CooperativeOnly => {
+                    CancelGraceMicros::new(crate::core::task::DEFAULT_CANCEL_GRACE_MICROS)
+                        .expect("DEFAULT_CANCEL_GRACE_MICROS is inside the cancel grace bounds")
+                }
+            };
+            DispatchRoute::Isolated {
+                work: IsolatedWork::Run {
+                    cancel_grace_micros,
+                },
+                deadline,
+                cancel_stop,
+            }
+        }
         Err(refusal) => DispatchRoute::Isolated {
             work: IsolatedWork::Refusal(refusal),
             deadline: IsolatedDeadline::NoDeadline,

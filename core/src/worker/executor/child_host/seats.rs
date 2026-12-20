@@ -113,7 +113,6 @@ use super::run::{
 use super::run_work::{
     in_end_path, left_report, millis_since, stuck_report, Alive, CancelCause, Fire, PollsNow,
     RoundsEnd, RunCancelSignal, RunPolls, RunScope, SignalState, Watched, WorkWait,
-    ISOLATED_LEFTOVER_GRACE,
 };
 use super::shared_wake_ups::{SeatStart, SeatWakeUpHosts, SharedSeatKind};
 use super::wake_up_seat::{serve_isolated_wake_up, WakeUpServed};
@@ -535,54 +534,59 @@ pub(super) async fn run_isolated(
             cause: CancelCause::Deadline,
         } => unreachable!("{NO_DEADLINE_IN_ISOLATED}"),
     }
-    let end = match work {
-        IsolatedWork::Refusal(refusal) => refusal_end(&facts.task_name, &refusal),
-        IsolatedWork::Run => match prepare(&context.code, &facts.task_name, &input) {
-            Prepared::Ended(end) => end,
-            Prepared::Body { task, input } => {
-                let body = context.body_scope.open(
-                    &facts,
-                    ExecutionMode::Isolated,
-                    SpanSource {
-                        trace: &trace,
-                        workflow,
-                    },
-                );
-                let mut reports = IsolatedReports::to(&context.writer, facts.task_id, scope);
-                let calls = context
-                    .relay
-                    .attempt_of(AttemptOccupant::Isolated { task_id });
-                let result = isolated_body(
-                    scope,
-                    &facts.task_name,
-                    *task,
-                    input,
-                    body,
-                    &mut reports,
-                    calls,
-                )
-                .await;
-                match scope.cancel_state() {
-                    SignalState::NotFired
-                    | SignalState::EndPath
-                    | SignalState::Fired {
-                        cause: CancelCause::WorkerDraining,
-                    } => result_end(&facts.task_name, result),
-                    SignalState::Fired {
-                        cause:
-                            CancelCause::Operator
-                            | CancelCause::ClaimLost
-                            | CancelCause::WakeUpTimeLimit,
-                    } => {
-                        end_cancelled_run(context, task_id, scope, started_at).await;
-                        return RunAfter::ServesOn;
+    let (end, left_work_grace) = match work {
+        IsolatedWork::Refusal(refusal) => (refusal_end(&facts.task_name, &refusal), None),
+        IsolatedWork::Run {
+            cancel_grace_micros,
+        } => {
+            let grace = Duration::from_micros(cancel_grace_micros.get());
+            match prepare(&context.code, &facts.task_name, &input) {
+                Prepared::Ended(end) => (end, Some(grace)),
+                Prepared::Body { task, input } => {
+                    let body = context.body_scope.open(
+                        &facts,
+                        ExecutionMode::Isolated,
+                        SpanSource {
+                            trace: &trace,
+                            workflow,
+                        },
+                    );
+                    let mut reports = IsolatedReports::to(&context.writer, facts.task_id, scope);
+                    let calls = context
+                        .relay
+                        .attempt_of(AttemptOccupant::Isolated { task_id });
+                    let result = isolated_body(
+                        scope,
+                        &facts.task_name,
+                        *task,
+                        input,
+                        body,
+                        &mut reports,
+                        calls,
+                    )
+                    .await;
+                    match scope.cancel_state() {
+                        SignalState::NotFired
+                        | SignalState::EndPath
+                        | SignalState::Fired {
+                            cause: CancelCause::WorkerDraining,
+                        } => (result_end(&facts.task_name, result), Some(grace)),
+                        SignalState::Fired {
+                            cause:
+                                CancelCause::Operator
+                                | CancelCause::ClaimLost
+                                | CancelCause::WakeUpTimeLimit,
+                        } => {
+                            end_cancelled_run(context, task_id, scope, started_at).await;
+                            return RunAfter::ServesOn;
+                        }
+                        SignalState::Fired {
+                            cause: CancelCause::Deadline,
+                        } => unreachable!("{NO_DEADLINE_IN_ISOLATED}"),
                     }
-                    SignalState::Fired {
-                        cause: CancelCause::Deadline,
-                    } => unreachable!("{NO_DEADLINE_IN_ISOLATED}"),
                 }
             }
-        },
+        }
     };
     match scope.close_when_idle() {
         Alive::Nothing => {
@@ -592,7 +596,10 @@ pub(super) async fn run_isolated(
         }
         Alive::Work { count, names } => {
             let left = left_report(count, names);
-            end_left_work(context, &facts, scope, &end, left, started_at).await
+            let grace = left_work_grace.unwrap_or_else(|| {
+                Duration::from_micros(crate::core::task::DEFAULT_CANCEL_GRACE_MICROS)
+            });
+            end_left_work(context, &facts, scope, &end, left, started_at, grace).await
         }
     }
 }
@@ -720,11 +727,12 @@ async fn end_cancelled_run(
 
 /// The body returned with work alive (Python `_report_run`,
 /// `TaskLoop.end_left_work`): `body_returned` with what it returned and the
-/// start of the attempt, then up to 1 s for the work, then the cancel
-/// rounds. Work that ended gives the marker, then `left_work_ended`; work
-/// that did not stop gives `left_work_stuck` and no marker: the parent kills
-/// the child. A stopped host core before the marker gives no marker, and
-/// the child ends after `left_work_ended`.
+/// start of the attempt, then up to `grace` (the task's cancel grace, or the
+/// core default when none is declared) for the work, then the cancel rounds.
+/// Work that ended gives the marker, then `left_work_ended`; work that did not
+/// stop gives `left_work_stuck` and no marker: the parent kills the child. A
+/// stopped host core before the marker gives no marker, and the child ends
+/// after `left_work_ended`.
 async fn end_left_work(
     context: &HostContext,
     facts: &RunFacts,
@@ -732,6 +740,7 @@ async fn end_left_work(
     end: &RunEnd,
     left: crate::worker::executor::protocol::LoopHoldsTasks,
     started_at: DateTime<Utc>,
+    grace: Duration,
 ) -> RunAfter {
     let task_id = facts.task_id;
     let returned = body_end_of(end);
@@ -744,7 +753,7 @@ async fn end_left_work(
             left,
         }))
         .await;
-    let ended = match scope.wait_idle_then_close(ISOLATED_LEFTOVER_GRACE).await {
+    let ended = match scope.wait_idle_then_close(grace).await {
         WorkWait::Done => LeftWorkEnd::InGrace,
         WorkWait::StillAlive => {
             scope.close();

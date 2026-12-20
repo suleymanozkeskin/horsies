@@ -474,6 +474,18 @@ fn context_with_core(task: RegisteredTask, host_core: HostCoreWatch) -> (HostCon
 }
 
 pub(super) fn run_frame(task_id: Uuid, begun_at: DateTime<Utc>) -> RunFrame {
+    run_frame_with_grace(
+        task_id,
+        begun_at,
+        crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+    )
+}
+
+pub(super) fn run_frame_with_grace(
+    task_id: Uuid,
+    begun_at: DateTime<Utc>,
+    grace_micros: u64,
+) -> RunFrame {
     RunFrame {
         task_id,
         task_name: TASK_NAME.to_owned(),
@@ -489,7 +501,9 @@ pub(super) fn run_frame(task_id: Uuid, begun_at: DateTime<Utc>) -> RunFrame {
         lineage: crate::core::task::AttemptLineage::of_plain_send(),
         origin: 1,
         workflow: crate::worker::executor::protocol::RunWorkflow::NotInWorkflow,
-        work: IsolatedWork::Run,
+        work: IsolatedWork::Run {
+            cancel_grace_micros: CancelGraceMicros::new(grace_micros).expect("a cancel grace"),
+        },
         trace: RunTrace::NoCarrier,
         input: TaskInputText::new("{}".to_owned()),
     }
@@ -1511,7 +1525,7 @@ async fn an_isolated_run_that_leaves_no_work_reports_its_result_before_half_the_
             .await
             .expect("the serve loop reads");
         let ended = tokio::time::timeout(
-            crate::worker::executor::protocol::ISOLATED_LEFTOVER_GRACE / 2,
+            Duration::from_micros(crate::core::task::DEFAULT_CANCEL_GRACE_MICROS) / 2,
             child.next(),
         )
         .await;
@@ -1575,6 +1589,77 @@ async fn an_isolated_run_whose_left_host_work_ends_within_the_grace_reports_it_e
             assert_eq!(ended.end, LeftWorkEnd::InGrace);
         }
         other => panic!("expected left_work_ended, got {other:?}"),
+    }
+}
+
+/// An async body that leaves host-held work running for `delay`, ending it
+/// cleanly without waiting for a cancel.
+struct HostEndsAfter {
+    delay: Duration,
+}
+
+impl AsyncTaskFn for HostEndsAfter {
+    fn execute(&self, _args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+        let delay = self.delay;
+        Box::pin(async move {
+            let work = register_host_work();
+            let _host = std::thread::spawn(move || {
+                std::thread::sleep(delay);
+                work.end();
+            });
+            returns_one()
+        })
+    }
+}
+
+/// An isolated run honors its declared `cancel_grace_micros` for left work:
+/// work finishing at 1.4 s (without reacting to cancels) ends `in_grace`
+/// under a 2.5 s grace (failing under the old fixed 1 s
+/// `ISOLATED_LEFTOVER_GRACE`) and is reported `left_work_stuck` under a
+/// 0.1 s grace (after 0.1 s + 0.3 s cancel rounds).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_isolated_run_waits_its_declared_cancel_grace_for_left_host_work() {
+    for (grace_micros, expect_in_grace) in [(2_500_000, true), (100_000, false)] {
+        let (task_id, begun_at) = begun_attempt();
+        let (context, mut child) = context_with(async_task(HostEndsAfter {
+            delay: Duration::from_millis(1_400),
+        }));
+        let (parent, mut frames) = mpsc::channel(16);
+        let serve = serve_isolated(context, &mut frames);
+        let script = async {
+            parent
+                .send(ParentFrame::Run {
+                    run: run_frame_with_grace(task_id, begun_at, grace_micros),
+                    run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
+                })
+                .await
+                .expect("the serve loop reads");
+            let reported = vec![child.next().await, child.next().await];
+            parent
+                .send(ParentFrame::Stop)
+                .await
+                .expect("the serve loop reads");
+            reported
+        };
+        let (end, reported) = tokio::join!(serve, script);
+
+        assert_eq!(end, TaskServeEnd::Stopped);
+        assert!(
+            matches!(&reported[0], ChildFrame::BodyReturned(returned) if returned.task_id == task_id),
+            "grace={grace_micros}: {:?}",
+            reported[0]
+        );
+        match (expect_in_grace, &reported[1]) {
+            (true, ChildFrame::LeftWorkEnded(ended)) => {
+                assert_eq!(ended.task_id, task_id);
+                assert_eq!(ended.end, LeftWorkEnd::InGrace, "grace={grace_micros}");
+            }
+            (false, ChildFrame::LeftWorkStuck(stuck)) => {
+                assert_eq!(stuck.task_id, task_id);
+                assert_eq!(names_of(stuck.still.names()), [HOST_WORK_NAME]);
+            }
+            (_, other) => panic!("grace={grace_micros}: unexpected frame {other:?}"),
+        }
     }
 }
 

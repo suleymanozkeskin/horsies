@@ -42,7 +42,12 @@ fn run_frame(workflow: RunWorkflow) -> ParentFrame {
             origin: 4,
             workflow,
             lineage: crate::core::task::AttemptLineage::of_plain_send(),
-            work: IsolatedWork::Run,
+            work: IsolatedWork::Run {
+                cancel_grace_micros: crate::worker::executor::protocol::CancelGraceMicros::new(
+                    crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+                )
+                .expect("default grace"),
+            },
             trace: crate::events::RunTrace::NoCarrier,
             input: TaskInputText::new("{}".to_owned()),
         },

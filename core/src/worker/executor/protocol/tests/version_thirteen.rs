@@ -280,7 +280,7 @@ fn a_run_frame_carries_the_tree_root_of_its_run_and_refuses_a_missing_one() {
         "origin": 1,
         "workflow": {"kind": "not_in_workflow"},
         "lineage": {"rerun_epoch": null, "origin": {"kind": "sent_by_caller"}, "root_origin": {"kind": "sent_by_caller"}},
-        "work": {"kind": "run"},
+        "work": {"kind": "run", "cancel_grace_micros": 1000000},
         "trace": {"kind": "no_carrier"},
         "run_lease": {"kind": "not_enforced"},
     });

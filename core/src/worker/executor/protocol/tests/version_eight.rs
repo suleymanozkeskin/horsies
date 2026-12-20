@@ -57,7 +57,7 @@ fn the_run_frame_has_the_field_run_lease() {
         "origin": 1,
         "workflow": {"kind": "not_in_workflow"},
         "lineage": {"rerun_epoch": null, "origin": {"kind": "sent_by_caller"}, "root_origin": {"kind": "sent_by_caller"}},
-        "work": {"kind": "run"},
+        "work": {"kind": "run", "cancel_grace_micros": 1000000},
         "trace": {"kind": "no_carrier"},
         "run_lease": {"kind": "not_enforced"},
     });
@@ -107,7 +107,7 @@ fn the_version_seven_run_field_is_refused() {
         "origin": 1,
         "workflow": {"kind": "not_in_workflow"},
         "lineage": {"rerun_epoch": null, "origin": {"kind": "sent_by_caller"}, "root_origin": {"kind": "sent_by_caller"}},
-        "work": {"kind": "run"},
+        "work": {"kind": "run", "cancel_grace_micros": 1000000},
         "trace": {"kind": "no_carrier"},
         "claim_lease": {"kind": "not_enforced"},
     });

@@ -16,10 +16,6 @@ pub const LOOP_BLOCK_LIMIT: Duration = Duration::from_millis(5_000);
 /// `STUCK_REPORT_DELAY_S`, `EXTRA_CANCEL_ROUNDS`, `CANCEL_ROUND_INTERVAL_S`).
 pub const STUCK_REPORT_DELAY: Duration = Duration::from_millis(300);
 
-/// How long an isolated child waits for the work a body left before it
-/// cancels it (Python `ISOLATED_LEFTOVER_GRACE_S`).
-pub const ISOLATED_LEFTOVER_GRACE: Duration = Duration::from_secs(1);
-
 /// The longest time between two `end_progress` frames of a run whose end path
 /// works: a child sends one at most once per interval, and only with a larger
 /// work count than the frame before. The parent also gives a hold for the

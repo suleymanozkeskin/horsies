@@ -695,9 +695,8 @@ core/src/worker/executor/protocol/reader.rs	17	DIRECT_BODY_BYTES	usize	1 << 16	n
 core/src/worker/executor/protocol/run_workflow.rs	11	SMALLEST	Self	Self(0)	no
 core/src/worker/executor/protocol/timing.rs	12	LOOP_BLOCK_LIMIT	Duration	Duration::from_millis(5_000)	no
 core/src/worker/executor/protocol/timing.rs	17	STUCK_REPORT_DELAY	Duration	Duration::from_millis(300)	no
-core/src/worker/executor/protocol/timing.rs	21	ISOLATED_LEFTOVER_GRACE	Duration	Duration::from_secs(1)	no
-core/src/worker/executor/protocol/timing.rs	28	END_PROGRESS_INTERVAL	Duration	Duration::from_secs(1)	no
-core/src/worker/executor/protocol/timing.rs	34	END_WORK_PER_BYTE	u64	16	no
+core/src/worker/executor/protocol/timing.rs	24	END_PROGRESS_INTERVAL	Duration	Duration::from_secs(1)	no
+core/src/worker/executor/protocol/timing.rs	30	END_WORK_PER_BYTE	u64	16	no
 core/src/worker/executor/protocol/values.rs	119	MAX_PROCESS_ID	u32	i32::MAX as u32	no
 core/src/worker/executor/slots/defects.rs	30	SLOT_DEFECT_LIMIT	u32	3	no
 core/src/worker/executor/slots/outcome.rs	63	RELEASE_SENDS	u32	3	no

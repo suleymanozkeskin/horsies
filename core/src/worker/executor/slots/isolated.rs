@@ -91,7 +91,7 @@ use crate::worker::executor::protocol::{
     AttemptOccupant, CancelGraceMicros, CancelRunCause, CancelTarget, CancelledLoop,
     ChildAfterFrame, ChildFrame, EndWork, FailureDetail, IsolatedEndPathFrame, IsolatedWork,
     ParentFrame, ProcessId, ResultFrame, RssReading, RunCancelledFrame, RunFrame,
-    TaskTimeoutMicros, ISOLATED_LEFTOVER_GRACE, STUCK_REPORT_DELAY,
+    TaskTimeoutMicros, STUCK_REPORT_DELAY,
 };
 use crate::worker::executor::supervisor::{
     admit_run, log_core_stopped_child, ChildChannel, ChildExit, ChildLost, EndWithoutTask,
@@ -99,18 +99,33 @@ use crate::worker::executor::supervisor::{
 };
 use crate::worker::probation::ChildExitTrigger;
 
+/// The left-work grace of an isolated run from its cancel stop: the task's
+/// declared grace when it has one, else the core default
+/// (`DEFAULT_CANCEL_GRACE_MICROS`).
+pub(crate) fn left_work_grace_of(cancel_stop: IsolatedCancelStop) -> CancelGraceMicros {
+    match cancel_stop {
+        IsolatedCancelStop::KillAfterGrace(grace) => grace,
+        IsolatedCancelStop::CooperativeOnly => {
+            CancelGraceMicros::new(crate::core::task::DEFAULT_CANCEL_GRACE_MICROS)
+                .expect("DEFAULT_CANCEL_GRACE_MICROS is inside the cancel grace bounds")
+        }
+    }
+}
+
 /// After a body returned with work left on its loop, the longest time until
-/// a child reports how that work ended: the grace ([`ISOLATED_LEFTOVER_GRACE`],
-/// 1 s) and the cancel rounds ([`STUCK_REPORT_DELAY`], 0.3 s). Under Protocol
-/// v11 no database finalizing marker is written by the child.
-pub const LONGEST_LEFTOVER_END: Duration =
-    ISOLATED_LEFTOVER_GRACE.saturating_add(STUCK_REPORT_DELAY);
+/// a child reports how that work ended: the task's left-work `grace` and the
+/// cancel rounds ([`STUCK_REPORT_DELAY`], 0.3 s). Under Protocol v11 no
+/// database finalizing marker is written by the child.
+pub(crate) fn longest_leftover_end(grace: CancelGraceMicros) -> Duration {
+    Duration::from_micros(grace.get()).saturating_add(STUCK_REPORT_DELAY)
+}
 
 /// After a body returned with work left on its loop, the child reports how
-/// that work ended within this time, or it is killed: [`LONGEST_LEFTOVER_END`]
-/// plus [`SHARED_BACKSTOP_MARGIN`].
-pub const ISOLATED_LEFTOVER_BACKSTOP: Duration =
-    LONGEST_LEFTOVER_END.saturating_add(SHARED_BACKSTOP_MARGIN);
+/// that work ended within this time, or it is killed:
+/// [`longest_leftover_end`] plus [`SHARED_BACKSTOP_MARGIN`].
+pub(crate) fn isolated_leftover_backstop(grace: CancelGraceMicros) -> Duration {
+    longest_leftover_end(grace).saturating_add(SHARED_BACKSTOP_MARGIN)
+}
 
 /// What the slot does after one occupant.
 pub(super) enum AfterRun {
@@ -975,9 +990,14 @@ async fn run_one(
     answer.child_took_it(channel.pid());
     // A refusal of the stored options runs no task code: a cancel of it
     // has nothing to stop, and its writes find the row moved.
-    let watch = match &frame.work {
-        IsolatedWork::Run => CancelWatch::Watching(&bell, &held),
-        IsolatedWork::Refusal(_) => CancelWatch::NotWatching,
+    let (watch, left_work_grace) = match &frame.work {
+        IsolatedWork::Run {
+            cancel_grace_micros,
+        } => (CancelWatch::Watching(&bell, &held), *cancel_grace_micros),
+        IsolatedWork::Refusal(_) => (
+            CancelWatch::NotWatching,
+            left_work_grace_of(bounds.cancel_stop),
+        ),
     };
     let sent = send_run_frame(channel, frame, &held).await;
     let timeout = match bounds.deadline {
@@ -1007,6 +1027,7 @@ async fn run_one(
         task_id,
         log,
         timeout,
+        left_work_grace,
     };
     answer_first(shared, channel, run, first, held, answer).await
 }
@@ -1161,13 +1182,14 @@ async fn end_at_send_failure(
     }
 }
 
-/// A run whose frame the child took: its task, its log fields and its
-/// timeout.
+/// A run whose frame the child took: its task, its log fields, its timeout,
+/// and the grace its left work gets before the cancel rounds.
 #[derive(Debug, Clone, Copy)]
 struct SentRun {
     task_id: uuid::Uuid,
     log: AttemptLog,
     timeout: Option<TaskTimeoutMicros>,
+    left_work_grace: CancelGraceMicros,
 }
 
 /// Answers the sent run `run` by its first answer `first`, with the hold of
@@ -1186,6 +1208,7 @@ async fn answer_first(
         task_id,
         log,
         timeout,
+        left_work_grace,
     } = run;
     match first {
         FirstAnswer::Wait(FrameWait::Frame(ChildFrame::Result(result)))
@@ -1202,11 +1225,14 @@ async fn answer_first(
                 left = returned.left.count().get(),
                 "the body returned with work left on its loop; the deadline no longer applies",
             );
-            let body_return = BodyReturn {
-                end: returned.returned,
-                started_at: returned.started_at,
+            let leftover = LeftoverReturn {
+                returned: BodyReturn {
+                    end: returned.returned,
+                    started_at: returned.started_at,
+                },
+                grace: left_work_grace,
             };
-            end_after_return(shared, channel, task_id, log, body_return, held, answer).await
+            end_after_return(shared, channel, task_id, log, leftover, held, answer).await
         }
         FirstAnswer::Wait(FrameWait::Frame(other)) => {
             tracing::error!(task_id = %task_id, attempt = log.attempt.get(), trace_id = log.trace_id.log_field(), frame = ?other, "an isolated child sent a frame out of turn");
@@ -1490,11 +1516,14 @@ async fn end_after_stop(
         {
             // The body returned with work left before the child read the
             // cancel: as without a cancel.
-            let body_return = BodyReturn {
-                end: returned.returned,
-                started_at: returned.started_at,
+            let leftover = LeftoverReturn {
+                returned: BodyReturn {
+                    end: returned.returned,
+                    started_at: returned.started_at,
+                },
+                grace: left_work_grace_of(cancel_stop),
             };
-            end_after_return(shared, channel, task_id, log, body_return, held, answer).await
+            end_after_return(shared, channel, task_id, log, leftover, held, answer).await
         }
         FirstAnswer::Wait(FrameWait::Frame(other)) => {
             tracing::error!(task_id = %task_id, attempt = log.attempt.get(), trace_id = log.trace_id.log_field(), frame = ?other, "an isolated child sent a frame out of turn after a stop");
@@ -1722,8 +1751,15 @@ fn exit_not_seen(channel: &ChildChannel) -> AttemptEnd {
     AttemptEnd::EndUnknown { pid: channel.pid() }
 }
 
+/// A body return with left work and the grace the child gives that work
+/// before the cancel rounds.
+struct LeftoverReturn {
+    returned: BodyReturn,
+    grace: CancelGraceMicros,
+}
+
 /// After a return with work left: wait for the report of that work, bounded
-/// by [`ISOLATED_LEFTOVER_BACKSTOP`]. What the body returned, with the start
+/// by [`isolated_leftover_backstop`]. What the body returned, with the start
 /// of its attempt, is the end at every end of the child whose exit is seen.
 /// The task finished: its body returned.
 async fn end_after_return(
@@ -1731,10 +1767,11 @@ async fn end_after_return(
     channel: &mut ChildChannel,
     task_id: uuid::Uuid,
     log: AttemptLog,
-    returned: BodyReturn,
+    leftover: LeftoverReturn,
     held: HeldDispatch,
     answer: &mut TaskAnswer,
 ) -> AfterRun {
+    let LeftoverReturn { returned, grace } = leftover;
     let returned_end = match AttemptEnd::returned(returned) {
         ReportedEnd::Attempt(end) => end,
         ReportedEnd::SeatDefect(detail) => {
@@ -1743,7 +1780,7 @@ async fn end_after_return(
         }
     };
     answer.body_returned(returned_end.clone());
-    let until = Some(Instant::now() + ISOLATED_LEFTOVER_BACKSTOP);
+    let until = Some(Instant::now() + isolated_leftover_backstop(grace));
     match first_answer(shared, channel, until).await {
         FirstAnswer::Wait(FrameWait::Frame(ChildFrame::LeftWorkEnded(ended)))
             if ended.task_id == task_id =>
