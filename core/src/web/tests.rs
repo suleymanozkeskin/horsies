@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use super::app::WebState;
-use super::db_tests::{ACTION_ROUTES, BOTH};
+use super::db_tests::{get_as, ACTION_ROUTES, BOTH};
 use super::handler::GrantedAccess;
 use super::spa::{AssetStore, MemoryAssets};
 use super::{
@@ -158,6 +158,55 @@ async fn the_meta_route_answers_a_failed_connect_with_its_own_code() {
 
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(body["code"], "DATABASE_UNAVAILABLE");
+}
+
+/// Every route kind that reads or writes the database: a database that does not answer is a failure that may clear,
+/// so the answer is 503 `DATABASE_UNAVAILABLE` on a list, a detail, a health, a run listing, a worker listing, the
+/// meta route, the fleet metrics and each action. A route kind that answered 500 here would tell a caller that the
+/// failure stays.
+const DATABASE_READ_ROUTES: [&str; 13] = [
+    "/api/tasks",
+    "/api/tasks/0190a3c0-0000-7000-8000-000000000001",
+    "/api/workflows",
+    "/api/workflows/0190a3c0-0000-7000-8000-000000000001",
+    "/api/quarantines",
+    "/api/run-limits",
+    "/api/run-limits/limit/runs",
+    "/api/schedules",
+    "/api/queues",
+    "/api/health",
+    "/api/runs?list=TASK_RUNS",
+    "/api/workers",
+    "/api/meta",
+];
+
+#[tokio::test]
+async fn a_database_failure_that_may_clear_is_503_on_every_route_kind() {
+    let handler = handler_on(UNREACHABLE_URL, Actions::Enabled);
+
+    let mut answers = Vec::new();
+    for path in DATABASE_READ_ROUTES {
+        let grant = match path {
+            "/api/meta" => BOTH,
+            _ => ALLOWED,
+        };
+        answers.push((path, get_as(&handler, path, grant).await));
+    }
+    for (path, body) in ACTION_ROUTES {
+        answers.push((
+            path,
+            answer(&handler, post_request(path, true, body), BOTH).await,
+        ));
+    }
+
+    for (path, (status, body)) in &answers {
+        assert_eq!(*status, StatusCode::SERVICE_UNAVAILABLE, "{path}: {body}");
+        assert_eq!(body["code"], "DATABASE_UNAVAILABLE", "{path}: {body}");
+    }
+    assert_eq!(
+        answers.len(),
+        DATABASE_READ_ROUTES.len() + ACTION_ROUTES.len()
+    );
 }
 
 #[tokio::test]
