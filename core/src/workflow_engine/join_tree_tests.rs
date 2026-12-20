@@ -364,6 +364,136 @@ fn size_bound_refuses_tree_above_max_nodes_and_deep_metrics_never_overflow() {
     assert_eq!(deep_tree.metrics(), (500, 501));
 }
 
+/// The length of the Join-node chain of the stack test: the longest chain that a
+/// graph of [`GRAPH_NODE_COUNT_MAXIMUM`] nodes can hold is longer, so this is a
+/// chain that a real graph may have.
+const JOIN_NODE_CHAIN_LENGTH: usize = 5_000;
+/// The stack of the thread that runs the chain test: 2 MiB, the stack that
+/// tokio gives a thread when no size is set.
+const CHAIN_TEST_STACK_BYTES: usize = 2 * 1024 * 1024;
+/// The layers of the layered Join-node graph. Each layer holds two Join nodes
+/// that each wait for both nodes of the layer below, so a walk that does not
+/// remember its answers makes 2 to the power of this many visits.
+const JOIN_NODE_LAYERS: usize = 24;
+/// The time that the layered graph may take: a walk with a memo ends in
+/// milliseconds; the walk without one takes minutes.
+const LAYERED_GRAPH_TIME_BOUND: std::time::Duration = std::time::Duration::from_secs(1);
+
+fn step_seq_of(position: usize) -> i32 {
+    i32::try_from(position).expect("the test graph is smaller than i32")
+}
+
+/// A consumer task that reads the value of step 1 and waits for `last`.
+fn consumer_of_step_one(step_seq: i32, last: i32) -> GraphNodeSpec {
+    let mut consumer = GraphTaskNodeSpec::new("t.a");
+    consumer.input_bindings.push(NodeInputBinding::NodeValue {
+        field: "from_a".to_owned(),
+        source_step_seq: 1,
+    });
+    GraphNodeSpec::task(
+        step_seq,
+        "consumer",
+        consumer,
+        vec![GraphEdge::succeeded(last)],
+    )
+}
+
+/// Step 1 is a task; steps 2 to `length + 1` are Join nodes, each waiting for the one below;
+/// the last step is a consumer that reads step 1.
+fn join_node_chain(length: usize) -> GraphBlueprint {
+    let mut nodes = vec![plain_task(1, "a")];
+    for position in 2..=length + 1 {
+        nodes.push(GraphNodeSpec::join(
+            step_seq_of(position),
+            format!("j{position}"),
+            GraphJoinRule::AllOf,
+            vec![GraphEdge::succeeded(step_seq_of(position - 1))],
+        ));
+    }
+    let consumer_seq = step_seq_of(length + 2);
+    nodes.push(consumer_of_step_one(consumer_seq, consumer_seq - 1));
+    GraphBlueprint {
+        nodes,
+        end: GraphEndRule::all_of(Some(consumer_seq), vec![GraphEdge::succeeded(consumer_seq)]),
+    }
+}
+
+/// Steps 1 and 2 are tasks; each layer adds two Join nodes that wait (by `rule`) for both nodes
+/// of the layer below; the last step is a consumer that reads step 1.
+fn layered_join_node_graph(layers: usize, rule: GraphJoinRule) -> GraphBlueprint {
+    let mut nodes = vec![plain_task(1, "a"), plain_task(2, "b")];
+    let mut below = [1, 2];
+    let mut next = 3;
+    for _ in 0..layers {
+        let edges = vec![
+            GraphEdge::succeeded(below[0]),
+            GraphEdge::succeeded(below[1]),
+        ];
+        for offset in 0..2 {
+            nodes.push(GraphNodeSpec::join(
+                next + offset,
+                format!("j{}", next + offset),
+                rule,
+                edges.clone(),
+            ));
+        }
+        below = [next, next + 1];
+        next += 2;
+    }
+    nodes.push(consumer_of_step_one(next, below[0]));
+    nodes.push(GraphNodeSpec::task(
+        next + 1,
+        "sink",
+        GraphTaskNodeSpec::new("t.a"),
+        vec![GraphEdge::succeeded(below[1])],
+    ));
+    GraphBlueprint {
+        nodes,
+        end: GraphEndRule::all_of(
+            Some(next),
+            vec![GraphEdge::succeeded(next), GraphEdge::succeeded(next + 1)],
+        ),
+    }
+}
+
+#[test]
+fn a_chain_of_join_nodes_validates_on_a_two_mebibyte_stack() {
+    let blueprint = join_node_chain(JOIN_NODE_CHAIN_LENGTH);
+    let validated = std::thread::Builder::new()
+        .stack_size(CHAIN_TEST_STACK_BYTES)
+        .spawn(move || validate_graph_blueprint(&blueprint))
+        .expect("the test thread starts")
+        .join()
+        .expect("the validation ends without a panic");
+    assert_eq!(validated, Ok(()));
+}
+
+#[test]
+fn a_layered_graph_of_join_nodes_validates_inside_the_time_bound() {
+    let blueprint = layered_join_node_graph(JOIN_NODE_LAYERS, GraphJoinRule::AllOf);
+    let started = std::time::Instant::now();
+    let validated = validate_graph_blueprint(&blueprint);
+    let elapsed = started.elapsed();
+    assert_eq!(validated, Ok(()));
+    assert!(
+        elapsed < LAYERED_GRAPH_TIME_BOUND,
+        "the validation of {JOIN_NODE_LAYERS} layers took {elapsed:?}"
+    );
+}
+
+#[test]
+fn a_layered_graph_of_any_of_join_nodes_does_not_guarantee_the_step_that_a_binding_reads() {
+    let blueprint = layered_join_node_graph(3, GraphJoinRule::AnyOf);
+    let problems = validate_graph_blueprint(&blueprint).expect_err("step 1 is not guaranteed");
+    assert!(problems.iter().any(|problem| matches!(
+        problem,
+        GraphValidationProblem::ValueBindingNotGuaranteedSucceeded {
+            source_step_seq: 1,
+            ..
+        }
+    )));
+}
+
 #[test]
 fn unsatisfied_leaf_collection_skips_satisfied_sibling_sub_joins() {
     // AllOf(AnyOf(1, 2), 3): 1 succeeded, 2 failed, 3 failed -> AnyOf(1, 2) is Met,
