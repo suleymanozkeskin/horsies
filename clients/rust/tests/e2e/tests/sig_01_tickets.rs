@@ -8,9 +8,7 @@ use horsies::{
     StartOutcome, StepKind, WaitError, WakeUpEndCode, WorkflowRunEvent,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
-use horsies_e2e::helpers::{
-    AttemptsOfBody, check_attempts_match_ledger, wait_for_end,
-};
+use horsies_e2e::helpers::{AttemptsOfBody, check_attempts_match_ledger, wait_for_end};
 use horsies_e2e::invariants::{
     self, EffectSet, StepAddress, body_key, completed_text, effect_set, task_id,
 };
@@ -20,8 +18,8 @@ use horsies_e2e::programs::tickets::{
     self as program, CUSTOMER_REPLY, CustomerReply, REPLIES_PER_TICKET, TicketIn, TicketRunRef,
     Transcript,
 };
-use horsies_e2e::selection::{Mode, Program, Selection};
 use horsies_e2e::scenario_per_mode;
+use horsies_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const T1: &str = "T1";
@@ -221,30 +219,9 @@ async fn scenario(mode: Mode) {
 
     // Replies before the first wait opens are buffered: two for T1 in order, and one that carries the match key of
     // T2 (it stays in the buffer of T1: no wait of T1 asks for that key).
-    send_reply(
-        &app,
-        &runs[T1],
-        &texts(T1)[0],
-        T1,
-        SignalDelivery::Buffered,
-    )
-    .await;
-    send_reply(
-        &app,
-        &runs[T1],
-        &texts(T1)[1],
-        T1,
-        SignalDelivery::Buffered,
-    )
-    .await;
-    send_reply(
-        &app,
-        &runs[T1],
-        "for-t2",
-        T2,
-        SignalDelivery::Buffered,
-    )
-    .await;
+    send_reply(&app, &runs[T1], &texts(T1)[0], T1, SignalDelivery::Buffered).await;
+    send_reply(&app, &runs[T1], &texts(T1)[1], T1, SignalDelivery::Buffered).await;
+    send_reply(&app, &runs[T1], "for-t2", T2, SignalDelivery::Buffered).await;
     for ticket_id in [T1, T2] {
         ledger::open_gate(&url, &program::open_gate(ticket_id))
             .await
@@ -296,7 +273,11 @@ async fn scenario(mode: Mode) {
         .kill_tree()
         .expect("the kill of the first worker");
     assert!(
-        !scenario.workers.get(first).alive().expect("poll the killed worker"),
+        !scenario
+            .workers
+            .get(first)
+            .alive()
+            .expect("poll the killed worker"),
         "the killed worker process is still alive"
     );
     assert_eq!(
@@ -332,7 +313,13 @@ async fn scenario(mode: Mode) {
 
     // After the recovery T2 takes the reply that waited, then its third and fourth; its fourth log stands at a
     // gate, so two more replies are accepted into the buffer of a ticket that has not ended.
-    wait_parked(&app, &runs[T2], 2, "T2 waiting for its third reply after the recovery").await;
+    wait_parked(
+        &app,
+        &runs[T2],
+        2,
+        "T2 waiting for its third reply after the recovery",
+    )
+    .await;
     send_reply(
         &app,
         &runs[T2],
@@ -357,30 +344,18 @@ async fn scenario(mode: Mode) {
         "the fourth log of T2 at its gate",
     )
     .await;
-    send_reply(
-        &app,
-        &runs[T2],
-        "extra-1",
-        T2,
-        SignalDelivery::Buffered,
-    )
-    .await;
-    send_reply(
-        &app,
-        &runs[T2],
-        "extra-2",
-        T2,
-        SignalDelivery::Buffered,
-    )
-    .await;
+    send_reply(&app, &runs[T2], "extra-1", T2, SignalDelivery::Buffered).await;
+    send_reply(&app, &runs[T2], "extra-2", T2, SignalDelivery::Buffered).await;
     for ticket_id in [T1, T2] {
         ledger::open_gate(&url, &program::last_gate(ticket_id))
             .await
             .expect("a last gate opens");
     }
 
-    let mut ends: BTreeMap<&str, Result<Transcript, WaitError<program::TicketError, horsies::DurableRunEndReason>>> =
-        BTreeMap::new();
+    let mut ends: BTreeMap<
+        &str,
+        Result<Transcript, WaitError<program::TicketError, horsies::DurableRunEndReason>>,
+    > = BTreeMap::new();
     for (ticket_id, run) in &runs {
         let end = wait_for_end(&app, run, RECOVERY_BOUND).await;
         let _previous = ends.insert(*ticket_id, end);
@@ -425,12 +400,7 @@ async fn scenario(mode: Mode) {
         &app,
         &runs[T2],
         &[
-            delivered,
-            delivered,
-            delivered,
-            delivered,
-            buffered,
-            buffered,
+            delivered, delivered, delivered, delivered, buffered, buffered,
         ],
     )
     .await;
@@ -461,13 +431,9 @@ async fn scenario(mode: Mode) {
         for number in 1..=REPLIES_PER_TICKET {
             let step = 1 + 2 * number;
             let key = format!("{ticket_id}:{number}");
-            let made = invariants::step_run_id(
-                &app,
-                &runs[ticket_id],
-                StepAddress::Number(step),
-            )
-            .await
-            .unwrap_or_else(|| panic!("{ticket_id} step {step} (log) made no run"));
+            let made = invariants::step_run_id(&app, &runs[ticket_id], StepAddress::Number(step))
+                .await
+                .unwrap_or_else(|| panic!("{ticket_id} step {step} (log) made no run"));
             let id = task_id(made, &format!("{ticket_id} step {step}"));
             task_runs.push((id, "log", key));
         }

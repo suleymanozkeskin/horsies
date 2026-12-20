@@ -9,9 +9,10 @@ use horsies::blocking;
 use horsies::{
     Attempt, AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec, BlockingTask,
     BlockingTaskSpec, Client, Cluster, Deadline, Definitions, DurableFunction, DurableFunctionCall,
-    DurableFunctionSpec, DurableRunRef, Execution, HorsiesError, IsolatedProcesses, NoError, RunStop,
-    SendOutcome, SharedAsyncProcesses, SharedProcessSpec, SharedThreadProcesses, StepEndReason,
-    StepError, StepFacts, Task, TaskRunRef, TaskSpec, Worker, WorkflowContext, WorkflowPolicy,
+    DurableFunctionSpec, DurableRunRef, Execution, HorsiesError, IsolatedProcesses, NoError,
+    RunStop, SendOutcome, SharedAsyncProcesses, SharedProcessSpec, SharedThreadProcesses,
+    StepEndReason, StepError, StepFacts, Task, TaskRunRef, TaskSpec, Worker, WorkflowContext,
+    WorkflowPolicy,
 };
 use serde::{Deserialize, Serialize};
 
@@ -136,9 +137,7 @@ impl ReasonText for horsies::NodeEndReason {
     }
 }
 
-pub fn describe<T, E: HorsiesError, N: ReasonText>(
-    outcome: &Result<T, StepError<E, N>>,
-) -> String {
+pub fn describe<T, E: HorsiesError, N: ReasonText>(outcome: &Result<T, StepError<E, N>>) -> String {
     match outcome {
         Ok(_) => "COMPLETED".to_owned(),
         Err(StepError::Failed(error)) => match error.code() {
@@ -313,9 +312,12 @@ macro_rules! async_catalogue_tasks {
                 start_only(&value.name, "step", &attempt).await;
                 let _outcome = attempt
                     .app()
-                    .send(Noop::call(StepIn {
-                        name: "noop".to_owned(),
-                    }).priority(INVALID_PRIORITY))
+                    .send(
+                        Noop::call(StepIn {
+                            name: "noop".to_owned(),
+                        })
+                        .priority(INVALID_PRIORITY),
+                    )
                     .await;
                 Ok(Value { name: value.name })
             }
@@ -337,9 +339,12 @@ macro_rules! async_catalogue_tasks {
                 start_only(&value.name, "step", &attempt).await;
                 match attempt
                     .app()
-                    .send(Noop::call(StepIn {
-                        name: "noop".to_owned(),
-                    }).priority(INVALID_PRIORITY))
+                    .send(
+                        Noop::call(StepIn {
+                            name: "noop".to_owned(),
+                        })
+                        .priority(INVALID_PRIORITY),
+                    )
                     .await
                 {
                     SendOutcome::Sent(_) => Ok(Value { name: value.name }),
@@ -422,9 +427,7 @@ macro_rules! async_program {
                 ) -> Result<Catalogue, RunStop<NoError>> {
                     let mut ends = Vec::new();
                     for name in value.names {
-                        let input = StepIn {
-                            name: name.clone(),
-                        };
+                        let input = StepIn { name: name.clone() };
                         let text = match name.as_str() {
                             "raises" => describe(&ctx.run_step(Raises::call(input)).await),
                             "wrong_type" => describe(&ctx.run_step(WrongType::call(input)).await),
@@ -443,13 +446,14 @@ macro_rules! async_program {
                                 describe(&ctx.run_step(ReturnsRefusal::call(input)).await)
                             }
                             "exhausts" => describe(&ctx.run_step(Exhausts::call(input)).await),
-                            "blocked_by_deadline" => describe(
-                                &ctx.run_step(
-                                    Blocked::call(input)
-                                        .deadline(Deadline::every_attempt_start_by(BLOCKED_DEADLINE)),
+                            "blocked_by_deadline" => {
+                                describe(
+                                    &ctx.run_step(Blocked::call(input).deadline(
+                                        Deadline::every_attempt_start_by(BLOCKED_DEADLINE),
+                                    ))
+                                    .await,
                                 )
-                                .await,
-                            ),
+                            }
                             unknown => panic!("no such step {unknown}"),
                         };
                         ends.push(text);
@@ -772,9 +776,7 @@ pub mod shared_thread {
         ) -> Result<Catalogue, RunStop<NoError>> {
             let mut ends = Vec::new();
             for name in value.names {
-                let input = StepIn {
-                    name: name.clone(),
-                };
+                let input = StepIn { name: name.clone() };
                 let text = match name.as_str() {
                     "raises" => describe(&ctx.run_step(Raises::call(input))),
                     "wrong_type" => describe(&ctx.run_step(WrongType::call(input))),

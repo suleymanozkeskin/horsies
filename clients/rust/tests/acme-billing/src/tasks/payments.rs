@@ -3,8 +3,8 @@
 use std::time::Duration;
 
 use horsies::{
-    Attempt, AttemptStop, Execution, KeyedSendOutcome, NoError, Once, PROCESS_LOSS_CODES, Retention, Retry, RunEndHookInput,
-    RunEndKind, Sent, Task, TaskSpec,
+    Attempt, AttemptStop, Execution, KeyedSendOutcome, NoError, Once, PROCESS_LOSS_CODES,
+    Retention, Retry, RunEndHookInput, RunEndKind, Sent, Task, TaskSpec,
 };
 
 use crate::clients::{InvoiceEnd, LEDGER, MAILER, METRICS, STRIPE};
@@ -38,7 +38,10 @@ impl Task for ChargeCard {
             .publish(CHARGE_PROGRESS)
     }
 
-    async fn run(attempt: Attempt, input: ChargeInput) -> Result<ChargeReceipt, AttemptStop<ChargeError>> {
+    async fn run(
+        attempt: Attempt,
+        input: ChargeInput,
+    ) -> Result<ChargeReceipt, AttemptStop<ChargeError>> {
         let charging = format!("charging invoice {}\n", input.invoice_id);
         attempt.output().write(charging.as_bytes()).await;
         attempt.publish(CHARGE_PROGRESS, 30).await;
@@ -89,7 +92,10 @@ impl Task for RefundCharge {
             .retention(Retention::days(30))
     }
 
-    async fn run(attempt: Attempt, input: RefundInput) -> Result<RefundReceipt, AttemptStop<RefundError>> {
+    async fn run(
+        attempt: Attempt,
+        input: RefundInput,
+    ) -> Result<RefundReceipt, AttemptStop<RefundError>> {
         let refund = STRIPE
             .refund(&input.charge_id, &input.reason, attempt.operation_key())
             .await;
@@ -122,7 +128,10 @@ impl Task for PostPayment {
             .retention(Retention::days(30))
     }
 
-    async fn run(attempt: Attempt, input: PaymentPosting) -> Result<LedgerEntry, AttemptStop<LedgerPostError>> {
+    async fn run(
+        attempt: Attempt,
+        input: PaymentPosting,
+    ) -> Result<LedgerEntry, AttemptStop<LedgerPostError>> {
         let posted = LEDGER
             .post_payment(
                 &input.tenant_id,
@@ -181,7 +190,10 @@ impl Task for SweepOverdueInvoices {
             .retry(Retry::fixed(2, Duration::from_secs(10)).on_built_in(PROCESS_LOSS_CODES))
     }
 
-    async fn run(attempt: Attempt, input: DunningSweepInput) -> Result<DunningSummary, AttemptStop<NoError>> {
+    async fn run(
+        attempt: Attempt,
+        input: DunningSweepInput,
+    ) -> Result<DunningSummary, AttemptStop<NoError>> {
         let mut sent = 0;
         for invoice in STRIPE.list_overdue(input.lookback_hours).await {
             let reminder = InvoiceEmailInput {

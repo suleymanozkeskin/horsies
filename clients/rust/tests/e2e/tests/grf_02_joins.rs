@@ -4,23 +4,20 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use horsies::{
-    Client, DefinitionRef, GraphRunEndReason, NodeEndDeadline, NodeEndReason,
-    Reason, RunEndKind, StepError, StepFacts, StepKind, StepRun, StepState, TaskRunRef,
-    WaitAnswer, WaitError,
+    Client, DefinitionRef, GraphRunEndReason, NodeEndDeadline, NodeEndReason, Reason, RunEndKind,
+    StepError, StepFacts, StepKind, StepRun, StepState, TaskRunRef, WaitAnswer, WaitError,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until};
 use horsies_e2e::helpers::wait_for_end;
-use horsies_e2e::invariants::{
-    self, body_key, completed_text, effect_set, task_id,
-};
+use horsies_e2e::invariants::{self, body_key, completed_text, effect_set, task_id};
 use horsies_e2e::ledger;
 use horsies_e2e::liveness::STEP_BOUND;
 use horsies_e2e::mix;
 use horsies_e2e::programs::joins::{
-    self as program, GraphChoice, GraphIn, GraphRunRef, Late, NodeIn, NodeOut, FAN_WIDTH,
+    self as program, FAN_WIDTH, GraphChoice, GraphIn, GraphRunRef, Late, NodeIn, NodeOut,
 };
-use horsies_e2e::selection::{Mode, Program, Selection};
 use horsies_e2e::scenario_per_mode;
+use horsies_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const LATE: &str = "L";
@@ -105,9 +102,7 @@ fn is_unhandled_exception<T, E>(outcome: &Result<T, StepError<E, NodeEndReason>>
     )
 }
 
-fn is_end_join_not_met<T, E>(
-    outcome: &Result<T, WaitError<E, GraphRunEndReason>>,
-) -> bool {
+fn is_end_join_not_met<T, E>(outcome: &Result<T, WaitError<E, GraphRunEndReason>>) -> bool {
     matches!(
         outcome,
         Err(WaitError::NotCompleted(not_completed))
@@ -126,7 +121,11 @@ async fn check_node_skipped(
         Some(outcome) => assert!(is_skipped(outcome), "{node}: {outcome:?}"),
         None => panic!("{node}: no outcome"),
     }
-    assert!(matches!(state.facts, StepFacts::Skipped(_)), "{node}: {:?}", state.facts);
+    assert!(
+        matches!(state.facts, StepFacts::Skipped(_)),
+        "{node}: {:?}",
+        state.facts
+    );
 }
 
 async fn scenario(mode: Mode) {
@@ -188,7 +187,10 @@ async fn scenario(mode: Mode) {
     // still at its gate, and the run is still open.
     let quorum_run = start_graph(&app, mode, GraphChoice::Quorum, QUORUM).await;
     wait_until(
-        async || match app.step(&quorum_run, "after".to_owned(), program::ok_definition()).await {
+        async || match app
+            .step(&quorum_run, "after".to_owned(), program::ok_definition())
+            .await
+        {
             Ok(found) if matches!(found.facts, StepFacts::Skipped(_)) => Some(()),
             _ => None,
         },
@@ -197,12 +199,19 @@ async fn scenario(mode: Mode) {
     )
     .await;
     let slow_starts = invariants::ledger_starts(&url, Some("slow")).await;
-    assert!(slow_starts.iter().any(|start| start.key == label_key(QUORUM, "p3")));
+    assert!(
+        slow_starts
+            .iter()
+            .any(|start| start.key == label_key(QUORUM, "p3"))
+    );
     let effects = ledger::effects(&url).await.expect("effects");
     assert!(!effects.iter().any(|effect| effect.effect == "slow"));
     match app.wait(&quorum_run, Duration::ZERO).await {
         Ok(WaitAnswer::StillOpen(open)) => assert!(
-            matches!(open.state, horsies::WorkflowRunStateCode::Active | horsies::WorkflowRunStateCode::Ending),
+            matches!(
+                open.state,
+                horsies::WorkflowRunStateCode::Active | horsies::WorkflowRunStateCode::Ending
+            ),
             "{:?}",
             open.state
         ),
@@ -287,11 +296,8 @@ async fn scenario(mode: Mode) {
         },
         other => panic!("flaky facts: {other}"),
     };
-    let flaky_attempts = invariants::attempts(
-        &app,
-        &program::flaky_ref(task_id(flaky_run, "flaky")),
-    )
-    .await;
+    let flaky_attempts =
+        invariants::attempts(&app, &program::flaky_ref(task_id(flaky_run, "flaky"))).await;
     assert_eq!(flaky_attempts.len(), 1, "{flaky_attempts:?}");
 
     // A fan-in of fifty parents into one join step.
@@ -305,8 +311,14 @@ async fn scenario(mode: Mode) {
         Err(failure) => panic!("fan: {failure}"),
     }
     let fan_steps = invariants::steps(&app, &fan_run).await;
-    let joins = fan_steps.iter().filter(|step| step.kind() == StepKind::Join).count();
-    let tasks = fan_steps.iter().filter(|step| step.kind() == StepKind::Task).count();
+    let joins = fan_steps
+        .iter()
+        .filter(|step| step.kind() == StepKind::Join)
+        .count();
+    let tasks = fan_steps
+        .iter()
+        .filter(|step| step.kind() == StepKind::Task)
+        .count();
     assert_eq!(joins, 1);
     assert_eq!(tasks, FAN_WIDTH + 1);
 
@@ -368,7 +380,8 @@ async fn scenario(mode: Mode) {
         &effect_set(&[("ok", &ok_refs), ("blocker", &blocker_refs)]),
     )
     .await;
-    let mut starts: std::collections::BTreeMap<invariants::BodyKey, usize> = std::collections::BTreeMap::new();
+    let mut starts: std::collections::BTreeMap<invariants::BodyKey, usize> =
+        std::collections::BTreeMap::new();
     for key in &ok_keys {
         let _previous = starts.insert(body_key("ok", key), 1);
     }

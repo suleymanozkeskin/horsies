@@ -17,8 +17,8 @@ use horsies::{
 use serde::{Deserialize, Serialize};
 
 use crate::programs::common::{
-    BODY_TIMEOUT, WORKFLOW_DEADLINE, mixed_worker, start_only, start_only_blocking,
-    wait_at_gate, wait_at_gate_blocking,
+    BODY_TIMEOUT, WORKFLOW_DEADLINE, mixed_worker, start_only, start_only_blocking, wait_at_gate,
+    wait_at_gate_blocking,
 };
 use crate::selection::Mode;
 
@@ -233,7 +233,8 @@ macro_rules! async_program {
                                 if outcome.is_ok() {
                                     break;
                                 }
-                                let retry = matches!(&outcome, Err(horsies::StepError::NotCompleted(_)));
+                                let retry =
+                                    matches!(&outcome, Err(horsies::StepError::NotCompleted(_)));
                                 if retry {
                                     outcome = ctx
                                         .run_inline_step(Checkpoint::inline_call(CheckpointIn {
@@ -257,7 +258,7 @@ macro_rules! async_program {
                                     }
                                 }
                                 Err(horsies::StepError::NotCompleted(failure)) => {
-                                    return Err(failure.into())
+                                    return Err(failure.into());
                                 }
                                 Err(horsies::StepError::Failed(never)) => match never {},
                             }
@@ -362,15 +363,21 @@ macro_rules! async_program {
                     .durable_function::<StepsLeftProbe>()
             }
 
-            pub fn meter_v1_call(input: MeterIn) -> DurableFunctionCall<MeterIn, MeterOut, NoError> {
+            pub fn meter_v1_call(
+                input: MeterIn,
+            ) -> DurableFunctionCall<MeterIn, MeterOut, NoError> {
                 MeterV1::call(input)
             }
 
-            pub fn meter_v2_call(input: MeterIn) -> DurableFunctionCall<MeterIn, MeterOut, NoError> {
+            pub fn meter_v2_call(
+                input: MeterIn,
+            ) -> DurableFunctionCall<MeterIn, MeterOut, NoError> {
                 MeterV2::call(input)
             }
 
-            pub fn greedy_call(input: GreedyIn) -> DurableFunctionCall<GreedyIn, GreedyOut, NoError> {
+            pub fn greedy_call(
+                input: GreedyIn,
+            ) -> DurableFunctionCall<GreedyIn, GreedyOut, NoError> {
                 Greedy::call(input)
             }
 
@@ -510,10 +517,9 @@ pub mod shared_thread {
                         }
                         let retry = matches!(&outcome, Err(horsies::StepError::NotCompleted(_)));
                         if retry {
-                            outcome =
-                                ctx.run_inline_step(Checkpoint::inline_call(CheckpointIn {
-                                    customer: value.customer.clone(),
-                                }));
+                            outcome = ctx.run_inline_step(Checkpoint::inline_call(CheckpointIn {
+                                customer: value.customer.clone(),
+                            }));
                         }
                     }
                     match outcome {
@@ -529,7 +535,7 @@ pub mod shared_thread {
                             }
                         }
                         Err(horsies::StepError::NotCompleted(failure)) => {
-                            return Err(failure.into())
+                            return Err(failure.into());
                         }
                         Err(horsies::StepError::Failed(never)) => match never {},
                     }
@@ -663,7 +669,10 @@ pub fn worker(mode: Mode) -> Worker {
     }
 }
 
-pub fn meter_v1_call(mode: Mode, input: MeterIn) -> DurableFunctionCall<MeterIn, MeterOut, NoError> {
+pub fn meter_v1_call(
+    mode: Mode,
+    input: MeterIn,
+) -> DurableFunctionCall<MeterIn, MeterOut, NoError> {
     match mode {
         Mode::SharedAsync => shared_async::meter_v1_call(input),
         Mode::SharedThread => shared_thread::meter_v1_call(input),
@@ -671,7 +680,10 @@ pub fn meter_v1_call(mode: Mode, input: MeterIn) -> DurableFunctionCall<MeterIn,
     }
 }
 
-pub fn greedy_call(mode: Mode, input: GreedyIn) -> DurableFunctionCall<GreedyIn, GreedyOut, NoError> {
+pub fn greedy_call(
+    mode: Mode,
+    input: GreedyIn,
+) -> DurableFunctionCall<GreedyIn, GreedyOut, NoError> {
     match mode {
         Mode::SharedAsync => shared_async::greedy_call(input),
         Mode::SharedThread => shared_thread::greedy_call(input),

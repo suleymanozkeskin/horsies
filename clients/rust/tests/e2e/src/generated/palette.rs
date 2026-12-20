@@ -4,21 +4,21 @@ use std::time::Duration;
 
 use horsies::blocking;
 use horsies::{
-    Attempt, AttemptStop, BlockingDatabaseStepSpec, BlockingDatabaseStepTask, BlockingDurableFunction,
-    BlockingDurableFunctionSpec, BlockingTask, BlockingTaskSpec, BuiltInCode, CallerTransaction,
-    DatabaseStepCall, DatabaseStepSpec, DatabaseStepTask, DefinitionRef, Definitions,
-    DurableFunction, DurableFunctionCall, DurableFunctionSpec, Execution, Graph, GraphBuilder,
-    GraphCall, GraphEnd, GraphSpec, InlineStepCall, NewSegment, NewSegmentWithOpenSteps, Retry,
-    RunDeadline, RunLimit, RunStop, StepEndHookInput, Task, TaskCall, TaskRunRef, TaskSpec,
-    WhenFull, WorkflowContext,
+    Attempt, AttemptStop, BlockingDatabaseStepSpec, BlockingDatabaseStepTask,
+    BlockingDurableFunction, BlockingDurableFunctionSpec, BlockingTask, BlockingTaskSpec,
+    BuiltInCode, CallerTransaction, DatabaseStepCall, DatabaseStepSpec, DatabaseStepTask,
+    DefinitionRef, Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec,
+    Execution, Graph, GraphBuilder, GraphCall, GraphEnd, GraphSpec, InlineStepCall, NewSegment,
+    NewSegmentWithOpenSteps, Retry, RunDeadline, RunLimit, RunStop, StepEndHookInput, Task,
+    TaskCall, TaskRunRef, TaskSpec, WhenFull, WorkflowContext,
 };
 
-use crate::generated::case_model::{canonical_run, Mode, Run as CaseRun};
+use crate::generated::case_model::{Mode, Run as CaseRun, canonical_run};
 use crate::generated::ledger_gen::{self, AttemptFacts};
-use crate::generated::logs::{with_logs, HookRecord};
+use crate::generated::logs::{HookRecord, with_logs};
 use crate::generated::palette_types::{
-    GenError, PaletteNodeValue, RunIn, TaskOutput, WorkIn, GEN_ASK, GEN_NOTE, GEN_PATCH,
-    GEN_PUBLISHED, GEN_TIGHT,
+    GEN_ASK, GEN_NOTE, GEN_PATCH, GEN_PUBLISHED, GEN_TIGHT, GenError, PaletteNodeValue, RunIn,
+    TaskOutput, WorkIn,
 };
 
 pub const BODY_TIMEOUT: Duration = Duration::from_secs(60);
@@ -71,7 +71,10 @@ async fn hold_async(stage: &str, path: &str) {
     let gate = gate_name(stage, path);
     match ledger_gen::wait_gate(&gate, ledger_gen::GATE_BOUND).await {
         Ok(true) => {}
-        Ok(false) => panic!("{path}: gate {gate} not opened within {:?}", ledger_gen::GATE_BOUND),
+        Ok(false) => panic!(
+            "{path}: gate {gate} not opened within {:?}",
+            ledger_gen::GATE_BOUND
+        ),
         Err(error) => panic!("{path}: the gate {gate} failed: {error}"),
     }
 }
@@ -86,7 +89,10 @@ fn hold_blocking(stage: &str, path: &str) {
     let gate = gate_name(stage, path);
     match ledger_gen::wait_gate_blocking(&gate, ledger_gen::GATE_BOUND) {
         Ok(true) => {}
-        Ok(false) => panic!("{path}: gate {gate} not opened within {:?}", ledger_gen::GATE_BOUND),
+        Ok(false) => panic!(
+            "{path}: gate {gate} not opened within {:?}",
+            ledger_gen::GATE_BOUND
+        ),
         Err(error) => panic!("{path}: the gate {gate} failed: {error}"),
     }
 }
@@ -113,9 +119,8 @@ pub const WAIT_LIMIT: RunLimit = RunLimit::new("gen_wait_place", 1, WhenFull::Wa
 
 pub fn retry_for(name: &str) -> Retry<GenError> {
     match name {
-        "gen_task_none" | "gen_task_fanout" | "gen_task_refuse" | "gen_db_step" | "gen_hook_task" => {
-            Retry::none()
-        }
+        "gen_task_none" | "gen_task_fanout" | "gen_task_refuse" | "gen_db_step"
+        | "gen_hook_task" => Retry::none(),
         "gen_task_declared" => Retry::fixed(3, FAST_RETRY_DELAY).on(GenError::GEN_ERROR),
         "gen_task_loss" => {
             if std::env::var("HORSIES_GEN_PLANT").is_ok_and(|value| value == "no_loss_retry") {
@@ -127,9 +132,7 @@ pub fn retry_for(name: &str) -> Retry<GenError> {
         "gen_task_exponential" => Retry::exponential(3, FAST_RETRY_DELAY, EXPONENTIAL_MAX_DELAY)
             .on(GenError::GEN_ERROR)
             .on_built_in(&LOSS_CODES),
-        "gen_task_slow" | "gen_task_wait" => {
-            Retry::fixed(2, TIME_UNIT).on(GenError::GEN_ERROR)
-        }
+        "gen_task_slow" | "gen_task_wait" => Retry::fixed(2, TIME_UNIT).on(GenError::GEN_ERROR),
         "gen_db_step_retry" => Retry::fixed(2, FAST_RETRY_DELAY).on(GenError::GEN_ERROR),
         other => panic!("unknown palette task {other}"),
     }
@@ -237,8 +240,7 @@ pub fn task_body_blocking(
     hold_blocking("before_effect", &value.path);
     let result = scripted_result(&value, attempt.number());
     if result.is_ok() {
-        if let Err(error) =
-            ledger_gen::apply_effect_blocking(&value.step_kind, &value.path, &facts)
+        if let Err(error) = ledger_gen::apply_effect_blocking(&value.step_kind, &value.path, &facts)
         {
             panic!("{}: the ledger effect failed: {error}", value.path);
         }
@@ -451,8 +453,7 @@ macro_rules! palette_hook_task {
 }
 
 pub type TaskCallMaker = fn(&str, WorkIn) -> Option<TaskCall<WorkIn, TaskOutput, GenError>>;
-pub type InlineCallMaker =
-    fn(&str, WorkIn) -> Option<InlineStepCall<WorkIn, TaskOutput, GenError>>;
+pub type InlineCallMaker = fn(&str, WorkIn) -> Option<InlineStepCall<WorkIn, TaskOutput, GenError>>;
 pub type DatabaseCallMaker =
     fn(&str, WorkIn) -> Option<DatabaseStepCall<WorkIn, TaskOutput, GenError>>;
 pub type HookDefinitionMaker = fn() -> DefinitionRef<
@@ -473,8 +474,10 @@ pub struct PaletteOps {
         fn(&WorkflowContext, u8, RunIn) -> Result<NewSegment, NewSegmentWithOpenSteps>,
     pub blocking_new_segment:
         fn(&blocking::WorkflowContext, u8, RunIn) -> Result<NewSegment, NewSegmentWithOpenSteps>,
-    pub durable_v1_ref: fn(horsies::WorkflowRunId) -> horsies::DurableRunRef<RunIn, PaletteNodeValue, GenError>,
-    pub durable_v2_ref: fn(horsies::WorkflowRunId) -> horsies::DurableRunRef<RunIn, PaletteNodeValue, GenError>,
+    pub durable_v1_ref:
+        fn(horsies::WorkflowRunId) -> horsies::DurableRunRef<RunIn, PaletteNodeValue, GenError>,
+    pub durable_v2_ref:
+        fn(horsies::WorkflowRunId) -> horsies::DurableRunRef<RunIn, PaletteNodeValue, GenError>,
     pub graph_ref: fn(horsies::WorkflowRunId) -> horsies::GraphRunRef<RunIn, PaletteNodeValue>,
     pub definitions: fn() -> Definitions,
 }
@@ -525,20 +528,36 @@ fn check_graph_input() -> RunIn {
 }
 
 macro_rules! add_task {
-    (async, $defs:expr, $ty:ty) => { $defs.task::<$ty>() };
-    (blocking, $defs:expr, $ty:ty) => { $defs.blocking_task::<$ty>() };
+    (async, $defs:expr, $ty:ty) => {
+        $defs.task::<$ty>()
+    };
+    (blocking, $defs:expr, $ty:ty) => {
+        $defs.blocking_task::<$ty>()
+    };
 }
 macro_rules! add_db {
-    (async, $defs:expr, $ty:ty) => { $defs.database_step_task::<$ty>() };
-    (blocking, $defs:expr, $ty:ty) => { $defs.blocking_database_step_task::<$ty>() };
+    (async, $defs:expr, $ty:ty) => {
+        $defs.database_step_task::<$ty>()
+    };
+    (blocking, $defs:expr, $ty:ty) => {
+        $defs.blocking_database_step_task::<$ty>()
+    };
 }
 macro_rules! add_hook {
-    (async, $defs:expr, $ty:ty) => { $defs.task::<$ty>() };
-    (blocking, $defs:expr, $ty:ty) => { $defs.blocking_task::<$ty>() };
+    (async, $defs:expr, $ty:ty) => {
+        $defs.task::<$ty>()
+    };
+    (blocking, $defs:expr, $ty:ty) => {
+        $defs.blocking_task::<$ty>()
+    };
 }
 macro_rules! add_durable {
-    (async, $defs:expr, $ty:ty) => { $defs.durable_function::<$ty>() };
-    (blocking, $defs:expr, $ty:ty) => { $defs.blocking_durable_function::<$ty>() };
+    (async, $defs:expr, $ty:ty) => {
+        $defs.durable_function::<$ty>()
+    };
+    (blocking, $defs:expr, $ty:ty) => {
+        $defs.blocking_durable_function::<$ty>()
+    };
 }
 
 macro_rules! define_durable {
@@ -633,8 +652,11 @@ macro_rules! define_new_segment {
         ) -> Result<NewSegment, NewSegmentWithOpenSteps> {
             unavailable_blocking_new_segment(ctx, version, input)
         }
-        const NEW_SEGMENT_ASYNC: fn(&WorkflowContext, u8, RunIn) -> Result<NewSegment, NewSegmentWithOpenSteps> =
-            new_segment_async;
+        const NEW_SEGMENT_ASYNC: fn(
+            &WorkflowContext,
+            u8,
+            RunIn,
+        ) -> Result<NewSegment, NewSegmentWithOpenSteps> = new_segment_async;
         const NEW_SEGMENT_BLOCKING: fn(
             &blocking::WorkflowContext,
             u8,
@@ -659,8 +681,11 @@ macro_rules! define_new_segment {
         ) -> Result<NewSegment, NewSegmentWithOpenSteps> {
             unavailable_async_new_segment(ctx, version, input)
         }
-        const NEW_SEGMENT_ASYNC: fn(&WorkflowContext, u8, RunIn) -> Result<NewSegment, NewSegmentWithOpenSteps> =
-            new_segment_async;
+        const NEW_SEGMENT_ASYNC: fn(
+            &WorkflowContext,
+            u8,
+            RunIn,
+        ) -> Result<NewSegment, NewSegmentWithOpenSteps> = new_segment_async;
         const NEW_SEGMENT_BLOCKING: fn(
             &blocking::WorkflowContext,
             u8,

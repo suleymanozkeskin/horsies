@@ -5,9 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use horsies::{
-    Client, CommandOutcome, DurableRunEndReason, GraphRunEndReason, HistoryRow, Origin, PauseReason,
-    RunEndKind, RunId, RunningSteps, StateChangeCause, StepFacts, WaitAnswer, WaitError,
-    WorkflowRef, WorkflowRunEndCancel, WorkflowRunEndDeadline, WorkflowRunEndFailure,
+    Client, CommandOutcome, DurableRunEndReason, GraphRunEndReason, HistoryRow, Origin,
+    PauseReason, RunEndKind, RunId, RunningSteps, StateChangeCause, StepFacts, WaitAnswer,
+    WaitError, WorkflowRef, WorkflowRunEndCancel, WorkflowRunEndDeadline, WorkflowRunEndFailure,
     WorkflowRunEvent, WorkflowRunOpenCode, WorkflowRunStatus,
 };
 use horsies_e2e::harness::{wait_until, when_range_open};
@@ -16,8 +16,7 @@ use horsies_e2e::invariants::{self, StepAddress, completed_text, workflow_id};
 use horsies_e2e::ledger;
 use horsies_e2e::liveness::STEP_BOUND;
 use horsies_e2e::programs::payouts::{
-    self as program, BatchRef, ChildDurableRef, ChildForm, ChildGraphRef, Done, Paid, PlanIn,
-    ROLES,
+    self as program, BatchRef, ChildDurableRef, ChildForm, ChildGraphRef, Done, Paid, PlanIn, ROLES,
 };
 use horsies_e2e::selection::Mode;
 
@@ -178,12 +177,7 @@ impl Child {
     }
 }
 
-async fn wait_state<W: WorkflowRef>(
-    app: &Client,
-    run: &W,
-    reason: &PauseReason,
-    what: &str,
-) {
+async fn wait_state<W: WorkflowRef>(app: &Client, run: &W, reason: &PauseReason, what: &str) {
     wait_until(
         async || match app.state(run).await {
             Ok(state) => matches!(
@@ -255,8 +249,7 @@ pub async fn start_batch(
         async || {
             let starts = invariants::ledger_starts(url, Some("payout")).await;
             let standing: BTreeSet<String> = starts.into_iter().map(|start| start.key).collect();
-            keys.is_subset(&standing)
-                .then_some(())
+            keys.is_subset(&standing).then_some(())
         },
         STEP_BOUND,
         &format!("{label}: the three payout bodies standing"),
@@ -299,16 +292,18 @@ pub async fn open_payout_gates(url: &str, batch: &Batch, roles: &[&str]) {
 async fn payout_step_ended(app: &Client, batch: &Batch, role: &str) -> bool {
     let child = batch.child(role);
     let facts = match (batch.form, child) {
-        (ChildForm::Durable, Child::Durable(run)) => app
-            .step(run, 1u32, program::payout_definition())
-            .await
-            .unwrap_or_else(|reason| panic!("{} {role}: {reason}", batch.label))
-            .facts,
-        (ChildForm::Graph, Child::Graph(run)) => app
-            .step(run, "payout".to_owned(), program::payout_definition())
-            .await
-            .unwrap_or_else(|reason| panic!("{} {role}: {reason}", batch.label))
-            .facts,
+        (ChildForm::Durable, Child::Durable(run)) => {
+            app.step(run, 1u32, program::payout_definition())
+                .await
+                .unwrap_or_else(|reason| panic!("{} {role}: {reason}", batch.label))
+                .facts
+        }
+        (ChildForm::Graph, Child::Graph(run)) => {
+            app.step(run, "payout".to_owned(), program::payout_definition())
+                .await
+                .unwrap_or_else(|reason| panic!("{} {role}: {reason}", batch.label))
+                .facts
+        }
         _ => panic!("{}: child form and ref disagree", batch.label),
     };
     matches!(facts, StepFacts::Ended(_))
@@ -521,16 +516,18 @@ pub async fn deadline_batch(
 async fn parent_step_facts(app: &Client, batch: &Batch, role: &str) -> StepFacts {
     let number = program::child_step(role);
     match batch.form {
-        ChildForm::Durable => app
-            .step(&batch.root, number, program::child_durable_definition())
-            .await
-            .unwrap_or_else(|reason| panic!("{} {role}: {reason}", batch.label))
-            .facts,
-        ChildForm::Graph => app
-            .step(&batch.root, number, program::child_graph_definition())
-            .await
-            .unwrap_or_else(|reason| panic!("{} {role}: {reason}", batch.label))
-            .facts,
+        ChildForm::Durable => {
+            app.step(&batch.root, number, program::child_durable_definition())
+                .await
+                .unwrap_or_else(|reason| panic!("{} {role}: {reason}", batch.label))
+                .facts
+        }
+        ChildForm::Graph => {
+            app.step(&batch.root, number, program::child_graph_definition())
+                .await
+                .unwrap_or_else(|reason| panic!("{} {role}: {reason}", batch.label))
+                .facts
+        }
     }
 }
 
@@ -575,9 +572,7 @@ pub async fn check_cancelled_children(app: &Client, batch: &Batch) {
     let release_events: Vec<(u32, horsies::WorkflowRunId)> = events
         .iter()
         .filter_map(|row| match &row.event {
-            WorkflowRunEvent::ChildStepReleased { step, child, .. } => {
-                Some((*step, child.clone()))
-            }
+            WorkflowRunEvent::ChildStepReleased { step, child, .. } => Some((*step, child.clone())),
             _ => None,
         })
         .collect();
@@ -663,8 +658,7 @@ pub async fn check_paused_batch(app: &Client, url: &str, batch: &Batch) {
             .filter(|cause| wanted.contains(cause))
             .collect();
         assert_eq!(
-            kept,
-            wanted,
+            kept, wanted,
             "{} {role} state changes: {child_causes:?}",
             batch.label
         );

@@ -1,7 +1,8 @@
 use std::time::Duration;
 
 use horsies::{
-    Client, Config, Database, Definitions, InvalidConfig, Scheduler, SharedAsyncProcesses, SharedProcessSpec, Worker,
+    Client, Config, Database, Definitions, InvalidConfig, Scheduler, SharedAsyncProcesses,
+    SharedProcessSpec, Worker,
 };
 
 use super::schedules::weekly_payout_schedule;
@@ -19,7 +20,10 @@ pub fn definitions() -> Definitions {
 
 /// Builds one of the high-availability scheduler + worker nodes. Horsies fires each Monday 06:00 fire time once
 /// across all schedulers.
-pub fn create_ha_scheduler_node(database_url: &str, replica_id: u8) -> Result<Client, InvalidConfig> {
+pub fn create_ha_scheduler_node(
+    database_url: &str,
+    replica_id: u8,
+) -> Result<Client, InvalidConfig> {
     let spec = SharedProcessSpec {
         count: 2,
         seats_per_process: 32,
@@ -29,7 +33,9 @@ pub fn create_ha_scheduler_node(database_url: &str, replica_id: u8) -> Result<Cl
         .shared_async(SharedAsyncProcesses::new(spec))
         .shutdown_wait_limit(Duration::from_secs(120));
     let scheduler = Scheduler::new().check_interval(Duration::from_secs(1));
-    let config = Config::new(Database::new(database_url)).worker(worker).scheduler(scheduler);
+    let config = Config::new(Database::new(database_url))
+        .worker(worker)
+        .scheduler(scheduler);
     Client::create(definitions(), config)
 }
 

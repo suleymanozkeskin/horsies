@@ -2,7 +2,8 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use horsies::{
-    Attempt, AttemptStop, Execution, HorsiesError, Origin, PROCESS_LOSS_CODES, Queue, Retention, Retry, Task, TaskSpec,
+    Attempt, AttemptStop, Execution, HorsiesError, Origin, PROCESS_LOSS_CODES, Queue, Retention,
+    Retry, Task, TaskSpec,
 };
 use serde::{Deserialize, Serialize};
 
@@ -29,21 +30,25 @@ pub enum SalesReportError {
 fn planned_slot_from_origin(origin: &Origin, root_origin: &Origin) -> Option<DateTime<Utc>> {
     match origin {
         Origin::ScheduledFire { fire_time, .. } => Some(*fire_time),
-        Origin::RerunOf { .. } | Origin::SentByCaller | Origin::SentByRun { .. } | Origin::EndHookOf { .. } => {
-            match root_origin {
-                Origin::ScheduledFire { fire_time, .. } => Some(*fire_time),
-                Origin::SentByCaller | Origin::SentByRun { .. } | Origin::RerunOf { .. } | Origin::EndHookOf { .. } => {
-                    None
-                }
-            }
-        }
+        Origin::RerunOf { .. }
+        | Origin::SentByCaller
+        | Origin::SentByRun { .. }
+        | Origin::EndHookOf { .. } => match root_origin {
+            Origin::ScheduledFire { fire_time, .. } => Some(*fire_time),
+            Origin::SentByCaller
+            | Origin::SentByRun { .. }
+            | Origin::RerunOf { .. }
+            | Origin::EndHookOf { .. } => None,
+        },
     }
 }
 
 fn from_warehouse(error: WarehouseError) -> SalesReportError {
     match error {
         WarehouseError::Unavailable(message) => SalesReportError::WarehouseUnavailable { message },
-        WarehouseError::CompanyNotFound(company_id) => SalesReportError::CompanyNotFound { company_id },
+        WarehouseError::CompanyNotFound(company_id) => {
+            SalesReportError::CompanyNotFound { company_id }
+        }
     }
 }
 
@@ -67,15 +72,18 @@ impl Task for BuildSalesReport {
             .cancel_grace(Duration::from_secs(30))
     }
 
-    async fn run(attempt: Attempt, input: Self::Input) -> Result<Self::Output, AttemptStop<Self::Error>> {
-        let timezone = parse_zone(&input.timezone_name).ok_or_else(|| SalesReportError::InvalidTimezone {
-            timezone_name: input.timezone_name.clone(),
-        })?;
-        let planned_time = planned_slot_from_origin(attempt.origin(), attempt.root_origin()).ok_or_else(|| {
-            SalesReportError::MissingScheduleSlot {
+    async fn run(
+        attempt: Attempt,
+        input: Self::Input,
+    ) -> Result<Self::Output, AttemptStop<Self::Error>> {
+        let timezone =
+            parse_zone(&input.timezone_name).ok_or_else(|| SalesReportError::InvalidTimezone {
+                timezone_name: input.timezone_name.clone(),
+            })?;
+        let planned_time = planned_slot_from_origin(attempt.origin(), attempt.root_origin())
+            .ok_or_else(|| SalesReportError::MissingScheduleSlot {
                 detail: "BuildSalesReport requires a scheduled fire slot".to_string(),
-            }
-        })?;
+            })?;
         let report_day = report_day_from_slot(planned_time, timezone);
         let warehouse = AnalyticsWarehouse::connect();
         let totals = warehouse
@@ -84,7 +92,12 @@ impl Task for BuildSalesReport {
             .map_err(from_warehouse)?;
         // The operation key is the same in every attempt, so a retry never publishes two reports.
         let report = warehouse
-            .publish_report(&input.company_id, report_day, &totals, attempt.operation_key())
+            .publish_report(
+                &input.company_id,
+                report_day,
+                &totals,
+                attempt.operation_key(),
+            )
             .await
             .map_err(from_warehouse)?;
         Ok(report)

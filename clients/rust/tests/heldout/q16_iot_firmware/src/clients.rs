@@ -67,7 +67,10 @@ impl FirmwareDeltaCompressor {
         let _ = (&input.from_version, &input.to_version);
         Ok(DeltaCompressOutput {
             release_id: input.release_id.clone(),
-            delta_uri: format!("s3://firmware-deltas/{}/{operation_key}.bin", input.release_id),
+            delta_uri: format!(
+                "s3://firmware-deltas/{}/{operation_key}.bin",
+                input.release_id
+            ),
             compressed_bytes: 0,
         })
     }

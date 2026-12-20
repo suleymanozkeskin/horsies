@@ -2,14 +2,15 @@
 
 use horsies::{
     AllOf, Attempt, AttemptStop, Definitions, Execution, Graph, GraphBuilder, GraphCall, GraphEnd,
-    GraphSpec, HorsiesError, NodeEndReason, NodeOutcome, NodeOutcomeValue, NodeValue, Reason, Retry,
-    Task, TaskSpec, Worker, outcomes_of, values_of,
+    GraphSpec, HorsiesError, NodeEndReason, NodeOutcome, NodeOutcomeValue, NodeValue, Reason,
+    Retry, Task, TaskSpec, Worker, outcomes_of, values_of,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::ledger::{self, GateAnswer};
 use crate::programs::common::{
-    BODY_TIMEOUT, GATED_BODY_TIMEOUT, RETRY_DELAY, WORKFLOW_DEADLINE, apply, mixed_worker, start_only,
+    BODY_TIMEOUT, GATED_BODY_TIMEOUT, RETRY_DELAY, WORKFLOW_DEADLINE, apply, mixed_worker,
+    start_only,
 };
 use crate::selection::Mode;
 
@@ -82,9 +83,7 @@ pub fn end_label<T>(outcome: NodeOutcome<T, RateBusy, NodeEndReason>) -> String 
     match outcome {
         NodeOutcome::Completed(_) => "COMPLETED".to_owned(),
         NodeOutcome::Failed(RateBusy::RateBusy { .. }) => RATE_BUSY.to_owned(),
-        NodeOutcome::NotCompleted(not_completed) => {
-            not_completed.reason.code().text().to_owned()
-        }
+        NodeOutcome::NotCompleted(not_completed) => not_completed.reason.code().text().to_owned(),
         NodeOutcome::NodeNotEnded(_) => "UNEXPECTED NodeNotEnded".to_owned(),
     }
 }
@@ -93,7 +92,14 @@ fn rate_retry() -> Retry<RateBusy> {
     Retry::fixed(RATE_ATTEMPTS, RETRY_DELAY).on(RateBusy::RATE_BUSY)
 }
 
-fn scalar(invoice: &InvoiceIn, label: &str, base: i64, parent: Option<NodeValue<i64>>, literal_parent: i64, gated: bool) -> ScalarIn {
+fn scalar(
+    invoice: &InvoiceIn,
+    label: &str,
+    base: i64,
+    parent: Option<NodeValue<i64>>,
+    literal_parent: i64,
+    gated: bool,
+) -> ScalarIn {
     ScalarIn {
         invoice_id: invoice.invoice_id.clone(),
         label: label.to_owned(),
@@ -262,15 +268,17 @@ macro_rules! async_program {
                     let key = key_of(&value.invoice_id, "review");
                     start_only("node", &key, &attempt).await;
                     apply("node", &key, &attempt).await;
-                    let merge_completed = matches!(
-                        value.merge_outcome.into_inner(),
-                        NodeOutcome::Completed(_)
-                    );
+                    let merge_completed =
+                        matches!(value.merge_outcome.into_inner(), NodeOutcome::Completed(_));
                     Ok(ReviewReport {
                         invoice_id: value.invoice_id,
                         merge_value: value.merge_value.into_inner(),
                         merge_completed,
-                        failed: value.failed.into_iter().map(|o| end_label(o.into_inner())).collect(),
+                        failed: value
+                            .failed
+                            .into_iter()
+                            .map(|o| end_label(o.into_inner()))
+                            .collect(),
                         tax_chain: end_label(value.tax_chain.into_inner()),
                     })
                 }
@@ -303,12 +311,26 @@ macro_rules! async_program {
                     );
                     let validate = g.task_after(
                         "validate",
-                        ChainStep::call(scalar(&value, "validate", 10, Some(fetch.value()), 0, false)),
+                        ChainStep::call(scalar(
+                            &value,
+                            "validate",
+                            10,
+                            Some(fetch.value()),
+                            0,
+                            false,
+                        )),
                         AllOf::new().completed(&fetch),
                     );
                     let enrich = g.task_after(
                         "enrich",
-                        ChainStep::call(scalar(&value, "enrich", 100, Some(validate.value()), 0, false)),
+                        ChainStep::call(scalar(
+                            &value,
+                            "enrich",
+                            100,
+                            Some(validate.value()),
+                            0,
+                            false,
+                        )),
                         AllOf::new().completed(&validate),
                     );
                     let line = |g: &mut GraphBuilder, name: &str, base: i64| {
@@ -384,22 +406,50 @@ macro_rules! async_program {
                     );
                     let bad_tax = g.task_after(
                         "bad_tax",
-                        TaxRaiser::call(scalar(&value, "bad_tax", 0, Some(line_d.value()), 0, false)),
+                        TaxRaiser::call(scalar(
+                            &value,
+                            "bad_tax",
+                            0,
+                            Some(line_d.value()),
+                            0,
+                            false,
+                        )),
                         AllOf::new().completed(&line_d),
                     );
                     let post_tax = g.task_after(
                         "post_tax",
-                        ChainStep::call(scalar(&value, "post_tax", 0, Some(bad_tax.value()), 0, false)),
+                        ChainStep::call(scalar(
+                            &value,
+                            "post_tax",
+                            0,
+                            Some(bad_tax.value()),
+                            0,
+                            false,
+                        )),
                         AllOf::new().completed(&bad_tax),
                     );
                     let ledger_tax = g.task_after(
                         "ledger_tax",
-                        ChainStep::call(scalar(&value, "ledger_tax", 0, Some(post_tax.value()), 0, false)),
+                        ChainStep::call(scalar(
+                            &value,
+                            "ledger_tax",
+                            0,
+                            Some(post_tax.value()),
+                            0,
+                            false,
+                        )),
                         AllOf::new().completed(&post_tax),
                     );
                     let rate = g.task_after(
                         "rate_lookup",
-                        RateLookup::call(scalar(&value, "rate_lookup", 0, Some(enrich.value()), 0, false)),
+                        RateLookup::call(scalar(
+                            &value,
+                            "rate_lookup",
+                            0,
+                            Some(enrich.value()),
+                            0,
+                            false,
+                        )),
                         AllOf::new().completed(&enrich),
                     );
                     let failed_nodes = vec![bad_tax, rate];
@@ -417,10 +467,7 @@ macro_rules! async_program {
                             .all_ended(&failed_nodes)
                             .ended(&ledger_tax),
                     );
-                    g.end(
-                        &review,
-                        AllOf::new().completed(&l3).completed(&review),
-                    )
+                    g.end(&review, AllOf::new().completed(&l3).completed(&review))
                 }
             }
 
@@ -520,27 +567,33 @@ macro_rules! async_program {
                 FailingChain::call(input)
             }
 
-            pub fn chain_definition() -> horsies::DefinitionRef<horsies::TaskRunRef<ScalarIn, i64, RateBusy>> {
+            pub fn chain_definition()
+            -> horsies::DefinitionRef<horsies::TaskRunRef<ScalarIn, i64, RateBusy>> {
                 ChainStep::definition()
             }
 
-            pub fn pair_definition() -> horsies::DefinitionRef<horsies::TaskRunRef<PairIn, i64, RateBusy>> {
+            pub fn pair_definition()
+            -> horsies::DefinitionRef<horsies::TaskRunRef<PairIn, i64, RateBusy>> {
                 PairStep::definition()
             }
 
-            pub fn many_definition() -> horsies::DefinitionRef<horsies::TaskRunRef<ManyIn, i64, RateBusy>> {
+            pub fn many_definition()
+            -> horsies::DefinitionRef<horsies::TaskRunRef<ManyIn, i64, RateBusy>> {
                 ManyStep::definition()
             }
 
-            pub fn tax_definition() -> horsies::DefinitionRef<horsies::TaskRunRef<ScalarIn, i64, RateBusy>> {
+            pub fn tax_definition()
+            -> horsies::DefinitionRef<horsies::TaskRunRef<ScalarIn, i64, RateBusy>> {
                 TaxRaiser::definition()
             }
 
-            pub fn rate_definition() -> horsies::DefinitionRef<horsies::TaskRunRef<ScalarIn, i64, RateBusy>> {
+            pub fn rate_definition()
+            -> horsies::DefinitionRef<horsies::TaskRunRef<ScalarIn, i64, RateBusy>> {
                 RateLookup::definition()
             }
 
-            pub fn review_definition() -> horsies::DefinitionRef<horsies::TaskRunRef<ReviewIn, ReviewReport, RateBusy>> {
+            pub fn review_definition()
+            -> horsies::DefinitionRef<horsies::TaskRunRef<ReviewIn, ReviewReport, RateBusy>> {
                 ReviewTask::definition()
             }
         }
@@ -619,7 +672,8 @@ pub fn rate_definition() -> horsies::DefinitionRef<horsies::TaskRunRef<ScalarIn,
     isolated::rate_definition()
 }
 
-pub fn review_definition() -> horsies::DefinitionRef<horsies::TaskRunRef<ReviewIn, ReviewReport, RateBusy>> {
+pub fn review_definition()
+-> horsies::DefinitionRef<horsies::TaskRunRef<ReviewIn, ReviewReport, RateBusy>> {
     isolated::review_definition()
 }
 

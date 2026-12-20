@@ -1,11 +1,12 @@
 use chrono::{DateTime, Utc};
 use horsies::{
-    Client, CommandApplied, CommandOutcome, Fire, FireOutcome, FireRefusalCode, PageRequest, Reason,
-    ScheduleFireReason,
+    Client, CommandApplied, CommandOutcome, Fire, FireOutcome, FireRefusalCode, PageRequest,
+    Reason, ScheduleFireReason,
 };
 
 use super::domain::{
-    AuditResumeReport, AuditResumeRule, PayoutOpsError, RefusedBackfillSlot, RefusedScheduleSlot, iso_week_from_slot,
+    AuditResumeReport, AuditResumeRule, PayoutOpsError, RefusedBackfillSlot, RefusedScheduleSlot,
+    iso_week_from_slot,
 };
 use super::schedules::{PAYOUT_TIMEZONE, WEEKLY_PAYOUT_SCHEDULE_NAME, weekly_payout_pattern};
 
@@ -38,9 +39,7 @@ fn fire_refusal_label(code: FireRefusalCode) -> &'static str {
     }
 }
 
-fn command_result<N: Reason>(
-    outcome: CommandOutcome<N>,
-) -> Result<CommandApplied, PayoutOpsError> {
+fn command_result<N: Reason>(outcome: CommandOutcome<N>) -> Result<CommandApplied, PayoutOpsError> {
     match outcome {
         CommandOutcome::Applied { applied_at } => Ok(CommandApplied::Applied { applied_at }),
         CommandOutcome::AlreadyInTargetState => Ok(CommandApplied::AlreadyInTargetState),
@@ -51,7 +50,9 @@ fn command_result<N: Reason>(
 
 /// Lists every refused fire time of the payout schedule, so an operator sees which week was refused and why (for
 /// example `FIRE_TIME_TAKEN_BY_ANOTHER_RUN` when a payout for that fire time existed already).
-pub async fn list_refused_payout_weeks(app: &Client) -> Result<Vec<RefusedScheduleSlot>, PayoutOpsError> {
+pub async fn list_refused_payout_weeks(
+    app: &Client,
+) -> Result<Vec<RefusedScheduleSlot>, PayoutOpsError> {
     let mut refused = Vec::new();
     let mut page_request = PageRequest::first(FIRES_PAGE_SIZE);
     loop {
@@ -81,11 +82,21 @@ pub async fn list_refused_payout_weeks(app: &Client) -> Result<Vec<RefusedSchedu
 
 /// Finance pauses the weekly payout schedule for an audit. A pause is a command: safe to make again once when its
 /// reply was lost.
-pub async fn pause_payouts_for_audit(app: &Client, audit_ticket: &str) -> Result<CommandApplied, PayoutOpsError> {
+pub async fn pause_payouts_for_audit(
+    app: &Client,
+    audit_ticket: &str,
+) -> Result<CommandApplied, PayoutOpsError> {
     let reason = format!("Finance audit pause ({audit_ticket})");
-    let first = app.schedules().pause(WEEKLY_PAYOUT_SCHEDULE_NAME, &reason).await;
+    let first = app
+        .schedules()
+        .pause(WEEKLY_PAYOUT_SCHEDULE_NAME, &reason)
+        .await;
     let outcome = match first {
-        CommandOutcome::MaybeApplied(_) => app.schedules().pause(WEEKLY_PAYOUT_SCHEDULE_NAME, &reason).await,
+        CommandOutcome::MaybeApplied(_) => {
+            app.schedules()
+                .pause(WEEKLY_PAYOUT_SCHEDULE_NAME, &reason)
+                .await
+        }
         other => other,
     };
     command_result(outcome)
@@ -94,10 +105,21 @@ pub async fn pause_payouts_for_audit(app: &Client, audit_ticket: &str) -> Result
 /// Fires one fire time of the audit window by hand. The schedule name and the fire time make the same call again
 /// safe, so a fire whose reply was lost is made again once. A full run limit skips the week; every other refusal
 /// stops the backfill.
-async fn backfill_one_slot(app: &Client, slot: DateTime<Utc>, reason: &str) -> Result<BackfillSlot, PayoutOpsError> {
-    let first = app.schedules().fire(WEEKLY_PAYOUT_SCHEDULE_NAME, slot, reason).await;
+async fn backfill_one_slot(
+    app: &Client,
+    slot: DateTime<Utc>,
+    reason: &str,
+) -> Result<BackfillSlot, PayoutOpsError> {
+    let first = app
+        .schedules()
+        .fire(WEEKLY_PAYOUT_SCHEDULE_NAME, slot, reason)
+        .await;
     let outcome = match first {
-        FireOutcome::MaybeFired(_) => app.schedules().fire(WEEKLY_PAYOUT_SCHEDULE_NAME, slot, reason).await,
+        FireOutcome::MaybeFired(_) => {
+            app.schedules()
+                .fire(WEEKLY_PAYOUT_SCHEDULE_NAME, slot, reason)
+                .await
+        }
         other => other,
     };
     match outcome {
@@ -130,9 +152,16 @@ pub async fn resume_payouts_after_audit(
     audit_ticket: &str,
 ) -> Result<AuditResumeReport, PayoutOpsError> {
     let reason = format!("Finance audit completed ({audit_ticket})");
-    let first = app.schedules().resume(WEEKLY_PAYOUT_SCHEDULE_NAME, &reason).await;
+    let first = app
+        .schedules()
+        .resume(WEEKLY_PAYOUT_SCHEDULE_NAME, &reason)
+        .await;
     let outcome = match first {
-        CommandOutcome::MaybeApplied(_) => app.schedules().resume(WEEKLY_PAYOUT_SCHEDULE_NAME, &reason).await,
+        CommandOutcome::MaybeApplied(_) => {
+            app.schedules()
+                .resume(WEEKLY_PAYOUT_SCHEDULE_NAME, &reason)
+                .await
+        }
         other => other,
     };
     let mut report = AuditResumeReport {
@@ -152,7 +181,9 @@ pub async fn resume_payouts_after_audit(
             for slot in missed_slots {
                 match backfill_one_slot(app, slot, &backfill_reason).await? {
                     BackfillSlot::Backfilled(fire_time) => report.backfilled_slots.push(fire_time),
-                    BackfillSlot::AlreadyTaken(fire_time) => report.already_taken_slots.push(fire_time),
+                    BackfillSlot::AlreadyTaken(fire_time) => {
+                        report.already_taken_slots.push(fire_time)
+                    }
                     BackfillSlot::Refused(refused) => report.refused_slots.push(refused),
                 }
             }

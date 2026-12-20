@@ -83,7 +83,9 @@ fn selection_for(plan: Plan) -> Selection {
     match plan {
         Plan::Isolated => Selection::standard(Program::FulfilmentIsolated, Mode::Isolated),
         Plan::SharedAsync => Selection::standard(Program::FulfilmentSharedAsync, Mode::SharedAsync),
-        Plan::SharedThread => Selection::standard(Program::FulfilmentSharedThread, Mode::SharedThread),
+        Plan::SharedThread => {
+            Selection::standard(Program::FulfilmentSharedThread, Mode::SharedThread)
+        }
         Plan::Mixed => Selection::standard(Program::FulfilmentMixed, Mode::Isolated),
     }
 }
@@ -136,10 +138,8 @@ async fn scenario(plan: Plan) {
     let app = producer(program::definitions(plan), &url).expect("the app");
     let killed_worker = live_worker_id(&app, first_pid).await;
 
-    let started = when_range_open(async || {
-        app.start(program::fulfil_batch_call(plan, batch())).await
-    })
-    .await;
+    let started =
+        when_range_open(async || app.start(program::fulfil_batch_call(plan, batch())).await).await;
     let root = match started {
         StartOutcome::Started(started) => started.run,
         other => panic!("the start of fulfil_batch: {other:?}"),
@@ -226,13 +226,8 @@ async fn scenario(plan: Plan) {
         Ok(actual) => assert_eq!(actual, report, "fulfil_batch end"),
         Err(failure) => panic!("fulfil_batch end: {failure}"),
     }
-    invariants::check_workflow_end(
-        &app,
-        &root,
-        RunEndKind::Completed,
-        &completed_text(&report),
-    )
-    .await;
+    invariants::check_workflow_end(&app, &root, RunEndKind::Completed, &completed_text(&report))
+        .await;
     for order_id in ["o1", "o2"] {
         let shipped = Shipment {
             order_id: order_id.to_owned(),
@@ -309,9 +304,13 @@ async fn scenario(plan: Plan) {
     }
     let mut pack_task_runs: BTreeMap<String, program::PackItemRef> = BTreeMap::new();
     for order in batch().orders {
-        let graph_id = invariants::step_run_id(&app, &orders[order.order_id.as_str()], StepAddress::Number(2))
-            .await
-            .unwrap_or_else(|| panic!("{} made no child graph", order.order_id));
+        let graph_id = invariants::step_run_id(
+            &app,
+            &orders[order.order_id.as_str()],
+            StepAddress::Number(2),
+        )
+        .await
+        .unwrap_or_else(|| panic!("{} made no child graph", order.order_id));
         let graph = program::pack_order_ref(workflow_id(graph_id, "pack_order"));
         for item in &order.items {
             let node = format!("pack_{item}");
@@ -325,11 +324,8 @@ async fn scenario(plan: Plan) {
     }
     for (key, run) in &pack_task_runs {
         let facts = invariants::attempts(&app, run).await;
-        let lost = invariants::check_lost_then_retried(
-            &facts,
-            &killed_worker,
-            &format!("pack {key}"),
-        );
+        let lost =
+            invariants::check_lost_then_retried(&facts, &killed_worker, &format!("pack {key}"));
         if gated_at_kill.contains(key) {
             assert_eq!(
                 lost, 1,
@@ -380,23 +376,25 @@ async fn scenario(plan: Plan) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn cmp_01_a_graph_of_durable_orders_packing_through_child_graphs_survives_a_worker_kill_isolated() {
+async fn cmp_01_a_graph_of_durable_orders_packing_through_child_graphs_survives_a_worker_kill_isolated()
+ {
     scenario(Plan::Isolated).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cmp_01_a_graph_of_durable_orders_packing_through_child_graphs_survives_a_worker_kill_shared_async()
-{
+ {
     scenario(Plan::SharedAsync).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cmp_01_a_graph_of_durable_orders_packing_through_child_graphs_survives_a_worker_kill_shared_thread()
-{
+ {
     scenario(Plan::SharedThread).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn cmp_01_a_graph_of_durable_orders_packing_through_child_graphs_survives_a_worker_kill_mixed() {
+async fn cmp_01_a_graph_of_durable_orders_packing_through_child_graphs_survives_a_worker_kill_mixed()
+ {
     scenario(Plan::Mixed).await;
 }

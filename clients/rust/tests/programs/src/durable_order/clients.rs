@@ -28,9 +28,17 @@ impl InventoryClient {
     ) -> InventoryReserveOutcome {
         let _ = idempotency_key;
         if sku == "sku-out" {
-            return InventoryReserveOutcome { reservation_id: String::new(), out_of_stock: true, available: 0 };
+            return InventoryReserveOutcome {
+                reservation_id: String::new(),
+                out_of_stock: true,
+                available: 0,
+            };
         }
-        InventoryReserveOutcome { reservation_id: format!("res-{order_id}"), out_of_stock: false, available: quantity + 10 }
+        InventoryReserveOutcome {
+            reservation_id: format!("res-{order_id}"),
+            out_of_stock: false,
+            available: quantity + 10,
+        }
     }
 
     pub async fn release(&self, reservation_id: &str, reason: &str, idempotency_key: &str) {
@@ -69,7 +77,13 @@ impl ShippingClient {
 pub struct PaymentsClient;
 
 impl PaymentsClient {
-    pub async fn refund(&self, payment_id: &str, order_id: &str, reason: &str, idempotency_key: &str) -> String {
+    pub async fn refund(
+        &self,
+        payment_id: &str,
+        order_id: &str,
+        reason: &str,
+        idempotency_key: &str,
+    ) -> String {
         let _ = (order_id, reason, idempotency_key);
         format!("re-{payment_id}")
     }

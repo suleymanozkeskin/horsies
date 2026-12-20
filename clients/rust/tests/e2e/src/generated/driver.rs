@@ -5,21 +5,17 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use horsies::{
-    Client, CommandOutcome, CrashPoint, KeyedStartOutcome, KeyedSendOutcome, Once, Reason, RunRef,
+    Client, CommandOutcome, CrashPoint, KeyedSendOutcome, KeyedStartOutcome, Once, Reason, RunRef,
     RunningSteps, SignalDelivery, SignalOutcome, StartOutcome, TestRuntime, TestStep,
     VersionMoveOutcome, WorkerEntry, WorkerStateCode,
 };
 use serde_json::Value;
 
-use crate::generated::case_model::{
-    canonical_run, Case, Event, EventKind, Fault, RootStart, Run,
-};
-use crate::generated::logs::{with_logs, SendRecord};
-use crate::generated::observe::{
-    index_runs, open_run_count, PaletteRef, RunHandle,
-};
+use crate::generated::case_model::{Case, Event, EventKind, Fault, RootStart, Run, canonical_run};
+use crate::generated::logs::{SendRecord, with_logs};
+use crate::generated::observe::{PaletteRef, RunHandle, index_runs, open_run_count};
 use crate::generated::palette::PaletteOps;
-use crate::generated::palette_types::{PaletteNodeValue, RunIn, GEN_ASK, GEN_NOTE, GEN_TIGHT};
+use crate::generated::palette_types::{GEN_ASK, GEN_NOTE, GEN_TIGHT, PaletteNodeValue, RunIn};
 
 pub const TIME_UNIT_SECONDS: u64 = 3600;
 pub const SETTLE_STEP_SECONDS: u64 = 90;
@@ -214,10 +210,7 @@ async fn live_worker_ids(app: &Client) -> Result<BTreeSet<String>, DriveFailure>
         .collect())
 }
 
-async fn arm_due(
-    runtime: &TestRuntime,
-    counter: &mut Counter,
-) -> Result<(), DriveFailure> {
+async fn arm_due(runtime: &TestRuntime, counter: &mut Counter) -> Result<(), DriveFailure> {
     let due = counter.take_due();
     if due.is_empty() {
         return Ok(());
@@ -239,10 +232,7 @@ async fn arm_due(
     Ok(())
 }
 
-async fn note_fired(
-    runtime: &TestRuntime,
-    counter: &mut Counter,
-) -> Result<(), DriveFailure> {
+async fn note_fired(runtime: &TestRuntime, counter: &mut Counter) -> Result<(), DriveFailure> {
     let Some(armed) = counter.armed else {
         return Ok(());
     };
@@ -264,10 +254,7 @@ enum IdleResult {
     StepCap,
 }
 
-async fn run_to_idle(
-    runtime: &TestRuntime,
-    counter: &mut Counter,
-) -> IdleResult {
+async fn run_to_idle(runtime: &TestRuntime, counter: &mut Counter) -> IdleResult {
     let mut worked = 0i64;
     for _ in 0..IDLE_STEPS {
         if let Err(failure) = arm_due(runtime, counter).await {
@@ -401,10 +388,7 @@ fn root_key(case: &Case) -> Once {
     )
 }
 
-fn root_call(
-    _ops: &PaletteOps,
-    case: &Case,
-) -> Result<RootCall, DriveFailure> {
+fn root_call(_ops: &PaletteOps, case: &Case) -> Result<RootCall, DriveFailure> {
     let input = RunIn {
         text: canonical_run(&case.program),
     };
@@ -444,7 +428,10 @@ async fn start_root(
             keyed_start_answer(outcome)
         }
         (RootCall::Durable { version, input }, false) => {
-            let outcome = runtime.app().start((ops.durable_call)(version, input)).await;
+            let outcome = runtime
+                .app()
+                .start((ops.durable_call)(version, input))
+                .await;
             start_answer(outcome)
         }
         (RootCall::Graph { input }, true) => {
@@ -471,10 +458,9 @@ fn start_answer<R: RunRef>(outcome: StartOutcome<R>) -> Result<(String, String),
                 "started".to_owned()
             },
         )),
-        StartOutcome::MaybeStarted(maybe) => Ok((
-            maybe.run.id().to_string(),
-            "maybe_started".to_owned(),
-        )),
+        StartOutcome::MaybeStarted(maybe) => {
+            Ok((maybe.run.id().to_string(), "maybe_started".to_owned()))
+        }
         other => Err(DriveFailure::engine("app.start", format!("{other:?}"))),
     }
 }
@@ -491,11 +477,13 @@ fn keyed_start_answer<R: RunRef>(
                 "started".to_owned()
             },
         )),
-        KeyedStartOutcome::MaybeStarted(maybe) => Ok((
-            maybe.run.id().to_string(),
-            "maybe_started".to_owned(),
+        KeyedStartOutcome::MaybeStarted(maybe) => {
+            Ok((maybe.run.id().to_string(), "maybe_started".to_owned()))
+        }
+        other => Err(DriveFailure::engine(
+            "app.start_keyed",
+            format!("{other:?}"),
         )),
-        other => Err(DriveFailure::engine("app.start_keyed", format!("{other:?}"))),
     }
 }
 
@@ -538,10 +526,7 @@ async fn start_root_send(
             }))
         }
         KeyedSendOutcome::MaybeSent(_) => Ok(Some("maybe_started".to_owned())),
-        other => Err(DriveFailure::engine(
-            "app.send_keyed",
-            format!("{other:?}"),
-        )),
+        other => Err(DriveFailure::engine("app.send_keyed", format!("{other:?}"))),
     }
 }
 
@@ -642,9 +627,10 @@ async fn cancel_word(
 fn command_word<N: Reason>(outcome: CommandOutcome<N>) -> Result<(String, String), DriveFailure> {
     match outcome {
         CommandOutcome::Applied { .. } => Ok(("applied".to_owned(), "Applied".to_owned())),
-        CommandOutcome::AlreadyInTargetState => {
-            Ok(("already_in_target_state".to_owned(), "AlreadyInTargetState".to_owned()))
-        }
+        CommandOutcome::AlreadyInTargetState => Ok((
+            "already_in_target_state".to_owned(),
+            "AlreadyInTargetState".to_owned(),
+        )),
         CommandOutcome::NotApplied(reason) => Err2::not_applied(reason),
         CommandOutcome::MaybeApplied(_) => Err(DriveFailure::engine(
             "command",
@@ -697,7 +683,8 @@ async fn move_word(
 ) -> Result<(String, String), DriveFailure> {
     let outcome = match reference {
         PaletteRef::Durable(run) => {
-            app.move_to_version(run, u16::from(version), "generated case").await
+            app.move_to_version(run, u16::from(version), "generated case")
+                .await
         }
         PaletteRef::Graph(_) => {
             return Err(DriveFailure::engine(
@@ -761,9 +748,7 @@ pub async fn send_event(
         }
         EventKind::PauseRun { .. } => pause_word(app, reference).await?,
         EventKind::ResumeRun { .. } => resume_word(app, reference).await?,
-        EventKind::MoveToVersion { version, .. } => {
-            move_word(app, reference, *version).await?
-        }
+        EventKind::MoveToVersion { version, .. } => move_word(app, reference, *version).await?,
         EventKind::RepeatStart { .. } => {
             return Err(DriveFailure::engine(
                 "repeat_start",
@@ -819,9 +804,7 @@ pub async fn repeat_start_live(
 
 fn repeat_keyed_answer<R: RunRef>(outcome: KeyedStartOutcome<R>) -> (&'static str, &'static str) {
     match outcome {
-        KeyedStartOutcome::Started(started) if started.already_started => {
-            ("replayed", "Started")
-        }
+        KeyedStartOutcome::Started(started) if started.already_started => ("replayed", "Started"),
         KeyedStartOutcome::KeyConflict(_) => ("key_conflict", "KeyConflict"),
         KeyedStartOutcome::MaybeStarted(_) => ("maybe_started", "MaybeStarted"),
         KeyedStartOutcome::Started(_) => ("not_sent", "Started"),
@@ -845,7 +828,12 @@ pub async fn drive(
     let send_started_how = start_root_send(runtime, ops, case).await?;
     let mut reports = Vec::new();
     let mut events = Vec::new();
-    let last_event_window = case.events.iter().map(|event| event.window).max().unwrap_or(0);
+    let last_event_window = case
+        .events
+        .iter()
+        .map(|event| event.window)
+        .max()
+        .unwrap_or(0);
     let mut ended_all = false;
     for window in 0..MAX_WINDOWS {
         let window_started = Instant::now();

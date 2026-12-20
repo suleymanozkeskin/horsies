@@ -2,8 +2,8 @@ use std::time::Duration;
 
 use horsies::{
     CallAnswer, CallerConnection, CallerStatementError, Client, DeferredCall, DeferredStartKeyed,
-    DurableFunction, DurableRunRef, EncodedWorkflowRunRef, KeyedStartOutcome, Once, PublishedAnswer, Reason,
-    RetryCondition, StartHeld, WorkflowRunId,
+    DurableFunction, DurableRunRef, EncodedWorkflowRunRef, KeyedStartOutcome, Once,
+    PublishedAnswer, Reason, RetryCondition, StartHeld, WorkflowRunId,
 };
 
 use super::domain::{
@@ -30,7 +30,9 @@ fn to_ops_error(reason: &impl Reason) -> CheckoutOpsError {
 fn statement_error(err: CallerStatementError) -> CheckoutOpsError {
     CheckoutOpsError {
         code: err.sqlstate,
-        retry_guidance: RetryCondition::AfterCallerTransactionRestart.text().to_string(),
+        retry_guidance: RetryCondition::AfterCallerTransactionRestart
+            .text()
+            .to_string(),
         detail: Some(err.message),
     }
 }
@@ -73,7 +75,10 @@ pub async fn save_order_and_start_checkout<C: CallerConnection>(
         total_cents: order.total_cents,
         shipping_address: order.shipping_address.clone(),
     };
-    let key = Once::keep(checkout_idempotency_key(&order.order_id), Duration::from_secs(7 * 86_400));
+    let key = Once::keep(
+        checkout_idempotency_key(&order.order_id),
+        Duration::from_secs(7 * 86_400),
+    );
 
     // On a separate app database every call is held: horsies applies it after the commit. A failed call leaves the
     // caller transaction able only to roll back.
@@ -91,7 +96,10 @@ pub async fn save_order_and_start_checkout<C: CallerConnection>(
     .await
     .map_err(statement_error)?;
 
-    Ok(SavedOrderStart { deferred_call_text, held })
+    Ok(SavedOrderStart {
+        deferred_call_text,
+        held,
+    })
 }
 
 /// Reads the typed answer of the held checkout start after the transaction commits.
@@ -101,16 +109,24 @@ pub async fn read_typed_start_answer(
 ) -> Result<OrderRunStatus, CheckoutOpsError> {
     match app.call_answer(&held.call).await {
         Ok(CallAnswer::Resolved(KeyedStartOutcome::Started(started))) => {
-            Ok(OrderRunStatus::Exists { run_id_text: started.run.id().to_string() })
+            Ok(OrderRunStatus::Exists {
+                run_id_text: started.run.id().to_string(),
+            })
         }
         Ok(CallAnswer::Resolved(KeyedStartOutcome::KeyConflict(conflict))) => {
-            Ok(OrderRunStatus::KeyHeldByAnotherRequest { run_id_text: conflict.run.id().to_string() })
+            Ok(OrderRunStatus::KeyHeldByAnotherRequest {
+                run_id_text: conflict.run.id().to_string(),
+            })
         }
         Ok(CallAnswer::CallNotCommittedYet) => Ok(OrderRunStatus::CommitPending),
         Ok(CallAnswer::CallNotYetApplied) => Ok(OrderRunStatus::ApplyingAfterCommit),
         Ok(CallAnswer::CallNotCommitted) => Ok(OrderRunStatus::OrderRolledBack),
-        Ok(CallAnswer::Resolved(KeyedStartOutcome::NotStarted(reason))) => Err(to_ops_error(&reason)),
-        Ok(CallAnswer::Resolved(KeyedStartOutcome::MaybeStarted(maybe))) => Err(to_ops_error(&maybe.reason)),
+        Ok(CallAnswer::Resolved(KeyedStartOutcome::NotStarted(reason))) => {
+            Err(to_ops_error(&reason))
+        }
+        Ok(CallAnswer::Resolved(KeyedStartOutcome::MaybeStarted(maybe))) => {
+            Err(to_ops_error(&maybe.reason))
+        }
         Err(reason) => Err(to_ops_error(&reason)),
     }
 }
@@ -119,9 +135,10 @@ pub async fn read_typed_start_answer(
 fn checkout_run_id_text(run: &EncodedWorkflowRunRef) -> Result<String, CheckoutOpsError> {
     match run {
         EncodedWorkflowRunRef::DurableFunction(durable) => Ok(durable.id().to_string()),
-        EncodedWorkflowRunRef::Graph(graph) => {
-            Err(saved_handle_error(format!("the saved handle started graph run {}", graph.id())))
-        }
+        EncodedWorkflowRunRef::Graph(graph) => Err(saved_handle_error(format!(
+            "the saved handle started graph run {}",
+            graph.id()
+        ))),
     }
 }
 
@@ -131,22 +148,35 @@ pub async fn reconcile_order_from_saved_row(
     app: &Client,
     saved_call_handle: &str,
 ) -> Result<OrderRunStatus, CheckoutOpsError> {
-    let held_start = match DeferredCall::parse(saved_call_handle).map_err(|err| to_ops_error(&err))? {
-        DeferredCall::StartKeyed(held_start) => held_start,
-        other => return Err(saved_handle_error(format!("the saved handle is a held call of another verb: {other:?}"))),
-    };
+    let held_start =
+        match DeferredCall::parse(saved_call_handle).map_err(|err| to_ops_error(&err))? {
+            DeferredCall::StartKeyed(held_start) => held_start,
+            other => {
+                return Err(saved_handle_error(format!(
+                    "the saved handle is a held call of another verb: {other:?}"
+                )));
+            }
+        };
     match app.call_answer(&held_start).await {
         Ok(CallAnswer::Resolved(KeyedStartOutcome::Started(started))) => {
-            Ok(OrderRunStatus::Exists { run_id_text: checkout_run_id_text(&started.run)? })
+            Ok(OrderRunStatus::Exists {
+                run_id_text: checkout_run_id_text(&started.run)?,
+            })
         }
         Ok(CallAnswer::Resolved(KeyedStartOutcome::KeyConflict(conflict))) => {
-            Ok(OrderRunStatus::KeyHeldByAnotherRequest { run_id_text: checkout_run_id_text(&conflict.run)? })
+            Ok(OrderRunStatus::KeyHeldByAnotherRequest {
+                run_id_text: checkout_run_id_text(&conflict.run)?,
+            })
         }
         Ok(CallAnswer::CallNotCommittedYet) => Ok(OrderRunStatus::CommitPending),
         Ok(CallAnswer::CallNotYetApplied) => Ok(OrderRunStatus::ApplyingAfterCommit),
         Ok(CallAnswer::CallNotCommitted) => Ok(OrderRunStatus::OrderRolledBack),
-        Ok(CallAnswer::Resolved(KeyedStartOutcome::NotStarted(reason))) => Err(to_ops_error(&reason)),
-        Ok(CallAnswer::Resolved(KeyedStartOutcome::MaybeStarted(maybe))) => Err(to_ops_error(&maybe.reason)),
+        Ok(CallAnswer::Resolved(KeyedStartOutcome::NotStarted(reason))) => {
+            Err(to_ops_error(&reason))
+        }
+        Ok(CallAnswer::Resolved(KeyedStartOutcome::MaybeStarted(maybe))) => {
+            Err(to_ops_error(&maybe.reason))
+        }
         Err(reason) => Err(to_ops_error(&reason)),
     }
 }

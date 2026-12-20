@@ -48,8 +48,12 @@ fn stopped(attempt: &Attempt) -> bool {
 }
 
 async fn starts_before(body: &str, label: &str) -> usize {
-    let url = std::env::var(ledger::DATABASE_URL_VARIABLE)
-        .unwrap_or_else(|_| panic!("{} is not set in this process", ledger::DATABASE_URL_VARIABLE));
+    let url = std::env::var(ledger::DATABASE_URL_VARIABLE).unwrap_or_else(|_| {
+        panic!(
+            "{} is not set in this process",
+            ledger::DATABASE_URL_VARIABLE
+        )
+    });
     ledger::body_starts(&url, Some(body))
         .await
         .unwrap_or_else(|error| panic!("read the body starts of {body}: {error}"))
@@ -141,10 +145,7 @@ pub mod shared_async {
             TaskSpec::new(Execution::Shared, GATED_BODY_TIMEOUT)
         }
 
-        async fn run(
-            attempt: Attempt,
-            value: Label,
-        ) -> Result<Done, AttemptStop<NoError>> {
+        async fn run(attempt: Attempt, value: Label) -> Result<Done, AttemptStop<NoError>> {
             start_only("flow", &value.label, &attempt).await;
             let gate = gate_name("flow", &value.label);
             match ledger::wait_gate_or_stop(&gate, || stopped(&attempt)).await {
@@ -153,10 +154,13 @@ pub mod shared_async {
                     return Ok(Done {
                         stage: "flow".to_owned(),
                         label: value.label,
-                    })
+                    });
                 }
                 Ok(StoppableGateAnswer::TimedOut(closed)) => {
-                    panic!("flow {}: the gate {} was never opened", value.label, closed.gate)
+                    panic!(
+                        "flow {}: the gate {} was never opened",
+                        value.label, closed.gate
+                    )
                 }
                 Err(error) => panic!("flow {}: the gate: {error}", value.label),
             }

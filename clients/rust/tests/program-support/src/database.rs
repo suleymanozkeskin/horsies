@@ -42,7 +42,9 @@ fn prefix() -> Result<String, SupportError> {
         Ok(prefix) if !prefix.is_empty() => prefix,
         Ok(_) | Err(_) => return Ok(DEFAULT_PREFIX.to_owned()),
     };
-    let lowercase = prefix.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_');
+    let lowercase = prefix
+        .bytes()
+        .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_');
     if lowercase && prefix.len() <= PREFIX_BYTES_MAXIMUM && prefix.ends_with('_') {
         Ok(prefix)
     } else {
@@ -51,13 +53,18 @@ fn prefix() -> Result<String, SupportError> {
 }
 
 fn url_with_database(server_url: &str, database: &str) -> Result<String, SupportError> {
-    let mut parsed = Url::parse(server_url).map_err(|cause| SupportError::ServerUrlInvalid { cause: cause.to_string() })?;
+    let mut parsed = Url::parse(server_url).map_err(|cause| SupportError::ServerUrlInvalid {
+        cause: cause.to_string(),
+    })?;
     parsed.set_path(database);
     Ok(parsed.to_string())
 }
 
 fn server_error(subject: &str, cause: impl std::fmt::Display) -> SupportError {
-    SupportError::Server { subject: subject.to_owned(), cause: cause.to_string() }
+    SupportError::Server {
+        subject: subject.to_owned(),
+        cause: cause.to_string(),
+    }
 }
 
 async fn run_on_server(server_url: &str, statement: &str) -> Result<(), SupportError> {
@@ -66,7 +73,10 @@ async fn run_on_server(server_url: &str, statement: &str) -> Result<(), SupportE
         .await
         .map_err(|cause| server_error("connect to the test server", cause))?;
     let driver = tokio::spawn(connection);
-    let result = client.batch_execute(statement).await.map_err(|cause| server_error(statement, cause));
+    let result = client
+        .batch_execute(statement)
+        .await
+        .map_err(|cause| server_error(statement, cause));
     drop(client);
     // The driver ends when the client drops; its own error does not change the answer of the statement.
     let _ended = driver.await;
@@ -78,11 +88,15 @@ impl ScratchDatabase {
     pub async fn create(label: &str) -> Result<ScratchDatabase, SupportError> {
         let valid = !label.is_empty()
             && label.len() <= LABEL_BYTES_MAXIMUM
-            && label.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_');
+            && label
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_');
         if !valid {
             return Err(SupportError::Server {
                 subject: "scratch database label".to_owned(),
-                cause: format!("{label:?} is not 1 to {LABEL_BYTES_MAXIMUM} lowercase letters, digits or `_`"),
+                cause: format!(
+                    "{label:?} is not 1 to {LABEL_BYTES_MAXIMUM} lowercase letters, digits or `_`"
+                ),
             });
         }
         let server_url = server_url()?;
@@ -90,7 +104,11 @@ impl ScratchDatabase {
         let name = format!("{}{label}_{}_{count}", prefix()?, std::process::id());
         let url = url_with_database(&server_url, &name)?;
         run_on_server(&server_url, &format!("CREATE DATABASE {name}")).await?;
-        Ok(ScratchDatabase { name, url, server_url })
+        Ok(ScratchDatabase {
+            name,
+            url,
+            server_url,
+        })
     }
 
     pub fn name(&self) -> &str {
@@ -110,9 +128,14 @@ impl Drop for ScratchDatabase {
         let server_url = self.server_url.clone();
         let name = self.name.clone();
         let dropped = std::thread::spawn(move || {
-            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build();
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build();
             match runtime {
-                Ok(runtime) => runtime.block_on(run_on_server(&server_url, &format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"))),
+                Ok(runtime) => runtime.block_on(run_on_server(
+                    &server_url,
+                    &format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"),
+                )),
                 Err(cause) => Err(server_error("runtime of the database drop", cause)),
             }
         })
@@ -120,7 +143,10 @@ impl Drop for ScratchDatabase {
         match dropped {
             Ok(Ok(())) => {}
             Ok(Err(error)) => eprintln!("scratch database {} was not dropped: {error}", self.name),
-            Err(_) => eprintln!("scratch database {} was not dropped: the drop thread panicked", self.name),
+            Err(_) => eprintln!(
+                "scratch database {} was not dropped: the drop thread panicked",
+                self.name
+            ),
         }
     }
 }

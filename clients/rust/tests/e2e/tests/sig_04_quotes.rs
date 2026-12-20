@@ -4,23 +4,21 @@
 use std::time::Duration;
 
 use horsies::{
-    Client, CommandOutcome, Origin, Reason, ReasonCode, ReplyWaitAnswer, ReplyNotComingCause,
+    Client, CommandOutcome, Origin, Reason, ReasonCode, ReplyNotComingCause, ReplyWaitAnswer,
     RunEndKind, RunningSteps, SignalOutcome, Signaled, WorkflowRunEvent, WorkflowRunStatus,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_for_workers, wait_until};
 use horsies_e2e::helpers::{child_run, wait_body_keys, wait_for_end};
-use horsies_e2e::invariants::{
-    self, body_key, completed_text, effect_set, task_id, StepAddress,
-};
+use horsies_e2e::invariants::{self, StepAddress, body_key, completed_text, effect_set, task_id};
 use horsies_e2e::ledger;
 use horsies_e2e::liveness::{RECOVERY_BOUND, STEP_BOUND};
 use horsies_e2e::mix;
 use horsies_e2e::programs::quotes::{
-    self as program, offer_for, Label, Offer, Plan, Quote, SellerIn, SellerRef, Sold,
-    STORED_VALUE_LIMIT_BYTES, QUOTE,
+    self as program, Label, Offer, Plan, QUOTE, Quote, STORED_VALUE_LIMIT_BYTES, SellerIn,
+    SellerRef, Sold, offer_for,
 };
-use horsies_e2e::selection::{Mode, Program, Selection};
 use horsies_e2e::scenario_per_mode;
+use horsies_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const CRASH: &str = "k1";
@@ -40,7 +38,11 @@ async fn wait_starts(url: &str, body: &str, key: &str, count: usize, what: &str)
     .await;
 }
 
-async fn wait_reply(app: &Client, sent: &Signaled<Offer>, bound: Duration) -> ReplyWaitAnswer<Offer> {
+async fn wait_reply(
+    app: &Client,
+    sent: &Signaled<Offer>,
+    bound: Duration,
+) -> ReplyWaitAnswer<Offer> {
     wait_until(
         async || match app.wait_reply(sent, Duration::from_secs(1)).await {
             Ok(ReplyWaitAnswer::StillOpen(_)) => None,
@@ -101,7 +103,14 @@ async fn scenario(mode: Mode) {
     })
     .await;
     let crash_signal = signal_quote(&app, &crash_seller, CRASH).await;
-    wait_starts(&url, "price", CRASH, 1, "the price step standing at its gate").await;
+    wait_starts(
+        &url,
+        "price",
+        CRASH,
+        1,
+        "the price step standing at its gate",
+    )
+    .await;
     let _exit = scenario
         .workers
         .get(first)
@@ -255,11 +264,7 @@ async fn scenario(mode: Mode) {
         matches!(no_reply, ReplyWaitAnswer::ReplyNotComing(_)),
         "second Quote of crash seller: {no_reply:?}"
     );
-    for (run, item) in [
-        (&crash_seller, CRASH),
-        (&two, TWO),
-        (&unasked, UNASKED),
-    ] {
+    for (run, item) in [(&crash_seller, CRASH), (&two, TWO), (&unasked, UNASKED)] {
         let end = wait_for_end(&app, run, STEP_BOUND).await;
         let expected = Sold {
             item: item.to_owned(),
@@ -291,7 +296,13 @@ async fn scenario(mode: Mode) {
     }
 
     // crash_traceable: the price attempt that the kill ended was lost with the killed worker and retried once.
-    let price_found = child_run(&app, &crash_seller, StepAddress::Number(2), "the price step run").await;
+    let price_found = child_run(
+        &app,
+        &crash_seller,
+        StepAddress::Number(2),
+        "the price step run",
+    )
+    .await;
     let price_run = program::price_ref(task_id(price_found, "price"));
     let lost = invariants::check_lost_then_retried(
         &invariants::attempts(&app, &price_run).await,
@@ -348,9 +359,12 @@ async fn sig_04_buyer_signals_its_seller_and_waits_for_the_reply_through_recorde
         .await
         .expect("the price b1 gate opens");
     let buyer = mix::start_run(&app, || {
-        program::buyer_call(mode, Label {
-            label: "b1".to_owned(),
-        })
+        program::buyer_call(
+            mode,
+            Label {
+                label: "b1".to_owned(),
+            },
+        )
     })
     .await;
     let end = wait_for_end(&app, &buyer, STEP_BOUND).await;

@@ -257,10 +257,7 @@ impl Task for Summarize {
     async fn run(attempt: Attempt, input: SummaryIn) -> Result<Report, AttemptStop<NoError>> {
         start_only("summary", &input.dispatch_id, &attempt).await;
         apply("summary", &input.dispatch_id, &attempt).await;
-        let shipped = matches!(
-            input.outcome.into_inner(),
-            NodeOutcome::Completed(_)
-        );
+        let shipped = matches!(input.outcome.into_inner(), NodeOutcome::Completed(_));
         Ok(Report {
             dispatch_id: input.dispatch_id,
             shipped,

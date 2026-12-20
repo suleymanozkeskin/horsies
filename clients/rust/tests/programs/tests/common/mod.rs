@@ -13,10 +13,17 @@ const WORKER_BINARY: &str = env!("CARGO_BIN_EXE_program-worker");
 
 /// Starts the worker of `program` on a new database, and waits until it is visible. `definitions` are the definitions
 /// of the producer client of the test; they equal the definitions of the program.
-pub async fn start_program(program: &str, label: &str, definitions: Definitions) -> TestResult<LiveApp> {
-    let live = LiveApp::start(Path::new(WORKER_BINARY), &[("HORSIES_PROGRAM", program)], label, |url| {
-        Client::create(definitions, Config::new(Database::new(url)))
-    })
+pub async fn start_program(
+    program: &str,
+    label: &str,
+    definitions: Definitions,
+) -> TestResult<LiveApp> {
+    let live = LiveApp::start(
+        Path::new(WORKER_BINARY),
+        &[("HORSIES_PROGRAM", program)],
+        label,
+        |url| Client::create(definitions, Config::new(Database::new(url))),
+    )
     .await?;
     Ok(live)
 }

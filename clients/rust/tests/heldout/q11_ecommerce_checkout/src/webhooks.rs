@@ -1,7 +1,8 @@
 use std::convert::Infallible;
 
 use horsies::{
-    Client, DurableFunction, DurableRunRef, KeyedRun, LostReply, Reason, RepairBySameCall, RunForKeyAnswer, SignalDelivery, SignalOutcome, SignalReason,
+    Client, DurableFunction, DurableRunRef, KeyedRun, LostReply, Reason, RepairBySameCall,
+    RunForKeyAnswer, SignalDelivery, SignalOutcome, SignalReason,
 };
 
 use super::domain::{
@@ -69,10 +70,12 @@ pub async fn handle_payment_webhook(
     match signal_payment(app, &checkout_run, provider_event_id, payload.clone()).await {
         SignalOutcome::Signaled(signaled) => Ok(map_delivery(signaled.delivery)),
         SignalOutcome::NotSignaled(reason) => not_signaled(&reason),
-        SignalOutcome::MaybeSignaled(_) => match signal_payment(app, &checkout_run, provider_event_id, payload).await {
-            SignalOutcome::Signaled(signaled) => Ok(map_delivery(signaled.delivery)),
-            SignalOutcome::NotSignaled(reason) => not_signaled(&reason),
-            SignalOutcome::MaybeSignaled(maybe) => Err(to_ops_error(&maybe.reason)),
-        },
+        SignalOutcome::MaybeSignaled(_) => {
+            match signal_payment(app, &checkout_run, provider_event_id, payload).await {
+                SignalOutcome::Signaled(signaled) => Ok(map_delivery(signaled.delivery)),
+                SignalOutcome::NotSignaled(reason) => not_signaled(&reason),
+                SignalOutcome::MaybeSignaled(maybe) => Err(to_ops_error(&maybe.reason)),
+            }
+        }
     }
 }

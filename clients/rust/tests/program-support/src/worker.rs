@@ -33,25 +33,40 @@ pub struct WorkerProcess {
 }
 
 fn process_error(subject: &str, cause: impl std::fmt::Display) -> SupportError {
-    SupportError::Process { subject: subject.to_owned(), cause: cause.to_string() }
+    SupportError::Process {
+        subject: subject.to_owned(),
+        cause: cause.to_string(),
+    }
 }
 
 /// Sends `signal` to the process group of `pid`. The group exists as long as the process or one of its children runs.
 fn signal_group(pid: u32, signal: libc::c_int) {
-    let Ok(group) = libc::pid_t::try_from(pid) else { return };
+    let Ok(group) = libc::pid_t::try_from(pid) else {
+        return;
+    };
     // SAFETY: `kill` reads its two integer arguments only. A negative pid names the group that this value started.
     let _sent = unsafe { libc::kill(-group, signal) };
 }
 
 impl WorkerProcess {
     /// Starts `binary` with the environment `DATABASE_URL=database_url` and the extra variables `env`.
-    pub fn spawn(binary: &Path, database_url: &str, env: &[(&str, &str)]) -> Result<WorkerProcess, SupportError> {
+    pub fn spawn(
+        binary: &Path,
+        database_url: &str,
+        env: &[(&str, &str)],
+    ) -> Result<WorkerProcess, SupportError> {
         use std::os::unix::process::CommandExt;
 
         let count = LOG_COUNT.fetch_add(1, Ordering::SeqCst);
-        let log_path = std::env::temp_dir().join(format!("horsies-program-worker-{}-{count}.log", std::process::id()));
-        let log = File::create(&log_path).map_err(|cause| process_error("create the worker log", cause))?;
-        let log_again = log.try_clone().map_err(|cause| process_error("clone the worker log", cause))?;
+        let log_path = std::env::temp_dir().join(format!(
+            "horsies-program-worker-{}-{count}.log",
+            std::process::id()
+        ));
+        let log = File::create(&log_path)
+            .map_err(|cause| process_error("create the worker log", cause))?;
+        let log_again = log
+            .try_clone()
+            .map_err(|cause| process_error("clone the worker log", cause))?;
         let mut command = Command::new(binary);
         let _configured = command
             .env("DATABASE_URL", database_url)
@@ -60,7 +75,9 @@ impl WorkerProcess {
             .stdout(Stdio::from(log))
             .stderr(Stdio::from(log_again))
             .process_group(0);
-        let child = command.spawn().map_err(|cause| process_error(&format!("start {}", binary.display()), cause))?;
+        let child = command
+            .spawn()
+            .map_err(|cause| process_error(&format!("start {}", binary.display()), cause))?;
         Ok(WorkerProcess { child, log_path })
     }
 
@@ -74,7 +91,9 @@ impl WorkerProcess {
 
     /// Whether the process has exited: `Some` with its status, `None` while it runs.
     pub fn exited(&mut self) -> Result<Option<ExitStatus>, SupportError> {
-        self.child.try_wait().map_err(|cause| process_error("poll the worker process", cause))
+        self.child
+            .try_wait()
+            .map_err(|cause| process_error("poll the worker process", cause))
     }
 
     fn wait_for_exit(&mut self, bound: Duration) -> Result<Option<ExitStatus>, SupportError> {
@@ -108,7 +127,10 @@ impl WorkerProcess {
                 let killed = self.wait_for_exit(KILL_WAIT)?;
                 Err(SupportError::Process {
                     subject: "stop the worker process".to_owned(),
-                    cause: format!("no exit within {STOP_WAIT:?}; killed ({killed:?}); last output:\n{}", self.log_tail()),
+                    cause: format!(
+                        "no exit within {STOP_WAIT:?}; killed ({killed:?}); last output:\n{}",
+                        self.log_tail()
+                    ),
                 })
             }
         }
@@ -130,7 +152,11 @@ impl Drop for WorkerProcess {
 
 /// Waits until the health report of `app` lists at least `count` workers, or `bound` passes. A report that cannot be
 /// read yet (the first worker has not made the schema) is polled again.
-pub async fn wait_for_workers(app: &Client, count: usize, bound: Duration) -> Result<(), SupportError> {
+pub async fn wait_for_workers(
+    app: &Client,
+    count: usize,
+    bound: Duration,
+) -> Result<(), SupportError> {
     let deadline = Instant::now() + bound;
     loop {
         if let Ok(report) = app.ops().health().await
@@ -139,7 +165,9 @@ pub async fn wait_for_workers(app: &Client, count: usize, bound: Duration) -> Re
             return Ok(());
         }
         if Instant::now() >= deadline {
-            return Err(SupportError::TimedOut { subject: format!("{count} workers in the health report within {bound:?}") });
+            return Err(SupportError::TimedOut {
+                subject: format!("{count} workers in the health report within {bound:?}"),
+            });
         }
         tokio::time::sleep(POLL_INTERVAL).await;
     }

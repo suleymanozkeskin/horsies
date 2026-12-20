@@ -10,21 +10,21 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use horsies::{
     AttemptEnd, AttemptFacts, Client, DurableRunRef, EncodedError, EncodedErrorData, EncodedValue,
-    EndHooksAnswer, GraphRunRef, HistoryRow, PageRequest, PublishedAnswer, Reason, RunFilter, RunId,
-    RunSummary, StepFacts, TaskRunEndReason, TaskRunId, TaskRunRef, TaskRunState, TaskRunStateCode,
-    TaskRunStatus, WaitAnswer, WaitError, WorkflowForm, WorkflowRef as WorkflowRefTrait,
-    WorkflowRunEndCause, WorkflowRunEvent, WorkflowRunId, WorkflowRunState, WorkflowRunStatus,
-    WorkflowRunSummary,
+    EndHooksAnswer, GraphRunRef, HistoryRow, PageRequest, PublishedAnswer, Reason, RunFilter,
+    RunId, RunSummary, StepFacts, TaskRunEndReason, TaskRunId, TaskRunRef, TaskRunState,
+    TaskRunStateCode, TaskRunStatus, WaitAnswer, WaitError, WorkflowForm,
+    WorkflowRef as WorkflowRefTrait, WorkflowRunEndCause, WorkflowRunEvent, WorkflowRunId,
+    WorkflowRunState, WorkflowRunStatus, WorkflowRunSummary,
 };
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 
-use crate::generated::case_model::{iter_runs, parse_run, Case, Run, Stmt};
+use crate::generated::case_model::{Case, Run, Stmt, iter_runs, parse_run};
 use crate::generated::driver::Driven;
 use crate::generated::ledger_gen;
 use crate::generated::logs;
 use crate::generated::palette::PaletteOps;
-use crate::generated::palette_types::{GenError, PaletteNodeValue, RunIn, GEN_PUBLISHED};
-use crate::generated::views::{unmodelled, view_of_gen_error, ReasonView};
+use crate::generated::palette_types::{GEN_PUBLISHED, GenError, PaletteNodeValue, RunIn};
+use crate::generated::views::{ReasonView, unmodelled, view_of_gen_error};
 
 const PAGE_SIZE: u32 = 1000;
 const PAGE_BOUND: usize = 100;
@@ -76,10 +76,7 @@ struct Caught<F> {
 impl<F: Future> Future for Caught<F> {
     type Output = Result<F::Output, String>;
 
-    fn poll(
-        mut self: Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> Poll<Self::Output> {
+    fn poll(mut self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> Poll<Self::Output> {
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.inner.as_mut().poll(cx)
         })) {
@@ -148,10 +145,7 @@ impl RunHandle {
     }
 }
 
-async fn list_pages(
-    app: &Client,
-    filter: RunFilter,
-) -> Result<Vec<RunSummary>, ObserveFailure> {
+async fn list_pages(app: &Client, filter: RunFilter) -> Result<Vec<RunSummary>, ObserveFailure> {
     let mut items = Vec::new();
     let mut page = PageRequest::first(PAGE_SIZE);
     for _ in 0..PAGE_BOUND {
@@ -199,8 +193,7 @@ async fn path_of_workflow(
             .map_err(|reason| ObserveFailure::new("app.input", format!("{reason:?}")))?,
     };
     let _ = ops;
-    let run = parse_run(&input.text)
-        .map_err(|cause| ObserveFailure::new("parse_run", cause))?;
+    let run = parse_run(&input.text).map_err(|cause| ObserveFailure::new("parse_run", cause))?;
     Ok(run.path().to_owned())
 }
 
@@ -299,12 +292,8 @@ async fn index_pass(
     }
     for (maker, reference) in &makers {
         let steps = match reference {
-            PaletteRef::Durable(run) => {
-                list_pages(app, RunFilter::steps_of(run)).await
-            }
-            PaletteRef::Graph(run) => {
-                list_pages(app, RunFilter::steps_of(run)).await
-            }
+            PaletteRef::Durable(run) => list_pages(app, RunFilter::steps_of(run)).await,
+            PaletteRef::Graph(run) => list_pages(app, RunFilter::steps_of(run)).await,
         };
         let steps = match steps {
             Ok(items) => items,
@@ -314,9 +303,8 @@ async fn index_pass(
             let RunSummary::Task(row) = summary else {
                 continue;
             };
-            let task_ref = TaskRunRef::<EncodedValue, EncodedValue, EncodedError>::of_id(
-                row.run.clone(),
-            );
+            let task_ref =
+                TaskRunRef::<EncodedValue, EncodedValue, EncodedError>::of_id(row.run.clone());
             let path = match path_of_task(app, &task_ref).await {
                 Ok(path) => path,
                 Err(failure) => return PassResult::Failure(failure),
@@ -335,9 +323,7 @@ async fn index_pass(
             );
         }
         let children = match reference {
-            PaletteRef::Durable(run) => {
-                list_pages(app, RunFilter::children_of(run)).await
-            }
+            PaletteRef::Durable(run) => list_pages(app, RunFilter::children_of(run)).await,
             PaletteRef::Graph(run) => list_pages(app, RunFilter::children_of(run)).await,
         };
         let children = match children {
@@ -403,9 +389,8 @@ async fn index_pass(
             };
             for id in ids {
                 let RunId::Task(task_id) = id else { continue };
-                let task_ref = TaskRunRef::<EncodedValue, EncodedValue, EncodedError>::of_id(
-                    task_id.clone(),
-                );
+                let task_ref =
+                    TaskRunRef::<EncodedValue, EncodedValue, EncodedError>::of_id(task_id.clone());
                 let Ok(read) = captured(app.input(&task_ref)).await else {
                     continue;
                 };
@@ -450,7 +435,10 @@ fn first_path(value: &Value) -> Option<String> {
     }
 }
 
-async fn steps_of<W: WorkflowRefTrait>(app: &Client, reference: &W) -> Vec<(Option<u32>, Option<String>)> {
+async fn steps_of<W: WorkflowRefTrait>(
+    app: &Client,
+    reference: &W,
+) -> Vec<(Option<u32>, Option<String>)> {
     let mut listed = Vec::new();
     let mut page = PageRequest::first(PAGE_SIZE);
     for _ in 0..PAGE_BOUND {
@@ -463,9 +451,7 @@ async fn steps_of<W: WorkflowRefTrait>(app: &Client, reference: &W) -> Vec<(Opti
                     let _ = open;
                     Some((Some(step.number()), step.node().map(str::to_owned)))
                 }
-                StepFacts::Ended(_)
-                | StepFacts::Skipped(_)
-                | StepFacts::Released(_) => {
+                StepFacts::Ended(_) | StepFacts::Skipped(_) | StepFacts::Released(_) => {
                     Some((Some(step.number()), step.node().map(str::to_owned)))
                 }
             };
@@ -813,7 +799,6 @@ fn task_state_json(state: &TaskRunState) -> Value {
     }
 }
 
-
 fn attempt_json(attempt: &AttemptFacts) -> Value {
     let number = attempt.number();
     match attempt {
@@ -909,19 +894,16 @@ fn task_view_of_encoded_wait(
     match result {
         Err(text) => {
             defects.push(json!({"call": "app.wait", "subject": path, "text": text}));
-            (
-                json!({"end": "UNREADABLE"}),
-                json!({"class": "unreadable"}),
-            )
+            (json!({"end": "UNREADABLE"}), json!({"class": "unreadable"}))
         }
         Ok(Ok(WaitAnswer::Completed(encoded))) => {
-            let value: Value =
-                serde_json::from_str(&encoded.text).unwrap_or(Value::Null);
-            (json!({"end": "COMPLETED", "value": value}), json!({"class": "completed"}))
+            let value: Value = serde_json::from_str(&encoded.text).unwrap_or(Value::Null);
+            (
+                json!({"end": "COMPLETED", "value": value}),
+                json!({"class": "completed"}),
+            )
         }
-        Ok(Ok(WaitAnswer::StillOpen(_))) => {
-            (json!({"end": "OPEN"}), json!({"class": "open"}))
-        }
+        Ok(Ok(WaitAnswer::StillOpen(_))) => (json!({"end": "OPEN"}), json!({"class": "open"})),
         Ok(Err(WaitError::Failed(error))) => {
             let view = view_of_encoded_error(&error);
             (json!({"end": "FAILED", "view": view}), view)
@@ -963,10 +945,7 @@ async fn observe_task(
             Value::Array(list.iter().map(attempt_json).collect())
         }
         Ok(Err(reason)) => {
-            return Err(ObserveFailure::new(
-                "app.attempts",
-                format!("{reason:?}"),
-            ));
+            return Err(ObserveFailure::new("app.attempts", format!("{reason:?}")));
         }
     };
     let state_result = captured(app.state(&task_ref)).await;
@@ -1078,7 +1057,8 @@ async fn observe_workflow(
             let read = captured(app.state(run)).await;
             match read {
                 Err(text) => {
-                    defects.push(json!({"call": "app.state", "subject": handle.path, "text": text}));
+                    defects
+                        .push(json!({"call": "app.state", "subject": handle.path, "text": text}));
                     Value::Null
                 }
                 Ok(Ok(state)) => workflow_state_json(&state),
@@ -1096,7 +1076,8 @@ async fn observe_workflow(
             let read = captured(app.state(run)).await;
             match read {
                 Err(text) => {
-                    defects.push(json!({"call": "app.state", "subject": handle.path, "text": text}));
+                    defects
+                        .push(json!({"call": "app.state", "subject": handle.path, "text": text}));
                     Value::Null
                 }
                 Ok(Ok(state)) => workflow_state_json(&state),
@@ -1165,7 +1146,11 @@ fn reads_json() -> Value {
     for ((path, position, kind), answers) in grouped {
         let distinct: BTreeSet<&String> = answers.iter().collect();
         let record = if kind == "record" {
-            answers.first().cloned().map(Value::String).unwrap_or(Value::Null)
+            answers
+                .first()
+                .cloned()
+                .map(Value::String)
+                .unwrap_or(Value::Null)
         } else {
             Value::Null
         };
@@ -1296,7 +1281,11 @@ fn stop_views(case: &Case, runs: &mut BTreeMap<String, Value>, works: &BTreeMap<
         let Some(value_object) = value.as_object_mut() else {
             continue;
         };
-        let Some(path) = value_object.get("path").and_then(Value::as_str).map(str::to_owned) else {
+        let Some(path) = value_object
+            .get("path")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+        else {
             continue;
         };
         let Some(spec) = specs.get(&path) else {
@@ -1312,7 +1301,10 @@ fn stop_views(case: &Case, runs: &mut BTreeMap<String, Value>, works: &BTreeMap<
                 label_to_path.insert(label.clone(), work.path.clone());
             }
         }
-        let Some(entries) = value_object.get_mut("entries").and_then(Value::as_array_mut) else {
+        let Some(entries) = value_object
+            .get_mut("entries")
+            .and_then(Value::as_array_mut)
+        else {
             continue;
         };
         for entry in entries.iter_mut() {

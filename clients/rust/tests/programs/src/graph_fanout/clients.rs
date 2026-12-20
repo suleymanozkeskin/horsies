@@ -13,9 +13,17 @@ pub struct FileProcessorClient;
 impl FileProcessorClient {
     pub async fn process(&self, file_name: &str) -> FileReadOutcome {
         if file_name.contains("bad") {
-            return FileReadOutcome { byte_count: 0, corrupt: true, reason: "checksum mismatch".to_string() };
+            return FileReadOutcome {
+                byte_count: 0,
+                corrupt: true,
+                reason: "checksum mismatch".to_string(),
+            };
         }
-        FileReadOutcome { byte_count: 128, corrupt: false, reason: String::new() }
+        FileReadOutcome {
+            byte_count: 128,
+            corrupt: false,
+            reason: String::new(),
+        }
     }
 }
 

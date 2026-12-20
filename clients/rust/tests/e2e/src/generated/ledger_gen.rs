@@ -77,11 +77,12 @@ pub fn url() -> Result<String, LedgerError> {
 }
 
 pub async fn connect(url: &str) -> Result<tokio_postgres::Client, LedgerError> {
-    let (client, connection) = tokio_postgres::connect(url, NoTls)
-        .await
-        .map_err(|cause| LedgerError::Connect {
-            cause: cause.to_string(),
-        })?;
+    let (client, connection) =
+        tokio_postgres::connect(url, NoTls)
+            .await
+            .map_err(|cause| LedgerError::Connect {
+                cause: cause.to_string(),
+            })?;
     let _driver = tokio::spawn(async move {
         let _ended = connection.await;
     });
@@ -194,7 +195,11 @@ pub async fn record_counted_start(body: &str, key: &str) -> Result<i64, LedgerEr
     Ok(row.get::<_, i64>(0))
 }
 
-pub async fn apply_effect(effect: &str, key: &str, facts: &AttemptFacts) -> Result<(), LedgerError> {
+pub async fn apply_effect(
+    effect: &str,
+    key: &str,
+    facts: &AttemptFacts,
+) -> Result<(), LedgerError> {
     let url = url()?;
     let client = connect(&url).await?;
     let first = client
@@ -254,7 +259,14 @@ pub fn record_start_blocking(
     let key = key.to_owned();
     let facts = facts.clone();
     on_own_thread(async move {
-        record_start(&body, &key, &facts, task_run_id.as_deref(), input_digest.as_deref()).await
+        record_start(
+            &body,
+            &key,
+            &facts,
+            task_run_id.as_deref(),
+            input_digest.as_deref(),
+        )
+        .await
     })
 }
 
@@ -264,7 +276,11 @@ pub fn record_counted_start_blocking(body: &str, key: &str) -> Result<i64, Ledge
     on_own_thread(async move { record_counted_start(&body, &key).await })
 }
 
-pub fn apply_effect_blocking(effect: &str, key: &str, facts: &AttemptFacts) -> Result<(), LedgerError> {
+pub fn apply_effect_blocking(
+    effect: &str,
+    key: &str,
+    facts: &AttemptFacts,
+) -> Result<(), LedgerError> {
     let effect = effect.to_owned();
     let key = key.to_owned();
     let facts = facts.clone();
@@ -345,7 +361,6 @@ pub async fn db_rows(url: &str) -> Result<Vec<(String, i64)>, LedgerError> {
         .map_err(|cause| statement_error("read the db rows", cause))?;
     Ok(rows.iter().map(|row| (row.get(0), row.get(1))).collect())
 }
-
 
 pub const GATE_BOUND: Duration = Duration::from_secs(300);
 pub const GATE_POLL: Duration = Duration::from_millis(100);

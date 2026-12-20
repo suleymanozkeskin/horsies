@@ -1,6 +1,4 @@
-use super::domain::{
-    OrderItem, PaymentRequestRecord, ShipmentReceipt, StockReservation,
-};
+use super::domain::{OrderItem, PaymentRequestRecord, ShipmentReceipt, StockReservation};
 
 #[derive(Debug, Clone)]
 pub enum InventoryClientError {

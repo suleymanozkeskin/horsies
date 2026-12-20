@@ -9,7 +9,10 @@ use billing::api::{approve_invoice, create_invoice, invoice_status};
 use billing::shared::{FinanceApproval, InvoiceEmailInput, InvoiceInput};
 use billing::tasks::payments::SendInvoiceEmail;
 use billing::workflows::invoice_lifecycle::InvoiceLifecycle;
-use horsies::{Client, DurableFunction, SendOutcome, SendReason, SendTransient, StartOutcome, StartReason, StartTransient, Task};
+use horsies::{
+    Client, DurableFunction, SendOutcome, SendReason, SendTransient, StartOutcome, StartReason,
+    StartTransient, Task,
+};
 use tokio_postgres::NoTls;
 
 use common::{TestResult, serve_only_binary, start_billing_worker};
@@ -56,7 +59,10 @@ async fn wait_for_id_ranges(app: &Client) -> TestResult {
             }
             other => return Err(format!("the probe send did not work: {other:?}").into()),
         };
-        let run_range_open = match app.start(InvoiceLifecycle::call(high_value_invoice("probe"))).await {
+        let run_range_open = match app
+            .start(InvoiceLifecycle::call(high_value_invoice("probe")))
+            .await
+        {
             StartOutcome::Started(_) => true,
             StartOutcome::NotStarted(StartReason::TransientError(transient))
                 if matches!(transient.code, StartTransient::IdRangeNotOpen) =>
@@ -77,9 +83,11 @@ async fn wait_for_id_ranges(app: &Client) -> TestResult {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_invoice_is_created_approved_and_read_on_the_live_billing_worker() -> TestResult {
-    std::panic::set_hook(Box::new(|info| match info.payload().downcast_ref::<horsies::HorsiesDefect>() {
-        Some(defect) => eprintln!("defect of {}: {}", defect.subject, defect.cause),
-        None => eprintln!("{info}"),
+    std::panic::set_hook(Box::new(|info| {
+        match info.payload().downcast_ref::<horsies::HorsiesDefect>() {
+            Some(defect) => eprintln!("defect of {}: {}", defect.subject, defect.cause),
+            None => eprintln!("{info}"),
+        }
     }));
     let live = start_billing_worker("acme_invoice_live").await?;
     let (mut connection, driver) = tokio_postgres::connect(live.database_url(), NoTls).await?;
@@ -91,7 +99,11 @@ async fn an_invoice_is_created_approved_and_read_on_the_live_billing_worker() ->
     wait_for_id_ranges(&live.app).await?;
     let created = create_invoice(&live.app, &mut connection, high_value_invoice("inv-900")).await;
     assert_eq!(created.status, 201, "{created:?}");
-    let run_id = created.body.get("run_id").ok_or("the reply has no run_id")?.clone();
+    let run_id = created
+        .body
+        .get("run_id")
+        .ok_or("the reply has no run_id")?
+        .clone();
 
     // The primary key of the invoice row refuses a second request for the same invoice.
     let again = create_invoice(&live.app, &mut connection, high_value_invoice("inv-900")).await;
@@ -102,16 +114,24 @@ async fn an_invoice_is_created_approved_and_read_on_the_live_billing_worker() ->
     // again.
     let deadline = Instant::now() + HELD_START_WAIT;
     let approved = loop {
-        let approval = FinanceApproval { approved: true, reviewer: "alice".to_owned(), note: String::new() };
+        let approval = FinanceApproval {
+            approved: true,
+            reviewer: "alice".to_owned(),
+            note: String::new(),
+        };
         let reply = approve_invoice(&live.app, &run_id, "inv-900", approval).await;
-        let not_applied_yet = reply.body.get("error").map(String::as_str) == Some("RUN_NOT_FOUND_MAY_STILL_COMMIT");
+        let not_applied_yet =
+            reply.body.get("error").map(String::as_str) == Some("RUN_NOT_FOUND_MAY_STILL_COMMIT");
         if !not_applied_yet || Instant::now() >= deadline {
             break reply;
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
     };
     assert_eq!(approved.status, 200, "{approved:?}");
-    assert_eq!(approved.body.get("accepted").map(String::as_str), Some("true"));
+    assert_eq!(
+        approved.body.get("accepted").map(String::as_str),
+        Some("true")
+    );
 
     let status = invoice_status(&live.app, &run_id).await;
     assert_eq!(status.status, 200, "{status:?}");
@@ -126,12 +146,18 @@ async fn an_invoice_is_created_approved_and_read_on_the_live_billing_worker() ->
 async fn until_owed_notices_sent(connection: &tokio_postgres::Client) -> TestResult {
     let deadline = Instant::now() + OWED_NOTICES_WAIT;
     loop {
-        let owed: i64 = connection.query_one("SELECT count(*) FROM horsies.horsies_notice_outbox", &[]).await?.get(0);
+        let owed: i64 = connection
+            .query_one("SELECT count(*) FROM horsies.horsies_notice_outbox", &[])
+            .await?
+            .get(0);
         if owed == 0 {
             return Ok(());
         }
         if Instant::now() >= deadline {
-            return Err(format!("{owed} owed notice(s) still not sent after {OWED_NOTICES_WAIT:?}").into());
+            return Err(format!(
+                "{owed} owed notice(s) still not sent after {OWED_NOTICES_WAIT:?}"
+            )
+            .into());
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
@@ -142,7 +168,8 @@ async fn until_owed_notices_sent(connection: &tokio_postgres::Client) -> TestRes
 /// the loop passes once when it starts. The finance decision gets its reply before the first full recovery turn of the
 /// worker.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_invoice_created_while_no_worker_runs_is_approved_after_the_next_worker_starts() -> TestResult {
+async fn an_invoice_created_while_no_worker_runs_is_approved_after_the_next_worker_starts()
+-> TestResult {
     let live = start_billing_worker("acme_inv_no_worker").await?;
     wait_for_id_ranges(&live.app).await?;
     let stopped = live.stop_worker()?;
@@ -151,17 +178,27 @@ async fn an_invoice_created_while_no_worker_runs_is_approved_after_the_next_work
     connection
         .batch_execute("CREATE TABLE invoices (id text PRIMARY KEY, tenant_id text NOT NULL, amount_cents bigint NOT NULL)")
         .await?;
-    let created = create_invoice(&stopped.app, &mut connection, high_value_invoice("inv-901")).await;
+    let created =
+        create_invoice(&stopped.app, &mut connection, high_value_invoice("inv-901")).await;
     assert_eq!(created.status, 201, "{created:?}");
-    let run_id = created.body.get("run_id").ok_or("the reply has no run_id")?.clone();
+    let run_id = created
+        .body
+        .get("run_id")
+        .ok_or("the reply has no run_id")?
+        .clone();
     until_owed_notices_sent(&connection).await?;
 
     let started_at = Instant::now();
     let live = stopped.start_worker(serve_only_binary(), &[]).await?;
     let approved = loop {
-        let approval = FinanceApproval { approved: true, reviewer: "bob".to_owned(), note: String::new() };
+        let approval = FinanceApproval {
+            approved: true,
+            reviewer: "bob".to_owned(),
+            note: String::new(),
+        };
         let reply = approve_invoice(&live.app, &run_id, "inv-901", approval).await;
-        let not_applied_yet = reply.body.get("error").map(String::as_str) == Some("RUN_NOT_FOUND_MAY_STILL_COMMIT");
+        let not_applied_yet =
+            reply.body.get("error").map(String::as_str) == Some("RUN_NOT_FOUND_MAY_STILL_COMMIT");
         if !not_applied_yet || started_at.elapsed() >= RECOVERY_CHECK_INTERVAL {
             break reply;
         }
@@ -174,7 +211,10 @@ async fn an_invoice_created_while_no_worker_runs_is_approved_after_the_next_work
          recovery turn comes {RECOVERY_CHECK_INTERVAL:?} after that",
         started_at.elapsed()
     );
-    assert_eq!(approved.body.get("accepted").map(String::as_str), Some("true"));
+    assert_eq!(
+        approved.body.get("accepted").map(String::as_str),
+        Some("true")
+    );
 
     drop(connection);
     driver.await??;

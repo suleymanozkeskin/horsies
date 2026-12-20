@@ -3,7 +3,8 @@
 use std::time::Duration;
 
 use horsies::{
-    Attempt, AttemptStop, Execution, HorsiesError, PROCESS_LOSS_CODES, Queue, Retention, Retry, Task, TaskSpec,
+    Attempt, AttemptStop, Execution, HorsiesError, PROCESS_LOSS_CODES, Queue, Retention, Retry,
+    Task, TaskSpec,
 };
 use serde::{Deserialize, Serialize};
 
@@ -39,11 +40,20 @@ impl Task for GenerateReport {
             .cancel_grace(Duration::from_secs(2))
     }
 
-    async fn run(attempt: Attempt, input: ReportInput) -> Result<ReportOutput, AttemptStop<ReportError>> {
-        let outcome = REPORT_GENERATOR.generate(&input.report_id, input.format, attempt.operation_key()).await;
+    async fn run(
+        attempt: Attempt,
+        input: ReportInput,
+    ) -> Result<ReportOutput, AttemptStop<ReportError>> {
+        let outcome = REPORT_GENERATOR
+            .generate(&input.report_id, input.format, attempt.operation_key())
+            .await;
         if outcome.unavailable {
-            return Err(AttemptStop::Failed(ReportError::SourceUnavailable { source: outcome.source_name }));
+            return Err(AttemptStop::Failed(ReportError::SourceUnavailable {
+                source: outcome.source_name,
+            }));
         }
-        Ok(ReportOutput { download_url: outcome.download_url })
+        Ok(ReportOutput {
+            download_url: outcome.download_url,
+        })
     }
 }

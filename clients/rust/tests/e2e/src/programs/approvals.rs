@@ -97,10 +97,7 @@ macro_rules! async_program {
                     TaskSpec::new($execution, GATED_BODY_TIMEOUT)
                 }
 
-                async fn run(
-                    attempt: Attempt,
-                    value: Label,
-                ) -> Result<Done, AttemptStop<NoError>> {
+                async fn run(attempt: Attempt, value: Label) -> Result<Done, AttemptStop<NoError>> {
                     let label = value.label;
                     crate::programs::common::start_only("submit", &label, &attempt).await;
                     let gate = gate_name("submit", &label);
@@ -110,7 +107,7 @@ macro_rules! async_program {
                             return Ok(Done {
                                 stage: "submit".to_owned(),
                                 label,
-                            })
+                            });
                         }
                         Ok(StoppableGateAnswer::TimedOut(closed)) => {
                             panic!("submit {label}: the gate {} was never opened", closed.gate)
@@ -203,11 +200,8 @@ macro_rules! async_program {
                         MANAGER_WINDOW,
                         AllOf::new().completed(&submitted),
                     );
-                    let cool_off = g.sleep_after(
-                        "cool_off",
-                        COOL_OFF,
-                        AllOf::new().completed(&manager),
-                    );
+                    let cool_off =
+                        g.sleep_after("cool_off", COOL_OFF, AllOf::new().completed(&manager));
                     let paid = g.task_after(
                         "pay",
                         Pay::call(PayIn {

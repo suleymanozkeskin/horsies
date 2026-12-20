@@ -42,7 +42,10 @@ async fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    if matches!(case.runtime, horsies_e2e::generated::case_model::Runtime::Live) {
+    if matches!(
+        case.runtime,
+        horsies_e2e::generated::case_model::Runtime::Live
+    ) {
         let Some(plan_path) = argument(&args, "--live-plan") else {
             eprintln!("generated-driver: a live case needs --live-plan FILE");
             return ExitCode::from(2);

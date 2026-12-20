@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ledger::{self, LedgerError, StoppableGateAnswer};
 use crate::programs::common::{
-    GATED_BODY_TIMEOUT, RETRY_DELAY, WORKFLOW_DEADLINE, LOSS_CODES, apply, apply_blocking,
+    GATED_BODY_TIMEOUT, LOSS_CODES, RETRY_DELAY, WORKFLOW_DEADLINE, apply, apply_blocking,
     mixed_worker, start_only, start_only_blocking, wait_at_gate, wait_at_gate_blocking,
 };
 use crate::selection::Mode;
@@ -90,7 +90,10 @@ fn probe_stopped_blocking(attempt: &blocking::Attempt) -> bool {
     matches!(attempt.stop_request(), StopRequestAnswer::StopRequested(_))
 }
 
-fn assert_completed(outcome: Result<Probe, horsies::StepError<NoError, horsies::StepEndReason>>, region: &str) {
+fn assert_completed(
+    outcome: Result<Probe, horsies::StepError<NoError, horsies::StepEndReason>>,
+    region: &str,
+) {
     match outcome {
         Ok(_) => {}
         Err(_) => panic!("probe {region} ended before its region was met"),
@@ -153,7 +156,9 @@ macro_rules! async_program {
                         match ledger::wait_gate_or_stop(PROBE_HOLD_GATE, stop_requested).await {
                             Ok(StoppableGateAnswer::Open) => {}
                             Ok(StoppableGateAnswer::Stopped(_)) => {
-                                return Ok(Probe { region: value.region })
+                                return Ok(Probe {
+                                    region: value.region,
+                                });
                             }
                             Ok(StoppableGateAnswer::TimedOut(closed)) => {
                                 panic!("probe {key}: the gate {} was never opened", closed.gate)
@@ -162,7 +167,9 @@ macro_rules! async_program {
                         }
                     }
                     apply("probe", &key, &attempt).await;
-                    Ok(Probe { region: value.region })
+                    Ok(Probe {
+                        region: value.region,
+                    })
                 }
             }
 
@@ -244,7 +251,9 @@ macro_rules! async_program {
                                 .await
                             {
                                 FirstOf4::First(outcome) => assert_completed(outcome, "1"),
-                                _ => panic!("a probe that the scenario holds ended before it was stopped"),
+                                _ => panic!(
+                                    "a probe that the scenario holds ended before it was stopped"
+                                ),
                             }
                         }
                         FirstOf5::Second(outcome) => {
@@ -257,7 +266,9 @@ macro_rules! async_program {
                                 .await
                             {
                                 FirstOf4::First(outcome) => assert_completed(outcome, "0"),
-                                _ => panic!("a probe that the scenario holds ended before it was stopped"),
+                                _ => panic!(
+                                    "a probe that the scenario holds ended before it was stopped"
+                                ),
                             }
                         }
                         _ => panic!("a probe that the scenario holds ended before it was stopped"),
@@ -280,7 +291,9 @@ macro_rules! async_program {
                     .durable_function::<Reprice>()
             }
 
-            pub fn reprice_call(input: RepriceIn) -> DurableFunctionCall<RepriceIn, Repriced, NoError> {
+            pub fn reprice_call(
+                input: RepriceIn,
+            ) -> DurableFunctionCall<RepriceIn, Repriced, NoError> {
                 Reprice::call(input)
             }
         }
@@ -308,10 +321,7 @@ pub mod shared_thread {
                 .run_limit(LIMIT.per_creating_run::<PriceIn>())
         }
 
-        fn run(
-            attempt: blocking::Attempt,
-            value: PriceIn,
-        ) -> Result<Price, AttemptStop<NoError>> {
+        fn run(attempt: blocking::Attempt, value: PriceIn) -> Result<Price, AttemptStop<NoError>> {
             let key = value.sku.to_string();
             start_only_blocking("price", &key, &attempt);
             if value.gated {
@@ -334,10 +344,7 @@ pub mod shared_thread {
             BlockingTaskSpec::new(Execution::Shared, GATED_BODY_TIMEOUT)
         }
 
-        fn run(
-            attempt: blocking::Attempt,
-            value: ProbeIn,
-        ) -> Result<Probe, AttemptStop<NoError>> {
+        fn run(attempt: blocking::Attempt, value: ProbeIn) -> Result<Probe, AttemptStop<NoError>> {
             let key = value.region.to_string();
             start_only_blocking("probe", &key, &attempt);
             if value.hold {
@@ -346,7 +353,9 @@ pub mod shared_thread {
                 }) {
                     Ok(StoppableGateAnswer::Open) => {}
                     Ok(StoppableGateAnswer::Stopped(_)) => {
-                        return Ok(Probe { region: value.region })
+                        return Ok(Probe {
+                            region: value.region,
+                        });
                     }
                     Ok(StoppableGateAnswer::TimedOut(closed)) => {
                         panic!("probe {key}: the gate {} was never opened", closed.gate)
@@ -355,7 +364,9 @@ pub mod shared_thread {
                 }
             }
             apply_blocking("probe", &key, &attempt);
-            Ok(Probe { region: value.region })
+            Ok(Probe {
+                region: value.region,
+            })
         }
     }
 
@@ -469,7 +480,10 @@ pub fn worker(mode: Mode) -> Worker {
     mixed_worker(&format!("dur03-{}", mode.name()), ISOLATED_PROCESSES)
 }
 
-pub fn reprice_call(mode: Mode, input: RepriceIn) -> DurableFunctionCall<RepriceIn, Repriced, NoError> {
+pub fn reprice_call(
+    mode: Mode,
+    input: RepriceIn,
+) -> DurableFunctionCall<RepriceIn, Repriced, NoError> {
     match mode {
         Mode::Isolated => isolated::reprice_call(input),
         Mode::SharedAsync => shared_async::reprice_call(input),

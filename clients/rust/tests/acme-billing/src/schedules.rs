@@ -3,9 +3,7 @@
 use std::time::Duration;
 
 use chrono_tz::Tz;
-use horsies::{
-    Client, Graph, Schedule, ScheduleCreateOutcome, SchedulePattern, Task,
-};
+use horsies::{Client, Graph, Schedule, ScheduleCreateOutcome, SchedulePattern, Task};
 
 use crate::shared::{DunningSweepInput, ReconcileInput};
 use crate::tasks::payments::SweepOverdueInvoices;

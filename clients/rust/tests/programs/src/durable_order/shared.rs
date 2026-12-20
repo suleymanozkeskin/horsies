@@ -10,7 +10,8 @@ pub const DAY: u64 = 24 * HOUR;
 
 pub const ORDERS: Queue = Queue::new("orders", 1);
 
-pub const PAYMENT_CONFIRMED: Signal<PaymentConfirmation, PaymentAck> = Signal::new("payment_confirmed", 10);
+pub const PAYMENT_CONFIRMED: Signal<PaymentConfirmation, PaymentAck> =
+    Signal::new("payment_confirmed", 10);
 
 #[derive(Debug, Clone, HorsiesError, Serialize, Deserialize)]
 pub enum ReserveStockError {

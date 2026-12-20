@@ -52,10 +52,10 @@ CREATE TABLE IF NOT EXISTS e2e_db_step_starts (
     key text NOT NULL
 );
 ";
-pub const INSERT_ROW: &str = "INSERT INTO e2e_ledger_rows (entry, kind, attempt) VALUES ($1, $2, $3::int)";
+pub const INSERT_ROW: &str =
+    "INSERT INTO e2e_ledger_rows (entry, kind, attempt) VALUES ($1, $2, $3::int)";
 const START_ROW: &str = "INSERT INTO e2e_db_step_starts (body, key) VALUES ($1, $2)";
-const COUNT_STARTS: &str =
-    "SELECT count(*) FROM e2e_db_step_starts WHERE body = $1 AND key = $2";
+const COUNT_STARTS: &str = "SELECT count(*) FROM e2e_db_step_starts WHERE body = $1 AND key = $2";
 
 // --- Harness side and body side of the two scenario tables.
 
@@ -469,8 +469,7 @@ macro_rules! async_program {
                     tx: &mut CallerTransaction<'_>,
                     value: PostingRef,
                 ) -> Result<EntryPosted, NoError> {
-                    let number =
-                        record_db_step_start_async("post_entry", &value.entry_id).await;
+                    let number = record_db_step_start_async("post_entry", &value.entry_id).await;
                     let attempt_text = number.to_string();
                     let entry = value.entry_id.as_str();
                     let kind = "post";
@@ -534,8 +533,7 @@ macro_rules! async_program {
                     tx: &mut CallerTransaction<'_>,
                     value: PostingRef,
                 ) -> Result<EntryPosted, EntryRejected> {
-                    let number =
-                        record_db_step_start_async("reject_entry", &value.entry_id).await;
+                    let number = record_db_step_start_async("reject_entry", &value.entry_id).await;
                     let attempt_text = number.to_string();
                     let entry = value.entry_id.as_str();
                     let kind = "reject";
@@ -568,8 +566,7 @@ macro_rules! async_program {
                     tx: &mut CallerTransaction<'_>,
                     value: PostingRef,
                 ) -> Result<EntryFlaked, FlakyEntry> {
-                    let number =
-                        record_db_step_start_async("flaky_entry", &value.entry_id).await;
+                    let number = record_db_step_start_async("flaky_entry", &value.entry_id).await;
                     let attempt_text = number.to_string();
                     let entry = value.entry_id.as_str();
                     let kind = "flaky";
@@ -674,24 +671,16 @@ macro_rules! async_program {
                     let limits = ctx
                         .run_inline_step(CheckLimits::inline_call(value.clone()))
                         .await;
-                    let signed = ctx
-                        .run_inline_step(Sign::inline_call(value.clone()))
-                        .await;
-                    let stamped = ctx
-                        .run_inline_step(Stamp::inline_call(value.clone()))
-                        .await;
-                    let entry = ctx
-                        .run_database_step(PostEntry::call(value.clone()))
-                        .await;
+                    let signed = ctx.run_inline_step(Sign::inline_call(value.clone())).await;
+                    let stamped = ctx.run_inline_step(Stamp::inline_call(value.clone())).await;
+                    let entry = ctx.run_database_step(PostEntry::call(value.clone())).await;
                     let rejected = ctx
                         .run_database_step(RejectEntry::call(value.clone()))
                         .await;
                     let flaky = ctx
                         .run_database_step(FlakyEntryTask::call(value.clone()))
                         .await;
-                    let bad = ctx
-                        .run_database_step(BadEntry::call(value.clone()))
-                        .await;
+                    let bad = ctx.run_database_step(BadEntry::call(value.clone())).await;
                     Ok(Posted {
                         entry_id: value.entry_id,
                         fee: describe(&fee, "Fee"),
@@ -724,11 +713,15 @@ macro_rules! async_program {
                     .durable_function::<Reconcile>()
             }
 
-            pub fn post_ledger_call(input: PostingRef) -> DurableFunctionCall<PostingRef, Posted, NoError> {
+            pub fn post_ledger_call(
+                input: PostingRef,
+            ) -> DurableFunctionCall<PostingRef, Posted, NoError> {
                 PostLedger::call(input)
             }
 
-            pub fn reconcile_call(input: ReconcileIn) -> DurableFunctionCall<ReconcileIn, Reconciled, NoError> {
+            pub fn reconcile_call(
+                input: ReconcileIn,
+            ) -> DurableFunctionCall<ReconcileIn, Reconciled, NoError> {
                 Reconcile::call(input)
             }
         }
@@ -924,9 +917,9 @@ pub mod shared_thread {
             let attempt_text = number.to_string();
             let entry = value.entry_id.as_str();
             let kind = "post";
-            if let Err(error) =
-                tx.connection()
-                    .execute(INSERT_ROW, &[entry, kind, attempt_text.as_str()])
+            if let Err(error) = tx
+                .connection()
+                .execute(INSERT_ROW, &[entry, kind, attempt_text.as_str()])
             {
                 panic!("post_entry insert: {error:?}");
             }
@@ -980,9 +973,9 @@ pub mod shared_thread {
             let attempt_text = number.to_string();
             let entry = value.entry_id.as_str();
             let kind = "reject";
-            if let Err(error) =
-                tx.connection()
-                    .execute(INSERT_ROW, &[entry, kind, attempt_text.as_str()])
+            if let Err(error) = tx
+                .connection()
+                .execute(INSERT_ROW, &[entry, kind, attempt_text.as_str()])
             {
                 panic!("reject_entry insert: {error:?}");
             }
@@ -1012,9 +1005,9 @@ pub mod shared_thread {
             let attempt_text = number.to_string();
             let entry = value.entry_id.as_str();
             let kind = "flaky";
-            if let Err(error) =
-                tx.connection()
-                    .execute(INSERT_ROW, &[entry, kind, attempt_text.as_str()])
+            if let Err(error) = tx
+                .connection()
+                .execute(INSERT_ROW, &[entry, kind, attempt_text.as_str()])
             {
                 panic!("flaky_entry insert: {error:?}");
             }
@@ -1049,9 +1042,9 @@ pub mod shared_thread {
             let attempt_text = number.to_string();
             let entry = value.entry_id.as_str();
             let kind = "bad";
-            if let Err(error) =
-                tx.connection()
-                    .execute(INSERT_ROW, &[entry, kind, attempt_text.as_str()])
+            if let Err(error) = tx
+                .connection()
+                .execute(INSERT_ROW, &[entry, kind, attempt_text.as_str()])
             {
                 panic!("bad_entry insert: {error:?}");
             }
@@ -1147,7 +1140,9 @@ pub mod shared_thread {
         PostLedger::call(input)
     }
 
-    pub fn reconcile_call(input: ReconcileIn) -> DurableFunctionCall<ReconcileIn, Reconciled, NoError> {
+    pub fn reconcile_call(
+        input: ReconcileIn,
+    ) -> DurableFunctionCall<ReconcileIn, Reconciled, NoError> {
         Reconcile::call(input)
     }
 }
@@ -1172,8 +1167,7 @@ pub fn worker(mode: Mode) -> Worker {
             SharedAsyncProcesses::new(spec()).database_step_connections(DATABASE_STEP_CONNECTIONS),
         )
         .shared_thread(
-            SharedThreadProcesses::new(spec())
-                .database_step_connections(DATABASE_STEP_CONNECTIONS),
+            SharedThreadProcesses::new(spec()).database_step_connections(DATABASE_STEP_CONNECTIONS),
         )
         .workflows(WorkflowPolicy::new(WAKE_UP_CRASH_LIMIT).linger(LINGER))
         .claim_lease(CLAIM_LEASE)
@@ -1183,7 +1177,10 @@ pub fn worker(mode: Mode) -> Worker {
         .shutdown_wait_limit(SHUTDOWN_WAIT_LIMIT)
 }
 
-pub fn post_ledger_call(mode: Mode, input: PostingRef) -> DurableFunctionCall<PostingRef, Posted, NoError> {
+pub fn post_ledger_call(
+    mode: Mode,
+    input: PostingRef,
+) -> DurableFunctionCall<PostingRef, Posted, NoError> {
     match mode {
         Mode::Isolated => isolated::post_ledger_call(input),
         Mode::SharedAsync => shared_async::post_ledger_call(input),
@@ -1202,7 +1199,8 @@ pub fn reconcile_ref(id: horsies::WorkflowRunId) -> ReconcileRef {
     isolated::Reconcile::ref_of(id)
 }
 
-pub fn check_limits_definition() -> horsies::DefinitionRef<TaskRunRef<PostingRef, LimitsChecked, FeeServiceBusy>> {
+pub fn check_limits_definition()
+-> horsies::DefinitionRef<TaskRunRef<PostingRef, LimitsChecked, FeeServiceBusy>> {
     isolated::CheckLimits::definition()
 }
 
@@ -1218,7 +1216,9 @@ pub fn quote_fx_ref(id: horsies::TaskRunId) -> TaskRunRef<PostingRef, FxQuote, F
     isolated::QuoteFx::ref_of(id)
 }
 
-pub fn check_limits_ref(id: horsies::TaskRunId) -> TaskRunRef<PostingRef, LimitsChecked, FeeServiceBusy> {
+pub fn check_limits_ref(
+    id: horsies::TaskRunId,
+) -> TaskRunRef<PostingRef, LimitsChecked, FeeServiceBusy> {
     isolated::CheckLimits::ref_of(id)
 }
 
@@ -1242,7 +1242,9 @@ pub fn post_entry_ref(id: horsies::TaskRunId) -> TaskRunRef<PostingRef, EntryPos
     task_ref_of("dur02_post_entry", &id)
 }
 
-pub fn reject_entry_ref(id: horsies::TaskRunId) -> TaskRunRef<PostingRef, EntryPosted, EntryRejected> {
+pub fn reject_entry_ref(
+    id: horsies::TaskRunId,
+) -> TaskRunRef<PostingRef, EntryPosted, EntryRejected> {
     task_ref_of("dur02_reject_entry", &id)
 }
 

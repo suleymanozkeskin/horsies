@@ -1,7 +1,6 @@
 //! Scenario DUR-05 (durable): a meter rolls into a new segment on version 2 through a kill, and a greedy run
 //! quarantines.
 
-use std::collections::{BTreeMap, BTreeSet};
 use horsies::{
     CommandOutcome, DurableRunEndReason, QuarantineReason, RunEndKind, RunningSteps,
     SignalDelivery, SignalOutcome, StartOutcome, StateChangeCause, StepKind, WaitError,
@@ -9,17 +8,16 @@ use horsies::{
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
 use horsies_e2e::helpers::wait_for_end;
-use horsies_e2e::invariants::{
-    self, body_key, completed_text, effect_set, BodyKey,
-};
+use horsies_e2e::invariants::{self, BodyKey, body_key, completed_text, effect_set};
 use horsies_e2e::ledger;
 use horsies_e2e::liveness::{RECOVERY_BOUND, STEP_BOUND};
 use horsies_e2e::programs::meter::{
-    self as program, GreedyIn, MeterIn, MeterOut, ProbeIn, ProbeOut, Usage, DEFAULT_SEGMENT_STEPS,
-    GREEDY_SEGMENT_STEPS, PROBE_SLEEP, ROLL_GATE, TOTAL_USAGES, USAGE,
+    self as program, DEFAULT_SEGMENT_STEPS, GREEDY_SEGMENT_STEPS, GreedyIn, MeterIn, MeterOut,
+    PROBE_SLEEP, ProbeIn, ProbeOut, ROLL_GATE, TOTAL_USAGES, USAGE, Usage,
 };
-use horsies_e2e::selection::{Mode, Program, Selection};
 use horsies_e2e::scenario_per_mode;
+use horsies_e2e::selection::{Mode, Program, Selection};
+use std::collections::{BTreeMap, BTreeSet};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const CUSTOMER: &str = "c1";
@@ -224,7 +222,9 @@ async fn scenario(mode: Mode) {
     let _lost = invariants::check_lost_wake_ups(&app, &run, &killed_worker).await;
 
     // effects_once, bodies_bounded: each usage billed once; the checkpoint started twice (one try lost).
-    let bill_keys: Vec<String> = (1..=TOTAL_USAGES).map(|number| format!("u{number}")).collect();
+    let bill_keys: Vec<String> = (1..=TOTAL_USAGES)
+        .map(|number| format!("u{number}"))
+        .collect();
     let bill_refs: Vec<&str> = bill_keys.iter().map(String::as_str).collect();
     invariants::check_effects_once(&url, &effect_set(&[("bill", &bill_refs)])).await;
     let mut expected_starts: BTreeMap<BodyKey, usize> = BTreeMap::new();
@@ -317,7 +317,9 @@ async fn scenario(mode: Mode) {
     scenario.finish().expect("no child process leaked");
 }
 
-async fn probe_end(mode: Mode) -> Result<ProbeOut, WaitError<horsies::NoError, DurableRunEndReason>> {
+async fn probe_end(
+    mode: Mode,
+) -> Result<ProbeOut, WaitError<horsies::NoError, DurableRunEndReason>> {
     let mut scenario = Scenario::start(WORKER, "dur05probe")
         .await
         .expect("the scenario starts");

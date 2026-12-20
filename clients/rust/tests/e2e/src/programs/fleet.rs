@@ -90,10 +90,7 @@ macro_rules! define_checkpoint {
                 TaskSpec::new(Execution::Shared, INLINE_GATED_TIMEOUT).retry(loss_retry())
             }
 
-            async fn run(
-                attempt: Attempt,
-                value: Label,
-            ) -> Result<Done, AttemptStop<NoError>> {
+            async fn run(attempt: Attempt, value: Label) -> Result<Done, AttemptStop<NoError>> {
                 start_only("checkpoint", &value.label, &attempt).await;
                 let gate = gate_name("checkpoint", &value.label);
                 wait_at_gate("checkpoint", &value.label, &gate).await;
@@ -118,10 +115,7 @@ macro_rules! define_checkpoint {
                 TaskSpec::new($execution, INLINE_GATED_TIMEOUT).retry(loss_retry())
             }
 
-            async fn run(
-                attempt: Attempt,
-                value: Label,
-            ) -> Result<Done, AttemptStop<NoError>> {
+            async fn run(attempt: Attempt, value: Label) -> Result<Done, AttemptStop<NoError>> {
                 start_only("checkpoint", &value.label, &attempt).await;
                 let gate = gate_name("checkpoint", &value.label);
                 match ledger::wait_gate_or_stop(&gate, || stopped(&attempt)).await {
@@ -130,7 +124,7 @@ macro_rules! define_checkpoint {
                         return Ok(Done {
                             stage: "checkpoint".to_owned(),
                             label: value.label,
-                        })
+                        });
                     }
                     Ok(StoppableGateAnswer::TimedOut(closed)) => {
                         panic!(
@@ -167,10 +161,7 @@ macro_rules! fleet_program {
                     TaskSpec::new($execution, BODY_TIMEOUT)
                 }
 
-                async fn run(
-                    attempt: Attempt,
-                    value: Label,
-                ) -> Result<Done, AttemptStop<NoError>> {
+                async fn run(attempt: Attempt, value: Label) -> Result<Done, AttemptStop<NoError>> {
                     start_only("tidy", &value.label, &attempt).await;
                     apply("tidy", &value.label, &attempt).await;
                     Ok(Done {
@@ -192,10 +183,7 @@ macro_rules! fleet_program {
                     TaskSpec::new($execution, GATED_BODY_TIMEOUT).retry(loss_retry())
                 }
 
-                async fn run(
-                    attempt: Attempt,
-                    value: Label,
-                ) -> Result<Done, AttemptStop<NoError>> {
+                async fn run(attempt: Attempt, value: Label) -> Result<Done, AttemptStop<NoError>> {
                     start_only("hold", &value.label, &attempt).await;
                     let gate = gate_name("hold", &value.label);
                     match ledger::wait_gate_or_stop(&gate, || stopped(&attempt)).await {
@@ -204,7 +192,7 @@ macro_rules! fleet_program {
                             return Ok(Done {
                                 stage: "hold".to_owned(),
                                 label: value.label,
-                            })
+                            });
                         }
                         Ok(StoppableGateAnswer::TimedOut(closed)) => {
                             panic!(
@@ -238,10 +226,7 @@ macro_rules! fleet_program {
                     DurableFunctionSpec::new($execution, WORKFLOW_DEADLINE)
                 }
 
-                async fn run(
-                    ctx: WorkflowContext,
-                    value: Label,
-                ) -> Result<Done, RunStop<NoError>> {
+                async fn run(ctx: WorkflowContext, value: Label) -> Result<Done, RunStop<NoError>> {
                     ctx.sleep(SWEEPER_SLEEP).await;
                     match ctx.run_step(Tidy::call(value)).await {
                         Ok(done) => Ok(done),
@@ -266,10 +251,7 @@ macro_rules! fleet_program {
                         .publish(STATUS)
                 }
 
-                async fn run(
-                    ctx: WorkflowContext,
-                    value: Label,
-                ) -> Result<Done, RunStop<NoError>> {
+                async fn run(ctx: WorkflowContext, value: Label) -> Result<Done, RunStop<NoError>> {
                     ctx.publish(STATUS, "waiting".to_owned()).await;
                     match ctx.wait_first((WAKE.arrival(),), WAKE_WINDOW).await {
                         FirstOf1::First(_) => {}
@@ -299,10 +281,7 @@ macro_rules! fleet_program {
                     DurableFunctionSpec::new($execution, WORKFLOW_DEADLINE)
                 }
 
-                async fn run(
-                    ctx: WorkflowContext,
-                    value: Label,
-                ) -> Result<Done, RunStop<NoError>> {
+                async fn run(ctx: WorkflowContext, value: Label) -> Result<Done, RunStop<NoError>> {
                     ctx.sleep(IDLER_SLEEP).await;
                     Ok(Done {
                         stage: "idler".to_owned(),
@@ -348,7 +327,9 @@ macro_rules! fleet_program {
                         Err(failure) => return Err(failure.into()),
                     };
                     match ctx.pause(&sweeper_run, "fleet: pause the sweeper").await {
-                        Ok(CommandApplied::Applied { .. } | CommandApplied::AlreadyInTargetState) => {}
+                        Ok(
+                            CommandApplied::Applied { .. } | CommandApplied::AlreadyInTargetState,
+                        ) => {}
                         Err(failure) => return Err(failure.into()),
                     }
                     if $supervisor_signals {
@@ -366,7 +347,8 @@ macro_rules! fleet_program {
                         }
                     }
                     let step_result = if $inline_checkpoint {
-                        ctx.run_inline_step(Checkpoint::inline_call(value.clone())).await
+                        ctx.run_inline_step(Checkpoint::inline_call(value.clone()))
+                            .await
                     } else {
                         ctx.run_step(Checkpoint::call(value.clone())).await
                     };
@@ -375,7 +357,9 @@ macro_rules! fleet_program {
                         Err(failure) => return Err(failure.into()),
                     }
                     match ctx.resume(&sweeper_run, "fleet: resume the sweeper").await {
-                        Ok(CommandApplied::Applied { .. } | CommandApplied::AlreadyInTargetState) => {}
+                        Ok(
+                            CommandApplied::Applied { .. } | CommandApplied::AlreadyInTargetState,
+                        ) => {}
                         Err(failure) => return Err(failure.into()),
                     }
                     match ctx
@@ -395,10 +379,7 @@ macro_rules! fleet_program {
                     let status = match ctx.published(&listener_run, STATUS).await {
                         Ok(PublishedAnswer::Published(status)) => status,
                         Ok(PublishedAnswer::NotPublishedYet) => {
-                            return Err(StatusMissing::StatusMissing {
-                                label: value.label,
-                            }
-                            .into())
+                            return Err(StatusMissing::StatusMissing { label: value.label }.into());
                         }
                         Err(failure) => return Err(failure.into()),
                     };
@@ -410,7 +391,9 @@ macro_rules! fleet_program {
                         )
                         .await
                     {
-                        Ok(CommandApplied::Applied { .. } | CommandApplied::AlreadyInTargetState) => {}
+                        Ok(
+                            CommandApplied::Applied { .. } | CommandApplied::AlreadyInTargetState,
+                        ) => {}
                         Err(failure) => return Err(failure.into()),
                     }
                     Ok(Supervised {
@@ -431,7 +414,9 @@ macro_rules! fleet_program {
                     .durable_function::<Idler>()
             }
 
-            pub fn supervisor_call(input: Label) -> DurableFunctionCall<Label, Supervised, StatusMissing> {
+            pub fn supervisor_call(
+                input: Label,
+            ) -> DurableFunctionCall<Label, Supervised, StatusMissing> {
                 Supervisor::call(input)
             }
         }
@@ -444,8 +429,18 @@ fleet_program!(isolated_supervisor_queued, Execution::Isolated, true, false);
 fleet_program!(isolated_supervisor_inline, Execution::Isolated, true, true);
 fleet_program!(shared_async_caller_queued, Execution::Shared, false, false);
 fleet_program!(shared_async_caller_inline, Execution::Shared, false, true);
-fleet_program!(shared_async_supervisor_queued, Execution::Shared, true, false);
-fleet_program!(shared_async_supervisor_inline, Execution::Shared, true, true);
+fleet_program!(
+    shared_async_supervisor_queued,
+    Execution::Shared,
+    true,
+    false
+);
+fleet_program!(
+    shared_async_supervisor_inline,
+    Execution::Shared,
+    true,
+    true
+);
 
 pub fn definitions(mode: Mode, supervisor_signals: bool, inline_checkpoint: bool) -> Definitions {
     match (mode, supervisor_signals, inline_checkpoint) {
@@ -457,13 +452,23 @@ pub fn definitions(mode: Mode, supervisor_signals: bool, inline_checkpoint: bool
         (Mode::SharedAsync, false, true) => shared_async_caller_inline::definitions(),
         (Mode::SharedAsync, true, false) => shared_async_supervisor_queued::definitions(),
         (Mode::SharedAsync, true, true) => shared_async_supervisor_inline::definitions(),
-        (Mode::SharedThread, _, _) => panic!("CTL-06 runs on async bodies (isolated and shared_async)"),
+        (Mode::SharedThread, _, _) => {
+            panic!("CTL-06 runs on async bodies (isolated and shared_async)")
+        }
     }
 }
 
 pub fn worker(mode: Mode, supervisor_signals: bool, inline_checkpoint: bool) -> Worker {
-    let who = if supervisor_signals { "supervisor" } else { "caller" };
-    let kind = if inline_checkpoint { "inline" } else { "queued" };
+    let who = if supervisor_signals {
+        "supervisor"
+    } else {
+        "caller"
+    };
+    let kind = if inline_checkpoint {
+        "inline"
+    } else {
+        "queued"
+    };
     mixed_worker(
         &format!("ctl06-{}-{who}-{kind}", mode.name()),
         ISOLATED_PROCESSES,
@@ -485,7 +490,9 @@ pub fn supervisor_call(
         (Mode::SharedAsync, false, true) => shared_async_caller_inline::supervisor_call(input),
         (Mode::SharedAsync, true, false) => shared_async_supervisor_queued::supervisor_call(input),
         (Mode::SharedAsync, true, true) => shared_async_supervisor_inline::supervisor_call(input),
-        (Mode::SharedThread, _, _) => panic!("CTL-06 runs on async bodies (isolated and shared_async)"),
+        (Mode::SharedThread, _, _) => {
+            panic!("CTL-06 runs on async bodies (isolated and shared_async)")
+        }
     }
 }
 

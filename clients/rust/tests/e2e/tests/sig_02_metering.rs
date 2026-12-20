@@ -5,14 +5,14 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use horsies::{
-    AttemptEnd, AttemptFacts, Client, Once, Origin, PageRequest, RunEndKind, RunFilter, RunSummary,
-    RunEnded, SignalOrStartOutcome, SignalOrStartReason, SignalOutcome, SignalReason, StepFacts,
+    AttemptEnd, AttemptFacts, Client, Once, Origin, PageRequest, RunEndKind, RunEnded, RunFilter,
+    RunSummary, SignalOrStartOutcome, SignalOrStartReason, SignalOutcome, SignalReason, StepFacts,
     StepKind, TaskRunId, TaskRunStatus, WaitAnswer, WorkflowRef, WorkflowRunEvent,
 };
 use horsies_e2e::harness::{Scenario, producer, wait_for_workers, wait_until, when_range_open};
 use horsies_e2e::helpers::wait_for_end;
 use horsies_e2e::invariants::{
-    self, EffectSet, StepAddress, body_key, completed_text, effect_set, task_id, PAGE_SIZE,
+    self, EffectSet, PAGE_SIZE, StepAddress, body_key, completed_text, effect_set, task_id,
 };
 use horsies_e2e::ledger;
 use horsies_e2e::liveness::STEP_BOUND;
@@ -20,8 +20,8 @@ use horsies_e2e::programs::metering::{
     self as program, Billed, Close, KEEP, MeterIn, MeterRunRef, Metered, SessionGraphRunRef, USAGE,
     Usage,
 };
-use horsies_e2e::selection::{Mode, Program, Selection};
 use horsies_e2e::scenario_per_mode;
+use horsies_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const CONCURRENT_CALLERS: usize = 8;
@@ -134,11 +134,7 @@ async fn check_task_end(
     );
 }
 
-async fn check_record_task_end(
-    app: &Client,
-    fresh: &Client,
-    task_ref: &program::RecordTaskRef,
-) {
+async fn check_record_task_end(app: &Client, fresh: &Client, task_ref: &program::RecordTaskRef) {
     let expected = Billed {
         customer: "units-3".to_owned(),
     };
@@ -379,9 +375,7 @@ async fn scenario(mode: Mode) {
         ),
         other => panic!("refused signal_or_start: {other:?}"),
     }
-    let late = app
-        .signal(&c1, USAGE.with(Usage { units: 1 }))
-        .await;
+    let late = app.signal(&c1, USAGE.with(Usage { units: 1 })).await;
     match late {
         SignalOutcome::NotSignaled(reason) => assert!(
             matches!(reason, SignalReason::RunAlreadyEnded(_)),

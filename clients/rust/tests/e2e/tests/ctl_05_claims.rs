@@ -6,9 +6,8 @@ use std::time::Duration;
 use horsies::{
     ChildProcessFacts, ChildProcessState, Client, CommandOutcome, DurableRunEndReason, HistoryRow,
     PauseReason, RunEndKind, RunId, RunningSteps, SignalDelivery, SignalOutcome, StartOutcome,
-    StateChangeCause, StepFacts, StepKind, StepStateCode, WaitError, WorkflowRef,
-    WorkflowRunEndCancel, WorkflowRunEndDeadline, WorkflowRunEvent, WorkflowRunStatus,
-    WorkerEntry, WorkerStateCode,
+    StateChangeCause, StepFacts, StepKind, StepStateCode, WaitError, WorkerEntry, WorkerStateCode,
+    WorkflowRef, WorkflowRunEndCancel, WorkflowRunEndDeadline, WorkflowRunEvent, WorkflowRunStatus,
 };
 use horsies_e2e::harness::{Scenario, producer, wait_for_workers, wait_until, when_range_open};
 use horsies_e2e::helpers::wait_for_end;
@@ -20,8 +19,8 @@ use horsies_e2e::liveness::STEP_BOUND;
 use horsies_e2e::programs::claims_desk::{
     self as program, ClaimIn, ClaimRef, Evidence, Settled, VerifyRef,
 };
-use horsies_e2e::selection::{Mode, Program, Selection};
 use horsies_e2e::scenario_per_mode;
+use horsies_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const C1_SLEEP_SECONDS: u64 = 10;
@@ -36,13 +35,7 @@ async fn step_facts(app: &Client, run: &ClaimRef, kind: StepKind) -> Vec<StepFac
         .collect()
 }
 
-async fn wait_step(
-    app: &Client,
-    run: &ClaimRef,
-    kind: StepKind,
-    ended: bool,
-    what: &str,
-) {
+async fn wait_step(app: &Client, run: &ClaimRef, kind: StepKind, ended: bool, what: &str) {
     wait_until(
         async || {
             let facts = step_facts(app, run, kind).await;
@@ -143,13 +136,7 @@ async fn pause_run(app: &Client, run: &ClaimRef, label: &str) {
     .await;
 }
 
-async fn send_evidence(
-    app: &Client,
-    run: &ClaimRef,
-    label: &str,
-    match_key: &str,
-    note: &str,
-) {
+async fn send_evidence(app: &Client, run: &ClaimRef, label: &str, match_key: &str, note: &str) {
     let sent = app
         .signal(
             run,
@@ -166,22 +153,8 @@ async fn send_evidence(
     }
 }
 
-async fn drive_claim_one(
-    app: &Client,
-    mode: Mode,
-    cooperative: bool,
-    url: &str,
-) -> ClaimRef {
-    let run = start_claim(
-        app,
-        mode,
-        cooperative,
-        url,
-        "C1",
-        C1_SLEEP_SECONDS,
-        None,
-    )
-    .await;
+async fn drive_claim_one(app: &Client, mode: Mode, cooperative: bool, url: &str) -> ClaimRef {
+    let run = start_claim(app, mode, cooperative, url, "C1", C1_SLEEP_SECONDS, None).await;
     wait_step(app, &run, StepKind::Sleep, false, "C1: the sleep open").await;
     pause_run(app, &run, "C1").await;
     send_evidence(app, &run, "C1", "C1", "c1-evidence").await;
@@ -191,8 +164,22 @@ async fn drive_claim_one(
     ledger::open_gate(url, &program::gate_name("verify", "C1"))
         .await
         .expect("open verify C1 gate");
-    wait_step(app, &run, StepKind::Sleep, true, "C1: the sleep ended while paused").await;
-    wait_step(app, &run, StepKind::Task, true, "C1: the pending step ended while paused").await;
+    wait_step(
+        app,
+        &run,
+        StepKind::Sleep,
+        true,
+        "C1: the sleep ended while paused",
+    )
+    .await;
+    wait_step(
+        app,
+        &run,
+        StepKind::Task,
+        true,
+        "C1: the pending step ended while paused",
+    )
+    .await;
     let child_run = wait_until(
         async || invariants::step_run_id(app, &run, StepAddress::Number(2)).await,
         STEP_BOUND,
@@ -228,7 +215,9 @@ async fn drive_claim_one(
         "C1: {state:?}"
     );
     assert!(
-        invariants::ledger_starts(url, Some("settle")).await.is_empty(),
+        invariants::ledger_starts(url, Some("settle"))
+            .await
+            .is_empty(),
         "C1: settle started while paused"
     );
     match app.resume(&run, "C1: resume").await {
@@ -238,12 +227,7 @@ async fn drive_claim_one(
     run
 }
 
-async fn drive_claim_two(
-    app: &Client,
-    mode: Mode,
-    cooperative: bool,
-    url: &str,
-) -> ClaimRef {
+async fn drive_claim_two(app: &Client, mode: Mode, cooperative: bool, url: &str) -> ClaimRef {
     let run = start_claim(
         app,
         mode,
@@ -278,22 +262,8 @@ async fn drive_claim_two(
     run
 }
 
-async fn drive_claim_three(
-    app: &Client,
-    mode: Mode,
-    cooperative: bool,
-    url: &str,
-) -> ClaimRef {
-    let run = start_claim(
-        app,
-        mode,
-        cooperative,
-        url,
-        "C3",
-        SHORT_SLEEP_SECONDS,
-        None,
-    )
-    .await;
+async fn drive_claim_three(app: &Client, mode: Mode, cooperative: bool, url: &str) -> ClaimRef {
+    let run = start_claim(app, mode, cooperative, url, "C3", SHORT_SLEEP_SECONDS, None).await;
     ledger::open_gate(url, &program::gate_name("assess", "C3"))
         .await
         .expect("open assess C3 gate");
@@ -321,9 +291,7 @@ fn cause_position(events: &[HistoryRow], cause: StateChangeCause) -> usize {
         .iter()
         .enumerate()
         .filter_map(|(index, row)| match &row.event {
-            WorkflowRunEvent::StateChanged { cause: found, .. } if *found == cause => {
-                Some(index)
-            }
+            WorkflowRunEvent::StateChanged { cause: found, .. } if *found == cause => Some(index),
             _ => None,
         })
         .collect();
@@ -347,11 +315,7 @@ fn signal_consumed_positions(events: &[HistoryRow]) -> Vec<usize> {
         .collect()
 }
 
-async fn check_signals_once<W: WorkflowRef>(
-    app: &Client,
-    run: &W,
-    expected: &[SignalDelivery],
-) {
+async fn check_signals_once<W: WorkflowRef>(app: &Client, run: &W, expected: &[SignalDelivery]) {
     let events = invariants::history(app, run).await;
     let accepted: Vec<SignalDelivery> = events
         .iter()
@@ -361,7 +325,8 @@ async fn check_signals_once<W: WorkflowRef>(
         })
         .collect();
     assert_eq!(
-        accepted, expected,
+        accepted,
+        expected,
         "{}: accepted {accepted:?}, expected {expected:?}",
         run.id()
     );
@@ -405,9 +370,7 @@ async fn draining_children(app: &Client) -> Vec<ChildProcessFacts> {
             WorkerEntry::Reported(facts) if facts.state == WorkerStateCode::Live => facts
                 .child_processes
                 .into_iter()
-                .filter(|child| {
-                    child.state == ChildProcessState::Draining && child.occupants > 0
-                })
+                .filter(|child| child.state == ChildProcessState::Draining && child.occupants > 0)
                 .collect(),
             WorkerEntry::Reported(_) | WorkerEntry::WithoutSnapshot { .. } => Vec::new(),
         })
@@ -462,13 +425,8 @@ async fn scenario(mode: Mode, cooperative: bool) {
         .expect("open verify C3 gate");
 
     // outcome_everywhere.
-    invariants::check_workflow_end(
-        &app,
-        &c1,
-        RunEndKind::Completed,
-        &completed_text(&expected),
-    )
-    .await;
+    invariants::check_workflow_end(&app, &c1, RunEndKind::Completed, &completed_text(&expected))
+        .await;
     let _ = invariants::check_end_reads(
         &app,
         &c2,
@@ -662,8 +620,7 @@ async fn scenario(mode: Mode, cooperative: bool) {
             "the verify child run",
         )
         .await;
-        let child_ref: VerifyRef =
-            program::verify_ref(workflow_id(child_run, "verify child"));
+        let child_ref: VerifyRef = program::verify_ref(workflow_id(child_run, "verify child"));
         invariants::check_origin(
             &app,
             &child_ref,

@@ -9,11 +9,11 @@ use std::time::Duration;
 
 use horsies::blocking;
 use horsies::{
-    AllOf, Attempt, AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec, BlockingTask,
-    BlockingTaskSpec, Client, Config, Database, Definitions, DurableFunction, DurableFunctionCall,
-    DurableFunctionSpec, DurableRunRef, Execution, Graph, GraphBuilder, GraphCall, GraphEnd,
-    GraphRunRef, GraphSpec, NoError, Once, RunStop, SendOutcome, StartOutcome, Task, TaskRunRef,
-    TaskSpec, Worker, WorkflowContext,
+    AllOf, Attempt, AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec,
+    BlockingTask, BlockingTaskSpec, Client, Config, Database, Definitions, DurableFunction,
+    DurableFunctionCall, DurableFunctionSpec, DurableRunRef, Execution, Graph, GraphBuilder,
+    GraphCall, GraphEnd, GraphRunRef, GraphSpec, NoError, Once, RunStop, SendOutcome, StartOutcome,
+    Task, TaskRunRef, TaskSpec, Worker, WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
 
@@ -335,7 +335,9 @@ macro_rules! async_program {
                     .durable_function::<Cleanup>()
             }
 
-            pub fn digest_call(value: DigestIn) -> DurableFunctionCall<DigestIn, Digested, NoError> {
+            pub fn digest_call(
+                value: DigestIn,
+            ) -> DurableFunctionCall<DigestIn, Digested, NoError> {
                 NightlyDigest::call(value)
             }
 
@@ -396,10 +398,7 @@ pub mod shared_thread {
             BlockingTaskSpec::new(Execution::Shared, GATED_BODY_TIMEOUT).retry(mark_retry())
         }
 
-        fn run(
-            attempt: blocking::Attempt,
-            value: DayRef,
-        ) -> Result<Marked, AttemptStop<NoError>> {
+        fn run(attempt: blocking::Attempt, value: DayRef) -> Result<Marked, AttemptStop<NoError>> {
             start_only_blocking("mark_sent", &value.day, &attempt);
             wait_at_gate_blocking("mark_sent", &value.day, DIGEST_GATE);
             apply_blocking("mark_sent", &value.day, &attempt);
@@ -608,7 +607,10 @@ pub fn worker(mode: Mode) -> Worker {
     mixed_worker(&format!("cmp09-{}", mode.name()), ISOLATED_PROCESSES)
 }
 
-pub fn digest_call(mode: Mode, value: DigestIn) -> DurableFunctionCall<DigestIn, Digested, NoError> {
+pub fn digest_call(
+    mode: Mode,
+    value: DigestIn,
+) -> DurableFunctionCall<DigestIn, Digested, NoError> {
     match mode {
         Mode::Isolated => isolated::digest_call(value),
         Mode::SharedAsync => shared_async::digest_call(value),

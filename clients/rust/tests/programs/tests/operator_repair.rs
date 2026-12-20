@@ -9,8 +9,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use horsies::{
-    Definitions, DurableFunction, DurableFunctionSpec, Execution, NoError, Queue, RunStop, StartOutcome, TestRuntime,
-    TestSettings, WaitAnswer, WorkflowContext,
+    Definitions, DurableFunction, DurableFunctionSpec, Execution, NoError, Queue, RunStop,
+    StartOutcome, TestRuntime, TestSettings, WaitAnswer, WorkflowContext,
 };
 use horsies_program_test_support::database::ScratchDatabase;
 use standard_programs::operator_repair::domain::RepairAction;
@@ -21,7 +21,6 @@ use common::{TestResult, start_program};
 
 /// The longest wait of a test on the test runtime for the end of a run.
 const WAIT: Duration = Duration::from_secs(5);
-
 
 const REPAIR_QUEUE: Queue = Queue::new("repair_q", 1);
 
@@ -43,7 +42,10 @@ impl DurableFunction for FlakyWorkflow {
     }
 
     async fn run(_ctx: WorkflowContext, input: u32) -> Result<u32, RunStop<NoError>> {
-        assert!(!BODY_HAS_DEFECT.load(Ordering::SeqCst), "the body of the workflow has a defect");
+        assert!(
+            !BODY_HAS_DEFECT.load(Ordering::SeqCst),
+            "the body of the workflow has a defect"
+        );
         Ok(input + 1)
     }
 }
@@ -53,25 +55,33 @@ async fn a_run_quarantined_for_raised_code_is_unblocked_and_then_completes() -> 
     BODY_HAS_DEFECT.store(true, Ordering::SeqCst);
     let database = ScratchDatabase::create("repair_rt").await?;
     let definitions = Definitions::new().durable_function::<FlakyWorkflow>();
-    TestRuntime::run(definitions, TestSettings::new(database.url()), async |rt| -> TestResult {
-        let run = match rt.app().start(FlakyWorkflow::call(41)).await {
-            StartOutcome::Started(started) => started.run,
-            other => return Err(format!("expected Started, got {other:?}").into()),
-        };
-        // The first pass raises, and the run is quarantined.
-        rt.run_until_idle(100).await?;
-        BODY_HAS_DEFECT.store(false, Ordering::SeqCst);
-        let records = repair_quarantined_runs(rt.app(), FlakyWorkflow::NAME).await?;
-        assert_eq!(records.len(), 1);
-        assert_eq!(records[0].run_id, run.id().to_string());
-        assert!(matches!(records[0].action, RepairAction::Unblocked), "got {:?}", records[0].action);
-        rt.run_until_idle(100).await?;
-        let WaitAnswer::Completed(answer) = rt.app().wait(&run, WAIT).await? else {
-            return Err("the run is still open after the repair".into());
-        };
-        assert_eq!(answer, 42);
-        Ok(())
-    })
+    TestRuntime::run(
+        definitions,
+        TestSettings::new(database.url()),
+        async |rt| -> TestResult {
+            let run = match rt.app().start(FlakyWorkflow::call(41)).await {
+                StartOutcome::Started(started) => started.run,
+                other => return Err(format!("expected Started, got {other:?}").into()),
+            };
+            // The first pass raises, and the run is quarantined.
+            rt.run_until_idle(100).await?;
+            BODY_HAS_DEFECT.store(false, Ordering::SeqCst);
+            let records = repair_quarantined_runs(rt.app(), FlakyWorkflow::NAME).await?;
+            assert_eq!(records.len(), 1);
+            assert_eq!(records[0].run_id, run.id().to_string());
+            assert!(
+                matches!(records[0].action, RepairAction::Unblocked),
+                "got {:?}",
+                records[0].action
+            );
+            rt.run_until_idle(100).await?;
+            let WaitAnswer::Completed(answer) = rt.app().wait(&run, WAIT).await? else {
+                return Err("the run is still open after the repair".into());
+            };
+            assert_eq!(answer, 42);
+            Ok(())
+        },
+    )
     .await
 }
 
