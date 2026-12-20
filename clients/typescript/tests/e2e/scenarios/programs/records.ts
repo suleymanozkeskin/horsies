@@ -308,6 +308,7 @@ export interface Program {
   readonly rejectCustomer: TaskDefinition<Customer, Cleared, ReturnType<typeof DataRejected>>;
   readonly textLength: TaskDefinition<string, number, never>;
   readonly inflateText: TaskDefinition<number, string, never>;
+  readonly reportTask: TaskDefinition<ReportIn, ReportOut, ReturnType<typeof UnexpectedOutcome>>;
 }
 
 function rejectionData(error: ReturnType<typeof DataRejected>): DataRejectedData {
@@ -927,6 +928,7 @@ export function program(): Program {
     rejectCustomer,
     textLength,
     inflateText,
+    reportTask: report,
   };
 
   return cached;

@@ -1,9 +1,9 @@
-// Scenario MIX-02: the nightly ledger graph across the two seat kinds the TypeScript scenario port supports.
+// Scenario MIX-02: the nightly ledger graph across the three seat kinds.
 //
-// Python runs `load_warehouse` on a shared thread seat, in its own shared thread child group. The TypeScript scenario
-// port runs no thread seat and only one shared async child group, so `load_warehouse` runs on an isolated seat here: it stays
-// out of the shared async child of `transform_entries`, so a blocked loop or a child kill of `transform_entries`
-// costs only that node. The checks are unchanged.
+// The graph `close_books` (wake-ups on isolated seats) has three nodes that start together and each stand at their gate:
+// `extract` (isolated child), `transform` (shared async seat) and `load` (a shared thread seat). `reconcile` (isolated)
+// waits for all three and reads their values. The first attempt of `transform` blocks the shared event loop when the
+// input asks for it (the blocked-loop event).
 
 import {
   AllOf,
@@ -30,6 +30,7 @@ import {
   RETRY_DELAY,
   WORKFLOW_DEADLINE,
   factsOf,
+  type Mode,
   type WorkerProfileOptions,
 } from "./common.ts";
 
@@ -145,7 +146,7 @@ export function program(): Program {
     name: "mix02_load_warehouse",
     input: h.object({ period: h.string() }),
     output: LoadedSchema,
-    execution: "ISOLATED",
+    execution: "SHARED_THREAD",
     timeout: GATED_BODY_TIMEOUT,
     retry: gatedRetry,
     retention: RETENTION,
@@ -279,10 +280,14 @@ export function program(): Program {
   return cached;
 }
 
-export function workerProfile(_mode: "isolated" | "shared_async"): WorkerProfileOptions {
-  return { isolated: ISOLATED_PROCESSES, sharedSeats: SEATS_PER_SHARED_PROCESS };
+export function workerProfile(_mode: Mode): WorkerProfileOptions {
+  return {
+    isolated: ISOLATED_PROCESSES,
+    sharedSeats: SEATS_PER_SHARED_PROCESS,
+    sharedThread: SEATS_PER_SHARED_PROCESS,
+  };
 }
 
-export function workerName(_mode: "isolated" | "shared_async"): string {
+export function workerName(_mode: Mode): string {
   return "mix02";
 }

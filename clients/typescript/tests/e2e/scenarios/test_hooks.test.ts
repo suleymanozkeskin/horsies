@@ -303,7 +303,8 @@ describe("HOK-01 end hooks on every trigger with typed inputs, a failing hook, a
             [],
           );
 
-          // The retry of the graph end hook: attempt 1 raised, attempt 2 completed.
+          // The attempts of the hooks: the graph end hook retried after its first attempt raised; the label hook
+          // failed with the unhandled exception; the charge and audit hooks each completed in one attempt.
           for (const [orderId, runs] of Object.entries(graphHooks)) {
             const hookId = hookRunAt(runs, 0, `${orderId} graph hook`);
             const facts = await invariants.attempts(app, prog.notifyGraphEnd.ref(hookId as H.TaskRunId));
@@ -321,6 +322,78 @@ describe("HOK-01 end hooks on every trigger with typed inputs, a failing hook, a
                 assert.equal(firstAttempt.end.code, "UNHANDLED_EXCEPTION", JSON.stringify(firstAttempt));
               }
             }
+
+            const secondAttempt = facts[1];
+
+            assert.ok(
+              secondAttempt !== undefined
+              && secondAttempt.kind === "ENDED"
+              && secondAttempt.end.kind === "ATTEMPT_COMPLETED",
+              `${orderId}: ${JSON.stringify(secondAttempt)}`,
+            );
+          }
+
+          for (const [orderId, runs] of Object.entries(labelHooks)) {
+            const hookId = hookRunAt(runs, 0, `${orderId} label hook`);
+            const facts = await invariants.attempts(app, prog.notifyLabel.ref(hookId as H.TaskRunId));
+
+            assert.equal(facts.length, 1, `${orderId}: label hook attempts ${JSON.stringify(facts)}`);
+            const attempt = facts[0];
+
+            assert.ok(attempt !== undefined && attempt.kind === "ENDED", `${orderId}: ${JSON.stringify(attempt)}`);
+
+            if (attempt !== undefined && attempt.kind === "ENDED") {
+              assert.equal(attempt.end.kind, "ATTEMPT_ENDED_BY_HORSIES", JSON.stringify(attempt));
+
+              if (attempt.end.kind === "ATTEMPT_ENDED_BY_HORSIES") {
+                assert.equal(attempt.end.code, "UNHANDLED_EXCEPTION", JSON.stringify(attempt));
+              }
+            }
+          }
+
+          for (const [orderId, runs] of Object.entries(chargeHooks)) {
+            const hookId = hookRunAt(runs, 0, `${orderId} charge hook`);
+            const facts = await invariants.attempts(app, prog.notifyCharge.ref(hookId as H.TaskRunId));
+
+            assert.equal(facts.length, 1, `${orderId}: charge hook attempts ${JSON.stringify(facts)}`);
+            const attempt = facts[0];
+
+            assert.ok(
+              attempt !== undefined && attempt.kind === "ENDED" && attempt.end.kind === "ATTEMPT_COMPLETED",
+              `${orderId}: ${JSON.stringify(facts)}`,
+            );
+          }
+
+          for (const [orderId, runs] of Object.entries(orderHooks)) {
+            const hookRun = prog.auditTrail.ref(hookRunAt(runs, 0, `${orderId} order hook`) as H.WorkflowRunId);
+            const step = await app.step(hookRun, 1, prog.auditStep);
+
+            assert.equal(step.kind, "FOUND", `${orderId}: ${JSON.stringify(step)}`);
+
+            if (step.kind !== "FOUND") {
+              continue;
+            }
+
+            const facts = step.value.facts as H.StepFacts;
+
+            assert.ok("run" in facts && facts.run.kind === "RUN", `${orderId}: ${JSON.stringify(facts)}`);
+
+            if (!("run" in facts) || facts.run.kind !== "RUN") {
+              continue;
+            }
+
+            const attempts = await invariants.attempts(
+              app,
+              prog.auditStep.ref(facts.run.run as H.TaskRunId),
+            );
+
+            assert.equal(attempts.length, 1, `${orderId}: ${JSON.stringify(attempts)}`);
+            const attempt = attempts[0];
+
+            assert.ok(
+              attempt !== undefined && attempt.kind === "ENDED" && attempt.end.kind === "ATTEMPT_COMPLETED",
+              `${orderId}: ${JSON.stringify(attempts)}`,
+            );
           }
 
           // The kill of slow_hook: attempt 1 lost with the killed worker, attempt 2 completed.
@@ -415,6 +488,120 @@ describe("HOK-01 end hooks on every trigger with typed inputs, a failing hook, a
             + Object.values(orderHooks).reduce((sum, runs) => sum + runs.length, 0);
 
           assert.equal(total, EXPECTED_HOOK_RUNS - 0, `hook runs started: ${String(total)}, expected ${String(EXPECTED_HOOK_RUNS)}`);
+
+          // outcome_everywhere: every hook run and every subject through a fresh app. Every subject task run names
+          // its parent and step as its origin.
+          const freshReads: [invariants.AnyWorkflowRunRef | invariants.AnyTaskRunRef, unknown][] = [
+            [g1, endG1],
+            [g2, endG2],
+            [o1, endO1],
+            [o2, endO2],
+            [
+              prog.notifyGraphEnd.ref(hookRunAt(graphHooks["g1"] ?? [], 0, "g1 graph hook") as H.TaskRunId),
+              { kind: "COMPLETED", value: { hook: "graph_end" } },
+            ],
+            [
+              prog.notifyGraphEnd.ref(hookRunAt(graphHooks["g2"] ?? [], 0, "g2 graph hook") as H.TaskRunId),
+              { kind: "COMPLETED", value: { hook: "graph_end" } },
+            ],
+            [
+              prog.notifyCharge.ref(hookRunAt(chargeHooks["o1"] ?? [], 0, "o1 charge hook") as H.TaskRunId),
+              { kind: "COMPLETED", value: { hook: "charge" } },
+            ],
+            [
+              prog.notifyCharge.ref(hookRunAt(chargeHooks["o2"] ?? [], 0, "o2 charge hook") as H.TaskRunId),
+              { kind: "COMPLETED", value: { hook: "charge" } },
+            ],
+            [
+              prog.auditTrail.ref(hookRunAt(orderHooks["o1"] ?? [], 0, "o1 order hook") as H.WorkflowRunId),
+              { kind: "COMPLETED", value: { orderId: "o1" } },
+            ],
+            [
+              prog.auditTrail.ref(hookRunAt(orderHooks["o2"] ?? [], 0, "o2 order hook") as H.WorkflowRunId),
+              { kind: "COMPLETED", value: { orderId: "o2" } },
+            ],
+            [slow, { kind: "COMPLETED", value: { hook: "slow" } }],
+          ];
+
+          for (const [orderId, g] of [["g1", g1], ["g2", g2]] as const) {
+            const labelHookRun = prog.notifyLabel.ref(
+              hookRunAt(labelHooks[orderId] ?? [], 0, `${orderId} label hook`) as H.TaskRunId,
+            );
+
+            const labelHookWaited = await invariants.waitWorkflow(app, labelHookRun, H.Duration.microseconds(0));
+
+            freshReads.push([labelHookRun, labelHookWaited]);
+            const labelRead = await app.step(g, "label", prog.labelTask);
+
+            assert.equal(labelRead.kind, "FOUND", `${orderId}: ${JSON.stringify(labelRead)}`);
+
+            if (labelRead.kind === "FOUND") {
+              const facts = labelRead.value.facts as H.StepFacts;
+
+              assert.ok("run" in facts && facts.run.kind === "RUN", `${orderId}: ${JSON.stringify(facts)}`);
+
+              if ("run" in facts && facts.run.kind === "RUN") {
+                await invariants.checkOrigin(app, prog.labelTask.ref(facts.run.run as H.TaskRunId), {
+                  kind: "SENT_BY_RUN",
+                  run: g.id,
+                  step: facts.number,
+                });
+              }
+            }
+
+            const dispatchRead = await app.step(g, "dispatch", prog.dispatchTask);
+
+            assert.equal(dispatchRead.kind, "FOUND", `${orderId}: ${JSON.stringify(dispatchRead)}`);
+
+            if (dispatchRead.kind !== "FOUND") {
+              continue;
+            }
+
+            const facts = dispatchRead.value.facts as H.StepFacts;
+
+            if (facts.state === "SKIPPED") {
+              assert.equal(orderId, "g2", JSON.stringify(facts));
+              assert.equal(
+                await invariants.stepRunId(app, g, "dispatch", prog.dispatchTask),
+                undefined,
+                `${orderId}: dispatch made a run`,
+              );
+            } else {
+              assert.ok("run" in facts && facts.run.kind === "RUN", `${orderId}: ${JSON.stringify(facts)}`);
+
+              if ("run" in facts && facts.run.kind === "RUN") {
+                await invariants.checkOrigin(app, prog.dispatchTask.ref(facts.run.run as H.TaskRunId), {
+                  kind: "SENT_BY_RUN",
+                  run: g.id,
+                  step: facts.number,
+                });
+              }
+            }
+          }
+
+          for (const [orderId, o] of [["o1", o1], ["o2", o2]] as const) {
+            const chargeRead = await app.step(o, 1, prog.chargeTask);
+
+            assert.equal(chargeRead.kind, "FOUND", `${orderId}: ${JSON.stringify(chargeRead)}`);
+
+            if (chargeRead.kind !== "FOUND") {
+              continue;
+            }
+
+            const facts = chargeRead.value.facts as H.StepFacts;
+
+            assert.ok("run" in facts && facts.run.kind === "RUN", `${orderId}: ${JSON.stringify(facts)}`);
+
+            if ("run" in facts && facts.run.kind === "RUN") {
+              await invariants.checkOrigin(app, prog.chargeTask.ref(facts.run.run as H.TaskRunId), {
+                kind: "SENT_BY_RUN",
+                run: o.id,
+                step: facts.number,
+              });
+            }
+          }
+
+          await helpers.checkFreshAppReads(prog.definitions, url, freshReads);
           await invariants.checkNoStuckRun(app);
         });
       });

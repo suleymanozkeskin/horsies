@@ -1,5 +1,6 @@
 // Scenario MOD-02: a body that spoils a shared child (a blocked event loop) beside a durable wake-up.
-// The TypeScript client has no shared_thread seat: the scenario runs on shared_async only.
+// The scenario runs on shared_async; shared_thread is listed, not ported: it needs SHARED_THREAD workflow wake-ups,
+// which the TypeScript client refuses.
 // The test runs its worker on Node: Node's Promise hooks mark the run at each continuation, so the
 // host-loop watch names the run whose code blocks the loop after an await (TASK_BLOCKED_EVENT_LOOP) and its neighbours
 // (NEIGHBOUR_BLOCKED_LOOP). Bun has no Promise hooks; there only a block before the first await of a body is named
@@ -94,6 +95,9 @@ describe("MOD-02 noisy neighbours", () => {
 
         assert.notEqual(secondCulprit, secondStep, `the culprit retried in the neighbours child: ${JSON.stringify([...second])}`);
         assert.notEqual(secondCulprit, firstCulprit, "the culprit retried in the child that was killed");
+        await helpersJ.waitChildModes(app, worker.pid, new Set([secondCulprit]), "ISOLATED", {
+          what: "shared_async: the async culprit retries on an isolated seat",
+        });
 
         await ledger.openGate(url, HOLD_GATE);
         const end = await app.wait(root, { maxWait: mix.LOOP_BLOCK_BOUND });
@@ -176,8 +180,22 @@ describe("MOD-02 noisy neighbours", () => {
           `the wake-up ends that a spoiled child caused: ${JSON.stringify(hurt)}, expected one ${wakeUpCode}`,
         );
 
-        // The kill was not counted: the worker's crash limit is 1, so a counted crash would quarantine the run, and
-        // no_stuck_run (below) reads no quarantined run.
+        // The kill was not counted: the worker's crash limit is 1, so a counted crash would quarantine the run; the
+        // root ended COMPLETED with no quarantine event, and no_stuck_run (below) reads no quarantined run.
+        assert.deepEqual(invariants.eventsOf(events, "WORKFLOW_RUN_QUARANTINED_EVENT"), [], JSON.stringify(events));
+        const rootState = await app.state(root);
+
+        assert.equal(rootState.kind, "FOUND", JSON.stringify(rootState));
+
+        if (rootState.kind === "FOUND") {
+          assert.equal(rootState.value.state.kind, "ENDED", JSON.stringify(rootState));
+          assert.equal(
+            rootState.value.state.kind === "ENDED" ? rootState.value.state.end : undefined,
+            "COMPLETED",
+            JSON.stringify(rootState),
+          );
+        }
+
         await invariants.checkNoStuckRun(app);
       });
     });

@@ -27,6 +27,7 @@ import {
   type Definitions as DefinitionsType,
   type DurableFunctionDefinition,
   type GraphDefinition,
+  type TaskDefinition,
 } from "../../../../horsies/src/index.ts";
 
 import * as ledger from "../ledger.ts";
@@ -145,6 +146,10 @@ export interface Program {
   readonly rebuildIndex: DurableFunctionDefinition<Rebuild, Rebuilt, never>;
   readonly normalizeItem: DurableFunctionDefinition<Item, Normalized, never>;
   readonly shardIndex: GraphDefinition<ShardIn, Sharded>;
+  readonly normalizeStep: TaskDefinition<Item, Normalized, never>;
+  readonly shardTask: TaskDefinition<ShardTaskIn, ShardPart, never>;
+  readonly collectTask: TaskDefinition<CollectIn, Sharded, never>;
+  readonly reportTask: TaskDefinition<ReportIn, Report, never>;
 }
 
 const programs = new Map<Mode, Program>();
@@ -395,6 +400,10 @@ export function program(mode: Mode): Program {
     rebuildIndex,
     normalizeItem,
     shardIndex,
+    normalizeStep,
+    shardTask,
+    collectTask,
+    reportTask,
   };
 
   programs.set(mode, result);

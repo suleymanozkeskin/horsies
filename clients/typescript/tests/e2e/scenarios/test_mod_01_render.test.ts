@@ -1,5 +1,6 @@
 // Scenario MOD-01: a page body kills its own child process, inside a durable function and beside the nodes of a graph.
-// TypeScript has no shared_thread seat: the scenario runs on isolated and shared_async.
+// The scenario runs on isolated and shared_async; shared_thread is listed, not ported: it needs SHARED_THREAD workflow
+// wake-ups, which the TypeScript client refuses.
 
 import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
@@ -220,6 +221,10 @@ describe("MOD-01 render jobs", () => {
           for (const pid of retryPids.values()) {
             assert.ok(![...firstPids.values()].includes(pid), "a retry ran in the child that died");
           }
+
+          await helpersJ.waitChildModes(app, worker.pid, new Set(retryPids.values()), "ISOLATED", {
+            what: `${mode}: the retries run on isolated seats`,
+          });
 
           await ledger.openGate(url, RELEASE_GATE);
           const rendered = await app.wait(job, { maxWait: helpersJ.DEATH_BOUND });

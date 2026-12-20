@@ -48,6 +48,25 @@ async function runScenario(mode: Mode): Promise<void> {
       // outcome_everywhere
       await invariants.checkWorkflowEnd(app, root, "COMPLETED", end);
       await helpers.checkFreshAppReads(prog.definitions, url, [[root, end]]);
+      const inlineSteps = (await invariants.steps(app, root)).filter((step) => step.kind === "INLINE_TASK");
+
+      assert.equal(inlineSteps.length, 2, JSON.stringify(inlineSteps));
+
+      const longInlineStep = helpersH.must(inlineSteps[1], "missing long inline step");
+      const longStep = await app.step(root, longInlineStep.number, prog.nap);
+
+      assert.equal(longStep.kind, "FOUND", JSON.stringify(longStep));
+
+      if (longStep.kind === "FOUND") {
+        const longOutcome = longStep.value.outcome as {
+          readonly kind?: string;
+          readonly reason?: { readonly kind?: string; readonly code?: string };
+        };
+
+        assert.equal(longOutcome?.kind, "NOT_COMPLETED", JSON.stringify(longOutcome));
+        assert.equal(longOutcome?.reason?.kind, "SYSTEM_FAILURE", JSON.stringify(longOutcome));
+        assert.equal(longOutcome?.reason?.code, "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT", JSON.stringify(longOutcome));
+      }
 
       // effects_once, bodies_bounded: the long nap started once, never ended, applied nothing; no nap ran twice.
       await invariants.checkEffectsOnce(url, {

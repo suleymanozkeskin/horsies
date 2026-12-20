@@ -132,23 +132,50 @@ describe("MOD-04 one seat", () => {
                 worked < STEP_TIMEOUT.microseconds / 1_000_000,
                 `${item.key}: the step ran ${worked.toFixed(2)} s from its own start`,
               );
+              assert.ok(
+                attempt.claimedAt.getTime() <= attempt.beganAt.getTime(),
+                `${item.key}: the attempt began before its claim: ${JSON.stringify(attempt)}`,
+              );
+              assert.ok(
+                attempt.beganAt.getTime() <= attempt.end.endedAt.getTime(),
+                `${item.key}: the attempt ended before it began: ${JSON.stringify(attempt)}`,
+              );
             }
           }
 
           // history_matches_effects: every wake-up of both runs ended as a suspend or a clean end, none as a loss; the
-          // lingering wake-ups released their seat by suspending.
+          // lingering wake-ups released their seat by suspending: each run's suspended wake-up exists, has valid times
+          // and ended at or before the run's end event.
           let suspended = 0;
 
           for (const run of RUNS) {
-            const codes = invariants
-              .eventsOf(
-                await invariants.history(app, helpersH.must(roots[run], `missing run ${run}`)),
-                "WAKE_UP_ENDED_EVENT",
-              )
-              .map((event) => event.endedHow);
+            const events = await invariants.history(app, helpersH.must(roots[run], `missing run ${run}`));
+            const wakeUps = invariants.eventsOf(events, "WAKE_UP_ENDED_EVENT");
+
+            assert.ok(wakeUps.length > 0, `${run}: no wake-up ended`);
+            assert.ok(
+              wakeUps.every((wakeUp) => wakeUp.beganAt.getTime() <= wakeUp.endedAt.getTime()),
+              `${run}: a wake-up ended before it began: ${JSON.stringify(wakeUps)}`,
+            );
+            const codes = wakeUps.map((wakeUp) => wakeUp.endedHow);
 
             assert.ok(codes.every((code) => ENDINGS_THAT_ARE_NOT_LOSSES.has(code)), `${run}: ${JSON.stringify(codes)}`);
-            suspended += codes.filter((code) => code === "SUSPENDED").length;
+            const suspendedEvents = wakeUps.filter((wakeUp) => wakeUp.endedHow === "SUSPENDED");
+
+            assert.ok(
+              suspendedEvents.length > 0,
+              `${run}: no wake-up ended SUSPENDED: no wake-up gave its seat to its step`,
+            );
+            const endEntry = events.find((entry) => entry.event.kind === "WORKFLOW_RUN_ENDED_EVENT");
+
+            assert.ok(endEntry !== undefined, `${run}: no workflow run ended event`);
+            const endedAt = helpersH.must(endEntry, `${run}: no workflow run ended event`).at;
+
+            assert.ok(
+              suspendedEvents.every((wakeUp) => wakeUp.endedAt.getTime() <= endedAt.getTime()),
+              `${run}: ${JSON.stringify(suspendedEvents)}`,
+            );
+            suspended += suspendedEvents.length;
           }
 
           assert.ok(suspended >= 1, "no wake-up ended SUSPENDED: no wake-up gave its seat to its step");

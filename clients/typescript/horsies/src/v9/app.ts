@@ -3,6 +3,7 @@
 
 import { withChildStartHook } from "./child_start_hook.ts";
 import { readSeatMarker } from "./seat_marker.ts";
+import path from "node:path";
 import { sendTrace } from "./trace_context.ts";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -4697,7 +4698,20 @@ export function createHorsiesApp(
       if (childState !== undefined) {
         // A child of a worker runs the program of the worker again: its `serve` is the child host, never a new worker.
         const { serveChildProcess } = await import("./child_host.ts");
-        const code = await serveChildProcess({ ...childState, definitions, valueCodec: options.valueCodec, noticeHandlers });
+        const command = currentProcessCommand();
+        const script = command.argv[1];
+
+        if (script === undefined) {
+          throw new HorsiesDefect("app.serve", "the program has no script argument to load in a seat worker");
+        }
+
+        const code = await serveChildProcess({
+          ...childState,
+          definitions,
+          valueCodec: options.valueCodec,
+          noticeHandlers,
+          seatTarget: { kind: "PROGRAM_SCRIPT", scriptPath: path.resolve(command.workingDirectory, script) },
+        });
 
         process.exit(code);
       }

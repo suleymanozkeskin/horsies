@@ -4,7 +4,15 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { seatMarkerOfWorkerData, SEAT_MARKER_KEY, SEAT_PROTOCOL_VERSION } from "../../horsies/src/v9/seat_marker.ts";
+import {
+  SEAT_ARGV_KEY,
+  seatArgvOfWorkerData,
+  seatMarkerOfWorkerData,
+  seatTargetOfWorkerData,
+  SEAT_MARKER_KEY,
+  SEAT_PROTOCOL_VERSION,
+  SEAT_TARGET_KEY,
+} from "../../horsies/src/v9/seat_marker.ts";
 import {
   attachSeatStopCell,
   clearSeatStopCell,
@@ -42,6 +50,37 @@ describe("the seat marker of workerData", () => {
   });
 });
 
+describe("the load target of workerData", () => {
+  test("is undefined without a target and names a module app or a program script", () => {
+    assert.equal(seatTargetOfWorkerData(null), undefined);
+    assert.equal(seatTargetOfWorkerData({ other: 1 }), undefined);
+    assert.deepEqual(
+      seatTargetOfWorkerData({
+        [SEAT_TARGET_KEY]: { kind: "MODULE_APP", modulePath: "/app/worker.ts", appName: "app" },
+      }),
+      { kind: "MODULE_APP", modulePath: "/app/worker.ts", appName: "app" },
+    );
+    assert.deepEqual(
+      seatTargetOfWorkerData({
+        [SEAT_TARGET_KEY]: { kind: "PROGRAM_SCRIPT", scriptPath: "/app/serve.ts" },
+      }),
+      { kind: "PROGRAM_SCRIPT", scriptPath: "/app/serve.ts" },
+    );
+  });
+
+  test("rejects a target of an unknown kind and a missing text", () => {
+    for (const target of [
+      { kind: "OTHER" },
+      { kind: "MODULE_APP", modulePath: "", appName: "app" },
+      { kind: "MODULE_APP", modulePath: "/app/worker.ts", appName: "" },
+      { kind: "PROGRAM_SCRIPT", scriptPath: "" },
+      null,
+    ]) {
+      assert.throws(() => seatTargetOfWorkerData({ [SEAT_TARGET_KEY]: target }), HorsiesDefect);
+    }
+  });
+});
+
 describe("the stop cell of a seat worker", () => {
   test("is clear, reads a requested cause and time, and reads a defect text", () => {
     const cell = newSeatStopCell();
@@ -56,6 +95,31 @@ describe("the stop cell of a seat worker", () => {
 
     writeSeatStopDefect(cell, "the stop request failed");
     assert.deepEqual(readSeatStopCell(cell), { kind: "defect", message: "the stop request failed" });
+  });
+
+  test("carries a defect text of the whole cell and refuses a longer one instead of cutting it", () => {
+    const cell = newSeatStopCell();
+    const whole = "a".repeat(128);
+    const longer = "the stop request failed: " + "b".repeat(200);
+
+    writeSeatStopDefect(cell, whole);
+    assert.deepEqual(readSeatStopCell(cell), { kind: "defect", message: whole });
+
+    clearSeatStopCell(cell);
+    assert.throws(
+      () => writeSeatStopDefect(cell, longer),
+      (error: Error) =>
+        error instanceof HorsiesDefect &&
+        error.subject === "seatStopCell" &&
+        error.cause.includes("more than 128"),
+    );
+    assert.deepEqual(readSeatStopCell(cell), { kind: "none" });
+
+    assert.throws(
+      () => writeSeatStopRequested(cell, "c".repeat(129), 123n),
+      (error: Error) => error instanceof HorsiesDefect && error.cause.includes("more than 128"),
+    );
+    assert.deepEqual(readSeatStopCell(cell), { kind: "none" });
   });
 
   test("refuses a shared buffer smaller than the stop cell", () => {
@@ -80,11 +144,27 @@ describe("the message protocol of a seat worker", () => {
     const reply = parseMainToSeat({
       kind: "wireReply",
       protocol: SEAT_PROTOCOL_VERSION,
+      jobId: 1,
       id: 2,
       envelope: { kind: "value", value: {} },
     });
 
     assert.equal(reply.kind, "wireReply");
+    assert.equal(reply.kind === "wireReply" ? reply.jobId : -1, 1);
+
+    const wireError = parseMainToSeat({
+      kind: "wireError",
+      protocol: SEAT_PROTOCOL_VERSION,
+      jobId: 5,
+      id: 2,
+      message: "refused",
+    });
+
+    assert.equal(wireError.kind === "wireError" ? wireError.jobId : -1, 5);
+    assert.throws(
+      () => parseMainToSeat({ kind: "wireError", protocol: SEAT_PROTOCOL_VERSION, id: 2, message: "no job" }),
+      HorsiesDefect,
+    );
 
     assert.throws(
       () => parseMainToSeat({ kind: "other", protocol: SEAT_PROTOCOL_VERSION }),
@@ -105,6 +185,7 @@ describe("the message protocol of a seat worker", () => {
     const wire = parseSeatToMain({
       kind: "wire",
       protocol: SEAT_PROTOCOL_VERSION,
+      jobId: 3,
       id: 4,
       meta: new Uint8Array([1]),
       values: new Uint8Array([2]),
@@ -113,9 +194,27 @@ describe("the message protocol of a seat worker", () => {
     assert.equal(ready.kind, "ready");
     assert.equal(result.kind, "result");
     assert.equal(wire.kind, "wire");
+    assert.equal(wire.kind === "wire" ? wire.jobId : -1, 3);
     assert.throws(
       () => parseSeatToMain({ kind: "ready", protocol: SEAT_PROTOCOL_VERSION + 1, seatIndex: 0 }),
       HorsiesDefect,
     );
+  });
+});
+
+describe("the arguments of the child in workerData", () => {
+  test("are undefined on a thread that is not a seat worker, and a list of texts on a seat worker", () => {
+    assert.equal(seatArgvOfWorkerData(null), undefined);
+    assert.equal(seatArgvOfWorkerData({ other: 1 }), undefined);
+    assert.deepEqual(seatArgvOfWorkerData({ [SEAT_ARGV_KEY]: ["/bin/node", "/program.ts", "--flag"] }), [
+      "/bin/node",
+      "/program.ts",
+      "--flag",
+    ]);
+  });
+
+  test("refuses arguments that are not a list of texts", () => {
+    assert.throws(() => seatArgvOfWorkerData({ [SEAT_ARGV_KEY]: "node program.ts" }), HorsiesDefect);
+    assert.throws(() => seatArgvOfWorkerData({ [SEAT_ARGV_KEY]: ["node", 1] }), HorsiesDefect);
   });
 });

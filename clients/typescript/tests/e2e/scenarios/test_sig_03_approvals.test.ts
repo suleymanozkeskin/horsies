@@ -127,7 +127,23 @@ describe("SIG-03 signal wait nodes take buffered signals by match key and time o
           });
 
           assert.equal(cancelled.kind, "APPLIED", JSON.stringify(cancelled));
-          await helpers.waitForEnd(app, second, { bound: harness.STEP_BOUND });
+          const secondEnd = await helpers.waitForEnd(app, second, { bound: harness.STEP_BOUND });
+
+          const secondValue = secondEnd as {
+            readonly kind?: string;
+            readonly reason?: { readonly kind?: string; readonly code?: string };
+          };
+
+          assert.equal(secondValue.kind, "NOT_COMPLETED", JSON.stringify(secondEnd));
+          assert.equal(secondValue.reason?.kind, "CANCELLED", JSON.stringify(secondEnd));
+          assert.equal(secondValue.reason?.code, "CANCELLED_BY_OPERATOR", JSON.stringify(secondEnd));
+          await invariants.checkWorkflowNotCompleted(
+            app,
+            second,
+            "CANCELLED",
+            "CANCELLED",
+            "CANCELLED_BY_OPERATOR",
+          );
           await ledger.openGate(url, `submit:${EB}`);
 
           const financeFacts = await nodeFacts(app, run, "finance");
@@ -196,18 +212,125 @@ describe("SIG-03 signal wait nodes take buffered signals by match key and time o
             assert.deepEqual(auditStep.value.outcome, { kind: "COMPLETED", value: { expenseId: E1 } } satisfies { kind: string; value: Audited });
           }
 
+          const nodeSteps = new Map<string, H.StepFacts>();
+
+          for (const step of await invariants.steps(app, run)) {
+            if (step.node !== undefined) {
+              nodeSteps.set(step.node, step);
+            }
+          }
+
+          for (const nodeId of ["manager", "cool_off", "pay", "audit", "book"]) {
+            assert.ok(nodeSteps.has(nodeId), `${nodeId}: ${JSON.stringify([...nodeSteps.keys()])}`);
+          }
+
+          for (const nodeId of ["manager", "cool_off", "pay", "audit"]) {
+            const read = nodeSteps.get(nodeId);
+
+            assert.ok(read !== undefined, `${nodeId}: no facts`);
+            assert.equal(read.state, "ENDED", `${nodeId}: ${JSON.stringify(read)}`);
+
+            if (read.state === "ENDED") {
+              assert.equal(read.end, "COMPLETED", `${nodeId}: ${JSON.stringify(read)}`);
+            }
+          }
+
+          const bookStep = nodeSteps.get("book");
+
+          assert.ok(bookStep !== undefined && bookStep.state === "SKIPPED", JSON.stringify(bookStep));
+
           const accepted = invariants.eventsOf(events, "SIGNAL_ACCEPTED_EVENT");
 
           assert.deepEqual(accepted.map((event) => event.delivery), ["BUFFERED", "BUFFERED"], JSON.stringify(accepted));
           assert.equal(invariants.eventsOf(events, "SIGNAL_CONSUMED_EVENT").length, 1, JSON.stringify(events));
           assert.equal(invariants.eventsOf(events, "SIGNAL_NOT_CONSUMED_AT_END_EVENT").length, 1, JSON.stringify(events));
-          await invariants.checkSignalsOnce(app, second, ["BUFFERED"]);
+          await invariants.checkSignalsOnce(
+            app,
+            second,
+            [["BUFFERED", invariants.SignalResolution.NOT_CONSUMED_AT_END]],
+          );
           assert.equal(
             invariants.eventsOf(await invariants.history(app, second), "SIGNAL_NOT_CONSUMED_AT_END_EVENT").length,
             1,
           );
 
-          await helpers.checkFreshAppReads(prog.definitions, url, [[run, end]]);
+          const readStep = app.step as unknown as (
+            target: invariants.AnyWorkflowRunRef,
+            step: number | string,
+            definition: unknown,
+          ) => Promise<{ readonly kind: string; readonly value?: { readonly facts: H.StepFacts } }>;
+
+          const taskRuns = new Map<string, invariants.AnyTaskRunRef>();
+          const taskOrigins = new Map<string, H.Origin>();
+
+          const taskSpecs = [
+            { label: "E1", target: run, nodeId: "submit", task: prog.submit, key: E1 },
+            { label: "E1", target: run, nodeId: "pay", task: prog.pay, key: E1 },
+            { label: "E1", target: run, nodeId: "audit", task: prog.audit, key: E1 },
+            { label: "EB", target: second, nodeId: "submit", task: prog.submit, key: EB },
+          ];
+
+          for (const spec of taskSpecs) {
+            const nodeStep = await readStep.call(app, spec.target, spec.nodeId, spec.task);
+
+            assert.equal(nodeStep.kind, "FOUND", `${spec.label} ${spec.nodeId}: ${JSON.stringify(nodeStep)}`);
+            const facts = nodeStep.value?.facts;
+
+            assert.ok(
+              facts !== undefined && "run" in facts && facts.run.kind === "RUN",
+              `${spec.label} ${spec.nodeId}: ${JSON.stringify(facts)}`,
+            );
+
+            if (facts === undefined || !("run" in facts) || facts.run.kind !== "RUN") {
+              throw new Error(`${spec.label} ${spec.nodeId}: no task run: ${JSON.stringify(facts)}`);
+            }
+
+            const ref = (spec.task as { ref(id: never): invariants.AnyTaskRunRef }).ref(facts.run.run as never);
+            const label = invariants.pairKey(spec.nodeId, spec.key);
+
+            taskRuns.set(label, ref);
+            taskOrigins.set(label, { kind: "SENT_BY_RUN", run: spec.target.id, step: facts.number });
+          }
+
+          for (const [label, ref] of taskRuns) {
+            const origin = taskOrigins.get(label);
+
+            assert.ok(origin !== undefined, `no origin of ${label}`);
+            await invariants.checkOrigin(app, ref, origin);
+          }
+
+          const taskEnds: readonly (readonly [string, unknown])[] = [
+            [
+              invariants.pairKey("submit", E1),
+              { kind: "COMPLETED", value: { stage: "submit", label: E1 } },
+            ],
+            [
+              invariants.pairKey("pay", E1),
+              { kind: "COMPLETED", value: { expenseId: E1, approver: "manager-a" } },
+            ],
+            [
+              invariants.pairKey("audit", E1),
+              { kind: "COMPLETED", value: { expenseId: E1 } },
+            ],
+          ];
+
+          const taskReads: [invariants.AnyWorkflowRunRef | invariants.AnyTaskRunRef, unknown][] = [[run, end]];
+
+          for (const [key, expected] of taskEnds) {
+            const taskRun = taskRuns.get(key);
+
+            assert.ok(taskRun !== undefined, `no task run ${key}`);
+            const waited = await invariants.waitWorkflow(app, taskRun, H.Duration.microseconds(0));
+
+            assert.deepEqual(waited, expected, `${key}: ${JSON.stringify(waited)}, expected ${JSON.stringify(expected)}`);
+            taskReads.push([taskRun, expected]);
+          }
+
+          await helpers.checkAttemptsMatchLedger(app, url, taskRuns);
+          const secondWaited = await invariants.waitWorkflow(app, second, H.Duration.microseconds(0));
+
+          taskReads.push([second, secondWaited]);
+          await helpers.checkFreshAppReads(prog.definitions, url, taskReads);
           await invariants.checkEffectsOnce(url, {
             submit: new Set([E1]),
             pay: new Set([E1]),

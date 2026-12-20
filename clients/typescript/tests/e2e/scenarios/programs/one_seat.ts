@@ -197,6 +197,17 @@ export function worker(mode: Mode): Worker {
         workflows: policy,
         ...liveness,
       };
+    case "shared_thread":
+      return {
+        name: "mod04-shared-thread",
+        sharedThread: {
+          count: 1,
+          seatsPerProcess: 1,
+          maxDrainTime: MAX_DRAIN_TIME,
+        },
+        workflows: policy,
+        ...liveness,
+      };
     default:
       return mode satisfies never;
   }

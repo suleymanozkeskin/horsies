@@ -7,6 +7,7 @@ import { describe, test } from "bun:test";
 import * as H from "../../../horsies/src/index.ts";
 
 import * as harness from "./harness.ts";
+import * as helpers from "./helpers.ts";
 import * as helpers_g from "./helpers_g.ts";
 import * as invariants from "./invariants.ts";
 import * as ledger from "./ledger.ts";
@@ -245,6 +246,7 @@ describe("SCH-02 two schedulers pause resume fire by hand and a data schedule th
 
         await helpers_g.passDatabaseTime(app, SETTLE, "the change settled");
         const auditFiresAfterChange = (await helpers_g.firesOf(app, "audit")).length;
+        const auditFires = await helpers_g.firesOf(app, "audit");
         const removed = await app.schedules.remove("audit", { reason: "scenario" });
 
         assert.equal(removed.kind, "APPLIED", JSON.stringify(removed));
@@ -302,6 +304,80 @@ describe("SCH-02 two schedulers pause resume fire by hand and a data schedule th
         );
         const tickFires = await helpers_g.firesOf(app, "tick");
         const nightlyFires = await helpers_g.firesOf(app, "nightly");
+        // Every fire of every schedule is listed once with its run, and every fired run ended COMPLETED with the
+        // ScheduledFire origin of its fire time, on every end surface and on a fresh app.
+        const freshReads: [invariants.AnyWorkflowRunRef | invariants.AnyTaskRunRef, unknown][] = [];
+
+        const scheduleFires: readonly (readonly [string, readonly H.FiredRun[]])[] = [
+          ["tick", tickFires],
+          ["nightly", nightlyFires],
+          ["audit", auditFires],
+        ];
+
+        for (const [name, fires] of scheduleFires) {
+          assert.equal(
+            new Set(fires.map((fire) => fire.fireTime.getTime())).size,
+            fires.length,
+            `${name}: a fire time listed twice`,
+          );
+          assert.equal(
+            countDistinctIds(fires.map((fire) => fire.run)),
+            fires.length,
+            `${name}: one run for two fire times: ${JSON.stringify(fires)}`,
+          );
+
+          for (const fire of fires) {
+            if (name === "tick") {
+              const ref = prog.tick.ref(fire.run as H.TaskRunId);
+
+              await invariants.checkOrigin(app, ref, {
+                kind: "SCHEDULED_FIRE",
+                schedule: name,
+                fireTime: fire.fireTime,
+              });
+              const expected = { kind: "COMPLETED", value: { label: name } };
+              const waited = await invariants.waitWorkflow(app, ref, H.Duration.microseconds(0));
+
+              assert.deepEqual(waited, expected, JSON.stringify({ fire, expected }));
+              const state = await app.state(ref);
+
+              assert.equal(state.kind, "FOUND", JSON.stringify(state));
+
+              if (state.kind === "FOUND") {
+                assert.ok(
+                  state.value.state.kind === "ENDED" && state.value.state.end === "COMPLETED",
+                  JSON.stringify({ fire, state }),
+                );
+              }
+
+              freshReads.push([ref, expected]);
+            } else if (name === "nightly") {
+              const ref = prog.nightlyGraph.ref(fire.run as H.WorkflowRunId);
+              const expected = { kind: "COMPLETED", value: { label: name } };
+
+              await invariants.checkOrigin(app, ref, {
+                kind: "SCHEDULED_FIRE",
+                schedule: name,
+                fireTime: fire.fireTime,
+              });
+              await invariants.checkWorkflowEnd(app, ref, "COMPLETED", expected);
+              freshReads.push([ref, expected]);
+            } else {
+              const ref = prog.audit.ref(fire.run as H.WorkflowRunId);
+              const expected = { kind: "COMPLETED", value: { label: name } };
+
+              await invariants.checkOrigin(app, ref, {
+                kind: "SCHEDULED_FIRE",
+                schedule: name,
+                fireTime: fire.fireTime,
+              });
+              await invariants.checkWorkflowEnd(app, ref, "COMPLETED", expected);
+              freshReads.push([ref, expected]);
+            }
+          }
+        }
+
+        await helpers.checkFreshAppReads(prog.definitions, url, freshReads);
 
         const auditEffects = new Set(
           (await ledger.effects(url)).filter((effect) => effect.effect === "audit").map((effect) => effect.key),

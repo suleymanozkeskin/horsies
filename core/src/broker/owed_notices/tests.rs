@@ -307,6 +307,35 @@ async fn an_idle_handle_pokes_and_watches_nothing() {
     ));
 }
 
+/// The close of a handle stops the watch of a caller's transaction: the
+/// wait is bounded, the pump is not busy after the close, and no watch
+/// read follows it (a read against the closed pool would log a warning).
+#[tokio::test]
+async fn the_close_of_a_handle_stops_the_watch_of_a_caller_transaction() {
+    let pool = migrated_pool().await;
+    let caller = connect(pool.url()).await;
+    let transaction = owe_in_open_transaction(&caller).await;
+    let handle = core_handle(pool.url());
+    let open = handle.pools().expect("the pools open");
+    assert_eq!(handle.watch_commit(transaction), WatchStart::Watching);
+    let closed = tokio::time::timeout(WATCHED_NOTICE_BOUND, handle.close())
+        .await
+        .expect("the close waits for the watcher");
+    assert!(matches!(closed, crate::broker::pools::CloseOutcome::Closed));
+    assert!(
+        !open.notices().is_busy(),
+        "the watcher runs after the close"
+    );
+    let reads = open.notices().counts().watch_reads;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(
+        open.notices().counts().watch_reads,
+        reads,
+        "the watcher read after the close"
+    );
+    caller.batch_execute("ROLLBACK").await.expect("roll back");
+}
+
 // ---------------------------------------------------------------------------
 // The watch of a caller's transaction
 // ---------------------------------------------------------------------------

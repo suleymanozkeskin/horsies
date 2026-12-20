@@ -331,7 +331,7 @@ describe("TXN-01 order intake in the application's own transaction", () => {
         );
         assert.equal(invariants.eventsOf(events, "SIGNAL_CONSUMED_EVENT").length, 1);
         assert.deepEqual(invariants.eventsOf(events, "SIGNAL_NOT_CONSUMED_AT_END_EVENT"), []);
-        await invariants.checkSignalsOnce(app, fulfil, ["BUFFERED"]);
+        await invariants.checkSignalsOnce(app, fulfil, [["BUFFERED", invariants.SignalResolution.CONSUMED]]);
 
         // The rollback: no record of the transaction exists, and the id window of today is open, so each held call
         // reads CallNotCommittedYet ("no record yet and the id window is open"); CallNotCommitted needs the window to

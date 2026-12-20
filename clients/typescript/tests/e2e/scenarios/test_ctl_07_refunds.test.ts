@@ -202,6 +202,8 @@ describe("CTL-07 the refund desk", () => {
         await checkListed(app, graphSource, new Set([graphRerun1.id.toText()]));
         await checkListed(app, graphRerun1, new Set([graphRerun2.id.toText()]));
         await checkListed(app, flowSource, new Set([flowRerun.id.toText()]));
+        await invariants.checkOrigin(app, graphSource, { kind: "SENT_BY_CALLER" });
+        await invariants.checkOrigin(app, flowSource, { kind: "SENT_BY_CALLER" });
 
         for (const [rerun, source] of [
           [graphRerun1, graphSource],
@@ -218,6 +220,127 @@ describe("CTL-07 the refund desk", () => {
             assert.deepEqual(rerunInput.value, sourceInput.value, `${rerun.id.toText()}: ${JSON.stringify(rerunInput)}`);
           }
         }
+
+        // outcome_everywhere: every source and rerun on wait, state, end event and a fresh app.
+        function isEndJoinNotMet(waited: unknown): boolean {
+          const value = waited as {
+            readonly kind?: string;
+            readonly reason?: { readonly kind?: string; readonly code?: string };
+          };
+
+          return value.kind === "NOT_COMPLETED"
+            && value.reason?.kind === "END_JOIN_NOT_MET"
+            && value.reason.code === "END_JOIN_NOT_MET";
+        }
+
+        function isCancelledByOperator(waited: unknown): boolean {
+          const value = waited as {
+            readonly kind?: string;
+            readonly reason?: { readonly kind?: string; readonly code?: string };
+          };
+
+          return value.kind === "NOT_COMPLETED"
+            && value.reason?.kind === "CANCELLED"
+            && value.reason.code === "CANCELLED_BY_OPERATOR";
+        }
+
+        await invariants.checkEndReads(app, graphSource, "FAILED", isEndJoinNotMet, { subject: "graph source" });
+        await invariants.checkEndReads(app, graphRerun1, "FAILED", isEndJoinNotMet, { subject: "graph rerun 1" });
+        await invariants.checkWorkflowEnd(
+          app,
+          graphRerun2,
+          "COMPLETED",
+          { kind: "COMPLETED", value: { label: GRAPH } },
+        );
+        await invariants.checkEndReads(app, flowSource, "CANCELLED", isCancelledByOperator, { subject: "flow source" });
+        const flowRerunEnd = await invariants.waitWorkflow(app, flowRerun, H.Duration.microseconds(0));
+
+        await invariants.checkWorkflowEnd(app, flowRerun, "COMPLETED", flowRerunEnd);
+
+        const freshReads: [invariants.AnyWorkflowRunRef | invariants.AnyTaskRunRef, unknown][] = [
+          [graphRerun2, { kind: "COMPLETED", value: { label: GRAPH } }],
+          [flowRerun, flowRerunEnd],
+        ];
+
+        for (const run of [graphSource, graphRerun1, flowSource] as const) {
+          freshReads.push([run, await invariants.waitWorkflow(app, run, H.Duration.microseconds(0))]);
+        }
+
+        // history_matches_effects: the task runs of every graph and flow, their attempts and their origins.
+        const taskSpecs: readonly (readonly [
+          string,
+          invariants.AnyWorkflowRunRef,
+          string | number,
+          { ref(id: never): invariants.AnyTaskRunRef },
+          string,
+        ])[] = [
+          ["graph_source", graphSource, "pay", prog.refundNode, "failed"],
+          ["graph_rerun1", graphRerun1, "pay", prog.refundNode, "failed"],
+          ["graph_rerun2", graphRerun2, "pay", prog.refundNode, "completed"],
+          ["flow_source", flowSource, 1, prog.flowStep, "not_completed"],
+          ["flow_rerun", flowRerun, 1, prog.flowStep, "completed"],
+        ];
+
+        for (const [label, run, nodeId, task, expected] of taskSpecs) {
+          const read = await (app.step as unknown as (
+            run: invariants.AnyWorkflowRunRef,
+            node: string | number,
+            definition: unknown,
+          ) => Promise<{ readonly kind: string; readonly value?: { readonly facts: H.StepFacts } }>).call(
+            app,
+            run,
+            nodeId,
+            task,
+          );
+
+          assert.equal(read.kind, "FOUND", `${label}: ${JSON.stringify(read)}`);
+
+          const facts = read.value?.facts;
+
+          assert.ok(facts !== undefined && "run" in facts && facts.run.kind === "RUN", `${label}: ${JSON.stringify(facts)}`);
+
+          if (facts === undefined || !("run" in facts) || facts.run.kind !== "RUN") {
+            continue;
+          }
+
+          const taskRun = task.ref(facts.run.run as never);
+
+          await invariants.checkOrigin(app, taskRun, { kind: "SENT_BY_RUN", run: run.id, step: facts.number });
+          const attempts = await invariants.attempts(app, taskRun);
+
+          assert.equal(attempts.length, 1, `${label}: ${JSON.stringify(attempts)}`);
+          const attempt = attempts[0];
+
+          assert.ok(attempt !== undefined && attempt.kind === "ENDED", `${label}: ${JSON.stringify(attempts)}`);
+
+          if (attempt === undefined || attempt.kind !== "ENDED") {
+            continue;
+          }
+
+          switch (expected) {
+            case "completed":
+              assert.equal(attempt.end.kind, "ATTEMPT_COMPLETED", `${label}: ${JSON.stringify(attempt)}`);
+              break;
+            case "failed":
+              assert.equal(attempt.end.kind, "ATTEMPT_FAILED", `${label}: ${JSON.stringify(attempt)}`);
+
+              if (attempt.end.kind === "ATTEMPT_FAILED") {
+                assert.equal(attempt.end.error.code, "REFUND_DECLINED", `${label}: ${JSON.stringify(attempt)}`);
+              }
+
+              break;
+            case "not_completed":
+              assert.ok(
+                attempt.end.kind === "ATTEMPT_COMPLETED" || attempt.end.kind === "ATTEMPT_CANCELLED",
+                `${label}: ${JSON.stringify(attempt)}`,
+              );
+              break;
+          }
+
+          freshReads.push([taskRun, await invariants.waitWorkflow(app, taskRun, H.Duration.microseconds(0))]);
+        }
+
+        await helpers.checkFreshAppReads(prog.definitions, url, freshReads);
 
         // What the bodies saw: the origin of each start (the node's origin is the step of its graph run).
         const effects = await ledger.effects(url);

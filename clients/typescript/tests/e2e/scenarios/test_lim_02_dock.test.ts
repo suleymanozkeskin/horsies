@@ -191,6 +191,14 @@ async function runDock(app: H.Horsies, prog: Program, url: string): Promise<void
   assert.equal(await placeOf(app, u1), "HOLDS_PLACE");
   assert.equal(await placeOf(app, u3), "WAITS_FOR_PLACE");
 
+  for (const run of unloads.slice(0, 2)) {
+    assert.equal(await placeOf(app, run), "HOLDS_PLACE");
+  }
+
+  for (const run of unloads.slice(2)) {
+    assert.equal(await placeOf(app, run), "WAITS_FOR_PLACE");
+  }
+
   // limit_where set_max_open|caller_send: a live bound of three lets the next waiting unload begin at once.
   const raised = await app.limits.setMaxOpen(DOCK_NAME, {
     maxOpen: DOCK_RAISED_MAX_OPEN,
@@ -214,6 +222,15 @@ async function runDock(app: H.Horsies, prog: Program, url: string): Promise<void
     (await ledger.bodyStarts(url, "unload")).map((start) => start.key).sort(),
     ["u1", "u2", "u3"],
   );
+
+  for (const run of unloads.slice(0, 3)) {
+    assert.equal(await placeOf(app, run), "HOLDS_PLACE");
+  }
+
+  for (const run of unloads.slice(3)) {
+    assert.equal(await placeOf(app, run), "WAITS_FOR_PLACE");
+  }
+
   const state = await app.limits.state(DOCK_NAME);
 
   assert.equal(state.kind, "FOUND", JSON.stringify(state));
@@ -243,12 +260,38 @@ async function runDock(app: H.Horsies, prog: Program, url: string): Promise<void
   const lateUnloadEnd = await app.wait(lateUnload.run, { maxWait: STEP_BOUND });
 
   assert.equal(deadlineCode(lateUnloadEnd), "DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE", JSON.stringify(lateUnloadEnd));
+  const lateUnloadState = await app.state(lateUnload.run);
+
+  assert.equal(lateUnloadState.kind, "FOUND", JSON.stringify(lateUnloadState));
+
+  if (lateUnloadState.kind === "FOUND") {
+    assert.ok(
+      lateUnloadState.value.state.kind === "ENDED" && lateUnloadState.value.state.end === "DEADLINE_PASSED",
+      JSON.stringify(lateUnloadState),
+    );
+  }
+
   const lateSessionEnd = await helpers.waitForEnd(app, lateSession.run, { bound: STEP_BOUND });
 
   assert.equal(
     deadlineCode(lateSessionEnd),
     "WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE",
     JSON.stringify(lateSessionEnd),
+  );
+  await invariants.checkEndReads(
+    app,
+    lateSession.run,
+    "DEADLINE_PASSED",
+    (outcome) => {
+      const value = outcome as {
+        readonly kind?: string;
+        readonly reason?: { readonly kind?: string; readonly code?: string };
+      };
+
+      return value.kind === "NOT_COMPLETED"
+        && value.reason?.code === "WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE";
+    },
+    { subject: "late session" },
   );
   assert.equal(await placeOf(app, lateUnload.run), "PLACE_RELEASED");
 
@@ -299,6 +342,10 @@ async function runDock(app: H.Horsies, prog: Program, url: string): Promise<void
   });
   assert.equal(await began("unload", "u5"), false);
   assert.equal(await began("session", "pd"), false);
+  await waitStarts(url, "unload", 4, "u1 released and u4 holds");
+  assert.equal(await placeOf(app, u1), "PLACE_RELEASED");
+  assert.equal(await placeOf(app, u4), "HOLDS_PLACE");
+  assert.equal(await placeOf(app, u5), "WAITS_FOR_PLACE");
   await ledger.openGate(url, dockGate("u2"));
   await harness.waitUntil(async () => ((await began("unload", "u5")) ? true : undefined), {
     bound: STEP_BOUND,
@@ -306,6 +353,9 @@ async function runDock(app: H.Horsies, prog: Program, url: string): Promise<void
   });
   assert.equal(await began("session", "pd"), false);
   assert.equal(await began("session", "pg"), false);
+  await waitStarts(url, "unload", 5, "u2 released and u5 holds");
+  assert.equal(await placeOf(app, u2), "PLACE_RELEASED");
+  assert.equal(await placeOf(app, u5), "HOLDS_PLACE");
   await ledger.openGate(url, dockGate("u3"));
   await harness.waitUntil(async () => ((await began("session", "pd")) ? true : undefined), {
     bound: STEP_BOUND,
@@ -323,11 +373,18 @@ async function runDock(app: H.Horsies, prog: Program, url: string): Promise<void
 
   assert.deepEqual(parentEnd, expectedSession("pd"), `${JSON.stringify(parentEnd)}: ${await helpers.describeRun(app, parent.run)}`);
   assert.deepEqual(graphEnd, expectedSession("pg"), `${JSON.stringify(graphEnd)}: ${await helpers.describeRun(app, graph.run)}`);
+  const unloadEnds: unknown[] = [];
 
-  for (const run of unloads) {
-    const end = await app.wait(run, { maxWait: STEP_BOUND });
+  for (const [index, run] of unloads.entries()) {
+    const number = index + 1;
+    const unloadEnd = await app.wait(run, { maxWait: STEP_BOUND });
 
-    assert.equal(end.kind, "COMPLETED", JSON.stringify(end));
+    assert.deepEqual(
+      unloadEnd,
+      { kind: "COMPLETED", value: { ref: `u${String(number)}` } },
+      `${String(number)}: ${JSON.stringify(unloadEnd)}`,
+    );
+    unloadEnds.push(unloadEnd);
   }
 
   const sessionStarts = await ledger.startTimes(url, "session");
@@ -375,22 +432,27 @@ async function runDock(app: H.Horsies, prog: Program, url: string): Promise<void
     (await ledger.bodyStarts(url, "door")).map((start) => start.key).sort(),
     ["A:1", "B:1"],
   );
+  assert.equal(await placeOf(app, doorA1), "HOLDS_PLACE");
+  assert.equal(await placeOf(app, doorA2), "WAITS_FOR_PLACE");
+  assert.equal(await placeOf(app, doorB1), "HOLDS_PLACE");
   await ledger.openGate(url, doorGate("A", 1));
   await waitStarts(url, "door", 3, "the second run of door A begins after the first ended");
+  assert.equal(await placeOf(app, doorA1), "PLACE_RELEASED");
+  assert.equal(await placeOf(app, doorA2), "HOLDS_PLACE");
   await ledger.openGate(url, doorGate("A", 2));
   await ledger.openGate(url, doorGate("B", 1));
+  const doorEnds: Record<string, unknown> = {};
 
   for (const [label, run] of doors) {
     const [door, number] = label.split(":");
 
     assert.ok(door !== undefined && number !== undefined, label);
-    const end = await helpers.waitForEnd(app, run, { bound: STEP_BOUND });
+    const doorEnd = await helpers.waitForEnd(app, run, { bound: STEP_BOUND });
+    const expected = { kind: "COMPLETED", value: { door, number: Number(number) } };
 
-    assert.deepEqual(
-      end,
-      { kind: "COMPLETED", value: { door, number: Number(number) } },
-      JSON.stringify(end),
-    );
+    assert.deepEqual(doorEnd, expected, `${label}: ${JSON.stringify(doorEnd)}`);
+    await invariants.checkWorkflowEnd(app, run, "COMPLETED", expected);
+    doorEnds[label] = doorEnd;
   }
 
   // limit_where held_by_quarantined|caller_start: a session that raises is quarantined and keeps its place.
@@ -430,6 +492,22 @@ async function runDock(app: H.Horsies, prog: Program, url: string): Promise<void
   assert.equal(badOutcome.kind, "NOT_COMPLETED", JSON.stringify(badEnd));
   assert.equal(badOutcome.reason?.kind, "CANCELLED", JSON.stringify(badEnd));
   assert.equal(badOutcome.reason?.code, "CANCELLED_BY_OPERATOR", JSON.stringify(badEnd));
+  await invariants.checkEndReads(
+    app,
+    bad.run,
+    "CANCELLED",
+    (outcome) => {
+      const value = outcome as {
+        readonly kind?: string;
+        readonly reason?: { readonly kind?: string; readonly code?: string };
+      };
+
+      return value.kind === "NOT_COMPLETED"
+        && value.reason?.kind === "CANCELLED"
+        && value.reason?.code === "CANCELLED_BY_OPERATOR";
+    },
+    { subject: "bad session" },
+  );
   assert.deepEqual(await holders(app, DOCK_NAME, "HOLDS_PLACE"), []);
   assert.equal(await placeOf(app, bad.run), "PLACE_RELEASED");
 
@@ -495,7 +573,202 @@ async function runDock(app: H.Horsies, prog: Program, url: string): Promise<void
   // outcome_everywhere and lineage.
   await invariants.checkWorkflowEnd(app, parent.run, "COMPLETED", parentEnd);
   await invariants.checkWorkflowEnd(app, graph.run, "COMPLETED", graphEnd);
-  await helpers.checkFreshAppReads(prog.definitions, url, [[parent.run, parentEnd], [graph.run, graphEnd]]);
+  const pdRef = prog.dockSession.ref(pdId as H.WorkflowRunId);
+  const pgRef = prog.dockSession.ref(pgId as H.WorkflowRunId);
+  const pdEnd = await app.wait(pdRef, { maxWait: H.Duration.microseconds(0) });
+  const pgEnd = await app.wait(pgRef, { maxWait: H.Duration.microseconds(0) });
+
+  assert.deepEqual(pdEnd, { kind: "COMPLETED", value: { ref: "pd" } }, JSON.stringify(pdEnd));
+  assert.deepEqual(pgEnd, { kind: "COMPLETED", value: { ref: "pg" } }, JSON.stringify(pgEnd));
+  await invariants.checkWorkflowEnd(app, pdRef, "COMPLETED", pdEnd);
+  await invariants.checkWorkflowEnd(app, pgRef, "COMPLETED", pgEnd);
+
+  const callerOrigins: readonly (readonly [invariants.AnyWorkflowRunRef, H.Origin])[] = [
+    [parent.run, { kind: "SENT_BY_CALLER" }],
+    [graph.run, { kind: "SENT_BY_CALLER" }],
+    [lateSession.run, { kind: "SENT_BY_CALLER" }],
+    [bad.run, { kind: "SENT_BY_CALLER" }],
+  ];
+
+  for (const [run, origin] of callerOrigins) {
+    await invariants.checkOrigin(app, run, origin);
+  }
+
+  const readStep = app.step as unknown as (
+    run: invariants.AnyWorkflowRunRef,
+    step: number | string,
+    definition: unknown,
+  ) => Promise<{ readonly kind: string; readonly value?: { readonly facts: H.StepFacts } }>;
+
+  for (const [childRun, parentRun, parentStepNumber] of [
+    [pdRef, parent.run, 1],
+    [pgRef, graph.run, "session"],
+  ] as const) {
+    const parentStep = await readStep.call(app, parentRun, parentStepNumber, prog.dockSession);
+
+    assert.equal(parentStep.kind, "FOUND", JSON.stringify(parentStep));
+    const parentFacts = parentStep.value?.facts;
+
+    assert.ok(parentFacts !== undefined && parentFacts.state === "ENDED", JSON.stringify(parentStep));
+
+    if (parentFacts === undefined || parentFacts.state !== "ENDED") {
+      throw new Error(`no ended step facts: ${JSON.stringify(parentStep)}`);
+    }
+
+    await invariants.checkOrigin(app, childRun, {
+      kind: "SENT_BY_RUN",
+      run: parentRun.id,
+      step: parentFacts.number,
+    });
+  }
+
+  // history_matches_effects: the task run of every unload, session, door and cool body has one completed attempt,
+  // its origin, and its effect; the late unload and sessions have no attempt.
+  const taskRuns = new Map<string, invariants.AnyTaskRunRef>();
+  const taskOrigins = new Map<string, H.Origin>();
+  const taskReads: [invariants.AnyWorkflowRunRef | invariants.AnyTaskRunRef, unknown][] = [];
+  const zeroWait = H.Duration.microseconds(0);
+
+  for (const [index, run] of unloads.entries()) {
+    const number = index + 1;
+    const label = `u${String(number)}`;
+    const unloadAttempts = await invariants.attempts(app, run);
+
+    assert.equal(unloadAttempts.length, 1, `${String(number)}: ${JSON.stringify(unloadAttempts)}`);
+    const onlyAttempt = unloadAttempts[0];
+
+    assert.ok(
+      onlyAttempt !== undefined && onlyAttempt.kind === "ENDED" && onlyAttempt.end.kind === "ATTEMPT_COMPLETED",
+      `${String(number)}: ${JSON.stringify(unloadAttempts)}`,
+    );
+    await invariants.checkOrigin(app, run, { kind: "SENT_BY_CALLER" });
+    taskRuns.set(invariants.pairKey("unload", label), run);
+    taskOrigins.set(invariants.pairKey("unload", label), { kind: "SENT_BY_CALLER" });
+    const unloadEnd = unloadEnds[index];
+
+    assert.ok(unloadEnd !== undefined, `no end of ${label}`);
+    taskReads.push([run, unloadEnd]);
+  }
+
+  for (const [label, run] of doors) {
+    const step = await readStep.call(app, run, 1, prog.doorHold);
+
+    assert.equal(step.kind, "FOUND", `${label}: ${JSON.stringify(step)}`);
+    const facts = step.value?.facts;
+
+    assert.ok(
+      facts !== undefined && "run" in facts && facts.run.kind === "RUN",
+      `${label}: ${JSON.stringify(facts)}`,
+    );
+
+    if (facts === undefined || !("run" in facts) || facts.run.kind !== "RUN") {
+      throw new Error(`door step has no task run: ${JSON.stringify(step)}`);
+    }
+
+    const taskRun = prog.doorHold.ref(facts.run.run as never);
+    const doorAttempts = await invariants.attempts(app, taskRun);
+
+    assert.equal(doorAttempts.length, 1, `${label}: ${JSON.stringify(doorAttempts)}`);
+    const onlyDoorAttempt = doorAttempts[0];
+
+    assert.ok(
+      onlyDoorAttempt !== undefined
+        && onlyDoorAttempt.kind === "ENDED"
+        && onlyDoorAttempt.end.kind === "ATTEMPT_COMPLETED",
+      `${label}: ${JSON.stringify(doorAttempts)}`,
+    );
+    taskRuns.set(invariants.pairKey("door", label), taskRun);
+    taskOrigins.set(invariants.pairKey("door", label), {
+      kind: "SENT_BY_RUN",
+      run: run.id,
+      step: facts.number,
+    });
+    const doorEnd = doorEnds[label];
+
+    assert.ok(doorEnd !== undefined, `no end of door ${label}`);
+    taskReads.push([taskRun, doorEnd]);
+  }
+
+  for (const [ref, key] of [[pdRef, "pd"], [pgRef, "pg"]] as const) {
+    const step = await readStep.call(app, ref, 1, prog.logSession);
+
+    assert.equal(step.kind, "FOUND", `${key}: ${JSON.stringify(step)}`);
+    const facts = step.value?.facts;
+
+    assert.ok(
+      facts !== undefined && "run" in facts && facts.run.kind === "RUN",
+      `${key}: ${JSON.stringify(facts)}`,
+    );
+
+    if (facts === undefined || !("run" in facts) || facts.run.kind !== "RUN") {
+      throw new Error(`session step has no task run: ${JSON.stringify(step)}`);
+    }
+
+    const taskRun = prog.logSession.ref(facts.run.run as never);
+    const sessionAttempts = await invariants.attempts(app, taskRun);
+
+    assert.equal(sessionAttempts.length, 1, `${key}: ${JSON.stringify(sessionAttempts)}`);
+    const onlySessionAttempt = sessionAttempts[0];
+
+    assert.ok(
+      onlySessionAttempt !== undefined
+        && onlySessionAttempt.kind === "ENDED"
+        && onlySessionAttempt.end.kind === "ATTEMPT_COMPLETED",
+      `${key}: ${JSON.stringify(sessionAttempts)}`,
+    );
+    const sessionEnd = await app.wait(taskRun, { maxWait: zeroWait });
+
+    assert.deepEqual(sessionEnd, { kind: "COMPLETED", value: { ref: key } }, JSON.stringify(sessionEnd));
+    taskRuns.set(invariants.pairKey("session", key), taskRun);
+    taskOrigins.set(invariants.pairKey("session", key), {
+      kind: "SENT_BY_RUN",
+      run: ref.id,
+      step: facts.number,
+    });
+    taskReads.push([taskRun, { kind: "COMPLETED", value: { ref: key } }]);
+  }
+
+  for (const [run, check, outcome] of [
+    [firstCool.run, "c1", firstCoolEnd],
+    [secondCool.run, "c2", secondCoolEnd],
+  ] as const) {
+    const coolAttempts = await invariants.attempts(app, run);
+
+    assert.equal(coolAttempts.length, 1, `${check}: ${JSON.stringify(coolAttempts)}`);
+    const onlyCoolAttempt = coolAttempts[0];
+
+    assert.ok(
+      onlyCoolAttempt !== undefined
+        && onlyCoolAttempt.kind === "ENDED"
+        && onlyCoolAttempt.end.kind === "ATTEMPT_COMPLETED",
+      `${check}: ${JSON.stringify(coolAttempts)}`,
+    );
+    await invariants.checkOrigin(app, run, { kind: "SENT_BY_CALLER" });
+    taskRuns.set(invariants.pairKey("cool", check), run);
+    taskOrigins.set(invariants.pairKey("cool", check), { kind: "SENT_BY_CALLER" });
+    taskReads.push([run, outcome]);
+  }
+
+  assert.deepEqual(await invariants.attempts(app, lateUnload.run), []);
+  await helpers.checkAttemptsMatchLedger(app, url, taskRuns);
+
+  for (const [key, taskRun] of taskRuns) {
+    const origin = taskOrigins.get(key);
+
+    assert.ok(origin !== undefined, `no origin of ${key}`);
+    await invariants.checkOrigin(app, taskRun, origin);
+  }
+
+  await helpers.checkFreshAppReads(prog.definitions, url, [
+    [parent.run, parentEnd],
+    [graph.run, graphEnd],
+    [pdRef, pdEnd],
+    [pgRef, pgEnd],
+    [lateUnload.run, lateUnloadEnd],
+    [lateSession.run, lateSessionEnd],
+    [bad.run, badEnd],
+    ...taskReads,
+  ]);
 
   // effects_once and bodies_bounded: every begun run ran once; the late runs never began.
   await invariants.checkEffectsOnce(url, {

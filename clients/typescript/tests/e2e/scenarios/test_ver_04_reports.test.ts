@@ -208,7 +208,7 @@ describe("VER-04 a built graph keeps its nodes across a deploy and an unbuilt on
               const events = await invariants.history(app, run);
 
               assert.deepEqual(invariants.eventsOf(events, "WORKFLOW_RUN_QUARANTINED_EVENT"), []);
-              await invariants.checkSignalsOnce(app, run, ["DELIVERED"]);
+              await invariants.checkSignalsOnce(app, run, [["DELIVERED", invariants.SignalResolution.CONSUMED]]);
               await invariants.checkOrigin(app, run, { kind: "SENT_BY_CALLER" });
             }
 

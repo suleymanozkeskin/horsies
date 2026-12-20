@@ -257,8 +257,9 @@ name = "SEAT_STOP_CELL_BYTES"
 value = 144
 unit = "bytes"
 kind = "RESOURCE"
-status = "open"
-question = "The shared stop cell of a TypeScript thread seat holds a 16-byte header and 128 bytes of text. Every stop cause name (DEADLINE, OPERATOR, CLAIM_LOST, WAKE_UP_TIME_LIMIT, WORKER_DRAINING) fits; the text of a defect that the main thread writes into the cell is cut at 128 bytes. Decide: carry a longer defect text in full, or state the cut where the defect is read."
+status = "reasoned"
+reason = "The shared stop cell of a TypeScript thread seat holds a 16-byte header (the Int32 state, the Int32 text length, the Float64 requested time) and 128 bytes of cause text. Every stop cause name (DEADLINE, OPERATOR, CLAIM_LOST, WAKE_UP_TIME_LIMIT, WORKER_DRAINING) fits; a longer text is refused with a named defect before the cell changes, so no text is ever cut."
+reason_source = "clients/typescript/horsies/src/v9/seat_protocol.ts `STOP_CELL_BYTES` and the stop cell writer that refuses a text above `STOP_CELL_CAUSE_MAX_BYTES`"
 uses = [
   { language = "typescript", file = "clients/typescript/horsies/src/v9/seat_protocol.ts", name = "STOP_CELL_BYTES", expr = "144" },
 ]

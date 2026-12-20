@@ -269,7 +269,7 @@ function valuesEqual(read: unknown, expected: unknown): boolean {
     }
 
     for (const [key, value] of expected) {
-      if (!read.has(key) || !valuesEqual(read.get(key), value)) {
+      if (!read.has(key) || !typesEqual(read.get(key), value)) {
         return false;
       }
     }
@@ -281,7 +281,7 @@ function valuesEqual(read: unknown, expected: unknown): boolean {
     return Array.isArray(read)
       && Array.isArray(expected)
       && read.length === expected.length
-      && read.every((item, index) => valuesEqual(item, expected[index]));
+      && read.every((item, index) => typesEqual(item, expected[index]));
   }
 
   if (read !== null && typeof read === "object" && expected !== null && typeof expected === "object") {
@@ -294,7 +294,7 @@ function valuesEqual(read: unknown, expected: unknown): boolean {
     ]);
 
     for (const key of keys) {
-      if (!valuesEqual(left[key], right[key])) {
+      if (!typesEqual(left[key], right[key])) {
         return false;
       }
     }
@@ -412,8 +412,21 @@ async function runRecords(app: H.Horsies, url: string): Promise<void> {
 
   assert.equal(echoNode.kind, "FOUND", JSON.stringify(echoNode));
 
+  let echoChild: H.DurableRunRef<EchoIn, EchoOut, never> | undefined;
+
   if (echoNode.kind === "FOUND") {
     assertValuesEqual(echoNode.value.outcome, { kind: "COMPLETED", value: EXPECTED_ECHO }, "echo node");
+    const echoFacts = echoNode.value.facts as H.StepFacts;
+
+    assert.ok("run" in echoFacts && echoFacts.run.kind === "RUN", JSON.stringify(echoFacts));
+
+    if ("run" in echoFacts && echoFacts.run.kind === "RUN") {
+      echoChild = prog.echoAll.ref(echoFacts.run.run as H.WorkflowRunId);
+      const echoChildEnd = await app.wait(echoChild, { maxWait: RUN_BOUND });
+
+      assertValuesEqual(echoChildEnd, { kind: "COMPLETED", value: EXPECTED_ECHO }, "echo child end");
+      await invariants.checkWorkflowEnd(app, echoChild, "COMPLETED", echoChildEnd);
+    }
   }
 
   const rejectNode = await app.step(started.run, "reject", prog.rejectFlow);
@@ -422,6 +435,18 @@ async function runRecords(app: H.Horsies, url: string): Promise<void> {
 
   if (rejectNode.kind === "FOUND") {
     assertValuesEqual(rejectNode.value.outcome, EXPECTED_REJECTION, "reject node");
+  }
+
+  const reportNode = await app.step(started.run, "report", prog.reportTask);
+
+  assert.equal(reportNode.kind, "FOUND", JSON.stringify(reportNode));
+
+  if (reportNode.kind === "FOUND") {
+    assertValuesEqual(
+      reportNode.value.outcome,
+      { kind: "COMPLETED", value: EXPECTED_REPORT },
+      "report node",
+    );
   }
 
   const rejectId = await invariants.stepRunId(app, started.run, "reject", prog.rejectFlow);
@@ -435,12 +460,40 @@ async function runRecords(app: H.Horsies, url: string): Promise<void> {
 
   assert.notEqual(stepTaskId, undefined, "the reject step made no run");
 
-  const rejectStepEnd = await app.wait(prog.rejectCustomer.ref(stepTaskId as H.TaskRunId), {
+  const rejectTask = prog.rejectCustomer.ref(stepTaskId as H.TaskRunId);
+
+  const rejectStepEnd = await app.wait(rejectTask, {
     maxWait: RUN_BOUND,
   });
 
   assertValuesEqual(rejectStepEnd, EXPECTED_REJECTION, "reject step end");
   await invariants.checkWorkflowEnd(app, rejectRun, "FAILED", EXPECTED_REJECTION);
+
+  const freshReads: [invariants.AnyWorkflowRunRef | invariants.AnyTaskRunRef, unknown][] = [
+    [started.run, end],
+  ];
+
+  assert.ok(echoChild !== undefined, "the echo node made no run");
+
+  if (echoChild !== undefined) {
+    freshReads.push([echoChild, { kind: "COMPLETED", value: EXPECTED_ECHO }]);
+  }
+
+  freshReads.push([rejectRun, EXPECTED_REJECTION], [rejectTask, EXPECTED_REJECTION]);
+
+  if (reportNode.kind === "FOUND") {
+    const reportFacts = reportNode.value.facts as H.StepFacts;
+
+    assert.ok("run" in reportFacts && reportFacts.run.kind === "RUN", JSON.stringify(reportFacts));
+
+    if ("run" in reportFacts && reportFacts.run.kind === "RUN") {
+      const reportTask = prog.reportTask.ref(reportFacts.run.run as H.TaskRunId);
+      const reportTaskEnd = await app.wait(reportTask, { maxWait: RUN_BOUND });
+
+      assertValuesEqual(reportTaskEnd, { kind: "COMPLETED", value: EXPECTED_REPORT }, "report task end");
+      freshReads.push([reportTask, { kind: "COMPLETED", value: EXPECTED_REPORT }]);
+    }
+  }
 
   // A value near the limit goes from the caller to the step and back, through a graph and a child durable.
   const blobStarted = await app.start(prog.blobRelay, { blob: NEAR_LIMIT_BLOB });
@@ -509,6 +562,15 @@ async function runRecords(app: H.Horsies, url: string): Promise<void> {
       `${String(fitsEnd.value.length)} chars, expected ${String(LIMIT - STORED_TEXT_OVERHEAD)}`,
     );
   }
+
+  freshReads.push([atLimit.run, atLimitEnd], [fits.run, fitsEnd], [blobStarted.run, blobEnd]);
+  await harness.openApp(prog.definitions, url, async (fresh) => {
+    for (const [run, outcome] of freshReads) {
+      const read = await invariants.waitWorkflow(fresh, run, H.Duration.microseconds(0));
+
+      assertValuesEqual(read, outcome, `${run.id.toText()}: a fresh app read`);
+    }
+  });
 
   // effects_once, bodies_bounded: each step ran once; a refused send or start ran nothing.
   const keys = new Set([

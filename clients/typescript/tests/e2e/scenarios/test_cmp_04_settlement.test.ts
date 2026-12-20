@@ -404,7 +404,7 @@ async function runSettlement(scenario: harness.Scenario, mode: Mode): Promise<vo
     }
 
     for (const run of [root, ...children.values()]) {
-      await invariants.checkLostWakeUps(app, run, killedWorker);
+      await invariants.checkLostWakeUps(app, run, killedWorker, { requireLoss: false });
     }
 
     // The parent woke once for the end of wait_all_list, after the last child ended.

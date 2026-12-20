@@ -3,9 +3,12 @@
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
+import { Client } from "pg";
+
 import * as H from "../../../horsies/src/index.ts";
 
 import * as harness from "./harness.ts";
+import * as helpers from "./helpers.ts";
 import * as invariants from "./invariants.ts";
 import * as ledger from "./ledger.ts";
 import { DEATH_SPAN_MS, type Mode } from "./programs/common.ts";
@@ -193,9 +196,11 @@ async function runLimitScenario(app: H.Horsies, prog: Program, url: string, work
   // R08: the caller refusals, with the limit and its live bound. S1/D20: nothing is written.
   const refusedSend = await app.send(prog.callVendor, { ref: "caller-send", hold: false });
 
+  assert.equal(refusedSend.kind, "NOT_SENT", JSON.stringify(refusedSend));
   assert.ok(isRunLimitFull(refusedSend), JSON.stringify(refusedSend));
   const refusedStart = await app.start(prog.vendorSession, { ref: "caller-start" });
 
+  assert.equal(refusedStart.kind, "NOT_STARTED", JSON.stringify(refusedStart));
   assert.ok(isRunLimitFull(refusedStart), JSON.stringify(refusedStart));
   const delayed = await app.send(prog.callVendor, { ref: "delayed", hold: false }, { delay: DELAY });
 
@@ -253,6 +258,17 @@ async function runLimitScenario(app: H.Horsies, prog: Program, url: string, work
   const holderEnd = await app.wait(holder, { maxWait: STEP_BOUND });
 
   assert.deepEqual(holderEnd, { kind: "COMPLETED", value: "holder" }, JSON.stringify(holderEnd));
+  const holderState = await app.state(holder);
+
+  assert.equal(holderState.kind, "FOUND", JSON.stringify(holderState));
+
+  if (holderState.kind === "FOUND") {
+    assert.ok(
+      holderState.value.state.kind === "ENDED" && holderState.value.state.end === "COMPLETED",
+      JSON.stringify(holderState),
+    );
+  }
+
   assert.deepEqual(await placesHeld(app), [], "the place is still held after the holder ended");
   await first.killTree();
   const second = workers.start(locator, { name: "w2" });
@@ -392,9 +408,32 @@ async function runLimitScenario(app: H.Horsies, prog: Program, url: string, work
     );
   }
 
-  // no_stuck_run, and the kill left no lost wake-up (the run was suspended, not running).
+  const client = new Client({ connectionString: url });
+
+  await client.connect();
+
+  let taskRows: number;
+
+  try {
+    const counted = await client.query("SELECT count(*)::int AS n FROM horsies.horsies_task_runs");
+
+    taskRows = Number(counted.rows[0]?.n);
+  } finally {
+    await client.end();
+  }
+
+  assert.equal(taskRows, 2, `task run rows written: ${String(taskRows)} (only holder and delayed)`);
+
+  // outcome_everywhere on a fresh app, no_stuck_run, and the kill left no lost wake-up (the run was suspended,
+  // not running).
+  await helpers.checkFreshAppReads(prog.definitions, url, [
+    [orchestrated.run, end],
+    [graphed.run, graphEnd],
+    [delayed.run, delayedEnd],
+    [holder, holderEnd],
+  ]);
   await invariants.checkNoStuckRun(app);
-  await invariants.checkLostWakeUps(app, orchestrated.run, killedWorker);
+  await invariants.checkLostWakeUps(app, orchestrated.run, killedWorker, { requireLoss: false });
 }
 
 describe("LIM-01 a full REFUSE limit refuses every way of making a run and a recorded refusal replays", () => {

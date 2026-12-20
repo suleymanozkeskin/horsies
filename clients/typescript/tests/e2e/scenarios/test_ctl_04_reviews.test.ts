@@ -155,11 +155,15 @@ describe("CTL-04 task cancel scopes on runs that a durable function made", () =>
 
           // 3. Isolated seats: a body that ignores the stop request is killed after its grace. The other sent task
           // (`hold_left`) is not touched by any of these commands and runs on.
+          let killedRef: invariants.AnyTaskRunRef | undefined;
+          let leftRef: invariants.AnyTaskRunRef | undefined;
+          let leftEnd: unknown;
+
           if (isolated) {
             const holdKilled = helpersH.must(prog.holdKilled, "isolated program lacks hold_killed");
             const holdLeft = helpersH.must(prog.holdLeft, "isolated program lacks hold_left");
 
-            const killedRef = await helpersH.childRun(app, root, 2, holdKilled, {
+            killedRef = await helpersH.childRun(app, root, 2, holdKilled, {
               what: "the run of hold_killed",
             });
 
@@ -188,11 +192,11 @@ describe("CTL-04 task cancel scopes on runs that a durable function made", () =>
             await checkOneCancelledAttempt(app, killedRef, "hold_killed");
             await ledger.openGate(url, `hold_left:${CASE}`);
 
-            const leftRef = await helpersH.childRun(app, root, 3, holdLeft, {
+            leftRef = await helpersH.childRun(app, root, 3, holdLeft, {
               what: "the run of hold_left",
             });
 
-            const leftEnd = await helpers.waitForEnd(app, leftRef, { bound: harness.STEP_BOUND });
+            leftEnd = await helpers.waitForEnd(app, leftRef, { bound: harness.STEP_BOUND });
 
             assert.deepEqual(leftEnd, { kind: "COMPLETED", value: { stage: "hold_left", label: CASE } });
           }
@@ -226,18 +230,48 @@ describe("CTL-04 task cancel scopes on runs that a durable function made", () =>
           // lineage, effects_once, outcome_everywhere (fresh app), no_stuck_run.
           await invariants.checkOrigin(app, root, { kind: "SENT_BY_CALLER" });
           await invariants.checkOrigin(app, notifyRef, { kind: "SENT_BY_RUN", run: root.id, step: 1 });
-          await harness.openApp(prog.definitions, url, async (fresh) => {
-            for (const ref of [notifyRef, archiveRef]) {
-              const read = await fresh.state(ref);
+          const freshReads: [invariants.AnyWorkflowRunRef | invariants.AnyTaskRunRef, unknown][] = [[root, end]];
 
-              assert.equal(read.kind, "FOUND", JSON.stringify(read));
+          for (const ref of [notifyRef, archiveRef]) {
+            const waited = await invariants.waitWorkflow(app, ref, H.Duration.microseconds(0));
 
-              if (read.kind === "FOUND") {
-                assert.equal(read.value.state.kind, "ENDED", JSON.stringify(read));
-                assert.equal(read.value.state.end, "CANCELLED", JSON.stringify(read));
-              }
+            const read = waited as {
+              readonly kind?: string;
+              readonly reason?: { readonly kind?: string };
+            };
+
+            assert.equal(read.kind, "NOT_COMPLETED", JSON.stringify(waited));
+            assert.equal(read.reason?.kind, "CANCELLED", JSON.stringify(waited));
+            freshReads.push([ref, waited]);
+          }
+
+          const taskRuns = new Map<string, invariants.AnyTaskRunRef>([
+            [invariants.pairKey("score", CASE), scoreRef],
+          ]);
+
+          if (isolated && prog.holdKilled !== undefined && prog.holdLeft !== undefined) {
+            assert.ok(leftRef !== undefined && killedRef !== undefined, "missing isolated hold runs");
+
+            if (leftRef !== undefined && killedRef !== undefined) {
+              freshReads.push([leftRef, leftEnd]);
+              taskRuns.set(invariants.pairKey("hold_killed", CASE), killedRef);
+              taskRuns.set(invariants.pairKey("hold_left", CASE), leftRef);
             }
-          });
+          }
+
+          await helpers.checkAttemptsMatchLedger(app, url, taskRuns);
+          const scoreFinal = await invariants.attempts(app, scoreRef);
+
+          assert.equal(scoreFinal.length, 1, JSON.stringify(scoreFinal));
+          const scoreAttempt = scoreFinal[0];
+
+          assert.ok(
+            scoreAttempt !== undefined
+            && scoreAttempt.kind === "ENDED"
+            && scoreAttempt.end.kind === "ATTEMPT_COMPLETED",
+            JSON.stringify(scoreFinal),
+          );
+          await helpers.checkFreshAppReads(prog.definitions, url, freshReads);
 
           const effects: Record<string, Set<string>> = {
             score: new Set([CASE]),

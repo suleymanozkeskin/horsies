@@ -87,16 +87,17 @@ describe("CMP-07 a recursive family unwinds typed at the depth limit and an end 
 
           if (level === TREE_DEPTH_LIMIT) {
             assert.ok(reason?.detail?.includes("CHILD_DEPTH_LIMIT_REACHED") === true, JSON.stringify(reason));
+          } else {
+            assert.ok(
+              reason?.detail?.includes("FAILED_OUTCOME_RETURNED") === true,
+              `${String(level)}: ${JSON.stringify(reason)}`,
+            );
           }
 
           if (level > 0) {
             const parent = helpersH.must(walkRuns[level - 1], `missing parent of level ${String(level)}`);
 
             await invariants.checkOrigin(app, run, { kind: "SENT_BY_RUN", run: parent.id, step: 2 });
-          }
-
-          if (level > 0 && level < TREE_DEPTH_LIMIT) {
-            assert.ok(reason?.detail?.includes("FAILED_OUTCOME_RETURNED") === true, JSON.stringify(reason));
           }
         }
 

@@ -2,8 +2,9 @@
 // running.
 //
 // The failing steps that run today are one run of the durable; the four whose return value fails type or size checks
-// are one run each, in a test beside it. The TypeScript client has the modes isolated and shared_async (no shared_thread
-// seat, so the thread-only TASK_STUCK outcome of times_out is omitted).
+// are one run each, in a test beside it. The TypeScript client runs isolated and shared_async; shared_thread is listed,
+// not ported: it needs SHARED_THREAD workflow wake-ups, which the TypeScript client refuses, so the thread-only
+// TASK_STUCK outcome of times_out is omitted.
 
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";

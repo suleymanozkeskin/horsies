@@ -25,12 +25,14 @@ export type MainToSeat =
   | {
       readonly kind: "wireReply";
       readonly protocol: typeof SEAT_PROTOCOL_VERSION;
+      readonly jobId: number;
       readonly id: number;
       readonly envelope: NativeEnvelope<NativeWireReply>;
     }
   | {
       readonly kind: "wireError";
       readonly protocol: typeof SEAT_PROTOCOL_VERSION;
+      readonly jobId: number;
       readonly id: number;
       readonly message: string;
     };
@@ -47,6 +49,7 @@ export type SeatToMain =
   | {
       readonly kind: "wire";
       readonly protocol: typeof SEAT_PROTOCOL_VERSION;
+      readonly jobId: number;
       readonly id: number;
       readonly meta: Uint8Array;
       readonly values: Uint8Array;
@@ -134,6 +137,7 @@ export function parseSeatToMain(raw: unknown): SeatToMain {
       return {
         kind,
         protocol: SEAT_PROTOCOL_VERSION,
+        jobId: numberField(record, "jobId", subject),
         id: numberField(record, "id", subject),
         meta: bytesField(record, "meta", subject),
         values: bytesField(record, "values", subject),
@@ -174,6 +178,7 @@ export function parseMainToSeat(raw: unknown): MainToSeat {
       return {
         kind,
         protocol: SEAT_PROTOCOL_VERSION,
+        jobId: numberField(record, "jobId", subject),
         id: numberField(record, "id", subject),
         envelope: envelope as unknown as NativeEnvelope<NativeWireReply>,
       };
@@ -183,6 +188,7 @@ export function parseMainToSeat(raw: unknown): MainToSeat {
       return {
         kind,
         protocol: SEAT_PROTOCOL_VERSION,
+        jobId: numberField(record, "jobId", subject),
         id: numberField(record, "id", subject),
         message: textOf(record, "message", subject),
       };
@@ -191,7 +197,8 @@ export function parseMainToSeat(raw: unknown): MainToSeat {
   }
 }
 
-/** The bytes of the shared stop cell: state, cause length, requested time and cause text. */
+/** The bytes of the shared stop cell: state, cause length, requested time and cause text. A text longer than the cell
+ * is refused with a defect; it is never cut. */
 export const STOP_CELL_BYTES = 144;
 const STOP_CELL_LENGTH_OFFSET_BYTES = 4;
 const STOP_CELL_TIME_OFFSET_BYTES = 8;
@@ -239,22 +246,31 @@ export function clearSeatStopCell(cell: SeatStopCell): void {
   Atomics.store(cell.state, 0, STOP_STATE_NONE);
 }
 
+/** Writes `text` to the cell. A text longer than the cell is refused with a defect before the cell changes. */
 function writeStopText(cell: SeatStopCell, text: string): void {
   const encoded = STOP_TEXT_ENCODER.encode(text);
-  const kept = encoded.length > STOP_CELL_CAUSE_MAX_BYTES ? encoded.slice(0, STOP_CELL_CAUSE_MAX_BYTES) : encoded;
 
-  Atomics.store(cell.length, 0, kept.length);
-  cell.text.set(kept, 0);
+  if (encoded.length > STOP_CELL_CAUSE_MAX_BYTES) {
+    throw new HorsiesDefect(
+      "seatStopCell",
+      `the stop text has ${String(encoded.length)} bytes, more than ${String(STOP_CELL_CAUSE_MAX_BYTES)}`,
+    );
+  }
+
+  Atomics.store(cell.length, 0, encoded.length);
+  cell.text.set(encoded, 0);
 }
 
-/** Write the stop request of the attempt: its cause name and the core's time, in microseconds. */
+/** Write the stop request of the attempt: its cause name and the core's time, in microseconds. A cause longer than
+ * the cell is refused with a defect before the cell changes. */
 export function writeSeatStopRequested(cell: SeatStopCell, cause: string, requestedAtUs: bigint): void {
   writeStopText(cell, cause);
   cell.time[0] = requestedAtUs;
   Atomics.store(cell.state, 0, STOP_STATE_REQUESTED);
 }
 
-/** Write that reading the stop request failed on the main thread, with the cause text. */
+/** Write that reading the stop request failed on the main thread, with the cause text. A message longer than the
+ * cell is refused with a defect before the cell changes. */
 export function writeSeatStopDefect(cell: SeatStopCell, message: string): void {
   writeStopText(cell, message);
   cell.time[0] = 0n;

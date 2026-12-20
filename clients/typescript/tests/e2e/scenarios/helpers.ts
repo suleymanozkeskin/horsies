@@ -178,9 +178,10 @@ export async function checkAttemptsMatchLedger(
     : expectedRuns as ReadonlyMap<string, invariants.AnyTaskRunRef>;
 
   const effects = new Set((await ledger.effects(url)).map((effect) => invariants.pairKey(effect.effect, effect.key)));
+  const allStarts = await ledger.bodyStarts(url);
   const starts = new Map<string, number>();
 
-  for (const start of await ledger.bodyStarts(url)) {
+  for (const start of allStarts) {
     const label = invariants.pairKey(start.body, start.key);
 
     starts.set(label, (starts.get(label) ?? 0) + 1);
@@ -191,6 +192,9 @@ export async function checkAttemptsMatchLedger(
     const facts = await invariants.attempts(app, run);
 
     invariants.checkAttemptSequence(facts, { subject: `${body} ${key}` });
+    const startsHere = allStarts.filter((start) => start.body === body && start.key === key);
+
+    invariants.checkAttemptStarts(startsHere, facts, { subject: `${body} ${key}` });
 
     assert.equal(
       facts.length,
