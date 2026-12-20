@@ -24,6 +24,7 @@ use crate::client::client_core::tests::{checked_on, small_config};
 use crate::client::config::CheckedWorker;
 use crate::client::{CallForm, ClientCore, SendsAndStarts};
 use crate::core::lifecycle::AttemptFence;
+use crate::operations::wire::test_support::connect;
 use crate::operations::wire::{WireCall, WireReply};
 use crate::refusal::TaskRunId;
 use crate::test_support::sql;
@@ -40,6 +41,8 @@ use crate::workflow_engine::signals::{
 };
 
 /// A bound of a wait that the test means to pass: 100 ms, in microseconds.
+/// A test connects its client first ([`connect`](crate::operations::wire::test_support::connect)):
+/// the bound of a wait call covers the connect too.
 pub(super) const SHORT_WAIT_MICROS: i64 = 100_000;
 
 /// A bound of a wait that no test reaches unless it means to: 20 s, in
@@ -122,6 +125,7 @@ impl WorkflowWorld {
             })
         });
         let client = client_on(h.db.url());
+        connect(&client).await;
         Self { h, client }
     }
 

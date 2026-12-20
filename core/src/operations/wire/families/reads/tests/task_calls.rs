@@ -117,6 +117,7 @@ async fn a_published_read_of_a_name_the_task_does_not_declare_names_the_argument
 #[tokio::test]
 async fn a_task_wait_ends_at_its_bound_with_the_state_of_the_open_run() {
     let fixture = WireFixture::new().await;
+    fixture.connect().await;
     let run = fixture.send_task_run("plain_task", b"{}").await;
     let reply = fixture
         .call(

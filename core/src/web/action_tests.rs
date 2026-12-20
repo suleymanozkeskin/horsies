@@ -24,8 +24,14 @@ use crate::refusal::{
     ContractDefect, CoreComponent, DefectCause, DefectSubject, Failure, HorsiesDefect, RefusalCode,
     RefusalDetail, RefusalKind, StoredWhat, SubjectTarget,
 };
+use crate::test_support::own_process::OwnProcess;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::test_support::TestDatabase;
+
+/// The module runs in a process of its own: a client call is refused in a
+/// process that an in-process child host test marked as one that runs task
+/// bodies.
+const OWN_PROCESS: OwnProcess = OwnProcess::of_module("web::action_tests", "wa_");
 
 /// A URL whose server never answers: nothing listens on port 1.
 const UNREACHABLE_URL: &str = "postgresql://horsies@127.0.0.1:1/horsies";
@@ -83,6 +89,9 @@ fn state_with_one_try(url: &str) -> WebState {
 
 #[tokio::test]
 async fn an_absent_body_and_malformed_json_answer_400_on_every_action_route() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
     let handler = handler_on(UNREACHABLE_URL);
 
     for (path, _body) in ACTION_ROUTES {
@@ -97,6 +106,9 @@ async fn an_absent_body_and_malformed_json_answer_400_on_every_action_route() {
 
 #[tokio::test]
 async fn a_key_that_the_route_does_not_take_is_refused_on_every_action_route() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
     let handler = handler_on(UNREACHABLE_URL);
 
     for (path, _body) in ACTION_ROUTES {
@@ -111,6 +123,9 @@ async fn a_key_that_the_route_does_not_take_is_refused_on_every_action_route() {
 
 #[tokio::test]
 async fn an_empty_reason_and_a_command_id_that_is_no_uuid_v7_answer_400() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
     let handler = handler_on(UNREACHABLE_URL);
 
     for (path, _body) in &ACTION_ROUTES[2..] {
@@ -131,6 +146,9 @@ async fn an_empty_reason_and_a_command_id_that_is_no_uuid_v7_answer_400() {
 
 #[tokio::test]
 async fn a_path_id_that_is_no_id_answers_400_and_an_unknown_command_404() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
     let handler = handler_on(UNREACHABLE_URL);
     let body = r#"{"reason":"stop"}"#;
 
@@ -159,6 +177,9 @@ async fn a_path_id_that_is_no_id_answers_400_and_an_unknown_command_404() {
 
 #[tokio::test]
 async fn a_body_that_is_one_byte_over_the_bound_is_413_and_one_at_the_bound_is_read() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
     let handler = handler_on(UNREACHABLE_URL);
     let padded = |length: usize| {
         let head = r#"{"reason":""#;
@@ -182,6 +203,9 @@ async fn a_body_that_is_one_byte_over_the_bound_is_413_and_one_at_the_bound_is_r
 
 #[tokio::test]
 async fn a_task_cancel_answers_applied_then_already_applied_for_the_same_command_id() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
     let fx = TaskSendFixture::new().await;
     let handler = handler_on(fx.pool.url());
     let id = super::db_tests::send_plain_task(&fx).await;
@@ -203,6 +227,9 @@ async fn a_task_cancel_answers_applied_then_already_applied_for_the_same_command
 
 #[tokio::test]
 async fn a_task_cancel_of_a_run_that_was_never_sent_answers_404() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
     let fx = TaskSendFixture::new().await;
     let handler = handler_on(fx.pool.url());
     let id = fx.mint_id_at_db_now().await;
@@ -223,6 +250,9 @@ async fn a_task_cancel_of_a_run_that_was_never_sent_answers_404() {
 
 #[tokio::test]
 async fn every_workflow_command_of_a_run_that_does_not_exist_answers_404() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
     let fx = TaskSendFixture::new().await;
     let handler = handler_on(fx.pool.url());
     let id = fx.mint_id_at_db_now().await;
@@ -242,6 +272,9 @@ async fn every_workflow_command_of_a_run_that_does_not_exist_answers_404() {
 
 #[tokio::test]
 async fn a_queue_pause_and_resume_answer_each_state_of_the_queue() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
     let fx = TaskSendFixture::new().await;
     let handler = handler_on(fx.pool.url());
     let command_id = fx.mint_id_at_db_now().await;
@@ -270,6 +303,9 @@ async fn a_queue_pause_and_resume_answer_each_state_of_the_queue() {
 
 #[tokio::test]
 async fn a_queue_and_a_schedule_that_are_not_registered_answer_404() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
     let fx = TaskSendFixture::new().await;
     let handler = handler_on(fx.pool.url());
 
@@ -334,6 +370,9 @@ impl CoreOperation for ScriptedCall {
 
 #[tokio::test]
 async fn a_refusal_of_a_call_is_its_status_and_code() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
     let database = TestDatabase::create().await;
     let state = state_on(database.url());
 
@@ -348,6 +387,9 @@ async fn a_refusal_of_a_call_is_its_status_and_code() {
 
 #[tokio::test]
 async fn a_stored_row_that_does_not_decode_in_a_call_answers_500() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
     let database = TestDatabase::create().await;
     let state = state_on(database.url());
     let corrupt = DefectCause::StoredValueCorrupt {
@@ -365,6 +407,9 @@ async fn a_stored_row_that_does_not_decode_in_a_call_answers_500() {
 
 #[tokio::test]
 async fn a_command_id_that_the_database_holds_for_another_command_answers_409() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
     let database = TestDatabase::create().await;
     let state = state_on(database.url());
 
@@ -379,6 +424,9 @@ async fn a_command_id_that_the_database_holds_for_another_command_answers_409() 
 
 #[tokio::test]
 async fn a_defect_that_the_web_does_not_answer_unwinds_to_the_host() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
     let database = TestDatabase::create().await;
     let state = state_on(database.url());
 
@@ -397,6 +445,9 @@ async fn a_defect_that_the_web_does_not_answer_unwinds_to_the_host() {
 
 #[tokio::test]
 async fn a_handler_serves_through_a_client_that_it_shares_with_the_app() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
     let fx = TaskSendFixture::new().await;
     let client = Arc::new(client_on(fx.pool.url()));
     let handler = WebHandler::from_client(Arc::clone(&client), true);
@@ -414,6 +465,9 @@ async fn a_handler_serves_through_a_client_that_it_shares_with_the_app() {
 
 #[tokio::test]
 async fn a_refused_command_statement_answers_by_its_sqlstate_class() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
     use crate::db::{RefusalCause, StatementFailure};
     use crate::operations::{CallSite, StatementAccess};
     use crate::refusal::convert::database::database_failure;
@@ -531,6 +585,9 @@ async fn a_refused_command_statement_answers_by_its_sqlstate_class() {
 
 #[tokio::test]
 async fn a_task_cancel_diagnoses_running_ended_and_workflow_step_runs() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
     use crate::test_support::sql;
     use crate::workflow_engine::graph_runtime::{
         GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
@@ -626,6 +683,9 @@ async fn a_task_cancel_diagnoses_running_ended_and_workflow_step_runs() {
 #[tokio::test]
 async fn workflow_commands_answer_applied_already_applied_already_in_target_state_and_ended_conflict(
 ) {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
     use crate::core::history::identity::uuid7::mint_workflow_id;
     use crate::workflow_engine::graph_runtime::{
         GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
@@ -866,4 +926,9 @@ fn every_refusal_of_every_web_command_maps_to_its_own_status_and_code() {
         assert_eq!(answer.code(), expected_code, "{kind:?}");
         assert_ne!(answer.code(), ApiCode::UnexpectedRefusal, "{kind:?}");
     }
+}
+
+#[test]
+fn the_action_tests_run_in_a_process_of_their_own() {
+    OWN_PROCESS.run_module();
 }

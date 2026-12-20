@@ -510,6 +510,33 @@ mod tests {
             .map(|kv| kv.value.as_str().into_owned())
     }
 
+    /// The spans of `captured` that belong to `trace`. The span sink is one
+    /// per process: the spans of the runs of tests that run at the same time
+    /// reach it too, so a test reads the trace of its own run only.
+    fn spans_of_trace(captured: &Mutex<Vec<SpanRecord>>, trace: Uuid) -> Vec<SpanRecord> {
+        captured
+            .lock()
+            .expect("capture")
+            .iter()
+            .filter(|span| span.trace_id == trace)
+            .cloned()
+            .collect()
+    }
+
+    /// The trace of the run `run` of `harness`.
+    async fn trace_of_run(harness: &GraphTestHarness, run: Uuid) -> Uuid {
+        harness
+            .db
+            .client()
+            .query_one(
+                "SELECT run_trace_id FROM horsies.horsies_workflow_runs WHERE id = $1",
+                &[&run],
+            )
+            .await
+            .expect("run row")
+            .get(0)
+    }
+
     fn assert_no_sentinel_in_spans(spans: &[SpanRecord], sentinels: &[&str]) {
         for span in spans {
             for sentinel in sentinels {
@@ -654,7 +681,7 @@ mod tests {
         assert_eq!(parent_span_of_carrier(carrier.as_deref(), trace), step_span);
         assert_ne!(parent_span_of_carrier(carrier.as_deref(), trace), run_span);
 
-        let spans = captured.lock().expect("capture").clone();
+        let spans = spans_of_trace(&captured, trace);
         let run_record = spans
             .iter()
             .find(|span| span.span_id == run_span)
@@ -1193,7 +1220,7 @@ mod tests {
             .expect("run row")
             .get(0);
         assert!((1..=6).contains(&state), "the run is open, state {state}");
-        let spans = captured.lock().expect("capture").clone();
+        let spans = spans_of_trace(&captured, trace_of_run(&harness, run).await);
         assert!(
             !spans
                 .iter()
@@ -1256,7 +1283,7 @@ mod tests {
             skipped_started.is_none(),
             "the skipped step has no started_at"
         );
-        let spans = captured.lock().expect("capture").clone();
+        let spans = spans_of_trace(&captured, trace_of_run(&harness, run).await);
         let run_span = spans
             .iter()
             .find(|span| span.name == "horsies.workflow.wf.main")
@@ -1318,7 +1345,7 @@ mod tests {
             .expect("step row")
             .get(0);
         assert!(started.is_none(), "the immediate failure has no started_at");
-        let spans = captured.lock().expect("capture").clone();
+        let spans = spans_of_trace(&captured, trace_of_run(&harness, run).await);
         let step = spans
             .iter()
             .find(|span| span.name == "horsies.step.queued_task")

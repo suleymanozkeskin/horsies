@@ -49,10 +49,16 @@ use crate::operations::wire::families::sends::test_support::{
 use crate::operations::wire::schema::WireEntry;
 use crate::operations::wire::test_support::{answered, refused};
 use crate::operations::wire::{WireCall, WireReply};
+use crate::test_support::own_process::OwnProcess;
 use crate::test_support::TestDatabase;
 use crate::workflow_engine::signals::{
     prepare_signal, send_signal, SignalDedup, SignalMatchKey, SignalSendRequest, SignalSender,
 };
+
+/// The module runs in a process of its own: a client call is refused in a
+/// process that an in-process child host test marked as one that runs task
+/// bodies.
+const OWN_PROCESS: OwnProcess = OwnProcess::of_module("test_runtime::lost_reply_tests", "lr_");
 
 /// The stack of the thread that runs a case table: the future of a wire call
 /// is large in a debug build.
@@ -716,6 +722,9 @@ fn client_schemas() -> Vec<(&'static str, CallName)> {
 /// runtime.
 #[test]
 fn every_operation_of_the_client_wire_answers_its_lost_reply_form() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
     on_big_stack(|| async {
         let fx = Fx::new().await;
         let mut covered = BTreeSet::new();
@@ -785,6 +794,9 @@ impl crate::client::TestFaultHooks for InstallOutboxLostReply {
 
 #[test]
 fn a_lost_reply_of_install_outbox_answers_a_lost_connection_and_installs_once() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
     use std::collections::BTreeMap;
 
     use crate::client::GiveUpAfter;
@@ -849,6 +861,9 @@ fn a_lost_reply_of_install_outbox_answers_a_lost_connection_and_installs_once() 
 /// `app.repeat` itself loses its reply and answers its own lost call text.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_lost_reply_of_a_repeat_answers_a_lost_call_that_a_second_repeat_repairs() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
     let fx = Fx::new().await;
     fx.runtime.lose_reply_until_give_up(CallName::Send);
     let args = send_args(ECHO, b"1", Some("rr-1"));
@@ -885,6 +900,9 @@ async fn a_lost_reply_of_a_repeat_answers_a_lost_call_that_a_second_repeat_repai
 /// and the call answers its lost reply form.
 #[test]
 fn the_crash_after_a_send_commit_fires_after_each_call_that_creates_a_run() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
     on_big_stack(|| async {
         let fx = Fx::new().await;
         let creating = [
@@ -920,6 +938,9 @@ fn the_crash_after_a_send_commit_fires_after_each_call_that_creates_a_run() {
 /// answer `CallerTransactionFailed` with a lost connection.
 #[test]
 fn every_call_in_a_callers_transaction_answers_a_lost_connection_of_the_caller() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
     on_big_stack(every_caller_call);
 }
 
@@ -1023,4 +1044,9 @@ async fn caller_args_of(fx: &Fx, op: &str) -> (Value, Vec<u8>) {
         }
         other => panic!("no case for the caller operation {other}"),
     }
+}
+
+#[test]
+fn the_lost_reply_tests_run_in_a_process_of_their_own() {
+    OWN_PROCESS.run_module();
 }

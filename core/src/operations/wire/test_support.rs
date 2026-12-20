@@ -16,11 +16,35 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
 use crate::client::client_core::tests::{checked_on, small_config};
 use crate::client::config::CheckedWorker;
+use crate::client::connect_stage::ConnectWait;
 use crate::client::{CallForm, ClientCore, FaultSeam, IdClock, SendsAndStarts};
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use crate::operations::call_name::CallName;
 use crate::operations::wire::{WireCall, WireReply};
+use crate::refusal::SubjectTarget;
 use crate::refusal::TaskRunId;
 use crate::test_support::task_send_fixture::TaskSendFixture;
+
+/// Connects `client` to its database, waiting as long as the connect bounds
+/// of its pools allow. A wait call with a short bound of its own gives up
+/// while it waits for a first connect that a loaded host runs slowly; a test
+/// of such a bound connects first, so that the bound covers the wait only.
+pub(crate) async fn connect(client: &ClientCore) {
+    let connected = client
+        .connected_for_wire(
+            CallName::Wait,
+            SubjectTarget::NoTarget,
+            &[],
+            CallForm::Async,
+            ConnectWait::ForConnectBound,
+        )
+        .await;
+    assert!(
+        connected.is_ok(),
+        "the client connects: {:?}",
+        connected.err()
+    );
+}
 
 /// A migrated database and a client on it.
 pub(crate) struct WireFixture {
@@ -48,6 +72,11 @@ impl WireFixture {
             IdClock::Wall,
         );
         Self { fx, client }
+    }
+
+    /// [`connect`] for the client of this fixture.
+    pub(crate) async fn connect(&self) {
+        connect(&self.client).await;
     }
 
     /// The reply of the call `op` with `args` and the value bytes `values`.
