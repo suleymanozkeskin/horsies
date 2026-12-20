@@ -88,7 +88,7 @@ impl From<TaskStepCall> for DurableTaskRequest {
             queue_override: call.queue_override.map(String::from),
             priority_override: call.priority_override.map(|priority| priority.0),
             max_attempts: call.max_attempts.0,
-            limit_key_json: call.limit_key.map(KeyTextWire::into_bytes),
+            limit_key_json: call.limit_key.map(|key| key.0),
             end_hooks: hook_specs(call.end_hooks),
             deadline: call.deadline.map(Into::into),
         }
@@ -233,7 +233,7 @@ impl From<ChildCall> for DurableChildRequest {
             plain_input: call.plain_input.0,
             priority_override: call.priority_override.map(|priority| priority.0),
             when_parent_ends: call.when_parent_ends.into(),
-            limit_key_json: call.limit_key.map(KeyTextWire::into_bytes),
+            limit_key_json: call.limit_key.map(|key| key.0),
             end_hooks: hook_specs(call.end_hooks),
             deadline: call
                 .deadline

@@ -436,25 +436,34 @@ pub(super) fn schedule_input_field_key_json(
     field: &str,
 ) -> Result<Vec<u8>, ScheduleError> {
     use crate::core::history::identity::fingerprint::schedule_codec_root;
-    use crate::core::history::identity::key_text::canonical_key_text_of_value;
+    use crate::core::history::identity::key_text::canonical_key_text;
     use crate::core::value_codec::{decode_stored_bytes, CodecContext, CodecRole};
     let context = CodecContext::new(
         CodecRole::StoredScheduleInput,
         schedule_codec_root(schedule_name),
     );
     let plain = decode_stored_bytes(codec, stored_input, &context).map_err(ScheduleError::Codec)?;
-    let value: serde_json::Value = serde_json::from_slice(&plain).map_err(|error| {
-        ScheduleError::Broker(BrokerError::HistoryReadContract(format!(
-            "the stored input of schedule {schedule_name:?} is not JSON: {error}"
-        )))
+    let plain_text = std::str::from_utf8(&plain).map_err(|_| ScheduleError::InvalidInput {
+        reason: format!("the stored input of schedule {schedule_name:?} is not valid UTF-8"),
     })?;
-    let Some(field_value) = value.get(field) else {
+    crate::core::codec::check_json_text(plain_text).map_err(|refusal| {
+        ScheduleError::InvalidInput {
+            reason: refusal.to_string(),
+        }
+    })?;
+    let fields: std::collections::HashMap<String, Box<serde_json::value::RawValue>> =
+        serde_json::from_slice(&plain).map_err(|error| {
+            ScheduleError::Broker(BrokerError::HistoryReadContract(format!(
+                "the stored input of schedule {schedule_name:?} is not a JSON object: {error}"
+            )))
+        })?;
+    let Some(field_raw) = fields.get(field) else {
         return Err(ScheduleError::InputFieldRunLimitKeyMissing {
             schedule_name: schedule_name.to_owned(),
             field: field.to_owned(),
         });
     };
-    canonical_key_text_of_value(field_value)
+    canonical_key_text(field_raw.get().as_bytes())
         .map(|key| key.into_bytes())
         .map_err(|refused| ScheduleError::InputFieldRunLimitKeyNotCanonical {
             schedule_name: schedule_name.to_owned(),
@@ -1037,6 +1046,27 @@ mod pure_tests {
         assert_eq!(
             canonical,
             DeclaredRunLimit::input_field("lim", "tenant", br#""ab""#)
+        );
+    }
+
+    #[test]
+    fn a_stored_schedule_input_with_duplicate_keys_is_refused() {
+        use crate::core::value_codec::CODEC_HEADER_PLAIN;
+        let mut dup = vec![CODEC_HEADER_PLAIN];
+        dup.extend_from_slice(br#"{"tenant":"a","tenant":"b"}"#);
+        let refused = declared_fire_limit(
+            "wf",
+            1,
+            Some(2),
+            Some("lim".to_owned()),
+            Some("tenant"),
+            ("sched", &dup),
+            None,
+        )
+        .expect_err("duplicate keys in stored schedule input must be refused");
+        assert!(
+            matches!(&refused, ScheduleError::InvalidInput { reason } if reason.contains("repeats the key")),
+            "unexpected error: {refused}"
         );
     }
 

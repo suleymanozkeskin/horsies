@@ -850,6 +850,20 @@ pub fn assemble_step_input(
     max_stored_bytes: usize,
     encoding: StepInputEncoding<'_>,
 ) -> Result<Vec<u8>, ArgsMergeError> {
+    assemble_step_input_with_plain(static_input, bindings, outcomes, max_stored_bytes, encoding)
+        .map(|(stored, _plain)| stored)
+}
+
+/// Like [`assemble_step_input`], and on the whole-value path also returns the
+/// already-decoded plain JSON bytes so callers (for example, whole-value run
+/// limit key extraction) do not decode the stored input a second time.
+pub(crate) fn assemble_step_input_with_plain(
+    static_input: Option<&[u8]>,
+    bindings: &[NodeInputBinding],
+    outcomes: &HashMap<i32, UpstreamStepOutcome>,
+    max_stored_bytes: usize,
+    encoding: StepInputEncoding<'_>,
+) -> Result<(Vec<u8>, Option<Vec<u8>>), ArgsMergeError> {
     let effective_limit = max_stored_bytes.min(STORED_VALUE_MAXIMUM as usize);
 
     // No dynamic bindings: return static_input verbatim (or empty plain JSON object).
@@ -867,7 +881,7 @@ pub fn assemble_step_input(
                 limit: effective_limit,
             });
         }
-        return Ok(out);
+        return Ok((out, None));
     }
 
     // A binding with an empty field is the whole input of the node: one
@@ -904,6 +918,13 @@ pub fn assemble_step_input(
         validate_codec_header(stored_value)?;
         let plain = decode_stored_bytes(encoding.codec, stored_value, &encoding.upstream_context())
             .map_err(ArgsMergeError::Codec)?;
+        let plain_text =
+            std::str::from_utf8(&plain).map_err(|_| ArgsMergeError::InvalidPlainJson {
+                reason: "whole-value input is not valid UTF-8".to_owned(),
+            })?;
+        check_json_text(plain_text).map_err(|refusal| ArgsMergeError::InvalidPlainJson {
+            reason: refusal.to_string(),
+        })?;
         let stored = encode_stored_bytes(
             encoding.codec,
             &plain,
@@ -923,7 +944,7 @@ pub fn assemble_step_input(
                 limit: effective_limit,
             });
         }
-        return Ok(stored);
+        return Ok((stored, Some(plain)));
     }
 
     // Validate duplicate binding fields and collect resolved outcomes.
@@ -1030,7 +1051,7 @@ pub fn assemble_step_input(
         });
     }
 
-    Ok(assembled)
+    Ok((assembled, None))
 }
 
 /// Checks whether a plain JSON static input object contains any key that
@@ -2064,5 +2085,80 @@ mod tests {
         .expect("the input-role value");
         assert_eq!(assembled, expected);
         assert_ne!(assembled, upstream, "the output bytes are not copied");
+    }
+
+    #[test]
+    fn a_whole_value_binding_reencodes_a_signal_payload_for_the_input_role() {
+        let codec = RoleFramedCodec;
+        let root = CodecRoot::workflow_run(Uuid::from_u128(0x43));
+        let upstream = encode_stored_bytes(
+            Some(&codec),
+            br#"{"tenant":"acme"}"#,
+            &CodecContext::new(CodecRole::SignalPayload, root),
+            None,
+        )
+        .expect("the signal payload");
+        let outcomes = HashMap::from([(
+            1,
+            UpstreamStepOutcome::Succeeded {
+                stored_value: upstream.clone(),
+            },
+        )]);
+        let bindings = [NodeInputBinding::NodeValue {
+            field: String::new(),
+            source_step_seq: 1,
+        }];
+        let assembled = assemble_step_input(
+            None,
+            &bindings,
+            &outcomes,
+            1_048_576,
+            StepInputEncoding {
+                codec: Some(&codec),
+                target_root: root,
+                upstream_role: CodecRole::SignalPayload,
+            },
+        )
+        .expect("the signal-payload whole value assembles");
+        let expected = encode_stored_bytes(
+            Some(&codec),
+            br#"{"tenant":"acme"}"#,
+            &CodecContext::new(CodecRole::Input, root),
+            None,
+        )
+        .expect("the input-role value");
+        assert_eq!(assembled, expected);
+        assert_ne!(
+            assembled, upstream,
+            "the signal payload bytes are not copied"
+        );
+    }
+
+    #[test]
+    fn a_whole_value_binding_refuses_duplicate_object_keys() {
+        let mut upstream = vec![CODEC_HEADER_PLAIN];
+        upstream.extend_from_slice(br#"{"tenant":"a","tenant":"b"}"#);
+        let outcomes = HashMap::from([(
+            1,
+            UpstreamStepOutcome::Succeeded {
+                stored_value: upstream,
+            },
+        )]);
+        let bindings = [NodeInputBinding::NodeValue {
+            field: String::new(),
+            source_step_seq: 1,
+        }];
+        let refused = assemble_step_input_with_plain(
+            None,
+            &bindings,
+            &outcomes,
+            1_048_576,
+            no_codec_encoding(),
+        )
+        .expect_err("duplicate keys must be refused");
+        assert!(
+            matches!(&refused, ArgsMergeError::InvalidPlainJson { reason } if reason.contains("repeats the key")),
+            "unexpected error: {refused:?}"
+        );
     }
 }

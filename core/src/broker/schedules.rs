@@ -888,6 +888,9 @@ pub enum ScheduleError {
     #[error("command_id {command_id} must be a valid client UUIDv7")]
     InvalidCommandId { command_id: Uuid },
 
+    #[error("invalid schedule input: {reason}")]
+    InvalidInput { reason: String },
+
     #[error("invalid schedule pattern: {reason}")]
     InvalidPattern { reason: String },
 
@@ -1782,6 +1785,16 @@ pub(crate) fn prepare_schedule_definition(
             (None, None, digest)
         }
     };
+
+    let plain_input_text =
+        std::str::from_utf8(plain_input).map_err(|_| ScheduleError::InvalidInput {
+            reason: "schedule input is not valid UTF-8".to_owned(),
+        })?;
+    crate::core::codec::check_json_text(plain_input_text).map_err(|refusal| {
+        ScheduleError::InvalidInput {
+            reason: refusal.to_string(),
+        }
+    })?;
 
     let codec_ctx = CodecContext {
         role: CodecRole::StoredScheduleInput,
@@ -4212,22 +4225,16 @@ pub(crate) async fn fire_schedule_slot_in_tx_with_codec(
 
     // 4. Plan due slots (respecting catch_up >= 1 and batch_cap). A deferred
     // fire at `next_fire_at` is kept until it fires: it is retried first, and
-    // only after it resolves does the schedule move to its next fire time.
+    // only after it resolves does the schedule move to its next fire time. If
+    // the pattern has no next fire time after the due deferred slot, still
+    // fire that due slot and clear `fire_deferred` with `has_more_due = false`
+    // (never `NotDueYet` for a due slot).
     let (slots_to_fire, plan_next_fire_at, mut pending_skipped) = if deferred_fire {
-        let Some(next) = next_fire_time_after(&def.pattern, &def.time_zone, current_next_fire_at)
+        let next = next_fire_time_after(&def.pattern, &def.time_zone, current_next_fire_at)
             .map_err(|err| ScheduleError::InvalidTimezone {
-            timezone: def.time_zone.clone(),
-            reason: err.to_string(),
-        })?
-        else {
-            return Ok((
-                FireScheduleSlotOutcome::NotDueYet {
-                    next_fire_at: current_next_fire_at,
-                },
-                false,
-                false,
-            ));
-        };
+                timezone: def.time_zone.clone(),
+                reason: err.to_string(),
+            })?;
         (vec![current_next_fire_at], next, old_skipped)
     } else {
         let Some(plan) = compute_due_slots(
@@ -4279,7 +4286,7 @@ pub(crate) async fn fire_schedule_slot_in_tx_with_codec(
                 false,
             ));
         }
-        (plan.slots_to_fire, plan.next_fire_at, pending)
+        (plan.slots_to_fire, Some(plan.next_fire_at), pending)
     };
 
     let target = fire_targets::load_fire_target_in_tx(tx, log, &def, codec, deadline).await?;
@@ -4367,7 +4374,11 @@ pub(crate) async fn fire_schedule_slot_in_tx_with_codec(
 
     // A deferred fire leaves the schedule due at that fire time: the skipped
     // older slots are counted once, and a later tick fires the deferred time.
-    let state_next_fire_at = deferred_fire_time.unwrap_or(plan_next_fire_at);
+    // When a deferred fire resolved and the pattern has no next fire time,
+    // `next_fire_at` stays at the fired time with `fire_deferred = false` and
+    // `has_more_due = false`.
+    let state_next_fire_at =
+        deferred_fire_time.unwrap_or(plan_next_fire_at.unwrap_or(current_next_fire_at));
     let state_skipped = pending_skipped;
     let state_deferred = deferred_fire_time.is_some();
     // 5. Advance horsies_schedule_state preserving last_fire CHECK invariants.
@@ -4414,7 +4425,7 @@ pub(crate) async fn fire_schedule_slot_in_tx_with_codec(
             slots: slot_outcomes,
             skipped_without_fire: 0,
             next_fire_at: state_next_fire_at,
-            has_more_due: !state_deferred && state_next_fire_at <= db_now,
+            has_more_due: !state_deferred && plan_next_fire_at.is_some_and(|next| next <= db_now),
         },
         true,
         should_poke_notice,

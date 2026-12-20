@@ -1353,7 +1353,7 @@ async fn stored_value_limit_refuses_oversized_send_and_schedule_creation_writing
         .await
         .unwrap();
 
-    let big_payload = vec![b'x'; 2048];
+    let big_payload = format!("\"{}\"", "x".repeat(2046)).into_bytes();
 
     // 1. Send with payload exceeding registered limit is refused at broker check.
     let send_item_big = TaskSendItem::new("plain_task", fx.period_14d_class, big_payload.clone());
