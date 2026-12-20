@@ -56,7 +56,9 @@ import type {
 import { DEFAULT_RETENTION_DAYS } from "./definitions.ts";
 import {
   factsDefinitionOf,
+  knownTaskName,
   knownWorkflowName,
+  knownWorkflowVersion,
   makeTaskRunIdFromUuid,
   makeTaskRunRef,
   makeWorkflowRunIdFromUuid,
@@ -1414,6 +1416,18 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
     const inline = !keyed && !this.#isOutbox;
 
     if (isWorkflowRunRef(source)) {
+      const wfName = knownWorkflowName(source);
+      const wfVersion = knownWorkflowVersion(source);
+
+      const workflow =
+        wfName !== undefined && wfVersion !== undefined
+          ? {
+              name: wfName,
+              version: wfVersion,
+              form: source.form === "GRAPH" ? ({ kind: "graph" } as const) : ({ kind: "durable_function" } as const),
+            }
+          : null;
+
       const reply = await this.#dispatch(
         encodeRerunWorkflowRunInCaller({
           database: this.#database,
@@ -1423,11 +1437,7 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
             key: encodedKey,
             trace: sendTrace(),
             run: null,
-            workflow: {
-              name: source.workflowName,
-              version: source.workflowVersion,
-              form: source.form === "GRAPH" ? { kind: "graph" } : { kind: "durable_function" },
-            },
+            workflow,
           },
         }),
       );
@@ -1454,6 +1464,11 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
 
       this.#remember(run.id);
 
+      const expectedRunsOf =
+        wfName !== undefined && wfVersion !== undefined
+          ? runsOfWorkflow(wfName, wfVersion, source.form)
+          : undefined;
+
       return makeOutcome(
         "RERUN_HELD",
         {
@@ -1462,7 +1477,7 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
             ans.call,
             {
               verb: keyed ? "RERUN_KEYED" : "RERUN",
-              runsOf: runsOfWorkflow(source.workflowName, source.workflowVersion, source.form),
+              runsOf: expectedRunsOf,
             },
             subject,
             (/* SAFETY: public branded handle was constructed by this package with its internal metadata. */ source as WorkflowRunRefInternal<unknown, unknown, unknown>)._definition,
@@ -1473,6 +1488,8 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
       );
     }
 
+    const taskName = knownTaskName(source);
+
     const reply = await this.#dispatch(
       encodeRerunTaskRunInCaller({
         database: this.#database,
@@ -1482,7 +1499,7 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
           key: encodedKey,
           trace: sendTrace(),
           run: null,
-          task: source.taskName === "" ? null : source.taskName,
+          task: taskName ?? null,
         },
       }),
     );
@@ -1522,7 +1539,7 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
         run,
         call: makeHeldDeferredCall(
           call,
-          { verb: keyed ? "RERUN_KEYED" : "RERUN", runsOf: runsOfTask(source.taskName) },
+          { verb: keyed ? "RERUN_KEYED" : "RERUN", runsOf: taskName !== undefined ? runsOfTask(taskName) : undefined },
           subject,
           (/* SAFETY: public branded handle was constructed by this package with its internal metadata. */ source as TaskRunRefInternal<unknown, unknown, unknown>)._definition,
         ),

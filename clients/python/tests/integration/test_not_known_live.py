@@ -81,3 +81,63 @@ async def test_durable_body_signals_id_only_ref_in_other_retention_class(db_url:
         target_end = await runtime.app.wait(target.run, max_wait=timedelta(seconds=30))
     assert isinstance(sender_end, horsies.Completed) and sender_end.value == 'ack:from-of-id', sender_end
     assert isinstance(target_end, horsies.Completed) and target_end.value == 'from-of-id', target_end
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_rerun_of_id_only_ref_outside_and_inside_caller_transaction(db_url: str) -> None:
+    import psycopg
+
+    @horsies.task(
+        'nk_echo_task',
+        execution=horsies.Execution.SHARED,
+        timeout=timedelta(seconds=10),
+        cancel_grace=timedelta(seconds=1),
+        retry=horsies.Retry.none(),
+        retention=horsies.Retention.days(30),
+    )
+    async def _echo(attempt: horsies.AsyncAttempt, x: int) -> horsies.TaskResult[int]:
+        _ = attempt
+        return horsies.Ok(x)
+
+    runtime = await open_runtime(horsies.Definitions(tasks=(_echo,), workflows=(_target,)), db_url)
+    async with runtime:
+        started_wf = await runtime.app.start(_target, 'go')
+        sent_task = await runtime.app.send(_echo, 7)
+        assert isinstance(started_wf, horsies.Started) and isinstance(sent_task, horsies.Sent)
+
+        wf_by_id = horsies.DurableRunRef.of_id(started_wf.run.id)
+        task_by_id = horsies.TaskRunRef.of_id(sent_task.run.id)
+
+        assert isinstance(
+            await runtime.app.cancel(
+                wf_by_id, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='end-for-rerun'
+            ),
+            horsies.Applied,
+        )
+        assert isinstance(
+            await runtime.app.cancel(task_by_id, scope=horsies.CancelScope.STOP_IF_RUNNING, reason='end-for-rerun'),
+            horsies.Applied,
+        )
+        await run_idle(runtime)
+
+        outside_wf = await runtime.app.rerun(wf_by_id, reason='outside-wf')
+        outside_task = await runtime.app.rerun(task_by_id, reason='outside-task')
+        assert isinstance(outside_wf, horsies.Rerun), outside_wf
+        assert isinstance(outside_task, horsies.Rerun), outside_task
+
+        async with await psycopg.AsyncConnection.connect(db_url) as conn:
+            async with conn.transaction():
+                tx = runtime.app.transaction(conn)
+                tx_wf = await tx.rerun(wf_by_id, reason='tx-wf')
+                tx_task = await tx.rerun(task_by_id, reason='tx-task')
+                tx_wf_keyed = await tx.rerun_keyed(
+                    wf_by_id, key=horsies.Once.forever('nk-py-wf-rerun'), reason='tx-wf-keyed'
+                )
+                tx_task_keyed = await tx.rerun_keyed(
+                    task_by_id, key=horsies.Once.forever('nk-py-task-rerun'), reason='tx-task-keyed'
+                )
+        assert isinstance(tx_wf, horsies.RerunOnCommit), tx_wf
+        assert isinstance(tx_task, horsies.RerunOnCommit), tx_task
+        assert isinstance(tx_wf_keyed, horsies.RerunHeld), tx_wf_keyed
+        assert isinstance(tx_task_keyed, horsies.RerunHeld), tx_task_keyed

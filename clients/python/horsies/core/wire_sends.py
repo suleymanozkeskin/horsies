@@ -1314,11 +1314,15 @@ def build_rerun_in_caller_call(
         if isinstance(source, GraphRunRef)
         else wo.RerunWorkflowRunInCallerReqCallWorkflowFormDurableFunction()
     )
-    if source._workflow_name is None or source._workflow_version is None:
-        raise HorsiesDefect(
-            'transaction.rerun',
-            'a workflow rerun in a caller transaction requires a ref with a workflow name and version',
+    workflow = (
+        wo.RerunWorkflowRunInCallerReqCallWorkflow(
+            name=source._workflow_name,
+            version=source._workflow_version,
+            form=workflow_form,
         )
+        if source._workflow_name is not None and source._workflow_version is not None
+        else None
+    )
     wf_req = wo.RerunWorkflowRunInCallerReq(
         database=_encode_db(database, wo.RerunWorkflowRunInCallerReqDatabaseHorsies, wo.RerunWorkflowRunInCallerReqDatabaseApp),
         call=wo.RerunWorkflowRunInCallerReqCall(
@@ -1326,11 +1330,7 @@ def build_rerun_in_caller_call(
             reason=reason,
             key=_encode_once(key, wo.RerunWorkflowRunInCallerReqCallKey, wo.RerunWorkflowRunInCallerReqCallKeyKeepWindow, wo.RerunWorkflowRunInCallerReqCallKeyKeepForever),
             trace=trace_of(wo.RerunWorkflowRunInCallerReqCallTrace),
-            workflow=wo.RerunWorkflowRunInCallerReqCallWorkflow(
-                name=source._workflow_name,
-                version=source._workflow_version,
-                form=workflow_form,
-            ),
+            workflow=workflow,
         ),
     )
     return wo.encode_rerun_workflow_run_in_caller(wf_req)

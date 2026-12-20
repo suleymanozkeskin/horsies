@@ -157,3 +157,97 @@ async fn durable_body_signals_and_awaits_reply_from_id_only_ref_in_other_retenti
     .await;
     assert_eq!(result.expect("runtime"), "ack:from-of-id");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rerun_of_id_only_workflow_ref_outside_caller_transaction_locates_by_id() {
+    let database = ScratchDatabase::create("rust_live_rerun_out");
+    let defs = Definitions::new().durable_function::<Target>();
+    let result: Result<(), TestRuntimeReason> = TestRuntime::run(
+        defs,
+        TestSettings::new(database.url.clone()),
+        async |runtime| {
+            let app = runtime.app();
+            let target = match app.start(Target::call("t".to_owned())).await {
+                horsies::StartOutcome::Started(s) => s,
+                other => panic!("start target: {other:?}"),
+            };
+            let by_id = DurableRunRef::of_id(target.run.id().clone());
+            let _ = app
+                .cancel(
+                    &by_id,
+                    horsies::RunningSteps::StopRunningSteps,
+                    "end-for-rerun",
+                )
+                .await;
+            runtime
+                .run_until_idle(100)
+                .await
+                .expect("idle with target cancelled");
+            let rerun = app.rerun(&by_id, "outside-wf").await;
+            assert!(
+                matches!(rerun, horsies::RerunOutcome::Rerun(_)),
+                "expected Rerun, got {rerun:?}"
+            );
+            Ok(())
+        },
+    )
+    .await;
+    result.expect("runtime");
+}
+
+#[cfg(feature = "tokio-postgres")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rerun_of_id_only_workflow_ref_inside_caller_transaction_locates_by_id() {
+    let database = ScratchDatabase::create("rust_live_rerun_tx");
+    let url = database.url.clone();
+    let defs = Definitions::new().durable_function::<Target>();
+    let result: Result<(), TestRuntimeReason> =
+        TestRuntime::run(defs, TestSettings::new(url.clone()), async |runtime| {
+            let app = runtime.app();
+            let target = match app.start(Target::call("t".to_owned())).await {
+                horsies::StartOutcome::Started(s) => s,
+                other => panic!("start target: {other:?}"),
+            };
+            let by_id = DurableRunRef::of_id(target.run.id().clone());
+            let _ = app
+                .cancel(
+                    &by_id,
+                    horsies::RunningSteps::StopRunningSteps,
+                    "end-for-rerun",
+                )
+                .await;
+            runtime
+                .run_until_idle(100)
+                .await
+                .expect("idle with target cancelled");
+            let (mut pg_client, connection) = tokio_postgres::connect(&url, tokio_postgres::NoTls)
+                .await
+                .expect("tokio-postgres connect");
+            let conn_task = tokio::spawn(async move {
+                let _ = connection.await;
+            });
+            let mut pg_tx = pg_client.transaction().await.expect("begin tx");
+            {
+                let mut caller = app.transaction(&mut pg_tx);
+                let tx_wf = caller.rerun(&by_id, "tx-wf").await;
+                assert!(tx_wf.is_ok(), "expected RerunOnCommit, got {tx_wf:?}");
+                let tx_wf_keyed = caller
+                    .rerun_keyed(
+                        &by_id,
+                        horsies::Once::forever("nk-rust-wf-rerun"),
+                        "tx-wf-keyed",
+                    )
+                    .await;
+                assert!(
+                    tx_wf_keyed.is_ok(),
+                    "expected RerunHeld, got {tx_wf_keyed:?}"
+                );
+            }
+            pg_tx.commit().await.expect("commit tx");
+            drop(pg_client);
+            let _ = conn_task.await;
+            Ok(())
+        })
+        .await;
+    result.expect("runtime");
+}

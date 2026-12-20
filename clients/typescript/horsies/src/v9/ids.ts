@@ -179,7 +179,7 @@ function sameRunsOf(a: HeldRunsOf, b: HeldRunsOf): boolean {
  */
 export function makeHeldDeferredCall(
   call: WireHeldCall,
-  expected: { readonly verb: DeferredVerb; readonly runsOf: HeldRunsOf },
+  expected: { readonly verb: DeferredVerb; readonly runsOf?: HeldRunsOf | undefined },
   subject: string,
   targetDef?: unknown,
   signalDef?: unknown,
@@ -191,7 +191,7 @@ export function makeHeldDeferredCall(
     throw new HorsiesDefect(subject, `the call is a ${expected.verb}, and the core held it as ${verb}`);
   }
 
-  if (!sameRunsOf(runsOf, expected.runsOf)) {
+  if (expected.runsOf !== undefined && !sameRunsOf(runsOf, expected.runsOf)) {
     throw new HorsiesDefect(
       subject,
       `the call is of ${JSON.stringify(expected.runsOf)}, and the core held runs of ${JSON.stringify(runsOf)}`,
@@ -510,6 +510,9 @@ export function makeEncodedError(code: string, data?: Uint8Array | ErrorDataEras
   });
 }
 
+/** Returned by a run ref getter (`taskName`, `workflowName`, `workflowVersion`) when the ref was made from an id alone. */
+export const NOT_KNOWN: { readonly kind: "NOT_KNOWN" } = Object.freeze({ kind: "NOT_KNOWN" as const });
+
 export function makeTaskRunRef<I, O, E>(
   id: TaskRunIdType,
   definition?: unknown,
@@ -519,31 +522,15 @@ export function makeTaskRunRef<I, O, E>(
   // SAFETY: a definition (or the name facts read from a run) is an object with an optional `name`.
   const name = taskName ?? (definition as { readonly name?: string } | undefined)?.name;
 
-  const ref: object = { id, _definition: definition, _isUntyped: isUntyped };
-
-  defineFact(ref, "taskName", name, "TaskRunRef.taskName", "a ref from an id carries no task name");
+  const ref: object = {
+    id,
+    taskName: name ?? NOT_KNOWN,
+    _definition: definition,
+    _isUntyped: isUntyped,
+  };
 
   // SAFETY: the object has the fields of the task run ref type.
   return Object.freeze(ref) as unknown as TaskRunRefType<I, O, E>;
-}
-
-/**
- * Defines the fact `field` of a ref: its value when the fact is known; otherwise a getter that raises a defect, so a
- * fact that the ref never had is never read as a made-up value. The field of an unknown fact is not enumerable.
- */
-function defineFact(ref: object, field: string, value: string | number | undefined, subject: string, cause: string): void {
-  if (value !== undefined) {
-    Object.defineProperty(ref, field, { value, enumerable: true });
-
-    return;
-  }
-
-  Object.defineProperty(ref, field, {
-    enumerable: false,
-    get(): never {
-      throw new HorsiesDefect(subject, `${cause}; read it with a call that reads the run`);
-    },
-  });
 }
 
 /** The facts that a copy of `ref` takes as its definition when `ref` has none: its name (and version), or none. Pure. */
@@ -569,20 +556,17 @@ export function factsDefinitionOf(ref: TaskRunRefType<unknown, unknown, unknown>
 
 /** The name of the task of `ref`, or `undefined` when the ref was made from an id alone. Pure. */
 export function knownTaskName(ref: TaskRunRefType<unknown, unknown, unknown>): string | undefined {
-  // SAFETY: `defineFact` is the only writer of `taskName`; it stores a string or no value, so the read value has that type.
-  return Object.getOwnPropertyDescriptor(ref, "taskName")?.value as string | undefined;
+  return typeof ref.taskName === "string" ? ref.taskName : undefined;
 }
 
 /** The name of the workflow of `ref`, or `undefined` when the ref was made from an id alone. Pure. */
 export function knownWorkflowName(ref: WorkflowRunRefType<unknown, unknown, unknown>): string | undefined {
-  // SAFETY: `defineFact` is the only writer of `workflowName`; it stores a string or no value, so the read value has that type.
-  return Object.getOwnPropertyDescriptor(ref, "workflowName")?.value as string | undefined;
+  return typeof ref.workflowName === "string" ? ref.workflowName : undefined;
 }
 
 /** The version of the workflow of `ref`, or `undefined` when the ref was made from an id alone. Pure. */
 export function knownWorkflowVersion(ref: WorkflowRunRefType<unknown, unknown, unknown>): number | undefined {
-  // SAFETY: `defineFact` is the only writer of `workflowVersion`; it stores a number or no value, so the read value has that type.
-  return Object.getOwnPropertyDescriptor(ref, "workflowVersion")?.value as number | undefined;
+  return typeof ref.workflowVersion === "number" ? ref.workflowVersion : undefined;
 }
 
 /** The form of a workflow definition: a graph, or a durable function. */
@@ -618,12 +602,11 @@ export function makeWorkflowRunRef<I, O, E>(
   const ref: object = {
     form: form ?? formOf(defObj),
     id,
+    workflowName: named?.workflowName ?? defObj?.name ?? NOT_KNOWN,
+    workflowVersion: named?.workflowVersion ?? defObj?.version ?? NOT_KNOWN,
     _definition: definition,
     _isUntyped: isUntyped,
   };
-
-  defineFact(ref, "workflowName", named?.workflowName ?? defObj?.name, "WorkflowRunRef.workflowName", "a ref from an id carries no workflow name");
-  defineFact(ref, "workflowVersion", named?.workflowVersion ?? defObj?.version, "WorkflowRunRef.workflowVersion", "a ref from an id carries no workflow version");
 
   // SAFETY: the object has the fields of the ref type of its form.
   return Object.freeze(ref) as unknown as WorkflowRunRefType<I, O, E>;
