@@ -30,7 +30,7 @@ import time
 from datetime import timedelta
 from pathlib import Path
 from typing import Any, Final
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import psycopg
 import pytest
@@ -52,6 +52,7 @@ from faults.tier1.harness.invariants import ExitExpectation
 from faults.tier1.harness.metrics import WorkerMetricsClient
 from faults.tier1.harness.public_api import (
     MonitoringReadError,
+    db_uuid_of,
     list_task_ids_by_name,
 )
 from faults.tier1.harness.report import RowRecord
@@ -230,6 +231,60 @@ def _count_attempt_completed_events(
             case AttemptEventReadFailed(reason=reason):
                 return seen, True, reason
     return seen, False, None
+
+
+async def _count_task_ended_feed_events(
+    client: horsies.AsyncHorsies,
+    task_ids: list[str],
+    *,
+    timeout_s: float,
+) -> tuple[int, bool, str | None]:
+    """Read the durable sequenced feed for ``TaskRunEndedEvent`` rows matching ``task_ids``.
+
+    In 0.9.0, ``ops.on_notice`` is best-effort local delivery driven by ``FeedTap`` only when
+    ``COMMIT`` returns ``Ok(())``; an ``AlreadyApplied`` replay after a cancelled
+    ``SyncRepWaitForLSN`` commit emits no new pending feed row. The durable feed carries the
+    committed ``TaskRunEndedEvent`` from the original local commit.
+    """
+    target_ids = frozenset(task_ids)
+    reader = f'l27-end-{uuid4().hex}'
+    registered = await client.feed.register(
+        reader,
+        start=horsies.FeedStart.OLDEST,
+        max_lag=timedelta(minutes=5),
+    )
+    match registered:
+        case horsies.ReaderRegistered(position=position):
+            pass
+        case horsies.ReaderAlreadyRegistered(position=position):
+            pass
+        case other:
+            return 0, True, f'feed register {reader} refused: {other!r}'
+
+    seen: set[str] = set()
+    deadline = time.monotonic() + timeout_s
+    try:
+        while len(seen) < len(target_ids):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.0:
+                break
+            wait = timedelta(milliseconds=max(100, int(min(remaining, 1.0) * 1_000)))
+            outcome = await client.feed.read(reader, after=position, max_wait=wait)
+            match outcome:
+                case horsies.FeedWindow(events=events, last_position=last_position):
+                    position = last_position
+                    for item in events:
+                        if isinstance(item.event, horsies.TaskRunEndedEvent):
+                            tid = db_uuid_of(item.event.run)
+                            if tid in target_ids:
+                                seen.add(tid)
+                case horsies.FeedEmpty(position=last_position):
+                    position = last_position
+                case other:
+                    return len(seen), True, f'feed read {reader} failed: {other!r}'
+        return len(seen), False, None
+    finally:
+        await client.feed.unregister(reader)
 
 
 async def _build_warm_app(
@@ -696,34 +751,18 @@ async def test_l27_task_end_standby_lost_then_returns(tier2_env: Tier2FaultEnv) 
                     ):
                         final_worker_recorded_count += 1
 
-                ack_deadline = time.monotonic() + bounds.ack_poll_timeout_s
-                while True:
-                    ack_after, ev_err_post, ev_reason_post = _count_attempt_completed_events(
-                        events_path,
-                        expected_task_ids,
-                        allow_partial_last_line=True,
-                    )
-                    if ev_err_post:
-                        event_read_failed_after_return = True
-                        event_read_error_after_return = ev_reason_post
-                        break
-                    ack_after_return_count = ack_after
-                    if ack_after_return_count >= len(expected_task_ids) or time.monotonic() >= ack_deadline:
-                        break
-                    await asyncio.sleep(bounds.waiter_poll_s)
-
-                # Strict final read of AttemptRecordCompleted after standby return.
-                ack_final, ev_err_final, ev_reason_final = _count_attempt_completed_events(
-                    events_path,
+                # After standby return, verify committed TaskRunEndedEvent rows on the durable
+                # feed (ops.on_notice intentionally skips AlreadyApplied replays after a cancelled
+                # SyncRepWaitForLSN commit, and is kept only for ack_while_standby_stopped == 0).
+                ack_after, ev_err_post, ev_reason_post = await _count_task_ended_feed_events(
+                    app,
                     expected_task_ids,
-                    allow_partial_last_line=False,
+                    timeout_s=bounds.ack_poll_timeout_s,
                 )
-                if ev_err_final:
+                ack_after_return_count = ack_after
+                if ev_err_post:
                     event_read_failed_after_return = True
-                    if event_read_error_after_return is None:
-                        event_read_error_after_return = ev_reason_final
-                else:
-                    ack_after_return_count = ack_final
+                    event_read_error_after_return = ev_reason_post
 
                 held_wait = await wait_held_ends_zero(
                     metrics_client,
