@@ -635,16 +635,39 @@ impl ReplayCursor {
                     ),
                 ));
             }
-            DurableStepState::Cancelled | DurableStepState::Skipped => {
-                let (cancel_cause, deadline_cause) = self
-                    .cancelled_step_causes
-                    .get(&step_seq)
-                    .copied()
-                    .unwrap_or((None, None));
+            DurableStepState::Cancelled => {
+                let Some((cancel_cause, deadline_cause)) =
+                    self.cancelled_step_causes.get(&step_seq).copied()
+                else {
+                    if step.kind.carries_cancel_cause() {
+                        return Err(ReplayMismatch::of(
+                            step_seq,
+                            QuarantineDetail::record_unreadable(
+                                UnreadableRecord::StepOutcome,
+                                &format!(
+                                    "cancelled step {step_seq} ({}) has no cancel cause",
+                                    step.kind.label()
+                                ),
+                            ),
+                        ));
+                    }
+                    return Ok(DurableStepOutcome::Cancelled {
+                        ended_at: step.ended_at,
+                        cancel_cause: None,
+                        deadline_cause: None,
+                    });
+                };
                 return Ok(DurableStepOutcome::Cancelled {
                     ended_at: step.ended_at,
                     cancel_cause,
                     deadline_cause,
+                });
+            }
+            DurableStepState::Skipped => {
+                return Ok(DurableStepOutcome::Cancelled {
+                    ended_at: step.ended_at,
+                    cancel_cause: None,
+                    deadline_cause: None,
                 });
             }
             DurableStepState::Released => {

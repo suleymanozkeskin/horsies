@@ -404,7 +404,7 @@ fn prepare_single_item(
     };
 
     // 3. Encode input bytes through ValueCodec with role Input and root = workflow_run_id.
-    let effective_limit = config.stored_value_limit.min(STORED_VALUE_MAXIMUM as usize);
+    let effective_limit = config.stored_value_limit.min(STORED_VALUE_MAXIMUM);
     let input_ctx = CodecContext::new(CodecRole::Input, CodecRoot::workflow_run(workflow_run_id));
     let encoded_input = encode_stored_bytes(
         config.codec,
@@ -472,7 +472,7 @@ pub fn prepare_workflow_start_batch(
         });
     }
 
-    let effective_limit = config.stored_value_limit.min(STORED_VALUE_MAXIMUM as usize);
+    let effective_limit = config.stored_value_limit.min(STORED_VALUE_MAXIMUM);
     let mut prepared_items = Vec::with_capacity(batch.items.len());
     let mut seen_keys: HashMap<Uuid, usize> = HashMap::new();
     let mut total_stored_bytes: usize = 0;

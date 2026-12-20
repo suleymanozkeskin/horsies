@@ -375,6 +375,7 @@ impl DurableContext {
             ReplayDecision::NewStep { step_seq } => step_seq,
         };
         let step = NewRecordedStep { step_seq, ..step };
+        self.fence_new_work_before_side_effects().await?;
         let mut fresh = item;
         fresh.task_run_id = None;
         fresh.sent_at = None;
@@ -422,6 +423,7 @@ impl DurableContext {
             ReplayDecision::NewStep { step_seq } => step_seq,
         };
         let step = NewRecordedStep { step_seq, ..step };
+        self.fence_new_work_before_side_effects().await?;
         match self.prepare_frontier_start(item) {
             Ok(prepared) => self.apply_recorded_start(&step, &prepared).await,
             Err(refused) => {
@@ -502,7 +504,7 @@ impl DurableContext {
         let (db_now, _) = read_clock_and_stored_value_limit_in(&mut tx, self.log, deadline).await?;
         let lineage = [Some(SendTaskLineage::SentByDurableRun(
             DurableSendLineage {
-                sent_by_workflow_run_id: self.begun.workflow_run_id,
+                sent_by_workflow_run_id: self.wake_up.workflow_run_id(),
                 sent_by_step_seq: step.step_seq,
             },
         ))];
@@ -571,7 +573,7 @@ impl DurableContext {
         let _run = self.fence_with_run_locks(&mut tx, &[], deadline).await?;
         let (db_now, _) = read_clock_and_stored_value_limit_in(&mut tx, self.log, deadline).await?;
         let lineage = StartLineage::StartedByDurableRun {
-            started_by_workflow_run_id: self.begun.workflow_run_id,
+            started_by_workflow_run_id: self.wake_up.workflow_run_id(),
             started_by_step_seq: step.step_seq,
         };
         open_call_savepoint(&mut tx, self, deadline).await?;

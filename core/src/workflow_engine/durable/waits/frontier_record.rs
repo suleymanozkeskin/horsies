@@ -26,7 +26,7 @@ use crate::workflow_engine::change_waiters::{
     register_change_waiter_in_tx, ChangeWaiterRegistration, SeenToken, WatchedFact, WorkflowRunFact,
 };
 use crate::workflow_engine::durable::frontier::{
-    load_durable_run_row_in, DurableContext, DurableRunRow,
+    held_run_state, load_durable_run_row_in, DurableContext, DurableRunRow, FenceCall, HeldRunState,
 };
 use crate::workflow_engine::durable::journal_state::StoredChangeAnswer;
 use crate::workflow_engine::durable::observed_definitions::{
@@ -50,7 +50,7 @@ use crate::workflow_engine::durable::waits::{
 };
 use crate::workflow_engine::durable::{
     DurableBodyError, DurableReplayOp, DurableStepKind, DurableStepOutcome, DurableStepState,
-    DurableSuspendReason, DurableSuspendSignal,
+    DurableSuspendReason, DurableSuspendSignal, HeldRunNotActive,
 };
 use crate::workflow_engine::engine_clock::read_clock_and_stored_value_limit_in;
 use crate::workflow_engine::quarantine::{QuarantineDetail, UnreadableRecord};
@@ -129,7 +129,7 @@ impl DurableContext {
     fn suspend_on_wait(&mut self, row: &RecordedStepRow) -> DurableBodyError {
         let signal = DurableSuspendSignal {
             step_seq: row.step_seq,
-            wake_up_generation: self.begun.claim_generation,
+            wake_up_generation: self.wake_up.generation(),
             reason: DurableSuspendReason::WaitingOnOpenWait,
             next_due_at: row.due_at,
         };
@@ -203,8 +203,8 @@ impl DurableContext {
 
     pub(in crate::workflow_engine::durable) fn own_location(&self) -> WorkflowRunLocation {
         WorkflowRunLocation {
-            workflow_run_id: self.begun.workflow_run_id,
-            retention_class_id: self.begun.retention_class_id,
+            workflow_run_id: self.wake_up.workflow_run_id(),
+            retention_class_id: self.wake_up.retention_class_id(),
         }
     }
 
@@ -220,15 +220,41 @@ impl DurableContext {
             .iter()
             .map(|id| (*id, RunLockMode::Shared))
             .collect();
-        self.fence_with_run_locks(tx, &shared, deadline).await
+        self.fence_resolving_with_run_locks(tx, &shared, deadline)
+            .await
     }
 
     /// The run row lock, then lock X of this run with the other runs' locks in
-    /// ascending key, then the wake-up fence (an active run, this claim).
+    /// ascending key, then the wake-up fence of a new-work call: an active run
+    /// and this claim; a paused or ending run is refused.
     pub(in crate::workflow_engine::durable) async fn fence_with_run_locks(
         &self,
         tx: &mut Transaction<'_>,
         others: &[(uuid::Uuid, RunLockMode)],
+        deadline: WorkDeadline,
+    ) -> Result<DurableRunRow, DurableBodyError> {
+        self.fence_with_run_locks_for(tx, others, FenceCall::StartsNewWork, deadline)
+            .await
+    }
+
+    /// The same run locks and fence for a call that resolves while the run is
+    /// paused: a paused run lets the call resolve, and an ending run refuses
+    /// it with `RunNotActive { Ending }`.
+    pub(in crate::workflow_engine::durable) async fn fence_resolving_with_run_locks(
+        &self,
+        tx: &mut Transaction<'_>,
+        others: &[(uuid::Uuid, RunLockMode)],
+        deadline: WorkDeadline,
+    ) -> Result<DurableRunRow, DurableBodyError> {
+        self.fence_with_run_locks_for(tx, others, FenceCall::ResolvesWhilePaused, deadline)
+            .await
+    }
+
+    async fn fence_with_run_locks_for(
+        &self,
+        tx: &mut Transaction<'_>,
+        others: &[(uuid::Uuid, RunLockMode)],
+        call: FenceCall,
         deadline: WorkDeadline,
     ) -> Result<DurableRunRow, DurableBodyError> {
         let location = self.own_location();
@@ -246,14 +272,27 @@ impl DurableContext {
         let mut locks = vec![(location.workflow_run_id, RunLockMode::Exclusive)];
         locks.extend_from_slice(others);
         lock_runs_in_key_order_in(tx, self.log, &locks, deadline).await?;
-        let holds_fence = run.wake_up_worker_id == Some(self.begun.worker_id)
-            && run.wake_up_generation == Some(self.begun.claim_generation)
-            && WorkflowRunState::from_db_code(run.state) == Some(WorkflowRunState::Active)
+        let Some(fence) = self.wake_up.fence() else {
+            return Err(DurableBodyError::LostClaim);
+        };
+        let holds_fence = run.wake_up_worker_id == Some(fence.worker_id)
+            && run.wake_up_generation == Some(fence.claim_generation)
             && run_wake_up_is_begun(run.wake_up_state);
         if !holds_fence {
             return Err(DurableBodyError::LostClaim);
         }
-        Ok(run)
+        match held_run_state(location.workflow_run_id, fence.claim_generation, run.state)? {
+            HeldRunState::Active => Ok(run),
+            HeldRunState::Paused => match call {
+                FenceCall::StartsNewWork => Err(DurableBodyError::RunNotActive {
+                    state: HeldRunNotActive::Paused,
+                }),
+                FenceCall::ResolvesWhilePaused => Ok(run),
+            },
+            HeldRunState::Ending => Err(DurableBodyError::RunNotActive {
+                state: HeldRunNotActive::Ending,
+            }),
+        }
     }
 
     /// Checks the run that a change member observes against the version's
@@ -482,7 +521,7 @@ impl DurableContext {
         );
         let write = WaitAnswerWrite {
             run: facts.open.run,
-            wake_up_generation: self.begun.claim_generation,
+            wake_up_generation: self.wake_up.claimed_generation("answer an open wait"),
             kind: facts.open.stored.kind,
             step_seq: facts.open.step_seq,
             ended_at: facts.db_now,
@@ -594,8 +633,8 @@ impl DurableContext {
                 ParameterType::Int4,
             ],
             &[
-                &self.begun.workflow_run_id,
-                &self.begun.retention_class_id,
+                &self.wake_up.workflow_run_id(),
+                &self.wake_up.retention_class_id(),
                 &open_steps,
                 &next_ended_rank,
             ],
@@ -717,9 +756,9 @@ impl DurableContext {
                 ParameterType::Int2,
             ],
             &[
-                &self.begun.workflow_run_id,
+                &self.wake_up.workflow_run_id(),
                 &signal_seq,
-                &self.begun.retention_class_id,
+                &self.wake_up.retention_class_id(),
             ],
             deadline,
         )

@@ -184,9 +184,8 @@ pub enum PublishedValueSlot {
     /// The task declares the value.
     Declared {
         value_name_id: i32,
-        /// The registered `stored_value_limit` of the cluster; `None` when
-        /// the cluster has no settings row (the schema ceiling then holds).
-        stored_value_limit: Option<usize>,
+        /// The registered `stored_value_limit` of the cluster.
+        stored_value_limit: usize,
     },
 }
 
@@ -239,15 +238,17 @@ pub async fn resolve_published_value_slot(
     };
     let value_name_id: Option<i32> = column(&row, &RESOLVE_PUBLISHED_VALUE_SLOT, "value_name_id")?;
     let limit: Option<i64> = column(&row, &RESOLVE_PUBLISHED_VALUE_SLOT, "stored_value_limit")?;
-    let stored_value_limit = match limit.map(usize::try_from) {
-        None => None,
-        Some(Ok(bytes)) => Some(bytes),
-        Some(Err(_)) => {
-            return Err(BrokerError::HistoryReadContract(
-                "the stored value limit of the cluster is not a size".to_owned(),
-            ));
-        }
+    let Some(limit) = limit else {
+        return Err(BrokerError::HistoryReadContract(format!(
+            "the cluster has no settings row (the task run {task_run_id} can exist only after a \
+             worker registered it)"
+        )));
     };
+    let stored_value_limit = usize::try_from(limit).map_err(|_| {
+        BrokerError::HistoryReadContract(format!(
+            "the stored value limit of the cluster is {limit} bytes, not a size"
+        ))
+    })?;
     Ok(match value_name_id {
         Some(value_name_id) => PublishedValueSlot::Declared {
             value_name_id,

@@ -333,6 +333,21 @@ static LOAD_CHILD_WORKFLOW_VERSIONS: TypedStatement = TypedStatement::new(
     &[ParameterType::TextArray],
 );
 
+static LOAD_NEWEST_CHILD_WORKFLOW_VERSIONS: TypedStatement = TypedStatement::new(
+    "graph_steps_load_newest_child_workflow_versions",
+    "SELECT wf.name AS workflow_name, max(wv.version) AS version \
+     FROM horsies.horsies_workflows wf \
+     JOIN horsies.horsies_workflow_versions wv ON wv.workflow_id = wf.workflow_id \
+     JOIN horsies.horsies_claim_routes r \
+       ON r.kind = 2 \
+      AND r.workflow_version_id = wv.workflow_version_id \
+      AND r.queue_id = wv.wake_up_queue_id \
+      AND r.execution_mode = wv.execution_mode \
+     WHERE wf.name = ANY($1::text[]) \
+     GROUP BY wf.name",
+    &[ParameterType::TextArray],
+);
+
 static LOAD_SIGNAL_NAMES_FOR_WORKFLOW: TypedStatement = TypedStatement::new(
     "graph_steps_load_signal_names",
     "SELECT signal_name_id, name \
@@ -1176,11 +1191,25 @@ pub async fn execute_graph_wake_up(
             return Box::pin(quarantine_run(pool, log, begun, &detail, 0, notice_pump)).await;
         }
 
+        let pinned_blueprint =
+            match pin_child_workflow_versions_on(&mut conn, log, &blueprint, deadline).await? {
+                ChildVersionPins::Pinned(pinned) => pinned,
+                ChildVersionPins::NotRegistered { step_seq } => {
+                    drop(conn);
+                    let detail = QuarantineDetail::StepStartDeploymentProblem {
+                        step_seq,
+                        call: StepCallKind::GraphNode,
+                        deploy_code: DeployCode::WorkflowVersionNotRegistered,
+                    };
+                    return Box::pin(quarantine_run(pool, log, begun, &detail, 0, notice_pump))
+                        .await;
+                }
+            };
         let node_hooks = match resolve_graph_node_hooks_on(
             &mut conn,
             &options.hook_targets,
             log,
-            &blueprint,
+            &pinned_blueprint,
             deadline,
         )
         .await?
@@ -1201,7 +1230,7 @@ pub async fn execute_graph_wake_up(
                 return Box::pin(quarantine_run(pool, log, begun, &detail, 0, notice_pump)).await;
             }
         };
-        let encoded_shape = encode_graph_shape(&blueprint, &node_hooks)?;
+        let encoded_shape = encode_graph_shape(&pinned_blueprint, &node_hooks)?;
 
         // Commit Stage 2 -> 1 build + root dispatch in one fenced transaction.
         let (post_action, child_cascades, emitted_notices) = {
@@ -1218,7 +1247,7 @@ pub async fn execute_graph_wake_up(
                 &pub_leaf,
                 begun,
                 &version_meta,
-                &blueprint,
+                &pinned_blueprint,
                 &encoded_shape,
                 options,
                 deadline,
@@ -1880,7 +1909,7 @@ async fn execute_stage1_slice_in(
                     ));
                 };
                 let Some(step) = steps.get_mut(&seq) else {
-                    continue;
+                    return Err(inbox_step_missing(begun.workflow_run_id, item, seq));
                 };
                 if step.state >= 4 {
                     record_duplicate_inbox_item_in(
@@ -1952,7 +1981,7 @@ async fn execute_stage1_slice_in(
                     ));
                 };
                 let Some(step) = steps.get_mut(&seq) else {
-                    continue;
+                    return Err(inbox_step_missing(begun.workflow_run_id, item, seq));
                 };
                 if step.state >= 4 {
                     record_duplicate_inbox_item_in(
@@ -2449,7 +2478,11 @@ async fn execute_stage1_slice_in(
         for (seq, kind) in expired_waits {
             open_waits.remove(&seq);
             let Some(step) = steps.get_mut(&seq) else {
-                continue;
+                return Err(BrokerError::HistoryReadContract(format!(
+                    "graph workflow run {}: open wait kind {kind} names step {seq}, which has no \
+                     step row",
+                    begun.workflow_run_id
+                )));
             };
             if step.state != 3 {
                 continue;
@@ -2608,6 +2641,77 @@ fn steps_ended_since(open: &BTreeSet<i32>, steps: &BTreeMap<i32, StepRow>) -> Ve
                 .is_some_and(|step| matches!(step.state, 4 | 5 | 7 | 8))
         })
         .collect()
+}
+
+/// The blueprint with the newest registered version written into every child
+/// node that named none.
+enum ChildVersionPins {
+    Pinned(GraphBlueprint),
+    /// A child workflow that names no version has no registered version: the
+    /// node that quarantines the build.
+    NotRegistered {
+        step_seq: i32,
+    },
+}
+
+/// The blueprint with the newest registered version pinned into every child
+/// node that names none, read in one statement on the build's connection so
+/// that the shape, its keys and its dispatch all use the same version.
+async fn pin_child_workflow_versions_on(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    blueprint: &GraphBlueprint,
+    deadline: WorkDeadline,
+) -> Result<ChildVersionPins, BrokerError> {
+    let names: BTreeSet<String> = blueprint
+        .nodes
+        .iter()
+        .filter_map(|node| match &node.kind {
+            GraphNodeKind::ChildWorkflow(spec) if spec.version.is_none() => {
+                Some(spec.workflow_name.clone())
+            }
+            GraphNodeKind::Task(_)
+            | GraphNodeKind::ChildWorkflow(_)
+            | GraphNodeKind::Sleep(_)
+            | GraphNodeKind::SignalWait(_)
+            | GraphNodeKind::Join => None,
+        })
+        .collect();
+    let mut pinned = blueprint.clone();
+    if names.is_empty() {
+        return Ok(ChildVersionPins::Pinned(pinned));
+    }
+    let name_list: Vec<String> = names.into_iter().collect();
+    let rows = query_on(
+        conn,
+        log,
+        &LOAD_NEWEST_CHILD_WORKFLOW_VERSIONS
+            .bind()
+            .value(&name_list)
+            .finish(),
+        deadline,
+    )
+    .await?;
+    let mut newest: HashMap<String, i16> = HashMap::with_capacity(rows.len());
+    for row in &rows {
+        let name: String = column(row, &LOAD_NEWEST_CHILD_WORKFLOW_VERSIONS, "workflow_name")?;
+        let version: i16 = column(row, &LOAD_NEWEST_CHILD_WORKFLOW_VERSIONS, "version")?;
+        let _ = newest.insert(name, version);
+    }
+    for node in &mut pinned.nodes {
+        if let GraphNodeKind::ChildWorkflow(spec) = &mut node.kind {
+            if spec.version.is_some() {
+                continue;
+            }
+            let Some(&version) = newest.get(&spec.workflow_name) else {
+                return Ok(ChildVersionPins::NotRegistered {
+                    step_seq: node.step_seq,
+                });
+            };
+            spec.version = Some(version);
+        }
+    }
+    Ok(ChildVersionPins::Pinned(pinned))
 }
 
 /// The registered hook lists of the nodes of a built graph, or the first
@@ -4458,6 +4562,17 @@ fn inbox_shape_defect(workflow_run_id: Uuid, item: &InboxRow, what: &str) -> Bro
     .into()
 }
 
+/// The defect of an inbox item that names a step of the graph run with no
+/// step row. A step row is written at build and never removed while the run
+/// lives, so its absence breaks the history contract. Pure.
+fn inbox_step_missing(workflow_run_id: Uuid, item: &InboxRow, step_seq: i32) -> BrokerError {
+    BrokerError::HistoryReadContract(format!(
+        "inbox item {} (kind {}) of graph workflow run {workflow_run_id} names step {step_seq}, \
+         which has no step row",
+        item.seq, item.kind
+    ))
+}
+
 /// The child runs of the started child steps of graph run `workflow_run_id`,
 /// in step order. Pure.
 ///
@@ -4764,6 +4879,17 @@ impl StepSignalWait {
     }
 }
 
+/// The dependency count of graph node `step_seq` as the stored smallint.
+/// Counts above `i16::MAX` are a history contract error, never clamped.
+fn dependency_count_i16(step_seq: i32, dep_count: usize) -> Result<i16, BrokerError> {
+    i16::try_from(dep_count).map_err(|_| {
+        BrokerError::HistoryReadContract(format!(
+            "graph node {step_seq} has {dep_count} distinct dependencies, above the smallint \
+             range"
+        ))
+    })
+}
+
 /// The steps of every node of `shape` as the build begins them, in memory:
 /// pending, with the node's kind, its dependency count, its static input, its
 /// run limit key from `input_field_keys` and the signal it waits for. The
@@ -4802,6 +4928,7 @@ fn initial_steps(
                 .waits_for
                 .as_ref()
                 .map_or(0, |tree| tree.distinct_edges().len());
+            let remaining_dependencies = dependency_count_i16(node.step_seq, dep_count)?;
             let step = StepRow {
                 step_seq: node.step_seq,
                 kind: node.kind.step_kind_code(),
@@ -4814,7 +4941,7 @@ fn initial_steps(
                 ended_at: None,
                 ended_rank: None,
                 input_rank_bound: None,
-                remaining_dependencies: i16::try_from(dep_count).unwrap_or(i16::MAX),
+                remaining_dependencies,
                 succeeded_dependencies: 0,
                 failed_dependencies: 0,
                 static_input: static_inputs_by_seq.get(&node.step_seq).cloned(),

@@ -816,6 +816,11 @@ function handleUnanswered(
         throw new HorsiesSuspendSignal();
       }
 
+      if (err.class === "run_not_active") {
+        // The run is paused or ending under the held claim: suspend the body.
+        throw new HorsiesSuspendSignal();
+      }
+
       // Suspend, quarantine, workflow_failed, wake_up_time_limit, lost_claim,
       // run_absent, call_deferred, version_move_refused, version_move_superseded, broker:
       // control returns to core cleanly via suspension.

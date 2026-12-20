@@ -41,6 +41,10 @@ pub(crate) mod linger;
 pub(crate) mod observed_definitions;
 pub(crate) mod origin;
 #[cfg(test)]
+mod part4_facts_tests;
+#[cfg(test)]
+mod pause_new_work_tests;
+#[cfg(test)]
 mod paused_queue_timer_tests;
 pub mod recorded_calls;
 pub(crate) mod registry_cache;
@@ -193,6 +197,60 @@ impl DurableStepKind {
             | Self::SignalOrStart
             | Self::WaitFirst
             | Self::WaitAll
+            | Self::Signal
+            | Self::JoinNode
+            | Self::Send
+            | Self::Start => false,
+        }
+    }
+
+    /// Whether the step row holds its [`DurableStepMetadata`] `"HDS1"` record
+    /// in `static_input`. The wait steps hold their stored members there
+    /// instead, and the sleeps and the stop hold none. Pure.
+    pub const fn carries_metadata(self) -> bool {
+        match self {
+            Self::QueuedTask
+            | Self::InlineTask
+            | Self::DatabaseTask
+            | Self::ChildWorkflow
+            | Self::RecordedCommand
+            | Self::PublishedValue
+            | Self::RecordedValue
+            | Self::SignalReply
+            | Self::RecordedRead
+            | Self::SignalOrStart
+            | Self::Signal
+            | Self::Send
+            | Self::Start => true,
+            Self::Sleep
+            | Self::SignalWait
+            | Self::WaitFirst
+            | Self::WaitAll
+            | Self::StopSteps
+            | Self::JoinNode => false,
+        }
+    }
+
+    /// Whether a cancelled step of this kind always names its cancel cause:
+    /// the kinds whose work ended cancelled with a stopper, or a sleep stopped
+    /// by workflow code. The other kinds carry none by design. Pure.
+    pub const fn carries_cancel_cause(self) -> bool {
+        match self {
+            Self::QueuedTask
+            | Self::InlineTask
+            | Self::DatabaseTask
+            | Self::ChildWorkflow
+            | Self::Sleep => true,
+            Self::SignalWait
+            | Self::RecordedCommand
+            | Self::PublishedValue
+            | Self::RecordedValue
+            | Self::SignalReply
+            | Self::RecordedRead
+            | Self::SignalOrStart
+            | Self::WaitFirst
+            | Self::WaitAll
+            | Self::StopSteps
             | Self::Signal
             | Self::JoinNode
             | Self::Send
@@ -495,7 +553,9 @@ pub enum DurableSuspendReason {
 #[error("durable function suspended at step {step_seq} ({reason:?})")]
 pub struct DurableSuspendSignal {
     pub step_seq: i32,
-    pub wake_up_generation: i64,
+    /// The claim generation of the wake-up that suspended; `None` for a dry
+    /// replay, which holds no wake-up claim.
+    pub wake_up_generation: Option<i64>,
     pub reason: DurableSuspendReason,
     pub next_due_at: Option<DateTime<Utc>>,
 }
@@ -532,6 +592,15 @@ pub enum DurableStepOutcome {
     },
 }
 
+/// The state of a run whose wake-up holds its claim, but which is not active.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeldRunNotActive {
+    /// A pause command moved the run while its body ran.
+    Paused,
+    /// A cancel or fail command moved the run into its ending while its body ran.
+    Ending,
+}
+
 /// Error returned by durable context operations or durable function bodies.
 #[derive(Debug, thiserror::Error)]
 pub enum DurableBodyError {
@@ -564,6 +633,11 @@ pub enum DurableBodyError {
     /// Wake-up generation fence was lost during a synchronous step commit.
     #[error("wake-up claim fence lost")]
     LostClaim,
+    /// The wake-up holds its claim, but the run is not active: a pause was
+    /// recorded under the held claim for a call that starts new work, or an
+    /// ending was recorded for any call. Nothing of the call is written.
+    #[error("the durable run is {state:?} while its wake-up holds the claim")]
+    RunNotActive { state: HeldRunNotActive },
     /// Workflow run row or partition leaf no longer exists.
     #[error("workflow run or retention leaf absent")]
     RunAbsent,
@@ -668,6 +742,11 @@ pub enum DurableTurnOutcome {
     /// run to paused: nothing of the segment is written, and the engine
     /// yielded the wake-up.
     RunPausedAtNewSegment {
+        steps_recorded: i32,
+    },
+    /// A new-work call found the run paused under the held claim: nothing of
+    /// the call is written, and the engine yielded the wake-up.
+    RunPausedAtCall {
         steps_recorded: i32,
     },
     Completed {

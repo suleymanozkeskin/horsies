@@ -1532,7 +1532,7 @@ def _decode_run_summary(item: Any, forms: Mapping[str, RunForm]) -> RunSummary:
             WorkflowRunStateCode(item.state.state),
             run=item.run.id,
             quarantine=item.quarantine,
-            pause_reason=None,
+            pause_reason=item.pause_reason,
             end_kind=item.end,
             subject='wire.run_summary',
         ),

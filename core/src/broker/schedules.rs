@@ -54,7 +54,7 @@ use crate::broker::repeat::{BinaryReader, PageCursorText, TextFormError, TextFor
 use crate::core::config::SchedulePattern;
 use crate::core::defaults::{
     DEFINITION_NAME_MAX_BYTES, LOCK_NS_REGISTRY_ORDER, MAX_CLIENT_CLOCK_SKEW_SECS,
-    OPERATOR_REASON_MAXIMUM, PAGE_MAXIMUM, STORED_VALUE_MAXIMUM,
+    OPERATOR_REASON_MAXIMUM, PAGE_MAXIMUM, STORED_VALUE_MAXIMUM, STORED_VALUE_MIN_BYTES,
 };
 use crate::core::history::enqueue::{
     DeclaredRunLimitBinding, PreparedTaskSend, TaskSendDeadline, TaskSendDue,
@@ -946,6 +946,9 @@ pub enum ScheduleError {
     #[error("retention class {retention_class_id} is not registered for this target family")]
     RetentionClassNotRegistered { retention_class_id: i16 },
 
+    #[error("the cluster settings row is not registered")]
+    ClusterSettingsNotRegistered,
+
     #[error(
         "stored schedule input of {actual_bytes} bytes exceeds registered limit of {limit_bytes} bytes"
     )]
@@ -1779,12 +1782,8 @@ pub(crate) fn prepare_schedule_definition(
         role: CodecRole::StoredScheduleInput,
         root: schedule_codec_root(name),
     };
-    let encoded_input = encode_stored_bytes(
-        codec,
-        plain_input,
-        &codec_ctx,
-        Some(STORED_VALUE_MAXIMUM as usize),
-    )?;
+    let encoded_input =
+        encode_stored_bytes(codec, plain_input, &codec_ctx, Some(STORED_VALUE_MAXIMUM))?;
     let hash = config_digest(pattern, timezone);
 
     Ok(PreparedScheduleDef {
@@ -1807,11 +1806,20 @@ fn check_cluster_value_limit(
     encoded_len: usize,
     cluster_limit: Option<i64>,
 ) -> Result<(), ScheduleError> {
-    let max_bytes = cluster_limit
-        .and_then(|v| usize::try_from(v).ok())
-        .map_or(STORED_VALUE_MAXIMUM as usize, |v| {
-            v.min(STORED_VALUE_MAXIMUM as usize)
-        });
+    let Some(limit) = cluster_limit else {
+        return Err(ScheduleError::ClusterSettingsNotRegistered);
+    };
+    let in_range = (STORED_VALUE_MIN_BYTES as i64..=STORED_VALUE_MAXIMUM as i64).contains(&limit);
+    let max_bytes = usize::try_from(limit)
+        .ok()
+        .filter(|_| in_range)
+        .ok_or_else(|| {
+            ScheduleError::Broker(BrokerError::HistoryReadContract(format!(
+                "the stored value limit of the cluster is {limit} bytes, outside \
+                 {STORED_VALUE_MIN_BYTES}..={STORED_VALUE_MAXIMUM} (CHECK \
+                 horsies_cluster_settings_stored_value_limit_range)"
+            )))
+        })?;
     if encoded_len > max_bytes {
         return Err(ScheduleError::ValueOverRegisteredLimit {
             actual_bytes: encoded_len,

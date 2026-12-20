@@ -361,6 +361,7 @@ async fn finish_phase1(
     let cancelled_step_causes = resolve_cancelled_steps_causes_in(
         tx,
         cx.log,
+        cx.begun.workflow_run_id,
         cx.begun.retention_class_id,
         &state.steps,
         cx.deadline,
@@ -382,11 +383,22 @@ async fn finish_phase1(
     })))
 }
 
+/// One cancelled step whose cause is resolved.
+pub(crate) struct CancelledStepSubject {
+    pub workflow_run_id: Uuid,
+    pub retention_class_id: i16,
+    pub step_seq: i32,
+    pub kind: DurableStepKind,
+    pub task_run_id: Option<Uuid>,
+    pub child_workflow_run_id: Option<Uuid>,
+}
+
 /// Resolves `(cancel_cause, deadline_cause)` for every cancelled step in `steps`.
 /// Runs zero database queries when no step is cancelled.
 pub(super) async fn resolve_cancelled_steps_causes_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
+    workflow_run_id: Uuid,
     retention_class_id: i16,
     steps: &[RecordedStepRow],
     deadline: WorkDeadline,
@@ -399,10 +411,14 @@ pub(super) async fn resolve_cancelled_steps_causes_in(
         let cause = resolve_step_cancel_cause_in(
             tx,
             log,
-            retention_class_id,
-            step.kind,
-            step.task_run_id,
-            step.child_workflow_run_id,
+            CancelledStepSubject {
+                workflow_run_id,
+                retention_class_id,
+                step_seq: step.step_seq,
+                kind: step.kind,
+                task_run_id: step.task_run_id,
+                child_workflow_run_id: step.child_workflow_run_id,
+            },
             deadline,
         )
         .await?;
@@ -414,30 +430,59 @@ pub(super) async fn resolve_cancelled_steps_causes_in(
 }
 
 /// Resolves the [`CancelCause`] of one cancelled step from its task run end row
-/// or child workflow ending event.
+/// or child workflow ending event. A step kind with no cancel cause answers
+/// `None`; a task or child step whose ending fact is missing is a contract
+/// error, never a step with no cause.
 pub(crate) async fn resolve_step_cancel_cause_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
-    retention_class_id: i16,
-    kind: DurableStepKind,
-    task_run_id: Option<Uuid>,
-    child_workflow_run_id: Option<Uuid>,
+    subject: CancelledStepSubject,
     deadline: WorkDeadline,
 ) -> Result<Option<CancelCause>, BrokerError> {
-    match kind {
+    let step = &subject;
+    match step.kind {
         DurableStepKind::QueuedTask
         | DurableStepKind::InlineTask
         | DurableStepKind::DatabaseTask => {
-            let Some(tid) = task_run_id else {
-                return Ok(None);
+            let Some(tid) = step.task_run_id else {
+                return Err(BrokerError::HistoryReadContract(format!(
+                    "cancelled {} step {} of workflow run {} has no task_run_id",
+                    step.kind.label(),
+                    step.step_seq,
+                    step.workflow_run_id
+                )));
             };
-            read_task_cancel_cause_in(tx, log, tid, retention_class_id, deadline).await
+            read_task_cancel_cause_in(
+                tx,
+                log,
+                step.workflow_run_id,
+                step.step_seq,
+                tid,
+                step.retention_class_id,
+                deadline,
+            )
+            .await
+            .map(Some)
         }
         DurableStepKind::ChildWorkflow => {
-            let Some(cid) = child_workflow_run_id else {
-                return Ok(None);
+            let Some(cid) = step.child_workflow_run_id else {
+                return Err(BrokerError::HistoryReadContract(format!(
+                    "cancelled child workflow step {} of workflow run {} has no \
+                     child_workflow_run_id",
+                    step.step_seq, step.workflow_run_id
+                )));
             };
-            read_child_cancel_cause_in(tx, log, cid, retention_class_id, deadline).await
+            read_child_cancel_cause_in(
+                tx,
+                log,
+                step.workflow_run_id,
+                step.step_seq,
+                cid,
+                step.retention_class_id,
+                deadline,
+            )
+            .await
+            .map(Some)
         }
         DurableStepKind::Sleep => Ok(Some(CancelCause::StoppedByWorkflowCode)),
         DurableStepKind::SignalWait
@@ -460,13 +505,18 @@ pub(crate) async fn resolve_step_cancel_cause_in(
 async fn read_task_cancel_cause_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
+    workflow_run_id: Uuid,
+    step_seq: i32,
     task_run_id: Uuid,
     retention_class_id: i16,
     deadline: WorkDeadline,
-) -> Result<Option<CancelCause>, BrokerError> {
+) -> Result<CancelCause, BrokerError> {
     let classes = load_retention_classes_in(tx, log, &[retention_class_id], deadline).await?;
     let Some(&meta) = classes.get(&retention_class_id) else {
-        return Ok(None);
+        return Err(BrokerError::HistoryReadContract(format!(
+            "cancelled step {step_seq} of workflow run {workflow_run_id} has task run \
+             {task_run_id} in retention class {retention_class_id}, which is not registered"
+        )));
     };
     let ends_leaf = retention_leaf_name(
         "horsies_task_run_ends",
@@ -490,37 +540,71 @@ async fn read_task_cancel_cause_in(
     .await
     {
         Ok(rows) => rows,
-        Err(err) if is_undefined_table(&err) => return Ok(None),
+        Err(err) if is_undefined_table(&err) => {
+            return Err(BrokerError::HistoryReadContract(format!(
+                "cancelled step {step_seq} of workflow run {workflow_run_id} has task run \
+                 {task_run_id}, but its task run ends leaf {ends_leaf} does not exist"
+            )));
+        }
         Err(err) => return Err(BrokerError::from(err)),
     };
     let Some(row) = rows.first() else {
-        return Ok(None);
+        return Err(BrokerError::HistoryReadContract(format!(
+            "cancelled step {step_seq} of workflow run {workflow_run_id} names task run \
+             {task_run_id}, which has no end row"
+        )));
     };
     let ended_by_raw: i16 = get_col(row, "durable_phase1_read_task_cancel_cause", "ended_by")?;
-    Ok(AttemptEndedBy::from_db_code(ended_by_raw).and_then(cancel_cause_of_stopper))
+    let Some(ended_by) = AttemptEndedBy::from_db_code(ended_by_raw) else {
+        return Err(RowDecodeError::Shape {
+            statement: "durable_phase1_read_task_cancel_cause",
+            reason: format!(
+                "task run {task_run_id} of cancelled step {step_seq} of workflow run \
+                 {workflow_run_id} has ended_by {ended_by_raw} (CHECK \
+                 horsies_task_run_ends_ended_by_known)"
+            ),
+        }
+        .into());
+    };
+    let Some(cause) = cancel_cause_of_stopper(ended_by) else {
+        return Err(BrokerError::HistoryReadContract(format!(
+            "task run {task_run_id} of cancelled step {step_seq} of workflow run \
+             {workflow_run_id} ended cancelled by {}, which writes no cancel cause",
+            ended_by.as_str()
+        )));
+    };
+    Ok(cause)
 }
 
 async fn read_child_cancel_cause_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
+    workflow_run_id: Uuid,
+    step_seq: i32,
     child_run_id: Uuid,
     retention_class_id: i16,
     deadline: WorkDeadline,
-) -> Result<Option<CancelCause>, BrokerError> {
+) -> Result<CancelCause, BrokerError> {
     let child_loc = WorkflowRunLocation {
         workflow_run_id: child_run_id,
         retention_class_id,
     };
     let Some(leaves) = workflow_run_leaves_in(tx, log, child_loc, deadline).await? else {
-        return Ok(None);
+        return Err(BrokerError::HistoryReadContract(format!(
+            "cancelled child workflow step {step_seq} of workflow run {workflow_run_id} names \
+             child run {child_run_id}, which has no leaves"
+        )));
     };
     let event = read_run_ending_event_in(tx, log, &leaves.events, child_loc, deadline).await?;
     match run_end_cause(child_run_id, RunEndKind::Cancelled, event) {
-        ResolvedEndCause::Cancel(cause) => Ok(Some(cause)),
+        ResolvedEndCause::Cancel(cause) => Ok(cause),
         ResolvedEndCause::NoCause
         | ResolvedEndCause::StoredError
         | ResolvedEndCause::FailedByCommand { .. }
-        | ResolvedEndCause::Deadline(_) => Ok(None),
+        | ResolvedEndCause::Deadline(_) => Err(BrokerError::HistoryReadContract(format!(
+            "cancelled child workflow step {step_seq} of workflow run {workflow_run_id} names \
+             child run {child_run_id}, whose cancelled end gives no cancel cause"
+        ))),
     }
 }
 
@@ -632,7 +716,25 @@ async fn apply_step_or_child_end(
         ));
     };
     let Some(&idx) = state.step_index_by_seq.get(&sseq) else {
-        return Ok(());
+        if sseq <= state.run.segment_first_seq {
+            // The step belongs to an earlier segment: a new segment opens only
+            // after every step of the old one ended, so this end is a duplicate.
+            return record_duplicate_inbox_item_in(
+                tx,
+                cx.log,
+                cx.leaves.step_event_scope(cx.begun),
+                sseq,
+                dropped,
+                cx.db_now,
+                cx.deadline,
+            )
+            .await;
+        }
+        return Err(BrokerError::HistoryReadContract(format!(
+            "inbox item {} (kind {}) of durable run {} names step {sseq} of the active segment, \
+             which has no row",
+            item.seq, item.kind, cx.begun.workflow_run_id
+        )));
     };
     if state.steps[idx].state.is_ended() {
         return record_duplicate_inbox_item_in(
@@ -1358,7 +1460,11 @@ async fn complete_due_sleep(
     wseq: i32,
 ) -> Result<bool, BrokerError> {
     let Some(&idx) = state.step_index_by_seq.get(&wseq) else {
-        return Ok(false);
+        return Err(BrokerError::HistoryReadContract(format!(
+            "open sleep wait {wseq} of durable run {} names a step outside the active segment, \
+             which has no row",
+            cx.begun.workflow_run_id
+        )));
     };
     if state.steps[idx].state.is_ended() {
         return Ok(false);
@@ -1423,7 +1529,11 @@ async fn resolve_stop_steps(
     wseq: i32,
 ) -> Result<bool, BrokerError> {
     let Some(&idx) = state.step_index_by_seq.get(&wseq) else {
-        return Ok(false);
+        return Err(BrokerError::HistoryReadContract(format!(
+            "open stop_steps wait {wseq} of durable run {} names a step outside the active \
+             segment, which has no row",
+            cx.begun.workflow_run_id
+        )));
     };
     if state.steps[idx].state.is_ended() {
         return Ok(false);

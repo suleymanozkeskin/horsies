@@ -19,7 +19,7 @@ use crate::core::defaults::{STORED_VALUE_MAXIMUM, STORED_VALUE_MIN_BYTES};
 /// engine bounds (`STORED_VALUE_MIN_BYTES..=STORED_VALUE_MAXIMUM`, 1 KiB to
 /// 256 MiB).
 pub fn validate_stored_value_limit_bytes(limit_bytes: u64) -> Result<u64, String> {
-    if !(STORED_VALUE_MIN_BYTES..=STORED_VALUE_MAXIMUM).contains(&limit_bytes) {
+    if !(STORED_VALUE_MIN_BYTES..=STORED_VALUE_MAXIMUM as u64).contains(&limit_bytes) {
         return Err(format!(
             "stored_value_limit_bytes must be between {STORED_VALUE_MIN_BYTES} and \
              {STORED_VALUE_MAXIMUM}, got {limit_bytes}"
@@ -234,10 +234,10 @@ mod tests {
             Ok(crate::core::defaults::DEFAULT_STORED_VALUE_LIMIT_BYTES)
         );
         assert_eq!(
-            validate_stored_value_limit_bytes(STORED_VALUE_MAXIMUM),
-            Ok(STORED_VALUE_MAXIMUM)
+            validate_stored_value_limit_bytes(STORED_VALUE_MAXIMUM as u64),
+            Ok(STORED_VALUE_MAXIMUM as u64)
         );
         assert!(validate_stored_value_limit_bytes(STORED_VALUE_MIN_BYTES - 1).is_err());
-        assert!(validate_stored_value_limit_bytes(STORED_VALUE_MAXIMUM + 1).is_err());
+        assert!(validate_stored_value_limit_bytes(STORED_VALUE_MAXIMUM as u64 + 1).is_err());
     }
 }

@@ -84,7 +84,7 @@ pub(super) fn usable_stored_value_limit(defs: &DeclaredDefinitions) -> Option<us
     defs.cluster_settings
         .stored_value_limit
         .whole()
-        .filter(|limit| (STORED_VALUE_MIN_BYTES..=STORED_VALUE_MAXIMUM).contains(limit))
+        .filter(|limit| (STORED_VALUE_MIN_BYTES..=STORED_VALUE_MAXIMUM as i64).contains(limit))
         .and_then(|limit| usize::try_from(limit).ok())
 }
 

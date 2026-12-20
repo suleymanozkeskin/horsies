@@ -146,7 +146,7 @@ pub const APP_OUTBOX_TABLE: &str = "horsies_app_outbox";
 /// Maximum encoded byte length of a caller command or app-outbox payload
 /// (`STORED_VALUE_MAXIMUM + STORED_VALUE_WRAPPER_MARGIN`).
 pub const CALLER_COMMAND_PAYLOAD_MAXIMUM: usize =
-    (STORED_VALUE_MAXIMUM + STORED_VALUE_WRAPPER_MARGIN) as usize;
+    (STORED_VALUE_MAXIMUM as u64 + STORED_VALUE_WRAPPER_MARGIN) as usize;
 
 /// `horsies_sweep_marks.record_kind` for applied `horsies_caller_commands`.
 pub const SWEEP_MARK_CALLER_COMMANDS: i16 = 1;

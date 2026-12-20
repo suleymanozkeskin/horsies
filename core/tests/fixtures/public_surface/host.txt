@@ -142,6 +142,7 @@ use HOST_CALLBACK_BOUND
 use HandlerChildApp
 use HandlerError
 use HandlerSpanSource
+use HeldRunNotActive
 use HookSubject
 use HostBodyEnd
 use HostCallbackGate

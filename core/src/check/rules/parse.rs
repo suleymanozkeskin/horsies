@@ -635,7 +635,7 @@ pub(crate) fn checked_cluster_settings(
         found,
         (owner, "stored_value_limit"),
         &cluster.stored_value_limit,
-        (STORED_VALUE_MIN_BYTES, STORED_VALUE_MAXIMUM),
+        (STORED_VALUE_MIN_BYTES, STORED_VALUE_MAXIMUM as i64),
     );
     let days = (1, i64::from(MAX_CLUSTER_WINDOW_DAYS));
     let window = |found: &mut Found, field: &str, number: &DeclaredNumber| {

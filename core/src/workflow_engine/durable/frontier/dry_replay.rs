@@ -47,7 +47,6 @@ use crate::workflow_engine::durable::{DurableBodyError, DurableBodyResult};
 use crate::workflow_engine::engine_clock::read_clock_and_stored_value_limit_in;
 use crate::workflow_engine::hooks::HookTargetCache;
 use crate::workflow_engine::quarantine::{render_quarantine_detail, QuarantineDetail};
-use crate::workflow_engine::wake_up::BegunWakeUp;
 
 /// The time that the replay of one run may run: the body runs no step.
 const DRY_REPLAY_TIME_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
@@ -252,19 +251,18 @@ fn new_context(inputs: &DryReplayInputs<'_>, parts: ContextParts) -> DurableCont
         origin,
         root_origin,
     } = parts;
-    let Some(state) = WorkflowRunState::from_db_code(row.state) else {
+    if WorkflowRunState::from_db_code(row.state).is_none() {
         panic!(
             "durable run {} has the state {}, outside its CHECK",
             inputs.run.workflow_run_id, row.state
         );
-    };
+    }
     DurableContext {
         pool: Arc::clone(inputs.pool),
         log: inputs.log,
         codec: Arc::clone(&inputs.codec),
         leaves,
-        begun: begun_of(&row, inputs.run, state),
-        wake_up_claimed_at: chrono::Utc::now(),
+        wake_up: super::ContextWakeUp::DryReplay { run: inputs.run },
         version_meta,
         root_workflow_run_id: row.root_workflow_run_id,
         depth: row.depth,
@@ -284,37 +282,10 @@ fn new_context(inputs: &DryReplayInputs<'_>, parts: ContextParts) -> DurableCont
             crate::workflow_engine::durable::registry_cache::DurableRegistryCache::new(),
         ),
         version_move: super::MoveReplay::OwnVersion,
-        dry_replay: true,
         pending_record: None,
         staged_segment_refusals: Vec::new(),
         origin,
         root_origin,
-    }
-}
-
-/// The wake-up facts of a replay: no claim exists, so the fence values name
-/// no worker and no generation.
-fn begun_of(
-    row: &super::DurableRunRow,
-    run: WorkflowRunLocation,
-    state: WorkflowRunState,
-) -> BegunWakeUp {
-    BegunWakeUp {
-        workflow_run_id: run.workflow_run_id,
-        retention_class_id: run.retention_class_id,
-        worker_id: 0,
-        claim_generation: 0,
-        began_at: chrono::Utc::now(),
-        run_state: state,
-        workflow_version_id: row.workflow_version_id,
-        pending_version_id: None,
-        form: crate::broker::registries::WorkflowForm::DurableFunction,
-        wake_up_placement: 0,
-        wake_up_crash_count: 0,
-        wake_up_suspect_count: 0,
-        deadline: None,
-        end_window_ends_at: row.end_window_ends_at,
-        had_older_running_defect: false,
     }
 }
 
@@ -414,6 +385,7 @@ async fn read_journal(
     let cancelled_causes = super::phase1::resolve_cancelled_steps_causes_in(
         tx,
         log,
+        run.workflow_run_id,
         run.retention_class_id,
         &steps,
         deadline,
@@ -520,6 +492,7 @@ fn failure_kind_of(error: &DurableBodyError) -> DryReplayFailure {
         | DurableBodyError::Quarantine(_)
         | DurableBodyError::WakeUpTimeLimit { .. }
         | DurableBodyError::LostClaim
+        | DurableBodyError::RunNotActive { .. }
         | DurableBodyError::VersionMoveRefused(_)
         | DurableBodyError::VersionMoveSuperseded => {
             panic!("a dry replay cannot end with the body error: {error}")

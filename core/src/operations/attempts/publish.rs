@@ -111,7 +111,7 @@ async fn publish_value(
         PublishedValueSlot::Declared {
             value_name_id,
             stored_value_limit,
-        } => (value_name_id, stored_value_limit),
+        } => (value_name_id, Some(stored_value_limit)),
         PublishedValueSlot::RunMissing => {
             return Err(lost_claim("the task run of the attempt does not exist"));
         }

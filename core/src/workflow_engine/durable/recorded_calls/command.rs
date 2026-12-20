@@ -186,7 +186,7 @@ impl DurableContext {
             command_id: self.recorded_command_id(step_seq),
             operator_reason: reason.to_owned(),
             issuer: CommandIssuer::DurableRun {
-                workflow_run_id: self.begun.workflow_run_id,
+                workflow_run_id: self.wake_up.workflow_run_id(),
                 step_seq,
             },
             action,
@@ -405,7 +405,7 @@ impl DurableContext {
             command_id: self.recorded_command_id(step_seq),
             operator_reason: reason.to_owned(),
             issuer: CommandIssuer::DurableRun {
-                workflow_run_id: self.begun.workflow_run_id,
+                workflow_run_id: self.wake_up.workflow_run_id(),
                 step_seq,
             },
         };
@@ -429,7 +429,8 @@ impl DurableContext {
             .begin(IsolationLevel::ReadCommitted, deadline)
             .await
             .map_err(BrokerError::from)?;
-        self.fence_with_run_locks(&mut tx, &[], deadline).await?;
+        self.fence_resolving_with_run_locks(&mut tx, &[], deadline)
+            .await?;
         let (db_now, _) = read_clock_and_stored_value_limit_in(&mut tx, self.log, deadline).await?;
         let (outcome, _writes) = cancel_task_run_in_tx(&mut tx, self.log, cancel, deadline)
             .await

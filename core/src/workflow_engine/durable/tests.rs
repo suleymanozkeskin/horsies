@@ -705,7 +705,7 @@ fn replay_cursor_classifies_all_divergences_and_bounds() {
     let mut c_swallow = ReplayCursor::new(1, 0, Some(10), vec![step1.clone()], vec![]);
     c_swallow.arm_suspend(DurableSuspendSignal {
         step_seq: 1,
-        wake_up_generation: 1,
+        wake_up_generation: Some(1),
         reason: DurableSuspendReason::WaitingOnStep,
         next_due_at: None,
     });

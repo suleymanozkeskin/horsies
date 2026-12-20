@@ -954,15 +954,30 @@ async fn fence_run_in(
     let wake_up_state: i16 = get_col(row, statement, "wake_up_state")?;
     let worker: Option<i32> = get_col(row, statement, "wake_up_worker_id")?;
     let generation: Option<i64> = get_col(row, statement, "wake_up_generation")?;
-    let held = state == 1
-        && wake_up_state == 2
+    let holds_fence = wake_up_state == 2
         && worker == Some(req.worker_id)
         && generation == Some(req.claim_generation);
-    match held {
-        true => Ok(RunFence::Held {
+    if !holds_fence {
+        return Ok(RunFence::Lost);
+    }
+    match crate::workflow_engine::durable::frontier::held_run_state(
+        req.workflow_run_id,
+        req.claim_generation,
+        state,
+    )? {
+        crate::workflow_engine::durable::frontier::HeldRunState::Active => Ok(RunFence::Held {
             next_rank: get_col(row, statement, "next_ended_rank")?,
         }),
-        false => Ok(RunFence::Lost),
+        crate::workflow_engine::durable::frontier::HeldRunState::Paused => {
+            Err(DurableBodyError::RunNotActive {
+                state: crate::workflow_engine::durable::HeldRunNotActive::Paused,
+            })
+        }
+        crate::workflow_engine::durable::frontier::HeldRunState::Ending => {
+            Err(DurableBodyError::RunNotActive {
+                state: crate::workflow_engine::durable::HeldRunNotActive::Ending,
+            })
+        }
     }
 }
 

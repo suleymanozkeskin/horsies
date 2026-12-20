@@ -136,6 +136,7 @@ import type {
   Limits,
   Ops,
   Page,
+  PauseReason,
   Quarantine,
   QuarantineReason,
   Queues,
@@ -355,6 +356,7 @@ export function decodeWorkflowRunEventRaw(rawWire: WireJson): WorkflowRunEvent {
 interface WireRunSummaryLike {
   readonly run: { readonly kind: "task" | "workflow"; readonly id: string };
   readonly name: string;
+  readonly pauseReason: PauseReason | null;
   readonly workflowVersion: number | null;
   readonly state:
     | { readonly kind: "task"; readonly state: TaskRunStateCode }
@@ -419,7 +421,6 @@ function decodeRunSummary(item: WireRunSummaryLike, formOf: WorkflowFormLookup):
     throw new HorsiesDefect("ops.listRuns", `core fact missing: the core listed a run of workflow ${item.name}, which this build does not register, so its form is unknown`);
   }
 
-  // The core's run summary names no pause reason: a paused row is a defect until the core gives it.
   return {
     kind: "WORKFLOW",
     run: makeWorkflowRunIdFromUuid(item.run.id),
@@ -428,7 +429,7 @@ function decodeRunSummary(item: WireRunSummaryLike, formOf: WorkflowFormLookup):
     workflowVersion: item.workflowVersion,
     state: workflowRunStatus(
       item.state.state,
-      { end: item.end ?? undefined, pauseReason: undefined, quarantine },
+      { end: item.end ?? undefined, pauseReason: item.pauseReason ?? undefined, quarantine },
       "ops.listRuns",
     ),
     sentAt: microsToDate(item.sentAt),
