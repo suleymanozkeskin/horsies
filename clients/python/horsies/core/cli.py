@@ -8,7 +8,7 @@ import asyncio
 import sys
 import uuid
 from pathlib import Path
-from typing import Final, assert_never
+from typing import Final, assert_never, cast
 
 import horsies
 import horsies._core as _core
@@ -77,10 +77,10 @@ def _default_dicts(passed: CheckPassed) -> list[dict[str, object]]:
 
 def _write_check_report(report: dict[str, object]) -> int:
     """Writes a core-rendered check report verbatim and returns its exit code."""
-    lines = report['lines']
-    assert isinstance(lines, list)
-    for item in lines:
-        stream, text = item
+    assert isinstance(report['lines'], list)
+    # SAFETY: the core renders each line as a `[stream, text]` pair of strings; `isinstance` leaves the list items unknown.
+    lines = cast('list[tuple[str, str]]', report['lines'])
+    for stream, text in lines:
         if stream == 'STDOUT':
             sys.stdout.write(f'{text}\n')
         else:
