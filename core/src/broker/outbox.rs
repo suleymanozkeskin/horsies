@@ -112,11 +112,12 @@ pub(crate) use held_signal_answers::{
 pub use held_signal_calls::HeldSignalCallError;
 pub(crate) use held_signal_calls::{
     check_call_id_skew, declared_signal_of, encode_held_values, encode_outbox_signal_payload,
-    encode_signal_or_start_payload, encode_signal_payload, HeldPayloadTooLarge, PayloadBound,
+    encode_signal_or_start_payload, encode_signal_payload, signal_target_not_yet_located,
+    HeldPayloadTooLarge, PayloadBound,
 };
 pub(crate) use held_signal_calls::{
-    decode_held_signal_payload, outbox_signal_in_tx, signal_in_caller_tx, HeldMatchKey,
-    HeldSignalCommand, HeldSignalKind, HeldSignalValues,
+    decode_held_signal_payload, decode_outbox_signal_payload, outbox_signal_in_tx,
+    signal_in_caller_tx, HeldMatchKey, HeldSignalCommand, HeldSignalKind, HeldSignalValues,
 };
 #[cfg(test)]
 pub(crate) use held_signal_calls::{outbox_signal_or_start_in_tx, signal_or_start_in_caller_tx};

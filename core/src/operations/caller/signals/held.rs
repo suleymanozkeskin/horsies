@@ -23,9 +23,9 @@ use uuid::Uuid;
 
 use crate::broker::outbox::{
     app_outbox_insert_statement, check_call_id_skew, declared_signal_of, encode_held_values,
-    encode_signal_payload, held_caller_command_statement, AppOutbox, CallerCommandKind,
-    DeferredCallRecord, DeferredCallStorage, DeferredRunEntry, DeferredVerb, HeldPayloadTooLarge,
-    HeldSignalCallError, OutboxError, PayloadBound, RunDefinition,
+    encode_outbox_signal_payload, encode_signal_payload, held_caller_command_statement, AppOutbox,
+    CallerCommandKind, DeferredCallRecord, DeferredCallStorage, DeferredRunEntry, DeferredVerb,
+    HeldPayloadTooLarge, HeldSignalCallError, OutboxError, PayloadBound, RunDefinition,
 };
 use crate::broker::registries::RetentionFamily;
 use crate::core::config::app_databases::AppDatabaseName;
@@ -468,7 +468,7 @@ pub async fn hold_signal_in_outbox<T: CallerTransaction>(
     let command_id = prepared.request_id;
     let values = encode_held_values(codec, prepared, command_id, PayloadBound::StoredMaximum)?;
     let (_, expected_workflow_name) = declared_signal_of(prepared);
-    let payload = encode_signal_payload(
+    let payload = encode_outbox_signal_payload(
         (prepared.target, prepared.target_knowledge),
         expected_workflow_name,
         &values,

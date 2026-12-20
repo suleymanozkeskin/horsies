@@ -7,8 +7,8 @@ use uuid::Uuid;
 use super::*;
 use crate::broker::core_rows::{checkout_batch, roll_back, StatementLog};
 use crate::broker::outbox::{
-    decode_held_signal_payload, ensure_app_outbox_schema, HeldSignalCommand, HeldSignalKind,
-    APP_OUTBOX_TABLE,
+    decode_held_signal_payload, ensure_app_outbox_schema, HeldCallOrigin, HeldSignalCommand,
+    HeldSignalKind, APP_OUTBOX_TABLE,
 };
 use crate::broker::registries::WorkflowForm;
 use crate::broker::workflow_reads::WorkflowRunLocation;
@@ -230,6 +230,27 @@ async fn a_signal_is_outboxed_on_the_app_database_through_the_caller_transaction
         .expect("count")
         .get(0);
     assert_eq!(inside, 1);
+    let payload_sql =
+        format!("SELECT payload FROM public.{APP_OUTBOX_TABLE} WHERE command_id = $1");
+    let payload: Vec<u8> = caller
+        .client()
+        .query_one(&payload_sql, &[&command_id])
+        .await
+        .expect("the outbox payload")
+        .get(0);
+    let (command, origin) = crate::broker::outbox::decode_outbox_signal_payload(&payload)
+        .expect("the outbox signal row has the one form that the relay reads");
+    assert_eq!(origin, HeldCallOrigin::Caller);
+    assert!(
+        matches!(
+            command,
+            HeldSignalCommand::Signal {
+                target_knowledge: SignalTargetKnowledge::Located,
+                ..
+            }
+        ),
+        "the prepared call found its run: {command:?}"
+    );
     caller.rollback().await;
     let after: i64 = crate::test_support::connect(h.db.url())
         .await
