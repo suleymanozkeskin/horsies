@@ -173,10 +173,10 @@ impl DatabaseStepBody for DbSendStep {
                                 .map_err(|e| DatabaseStepBodyError::Unhandled(e.to_string()))?,
                         ),
                         queue: None,
-                        retention: RetentionWire::Days(
+                        retention: Some(RetentionWire::Days(
                             SmallInt::new(RETENTION_DAYS)
                                 .map_err(|e| DatabaseStepBodyError::Unhandled(e.to_string()))?,
-                        ),
+                        )),
                         due: DueWire(TaskSendDue::Immediate),
                         deadline: None,
                         key: None,
