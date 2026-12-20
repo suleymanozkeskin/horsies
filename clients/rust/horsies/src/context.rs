@@ -31,9 +31,9 @@ use crate::outcomes::{
 use crate::reasons::*;
 use crate::registry::CallSpecs;
 use crate::runs::{
-    ChangeToken, ChildOutcome, DurableRunRef, GraphRunRef, Origin, QuarantineId, RunEndKind,
-    RunOutcome, RunRef, RunningSteps, Seen, StepEndKind, StopCause, StopRequested, TaskRunId,
-    TaskRunRef, Timestamp, WorkerId, WorkflowRef, WorkflowRunId, WorkflowRunState,
+    AttemptWorker, ChangeToken, ChildOutcome, DurableRunRef, GraphRunRef, Origin, QuarantineId,
+    RunEndKind, RunOutcome, RunRef, RunningSteps, Seen, StepEndKind, StopCause, StopRequested,
+    TaskRunId, TaskRunRef, Timestamp, WorkerId, WorkflowRef, WorkflowRunId, WorkflowRunState,
 };
 use crate::sealed::Sealed;
 
@@ -298,7 +298,7 @@ struct AttemptFacts {
     number: u32,
     fencing_token: u64,
     operation_key: String,
-    worker: WorkerId,
+    worker: AttemptWorker,
     origin: Origin,
     root_origin: Origin,
     progress_run: ProgressRun,
@@ -391,7 +391,8 @@ impl Attempt {
     pub fn number(&self) -> u32 {
         self.facts.number
     }
-    pub fn worker(&self) -> &WorkerId {
+    /// The worker that claimed this attempt, or `AttemptWorker::RanOnTestRuntime` when the test runtime ran it.
+    pub fn worker(&self) -> &AttemptWorker {
         &self.facts.worker
     }
     /// What made this run.
@@ -537,7 +538,9 @@ impl Attempt {
             AttemptPlace::Claimed(claimed) => {
                 match RetentionClassId::new(claimed.retention_class_id) {
                     Ok(retention_class) => (
-                        claimed.worker_id,
+                        AttemptWorker::Worker(WorkerId::of_core(
+                            horsies_core::text_forms::WorkerIdText(claimed.worker_id),
+                        )),
                         ProgressRun::Claimed(AttemptRun {
                             run: core_run,
                             retention_class,
@@ -555,7 +558,7 @@ impl Attempt {
             AttemptPlace::TestRun(TestRunPlace::OfRuntimeRun { retention_class_id }) => {
                 match RetentionClassId::new(retention_class_id) {
                     Ok(retention_class) => (
-                        0,
+                        AttemptWorker::RanOnTestRuntime,
                         ProgressRun::Claimed(AttemptRun {
                             run: core_run,
                             retention_class,
@@ -567,14 +570,16 @@ impl Attempt {
                     ),
                 }
             }
-            AttemptPlace::TestRun(TestRunPlace::NoDatabase) => (0, ProgressRun::ClassNotGiven),
+            AttemptPlace::TestRun(TestRunPlace::NoDatabase) => {
+                (AttemptWorker::RanOnTestRuntime, ProgressRun::ClassNotGiven)
+            }
         };
         AttemptFacts {
             run: TaskRunId::of_core(core_run),
             number: attempt.attempt().get(),
             fencing_token: attempt.fencing_token().value(),
             operation_key: attempt.operation_key(),
-            worker: WorkerId::of_core(horsies_core::text_forms::WorkerIdText(worker)),
+            worker,
             origin: attempt_origin_of(attempt.origin()),
             root_origin: root_origin_of(attempt.root_origin(), attempt.origin()),
             progress_run,
@@ -589,7 +594,9 @@ impl Attempt {
             number: 1,
             fencing_token: 1,
             operation_key: core_run.uuid().to_string(),
-            worker: WorkerId::of_core(horsies_core::text_forms::WorkerIdText(0)),
+            worker: AttemptWorker::Worker(WorkerId::of_core(
+                horsies_core::text_forms::WorkerIdText(inline.wake_up.worker_id),
+            )),
             origin: Origin::SentByRun {
                 run: RunId::Workflow(WorkflowRunId::of_core(inline.workflow_run)),
                 step: None,
@@ -613,8 +620,8 @@ impl Attempt {
                 queued.fence.claim_generation,
             ),
             operation_key: queued.tree_root.to_string(),
-            worker: WorkerId::of_core(horsies_core::text_forms::WorkerIdText(
-                queued.fence.worker_id,
+            worker: AttemptWorker::Worker(WorkerId::of_core(
+                horsies_core::text_forms::WorkerIdText(queued.fence.worker_id),
             )),
             origin: Origin::SentByCaller,
             root_origin: Origin::SentByCaller,
@@ -684,7 +691,7 @@ impl Attempt {
                     number,
                     fencing_token: u64::from(number),
                     operation_key: view.operation_key.to_string(),
-                    worker: WorkerId::of_core(horsies_core::text_forms::WorkerIdText(0)),
+                    worker: AttemptWorker::RanOnTestRuntime,
                     root_origin: root_origin_of(&view.root_origin, &view.origin),
                     origin,
                     progress_run: ProgressRun::Claimed(AttemptRun {

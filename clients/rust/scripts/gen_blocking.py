@@ -2,7 +2,7 @@
 
 The blocking forms have the same calls, names and outcomes as the async forms; a call blocks until its answer. The
 generator copies each async impl block, drops `async`, keeps every signature, and writes the body: each blocking call
-runs its async call on the shared runtime (`self.runtime.run(self.inner.<name>(<arguments>))`). No blocking body is
+runs its async call on the shared runtime (`self.runtime.run("<Surface>::<name>", self.inner.<name>(<arguments>))`). No blocking body is
 written by hand. A synchronous method that builds or lends a blocking type has a body template in `TEMPLATES`; a
 synchronous method that returns a plain value delegates as it is.
 
@@ -77,14 +77,16 @@ impl BlockingRuntime {
         }
     }
 
-    /// Runs `future` to its end on the calling thread. A call from a thread that a runtime drives (an async task, or
-    /// the thread that blocks on a runtime's own future) is a defect of the caller: it panics with a [`HorsiesDefect`]
-    /// that names the call. A blocking body runs on a thread of the blocking pool, which no runtime drives as a task
-    /// thread, so it is allowed.
-    pub(crate) fn run<F: Future>(&self, future: F) -> F::Output {
-        fn defect_inside_runtime() -> ! {
+    /// Runs `future` to its end on the calling thread. `call` names the blocking call (`Ops::database_time`).
+    ///
+    /// Defect: a call from a thread that a runtime drives (an async task, or the thread that blocks on a runtime's own
+    /// future) is a defect of the caller. It panics with a [`HorsiesDefect`] whose subject is `blocking <call>` and
+    /// whose cause says to call the async form. A blocking body runs on a thread of the blocking pool, which no
+    /// runtime drives as a task thread, so it is allowed.
+    pub(crate) fn run<F: Future>(&self, call: &'static str, future: F) -> F::Output {
+        fn defect_inside_runtime(call: &str) -> ! {
             std::panic::panic_any(HorsiesDefect {
-                subject: "blocking call".to_owned(),
+                subject: format!("blocking {call}"),
                 cause: "a blocking call ran on a thread that an async runtime drives; call the async form of the call, \\
                         or call it from a thread that no async runtime drives"
                     .to_owned(),
@@ -101,7 +103,7 @@ impl BlockingRuntime {
             Ok(output) => output,
             Err(payload) => match started.load(std::sync::atomic::Ordering::Acquire) {
                 true => std::panic::resume_unwind(payload),
-                false => defect_inside_runtime(),
+                false => defect_inside_runtime(call),
             },
         }
     }
@@ -141,10 +143,10 @@ pub struct StepConnection {
 
 impl CallerConnection for StepConnection {
     fn execute(&mut self, statement: &str, params: &[&str]) -> Result<u64, CallerStatementError> {
-        self.runtime.run(crate::CallerConnection::execute(&mut self.inner, statement, params))
+        self.runtime.run("StepConnection::execute", crate::CallerConnection::execute(&mut self.inner, statement, params))
     }
     fn query(&mut self, statement: &str, params: &[&str]) -> Result<Vec<Vec<Option<String>>>, CallerStatementError> {
-        self.runtime.run(crate::CallerConnection::query(&mut self.inner, statement, params))
+        self.runtime.run("StepConnection::query", crate::CallerConnection::query(&mut self.inner, statement, params))
     }
 }
 
@@ -417,7 +419,7 @@ def body_of(owner: str, name: str, is_async: bool, params: str, returns: str, un
     if template is not None:
         return template
     if is_async:
-        return f"self.runtime.run(self.inner.{name}({arguments}))"
+        return f'self.runtime.run("{owner}::{name}", self.inner.{name}({arguments}))'
     # A synchronous method delegates when it answers a plain value. A return type that names a blocking type has to
     # have a template, so the generator names it as not written.
     blocking_words = ("Client", "Transaction", "Schedules", "Queues", "Limits", "Feed", "Ops", "Self", "OutputWriter", "NoWaitApp")

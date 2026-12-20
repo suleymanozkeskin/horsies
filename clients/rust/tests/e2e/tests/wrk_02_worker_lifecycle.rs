@@ -106,6 +106,11 @@ async fn scenario(mode: Mode) {
                 .terminate()
                 .expect("the stop of the first worker");
             let worker_log = scenario.workers.get(first).log_tail();
+            // The serving client installs the core's log subscriber: a worker writes its boot lines to stderr.
+            assert!(
+                worker_log.contains("worker boot:"),
+                "{key}: the worker wrote no core log line: {worker_log}"
+            );
             match exit {
                 WorkerExit::Code(code) => {
                     assert_eq!(code, 0, "{key}: worker exit code {code}: {worker_log}")
