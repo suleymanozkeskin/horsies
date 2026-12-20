@@ -125,12 +125,14 @@ pub async fn reset_installation(
         .map_err(ResetInstallationError::SettingsUnreadable)?;
     let log = StatementLog::from_echo(inputs.config().echo);
     let answer = match handle.pools() {
-        Ok(pools) => {
-            let _ = (own, log);
-            reset_installation_on(pools.main(), current)
+        Ok(pools) => match admit_family_on(pools.main(), own, &shipped_chain(), log).await {
+            Ok(()) => reset_installation_on(pools.main(), current)
                 .await
-                .map_err(ResetInstallationError::NoAnswer)
-        }
+                .map_err(ResetInstallationError::NoAnswer),
+            Err(refusal) => Err(ResetInstallationError::FamilyAdmission(family_error(
+                refusal,
+            ))),
+        },
         Err(error) => Err(ResetInstallationError::SettingsUnreadable(error)),
     };
     let _closed = handle.close().await;
