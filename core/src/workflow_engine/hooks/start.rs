@@ -83,10 +83,18 @@ static INSERT_HOOK_TASK_RUN: TypedStatement = TypedStatement::new(
          INSERT INTO horsies.horsies_task_runs ( \
              id, workflow_run_id, limit_key_digest, sent_at, due_at, deadline, task_name_id, \
              route_id, options_id, step_seq, run_limit_id, priority, max_attempts, \
-             retention_class_id, origin, hook_index, deadline_scope, invocation, input \
+             retention_class_id, origin, hook_index, deadline_scope, invocation, input, \
+             trace_id, trace_carrier \
          ) VALUES ( \
              $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, \
-             1::smallint, $18 \
+             1::smallint, $18, \
+             (SELECT r.run_trace_id FROM horsies.horsies_workflow_runs r \
+              WHERE r.id = $2 AND r.retention_class_id = $14), \
+             (SELECT CASE WHEN $15 = 5 THEN \
+                 horsies.horsies_span_carrier(r.run_trace_id, horsies.horsies_step_span_id(r.id, $10)) \
+              ELSE horsies.horsies_span_carrier(r.run_trace_id, r.run_span_id) END \
+              FROM horsies.horsies_workflow_runs r \
+              WHERE r.id = $2 AND r.retention_class_id = $14) \
          ) \
          ON CONFLICT (id, retention_class_id) DO NOTHING \
          RETURNING id, workflow_run_id, origin, invocation, task_name_id, sent_at, step_seq \
@@ -161,11 +169,21 @@ static INSERT_HOOK_WORKFLOW_RUN: TypedStatement = TypedStatement::new(
              segment, segment_first_seq, run_limit_id, hook_of_step_seq, state, form, depth, \
              wake_up_state, wake_up_crash_count, wake_up_suspect_count, wake_up_placement, \
              build_stage, origin, hook_index, retention_class_id, input, deadline, \
-             state_change_seq \
+             state_change_seq, trace_id, run_trace_id, run_span_id, trace_carrier \
          ) VALUES ( \
              $1, $2, $3, $4, $5, $6, $7, $8, 0, 0, 1, $9, $10, $11, $12, 1::smallint, $13, $14, \
              1::smallint, 0::smallint, 0::smallint, 1::smallint, $15, 6::smallint, $16, $17, $18, \
-             $19, 1 \
+             $19, 1, \
+             (SELECT r.run_trace_id FROM horsies.horsies_workflow_runs r \
+              WHERE r.id = $5 AND r.retention_class_id = $17), \
+             (SELECT r.run_trace_id FROM horsies.horsies_workflow_runs r \
+              WHERE r.id = $5 AND r.retention_class_id = $17), \
+             horsies.horsies_mint_span_id(), \
+             (SELECT CASE WHEN $12 IS NULL THEN \
+                 horsies.horsies_span_carrier(r.run_trace_id, r.run_span_id) \
+              ELSE horsies.horsies_span_carrier(r.run_trace_id, horsies.horsies_step_span_id(r.id, $12)) END \
+              FROM horsies.horsies_workflow_runs r \
+              WHERE r.id = $5 AND r.retention_class_id = $17) \
          ) \
          ON CONFLICT (id, retention_class_id) DO NOTHING \
          RETURNING id, hook_of_workflow_run_id, origin, form, workflow_version_id, started_at, \

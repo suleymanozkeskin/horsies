@@ -109,6 +109,7 @@ pub(crate) async fn record_step_changes_in(
     changes: &[StepStateChange],
     deadline: WorkDeadline,
 ) -> Result<(), BrokerError> {
+    tx.watch_spans(scope.workflow_run_id, scope.retention_class_id);
     let sql = step_change_events_sql(scope.events_leaf);
     let kind = WorkflowEventKind::NonTaskStepChange.to_db_code();
     let generation = scope.wake_up_generation.to_be_bytes().to_vec();
@@ -165,6 +166,7 @@ pub(crate) async fn record_durable_step_change_in(
     state_after: DurableStepState,
     deadline: WorkDeadline,
 ) -> Result<(), BrokerError> {
+    tx.watch_spans(scope.workflow_run_id, scope.retention_class_id);
     match kind.carries_task_run() {
         true => Ok(()),
         false => {

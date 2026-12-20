@@ -104,6 +104,62 @@
 --   A tried lock never waits (the close's id range lock, the feed sequencer
 --   lock, the app outbox relay lock), so it stays outside this order.
 ------------------------------------------------------------------------------------------------------------------------
+-- Trace hierarchy identity helpers
+------------------------------------------------------------------------------------------------------------------------
+
+-- One nonzero 8-byte span id from a stable text. The hash makes step span ids stable for one step row, so a task
+-- row written for the step can carry the step span before the step row is read back.
+CREATE FUNCTION horsies_span_id_from_text(p_text text) RETURNS bigint
+    LANGUAGE sql IMMUTABLE STRICT
+    SET search_path = horsies, pg_temp
+    AS $$
+        SELECT CASE WHEN (h & 9223372036854775807::bigint) = 0
+                    THEN 1 ELSE (h & 9223372036854775807::bigint) END
+        FROM (SELECT hashtextextended(p_text, 0) AS h) s
+    $$;
+
+-- A new nonzero span id. Used where a new run or wake-up opens; production writers set the stored fact explicitly.
+CREATE FUNCTION horsies_mint_span_id() RETURNS bigint
+    LANGUAGE sql VOLATILE
+    SET search_path = horsies, pg_temp
+    AS $$
+        SELECT CASE WHEN (h & 9223372036854775807::bigint) = 0
+                    THEN 1 ELSE (h & 9223372036854775807::bigint) END
+        FROM (SELECT hashtextextended(gen_random_uuid()::text, 0) AS h) s
+    $$;
+
+-- A new nonzero trace id for a run with no caller trace.
+CREATE FUNCTION horsies_mint_trace_id() RETURNS uuid
+    LANGUAGE sql VOLATILE
+    SET search_path = horsies, pg_temp
+    AS $$
+        SELECT CASE WHEN g = '00000000-0000-0000-0000-000000000000'::uuid
+                    THEN '00000000-0000-0000-0000-000000000001'::uuid
+                    ELSE g END
+        FROM (SELECT gen_random_uuid() AS g) s
+    $$;
+
+-- The span id of a step row: stable for the run and its 1-based step number.
+CREATE FUNCTION horsies_step_span_id(p_workflow_run_id uuid, p_step_seq integer) RETURNS bigint
+    LANGUAGE sql IMMUTABLE STRICT
+    SET search_path = horsies, pg_temp
+    AS $$
+        SELECT horsies_span_id_from_text(
+            'step|' || p_workflow_run_id::text || '|' || p_step_seq::text
+        )
+    $$;
+
+-- The canonical W3C traceparent carrier text of the span (trace id, span id). The stored caller carrier keeps its
+-- own form; this text is built for the parent of a task attempt or a child run.
+CREATE FUNCTION horsies_span_carrier(p_trace_id uuid, p_span_id bigint) RETURNS text
+    LANGUAGE sql IMMUTABLE STRICT
+    SET search_path = horsies, pg_temp
+    AS $$
+        SELECT '{"traceparent":"00-' || replace(p_trace_id::text, '-', '')
+               || '-' || lpad(to_hex(p_span_id), 16, '0') || '-01"}'
+    $$;
+
+------------------------------------------------------------------------------------------------------------------------
 -- Sequences
 ------------------------------------------------------------------------------------------------------------------------
 
@@ -1600,7 +1656,8 @@ CREATE TABLE horsies_workflow_runs (
     fire_command_id uuid NULL,            -- origin 2, fired_by 2: the fire_slot command row (kind 16)
     hook_of_workflow_run_id uuid NULL,    -- origin 6: the subject run of the end hook (this run is in the subject's
                                           -- tree at depth + 1, with no parent)
-    trace_id uuid NULL,                   -- the 16-byte trace id of the span that started the run
+    trace_id uuid NULL,                   -- the 16-byte trace id of the caller span that started the run (O16)
+    run_trace_id uuid NOT NULL, -- the trace of this run's span tree
     started_at timestamptz NOT NULL,
     due_at timestamptz NOT NULL,          -- when the first wake-up may run (the start time with no delay); the
                                           -- workflow run deadline counts from it
@@ -1634,6 +1691,8 @@ CREATE TABLE horsies_workflow_runs (
     segment integer NULL,                 -- durable: the current segment
     segment_first_seq integer NULL,       -- durable: the first step_seq of the current segment
     wake_up_worker_id integer NULL,       -- set exactly while a wake-up runs
+    wake_up_span_id bigint NULL, -- the active wake-up span id, set exactly while a wake-up runs
+    run_span_id bigint NOT NULL, -- the span id of this run's own span
     pending_version_id integer NULL,      -- a durable function run: the version that move_to_version named; the next
                                           -- wake-up replays the current segment with its code; a match moves the run,
                                           -- a mismatch clears it (kept in states 1, 2, 3 and 6; cleared by the move
@@ -1851,6 +1910,13 @@ CREATE TABLE horsies_workflow_runs (
     -- the trace facts of the span that started the run; TRACE_CARRIER_MAXIMUM
     CONSTRAINT horsies_workflow_runs_trace_pair CHECK ((trace_carrier IS NULL) = (trace_id IS NULL)),
     CONSTRAINT horsies_workflow_runs_trace_carrier_length CHECK (octet_length(trace_carrier) <= 4096),
+    -- the run span facts: nonzero ids, and an active wake-up span id exactly while a wake-up runs
+    CONSTRAINT horsies_workflow_runs_run_trace_nonzero CHECK (run_trace_id <> '00000000-0000-0000-0000-000000000000'::uuid),
+    CONSTRAINT horsies_workflow_runs_run_span_nonzero CHECK (run_span_id <> 0),
+    CONSTRAINT horsies_workflow_runs_wake_up_span_shape CHECK (
+        (wake_up_state = 2) = (wake_up_span_id IS NOT NULL)
+        AND (wake_up_span_id IS NULL OR wake_up_span_id <> 0)
+    ),
     -- the end position exactly with the end
     CONSTRAINT horsies_workflow_runs_ended_xact_by_end CHECK ((ended_xact_id IS NULL) = (ended_at IS NULL)),
     CONSTRAINT horsies_workflow_runs_input_length CHECK (octet_length(input) <= 268435456),
@@ -1916,6 +1982,8 @@ CREATE TABLE horsies_workflow_run_steps (
     inline_attempt_began_at timestamptz NULL,    -- greatest(horsies_now, the claim time) in the begin of the attempt
     inline_attempt_claim_generation bigint NULL, -- the wake-up generation that began it
     step_seq integer NOT NULL,            -- 1-based step number (graph: node index + 1; durable: call order)
+    span_id bigint NOT NULL, -- the span id of this step or wait span
+    wake_up_span_id bigint NOT NULL, -- the wake-up span that opened this step
     ended_rank integer NULL,              -- the order in which the wake-up recorded the end (every ended step)
     input_rank_bound integer NULL,        -- a started graph task step: its input uses only dependencies with a lower
                                           -- ended rank (the next_ended_rank at the start)
@@ -1954,6 +2022,7 @@ CREATE TABLE horsies_workflow_run_steps (
                                           -- position of signal_name_ids; a NULL element: the member has no match key
     CONSTRAINT horsies_workflow_run_steps_pkey PRIMARY KEY (workflow_run_id, step_seq, retention_class_id),
     CONSTRAINT horsies_workflow_run_steps_step_seq_positive CHECK (step_seq >= 1),
+    CONSTRAINT horsies_workflow_run_steps_span_ids_nonzero CHECK (span_id <> 0 AND wake_up_span_id <> 0),
     CONSTRAINT horsies_workflow_run_steps_kind_known CHECK (kind BETWEEN 1 AND 19),
     CONSTRAINT horsies_workflow_run_steps_state_known CHECK (state BETWEEN 1 AND 8),
     CONSTRAINT horsies_workflow_run_steps_released_only_children CHECK (state <> 8 OR kind = 4),
@@ -2253,7 +2322,9 @@ CREATE TABLE horsies_workflow_run_wake_ups (
                                           -- stopped (exit 80), 3 another exit code, 4 a protocol violation; and 5 not
                                           -- seen (the worker killed it and saw no exit in CHILD_KILL_WAIT)
     retention_class_id smallint NOT NULL,
+    span_id bigint NOT NULL, -- the span id of this wake-up
     CONSTRAINT horsies_workflow_run_wake_ups_pkey PRIMARY KEY (workflow_run_id, wake_up_generation, retention_class_id),
+    CONSTRAINT horsies_workflow_run_wake_ups_span_id_nonzero CHECK (span_id <> 0),
     CONSTRAINT horsies_workflow_run_wake_ups_how_known CHECK (ended_how BETWEEN 1 AND 18 OR ended_how IN (21, 24, 25)),
     -- Codes 19, 20, 22 and 23 of the seat end list are attempt codes (22: an inline step stopped by its wake-up's
     -- time limit; 23: the stored input of an attempt does not decode); codes 21, 24 and 25 are for attempts and

@@ -474,6 +474,9 @@ mod tests {
             cancel_grace_micros: 1_000_000,
             wake_up_crash_limit: 3,
             trace: crate::events::RunTrace::NoCarrier,
+            run_trace_id: Uuid::from_u128(0x33),
+            run_span_id: 11,
+            wake_up_span_id: 12,
         }
     }
 

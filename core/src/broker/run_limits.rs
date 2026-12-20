@@ -713,6 +713,7 @@ pub async fn run_workflow_arrival_pass(
         };
 
         let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+        tx.watch_spans(workflow_run_id, retention_class_id);
 
         // Lock order step 1: workflow run leaf row FOR UPDATE.
         let lock_run_sql = format!(

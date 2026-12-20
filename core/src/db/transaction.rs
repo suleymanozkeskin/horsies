@@ -24,6 +24,7 @@
 use std::sync::Arc;
 
 use tokio_postgres::Row;
+use uuid::Uuid;
 
 use super::ddl::PartitionDdl;
 use super::deadline::WorkDeadline;
@@ -134,6 +135,10 @@ enum TransactionState {
 pub struct Transaction<'c> {
     connection: &'c mut PooledConnection,
     state: TransactionState,
+    /// The workflow run whose end facts this transaction may write. The
+    /// commit hook reads the end-fact rows this transaction wrote before
+    /// `COMMIT` and submits their spans after it succeeds.
+    span_watch: Option<(Uuid, i16)>,
 }
 
 /// How [`Transaction::rollback`] ended.
@@ -172,11 +177,20 @@ impl PooledConnection {
         Ok(Transaction {
             connection: self,
             state: TransactionState::Open,
+            span_watch: None,
         })
     }
 }
 
 impl Transaction<'_> {
+    /// Marks the workflow run whose run, wake-up, step or wait end facts this
+    /// transaction writes. Before `COMMIT` the commit hook reads the end-fact
+    /// rows that this transaction wrote; after the commit it builds and
+    /// submits their span records.
+    pub(crate) fn watch_spans(&mut self, workflow_run_id: Uuid, retention_class_id: i16) {
+        self.span_watch = Some((workflow_run_id, retention_class_id));
+    }
+
     /// The retention classes that the connections of the pool read.
     pub(crate) fn retention_class_cache(&self) -> &RetentionClassCache {
         self.connection.retention_class_cache()
@@ -345,6 +359,7 @@ impl Transaction<'_> {
     pub async fn commit(mut self, deadline: WorkDeadline) -> Result<(), StatementFailure> {
         let name = TransactionCommand::Commit.name();
         let tapped = self.read_feed_groups(deadline).await;
+        let span_rows = self.read_span_rows(deadline).await;
         match self.state {
             TransactionState::Open => {
                 let result = self
@@ -354,6 +369,11 @@ impl Transaction<'_> {
                 self.state = TransactionState::Ended;
                 if let (Ok(()), Some((tap, groups))) = (&result, tapped) {
                     tap.keep(groups);
+                }
+                if result.is_ok() {
+                    if let Some(rows) = span_rows {
+                        crate::telemetry::hierarchy::submit_commit_spans(&rows);
+                    }
                 }
                 if let Err(StatementFailure::NotSent { .. }) = &result {
                     // `COMMIT` was not sent (its deadline had passed), so the
@@ -380,6 +400,35 @@ impl Transaction<'_> {
                     statement: name,
                     cause: NotSentCause::ConnectionDiscarded,
                 })
+            }
+        }
+    }
+
+    /// Reads the end-fact rows of the watched workflow run that this
+    /// transaction wrote, in a savepoint so a failure never aborts the commit.
+    /// Reads nothing without a watched run, without a span sink, or when the
+    /// transaction is not open.
+    async fn read_span_rows(
+        &mut self,
+        deadline: WorkDeadline,
+    ) -> Option<crate::telemetry::hierarchy::CommitSpanRows> {
+        let (run_id, class) = self.span_watch?;
+        if !crate::telemetry::hierarchy::has_sink() {
+            return None;
+        }
+        let TransactionState::Open = self.state else {
+            return None;
+        };
+        match crate::telemetry::hierarchy::read_commit_span_rows_in(self, run_id, class, deadline)
+            .await
+        {
+            Ok(rows) => Some(rows),
+            Err(error) => {
+                tracing::warn!(
+                    "the end-fact rows of the transaction could not be read; no span is \
+                     exported for it: {error}"
+                );
+                None
             }
         }
     }

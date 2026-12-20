@@ -1,14 +1,5 @@
 // Scenario OBS-03: the CMP-01 programme exports its attempt spans to a local collector, with no payload attribute;
-// the full run, wake-up and step trace tree with child links is a strict xfail for the missing client spans.
-//
-// TypeScript findings (`test.failing`):
-// 1. The TypeScript client carries no trace on a start (the start request sends `trace: null`), so a run started under
-//    an active OpenTelemetry span has no `traceId` and the collector's spans are not in the trace of the caller's root
-//    span. Smallest reproduction: tests/integration/old_telemetry.test.ts (`a start inside a span gives the workflow
-//    run the trace id of that span`, `test.failing`).
-// 2. The exported spans are per-attempt task spans only: no workflow run, wake-up or step span links the attempt spans
-//    under a parent step, which is the core limit of the Python original `BUG_NO_TRACE_TREE`. The test itself is the
-//    smallest reproduction.
+// the full run, wake-up and step trace tree with child links.
 
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
@@ -38,6 +29,7 @@ import {
   type Shipment,
 } from "./programs/fulfilment.ts";
 import { OTLP_ENDPOINT_VARIABLE, program } from "./programs/observed_fulfilment.ts";
+import { workflowRunIdToUuid } from "../../../horsies/src/v9/ids.ts";
 
 const APPROVER = "obs03approver7f3a";
 
@@ -202,7 +194,29 @@ function checkNoPayloadAttributes(spans: readonly SpanFacts[], sentinels: readon
   }
 }
 
-function checkTraceTree(spans: readonly SpanFacts[], rootTrace: string): void {
+const TREE_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
+  "horsies.workflow.id",
+  "horsies.workflow.name",
+  "horsies.workflow.form",
+  "horsies.workflow.version",
+  "horsies.workflow.root_id",
+  "horsies.workflow.depth",
+  "horsies.workflow.origin",
+  "horsies.workflow.end",
+  "horsies.wake_up.generation",
+  "horsies.worker.id",
+  "horsies.wake_up.end",
+  "horsies.wake_up.steps_recorded",
+  "horsies.step.seq",
+  "horsies.step.kind",
+  "horsies.step.end",
+  "horsies.workflow.node_index",
+  "horsies.wait.kind",
+  "horsies.wait.outcome",
+  "error.type",
+]);
+
+function checkTraceTree(spans: readonly SpanFacts[], rootTrace: string, rootSpanId: string, rootRunText: string): void {
   const tree = spans.filter((span) => !span.attributes.has("horsies.task.name"));
 
   assert.ok(
@@ -216,18 +230,100 @@ function checkTraceTree(spans: readonly SpanFacts[], rootTrace: string): void {
     strays.length === 0,
     `${String(strays.length)} spans are outside the trace of the root start, for example ${strays[0]?.name ?? ""}`,
   );
-  const treeIds = new Set(tree.map((span) => span.spanId));
-  const attempts = spans.filter((span) => span.attributes.has("horsies.task.name"));
+  const byId = new Map(tree.map((span) => [span.spanId, span]));
 
-  assert.ok(attempts.every((span) => treeIds.has(span.parentSpanId)), "an attempt span is not linked under a step span");
-  const roots = tree.filter((span) => !treeIds.has(span.parentSpanId));
+  assert.equal(byId.size, tree.length, "duplicate span ids in the tree");
+  const attempts = spans.filter((span) => span.attributes.has("horsies.task.name"));
+  const runSpans = tree.filter((span) => span.name.startsWith("horsies.workflow."));
+  const wakeSpans = tree.filter((span) => span.name.startsWith("horsies.wake_up."));
+  const stepSpans = tree.filter((span) => span.name.startsWith("horsies.step."));
+  const waitSpans = tree.filter((span) => span.name.startsWith("horsies.wait."));
+
+  assert.ok(runSpans.length > 0 && wakeSpans.length > 0 && stepSpans.length > 0 && waitSpans.length > 0);
+  const roots = runSpans.filter((span) => !byId.has(span.parentSpanId));
 
   assert.equal(roots.length, 1, `${String(roots.length)} root spans in the tree, expected one run span`);
+  const root = roots[0];
+
+  assert.ok(root !== undefined);
+  assert.equal(root.name, "horsies.workflow.cmp01_fulfil_batch");
+  assert.equal(root.parentSpanId, rootSpanId);
+  assert.equal(root.attributes.get("horsies.workflow.id"), rootRunText);
+  for (const span of tree) {
+    const unknown = [...span.attributes.keys()].filter((key) => !TREE_ATTRIBUTE_KEYS.has(key));
+
+    assert.equal(unknown.length, 0, `${span.name}: unexpected attributes ${JSON.stringify(unknown.sort())}`);
+  }
+  for (const span of runSpans) {
+    if (span === root) {
+      continue;
+    }
+    const parent = byId.get(span.parentSpanId);
+
+    assert.ok(parent !== undefined && parent.name.startsWith("horsies.step."), `child run ${span.name} under a step span`);
+  }
+  for (const span of wakeSpans) {
+    const parent = byId.get(span.parentSpanId);
+
+    assert.ok(parent !== undefined && parent.name.startsWith("horsies.workflow."), `wake-up ${span.name} under a run span`);
+    assert.equal(parent.attributes.get("horsies.workflow.id"), span.attributes.get("horsies.workflow.id"));
+  }
+  for (const span of stepSpans.concat(waitSpans)) {
+    const parent = byId.get(span.parentSpanId);
+
+    assert.ok(parent !== undefined && parent.name.startsWith("horsies.wake_up."), `step ${span.name} under a wake-up span`);
+    assert.equal(parent.attributes.get("horsies.workflow.id"), span.attributes.get("horsies.workflow.id"));
+  }
+  for (const span of attempts) {
+    const parent = byId.get(span.parentSpanId);
+
+    assert.ok(parent !== undefined && parent.name.startsWith("horsies.step."), `attempt ${span.name} under a step span`);
+    assert.equal(parent.attributes.get("horsies.workflow.id"), span.attributes.get("horsies.workflow.id"));
+  }
+  const price = attempts.filter((span) => span.attributes.get("horsies.task.name") === "cmp01_price_batch");
+
+  assert.equal(price.length, 2);
+  assert.equal(new Set(price.map((span) => span.parentSpanId)).size, 1, "the price retry moved to another step span");
+  const waitsWithSignal = waitSpans.filter((span) => span.events.some((event) => event.name === "horsies.signal.consumed"));
+
+  assert.equal(waitsWithSignal.length, 2);
+  const runsWithSignal = runSpans.filter((span) => span.events.some((event) => event.name === "horsies.signal.accepted"));
+
+  assert.equal(runsWithSignal.length, 2);
+  for (const span of runsWithSignal) {
+    const names = span.events.map((event) => event.name);
+
+    assert.equal(names.filter((name) => name === "horsies.signal.accepted").length, 1);
+    assert.equal(names.filter((name) => name === "horsies.signal.consumed").length, 1);
+  }
+  const attemptKeys = attempts.map(
+    (span) => `${String(span.attributes.get("horsies.task.id"))}:${String(span.attributes.get("horsies.attempt"))}:${span.parentSpanId}`,
+  );
+
+  assert.equal(new Set(attemptKeys).size, attemptKeys.length, "duplicate attempt span");
+  const wakeKeys = wakeSpans.map(
+    (span) => `${String(span.attributes.get("horsies.workflow.id"))}:${String(span.attributes.get("horsies.wake_up.generation"))}`,
+  );
+
+  assert.equal(new Set(wakeKeys).size, wakeKeys.length, "duplicate wake-up span");
+  checkNoPayloadAttributes(spans, SENTINELS);
+  for (const span of spans) {
+    for (const event of span.events) {
+      for (const [key, value] of event.attributes) {
+        assert.ok(!PAYLOAD_LIKE_KEYS.some((word) => key.toLowerCase().includes(word)), `${event.name} ${key}`);
+        for (const sentinel of SENTINELS) {
+          assert.ok(!String(value).includes(sentinel), `${event.name} ${key}`);
+        }
+      }
+    }
+  }
 }
 
 interface RunResult {
   readonly spans: readonly SpanFacts[];
   readonly rootTrace: string;
+  readonly rootSpanId: string;
+  readonly rootRunText: string;
   readonly stateTraceId: string | undefined;
 }
 
@@ -275,7 +371,7 @@ async function runScenario(scenario: harness.Scenario): Promise<RunResult> {
       await ledger.openGate(url, PACK_GATE);
 
       result = await withTracer(async (innerTracer) => {
-        const { started, rootTrace } = await (async () => {
+        const { started, rootTrace, rootSpanId } = await (async () => {
           const rootSpan = innerTracer.startSpan("obs03-start");
 
           try {
@@ -284,7 +380,11 @@ async function runScenario(scenario: harness.Scenario): Promise<RunResult> {
               async () => await harness.whenRangeOpen(() => app.start(prog.fulfilBatch, BATCH)),
             );
 
-            return { started: answer, rootTrace: rootSpan.spanContext().traceId };
+            return {
+              started: answer,
+              rootTrace: rootSpan.spanContext().traceId,
+              rootSpanId: rootSpan.spanContext().spanId,
+            };
           } finally {
             rootSpan.end();
           }
@@ -324,13 +424,21 @@ async function runScenario(scenario: harness.Scenario): Promise<RunResult> {
         await invariants.checkEffectsOnce(url, expectedEffects(BATCH));
         await invariants.checkNoStuckRun(app);
 
+        const rootRunText = workflowRunIdToUuid(root.id);
+
+        await harness.waitUntil(
+          async () => (collector.spans().some(
+            (span) => span.name.startsWith("horsies.workflow.") && span.attributes.get("horsies.workflow.id") === rootRunText,
+          ) ? true : undefined),
+          { bound: harness.STEP_BOUND, what: "the root workflow run span" },
+        );
         const exitCode = await worker.terminate();
 
         assert.equal(exitCode, 0, `${String(exitCode)}: ${worker.logTail()}`);
         assert.deepEqual(await worker.leakedChildren(), []);
-        const spans = await waitForSpans(collector, EXPECTED_SPAN_COUNT, harness.STEP_BOUND);
+        const spans = collector.spans();
 
-        return { spans: [...spans], rootTrace, stateTraceId };
+        return { spans: [...spans], rootTrace, rootSpanId, rootRunText, stateTraceId };
       });
     });
 
@@ -347,10 +455,10 @@ async function runScenario(scenario: harness.Scenario): Promise<RunResult> {
 }
 
 describe("OBS-03 trace tree", () => {
-  test.failing("obs_03_exports_attempt_spans_without_payloads", async () => {
+  test("obs_03_exports_attempt_spans_without_payloads", async () => {
     await harness.withScenario("obs03_spans", async (scenario) => {
       const result = await runScenario(scenario);
-      const spans = result.spans;
+      const spans = result.spans.filter((span) => span.attributes.has("horsies.task.name"));
 
       assert.equal(spans.length, EXPECTED_SPAN_COUNT, `${String(spans.length)} spans, expected ${String(EXPECTED_SPAN_COUNT)}`);
       const names: Record<string, number> = {};
@@ -378,8 +486,7 @@ describe("OBS-03 trace tree", () => {
 
       checkNoPayloadAttributes(spans, SENTINELS);
 
-      // The Python original also asserts the run carries the trace id of the caller's active root span. The
-      // TypeScript client sends no trace on a start (smallest reproduction: tests/integration/old_telemetry.test.ts).
+      // The run carries the trace id of the caller's active root span.
       assert.ok(
         result.stateTraceId !== undefined && result.stateTraceId.length > 0,
         `the root run has no trace id; expected the trace of the caller's span ${result.rootTrace}`,
@@ -391,11 +498,11 @@ describe("OBS-03 trace tree", () => {
     });
   }, 180_000);
 
-  test.failing("obs_03_collector_has_one_trace_tree_of_run_wake_up_and_step_spans", async () => {
+  test("obs_03_collector_has_one_trace_tree_of_run_wake_up_and_step_spans", async () => {
     await harness.withScenario("obs03_tree", async (scenario) => {
       const result = await runScenario(scenario);
 
-      checkTraceTree(result.spans, result.rootTrace);
+      checkTraceTree(result.spans, result.rootTrace, result.rootSpanId, result.rootRunText);
     });
   }, 180_000);
 });

@@ -559,6 +559,8 @@ core/src/telemetry/endpoint.rs	71	LEAST_REQUEST_BYTES	usize	8 * 1024	no
 core/src/telemetry/exposition.rs	20	PROMETHEUS_TEXT_CONTENT_TYPE	&str	"text/plain; version=0.0.4; charset=utf-8"	no
 core/src/telemetry/fleet.rs	62	FLEET_COUNT_LIMIT	i64	100_000	no
 core/src/telemetry/fleet.rs	66	FLEET_READ_INTERVAL	Duration	Duration::from_secs(15)	no
+core/src/telemetry/hierarchy.rs	38	SPAN_EVENT_MAXIMUM	usize	128	no
+core/src/telemetry/hierarchy.rs	41	SPAN_QUEUE_CAPACITY	usize	1_024	no
 core/src/telemetry/listen.rs	17	MAX_LISTEN_HOST_BYTES	usize	253	no
 core/src/telemetry/otlp.rs	62	ISOLATED_FLUSH_BOUND	Duration	Duration::from_secs(2)	no
 core/src/telemetry/otlp.rs	66	STOP_FLUSH_BOUND	Duration	Duration::from_secs(2)	no
@@ -835,12 +837,12 @@ core/src/workflow_engine/hooks/reference.rs	23	SUBJECT_RUN_END	u8	1	no
 core/src/workflow_engine/hooks/reference.rs	24	SUBJECT_STEP_END	u8	2	no
 core/src/workflow_engine/hooks/reference.rs	25	RUN_END_LENGTH	usize	20	no
 core/src/workflow_engine/hooks/reference.rs	26	STEP_END_LENGTH	usize	24	no
-core/src/workflow_engine/hooks/run_end.rs	337	ENDING_CAUSE_MISSING_SQLSTATE	&str	"22H01"	no
+core/src/workflow_engine/hooks/run_end.rs	338	ENDING_CAUSE_MISSING_SQLSTATE	&str	"22H01"	no
 core/src/workflow_engine/hooks/start.rs	41	DEADLINE_BEFORE_EVERY_ATTEMPT	i16	2	no
 core/src/workflow_engine/hooks/start.rs	43	LIMIT_SUBJECT_TASK_RUN	i16	1	no
 core/src/workflow_engine/hooks/start.rs	44	LIMIT_SUBJECT_WORKFLOW_RUN	i16	2	no
-core/src/workflow_engine/hooks/start.rs	470	ORIGIN_STEP_END_HOOK	i16	5	no
-core/src/workflow_engine/hooks/start.rs	474	ORIGIN_RUN_END_HOOK	i16	6	no
+core/src/workflow_engine/hooks/start.rs	488	ORIGIN_STEP_END_HOOK	i16	5	no
+core/src/workflow_engine/hooks/start.rs	492	ORIGIN_RUN_END_HOOK	i16	6	no
 core/src/workflow_engine/hooks/target_ids.rs	51	HOOK_TARGET_CACHE_ENTRIES	usize	4_096	no
 core/src/workflow_engine/hooks/target_ids.rs	57	HOOK_TARGET_ROWS_MAXIMUM	i64	100_000	no
 core/src/workflow_engine/lifecycle/record.rs	26	OPERATOR_COMMAND_SWEEP_MARK	i16	2	no

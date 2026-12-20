@@ -757,6 +757,7 @@ async fn release_claimed_wake_ups_batch(
         let cluster_stripe: Option<i16> = column(row, scan_stmt, "cluster_stripe")?;
 
         let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+        tx.watch_spans(workflow_run_id, retention_class_id);
 
         // A claimed entry holds its generation (CHECK
         // horsies_wake_up_queue_generation_by_state).

@@ -2314,9 +2314,9 @@ async fn seed_wake_up_losses_over_a_shared_loss(
         .execute(
             "INSERT INTO horsies.horsies_workflow_run_wake_ups \
                  (workflow_run_id, wake_up_generation, began_at, ended_at, worker_id, \
-                  steps_recorded, exit_value, ended_how, exit_kind, retention_class_id) \
+                  steps_recorded, exit_value, ended_how, exit_kind, retention_class_id, span_id) \
              SELECT r.id, nextval('horsies.horsies_claim_generation'), now(), now(), 1, 0, NULL, \
-                    10, NULL, r.retention_class_id \
+                    10, NULL, r.retention_class_id, horsies.horsies_mint_span_id() \
              FROM horsies.horsies_workflow_runs r, generate_series(1, $2::int) \
              WHERE r.id = $1",
             &[&run, &i32::from(FRESH_RULE_PROBE_DEPTH)],

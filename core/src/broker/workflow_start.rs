@@ -1247,7 +1247,7 @@ mod tests {
             .client()
             .execute(
                 "UPDATE horsies.horsies_workflow_runs \
-                 SET wake_up_state = 2, wake_up_generation = 10, wake_up_began_at = horsies.horsies_now(), wake_up_worker_id = $2 \
+                 SET wake_up_state = 2, wake_up_span_id = horsies.horsies_mint_span_id(), wake_up_generation = 10, wake_up_began_at = horsies.horsies_now(), wake_up_worker_id = $2 \
                  WHERE id = $1 AND retention_class_id = $3",
                 &[&wf_id, &fx.worker_id, &fx.period_class_id],
             )
@@ -1305,7 +1305,7 @@ mod tests {
             .client()
             .execute(
                 "UPDATE horsies.horsies_workflow_runs \
-                 SET wake_up_state = 2, wake_up_generation = 11, wake_up_began_at = horsies.horsies_now(), wake_up_worker_id = $2 \
+                 SET wake_up_state = 2, wake_up_span_id = horsies.horsies_mint_span_id(), wake_up_generation = 11, wake_up_began_at = horsies.horsies_now(), wake_up_worker_id = $2 \
                  WHERE id = $1 AND retention_class_id = $3",
                 &[&wf_id, &fx.worker_id, &fx.period_class_id],
             )

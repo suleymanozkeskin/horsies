@@ -161,7 +161,7 @@ fn send_call_of<In: Value, T, E>(
         deadline,
         once: key.map(|key| once_of(name, key)).transpose()?,
         run_limit: item.run_limit,
-        trace: None,
+        trace: crate::trace_context::context_trace(name, "input")?,
         sent_at: None,
     })
 }
@@ -215,7 +215,7 @@ fn start_call_named<S: StartCall>(
         deadline,
         once: key.map(|key| once_of(name, key)).transpose()?,
         run_limit: item.run_limit,
-        trace: None,
+        trace: crate::trace_context::context_trace(name, "input")?,
         started_at: None,
     })
 }

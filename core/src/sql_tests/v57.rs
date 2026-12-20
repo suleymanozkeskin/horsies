@@ -47,7 +47,7 @@ const COMPACT_CHECKS_PROOF_SQL: &str = include_str!("cases/v57/compact_checks_pr
 
 /// Expected case counts for every baseline SQL suite.
 const EXPECTED_DDL_CASES: usize = 1357;
-const EXPECTED_DDL_WIDTH_CASES: usize = 113;
+const EXPECTED_DDL_WIDTH_CASES: usize = 122;
 const EXPECTED_DDL_WIDTH_ROWS: usize = 94;
 const EXPECTED_CORRECTNESS_CHECKS: usize = 166;
 const EXPECTED_PLAN_COUNT: usize = 236;
@@ -59,9 +59,9 @@ const EXPECTED_AMENDMENTS_V54_CHECKS: usize = 40;
 const EXPECTED_AMENDMENTS_V55_CHECKS: usize = 60;
 const EXPECTED_AMENDMENTS_V56_CHECKS: usize = 69;
 const EXPECTED_ALTERNATIVES_CHECKS: usize = 52;
-const EXPECTED_TOTAL_CHECKS: usize = 264;
+const EXPECTED_TOTAL_CHECKS: usize = 269;
 const EXPECTED_COMPACT_CHANGED_CHECKS: usize = 107;
-const EXPECTED_COMPACT_UNCHANGED_CHECKS: usize = 157;
+const EXPECTED_COMPACT_UNCHANGED_CHECKS: usize = 162;
 /// Objects of the schema `horsies` after the baseline files `0001` and `0002`,
 /// counted from the catalog by `v57_baseline_object_counts`: the foreign keys,
 /// the tables with the partitioned parents, the indexes with the partitioned
@@ -702,7 +702,7 @@ async fn prepare_v57_database_on(
     (database, session)
 }
 
-/// Runs `ddl_check_v57.sql` and verifies all DDL cases and 113 width cases pass.
+/// Runs `ddl_check_v57.sql` and verifies all DDL cases and 122 width cases pass.
 async fn assert_ddl_suite(apply_compact: bool) {
     let (_db, session) = prepare_v57_database(SetupMode::Bare { apply_compact }).await;
     let mut runner = ScriptRunner::new(&session, &[]);

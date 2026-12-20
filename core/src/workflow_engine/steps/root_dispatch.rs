@@ -107,12 +107,13 @@ static INSERT_STEP_TASK_RUNS_WITH_FEED: TypedStatement = TypedStatement::new(
          ) \
          SELECT \
              u.id, $1, NULL, u.limit_key_digest, NULL, \
-             NULL, NULL, NULL, NULL, $17, \
+             NULL, NULL, NULL, NULL, (SELECT r.run_trace_id FROM horsies.horsies_workflow_runs r WHERE r.id = $1 AND r.retention_class_id = $3), \
              $2, u.due_at, u.deadline, u.task_name_id, u.route_id, \
              u.options_id, u.step_seq, NULL, u.run_limit_id, NULL, \
              NULL, u.priority, u.max_attempts, $3, 4::smallint, \
              NULL, NULL, u.deadline_scope, 1::smallint, u.input, \
-             $18, NULL \
+             horsies.horsies_span_carrier((SELECT r.run_trace_id FROM horsies.horsies_workflow_runs r WHERE r.id = $1 AND r.retention_class_id = $3), horsies.horsies_step_span_id($1, u.step_seq)), \
+             NULL \
          FROM unnest( \
              $4::uuid[], $5::uuid[], $6::timestamptz[], $7::int4[], $8::int4[], \
              $9::int4[], $10::int4[], $11::int4[], $12::int2[], $13::int2[], $14::bytea[], \
@@ -163,8 +164,6 @@ static INSERT_STEP_TASK_RUNS_WITH_FEED: TypedStatement = TypedStatement::new(
         ParameterType::ByteaArray,       // $14 inputs
         ParameterType::TimestamptzArray, // $15 deadlines
         ParameterType::Int2Array,        // $16 deadline_scopes
-        ParameterType::Uuid,             // $17 trace_id
-        ParameterType::Text,             // $18 trace_carrier
     ],
 );
 
@@ -222,6 +221,7 @@ static INSERT_CHILD_WORKFLOW_RUNS_WITH_FEED: TypedStatement = TypedStatement::ne
              id, root_workflow_run_id, parent_workflow_run_id, request_digest, key_digest, \
              limit_key_digest, rerun_of_workflow_run_id, rerun_root_workflow_run_id, \
              started_by_workflow_run_id, fire_command_id, hook_of_workflow_run_id, trace_id, \
+             run_trace_id, run_span_id, \
              started_at, due_at, ended_at, ending_started_at, deadline, end_window_ends_at, \
              pause_event_seq, quarantine_event_seq, quarantined_at, ended_xact_id, \
              wake_up_generation, wake_up_began_at, workflow_version_id, shape_id, \
@@ -237,7 +237,8 @@ static INSERT_CHILD_WORKFLOW_RUNS_WITH_FEED: TypedStatement = TypedStatement::ne
          SELECT \
              u.id, $1, $2, u.request_digest, NULL, \
              u.limit_key_digest, NULL, NULL, \
-             NULL, NULL, NULL, $19, \
+             NULL, NULL, NULL, (SELECT r.run_trace_id FROM horsies.horsies_workflow_runs r WHERE r.id = $2 AND r.retention_class_id = $5), \
+             (SELECT r.run_trace_id FROM horsies.horsies_workflow_runs r WHERE r.id = $2 AND r.retention_class_id = $5), horsies.horsies_mint_span_id(), \
              $3, u.due_at, NULL, NULL, u.deadline, NULL, \
              NULL, NULL, NULL, NULL, \
              NULL, NULL, u.workflow_version_id, NULL, \
@@ -247,7 +248,7 @@ static INSERT_CHILD_WORKFLOW_RUNS_WITH_FEED: TypedStatement = TypedStatement::ne
              1::smallint, NULL, NULL, NULL, u.form, $4, \
              1::smallint, 0::smallint, 0::smallint, 1::smallint, \
              u.build_stage, 3::smallint, NULL, NULL, NULL, NULL, \
-             $5, u.input, NULL, NULL, NULL, $20, 1 \
+             $5, u.input, NULL, NULL, NULL, horsies.horsies_span_carrier((SELECT r.run_trace_id FROM horsies.horsies_workflow_runs r WHERE r.id = $2 AND r.retention_class_id = $5), horsies.horsies_step_span_id($2, u.parent_step_seq)), 1 \
          FROM unnest( \
              $6::uuid[], $7::uuid[], $8::uuid[], $9::timestamptz[], $10::int4[], \
              $11::int4[], $12::int4[], $13::int4[], $14::int4[], $15::int2[], \
@@ -301,8 +302,6 @@ static INSERT_CHILD_WORKFLOW_RUNS_WITH_FEED: TypedStatement = TypedStatement::ne
         ParameterType::Int2Array,        // $16 build_stages (2 for graph, NULL for durable)
         ParameterType::ByteaArray,       // $17 inputs
         ParameterType::TimestamptzArray, // $18 deadlines (the version's run deadline)
-        ParameterType::Uuid,             // $19 trace_id
-        ParameterType::Text,             // $20 trace_carrier
     ],
 );
 
@@ -1530,8 +1529,6 @@ async fn write_task_roots_in(
             .value(&inputs)
             .value(&deadlines)
             .value(&deadline_scopes)
-            .value(&ctx.trace_id)
-            .value(&ctx.trace_carrier)
             .finish(),
         ctx.deadline,
     )
@@ -1630,8 +1627,6 @@ async fn write_child_roots_in(
             .value(&stages)
             .value(&inputs)
             .value(&run_deadlines)
-            .value(&ctx.trace_id)
-            .value(&ctx.trace_carrier)
             .finish(),
         ctx.deadline,
     )

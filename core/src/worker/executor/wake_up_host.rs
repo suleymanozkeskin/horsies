@@ -921,6 +921,9 @@ mod tests {
             cancel_grace_micros: 5_000_000,
             wake_up_crash_limit: 3,
             trace: RunTrace::NoCarrier,
+            run_trace_id: Uuid::new_v4(),
+            run_span_id: 11,
+            wake_up_span_id: 12,
         };
         let lease = RunLease::Until {
             remaining_micros: RunLeaseMicros::new(30_000_000).unwrap(),

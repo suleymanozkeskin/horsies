@@ -1,8 +1,9 @@
 // What a producer shows to OpenTelemetry: the trace id of the caller's active span on the run that a send, a start and a
 // rerun make, and the producer metrics of the catalog (`horsies.task.sent`, `horsies.task.send.duration`). The stub says
 // `traceId` "comes from the caller's active OpenTelemetry span when the run was sent", and the catalog names the two
-// metrics with `recorder: producer`. Each case that 0.9.0 does not keep is a `test.failing`: bun fails it when it starts
-// to pass. Needs the addon (HORSIES_NATIVE_ADDON_PATH) and the test database (HORSIES_TEST_DATABASE_URL).
+// metrics with `recorder: producer`. The trace cases pass; each metric case that 0.9.0 does not keep is a `test.failing`:
+// bun fails it when it starts to pass. Needs the addon (HORSIES_NATIVE_ADDON_PATH) and the test database
+// (HORSIES_TEST_DATABASE_URL).
 
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, test } from "bun:test";
@@ -135,7 +136,7 @@ function metricNames(metrics: ResourceMetrics): string[] {
 }
 
 describe("the trace id of the caller's span", () => {
-  test.failing("a send inside a span gives the run the trace id of that span (the state has no trace id)", async () => {
+  test("a send inside a span gives the run the trace id of that span", async () => {
     await withRuntime("oldtel1", async (runtime) => {
       const { traceId, answer } = await inCallerSpan(async () => runtime.app.send(Work, 1 as never));
       const sent = answer as unknown as { readonly kind: string; readonly run: never };
@@ -148,7 +149,7 @@ describe("the trace id of the caller's span", () => {
     });
   });
 
-  test.failing("a start inside a span gives the workflow run the trace id of that span (the state has no trace id)", async () => {
+  test("a start inside a span gives the workflow run the trace id of that span", async () => {
     await withRuntime("oldtel2", async (runtime) => {
       const { traceId, answer } = await inCallerSpan(async () => runtime.app.start(Flow as never, 1 as never));
       const started = answer as unknown as { readonly kind: string; readonly run: never };
@@ -158,6 +159,28 @@ describe("the trace id of the caller's span", () => {
       const state = (await runtime.app.state(started.run)) as unknown as { readonly value: { readonly traceId?: string } };
 
       assert.equal(state.value.traceId, traceId);
+    });
+  });
+
+  test("a carrier over the bound is refused as an invalid call", async () => {
+    await withRuntime("oldtel8", async (runtime) => {
+      otel.propagation.disable();
+      otel.propagation.setGlobalPropagator({
+        inject(_context, carrier, setter) {
+          setter.set(carrier, "traceparent", "x".repeat(5_000));
+        },
+        extract(context) {
+          return context;
+        },
+        fields() {
+          return [];
+        },
+      });
+      const { answer } = await inCallerSpan(async () => runtime.app.send(Work, 1 as never));
+      const refused = answer as unknown as { readonly kind: string; readonly reason?: { readonly code?: string } };
+
+      assert.equal(refused.kind, "NOT_SENT");
+      assert.equal(refused.reason?.code, "TEXT_SIZE_OUT_OF_RANGE");
     });
   });
 

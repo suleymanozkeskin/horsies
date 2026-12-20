@@ -66,7 +66,7 @@ A restored copy of a database has the installation id of the original. `horsies 
 
 ## Rules of the Schema
 
-- Two columns have a default: `horsies_run_limits.scope` (`1`) and `horsies_workflow_run_steps.recorded_at` (`now()`). No other column has one. Every insert names every other value.
+- Two columns have a default: `horsies_run_limits.scope` (`1`) and `horsies_workflow_run_steps.recorded_at` (`now()`). No other column has one. Every insert names every other value, including the trace identity columns.
 - A closed set is a `smallint` code with a CHECK of contiguous codes.
 - A foreign key exists only between registry tables. Live tables and fact tables hold references by construction, so the hot paths pay for no foreign key check.
 - Columns are ordered from the widest alignment to the narrowest, so rows have no padding.
@@ -1206,7 +1206,7 @@ Partitioned fact tables of workflow runs and of everything that a run owns.
 
 One workflow run, graph or durable function. The row holds the run state, its deadline, its wake-up fields and its quarantine facts.
 
-Partitioned by LIST (retention_class_id). CHECK constraints: 30.
+Partitioned by LIST (retention_class_id). CHECK constraints: 33.
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
@@ -1221,7 +1221,8 @@ Partitioned by LIST (retention_class_id). CHECK constraints: 30.
 | `started_by_workflow_run_id` | `uuid` | yes | origin 5: the durable function run that started it (a root of its own tree) |
 | `fire_command_id` | `uuid` | yes | origin 2, fired_by 2: the fire_slot command row (kind 16) |
 | `hook_of_workflow_run_id` | `uuid` | yes | origin 6: the subject run of the end hook (this run is in the subject's tree at depth + 1, with no parent) |
-| `trace_id` | `uuid` | yes | the 16-byte trace id of the span that started the run |
+| `trace_id` | `uuid` | yes | the 16-byte trace id of the caller span that started the run (O16) |
+| `run_trace_id` | `uuid` | no | the trace id of this run's span tree; the caller trace id when the caller sent one, else a minted nonzero id |
 | `started_at` | `timestamp with time zone` | no |  |
 | `due_at` | `timestamp with time zone` | no | when the first wake-up may run (the start time with no delay); the workflow run deadline counts from it |
 | `ended_at` | `timestamp with time zone` | yes |  |
@@ -1243,6 +1244,8 @@ Partitioned by LIST (retention_class_id). CHECK constraints: 30.
 | `segment` | `integer` | yes | durable: the current segment |
 | `segment_first_seq` | `integer` | yes | durable: the first step_seq of the current segment |
 | `wake_up_worker_id` | `integer` | yes | set exactly while a wake-up runs |
+| `wake_up_span_id` | `bigint` | yes | the span id of the active wake-up, set exactly while `wake_up_state = 2` and nonzero |
+| `run_span_id` | `bigint` | no | the span id of this run's own run span, nonzero |
 | `pending_version_id` | `integer` | yes | a durable function run: the version that move_to_version named; the next wake-up replays the current segment with its code; a match moves the run, a mismatch clears it (kept in states 1, 2, 3 and 6; cleared by the move to ending and by every end) |
 | `run_limit_id` | `integer` | yes | a limited workflow run: its run limit |
 | `started_by_step_seq` | `integer` | yes | origin 5: the step that recorded the start (kind 19 or 21) |
@@ -1286,7 +1289,7 @@ Indexes:
 
 One step of a workflow run: a graph node, or one recorded call of a durable function.
 
-Partitioned by LIST (retention_class_id). CHECK constraints: 27.
+Partitioned by LIST (retention_class_id). CHECK constraints: 28.
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
@@ -1303,6 +1306,8 @@ Partitioned by LIST (retention_class_id). CHECK constraints: 27.
 | `inline_attempt_began_at` | `timestamp with time zone` | yes | greatest(horsies_now, the claim time) in the begin of the attempt |
 | `inline_attempt_claim_generation` | `bigint` | yes | the wake-up generation that began it |
 | `step_seq` | `integer` | no | 1-based step number (graph: node index + 1; durable: call order) |
+| `span_id` | `bigint` | no | the span id of this step or wait span, nonzero |
+| `wake_up_span_id` | `bigint` | no | the span id of the wake-up that opened this step or wait, nonzero |
 | `ended_rank` | `integer` | yes | the order in which the wake-up recorded the end (every ended step) |
 | `input_rank_bound` | `integer` | yes | a started graph task step: its input uses only dependencies with a lower ended rank (the next_ended_rank at the start) |
 | `segment` | `integer` | yes | durable: the segment of the call |
@@ -1403,7 +1408,7 @@ Partitioned by LIST (retention_class_id). CHECK constraints: 1.
 
 One wake-up of a workflow run that began. It records how the wake-up ended.
 
-Partitioned by LIST (retention_class_id). CHECK constraints: 3.
+Partitioned by LIST (retention_class_id). CHECK constraints: 4.
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
@@ -1417,6 +1422,7 @@ Partitioned by LIST (retention_class_id). CHECK constraints: 3.
 | `ended_how` | `smallint` | no | 1 suspended, 2 re-armed, 3 yielded, 4 workflow run ended, 5 quarantined its run (states 3, 5 or 6), 6 new segment, 7 ended at its worker's shutdown drain bound (not blamed; narrows it: exit 83 and a seat defect are 24, 25; exit 71 is a worker loss, 10), 8 crashed alone in a fresh child process: the child process died while it held only this seat occupant and had run no other before (blamed), 9 time limit, alone, in its own code: it stopped after its cancel (blamed), 10 worker lost (released by the reaper; not blamed), 11 lost with its shared child process: it died and named no culprit, 12 killed as a neighbour of a blocked event loop: another seat occupant held the event loop of its shared child process, which was killed (never blamed; the attempt code NEIGHBOUR_BLOCKED_LOOP), 13 held the event loop of its shared child process (blamed; the attempt code TASK_BLOCKED_EVENT_LOOP), 14 stuck: it did not stop after its cancel rounds; its child process was killed (a stuck seat occupant) (blamed; the attempt code TASK_STUCK), 15 end not recorded: a defect that the next begin reports (not blamed), 16 lost in a reused child process: it held only this seat occupant but had run another before (not blamed; the next runs alone in a fresh child process), 17 time limit on a shared seat: it stopped after its cancel, in its own code (not blamed; the next wake-up runs alone on the ISOLATED route, where a time limit is blamed), 18 time limit inside a horsies database call: a wait for a pooled connection, a lock wait, or a horsies statement (not blamed), 21 killed as a neighbour of a stuck seat occupant: its child process was killed at the maximum drain time (never blamed; the attempt code NEIGHBOUR_STUCK), 24 its child process's seat occupant lease expired (exit 83; not blamed), 25 a seat defect: the seat failed and the worker killed its child process (not blamed). When the worker process is gone, the reaper writes 10 |
 | `exit_kind` | `smallint` | yes | how the child process ended, by the list of horsies_child_process_incidents.exit_kind: 1 an OS signal, 2 the core stopped (exit 80), 3 another exit code, 4 a protocol violation; and 5 not seen (the worker killed it and saw no exit in CHILD_KILL_WAIT) |
 | `retention_class_id` | `smallint` | no |  |
+| `span_id` | `bigint` | no | the span id of this wake-up, nonzero |
 
 #### `horsies_workflow_run_events`
 

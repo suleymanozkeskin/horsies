@@ -306,6 +306,8 @@ pub use reasons::*;
 pub use runs::*;
 pub use testing::*;
 
+mod trace_context;
+
 /// The panic payload of a programmer defect or a catastrophic failure. It is never returned. Examples: a second
 /// `ctx.reply` to one signal, a call of the outer client inside a worker child process, a node value used outside a
 /// node input, a corrupt stored byte, an unrecognized PostgreSQL SQLSTATE.

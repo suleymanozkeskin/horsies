@@ -40,6 +40,7 @@ static INSERT_WORKFLOW_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
              id, root_workflow_run_id, parent_workflow_run_id, request_digest, key_digest, \
              limit_key_digest, rerun_of_workflow_run_id, rerun_root_workflow_run_id, \
              started_by_workflow_run_id, fire_command_id, hook_of_workflow_run_id, trace_id, \
+             run_trace_id, run_span_id, \
              started_at, due_at, ended_at, ending_started_at, deadline, end_window_ends_at, \
              pause_event_seq, quarantine_event_seq, quarantined_at, ended_xact_id, \
              wake_up_generation, wake_up_began_at, workflow_version_id, shape_id, \
@@ -57,6 +58,7 @@ static INSERT_WORKFLOW_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
              u.id, u.id, NULL, u.request_digest, u.key_digest, \
              u.limit_key_digest, u.rerun_of_workflow_run_id, u.rerun_root_workflow_run_id, \
              u.started_by_workflow_run_id, u.fire_command_id, NULL, u.trace_id, \
+             COALESCE(NULLIF(u.trace_id, '00000000-0000-0000-0000-000000000000'::uuid), horsies.horsies_mint_trace_id()), horsies.horsies_mint_span_id(), \
              u.started_at, u.due_at, NULL, NULL, u.deadline, NULL, \
              NULL, NULL, NULL, NULL, \
              NULL, NULL, u.workflow_version_id, NULL, \

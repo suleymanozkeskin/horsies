@@ -56,7 +56,7 @@ pub type ConfirmationBeginFuture = Pin<Box<dyn Future<Output = ConfirmationBegin
 #[derive(Debug)]
 pub enum ConfirmationBegin {
     /// The confirmation began: its run frame goes to the fresh child.
-    Begun(WakeUpFrame),
+    Begun(Box<WakeUpFrame>),
     /// The begin ran no wake-up and wrote what its case owes.
     NotBegun,
 }

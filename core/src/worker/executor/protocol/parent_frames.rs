@@ -595,6 +595,12 @@ pub struct WakeUpFrame {
     pub cancel_grace_micros: u64,
     pub wake_up_crash_limit: i16,
     pub trace: RunTrace,
+    /// The trace id of the run span tree.
+    pub run_trace_id: Uuid,
+    /// The span id of the run span.
+    pub run_span_id: i64,
+    /// The span id of this wake-up.
+    pub wake_up_span_id: i64,
 }
 
 /// A frame from the worker parent to a child.
@@ -774,6 +780,9 @@ enum ParentWire<'a> {
         cancel_grace_micros: u64,
         wake_up_crash_limit: i16,
         trace: TraceWire<'a>,
+        run_trace_id: Uuid,
+        run_span_id: u64,
+        wake_up_span_id: u64,
         run_lease: RunLeaseWire,
     },
     SharedRunWakeUp {
@@ -802,6 +811,9 @@ enum ParentWire<'a> {
         cancel_grace_micros: u64,
         wake_up_crash_limit: i16,
         trace: TraceWire<'a>,
+        run_trace_id: Uuid,
+        run_span_id: u64,
+        wake_up_span_id: u64,
         run_lease: RunLeaseWire,
     },
     WakeUpLingerWake {
@@ -1300,6 +1312,9 @@ pub fn encode_parent_frame(frame: &ParentFrame) -> Result<EncodedFrame<'_>, Fram
                 cancel_grace_micros: wake_up.cancel_grace_micros,
                 wake_up_crash_limit: wake_up.wake_up_crash_limit,
                 trace: trace_wire(&wake_up.trace),
+                run_trace_id: wake_up.run_trace_id,
+                run_span_id: wake_up.run_span_id as u64,
+                wake_up_span_id: wake_up.wake_up_span_id as u64,
                 run_lease: run_lease_wire(*run_lease),
             },
             NO_BODY,
@@ -1337,6 +1352,9 @@ pub fn encode_parent_frame(frame: &ParentFrame) -> Result<EncodedFrame<'_>, Fram
                 cancel_grace_micros: wake_up.cancel_grace_micros,
                 wake_up_crash_limit: wake_up.wake_up_crash_limit,
                 trace: trace_wire(&wake_up.trace),
+                run_trace_id: wake_up.run_trace_id,
+                run_span_id: wake_up.run_span_id as u64,
+                wake_up_span_id: wake_up.wake_up_span_id as u64,
                 run_lease: run_lease_wire(*run_lease),
             },
             NO_BODY,
@@ -2146,6 +2164,9 @@ fn decode_wake_up(fields: &Fields<'_>, with_dispatch: bool) -> Result<WakeUpFram
             "cancel_grace_micros",
             "wake_up_crash_limit",
             "trace",
+            "run_trace_id",
+            "run_span_id",
+            "wake_up_span_id",
             "run_lease",
         ])?;
     } else {
@@ -2175,6 +2196,9 @@ fn decode_wake_up(fields: &Fields<'_>, with_dispatch: bool) -> Result<WakeUpFram
             "cancel_grace_micros",
             "wake_up_crash_limit",
             "trace",
+            "run_trace_id",
+            "run_span_id",
+            "wake_up_span_id",
             "run_lease",
         ])?;
     }
@@ -2247,5 +2271,16 @@ fn decode_wake_up(fields: &Fields<'_>, with_dispatch: bool) -> Result<WakeUpFram
         cancel_grace_micros,
         wake_up_crash_limit: fields.positive_i16("wake_up_crash_limit")?,
         trace: decode_trace(&fields.object("trace")?)?,
+        run_trace_id: fields.task_id("run_trace_id")?,
+        run_span_id: decode_span_id(fields, "run_span_id")?,
+        wake_up_span_id: decode_span_id(fields, "wake_up_span_id")?,
     })
+}
+
+fn decode_span_id(fields: &Fields<'_>, name: &'static str) -> Result<i64, MalformedFrame> {
+    let raw = fields.whole(name)?;
+    if raw == 0 || raw > i64::MAX as u64 {
+        return Err(fields.out_of_bounds(name));
+    }
+    Ok(raw as i64)
 }

@@ -629,7 +629,7 @@ pub(crate) fn send_task_request<In: 'static, T, E>(
     let (task, item) = task_target_and_item(specs, call, key, name_of_call)?;
     Ok(SendTaskRequest {
         task,
-        trace: None,
+        trace: crate::trace_context::send_trace(name_of_call, "input")?,
         item,
     })
 }
@@ -661,7 +661,7 @@ pub(crate) fn send_task_batch_request<In: 'static, T, E>(
     match target {
         Some(task) => Ok(SendTaskBatchRequest {
             task,
-            trace: None,
+            trace: crate::trace_context::send_trace(call_name, "input")?,
             items: self::items(call_name, "items", items)?,
         }),
         None => Err(invalid_call(
@@ -738,7 +738,7 @@ pub(crate) fn start_workflow_request<S: StartCall>(
     let (workflow, item) = workflow_target_and_item(specs, call, key, name_of_call)?;
     Ok(StartWorkflowRequest {
         workflow,
-        trace: None,
+        trace: crate::trace_context::send_trace(name_of_call, "input")?,
         item,
     })
 }
@@ -771,7 +771,7 @@ pub(crate) fn start_workflow_batch_request<S: StartCall>(
     match target {
         Some(workflow) => Ok(StartWorkflowBatchRequest {
             workflow,
-            trace: None,
+            trace: crate::trace_context::send_trace(call_name, "input")?,
             items: self::items(call_name, "items", items)?,
         }),
         None => Err(invalid_call(
@@ -851,7 +851,7 @@ pub(crate) fn signal_or_start_request<S: StartCall, P: Value, R, K>(
     let signal = signal_wire(call_name, signal)?;
     Ok(SignalOrStartWorkflowRequest {
         workflow,
-        trace: None,
+        trace: crate::trace_context::send_trace(call_name, "input")?,
         item,
         signal,
     })
@@ -874,7 +874,7 @@ pub(crate) fn rerun_task_request(
         source: source.to_core(),
         reason,
         key,
-        trace: None,
+        trace: crate::trace_context::send_trace(call, "reason")?,
         run: None,
         task,
     })
@@ -902,7 +902,7 @@ pub(crate) fn rerun_workflow_request(
         source: source.to_core(),
         reason,
         key,
-        trace: None,
+        trace: crate::trace_context::send_trace(call, "reason")?,
         run: None,
         workflow,
     })

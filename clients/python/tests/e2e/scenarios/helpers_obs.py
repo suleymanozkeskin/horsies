@@ -17,12 +17,20 @@ from tests.e2e.scenarios.harness import wait_until
 
 
 @dataclass(frozen=True)
+class CollectedEvent:
+    name: str
+    time_unix_nano: int
+    attributes: dict[str, str | int]
+
+
+@dataclass(frozen=True)
 class CollectedSpan:
     trace_id: str
     span_id: str
     parent_span_id: str
     name: str
     attributes: dict[str, str | int]
+    events: tuple[CollectedEvent, ...] = ()
 
 
 def _varint(data: bytes, at: int) -> tuple[int, int]:
@@ -74,9 +82,28 @@ def _attribute(entry: bytes) -> tuple[str, str | int]:
     return key, value
 
 
+def _event_of(event: bytes) -> CollectedEvent:
+    name = ''
+    time_unix_nano = 0
+    attributes: dict[str, str | int] = {}
+    for number, wire, content in _fields(event):
+        match number:
+            case 1:
+                time_unix_nano = int.from_bytes(content, 'little') if wire == 1 else int(content)
+            case 2:
+                name = content.decode()
+            case 3:
+                key, value = _attribute(content)
+                attributes[key] = value
+            case _:
+                pass
+    return CollectedEvent(name=name, time_unix_nano=time_unix_nano, attributes=attributes)
+
+
 def _span_of(span: bytes) -> CollectedSpan:
     trace_id, span_id, parent_span_id, name = '', '', '', ''
     attributes: dict[str, str | int] = {}
+    events: list[CollectedEvent] = []
     for number, _, content in _fields(span):
         match number:
             case 1:
@@ -90,9 +117,18 @@ def _span_of(span: bytes) -> CollectedSpan:
             case 9:
                 key, value = _attribute(content)
                 attributes[key] = value
+            case 11:
+                events.append(_event_of(content))
             case _:
                 pass
-    return CollectedSpan(trace_id=trace_id, span_id=span_id, parent_span_id=parent_span_id, name=name, attributes=attributes)
+    return CollectedSpan(
+        trace_id=trace_id,
+        span_id=span_id,
+        parent_span_id=parent_span_id,
+        name=name,
+        attributes=attributes,
+        events=tuple(events),
+    )
 
 
 def spans_of(body: bytes) -> list[CollectedSpan]:
@@ -173,7 +209,7 @@ PAYLOAD_LIKE_KEYS: Final = ('input', 'output', 'result', 'payload', 'value', 'ap
 
 
 def check_no_payload_attributes(spans: list[CollectedSpan], sentinels: tuple[str, ...]) -> None:
-    """No span attribute has a payload-like key or carries a sentinel text of the scenario input."""
+    """No span or event attribute has a payload-like key or carries a sentinel text of the scenario input."""
     for span in spans:
         for key, value in span.attributes.items():
             assert not any(word in key.lower() for word in PAYLOAD_LIKE_KEYS), (span.name, key, value)
@@ -181,3 +217,10 @@ def check_no_payload_attributes(spans: list[CollectedSpan], sentinels: tuple[str
             for sentinel in sentinels:
                 assert sentinel not in text, (span.name, key, text)
         assert not any(sentinel in span.name for sentinel in sentinels), span.name
+        for event in span.events:
+            assert not any(sentinel in event.name for sentinel in sentinels), event.name
+            for key, value in event.attributes.items():
+                assert not any(word in key.lower() for word in PAYLOAD_LIKE_KEYS), (span.name, event.name, key, value)
+                text = str(value)
+                for sentinel in sentinels:
+                    assert sentinel not in text, (span.name, event.name, key, text)

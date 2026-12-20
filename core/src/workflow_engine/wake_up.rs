@@ -67,7 +67,10 @@ static CALL_BEGIN_WAKE_UP: TypedStatement = TypedStatement::new(
          ended_at, \
          deadline, \
          end_window_ends_at, \
-         had_older_running_defect \
+         had_older_running_defect, \
+         run_trace_id, \
+         run_span_id, \
+         wake_up_span_id \
      FROM horsies.horsies_begin_wake_up($1, $2, $3, $4, $5, $6)",
     &[
         ParameterType::Uuid,
@@ -277,6 +280,12 @@ pub struct BegunWakeUp {
     /// True when the previous wake-up had left `wake_up_state = 2` unrecorded
     /// and this `begin` closed it with `SeatEndCode::EndNotRecorded` (`15`).
     pub had_older_running_defect: bool,
+    /// The trace id of the run span tree.
+    pub run_trace_id: Uuid,
+    /// The span id of the run span.
+    pub run_span_id: i64,
+    /// The span id of this wake-up.
+    pub wake_up_span_id: i64,
 }
 
 /// Closed-set outcome of [`begin_wake_up`].
@@ -664,6 +673,7 @@ async fn invoke_release_wake_up(
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_batch(pool, &CALL_RELEASE_WAKE_UP, deadline).await?;
     let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+    tx.watch_spans(workflow_run_id, retention_class_id);
     let stmt = CALL_RELEASE_WAKE_UP
         .bind()
         .value(&workflow_run_id)
@@ -731,6 +741,9 @@ pub async fn begin_wake_up(
         column(&row, &CALL_BEGIN_WAKE_UP, "end_window_ends_at")?;
     let had_older_running_defect: bool =
         column(&row, &CALL_BEGIN_WAKE_UP, "had_older_running_defect")?;
+    let run_trace_id: Option<Uuid> = column(&row, &CALL_BEGIN_WAKE_UP, "run_trace_id")?;
+    let run_span_id: Option<i64> = column(&row, &CALL_BEGIN_WAKE_UP, "run_span_id")?;
+    let wake_up_span_id: Option<i64> = column(&row, &CALL_BEGIN_WAKE_UP, "wake_up_span_id")?;
 
     let build_begun = || -> Result<BegunWakeUp, BrokerError> {
         let began_at = began_at.ok_or_else(|| RowDecodeError::Shape {
@@ -762,6 +775,18 @@ pub async fn begin_wake_up(
             statement: CALL_BEGIN_WAKE_UP.name(),
             reason: "BEGUN/ALREADY_BEGUN row missing wake_up_suspect_count".to_owned(),
         })?;
+        let run_trace_id = run_trace_id.ok_or_else(|| RowDecodeError::Shape {
+            statement: CALL_BEGIN_WAKE_UP.name(),
+            reason: "BEGUN/ALREADY_BEGUN row missing run_trace_id".to_owned(),
+        })?;
+        let run_span_id = run_span_id.ok_or_else(|| RowDecodeError::Shape {
+            statement: CALL_BEGIN_WAKE_UP.name(),
+            reason: "BEGUN/ALREADY_BEGUN row missing run_span_id".to_owned(),
+        })?;
+        let wake_up_span_id = wake_up_span_id.ok_or_else(|| RowDecodeError::Shape {
+            statement: CALL_BEGIN_WAKE_UP.name(),
+            reason: "BEGUN/ALREADY_BEGUN row missing wake_up_span_id".to_owned(),
+        })?;
         Ok(BegunWakeUp {
             workflow_run_id: request.workflow_run_id,
             retention_class_id: request.retention_class_id,
@@ -778,6 +803,9 @@ pub async fn begin_wake_up(
             deadline: run_deadline,
             end_window_ends_at,
             had_older_running_defect,
+            run_trace_id,
+            run_span_id,
+            wake_up_span_id,
         })
     };
 
@@ -1002,6 +1030,7 @@ pub async fn keep_wake_up_for_fresh_confirmation(
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_batch(pool, &CALL_KEEP_FOR_FRESH_CONFIRMATION, deadline).await?;
     let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+    tx.watch_spans(request.workflow_run_id, request.retention_class_id);
     let stmt = CALL_KEEP_FOR_FRESH_CONFIRMATION
         .bind()
         .value(&request.workflow_run_id)

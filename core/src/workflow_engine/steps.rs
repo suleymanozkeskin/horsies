@@ -1238,6 +1238,7 @@ pub async fn execute_graph_wake_up(
         // Commit Stage 2 -> 1 build + root dispatch in one fenced transaction.
         let (post_action, child_cascades, emitted_notices) = {
             let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+            tx.watch_spans(begun.workflow_run_id, begun.retention_class_id);
             // Boxed: the future of the build is large, and a debug build keeps a
             // stack slot for it in this frame.
             match Box::pin(commit_stage2_build_and_dispatch_in(
@@ -1302,6 +1303,7 @@ pub async fn execute_graph_wake_up(
     // Stage 1: graph is already built & immutable. Execute one wake-up slice transaction.
     let (post_action, child_cascades, emitted_notices) = {
         let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+        tx.watch_spans(begun.workflow_run_id, begun.retention_class_id);
         // Boxed: the future of the slice is large, and a debug build keeps a
         // stack slot for it in this frame.
         match Box::pin(execute_stage1_slice_in(
@@ -6280,5 +6282,75 @@ mod upstream_outcome_tests {
                 "{refused:?}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod trace_end_tests {
+    use super::*;
+    use serial_test::serial;
+
+    #[tokio::test]
+    #[serial]
+    async fn an_already_ended_run_end_emits_no_second_run_span() {
+        let captured = crate::telemetry::hierarchy::capture_into();
+        let harness =
+            crate::workflow_engine::port_tests::support::GraphTestHarness::default_harness().await;
+        let run = harness.start_graph("wf.main", 1, b"{}").await;
+        let begun = harness.begin_next_wake_up_of("wf.main").await;
+        let first = finish_end_workflow_run(
+            &harness.pool,
+            StatementLog::Off,
+            &begun,
+            7,
+            None,
+            None,
+            8,
+            0,
+            None,
+        )
+        .await
+        .expect("the first end");
+        assert!(matches!(first, GraphWakeUpOutcome::Completed { .. }));
+        let after_first = captured.lock().expect("capture").clone();
+        let second = finish_end_workflow_run(
+            &harness.pool,
+            StatementLog::Off,
+            &begun,
+            7,
+            None,
+            None,
+            8,
+            0,
+            None,
+        )
+        .await
+        .expect("the second end");
+        assert!(matches!(second, GraphWakeUpOutcome::AlreadyEnded { .. }));
+        let after_second = captured.lock().expect("capture").clone();
+        assert_eq!(
+            after_second.len(),
+            after_first.len(),
+            "an already ended run emits no second span"
+        );
+        let run_span_id: i64 = harness
+            .db
+            .client()
+            .query_one(
+                "SELECT run_span_id FROM horsies.horsies_workflow_runs WHERE id = $1",
+                &[&run],
+            )
+            .await
+            .expect("run row")
+            .get(0);
+        assert_eq!(
+            after_second
+                .iter()
+                .filter(|span| span.span_id == run_span_id)
+                .count(),
+            1,
+            "one run span"
+        );
+        harness.teardown().await;
     }
 }

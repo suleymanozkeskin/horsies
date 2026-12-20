@@ -533,8 +533,10 @@ async fn the_changed_steps_update_probes_the_key_and_fetches_by_row_id_per_step_
         .execute(
             "INSERT INTO horsies.horsies_workflow_run_steps (workflow_run_id, step_seq, kind, state, \
                  retention_class_id, remaining_dependencies, succeeded_dependencies, \
-                 failed_dependencies) \
-             SELECT uuidv7(), 1, 1, 1, $1, 0, 0, 0 FROM generate_series(1, $2::int4)",
+                 failed_dependencies, span_id, wake_up_span_id) \
+             SELECT uuidv7(), 1, 1, 1, $1, 0, 0, 0, \
+                    horsies.horsies_mint_span_id(), horsies.horsies_mint_span_id() \
+             FROM generate_series(1, $2::int4)",
             &[&h.workflow_class_id, &OTHER_RUN_ROWS],
         )
         .await

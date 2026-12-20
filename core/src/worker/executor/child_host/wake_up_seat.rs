@@ -560,6 +560,9 @@ fn begun_of(frame: &WakeUpFrame) -> BegunWakeUp {
         deadline: frame.deadline,
         end_window_ends_at: frame.end_window_ends_at,
         had_older_running_defect: frame.had_older_running_defect,
+        run_trace_id: frame.run_trace_id,
+        run_span_id: frame.run_span_id,
+        wake_up_span_id: frame.wake_up_span_id,
     }
 }
 
@@ -997,6 +1000,9 @@ mod tests {
             cancel_grace_micros: 1_000_000,
             wake_up_crash_limit: 3,
             trace: crate::events::RunTrace::NoCarrier,
+            run_trace_id: Uuid::from_u128(0x33),
+            run_span_id: 11,
+            wake_up_span_id: 12,
         }
     }
 
