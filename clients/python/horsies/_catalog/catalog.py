@@ -543,6 +543,12 @@ class RefusalCode(Enum):
     DATABASE_SERVER_VERSION_UNSUPPORTED = 'DATABASE_SERVER_VERSION_UNSUPPORTED'
     """The code of a `DeployError` refusal: the call is valid and the deployment is not ready."""
 
+    WAKE_UP_ROUTE_NOT_REGISTERED = 'WAKE_UP_ROUTE_NOT_REGISTERED'
+    """The code of a `DeployError` refusal: the call is valid and the deployment is not ready."""
+
+    TASK_NOT_QUEUED = 'TASK_NOT_QUEUED'
+    """The code of a `DeployError` refusal: the call is valid and the deployment is not ready."""
+
     INPUT_REFUSED = 'INPUT_REFUSED'
     """Two workflow declarations have the same name. A workflow is declared once.
     The code of an `InvalidCall` refusal: a call argument failed its boundary check.
@@ -669,6 +675,27 @@ class RefusalCode(Enum):
     """The code of an `InvalidCall` refusal: a call argument failed its boundary check."""
 
     DURATION_NOT_WHOLE_MICROSECONDS = 'DURATION_NOT_WHOLE_MICROSECONDS'
+    """The code of an `InvalidCall` refusal: a call argument failed its boundary check."""
+
+    SIGNAL_NAME_RESERVED = 'SIGNAL_NAME_RESERVED'
+    """The code of an `InvalidCall` refusal: a call argument failed its boundary check."""
+
+    WINDOW_ENDS_BEFORE_START = 'WINDOW_ENDS_BEFORE_START'
+    """The code of an `InvalidCall` refusal: a call argument failed its boundary check."""
+
+    BATCH_EMPTY = 'BATCH_EMPTY'
+    """The code of an `InvalidCall` refusal: a call argument failed its boundary check."""
+
+    QUEUE_NAME_INVALID = 'QUEUE_NAME_INVALID'
+    """The code of an `InvalidCall` refusal: a call argument failed its boundary check."""
+
+    CALL_STORAGE_MISMATCH = 'CALL_STORAGE_MISMATCH'
+    """The code of an `InvalidCall` refusal: a call argument failed its boundary check."""
+
+    INPUT_NOT_JSON = 'INPUT_NOT_JSON'
+    """The code of an `InvalidCall` refusal: a call argument failed its boundary check."""
+
+    ID_GENERATION_FAILED = 'ID_GENERATION_FAILED'
     """The code of an `InvalidCall` refusal: a call argument failed its boundary check."""
 
     KEY_CONFLICT = 'KEY_CONFLICT'
@@ -1389,6 +1416,9 @@ class CheckProblemCode(Enum):
 
     RECORD_UNION_MEMBERS_OVERLAP = 'RECORD_UNION_MEMBERS_OVERLAP'
     """A union of records has two members that a decoder cannot tell apart: one input fits both, and the decoder takes the first member."""
+
+    SCHEDULE_LIMIT_KEY_INVALID = 'SCHEDULE_LIMIT_KEY_INVALID'
+    """A code schedule whose input lacks its target's `InputField` run limit key field, or holds a value that is not a canonical key text (or is not a strict JSON object)."""
 
 
 class ClientFamily(Enum):

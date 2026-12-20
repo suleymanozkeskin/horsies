@@ -6,9 +6,10 @@ use super::error::TaskErrorCode;
 use super::execution::{ExecutionMode, MAX_CANCEL_GRACE_MICROS, MIN_CANCEL_GRACE_MICROS};
 use crate::core::python_text::python_isoformat_utc;
 
-/// The cancel grace of a `SHARED_ASYNC` task that names none, in
-/// microseconds: one second.
-pub const DEFAULT_CANCEL_GRACE_MICROS: u64 = 1_000_000;
+/// The cancel grace of a task that names none, in microseconds: five
+/// seconds (the default of API v10). A `SHARED_ASYNC` task that declares
+/// none takes it, and `check` lists it as a used default.
+pub const DEFAULT_CANCEL_GRACE_MICROS: u64 = 5_000_000;
 
 /// A cancel grace outside its bounds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -944,7 +945,7 @@ mod tests {
         );
         assert_eq!(
             check_cancel_grace_micros(DEFAULT_CANCEL_GRACE_MICROS),
-            Ok(1_000_000)
+            Ok(5_000_000)
         );
     }
 

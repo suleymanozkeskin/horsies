@@ -51,7 +51,7 @@ class OpenModel(pydantic.BaseModel):
     id: int
 
 
-def _refused_path(value: object) -> str:
+def _refused_path(value: object) -> str:  # SAFETY: the cases give values of different types
     result = encode_value(value)
     assert isinstance(result, Err), result
     assert isinstance(result.error, MemberNotInType), result.error
@@ -60,25 +60,25 @@ def _refused_path(value: object) -> str:
 
 def test_a_dataclass_with_a_member_set_after_construction_is_refused_with_the_member_name() -> None:
     order = Order(id=1, line=Line(quantity=1), lines=[])
-    order.note = 'x'  # type: ignore[attr-defined]
+    order.note = 'x'  # type: ignore[attr-defined]  # SAFETY: the test assigns a member that the class does not declare, to see that the encoder refuses it
     assert _refused_path(order) == 'note'
 
 
 def test_the_path_of_a_member_in_a_nested_record_and_in_a_list_starts_at_the_root() -> None:
     nested = Order(id=1, line=Line(quantity=1), lines=[])
-    nested.line.note = 'x'  # type: ignore[attr-defined]
+    nested.line.note = 'x'  # type: ignore[attr-defined]  # SAFETY: the test assigns a member that the class does not declare, to see that the encoder refuses it
     assert _refused_path(nested) == 'line.note'
     in_list = Order(id=1, line=Line(quantity=1), lines=[Line(quantity=1), Line(quantity=2)])
-    in_list.lines[1].note = 'x'  # type: ignore[attr-defined]
+    in_list.lines[1].note = 'x'  # type: ignore[attr-defined]  # SAFETY: the test assigns a member that the class does not declare, to see that the encoder refuses it
     assert _refused_path(in_list) == 'lines[1].note'
 
 
 def test_a_pydantic_model_that_allows_extra_members_is_refused_with_the_member_name() -> None:
-    assert _refused_path(OpenModel(id=1, note='x')) == 'note'  # type: ignore[call-arg]
+    assert _refused_path(OpenModel(id=1, note='x')) == 'note'  # type: ignore[call-arg]  # SAFETY: the model has no member `note` in its declared fields; the test passes one on purpose
 
 
 def test_a_pydantic_model_nested_in_a_dict_names_the_whole_path() -> None:
-    inner = OpenModel(id=1, note='x')  # type: ignore[call-arg]
+    inner = OpenModel(id=1, note='x')  # type: ignore[call-arg]  # SAFETY: the model has no member `note` in its declared fields; the test passes one on purpose
     assert _refused_path({'orders': [inner]}) == 'orders[0].note'
 
 
@@ -90,7 +90,7 @@ def test_a_pydantic_model_nested_in_a_dict_names_the_whole_path() -> None:
         pytest.param(OpenModel(id=1), id='pydantic-allowing-extra-without-one'),
     ],
 )
-def test_a_record_with_only_the_members_of_its_type_encodes(value: object) -> None:
+def test_a_record_with_only_the_members_of_its_type_encodes(value: object) -> None:  # SAFETY: the cases give values of different types
     assert isinstance(encode_value(value), Ok)
 
 
@@ -116,7 +116,7 @@ def test_a_union_of_two_records_decodes_to_the_member_that_names_every_key() -> 
         pytest.param({'quantity': 1, 'note': 'x'}, LineModel, 'note', id='pydantic'),
     ],
 )
-def test_a_record_decoder_refuses_a_key_that_its_type_does_not_name(value: object, tp: object, member: str) -> None:
+def test_a_record_decoder_refuses_a_key_that_its_type_does_not_name(value: object, tp: object, member: str) -> None:  # SAFETY: the cases give values of different types
     decoded = decode_parsed(value, tp)
     assert isinstance(decoded, Err), decoded
     assert isinstance(decoded.error, MemberNotInType), decoded.error
@@ -162,7 +162,7 @@ class RenamedByNameModel(pydantic.BaseModel):
         pytest.param({'registration_year': 1, 'address': {'city': 'Ulm'}}, RenamedModel(register_year=1, address={'city': 'Ulm'}), id='alias-path'),
     ],
 )
-def test_a_pydantic_decoder_reads_a_key_that_a_validation_alias_names(value: object, expected: RenamedModel) -> None:
+def test_a_pydantic_decoder_reads_a_key_that_a_validation_alias_names(value: object, expected: RenamedModel) -> None:  # SAFETY: the cases give values of different types
     decoded = decode_parsed(value, RenamedModel)
     assert isinstance(decoded, Ok), decoded
     assert decoded.value == expected

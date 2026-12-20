@@ -62,7 +62,7 @@ use crate::db::{Transaction, WorkDeadline};
 use crate::operations::caller::runner::CallerRun;
 use crate::operations::caller::signals::held::{hold_signal_in_outbox, hold_signal_on_horsies};
 use crate::operations::caller::signals::signal_or_start::{
-    hold_signal_or_start_in_outbox, hold_signal_or_start_on_horsies, SignalOrStartHeldError,
+    hold_signal_or_start_on_horsies, SignalOrStartHeldError,
 };
 use crate::operations::caller::workflow_start::answer::HeldCallAnswer;
 use crate::workflow_engine::signals::{
@@ -387,13 +387,62 @@ const TARGET_NOT_YET_LOCATED: u8 = 1;
 const WORKFLOW_NAME_KNOWN: u8 = 0;
 const WORKFLOW_NAME_NOT_KNOWN: u8 = 1;
 
+/// The signal target, as the payload writes it: the run with its class, and
+/// whether the call found the run.
+pub(crate) type SignalTarget = (WorkflowRunLocation, SignalTargetKnowledge);
+
 pub(crate) fn encode_signal_payload(
-    (target, target_knowledge): (WorkflowRunLocation, SignalTargetKnowledge),
+    target: SignalTarget,
     expected_workflow_name: Option<&str>,
     values: &HeldSignalValues,
     origin: HeldCallOrigin,
 ) -> Result<Vec<u8>, HeldPayloadTooLarge> {
-    let mut buf = payload_header(HeldSignalKind::Signal).to_vec();
+    let header = payload_header(HeldSignalKind::Signal);
+    encode_signal_with_header(header, target, expected_workflow_name, values, origin)
+}
+
+/// The payload of a signal in the outbox of a separate app database (kind 2):
+/// the header of the names form ([`super::call_names::OUTBOX_PAYLOAD_VERSION`]),
+/// then the body of a held signal: the origin, the target run with its class and
+/// whether the call found it, the expected workflow name and the values. The
+/// relay reads it with [`decode_outbox_signal_payload`]. Every writer of an
+/// outbox signal row calls this function.
+pub(crate) fn encode_outbox_signal_payload(
+    target: SignalTarget,
+    expected_workflow_name: Option<&str>,
+    values: &HeldSignalValues,
+    origin: HeldCallOrigin,
+) -> Result<Vec<u8>, HeldPayloadTooLarge> {
+    let header = outbox_signal_header();
+    encode_signal_with_header(header, target, expected_workflow_name, values, origin)
+}
+
+/// The target of a signal whose run the call did not look up: the run with the class 0 and the
+/// fact that the call did not find it. The relay locates the run when it applies the row.
+pub(crate) fn signal_target_not_yet_located(workflow_run_id: Uuid) -> SignalTarget {
+    (
+        WorkflowRunLocation {
+            workflow_run_id,
+            retention_class_id: 0,
+        },
+        SignalTargetKnowledge::NotYetLocated,
+    )
+}
+
+/// The first two bytes of an outbox signal payload.
+fn outbox_signal_header() -> [u8; 2] {
+    let [_, kind_byte] = CallerCommandKind::Signal.to_db_code().to_be_bytes();
+    [super::call_names::OUTBOX_PAYLOAD_VERSION, kind_byte]
+}
+
+fn encode_signal_with_header(
+    header: [u8; 2],
+    (target, target_knowledge): SignalTarget,
+    expected_workflow_name: Option<&str>,
+    values: &HeldSignalValues,
+    origin: HeldCallOrigin,
+) -> Result<Vec<u8>, HeldPayloadTooLarge> {
+    let mut buf = header.to_vec();
     origin.write(&mut buf);
     buf.extend_from_slice(target.workflow_run_id.as_bytes());
     buf.extend_from_slice(&target.retention_class_id.to_be_bytes());
@@ -412,29 +461,6 @@ pub(crate) fn encode_signal_payload(
     bounded_payload(buf)
 }
 
-/// The payload of a signal in the outbox of a separate app database (kind 2):
-/// version 3 (the names form), then the body of a held signal that
-/// `decode_held_signal_payload` reads: the caller origin, the target run with
-/// the target class 0 and the target flag not yet located, the expected
-/// workflow name and the values. The relay locates the target when it applies
-/// the row.
-pub(crate) fn encode_outbox_signal_payload(
-    target_run_id: Uuid,
-    expected_workflow_name: &str,
-    values: &HeldSignalValues,
-) -> Result<Vec<u8>, HeldPayloadTooLarge> {
-    let [_, kind_byte] = CallerCommandKind::Signal.to_db_code().to_be_bytes();
-    let mut buf = vec![super::call_names::OUTBOX_PAYLOAD_VERSION, kind_byte];
-    HeldCallOrigin::Caller.write(&mut buf);
-    buf.extend_from_slice(target_run_id.as_bytes());
-    buf.extend_from_slice(&0_i16.to_be_bytes());
-    buf.push(TARGET_NOT_YET_LOCATED);
-    buf.push(WORKFLOW_NAME_KNOWN);
-    write_bytes(&mut buf, expected_workflow_name.as_bytes())?;
-    write_values(&mut buf, values)?;
-    bounded_payload(buf)
-}
-
 /// The payload of a held signal-or-start (kind 5).
 pub(crate) fn encode_signal_or_start_payload(
     start: &PreparedWorkflowStart,
@@ -449,28 +475,35 @@ pub(crate) fn encode_signal_or_start_payload(
     bounded_payload(buf)
 }
 
-/// Decodes the payload of a held signal command of `kind`.
+/// Decodes the payload of a held signal command of `kind`, written by
+/// [`encode_signal_payload`] or [`encode_signal_or_start_payload`] (the header
+/// of a held row). An outbox row has another header and is refused here.
 pub(crate) fn decode_held_signal_payload(
     kind: HeldSignalKind,
     bytes: &[u8],
 ) -> Result<(HeldSignalCommand, HeldCallOrigin), OutboxError> {
-    let header = payload_header(kind);
-    let version_two = {
-        let [_, kind_byte] = kind.command_kind().to_db_code().to_be_bytes();
-        match kind {
-            HeldSignalKind::Signal => [super::call_names::OUTBOX_PAYLOAD_VERSION, kind_byte],
-            HeldSignalKind::SignalOrStart => header,
-        }
-    };
-    let body = if let Some(body) = bytes.strip_prefix(header.as_slice()) {
-        body
-    } else if let Some(body) = bytes.strip_prefix(version_two.as_slice()) {
-        body
-    } else {
-        return Err(malformed(
-            "held signal payload header does not match its kind",
-        ));
-    };
+    let body = bytes
+        .strip_prefix(payload_header(kind).as_slice())
+        .ok_or_else(|| malformed("held signal payload header does not match its kind"))?;
+    decode_held_signal_body(kind, body)
+}
+
+/// Decodes the payload of a signal in the outbox of a separate app database,
+/// written by [`encode_outbox_signal_payload`]. A held row has another header
+/// and is refused here.
+pub(crate) fn decode_outbox_signal_payload(
+    bytes: &[u8],
+) -> Result<(HeldSignalCommand, HeldCallOrigin), OutboxError> {
+    let body = bytes
+        .strip_prefix(outbox_signal_header().as_slice())
+        .ok_or_else(|| malformed("outbox signal payload header does not match a signal"))?;
+    decode_held_signal_body(HeldSignalKind::Signal, body)
+}
+
+fn decode_held_signal_body(
+    kind: HeldSignalKind,
+    body: &[u8],
+) -> Result<(HeldSignalCommand, HeldCallOrigin), OutboxError> {
     let mut reader = BinaryReader::new(body, TextFormKind::OutcomeUnknown);
     let origin = HeldCallOrigin::read(&mut reader)?;
     let command = match kind {
@@ -663,34 +696,104 @@ pub(crate) async fn outbox_signal_in_tx(
 }
 
 #[cfg(test)]
-/// Writes one signal-or-start as an outbox row of kind 5 in the caller's open
-/// transaction on a separate app database, under the shared call lock, through
-/// the core's own transaction (see [`signal_or_start_in_caller_tx`]).
+/// The outbox row of kind 5 of `prepared` on `outbox`, in the one form of an
+/// outbox signal-or-start: the names form (`encode_outbox_signal_or_start`)
+/// with the start item of `prepared`, the retention `retention` (an outbox
+/// row names the retention; the relay resolves its class), and the signal
+/// values encoded against the stored value maximum. A test of an outbox write
+/// gives it to `SignalOrStartWorkflowInCaller::outbox` or writes it with
+/// [`outbox_signal_or_start_in_tx`]. Pure.
+///
+/// # Panics
+///
+/// When the start of `prepared` names no version: a test start names one.
+pub(crate) fn outbox_signal_or_start_row(
+    outbox: &AppOutbox,
+    codec: Option<&dyn ValueCodec>,
+    prepared: &PreparedSignalOrStart,
+    retention: super::call_names::OutboxRetention,
+) -> Result<super::call_names::OutboxRow, OutboxError> {
+    use super::call_names::{
+        encode_outbox_signal_or_start, unclassed_entry, OutboxRow, OutboxSignalOrStart,
+    };
+    use super::DeferredVerb;
+    let start = &prepared.start;
+    let command_id = start.workflow_run_id;
+    let values = encode_held_values(
+        codec,
+        &prepared.signal,
+        command_id,
+        PayloadBound::StoredMaximum,
+    )
+    .map_err(|error| outbox_error_of(SignalOrStartHeldError::from(error)))?;
+    let item = super::names_test_rows::outbox_start_item_of(start, retention);
+    let payload = encode_outbox_signal_or_start(&OutboxSignalOrStart {
+        start: item,
+        values,
+    })?;
+    Ok(OutboxRow {
+        outbox: outbox.clone(),
+        command_id,
+        verb: DeferredVerb::SignalOrStart,
+        payload,
+        definition: test_definition_of(std::slice::from_ref(start)),
+        run_entries: unclassed_entry(command_id),
+    })
+}
+
+#[cfg(test)]
+/// Writes the outbox row of kind 5 of `prepared` ([`outbox_signal_or_start_row`])
+/// in the open transaction on a separate app database, under the shared call
+/// lock, through the core's own transaction (see [`signal_or_start_in_caller_tx`]).
 pub(crate) async fn outbox_signal_or_start_in_tx(
     app_tx: &mut Transaction<'_>,
     _log: StatementLog,
     outbox: &AppOutbox,
     codec: Option<&dyn ValueCodec>,
     prepared: &PreparedSignalOrStart,
+    retention: super::call_names::OutboxRetention,
     deadline: WorkDeadline,
 ) -> Result<DeferredCallRecord, OutboxError> {
+    let row = outbox_signal_or_start_row(outbox, codec, prepared, retention)?;
     let mut own = OwnTransaction::new(app_tx, deadline);
     let mut run = CallerRun::new(&mut own);
-    let held = hold_signal_or_start_in_outbox(
-        &mut run,
-        codec,
-        prepared,
-        &test_definition_of(std::slice::from_ref(&prepared.start)),
-        outbox,
-    )
-    .await
-    .map_err(outbox_error_of)?;
-    match held {
-        HeldCallAnswer::AppOutbox { call } => Ok(call),
-        HeldCallAnswer::SameDatabase { .. } => Err(OutboxError::CallStorageMismatch {
-            expected: DeferredCallStorage::SeparateAppOutbox,
-            actual: DeferredCallStorage::SameDbHeld,
-        }),
+    row.write(&mut run)
+        .await
+        .map_err(|error| outbox_error_of(SignalOrStartHeldError::Write(error)))
+}
+
+#[cfg(test)]
+/// The retention that an outbox row names for the retention class
+/// `retention_class_id` of the database at `url`: its period in days, or
+/// forever.
+///
+/// # Panics
+///
+/// When the class does not exist, or its row breaks the shape check of its
+/// table (`horsies_retention_classes_shape_by_kind`).
+pub(crate) async fn outbox_retention_of_class(
+    url: &str,
+    retention_class_id: i16,
+) -> super::call_names::OutboxRetention {
+    use super::call_names::OutboxRetention;
+    use crate::broker::registries::RetentionKind;
+    let row = crate::test_support::connect(url)
+        .await
+        .query_one(
+            "SELECT kind, period_days FROM horsies.horsies_retention_classes \
+             WHERE retention_class_id = $1",
+            &[&retention_class_id],
+        )
+        .await
+        .expect("the retention class");
+    let (kind, period_days) = (row.get::<_, i16>(0), row.get::<_, Option<i16>>(1));
+    match period_days {
+        Some(days) if kind == RetentionKind::Period { days }.code() => OutboxRetention::Days(days),
+        None if kind == RetentionKind::Forever.code() => OutboxRetention::Forever,
+        Some(_) | None => panic!(
+            "retention class {retention_class_id} has the kind {kind} and the period \
+             {period_days:?}, which its shape check refuses"
+        ),
     }
 }
 
@@ -757,33 +860,83 @@ mod pure_tests {
         assert!(decode_held_signal_payload(HeldSignalKind::SignalOrStart, &bytes).is_err());
     }
 
-    #[test]
-    fn an_outbox_signal_payload_decodes_as_a_caller_signal_for_a_run_not_yet_located() {
-        let prepared = prepared_signal(SignalMatchKey::NoKey);
-        let command_id = prepared.request_id;
-        let values = encode_held_values(None, &prepared, command_id, PayloadBound::StoredMaximum)
-            .expect("values");
-        let run = prepared.target.workflow_run_id;
-        let bytes = encode_outbox_signal_payload(run, "wf.held", &values).expect("encode");
-        assert_eq!(
-            bytes.first(),
-            Some(&super::super::call_names::OUTBOX_PAYLOAD_VERSION)
-        );
-        let (command, origin) =
-            decode_held_signal_payload(HeldSignalKind::Signal, &bytes).expect("decode");
-        assert_eq!(origin, HeldCallOrigin::Caller);
-        assert_eq!(
-            command,
-            HeldSignalCommand::Signal {
-                target: WorkflowRunLocation {
-                    workflow_run_id: run,
-                    retention_class_id: 0,
-                },
-                target_knowledge: SignalTargetKnowledge::NotYetLocated,
-                expected_workflow_name: Some("wf.held".to_owned()),
-                values,
+    /// The two forms of a signal payload: the held row of the horsies database and the outbox row of
+    /// a separate app database.
+    #[derive(Clone, Copy, Debug)]
+    enum SignalPayloadForm {
+        Held,
+        Outbox,
+    }
+
+    const SIGNAL_PAYLOAD_FORMS: [SignalPayloadForm; 2] =
+        [SignalPayloadForm::Held, SignalPayloadForm::Outbox];
+
+    /// The bytes that the writer of `form` makes for `target`.
+    fn written(
+        form: SignalPayloadForm,
+        target: SignalTarget,
+        values: &HeldSignalValues,
+    ) -> Vec<u8> {
+        let name = Some("wf.held");
+        match form {
+            SignalPayloadForm::Held => {
+                encode_signal_payload(target, name, values, HeldCallOrigin::Caller)
             }
-        );
+            SignalPayloadForm::Outbox => {
+                encode_outbox_signal_payload(target, name, values, HeldCallOrigin::Caller)
+            }
+        }
+        .expect("encode")
+    }
+
+    /// What the decoder of `form` reads from `bytes`.
+    fn read_by(
+        form: SignalPayloadForm,
+        bytes: &[u8],
+    ) -> Result<(HeldSignalCommand, HeldCallOrigin), OutboxError> {
+        match form {
+            SignalPayloadForm::Held => decode_held_signal_payload(HeldSignalKind::Signal, bytes),
+            SignalPayloadForm::Outbox => decode_outbox_signal_payload(bytes),
+        }
+    }
+
+    /// Every writer of a signal payload is read by the decoder of its form, with the target fact that
+    /// its caller had, and refused by the decoder of the other form.
+    #[test]
+    fn each_writer_of_a_signal_payload_is_read_by_the_decoder_of_its_form_and_refused_by_the_other()
+    {
+        let prepared = prepared_signal(SignalMatchKey::NoKey);
+        let values = encode_held_values(
+            None,
+            &prepared,
+            prepared.request_id,
+            PayloadBound::StoredMaximum,
+        )
+        .expect("values");
+        let located = (prepared.target, SignalTargetKnowledge::Located);
+        let not_located = signal_target_not_yet_located(prepared.target.workflow_run_id);
+        for form in SIGNAL_PAYLOAD_FORMS {
+            let other = match form {
+                SignalPayloadForm::Held => SignalPayloadForm::Outbox,
+                SignalPayloadForm::Outbox => SignalPayloadForm::Held,
+            };
+            for target in [located, not_located] {
+                let bytes = written(form, target, &values);
+                let (command, origin) = read_by(form, &bytes).expect("its own decoder reads it");
+                assert_eq!(origin, HeldCallOrigin::Caller, "{form:?}");
+                let expected = HeldSignalCommand::Signal {
+                    target: target.0,
+                    target_knowledge: target.1,
+                    expected_workflow_name: Some("wf.held".to_owned()),
+                    values: values.clone(),
+                };
+                assert_eq!(command, expected, "{form:?} {target:?}");
+                assert!(
+                    read_by(other, &bytes).is_err(),
+                    "{other:?} refuses {form:?}"
+                );
+            }
+        }
     }
 
     #[test]

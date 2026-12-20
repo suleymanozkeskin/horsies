@@ -12,8 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ledger::{self, StoppableGateAnswer};
 use crate::programs::common::{
-    GATED_BODY_TIMEOUT, LOSS_CODES, RETRY_DELAY, WORKFLOW_DEADLINE, apply, mixed_worker,
-    start_only,
+    GATED_BODY_TIMEOUT, LOSS_CODES, RETRY_DELAY, WORKFLOW_DEADLINE, apply, mixed_worker, start_only,
 };
 use crate::selection::Mode;
 
@@ -74,8 +73,7 @@ pub enum NoOffer {
 pub fn offer_for(item: &str) -> Offer {
     Offer {
         item: item.to_owned(),
-        cents: CENTS_PER_LETTER
-            * i64::try_from(item.len()).expect("the item length fits i64"),
+        cents: CENTS_PER_LETTER * i64::try_from(item.len()).expect("the item length fits i64"),
     }
 }
 
@@ -105,10 +103,7 @@ macro_rules! gated_stage {
                 TaskSpec::new($execution, GATED_BODY_TIMEOUT).retry($retry)
             }
 
-            async fn run(
-                attempt: Attempt,
-                value: Label,
-            ) -> Result<Done, AttemptStop<NoError>> {
+            async fn run(attempt: Attempt, value: Label) -> Result<Done, AttemptStop<NoError>> {
                 let label = value.label;
                 start_only($stage, &label, &attempt).await;
                 let gate = gate_name($stage, &label);
@@ -118,10 +113,13 @@ macro_rules! gated_stage {
                         return Ok(Done {
                             stage: $stage.to_owned(),
                             label,
-                        })
+                        });
                     }
                     Ok(StoppableGateAnswer::TimedOut(closed)) => {
-                        panic!("{} {label}: the gate {} was never opened", $stage, closed.gate)
+                        panic!(
+                            "{} {label}: the gate {} was never opened",
+                            $stage, closed.gate
+                        )
                     }
                     Err(error) => panic!("{} {label}: the ledger failed: {error}", $stage),
                 }
@@ -237,15 +235,21 @@ macro_rules! async_program {
                         Err(reason) => panic!("buyer start seller: {reason:?}"),
                     };
                     let sent = match ctx
-                        .signal(&seller_run, QUOTE.with(Quote {
-                            item: value.label.clone(),
-                        }))
+                        .signal(
+                            &seller_run,
+                            QUOTE.with(Quote {
+                                item: value.label.clone(),
+                            }),
+                        )
                         .await
                     {
                         Ok(signaled) => signaled,
                         Err(reason) => panic!("buyer signal seller: {reason:?}"),
                     };
-                    match ctx.wait_first((ChangeOf::reply(&sent),), QUOTE_WINDOW).await {
+                    match ctx
+                        .wait_first((ChangeOf::reply(&sent),), QUOTE_WINDOW)
+                        .await
+                    {
                         FirstOf1::First(Ok(ReplyAnswer::Replied(offer))) => Ok(offer),
                         _ => Err(NoOffer::NoOffer { item: value.label }.into()),
                     }
@@ -285,9 +289,8 @@ pub fn definitions(mode: Mode) -> Definitions {
 pub fn worker(mode: Mode) -> Worker {
     match mode {
         Mode::Isolated | Mode::SharedAsync => {
-            mixed_worker(&format!("sig04-{}", mode.name()), ISOLATED_PROCESSES).cluster(
-                Cluster::new().stored_value_limit_bytes(STORED_VALUE_LIMIT_BYTES),
-            )
+            mixed_worker(&format!("sig04-{}", mode.name()), ISOLATED_PROCESSES)
+                .cluster(Cluster::new().stored_value_limit_bytes(STORED_VALUE_LIMIT_BYTES))
         }
         Mode::SharedThread => panic!("SIG-04 runs on isolated and shared_async seats"),
     }

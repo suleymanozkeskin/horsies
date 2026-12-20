@@ -1,6 +1,6 @@
 // What `Horsies.create` does with the values of its configuration that are not bounds: the database URL never reaches
 // the app, its JSON, its inspected form or a refusal; a value outside a closed union is a defect; a text with a lone
-// surrogate. `test.failing` marks a refusal that the stub promises (`INVALID_CONFIG`) and that 0.9.0 raises as a defect.
+// surrogate. A refusal that the stub promises (`INVALID_CONFIG`) and that 0.9.0 raises as a defect would be a `test.failing`; none is left.
 // Needs the addon (HORSIES_NATIVE_ADDON_PATH); no database is opened.
 
 import assert from "node:assert/strict";

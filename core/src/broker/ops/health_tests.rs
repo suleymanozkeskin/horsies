@@ -302,7 +302,7 @@ fn settings(watch: &FeedSequencerWatch, ranges_required: u32) -> HealthReadSetti
     }
 }
 
-fn pending_group(oldest_xact_id: Option<i64>, groups: i64) -> PendingSnapshot {
+fn pending_group(oldest_xact_id: Option<i64>, groups: u64) -> PendingSnapshot {
     PendingSnapshot {
         groups: PendingGroups::Exactly(groups),
         oldest_pending_xact_id: oldest_xact_id,
@@ -568,4 +568,26 @@ async fn health_lists_a_declared_dead_worker_with_its_state() {
         silent.state,
         super::worker_facts::WorkerStateOfRow::DeclaredDead { .. }
     ));
+}
+
+#[test]
+fn longest_ending_of_refuses_non_finite_values_and_clamps_finite_negative_to_zero() {
+    use super::health::longest_ending_of;
+    assert_eq!(
+        longest_ending_of(-2.0).expect("finite negative clamps"),
+        Duration::ZERO
+    );
+    assert_eq!(
+        longest_ending_of(1.5).expect("positive duration"),
+        Duration::from_millis(1_500)
+    );
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert!(
+            matches!(
+                longest_ending_of(bad),
+                Err(crate::broker::core_rows::RowDecodeError::Shape { .. })
+            ),
+            "{bad}"
+        );
+    }
 }

@@ -153,6 +153,7 @@ fn validation_rejects_invalid_snapshot_fields() {
         state: ChildState::Serving,
         occupants: MAX_CHILD_OCCUPANTS + 1,
         stuck: 0,
+        drain: ChildDrainClock::NoDrainClock,
     });
     assert!(matches!(
         bad_occupants.validated_and_normalized(),
@@ -166,11 +167,141 @@ fn validation_rejects_invalid_snapshot_fields() {
         state: ChildState::Draining,
         occupants: 1,
         stuck: -1,
+        drain: drain_clock_of(ChildState::Draining, 0),
     });
     assert!(matches!(
         bad_stuck.validated_and_normalized(),
         Err(WorkerStateError::Validation(_))
     ));
+}
+
+/// When the drain clocks of the test children start, in seconds of the
+/// Unix epoch; the clock of child `n` starts `n` seconds later.
+const TEST_DRAIN_START_SECONDS: i64 = 1_800_000_000;
+
+/// The `max_drain_time` of the test drain clocks, in seconds.
+const TEST_MAX_DRAIN_SECONDS: i64 = 300;
+
+/// The drain clock of a test child `n` in `state`: a draining child has a
+/// clock of its own; every other child has none.
+fn drain_clock_of(state: ChildState, n: i64) -> ChildDrainClock {
+    let at = |seconds: i64| chrono::DateTime::from_timestamp(seconds, 0).expect("a time");
+    match state {
+        ChildState::Draining => ChildDrainClock::Running {
+            started_at: at(TEST_DRAIN_START_SECONDS + n),
+            deadline: at(TEST_DRAIN_START_SECONDS + n + TEST_MAX_DRAIN_SECONDS),
+        },
+        ChildState::Serving | ChildState::Killed | ChildState::Closing => {
+            ChildDrainClock::NoDrainClock
+        }
+    }
+}
+
+/// A child of `state` with the drain clock `drain`.
+fn child_with_clock(state: ChildState, drain: ChildDrainClock) -> ChildProcessFact {
+    ChildProcessFact {
+        pid: 10,
+        mode: ExecutionMode::SharedAsync,
+        state,
+        occupants: 1,
+        stuck: 0,
+        drain,
+    }
+}
+
+/// The writer takes a drain clock only beside a draining child, never a
+/// draining child without one, and never a deadline before its start.
+#[test]
+fn a_drain_clock_is_written_exactly_for_a_draining_child() {
+    let running = drain_clock_of(ChildState::Draining, 0);
+    let ChildDrainClock::Running {
+        started_at,
+        deadline,
+    } = running
+    else {
+        panic!("a draining test child has a clock");
+    };
+    let backwards = ChildDrainClock::Running {
+        started_at: deadline,
+        deadline: started_at,
+    };
+    let cases = [
+        (ChildState::Draining, running, true),
+        (ChildState::Draining, ChildDrainClock::NoDrainClock, false),
+        (ChildState::Draining, backwards, false),
+        (ChildState::Serving, running, false),
+        (ChildState::Closing, running, false),
+        (ChildState::Killed, running, false),
+        (ChildState::Serving, ChildDrainClock::NoDrainClock, true),
+        (ChildState::Closing, ChildDrainClock::NoDrainClock, true),
+        (ChildState::Killed, ChildDrainClock::NoDrainClock, true),
+    ];
+    for (state, drain, written) in cases {
+        let mut snapshot = base_snapshot(1);
+        snapshot.children = vec![child_with_clock(state, drain)];
+        match snapshot.validated_and_normalized() {
+            Ok(_) => assert!(written, "{state:?} with {drain:?} is written"),
+            Err(error) => {
+                assert!(!written, "{state:?} with {drain:?} is refused: {error:?}");
+                assert!(
+                    matches!(error, WorkerStateError::Validation(_)),
+                    "{error:?}"
+                );
+            }
+        }
+    }
+}
+
+/// The stored drain clocks go to the draining children in list order; a row
+/// whose clocks do not pair with its draining children is refused with the
+/// shape it breaks.
+#[test]
+fn stored_drain_clocks_pair_with_the_draining_children_in_list_order() {
+    let at = |seconds: i64| chrono::DateTime::from_timestamp(seconds, 0).expect("a time");
+    let states = [
+        ChildState::Serving,
+        ChildState::Draining,
+        ChildState::Closing,
+        ChildState::Draining,
+    ];
+    let started = [at(10), at(20)];
+    let deadlines = [at(310), at(320)];
+    assert_eq!(
+        drain_clocks_of(&states, &started, &deadlines),
+        Ok(vec![
+            ChildDrainClock::NoDrainClock,
+            ChildDrainClock::Running {
+                started_at: at(10),
+                deadline: at(310),
+            },
+            ChildDrainClock::NoDrainClock,
+            ChildDrainClock::Running {
+                started_at: at(20),
+                deadline: at(320),
+            },
+        ])
+    );
+    assert_eq!(
+        drain_clocks_of(&states, &started, &deadlines[..1]),
+        Err(DrainClockShape::ArraysDiffer {
+            started_at: 2,
+            deadlines: 1,
+        })
+    );
+    assert_eq!(
+        drain_clocks_of(&states, &started[..1], &deadlines[..1]),
+        Err(DrainClockShape::DrainingChildWithoutClock {
+            index: 3,
+            clocks: 1,
+        })
+    );
+    assert_eq!(
+        drain_clocks_of(&states[..2], &started, &deadlines),
+        Err(DrainClockShape::ClocksWithoutDrainingChild {
+            clocks: 2,
+            draining: 1,
+        })
+    );
 }
 
 #[test]
@@ -208,6 +339,14 @@ fn normalization_caps_lists_at_64_preserving_true_uncapped_totals() {
             },
             occupants: (i % 5) as i16,
             stuck: if i % 3 == 1 { 1 } else { 0 },
+            drain: drain_clock_of(
+                match i % 3 {
+                    0 => ChildState::Serving,
+                    1 => ChildState::Draining,
+                    _ => ChildState::Killed,
+                },
+                i64::from(i),
+            ),
         })
         .collect();
     snap.tasks_without_body = (1..=80).collect();
@@ -267,6 +406,14 @@ async fn write_and_read_latest_worker_states_round_trips_all_27_columns_and_caps
             },
             occupants: (i % 4) as i16,
             stuck: if i % 3 == 1 { 2 } else { 0 },
+            drain: drain_clock_of(
+                match i % 3 {
+                    0 => ChildState::Serving,
+                    1 => ChildState::Draining,
+                    _ => ChildState::Killed,
+                },
+                i64::from(i),
+            ),
         })
         .collect();
     w1_new.tasks_without_body = (100..180).collect();
@@ -335,6 +482,11 @@ async fn write_and_read_latest_worker_states_round_trips_all_27_columns_and_caps
     assert_eq!(row1.children[1].state, ChildState::Draining);
     assert_eq!(row1.children[2].mode, ExecutionMode::SharedThread);
     assert_eq!(row1.children[2].state, ChildState::Killed);
+    assert_eq!(
+        row1.children,
+        w1_new.children[..MONITORING_LIST_CAP],
+        "every child reads back with its own drain clock, in list order"
+    );
     assert_eq!(row1.tasks_without_body_count, 80);
     assert_eq!(row1.tasks_without_body.len(), 64);
     assert_eq!(row1.tasks_without_body[0], 100);

@@ -211,6 +211,7 @@ _WIRE_MICROSECONDS_MAXIMUM: Final[int] = 2**63 - 1
 """A duration is a signed 64-bit count of microseconds on the wire."""
 
 
+# SAFETY: `instant` is a duration or a `Deadline` that the caller gave, of any type for an untyped caller; a value that holds no duration has nothing to check.
 def _duration_out_of_range(call: CallName, field: str, instant: object) -> InvalidCall | None:
     """`DURATION_OUT_OF_RANGE` for a duration (or the duration inside a `Deadline`) that does not fit the wire count
     of microseconds, else `None`. The wire encoder trusts this check."""

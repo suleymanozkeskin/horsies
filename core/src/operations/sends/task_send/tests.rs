@@ -19,7 +19,7 @@ use uuid::Uuid;
 use super::*;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{
-    send_task, NoticeDrain, SendItemOutcome, SendMode, SendTaskAnswer,
+    send_task, NoticeDrain, SendItemOutcome, SendMode, SendTaskAnswer, SendTaskError,
 };
 use crate::broker::partition_maintenance::close_eligible_ranges;
 use crate::broker::pools::open_pools_for_test_url;
@@ -28,16 +28,19 @@ use crate::catalog::{DeployCode, InvalidCallCode, RetryCondition, TransientCode}
 use crate::client::{Connected, ConnectedScope, FaultSeam};
 use crate::core::history::commands::CloseOptions;
 use crate::core::history::enqueue::{
-    prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendBatch, TaskSendItem,
+    prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, SendValidationError,
+    TaskSendBatch, TaskSendItem,
 };
+use crate::core::history::identity::uuid7::Uuid7Error;
 use crate::core::history::rerun::{TaskRerunAnswer, TaskRerunRequest};
 use crate::core::value_codec::NoValueCodec;
 use crate::core::SendOnce;
 use crate::operations::{
-    dispatch, CallCopy, CallMode, CallName, CallOrigin, CoreOperation, LostReplyRepair,
+    dispatch, CallCopy, CallMode, CallName, CallOrigin, CallSite, CoreOperation, LostReplyRepair,
+    StatementAccess,
 };
-use crate::refusal::Failure;
-use crate::refusal::{Refusal, RefusalCode, RefusalKind, RunId, TaskRunId};
+use crate::refusal::{CallField, Failure};
+use crate::refusal::{Refusal, RefusalCode, RefusalKind, RefusalOf, RunId, TaskRunId};
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::text_forms::task_rerun::OutcomeUnknownTaskRerun;
@@ -561,7 +564,7 @@ async fn an_empty_send_batch_is_refused_invalid_call_before_dispatch() {
     assert!(matches!(
         refusal.kind,
         RefusalKind::InvalidCall {
-            code: InvalidCallCode::CountOutOfRange,
+            code: InvalidCallCode::BatchEmpty,
             ..
         }
     ));
@@ -798,4 +801,97 @@ fn every_refusal_set_of_the_task_sends_holds_the_creating_deploy_code() {
 fn the_run_id_of_a_task_run_reads_back() {
     let id = TaskRunId::new(Uuid::from_u128(5));
     assert_eq!(id.uuid(), Uuid::from_u128(5));
+}
+
+fn write_site(call: CallName) -> CallSite {
+    CallSite {
+        call,
+        access: StatementAccess::Writes,
+        lost_reply: LostReplyRepair::ReadOnly,
+    }
+}
+
+fn refusal_kind_of(failure: Failure) -> RefusalKind {
+    match failure {
+        Failure::Refused { kind, .. } => kind,
+        Failure::Defect(defect) => panic!("a defect, not a refusal: {defect:?}"),
+    }
+}
+
+/// A task that is registered and not queued is not a task that is not
+/// registered: two deploy codes.
+#[test]
+fn a_task_that_is_not_queued_and_a_task_that_is_not_registered_answer_two_codes() {
+    let site = write_site(CallName::Send);
+    let not_registered = refusal_kind_of(
+        SendTaskError::TaskNotRegistered {
+            item_index: 0,
+            task_name: "t".to_owned(),
+        }
+        .failure(&site),
+    );
+    let not_queued = refusal_kind_of(
+        SendTaskError::TaskNotQueued {
+            item_index: 0,
+            task_name: "t".to_owned(),
+        }
+        .failure(&site),
+    );
+    assert_eq!(
+        not_registered,
+        RefusalKind::Deploy(DeployCode::TaskNotRegistered)
+    );
+    assert_eq!(not_queued, RefusalKind::Deploy(DeployCode::TaskNotQueued));
+}
+
+/// An invalid task name, an invalid queue name, an empty batch, a batch over
+/// its maximum and a failed mint of a run id answer five codes.
+#[test]
+fn each_boundary_cause_of_a_refused_send_answers_its_own_code() {
+    let site = write_site(CallName::Send);
+    let invalid = |error: SendValidationError| refusal_kind_of(error.failure(&site));
+    assert_eq!(
+        invalid(SendValidationError::InvalidTaskName {
+            name: String::new()
+        }),
+        RefusalKind::InvalidCall {
+            code: InvalidCallCode::NameInvalid,
+            field: CallField::Task
+        }
+    );
+    assert_eq!(
+        invalid(SendValidationError::InvalidQueueName {
+            name: String::new()
+        }),
+        RefusalKind::InvalidCall {
+            code: InvalidCallCode::QueueNameInvalid,
+            field: CallField::Task
+        }
+    );
+    assert_eq!(
+        invalid(SendValidationError::BatchEmpty),
+        RefusalKind::InvalidCall {
+            code: InvalidCallCode::BatchEmpty,
+            field: CallField::Items
+        }
+    );
+    assert_eq!(
+        invalid(SendValidationError::BatchOverMaximum {
+            count: 1001,
+            maximum: 1000
+        }),
+        RefusalKind::InvalidCall {
+            code: InvalidCallCode::CountOutOfRange,
+            field: CallField::Items
+        }
+    );
+    assert_eq!(
+        invalid(SendValidationError::IdGenerationFailed(
+            Uuid7Error::ClockOutOfRange
+        )),
+        RefusalKind::InvalidCall {
+            code: InvalidCallCode::IdGenerationFailed,
+            field: CallField::Id
+        }
+    );
 }

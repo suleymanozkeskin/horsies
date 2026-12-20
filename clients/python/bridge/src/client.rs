@@ -15,7 +15,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use horsies_core::check::{
-    check_client, check_definitions as core_check_definitions, ClientInputs, DefinitionInputs,
+    check_client, check_definitions as core_check_definitions, CheckExitCode, ClientInputs,
+    DefinitionInputs, NotRunCause,
 };
 use horsies_core::client::{
     check_call_guards, CallForm, CancellationToken, ClientCore, ClientFamily, CloseOutcome,
@@ -44,8 +45,8 @@ use crate::defect::{catch_defect, custom_defect_py_err};
 use crate::errors::refusal_error;
 use crate::parse_config::{parse_client_config, req_dict, req_list};
 use crate::parse_definitions::{
-    check_problems_to_py, parse_blueprints, parse_body_scans, parse_declared_definitions,
-    parse_host_problems, parse_record_unions,
+    check_defaults_to_py, check_problems_to_py, parse_blueprints, parse_body_scans,
+    parse_declared_definitions, parse_host_problems, parse_record_unions,
 };
 use crate::process_core::core_for_call;
 
@@ -571,6 +572,10 @@ pub fn check_definitions<'py>(
                     "findings",
                     check_problems_to_py(py, passed.findings.as_slice())?,
                 )?;
+                d.set_item(
+                    "defaults",
+                    check_defaults_to_py(py, passed.defaults.as_slice())?,
+                )?;
             }
             Err(invalid) => {
                 d.set_item("ok", false)?;
@@ -582,6 +587,43 @@ pub fn check_definitions<'py>(
         }
         Ok(d)
     })
+}
+
+/// The exit status of a check command that listed `problems` problems that
+/// block and `findings` findings that do not: the one closed set of the core
+/// (`CheckExitCode`). Pure.
+#[pyfunction]
+pub fn check_exit_code_of_listed(problems: usize, findings: usize) -> u8 {
+    CheckExitCode::of_listed(problems, findings).number()
+}
+
+/// The exit status of a live check that could not run: `TRANSIENT_FAULT` or
+/// `DEPLOY_REFUSAL`.
+///
+/// Errors: `ValueError` for another cause.
+#[pyfunction]
+pub fn check_exit_code_of_not_run(cause: &str) -> PyResult<u8> {
+    match cause {
+        "TRANSIENT_FAULT" => Ok(CheckExitCode::of_not_run(NotRunCause::TransientFault).number()),
+        "DEPLOY_REFUSAL" => Ok(CheckExitCode::of_not_run(NotRunCause::DeployRefusal).number()),
+        other => Err(PyValueError::new_err(format!(
+            "unknown cause of a check that did not run: {other:?}"
+        ))),
+    }
+}
+
+/// The exit status that the wire text `name` names (`PASSED`, `FINDINGS`,
+/// `PROBLEMS`, `TRANSIENT`, `APP_IMPORT_RAISED`, `USAGE_INVALID`).
+///
+/// Errors: `ValueError` for another text.
+#[pyfunction]
+pub fn check_exit_code_named(name: &str) -> PyResult<u8> {
+    match CheckExitCode::from_text(name) {
+        Some(code) => Ok(code.number()),
+        None => Err(PyValueError::new_err(format!(
+            "unknown check exit code {name:?}"
+        ))),
+    }
 }
 
 /// The check problems of the pattern texts of code schedules, as `(name, text)`

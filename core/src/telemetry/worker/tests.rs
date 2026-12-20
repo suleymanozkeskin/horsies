@@ -390,6 +390,30 @@ fn a_release_and_a_claim_pass_count_by_their_reason_and_result() {
 }
 
 #[test]
+fn a_dropped_claim_counts_under_its_cause_in_the_claims_released_metric() {
+    use crate::worker::claim_pass::DroppedClaimCause;
+    let watched = WatchedTelemetry::new();
+    watched
+        .telemetry
+        .claim_dropped(DroppedClaimCause::SourceStateConflict);
+    watched
+        .telemetry
+        .claim_dropped(DroppedClaimCause::TaskAbsent);
+    watched
+        .telemetry
+        .claim_dropped(DroppedClaimCause::TaskAbsent);
+    WorkerTelemetry::Off.claim_dropped(DroppedClaimCause::TaskAbsent);
+
+    assert_eq!(
+        counter_of(&watched, MetricId::TaskClaimsReleased),
+        vec![
+            (texts(&["source_state_conflict"]), 1),
+            (texts(&["task_absent"]), 2)
+        ]
+    );
+}
+
+#[test]
 fn each_end_of_a_run_counts_one_attempt_with_its_outcome_and_its_error_code() {
     let watched = declaring_telemetry();
     let task = claimed_task(ExecutionMode::Isolated);

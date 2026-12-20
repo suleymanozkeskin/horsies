@@ -5,17 +5,20 @@
 //! binary again with arguments of their own (the core intercepts them inside `Client::create` and `serve`). The
 //! environment of the worker reaches its children, so a child serves the same selection.
 //!
-//! Exit codes: 0 the worker stopped; 1 the worker did not serve; 2 the environment is wrong.
+//! Exit codes are the `WorkerExitCode` numbers of the client: 0 the worker stopped; 1 the config is invalid; 2, 3 or 4 a
+//! refused serve (a worker setting is missing, a deployment problem, the database is unreachable); 64 the environment
+//! of this binary is wrong.
 
 use std::process::ExitCode;
 
+use horsies::WorkerExitCode;
 use horsies_e2e::ledger::DATABASE_URL_VARIABLE;
 use horsies_e2e::programs;
 use horsies_e2e::selection::Selection;
 
-const EXIT_STOPPED: u8 = 0;
-const EXIT_FAILED: u8 = 1;
-const EXIT_USAGE: u8 = 2;
+const EXIT_STOPPED: u8 = WorkerExitCode::Stopped.number();
+const EXIT_CONFIG_INVALID: u8 = WorkerExitCode::ConfigInvalid.number();
+const EXIT_USAGE: u8 = WorkerExitCode::UsageInvalid.number();
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -38,7 +41,7 @@ async fn main() -> ExitCode {
         Ok(client) => client,
         Err(invalid) => {
             eprintln!("e2e-worker: invalid horsies config: {:?}", invalid.problems);
-            return ExitCode::from(EXIT_FAILED);
+            return ExitCode::from(EXIT_CONFIG_INVALID);
         }
     };
     let served = client.serve().await;
@@ -50,7 +53,7 @@ async fn main() -> ExitCode {
         }
         Err(reason) => {
             eprintln!("worker not served: {reason:?}");
-            ExitCode::from(EXIT_FAILED)
+            ExitCode::from(WorkerExitCode::of_serve_reason(&reason).number())
         }
     }
 }

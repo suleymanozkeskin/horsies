@@ -86,10 +86,16 @@ pub(crate) enum DryReplayFailure {
     /// The run, its version or its leaf is gone: the run ended or was dropped
     /// while the replay ran.
     RunGone,
-    /// A call of the body was refused (an invalid argument, a refused new
-    /// segment, a call that the next wake-up makes again, a failure that the
-    /// body returned).
-    BodyCallRefused,
+    /// The body called `new_segment` and the call was refused (open steps
+    /// remain, or the carried value is too large or does not encode).
+    BodyNewSegmentRefused,
+    /// The body returned a declared workflow failure.
+    BodyWorkflowFailed,
+    /// The body called a context method with an argument that the call
+    /// refuses.
+    BodyCallInvalid,
+    /// The body made a recorded call that the next wake-up makes again.
+    BodyCallDeferred,
     /// A read of the database failed.
     ReadFailed,
 }
@@ -483,10 +489,10 @@ fn end_of(
 fn failure_kind_of(error: &DurableBodyError) -> DryReplayFailure {
     match error {
         DurableBodyError::RunAbsent => DryReplayFailure::RunGone,
-        DurableBodyError::NewSegment(_)
-        | DurableBodyError::WorkflowFailed { .. }
-        | DurableBodyError::InvalidCall(_)
-        | DurableBodyError::CallDeferred { .. } => DryReplayFailure::BodyCallRefused,
+        DurableBodyError::NewSegment(_) => DryReplayFailure::BodyNewSegmentRefused,
+        DurableBodyError::WorkflowFailed { .. } => DryReplayFailure::BodyWorkflowFailed,
+        DurableBodyError::InvalidCall(_) => DryReplayFailure::BodyCallInvalid,
+        DurableBodyError::CallDeferred { .. } => DryReplayFailure::BodyCallDeferred,
         DurableBodyError::Broker(_) | DurableBodyError::DatabaseFailureOfCall { .. } => {
             DryReplayFailure::ReadFailed
         }
@@ -514,5 +520,59 @@ fn differs(detail: &QuarantineDetail) -> DryReplayEnd {
         reason: detail.reason(),
         step_seq,
         text: render_quarantine_detail(detail),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::workflow_engine::durable::invalid_call::InvalidDurableCall;
+    use crate::workflow_engine::durable::segments::NewSegmentError;
+    use crate::workflow_engine::durable::DeferredCallCause;
+
+    /// Each body error that a dry replay can meet has its own failure kind:
+    /// a refused new segment, a returned workflow failure, an invalid call and
+    /// a deferred call are four kinds, not one.
+    #[test]
+    fn each_cause_of_a_refused_body_call_is_its_own_failure_kind() {
+        let cases = [
+            (
+                DurableBodyError::NewSegment(NewSegmentError::NewSegmentWithOpenSteps {
+                    open_steps: 1,
+                }),
+                DryReplayFailure::BodyNewSegmentRefused,
+            ),
+            (
+                DurableBodyError::WorkflowFailed {
+                    error_code: "DECLINED".to_owned(),
+                    error_message: None,
+                    error_data: None,
+                },
+                DryReplayFailure::BodyWorkflowFailed,
+            ),
+            (
+                DurableBodyError::InvalidCall(InvalidDurableCall::SleepNotAboveZero),
+                DryReplayFailure::BodyCallInvalid,
+            ),
+            (
+                DurableBodyError::CallDeferred {
+                    step_seq: 2,
+                    cause: DeferredCallCause::KeyMovedDuringCall { tries: 3 },
+                },
+                DryReplayFailure::BodyCallDeferred,
+            ),
+            (DurableBodyError::RunAbsent, DryReplayFailure::RunGone),
+        ];
+        for (error, expected) in cases {
+            assert_eq!(failure_kind_of(&error), expected, "{error}");
+        }
+    }
+
+    /// A body error that a dry replay cannot raise (here a lost claim) is a
+    /// defect: `failure_kind_of` panics with the error.
+    #[test]
+    #[should_panic(expected = "a dry replay cannot end with the body error")]
+    fn a_body_error_that_a_dry_replay_cannot_raise_is_a_defect() {
+        let _kind = failure_kind_of(&DurableBodyError::LostClaim);
     }
 }

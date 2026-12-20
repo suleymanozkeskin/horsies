@@ -77,20 +77,22 @@ EXPECTED_REVIEW: Final = ReviewReport(
 
 def definition_of(prog: Program, node: str) -> Any:
     """The task definition that the node runs."""
-    if node in ('merge', 'l3'):
-        return prog.pair_step
-    if node == 'l2':
-        return prog.many_step
-    if node == 'bad_tax':
-        return prog.tax_raiser
-    if node == 'rate_lookup':
-        return prog.rate_lookup
-    if node == 'review':
-        return prog.review_task
-    return prog.chain_step
+    match node:
+        case 'merge' | 'l3':
+            return prog.pair_step
+        case 'l2':
+            return prog.many_step
+        case 'bad_tax':
+            return prog.tax_raiser
+        case 'rate_lookup':
+            return prog.rate_lookup
+        case 'review':
+            return prog.review_task
+        case _:
+            return prog.chain_step
 
 
-def is_system_failure(outcome: object, code: horsies.BuiltInCode) -> bool:
+def is_system_failure(outcome: object, code: horsies.BuiltInCode) -> bool:  # SAFETY: `outcome` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
     return (
         isinstance(outcome, horsies.NotCompleted)
         and isinstance(outcome.reason, horsies.SystemFailure)
@@ -98,7 +100,7 @@ def is_system_failure(outcome: object, code: horsies.BuiltInCode) -> bool:
     )
 
 
-def is_skipped(outcome: object) -> bool:
+def is_skipped(outcome: object) -> bool:  # SAFETY: `outcome` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
     return isinstance(outcome, horsies.NotCompleted) and isinstance(outcome.reason, horsies.NodeSkipped)
 
 
@@ -131,10 +133,10 @@ async def check_open_graph(app: horsies.AsyncHorsies, prog: Program, run: Any, s
     assert isinstance(pending.value.outcome, horsies.SubjectNotEnded), pending
 
 
-async def check_dag_nodes(app: horsies.AsyncHorsies, prog: Program, run: Any) -> dict[str, Any]:
+async def check_dag_nodes(app: horsies.AsyncHorsies, prog: Program, run: Any) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     """Every node of invoice_dag reads its specified outcome through `app.step` and `app.steps`; gives each step's
     task run ref (None for a node that made no run)."""
-    runs: dict[str, Any] = {}
+    runs: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     listed = {s.node: s for s in await inv.steps(app, run)}
     assert sorted(listed) == sorted(ALL_DAG_NODES), sorted(listed)
     for node in ALL_DAG_NODES:
@@ -193,7 +195,7 @@ async def check_join_order(app: horsies.AsyncHorsies, url: str, run: Any) -> Non
         assert key_of(DAG, chain_node) not in starts, f'skipped node {chain_node} started a body'
 
 
-async def check_attempts(app: horsies.AsyncHorsies, url: str, runs: dict[str, Any]) -> None:
+async def check_attempts(app: horsies.AsyncHorsies, url: str, runs: dict[str, Any]) -> None:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     """history_matches_effects: each applied effect belongs to the one completed attempt of its node's task run;
     rate_lookup has three failed attempts; bad_tax one attempt that did not complete."""
     applied = {e.key: e for e in ledger.effects(url) if e.effect == 'node'}
@@ -257,7 +259,7 @@ async def test_grf_01_invoice_graphs_run_every_shape_and_every_node_reads_back_i
         assert solo.outcome == horsies.Completed(42), solo
         assert isinstance(solo.facts, horsies.StepEnded) and isinstance(solo.facts.run, horsies.StepHasRun), solo.facts
         solo_run = prog.chain_step.ref(solo.facts.run.run)
-        chain_runs: dict[str, Any] = {}
+        chain_runs: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         for node, definition in (('c1', prog.chain_step), ('c2', prog.tax_raiser), ('c3', prog.chain_step), ('c4', prog.chain_step)):
             state = await read_node(app, chain_started.run, node, definition)
             if node == 'c1':
@@ -287,7 +289,7 @@ async def test_grf_01_invoice_graphs_run_every_shape_and_every_node_reads_back_i
         # history_matches_effects: attempts of every task run (the DAG nodes, solo and the two chain nodes) against
         # the ledger, and a fresh app reads each workflow end.
         await check_attempts(app, scenario.url, dag_runs)
-        all_runs: dict[tuple[str, str], Any] = {('node', key_of(DAG, node)): run for node, run in dag_runs.items()}
+        all_runs: dict[tuple[str, str], Any] = {('node', key_of(DAG, node)): run for node, run in dag_runs.items()}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         all_runs[('node', key_of(SOLO, 'solo'))] = solo_run
         for node, run in chain_runs.items():
             all_runs[('node', key_of(CHAIN, node))] = run

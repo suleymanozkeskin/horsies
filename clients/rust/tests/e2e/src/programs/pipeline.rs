@@ -75,7 +75,7 @@ macro_rules! async_program {
                                     return Ok(Done {
                                         stage: stage.to_owned(),
                                         label: value.label,
-                                    })
+                                    });
                                 }
                                 Ok(StoppableGateAnswer::TimedOut(closed)) => {
                                     panic!(
@@ -182,10 +182,7 @@ macro_rules! async_program {
                     DurableFunctionSpec::new($execution, WORKFLOW_DEADLINE)
                 }
 
-                async fn run(
-                    ctx: WorkflowContext,
-                    value: Label,
-                ) -> Result<Done, RunStop<NoError>> {
+                async fn run(ctx: WorkflowContext, value: Label) -> Result<Done, RunStop<NoError>> {
                     match ctx.run_step(LoadStep::call(value)).await {
                         Ok(done) => Ok(done),
                         Err(failure) => Err(failure.into()),
@@ -223,9 +220,7 @@ macro_rules! async_program {
                     );
                     g.end(
                         &published,
-                        AllOf::new()
-                            .completed(&extracted)
-                            .completed(&published),
+                        AllOf::new().completed(&extracted).completed(&published),
                     )
                 }
             }

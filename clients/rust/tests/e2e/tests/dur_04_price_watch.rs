@@ -11,18 +11,16 @@ use horsies::{
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
 use horsies_e2e::helpers::wait_for_end;
-use horsies_e2e::invariants::{
-    self, StepAddress, body_key, completed_text, effect_set, task_id,
-};
+use horsies_e2e::invariants::{self, StepAddress, body_key, completed_text, effect_set, task_id};
 use horsies_e2e::ledger;
 use horsies_e2e::liveness::{RECOVERY_BOUND, STEP_BOUND};
 use horsies_e2e::mix;
 use horsies_e2e::programs::price_watch::{
-    self as program, args_key, quote_gate, PeerOut, PersistIn, Persisted, WatchIn, BAND_BASE, BULK,
-    PERSIST_GATE, QUOTE, QUOTE_COUNT, STORED_VALUE_LIMIT_BYTES, WATCH,
+    self as program, BAND_BASE, BULK, PERSIST_GATE, PeerOut, PersistIn, Persisted, QUOTE,
+    QUOTE_COUNT, STORED_VALUE_LIMIT_BYTES, WATCH, WatchIn, args_key, quote_gate,
 };
-use horsies_e2e::selection::{Mode, Program, Selection};
 use horsies_e2e::scenario_per_mode;
+use horsies_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const SKU: &str = "s1";
@@ -220,7 +218,10 @@ async fn scenario(mode: Mode) {
         (StepKind::RecordedValue, 3),
         (StepKind::PublishedValue, 2),
         (StepKind::Send, 1),
-        (StepKind::WaitForFirst, usize::try_from(QUOTE_COUNT + 2).expect("count")),
+        (
+            StepKind::WaitForFirst,
+            usize::try_from(QUOTE_COUNT + 2).expect("count"),
+        ),
         (StepKind::Start, 1),
         (StepKind::InlineTask, 2),
     ]);
@@ -245,16 +246,14 @@ async fn scenario(mode: Mode) {
         Err(reason) => panic!("lost persist step {lost_number}: {reason}"),
     };
     match lost_step.outcome {
-        Some(Err(StepError::NotCompleted(not_completed))) => {
-            match not_completed.reason {
-                NodeEndReason::SystemFailure(failure) => assert_eq!(
-                    failure.code,
-                    NodeEndFailure::AttemptLostWithWorker,
-                    "lost persist failure: {failure:?}"
-                ),
-                other => panic!("lost persist reason: {other:?}"),
-            }
-        }
+        Some(Err(StepError::NotCompleted(not_completed))) => match not_completed.reason {
+            NodeEndReason::SystemFailure(failure) => assert_eq!(
+                failure.code,
+                NodeEndFailure::AttemptLostWithWorker,
+                "lost persist failure: {failure:?}"
+            ),
+            other => panic!("lost persist reason: {other:?}"),
+        },
         other => panic!("lost persist outcome: {other:?}"),
     }
     let done_step = match app
@@ -308,7 +307,7 @@ async fn scenario(mode: Mode) {
                 AttemptEnd::EndedByHorsies {
                     code, ended_by, ..
                 } => {
-                    assert_eq!(*code, BuiltInCode::AttemptLostWithWorker);
+                    assert_eq!(*code, horsies::AttemptEndCode::BuiltIn(BuiltInCode::AttemptLostWithWorker));
                     assert_eq!(*ended_by, EndedBy::Recovery);
                 }
                 other => panic!("lost persist end: {other:?}"),
@@ -378,9 +377,7 @@ async fn scenario_oversize(mode: Mode) -> String {
     let quarantine = wait_until(
         async || match app.state(&big_run).await {
             Ok(state) => match state.state {
-                WorkflowRunStatus::Quarantined(quarantined) => {
-                    Some(quarantined.quarantine.clone())
-                }
+                WorkflowRunStatus::Quarantined(quarantined) => Some(quarantined.quarantine.clone()),
                 _ => None,
             },
             Err(reason) => panic!("state of the oversize run: {reason}"),

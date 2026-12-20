@@ -38,7 +38,7 @@ from tests.e2e.generated.views import JsonObject
 
 
 def blocked_root(*body: object, closing: int | None = None, events: tuple[Event, ...] = ()) -> Case:
-    root = Durable('r', 1, tuple(body), BodyRaises())  # type: ignore[arg-type]
+    root = Durable('r', 1, tuple(body), BodyRaises())  # type: ignore[arg-type]  # SAFETY: the test builds the case from plain values; the checker cannot match them to the closed types of the case
     window = closing_window(root) if closing is None else closing
     cancel = Event(window, CancelRun('r', 'LET_RUNNING_STEPS_FINISH'))
     return Case(GEN_VERSION, '0' * 16, 'test_runtime', 'isolated', root, (*events, cancel), ())

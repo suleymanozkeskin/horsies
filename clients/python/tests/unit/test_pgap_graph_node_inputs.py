@@ -10,7 +10,6 @@ import enum
 import json
 import uuid
 from dataclasses import dataclass, field
-from typing import Any
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -154,10 +153,10 @@ def test_a_change_that_the_caller_makes_to_its_objects_after_the_builder_call_do
     ],
 )
 def test_a_node_input_that_the_wire_cannot_hold_is_a_builder_refusal_of_the_check_that_names_the_cause(
-    value: Any, phrase: str
+    value: object, phrase: str  # SAFETY: the parametrized cases give a node input of any type: objects, floats and dicts that the wire cannot hold
 ) -> None:
     def build(g: GraphBuilder, data: _StepIn) -> GraphEnd[int]:
-        node = g.task('bad', _g_step, _StepIn(label=value, value=1))
+        node = g.task('bad', _g_step, _StepIn(label=value, value=1))  # pyright: ignore[reportArgumentType]  # SAFETY: the case gives a label that is no text, to see the refusal of the check
         return g.end(output=node, completes_when=AllOf(node))
 
     problems = _problems(_check(_graph('pgap_bad_input', build)))

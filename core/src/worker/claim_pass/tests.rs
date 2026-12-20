@@ -124,6 +124,7 @@ async fn claim_pass_begins_hosted_tasks_and_releases_unhosted_bodies() {
         limit: crate::broker::claims::ClaimLimit::from_constant(4),
         lease: Duration::from_secs(60),
         skipped_task_name_ids: SkippedTaskNameIds::none(),
+        runs_held_by_worker: Vec::new(),
     };
 
     let stop = CancellationToken::new();
@@ -230,6 +231,7 @@ async fn claim_pass_handles_codec_refusal_unstarted_and_erased_input_after_begin
         limit: crate::broker::claims::ClaimLimit::from_constant(4),
         lease: Duration::from_secs(60),
         skipped_task_name_ids: SkippedTaskNameIds::none(),
+        runs_held_by_worker: Vec::new(),
     };
 
     // 1. PanickingCodec fails pre-begin decode -> released unstarted (state = 1), NOT begun!
@@ -408,6 +410,7 @@ async fn a_scheduled_task_runs_input_is_decoded_at_its_claim_under_the_schedules
         limit: crate::broker::claims::ClaimLimit::from_constant(4),
         lease: Duration::from_secs(60),
         skipped_task_name_ids: SkippedTaskNameIds::none(),
+        runs_held_by_worker: Vec::new(),
     };
     let bodies = RegisteredTaskBodies::from_ids([(
         fx.ids.task_names["plain_task"],
@@ -514,6 +517,7 @@ async fn an_empty_claim_pass_reports_nothing() {
         limit: crate::broker::claims::ClaimLimit::from_constant(4),
         lease: Duration::from_secs(60),
         skipped_task_name_ids: SkippedTaskNameIds::none(),
+        runs_held_by_worker: Vec::new(),
     };
 
     let out = run_claim_and_begin_pass(
@@ -538,4 +542,107 @@ async fn an_empty_claim_pass_reports_nothing() {
     assert!(out.missing_body_task_name_ids.is_empty());
     assert!(out.codec_refused_task_run_ids.is_empty());
     assert!(out.erased_input_begun.is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// The routing of the answers of the begin batch
+// ---------------------------------------------------------------------------
+
+fn read_of_a_claimed_attempt(task_run_id: Uuid) -> ReadAttempt {
+    let now = chrono::Utc::now();
+    ReadAttempt {
+        claimed: crate::broker::claims::ClaimedAttempt {
+            task_run_id,
+            workflow_run_id: None,
+            limit_key_digest: None,
+            due_at: now,
+            claimed_at: now,
+            lease_until: now,
+            claim_generation: 1,
+            deadline: None,
+            route_id: 1,
+            queue_id: 1,
+            execution_mode: ExecutionMode::Isolated,
+            task_name_id: 1,
+            task_name: "t".to_owned(),
+            run_limit_id: None,
+            priority: 0,
+            attempt: 1,
+            claims: 1,
+            origin: 1,
+            suspect_count: 0,
+            retention_class_id: 1,
+            queue_stripe: None,
+            cluster_stripe: None,
+        },
+        options_encoded: Vec::new(),
+        max_attempts: 1,
+        deadline_scope: None,
+        trace_id: None,
+        trace_carrier: None,
+        rerun_root_task_run_id: None,
+        lineage: AttemptLineage::of_plain_send(),
+        tree_root: CodecRoot::task_run(task_run_id),
+        step_seq: None,
+        replaced_attempt: crate::broker::claims::ReplacedAttempt::FirstAttempt,
+    }
+}
+
+/// The begin answers `SourceStateConflict` and `TaskAbsent`: the worker drops
+/// the claim, runs no child, and names each cause. A lost claim is counted as
+/// reconciled and is no dropped claim of these causes.
+#[test]
+fn a_state_conflict_and_an_absent_task_drop_the_claim_and_name_their_cause() {
+    let route = |answer: BeginAttemptOutcome| {
+        let id = Uuid::new_v4();
+        let mut out = ClaimPassOutcome::default();
+        let item = ReadyForBegin {
+            read: read_of_a_claimed_attempt(id),
+            decoded_input: Some(b"input".to_vec()),
+        };
+        route_begin_answer(1, item, BeginAnswer::Answered(&answer), &mut out);
+        (id, out)
+    };
+
+    let (id, out) = route(BeginAttemptOutcome::SourceStateConflict);
+    assert_eq!(
+        out.dropped_claims,
+        vec![DroppedClaim {
+            task_run_id: id,
+            cause: DroppedClaimCause::SourceStateConflict
+        }]
+    );
+    assert_eq!(out.reconciled_without_dispatch, 1);
+    assert!(out.ready_to_dispatch.is_empty());
+
+    let (id, out) = route(BeginAttemptOutcome::TaskAbsent);
+    assert_eq!(
+        out.dropped_claims,
+        vec![DroppedClaim {
+            task_run_id: id,
+            cause: DroppedClaimCause::TaskAbsent
+        }]
+    );
+    assert_eq!(out.reconciled_without_dispatch, 1);
+
+    let (_, out) = route(BeginAttemptOutcome::LostClaim);
+    assert!(out.dropped_claims.is_empty());
+    assert_eq!(out.reconciled_without_dispatch, 1);
+}
+
+/// The two causes have two label texts, and no other outcome is a dropped
+/// claim of these causes.
+#[test]
+fn a_dropped_claim_cause_has_its_own_reason_label() {
+    assert_eq!(
+        DroppedClaimCause::of(&BeginAttemptOutcome::SourceStateConflict)
+            .map(|cause| cause.reason().as_str()),
+        Some("source_state_conflict")
+    );
+    assert_eq!(
+        DroppedClaimCause::of(&BeginAttemptOutcome::TaskAbsent)
+            .map(|cause| cause.reason().as_str()),
+        Some("task_absent")
+    );
+    assert_eq!(DroppedClaimCause::of(&BeginAttemptOutcome::LostClaim), None);
 }

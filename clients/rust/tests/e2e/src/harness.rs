@@ -695,9 +695,9 @@ impl<R> RangeOutcome for SendOutcome<R> {
 impl<W, R> RangeOutcome for SignalOrStartOutcome<W, R> {
     fn is_id_range_not_open(&self) -> bool {
         match self {
-            SignalOrStartOutcome::NotSignaledOrStarted(
-                SignalOrStartReason::TransientError(reason),
-            ) => reason.code == SignalOrStartTransient::IdRangeNotOpen,
+            SignalOrStartOutcome::NotSignaledOrStarted(SignalOrStartReason::TransientError(
+                reason,
+            )) => reason.code == SignalOrStartTransient::IdRangeNotOpen,
             SignalOrStartOutcome::NotSignaledOrStarted(_)
             | SignalOrStartOutcome::SignaledOpenRun(_)
             | SignalOrStartOutcome::StartedWithSignal(_)

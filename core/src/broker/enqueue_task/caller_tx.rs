@@ -328,7 +328,9 @@ pub(crate) async fn resolve_period_ranges<T: CallerTransaction>(
     let rows = run.rows(&statement).await?;
     for row in rows.rows() {
         let index: i32 = read(row, &statement, "item_index")?;
-        let item_index = usize::try_from(index).unwrap_or(0);
+        let item_index: usize =
+            crate::broker::core_rows::count_column(statement.name(), "item_index", index)
+                .map_err(|error| SendTaskError::Broker(error.into()))?;
         let Some(range_id) = read_opt::<i32>(row, &statement, "range_id")? else {
             return Err(SendTaskError::IdRangeNotOpen {
                 item_index,

@@ -14,6 +14,7 @@ from typing import Final
 
 import psycopg
 import psutil
+from tests import environment
 
 PROCESS_SCHEMA: Final = """
 CREATE TABLE IF NOT EXISTS e2e_process_facts (
@@ -46,7 +47,7 @@ class ProcessFact:
 
 
 def _url() -> str:
-    url = os.environ.get('DATABASE_URL')
+    url = environment.optional_variable('DATABASE_URL')
     if url is None:
         raise RuntimeError('helpers_k: DATABASE_URL is not set in this process (the harness sets it)')
     return url

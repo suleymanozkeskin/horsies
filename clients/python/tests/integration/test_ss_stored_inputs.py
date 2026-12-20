@@ -356,7 +356,7 @@ async def test_a_send_that_names_no_retention_stores_the_retention_of_its_task_f
         seven = await runtime.app.send(_const, Num(n=3))
         assert isinstance(three, horsies.Sent) and isinstance(forever, horsies.Sent) and isinstance(seven, horsies.Sent)
         async with await psycopg.AsyncConnection.connect(db_url) as conn:
-            rows: dict[str, tuple[Any, ...]] = {}
+            rows: dict[str, tuple[Any, ...]] = {}  # SAFETY: a row of the query: the kind and the period days of a run, by task name
             for name, sent in (('three', three), ('forever', forever), ('seven', seven)):
                 cursor = await conn.execute(
                     'SELECT c.kind, c.period_days FROM horsies.horsies_task_runs r '

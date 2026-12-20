@@ -76,6 +76,6 @@ def work_input(work: Work, step_kind: StepKindName) -> WorkIn:
     )
 
 
-def entry_text(entry: dict[str, object]) -> str:
+def entry_text(entry: dict[str, object]) -> str:  # SAFETY: a JSON object of the model forms: text keys, values of any JSON type
     """The canonical text of a summary entry."""
     return json.dumps(entry, sort_keys=True, separators=(',', ':'), ensure_ascii=True)

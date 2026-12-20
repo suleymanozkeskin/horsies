@@ -176,7 +176,7 @@ async def test_the_checker_refuses_a_start_answer_that_the_model_does_not_allow(
     seen = await observed(case)
     for word in ('replayed', 'maybe_started'):
         wrong = copy.deepcopy(seen.observation)
-        wrong['drive']['started_how'] = word  # type: ignore[index]
+        wrong['drive']['started_how'] = word  # type: ignore[index]  # SAFETY: the observation is a JSON object whose shape this test knows; its type does not declare the shape
         report = judge(case, wrong)
         assert report.broken == ('signals_once',), format_report(report)
         first = report.first
@@ -189,7 +189,7 @@ async def test_the_checker_names_a_repeat_that_got_the_wrong_word_or_a_crash_ans
     seen = await observed(case)
     for word in ('key_conflict', 'maybe_started'):
         wrong = copy.deepcopy(seen.observation)
-        wrong['events'][0]['outcome'] = word  # type: ignore[index]
+        wrong['events'][0]['outcome'] = word  # type: ignore[index]  # SAFETY: the observation is a JSON object whose shape this test knows; its type does not declare the shape
         assert_only(judge(case, wrong), 'signals_once')
 
 

@@ -36,6 +36,7 @@ use crate::broker::outbox::{
     call_answer_horsies, call_answer_outbox, ensure_app_outbox_schema, outbox_send_in_tx,
     outbox_signal_in_tx, outbox_start_in_tx, send_in_caller_tx, AppOutbox, AppliedCommandOutcome,
     CallAnswerOutcome, CallRefusedAtApply, CallerSendOutcome, DeferredCallRecord,
+    FIXTURE_RETENTION,
 };
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::broker::terminalization::EndBatchOptions;
@@ -352,8 +353,12 @@ pub(super) async fn commit_outbox_call_into(
         .expect("begin");
     let log = StatementLog::Off;
     let record = match call {
-        OutboxCall::Send(item) => outbox_send_in_tx(&mut tx, log, outbox, item, deadline).await,
-        OutboxCall::Start(item) => outbox_start_in_tx(&mut tx, log, outbox, item, deadline).await,
+        OutboxCall::Send(item) => {
+            outbox_send_in_tx(&mut tx, log, outbox, item, FIXTURE_RETENTION, deadline).await
+        }
+        OutboxCall::Start(item) => {
+            outbox_start_in_tx(&mut tx, log, outbox, item, FIXTURE_RETENTION, deadline).await
+        }
         OutboxCall::Signal(item) => {
             outbox_signal_in_tx(&mut tx, log, outbox, None, item, deadline).await
         }

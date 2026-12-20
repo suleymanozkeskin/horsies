@@ -6,17 +6,19 @@ import path from "node:path";
 import { CHILD_MODE_FLAG, childFlagIndex } from "./child_flag.ts";
 import { readChildProcessState } from "./child_process_state.ts";
 import { installDetachedFailureHandlers } from "./detached_failures.ts";
-import { createHostCallbacks } from "./app.ts";
+import { createHostCallbacks, taskImplementationsOf } from "./app.ts";
 import { withChildStartHook } from "./child_start_hook.ts";
 import { getAddon, unwrapAsync, unwrapSync, wrapNativeCallback } from "./bridge.ts";
-import { createSeatRunner } from "./seat_pool.ts";
+import { applyLogFormat } from "./log_format.ts";
+import { checkSeatSetup, createSeatRunner } from "./seat_pool.ts";
 import { loopMarksOn, runtimeCulpritMethod } from "./loop_marks.ts";
 import type { NativeNoticeAnswer, NativeNoticeInvocation } from "./bridge.ts";
 import { HorsiesDefect } from "./results.ts";
+import type { TaskDefinitionInternal } from "./definitions.ts";
 import type { SeatTarget } from "./seat_marker.ts";
 import { serializeDefinitions } from "./serialize.ts";
 import { decodeFeedEventJson } from "./subsurfaces.ts";
-import type { Definitions, FeedEvent, ValueCodec } from "./types.ts";
+import type { Definitions, FeedEvent, LogFormat, ValueCodec } from "./types.ts";
 
 const LOOP_TURNED_INTERVAL_MS = 100;
 const DEFAULT_FLUSH_BOUND_MS = 5_000;
@@ -95,6 +97,20 @@ export function checkChildMode(argv?: readonly string[]): {
   };
 }
 
+/** Whether `definitions` has a task that runs on a thread seat (`SHARED_THREAD`). */
+export function declaresThreadTasks(definitions: Definitions): boolean {
+  for (const impl of taskImplementationsOf(definitions).values()) {
+    // SAFETY: public branded handle was constructed by this package with its internal metadata.
+    const def = impl._definition as TaskDefinitionInternal<unknown, unknown, unknown>;
+
+    if (def._execution._mode === "SHARED_THREAD") {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 /** The load target of a child process that serves a user program entry: the script that this process runs. */
 function programScriptSeatTarget(): SeatTarget {
   const script = process.argv[1];
@@ -121,8 +137,12 @@ export async function serveChildProcess(options: {
   /** What a seat worker thread loads again: the CLI module and app name, or the user program script. */
   readonly seatTarget?: SeatTarget | undefined;
   readonly flushBoundMs?: number | undefined;
+  /** The `telemetry.logs` of the app: the format of the stderr lines of the log of this process. Absent: text. */
+  readonly logs?: LogFormat | undefined;
 }): Promise<number> {
   const addon = getAddon();
+
+  applyLogFormat(options.logs ?? "TEXT");
 
   const serialized = serializeDefinitions(options.definitions, {
     valueCodec: options.valueCodec,
@@ -139,7 +159,19 @@ export async function serveChildProcess(options: {
   const loopMarks = loopMarksOn(addon, runtimeCulpritMethod());
 
   // The seat target is read when the first thread seat starts: a child with no thread task needs no script argument.
-  const seats = createSeatRunner(() => options.seatTarget ?? programScriptSeatTarget());
+  const seatTargetOf = (): SeatTarget => options.seatTarget ?? programScriptSeatTarget();
+
+  // A child whose app declares thread tasks checks its seat setup once, before it is ready: a target that cannot be
+  // named or an option text that cannot be read is the same for every run, so no run is taken to end the child later.
+  if (declaresThreadTasks(options.definitions)) {
+    const check = checkSeatSetup(seatTargetOf);
+
+    if (check.kind === "REFUSED") {
+      addon.endAtSeatSetupRefused(`the seat setup of this child is refused: ${check.message}`);
+    }
+  }
+
+  const seats = createSeatRunner(seatTargetOf);
 
   const callbacks = createHostCallbacks(
     options.definitions,

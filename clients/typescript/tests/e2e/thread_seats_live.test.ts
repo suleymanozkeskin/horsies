@@ -39,7 +39,8 @@ function workerScript(): string {
     `  name: "thread-seats-worker",`,
     `  isolated: { count: 1 },`,
     `  sharedAsync: { count: 1, seatsPerProcess: 2, maxDrainTime: Duration.seconds(5) },`,
-    `  sharedThread: { count: 1, seatsPerProcess: 2, maxDrainTime: Duration.seconds(5) },`,
+    // `culprit` times out at 2 s while `neighbour` sleeps 6 s after starting; a 15 s drain limit avoids racing `neighbour` at 5 s.
+    `  sharedThread: { count: 1, seatsPerProcess: 2, maxDrainTime: Duration.seconds(15) },`,
     `  beatInterval: Duration.seconds(1),`,
     `  selfStopAfter: Duration.seconds(10),`,
     "}",

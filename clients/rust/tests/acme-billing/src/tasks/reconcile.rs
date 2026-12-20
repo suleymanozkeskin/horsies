@@ -3,7 +3,8 @@
 use std::time::Duration;
 
 use horsies::{
-    Attempt, AttemptStop, Execution, NoError, NodeOutcome, PROCESS_LOSS_CODES, Retention, Retry, Task, TaskSpec,
+    Attempt, AttemptStop, Execution, NoError, NodeOutcome, PROCESS_LOSS_CODES, Retention, Retry,
+    Task, TaskSpec,
 };
 
 use crate::clients::LEDGER;
@@ -38,9 +39,11 @@ impl Task for VerifyLedgerRow {
             .compare_account(&input.tenant_id, &input.account_id)
             .await;
         if row.api_down {
-            return Err(AttemptStop::Failed(LedgerCheckError::LedgerApiUnavailable {
-                account_id: input.account_id,
-            }));
+            return Err(AttemptStop::Failed(
+                LedgerCheckError::LedgerApiUnavailable {
+                    account_id: input.account_id,
+                },
+            ));
         }
         Ok(LedgerRowResult {
             account_id: input.account_id,

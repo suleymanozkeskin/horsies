@@ -1,5 +1,5 @@
-// Two behaviours of the old reader that the schema of 0.9.0 does not keep. Each is a `test.failing`: bun fails it when it
-// starts to pass. They live in a bun-run file because `node --test` has no such form.
+// Two behaviours of the old reader that the schema of 0.9.0 does not keep. Each passes now (no `test.failing` is
+// left). They live in a bun-run file because `node --test` has no such form.
 
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";

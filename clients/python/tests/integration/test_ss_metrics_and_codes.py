@@ -81,7 +81,7 @@ async def _wrapper(attempt: horsies.AsyncAttempt, value: Wrapper) -> horsies.Tas
             items=inner.items,
             nothing_is_none=inner.nothing is None,
             mapping=inner.mapping,
-            inner_is_model=isinstance(inner, Inner),  # pyright: ignore[reportUnnecessaryIsInstance]
+            inner_is_model=isinstance(inner, Inner),  # pyright: ignore[reportUnnecessaryIsInstance]  # SAFETY: the checker sees the isinstance as always true; the test records the class that the decoder gave
         )
     )
 
@@ -94,12 +94,12 @@ async def _get_metrics(asgi: Any) -> str:
     chunks: list[bytes] = []
     sent = False
 
-    async def receive() -> dict[str, Any]:
+    async def receive() -> dict[str, Any]:  # SAFETY: the ASGI protocol types the message and the scope as dicts of any value
         nonlocal sent
         first, sent = not sent, True
         return {'type': 'http.request', 'body': b'', 'more_body': not first}
 
-    async def send(message: dict[str, Any]) -> None:
+    async def send(message: dict[str, Any]) -> None:  # SAFETY: the ASGI protocol types the message and the scope as dicts of any value
         nonlocal status
         if message['type'] == 'http.response.start':
             status = int(message['status'])

@@ -8,7 +8,6 @@ The worker reads its collector endpoint from `HORSIES_OTLP_ENDPOINT` (set by the
 from __future__ import annotations
 
 import functools
-import os
 from typing import Final
 
 import horsies
@@ -21,6 +20,7 @@ from tests.e2e.scenarios.programs.fulfilment import (
     uniform,
 )
 from tests.e2e.scenarios.programs.fulfilment import program as cmp01_program
+from tests import environment
 
 OTLP_ENDPOINT_VARIABLE: Final = 'HORSIES_OTLP_ENDPOINT'
 PLAN: Final = uniform(Mode.SHARED_ASYNC)
@@ -34,11 +34,11 @@ def program() -> Program:
 def _app() -> horsies.AsyncHorsies:
     created = horsies.AsyncHorsies.create(
         program().definitions,
-        database=horsies.Database(url=os.environ[ledger.DATABASE_URL_VARIABLE]),
+        database=horsies.Database(url=environment.required_variable(ledger.DATABASE_URL_VARIABLE)),
         worker=mixed_worker(
             f'cmp01-observed-{PLAN.label}', isolated=ISOLATED_PROCESSES, shared_seats=SEATS_PER_SHARED_PROCESS
         ),
-        telemetry=horsies.Telemetry(otlp_trace_endpoint=os.environ.get(OTLP_ENDPOINT_VARIABLE)),
+        telemetry=horsies.Telemetry(otlp_trace_endpoint=environment.optional_variable(OTLP_ENDPOINT_VARIABLE)),
     )
     assert isinstance(created, horsies.Ok), created
     return created.value

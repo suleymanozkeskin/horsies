@@ -48,6 +48,7 @@ ALLOWED_ENTRY_KEYS: Final[frozenset[str]] = frozenset(
         'kind',
         'cargo_features',
         'cargo_target',
+        'cargo_manifest',
         'note',
         FAST_INCONCLUSIVE_REASONS_KEY,
         AMBER_ALLOWED_KEY,
@@ -136,6 +137,19 @@ def _validate_id_format(
             pass
         case _ as unreachable:
             assert_never(unreachable)
+    return None
+
+
+def _validate_cargo_manifest(raw: Any, *, context: str) -> str | None:
+    """Validate ``cargo_manifest``: the repo-relative path of the ``Cargo.toml`` of a crate that the root workspace
+    does not hold (its own ``[workspace]``). Returns error text or ``None``. Pure."""
+    if raw is None:
+        return None
+    if not isinstance(raw, str) or not raw.strip():
+        return f'{context}: cargo_manifest must be a non-empty string if set'
+    parts = raw.split('/')
+    if raw.startswith('/') or '..' in parts or parts[-1] != 'Cargo.toml':
+        return f'{context}: cargo_manifest must be a relative path that ends with Cargo.toml, got {raw!r}'
     return None
 
 
@@ -257,7 +271,7 @@ def load_manifest(path: Path) -> Outcome[Manifest, ManifestError]:
         )
 
     entries: list[ManifestEntry] = []
-    seen_keys: set[tuple[str, str, str, str, str | None]] = set()
+    seen_keys: set[tuple[str, str, str, str, str | None, str | None]] = set()
 
     for idx, item in enumerate(raw_entries):
         context = f'{path}: entry[{idx}]'
@@ -374,11 +388,20 @@ def load_manifest(path: Path) -> Outcome[Manifest, ManifestError]:
                     message=f'{context} ({cell}): cargo_target must be a non-empty string if set',
                 ),
             )
-        if (raw_features or cargo_target is not None) and runner_res.value is not RunnerKind.CARGO:
+        cargo_manifest = item.get('cargo_manifest')
+        manifest_error = _validate_cargo_manifest(cargo_manifest, context=f'{context} ({cell})')
+        if manifest_error is not None:
+            return Err(ManifestSchemaError(path=path, message=manifest_error))
+        if (raw_features or cargo_target is not None or cargo_manifest is not None) and (
+            runner_res.value is not RunnerKind.CARGO
+        ):
             return Err(
                 ManifestSchemaError(
                     path=path,
-                    message=f'{context} ({cell}): cargo_features/cargo_target allowed only for runner="cargo"',
+                    message=(
+                        f'{context} ({cell}): cargo_features/cargo_target/cargo_manifest '
+                        'allowed only for runner="cargo"'
+                    ),
                 ),
             )
 
@@ -386,7 +409,7 @@ def load_manifest(path: Path) -> Outcome[Manifest, ManifestError]:
         if not isinstance(note, str):
             return Err(ManifestSchemaError(path=path, message=f'{context} ({cell}): note must be a string'))
 
-        dedup_key = (cell, client_res.value.value, runner_res.value.value, entry_id, cargo_target)
+        dedup_key = (cell, client_res.value.value, runner_res.value.value, entry_id, cargo_target, cargo_manifest)
         if dedup_key in seen_keys:
             return Err(
                 ManifestSchemaError(
@@ -407,6 +430,7 @@ def load_manifest(path: Path) -> Outcome[Manifest, ManifestError]:
                 kind=kind_res.value,
                 cargo_features=tuple(raw_features),
                 cargo_target=cargo_target,
+                cargo_manifest=cargo_manifest,
                 note=note,
             ),
         )

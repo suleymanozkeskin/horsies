@@ -1,6 +1,6 @@
-// The `--preload` files that a Bun seat worker takes from its process. A Bun worker reads neither `BUN_OPTIONS` nor the
-// `--preload` flags of its process, so the pool gives them to the worker as its `preload` option. A Node worker
-// inherits `process.execArgv` itself.
+// The preload files (`--preload`, `-r`, `--require`, `--import`) that a Bun seat worker takes from its process. A Bun
+// worker reads neither `BUN_OPTIONS` nor the preload flags of its process, so the pool gives them to the worker as its
+// `preload` option. A Node worker inherits `process.execArgv` itself.
 
 import { HorsiesDefect } from "./results.ts";
 
@@ -78,26 +78,64 @@ export function splitOptionWords(text: string): readonly string[] {
   return words;
 }
 
-/** The files of the `--preload` flags in `words`, in order. A flag with no file is skipped. Pure. */
+/** The flags that Bun reads as one option: a file that runs before the main script. `-r`, `--require` and `--import` are
+ * `--preload` under other names. Each takes its file as the next word, after `=`, or (`-r` only) attached. */
+const PRELOAD_FLAGS = ["--preload", "-r", "--require", "--import"] as const;
+
+/** What one word of a Bun command line is for the preload list. */
+type PreloadWord =
+  | { readonly kind: "FILE_FOLLOWS" }
+  | { readonly kind: "FILE"; readonly file: string }
+  | { readonly kind: "NOT_A_PRELOAD_FLAG" };
+
+function preloadWordOf(word: string): PreloadWord {
+  for (const flag of PRELOAD_FLAGS) {
+    if (word === flag) {
+      return { kind: "FILE_FOLLOWS" };
+    }
+
+    if (word.startsWith(`${flag}=`)) {
+      return { kind: "FILE", file: word.slice(flag.length + 1) };
+    }
+  }
+
+  // `-rfile`: the short flag with its file attached. A word of two dashes is another flag (`--rebuild`).
+  if (word.startsWith("-r") && !word.startsWith("--") && word.length > "-r".length) {
+    return { kind: "FILE", file: word.slice("-r".length) };
+  }
+
+  return { kind: "NOT_A_PRELOAD_FLAG" };
+}
+
+/** The files of the preload flags in `words`, in order. A flag with no file is skipped. Pure. */
 function preloadFilesOf(words: readonly string[]): readonly string[] {
   const files: string[] = [];
 
   for (let index = 0; index < words.length; index += 1) {
-    const word = words[index] ?? "";
+    const word = preloadWordOf(words[index] ?? "");
 
-    if (word.startsWith("--preload=")) {
-      const file = word.slice("--preload=".length);
+    switch (word.kind) {
+      case "FILE":
+        if (word.file.length > 0) {
+          files.push(word.file);
+        }
 
-      if (file.length > 0) {
-        files.push(file);
+        break;
+      case "FILE_FOLLOWS": {
+        const next = words[index + 1];
+
+        if (next !== undefined && next.length > 0) {
+          files.push(next);
+          index += 1;
+        }
+
+        break;
       }
-    } else if (word === "--preload") {
-      const next = words[index + 1];
 
-      if (next !== undefined && next.length > 0) {
-        files.push(next);
-        index += 1;
-      }
+      case "NOT_A_PRELOAD_FLAG":
+        break;
+      default:
+        word satisfies never;
     }
   }
 

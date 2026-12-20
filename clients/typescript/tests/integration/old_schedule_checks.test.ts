@@ -1,6 +1,6 @@
 // The checks of a code schedule (`Schedule`, `SchedulePattern`) through `check`, `Horsies.create`, `TestRuntime.create`
-// and `SchedulePattern.fireTimes`. A refusal that the stub promises and the client does not give is a `test.failing`:
-// bun fails it when it starts to pass. Needs the addon (HORSIES_NATIVE_ADDON_PATH) and the test database.
+// and `SchedulePattern.fireTimes`. A refusal that the stub promises and the client does not give would be a `test.failing`;
+// none is left. Needs the addon (HORSIES_NATIVE_ADDON_PATH) and the test database.
 
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";

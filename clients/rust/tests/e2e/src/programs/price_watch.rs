@@ -339,12 +339,14 @@ pub fn definitions(mode: Mode) -> Definitions {
 }
 
 pub fn worker(mode: Mode) -> Worker {
-    mixed_worker(&format!("dur04-{}", mode.name()), ISOLATED_PROCESSES).cluster(
-        Cluster::new().stored_value_limit_bytes(STORED_VALUE_LIMIT_BYTES),
-    )
+    mixed_worker(&format!("dur04-{}", mode.name()), ISOLATED_PROCESSES)
+        .cluster(Cluster::new().stored_value_limit_bytes(STORED_VALUE_LIMIT_BYTES))
 }
 
-pub fn price_watch_call(mode: Mode, input: WatchIn) -> DurableFunctionCall<WatchIn, Watch, NoError> {
+pub fn price_watch_call(
+    mode: Mode,
+    input: WatchIn,
+) -> DurableFunctionCall<WatchIn, Watch, NoError> {
     match mode {
         Mode::Isolated => isolated::price_watch_call(input),
         Mode::SharedAsync => shared_async::price_watch_call(input),

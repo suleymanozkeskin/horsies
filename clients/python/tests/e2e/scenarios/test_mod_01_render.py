@@ -75,9 +75,9 @@ def lost_with_the_child(mode: Mode) -> frozenset[tuple[str, str]]:
             return frozenset(all_keys())
 
 
-async def body_runs(app: horsies.AsyncHorsies, prog: Program, job: Any, sheet: Any) -> dict[tuple[str, str], Any]:
+async def body_runs(app: horsies.AsyncHorsies, prog: Program, job: Any, sheet: Any) -> dict[tuple[str, str], Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     """The task run of each page (a step of the durable) and each node (a node of the graph), once each made its run."""
-    runs: dict[tuple[str, str], Any] = {}
+    runs: dict[tuple[str, str], Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     for page in range(1, PAGES_PER_JOB + 1):
         runs[('page', page_key(JOB, page))] = await task_step_run(app, job, page, prog.render_page)
     for node in range(1, NODES_PER_SHEET + 1):

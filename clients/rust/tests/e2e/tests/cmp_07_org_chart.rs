@@ -14,11 +14,11 @@ use horsies_e2e::harness::{
 };
 use horsies_e2e::helpers::wait_for_end;
 use horsies_e2e::invariants::{
-    self, StepAddress, body_key, completed_text, effect_set, workflow_id, PAGE_SIZE,
+    self, PAGE_SIZE, StepAddress, body_key, completed_text, effect_set, workflow_id,
 };
 use horsies_e2e::programs::org_chart::{
-    self as program, ChainRef, Depth, Done, Level, Walk, WalkRef, LAST_LEVEL, SHALLOW_START_LEVEL,
-    TREE_DEPTH_LIMIT,
+    self as program, ChainRef, Depth, Done, LAST_LEVEL, Level, SHALLOW_START_LEVEL,
+    TREE_DEPTH_LIMIT, Walk, WalkRef,
 };
 use horsies_e2e::selection::{Mode, Program, Selection};
 
@@ -26,7 +26,10 @@ const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const MODE: Mode = Mode::SharedAsync;
 const END_BOUND: Duration = Duration::from_secs(120);
 
-async fn wait_ended(app: &Client, run: &WalkRef) -> Result<Depth, WaitError<horsies::NoError, DurableRunEndReason>> {
+async fn wait_ended(
+    app: &Client,
+    run: &WalkRef,
+) -> Result<Depth, WaitError<horsies::NoError, DurableRunEndReason>> {
     wait_for_end(app, run, END_BOUND).await
 }
 
@@ -46,10 +49,7 @@ async fn wait_hook_runs(
 }
 
 async fn no_open_workflow_run(app: &Client) -> bool {
-    for code in [
-        WorkflowRunStateCode::Active,
-        WorkflowRunStateCode::Ending,
-    ] {
+    for code in [WorkflowRunStateCode::Active, WorkflowRunStateCode::Ending] {
         let found = app
             .ops()
             .list_runs(
@@ -70,7 +70,8 @@ async fn no_open_workflow_run(app: &Client) -> bool {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn cmp_07_a_recursive_family_unwinds_typed_at_the_depth_limit_and_an_end_hook_chain_stops_there() {
+async fn cmp_07_a_recursive_family_unwinds_typed_at_the_depth_limit_and_an_end_hook_chain_stops_there()
+ {
     let mut scenario = Scenario::start(WORKER, "cmp07")
         .await
         .expect("the scenario starts");
@@ -101,7 +102,10 @@ async fn cmp_07_a_recursive_family_unwinds_typed_at_the_depth_limit_and_an_end_h
         other => panic!("the start of walk: {other:?}"),
     };
     let ended = wait_ended(&app, &deep).await;
-    assert!(matches!(ended, Err(WaitError::NotCompleted(_))), "deep: {ended:?}");
+    assert!(
+        matches!(ended, Err(WaitError::NotCompleted(_))),
+        "deep: {ended:?}"
+    );
 
     // The walk from level 0: the run at depth 32 (level 32) cannot start the child of level 33. Follow the child of
     // step 2 of each run down the tree.
@@ -316,9 +320,7 @@ async fn cmp_07_a_recursive_family_unwinds_typed_at_the_depth_limit_and_an_end_h
         let _inserted = visits.insert(format!("shallow:{n}"));
     }
     let visits: Vec<String> = visits.into_iter().collect();
-    let stamps: Vec<String> = (0..=TREE_DEPTH_LIMIT)
-        .map(|n| n.to_string())
-        .collect();
+    let stamps: Vec<String> = (0..=TREE_DEPTH_LIMIT).map(|n| n.to_string()).collect();
     let visit_refs: Vec<&str> = visits.iter().map(String::as_str).collect();
     let stamp_refs: Vec<&str> = stamps.iter().map(String::as_str).collect();
     invariants::check_effects_once(

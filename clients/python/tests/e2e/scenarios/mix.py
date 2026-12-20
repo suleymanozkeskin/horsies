@@ -28,14 +28,14 @@ LOOP_BLOCK_BOUND: Final = timedelta(seconds=120)
 shared child, the retry."""
 
 
-async def start_run(app: horsies.AsyncHorsies, workflow: Any, value: object, **options: Any) -> Any:
+async def start_run(app: horsies.AsyncHorsies, workflow: Any, value: object, **options: Any) -> Any:  # SAFETY: `value` is the input of the workflow, of any type; the start call checks it against the input type of the workflow
     """Start a workflow run (the ID_RANGE_NOT_OPEN of a fresh database is retried); gives its ref."""
     started = await when_range_open(lambda: app.start(workflow, value, **options))
     assert isinstance(started, horsies.Started), started
     return started.run
 
 
-async def send_task(app: horsies.AsyncHorsies, task: Any, value: object) -> Any:
+async def send_task(app: horsies.AsyncHorsies, task: Any, value: object) -> Any:  # SAFETY: `value` is the input of the task, of any type; the send call checks it against the input type of the task
     sent = await when_range_open(lambda: app.send(task, value))
     assert isinstance(sent, horsies.Sent), sent
     return sent.run

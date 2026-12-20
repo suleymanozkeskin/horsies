@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use horsies_core::definitions::WaitTarget;
 
 use crate::client::Cluster;
+use crate::definitions::Task;
 use crate::{CheckProblemCode, Definitions};
 
 #[path = "../tests/support/wait_edge_programs.rs"]
@@ -148,5 +149,107 @@ fn a_durable_function_that_runs_a_child_without_naming_it_lists_every_workflow_e
             ("we_dynamic_parent", &["we_limited_child"]),
             ("we_limited_child", &["we_task"]),
         ])
+    );
+}
+
+#[test]
+fn a_schedule_without_the_limit_key_field_is_refused_by_check() {
+    use std::time::Duration;
+    #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+    struct OtherIn {
+        other: String,
+    }
+    struct KeyedMissingTask;
+    impl crate::Task for KeyedMissingTask {
+        const NAME: &'static str = "rs_missing_key_task";
+        type Input = OtherIn;
+        type Output = ();
+        type Error = crate::NoError;
+
+        fn spec() -> crate::TaskSpec<Self> {
+            let lim = crate::RunLimit::new("rs_lim_missing", 2, crate::WhenFull::Wait)
+                .per_key("tenant", |inp: &OtherIn| inp.other.clone());
+            crate::TaskSpec::new(crate::Execution::Shared, Duration::from_secs(30))
+                .queue(crate::Queue::new("rs_sched_q", 1))
+                .retention(crate::Retention::days(1))
+                .run_limit(lim)
+        }
+
+        async fn run(
+            _attempt: crate::Attempt,
+            _input: OtherIn,
+        ) -> Result<(), crate::AttemptStop<crate::NoError>> {
+            Ok(())
+        }
+    }
+    let defs = Definitions::new()
+        .task::<KeyedMissingTask>()
+        .schedule(crate::Schedule::new(
+            "rs_missing_sched",
+            KeyedMissingTask::call(OtherIn {
+                other: "acme".to_owned(),
+            }),
+            crate::SchedulePattern::daily(3, 0),
+            chrono_tz::UTC,
+            1,
+        ));
+    let invalid = crate::check(&defs).expect_err("missing key field must be refused");
+    assert!(
+        invalid.problems.iter().any(|p| {
+            p.code == CheckProblemCode::ScheduleLimitKeyInvalid
+                && p.subject.text == "schedule rs_missing_sched key field tenant"
+        }),
+        "expected SCHEDULE_LIMIT_KEY_INVALID on 'schedule rs_missing_sched key field tenant', got {:?}",
+        invalid.problems
+    );
+}
+
+#[test]
+fn a_schedule_with_a_non_canonical_limit_key_value_is_refused_by_check() {
+    use std::time::Duration;
+    #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+    struct FloatKeyIn {
+        tenant: f64,
+    }
+    struct KeyedFloatTask;
+    impl crate::Task for KeyedFloatTask {
+        const NAME: &'static str = "rs_float_key_task";
+        type Input = FloatKeyIn;
+        type Output = ();
+        type Error = crate::NoError;
+
+        fn spec() -> crate::TaskSpec<Self> {
+            let lim = crate::RunLimit::new("rs_lim_float", 2, crate::WhenFull::Wait)
+                .per_key("tenant", |inp: &FloatKeyIn| inp.tenant.to_string());
+            crate::TaskSpec::new(crate::Execution::Shared, Duration::from_secs(30))
+                .queue(crate::Queue::new("rs_sched_q", 1))
+                .retention(crate::Retention::days(1))
+                .run_limit(lim)
+        }
+
+        async fn run(
+            _attempt: crate::Attempt,
+            _input: FloatKeyIn,
+        ) -> Result<(), crate::AttemptStop<crate::NoError>> {
+            Ok(())
+        }
+    }
+    let defs = Definitions::new()
+        .task::<KeyedFloatTask>()
+        .schedule(crate::Schedule::new(
+            "rs_float_sched",
+            KeyedFloatTask::call(FloatKeyIn { tenant: 1.5 }),
+            crate::SchedulePattern::daily(3, 0),
+            chrono_tz::UTC,
+            1,
+        ));
+    let invalid = crate::check(&defs).expect_err("non-canonical key value must be refused");
+    assert!(
+        invalid.problems.iter().any(|p| {
+            p.code == CheckProblemCode::ScheduleLimitKeyInvalid
+                && p.subject.text == "schedule rs_float_sched key field tenant"
+        }),
+        "expected SCHEDULE_LIMIT_KEY_INVALID on 'schedule rs_float_sched key field tenant', got {:?}",
+        invalid.problems
     );
 }

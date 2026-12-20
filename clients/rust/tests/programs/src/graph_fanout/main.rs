@@ -20,7 +20,11 @@ pub async fn run_batch(app: &Client, files: Vec<String>) -> Result<(), String> {
         }
         // A start with no key: only app.repeat(maybe) with the same run id is safe.
         StartOutcome::MaybeStarted(maybe) => {
-            return Err(format!("batch run {} not confirmed yet: {}", maybe.run.id(), maybe.reason));
+            return Err(format!(
+                "batch run {} not confirmed yet: {}",
+                maybe.run.id(),
+                maybe.reason
+            ));
         }
     };
 
@@ -29,14 +33,21 @@ pub async fn run_batch(app: &Client, files: Vec<String>) -> Result<(), String> {
         Ok(WaitAnswer::Completed(summary)) => {
             println!(
                 "batch completed: good={}, corrupt={}, unfinished={}, total_bytes={}",
-                summary.good_files, summary.corrupt_files, summary.unfinished_files, summary.total_bytes,
+                summary.good_files,
+                summary.corrupt_files,
+                summary.unfinished_files,
+                summary.total_bytes,
             );
             Ok(())
         }
-        Ok(WaitAnswer::StillOpen(open)) => {
-            Err(format!("batch run {} still open after 60 s (state: {})", run.id(), open.state))
+        Ok(WaitAnswer::StillOpen(open)) => Err(format!(
+            "batch run {} still open after 60 s (state: {})",
+            run.id(),
+            open.state
+        )),
+        Err(WaitError::NotCompleted(failure)) => {
+            Err(format!("batch not completed: {}", failure.reason))
         }
-        Err(WaitError::NotCompleted(failure)) => Err(format!("batch not completed: {}", failure.reason)),
         Err(WaitError::NotRead(reason)) => Err(format!("batch run not read: {reason}")),
     }
 }

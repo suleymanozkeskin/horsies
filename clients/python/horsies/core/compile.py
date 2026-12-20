@@ -57,6 +57,7 @@ if TYPE_CHECKING:
         Cluster,
         ConfigProblem,
         Database,
+        DefinitionDefaults,
         InvalidConfig,
         Scheduler,
         Telemetry,
@@ -226,6 +227,7 @@ def compile_app_definitions(
             entry['family'] = family
             retention_classes.append(entry)
 
+    # SAFETY: `err_type` is a Python type expression (class, alias, generic, `Annotated`, union): the standard library has no type for it, and the function reads it only through `declared_error_classes`.
     def _add_error_codes(err_type: object) -> None:
         for cls in declared_error_classes(err_type):
             code = error_code_of(cls)
@@ -275,6 +277,7 @@ def compile_app_definitions(
                     'run_limit': _run_limit_binding(t._run_limit),
                     'timeout_micros': td_us(t._timeout),
                     'cancel_grace_micros': _compiled_cancel_grace_micros(t._execution.kind, t._execution._on_stop_request, t._execution._cancel_grace),
+                    'retention': _retention_dict(retention_of(cast('Task[Any, Any, Any]', t))),
                     'retry': retry_declaration(t._retry),
                     'declared_error_codes': decl_codes,
                     'published_value_names': [p.name for p in t._published],
@@ -315,6 +318,7 @@ def compile_app_definitions(
             'wake_up_priority': wf_impl._execution.queue._priority,
             'execution_mode': wf_impl._execution.kind.value,
             'run_limit': _run_limit_binding(wf_impl._run_limit),
+            'retention': _retention_dict(retention_of(wf_impl)),
             'run_deadline_us': None if wf_impl._deadline is None else td_us(wf_impl._deadline),
             'form': form,
             'run_hooks': [_hook_target_dict(h) for h in wf_impl._end_hooks],
@@ -335,6 +339,7 @@ def compile_app_definitions(
     app_defs: BridgeDict = {
         'queues': _queue_declarations(definitions),
         'retention_classes': retention_classes,
+        'default_retention': _retention_dict(definitions._default_retention),
         'error_codes': sorted(error_codes),
         'run_limits': run_limits,
         'tasks': tasks_list,
@@ -863,8 +868,7 @@ def compile_client_config(
         }
 
     sched_dict = None if scheduler is None else {'check_interval_us': td_us(scheduler._check_interval)}
-    # SAFETY: `_logs` is typed `LogFormat`, but an untyped caller can pass any value; the bound check refuses a value
-    # outside the enum, so the config carries the value as it was given.
+    # SAFETY: `_logs` is typed `LogFormat`, but an untyped caller can pass any value; the bound check refuses a value outside the enum, so the config carries the value as it was given.
     logs = cast('object', telemetry._logs)
     tel_dict: BridgeDict = {
         'logs': logs.value if isinstance(logs, LogFormat) else logs,
@@ -941,23 +945,28 @@ def _blueprint_targets(raw_json: str, key: tuple[str, int]) -> list[tuple[str, s
         raise HorsiesDefect(subject, f'the blueprint JSON that the core returned is not JSON: {error}') from error
     if not isinstance(parsed, dict):
         raise HorsiesDefect(subject, f'core fact broken: the blueprint JSON is {type(parsed).__name__}, not an object')
+    # SAFETY: the isinstance above proves a dict; the keys of a JSON object are text.
     raw_nodes = required_field(cast('Mapping[str, object]', parsed), 'nodes', subject)
     if not isinstance(raw_nodes, list):
         raise HorsiesDefect(subject, f'core fact broken: the blueprint member nodes is {type(raw_nodes).__name__}, not a list')
     found_targets: list[tuple[str, str]] = []
+    # SAFETY: the isinstance above proves a list.
     for raw_node in cast('list[object]', raw_nodes):
         if not isinstance(raw_node, dict):
             raise HorsiesDefect(subject, f'core fact broken: a blueprint node is {type(raw_node).__name__}, not an object')
+        # SAFETY: the isinstance above proves a dict; the keys of a JSON object are text.
         raw_body = required_field(cast('Mapping[str, object]', raw_node), 'body', subject)
         if isinstance(raw_body, str):
             continue
         if not isinstance(raw_body, dict):
             raise HorsiesDefect(subject, f'core fact broken: a blueprint node body is {type(raw_body).__name__}, neither an object nor a text')
+        # SAFETY: the isinstance above proves a dict; the keys of a JSON object are text.
         body = cast('Mapping[str, object]', raw_body)
         if 'TASK' in body:
             task = body['TASK']
             if not isinstance(task, dict):
                 raise HorsiesDefect(subject, f'core fact broken: a blueprint TASK body is {type(task).__name__}, not an object')
+            # SAFETY: the isinstance above proves a dict; the keys of a JSON object are text.
             name = required_field(cast('Mapping[str, object]', task), 'task_name', subject)
             if not isinstance(name, str):
                 raise HorsiesDefect(subject, f'core fact broken: a blueprint TASK task_name is {name!r}, not text')
@@ -966,6 +975,7 @@ def _blueprint_targets(raw_json: str, key: tuple[str, int]) -> list[tuple[str, s
             child = body['CHILD_WORKFLOW']
             if not isinstance(child, dict):
                 raise HorsiesDefect(subject, f'core fact broken: a blueprint CHILD_WORKFLOW body is {type(child).__name__}, not an object')
+            # SAFETY: the isinstance above proves a dict; the keys of a JSON object are text.
             child_name = required_field(cast('Mapping[str, object]', child), 'workflow_name', subject)
             if not isinstance(child_name, str):
                 raise HorsiesDefect(subject, f'core fact broken: a blueprint CHILD_WORKFLOW workflow_name is {child_name!r}, not text')
@@ -1112,6 +1122,22 @@ def decode_config_problems(raw_problems: object) -> tuple[ConfigProblem, ...]:
     )
 
 
+# SAFETY: `raw_defaults` is the `defaults` value of a core answer (a `BridgeDict` value, so `object`): a list of dicts with the string key `subject` and the list `used` of dicts with the string keys `option` and `value`.
+def decode_defaults(raw_defaults: object) -> tuple[DefinitionDefaults, ...]:
+    """The defaults of a passed core check answer, as public records. Pure."""
+    from horsies._app import CheckSubject, DefaultedOption, DefinitionDefaults, UsedDefault
+
+    # SAFETY: the core answer lists dicts with the string key `subject` and the list `used` of dicts with `option` and `value`.
+    items = cast('list[dict[str, Any]]', raw_defaults)
+    decoded: list[DefinitionDefaults] = []
+    for item in items:
+        used = [UsedDefault(option=DefaultedOption(entry['option']), value=entry['value']) for entry in item['used']]
+        if not used:
+            raise HorsiesDefect('app.check', f"core fact broken: the definition {item['subject']} is listed with no default")
+        decoded.append(DefinitionDefaults(subject=CheckSubject(text=item['subject']), used=(used[0], *used[1:])))
+    return tuple(decoded)
+
+
 # SAFETY: `raw_problems` is the `problems` value of a core answer (a `BridgeDict` value, so `object`): a list of dicts with the string keys `code`, `severity`, `subject` and `detail`.
 def decode_invalid_config(raw_problems: object, call: CallName) -> InvalidConfig:
     from horsies._app import CheckSubject, ConfigProblem, InvalidConfig
@@ -1213,6 +1239,7 @@ class ClientSettings:
     names that the caller listed more than once (a mapping keeps one entry per name). The cluster settings are part of
     the definitions, whose bounds the core checks."""
 
+    # SAFETY: the compiled client config maps each section name to the settings of that section; `config_bound_problems` reads each section by its own type.
     config: Mapping[str, object]
     duplicate_app_databases: tuple[str, ...] = ()
 

@@ -64,23 +64,6 @@ macro_rules! blocking_effect_task {
     };
 }
 
-pub mod audit;
-pub mod common;
-pub mod fulfilment;
-pub mod onboarding;
-pub mod orders;
-pub mod tickets;
-pub mod metering;
-pub mod catalog_import;
-pub mod campaign;
-pub mod release_train;
-pub mod repricing;
-pub mod price_watch;
-pub mod settlement;
-pub mod org_chart;
-pub mod digest;
-pub mod meter;
-pub mod ledger_posting;
 pub mod approvals;
 pub mod quotes;
 pub mod failures;
@@ -93,41 +76,71 @@ pub mod reviews;
 pub mod claims_desk;
 pub mod fleet;
 pub mod refunds;
+pub mod rerun_desk;
+pub mod whole_key;
+pub mod audit;
 pub mod back_office;
 pub mod batch_import;
 pub mod books;
 pub mod boot_faults;
+pub mod campaign;
 pub mod capture;
+pub mod catalog_import;
 pub mod checkout;
 pub mod claim_flow;
 pub mod claims;
+pub mod claims_desk;
+pub mod common;
 pub mod console;
 pub mod deploy_check;
+pub mod digest;
 pub mod dock;
 pub mod draining_nodes;
+pub mod failures;
+pub mod fleet;
+pub mod fulfilment;
+pub mod imports;
 pub mod intake;
+pub mod invoices;
+pub mod joins;
+pub mod ledger_posting;
 pub mod limits;
 pub mod loans;
 pub mod long_inline;
 pub mod lost_replies;
+pub mod meter;
+pub mod metering;
 pub mod monthly_report;
 pub mod noisy;
 pub mod notifications;
 pub mod observed_fulfilment;
+pub mod onboarding;
 pub mod one_seat;
+pub mod orders;
+pub mod org_chart;
+pub mod payouts;
+pub mod pipeline;
 pub mod poison_wake_up;
+pub mod price_watch;
 pub mod pricing;
 pub mod queues;
+pub mod quotes;
 pub mod records;
 pub mod recovery_bound;
 pub mod recovery_chain;
+pub mod refunds;
 pub mod region_sync;
+pub mod release_train;
 pub mod render_jobs;
+pub mod repricing;
+pub mod reviews;
 pub mod rolling_restart;
 pub mod sched_ops;
+pub mod settlement;
 pub mod stops;
 pub mod storefront;
 pub mod sweep;
+pub mod tickets;
 pub mod topologies;
 pub mod worker_batch;
 pub mod worker_lifecycle;
@@ -140,6 +153,9 @@ use crate::selection::{Program, Selection};
 pub fn worker_client(selection: Selection, database_url: &str) -> Result<Client, InvalidConfig> {
     if matches!(selection.program, Program::Storefront) {
         return storefront::create_worker_client(selection, database_url);
+    }
+    if matches!(selection.program, Program::RerunDesk) {
+        return rerun_desk::create_worker_client(selection, database_url);
     }
     if matches!(selection.program, Program::Console) {
         let client = Client::create(
@@ -448,6 +464,14 @@ pub fn worker_client(selection: Selection, database_url: &str) -> Result<Client,
         Program::Notifications => (
             notifications::definitions(selection.mode),
             notifications::worker(selection.mode),
+        ),
+        Program::RerunDesk => (
+            rerun_desk::definitions(selection.mode),
+            rerun_desk::worker(selection.mode),
+        ),
+        Program::WholeKey => (
+            whole_key::definitions(selection.mode),
+            whole_key::worker(selection.mode),
         ),
     };
     Client::create(

@@ -354,6 +354,33 @@ async fn absent_member(
     }))
 }
 
+/// The state fact of a workflow run whose row is read and whose state change
+/// number is `state_change_seq`: unchanged when it is not past the token of
+/// the member, else the stored state.
+async fn read_state_change_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    leaves: &WorkflowRunLeaves,
+    location: WorkflowRunLocation,
+    state_change_seq: i32,
+    token: SeenToken,
+    deadline: WorkDeadline,
+) -> Result<MemberFactRead, BrokerError> {
+    if !state_wait_changed(state_change_seq, token) {
+        return Ok(MemberFactRead::Unchanged(token));
+    }
+    let Some((stored, state_change_seq)) =
+        read_stored_workflow_run_state_in_tx(tx, log, leaves, location, deadline).await?
+    else {
+        let absent_id = (location.workflow_run_id, location.retention_class_id);
+        return absent_member(tx, log, absent_id, LeafPresence::Present, deadline).await;
+    };
+    Ok(MemberFactRead::Changed(StoredObservedFact::WorkflowState {
+        state: Box::new(stored),
+        state_change_seq,
+    }))
+}
+
 async fn read_workflow_fact(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -393,32 +420,26 @@ async fn read_workflow_fact(
         return absent_member(tx, log, absent_id, LeafPresence::Present, deadline).await;
     };
     let decoded = decode_workflow_fact(&row)?;
-    if matches!(fact, WorkflowRunFact::State) {
-        if !state_wait_changed(decoded.state_change_seq, token) {
-            return Ok(MemberFactRead::Unchanged(token));
+    match fact {
+        WorkflowRunFact::State => {
+            return read_state_change_in(
+                tx,
+                log,
+                &leaves,
+                location,
+                decoded.state_change_seq,
+                token,
+                deadline,
+            )
+            .await;
         }
-        let Some((stored, state_change_seq)) =
-            read_stored_workflow_run_state_in_tx(tx, log, &leaves, location, deadline).await?
-        else {
-            return absent_member(tx, log, absent_id, LeafPresence::Present, deadline).await;
-        };
-        return Ok(MemberFactRead::Changed(StoredObservedFact::WorkflowState {
-            state: Box::new(stored),
-            state_change_seq,
-        }));
+        WorkflowRunFact::End | WorkflowRunFact::PublishedValue { .. } => {}
     }
     let (cancel_cause, deadline_cause) =
         read_workflow_end_causes_in(tx, log, &leaves, location, fact, decoded.state, deadline)
             .await?;
-    let failure = match (fact, decoded.state) {
-        (WorkflowRunFact::End, WorkflowRunState::Failed) => {
-            Some(read_workflow_failure_in(tx, log, &leaves, location, deadline).await?)
-        }
-        (
-            WorkflowRunFact::End | WorkflowRunFact::State | WorkflowRunFact::PublishedValue { .. },
-            _,
-        ) => None,
-    };
+    let failure =
+        failure_of_end_in(tx, log, &leaves, location, fact, decoded.state, deadline).await?;
     compare_workflow_fact(
         &decoded,
         fact,
@@ -430,6 +451,30 @@ async fn read_workflow_fact(
         },
     )
     .map_err(Into::into)
+}
+
+/// The failure of the end of a run that ended FAILED when `fact` is its end;
+/// none for any other fact or end state.
+async fn failure_of_end_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    leaves: &WorkflowRunLeaves,
+    location: WorkflowRunLocation,
+    fact: WorkflowRunFact,
+    state: WorkflowRunState,
+    deadline: WorkDeadline,
+) -> Result<Option<EndFailure>, BrokerError> {
+    match (fact, state) {
+        (WorkflowRunFact::End, WorkflowRunState::Failed) => {
+            read_workflow_failure_in(tx, log, leaves, location, deadline)
+                .await
+                .map(Some)
+        }
+        (
+            WorkflowRunFact::End | WorkflowRunFact::State | WorkflowRunFact::PublishedValue { .. },
+            _,
+        ) => Ok(None),
+    }
 }
 
 /// The failure of a workflow run that ended FAILED, from its stored end.

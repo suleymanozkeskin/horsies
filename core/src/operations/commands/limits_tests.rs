@@ -210,6 +210,16 @@ async fn a_repeat_of_a_limit_command_whose_record_retention_swept_is_unknowable_
 }
 
 #[test]
+fn a_negative_count_of_holders_is_a_defect_and_never_zero_holders() {
+    assert_eq!(holders_over_of(0).ok(), Some(0));
+    assert_eq!(holders_over_of(9).ok(), Some(9));
+    assert!(matches!(
+        holders_over_of(-1),
+        Err(crate::refusal::Failure::Defect(_))
+    ));
+}
+
+#[test]
 fn a_count_of_holders_above_32_bits_is_a_defect_and_never_a_clamp() {
     assert_eq!(holders_above_of(7).ok(), Some(7));
     assert_eq!(holders_above_of(u64::from(u32::MAX)).ok(), Some(u32::MAX));

@@ -226,7 +226,7 @@ def test_the_same_text_that_is_not_a_run_id_gives_the_same_refusal_each_time() -
 # --- a database that does not answer ----------------------------------------------------------------------------
 
 
-async def _answers_of_an_app_with_no_database(run: Any) -> dict[str, Any]:
+async def _answers_of_an_app_with_no_database(run: Any) -> dict[str, Any]:  # SAFETY: the answers of the calls on an app with no database, by call name: outcomes of different classes
     created = horsies.AsyncHorsies.create(DEFINITIONS, database=horsies.Database(url=UNREACHABLE_URL))
     assert isinstance(created, horsies.Ok), created
     async with created.value as app:
@@ -276,7 +276,7 @@ async def test_a_read_through_an_app_whose_database_does_not_answer_names_the_ru
         assert outcome.reason.subject.target == run.id, (name, outcome.reason.subject)
 
 
-async def _task_answers_of_an_app_with_no_database(run: Any) -> dict[str, Any]:
+async def _task_answers_of_an_app_with_no_database(run: Any) -> dict[str, Any]:  # SAFETY: the answers of the calls on an app with no database, by call name: outcomes of different classes
     created = horsies.AsyncHorsies.create(DEFINITIONS, database=horsies.Database(url=UNREACHABLE_URL))
     assert isinstance(created, horsies.Ok), created
     async with created.value as app:

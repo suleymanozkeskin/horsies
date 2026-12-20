@@ -80,6 +80,7 @@ def retry_declaration(retry: Retry | None) -> BridgeDict | None:
     }
 
 
+# SAFETY: `item` is an entry of `Retry.on` that an untyped caller may give as any value; the match takes a built-in code, a class and a text and refuses any other with `HorsiesDefect`.
 def retry_entry_code(item: object) -> str:
     """The code text of one entry of `Retry.on`: a built-in code, a declared error class, or a code text (the check of
     the task then refuses a text that the task does not declare)."""

@@ -1231,7 +1231,9 @@ fn board_lines(board: &PoolBoard) -> Vec<String> {
                 "    closing beside it with {runs} runs: {}",
                 process_line(pid.as_pid_t())
             )),
-            DrainingChild::Draining { pid, runs, stuck } => lines.push(format!(
+            DrainingChild::Draining {
+                pid, runs, stuck, ..
+            } => lines.push(format!(
                 "    draining beside it with {runs} runs and {stuck} stuck: {}",
                 process_line(pid.as_pid_t())
             )),

@@ -22,7 +22,7 @@
 
 use uuid::Uuid;
 
-use crate::broker::core_rows::{column, query_on, query_unnamed_on, StatementLog};
+use crate::broker::core_rows::{column, count_column, query_on, query_unnamed_on, StatementLog};
 use crate::broker::registries::RetentionFamily;
 use crate::core::history::ddl::runtime_names::period_leaf_name;
 use crate::core::history::errors::HistoryError;
@@ -88,7 +88,7 @@ pub struct LeafHorizon {
     pub retention_class_id: i16,
     pub family: RetentionFamily,
     /// Open ranges whose lower bound is later than now.
-    pub ranges_ahead: i64,
+    pub ranges_ahead: u32,
 }
 
 /// Reads the pinned ranges, oldest first.
@@ -209,7 +209,11 @@ pub async fn read_leaf_horizon(
         horizon.push(LeafHorizon {
             retention_class_id: column(row, &READ_LEAF_HORIZON, "retention_class_id")?,
             family: decode_family(column(row, &READ_LEAF_HORIZON, "family")?)?,
-            ranges_ahead: column(row, &READ_LEAF_HORIZON, "ranges_ahead")?,
+            ranges_ahead: count_column(
+                READ_LEAF_HORIZON.name(),
+                "ranges_ahead",
+                column::<i64>(row, &READ_LEAF_HORIZON, "ranges_ahead")?,
+            )?,
         });
     }
     Ok(horizon)

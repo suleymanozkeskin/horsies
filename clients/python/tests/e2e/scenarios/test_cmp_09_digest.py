@@ -88,7 +88,7 @@ async def test_cmp_09_runs_that_runs_make_and_never_wait_for_survive_a_kill_and_
         assert isinstance(rollups, horsies.Found) and [r.run for r in rollups.value.items] == [rollup.id], rollups
 
         # The three emails ended COMPLETED, each read through the step of the digest; the rollup failed by its node.
-        emails: dict[int, Any] = {}
+        emails: dict[int, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         reads: list[tuple[Any, object]] = [(root, end)]
         for number in SEND_STEPS:
             email = child_run_ref(await inv.step_run_id(app, root, number, prog.send_email), prog.send_email)

@@ -353,65 +353,189 @@ fn validate_end_level(
     }
 }
 
-/// Computes the set of step numbers mathematically guaranteed to have reached
-/// `Succeeded` whenever `tree` holds, recursing through nested joins and
-/// `GraphNodeKind::Join` nodes.
-///
-/// For `n` members requiring `needed` to hold, a step is guaranteed iff it is
-/// required by at least `n - needed + 1` members (pigeonhole principle: union
-/// for `AllOf`, intersection for `AnyOf`, exact threshold for `QuorumOf`). Pure.
-pub(crate) fn required_succeeded_nodes_in_tree(
-    tree: &GraphJoinTree,
-    node_by_seq: &HashMap<i32, &GraphNodeSpec>,
-    visiting: &mut HashSet<i32>,
-) -> BTreeSet<i32> {
-    let n = tree.members.len();
-    if n == 0 {
-        return BTreeSet::new();
-    }
-    let needed = tree.rule.needed(n).clamp(1, n);
-    let threshold = n - needed + 1;
-    let mut counts: BTreeMap<i32, usize> = BTreeMap::new();
-    for member in &tree.members {
-        let member_req = required_succeeded_for_member(member, node_by_seq, visiting);
-        for step_seq in member_req {
-            *counts.entry(step_seq).or_insert(0) += 1;
-        }
-    }
-    counts
-        .into_iter()
-        .filter_map(|(seq, count)| (count >= threshold).then_some(seq))
-        .collect()
+/// The answer of [`StepGuarantees::tree_guarantees`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StepGuarantee {
+    /// Whenever the tree holds, the step has `Succeeded`.
+    Guaranteed,
+    /// The tree can hold while the step has not `Succeeded`.
+    NotGuaranteed,
+    /// A join tree that the answer needs is nested deeper than
+    /// [`GRAPH_JOIN_TREE_MAX_DEPTH`]. [`check_join_tree_bounds`] reports that
+    /// tree on its own; no answer is made.
+    TreeOutsideBounds,
 }
 
-fn required_succeeded_for_member(
-    member: &GraphJoinMember,
-    node_by_seq: &HashMap<i32, &GraphNodeSpec>,
-    visiting: &mut HashSet<i32>,
-) -> BTreeSet<i32> {
-    match member {
-        GraphJoinMember::Step(edge) => {
-            if edge.allow_failure {
-                return BTreeSet::new();
+/// Answers, for join trees of one acyclic graph, whether a tree holding
+/// guarantees that a step has `Succeeded`.
+///
+/// The guarantee follows the pigeonhole rule: for `n` members of which
+/// `needed` must hold, a step is guaranteed iff at least `n - needed + 1`
+/// members require it (union for `AllOf`, intersection for `AnyOf`, exact
+/// threshold for `QuorumOf`). A leaf member requires its own step. A leaf
+/// member that names a `Join` node also requires what the tree of that node
+/// guarantees.
+///
+/// The answer for each `(Join node, step)` is kept, so each pair is worked
+/// out once and a layered graph costs the number of its edges for each step.
+/// The walk over Join nodes keeps its own stack on the heap, so a chain of
+/// Join nodes as long as the graph needs no call depth. The only recursion
+/// is inside one tree, and it stops at [`GRAPH_JOIN_TREE_MAX_DEPTH`].
+pub(crate) struct StepGuarantees<'a, 'node> {
+    node_by_seq: &'a HashMap<i32, &'node GraphNodeSpec>,
+    /// `(step_seq of a Join node, step)` to whether the tree of the node
+    /// guarantees the step.
+    joined: HashMap<(i32, i32), bool>,
+}
+
+impl<'a, 'node> StepGuarantees<'a, 'node> {
+    /// The memo of a graph whose nodes are `node_by_seq`. The graph must have
+    /// no cycle; the cycle check of the validation runs first. Pure.
+    pub(crate) fn new(node_by_seq: &'a HashMap<i32, &'node GraphNodeSpec>) -> Self {
+        Self {
+            node_by_seq,
+            joined: HashMap::new(),
+        }
+    }
+
+    /// Whether `tree` holding guarantees that `step` has `Succeeded`. Pure.
+    pub(crate) fn tree_guarantees(&mut self, tree: &GraphJoinTree, step: i32) -> StepGuarantee {
+        match self.tree_guarantees_inside_bounds(tree, step) {
+            Ok(true) => StepGuarantee::Guaranteed,
+            Ok(false) => StepGuarantee::NotGuaranteed,
+            Err(TreeTooDeep) => StepGuarantee::TreeOutsideBounds,
+        }
+    }
+
+    fn tree_guarantees_inside_bounds(
+        &mut self,
+        tree: &GraphJoinTree,
+        step: i32,
+    ) -> Result<bool, TreeTooDeep> {
+        let mut pending = Vec::new();
+        collect_join_node_members(tree, (step, self.node_by_seq), 1, &mut pending)?;
+        self.settle(pending, step)?;
+        self.tree_requires(tree, step, 1)
+    }
+
+    /// Works out the answer of each node of `roots` and of every Join node
+    /// below them, deepest first.
+    fn settle(&mut self, roots: Vec<i32>, step: i32) -> Result<(), TreeTooDeep> {
+        let node_by_seq = self.node_by_seq;
+        let mut on_stack: HashSet<i32> = HashSet::new();
+        let mut stack: Vec<i32> = Vec::new();
+        for root in roots {
+            if !self.joined.contains_key(&(root, step)) && on_stack.insert(root) {
+                stack.push(root);
             }
-            let mut set = BTreeSet::new();
-            let _inserted = set.insert(edge.from_step_seq);
-            if let Some(dep) = node_by_seq.get(&edge.from_step_seq) {
-                if matches!(dep.kind, GraphNodeKind::Join) && visiting.insert(dep.step_seq) {
-                    if let Some(ref dep_tree) = dep.waits_for {
-                        set.extend(required_succeeded_nodes_in_tree(
-                            dep_tree,
-                            node_by_seq,
-                            visiting,
-                        ));
+        }
+        // Each node goes on the stack once and its answer is kept when it
+        // leaves, so the loop ends within twice the number of nodes.
+        while let Some(&node) = stack.last() {
+            let Some(tree) = node_by_seq
+                .get(&node)
+                .and_then(|spec| spec.waits_for.as_ref())
+            else {
+                let _stored = self.joined.insert((node, step), false);
+                let _left = on_stack.remove(&node);
+                let _popped = stack.pop();
+                continue;
+            };
+            let mut below = Vec::new();
+            collect_join_node_members(tree, (step, self.node_by_seq), 1, &mut below)?;
+            let unsettled: Vec<i32> = below
+                .into_iter()
+                .filter(|member| !self.joined.contains_key(&(*member, step)))
+                .filter(|member| !on_stack.contains(member))
+                .collect();
+            if unsettled.is_empty() {
+                let answer = self.tree_requires(tree, step, 1)?;
+                let _stored = self.joined.insert((node, step), answer);
+                let _left = on_stack.remove(&node);
+                let _popped = stack.pop();
+            } else {
+                for member in unsettled {
+                    if on_stack.insert(member) {
+                        stack.push(member);
                     }
-                    let _removed = visiting.remove(&dep.step_seq);
                 }
             }
-            set
         }
-        GraphJoinMember::Join(sub) => required_succeeded_nodes_in_tree(sub, node_by_seq, visiting),
+        Ok(())
     }
+
+    /// Whether at least `n - needed + 1` members of `tree` require `step`.
+    /// A Join node that is not settled (a cycle, which the validation reports
+    /// on its own) counts as not requiring it.
+    fn tree_requires(
+        &self,
+        tree: &GraphJoinTree,
+        step: i32,
+        depth: usize,
+    ) -> Result<bool, TreeTooDeep> {
+        if depth > GRAPH_JOIN_TREE_MAX_DEPTH {
+            return Err(TreeTooDeep);
+        }
+        let n = tree.members.len();
+        if n == 0 {
+            return Ok(false);
+        }
+        let needed = tree.rule.needed(n).clamp(1, n);
+        let threshold = n - needed + 1;
+        let mut requiring = 0usize;
+        for member in &tree.members {
+            let requires = match member {
+                GraphJoinMember::Step(edge) => {
+                    !edge.allow_failure
+                        && (edge.from_step_seq == step
+                            || self
+                                .joined
+                                .get(&(edge.from_step_seq, step))
+                                .copied()
+                                .unwrap_or(false))
+                }
+                GraphJoinMember::Join(sub) => self.tree_requires(sub, step, depth + 1)?,
+            };
+            if requires {
+                requiring += 1;
+            }
+        }
+        Ok(requiring >= threshold)
+    }
+}
+
+/// A join tree is nested deeper than [`GRAPH_JOIN_TREE_MAX_DEPTH`].
+struct TreeTooDeep;
+
+/// Adds to `out` the `Join` nodes that a leaf member of `tree` names and whose
+/// answer for `step` the tree needs: a leaf that fails soft, a leaf that names
+/// `step` itself, and a leaf that names a node that is no `Join` node need
+/// none. `depth` is 1 for the root of a tree.
+fn collect_join_node_members(
+    tree: &GraphJoinTree,
+    (step, node_by_seq): (i32, &HashMap<i32, &GraphNodeSpec>),
+    depth: usize,
+    out: &mut Vec<i32>,
+) -> Result<(), TreeTooDeep> {
+    if depth > GRAPH_JOIN_TREE_MAX_DEPTH {
+        return Err(TreeTooDeep);
+    }
+    for member in &tree.members {
+        match member {
+            GraphJoinMember::Step(edge) => {
+                let names_join_node = node_by_seq
+                    .get(&edge.from_step_seq)
+                    .is_some_and(|node| matches!(node.kind, GraphNodeKind::Join));
+                if !edge.allow_failure && edge.from_step_seq != step && names_join_node {
+                    out.push(edge.from_step_seq);
+                }
+            }
+            GraphJoinMember::Join(sub) => {
+                collect_join_node_members(sub, (step, node_by_seq), depth + 1, out)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Evaluates one leaf edge against `step_state` (`step_seq -> Option<state>`). Pure.

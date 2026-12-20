@@ -1480,6 +1480,25 @@ class WorkerStateCode(Enum):
 
 @final
 @dataclass(frozen=True)
+class NoDrainClock:
+    """The child process has no drain clock: it serves, it closes while its occupants finish, or it was killed."""
+
+
+@final
+@dataclass(frozen=True)
+class DrainClockRunning:
+    """The drain clock of a draining child process: it runs since `started_at`, when an occupant of the child process was first stuck; the worker kills the child process at `deadline` at the latest."""
+
+    started_at: datetime
+    deadline: datetime
+
+
+type DrainClock = NoDrainClock | DrainClockRunning
+"""The drain clock of a child process: none, or running. It runs exactly when the state of the child process is `DRAINING`."""
+
+
+@final
+@dataclass(frozen=True)
 class ChildProcessFacts:
     """Snapshot of one child process managed by a worker."""
 
@@ -1488,6 +1507,7 @@ class ChildProcessFacts:
     state: Literal['SERVING', 'CLOSING', 'DRAINING', 'KILLED_EXIT_NOT_SEEN']
     occupants: int
     stuck: int
+    drain: DrainClock
 
 
 @final

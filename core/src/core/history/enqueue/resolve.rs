@@ -20,12 +20,15 @@ use std::collections::{BTreeSet, HashMap};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use uuid::Uuid;
 
-use crate::broker::enqueue_task::{SendMode, SendTaskError};
+use crate::broker::core_rows::RowDecodeError;
+use crate::broker::enqueue_task::{SendMode, SendTaskError, ADMIT_ID_RANGES};
+use crate::broker::error::BrokerError;
 use crate::core::defaults::{MAX_CLIENT_CLOCK_SKEW_SECS, STORED_VALUE_MAXIMUM};
 use crate::core::history::enqueue::{
     PreparedTaskSend, SendValidationError, TaskSendDeadline, TaskSendDue,
 };
 use crate::core::history::identity::uuid7::uuid7_birth_at;
+use crate::core::width::item_index_i32;
 use crate::workflow_engine::limit_keying::RegisteredRunLimit;
 
 /// The registration of a task name, as `horsies_task_names` holds it.
@@ -286,7 +289,7 @@ pub(crate) fn period_requests(
     for (idx, item) in items.iter().enumerate() {
         match class_kinds.get(&item.retention_class_id).copied() {
             Some((1, 1)) => {
-                period_indexes.push(i32::try_from(idx).unwrap_or(0));
+                period_indexes.push(item_index_i32(idx));
                 period_classes.push(item.retention_class_id);
                 period_ids.push(item.task_run_id);
             }
@@ -310,23 +313,33 @@ pub(crate) fn period_requests(
 }
 
 /// The failure of the first item whose period range is not open.
+///
+/// The admission is asked about the ranges of the items only, so a refused
+/// range belongs to an item. When none does, the answer breaks its contract
+/// and no item is named: the failure is a shape error of the admission
+/// statement, never the first item.
 pub(crate) fn range_not_open(
     items: &[PreparedTaskSend],
     item_range_ids: &HashMap<usize, i32>,
     not_open_set: &BTreeSet<i32>,
 ) -> SendTaskError {
-    let failing_idx = (0..items.len())
-        .find(|idx| {
-            item_range_ids
-                .get(idx)
-                .is_some_and(|rid| not_open_set.contains(rid))
-        })
-        .unwrap_or(0);
-    let failing_rid = item_range_ids.get(&failing_idx).copied();
-    SendTaskError::IdRangeNotOpen {
-        item_index: failing_idx,
-        retention_class_id: items[failing_idx].retention_class_id,
-        range_id: failing_rid,
+    let failing = (0..items.len()).find(|idx| {
+        item_range_ids
+            .get(idx)
+            .is_some_and(|rid| not_open_set.contains(rid))
+    });
+    match failing {
+        Some(failing_idx) => SendTaskError::IdRangeNotOpen {
+            item_index: failing_idx,
+            retention_class_id: items[failing_idx].retention_class_id,
+            range_id: item_range_ids.get(&failing_idx).copied(),
+        },
+        None => SendTaskError::Broker(BrokerError::RowDecode(RowDecodeError::Shape {
+            statement: ADMIT_ID_RANGES.name(),
+            reason: format!(
+                "the admission refused ranges {not_open_set:?} and no item of the batch holds one"
+            ),
+        })),
     }
 }
 
@@ -502,5 +515,51 @@ mod tests {
             panic!("another key field must not bind");
         };
         assert_eq!(task_name, "t.keyed");
+    }
+    fn prepared_in_class(class: i16) -> PreparedTaskSend {
+        let item = TaskSendItem::new("t.plain", class, b"{}".to_vec());
+        prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepare")
+    }
+
+    /// The refusal names the first item whose own range is closed, with that
+    /// item's class and range.
+    #[test]
+    fn a_closed_range_is_the_refusal_of_the_item_that_holds_it() {
+        let items = [
+            prepared_in_class(1),
+            prepared_in_class(2),
+            prepared_in_class(3),
+        ];
+        let ranges: HashMap<usize, i32> = HashMap::from([(0, 10), (1, 11), (2, 12)]);
+        let closed: BTreeSet<i32> = BTreeSet::from([12]);
+        let refused = range_not_open(&items, &ranges, &closed);
+        assert!(
+            matches!(
+                refused,
+                SendTaskError::IdRangeNotOpen {
+                    item_index: 2,
+                    retention_class_id: 3,
+                    range_id: Some(12)
+                }
+            ),
+            "{refused:?}"
+        );
+    }
+
+    /// A refused range that no item holds is a shape error of the admission
+    /// statement. It names no item: the first item did not fail.
+    #[test]
+    fn a_closed_range_that_no_item_holds_is_a_shape_error_and_names_no_item() {
+        let items = [prepared_in_class(1), prepared_in_class(2)];
+        let ranges: HashMap<usize, i32> = HashMap::from([(0, 10), (1, 11)]);
+        let closed: BTreeSet<i32> = BTreeSet::from([99]);
+        let refused = range_not_open(&items, &ranges, &closed);
+        assert!(
+            matches!(
+                refused,
+                SendTaskError::Broker(BrokerError::RowDecode(RowDecodeError::Shape { .. }))
+            ),
+            "{refused:?}"
+        );
     }
 }

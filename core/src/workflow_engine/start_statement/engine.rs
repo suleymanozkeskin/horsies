@@ -37,7 +37,7 @@ use super::{
 };
 use crate::broker::claims::load_classes_in;
 use crate::broker::core_rows::{
-    column, execute_in, one_row, query_in, RowDecodeError, StatementLog,
+    column, count_column, execute_in, one_row, query_in, RowDecodeError, StatementLog,
 };
 use crate::broker::enqueue_task::ReplayedRunEnd;
 use crate::broker::error::BrokerError;
@@ -208,7 +208,9 @@ impl EngineRun {
         for row in &rows {
             let index: i32 = column(row, statement, "item_index").map_err(broker)?;
             let range: Option<i32> = column(row, statement, "range_id").map_err(broker)?;
-            pairs.push((usize::try_from(index).unwrap_or(0), range));
+            let index: usize =
+                count_column(statement.name(), "item_index", index).map_err(broker)?;
+            pairs.push((index, range));
         }
         range_assignments(items, &pairs)
     }
@@ -282,10 +284,7 @@ impl EngineRun {
         .map_err(broker)?;
         let row = one_row(rows, statement).map_err(broker)?;
         let not_open: Vec<i32> = column(&row, statement, "not_open").map_err(broker)?;
-        match closed_range_refusal(items, ranges, &not_open) {
-            Some(refusal) => Err(refusal),
-            None => Ok(()),
-        }
+        closed_range_refusal(items, ranges, &not_open)
     }
 
     /// Advisory lock 3: the limit key lock of each non-delayed limited item,

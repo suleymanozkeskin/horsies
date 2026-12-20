@@ -1534,7 +1534,7 @@ Fillfactor: 100. CHECK constraints: 1.
 | `refused_at` | `timestamp with time zone` | no |  |
 | `schedule_name_id` | `integer` | no |  |
 | `skipped_before` | `integer` | no | fire times skipped since the previous fire (catch-up bound, pause, a fire time before the last resume) |
-| `refusal_cause` | `smallint` | no | 1 id range closed, 2 RUN_LIMIT_FULL, 3 queue not served for the task's mode, 4 value over the registered limit, 5 FIRE_TIME_HELD_BY_ANOTHER_RUN |
+| `refusal_cause` | `smallint` | no | 1 id range closed, 2 RUN_LIMIT_FULL, 3 queue not served for the task's mode, 4 value over the registered limit, 5 FIRE_TIME_HELD_BY_ANOTHER_RUN, 6 LIMIT_KEY_INVALID, 7 STORED_INPUT_UNREADABLE |
 
 Foreign keys: `FOREIGN KEY (schedule_name_id) REFERENCES horsies.horsies_schedule_names(schedule_name_id)`.
 

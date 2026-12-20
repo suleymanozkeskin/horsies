@@ -136,7 +136,7 @@ fn clean_worker() -> WorkerSettings {
     }
 }
 
-fn clean_definitions() -> AppDefinitions {
+pub(super) fn clean_definitions() -> AppDefinitions {
     let mut durable = version("wf.d", vec![WaitTarget::Task("t.a".to_owned())], &[]);
     durable.body = test_durable_body();
     AppDefinitions {
@@ -202,7 +202,7 @@ fn key(name: &str) -> WorkflowCodeKey {
 }
 
 /// The code that implements every definition of `defs`.
-fn code_of(defs: &AppDefinitions) -> AppCode {
+pub(super) fn code_of(defs: &AppDefinitions) -> AppCode {
     let mut tasks = TaskRegistry::new();
     for declared in &defs.tasks {
         let body = match declared.execution_mode() {
@@ -283,6 +283,12 @@ impl TaskFacts {
 /// the narrow form cannot hold.
 type DeclaredEdit = Box<dyn FnOnce(&mut DeclaredDefinitions)>;
 
+/// Whether the config of a fixture has a worker.
+enum WorkerPresence {
+    Present,
+    Absent,
+}
+
 struct Fixture {
     defs: AppDefinitions,
     blueprints: Vec<BuiltBlueprint>,
@@ -292,6 +298,7 @@ struct Fixture {
     family: ClientFamily,
     code: Option<AppCode>,
     worker: WorkerSettings,
+    worker_presence: WorkerPresence,
     database_url: String,
     session_url: Option<String>,
     scheduler: SchedulerSettings,
@@ -314,6 +321,7 @@ impl Fixture {
             family: ClientFamily::Python,
             code: None,
             worker: clean_worker(),
+            worker_presence: WorkerPresence::Present,
             database_url: "postgresql://u@h/d".to_owned(),
             session_url: None,
             scheduler: SchedulerSettings::NoScheduler,
@@ -334,10 +342,13 @@ impl Fixture {
     }
 
     /// The answer of `check_client` for the fixture, whose config has a
-    /// worker.
+    /// worker unless `worker_presence` says it has none.
     fn checked(self) -> Result<crate::check::CheckedClient, crate::check::InvalidConfig> {
         let code = self.code.unwrap_or_else(|| code_of(&self.defs));
-        let worker = WorkerChoice::Worker(Box::new(self.worker));
+        let worker = match self.worker_presence {
+            WorkerPresence::Present => WorkerChoice::Worker(Box::new(self.worker)),
+            WorkerPresence::Absent => WorkerChoice::NoWorker,
+        };
         let config = ClientConfigData {
             database: crate::client::DatabaseSettings {
                 session: match self.session_url {
@@ -1322,6 +1333,72 @@ rule_case!(
         f.defs.code_schedules = vec![schedule("s", vec![0; 2_000_000])];
     }
 );
+
+fn fixture_with_keyed_schedule(input: &[u8]) -> Fixture {
+    let mut f = Fixture::clean();
+    let mut lim = limit("lim.tenant", RunLimitScope::InputField);
+    lim.key_field = Some("tenant".to_owned());
+    f.defs.run_limits.push(lim);
+    if let Some(task) = f.defs.tasks.iter_mut().find(|t| t.name == "t.b") {
+        if let crate::broker::registries::TaskPlacement::Queued { run_limit, .. } =
+            &mut task.placement
+        {
+            *run_limit = Some(RunLimitBinding {
+                limit_name: "lim.tenant".to_owned(),
+                scope: RunLimitScope::InputField,
+            });
+        }
+    }
+    f.defs.code_schedules = vec![schedule("s", input.to_vec())];
+    f.scheduler = SchedulerSettings::RunScheduler {
+        check_interval: std::time::Duration::from_secs(5),
+    };
+    f
+}
+
+#[test]
+fn a_schedule_without_the_limit_key_field_is_refused() {
+    let f = fixture_with_keyed_schedule(br#"{"other":"acme"}"#);
+    let Err(invalid) = f.checked() else {
+        panic!("a schedule without its target's limit key field must be refused");
+    };
+    assert!(
+        invalid.problems.problems().iter().any(|p| {
+            p.code == CheckProblemCode::ScheduleLimitKeyInvalid
+                && p.subject.as_str() == "schedule s key field tenant"
+        }),
+        "expected SCHEDULE_LIMIT_KEY_INVALID on 'schedule s key field tenant', got {:?}",
+        invalid.problems.problems()
+    );
+}
+
+#[test]
+fn a_schedule_with_a_non_canonical_limit_key_value_is_refused() {
+    for input in [
+        br#"{"tenant":1.5}"#.as_slice(),
+        br#"{"tenant":-0}"#.as_slice(),
+        br#"{"tenant":true}"#.as_slice(),
+        br#"{"tenant":null}"#.as_slice(),
+        br#"{"tenant":9223372036854775808}"#.as_slice(),
+    ] {
+        let f = fixture_with_keyed_schedule(input);
+        let Err(invalid) = f.checked() else {
+            panic!(
+                "non-canonical key value {:?} must be refused",
+                std::str::from_utf8(input)
+            );
+        };
+        assert!(
+            invalid.problems.problems().iter().any(|p| {
+                p.code == CheckProblemCode::ScheduleLimitKeyInvalid
+                    && p.subject.as_str() == "schedule s key field tenant"
+            }),
+            "expected SCHEDULE_LIMIT_KEY_INVALID for {:?}, got {:?}",
+            std::str::from_utf8(input),
+            invalid.problems.problems()
+        );
+    }
+}
 
 rule_case!(
     a_hook_that_leads_back_is_end_hook_cycle,
@@ -2822,6 +2899,80 @@ fn a_scheduler_check_interval_outside_1_to_60_whole_seconds_is_refused_by_the_ch
         };
         assert!(!fixture.problems().is_empty(), "{interval:?}");
     }
+}
+
+/// The problems of `fixture` as their codes and their subjects: none when
+/// the check passes.
+fn codes_and_subjects(fixture: Fixture) -> Vec<(CheckProblemCode, String)> {
+    match fixture.checked() {
+        Ok(_) => Vec::new(),
+        Err(invalid) => invalid
+            .problems
+            .problems()
+            .iter()
+            .map(|problem| (problem.code, problem.subject.as_str().to_owned()))
+            .collect(),
+    }
+}
+
+/// The problems of a fixture whose config has no worker and a scheduler of
+/// `interval`.
+fn scheduler_problems_without_worker(
+    interval: std::time::Duration,
+) -> Vec<(CheckProblemCode, String)> {
+    let mut fixture = Fixture::clean();
+    fixture.worker_presence = WorkerPresence::Absent;
+    fixture.scheduler = SchedulerSettings::RunScheduler {
+        check_interval: interval,
+    };
+    codes_and_subjects(fixture)
+}
+
+#[test]
+fn a_scheduler_check_interval_outside_1_to_60_whole_seconds_is_refused_with_no_worker() {
+    for (interval, code) in [
+        (
+            std::time::Duration::ZERO,
+            CheckProblemCode::DurationNotAboveZero,
+        ),
+        (
+            std::time::Duration::from_secs(61),
+            CheckProblemCode::ValueOutOfBound,
+        ),
+        (
+            std::time::Duration::from_millis(1_500),
+            CheckProblemCode::DurationNotWholeSeconds,
+        ),
+    ] {
+        assert_eq!(
+            scheduler_problems_without_worker(interval),
+            vec![(code, "scheduler".to_owned())],
+            "{interval:?}"
+        );
+    }
+}
+
+#[test]
+fn a_scheduler_check_interval_of_1_and_of_60_seconds_is_accepted_with_no_worker() {
+    for seconds in [1, 60] {
+        assert_eq!(
+            scheduler_problems_without_worker(std::time::Duration::from_secs(seconds)),
+            Vec::new(),
+            "{seconds} s"
+        );
+    }
+}
+
+#[test]
+fn a_scheduler_check_interval_outside_its_bound_has_the_subject_scheduler_with_a_worker() {
+    let mut fixture = Fixture::clean();
+    fixture.scheduler = SchedulerSettings::RunScheduler {
+        check_interval: std::time::Duration::from_secs(61),
+    };
+    assert_eq!(
+        codes_and_subjects(fixture),
+        vec![(CheckProblemCode::ValueOutOfBound, "scheduler".to_owned())]
+    );
 }
 
 // --- one cause, one problem; every problem reported (independent review of the check) ---

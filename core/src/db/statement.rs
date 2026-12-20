@@ -29,6 +29,7 @@ use futures_core::Stream;
 use tokio_postgres::types::{Format, IsNull, ToSql, Type};
 use tokio_postgres::{Row, RowStream};
 
+use crate::core::width::u64_of_usize;
 use crate::core::ByteSize;
 
 /// The time the core waits for the reply of a cancelled statement after its
@@ -299,7 +300,7 @@ impl ParameterBytes {
     }
 
     fn add(&self, written: usize) {
-        let written = u64::try_from(written).unwrap_or(u64::MAX);
+        let written = u64_of_usize(written);
         let _before = self
             .0
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |counted| {
@@ -367,7 +368,7 @@ impl LargestRow {
     }
 
     fn record(&self, row: &Row) {
-        let size = u64::try_from(row.raw_size_bytes()).unwrap_or(u64::MAX);
+        let size = u64_of_usize(row.raw_size_bytes());
         let _before = self.0.fetch_max(size, Ordering::Relaxed);
     }
 }

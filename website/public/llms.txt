@@ -669,6 +669,12 @@ Task definition (HRS-100-HRS-199):
 - HRS-111 TASK_CANCEL_GRACE_OUT_OF_RANGE (cancel_grace_ms outside 100 to 10000 ms)
 - HRS-112 TASK_INVALID_ERROR_CODE (an error_codes entry is empty, not UPPER_SNAKE_CASE, or an exception class name)
 - HRS-113 TASK_DUPLICATE_ERROR_CODE (an error_codes entry is given twice)
+- HRS-114 TASK_RETRY_WITHOUT_CODE (a retry policy names no code that retries the task)
+- HRS-115 TASK_RETRY_CODE_TEXT_INVALID (a retry code fails the text rule of retry matching)
+- HRS-116 TASK_RETRY_CODE_NOT_CUSTOM_CODE (a retry code is neither a built-in code nor a custom code)
+- HRS-117 TASK_RETRY_CODE_NOT_DECLARED (a custom retry code is not in the codes that the task declares)
+- HRS-118 TASK_TIMEOUT_BELOW_MINIMUM (the timeout is below the least timeout)
+- HRS-119 TASK_TIMEOUT_ABOVE_MAXIMUM (the timeout is above the greatest timeout)
 Config/broker (HRS-200-HRS-299):
 <!-- members: HorsiesErrorCode part -->
 - HRS-200 CONFIG_INVALID_QUEUE_MODE

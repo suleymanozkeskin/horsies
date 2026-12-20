@@ -7,7 +7,6 @@ These helpers add to `harness.py`, `invariants.py` and `helpers_a.py` without ch
 from __future__ import annotations
 
 import asyncio
-import os
 import time
 from datetime import datetime, timedelta
 from typing import Any, Final
@@ -21,6 +20,7 @@ from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios.helpers_a import STEP_BOUND
 from tests.e2e.scenarios.programs.common import BEAT_INTERVAL, LIVENESS_MARGIN, SELF_STOP_AFTER
+from tests import environment
 
 CHILD_KILL_WAIT: Final = timedelta(seconds=5)
 """The bound that a worker waits for killed child processes to exit: `CHILD_KILL_WAIT_MICROS` of
@@ -41,7 +41,7 @@ RECOVERED_WORK_BOUND: Final = DEATH_WATCH_BOUND + STEP_BOUND
 the work after the recovery (a node, a step, a wake-up) needs on a loaded machine."""
 
 
-def is_lost_with_worker(outcome: object) -> bool:
+def is_lost_with_worker(outcome: object) -> bool:  # SAFETY: `outcome` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
     """The outcome is `NotCompleted(SystemFailure(ATTEMPT_LOST_WITH_WORKER))`."""
     return (
         isinstance(outcome, horsies.NotCompleted) and isinstance(outcome.reason, horsies.SystemFailure)
@@ -162,7 +162,7 @@ async def wait_gate_through_outages(gate: str) -> ledger.GateTimedOut | None:
         while time.monotonic() < deadline:
             try:
                 if connection is None or connection.closed:
-                    connection = await psycopg.AsyncConnection.connect(os.environ[ledger.DATABASE_URL_VARIABLE], autocommit=True)
+                    connection = await psycopg.AsyncConnection.connect(environment.required_variable(ledger.DATABASE_URL_VARIABLE), autocommit=True)
                 cursor = await connection.execute('SELECT 1 FROM e2e_gates WHERE gate = %s', (gate,))
                 if await cursor.fetchone() is not None:
                     return None

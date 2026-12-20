@@ -81,6 +81,7 @@ async fn harness() -> GraphTestHarness {
         .with_workflow(WorkflowSpecConfig::graph(GRAPH).with_step_definitions(vec![
             WaitTarget::Task(PLAIN_TASK.to_owned()),
             WaitTarget::Task(KEYED_TASK.to_owned()),
+            WaitTarget::Workflow(KEYED_CHILD.to_owned()),
         ]))
         .with_workflow(
             durable_spec(KEYED_CHILD)
@@ -154,6 +155,156 @@ async fn a_whole_value_keyed_node_takes_the_key_of_the_real_upstream_value() {
         DeclaredRunLimitBinding::input_field(LIMIT, KEY_FIELD, br#""globex""#).limit_key_digest
     );
     h.teardown().await;
+}
+
+/// A whole-value node whose upstream JSON is not an object quarantines with
+/// `INPUT_REFUSED` (not `RUN_LIMIT_KEY_MISSING`, which is for an object that
+/// lacks the key field).
+#[tokio::test]
+async fn a_whole_value_keyed_node_with_a_non_object_upstream_quarantines_input_refused() {
+    let mut h = harness().await;
+    h.register_builder(GRAPH, 1, |_| {
+        let mut consumer = GraphTaskNodeSpec::new(KEYED_TASK);
+        consumer.run_limit_key_field = Some(KEY_FIELD.to_owned());
+        consumer.input_bindings.push(NodeInputBinding::NodeValue {
+            field: String::new(),
+            source_step_seq: 1,
+        });
+        Ok(GraphBlueprint {
+            nodes: vec![
+                GraphNodeSpec::task(1, "plain", GraphTaskNodeSpec::new(PLAIN_TASK), vec![]),
+                GraphNodeSpec::task(2, "keyed", consumer, vec![GraphEdge::succeeded(1)]),
+            ],
+            end: GraphEndRule::all_of(Some(2), vec![GraphEdge::succeeded(2)]),
+        })
+    });
+    h.on_task(PLAIN_TASK, |_| TaskHandlerOutcome::ok_bytes(b"42".to_vec()));
+    let run = h.start_graph(GRAPH, 1, b"{}").await;
+    let _ = h.drive_until_quiescent(None, 50).await;
+    let detail = h.read_run(run, None).await;
+    assert_eq!(
+        detail.run.state,
+        crate::catalog::WorkflowRunState::Quarantined
+    );
+    let text = quarantine_detail_of(&h, run).await;
+    assert!(
+        text.contains("INPUT_REFUSED"),
+        "expected INPUT_REFUSED for non-object upstream, got {text}"
+    );
+    assert!(
+        !text.contains("RUN_LIMIT_KEY_MISSING"),
+        "non-object upstream must not report RUN_LIMIT_KEY_MISSING: {text}"
+    );
+    h.teardown().await;
+}
+
+/// A whole-value node whose upstream JSON object lacks the key field
+/// quarantines with `RUN_LIMIT_KEY_MISSING`.
+#[tokio::test]
+async fn a_whole_value_keyed_node_with_a_missing_field_quarantines_key_missing() {
+    let mut h = harness().await;
+    h.register_builder(GRAPH, 1, |_| {
+        let mut consumer = GraphTaskNodeSpec::new(KEYED_TASK);
+        consumer.run_limit_key_field = Some(KEY_FIELD.to_owned());
+        consumer.input_bindings.push(NodeInputBinding::NodeValue {
+            field: String::new(),
+            source_step_seq: 1,
+        });
+        Ok(GraphBlueprint {
+            nodes: vec![
+                GraphNodeSpec::task(1, "plain", GraphTaskNodeSpec::new(PLAIN_TASK), vec![]),
+                GraphNodeSpec::task(2, "keyed", consumer, vec![GraphEdge::succeeded(1)]),
+            ],
+            end: GraphEndRule::all_of(Some(2), vec![GraphEdge::succeeded(2)]),
+        })
+    });
+    h.on_task(PLAIN_TASK, |_| {
+        TaskHandlerOutcome::ok_bytes(br#"{"other":"globex"}"#.to_vec())
+    });
+    let run = h.start_graph(GRAPH, 1, b"{}").await;
+    let _ = h.drive_until_quiescent(None, 50).await;
+    let detail = h.read_run(run, None).await;
+    assert_eq!(
+        detail.run.state,
+        crate::catalog::WorkflowRunState::Quarantined
+    );
+    let text = quarantine_detail_of(&h, run).await;
+    assert!(
+        text.contains("RUN_LIMIT_KEY_MISSING"),
+        "expected RUN_LIMIT_KEY_MISSING for object missing field, got {text}"
+    );
+    h.teardown().await;
+}
+
+/// A whole-value child workflow node takes its run limit key from the real
+/// upstream value.
+#[tokio::test]
+async fn a_whole_value_keyed_child_workflow_takes_the_key_of_the_real_upstream_value() {
+    let mut h = harness().await;
+    h.register_builder(GRAPH, 1, |_| {
+        let mut child = crate::workflow_engine::graph_runtime::GraphChildNodeSpec::new(KEYED_CHILD);
+        child.version = Some(1);
+        child.run_limit_key_field = Some(KEY_FIELD.to_owned());
+        child.input_bindings.push(NodeInputBinding::NodeValue {
+            field: String::new(),
+            source_step_seq: 1,
+        });
+        Ok(GraphBlueprint {
+            nodes: vec![
+                GraphNodeSpec::task(1, "plain", GraphTaskNodeSpec::new(PLAIN_TASK), vec![]),
+                GraphNodeSpec::child(2, "keyed_child", child, vec![GraphEdge::succeeded(1)]),
+            ],
+            end: GraphEndRule::all_of(Some(2), vec![GraphEdge::succeeded(2)]),
+        })
+    });
+    let run = h.start_graph(GRAPH, 1, b"{}").await;
+    let _ = h.pump_one_wake_up(None).await.expect("the build");
+    let plain = h.claim_and_begin_one_task().await.expect("node 1 starts");
+    h.finish_running_attempt(
+        &plain,
+        TaskHandlerOutcome::ok_bytes(br#"{"tenant":"initech"}"#.to_vec()),
+        None,
+    )
+    .await;
+    let _ = h
+        .pump_one_wake_up(None)
+        .await
+        .expect("the slice after node 1 starts the child");
+    let child_id = step_child_workflow_run(&h, run, 2).await;
+    assert_eq!(
+        stored_key(&h, RunSubject::WorkflowRun(child_id)).await,
+        DeclaredRunLimitBinding::input_field(LIMIT, KEY_FIELD, br#""initech""#).limit_key_digest
+    );
+    h.teardown().await;
+}
+
+async fn quarantine_detail_of(h: &GraphTestHarness, run: Uuid) -> String {
+    let client = crate::test_support::connect(h.db.url()).await;
+    let stored: Vec<u8> = client
+        .query_one(
+            "SELECT quarantine_detail FROM horsies.horsies_workflow_runs WHERE id = $1",
+            &[&run],
+        )
+        .await
+        .expect("read quarantine_detail")
+        .get(0);
+    let detail =
+        crate::workflow_engine::quarantine::QuarantineDetail::decode(&stored).expect("decode");
+    crate::workflow_engine::quarantine::render_quarantine_detail(&detail)
+}
+
+async fn step_child_workflow_run(h: &GraphTestHarness, run: Uuid, step_seq: i32) -> Uuid {
+    let client = crate::test_support::connect(h.db.url()).await;
+    client
+        .query_one(
+            "SELECT child_workflow_run_id FROM horsies.horsies_workflow_run_steps \
+             WHERE workflow_run_id = $1 AND step_seq = $2",
+            &[&run, &step_seq],
+        )
+        .await
+        .expect("read the step")
+        .get::<_, Option<Uuid>>(0)
+        .expect("the step started its child workflow run")
 }
 
 /// Sends the keyed task with the run limit as a client declares it.
@@ -254,20 +405,29 @@ async fn starts_keyed_steps(
 ) -> Result<DurableBodyResult, DurableBodyError> {
     let same_key = ctx
         .start_task(DurableTaskRequest {
-            limit_key_json: Some(KEY_JSON.to_vec()),
+            limit_key_json: Some(
+                crate::core::history::identity::key_text::canonical_key_text(KEY_JSON)
+                    .expect("canonical key"),
+            ),
             ..DurableTaskRequest::new(KEYED_TASK, INPUT.to_vec())
         })
         .await?;
     let other_key = ctx
         .start_task(DurableTaskRequest {
-            limit_key_json: Some(OTHER_KEY_JSON.to_vec()),
+            limit_key_json: Some(
+                crate::core::history::identity::key_text::canonical_key_text(OTHER_KEY_JSON)
+                    .expect("canonical key"),
+            ),
             ..DurableTaskRequest::new(KEYED_TASK, br#"{"tenant":"globex"}"#.to_vec())
         })
         .await?;
     let child = ctx
         .start_child(DurableChildRequest {
             version: Some(1),
-            limit_key_json: Some(KEY_JSON.to_vec()),
+            limit_key_json: Some(
+                crate::core::history::identity::key_text::canonical_key_text(KEY_JSON)
+                    .expect("canonical key"),
+            ),
             ..DurableChildRequest::new(KEYED_CHILD, INPUT.to_vec())
         })
         .await?;

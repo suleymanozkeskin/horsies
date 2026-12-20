@@ -9,12 +9,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use horsies::blocking::Attempt as BlockingAttempt;
 use horsies::{
-    Attempt, AttemptEnd, AttemptFacts, AttemptStop, BlockingTask, BuiltInCode, CallAnswer, Client, CommandOutcome,
-    Config, Database, Definitions, DeferredCall, EndedBy, Execution, HorsiesError, InvalidConfig,
-    IsolatedProcesses, KeyedSendOutcome, KeyedSent, NoError, Once, Origin, OutboxTransaction,
-    Reason, ReasonCode, Retry, RunEndKind, RunId, SendHeld, SendOutcome, SharedAsyncProcesses,
-    SharedProcessSpec, SharedThreadProcesses, Task, TaskRunId, TaskRunRef, TaskRunState,
-    TaskRunStateCode, TaskRunStatus, TaskSpec, Telemetry, WaitAnswer, WaitError, Worker,
+    Attempt, AttemptEnd, AttemptFacts, AttemptStop, BlockingTask, BuiltInCode, CallAnswer, Client,
+    CommandOutcome, Config, Database, DeferredCall, Definitions, EndedBy, Execution, HorsiesError,
+    InvalidConfig, IsolatedProcesses, KeyedSendOutcome, KeyedSent, NoError, Once, Origin,
+    OutboxTransaction, Reason, ReasonCode, Retry, RunEndKind, RunId, SendHeld, SendOutcome,
+    SharedAsyncProcesses, SharedProcessSpec, SharedThreadProcesses, Task, TaskRunId, TaskRunRef,
+    TaskRunState, TaskRunStateCode, TaskRunStatus, TaskSpec, Telemetry, WaitAnswer, WaitError,
+    Worker,
 };
 use horsies_core::text_forms::{TaskRunIdText, TextFormError};
 use serde::{Deserialize, Serialize};
@@ -85,7 +86,9 @@ pub struct RerunSourceInput {
 }
 
 fn shared_dir() -> PathBuf {
-    PathBuf::from(std::env::var("FAULT_SHARED_DIR").unwrap_or_else(|_| DEFAULT_SHARED_DIR.to_owned()))
+    PathBuf::from(
+        std::env::var("FAULT_SHARED_DIR").unwrap_or_else(|_| DEFAULT_SHARED_DIR.to_owned()),
+    )
 }
 
 fn direct_db_url() -> String {
@@ -885,7 +888,11 @@ impl Task for FaultL48RerunSource {
             message: format!("create_dir_all {}: {e}", dir.display()),
         })?;
         let marker = dir.join(format!("{}_failed_once.marker", input.case_id));
-        match OpenOptions::new().write(true).create_new(true).open(&marker) {
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&marker)
+        {
             Ok(mut handle) => {
                 let _ = handle.write_all(input.label.as_bytes());
                 Err(FaultError::L48SeedFailure {
@@ -953,7 +960,10 @@ fn resolve_pool_timeout_override(is_default_bounds: bool) -> Result<Option<u32>,
     Ok(None)
 }
 
-fn build_config(db_url_override: Option<&str>, worker_profile: Option<&str>) -> Result<Config, String> {
+fn build_config(
+    db_url_override: Option<&str>,
+    worker_profile: Option<&str>,
+) -> Result<Config, String> {
     let profile_raw = std::env::var("FAULT_PROFILE").unwrap_or_else(|_| "fast".to_owned());
     let is_default_bounds = profile_raw.trim().eq_ignore_ascii_case("default-bounds");
     let connect_timeout_s = if is_default_bounds { None } else { Some(1) };
@@ -1037,7 +1047,10 @@ fn build_config(db_url_override: Option<&str>, worker_profile: Option<&str>) -> 
     Ok(config)
 }
 
-pub fn build_client(db_url_override: Option<&str>, worker_profile: Option<&str>) -> Result<Client, String> {
+pub fn build_client(
+    db_url_override: Option<&str>,
+    worker_profile: Option<&str>,
+) -> Result<Client, String> {
     let config = build_config(db_url_override, worker_profile)?;
     Client::create(definitions(), config).map_err(|invalid: InvalidConfig| {
         let problems: Vec<String> = invalid
@@ -1077,7 +1090,9 @@ fn task_meta(name: &str) -> (u32, &'static str) {
 fn task_status_text(status: &TaskRunStatus) -> &'static str {
     match status {
         TaskRunStatus::Open(open) => match open.code {
-            horsies::TaskRunOpenCode::Waiting | horsies::TaskRunOpenCode::WaitsForWorkflowRun => "PENDING",
+            horsies::TaskRunOpenCode::Waiting | horsies::TaskRunOpenCode::WaitsForWorkflowRun => {
+                "PENDING"
+            }
             horsies::TaskRunOpenCode::Claimed => "CLAIMED",
             horsies::TaskRunOpenCode::Running | horsies::TaskRunOpenCode::Cancelling => "RUNNING",
         },
@@ -1300,7 +1315,10 @@ async fn wait_tasks_json(
         ));
     }
     Ok(Value::Array(
-        settled.into_iter().map(|v| v.unwrap_or(Value::Null)).collect(),
+        settled
+            .into_iter()
+            .map(|v| v.unwrap_or(Value::Null))
+            .collect(),
     ))
 }
 
@@ -1369,7 +1387,10 @@ async fn list_task_ids(task_name: &str) -> Result<Vec<String>, String> {
         connection_task,
     )
     .await;
-    Ok(rows.into_iter().map(|row| row.get::<_, String>(0)).collect())
+    Ok(rows
+        .into_iter()
+        .map(|row| row.get::<_, String>(0))
+        .collect())
 }
 
 async fn read_task_result(
@@ -1383,7 +1404,9 @@ async fn read_task_result(
         .parse()
         .map_err(|e| format!("bad wait_ms {wait_raw:?}: {e}"))?;
     if wait_ms == 0 {
-        return Err(format!("wait_ms {wait_raw:?} must be a positive whole number"));
+        return Err(format!(
+            "wait_ms {wait_raw:?} must be a positive whole number"
+        ));
     }
     let max_wait = Duration::from_millis(wait_ms);
     match task_kind {
@@ -1394,7 +1417,9 @@ async fn read_task_result(
                 Ok(WaitAnswer::StillOpen(open)) => {
                     json!({"kind": "read_error", "detail": format!("still open: {open:?}")})
                 }
-                Err(WaitError::Failed(error)) => json!({"kind": "failed", "error_code": error.code()}),
+                Err(WaitError::Failed(error)) => {
+                    json!({"kind": "failed", "error_code": error.code()})
+                }
                 Err(WaitError::NotCompleted(failure)) => {
                     json!({"kind": "read_error", "detail": format!("{failure:?}")})
                 }
@@ -1410,7 +1435,9 @@ async fn read_task_result(
                 Ok(WaitAnswer::StillOpen(open)) => {
                     json!({"kind": "read_error", "detail": format!("still open: {open:?}")})
                 }
-                Err(WaitError::Failed(error)) => json!({"kind": "failed", "error_code": error.code()}),
+                Err(WaitError::Failed(error)) => {
+                    json!({"kind": "failed", "error_code": error.code()})
+                }
                 Err(WaitError::NotCompleted(failure)) => {
                     json!({"kind": "read_error", "detail": format!("{failure:?}")})
                 }
@@ -1426,7 +1453,9 @@ async fn read_task_result(
                 Ok(WaitAnswer::StillOpen(open)) => {
                     json!({"kind": "read_error", "detail": format!("still open: {open:?}")})
                 }
-                Err(WaitError::Failed(error)) => json!({"kind": "failed", "error_code": error.code()}),
+                Err(WaitError::Failed(error)) => {
+                    json!({"kind": "failed", "error_code": error.code()})
+                }
                 Err(WaitError::NotCompleted(failure)) => {
                     json!({"kind": "read_error", "detail": format!("{failure:?}")})
                 }
@@ -1632,11 +1661,22 @@ struct TxPhaseError {
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 enum TxOutcome {
-    NotOpened { error: TxPhaseError },
-    SendNotQueued { error: TxPhaseError },
-    GateNotReleased { command_id: String },
-    Committed { command_id: String },
-    CommitFailed { command_id: String, error: TxPhaseError },
+    NotOpened {
+        error: TxPhaseError,
+    },
+    SendNotQueued {
+        error: TxPhaseError,
+    },
+    GateNotReleased {
+        command_id: String,
+    },
+    Committed {
+        command_id: String,
+    },
+    CommitFailed {
+        command_id: String,
+        error: TxPhaseError,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1733,12 +1773,7 @@ fn parse_order_insert(order_key: &str, on_conflict_raw: &str) -> Result<OrderIns
     }
 }
 
-fn parse_tx_gate(
-    run_id: &str,
-    marker: &str,
-    gate: &str,
-    wait_raw: &str,
-) -> Result<TxGate, String> {
+fn parse_tx_gate(run_id: &str, marker: &str, gate: &str, wait_raw: &str) -> Result<TxGate, String> {
     match (marker, gate, wait_raw) {
         (ABSENT_ARG, ABSENT_ARG, ABSENT_ARG) => Ok(TxGate::Ungated),
         (ABSENT_ARG, _, _) | (_, ABSENT_ARG, _) | (_, _, ABSENT_ARG) => Err(format!(
@@ -1839,10 +1874,7 @@ fn looks_connection(detail: &str) -> bool {
 
 fn kind_for(sqlstate: Option<&str>, detail: &str) -> TxErrorKind {
     match sqlstate {
-        Some(code)
-            if code.starts_with("08")
-                || matches!(code, "57P01" | "57P02" | "57P03") =>
-        {
+        Some(code) if code.starts_with("08") || matches!(code, "57P01" | "57P02" | "57P03") => {
             TxErrorKind::Connection
         }
         Some(_) => TxErrorKind::Sql,
@@ -1915,11 +1947,7 @@ async fn hold_at_gate(gate: &TxGate, command_id: &str) -> Result<GateStep, Strin
             commit_gate,
             wait,
         } => {
-            write_marker(
-                run_id,
-                ready_marker,
-                &json!({ "command_id": command_id }),
-            )?;
+            write_marker(run_id, ready_marker, &json!({ "command_id": command_id }))?;
             let released = wait_for_gate_async(run_id, commit_gate, wait.as_secs_f64()).await;
             Ok(if released {
                 GateStep::Released
@@ -1969,14 +1997,13 @@ async fn run_tx_action<C: horsies::CallerConnection>(
             source_task_id,
             idempotency_key,
         } => {
-            let source_id = task_run_id_from_raw(source_task_id).map_err(|detail| {
-                TxPhaseError {
+            let source_id =
+                task_run_id_from_raw(source_task_id).map_err(|detail| TxPhaseError {
                     phase: TxPhase::SendIn,
                     kind: TxErrorKind::Refused,
                     sqlstate: None,
                     detail,
-                }
-            })?;
+                })?;
             let source_ref = FaultL48RerunSource::ref_of(source_id);
             let _ = client;
             caller
@@ -1999,7 +2026,11 @@ async fn run_sqlx_tx(client: &Client, request: &TxRequest) -> Result<TxOutcome, 
         .await
     {
         Ok(pool) => pool,
-        Err(error) => return Ok(TxOutcome::NotOpened { error: connect_error(format!("{error}")) }),
+        Err(error) => {
+            return Ok(TxOutcome::NotOpened {
+                error: connect_error(format!("{error}")),
+            })
+        }
     };
     let outcome = run_sqlx_tx_on(client, &pool, request).await;
     pool.close().await;
@@ -2302,22 +2333,26 @@ pub async fn run_ctl(client: &Client, args: &[String]) -> Result<Value, String> 
         [cmd, task_kind, idem_key, label] if cmd == "send-echo-keyed" => {
             let key = Once::keep(idem_key.clone(), Duration::from_secs(RERUN_KEEP_S));
             let outcome = match task_kind.as_str() {
-                "l47" => client
-                    .send_keyed(
-                        FaultL47SendInEcho::call(LabelInput {
-                            label: label.clone(),
-                        }),
-                        key,
-                    )
-                    .await,
-                "l48_send_in" => client
-                    .send_keyed(
-                        FaultL48SendInEcho::call(LabelInput {
-                            label: label.clone(),
-                        }),
-                        key,
-                    )
-                    .await,
+                "l47" => {
+                    client
+                        .send_keyed(
+                            FaultL47SendInEcho::call(LabelInput {
+                                label: label.clone(),
+                            }),
+                            key,
+                        )
+                        .await
+                }
+                "l48_send_in" => {
+                    client
+                        .send_keyed(
+                            FaultL48SendInEcho::call(LabelInput {
+                                label: label.clone(),
+                            }),
+                            key,
+                        )
+                        .await
+                }
                 other => return Err(format!("unknown task_kind {other:?}")),
             };
             match outcome {

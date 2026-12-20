@@ -32,7 +32,7 @@ use std::num::NonZeroUsize;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::broker::core_rows::{query_unnamed_in, query_unnamed_on};
+use crate::broker::core_rows::{count_column, query_unnamed_in, query_unnamed_on};
 use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
 use crate::core::history::errors::HistoryError;
 use crate::core::history::names::WORKFLOW_RUNS_TABLE;
@@ -652,5 +652,5 @@ pub(super) async fn delete_from(
         .first()
         .ok_or_else(|| HistoryError::contract("a delete statement returned no count"))?;
     let removed: i64 = unnamed_column(row, DELETE_ROWS, "removed")?;
-    Ok(u64::try_from(removed).unwrap_or(0))
+    Ok(count_column(DELETE_ROWS, "removed", removed)?)
 }

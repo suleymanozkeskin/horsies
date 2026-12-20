@@ -16,6 +16,7 @@
 
 use super::{TelemetryOn, WorkerTelemetry};
 use crate::core::history::purge::PurgePassReport;
+use crate::core::width::u64_of_usize;
 use crate::telemetry::labels::{PassFailure, ReaperAction, RelaySource};
 use crate::worker::recovery::{ReaperPassReport, RecoveryStep};
 
@@ -181,7 +182,7 @@ fn arrival_rows_of(report: &ReaperPassReport) -> Vec<(ReaperAction, u64)> {
 /// A count of rows as a counter step; a count past `u64` cannot occur on
 /// any platform with 64-bit or smaller `usize`.
 fn count(rows: usize) -> u64 {
-    u64::try_from(rows).unwrap_or(u64::MAX)
+    u64_of_usize(rows)
 }
 
 impl WorkerTelemetry {

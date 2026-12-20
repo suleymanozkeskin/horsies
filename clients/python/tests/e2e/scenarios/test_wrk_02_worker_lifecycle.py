@@ -52,7 +52,7 @@ async def test_wrk_02_every_entry_completes_after_a_kill_and_after_a_sigterm_dra
 ) -> None:
     prog = worker_lifecycle.program(mode)
     outcomes: list[tuple[Any, object]] = []
-    step_runs: dict[tuple[str, str], Any] = {}
+    step_runs: dict[tuple[str, str], Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     keys: list[str] = []
 
     async with open_app(prog.definitions, scenario.url) as app:

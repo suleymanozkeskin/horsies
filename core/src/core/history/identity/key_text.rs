@@ -28,6 +28,8 @@ impl CanonicalKeyText {
 pub enum KeyTextKind {
     /// A number that is not an integer (a fraction or an exponent form).
     NonIntegerNumber,
+    /// Negative zero (`-0`), which is not the canonical integer text `0`.
+    NegativeZero,
     /// An integer outside the signed 64-bit range.
     IntegerOutsideSigned64,
     Boolean,
@@ -40,6 +42,7 @@ impl std::fmt::Display for KeyTextKind {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(match self {
             Self::NonIntegerNumber => "a non-integer number",
+            Self::NegativeZero => "not the canonical integer text",
             Self::IntegerOutsideSigned64 => "an integer outside the signed 64-bit range",
             Self::Boolean => "a boolean",
             Self::Null => "null",
@@ -104,7 +107,37 @@ pub fn canonical_key_text(bytes: &[u8]) -> Result<CanonicalKeyText, KeyTextRefus
     let value: Value = serde_json::from_slice(bytes).map_err(|cause| KeyTextRefusal::NotJson {
         cause: cause.to_string(),
     })?;
+    if matches!(value, Value::Number(_)) {
+        return canonical_number_key_text(bytes);
+    }
     canonical_key_text_of_value(&value)
+}
+
+/// Classify a validated JSON number strictly from its original JSON text so
+/// integers beyond `u64::MAX` remain `IntegerOutsideSigned64`, `-0` is
+/// `NegativeZero`, and fractions/exponents are `NonIntegerNumber`.
+fn canonical_number_key_text(bytes: &[u8]) -> Result<CanonicalKeyText, KeyTextRefusal> {
+    let text = std::str::from_utf8(bytes)
+        .map_err(|cause| KeyTextRefusal::NotJson {
+            cause: cause.to_string(),
+        })?
+        .trim();
+    if text.contains('.') || text.contains('e') || text.contains('E') {
+        return Err(KeyTextRefusal::Kind {
+            kind: KeyTextKind::NonIntegerNumber,
+        });
+    }
+    if text == "-0" {
+        return Err(KeyTextRefusal::Kind {
+            kind: KeyTextKind::NegativeZero,
+        });
+    }
+    match text.parse::<i64>() {
+        Ok(integer) => Ok(CanonicalKeyText(integer.to_string().into_bytes())),
+        Err(_) => Err(KeyTextRefusal::Kind {
+            kind: KeyTextKind::IntegerOutsideSigned64,
+        }),
+    }
 }
 
 #[cfg(test)]
@@ -141,12 +174,19 @@ mod tests {
 
     #[test]
     fn every_kind_without_a_canonical_key_text_is_refused() {
-        let cases: [(&[u8], KeyTextKind); 9] = [
+        let cases: [(&[u8], KeyTextKind); 13] = [
             (b"1.5", KeyTextKind::NonIntegerNumber),
             (b"1.0", KeyTextKind::NonIntegerNumber),
             (b"1e2", KeyTextKind::NonIntegerNumber),
-            (b"-0", KeyTextKind::NonIntegerNumber),
+            (b"-0.0", KeyTextKind::NonIntegerNumber),
+            (b"-0", KeyTextKind::NegativeZero),
             (b"9223372036854775808", KeyTextKind::IntegerOutsideSigned64),
+            (b"18446744073709551616", KeyTextKind::IntegerOutsideSigned64),
+            (b"-9223372036854775809", KeyTextKind::IntegerOutsideSigned64),
+            (
+                b"99999999999999999999999999999999",
+                KeyTextKind::IntegerOutsideSigned64,
+            ),
             (b"true", KeyTextKind::Boolean),
             (b"null", KeyTextKind::Null),
             (b"[1]", KeyTextKind::Array),

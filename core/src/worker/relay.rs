@@ -744,6 +744,33 @@ async fn apply_task_command_decoded(
     }
 }
 
+/// The retention meta of the class `class_id` from its stored `kind` and
+/// `leaf_days`. Pure.
+///
+/// Errors: the text of the shape error for a kind that is not 1 (period) or
+/// 2 (forever), and for a period class whose period is missing or outside
+/// `u16`.
+fn retention_class_meta_of(
+    class_id: i16,
+    kind: i16,
+    leaf_days: Option<i16>,
+) -> Result<RetentionClassMeta, String> {
+    match (kind, leaf_days) {
+        (1, Some(days)) => u16::try_from(days)
+            .map(|leaf_days| RetentionClassMeta::Period { leaf_days })
+            .map_err(|_| {
+                format!("retention class {class_id} has the period of {days} days, outside its bound")
+            }),
+        (1, None) => Err(format!(
+            "retention class {class_id} is a period class and has no period"
+        )),
+        (2, _) => Ok(RetentionClassMeta::Forever),
+        (other, _) => Err(format!(
+            "retention class {class_id} has the kind {other}, which is not 1 (period) or 2 (forever)"
+        )),
+    }
+}
+
 async fn verify_rerun_source_in_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -796,16 +823,12 @@ async fn verify_rerun_source_in_tx(
             column(row, &RELAY_LOAD_FAMILY_CLASSES, "kind").map_err(BrokerError::from)?;
         let leaf_days: Option<i16> =
             column(row, &RELAY_LOAD_FAMILY_CLASSES, "leaf_days").map_err(BrokerError::from)?;
-        let meta = match kind {
-            1 => {
-                let Some(days) = leaf_days.and_then(|d| u16::try_from(d).ok()) else {
-                    continue;
-                };
-                RetentionClassMeta::Period { leaf_days: days }
-            }
-            2 => RetentionClassMeta::Forever,
-            _ => continue,
-        };
+        let meta = retention_class_meta_of(class_id, kind, leaf_days).map_err(|reason| {
+            BrokerError::from(RowDecodeError::Shape {
+                statement: RELAY_LOAD_FAMILY_CLASSES.name(),
+                reason,
+            })
+        })?;
 
         let ends_leaf = retention_leaf_name("horsies_task_run_ends", source_id, class_id, meta)?;
         let sql = format!(
@@ -1046,7 +1069,7 @@ mod tests {
         call_answer_horsies, call_answer_outbox, ensure_app_outbox_schema, outbox_send_batch_in_tx,
         outbox_send_in_tx, send_batch_in_caller_tx, send_in_caller_tx, AppOutbox,
         AppliedCommandOutcome, BatchAppliedItem, CallAnswerOutcome, CallerBatchOutcome,
-        CallerSendOutcome,
+        CallerSendOutcome, FIXTURE_RETENTION,
     };
     use crate::broker::pools::session_core_pool_for_test_url;
     use crate::core::config::app_databases::AppDatabaseName;
@@ -1518,6 +1541,7 @@ mod tests {
             StatementLog::Off,
             &outbox,
             &item1,
+            FIXTURE_RETENTION,
             app_deadline,
         )
         .await
@@ -1527,6 +1551,7 @@ mod tests {
             StatementLog::Off,
             &outbox,
             &item2,
+            FIXTURE_RETENTION,
             app_deadline,
         )
         .await
@@ -1537,6 +1562,7 @@ mod tests {
             &outbox,
             &batch3,
             None,
+            FIXTURE_RETENTION,
             app_deadline,
         )
         .await
@@ -1705,6 +1731,7 @@ mod tests {
             StatementLog::Off,
             &outbox,
             &conflict_item,
+            FIXTURE_RETENTION,
             app_deadline,
         )
         .await
@@ -1753,6 +1780,26 @@ mod tests {
                 ..
             }) => assert_eq!(existing_task_run_id, id2),
             other => panic!("expected outbox KeyConflict refusal, got {other:?}"),
+        }
+    }
+
+    /// A period class with a period, and a forever class, read as their
+    /// metas. A kind outside the two, and a period class with no period or a
+    /// period outside `u16`, are shape error texts that name the class; none
+    /// is skipped.
+    #[test]
+    fn a_retention_class_of_another_kind_or_with_no_period_is_refused_and_never_skipped() {
+        assert_eq!(
+            retention_class_meta_of(3, 1, Some(30)),
+            Ok(RetentionClassMeta::Period { leaf_days: 30 })
+        );
+        assert_eq!(
+            retention_class_meta_of(4, 2, None),
+            Ok(RetentionClassMeta::Forever)
+        );
+        for (kind, days) in [(3, None), (1, None), (1, Some(-1))] {
+            let refused = retention_class_meta_of(9, kind, days).expect_err("refused");
+            assert!(refused.contains("retention class 9"), "{refused}");
         }
     }
 }

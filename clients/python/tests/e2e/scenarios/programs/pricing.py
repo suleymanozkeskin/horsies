@@ -18,7 +18,6 @@ them from the environment variable `HORSIES_E2E_VER03_VERSIONS` (`1`, `1,2`, `1,
 from __future__ import annotations
 
 import functools
-import os
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Final
@@ -26,6 +25,7 @@ from typing import Any, Final
 import horsies
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import BODY_TIMEOUT, Mode, facts_of, mixed_worker, worker_app
+from tests import environment
 
 VERSIONS_VARIABLE: Final = 'HORSIES_E2E_VER03_VERSIONS'
 ALL_VERSIONS: Final = (1, 2, 3)
@@ -72,7 +72,7 @@ class Program:
     definitions: horsies.Definitions
     price_runs: dict[int, horsies.DurableFunction[Label, Priced, Any]]
     price_family: horsies.DurableFunction[Label, Priced, Any]
-    tasks: dict[str, Any]
+    tasks: dict[str, Any]  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
 
 
 def _step_task(name: str, effect: str, execution: horsies.Execution) -> Any:
@@ -92,7 +92,7 @@ def program(mode: Mode, versions: tuple[int, ...]) -> Program:
     execution = mode.execution
     tasks = {effect: _step_task(f'ver03_{effect}', effect, execution) for effect in ('quote', 'finalize', 'audit', 'screen')}
     quote, finalize, audit, screen = tasks['quote'], tasks['finalize'], tasks['audit'], tasks['screen']
-    settings: dict[str, Any] = {
+    settings: dict[str, Any] = {  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         'version': 1, 'execution': execution, 'deadline': WORKFLOW_DEADLINE, 'signals': (Go,),
     }
 
@@ -103,7 +103,7 @@ def program(mode: Mode, versions: tuple[int, ...]) -> Program:
             case horsies.TimeReached():
                 raise RuntimeError(f'{value.label}: no Go within the window')
 
-    price_runs: dict[int, Any] = {}
+    price_runs: dict[int, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     if 1 in versions:
 
         @horsies.durable_function('ver03_price_run', **{**settings, 'version': 1})
@@ -193,7 +193,7 @@ def program(mode: Mode, versions: tuple[int, ...]) -> Program:
 
 
 def _app(mode: Mode) -> horsies.AsyncHorsies:
-    versions = tuple(int(v) for v in os.environ[VERSIONS_VARIABLE].split(','))
+    versions = tuple(int(v) for v in environment.required_variable(VERSIONS_VARIABLE).split(','))
     worker = mixed_worker(f'ver03-{mode.value}', isolated=ISOLATED_PROCESSES, shared_seats=SEATS_PER_SHARED_PROCESS)
     return worker_app(program(mode, versions).definitions, worker)
 

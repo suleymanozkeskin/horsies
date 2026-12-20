@@ -187,6 +187,7 @@ impl EndWithoutTask {
                 | ChildExitCode::ProtocolMismatch
                 | ChildExitCode::RunLeaseEnded
                 | ChildExitCode::EnginePanicked
+                | ChildExitCode::SeatLost
                 | ChildExitCode::ChildHookFailed,
             )
             | ExitMeaning::Clean

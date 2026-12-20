@@ -9,10 +9,10 @@
 //! its gate before the parent returns. The gated bodies end at the first stop request.
 
 use horsies::{
-    AllOf, Attempt, AttemptStop, ChildAtParentEnd, DefinitionRef, Definitions, DurableFunction,
-    DurableFunctionCall, DurableFunctionSpec, DurableRunRef, EndHook, Execution, Graph,
-    GraphBuilder, GraphEnd, GraphRunRef, GraphSpec, NoError, RunStop,
-    DurableChildEndReason, GraphChildEndReason, StepEnd, StepEndHookInput, StopRequestAnswer, Task,
+    AllOf, Attempt, AttemptStop, ChildAtParentEnd, DefinitionRef, Definitions,
+    DurableChildEndReason, DurableFunction, DurableFunctionCall, DurableFunctionSpec,
+    DurableRunRef, EndHook, Execution, Graph, GraphBuilder, GraphChildEndReason, GraphEnd,
+    GraphRunRef, GraphSpec, NoError, RunStop, StepEnd, StepEndHookInput, StopRequestAnswer, Task,
     TaskSpec, Worker, WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
@@ -76,12 +76,7 @@ async fn gated_body(
     if let Err(error) = ledger::record_start(stage, &key, &facts).await {
         ledger_defect(stage, &key, &error);
     }
-    let stop_requested = || {
-        matches!(
-            attempt.stop_request(),
-            StopRequestAnswer::StopRequested(_)
-        )
-    };
+    let stop_requested = || matches!(attempt.stop_request(), StopRequestAnswer::StopRequested(_));
     match ledger::wait_gate_or_stop(&gate_name(stage, &key), stop_requested).await {
         Ok(StoppableGateAnswer::Open) => {}
         Ok(StoppableGateAnswer::Stopped(_)) => {
@@ -135,10 +130,7 @@ macro_rules! async_program {
                     TaskSpec::new($execution, GATED_BODY_TIMEOUT)
                 }
 
-                async fn run(
-                    attempt: Attempt,
-                    value: Label,
-                ) -> Result<Done, AttemptStop<NoError>> {
+                async fn run(attempt: Attempt, value: Label) -> Result<Done, AttemptStop<NoError>> {
                     gated_body("wave", attempt, value).await
                 }
             }
@@ -155,10 +147,7 @@ macro_rules! async_program {
                     TaskSpec::new($execution, GATED_BODY_TIMEOUT)
                 }
 
-                async fn run(
-                    attempt: Attempt,
-                    value: Label,
-                ) -> Result<Done, AttemptStop<NoError>> {
+                async fn run(attempt: Attempt, value: Label) -> Result<Done, AttemptStop<NoError>> {
                     gated_body("wave", attempt, value).await
                 }
             }
@@ -175,10 +164,7 @@ macro_rules! async_program {
                     TaskSpec::new($execution, GATED_BODY_TIMEOUT)
                 }
 
-                async fn run(
-                    attempt: Attempt,
-                    value: Label,
-                ) -> Result<Done, AttemptStop<NoError>> {
+                async fn run(attempt: Attempt, value: Label) -> Result<Done, AttemptStop<NoError>> {
                     gated_body("announce", attempt, value).await
                 }
             }
@@ -188,8 +174,7 @@ macro_rules! async_program {
 
             impl Task for RecordChildEnd {
                 const NAME: &'static str = "cmp06_record_child_end";
-                type Input =
-                    StepEndHookInput<Label, Done, NoError, DurableChildEndReason>;
+                type Input = StepEndHookInput<Label, Done, NoError, DurableChildEndReason>;
                 type Output = HookDone;
                 type Error = NoError;
 
@@ -241,10 +226,7 @@ macro_rules! async_program {
                     DurableFunctionSpec::new($execution, WORKFLOW_DEADLINE)
                 }
 
-                async fn run(
-                    ctx: WorkflowContext,
-                    value: Label,
-                ) -> Result<Done, RunStop<NoError>> {
+                async fn run(ctx: WorkflowContext, value: Label) -> Result<Done, RunStop<NoError>> {
                     Ok(ctx.run_step(WaveStep::call(value)).await?)
                 }
             }
@@ -263,10 +245,7 @@ macro_rules! async_program {
                     DurableFunctionSpec::new($execution, WORKFLOW_DEADLINE)
                 }
 
-                async fn run(
-                    ctx: WorkflowContext,
-                    value: Label,
-                ) -> Result<Done, RunStop<NoError>> {
+                async fn run(ctx: WorkflowContext, value: Label) -> Result<Done, RunStop<NoError>> {
                     Ok(ctx.run_step(WaveStep::call(value)).await?)
                 }
             }
@@ -339,10 +318,8 @@ macro_rules! async_program {
                     ctx: WorkflowContext,
                     value: Campaign,
                 ) -> Result<Launched, RunStop<NoError>> {
-                    let durable_hook = EndHook::task::<HookDone, NoError>(
-                        RecordChildEnd::definition(),
-                        None,
-                    );
+                    let durable_hook =
+                        EndHook::task::<HookDone, NoError>(RecordChildEnd::definition(), None);
                     let _send = ctx
                         .start_child_with_end_hooks(
                             SendWave::call(Label {
@@ -352,10 +329,8 @@ macro_rules! async_program {
                             [durable_hook],
                         )
                         .await;
-                    let graph_hook = EndHook::task::<HookDone, NoError>(
-                        RecordChildEndGraph::definition(),
-                        None,
-                    );
+                    let graph_hook =
+                        EndHook::task::<HookDone, NoError>(RecordChildEndGraph::definition(), None);
                     let _report = ctx
                         .start_child_with_end_hooks(
                             WaveReport::call(Label {
@@ -405,7 +380,9 @@ macro_rules! async_program {
                     .graph::<AuditReport>()
             }
 
-            pub fn launch_call(input: Campaign) -> DurableFunctionCall<Campaign, Launched, NoError> {
+            pub fn launch_call(
+                input: Campaign,
+            ) -> DurableFunctionCall<Campaign, Launched, NoError> {
                 LaunchCampaign::call(input)
             }
 
@@ -443,7 +420,10 @@ pub fn worker(mode: Mode) -> Worker {
     mixed_worker(&format!("cmp06-{}", mode.name()), ISOLATED_PROCESSES)
 }
 
-pub fn launch_call(mode: Mode, input: Campaign) -> DurableFunctionCall<Campaign, Launched, NoError> {
+pub fn launch_call(
+    mode: Mode,
+    input: Campaign,
+) -> DurableFunctionCall<Campaign, Launched, NoError> {
     match mode {
         Mode::Isolated => isolated::launch_call(input),
         Mode::SharedAsync => shared_async::launch_call(input),

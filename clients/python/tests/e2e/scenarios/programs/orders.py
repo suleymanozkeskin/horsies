@@ -177,7 +177,7 @@ class Program:
     ship_order: horsies.Task[ShipIn, Shipment, CarrierRejected]
 
 
-def _tasks(mode: Mode) -> dict[str, Any]:
+def _tasks(mode: Mode) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     execution = mode.execution
     reserve_retry = horsies.Retry.fixed(max_attempts=2, delay=RETRY_DELAY, on=(InventoryBusy,))
     if mode.blocking:

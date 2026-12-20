@@ -17,7 +17,8 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::broker::core_rows::{
-    checkout_batch, column, one_row, query_on, query_unnamed_on, RowDecodeError, StatementLog,
+    checkout_batch, column, count_column, one_row, query_on, query_unnamed_on, required_column,
+    RowDecodeError, StatementLog,
 };
 use crate::broker::enqueue_task::{
     send_task_batch_with_lineage, NoticeDrain, ReplayedRunEnd, SendItemOutcome, SendMode,
@@ -48,6 +49,7 @@ use crate::core::history::enqueue::{
 use crate::core::history::identity::uuid7::{is_client_uuid7, uuid7_birth_at};
 use crate::core::history::periods::aligned_range_for_date;
 use crate::core::task::DeadlineScope;
+use crate::core::width::item_index_i32;
 use crate::db::{
     CorePool, ParameterType, PooledConnection, RefusalCause, StatementFailure, TypedStatement,
     WorkDeadline,
@@ -1942,7 +1944,12 @@ pub async fn probe_operator_command_repeat(
     if lost_to_retention {
         return Ok(OperatorCommandRepeatProbe::LostToRetention {
             command_id,
-            deleted_below: deleted_below.unwrap_or(DateTime::<Utc>::MAX_UTC),
+            deleted_below: required_column(
+                PROBE_OPERATOR_COMMAND_REPEAT.name(),
+                "deleted_below",
+                deleted_below,
+            )
+            .map_err(BrokerError::RowDecode)?,
         });
     }
 
@@ -2293,7 +2300,7 @@ async fn classify_absent_batch_ranges(
             class_meta.get(&item.retention_class_id),
             Some(ClassMeta::Period { .. })
         ) {
-            period_indexes.push(i32::try_from(idx).unwrap_or(0));
+            period_indexes.push(item_index_i32(idx));
             period_classes.push(item.retention_class_id);
             period_ids.push(item.task_run_id);
         }
@@ -2326,7 +2333,12 @@ async fn classify_absent_batch_ranges(
     for row in &rows {
         let item_idx_i32: i32 = column(row, &PROBE_PARTITION_RANGES_FOR_REPEAT, "item_index")
             .map_err(BrokerError::from)?;
-        let item_idx = usize::try_from(item_idx_i32).unwrap_or(0);
+        let item_idx: usize = count_column(
+            PROBE_PARTITION_RANGES_FOR_REPEAT.name(),
+            "item_index",
+            item_idx_i32,
+        )
+        .map_err(BrokerError::from)?;
         let retention_class_id = items[item_idx].retention_class_id;
         let range_id: Option<i32> = column(row, &PROBE_PARTITION_RANGES_FOR_REPEAT, "range_id")
             .map_err(BrokerError::from)?;
@@ -2991,7 +3003,7 @@ async fn classify_absent_workflow_batch_ranges(
             class_meta.get(&item.retention_class_id),
             Some(ClassMeta::Period { .. })
         ) {
-            period_indexes.push(i32::try_from(idx).unwrap_or(0));
+            period_indexes.push(item_index_i32(idx));
             period_classes.push(item.retention_class_id);
             period_ids.push(item.workflow_run_id);
         }
@@ -3021,7 +3033,12 @@ async fn classify_absent_workflow_batch_ranges(
     for row in &rows {
         let item_idx_i32: i32 = column(row, &PROBE_PARTITION_RANGES_FOR_REPEAT, "item_index")
             .map_err(BrokerError::from)?;
-        let item_idx = usize::try_from(item_idx_i32).unwrap_or(0);
+        let item_idx: usize = count_column(
+            PROBE_PARTITION_RANGES_FOR_REPEAT.name(),
+            "item_index",
+            item_idx_i32,
+        )
+        .map_err(BrokerError::from)?;
         let retention_class_id = items[item_idx].retention_class_id;
         let range_id: Option<i32> = column(row, &PROBE_PARTITION_RANGES_FOR_REPEAT, "range_id")
             .map_err(BrokerError::from)?;

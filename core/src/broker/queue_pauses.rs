@@ -26,8 +26,8 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::core_rows::{
-    checkout_batch, column, execute_in, first_row, one_row, query_in, query_on, roll_back,
-    RowDecodeError, StatementLog,
+    checkout_batch, column, count_column, execute_in, first_row, one_row, query_in, query_on,
+    required_column, roll_back, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::owed_notices::NoticePump;
@@ -381,7 +381,12 @@ async fn probe_command_in_tx(
                 .map_err(BrokerError::from)?;
         return Err(QueuePauseError::RequestRecordLostToRetention {
             command_id,
-            deleted_below: deleted_below.unwrap_or(DateTime::<Utc>::MAX_UTC),
+            deleted_below: required_column(
+                PROBE_QUEUE_OPERATOR_COMMAND.name(),
+                "deleted_below",
+                deleted_below,
+            )
+            .map_err(BrokerError::RowDecode)?,
         });
     }
 
@@ -771,8 +776,10 @@ pub(crate) async fn read_queue_entry_counts(
     let waiting: i64 = column(&row, &COUNT_QUEUE_ENTRIES, "waiting").map_err(BrokerError::from)?;
     let claimed: i64 = column(&row, &COUNT_QUEUE_ENTRIES, "claimed").map_err(BrokerError::from)?;
     Ok(QueueEntryCounts {
-        waiting: u64::try_from(waiting).unwrap_or(0),
-        claimed: u64::try_from(claimed).unwrap_or(0),
+        waiting: count_column(COUNT_QUEUE_ENTRIES.name(), "waiting", waiting)
+            .map_err(BrokerError::from)?,
+        claimed: count_column(COUNT_QUEUE_ENTRIES.name(), "claimed", claimed)
+            .map_err(BrokerError::from)?,
     })
 }
 

@@ -5,22 +5,22 @@ use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
 
 use horsies::{
-    Client, CommandOutcome, Origin, Quarantine, QuarantineId, QuarantineReason, RunEndKind, RunFilter,
-    RunId, RunSummary, StartOutcome, StateChangeCause, UnblockReason, WaitAnswer, WorkflowRef,
-    WorkflowRunEvent, WorkflowRunId, WorkflowRunOpenCode, WorkflowRunStatus,
+    Client, CommandOutcome, Origin, Quarantine, QuarantineId, QuarantineReason, RunEndKind,
+    RunFilter, RunId, RunSummary, StartOutcome, StateChangeCause, UnblockReason, WaitAnswer,
+    WorkflowRef, WorkflowRunEvent, WorkflowRunId, WorkflowRunOpenCode, WorkflowRunStatus,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
 use horsies_e2e::helpers::{child_run, wait_for_end};
 use horsies_e2e::invariants::{
-    self, StepAddress, body_key, completed_text, effect_set, workflow_id, PAGE_SIZE,
+    self, PAGE_SIZE, StepAddress, body_key, completed_text, effect_set, workflow_id,
 };
 use horsies_e2e::liveness::STEP_BOUND;
 use horsies_e2e::programs::catalog_import::{
-    self as program, normalize_definition, Catalog, Item, Normalized, Rebuild, Rebuilt, Report,
-    ShardIn, Sharded,
+    self as program, Catalog, Item, Normalized, Rebuild, Rebuilt, Report, ShardIn, Sharded,
+    normalize_definition,
 };
-use horsies_e2e::selection::{Build, Mode, Program, Selection};
 use horsies_e2e::scenario_per_mode;
+use horsies_e2e::selection::{Build, Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const END_BOUND: Duration = Duration::from_secs(120);
@@ -137,12 +137,7 @@ impl Child {
         }
     }
 
-    async fn check_workflow_end(
-        &self,
-        app: &Client,
-        end: RunEndKind,
-        expected_text: &str,
-    ) {
+    async fn check_workflow_end(&self, app: &Client, end: RunEndKind, expected_text: &str) {
         match self {
             Child::Graph(run) => invariants::check_workflow_end(app, run, end, expected_text).await,
             Child::Durable(run) => {
@@ -287,7 +282,8 @@ async fn scenario(mode: Mode) {
         "the shard child of rebuild",
     )
     .await;
-    let rebuild_shards = program::shard_ref(workflow_id(rebuild_shards, "the shard child of rebuild"));
+    let rebuild_shards =
+        program::shard_ref(workflow_id(rebuild_shards, "the shard child of rebuild"));
     let _previous = children.insert("rebuild/shards", Child::Graph(rebuild_shards));
     let rebuild_item = child_run(
         &app,
@@ -296,7 +292,8 @@ async fn scenario(mode: Mode) {
         "the item child of rebuild",
     )
     .await;
-    let rebuild_item = program::normalize_ref(workflow_id(rebuild_item, "the item child of rebuild"));
+    let rebuild_item =
+        program::normalize_ref(workflow_id(rebuild_item, "the item child of rebuild"));
     let _previous = children.insert("rebuild/X4", Child::Durable(rebuild_item));
 
     let names: Vec<&'static str> = QUARANTINED.iter().map(|(name, _)| *name).collect();
@@ -331,7 +328,10 @@ async fn scenario(mode: Mode) {
     // The quarantined list names exactly those five runs; the parents stay open; no step of a quarantined child ran.
     let listed = match app
         .ops()
-        .list_runs(RunFilter::quarantined(), horsies::PageRequest::first(PAGE_SIZE))
+        .list_runs(
+            RunFilter::quarantined(),
+            horsies::PageRequest::first(PAGE_SIZE),
+        )
         .await
     {
         Ok(page) => page,
@@ -388,11 +388,7 @@ async fn scenario(mode: Mode) {
     for (name, _) in QUARANTINED {
         let child = &children[name];
         let unblocked = child
-            .unblock(
-                &app,
-                &ids[name],
-                &format!("deploy fixed: unblock {name}"),
-            )
+            .unblock(&app, &ids[name], &format!("deploy fixed: unblock {name}"))
             .await;
         match unblocked {
             CommandOutcome::Applied { .. } => {}
@@ -438,11 +434,7 @@ async fn scenario(mode: Mode) {
             .await;
     }
     let node = match app
-        .step(
-            &import_run,
-            "n_X2".to_owned(),
-            normalize_definition(),
-        )
+        .step(&import_run, "n_X2".to_owned(), normalize_definition())
         .await
     {
         Ok(state) => state,

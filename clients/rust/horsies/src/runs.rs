@@ -141,6 +141,15 @@ impl QuarantineId {
     }
 }
 
+/// The worker of an attempt as its body sees it: the worker process that claimed it, or the test runtime that ran it
+/// (no worker process claimed it, so it has no `WorkerId`). Python and TypeScript write this as the union
+/// `WorkerId | RanOnTestRuntime`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum AttemptWorker {
+    Worker(WorkerId),
+    RanOnTestRuntime,
+}
+
 impl WorkerId {
     pub(crate) fn of_core(core: WorkerIdText) -> WorkerId {
         WorkerId::of_text_form(core)
@@ -264,6 +273,84 @@ impl serde::Serialize for EncodedError {
         }
     }
 }
+/// Decode raw stored/wire error data JSON into [`EncodedErrorData`].
+///
+/// Matches Python and TypeScript:
+/// - JSON `null` maps to [`EncodedErrorData::NoData`].
+/// - Only an exact single-member object `{"kind":"ERROR_DATA_ERASED"}` (with no
+///   duplicate keys) maps to [`EncodedErrorData::Erased`].
+/// - Every other valid JSON value keeps its raw text as
+///   [`EncodedErrorData::Encoded`].
+pub(crate) fn encoded_error_data_of_raw(raw: &str) -> Result<EncodedErrorData, String> {
+    let trimmed = raw.trim();
+    if trimmed == "null" {
+        return Ok(EncodedErrorData::NoData);
+    }
+    serde_json::value::RawValue::from_string(raw.to_owned()).map_err(|cause| cause.to_string())?;
+    let is_erased = is_exact_erased_marker(raw);
+    if is_erased {
+        return Ok(EncodedErrorData::Erased(ErrorDataErased));
+    }
+    Ok(EncodedErrorData::Encoded(EncodedValue {
+        text: raw.to_owned(),
+        size_bytes: raw.len() as u64,
+    }))
+}
+
+fn is_exact_erased_marker(raw: &str) -> bool {
+    struct ErasedMarkerVisitor;
+
+    impl<'de> serde::de::Visitor<'de> for ErasedMarkerVisitor {
+        type Value = bool;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a JSON value")
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<bool, A::Error> {
+            let mut count: usize = 0;
+            let mut matched = false;
+            while let Some(key) = map.next_key::<String>()? {
+                if count == 0 && key == "kind" {
+                    let value = map.next_value::<serde_json::Value>()?;
+                    matched = value.as_str() == Some("ERROR_DATA_ERASED");
+                } else {
+                    let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                    matched = false;
+                }
+                count = count.saturating_add(1);
+            }
+            Ok(count == 1 && matched)
+        }
+
+        fn visit_bool<E: serde::de::Error>(self, _v: bool) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_i64<E: serde::de::Error>(self, _v: i64) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_u64<E: serde::de::Error>(self, _v: u64) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_f64<E: serde::de::Error>(self, _v: f64) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_str<E: serde::de::Error>(self, _v: &str) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_unit<E: serde::de::Error>(self) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<bool, A::Error> {
+            while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+            Ok(false)
+        }
+    }
+
+    let mut deserializer = serde_json::Deserializer::from_str(raw);
+    serde::Deserializer::deserialize_any(&mut deserializer, ErasedMarkerVisitor).unwrap_or(false)
+}
+
 impl<'de> serde::Deserialize<'de> for EncodedError {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         #[derive(serde::Deserialize)]
@@ -274,24 +361,7 @@ impl<'de> serde::Deserialize<'de> for EncodedError {
         let parts = Parts::deserialize(deserializer)?;
         let data = match parts.data {
             None => EncodedErrorData::NoData,
-            Some(raw) => {
-                let erased =
-                    serde_json::from_str::<serde_json::Value>(raw.get()).is_ok_and(|value| {
-                        value.as_object().is_some_and(|members| {
-                            members.len() == 1
-                                && members.get("kind").and_then(serde_json::Value::as_str)
-                                    == Some("ERROR_DATA_ERASED")
-                        })
-                    });
-                match erased {
-                    true => EncodedErrorData::Erased(ErrorDataErased),
-                    false => {
-                        let text = raw.get().to_owned();
-                        let size_bytes = text.len() as u64;
-                        EncodedErrorData::Encoded(EncodedValue { text, size_bytes })
-                    }
-                }
-            }
+            Some(raw) => encoded_error_data_of_raw(raw.get()).map_err(serde::de::Error::custom)?,
         };
         Ok(EncodedError {
             code: parts.code,
@@ -1314,7 +1384,7 @@ pub enum AttemptEnd {
         ended_at: Timestamp,
     },
     EndedByHorsies {
-        code: BuiltInCode,
+        code: AttemptEndCode,
         ended_by: EndedBy,
         ended_at: Timestamp,
     },
@@ -1322,6 +1392,30 @@ pub enum AttemptEnd {
         cause: CancelCause,
         ended_at: Timestamp,
     },
+}
+
+/// What horsies wrote as the end of an attempt: a built-in code, or the deadline cause of a task run whose deadline
+/// passed. A passed deadline is no failure code, so it has its own variant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AttemptEndCode {
+    BuiltIn(BuiltInCode),
+    DeadlinePassed(DeadlineCause),
+}
+
+impl AttemptEndCode {
+    /// The stable code text (`"TASK_STUCK"`, `"DEADLINE_PASSED_BEFORE_ATTEMPT"`).
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::BuiltIn(code) => code.text(),
+            Self::DeadlinePassed(cause) => ReasonCode::from(cause).text(),
+        }
+    }
+}
+
+impl fmt::Display for AttemptEndCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.text())
+    }
 }
 
 /// One attempt of a task run: open, released at a drain, or ended. An attempt that is not ended has no end and no exit
@@ -1344,7 +1438,7 @@ impl fmt::Display for AttemptFacts {
                 AttemptEnd::Completed { .. } => f.write_str("ENDED COMPLETED"),
                 AttemptEnd::Failed { .. } => f.write_str("ENDED FAILED"),
                 AttemptEnd::EndedByHorsies { code, .. } => {
-                    write!(f, "ENDED BY_HORSIES {}", code.text())
+                    write!(f, "ENDED BY_HORSIES {code}")
                 }
                 AttemptEnd::Cancelled { cause, .. } => {
                     write!(f, "ENDED CANCELLED {}", cause.text())
@@ -1876,7 +1970,7 @@ pub enum Fire {
     Refused(FireRefused),
 }
 
-/// Why a fire time made no run: one of five causes.
+/// Why a fire time made no run: one of seven causes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FireRefusalCode {
     IdRangeClosed,
@@ -1884,6 +1978,8 @@ pub enum FireRefusalCode {
     QueueNotServedForTaskMode,
     ValueOverRegisteredLimit,
     FireTimeTakenByAnotherRun,
+    LimitKeyInvalid,
+    StoredInputUnreadable,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1944,6 +2040,24 @@ pub enum ChildProcessState {
     KilledExitNotSeen,
 }
 
+/// The drain clock of a child process: none, or running. It runs exactly when the state of the child process is
+/// [`ChildProcessState::Draining`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum DrainClock {
+    /// The child process has no drain clock: it serves, it closes while its occupants finish, or it was killed.
+    NoDrainClock,
+    DrainClockRunning(DrainClockRunning),
+}
+
+/// The drain clock of a draining child process: it runs since `started_at`, when an occupant of the child process was
+/// first stuck; the worker kills the child process at `deadline` at the latest.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct DrainClockRunning {
+    pub started_at: Timestamp,
+    pub deadline: Timestamp,
+}
+
 /// One child process in a worker snapshot (at most 64 listed per worker).
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -1954,6 +2068,7 @@ pub struct ChildProcessFacts {
     pub occupants: u32,
     /// The number of occupants that are stuck.
     pub stuck: u32,
+    pub drain: DrainClock,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -2071,6 +2186,38 @@ pub enum WorkerExitCode {
     ModuleImportFailed,
     SelfStoppedBySchema,
     UsageInvalid,
+}
+
+impl WorkerExitCode {
+    /// The process exit status of this code: `Stopped` 0, `ConfigInvalid` 1, `WorkerConfigMissing` 2,
+    /// `DeploymentProblem` 3, `DatabaseUnreachable` 4, `SelfStoppedByLiveness` 5, `ModuleImportFailed` 6,
+    /// `SelfStoppedBySchema` 7, `UsageInvalid` 64. The numbers are the same in the three clients.
+    pub const fn number(self) -> u8 {
+        match self {
+            Self::Stopped => 0,
+            Self::ConfigInvalid => 1,
+            Self::WorkerConfigMissing => 2,
+            Self::DeploymentProblem => 3,
+            Self::DatabaseUnreachable => 4,
+            Self::SelfStoppedByLiveness => 5,
+            Self::ModuleImportFailed => 6,
+            Self::SelfStoppedBySchema => 7,
+            Self::UsageInvalid => 64,
+        }
+    }
+
+    /// The exit code of a worker process whose `serve` was refused: a transient refusal is `DatabaseUnreachable`, a
+    /// deploy refusal is `DeploymentProblem`, a missing worker setting is `WorkerConfigMissing`. The match names every
+    /// reason and every code of `serve`, so a new one fails the build.
+    pub fn of_serve_reason(reason: &ServeReason) -> WorkerExitCode {
+        match reason {
+            ServeReason::InvalidCall(invalid) => match invalid.code {
+                ServeInvalid::WorkerConfigMissing => WorkerExitCode::WorkerConfigMissing,
+            },
+            ServeReason::DeployError(_) => WorkerExitCode::DeploymentProblem,
+            ServeReason::TransientError(_) => WorkerExitCode::DatabaseUnreachable,
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -2454,6 +2601,39 @@ mod id_tests {
             serde_json::from_str(r#"{"code":"CARD_DECLINED"}"#).expect("reads");
         assert_eq!(absent.data, EncodedErrorData::NoData);
     }
+
+    #[test]
+    fn an_encoded_error_with_duplicate_kind_stays_encoded_and_null_is_no_data() {
+        let dup_text = r#"{"kind":"OTHER","kind":"ERROR_DATA_ERASED"}"#;
+        let dup_json = format!(r#"{{"code":"CARD_DECLINED","data":{dup_text}}}"#);
+        let dup: EncodedError = serde_json::from_str(&dup_json).expect("reads");
+        assert_eq!(
+            dup.data,
+            EncodedErrorData::Encoded(EncodedValue {
+                text: dup_text.to_owned(),
+                size_bytes: dup_text.len() as u64,
+            })
+        );
+        let null_data: EncodedError =
+            serde_json::from_str(r#"{"code":"CARD_DECLINED","data":null}"#).expect("reads");
+        assert_eq!(null_data.data, EncodedErrorData::NoData);
+        let read_erased = <EncodedError as crate::run_ops::StoredError>::read_stored(
+            "CARD_DECLINED",
+            r#"{"kind":"ERROR_DATA_ERASED"}"#,
+        )
+        .expect("reads stored");
+        assert_eq!(read_erased.data, EncodedErrorData::Erased(ErrorDataErased));
+        let read_dup =
+            <EncodedError as crate::run_ops::StoredError>::read_stored("CARD_DECLINED", dup_text)
+                .expect("reads stored");
+        assert_eq!(
+            read_dup.data,
+            EncodedErrorData::Encoded(EncodedValue {
+                text: dup_text.to_owned(),
+                size_bytes: dup_text.len() as u64,
+            })
+        );
+    }
 }
 
 #[cfg(test)]
@@ -2558,5 +2738,68 @@ mod partial_eq_tests {
             StopRequestAnswer::NoStopRequest
         );
         assert_eq!(StepEnd::<u32, u32, ()>::Ended(Ok(5)), StepEnd::Ended(Ok(5)));
+    }
+}
+
+#[cfg(test)]
+mod worker_exit_code_tests {
+    use super::*;
+    use crate::reasons::{CallName, DeployError, InvalidCall, ReasonSubject, TransientError};
+
+    fn subject() -> ReasonSubject {
+        ReasonSubject {
+            call: CallName::Serve,
+            target: None,
+        }
+    }
+
+    #[test]
+    fn each_worker_exit_code_has_its_number_in_the_order_of_the_three_clients() {
+        let numbers = [
+            (WorkerExitCode::Stopped, 0),
+            (WorkerExitCode::ConfigInvalid, 1),
+            (WorkerExitCode::WorkerConfigMissing, 2),
+            (WorkerExitCode::DeploymentProblem, 3),
+            (WorkerExitCode::DatabaseUnreachable, 4),
+            (WorkerExitCode::SelfStoppedByLiveness, 5),
+            (WorkerExitCode::ModuleImportFailed, 6),
+            (WorkerExitCode::SelfStoppedBySchema, 7),
+            (WorkerExitCode::UsageInvalid, 64),
+        ];
+        for (code, number) in numbers {
+            assert_eq!(code.number(), number, "{code:?}");
+        }
+    }
+
+    #[test]
+    fn a_refused_serve_gives_the_exit_code_of_its_reason() {
+        let missing = ServeReason::InvalidCall(InvalidCall {
+            code: ServeInvalid::WorkerConfigMissing,
+            field: "worker".to_owned(),
+            subject: subject(),
+            detail: "no worker".to_owned(),
+        });
+        let deploy = ServeReason::DeployError(DeployError {
+            code: ServeDeploy::DatabaseAuthenticationRefused,
+            subject: subject(),
+            detail: "refused".to_owned(),
+        });
+        let transient = ServeReason::TransientError(TransientError {
+            code: ServeTransient::DatabaseUnreachable,
+            subject: subject(),
+            detail: "no route".to_owned(),
+        });
+        assert_eq!(
+            WorkerExitCode::of_serve_reason(&missing),
+            WorkerExitCode::WorkerConfigMissing
+        );
+        assert_eq!(
+            WorkerExitCode::of_serve_reason(&deploy),
+            WorkerExitCode::DeploymentProblem
+        );
+        assert_eq!(
+            WorkerExitCode::of_serve_reason(&transient),
+            WorkerExitCode::DatabaseUnreachable
+        );
     }
 }

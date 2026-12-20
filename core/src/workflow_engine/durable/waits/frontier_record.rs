@@ -486,7 +486,8 @@ impl DurableContext {
                 signal_name_id: signal.name_id,
             }));
         }
-        let wait = open_signal_wait(stored, open.step_seq, open.due_at, open.remaining_members);
+        let wait = open_signal_wait(stored, open.step_seq, open.due_at, open.remaining_members)
+            .map_err(BrokerError::RowDecode)?;
         let time_passed = open.due_at.is_some_and(|due| due <= db_now);
         if time_passed && !wait.answered_first(&inputs.items) {
             return Ok(Some(WaitAnswerDraft::Recorded(

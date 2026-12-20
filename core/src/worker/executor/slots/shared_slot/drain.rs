@@ -134,9 +134,9 @@ impl SlotDrain {
         let index = pool.first + local;
         let occupants = draining.0.occupants();
         let runs = u32::try_from(draining.0.occupant_count()).unwrap_or(u32::MAX);
-        let stuck = draining.0.stuck_count(pool.kind);
+        let drain = draining.0.drain_of(pool.kind);
         pool.hand_off_to_drain(local, pid, occupants);
-        pool.board.hand_off_to_drain(index, pid, runs, stuck);
+        pool.board.hand_off_to_drain(index, pid, runs, drain);
         tracing::warn!(
             slot = index,
             pid = pid.get(),

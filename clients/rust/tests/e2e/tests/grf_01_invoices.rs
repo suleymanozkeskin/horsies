@@ -10,16 +10,14 @@ use horsies::{
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
 use horsies_e2e::helpers::wait_for_end;
-use horsies_e2e::invariants::{
-    self, body_key, completed_text, effect_set, task_id,
-};
+use horsies_e2e::invariants::{self, body_key, completed_text, effect_set, task_id};
 use horsies_e2e::ledger;
 use horsies_e2e::liveness::STEP_BOUND;
 use horsies_e2e::programs::invoices::{
-    self as program, key_of, InvoiceDagRef, InvoiceIn, RateBusy, ReviewReport, RATE_ATTEMPTS,
+    self as program, InvoiceDagRef, InvoiceIn, RATE_ATTEMPTS, RateBusy, ReviewReport, key_of,
 };
-use horsies_e2e::selection::{Mode, Program, Selection};
 use horsies_e2e::scenario_per_mode;
+use horsies_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const DAG: &str = "i1";
@@ -59,7 +57,10 @@ fn expected_value(node: &str) -> i64 {
         .find(|(name, _, _)| *name == node)
         .map(|(_, base, parents)| (*base, *parents))
         .unwrap_or_else(|| panic!("no value spec for {node}"));
-    base + parents.iter().map(|parent| expected_value(parent)).sum::<i64>()
+    base + parents
+        .iter()
+        .map(|parent| expected_value(parent))
+        .sum::<i64>()
 }
 
 fn expected_review() -> ReviewReport {
@@ -80,7 +81,10 @@ fn is_skipped<T, E>(outcome: &Result<T, StepError<E, NodeEndReason>>) -> bool {
     )
 }
 
-fn is_system_failure<T, E>(outcome: &Result<T, StepError<E, NodeEndReason>>, code: BuiltInCode) -> bool {
+fn is_system_failure<T, E>(
+    outcome: &Result<T, StepError<E, NodeEndReason>>,
+    code: BuiltInCode,
+) -> bool {
     matches!(
         outcome,
         Err(StepError::NotCompleted(not_completed))
@@ -149,7 +153,9 @@ async fn check_open_graph(app: &Client, run: &InvoiceDagRef, url: &str) {
     }
     let state = app.state(run).await.expect("state of the dag");
     match state.state {
-        WorkflowRunStatus::Open(open) => assert_eq!(open.code, horsies::WorkflowRunOpenCode::Active),
+        WorkflowRunStatus::Open(open) => {
+            assert_eq!(open.code, horsies::WorkflowRunOpenCode::Active)
+        }
         other => panic!("state {other}"),
     }
     let steps = invariants::steps(app, run).await;
@@ -186,11 +192,18 @@ async fn check_open_graph(app: &Client, run: &InvoiceDagRef, url: &str) {
     let expected_started: BTreeSet<String> = [key_of(DAG, "fetch")].into_iter().collect();
     assert_eq!(started, expected_started);
     let pending = read_pair(app, run, "merge").await;
-    assert!(matches!(pending.facts, StepFacts::Open(_)), "{:?}", pending.facts);
+    assert!(
+        matches!(pending.facts, StepFacts::Open(_)),
+        "{:?}",
+        pending.facts
+    );
     assert!(pending.outcome.is_none());
 }
 
-async fn check_dag_nodes(app: &Client, run: &InvoiceDagRef) -> BTreeMap<&'static str, Vec<AttemptFacts>> {
+async fn check_dag_nodes(
+    app: &Client,
+    run: &InvoiceDagRef,
+) -> BTreeMap<&'static str, Vec<AttemptFacts>> {
     let listed: BTreeMap<String, StepFacts> = invariants::steps(app, run)
         .await
         .into_iter()
@@ -207,13 +220,27 @@ async fn check_dag_nodes(app: &Client, run: &InvoiceDagRef) -> BTreeMap<&'static
         let (facts, made_run) = match node {
             "merge" | "l3" => {
                 let state = read_pair(app, run, node).await;
-                assert!(matches!(state.outcome, Some(Ok(value)) if value == expected_value(node)), "{node}: {:?}", state.outcome);
-                { let made = run_of(&state.facts); (state.facts, made) }
+                assert!(
+                    matches!(state.outcome, Some(Ok(value)) if value == expected_value(node)),
+                    "{node}: {:?}",
+                    state.outcome
+                );
+                {
+                    let made = run_of(&state.facts);
+                    (state.facts, made)
+                }
             }
             "l2" => {
                 let state = read_many(app, run, node).await;
-                assert!(matches!(state.outcome, Some(Ok(value)) if value == expected_value(node)), "{node}: {:?}", state.outcome);
-                { let made = run_of(&state.facts); (state.facts, made) }
+                assert!(
+                    matches!(state.outcome, Some(Ok(value)) if value == expected_value(node)),
+                    "{node}: {:?}",
+                    state.outcome
+                );
+                {
+                    let made = run_of(&state.facts);
+                    (state.facts, made)
+                }
             }
             "bad_tax" => {
                 let state = read_tax(app, run, node).await;
@@ -230,7 +257,10 @@ async fn check_dag_nodes(app: &Client, run: &InvoiceDagRef) -> BTreeMap<&'static
                     ),
                     None => panic!("{node}: no outcome"),
                 }
-                { let made = run_of(&state.facts); (state.facts, made) }
+                {
+                    let made = run_of(&state.facts);
+                    (state.facts, made)
+                }
             }
             "rate_lookup" => {
                 let state = read_rate(app, run, node).await;
@@ -239,7 +269,10 @@ async fn check_dag_nodes(app: &Client, run: &InvoiceDagRef) -> BTreeMap<&'static
                     "{node}: {:?}",
                     state.outcome
                 );
-                { let made = run_of(&state.facts); (state.facts, made) }
+                {
+                    let made = run_of(&state.facts);
+                    (state.facts, made)
+                }
             }
             "review" => {
                 let state = app
@@ -251,7 +284,10 @@ async fn check_dag_nodes(app: &Client, run: &InvoiceDagRef) -> BTreeMap<&'static
                     "{node}: {:?}",
                     state.outcome
                 );
-                { let made = run_of(&state.facts); (state.facts, made) }
+                {
+                    let made = run_of(&state.facts);
+                    (state.facts, made)
+                }
             }
             "post_tax" | "ledger_tax" => {
                 let state = read_chain(app, run, node).await;
@@ -259,7 +295,11 @@ async fn check_dag_nodes(app: &Client, run: &InvoiceDagRef) -> BTreeMap<&'static
                     Some(outcome) => assert!(is_skipped(outcome), "{node}: {outcome:?}"),
                     None => panic!("{node}: no outcome"),
                 }
-                assert!(matches!(state.facts, StepFacts::Skipped(_)), "{node}: {:?}", state.facts);
+                assert!(
+                    matches!(state.facts, StepFacts::Skipped(_)),
+                    "{node}: {:?}",
+                    state.facts
+                );
                 (state.facts, None)
             }
             _ => {
@@ -269,11 +309,19 @@ async fn check_dag_nodes(app: &Client, run: &InvoiceDagRef) -> BTreeMap<&'static
                     "{node}: {:?}",
                     state.outcome
                 );
-                { let made = run_of(&state.facts); (state.facts, made) }
+                {
+                    let made = run_of(&state.facts);
+                    (state.facts, made)
+                }
             }
         };
-        let matching = listed.get(node).unwrap_or_else(|| panic!("node {node} not listed"));
-        assert!(same_facts(&facts, matching), "node {node}: app.step and app.steps disagree");
+        let matching = listed
+            .get(node)
+            .unwrap_or_else(|| panic!("node {node} not listed"));
+        assert!(
+            same_facts(&facts, matching),
+            "node {node}: app.step and app.steps disagree"
+        );
         if !matches!(node, "post_tax" | "ledger_tax") {
             match &facts {
                 StepFacts::Ended(ended) => {
@@ -363,7 +411,10 @@ async fn check_join_order(url: &str) {
     let delay = chrono::Duration::from_std(Duration::from_secs(1)).expect("retry delay");
     for pair in rate_starts.windows(2) {
         let gap = pair[1].signed_duration_since(pair[0]);
-        assert!(gap >= delay, "rate_lookup retried after {gap}, the delay is {delay}");
+        assert!(
+            gap >= delay,
+            "rate_lookup retried after {gap}, the delay is {delay}"
+        );
     }
     for chain_node in ["post_tax", "ledger_tax"] {
         assert!(
@@ -371,9 +422,7 @@ async fn check_join_order(url: &str) {
             "skipped node {chain_node} started a body"
         );
     }
-    assert!(
-        review_start >= *starts[&key_of(DAG, "bad_tax")].last().expect("a start")
-    );
+    assert!(review_start >= *starts[&key_of(DAG, "bad_tax")].last().expect("a start"));
 }
 
 async fn check_attempts(url: &str, attempts: &BTreeMap<&'static str, Vec<AttemptFacts>>) {
@@ -406,7 +455,10 @@ async fn check_attempts(url: &str, attempts: &BTreeMap<&'static str, Vec<Attempt
             assert!(
                 !matches!(
                     facts[0],
-                    AttemptFacts::Ended(horsies::AttemptEnded { end: AttemptEnd::Completed { .. }, .. })
+                    AttemptFacts::Ended(horsies::AttemptEnded {
+                        end: AttemptEnd::Completed { .. },
+                        ..
+                    })
                 ),
                 "{facts:?}"
             );
@@ -528,8 +580,16 @@ async fn scenario(mode: Mode) {
         &completed_text(&expected),
     )
     .await;
-    let solo_end = wait_for_end(&app, &solo, Duration::ZERO).await.expect("solo end");
-    invariants::check_workflow_end(&app, &solo, RunEndKind::Completed, &completed_text(&solo_end)).await;
+    let solo_end = wait_for_end(&app, &solo, Duration::ZERO)
+        .await
+        .expect("solo end");
+    invariants::check_workflow_end(
+        &app,
+        &solo,
+        RunEndKind::Completed,
+        &completed_text(&solo_end),
+    )
+    .await;
     let _ = invariants::check_end_reads(
         &app,
         &chain,
@@ -555,7 +615,11 @@ async fn scenario(mode: Mode) {
             .collect::<BTreeSet<_>>()
     );
     let solo_node = read_chain(&app, &solo, "solo").await;
-    assert!(matches!(solo_node.outcome, Some(Ok(42))), "{:?}", solo_node.outcome);
+    assert!(
+        matches!(solo_node.outcome, Some(Ok(42))),
+        "{:?}",
+        solo_node.outcome
+    );
     for node in ["c1", "c2", "c3", "c4"] {
         let state = if node == "c2" {
             read_tax(&app, &chain, node).await
@@ -565,7 +629,10 @@ async fn scenario(mode: Mode) {
         match node {
             "c1" => assert!(matches!(state.outcome, Some(Ok(1))), "{:?}", state.outcome),
             "c2" => match &state.outcome {
-                Some(outcome) => assert!(is_system_failure(outcome, BuiltInCode::UnhandledException), "{outcome:?}"),
+                Some(outcome) => assert!(
+                    is_system_failure(outcome, BuiltInCode::UnhandledException),
+                    "{outcome:?}"
+                ),
                 None => panic!("c2: no outcome"),
             },
             _ => {
@@ -595,7 +662,10 @@ async fn scenario(mode: Mode) {
     for node in ["review", "bad_tax"] {
         let _previous = starts.insert(body_key("node", &key_of(DAG, node)), 1);
     }
-    let _previous = starts.insert(body_key("node", &key_of(DAG, "rate_lookup")), RATE_ATTEMPTS as usize);
+    let _previous = starts.insert(
+        body_key("node", &key_of(DAG, "rate_lookup")),
+        RATE_ATTEMPTS as usize,
+    );
     let _previous = starts.insert(body_key("node", &key_of(SOLO, "solo")), 1);
     let _previous = starts.insert(body_key("node", &key_of(CHAIN, "c1")), 1);
     let _previous = starts.insert(body_key("node", &key_of(CHAIN, "c2")), 1);

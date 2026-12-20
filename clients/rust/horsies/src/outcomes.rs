@@ -1399,8 +1399,14 @@ pub enum ReplayCouldNotTestReason {
     ReadFailed,
     /// The run ended while the replay ran.
     RunEndedDuringTest,
-    /// A call of the body was refused during the replay.
-    BodyCallRefused,
+    /// The body called `new_segment` and the call was refused during the replay.
+    BodyNewSegmentRefused,
+    /// The body returned a declared workflow failure during the replay.
+    BodyWorkflowFailed,
+    /// The body called a context method with an argument that the call refuses.
+    BodyCallInvalid,
+    /// The body made a recorded call that the next wake-up makes again.
+    BodyCallDeferred,
     /// A recorded step of the run could not be decoded.
     RecordUnreadable,
 }
@@ -1571,6 +1577,7 @@ pub enum OutcomeKind {
     Completed,
     NotCompleted,
     StillOpen,
+    NodeNotEnded,
     NotRead,
     Replied,
     ReplyNotComing,
@@ -1685,6 +1692,7 @@ impl OutcomeKind {
             Self::Completed => "COMPLETED",
             Self::NotCompleted => "NOT_COMPLETED",
             Self::StillOpen => "STILL_OPEN",
+            Self::NodeNotEnded => "NODE_NOT_ENDED",
             Self::NotRead => "NOT_READ",
             Self::Replied => "REPLIED",
             Self::ReplyNotComing => "REPLY_NOT_COMING",
@@ -1728,6 +1736,16 @@ impl OutcomeKind {
             Self::NotCommitted => "NOT_COMMITTED",
             Self::MaybeCommitted => "MAYBE_COMMITTED",
         }
+    }
+}
+
+#[cfg(test)]
+mod outcome_kind_tests {
+    use super::*;
+
+    #[test]
+    fn a_node_that_had_not_ended_has_the_outcome_kind_node_not_ended() {
+        assert_eq!(OutcomeKind::NodeNotEnded.text(), "NODE_NOT_ENDED");
     }
 }
 

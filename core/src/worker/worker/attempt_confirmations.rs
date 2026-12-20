@@ -15,7 +15,8 @@ use super::{WorkerCoordinator, WorkerCoordinatorError};
 use crate::broker::claims::{release_attempt, BeginAttemptOutcome, ReleaseAttemptOutcome};
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::worker::claim_pass::{
-    begin_attempt_confirmation, AttemptConfirmation, AttemptConfirmationBegun, PreparedBegunAttempt,
+    begin_attempt_confirmation, AttemptConfirmation, AttemptConfirmationBegun, DroppedClaim,
+    DroppedClaimCause, PreparedBegunAttempt,
 };
 use crate::worker::end_write_span::HeldEndWrite;
 
@@ -58,6 +59,12 @@ impl WorkerCoordinator {
                 AttemptConfirmationBegin::StoppedBeforeLaunch { write }
             }
             AttemptConfirmationBegun::NotBegun(outcome) => {
+                if let Some(cause) = DroppedClaimCause::of(&outcome) {
+                    self.note_dropped_claim(&DroppedClaim {
+                        task_run_id: confirmation.read.claimed.task_run_id,
+                        cause,
+                    });
+                }
                 AttemptConfirmationBegin::NotBegun(outcome)
             }
         })

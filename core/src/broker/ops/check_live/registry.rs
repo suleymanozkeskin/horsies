@@ -208,7 +208,7 @@ async fn dropped_versions(
         findings.push(LiveFinding::VersionDroppedWithOpenRuns {
             workflow: column(row, &DROPPED_VERSIONS, "workflow")?,
             version: column(row, &DROPPED_VERSIONS, "version")?,
-            open_runs: count_of(open_runs),
+            open_runs: count_of(DROPPED_VERSIONS.name(), "open_runs", open_runs)?,
         });
     }
     Ok(findings)
@@ -246,10 +246,23 @@ async fn awaited_signals(
         findings.push(LiveFinding::SignalRemovedWhileAwaited {
             workflow: column(row, &AWAITED_SIGNALS, "workflow")?,
             signal: column(row, &AWAITED_SIGNALS, "signal")?,
-            awaiting_runs: count_of(awaiting),
+            awaiting_runs: count_of(AWAITED_SIGNALS.name(), "awaiting_runs", awaiting)?,
         });
     }
     Ok(findings)
+}
+
+/// The kind of reference from its stored tag (1 a wait edge, 2 a hook). Pure.
+///
+/// Errors: the text of the shape error for a tag that is neither.
+pub(super) fn task_reference_of(tag: i16) -> Result<TaskReference, String> {
+    match tag {
+        1 => Ok(TaskReference::WaitEdge),
+        2 => Ok(TaskReference::Hook),
+        other => Err(format!(
+            "a referenced task has the reference {other}, which is not 1 (wait edge) or 2 (hook)"
+        )),
+    }
 }
 
 async fn referenced_tasks(
@@ -269,10 +282,10 @@ async fn referenced_tasks(
     let mut findings = Vec::with_capacity(rows.len());
     for row in &rows {
         let reference: i16 = column(row, &REFERENCED_TASKS, "reference")?;
-        let reference = match reference {
-            1 => TaskReference::WaitEdge,
-            _ => TaskReference::Hook,
-        };
+        let reference = task_reference_of(reference).map_err(|reason| RowDecodeError::Shape {
+            statement: REFERENCED_TASKS.name(),
+            reason,
+        })?;
         findings.push(LiveFinding::TaskRemovedWhileReferenced {
             task: column(row, &REFERENCED_TASKS, "task")?,
             workflow: column(row, &REFERENCED_TASKS, "workflow")?,
@@ -308,7 +321,7 @@ async fn unbuilt_graphs(
         findings.push(LiveFinding::GraphBuilderRemoved {
             workflow: column(row, &UNBUILT_GRAPHS, "workflow")?,
             version: column(row, &UNBUILT_GRAPHS, "version")?,
-            unbuilt_runs: count_of(unbuilt),
+            unbuilt_runs: count_of(UNBUILT_GRAPHS.name(), "unbuilt_runs", unbuilt)?,
         });
     }
     Ok(findings)

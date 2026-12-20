@@ -4,6 +4,7 @@
 use std::path::Path;
 use std::time::Duration;
 
+use horsies_test_support::database::url_with_query_parameter;
 use horsies_test_support::process::TestProcess;
 use horsies_test_worker::harness::Suite;
 use horsies_test_worker::instance::{DATABASE_URL_ENV, Instance, Profile};
@@ -46,13 +47,6 @@ fn env_with_database_url(suite: &Suite, database_url: &str) -> Vec<(&'static str
 fn with_driver_scheme(url: &str) -> String {
     let (_scheme, rest) = url.split_once("://").expect("database URL has a scheme");
     format!("postgresql+psycopg://{rest}")
-}
-
-fn with_query_parameter(url: &str, parameter: &str) -> String {
-    match url.contains('?') {
-        true => format!("{url}&{parameter}"),
-        false => format!("{url}?{parameter}"),
-    }
 }
 
 #[tokio::test]
@@ -106,7 +100,7 @@ async fn test_check_live_refuses_a_url_that_names_a_driver_before_any_connect() 
 async fn test_check_live_reports_a_refused_url_setting_as_a_connectivity_failure() {
     let suite = Suite::start(BIN, Instance::Default).await;
     let refused_setting_url =
-        with_query_parameter(&suite.connection().database_url, "keepalives=1");
+        url_with_query_parameter(&suite.connection().database_url, "keepalives", "1");
 
     let end = run_check_live(&env_with_database_url(&suite, &refused_setting_url)).await;
     assert_eq!(end.code, Some(1), "{}", end.output);

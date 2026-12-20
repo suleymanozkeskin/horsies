@@ -56,7 +56,7 @@ CHILD_STEP: Final = {name: number for number, name in enumerate((*ACCOUNTS, *LED
 """The step number of each child in the parent: the eight children start in this order."""
 
 
-def end_text(outcome: object) -> str:
+def end_text(outcome: object) -> str:  # SAFETY: `outcome` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
     """The text of a child outcome as a reader of `app.wait` states it: kind and exact code."""
     match outcome:
         case horsies.Completed():
@@ -97,7 +97,7 @@ async def run_settlement(scenario: Scenario, mode: Mode) -> None:
         started = await when_range_open(lambda: app.start(prog.settle_accounts, Accounts(batch_id=BATCH_ID)))
         assert isinstance(started, horsies.Started), started
         root = started.run
-        children: dict[str, Any] = {}
+        children: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         for name in (*ACCOUNTS, *LEDGERS):
             children[name] = await child_run(
                 app, root, CHILD_STEP[name], definition_of(prog, name), what=f'the run of child {name}'
@@ -165,7 +165,7 @@ async def run_settlement(scenario: Scenario, mode: Mode) -> None:
         inv.check_effects_once(scenario.url, {'settle': {'a1'}, 'settlement': {BATCH_ID}})
         counted = Counter((s.body, s.key) for s in ledger.body_starts(scenario.url))
         expected: dict[tuple[str, str], int] = {('settle', 'a1'): 2, ('flaky', 'a3'): 2, ('settlement', BATCH_ID): 1}
-        ledger_attempts: dict[str, tuple[Any, ...]] = {}
+        ledger_attempts: dict[str, tuple[Any, ...]] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         for name in LEDGERS:
             node_run = await child_run(app, children[name], 'check', prog.ledger_step, what=f'the run of the node of {name}')
             facts = await inv.attempts(app, node_run)

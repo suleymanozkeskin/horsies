@@ -75,7 +75,9 @@ export type FireRefusalNotice =
   | "RUN_LIMIT_FULL"
   | "QUEUE_NOT_SERVED_FOR_TASK_MODE"
   | "VALUE_OVER_REGISTERED_LIMIT"
-  | "FIRE_TIME_TAKEN_BY_ANOTHER_RUN";
+  | "FIRE_TIME_TAKEN_BY_ANOTHER_RUN"
+  | "LIMIT_KEY_INVALID"
+  | "STORED_INPUT_UNREADABLE";
 
 export interface OptionalStepAbsent {
   readonly tag: "Absent";
@@ -1320,6 +1322,8 @@ const VALUES_FIRE_REFUSAL_NOTICE: ReadonlyArray<FireRefusalNotice> = Object.free
   "QUEUE_NOT_SERVED_FOR_TASK_MODE",
   "VALUE_OVER_REGISTERED_LIMIT",
   "FIRE_TIME_TAKEN_BY_ANOTHER_RUN",
+  "LIMIT_KEY_INVALID",
+  "STORED_INPUT_UNREADABLE",
 ]);
 
 function readFireRefusalNotice(value: EventWireValue | undefined): FieldResult<FireRefusalNotice> {

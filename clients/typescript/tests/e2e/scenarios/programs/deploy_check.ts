@@ -152,8 +152,10 @@ export function program(build: number): Program {
       retention: RETENTION,
     });
 
+    const obs02Note = note.definition;
+
     const noticeBody = implement(noticeBoard, async (ctx, value) => {
-      const done = await ctx.runStep(note.definition, value);
+      const done = await ctx.runStep(obs02Note, value);
 
       if (done.kind === "COMPLETED") {
         return ok(done.value);
@@ -218,8 +220,14 @@ export function program(build: number): Program {
     signals: [Verdict],
   });
 
+  // The body scan names a step target by the name of the variable in the call (`obs02Lookup` is `obs02_lookup`). A call
+  // that the scan cannot name (`lookup.definition`) lists every task of the build as a step target, and then a task that
+  // one build adds changes the stored wait edges of a version whose body is the same. These bindings name the targets.
+  const obs02Lookup = lookup.definition;
+  const obs02FilePermit = filePermit.definition;
+
   const permitBody = implement(permitReview, async (ctx, value) => {
-    const looked = await ctx.runStep(lookup.definition, value);
+    const looked = await ctx.runStep(obs02Lookup, value);
 
     if (looked.kind === "NOT_COMPLETED") {
       return looked;
@@ -242,7 +250,7 @@ export function program(build: number): Program {
     }
 
     const officer = verdict.value.payload.officer;
-    const filed = await ctx.runStep(filePermit.definition, { permitId: value.permitId, officer });
+    const filed = await ctx.runStep(obs02FilePermit, { permitId: value.permitId, officer });
 
     if (filed.kind === "COMPLETED") {
       return ok(filed.value);

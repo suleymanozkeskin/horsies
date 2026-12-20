@@ -274,7 +274,7 @@ async def test_a_start_that_is_refused_for_its_deadline_or_its_input_is_an_inval
     runtime = await _open(db_url)
     async with runtime:
         negative = await runtime.app.start(_two_nodes, Num(n=1), deadline=timedelta(seconds=-5))
-        unencodable = await runtime.app.start(_two_nodes, object())  # type: ignore[arg-type]
+        unencodable = await runtime.app.start(_two_nodes, object())  # type: ignore[arg-type]  # SAFETY: the input holds a value that the wire refuses on purpose: the test sends it to see the refusal
         rows = await table_count(db_url, 'horsies_workflow_runs')
         task_runs = await table_count(db_url, 'horsies_task_runs')
     assert isinstance(negative, horsies.NotStarted) and isinstance(negative.reason, horsies.InvalidCall), negative

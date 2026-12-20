@@ -2,7 +2,7 @@
 // HORSIES_SCENARIO_APP (`<program>:<mode>`). The TypeScript scenario port supports the seat modes `isolated`,
 // `shared_async` and `shared_thread`; a workflow with SHARED_THREAD wake-ups is refused by the client check.
 
-import { Horsies, type Definitions, type Scheduler, type Telemetry, type Worker } from "../../../horsies/src/index.ts";
+import { Horsies, type AppDatabase, type Definitions, type Scheduler, type Telemetry, type Worker } from "../../../horsies/src/index.ts";
 
 import { program as batchImportProgram, workerName as batchImportWorkerName, workerProfile as batchImportWorkerProfile } from "./programs/batch_import.ts";
 import { program as intakeProgram, workerName as intakeWorkerName, workerProfile as intakeWorkerProfile } from "./programs/intake.ts";
@@ -37,6 +37,7 @@ import { program as campaignProgram, workerName as campaignWorkerName, workerPro
 import { program as captureProgram, workerName as captureWorkerName, workerProfile as captureWorkerProfile } from "./programs/capture.ts";
 import { program as catalogImportProgram, workerName as catalogImportWorkerName, workerProfile as catalogImportWorkerProfile } from "./programs/catalog_import.ts";
 import { program as checkoutProgram, workerName as checkoutWorkerName, workerProfile as checkoutWorkerProfile } from "./programs/checkout.ts";
+import { appDatabasesOfEnv as rerunDeskAppDatabases, program as rerunDeskProgram, workerName as rerunDeskWorkerName, workerProfile as rerunDeskWorkerProfile } from "./programs/rerun_desk.ts";
 import { SCHEDULER_CHECK_INTERVAL, mixedWorker, type Mode, type WorkerProfileOptions } from "./programs/common.ts";
 import { program as digestProgram, workerName as digestWorkerName, workerProfile as digestWorkerProfile } from "./programs/digest.ts";
 import { program as dockProgram, workerName as dockWorkerName, workerProfile as dockWorkerProfile } from "./programs/dock.ts";
@@ -55,6 +56,7 @@ import { program as recordsProgram, workerName as recordsWorkerName, workerProfi
 import { program as releaseTrainProgram, workerName as releaseTrainWorkerName, workerProfile as releaseTrainWorkerProfile } from "./programs/release_train.ts";
 import { program as repricingProgram, workerName as repricingWorkerName, workerProfile as repricingWorkerProfile } from "./programs/repricing.ts";
 import { program as schedOpsProgram, workerName as schedOpsWorkerName, workerProfile as schedOpsWorkerProfile } from "./programs/sched_ops.ts";
+import { program as wholeKeyProgram, workerName as wholeKeyWorkerName, workerProfile as wholeKeyWorkerProfile } from "./programs/whole_key.ts";
 import { program as ticketsProgram, workerName as ticketsWorkerName, workerProfile as ticketsWorkerProfile } from "./programs/tickets.ts";
 import { BUILD_VARIABLE as CLAIM_FLOW_BUILD_VARIABLE, program as claimFlowProgram, workerName as claimFlowWorkerName, workerProfile as claimFlowWorkerProfile } from "./programs/claim_flow.ts";
 import { installNoticeHandlers } from "./programs/console.ts";
@@ -77,6 +79,7 @@ interface Built {
   readonly scheduler?: Scheduler;
   readonly setup?: (app: Horsies) => void;
   readonly telemetry?: Telemetry;
+  readonly appDatabases?: readonly AppDatabase[];
 }
 
 function integerEnvironment(name: string): number {
@@ -123,6 +126,7 @@ function build(locator: string): Built {
   let scheduler: Scheduler | undefined;
   let setup: ((app: Horsies) => void) | undefined;
   let telemetry: Telemetry | undefined;
+  let appDatabases: readonly AppDatabase[] | undefined;
 
   switch (name) {
     case "worker_lifecycle": {
@@ -761,6 +765,25 @@ function build(locator: string): Built {
       break;
     }
 
+    case "rerun_desk": {
+      const prog = rerunDeskProgram();
+
+      definitions = prog.definitions;
+      profile = rerunDeskWorkerProfile(mode);
+      workerName = rerunDeskWorkerName(mode);
+      appDatabases = rerunDeskAppDatabases();
+      break;
+    }
+
+    case "whole_key": {
+      const prog = wholeKeyProgram(mode);
+
+      definitions = prog.definitions;
+      profile = wholeKeyWorkerProfile(mode);
+      workerName = wholeKeyWorkerName(mode);
+      break;
+    }
+
     default:
       throw new Error(`no scenario program ${JSON.stringify(name)}`);
   }
@@ -771,6 +794,7 @@ function build(locator: string): Built {
     ...(scheduler === undefined ? {} : { scheduler }),
     ...(setup === undefined ? {} : { setup }),
     ...(telemetry === undefined ? {} : { telemetry }),
+    ...(appDatabases === undefined ? {} : { appDatabases }),
   };
 }
 
@@ -790,10 +814,13 @@ const created = Horsies.create(definitions, {
   ...(built.worker === undefined ? {} : { worker: built.worker }),
   ...(built.scheduler === undefined ? {} : { scheduler: built.scheduler }),
   ...(built.telemetry === undefined ? {} : { telemetry: built.telemetry }),
+  ...(built.appDatabases === undefined ? {} : { appDatabases: built.appDatabases }),
 });
 
 if (created.kind !== "OK") {
-  throw new Error(`scenario worker app refused: ${JSON.stringify(created.error.problems)}`);
+  const lines = created.error.problems.map((problem) => `[${problem.severity}] ${problem.code} (${problem.subject.text}): ${problem.detail}`);
+
+  throw new Error(`scenario worker app refused: ${lines.join("; ")}`);
 }
 
 if (built.setup !== undefined) {

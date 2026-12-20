@@ -384,6 +384,15 @@ pub struct ClaimAttemptsRequest {
     pub limit: ClaimLimit,
     pub lease: Duration,
     pub skipped_task_name_ids: SkippedTaskNameIds,
+    /// The task runs whose earlier attempt the claiming worker still holds
+    /// (dispatched, until its end is written and its run is forgotten). The
+    /// claim skips their entries: the end write of an attempt that retries
+    /// commits the next attempt of the same run, due at once when its retry
+    /// interval is zero, and a doorbell for its route, before the worker
+    /// forgets the earlier attempt; a run has at most one attempt held by one
+    /// worker. A skipped entry stays due for every worker. Bounded by the
+    /// attempts that the worker holds.
+    pub runs_held_by_worker: Vec<Uuid>,
 }
 
 /// One claimed attempt row returned by [`claim_attempts`].
@@ -756,6 +765,73 @@ fn stop_cause_of(
     })
 }
 
+/// What the end statement `horsies_end_task_run` answered to a begin that
+/// owes an end (the deadline passed, or the owning run is ending).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum BeginEndWrite {
+    /// The end row is written (`APPLIED`) or was written before
+    /// (`ALREADY_APPLIED`); it ended at `ended_at`.
+    Ended { ended_at: DateTime<Utc> },
+    /// `LOST_CLAIM`: another worker or generation owns the entry, or it is gone.
+    LostClaim,
+    /// `SOURCE_STATE_CONFLICT`: the task run is in a state that forbids this end.
+    SourceStateConflict,
+    /// `TASK_ABSENT`: no task run and no end row exist for the id.
+    TaskAbsent,
+}
+
+impl BeginEndWrite {
+    /// True when the answer is an end row of this item, so a notice is owed.
+    fn owes_notice(&self) -> bool {
+        match self {
+            Self::Ended { .. } => true,
+            Self::LostClaim | Self::SourceStateConflict | Self::TaskAbsent => false,
+        }
+    }
+
+    /// The per-item outcome of the answer. `ended` builds the outcome of an
+    /// end that was written (`DeadlinePassed` or `RunEnding`, by the case).
+    fn into_outcome(
+        self,
+        ended: impl FnOnce(DateTime<Utc>) -> BeginAttemptOutcome,
+    ) -> BeginAttemptOutcome {
+        match self {
+            Self::Ended { ended_at } => ended(ended_at),
+            Self::LostClaim => BeginAttemptOutcome::LostClaim,
+            Self::SourceStateConflict => BeginAttemptOutcome::SourceStateConflict,
+            Self::TaskAbsent => BeginAttemptOutcome::TaskAbsent,
+        }
+    }
+}
+
+/// Reads the `write_status` and `ended_at` that `horsies_end_task_run`
+/// answered for one item. Pure.
+///
+/// Errors: [`RowDecodeError::Shape`] naming `statement` for a status that is
+/// none of the five the function writes (`APPLIED`, `ALREADY_APPLIED`,
+/// `LOST_CLAIM`, `SOURCE_STATE_CONFLICT`, `TASK_ABSENT`), and for an
+/// `APPLIED` or `ALREADY_APPLIED` status that carries no `ended_at`.
+fn begin_end_write_of(
+    statement: &'static str,
+    status: &str,
+    ended_at: Option<DateTime<Utc>>,
+) -> Result<BeginEndWrite, RowDecodeError> {
+    match (status, ended_at) {
+        ("APPLIED" | "ALREADY_APPLIED", Some(ended_at)) => Ok(BeginEndWrite::Ended { ended_at }),
+        ("APPLIED" | "ALREADY_APPLIED", None) => Err(RowDecodeError::Shape {
+            statement,
+            reason: format!("horsies_end_task_run answered {status} and no ended_at"),
+        }),
+        ("LOST_CLAIM", _) => Ok(BeginEndWrite::LostClaim),
+        ("SOURCE_STATE_CONFLICT", _) => Ok(BeginEndWrite::SourceStateConflict),
+        ("TASK_ABSENT", _) => Ok(BeginEndWrite::TaskAbsent),
+        (other, _) => Err(RowDecodeError::Shape {
+            statement,
+            reason: format!("unexpected horsies_end_task_run write_status {other:?}"),
+        }),
+    }
+}
+
 /// Exact per-item reconciliation outcome of [`begin_attempt_batch`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BeginAttemptOutcome {
@@ -777,6 +853,13 @@ pub enum BeginAttemptOutcome {
     },
     /// Claim was lost to another worker/generation or row disappeared without an end row.
     LostClaim,
+    /// The end statement answered `SOURCE_STATE_CONFLICT`: the task run is in
+    /// a state that forbids the end that the begin owed (the claim fence
+    /// holds, so the state is none that a claim allows). Nothing was written.
+    SourceStateConflict,
+    /// The end statement answered `TASK_ABSENT`: no task run and no end row
+    /// exist for the id. Nothing was written.
+    TaskAbsent,
     /// Attempt row was already removed and its terminal row exists in `horsies_task_run_ends`.
     AlreadyEnded {
         ended_at: DateTime<Utc>,
@@ -1873,18 +1956,12 @@ async fn classify_unbegun(
             let status: String = column(&end_row, &END_BEGIN_DEADLINE_PASSED, "write_status")?;
             let ended_at: Option<DateTime<Utc>> =
                 column(&end_row, &END_BEGIN_DEADLINE_PASSED, "ended_at")?;
-            match (status.as_str(), ended_at) {
-                ("APPLIED" | "ALREADY_APPLIED", Some(ts)) => {
-                    emitted_notices = true;
-                    outcomes.insert(
-                        item.task_run_id,
-                        BeginAttemptOutcome::DeadlinePassed { ended_at: ts },
-                    );
-                }
-                _ => {
-                    outcomes.insert(item.task_run_id, BeginAttemptOutcome::LostClaim);
-                }
-            }
+            let write = begin_end_write_of(END_BEGIN_DEADLINE_PASSED.name(), &status, ended_at)?;
+            emitted_notices |= write.owes_notice();
+            outcomes.insert(
+                item.task_run_id,
+                write.into_outcome(|ended_at| BeginAttemptOutcome::DeadlinePassed { ended_at }),
+            );
             continue;
         }
 
@@ -1966,18 +2043,12 @@ async fn classify_unbegun(
                     let status: String = column(&end_row, &END_BEGIN_RUN_ENDING, "write_status")?;
                     let ended_at: Option<DateTime<Utc>> =
                         column(&end_row, &END_BEGIN_RUN_ENDING, "ended_at")?;
-                    match (status.as_str(), ended_at) {
-                        ("APPLIED" | "ALREADY_APPLIED", Some(ts)) => {
-                            emitted_notices = true;
-                            outcomes.insert(
-                                item.task_run_id,
-                                BeginAttemptOutcome::RunEnding { ended_at: ts },
-                            );
-                        }
-                        _ => {
-                            outcomes.insert(item.task_run_id, BeginAttemptOutcome::LostClaim);
-                        }
-                    }
+                    let write = begin_end_write_of(END_BEGIN_RUN_ENDING.name(), &status, ended_at)?;
+                    emitted_notices |= write.owes_notice();
+                    outcomes.insert(
+                        item.task_run_id,
+                        write.into_outcome(|ended_at| BeginAttemptOutcome::RunEnding { ended_at }),
+                    );
                 }
                 WorkflowStateProbe::State(_) | WorkflowStateProbe::NotFound => {
                     outcomes.insert(item.task_run_id, BeginAttemptOutcome::LostClaim);

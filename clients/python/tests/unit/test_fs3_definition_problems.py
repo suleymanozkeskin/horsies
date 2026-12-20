@@ -28,8 +28,8 @@ class _OtherUndeclared(horsies.Error, code='FS3_OTHER_UNDECLARED'):
     note: str
 
 
-def _task(name: str, **kwargs: Any) -> Any:
-    options: dict[str, Any] = {
+def _task(name: str, **kwargs: Any) -> horsies.AnyTask:
+    options: dict[str, Any] = {  # SAFETY: the options of `horsies.task` are keyword arguments of different types; the cases override single options
         'execution': Execution.SHARED,
         'timeout': timedelta(seconds=5),
         'cancel_grace': timedelta(seconds=1),
@@ -46,7 +46,7 @@ def _task(name: str, **kwargs: Any) -> Any:
     return body
 
 
-def _problems(task: Any) -> list[Any]:
+def _problems(task: horsies.AnyTask) -> list[horsies.ConfigProblem]:
     checked = horsies.check(Definitions(tasks=(task,)))
     assert isinstance(checked, horsies.Err), checked
     assert isinstance(checked.error, horsies.InvalidConfig), checked
@@ -63,7 +63,7 @@ def _problems(task: Any) -> list[Any]:
         pytest.param({'queue_nam': 'default'}, id='misspelled-queue'),
     ],
 )
-def test_the_task_decorator_refuses_a_keyword_that_it_does_not_have_and_makes_no_task(keyword: dict[str, Any]) -> None:
+def test_the_task_decorator_refuses_a_keyword_that_it_does_not_have_and_makes_no_task(keyword: dict[str, Any]) -> None:  # SAFETY: the parametrized case is the keyword arguments of `horsies.task`, of different types
     name = next(iter(keyword))
     with pytest.raises(TypeError, match=f"unexpected keyword argument '{name}'"):
         _ = _task('fs3_unknown_keyword', **keyword)
@@ -86,8 +86,8 @@ def test_a_task_with_the_least_or_the_largest_timeout_passes_the_check_and_compi
     checked = horsies.check(Definitions(tasks=(task,)))
     assert isinstance(checked, horsies.Ok), checked
     compiled = compile_mod.compile_app_definitions(Definitions(tasks=(task,)))
-    (entry,) = compiled['tasks']  # pyright: ignore[reportGeneralTypeIssues]
-    assert entry['timeout_micros'] == micros  # pyright: ignore[reportIndexIssue]
+    (entry,) = compiled['tasks']  # pyright: ignore[reportGeneralTypeIssues]  # SAFETY: `compile_app_definitions` gives a plain dict whose `tasks` entry is a list of dicts that the type does not declare
+    assert entry['timeout_micros'] == micros  # pyright: ignore[reportIndexIssue]  # SAFETY: an entry of the compiled `tasks` list is a plain dict whose members the type does not declare
 
 
 @pytest.mark.parametrize(
@@ -111,12 +111,12 @@ def test_a_task_with_a_timeout_outside_its_bounds_is_refused_by_the_check(timeou
 def test_an_async_def_task_keeps_its_name_and_compiles_with_its_timeout_its_grace_and_its_execution_mode() -> None:
     task = _task('fs3_async_task', timeout=timedelta(milliseconds=5000), cancel_grace=timedelta(milliseconds=1500))
     compiled = compile_mod.compile_app_definitions(Definitions(tasks=(task,)))
-    (entry,) = compiled['tasks']  # pyright: ignore[reportGeneralTypeIssues]
+    (entry,) = compiled['tasks']  # pyright: ignore[reportGeneralTypeIssues]  # SAFETY: `compile_app_definitions` gives a plain dict whose `tasks` entry is a list of dicts that the type does not declare
     assert task.name == 'fs3_async_task'
-    assert entry['name'] == 'fs3_async_task'  # pyright: ignore[reportIndexIssue]
-    assert entry['timeout_micros'] == 5_000_000  # pyright: ignore[reportIndexIssue]
-    assert entry['cancel_grace_micros'] == 1_500_000  # pyright: ignore[reportIndexIssue]
-    assert entry['execution_mode'] == 'SHARED_ASYNC'  # pyright: ignore[reportIndexIssue]
+    assert entry['name'] == 'fs3_async_task'  # pyright: ignore[reportIndexIssue]  # SAFETY: an entry of the compiled `tasks` list is a plain dict whose members the type does not declare
+    assert entry['timeout_micros'] == 5_000_000  # pyright: ignore[reportIndexIssue]  # SAFETY: an entry of the compiled `tasks` list is a plain dict whose members the type does not declare
+    assert entry['cancel_grace_micros'] == 1_500_000  # pyright: ignore[reportIndexIssue]  # SAFETY: an entry of the compiled `tasks` list is a plain dict whose members the type does not declare
+    assert entry['execution_mode'] == 'SHARED_ASYNC'  # pyright: ignore[reportIndexIssue]  # SAFETY: an entry of the compiled `tasks` list is a plain dict whose members the type does not declare
 
 
 def test_an_isolated_task_with_leave_to_body_compiles_no_cancel_grace_and_kill_after_grace_keeps_it() -> None:
@@ -149,16 +149,16 @@ def test_an_isolated_task_with_leave_to_body_compiles_no_cancel_grace_and_kill_a
         return Ok(value)
 
     compiled = compile_mod.compile_app_definitions(Definitions(tasks=(left, killed)))
-    entries = compiled['tasks']  # pyright: ignore[reportGeneralTypeIssues]
-    assert [entry['name'] for entry in entries] == ['fs3_isolated_left', 'fs3_isolated_killed']  # pyright: ignore[reportIndexIssue]
-    assert [entry['cancel_grace_micros'] for entry in entries] == [None, 1_500_000]  # pyright: ignore[reportIndexIssue]
+    entries = compiled['tasks']  # pyright: ignore[reportGeneralTypeIssues]  # SAFETY: `compile_app_definitions` gives a plain dict whose `tasks` entry is a list of dicts that the type does not declare
+    assert [entry['name'] for entry in entries] == ['fs3_isolated_left', 'fs3_isolated_killed']  # pyright: ignore[reportIndexIssue]  # SAFETY: an entry of the compiled `tasks` list is a plain dict whose members the type does not declare
+    assert [entry['cancel_grace_micros'] for entry in entries] == [None, 1_500_000]  # pyright: ignore[reportIndexIssue]  # SAFETY: an entry of the compiled `tasks` list is a plain dict whose members the type does not declare
 
 
 def test_a_task_with_a_one_character_name_passes_the_check_and_compiles_under_that_name() -> None:
     task = _task('a')
     assert isinstance(horsies.check(Definitions(tasks=(task,))), horsies.Ok)
     compiled = compile_mod.compile_app_definitions(Definitions(tasks=(task,)))
-    assert [entry['name'] for entry in compiled['tasks']] == ['a']  # pyright: ignore[reportIndexIssue, reportGeneralTypeIssues]
+    assert [entry['name'] for entry in compiled['tasks']] == ['a']  # pyright: ignore[reportIndexIssue, reportGeneralTypeIssues]  # SAFETY: `compile_app_definitions` gives a plain dict whose `tasks` entry is a list of dicts that the type does not declare
 
 
 # --- the retry codes of a task ------------------------------------------------------------------------------------------
@@ -192,12 +192,8 @@ def test_each_retry_code_that_the_task_does_not_declare_is_its_own_problem_and_a
 
 
 def test_a_text_in_the_list_of_retry_codes_is_refused_with_an_error_that_names_the_entry() -> None:
-    entry: Any = 'BROKR_ERROR'
-    try:
-        task = _task('fs3_retry_text', retry=Retry.fixed(max_attempts=2, delay=timedelta(seconds=1), on=(entry,)))
-    except (TypeError, ValueError) as error:
-        assert 'BROKR_ERROR' in str(error), str(error)
-        return
+    entry = 'BROKR_ERROR'
+    task = _task('fs3_retry_text', retry=Retry.fixed(max_attempts=2, delay=timedelta(seconds=1), on=(entry,)))  # pyright: ignore[reportArgumentType]  # SAFETY: the test lists a text where the type wants a built-in code or an error class, to see the refusal of the check
     problems = _problems(task)
     assert any('BROKR_ERROR' in p.detail for p in problems), problems
 
@@ -206,11 +202,7 @@ def test_a_text_in_the_list_of_retry_codes_is_refused_with_an_error_that_names_t
 
 
 def test_a_log_format_that_is_not_a_member_of_the_closed_enum_is_refused() -> None:
-    kind: Any = 'XML'
-    try:
-        telemetry = horsies.Telemetry(logs=kind)
-    except (TypeError, ValueError):
-        return
+    telemetry = horsies.Telemetry(logs='XML')  # pyright: ignore[reportArgumentType]  # SAFETY: the test gives a text where the type wants a `LogFormat`, to see the refusal of the check
     task = _task('fs3_log_format')
     created = horsies.AsyncHorsies.create(
         Definitions(tasks=(task,)),

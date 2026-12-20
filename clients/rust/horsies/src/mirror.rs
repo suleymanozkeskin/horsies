@@ -369,6 +369,10 @@ pub(crate) fn deploy_code_to_core(value: DeployCode) -> horsies_core::catalog::D
         DeployCode::DatabaseServerVersionUnsupported => {
             horsies_core::catalog::DeployCode::DatabaseServerVersionUnsupported
         }
+        DeployCode::WakeUpRouteNotRegistered => {
+            horsies_core::catalog::DeployCode::WakeUpRouteNotRegistered
+        }
+        DeployCode::TaskNotQueued => horsies_core::catalog::DeployCode::TaskNotQueued,
     }
 }
 
@@ -552,6 +556,10 @@ pub(crate) fn deploy_code_of_core(value: horsies_core::catalog::DeployCode) -> D
         horsies_core::catalog::DeployCode::DatabaseServerVersionUnsupported => {
             DeployCode::DatabaseServerVersionUnsupported
         }
+        horsies_core::catalog::DeployCode::WakeUpRouteNotRegistered => {
+            DeployCode::WakeUpRouteNotRegistered
+        }
+        horsies_core::catalog::DeployCode::TaskNotQueued => DeployCode::TaskNotQueued,
     }
 }
 
@@ -682,6 +690,23 @@ pub(crate) fn invalid_call_code_to_core(
         InvalidCallCode::DurationNotWholeMicroseconds => {
             Some(horsies_core::catalog::InvalidCallCode::DurationNotWholeMicroseconds)
         }
+        InvalidCallCode::SignalNameReserved => {
+            Some(horsies_core::catalog::InvalidCallCode::SignalNameReserved)
+        }
+        InvalidCallCode::WindowEndsBeforeStart => {
+            Some(horsies_core::catalog::InvalidCallCode::WindowEndsBeforeStart)
+        }
+        InvalidCallCode::BatchEmpty => Some(horsies_core::catalog::InvalidCallCode::BatchEmpty),
+        InvalidCallCode::QueueNameInvalid => {
+            Some(horsies_core::catalog::InvalidCallCode::QueueNameInvalid)
+        }
+        InvalidCallCode::CallStorageMismatch => {
+            Some(horsies_core::catalog::InvalidCallCode::CallStorageMismatch)
+        }
+        InvalidCallCode::InputNotJson => Some(horsies_core::catalog::InvalidCallCode::InputNotJson),
+        InvalidCallCode::IdGenerationFailed => {
+            Some(horsies_core::catalog::InvalidCallCode::IdGenerationFailed)
+        }
     }
 }
 
@@ -811,6 +836,23 @@ pub(crate) fn invalid_call_code_of_core(
         }
         horsies_core::catalog::InvalidCallCode::DurationNotWholeMicroseconds => {
             Some(InvalidCallCode::DurationNotWholeMicroseconds)
+        }
+        horsies_core::catalog::InvalidCallCode::SignalNameReserved => {
+            Some(InvalidCallCode::SignalNameReserved)
+        }
+        horsies_core::catalog::InvalidCallCode::WindowEndsBeforeStart => {
+            Some(InvalidCallCode::WindowEndsBeforeStart)
+        }
+        horsies_core::catalog::InvalidCallCode::BatchEmpty => Some(InvalidCallCode::BatchEmpty),
+        horsies_core::catalog::InvalidCallCode::QueueNameInvalid => {
+            Some(InvalidCallCode::QueueNameInvalid)
+        }
+        horsies_core::catalog::InvalidCallCode::CallStorageMismatch => {
+            Some(InvalidCallCode::CallStorageMismatch)
+        }
+        horsies_core::catalog::InvalidCallCode::InputNotJson => Some(InvalidCallCode::InputNotJson),
+        horsies_core::catalog::InvalidCallCode::IdGenerationFailed => {
+            Some(InvalidCallCode::IdGenerationFailed)
         }
     }
 }
@@ -2137,6 +2179,9 @@ pub(crate) fn check_problem_code_to_core(
         CheckProblemCode::RecordUnionMembersOverlap => {
             Some(horsies_core::check::CheckProblemCode::RecordUnionMembersOverlap)
         }
+        CheckProblemCode::ScheduleLimitKeyInvalid => {
+            Some(horsies_core::check::CheckProblemCode::ScheduleLimitKeyInvalid)
+        }
     }
 }
 
@@ -2582,6 +2627,9 @@ pub(crate) fn check_problem_code_of_core(
         horsies_core::check::CheckProblemCode::AppDatabaseNameRepeated => {
             Some(CheckProblemCode::AppDatabaseNameRepeated)
         }
+        horsies_core::check::CheckProblemCode::ScheduleLimitKeyInvalid => {
+            Some(CheckProblemCode::ScheduleLimitKeyInvalid)
+        }
     }
 }
 
@@ -2992,6 +3040,10 @@ pub(crate) fn reason_code_to_core(value: ReasonCode) -> Option<horsies_core::ref
         ReasonCode::DatabaseServerVersionUnsupported => {
             Some(horsies_core::refusal::RefusalCode::DatabaseServerVersionUnsupported)
         }
+        ReasonCode::WakeUpRouteNotRegistered => {
+            Some(horsies_core::refusal::RefusalCode::WakeUpRouteNotRegistered)
+        }
+        ReasonCode::TaskNotQueued => Some(horsies_core::refusal::RefusalCode::TaskNotQueued),
         ReasonCode::InputRefused => Some(horsies_core::refusal::RefusalCode::InputRefused),
         ReasonCode::PayloadRefused => Some(horsies_core::refusal::RefusalCode::PayloadRefused),
         ReasonCode::ValueTooLarge => Some(horsies_core::refusal::RefusalCode::ValueTooLarge),
@@ -3101,6 +3153,21 @@ pub(crate) fn reason_code_to_core(value: ReasonCode) -> Option<horsies_core::ref
         }
         ReasonCode::DurationNotWholeMicroseconds => {
             Some(horsies_core::refusal::RefusalCode::DurationNotWholeMicroseconds)
+        }
+        ReasonCode::SignalNameReserved => {
+            Some(horsies_core::refusal::RefusalCode::SignalNameReserved)
+        }
+        ReasonCode::WindowEndsBeforeStart => {
+            Some(horsies_core::refusal::RefusalCode::WindowEndsBeforeStart)
+        }
+        ReasonCode::BatchEmpty => Some(horsies_core::refusal::RefusalCode::BatchEmpty),
+        ReasonCode::QueueNameInvalid => Some(horsies_core::refusal::RefusalCode::QueueNameInvalid),
+        ReasonCode::CallStorageMismatch => {
+            Some(horsies_core::refusal::RefusalCode::CallStorageMismatch)
+        }
+        ReasonCode::InputNotJson => Some(horsies_core::refusal::RefusalCode::InputNotJson),
+        ReasonCode::IdGenerationFailed => {
+            Some(horsies_core::refusal::RefusalCode::IdGenerationFailed)
         }
         ReasonCode::UnhandledException => None,
         ReasonCode::ReturnTypeMismatch => None,
@@ -3476,6 +3543,10 @@ pub(crate) fn reason_code_of_core(value: horsies_core::refusal::RefusalCode) -> 
         horsies_core::refusal::RefusalCode::DatabaseServerVersionUnsupported => {
             Some(ReasonCode::DatabaseServerVersionUnsupported)
         }
+        horsies_core::refusal::RefusalCode::WakeUpRouteNotRegistered => {
+            Some(ReasonCode::WakeUpRouteNotRegistered)
+        }
+        horsies_core::refusal::RefusalCode::TaskNotQueued => Some(ReasonCode::TaskNotQueued),
         horsies_core::refusal::RefusalCode::InputRefused => Some(ReasonCode::InputRefused),
         horsies_core::refusal::RefusalCode::PayloadRefused => Some(ReasonCode::PayloadRefused),
         horsies_core::refusal::RefusalCode::ValueTooLarge => Some(ReasonCode::ValueTooLarge),
@@ -3585,6 +3656,21 @@ pub(crate) fn reason_code_of_core(value: horsies_core::refusal::RefusalCode) -> 
         }
         horsies_core::refusal::RefusalCode::DurationNotWholeMicroseconds => {
             Some(ReasonCode::DurationNotWholeMicroseconds)
+        }
+        horsies_core::refusal::RefusalCode::SignalNameReserved => {
+            Some(ReasonCode::SignalNameReserved)
+        }
+        horsies_core::refusal::RefusalCode::WindowEndsBeforeStart => {
+            Some(ReasonCode::WindowEndsBeforeStart)
+        }
+        horsies_core::refusal::RefusalCode::BatchEmpty => Some(ReasonCode::BatchEmpty),
+        horsies_core::refusal::RefusalCode::QueueNameInvalid => Some(ReasonCode::QueueNameInvalid),
+        horsies_core::refusal::RefusalCode::CallStorageMismatch => {
+            Some(ReasonCode::CallStorageMismatch)
+        }
+        horsies_core::refusal::RefusalCode::InputNotJson => Some(ReasonCode::InputNotJson),
+        horsies_core::refusal::RefusalCode::IdGenerationFailed => {
+            Some(ReasonCode::IdGenerationFailed)
         }
         horsies_core::refusal::RefusalCode::KeyConflict => None,
         horsies_core::refusal::RefusalCode::RunLimitFull => Some(ReasonCode::RunLimitFull),

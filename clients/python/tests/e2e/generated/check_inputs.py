@@ -32,7 +32,7 @@ from tests.e2e.generated.program_text import run_input
 
 def _work(path: str, palette_task: str = 'gen_task_none') -> Work:
     assert palette_task == 'gen_task_none' or palette_task.startswith('gen_task_'), palette_task
-    return Work(path=path, palette_task=palette_task, script=(ScriptOk(),))  # type: ignore[arg-type]
+    return Work(path=path, palette_task=palette_task, script=(ScriptOk(),))  # type: ignore[arg-type]  # SAFETY: the assert above checks the name against the palette task names; `Work` types it as the closed `PaletteTaskName`
 
 
 _PLAIN: Final = Graph(

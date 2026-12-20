@@ -10,13 +10,13 @@ waits: the test runtime and an unheld live body run as before.
 from __future__ import annotations
 
 import json
-import os
 from datetime import timedelta
 from enum import Enum
 from typing import Final, Literal, cast, get_args
 
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import BODY_TIMEOUT, GATED_BODY_TIMEOUT
+from tests import environment
 
 HOLD_VARIABLE: Final = 'HORSIES_GEN_HOLD'
 """The process variable that holds the JSON list of the held gates."""
@@ -35,18 +35,18 @@ def hold_text(gates: frozenset[HeldGate]) -> str:
     return json.dumps(sorted([stage, path] for stage, path in gates))
 
 
-def _gate_of(item: object, text: str) -> HeldGate:
-    if not isinstance(item, list) or len(cast('list[object]', item)) != 2:
+def _gate_of(item: object, text: str) -> HeldGate:  # SAFETY: the value is read from a hold file (JSON data of any type); the function checks its type before it reads it
+    if not isinstance(item, list) or len(cast('list[object]', item)) != 2:  # SAFETY: the value is read from a hold file (JSON data of any type); the function checks its type before it reads it
         raise HoldTextError(f'{HOLD_VARIABLE} holds {item!r}, not a [stage, path] pair: {text!r}')
-    stage, path = cast('list[object]', item)
+    stage, path = cast('list[object]', item)  # SAFETY: the value is read from a hold file (JSON data of any type); the function checks its type before it reads it
     if stage not in get_args(HoldStage) or not isinstance(path, str):
         raise HoldTextError(f'{HOLD_VARIABLE} holds {item!r}, not a [stage, path] pair: {text!r}')
-    return (cast('HoldStage', stage), path)
+    return (cast('HoldStage', stage), path)  # SAFETY: the check above proves that `stage` is one of the hold stages
 
 
 def held_gates() -> frozenset[HeldGate]:
     """The gates named in `HORSIES_GEN_HOLD`; none when the variable is not set."""
-    text = os.environ.get(HOLD_VARIABLE)
+    text = environment.optional_variable(HOLD_VARIABLE)
     if text is None:
         return frozenset()
     try:
@@ -55,7 +55,7 @@ def held_gates() -> frozenset[HeldGate]:
         raise HoldTextError(f'{HOLD_VARIABLE} is not JSON: {cause}') from cause
     if not isinstance(decoded, list):
         raise HoldTextError(f'{HOLD_VARIABLE} is not a JSON list: {text!r}')
-    return frozenset(_gate_of(item, text) for item in cast('list[object]', decoded))
+    return frozenset(_gate_of(item, text) for item in cast('list[object]', decoded))  # SAFETY: the value is read from a hold file (JSON data of any type); the function checks its type before it reads it
 
 
 def gate_name(stage: HoldStage, path: str) -> str:
@@ -108,7 +108,7 @@ class PlantTextError(Exception):
 
 def planted_bug() -> PlantedBug:
     """The bug named in `HORSIES_GEN_PLANT`; `NONE` when the variable is not set."""
-    text = os.environ.get(PLANT_VARIABLE)
+    text = environment.optional_variable(PLANT_VARIABLE)
     if text is None:
         return PlantedBug.NONE
     try:

@@ -89,10 +89,7 @@ macro_rules! async_program {
                     TaskSpec::new($execution, GATED_BODY_TIMEOUT)
                 }
 
-                async fn run(
-                    attempt: Attempt,
-                    value: Label,
-                ) -> Result<Done, AttemptStop<NoError>> {
+                async fn run(attempt: Attempt, value: Label) -> Result<Done, AttemptStop<NoError>> {
                     let label = value.label;
                     start_only("child", &label, &attempt).await;
                     let gate = gate_name("child", &label);
@@ -102,7 +99,7 @@ macro_rules! async_program {
                             return Ok(Done {
                                 stage: "child".to_owned(),
                                 label,
-                            })
+                            });
                         }
                         Ok(StoppableGateAnswer::TimedOut(closed)) => {
                             panic!("child {label}: the gate {} was never opened", closed.gate)
@@ -171,10 +168,7 @@ macro_rules! async_program {
                     DurableFunctionSpec::new($execution, WORKFLOW_DEADLINE)
                 }
 
-                async fn run(
-                    ctx: WorkflowContext,
-                    value: Label,
-                ) -> Result<Done, RunStop<NoError>> {
+                async fn run(ctx: WorkflowContext, value: Label) -> Result<Done, RunStop<NoError>> {
                     match ctx.run_step(ChildStep::call(value)).await {
                         Ok(done) => Ok(done),
                         Err(failure) => Err(failure.into()),
@@ -212,7 +206,10 @@ macro_rules! async_program {
                     match value.child_form {
                         ChildForm::Durable => {
                             let _cancel = ctx
-                                .start_child(ChildDurable::call(cancel_input), ChildAtParentEnd::Cancel)
+                                .start_child(
+                                    ChildDurable::call(cancel_input),
+                                    ChildAtParentEnd::Cancel,
+                                )
                                 .await;
                             let _keep = ctx
                                 .start_child(
@@ -228,10 +225,7 @@ macro_rules! async_program {
                                     )
                                     .await;
                                 match ctx
-                                    .wait_first(
-                                        (EndRequest::arrival(), waited),
-                                        ACCEPT_WINDOW,
-                                    )
+                                    .wait_first((EndRequest::arrival(), waited), ACCEPT_WINDOW)
                                     .await
                                 {
                                     FirstOf2::First(requested) => {
@@ -241,20 +235,14 @@ macro_rules! async_program {
                                             }))
                                             .await
                                         {
-                                            Ok(_) => {
-                                                return Err(requested.end_run_cancelled())
-                                            }
+                                            Ok(_) => return Err(requested.end_run_cancelled()),
                                             Err(failure) => return Err(failure.into()),
                                         }
                                     }
                                     FirstOf2::Second(Ok(_)) => {
-                                        return Ok(Imported {
-                                            label: value.label,
-                                        })
+                                        return Ok(Imported { label: value.label });
                                     }
-                                    FirstOf2::Second(Err(failure)) => {
-                                        return Err(failure.into())
-                                    }
+                                    FirstOf2::Second(Err(failure)) => return Err(failure.into()),
                                     FirstOf2::TimeReached(_) => panic!(
                                         "{}: neither an end request nor the child came",
                                         value.label
@@ -262,15 +250,16 @@ macro_rules! async_program {
                                 }
                             }
                             match ctx.run_child(ChildDurable::call(waited_input)).await {
-                                Ok(_) => Ok(Imported {
-                                    label: value.label,
-                                }),
+                                Ok(_) => Ok(Imported { label: value.label }),
                                 Err(failure) => Err(failure.into()),
                             }
                         }
                         ChildForm::Graph => {
                             let _cancel = ctx
-                                .start_child(ChildGraph::call(cancel_input), ChildAtParentEnd::Cancel)
+                                .start_child(
+                                    ChildGraph::call(cancel_input),
+                                    ChildAtParentEnd::Cancel,
+                                )
                                 .await;
                             let _keep = ctx
                                 .start_child(
@@ -279,9 +268,7 @@ macro_rules! async_program {
                                 )
                                 .await;
                             match ctx.run_child(ChildGraph::call(waited_input)).await {
-                                Ok(_) => Ok(Imported {
-                                    label: value.label,
-                                }),
+                                Ok(_) => Ok(Imported { label: value.label }),
                                 Err(failure) => Err(failure.into()),
                             }
                         }
@@ -298,7 +285,9 @@ macro_rules! async_program {
                     .graph::<ChildGraph>()
             }
 
-            pub fn import_call(input: ImportIn) -> DurableFunctionCall<ImportIn, Imported, NoError> {
+            pub fn import_call(
+                input: ImportIn,
+            ) -> DurableFunctionCall<ImportIn, Imported, NoError> {
                 ImportJob::call(input)
             }
 
@@ -340,7 +329,10 @@ pub fn worker(mode: Mode) -> Worker {
 
 use horsies::SharedProcessSpec;
 
-pub fn import_call(mode: Mode, input: ImportIn) -> DurableFunctionCall<ImportIn, Imported, NoError> {
+pub fn import_call(
+    mode: Mode,
+    input: ImportIn,
+) -> DurableFunctionCall<ImportIn, Imported, NoError> {
     match mode {
         Mode::Isolated => isolated::import_call(input),
         Mode::SharedAsync => shared_async::import_call(input),

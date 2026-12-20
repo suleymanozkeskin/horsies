@@ -118,17 +118,17 @@ class LivePlan:
 LiveVerdict = LivePlan | NotLive
 
 
-def _strings(value: object) -> Iterable[str]:
+def _strings(value: object) -> Iterable[str]:  # SAFETY: the value is read from a corpus or a night file (JSON data of any type); the function checks its type before it reads it
     """Every text in a JSON value, keys included."""
     match value:
         case str():
             yield value
         case dict():
-            for key, item in cast('dict[object, object]', value).items():
+            for key, item in cast('dict[object, object]', value).items():  # SAFETY: the value is read from a corpus or a night file (JSON data of any type); the function checks its type before it reads it
                 yield str(key)
                 yield from _strings(item)
         case list():
-            for item in cast('list[object]', value):
+            for item in cast('list[object]', value):  # SAFETY: the value is read from a corpus or a night file (JSON data of any type); the function checks its type before it reads it
                 yield from _strings(item)
         case _:
             return

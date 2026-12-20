@@ -21,7 +21,11 @@ impl ReportGeneratorClient {
     ) -> ReportSourceOutcome {
         let _ = idempotency_key;
         if report_id.starts_with("unavailable") {
-            return ReportSourceOutcome { download_url: String::new(), unavailable: true, source_name: "warehouse".to_string() };
+            return ReportSourceOutcome {
+                download_url: String::new(),
+                unavailable: true,
+                source_name: "warehouse".to_string(),
+            };
         }
         ReportSourceOutcome {
             download_url: format!("https://reports.test/{report_id}.{format:?}"),

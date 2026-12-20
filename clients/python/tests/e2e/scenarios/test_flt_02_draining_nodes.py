@@ -26,14 +26,14 @@ MODE_PARAMS: Final = [pytest.param(mode, id=mode.value) for mode in (Mode.ISOLAT
 EXPECTED_BODY_STARTS: Final = {('drain', RETRIED_LABEL): 1, ('drain', DEFAULT_LABEL): 1}
 
 
-def is_cancelled_by_operator(outcome: object) -> bool:
+def is_cancelled_by_operator(outcome: object) -> bool:  # SAFETY: `outcome` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
     return (
         isinstance(outcome, horsies.NotCompleted) and isinstance(outcome.reason, horsies.Cancelled)
         and outcome.reason.code is horsies.CancelCause.CANCELLED_BY_OPERATOR
     )
 
 
-def is_cancelled_by_ending(outcome: object) -> bool:
+def is_cancelled_by_ending(outcome: object) -> bool:  # SAFETY: `outcome` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
     return (
         isinstance(outcome, horsies.NotCompleted) and isinstance(outcome.reason, horsies.Cancelled)
         and outcome.reason.code is horsies.CancelCause.CANCELLED_BY_WORKFLOW_ENDING

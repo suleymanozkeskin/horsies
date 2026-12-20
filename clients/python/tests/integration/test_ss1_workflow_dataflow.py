@@ -127,7 +127,7 @@ async def _receive_record(attempt: horsies.AsyncAttempt, value: Carried) -> hors
             flag=record.nested.flag,
             depth=record.nested.depth,
             items=record.items,
-            nested_is_inner=isinstance(record.nested, Inner),  # pyright: ignore[reportUnnecessaryIsInstance]
+            nested_is_inner=isinstance(record.nested, Inner),  # pyright: ignore[reportUnnecessaryIsInstance]  # SAFETY: the checker sees the isinstance as always true; the test records the class that the decoder gave
         )
     )
 

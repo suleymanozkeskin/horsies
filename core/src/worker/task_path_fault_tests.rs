@@ -36,7 +36,7 @@ use crate::broker::error::BrokerError;
 use crate::broker::expiry_and_orphans::run_lease_expiry_pass;
 use crate::broker::outbox::{
     call_answer_outbox, ensure_app_outbox_schema, outbox_send_in_tx, verify_separate_app_database,
-    AppOutbox, AppliedCommandOutcome, CallAnswerOutcome,
+    AppOutbox, AppliedCommandOutcome, CallAnswerOutcome, FIXTURE_RETENTION,
 };
 use crate::broker::output_chunks::{
     append_output_chunk, append_output_end_marker, read_output_chunks, AppendOutputChunkRequest,
@@ -598,6 +598,7 @@ async fn send_and_claim_begin(
             limit: crate::broker::claims::ClaimLimit::from_constant(16),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
+            runs_held_by_worker: Vec::new(),
         },
     )
     .await
@@ -700,6 +701,7 @@ async fn fault_lost_begin_reply_reset_peer_reconciles_without_duplicates() {
             limit: crate::broker::claims::ClaimLimit::from_constant(4),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
+            runs_held_by_worker: Vec::new(),
         },
     )
     .await
@@ -867,6 +869,7 @@ async fn claim_one_live_and_one_expired_attempt(
             limit: crate::broker::claims::ClaimLimit::from_constant(4),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
+            runs_held_by_worker: Vec::new(),
         },
     )
     .await
@@ -1008,6 +1011,7 @@ async fn a_failed_classification_keeps_the_begun_attempts_and_leaves_the_others_
             limit: crate::broker::claims::ClaimLimit::from_constant(4),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
+            runs_held_by_worker: Vec::new(),
         },
     )
     .await
@@ -1149,6 +1153,7 @@ async fn a_failed_group_b_keeps_committed_group_a_items_and_records_group_b_unbe
             limit: crate::broker::claims::ClaimLimit::from_constant(4),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
+            runs_held_by_worker: Vec::new(),
         },
     )
     .await
@@ -1281,6 +1286,7 @@ async fn fault_lost_end_batch_reply_reset_peer_reconciles_once() {
             limit: crate::broker::claims::ClaimLimit::from_constant(4),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
+            runs_held_by_worker: Vec::new(),
         },
     )
     .await
@@ -1377,6 +1383,7 @@ async fn fault_lost_end_batch_reply_reset_peer_reconciles_once() {
             limit: crate::broker::claims::ClaimLimit::from_constant(64),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
+            runs_held_by_worker: Vec::new(),
         },
     )
     .await
@@ -1725,6 +1732,7 @@ async fn fault_solo_at_once_shared_child_death_and_reused_fresh_process_confirma
             limit: crate::broker::claims::ClaimLimit::from_constant(4),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
+            runs_held_by_worker: Vec::new(),
         },
     )
     .await
@@ -1867,6 +1875,7 @@ async fn fault_solo_at_once_shared_child_death_and_reused_fresh_process_confirma
             limit: crate::broker::claims::ClaimLimit::from_constant(1),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
+            runs_held_by_worker: Vec::new(),
         },
     )
     .await
@@ -2020,9 +2029,16 @@ async fn fault_separate_app_db_outbox_relay_crash_recovery_and_call_lock() {
         .await
         .expect("begin app DB tx");
 
-    let deferred = outbox_send_in_tx(&mut app_tx, StatementLog::Off, &outbox, &prepared, deadline)
-        .await
-        .expect("insert row into horsies_app_outbox");
+    let deferred = outbox_send_in_tx(
+        &mut app_tx,
+        StatementLog::Off,
+        &outbox,
+        &prepared,
+        FIXTURE_RETENTION,
+        deadline,
+    )
+    .await
+    .expect("insert row into horsies_app_outbox");
 
     // While caller tx is STILL OPEN: call_answer_outbox MUST return NotCommittedYet without blocking!
     let probe_start = Instant::now();
@@ -2274,6 +2290,7 @@ async fn fault_sync_live_output_chunk_lost_reply_duplicate_seq_and_stale_fence()
             limit: crate::broker::claims::ClaimLimit::from_constant(1),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
+            runs_held_by_worker: Vec::new(),
         },
     )
     .await
@@ -2641,8 +2658,8 @@ async fn fault_run_limit_wait_refuse_concurrency_state7_arrival_and_grow_pass() 
     assert!(matches!(
         repeated,
         SetMaxOpenOutcome::AlreadyApplied {
-            old_max_open: Some(2),
-            new_max_open: Some(4),
+            old_max_open: 2,
+            new_max_open: 4,
             current_max_open: 4,
             ..
         }

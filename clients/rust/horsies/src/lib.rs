@@ -19,7 +19,9 @@
 //!   `chrono_tz::Tz`.
 //!
 //! The Rust rule that every outcome is looked at is checked at compile time only: `#[must_use]` on the answer types
-//! and the denied lints below. There is no run-time tracking of a dropped outcome.
+//! and the denied lints below. `#[horsies::workflow]` puts `#[deny(unused_must_use)]` on the body that it owns (`run`
+//! of a durable function, `build` of a graph), so a workflow body that drops an outcome does not compile whatever
+//! lints the crate sets. There is no run-time tracking of a dropped outcome.
 //!
 //! The lints that the docs tell a program to set: `unused_must_use = "deny"` and `unused_variables = "deny"` in
 //! `[lints.rust]`, and `clippy::unused_result_ok` in CI. `let _ = ..` is the documented deliberate discard.
@@ -295,6 +297,8 @@ pub mod blocking {
     pub use crate::blocking_forms::*;
 }
 
+pub mod cli;
+
 pub use client::*;
 pub use code_sets::*;
 pub use context::*;
@@ -307,6 +311,7 @@ pub use runs::*;
 pub use testing::*;
 
 mod panics;
+mod producer_metrics;
 mod trace_context;
 
 /// The panic payload of a programmer defect or a catastrophic failure. It is never returned. Examples: a second

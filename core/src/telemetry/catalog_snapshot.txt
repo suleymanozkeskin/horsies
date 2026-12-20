@@ -66,8 +66,8 @@ horsies.task.claims.released
   kind: counter
   unit: 1
   recorder: worker
-  help: Claimed tasks that the worker released before they ran, by reason.
-  label reason (horsies.reason): "pool_stopping" "pool_failed" "queue_full" "no_child_of_its_kind" "runner_beats_failed_closed"
+  help: Claimed tasks that the worker released or dropped before they ran, by reason.
+  label reason (horsies.reason): "pool_stopping" "pool_failed" "queue_full" "no_child_of_its_kind" "runner_beats_failed_closed" "source_state_conflict" "task_absent"
 horsies.end_path.retries
   prometheus: horsies_end_path_retries_total
   kind: counter
@@ -151,7 +151,7 @@ horsies.schedule.fires.refused
   recorder: worker
   help: Fire times of schedules that the scheduler of this worker refused, by schedule and cause. A schedule that data owns counts under (data_schedule). The schedule moves on and never fires the slot again.
   label schedule (horsies.schedule): declared schedule names, fallback "(unknown)", then "(data_schedule)"
-  label cause (horsies.schedule.refusal.cause): "ID_RANGE_CLOSED" "RUN_LIMIT_FULL" "QUEUE_NOT_SERVED_FOR_TASK_MODE" "VALUE_OVER_REGISTERED_LIMIT" "FIRE_TIME_HELD_BY_ANOTHER_RUN"
+  label cause (horsies.schedule.refusal.cause): "ID_RANGE_CLOSED" "RUN_LIMIT_FULL" "QUEUE_NOT_SERVED_FOR_TASK_MODE" "VALUE_OVER_REGISTERED_LIMIT" "FIRE_TIME_HELD_BY_ANOTHER_RUN" "LIMIT_KEY_INVALID" "STORED_INPUT_UNREADABLE"
 horsies.relay.commands
   prometheus: horsies_relay_commands_total
   kind: counter

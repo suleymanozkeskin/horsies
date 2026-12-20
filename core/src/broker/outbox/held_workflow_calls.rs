@@ -28,7 +28,7 @@
     clippy::unused_result_ok
 )]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use uuid::Uuid;
@@ -36,12 +36,12 @@ use uuid::Uuid;
 use super::{app_outbox_insert_statement, held_caller_command_statement};
 use super::{
     format_range_ids_csv, read_opt_timestamp_detail, read_replayed_end_detail, read_u32_detail,
-    read_u8_detail, read_uuid_detail, write_opt_i16, write_opt_timestamp, AppOutbox,
-    AppliedCommandOutcome, CallAnswerOutcome, CallerCommandAnswerCode, CallerCommandKind,
-    DeferredCallRecord, DeferredCallStorage, DeferredRunEntry, DeferredVerb, HeldCallOrigin,
-    Keying, OutboxError, RunDefinition, WorkflowBatchAppliedItem, ANSWER_DETAIL_VERSION,
-    CALLER_COMMAND_PAYLOAD_MAXIMUM, COMMAND_PAYLOAD_VERSION, HELD_CALLER_COMMAND_INSERT,
-    MAX_INLINE_BATCH_ANSWER_ITEMS,
+    read_u8_detail, read_uuid_detail, refused_range_ids, write_opt_i16, write_opt_timestamp,
+    AppOutbox, AppliedCommandOutcome, CallAnswerOutcome, CallerCommandAnswerCode,
+    CallerCommandKind, DeferredCallRecord, DeferredCallStorage, DeferredRunEntry, DeferredVerb,
+    HeldCallOrigin, Keying, OutboxError, RunDefinition, WorkflowBatchAppliedItem,
+    ANSWER_DETAIL_VERSION, CALLER_COMMAND_PAYLOAD_MAXIMUM, COMMAND_PAYLOAD_VERSION,
+    HELD_CALLER_COMMAND_INSERT, MAX_INLINE_BATCH_ANSWER_ITEMS,
 };
 use crate::broker::core_rows::{column, one_row, query_in, StatementLog};
 use crate::broker::error::BrokerError;
@@ -574,8 +574,8 @@ pub(super) async fn admit_and_hold_starts(
     items: &[PreparedWorkflowStart],
     deadline: WorkDeadline,
 ) -> Result<CallerTransactionId, OutboxError> {
-    let ranges = match resolve_period_ranges(tx, log, &run_classes_of(items), deadline).await? {
-        EntryRanges::Resolved(ranges) => ranges,
+    let resolved = match resolve_period_ranges(tx, log, &run_classes_of(items), deadline).await? {
+        EntryRanges::Resolved(resolved) => resolved,
         EntryRanges::NoOpenRange {
             entry_index,
             retention_class_id,
@@ -598,9 +598,11 @@ pub(super) async fn admit_and_hold_starts(
             .into())
         }
     };
-    match insert_held_row(tx, log, held, &ranges, deadline).await? {
+    match insert_held_row(tx, log, held, &resolved.distinct, deadline).await? {
         HeldInsert::Inserted(caller_transaction) => Ok(caller_transaction),
-        HeldInsert::RangesNotOpen(not_open) => Err(range_not_open(items, &not_open)),
+        HeldInsert::RangesNotOpen(not_open) => {
+            Err(range_not_open(items, &resolved.of_entry, &not_open))
+        }
     }
 }
 
@@ -705,9 +707,8 @@ fn check_item(
 /// The period ranges of `(id, retention class)` entries.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum EntryRanges {
-    /// Every period-class entry has its range (sorted, distinct); a forever
-    /// class adds none.
-    Resolved(BTreeSet<i32>),
+    /// Every period-class entry has its range; a forever class adds none.
+    Resolved(ResolvedRanges),
     /// No range covers the entry's id in its period class yet.
     NoOpenRange {
         entry_index: usize,
@@ -718,6 +719,15 @@ pub(crate) enum EntryRanges {
         entry_index: usize,
         retention_class_id: i16,
     },
+}
+
+/// The period ranges of the entries of a held call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ResolvedRanges {
+    /// The distinct ranges, sorted.
+    pub(crate) distinct: BTreeSet<i32>,
+    /// The range of each period-class entry, by entry index.
+    pub(crate) of_entry: BTreeMap<usize, i32>,
 }
 
 /// Resolves the period ranges of the entries' ids in their workflow classes,
@@ -742,7 +752,10 @@ pub(super) async fn resolve_period_ranges(
     let rows = query_in(tx, log, &statement, deadline)
         .await
         .map_err(BrokerError::from)?;
-    let mut ranges = BTreeSet::new();
+    let mut ranges = ResolvedRanges {
+        distinct: BTreeSet::new(),
+        of_entry: BTreeMap::new(),
+    };
     for (entry_index, row) in rows.iter().enumerate() {
         let family: Option<i16> =
             column(row, &RESOLVE_WORKFLOW_RANGES, "family").map_err(BrokerError::from)?;
@@ -753,7 +766,8 @@ pub(super) async fn resolve_period_ranges(
         let retention_class_id = classes[entry_index];
         match (StartClass::of_row(family, class_kind), range_id) {
             (StartClass::Period, Some(range)) => {
-                let _new = ranges.insert(range);
+                let _new = ranges.distinct.insert(range);
+                let _before = ranges.of_entry.insert(entry_index, range);
             }
             (StartClass::Period, None) => {
                 return Ok(EntryRanges::NoOpenRange {
@@ -818,97 +832,45 @@ pub(super) async fn insert_held_row(
             caller_xid,
         )));
     }
-    Ok(HeldInsert::RangesNotOpen(parse_range_ids(
-        not_open.as_deref().unwrap_or(""),
+    Ok(HeldInsert::RangesNotOpen(refused_range_ids(
+        not_open.as_deref(),
     )?))
 }
 
-/// The range ids of the admission's "not open" list.
-fn parse_range_ids(csv: &str) -> Result<Vec<i32>, OutboxError> {
-    csv.split(',')
-        .map(str::trim)
-        .filter(|part| !part.is_empty())
-        .map(|part| {
-            part.parse::<i32>()
-                .map_err(|err| OutboxError::CorruptCommandRecord {
-                    reason: format!("range admission listed {part:?}: {err}"),
-                })
-        })
-        .collect()
-}
-
-/// The refusal of a held start whose range closed before the admission.
-fn range_not_open(items: &[PreparedWorkflowStart], not_open: &[i32]) -> OutboxError {
-    let retention_class_id = items.first().map_or(0, |item| item.retention_class_id);
-    StartWorkflowError::IdRangeNotOpen {
-        item_index: 0,
-        retention_class_id,
-        range_id: not_open.first().copied(),
+/// The refusal of a held start whose range closed before the admission: the
+/// first item that holds a closed range, with its class and range. Pure.
+///
+/// The admission is asked about the ranges of the items only. A refused
+/// range that no item holds breaks that contract: the answer is a corrupt
+/// record and names no item.
+pub(super) fn range_not_open(
+    items: &[PreparedWorkflowStart],
+    of_entry: &BTreeMap<usize, i32>,
+    not_open: &[i32],
+) -> OutboxError {
+    let failing = (0..items.len()).find(|index| {
+        of_entry
+            .get(index)
+            .is_some_and(|range| not_open.contains(range))
+    });
+    match failing {
+        Some(index) => StartWorkflowError::IdRangeNotOpen {
+            item_index: index,
+            retention_class_id: items[index].retention_class_id,
+            range_id: of_entry.get(&index).copied(),
+        }
+        .into(),
+        None => OutboxError::CorruptCommandRecord {
+            reason: format!(
+                "the admission refused ranges {not_open:?} and no item of the batch holds one"
+            ),
+        },
     }
-    .into()
 }
 
 // ---------------------------------------------------------------------------
 // The outbox write on a separate app database
 // ---------------------------------------------------------------------------
-
-#[cfg(test)]
-/// Writes one start as an outbox row of kind 1 in the caller's open
-/// transaction on a separate app database, under the shared call lock. The
-/// relay applies it on the horsies database after the commit; its command id
-/// is the new run's id.
-pub(crate) async fn outbox_start_in_tx(
-    app_tx: &mut Transaction<'_>,
-    log: StatementLog,
-    outbox: &AppOutbox,
-    item: &PreparedWorkflowStart,
-    deadline: WorkDeadline,
-) -> Result<DeferredCallRecord, OutboxError> {
-    let payload = encode_start_payload(item, HeldCallOrigin::Caller)?;
-    let held = HeldWrite {
-        command_id: item.workflow_run_id,
-        verb: DeferredVerb::of(
-            CallerCommandKind::WorkflowStart,
-            Keying::of_once(&item.once),
-        ),
-        payload: &payload,
-        definition: test_definition_of(std::slice::from_ref(item)),
-    };
-    let entries = run_entries_of(std::slice::from_ref(item));
-    write_outbox_row(app_tx, log, outbox, &held, entries, deadline).await
-}
-
-#[cfg(test)]
-/// Writes a start batch of `1..=BATCH_ITEM_MAXIMUM` items as one outbox row
-/// of kind 6 (the relay applies it all or none). The command id is
-/// `explicit_command_id`, else the first item's run id.
-pub(crate) async fn outbox_start_batch_in_tx(
-    app_tx: &mut Transaction<'_>,
-    log: StatementLog,
-    outbox: &AppOutbox,
-    batch: &PreparedWorkflowStartBatch,
-    explicit_command_id: Option<Uuid>,
-    deadline: WorkDeadline,
-) -> Result<DeferredCallRecord, OutboxError> {
-    let payload = encode_start_batch_payload(batch, HeldCallOrigin::Caller)?;
-    let first = batch.items.first().map(|item| item.workflow_run_id);
-    let Some(command_id) = explicit_command_id.or(first) else {
-        return Err(
-            StartWorkflowError::Validation(WorkflowStartValidationError::BatchEmpty).into(),
-        );
-    };
-    let held = HeldWrite {
-        command_id,
-        verb: DeferredVerb::of(
-            CallerCommandKind::WorkflowStartBatch,
-            batch_keying(&batch.items),
-        ),
-        payload: &payload,
-        definition: test_definition_of(&batch.items),
-    };
-    let entries = run_entries_of(&batch.items);
-    write_outbox_row(app_tx, log, outbox, &held, entries, deadline).await
-}
 
 /// Inserts one outbox row of a held call kind on the app database and names
 /// the call for `call_answer_outbox`.
@@ -1026,9 +988,9 @@ pub(crate) async fn hold_starts_in_caller<T: CallerTransaction>(
     let db_now: DateTime<Utc> = read(&row, &clock, "db_now")?;
     let limit: Option<i64> = read_opt(&row, &clock, "stored_value_limit")?;
     check_start_items(items, db_now, limit)?;
-    let ranges = resolve_ranges_in_caller(run, &run_classes_of(items)).await?;
-    let ranges = match ranges {
-        EntryRanges::Resolved(ranges) => ranges,
+    let resolved = resolve_ranges_in_caller(run, &run_classes_of(items)).await?;
+    let resolved = match resolved {
+        EntryRanges::Resolved(resolved) => resolved,
         EntryRanges::NoOpenRange {
             entry_index,
             retention_class_id,
@@ -1051,14 +1013,11 @@ pub(crate) async fn hold_starts_in_caller<T: CallerTransaction>(
             .into())
         }
     };
-    match insert_held_row_in_caller(run, held, &ranges).await? {
+    match insert_held_row_in_caller(run, held, &resolved.distinct).await? {
         HeldInsert::Inserted(caller_transaction) => Ok(caller_transaction),
-        HeldInsert::RangesNotOpen(not_open) => Err(StartWorkflowError::IdRangeNotOpen {
-            item_index: 0,
-            retention_class_id: items.first().map_or(0, |item| item.retention_class_id),
-            range_id: not_open.first().copied(),
+        HeldInsert::RangesNotOpen(not_open) => {
+            Err(range_not_open(items, &resolved.of_entry, &not_open).into())
         }
-        .into()),
     }
 }
 
@@ -1108,12 +1067,16 @@ pub(super) fn entry_ranges(
     classes: &[i16],
     rows: &[(Option<i16>, Option<i16>, Option<i32>)],
 ) -> EntryRanges {
-    let mut ranges = BTreeSet::new();
+    let mut ranges = ResolvedRanges {
+        distinct: BTreeSet::new(),
+        of_entry: BTreeMap::new(),
+    };
     for (entry_index, (family, kind, range_id)) in rows.iter().enumerate() {
         let retention_class_id = classes[entry_index];
         match (StartClass::of_row(*family, *kind), range_id) {
             (StartClass::Period, Some(range)) => {
-                let _new = ranges.insert(*range);
+                let _new = ranges.distinct.insert(*range);
+                let _before = ranges.of_entry.insert(entry_index, *range);
             }
             (StartClass::Period, None) => {
                 return EntryRanges::NoOpenRange {
@@ -1155,8 +1118,8 @@ pub(crate) async fn insert_held_row_in_caller<T: CallerTransaction>(
         Some(_) => Ok(HeldInsert::Inserted(CallerTransactionId::from_i64(
             caller_xid,
         ))),
-        None => Ok(HeldInsert::RangesNotOpen(parse_range_ids(
-            not_open.as_deref().unwrap_or(""),
+        None => Ok(HeldInsert::RangesNotOpen(refused_range_ids(
+            not_open.as_deref(),
         )?)),
     }
 }
@@ -1210,6 +1173,26 @@ pub(super) fn caller_statements_for_column_check() -> Vec<CallerStatement> {
 mod pure_tests {
     use super::*;
 
+    /// A refused held insert lists its refused ranges. A missing column, an
+    /// empty list and a text that is not a range id are three corrupt rows;
+    /// none of them reads as "no range" and none is dropped.
+    #[test]
+    fn a_refused_insert_without_a_readable_list_of_ranges_is_a_corrupt_record() {
+        assert_eq!(
+            refused_range_ids(Some("3, 7")).expect("two ranges"),
+            vec![3, 7]
+        );
+        for unreadable in [None, Some(""), Some(" , "), Some("3,x")] {
+            assert!(
+                matches!(
+                    refused_range_ids(unreadable),
+                    Err(OutboxError::CorruptCommandRecord { .. })
+                ),
+                "{unreadable:?}"
+            );
+        }
+    }
+
     fn prepared(run: u128) -> PreparedWorkflowStart {
         PreparedWorkflowStart {
             workflow_run_id: Uuid::from_u128(run),
@@ -1226,6 +1209,38 @@ mod pure_tests {
             declared_run_limit: None,
             trace: None,
         }
+    }
+
+    /// A held start batch names the first item that holds a closed range,
+    /// with that item's class and range. A closed range that no item holds
+    /// names no item (and no class 0).
+    #[test]
+    fn a_closed_range_of_a_held_batch_names_the_item_that_holds_it() {
+        let mut items = [prepared(7), prepared(9), prepared(11)];
+        items[2].retention_class_id = 6;
+        let of_entry = BTreeMap::from([(0, 10), (1, 11), (2, 12)]);
+        let refused = range_not_open(&items, &of_entry, &[12]);
+        assert!(
+            matches!(
+                refused,
+                OutboxError::Start(StartWorkflowError::IdRangeNotOpen {
+                    item_index: 2,
+                    retention_class_id: 6,
+                    range_id: Some(12)
+                })
+            ),
+            "{refused:?}"
+        );
+        let none = range_not_open(&items, &of_entry, &[99]);
+        assert!(
+            matches!(none, OutboxError::CorruptCommandRecord { .. }),
+            "{none:?}"
+        );
+        let empty = range_not_open(&[], &BTreeMap::new(), &[1]);
+        assert!(
+            matches!(empty, OutboxError::CorruptCommandRecord { .. }),
+            "{empty:?}"
+        );
     }
 
     #[test]

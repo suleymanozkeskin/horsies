@@ -16,6 +16,7 @@ use std::time::Duration;
 use crate::broker::client_family::ClientFamily;
 use crate::check::client_problem::ClientCheckProblem;
 use crate::check::declared::DeclaredDefinitions;
+use crate::check::defaults::used_defaults;
 use crate::check::merge::merge_problems;
 use crate::check::rules::{config_problems, definition_problems, DefinitionsUnderCheck};
 use crate::check::{
@@ -94,8 +95,12 @@ fn wake_up_time_limit_of(worker: Option<&CheckedWorker>) -> WakeUpTimeLimit {
     }
 }
 
+/// A count of the check's definitions or builders. The definitions of one
+/// app are bounded by their registry limits, far below `u32::MAX`; a larger
+/// count is a defect of the caller, never a count that is cut.
 fn count_of(len: usize) -> u32 {
-    u32::try_from(len).unwrap_or(u32::MAX)
+    u32::try_from(len)
+        .unwrap_or_else(|_| panic!("check::count_of: {len} entries do not fit the u32 count"))
 }
 
 /// Checks the definitions without the config: the static rules of the core and
@@ -135,6 +140,7 @@ pub fn check_definitions(input: &DefinitionInputs<'_>) -> Result<CheckPassed, In
         ),
         builders_run: count_of(input.blueprints.len()),
         findings,
+        defaults: used_defaults(input.definitions),
     })
 }
 

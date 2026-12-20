@@ -278,6 +278,8 @@ async fn run_services(
     stop: &CancellationToken,
     fault: LoopFault,
 ) -> ServicesEnd {
+    #[cfg(test)]
+    let _serve_task = super::loop_tasks::ServeTaskMark::here();
     let liveness = &booted.beats.liveness;
     let parts = &mut booted.serving;
     let serve_stop = stop.child_token();
@@ -295,7 +297,10 @@ async fn run_services(
     );
     let registry_refresh = parts.registry_refresh.clone();
     let registry_refresh_stop = serve_stop.clone();
-    let snapshots_stop = serve_stop.clone();
+    let snapshots_loop = snapshots.run(serve_stop.clone());
+    #[cfg(test)]
+    let snapshots_loop =
+        super::loop_tasks::reporting(ServiceLoop::WorkerStateSnapshots, snapshots_loop);
     let joined = tokio::join!(
         raise_serve_stop(stop, liveness, shared.deaths, &serve_stop),
         supervision.run(
@@ -313,6 +318,8 @@ async fn run_services(
         supervision.run(
             ServiceLoop::RegistryRefresh,
             on_own_task(async move {
+                #[cfg(test)]
+                super::loop_tasks::unit_runs(ServiceLoop::RegistryRefresh);
                 run_registry_refresh(&registry_refresh, &registry_refresh_stop).await;
             })
         ),
@@ -322,7 +329,7 @@ async fn run_services(
         ),
         supervision.run(
             ServiceLoop::WorkerStateSnapshots,
-            on_own_task(snapshots.run(snapshots_stop))
+            on_own_task(snapshots_loop)
         ),
         supervision.run(
             ServiceLoop::FeedSequencer,
@@ -425,6 +432,13 @@ impl NoticeServices<'_> {
     /// serve stop or a death. Gives how the three that return an end ended.
     async fn run(self, supervision: &Supervision<'_>) -> ServicesEnd {
         let serve_stop = supervision.serve_stop;
+        let linger_router = route_linger_wakes(
+            Arc::clone(self.linger_wakes),
+            self.live_wake_ups.clone(),
+            serve_stop.clone(),
+        );
+        #[cfg(test)]
+        let linger_router = super::loop_tasks::reporting(ServiceLoop::LingerWakes, linger_router);
         let (relays, held, linger, _router, _pump) = tokio::join!(
             supervision.run(
                 ServiceLoop::AppOutboxRelays,
@@ -434,14 +448,7 @@ impl NoticeServices<'_> {
                 ServiceLoop::HeldCommandRelay,
                 relay_held_commands_at_notices(self.coordinator, self.held_commands, serve_stop)
             ),
-            supervision.run(
-                ServiceLoop::LingerWakes,
-                on_own_task(route_linger_wakes(
-                    Arc::clone(self.linger_wakes),
-                    self.live_wake_ups.clone(),
-                    serve_stop.clone(),
-                ))
-            ),
+            supervision.run(ServiceLoop::LingerWakes, on_own_task(linger_router)),
             supervision.run(
                 ServiceLoop::StopNoticeRouter,
                 watch_router(self.router, supervision)
@@ -508,9 +515,12 @@ async fn claim_loop(serving: &Serving, wakes: &mut ClaimWakes, stop: &Cancellati
         let rung_now = std::mem::take(&mut rung);
         let step_serving = serving.clone();
         let step_stop = stop.clone();
-        let step =
-            on_own_task(async move { claim_once(&step_serving, &rung_now, &step_stop).await })
-                .await;
+        let step = on_own_task(async move {
+            #[cfg(test)]
+            super::loop_tasks::unit_runs(ServiceLoop::ClaimLoop);
+            claim_once(&step_serving, &rung_now, &step_stop).await
+        })
+        .await;
         match step {
             ClaimStep::ClaimAgain => {}
             ClaimStep::WaitForWork => {
@@ -518,9 +528,11 @@ async fn claim_loop(serving: &Serving, wakes: &mut ClaimWakes, stop: &Cancellati
                 match taken.gap {
                     ListenerGap::Reconnected => {
                         let reconcile_serving = serving.clone();
-                        on_own_task(
-                            async move { reconcile_claimed_wake_ups(&reconcile_serving).await },
-                        )
+                        on_own_task(async move {
+                            #[cfg(test)]
+                            super::loop_tasks::unit_runs(ServiceLoop::ClaimLoop);
+                            reconcile_claimed_wake_ups(&reconcile_serving).await;
+                        })
                         .await;
                     }
                     ListenerGap::NoGap => {}
@@ -646,7 +658,13 @@ async fn claim_turn(
 ) -> TaskTurnEnd {
     match serving
         .coordinator
-        .run_claim_turn_of(stop, modes, room, begin_room)
+        .run_claim_turn_of(
+            stop,
+            modes,
+            room,
+            begin_room,
+            serving.dispatched.attempts.held_runs(),
+        )
         .await
     {
         Ok(turn) => {
@@ -1063,6 +1081,14 @@ async fn settle_attempt(
     receipt: PlacementReceipt,
 ) {
     let (placement, end) = tokio::join!(receipt.placement(), attempt_end(submitted));
+    #[cfg(test)]
+    super::seat_notify_probe::before_end_write(
+        super::seat_notify_probe::SettlePath::Attempt,
+        &task.task_name,
+        task.task_id,
+        &paths.dispatched,
+    )
+    .await;
     let settlement = match end {
         AttemptEnd::LostWithChild(share) => {
             let (settlement, decision) =
@@ -1106,6 +1132,14 @@ async fn settle_attempt(
         }
     };
     drop(placement);
+    #[cfg(test)]
+    super::seat_notify_probe::before_forget(
+        super::seat_notify_probe::SettlePath::Attempt,
+        &task.task_name,
+        task.task_id,
+        &paths.dispatched,
+    )
+    .await;
     forget_attempt_then_notify(
         || paths.dispatched.attempts.forget(task.task_id),
         || paths.freed.notify_one(),
@@ -1265,10 +1299,11 @@ async fn wait_for_work(
     let mut rung = RungBudgets::default();
     let mut gap = ListenerGap::NoGap;
     match woke {
-        WorkWake::Stopped
-        | WorkWake::CapacityReleased
-        | WorkWake::ChildReady
-        | WorkWake::PollElapsed => {}
+        WorkWake::CapacityReleased => {
+            #[cfg(test)]
+            super::seat_notify_probe::claim_loop_woke_on_a_freed_seat(&serving.dispatched);
+        }
+        WorkWake::Stopped | WorkWake::ChildReady | WorkWake::PollElapsed => {}
         WorkWake::Claim(wake @ (ClaimWake::Rang(_) | ClaimWake::Reconnected)) => {
             if wake == ClaimWake::Reconnected {
                 serving
@@ -1315,6 +1350,8 @@ async fn recovery_loop(
         let turn_coordinator = Arc::clone(coordinator);
         let turn_stop = stop.clone();
         let _report = on_own_task(async move {
+            #[cfg(test)]
+            super::loop_tasks::unit_runs(ServiceLoop::RecoveryTurns);
             match turn {
                 RecoveryTurn::Full => {
                     turn_coordinator
@@ -1344,8 +1381,12 @@ async fn renew_claims_loop(coordinator: &Arc<WorkerCoordinator>, stop: &Cancella
             () = tokio::time::sleep(every) => {}
         }
         let turn_coordinator = Arc::clone(coordinator);
-        match on_own_task(async move { turn_coordinator.renew_held_claims(Instant::now()).await })
-            .await
+        match on_own_task(async move {
+            #[cfg(test)]
+            super::loop_tasks::unit_runs(ServiceLoop::ClaimRenewal);
+            turn_coordinator.renew_held_claims(Instant::now()).await
+        })
+        .await
         {
             Ok(report) => {
                 if report.renewed < report.asked {
@@ -1483,53 +1524,6 @@ pub(super) async fn stop_worker(booted: BootedWorker) -> WorkerStopped {
 #[cfg(test)]
 mod forget_order_tests {
     use super::*;
-
-    /// The body of the async function `name` in `source`: from its signature to
-    /// the first closing brace at the start of a line.
-    fn body_of<'a>(source: &'a str, name: &str) -> &'a str {
-        let start = source
-            .find(&format!("async fn {name}("))
-            .unwrap_or_else(|| panic!("the source has no async fn {name}"));
-        let length = source[start..]
-            .find("\n}\n")
-            .unwrap_or_else(|| panic!("async fn {name} has no closing brace"));
-        &source[start..start + length]
-    }
-
-    /// Both settle paths notify a freed seat once, and only through
-    /// `forget_attempt_then_notify`, after the end write: a notify right after
-    /// `attempt_end` would wake a claim loop that still finds the attempt of
-    /// the freed seat in the worker.
-    #[test]
-    fn the_settle_paths_notify_a_freed_seat_only_after_forgetting_its_attempt() {
-        let settle_paths = [
-            ("settle_attempt", include_str!("serve.rs")),
-            (
-                "settle_confirmation",
-                include_str!("attempt_confirmations.rs"),
-            ),
-        ];
-        for (name, source) in settle_paths {
-            let body = body_of(source, name);
-            assert_eq!(
-                body.matches("freed.notify_one()").count(),
-                1,
-                "{name} notifies the freed seat exactly once"
-            );
-            let notify = body.find("freed.notify_one()").expect("one notify");
-            let forget = body
-                .find("forget_attempt_then_notify(")
-                .unwrap_or_else(|| panic!("{name} forgets through forget_attempt_then_notify"));
-            assert!(
-                forget < notify,
-                "{name} notifies the freed seat inside forget_attempt_then_notify"
-            );
-            assert!(
-                body.find("attempt_end(submitted)").expect("the end wait") < forget,
-                "{name} waits for the end before it forgets"
-            );
-        }
-    }
 
     /// The forgotten attempt leaves the worker before the freed seat wakes its claim loop.
     #[test]

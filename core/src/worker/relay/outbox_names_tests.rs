@@ -228,7 +228,7 @@ fn durable_target() -> Value {
 }
 
 #[tokio::test]
-async fn a_version_2_outbox_send_of_an_unknown_task_is_refused_at_apply_and_read_with_call_answer()
+async fn a_names_form_outbox_send_of_an_unknown_task_is_refused_at_apply_and_read_with_call_answer()
 {
     if !in_own_process() {
         return;
@@ -281,7 +281,7 @@ async fn a_version_2_outbox_send_of_an_unknown_task_is_refused_at_apply_and_read
 }
 
 #[tokio::test]
-async fn version_2_outbox_task_send_batch_and_rerun_resolve_names_and_apply() {
+async fn names_form_outbox_task_send_batch_and_rerun_resolve_names_and_apply() {
     if !in_own_process() {
         return;
     }
@@ -413,7 +413,7 @@ async fn version_2_outbox_task_send_batch_and_rerun_resolve_names_and_apply() {
 }
 
 #[tokio::test]
-async fn version_2_outbox_start_signal_and_signal_or_start_resolve_names_and_apply() {
+async fn names_form_outbox_start_signal_and_signal_or_start_resolve_names_and_apply() {
     if !in_own_process() {
         return;
     }
@@ -553,7 +553,7 @@ async fn version_2_outbox_start_signal_and_signal_or_start_resolve_names_and_app
 }
 
 #[tokio::test]
-async fn a_version_2_outbox_workflow_rerun_resolves_its_source_and_applies() {
+async fn a_names_form_outbox_workflow_rerun_resolves_its_source_and_applies() {
     if !in_own_process() {
         return;
     }

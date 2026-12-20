@@ -42,17 +42,17 @@ def _items(config: pytest.Config) -> tuple[Item, ...]:
         shard = parse_shard(str(config.getoption('--gen-shard')))
         sets = load_sets()
         corpus = load_corpus()
-        files = tuple(_file_item(pathlib.Path(p)) for p in cast('list[str]', config.getoption('--gen-case')))
+        files = tuple(_file_item(pathlib.Path(p)) for p in cast('list[str]', config.getoption('--gen-case')))  # SAFETY: `config.getoption` gives the value as it was registered in `pytest_addoption` of `conftest.py`, which fixes its type (`type=int` or a text, with the choices of `SET_NAMES`)
     except (ShardTextError, SetsFileError, CorpusFileError, CaseTextError, OSError) as failure:
         raise pytest.UsageError(f'generated cases: {failure}') from failure
-    chosen = cast('SetName | None', config.getoption('--gen-set'))
-    day_text = cast('str | None', config.getoption('--gen-date'))
+    chosen = cast('SetName | None', config.getoption('--gen-set'))  # SAFETY: `config.getoption` gives the value as it was registered in `pytest_addoption` of `conftest.py`, which fixes its type (`type=int` or a text, with the choices of `SET_NAMES`)
+    day_text = cast('str | None', config.getoption('--gen-date'))  # SAFETY: `config.getoption` gives the value as it was registered in `pytest_addoption` of `conftest.py`, which fixes its type (`type=int` or a text, with the choices of `SET_NAMES`)
     try:
         day = datetime.date.fromisoformat(day_text) if day_text else datetime.datetime.now(datetime.timezone.utc).date()
     except ValueError as failure:
         raise pytest.UsageError(f'--gen-date {day_text!r} is not YYYY-MM-DD') from failure
     return select_items(
-        tuple(cast('list[int]', config.getoption('--gen-seed'))), files, None if chosen is None else sets[chosen], corpus, day, shard
+        tuple(cast('list[int]', config.getoption('--gen-seed'))), files, None if chosen is None else sets[chosen], corpus, day, shard  # SAFETY: `config.getoption` gives the value as it was registered in `pytest_addoption` of `conftest.py`, which fixes its type (`type=int` or a text, with the choices of `SET_NAMES`)
     )
 
 

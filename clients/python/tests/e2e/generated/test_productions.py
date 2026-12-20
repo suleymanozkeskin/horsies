@@ -76,7 +76,7 @@ def test_g101_the_shrinker_removes_the_end_hook() -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize('mode', ['isolated', 'shared_async'])
 async def test_g102_a_step_end_hook_runs_on_the_test_runtime(mode: str) -> None:
-    case = dataclasses.replace(_hook_case(), mode=mode)  # type: ignore[arg-type]
+    case = dataclasses.replace(_hook_case(), mode=mode)  # type: ignore[arg-type]  # SAFETY: the test builds the case from plain values; the checker cannot match them to the closed types of the case
     ran = await run_case(case)
     assert isinstance(ran, CaseObserved), ran
     report = judge(case, ran.observation)

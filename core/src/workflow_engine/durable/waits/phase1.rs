@@ -484,7 +484,7 @@ async fn taken_signal(
         open.step_seq,
         open.due_at,
         open.remaining_members,
-    );
+    )?;
     let candidate = UnconsumedSignal {
         signal_seq,
         name_id: facts.signal_name_id,

@@ -7,8 +7,8 @@ use horsies::blocking;
 use horsies::{
     Attempt, AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec, BlockingTask,
     BlockingTaskSpec, ChildAtParentEnd, Definitions, DurableFunction, DurableFunctionCall,
-    DurableFunctionSpec, DurableRunRef, Execution, FirstOf1, NoError, RunDeadline, RunStop,
-    Signal, StopRequestAnswer, Task, TaskRunRef, TaskSpec, Worker, WorkflowContext,
+    DurableFunctionSpec, DurableRunRef, Execution, FirstOf1, NoError, RunDeadline, RunStop, Signal,
+    StopRequestAnswer, Task, TaskRunRef, TaskSpec, Worker, WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
 
@@ -77,10 +77,7 @@ macro_rules! gated_claim_task {
                 TaskSpec::new($execution, GATED_BODY_TIMEOUT)
             }
 
-            async fn run(
-                attempt: Attempt,
-                value: Label,
-            ) -> Result<Done, AttemptStop<NoError>> {
+            async fn run(attempt: Attempt, value: Label) -> Result<Done, AttemptStop<NoError>> {
                 let stage = $stage;
                 start_only(stage, &value.label, &attempt).await;
                 let gate = gate_name(stage, &value.label);
@@ -90,7 +87,7 @@ macro_rules! gated_claim_task {
                         return Ok(Done {
                             stage: stage.to_owned(),
                             label: value.label,
-                        })
+                        });
                     }
                     Ok(StoppableGateAnswer::TimedOut(closed)) => {
                         panic!(
@@ -139,10 +136,7 @@ macro_rules! async_program {
                     DurableFunctionSpec::new($execution, RunDeadline::NoDeadline)
                 }
 
-                async fn run(
-                    ctx: WorkflowContext,
-                    value: Label,
-                ) -> Result<Done, RunStop<NoError>> {
+                async fn run(ctx: WorkflowContext, value: Label) -> Result<Done, RunStop<NoError>> {
                     match ctx.run_step(VerifyStep::call(value)).await {
                         Ok(done) => Ok(done),
                         Err(failure) => Err(failure.into()),
@@ -161,8 +155,7 @@ macro_rules! async_program {
                 type Error = NoError;
 
                 fn spec() -> DurableFunctionSpec<Self> {
-                    DurableFunctionSpec::new($execution, RunDeadline::NoDeadline)
-                        .signal(EVIDENCE)
+                    DurableFunctionSpec::new($execution, RunDeadline::NoDeadline).signal(EVIDENCE)
                 }
 
                 async fn run(
@@ -178,10 +171,7 @@ macro_rules! async_program {
                         .await;
                     ctx.sleep(Duration::from_secs(value.sleep_seconds)).await;
                     let note = match ctx
-                        .wait_first(
-                            (EVIDENCE.arrival_matching(&value.label),),
-                            EVIDENCE_WINDOW,
-                        )
+                        .wait_first((EVIDENCE.arrival_matching(&value.label),), EVIDENCE_WINDOW)
                         .await
                     {
                         FirstOf1::First(received) => received.payload.note,
@@ -258,7 +248,7 @@ pub mod shared_thread {
                             return Ok(Done {
                                 stage: stage.to_owned(),
                                 label: value.label,
-                            })
+                            });
                         }
                         Ok(StoppableGateAnswer::TimedOut(closed)) => {
                             panic!(
@@ -296,10 +286,7 @@ pub mod shared_thread {
             BlockingDurableFunctionSpec::new(Execution::Shared, RunDeadline::NoDeadline)
         }
 
-        fn run(
-            ctx: blocking::WorkflowContext,
-            value: Label,
-        ) -> Result<Done, RunStop<NoError>> {
+        fn run(ctx: blocking::WorkflowContext, value: Label) -> Result<Done, RunStop<NoError>> {
             match ctx.run_step(VerifyStep::call(value)) {
                 Ok(done) => Ok(done),
                 Err(failure) => Err(failure.into()),
@@ -330,18 +317,15 @@ pub mod shared_thread {
                 label: value.label.clone(),
             };
             let assessing = ctx.start_step(Assess::call(label.clone()));
-            let verifying =
-                ctx.start_child(Verify::call(label.clone()), ChildAtParentEnd::Cancel);
+            let verifying = ctx.start_child(Verify::call(label.clone()), ChildAtParentEnd::Cancel);
             ctx.sleep(Duration::from_secs(value.sleep_seconds));
-            let note = match ctx.wait_first(
-                (EVIDENCE.arrival_matching(&value.label),),
-                EVIDENCE_WINDOW,
-            ) {
-                FirstOf1::First(received) => received.payload.note,
-                FirstOf1::TimeReached(_) => {
-                    panic!("{}: no Evidence within the bound", value.label)
-                }
-            };
+            let note =
+                match ctx.wait_first((EVIDENCE.arrival_matching(&value.label),), EVIDENCE_WINDOW) {
+                    FirstOf1::First(received) => received.payload.note,
+                    FirstOf1::TimeReached(_) => {
+                        panic!("{}: no Evidence within the bound", value.label)
+                    }
+                };
             let (assess_out, verify_out) = ctx.wait_all((assessing, verifying));
             match assess_out {
                 Ok(_) => {}

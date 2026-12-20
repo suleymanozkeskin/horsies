@@ -294,9 +294,15 @@ fn end_wire_of_failed(
                 format!("the returned failed outcome has no valid cause envelope: {cause}"),
             ),
         };
+        let Some(detail) = error_message else {
+            crate::link::defect(
+                subject.to_owned(),
+                "a FAILED_OUTCOME_RETURNED end holds no message".to_owned(),
+            );
+        };
         return EndWire::FailedOutcomeReturned {
             cause,
-            detail: error_message.unwrap_or_default(),
+            detail,
             ended_at: need_ended_at(subject, ended_at),
         };
     }
@@ -336,9 +342,10 @@ pub(crate) fn decode_step_end<T: Value, E: HorsiesError, N: EndReasonWire>(
             ended_at,
             deadline_cause,
         } => {
+            // The data stays raw text: a `serde_json::Value` does not keep an integer wider than 64 bits.
             let data = error_data
                 .as_deref()
-                .map(serde_json::from_slice::<serde_json::Value>)
+                .map(serde_json::from_slice::<Box<serde_json::value::RawValue>>)
                 .transpose();
             let data = match data {
                 Ok(data) => data,
@@ -347,7 +354,7 @@ pub(crate) fn decode_step_end<T: Value, E: HorsiesError, N: EndReasonWire>(
                     format!("the data of the error `{error_code}` is no JSON: {cause}"),
                 ),
             };
-            match crate::error_codec::decode_any_error::<E>(&error_code, data.as_ref()) {
+            match crate::error_codec::decode_any_error_raw::<E>(&error_code, data.as_deref()) {
                 Ok(Some(declared)) => return Err(StepError::Failed(declared)),
                 Ok(None) => {}
                 Err(cause) => crate::link::defect(
@@ -443,16 +450,26 @@ fn end_hooks_of<I>(
     Ok(specs)
 }
 
-/// The plain canonical JSON of the key value of a run limit that keys by an input field; `None` for another limit.
+/// The canonical key text of a run limit that keys by an input field; `None` for another limit.
 fn limit_key_json_of(
     call: CallName,
     limit: Option<&RunLimitData>,
     input: &dyn std::any::Any,
-) -> Result<Option<Vec<u8>>, InvalidCall> {
+) -> Result<Option<horsies_core::host::CanonicalKeyText>, InvalidCall> {
     match limit.map(|limit| &limit.scope) {
         None | Some(ScopeData::WholeLimit | ScopeData::CreatingRun) => Ok(None),
         Some(ScopeData::InputField { key, .. }) => {
-            crate::wire::limit_key_json_of(call, key, input).map(Some)
+            let raw = crate::wire::limit_key_json_of(call, key, input)?;
+            horsies_core::host::canonical_key_text(&raw)
+                .map(Some)
+                .map_err(|refused| {
+                    crate::wire::invalid_call(
+                        call,
+                        InvalidCallCode::InputRefused,
+                        "input",
+                        refused.to_string(),
+                    )
+                })
         }
     }
 }
@@ -1064,6 +1081,22 @@ mod tests {
         }
     }
 
+    /// A declared error whose data holds integers that a `serde_json::Value` cannot keep without the
+    /// `arbitrary_precision` feature (wider than 64 bits).
+    #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+    #[serde(tag = "code", content = "data")]
+    enum WideLimit {
+        #[serde(rename = "LIMIT_EXCEEDED")]
+        LimitExceeded { total: u128, floor: i128 },
+    }
+
+    impl HorsiesError for WideLimit {
+        const CODES: &'static [&'static str] = &["LIMIT_EXCEEDED"];
+        fn code(&self) -> &'static str {
+            "LIMIT_EXCEEDED"
+        }
+    }
+
     #[test]
     fn a_published_value_over_the_maximum_is_an_invalid_call_with_the_code_value_too_large() {
         let refused = InvalidDurableCall::PublishedValueTooLarge {
@@ -1114,6 +1147,30 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_returned_failed_outcome_end_with_no_message_is_a_defect_with_subject_and_cause() {
+        let envelope = br#"{"v":1,"kind":"FAILED_OUTCOME","outcome":"FailedOutcome","code":"UNHANDLED_EXCEPTION","message":null,"data_text":null,"ended_at_micros":null,"cause":null}"#.to_vec();
+        let caught = std::panic::catch_unwind(|| {
+            end_wire_of_failed(
+                "ctx.RUN_CHILD",
+                "FAILED_OUTCOME_RETURNED",
+                None,
+                Some(&envelope),
+                Some(at()),
+                None,
+            )
+        });
+        let defect = caught
+            .expect_err("a defect")
+            .downcast::<crate::HorsiesDefect>()
+            .expect("a HorsiesDefect");
+        assert_eq!(defect.subject, "ctx.RUN_CHILD");
+        assert_eq!(
+            defect.cause,
+            "a FAILED_OUTCOME_RETURNED end holds no message"
+        );
+    }
+
     type Ended = Result<u32, StepError<Declined, StepEndReason>>;
 
     #[test]
@@ -1131,6 +1188,26 @@ mod tests {
         let data = serde_json::to_vec(&error).expect("writes");
         match decode_step_end::<u32, Declined, StepEndReason>(failed("CARD_DECLINED", Some(data))) {
             Err(StepError::Failed(found)) => assert_eq!(found, error),
+            other => panic!("another end: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_declared_error_with_integers_wider_than_64_bits_decodes_with_every_digit() {
+        register_error::<WideLimit>();
+        // The texts of the shared vectors `u128_max` and `i128_below_i64` of `core/tests/fixtures/stored_forms`.
+        let text = r#"{"code":"LIMIT_EXCEEDED","data":{"total":340282366920938463463374607431768211455,"floor":-9223372036854775809}}"#;
+        match decode_step_end::<u32, WideLimit, StepEndReason>(failed(
+            "LIMIT_EXCEEDED",
+            Some(text.as_bytes().to_vec()),
+        )) {
+            Err(StepError::Failed(found)) => assert_eq!(
+                found,
+                WideLimit::LimitExceeded {
+                    total: u128::MAX,
+                    floor: -9_223_372_036_854_775_809,
+                }
+            ),
             other => panic!("another end: {other:?}"),
         }
     }

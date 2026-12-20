@@ -139,6 +139,7 @@ from horsies.core.held_calls import (
     decode_start_batch_in_caller_reply,
     decode_start_in_caller_reply,
 )
+from horsies.core.telemetry import get_producer_metrics
 from horsies.core.text_refusal import text_refusal
 from horsies.core.wire_sends import (
     build_rerun_call,
@@ -230,6 +231,48 @@ async def _run(core: _AsyncWire, built: tuple[bytes, bytes] | InvalidCall[Any], 
     return decode(answered, meta, values)
 
 
+def _queue_name_for_task(task: Task[Any, Any, Any], queue: Queue | None) -> str:
+    # SAFETY: `_execution` holds the resolved queue of the task definition; no public property exposes it.
+    return queue.name if queue is not None else task._execution.queue.name  # pyright: ignore[reportPrivateUsage]
+
+
+def _queue_name_for_batch(task: Task[Any, Any, Any], items: Sequence[SendItem[Any] | KeyedSendItem[Any]]) -> str:
+    if not items:
+        return _queue_name_for_task(task, None)
+    # SAFETY: `_queue` holds the optional queue override of a send item.
+    names = {_queue_name_for_task(task, item._queue) for item in items}  # pyright: ignore[reportPrivateUsage]
+    return next(iter(names)) if len(names) == 1 else '(unknown)'
+
+
+async def _run_send(
+    core: _AsyncWire,
+    task: Task[Any, Any, Any],
+    queue_name: str,
+    built: tuple[bytes, bytes] | InvalidCall[Any],
+    invalid: _Invalid,
+    decode: _Decode,
+) -> Any:
+    metrics = get_producer_metrics()
+    started_at = metrics.start_timer()
+    outcome = await _run(core, built, invalid, decode)
+    metrics.record_task_send(task.name, queue_name, outcome, started_at)
+    return outcome
+
+
+async def _run_start(
+    core: _AsyncWire,
+    workflow: WorkflowDefinition,
+    built: tuple[bytes, bytes] | InvalidCall[Any],
+    invalid: _Invalid,
+    decode: _Decode,
+) -> Any:
+    metrics = get_producer_metrics()
+    started_at = metrics.start_timer()
+    outcome = await _run(core, built, invalid, decode)
+    metrics.record_workflow_start(workflow.name, outcome, started_at)
+    return outcome
+
+
 def _workflow_forms(definitions: Definitions) -> Mapping[str, RunForm]:
     """The form of each workflow that the app defines, by name (a run list names no form)."""
     from horsies._definitions import Graph as _Graph
@@ -273,8 +316,10 @@ class AsyncNoWaitApp:
 
     async def send[In, T, E](self, task: Task[In, T, E], input: In, *, deadline: Deadline | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, queue: Queue | None=None) -> SendOutcome[TaskRunRef[In, T, E]]:
         """A lost reply gives `MaybeSent` with `retry` `ONLY_AS_REPEAT`: only `app.repeat(maybe)` repairs it."""
-        return await _run(
+        return await _run_send(
             self._core,
+            task,
+            _queue_name_for_task(task, queue),
             build_send_task_call(task, input, key=None, deadline=deadline, delay=delay, priority=priority, retention=retention, queue=queue),
             NotSent,
             _decoder(decode_send_task_reply, task),
@@ -282,8 +327,10 @@ class AsyncNoWaitApp:
 
     async def send_keyed[In, T, E](self, task: Task[In, T, E], input: In, *, key: Once, deadline: Deadline | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, queue: Queue | None=None) -> KeyedSendOutcome[TaskRunRef[In, T, E]]:
         """A lost reply gives `MaybeSent` with `retry` `SAME_CALL_AGAIN`: the same call again is safe."""
-        return await _run(
+        return await _run_send(
             self._core,
+            task,
+            _queue_name_for_task(task, queue),
             build_send_task_call(task, input, key=key, deadline=deadline, delay=delay, priority=priority, retention=retention, queue=queue),
             NotSent,
             _decoder(decode_send_task_reply, task),
@@ -291,8 +338,10 @@ class AsyncNoWaitApp:
 
     async def send_batch[In, T, E](self, task: Task[In, T, E], items: Sequence[SendItem[In]]) -> BatchSendOutcome[TaskRunRef[In, T, E]]:
         """Sends 1 to 1,000 unkeyed items in one transaction."""
-        return await _run(
+        return await _run_send(
             self._core,
+            task,
+            _queue_name_for_batch(task, items),
             build_send_batch_call(task, items),
             NotSent,
             _decoder(decode_send_batch_reply, task),
@@ -300,8 +349,10 @@ class AsyncNoWaitApp:
 
     async def send_batch_keyed[In, T, E](self, task: Task[In, T, E], items: Sequence[KeyedSendItem[In]]) -> KeyedBatchSendOutcome[TaskRunRef[In, T, E]]:
         """Sends 1 to 1,000 keyed items in one transaction."""
-        return await _run(
+        return await _run_send(
             self._core,
+            task,
+            _queue_name_for_batch(task, items),
             build_send_batch_call(task, items),
             NotSent,
             _decoder(decode_send_batch_reply, task),
@@ -323,8 +374,9 @@ class AsyncNoWaitApp:
         priority: int | None = None,
         retention: Retention | None = None,
     ) -> Any:
-        return await _run(
+        return await _run_start(
             self._core,
+            workflow,
             build_start_workflow_call(workflow, input, key=None, deadline=deadline, delay=delay, priority=priority, retention=retention),
             NotStarted,
             _decoder(decode_start_workflow_reply, workflow),
@@ -346,8 +398,9 @@ class AsyncNoWaitApp:
         priority: int | None = None,
         retention: Retention | None = None,
     ) -> Any:
-        return await _run(
+        return await _run_start(
             self._core,
+            workflow,
             build_start_workflow_call(workflow, input, key=key, deadline=deadline, delay=delay, priority=priority, retention=retention),
             NotStarted,
             _decoder(decode_start_workflow_reply, workflow),
@@ -362,8 +415,9 @@ class AsyncNoWaitApp:
     async def start_batch(
         self, workflow: WorkflowDefinition, items: Sequence[StartItem[Any]]
     ) -> Any:
-        return await _run(
+        return await _run_start(
             self._core,
+            workflow,
             build_start_batch_call(workflow, items),
             NotStarted,
             _decoder(decode_start_batch_reply, workflow),
@@ -378,8 +432,9 @@ class AsyncNoWaitApp:
     async def start_batch_keyed(
         self, workflow: WorkflowDefinition, items: Sequence[KeyedStartItem[Any]]
     ) -> Any:
-        return await _run(
+        return await _run_start(
             self._core,
+            workflow,
             build_start_batch_call(workflow, items),
             NotStarted,
             _decoder(decode_start_batch_reply, workflow),

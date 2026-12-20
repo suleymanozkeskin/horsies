@@ -115,7 +115,7 @@ pub(crate) enum SignalApplyOutcome {
 #[derive(Debug, Clone, Copy)]
 struct DeclaredSignalName {
     signal_name_id: i32,
-    buffer_limit: i32,
+    buffer_limit: u32,
 }
 
 /// The stored forms of a signal's values and its arrival time.
@@ -305,7 +305,11 @@ async fn lookup_signal_name(
     };
     Ok(Some(DeclaredSignalName {
         signal_name_id: column(&row, &LOOKUP_SIGNAL_NAME, "signal_name_id")?,
-        buffer_limit: column(&row, &LOOKUP_SIGNAL_NAME, "buffer_limit")?,
+        buffer_limit: crate::broker::core_rows::count_column(
+            LOOKUP_SIGNAL_NAME.name(),
+            "buffer_limit",
+            column::<i32>(&row, &LOOKUP_SIGNAL_NAME, "buffer_limit")?,
+        )?,
     }))
 }
 
@@ -500,7 +504,7 @@ async fn decide_delivery(
         .filter(|signal| signal.name_id == name.signal_name_id)
         .filter(|signal| !matched.contains_key(&signal.signal_seq))
         .count();
-    let buffer_limit = u32::try_from(name.buffer_limit).unwrap_or(0);
+    let buffer_limit = name.buffer_limit;
     let buffered = u32::try_from(left_without_wait).unwrap_or(u32::MAX);
     if buffered > buffer_limit {
         return Ok(Err(SignalRefusal::BufferFull { buffer_limit }));

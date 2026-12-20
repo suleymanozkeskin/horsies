@@ -890,6 +890,13 @@ fn a_signal_names_itself_in_its_data_and_the_end_request_is_the_reserved_name() 
             ..
         }))
     ));
+    // The writer of an end request always stores its operator reason: an event
+    // without one is refused, and its reason is not read as an empty text.
+    request.reason = None;
+    assert!(matches!(
+        decode_event(&request, &layout_facts()),
+        Err(EventDecodeError::MissingReason { .. })
+    ));
 }
 
 #[test]

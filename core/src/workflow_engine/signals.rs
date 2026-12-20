@@ -291,9 +291,8 @@ impl SignalValidationError {
     /// The v9 code and the argument of the refusal. Pure.
     pub fn invalid_call(&self) -> (InvalidCallCode, CallField) {
         match self {
-            Self::SignalNameLength { .. } | Self::SignalNameReserved => {
-                (InvalidCallCode::NameInvalid, CallField::Payload)
-            }
+            Self::SignalNameLength { .. } => (InvalidCallCode::NameInvalid, CallField::Payload),
+            Self::SignalNameReserved => (InvalidCallCode::SignalNameReserved, CallField::Payload),
             Self::MatchKeyLength { .. } => {
                 (InvalidCallCode::TextSizeOutOfRange, CallField::MatchKey)
             }

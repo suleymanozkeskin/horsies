@@ -200,7 +200,11 @@ pub(super) async fn relay_held_commands_at_notices(
 async fn relay_until_answered(coordinator: &Arc<WorkerCoordinator>, stop: &CancellationToken) {
     while !stop.is_cancelled() {
         let pass_coordinator = Arc::clone(coordinator);
-        let pass = on_own_task(async move { pass_coordinator.relay_held_commands().await });
+        let pass = on_own_task(async move {
+            #[cfg(test)]
+            super::loop_tasks::unit_runs(super::supervision::ServiceLoop::HeldCommandRelay);
+            pass_coordinator.relay_held_commands().await
+        });
         match pass.await {
             Ok(report) if report.total_processed() >= RELAY_BATCH => {}
             Ok(_report) => return,

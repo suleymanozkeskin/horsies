@@ -193,6 +193,7 @@ pub fn child_counts_by_state(children: &[ChildProcessFact]) -> ChildStateCounts 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::worker::worker_state::ChildDrainClock;
 
     fn child_rss(
         slot: usize,
@@ -246,6 +247,7 @@ mod tests {
                 state: ChildState::Serving,
                 occupants: 1,
                 stuck: 0,
+                drain: ChildDrainClock::NoDrainClock,
             },
             ChildProcessFact {
                 pid: 1002,
@@ -253,6 +255,10 @@ mod tests {
                 state: ChildState::Draining,
                 occupants: 12,
                 stuck: 2,
+                drain: ChildDrainClock::Running {
+                    started_at: chrono::DateTime::from_timestamp(1_800_000_100, 0).expect("a time"),
+                    deadline: chrono::DateTime::from_timestamp(1_800_000_400, 0).expect("a time"),
+                },
             },
             ChildProcessFact {
                 pid: 1003,
@@ -260,6 +266,7 @@ mod tests {
                 state: ChildState::Killed,
                 occupants: 4,
                 stuck: 4,
+                drain: ChildDrainClock::NoDrainClock,
             },
         ];
 

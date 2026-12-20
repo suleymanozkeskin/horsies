@@ -44,6 +44,7 @@ fn default_definitions() -> Definitions {
         // Basic tasks
         .task::<basic::Healthcheck>()
         .task::<basic::Simple>()
+        .task::<basic::RefusesItsInput>()
         .task::<basic::Kwargs>()
         .task::<basic::DeliberateErrorTask>()
         .task::<basic::NoRetryTask>()
@@ -56,6 +57,7 @@ fn default_definitions() -> Definitions {
         .task::<basic::Panics>()
         .blocking_task::<basic::Abort>()
         .blocking_task::<basic::CrashMidBody>()
+        .blocking_task::<basic::CrashEveryAttempt>()
         .task::<basic::Idempotent>()
         .blocking_task::<basic::SlowIdempotent>()
         .blocking_task::<basic::SlowRetriedOnLoss>()

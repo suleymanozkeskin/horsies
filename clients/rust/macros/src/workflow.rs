@@ -7,7 +7,9 @@
 
 use proc_macro2::{Delimiter, Span, TokenStream, TokenTree};
 
-/// The deepest group nesting that the scan walks. A body nested deeper is a compile error, not a silent stop.
+/// The deepest group nesting that the scan walks. The scan stops at the first group above it and says so
+/// (`ScanEnd::NestingBoundReached`): `horsies check` lists `BODY_SCAN_BOUND_REACHED` for the body. The scan does not
+/// stop silently, and the build does not fail.
 pub(crate) const NESTING_BOUND: usize = 128;
 
 /// The trait of the impl that takes the attribute.
@@ -276,12 +278,24 @@ pub(crate) struct BodyScan {
     /// calls the scan cannot see.
     pub(crate) context_passed_on: usize,
     pub(crate) segment_targets: Vec<SegmentTarget>,
+    /// Whether the walk read the whole body. Every fact above holds what the walk read before it stopped.
+    pub(crate) end: ScanEnd,
 }
 
-/// The scan could not finish.
+/// How the walk of a body ended.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ScanEnd {
+    /// The walk read every token of the body.
+    #[default]
+    Finished,
+    /// The walk met a group nested deeper than `NESTING_BOUND` and stopped.
+    NestingBoundReached,
+}
+
+/// The walk stopped before the end of the body.
 #[derive(Debug)]
-pub(crate) enum ScanFailure {
-    NestedTooDeep { span: Span },
+enum ScanFailure {
+    NestedTooDeep,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -299,19 +313,20 @@ struct Scanner<'a> {
 }
 
 /// Scans the body of `run` or `build`. `context_name` is the name of the context parameter, when the function has one.
-pub(crate) fn scan_body(
-    body: TokenStream,
-    kind: ImplKind,
-    context_name: Option<&str>,
-) -> Result<BodyScan, ScanFailure> {
+/// A body nested deeper than `NESTING_BOUND` gives the facts read until then, with `end` set to
+/// `ScanEnd::NestingBoundReached`.
+pub(crate) fn scan_body(body: TokenStream, kind: ImplKind, context_name: Option<&str>) -> BodyScan {
     let mut scanner = Scanner {
         kind,
         context_name,
         scan: BodyScan::default(),
         bound_calls: std::collections::HashMap::new(),
     };
-    scanner.walk(body, Region::Body, 0)?;
-    Ok(scanner.scan)
+    match scanner.walk(body, Region::Body, 0) {
+        Ok(()) => {}
+        Err(ScanFailure::NestedTooDeep) => scanner.scan.end = ScanEnd::NestingBoundReached,
+    }
+    scanner.scan
 }
 
 fn is_punct(token: Option<&TokenTree>, character: char) -> bool {
@@ -428,7 +443,7 @@ impl Scanner<'_> {
         match &tokens[at] {
             TokenTree::Group(group) => {
                 if depth + 1 > NESTING_BOUND {
-                    return Err(ScanFailure::NestedTooDeep { span: group.span() });
+                    return Err(ScanFailure::NestedTooDeep);
                 }
                 self.walk(group.stream(), region, depth + 1)?;
                 Ok(at + 1)
@@ -573,9 +588,7 @@ impl Scanner<'_> {
             region
         };
         if depth + 1 > NESTING_BOUND {
-            return Err(ScanFailure::NestedTooDeep {
-                span: arguments.span(),
-            });
+            return Err(ScanFailure::NestedTooDeep);
         }
         self.walk(arguments.stream(), inner_region, depth + 1)?;
         Ok(open + 1)
@@ -760,6 +773,34 @@ fn read_body_function(
     Some((context_name, body))
 }
 
+/// The index of the first token of the item that holds `fn function` (its attributes come first), or `None` when the
+/// impl has no such function. The item starts after the `;` or the `{..}` group that ends the item before it.
+fn body_item_start(items: &[TokenTree], function: &str) -> Option<usize> {
+    let at = items.windows(2).position(|pair| {
+        ident_text(Some(&pair[0])).is_some_and(|text| text == "fn")
+            && ident_text(Some(&pair[1])).is_some_and(|text| text == function)
+    })?;
+    let previous_end = items[..at].iter().rposition(|token| {
+        is_punct(Some(token), ';')
+            || matches!(token, TokenTree::Group(group) if group.delimiter() == Delimiter::Brace)
+    });
+    Some(previous_end.map_or(0, |end| end + 1))
+}
+
+/// The items of the impl with `#[deny(unused_must_use)]` on the body function (`run` or `build`): a body that drops an
+/// outcome does not compile, whatever lints the crate of the body sets. The Rust client has no run-time check of
+/// dropped outcomes; this attribute is the check. Pure.
+fn items_with_denied_must_use(items: &[TokenTree], function: &str) -> Vec<TokenTree> {
+    let Some(start) = body_item_start(items, function) else {
+        return items.to_vec();
+    };
+    let attribute: TokenStream = quote::quote!(#[deny(unused_must_use)]);
+    let mut output: Vec<TokenTree> = items[..start].to_vec();
+    output.extend(attribute);
+    output.extend(items[start..].iter().cloned());
+    output
+}
+
 fn read_impl(head: &[TokenTree], items: &[TokenTree]) -> Result<ImplParts, &'static str> {
     let (kind, self_type) = read_head(head).ok_or(
         "#[horsies::workflow] goes on `impl DurableFunction`, `impl BlockingDurableFunction` or `impl Graph`",
@@ -835,37 +876,44 @@ pub(crate) fn expand(arguments: &TokenStream, item: TokenStream) -> TokenStream 
         Ok(parts) => parts,
         Err(message) => return compile_error(body.span(), message),
     };
-    let scan = match scan_body(
+    let scan = scan_body(
         parts.body_function.clone(),
         parts.kind,
         parts.context_name.as_deref(),
-    ) {
-        Ok(scan) => scan,
-        Err(ScanFailure::NestedTooDeep { span }) => {
-            return compile_error(
-                span,
-                "the body nests groups deeper than the scan of #[horsies::workflow] walks",
-            );
-        }
-    };
+    );
     let patches = &scan.patches;
     let task_targets = &scan.task_targets;
     let child_targets = &scan.child_targets;
-    let unresolved_task_sites = scan.unresolved_task_sites;
-    let unresolved_child_sites = scan.unresolved_child_sites;
-    let context_passed_on = scan.context_passed_on;
-    let facts = quote::quote!(
-        #[doc(hidden)]
-        const BODY_FACTS: ::horsies::BodyFacts = ::horsies::BodyFacts::written_by_workflow_attribute_with(
-            &[ #(#patches),* ],
-            &[ #(#task_targets::NAME),* ],
-            &[ #(#child_targets::NAME),* ],
-            #unresolved_task_sites,
-            #unresolved_child_sites,
-            #context_passed_on,
-        );
-    );
-    let mut inner = body.stream();
+    let facts = match scan.end {
+        ScanEnd::Finished => {
+            let unresolved_task_sites = scan.unresolved_task_sites;
+            let unresolved_child_sites = scan.unresolved_child_sites;
+            let context_passed_on = scan.context_passed_on;
+            quote::quote!(
+                #[doc(hidden)]
+                const BODY_FACTS: ::horsies::BodyFacts = ::horsies::BodyFacts::written_by_workflow_attribute_with(
+                    &[ #(#patches),* ],
+                    &[ #(#task_targets::NAME),* ],
+                    &[ #(#child_targets::NAME),* ],
+                    #unresolved_task_sites,
+                    #unresolved_child_sites,
+                    #context_passed_on,
+                );
+            )
+        }
+        ScanEnd::NestingBoundReached => quote::quote!(
+            #[doc(hidden)]
+            const BODY_FACTS: ::horsies::BodyFacts = ::horsies::BodyFacts::written_by_workflow_attribute_cut_short(
+                &[ #(#patches),* ],
+                &[ #(#task_targets::NAME),* ],
+                &[ #(#child_targets::NAME),* ],
+                #NESTING_BOUND,
+            );
+        ),
+    };
+    let mut inner: TokenStream = items_with_denied_must_use(&items, parts.kind.body_function())
+        .into_iter()
+        .collect();
     inner.extend(facts);
     let mut output: TokenStream = head.iter().cloned().collect();
     output.extend([TokenTree::Group(proc_macro2::Group::new(
@@ -883,7 +931,7 @@ mod tests {
 
     fn scan(kind: ImplKind, body: &str) -> BodyScan {
         let tokens = TokenStream::from_str(body).expect("the body parses");
-        scan_body(tokens, kind, Some("ctx")).expect("the scan finishes")
+        scan_body(tokens, kind, Some("ctx"))
     }
 
     fn codes(scan: &BodyScan) -> Vec<&'static str> {
@@ -1059,17 +1107,88 @@ mod tests {
         assert_eq!(texts, ["Next < A >"]);
     }
 
+    fn expanded(source: &str) -> String {
+        let tokens = TokenStream::from_str(source).expect("the impl parses");
+        expand(&TokenStream::new(), tokens).to_string()
+    }
+
     #[test]
-    fn a_body_nested_deeper_than_the_bound_is_refused() {
+    fn the_body_function_of_each_form_is_denied_unused_must_use() {
+        let attribute = "# [deny (unused_must_use)]";
+        let durable = expanded(
+            "impl DurableFunction for Pay { const NAME: &'static str = \"pay\"; async fn run(ctx: WorkflowContext, value: In) -> Out { ctx.run_step(Charge::call(value)).await; } }",
+        );
+        assert!(
+            durable.contains(&format!("{attribute} async fn run")),
+            "{durable}"
+        );
+        let blocking = expanded(
+            "impl BlockingDurableFunction for Pay { const NAME: &'static str = \"pay\"; pub fn run(ctx: WorkflowContext, value: In) -> Out { } }",
+        );
+        assert!(
+            blocking.contains(&format!("{attribute} pub fn run")),
+            "{blocking}"
+        );
+        let graph = expanded(
+            "impl Graph for Plan { const NAME: &'static str = \"plan\"; fn build(g: Builder) -> Out { } }",
+        );
+        assert!(graph.contains(&format!("{attribute} fn build")), "{graph}");
+    }
+
+    #[test]
+    fn the_attribute_stands_before_the_body_function_and_after_the_item_before_it() {
+        let text = expanded(
+            "impl DurableFunction for Pay { fn spec() -> S { S::new() } #[doc = \"the body\"] async fn run(ctx: WorkflowContext, value: In) -> Out { } }",
+        );
+        assert!(
+            text.contains("} # [deny (unused_must_use)] # [doc = \"the body\"] async fn run"),
+            "{text}"
+        );
+        assert_eq!(text.matches("deny (unused_must_use)").count(), 1, "{text}");
+    }
+
+    #[test]
+    fn only_the_body_function_is_denied() {
+        let text = expanded(
+            "impl DurableFunction for Pay { const NAME: &'static str = \"pay\"; fn spec() -> S { S::new() } async fn run(ctx: WorkflowContext, value: In) -> Out { } }",
+        );
+        let at_spec = text.find("fn spec").expect("spec is kept");
+        let at_deny = text
+            .find("deny (unused_must_use)")
+            .expect("the attribute is written");
+        assert!(at_spec < at_deny, "{text}");
+    }
+
+    #[test]
+    fn a_body_nested_deeper_than_the_bound_ends_the_scan_with_the_bound_reached() {
         let body = format!(
             "{}{}",
             "{".repeat(NESTING_BOUND + 2),
             "}".repeat(NESTING_BOUND + 2)
         );
         let tokens = TokenStream::from_str(&body).expect("parses");
-        assert!(matches!(
-            scan_body(tokens, ImplKind::DurableFunction, None),
-            Err(ScanFailure::NestedTooDeep { .. })
-        ));
+        let scan = scan_body(tokens, ImplKind::DurableFunction, None);
+        assert_eq!(scan.end, ScanEnd::NestingBoundReached);
+    }
+
+    #[test]
+    fn a_body_nested_to_the_bound_is_read_to_its_end() {
+        let body = format!("{}{}", "{".repeat(NESTING_BOUND), "}".repeat(NESTING_BOUND));
+        let tokens = TokenStream::from_str(&body).expect("parses");
+        let scan = scan_body(tokens, ImplKind::DurableFunction, None);
+        assert_eq!(scan.end, ScanEnd::Finished);
+    }
+
+    #[test]
+    fn the_facts_read_before_the_bound_are_kept() {
+        let body = format!(
+            "Instant::now(); {}{}",
+            "{".repeat(NESTING_BOUND + 2),
+            "}".repeat(NESTING_BOUND + 2)
+        );
+        let tokens = TokenStream::from_str(&body).expect("parses");
+        let scan = scan_body(tokens, ImplKind::DurableFunction, None);
+        assert_eq!(scan.end, ScanEnd::NestingBoundReached);
+        assert_eq!(codes(&scan), ["DURABLE_BODY_READS_CLOCK"]);
     }
 }

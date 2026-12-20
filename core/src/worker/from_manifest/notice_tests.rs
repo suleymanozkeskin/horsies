@@ -63,7 +63,6 @@ use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSe
 use crate::core::history::identity::uuid7::mint_task_id;
 use crate::core::task::SendOnce;
 use crate::db::{CorePool, IsolationLevel, TypedStatement};
-use crate::operations::caller::database::CallerDatabase;
 use crate::operations::caller::task_send::{CallerSendAnswer, SendTaskInCaller};
 use crate::operations::caller::test_adapter::TestCallerTransaction;
 use crate::operations::dispatch_caller;
@@ -373,7 +372,6 @@ async fn commit_held_send_of_a_client(url: &str, class: i16) -> (Uuid, Connected
     let task_run_id = prepared.task_run_id;
     let op = SendTaskInCaller::new(
         SendTask::of_prepared(prepared).expect("a send"),
-        CallerDatabase::Horsies,
         AppDatabaseName::parse("main").expect("a name"),
     );
     let mut caller = TestCallerTransaction::begin(url).await;

@@ -8,8 +8,8 @@ use horsies::{
 
 use crate::durable_order::clients::{INVENTORY, PAYMENTS, SHIPPING};
 use crate::durable_order::domain::{
-    RefundConfirmation, RefundPaymentInput, ReleaseStockInput, ReserveStockInput, ShipOrderInput, ShipmentRecord,
-    StockReservation,
+    RefundConfirmation, RefundPaymentInput, ReleaseStockInput, ReserveStockInput, ShipOrderInput,
+    ShipmentRecord, StockReservation,
 };
 use crate::durable_order::shared::{ORDERS, ReserveStockError, ShipOrderError};
 
@@ -35,12 +35,27 @@ impl Task for ReserveStock {
         order_task_spec()
     }
 
-    async fn run(attempt: Attempt, input: ReserveStockInput) -> Result<StockReservation, AttemptStop<ReserveStockError>> {
-        let outcome = INVENTORY.reserve(&input.order_id, &input.sku, input.quantity, attempt.operation_key()).await;
+    async fn run(
+        attempt: Attempt,
+        input: ReserveStockInput,
+    ) -> Result<StockReservation, AttemptStop<ReserveStockError>> {
+        let outcome = INVENTORY
+            .reserve(
+                &input.order_id,
+                &input.sku,
+                input.quantity,
+                attempt.operation_key(),
+            )
+            .await;
         if outcome.out_of_stock {
-            return Err(AttemptStop::Failed(ReserveStockError::OutOfStock { sku: input.sku, available: outcome.available }));
+            return Err(AttemptStop::Failed(ReserveStockError::OutOfStock {
+                sku: input.sku,
+                available: outcome.available,
+            }));
         }
-        Ok(StockReservation { reservation_id: outcome.reservation_id })
+        Ok(StockReservation {
+            reservation_id: outcome.reservation_id,
+        })
     }
 }
 
@@ -57,7 +72,13 @@ impl Task for ReleaseStock {
     }
 
     async fn run(attempt: Attempt, input: ReleaseStockInput) -> Result<(), AttemptStop<NoError>> {
-        INVENTORY.release(&input.reservation_id, &input.reason, attempt.operation_key()).await;
+        INVENTORY
+            .release(
+                &input.reservation_id,
+                &input.reason,
+                attempt.operation_key(),
+            )
+            .await;
         Ok(())
     }
 }
@@ -74,12 +95,22 @@ impl Task for ShipOrder {
         order_task_spec()
     }
 
-    async fn run(attempt: Attempt, input: ShipOrderInput) -> Result<ShipmentRecord, AttemptStop<ShipOrderError>> {
+    async fn run(
+        attempt: Attempt,
+        input: ShipOrderInput,
+    ) -> Result<ShipmentRecord, AttemptStop<ShipOrderError>> {
         let outcome = SHIPPING
-            .ship(&input.order_id, &input.reservation_id, &input.destination, attempt.operation_key())
+            .ship(
+                &input.order_id,
+                &input.reservation_id,
+                &input.destination,
+                attempt.operation_key(),
+            )
             .await;
         if outcome.rejected {
-            return Err(AttemptStop::Failed(ShipOrderError::CarrierRejected { reason: outcome.reason }));
+            return Err(AttemptStop::Failed(ShipOrderError::CarrierRejected {
+                reason: outcome.reason,
+            }));
         }
         Ok(ShipmentRecord {
             order_id: input.order_id,
@@ -101,8 +132,18 @@ impl Task for RefundPayment {
         order_task_spec()
     }
 
-    async fn run(attempt: Attempt, input: RefundPaymentInput) -> Result<RefundConfirmation, AttemptStop<NoError>> {
-        let refund_id = PAYMENTS.refund(&input.payment_id, &input.order_id, &input.reason, attempt.operation_key()).await;
+    async fn run(
+        attempt: Attempt,
+        input: RefundPaymentInput,
+    ) -> Result<RefundConfirmation, AttemptStop<NoError>> {
+        let refund_id = PAYMENTS
+            .refund(
+                &input.payment_id,
+                &input.order_id,
+                &input.reason,
+                attempt.operation_key(),
+            )
+            .await;
         Ok(RefundConfirmation { refund_id })
     }
 }

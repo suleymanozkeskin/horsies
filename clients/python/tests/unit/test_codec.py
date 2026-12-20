@@ -666,6 +666,52 @@ def test_codec_decodes_a_nested_returned_failed_outcome_cause_into_the_typed_rea
     assert innermost.data.text == json.dumps({'reason': 'nested'})
 
 
+@dataclass(frozen=True)
+class _CauseNeedsNumber:
+    number: int
+
+
+def test_codec_keeps_a_returned_declared_error_cause_whose_data_does_not_fit_its_class() -> None:
+    """The cause keeps its data as encoded text: the class of the code is not applied to it here."""
+    envelope = {
+        'v': 1,
+        'kind': 'FAILED_OUTCOME',
+        'outcome': 'FailedOutcomeReturned',
+        'code': BuiltInCode.FAILED_OUTCOME_RETURNED.value,
+        'message': 'outer text',
+        'data_text': None,
+        'ended_at_micros': None,
+        'cause': {
+            'v': 1,
+            'kind': 'DECLARED_ERROR',
+            'outcome': 'ReturnedDeclaredError',
+            'code': 'NEEDS_NUMBER',
+            'message': None,
+            'data_text': json.dumps({'reason': 'not a number'}),
+            'ended_at_micros': None,
+            'cause': None,
+        },
+    }
+
+    outcome = _outcome(
+        BuiltInCode.FAILED_OUTCOME_RETURNED.value,
+        'outer text',
+        json.dumps(envelope).encode(),
+        {'NEEDS_NUMBER': _CauseNeedsNumber},
+        ended_at=datetime(2026, 1, 2, tzinfo=timezone.utc),
+    )
+
+    assert isinstance(outcome, NotCompleted)
+    reason = outcome.reason
+    assert isinstance(reason, horsies.FailedOutcomeReturned)
+    wrapped = reason.cause
+    assert isinstance(wrapped, horsies.FailedOutcomeWithCause)
+    nested = wrapped.cause
+    assert isinstance(nested, horsies.ReturnedDeclaredError)
+    assert nested.code == 'NEEDS_NUMBER'
+    assert nested.data.text == json.dumps({'reason': 'not a number'})
+
+
 def test_codec_decodes_a_returned_outcome_whose_reason_is_an_invalid_call() -> None:
     """A body that returned the NotSent of a refused send: the cause holds the InvalidCall code of that reason."""
     envelope = {
@@ -692,6 +738,51 @@ def test_codec_decodes_a_returned_outcome_whose_reason_is_an_invalid_call() -> N
     assert isinstance(cause, horsies.FailedOutcome)
     assert cause.code is InvalidCallCode.COUNT_OUT_OF_RANGE
     assert cause.detail == 'priority 1000 is out of range'
+
+
+CODES_OF_SPLIT_CAUSES: list[Any] = [
+    pytest.param('NotSent', horsies.DeployCode.WAKE_UP_ROUTE_NOT_REGISTERED, id='wake-up-route-not-registered'),
+    pytest.param('NotSent', horsies.DeployCode.TASK_NOT_QUEUED, id='task-not-queued'),
+    pytest.param('NotSent', InvalidCallCode.SIGNAL_NAME_RESERVED, id='signal-name-reserved'),
+    pytest.param('NotSent', InvalidCallCode.WINDOW_ENDS_BEFORE_START, id='window-ends-before-start'),
+    pytest.param('NotSent', InvalidCallCode.BATCH_EMPTY, id='batch-empty'),
+    pytest.param('NotSent', InvalidCallCode.QUEUE_NAME_INVALID, id='queue-name-invalid'),
+    pytest.param('NotSent', InvalidCallCode.CALL_STORAGE_MISMATCH, id='call-storage-mismatch'),
+    pytest.param('NotSent', InvalidCallCode.INPUT_NOT_JSON, id='input-not-json'),
+    pytest.param('NotSent', InvalidCallCode.ID_GENERATION_FAILED, id='id-generation-failed'),
+]
+
+
+@pytest.mark.parametrize(('outcome_name', 'code'), CODES_OF_SPLIT_CAUSES)
+def test_codec_decodes_a_returned_outcome_whose_code_is_one_of_the_codes_that_split_a_merged_cause(
+    outcome_name: str, code: horsies.DeployCode | InvalidCallCode
+) -> None:
+    """Each code that the core now gives to its own cause is a member of the public enum, and a stored returned
+    outcome that carries it decodes to that member."""
+    envelope = {
+        'v': 1,
+        'kind': 'FAILED_OUTCOME',
+        'outcome': outcome_name,
+        'code': code.value,
+        'message': 'the cause of the refusal',
+        'data_text': None,
+        'ended_at_micros': None,
+        'cause': None,
+    }
+    outcome = _outcome(
+        BuiltInCode.FAILED_OUTCOME_RETURNED.value,
+        f'the code returned the failed outcome {outcome_name} ({code.value}) of the call SEND',
+        json.dumps(envelope).encode(),
+        {},
+        ended_at=datetime(2026, 1, 2, tzinfo=timezone.utc),
+    )
+    assert isinstance(outcome, NotCompleted)
+    reason = outcome.reason
+    assert isinstance(reason, horsies.FailedOutcomeReturned)
+    cause = reason.cause
+    assert isinstance(cause, horsies.FailedOutcome)
+    assert cause.code is code
+    assert cause.detail == 'the cause of the refusal'
 
 
 def test_codec_decode_error_outcome_unknown_code_is_a_defect() -> None:
@@ -992,12 +1083,12 @@ def test_a_not_ended_node_with_no_node_name_is_refused_as_a_missing_member() -> 
     assert isinstance(result, Err) and isinstance(result.error, MemberMissing), result
 
 
-def _returned_envelope(payload: dict[str, object]) -> bytes:
+def _returned_envelope(payload: Mapping[str, object]) -> bytes:  # SAFETY: the payload is the stored JSON object of a returned failed outcome: text keys, values that are text, numbers, `None` or nested objects
     return json.dumps(payload).encode()
 
 
 def test_codec_refuses_a_deep_nested_returned_cause_through_the_catalog_failure() -> None:
-    cause: dict[str, object] = {
+    cause = {
         'v': 1,
         'kind': 'DECLARED_ERROR',
         'code': 'WHY',

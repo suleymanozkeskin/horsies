@@ -263,9 +263,9 @@ def test_crash_traceable_accepts_the_reused_child_code_for_a_fired_child_death_f
         fault['point'] = 'CHILD_PROCESS_DIES_IN_BODY'
         fault['fired_at_step'] = None
         fault['armed_at_step'] = 0
-    lost: list[dict[str, object]] = []
+    lost: list[dict[str, object]] = []  # SAFETY: an attempt of an observation is a JSON object: text keys, values of any JSON type
     for work in observation['works'].values():
-        attempts = cast('list[dict[str, object]]', work['attempts'] or [])
+        attempts = cast('list[dict[str, object]]', work['attempts'] or [])  # SAFETY: an attempt of an observation is a JSON object: text keys, values of any JSON type
         lost.extend(attempt for attempt in attempts if attempt['end'] == 'ended_by_horsies')
     assert lost and len(lost) <= len(observation['faults']), 'the fixture has no more lost attempts than faults'
     for attempt in lost:
@@ -289,7 +289,7 @@ def test_a_live_attempt_that_a_stop_reached_after_it_applied_its_effect_matches_
     applied = {e['path'] for e in observation['ledger']['effects']}
     stopped: list[str] = []
     for path, work in observation['works'].items():
-        attempts = cast('list[dict[str, object]]', work['attempts'] or [])
+        attempts = cast('list[dict[str, object]]', work['attempts'] or [])  # SAFETY: an attempt of an observation is a JSON object: text keys, values of any JSON type
         if path in applied and any(a['end'] == 'cancelled' for a in attempts):
             stopped.append(path)
     assert stopped, 'the fixture has a stopped attempt with an effect'

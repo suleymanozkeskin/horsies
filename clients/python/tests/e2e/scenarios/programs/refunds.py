@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import asyncio
 import functools
-import os
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Final
@@ -24,6 +23,7 @@ import horsies
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import BODY_TIMEOUT, Mode, facts_of, mixed_worker, worker_app
 from tests.e2e.scenarios.programs.gated import Done, Label, gated_task
+from tests import environment
 
 FAILING_STARTS: Final = 2
 """The task declines on its first two starts: the source and the rerun fail, the rerun of the rerun refunds."""
@@ -40,7 +40,7 @@ class Refunded:
 
 
 def _starts_before(body: str, label: str) -> int:
-    return len([s for s in ledger.body_starts(os.environ[ledger.DATABASE_URL_VARIABLE], body) if s.key == label])
+    return len([s for s in ledger.body_starts(environment.required_variable(ledger.DATABASE_URL_VARIABLE), body) if s.key == label])
 
 
 @dataclass(frozen=True)

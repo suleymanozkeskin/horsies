@@ -93,14 +93,14 @@ class Program:
     mode: Mode
     definitions: horsies.Definitions
     failure_catalogue: horsies.DurableFunction[CatalogueIn, Catalogue, Any]
-    tasks: dict[str, Any]
+    tasks: dict[str, Any]  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
 
 
 def _start(facts: ledger.AttemptFacts, value: StepIn) -> None:
     ledger.record_start(value.name, 'step', facts)
 
 
-def describe(outcome: object) -> str:
+def describe(outcome: object) -> str:  # SAFETY: `outcome` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
     """The text of a step end: COMPLETED, the code of a declared error, or the code of the failed reason."""
     match outcome:
         case horsies.Completed():
@@ -119,7 +119,7 @@ def describe(outcome: object) -> str:
             return f'UNEXPECTED {type(outcome).__name__}'
 
 
-def _blocking_tasks(execution: horsies.Execution, noop: Any) -> dict[str, Any]:
+def _blocking_tasks(execution: horsies.Execution, noop: Any) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     exhaust_retry = horsies.Retry.fixed(max_attempts=EXHAUST_ATTEMPTS, delay=RETRY_DELAY, on=(Flaky,))
     blocked_retry = horsies.Retry.fixed(max_attempts=2, delay=BLOCKED_RETRY_DELAY, on=(Late,))
     other_retry = horsies.Retry.fixed(max_attempts=2, delay=RETRY_DELAY, on=(Flaky,))
@@ -132,17 +132,17 @@ def _blocking_tasks(execution: horsies.Execution, noop: Any) -> dict[str, Any]:
     @horsies.task('dur06_wrong_type', execution=execution, timeout=BODY_TIMEOUT)
     def wrong_type(attempt: horsies.Attempt, value: StepIn) -> horsies.TaskResult[Value]:
         _start(facts_of(attempt), value)
-        return horsies.Ok('text, not a Value')  # pyright: ignore[reportReturnType]
+        return horsies.Ok('text, not a Value')  # pyright: ignore[reportReturnType]  # SAFETY: the body returns a value that is no `TaskResult` on purpose: the scenario checks how the worker ends such a run
 
     @horsies.task('dur06_unencodable', execution=execution, timeout=BODY_TIMEOUT)
     def unencodable(attempt: horsies.Attempt, value: StepIn) -> horsies.TaskResult[Value]:
         _start(facts_of(attempt), value)
-        return horsies.Ok(lambda: 1)  # pyright: ignore[reportReturnType, reportArgumentType]
+        return horsies.Ok(lambda: 1)  # pyright: ignore[reportReturnType, reportArgumentType]  # SAFETY: the body returns a value that is no `TaskResult` on purpose: the scenario checks how the worker ends such a run
 
     @horsies.task('dur06_returns_none', execution=execution, timeout=BODY_TIMEOUT)
     def returns_none(attempt: horsies.Attempt, value: StepIn) -> horsies.TaskResult[Value]:
         _start(facts_of(attempt), value)
-        return None  # pyright: ignore[reportReturnType]
+        return None  # pyright: ignore[reportReturnType]  # SAFETY: the body returns a value that is no `TaskResult` on purpose: the scenario checks how the worker ends such a run
 
     @horsies.task('dur06_times_out', execution=execution, timeout=STEP_TIMEOUT, retry=other_retry)
     def times_out(attempt: horsies.Attempt, value: StepIn) -> horsies.TaskResult[Value, Flaky]:
@@ -189,7 +189,7 @@ def _blocking_tasks(execution: horsies.Execution, noop: Any) -> dict[str, Any]:
     }
 
 
-def _async_tasks(execution: horsies.Execution, noop: Any) -> dict[str, Any]:
+def _async_tasks(execution: horsies.Execution, noop: Any) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     exhaust_retry = horsies.Retry.fixed(max_attempts=EXHAUST_ATTEMPTS, delay=RETRY_DELAY, on=(Flaky,))
     blocked_retry = horsies.Retry.fixed(max_attempts=2, delay=BLOCKED_RETRY_DELAY, on=(Late,))
     other_retry = horsies.Retry.fixed(max_attempts=2, delay=RETRY_DELAY, on=(Flaky,))
@@ -202,17 +202,17 @@ def _async_tasks(execution: horsies.Execution, noop: Any) -> dict[str, Any]:
     @horsies.task('dur06_wrong_type', execution=execution, timeout=BODY_TIMEOUT)
     async def wrong_type(attempt: horsies.AsyncAttempt, value: StepIn) -> horsies.TaskResult[Value]:
         await asyncio.to_thread(_start, facts_of(attempt), value)
-        return horsies.Ok('text, not a Value')  # pyright: ignore[reportReturnType]
+        return horsies.Ok('text, not a Value')  # pyright: ignore[reportReturnType]  # SAFETY: the body returns a value that is no `TaskResult` on purpose: the scenario checks how the worker ends such a run
 
     @horsies.task('dur06_unencodable', execution=execution, timeout=BODY_TIMEOUT)
     async def unencodable(attempt: horsies.AsyncAttempt, value: StepIn) -> horsies.TaskResult[Value]:
         await asyncio.to_thread(_start, facts_of(attempt), value)
-        return horsies.Ok(lambda: 1)  # pyright: ignore[reportReturnType, reportArgumentType]
+        return horsies.Ok(lambda: 1)  # pyright: ignore[reportReturnType, reportArgumentType]  # SAFETY: the body returns a value that is no `TaskResult` on purpose: the scenario checks how the worker ends such a run
 
     @horsies.task('dur06_returns_none', execution=execution, timeout=BODY_TIMEOUT)
     async def returns_none(attempt: horsies.AsyncAttempt, value: StepIn) -> horsies.TaskResult[Value]:
         await asyncio.to_thread(_start, facts_of(attempt), value)
-        return None  # pyright: ignore[reportReturnType]
+        return None  # pyright: ignore[reportReturnType]  # SAFETY: the body returns a value that is no `TaskResult` on purpose: the scenario checks how the worker ends such a run
 
     @horsies.task('dur06_times_out', execution=execution, timeout=STEP_TIMEOUT, retry=other_retry)
     async def times_out(attempt: horsies.AsyncAttempt, value: StepIn) -> horsies.TaskResult[Value, Flaky]:

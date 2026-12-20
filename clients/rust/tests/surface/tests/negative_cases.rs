@@ -13,8 +13,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const DEFAULT_WRAPPER: &str =
-    "/Users/suleyman/Desktop/Personal-Projects/task-lib/roadmap/durable-execution/redesign/tools/p2-cargo";
+const DEFAULT_WRAPPER: &str = "/Users/suleyman/Desktop/Personal-Projects/task-lib/roadmap/durable-execution/redesign/tools/p2-cargo";
 
 /// The expected refusal of one case.
 #[derive(Debug, PartialEq)]
@@ -36,8 +35,12 @@ fn expected_of(doc_line: &str) -> Expected {
     let code = find_error_code(doc_line);
     match code {
         Some(code) => Expected::ErrorCode(code),
-        None if doc_line.contains("unused_must_use") => Expected::Lint("unused_must_use".to_owned()),
-        None if doc_line.contains("unused_variables") => Expected::Lint("unused_variables".to_owned()),
+        None if doc_line.contains("unused_must_use") => {
+            Expected::Lint("unused_must_use".to_owned())
+        }
+        None if doc_line.contains("unused_variables") => {
+            Expected::Lint("unused_variables".to_owned())
+        }
         None => Expected::DeriveMessage,
     }
 }
@@ -61,7 +64,10 @@ fn cases_of(source: &str) -> Vec<Case> {
         if let Some(feature) = pending.take()
             && !doc.is_empty()
         {
-            cases.push(Case { feature, expected: expected_of(doc) });
+            cases.push(Case {
+                feature,
+                expected: expected_of(doc),
+            });
         }
         doc.clear();
     };
@@ -96,14 +102,18 @@ fn wrapper_path() -> Result<String, String> {
     if Path::new(&wrapper).is_file() {
         Ok(wrapper)
     } else {
-        Err(format!("the wrapper p2-cargo does not exist at {wrapper}; set P2_CARGO to its path"))
+        Err(format!(
+            "the wrapper p2-cargo does not exist at {wrapper}; set P2_CARGO to its path"
+        ))
     }
 }
 
 fn target_dir() -> Result<String, String> {
     match std::env::var("P2_TARGET_DIR") {
         Ok(dir) if !dir.is_empty() => Ok(dir),
-        Ok(_) | Err(_) => Err("P2_TARGET_DIR is unset: the wrapper p2-cargo needs your own target dir".to_owned()),
+        Ok(_) | Err(_) => {
+            Err("P2_TARGET_DIR is unset: the wrapper p2-cargo needs your own target dir".to_owned())
+        }
     }
 }
 
@@ -123,13 +133,26 @@ fn check(wrapper: &str, target: &str, feature: Option<&str>) -> Result<CheckResu
     if let Some(feature) = feature {
         command.args(["--features", feature]);
     }
-    let done = command.output().map_err(|error| format!("cannot start {wrapper}: {error}"))?;
-    let output = format!("{}{}", String::from_utf8_lossy(&done.stdout), String::from_utf8_lossy(&done.stderr));
-    Ok(CheckResult { exit_code: done.status.code(), output })
+    let done = command
+        .output()
+        .map_err(|error| format!("cannot start {wrapper}: {error}"))?;
+    let output = format!(
+        "{}{}",
+        String::from_utf8_lossy(&done.stdout),
+        String::from_utf8_lossy(&done.stderr)
+    );
+    Ok(CheckResult {
+        exit_code: done.status.code(),
+        output,
+    })
 }
 
 fn first_line(output: &str, prefix: &str) -> String {
-    output.lines().find(|line| line.starts_with(prefix)).unwrap_or("(none)").to_owned()
+    output
+        .lines()
+        .find(|line| line.starts_with(prefix))
+        .unwrap_or("(none)")
+        .to_owned()
 }
 
 /// The error line that the compiler prints for a denied lint. The lint name itself is not in the output.
@@ -148,12 +171,18 @@ fn judge(case: &Case, result: &CheckResult) -> Result<(), String> {
     let holds = match &case.expected {
         Expected::ErrorCode(code) => result.output.contains(code.as_str()),
         Expected::Lint(lint) => result.output.contains(lint_message(lint)),
-        Expected::DeriveMessage => result.output.contains("HorsiesError") || result.output.contains("error code"),
+        Expected::DeriveMessage => {
+            result.output.contains("HorsiesError") || result.output.contains("error code")
+        }
     };
     if holds {
         Ok(())
     } else {
-        Err(format!("failed without {:?}; first error: {}", case.expected, first_line(&result.output, "error")))
+        Err(format!(
+            "failed without {:?}; first error: {}",
+            case.expected,
+            first_line(&result.output, "error")
+        ))
     }
 }
 
@@ -161,9 +190,14 @@ fn judge(case: &Case, result: &CheckResult) -> Result<(), String> {
 fn every_negative_case_is_refused_and_the_control_compiles() {
     let wrapper = wrapper_path().unwrap_or_else(|message| panic!("{message}"));
     let target = target_dir().unwrap_or_else(|message| panic!("{message}"));
-    let source = std::fs::read_to_string(crate_dir().join("src/negative.rs")).expect("src/negative.rs is readable");
+    let source = std::fs::read_to_string(crate_dir().join("src/negative.rs"))
+        .expect("src/negative.rs is readable");
     let cases = cases_of(&source);
-    assert!(cases.len() >= 38, "found only {} cases in src/negative.rs", cases.len());
+    assert!(
+        cases.len() >= 38,
+        "found only {} cases in src/negative.rs",
+        cases.len()
+    );
     let only: Vec<String> = std::env::var("NEGATIVE_CASES_ONLY")
         .map(|list| list.split(',').map(str::to_owned).collect())
         .unwrap_or_default();
@@ -172,13 +206,24 @@ fn every_negative_case_is_refused_and_the_control_compiles() {
     if only.is_empty() {
         let control = check(&wrapper, &target, None).unwrap_or_else(|message| panic!("{message}"));
         let clean = control.exit_code == Some(0) && !control.output.contains("warning");
-        println!("control exit={:?} {}", control.exit_code, first_line(&control.output, "warning"));
+        println!(
+            "control exit={:?} {}",
+            control.exit_code,
+            first_line(&control.output, "warning")
+        );
         if !clean {
-            failures.push(format!("control: exit {:?}; {}", control.exit_code, control.output));
+            failures.push(format!(
+                "control: exit {:?}; {}",
+                control.exit_code, control.output
+            ));
         }
     }
-    for case in cases.iter().filter(|case| only.is_empty() || only.contains(&case.feature)) {
-        let result = check(&wrapper, &target, Some(&case.feature)).unwrap_or_else(|message| panic!("{message}"));
+    for case in cases
+        .iter()
+        .filter(|case| only.is_empty() || only.contains(&case.feature))
+    {
+        let result = check(&wrapper, &target, Some(&case.feature))
+            .unwrap_or_else(|message| panic!("{message}"));
         let verdict = judge(case, &result);
         println!(
             "{} {} exit={:?} expected={:?} first error: {}",
@@ -192,7 +237,12 @@ fn every_negative_case_is_refused_and_the_control_compiles() {
             failures.push(format!("{}: {why}", case.feature));
         }
     }
-    assert!(failures.is_empty(), "{} case(s) failed:\n{}", failures.len(), failures.join("\n"));
+    assert!(
+        failures.is_empty(),
+        "{} case(s) failed:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
 }
 
 #[cfg(test)]
@@ -201,22 +251,32 @@ mod parser {
 
     #[test]
     fn doc_line_with_a_code_names_that_code() {
-        assert_eq!(expected_of("A match leaves out the answer (E0004)."), Expected::ErrorCode("E0004".to_owned()));
+        assert_eq!(
+            expected_of("A match leaves out the answer (E0004)."),
+            Expected::ErrorCode("E0004".to_owned())
+        );
     }
 
     #[test]
     fn doc_line_with_a_lint_names_that_lint() {
-        assert_eq!(expected_of("drops an outcome (`unused_must_use` denied)."), Expected::Lint("unused_must_use".to_owned()));
+        assert_eq!(
+            expected_of("drops an outcome (`unused_must_use` denied)."),
+            Expected::Lint("unused_must_use".to_owned())
+        );
     }
 
     #[test]
     fn doc_line_without_a_code_is_a_derive_case() {
-        assert_eq!(expected_of("The derive refuses a repeated code."), Expected::DeriveMessage);
+        assert_eq!(
+            expected_of("The derive refuses a repeated code."),
+            Expected::DeriveMessage
+        );
     }
 
     #[test]
     fn cases_pair_each_feature_with_the_next_doc_line() {
-        let source = "#[cfg(feature = \"a_case\")]\npub mod a {\n    /// Rule\n    /// (E0308).\n}\n";
+        let source =
+            "#[cfg(feature = \"a_case\")]\npub mod a {\n    /// Rule\n    /// (E0308).\n}\n";
         let cases = cases_of(source);
         assert_eq!(cases.len(), 1);
         assert_eq!(cases[0].feature, "a_case");

@@ -36,7 +36,8 @@ use crate::worker::cancel_router::LiveWakeUps;
 use crate::worker::claim_pass::{
     begin_claimed_ahead, run_claim_and_begin_pass, run_wake_up_claim_and_begin_pass,
     AttemptConfirmation, BeginRoom, ClaimPassOutcome, ClaimPassScope, ClaimedAheadAttempt,
-    PreparedBegunAttempt, PreparedBegunWakeUp, RegisteredTaskBodies, RegisteredWorkflowVersions,
+    DroppedClaim, PreparedBegunAttempt, PreparedBegunWakeUp, RegisteredTaskBodies,
+    RegisteredWorkflowVersions,
 };
 use crate::worker::claim_skips::LearnedSkips;
 use crate::worker::end_write_span::{write_held_end, HeldEndWrite};
@@ -592,15 +593,23 @@ impl WorkerCoordinator {
     }
 
     /// [`Self::run_claim_turn_of`] over the routes of every execution mode
-    /// that the worker serves.
+    /// that the worker serves, for a caller that holds no attempt across its
+    /// turns: it ends every attempt it claims before its next turn, so the
+    /// claim skips no run.
     pub async fn run_claim_turn(
         &self,
         stop: &CancellationToken,
         room: NonZeroUsize,
         begin_room: BeginRoom,
     ) -> Result<WorkerClaimTurn, WorkerCoordinatorError> {
-        self.run_claim_turn_of(stop, ClaimedModes::EveryServedMode, room, begin_room)
-            .await
+        self.run_claim_turn_of(
+            stop,
+            ClaimedModes::EveryServedMode,
+            room,
+            begin_room,
+            Vec::new(),
+        )
+        .await
     }
 
     /// Executes one claim -> missing-body check -> pre-begin input decode ->
@@ -612,13 +621,18 @@ impl WorkerCoordinator {
     /// claimed attempts only into `begin_room` (the free seats of each
     /// mode); the others stay claimed in `claimed_ahead`. When no route of
     /// the worker is named by `modes`, it claims nothing and returns an empty
-    /// turn.
+    /// turn. The claim skips `runs_held_by_worker`, the runs whose earlier
+    /// attempt this worker still holds
+    /// ([`ClaimAttemptsRequest::runs_held_by_worker`]).
+    ///
+    /// [`ClaimAttemptsRequest::runs_held_by_worker`]: crate::broker::claims::ClaimAttemptsRequest::runs_held_by_worker
     pub async fn run_claim_turn_of(
         &self,
         stop: &CancellationToken,
         modes: ClaimedModes<'_>,
         room: NonZeroUsize,
         begin_room: BeginRoom,
+        runs_held_by_worker: Vec<Uuid>,
     ) -> Result<WorkerClaimTurn, WorkerCoordinatorError> {
         let routes: Vec<ClaimRouteInput> = self
             .routes
@@ -644,6 +658,7 @@ impl WorkerCoordinator {
             limit: self.claim_limit.min_usize(room),
             lease: self.claim_lease,
             skipped_task_name_ids: skipped,
+            runs_held_by_worker,
         };
 
         let pass = run_claim_and_begin_pass(
@@ -709,6 +724,20 @@ impl WorkerCoordinator {
         Ok(released)
     }
 
+    /// Logs and counts one claim that the worker dropped at its begin: the
+    /// log line and the `reason` label of `horsies.task.claims.released`
+    /// carry the same name. Effects: one log line and one count; no
+    /// database write (the end statement wrote nothing).
+    fn note_dropped_claim(&self, claim: &DroppedClaim) {
+        tracing::warn!(
+            task_run_id = %claim.task_run_id,
+            cause = claim.cause.reason().as_str(),
+            "the claim of the task run is dropped at its begin: the end statement answered {}",
+            claim.cause.reason().as_str()
+        );
+        self.held_ends.telemetry().claim_dropped(claim.cause);
+    }
+
     /// Finishes a claim pass: learns the missing bodies, ends the erased
     /// inputs and the stops before launch, and tags each attempt to
     /// dispatch.
@@ -716,6 +745,9 @@ impl WorkerCoordinator {
         &self,
         pass: ClaimPassOutcome,
     ) -> Result<WorkerClaimTurn, WorkerCoordinatorError> {
+        for dropped in &pass.dropped_claims {
+            self.note_dropped_claim(dropped);
+        }
         if !pass.missing_body_task_name_ids.is_empty() {
             let mut skips = self
                 .learned_skips

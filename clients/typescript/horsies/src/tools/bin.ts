@@ -6,28 +6,32 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { processToolDeps, runTool } from "./run.ts";
 import type { serveChildProcess } from "../v9/child_host.ts";
-import type { Definitions, FeedEvent, Horsies, ValueCodec } from "../v9/types.ts";
+import type { CheckExits } from "./check-exit.ts";
+import type { DefinitionDefaults, UsedDefault } from "../api/types.ts";
+import type { Definitions, FeedEvent, Horsies, LogFormat, ValueCodec } from "../v9/types.ts";
 
-type ChildPartsOfApp = Pick<Parameters<typeof serveChildProcess>[0], "noticeHandlers" | "valueCodec" | "childProcessStart">;
+type ChildPartsOfApp = Pick<Parameters<typeof serveChildProcess>[0], "noticeHandlers" | "valueCodec" | "childProcessStart" | "logs">;
 
 const NO_CHILD_PARTS: ChildPartsOfApp = {};
 
 /**
  * What a child process takes from the app that its module exports: the notice handlers that the module registered
- * (the child delivers the notices to them), the value codec, and the child start hook of the worker config.
+ * (the child delivers the notices to them), the value codec, the child start hook of the worker config, and the log format.
  */
 function childPartsOfApp(app: Horsies): ChildPartsOfApp {
-  // SAFETY: `Horsies.create` defines these three members, not enumerable, on every app it returns.
+  // SAFETY: `Horsies.create` defines these four members, not enumerable, on every app it returns.
   const hidden = app as unknown as {
     readonly _noticeHandlers: ReadonlyMap<string, (event: FeedEvent) => void>;
     readonly _valueCodec: ValueCodec | undefined;
     readonly _childProcessStart: (() => Promise<void>) | undefined;
+    readonly _logs: LogFormat | undefined;
   };
 
   return {
     noticeHandlers: hidden._noticeHandlers,
     valueCodec: hidden._valueCodec,
     childProcessStart: hidden._childProcessStart,
+    logs: hidden._logs,
   };
 }
 
@@ -71,23 +75,14 @@ function findExport<T>(mod: Record<string, unknown>, names: readonly string[]): 
   return findExportWithName<T>(mod, names)?.value;
 }
 
-/** The exit status of a command that was called wrong (`USAGE_INVALID`): `EX_USAGE` of `sysexits.h`. */
-const USAGE_EXIT_STATUS = 64;
-
 /** The exit status of a `horsies worker` refused for its configuration (`CONFIG_INVALID`). */
 const CONFIG_INVALID_EXIT_STATUS = 1;
 
-/** The exit statuses of `horsies check`: the table of the Python command (`horsies/core/cli.py`). No problem 0;
- * findings only 1; a problem, or a live check that the deployment refused, 2; a live check that did not run for a
- * transient cause 3; an app module that raised on import, or that has no export to check, 5. A command line called
- * wrong is `USAGE_EXIT_STATUS`. */
-const CHECK_EXIT_STATUS = Object.freeze({
-  PASSED: 0,
-  FINDINGS: 1,
-  PROBLEMS: 2,
-  TRANSIENT: 3,
-  APP_IMPORT_RAISED: 5,
-});
+/** The line of one default that a definition uses: `[DEFAULT] queue (task charge): default (priority 50)`. The three
+ * clients print the same line. */
+function defaultLine(definition: DefinitionDefaults, used: UsedDefault): string {
+  return `[DEFAULT] ${used.option.toLowerCase()} (${definition.subject.text}): ${used.value}\n`;
+}
 
 /** The line of one problem of a check: the form of the Python command, `[SEVERITY] CODE (subject): detail`. */
 function problemLine(problem: { readonly severity: string; readonly code: string; readonly subject: { readonly text: string }; readonly detail: string }): string {
@@ -143,13 +138,13 @@ function workerExitStatusOf(refusal: { readonly kind: string; readonly code: str
 }
 
 /** Runs `ops.checkLive` on the `app` export of the module and writes its answer; the exit status says it. */
-async function runLiveCheck(mod: Record<string, unknown>, modulePath: string): Promise<number> {
+async function runLiveCheck(mod: Record<string, unknown>, modulePath: string, exits: CheckExits): Promise<number> {
   const app = findExport<Horsies>(mod, ["app", "default"]);
 
   if (app === undefined || typeof app.ops?.checkLive !== "function") {
     process.stderr.write(`horsies check --live: no Horsies 'app' export found in ${modulePath}\n`);
 
-    return USAGE_EXIT_STATUS;
+    return exits.usageInvalid;
   }
 
   try {
@@ -160,7 +155,7 @@ async function runLiveCheck(mod: Record<string, unknown>, modulePath: string): P
         process.stdout.write(`installation id: ${outcome.installation}\n`);
         process.stdout.write("horsies live check passed\n");
 
-        return CHECK_EXIT_STATUS.PASSED;
+        return exits.passed;
       case "LIVE_CHECK_FOUND_PROBLEMS":
         process.stdout.write(`installation id: ${outcome.installation}\n`);
 
@@ -168,13 +163,11 @@ async function runLiveCheck(mod: Record<string, unknown>, modulePath: string): P
           process.stderr.write(problemLine(problem));
         }
 
-        return outcome.problems.some((problem) => problem.severity === "PROBLEM")
-          ? CHECK_EXIT_STATUS.PROBLEMS
-          : CHECK_EXIT_STATUS.FINDINGS;
+        return exits.ofListed(outcome.problems);
       case "NOT_CHECKED":
         process.stderr.write(`horsies live check did not run [${outcome.reason.code}]: ${outcome.reason.detail}\n`);
 
-        return outcome.reason.kind === "TRANSIENT_ERROR" ? CHECK_EXIT_STATUS.TRANSIENT : CHECK_EXIT_STATUS.PROBLEMS;
+        return exits.ofNotRun(outcome.reason.kind === "TRANSIENT_ERROR" ? "TRANSIENT_FAULT" : "DEPLOY_REFUSAL");
       default:
         return outcome satisfies never;
     }
@@ -193,6 +186,8 @@ async function run(): Promise<number> {
   }
 
   const { checkChildMode, serveChildProcess } = await import("../v9/child_host.ts");
+  const { loadCheckExits } = await import("./check-exit.ts");
+  const exits = loadCheckExits();
   const childMode = checkChildMode();
 
   if (childMode.mode === "CHILD") {
@@ -238,7 +233,7 @@ async function run(): Promise<number> {
     process.stderr.write(`horsies ${command ?? ""}: unknown option ${parsed.flag}\n`);
     printUsage();
 
-    return USAGE_EXIT_STATUS;
+    return exits.usageInvalid;
   }
 
   const modulePath = parsed.modulePath;
@@ -253,7 +248,7 @@ async function run(): Promise<number> {
   if (modulePath === undefined) {
     printUsage();
 
-    return USAGE_EXIT_STATUS;
+    return exits.usageInvalid;
   }
 
   let mod: Record<string, unknown>;
@@ -264,7 +259,7 @@ async function run(): Promise<number> {
     // The Python command writes the text of the exception (`APP_IMPORT_RAISED: <message>`), without a traceback.
     process.stderr.write(`APP_IMPORT_RAISED: ${error instanceof Error ? error.message : String(error)}\n`);
 
-    return command === "worker" ? MODULE_IMPORT_FAILED_EXIT_STATUS : CHECK_EXIT_STATUS.APP_IMPORT_RAISED;
+    return command === "worker" ? MODULE_IMPORT_FAILED_EXIT_STATUS : exits.appImportRaised;
   }
 
   if (command === "check") {
@@ -274,7 +269,7 @@ async function run(): Promise<number> {
     if (definitions === undefined) {
       process.stderr.write(`horsies check: no 'definitions' export found in ${modulePath}\n`);
 
-      return CHECK_EXIT_STATUS.APP_IMPORT_RAISED;
+      return exits.appImportRaised;
     }
 
     const result = check(definitions);
@@ -285,8 +280,14 @@ async function run(): Promise<number> {
           process.stderr.write(problemLine(problem));
         }
 
-        return CHECK_EXIT_STATUS.PROBLEMS;
+        return exits.ofListed(result.error.problems);
       case "OK":
+        // With `--live` the answer of the live check is the whole output, as in the Python command: a passed static check
+        // writes nothing of its own.
+        if (live) {
+          return await runLiveCheck(mod, modulePath, exits);
+        }
+
         for (const finding of result.value.findings) {
           process.stderr.write(problemLine(finding));
         }
@@ -295,11 +296,13 @@ async function run(): Promise<number> {
           `horsies check passed (${result.value.definitions} definitions, ${result.value.buildersRun} builders run)\n`,
         );
 
-        if (live) {
-          return await runLiveCheck(mod, modulePath);
+        for (const definition of result.value.defaults) {
+          for (const used of definition.used) {
+            process.stdout.write(defaultLine(definition, used));
+          }
         }
 
-        return result.value.findings.length > 0 ? CHECK_EXIT_STATUS.FINDINGS : CHECK_EXIT_STATUS.PASSED;
+        return exits.ofListed(result.value.findings);
       default:
         return result satisfies never;
     }
@@ -330,7 +333,7 @@ async function run(): Promise<number> {
 
   printUsage();
 
-  return USAGE_EXIT_STATUS;
+  return exits.usageInvalid;
 }
 
 run()

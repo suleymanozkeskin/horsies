@@ -35,12 +35,12 @@ export interface NativeTextOutcome {
 /** The runs that a lost call text names and what they are runs of; `form` says which of the other fields are set. */
 export interface NativeLostCallRunsOutcome {
   readonly ok: boolean;
-  readonly form?: "TASK" | "WORKFLOW" | "SIGNAL_TARGET" | null;
+  readonly form?: string | null;
   readonly runs?: readonly string[] | null;
   readonly taskName?: string | null;
   readonly workflowName?: string | null;
   readonly workflowVersion?: number | null;
-  readonly workflowForm?: "GRAPH" | "DURABLE_FUNCTION" | null;
+  readonly workflowForm?: string | null;
   readonly code?: string | null;
   readonly detail?: string | null;
 }
@@ -48,12 +48,12 @@ export interface NativeLostCallRunsOutcome {
 /** The facts of a held call text: its verb and what its runs are; `form` says which of the other fields are set. */
 export interface NativeDeferredCallOutcome {
   readonly ok: boolean;
-  readonly verb?: DeferredVerbName | null;
-  readonly form?: "TASK" | "WORKFLOW" | "SIGNAL_TARGET" | null;
+  readonly verb?: string | null;
+  readonly form?: string | null;
   readonly taskName?: string | null;
   readonly workflowName?: string | null;
   readonly workflowVersion?: number | null;
-  readonly workflowForm?: "GRAPH" | "DURABLE_FUNCTION" | null;
+  readonly workflowForm?: string | null;
   readonly code?: string | null;
   readonly detail?: string | null;
 }
@@ -112,7 +112,21 @@ export interface NativeCheckOutcome {
   readonly buildersRun?: number | null;
   /** The findings of a check that passed; none for a check that failed. */
   readonly findings?: ReadonlyArray<NativeCheckProblem> | null;
+  /** The defaults that each definition uses, of a check that passed; none for a check that failed. */
+  readonly defaults?: ReadonlyArray<NativeDefinitionDefaults> | null;
   readonly problems?: ReadonlyArray<NativeCheckProblem> | null;
+}
+
+/** One default that a definition uses: the wire text of its option and its value as `check` prints it. */
+export interface NativeUsedDefault {
+  readonly option: string;
+  readonly value: string;
+}
+
+/** The defaults that one definition uses: the text of its subject, and at least one default. */
+export interface NativeDefinitionDefaults {
+  readonly subject: string;
+  readonly used: ReadonlyArray<NativeUsedDefault>;
 }
 
 export interface NativeResetOutcome {
@@ -509,6 +523,9 @@ export interface BridgeAddon {
     registeredDurableKeys: ReadonlyArray<string>,
     registeredGraphKeys: ReadonlyArray<string>,
   ): NativeEnvelope<NativeCheckOutcome>;
+  checkExitCodeOfListed(problems: number, findings: number): NativeEnvelope<number>;
+  checkExitCodeOfNotRun(cause: string): NativeEnvelope<number>;
+  checkExitCodeNamed(name: string): NativeEnvelope<number>;
   createTestRuntime(
     definitionsBundleJson: string,
     codeManifestJson: string,
@@ -562,6 +579,7 @@ export interface BridgeAddon {
   ): Promise<NativeEnvelope<NativeResetOutcome>>;
   childMode(argv: ReadonlyArray<string>): NativeEnvelope<NativeChildMode>;
   markChildProcess(): NativeEnvelope<undefined>;
+  setLogFormat(format: NativeLogFormat): NativeEnvelope<undefined>;
   serveChild(
     socketFd: number,
     workerPid: number,
@@ -580,7 +598,14 @@ export interface BridgeAddon {
   userCodeEnter(): NativeEnvelope<undefined>;
   userCodeLeave(): NativeEnvelope<undefined>;
   endAtMemoryLimit(boundMb: number, measuredMb: number): never;
+  /** Ends this child at once with the core's code `SEAT_LOST` (85): a seat was lost while the child held runs. */
+  endAtSeatLoss(cause: string): never;
+  /** Ends this child at once, before it is ready, with the core's code `BAD_ARGUMENTS` (73): its seats cannot start. */
+  endAtSeatSetupRefused(cause: string): never;
 }
+
+/** The format of the stderr lines of the core log records, as the addon names it: text, or one JSON object per line. */
+export type NativeLogFormat = "textLogs" | "jsonLogs";
 
 let cachedAddon: BridgeAddon | null = null;
 

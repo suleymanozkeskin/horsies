@@ -23,9 +23,9 @@ use uuid::Uuid;
 
 use crate::broker::outbox::{
     app_outbox_insert_statement, check_call_id_skew, declared_signal_of, encode_held_values,
-    encode_signal_payload, held_caller_command_statement, AppOutbox, CallerCommandKind,
-    DeferredCallRecord, DeferredCallStorage, DeferredRunEntry, DeferredVerb, HeldPayloadTooLarge,
-    HeldSignalCallError, OutboxError, PayloadBound, RunDefinition,
+    encode_outbox_signal_payload, encode_signal_payload, held_caller_command_statement, AppOutbox,
+    CallerCommandKind, DeferredCallRecord, DeferredCallStorage, DeferredRunEntry, DeferredVerb,
+    HeldPayloadTooLarge, HeldSignalCallError, OutboxError, PayloadBound, RunDefinition,
 };
 use crate::broker::registries::RetentionFamily;
 use crate::core::config::app_databases::AppDatabaseName;
@@ -152,9 +152,12 @@ pub enum SignalCallerError {
     /// A statement on the caller's transaction failed.
     #[error(transparent)]
     Tx(#[from] CallerTxError),
-    /// The admission listed a range that is not a number.
-    #[error("the range admission listed {text:?}, which is not a range id")]
+    /// The admission listed a range that is not a number, or listed none.
+    #[error("{}", format_unreadable_range_list(.text))]
     RangeListUnreadable { text: String },
+    /// The insert was refused and its list of refused ranges is missing.
+    #[error("the held insert was refused and its not_open_ranges column is missing")]
+    RangeListMissing,
 }
 
 impl From<CallerStatementRefused> for SignalCallerError {
@@ -173,6 +176,10 @@ impl From<SignalCallerError> for OutboxError {
             },
             SignalCallerError::RangeListUnreadable { text } => OutboxError::CorruptCommandRecord {
                 reason: format!("range admission listed {text:?}"),
+            },
+            SignalCallerError::RangeListMissing => OutboxError::CorruptCommandRecord {
+                reason: "the held insert was refused and its not_open_ranges column is missing"
+                    .to_owned(),
             },
         }
     }
@@ -356,20 +363,38 @@ async fn insert_held_row<T: CallerTransaction>(
         return Ok(CallerTransactionId::from_i64(xid));
     }
     let not_open: Option<String> = read_opt(&row, &statement, "not_open_ranges")?;
-    let text = not_open.unwrap_or_default();
-    let first = match text.split(',').map(str::trim).find(|part| !part.is_empty()) {
-        Some(part) => Some(
-            part.parse::<i32>()
-                .map_err(|_| SignalCallerError::RangeListUnreadable { text: text.clone() })?,
-        ),
-        None => None,
-    };
+    let text = not_open.ok_or(SignalCallerError::RangeListMissing)?;
+    let first = first_refused_range(&text)?;
     Err(HeldSignalCallError::IdRangeNotOpen {
         command_id,
         retention_class_id,
-        range_id: first,
+        range_id: Some(first),
     }
     .into())
+}
+
+fn format_unreadable_range_list(text: &str) -> String {
+    if text.split(',').map(str::trim).all(str::is_empty) {
+        format!("the range admission listed no range id ({text:?})")
+    } else {
+        format!("the range admission listed {text:?}, which is not a range id")
+    }
+}
+
+/// The first range id of the list that a refused held insert returned. Pure.
+///
+/// Errors: [`SignalCallerError::RangeListUnreadable`] for a list with no id
+/// or with a text that is not a range id.
+fn first_refused_range(text: &str) -> Result<i32, SignalCallerError> {
+    let unreadable = || SignalCallerError::RangeListUnreadable {
+        text: text.to_owned(),
+    };
+    let first = text
+        .split(',')
+        .map(str::trim)
+        .find(|part| !part.is_empty())
+        .ok_or_else(unreadable)?;
+    first.parse::<i32>().map_err(|_| unreadable())
 }
 
 /// The failure of building a held statement: a refused statement build is a
@@ -468,7 +493,7 @@ pub async fn hold_signal_in_outbox<T: CallerTransaction>(
     let command_id = prepared.request_id;
     let values = encode_held_values(codec, prepared, command_id, PayloadBound::StoredMaximum)?;
     let (_, expected_workflow_name) = declared_signal_of(prepared);
-    let payload = encode_signal_payload(
+    let payload = encode_outbox_signal_payload(
         (prepared.target, prepared.target_knowledge),
         expected_workflow_name,
         &values,

@@ -418,6 +418,7 @@ async fn begun_attempt_survives_deadline_pass_and_completes_after_deadline() {
             limit: crate::broker::claims::ClaimLimit::from_constant(4),
             lease: Duration::from_secs(120),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
+            runs_held_by_worker: Vec::new(),
         },
     )
     .await
@@ -542,6 +543,7 @@ async fn committed_cancelled_end_is_final_against_claim_begin_end_retry_and_reap
             limit: crate::broker::claims::ClaimLimit::from_constant(2),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
+            runs_held_by_worker: Vec::new(),
         },
     )
     .await
@@ -582,6 +584,7 @@ async fn committed_cancelled_end_is_final_against_claim_begin_end_retry_and_reap
             limit: crate::broker::claims::ClaimLimit::from_constant(4),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
+            runs_held_by_worker: Vec::new(),
         },
     )
     .await
@@ -734,6 +737,7 @@ async fn claimed_plain_task(fx: &TaskSendFixture) -> (Uuid, crate::broker::claim
             limit: crate::broker::claims::ClaimLimit::from_constant(1),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
+            runs_held_by_worker: Vec::new(),
         },
     )
     .await
@@ -857,6 +861,7 @@ async fn retried_attempt_joins_claim_order_at_new_due_at() {
             limit: crate::broker::claims::ClaimLimit::from_constant(1),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
+            runs_held_by_worker: Vec::new(),
         },
     )
     .await
@@ -931,6 +936,7 @@ async fn retried_attempt_joins_claim_order_at_new_due_at() {
             limit: crate::broker::claims::ClaimLimit::from_constant(4),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
+            runs_held_by_worker: Vec::new(),
         },
     )
     .await
@@ -971,6 +977,7 @@ async fn release_unstarted_writes_no_attempt_and_fences_reclaimed_generation() {
             limit: crate::broker::claims::ClaimLimit::from_constant(1),
             lease: Duration::from_secs(15),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
+            runs_held_by_worker: Vec::new(),
         },
     )
     .await
@@ -1024,6 +1031,7 @@ async fn release_unstarted_writes_no_attempt_and_fences_reclaimed_generation() {
             limit: crate::broker::claims::ClaimLimit::from_constant(1),
             lease: Duration::from_secs(10),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
+            runs_held_by_worker: Vec::new(),
         },
     )
     .await
@@ -1063,6 +1071,7 @@ async fn release_unstarted_writes_no_attempt_and_fences_reclaimed_generation() {
             limit: crate::broker::claims::ClaimLimit::from_constant(1),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
+            runs_held_by_worker: Vec::new(),
         },
     )
     .await
@@ -1353,7 +1362,7 @@ async fn stored_value_limit_refuses_oversized_send_and_schedule_creation_writing
         .await
         .unwrap();
 
-    let big_payload = vec![b'x'; 2048];
+    let big_payload = format!("\"{}\"", "x".repeat(2046)).into_bytes();
 
     // 1. Send with payload exceeding registered limit is refused at broker check.
     let send_item_big = TaskSendItem::new("plain_task", fx.period_14d_class, big_payload.clone());
@@ -1548,6 +1557,7 @@ async fn claim_routes_isolate_configured_modes_and_allow_isolation_upgrade() {
             limit: crate::broker::claims::ClaimLimit::from_constant(4),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
+            runs_held_by_worker: Vec::new(),
         },
     )
     .await
@@ -1594,6 +1604,7 @@ async fn claim_routes_isolate_configured_modes_and_allow_isolation_upgrade() {
             limit: crate::broker::claims::ClaimLimit::from_constant(4),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
+            runs_held_by_worker: Vec::new(),
         },
     )
     .await

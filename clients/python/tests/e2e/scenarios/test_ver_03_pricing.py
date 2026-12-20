@@ -204,7 +204,7 @@ async def test_ver_03_workers_serve_the_versions_they_register_a_move_replays_fi
         inv.check_body_starts(url, starts)
 
         # history_matches_effects: one completed attempt for each body start.
-        attempts: dict[tuple[str, str], Any] = {}
+        attempts: dict[tuple[str, str], Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         for label, run in (('P', p_run), ('V2', v2_run), ('Q', q_run), ('R', r_run), ('F-child', child_ref)):
             quote_run = (await task_run_refs(app, run, everything.tasks['quote'], [1]))[0]
             finalize_run = (await task_run_refs(app, run, everything.tasks['finalize'], [3]))[0]

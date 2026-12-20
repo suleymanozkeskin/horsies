@@ -12,6 +12,7 @@ from typing import Any
 
 import horsies
 from tests.flow_support import FlowError, Num
+from tests import environment
 
 
 def _append(path_text: str, line: str) -> None:
@@ -56,14 +57,14 @@ def _build(start: horsies.ChildProcessStart) -> horsies.AsyncHorsies:
         shutdown_wait_limit=timedelta(seconds=10),
     )
     created = horsies.AsyncHorsies.create(
-        DEFINITIONS, database=horsies.Database(url=os.environ['DATABASE_URL']), worker=worker
+        DEFINITIONS, database=horsies.Database(url=environment.required_variable('DATABASE_URL')), worker=worker
     )
     assert isinstance(created, horsies.Ok), created
     return created.value
 
 
 def _build_recording_async_hook() -> horsies.AsyncHorsies:
-    hook_file = os.environ['HORSIES_HOOK_FILE']
+    hook_file = environment.required_variable('HORSIES_HOOK_FILE')
 
     async def hook() -> None:
         loop = asyncio.get_running_loop()
@@ -73,7 +74,7 @@ def _build_recording_async_hook() -> horsies.AsyncHorsies:
 
 
 def _build_recording_sync_hook() -> horsies.AsyncHorsies:
-    hook_file = os.environ['HORSIES_HOOK_FILE']
+    hook_file = environment.required_variable('HORSIES_HOOK_FILE')
 
     def hook() -> None:
         _append(hook_file, f'{os.getpid()}|sync')

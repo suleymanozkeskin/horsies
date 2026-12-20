@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Any, ClassVar, Optional
+from typing import ClassVar, Optional
 
 import pydantic
 import pytest
@@ -45,7 +45,7 @@ class _Chain(pydantic.BaseModel):
     [_Tree, list[_Tree], dict[str, _Tree], _Holder, _Chain, _Shared | _Tree],
     ids=['recursive_record', 'list_of_recursive', 'dict_of_recursive', 'shared_member', 'recursive_model', 'union'],
 )
-def test_a_type_that_holds_itself_or_uses_one_record_twice_passes_the_check_of_the_wire_type(wire_type: Any) -> None:
+def test_a_type_that_holds_itself_or_uses_one_record_twice_passes_the_check_of_the_wire_type(wire_type: object) -> None:  # SAFETY: the parametrized cases are Python type expressions, which the standard library has no type for
     assert check_wire_type(wire_type, subject='task t.input') == []
 
 
@@ -78,7 +78,7 @@ def test_a_class_var_is_not_written_and_not_read() -> None:
 
 
 @pytest.mark.parametrize('wire_type', [_WithClassVar, _ModelWithClassVar], ids=['dataclass', 'model'])
-def test_a_class_var_does_not_stop_a_type_from_passing_the_check_of_the_wire_type(wire_type: Any) -> None:
+def test_a_class_var_does_not_stop_a_type_from_passing_the_check_of_the_wire_type(wire_type: object) -> None:  # SAFETY: the parametrized cases are Python type expressions, which the standard library has no type for
     assert check_wire_type(wire_type, subject='task t.input') == []
 
 

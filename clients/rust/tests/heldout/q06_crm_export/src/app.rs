@@ -1,6 +1,9 @@
 use std::time::Duration;
 
-use horsies::{Client, Config, Database, Definitions, InvalidConfig, SharedAsyncProcesses, SharedProcessSpec, Worker};
+use horsies::{
+    Client, Config, Database, Definitions, InvalidConfig, SharedAsyncProcesses, SharedProcessSpec,
+    Worker,
+};
 
 use super::tasks::ExportCrmData;
 
@@ -22,5 +25,8 @@ pub fn create_worker_client(database_url: &str) -> Result<Client, InvalidConfig>
     let worker = Worker::new("crm-export-worker")
         .shared_async(SharedAsyncProcesses::new(spec))
         .shutdown_wait_limit(Duration::from_secs(120));
-    Client::create(definitions(), Config::new(Database::new(database_url)).worker(worker))
+    Client::create(
+        definitions(),
+        Config::new(Database::new(database_url)).worker(worker),
+    )
 }

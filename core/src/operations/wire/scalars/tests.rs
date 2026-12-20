@@ -102,10 +102,10 @@ fn hand_built_bytes_above_their_bound_are_refused_with_byte_size_out_of_range() 
 }
 
 #[test]
-fn a_hand_built_user_value_that_is_not_json_is_refused_with_input_refused() {
+fn a_hand_built_user_value_that_is_not_json_is_refused_with_input_not_json() {
     let refused = UserJson::new("not json".to_owned()).expect_err("not JSON");
     assert!(matches!(refused, UserJsonRefused::NotJson(_)));
-    assert_eq!(refused.invalid_call(), InvalidCallCode::InputRefused);
+    assert_eq!(refused.invalid_call(), InvalidCallCode::InputNotJson);
     assert_eq!(
         UserJson::new(r#"{"n":1}"#.to_owned()).map(UserJson::into_bytes),
         Ok(br#"{"n":1}"#.to_vec())
@@ -132,6 +132,13 @@ fn the_bounded_arguments_of_a_read_are_refused_at_their_constructors() {
     assert_eq!(after.invalid_call(), InvalidCallCode::CountOutOfRange);
     let node = StepAddress::node("n".repeat(256)).expect_err("a node id of 256 bytes");
     assert_eq!(node.invalid_call(), InvalidCallCode::TextSizeOutOfRange);
+}
+
+#[test]
+fn a_json_text_that_is_no_user_value_is_refused_with_input_refused() {
+    let refused = UserJson::new(r#"{"__horsies_kind":1}"#.to_owned()).expect_err("a reserved key");
+    assert!(matches!(refused, UserJsonRefused::NotUserValue(_)));
+    assert_eq!(refused.invalid_call(), InvalidCallCode::InputRefused);
 }
 
 #[test]

@@ -145,8 +145,8 @@ async def test_a_rerun_of_a_failed_task_keeps_its_input_queue_and_priority_and_n
 @pytest.mark.asyncio
 @pytest.mark.xfail(
     strict=True,
-    reason='origin of a rerun: app.state(rerun).origin is RerunOf(source), but attempt.origin in the body of the '
-    'rerun is SentByCaller (and root_origin SentByCaller with no source)',
+    reason='open item: rerun origin (items-open-after-train5.md). app.state(rerun).origin is RerunOf(source), but '
+    'attempt.origin in the body of the rerun is SentByCaller (seen: the body reads SentByCaller|SentByCaller:None)',
 )
 async def test_the_body_of_a_rerun_sees_the_source_as_its_origin(db_url: str) -> None:
     async with await _open(db_url) as rt:
@@ -164,8 +164,9 @@ async def test_the_body_of_a_rerun_sees_the_source_as_its_origin(db_url: str) ->
 @pytest.mark.asyncio
 @pytest.mark.xfail(
     strict=True,
-    reason='rerun of a rerun: the rerun call answers Rerun, then run_until_idle raises HorsiesDefect '
-    '"TestRuntimeStepFailed" (a core panic); the rerun of the first failed run, made after it, runs',
+    reason='open item: rerun origin (items-open-after-train5.md). The rerun of a rerun runs now (run_until_idle no longer '
+    'raises), and app.state names the failed rerun as its origin; the body of the second rerun reads '
+    'SentByCaller|SentByCaller, not RerunOf(first rerun) with the first origin as its root',
 )
 async def test_a_rerun_of_a_rerun_names_the_failed_rerun_as_its_origin_and_keeps_the_first_origin_as_its_root(
     db_url: str,
@@ -298,7 +299,7 @@ async def test_a_blocking_send_stores_the_retention_class_of_its_task_for_seven_
         assert all(isinstance(s, horsies.Sent) for s in sent), sent
         with psycopg.connect(db_url) as connection:
             rows = connection.execute(
-                'SELECT r.id, c.period_days FROM horsies.horsies_task_runs r '  # pyright: ignore[reportArgumentType]
+                'SELECT r.id, c.period_days FROM horsies.horsies_task_runs r '  # pyright: ignore[reportArgumentType]  # SAFETY: psycopg types the query as a literal string; the query here is built by the test (a constant or a formatted text)
                 'JOIN horsies.horsies_retention_classes c USING (retention_class_id) ORDER BY r.sent_at'
             ).fetchall()
     assert [row[1] for row in rows] == [7, 14, None], rows
@@ -344,7 +345,7 @@ async def test_a_blocking_read_of_a_run_that_does_not_exist_is_not_read_and_late
                 with psycopg.connect(db_url) as connection:
                     with pytest.raises(RuntimeError):
                         with connection.transaction():
-                            ghost = sync_app.transaction(connection).send(_double, 1)  # type: ignore[arg-type]  # pyright: ignore[reportArgumentType]
+                            ghost = sync_app.transaction(connection).send(_double, 1)  # type: ignore[arg-type]  # pyright: ignore[reportArgumentType]  # SAFETY: the test calls the send of a transaction the way an application does; the checker cannot match the driver connection or the task to the declared parameter types
                             assert isinstance(ghost, horsies.SentOnCommit), ghost
                             raise RuntimeError('roll back: the run never exists')
                 kept: Any = sync_app.send(_double, 2)

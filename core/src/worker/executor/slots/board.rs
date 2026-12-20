@@ -18,6 +18,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use chrono::{DateTime, Utc};
 use std::num::NonZeroU32;
 use tokio::sync::Notify;
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use super::budgets::{DrainingSeats, SlotService};
@@ -205,8 +206,27 @@ struct DrainingEntry {
     runs: u32,
     /// Its last reading, taken over from the slot at the hand-off.
     rss: LastRss,
-    /// Its stuck occupants now: a count above zero means its drain clock runs.
-    stuck: u32,
+    /// Its drain now.
+    drain: ChildDrain,
+}
+
+/// The drain clock of a closed child that drains: it runs since
+/// `started_at`, when an occupant of the child was first stuck, and the
+/// worker kills the child at `kill_at` at the latest (the `max_drain_time`
+/// of its pool after `started_at`). The clock never moves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DrainClockRun {
+    pub started_at: Instant,
+    pub kill_at: Instant,
+}
+
+/// The drain of a closed child: its occupants are finishing with no drain
+/// clock, or its drain clock runs, with its `stuck` occupants now (a stuck
+/// occupant started the clock; it may have ended since).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChildDrain {
+    NoDrainClock,
+    Running { stuck: u32, clock: DrainClockRun },
 }
 
 /// A closed child of a shared slot that drains beside the child of the
@@ -224,11 +244,13 @@ pub enum DrainingChild {
     /// drain clock runs.
     Closing { pid: ProcessId, runs: u32 },
     /// The child `pid` is closed, has `runs` occupants and `stuck` stuck
-    /// occupants: its drain clock runs to its `max_drain_time` deadline.
+    /// occupants: its drain clock `clock` runs to its `max_drain_time`
+    /// deadline.
     Draining {
         pid: ProcessId,
         runs: u32,
         stuck: u32,
+        clock: DrainClockRun,
     },
 }
 
@@ -244,15 +266,16 @@ impl DrainingChild {
     }
 
     fn of(entry: &DrainingEntry) -> Self {
-        match (entry.stuck, entry.runs) {
-            (0, runs) => Self::Closing {
+        match entry.drain {
+            ChildDrain::NoDrainClock => Self::Closing {
                 pid: entry.pid,
-                runs,
+                runs: entry.runs,
             },
-            (stuck, runs) => Self::Draining {
+            ChildDrain::Running { stuck, clock } => Self::Draining {
                 pid: entry.pid,
-                runs,
+                runs: entry.runs,
                 stuck,
+                clock,
             },
         }
     }
@@ -650,11 +673,11 @@ impl PoolBoard {
     }
 
     /// The child `pid`, which slot `index` serves with `runs` occupants and
-    /// `stuck` stuck occupants, begins to drain beside the slot's next child:
-    /// under one lock, it becomes a draining child of the slot with its last
+    /// the drain `drain`, begins to drain beside the slot's next child: under
+    /// one lock, it becomes a draining child of the slot with its last
     /// reading and the slot boots its replacement. A slot holds any number of
     /// draining children beside the one child it serves.
-    pub fn hand_off_to_drain(&self, index: usize, pid: ProcessId, runs: u32, stuck: u32) {
+    pub fn hand_off_to_drain(&self, index: usize, pid: ProcessId, runs: u32, drain: ChildDrain) {
         let mut slots = self.lock();
         let slot = &mut slots.slots[index];
         let rss = reading_of(slot.rss, pid);
@@ -662,21 +685,21 @@ impl PoolBoard {
             pid,
             runs,
             rss,
-            stuck,
+            drain,
         });
         slot.phase = SlotPhase::Booting;
         slot.rss = LastRss::NoChild;
     }
 
     /// The draining child `pid` of slot `index` holds `runs` occupants and
-    /// `stuck` stuck occupants now. A slot whose draining child is not `pid`
+    /// has the drain `drain` now. A slot whose draining child is not `pid`
     /// keeps its entries.
-    pub fn set_draining_runs(&self, index: usize, pid: ProcessId, runs: u32, stuck: u32) {
+    pub fn set_draining_runs(&self, index: usize, pid: ProcessId, runs: u32, drain: ChildDrain) {
         let mut slots = self.lock();
         let slot = &mut slots.slots[index];
         if let Some(entry) = slot.draining.iter_mut().find(|entry| entry.pid == pid) {
             entry.runs = runs;
-            entry.stuck = stuck;
+            entry.drain = drain;
         }
     }
 

@@ -7,7 +7,7 @@ import type { WorkflowSet } from "./interpreter.ts";
 import { buildTasks } from "./tasks.ts";
 import type { ModePlan, TaskSet } from "./tasks.ts";
 import { planOf } from "./tasks.ts";
-import { ReadLog, SendLog, StartLog } from "./support.ts";
+import { HookLog, ReadLog, SendLog, StartLog } from "./support.ts";
 import { GenAsk, GenNote, GenTight } from "./signals.ts";
 import type { Mode } from "./case.ts";
 
@@ -20,6 +20,7 @@ export interface Palette {
   readonly readLog: ReadLog;
   readonly sendLog: SendLog;
   readonly startLog: StartLog;
+  readonly hookLog: HookLog;
   readonly signals: { readonly GenNote: unknown; readonly GenTight: unknown; readonly GenAsk: unknown };
 }
 
@@ -33,10 +34,11 @@ export function palette(mode: Mode): Palette {
   }
 
   const plan = planOf(mode);
-  const tasks = buildTasks(plan);
   const readLog = new ReadLog();
   const sendLog = new SendLog();
   const startLog = new StartLog();
+  const hookLog = new HookLog();
+  const tasks = buildTasks(plan, hookLog);
   const workflows = buildWorkflows({ tasks: tasks.byName, plan, logs: { readLog, sendLog, startLog } });
 
   const definitions = Definitions({
@@ -53,6 +55,7 @@ export function palette(mode: Mode): Palette {
     readLog,
     sendLog,
     startLog,
+    hookLog,
     signals: { GenNote, GenTight, GenAsk },
   };
 
@@ -65,6 +68,7 @@ export function clearLogs(pal: Palette): void {
   pal.readLog.clear();
   pal.sendLog.clear();
   pal.startLog.clear();
+  pal.hookLog.clear();
 }
 
 export function definitionsForMode(mode: Mode): unknown {

@@ -210,6 +210,7 @@ async fn trace_pair_at_begin(
             limit: crate::broker::claims::ClaimLimit::from_constant(4),
             lease: Duration::from_secs(120),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
+            runs_held_by_worker: Vec::new(),
         },
     )
     .await

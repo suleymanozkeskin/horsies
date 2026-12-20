@@ -463,6 +463,7 @@ pub(crate) fn schedule_error(what: &str, error: &ScheduleError) -> ApiError {
         | ScheduleError::IdRangeClosed { .. }
         | ScheduleError::RunLimitFull { .. }
         | ScheduleError::QueueNotServedForTaskMode { .. }
+        | ScheduleError::InvalidInput { .. }
         | ScheduleError::InputFieldRunLimitNotSupported { .. }
         | ScheduleError::InputFieldRunLimitKeyMissing { .. }
         | ScheduleError::InputFieldRunLimitKeyNotCanonical { .. } => ApiError::new(

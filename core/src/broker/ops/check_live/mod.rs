@@ -371,9 +371,15 @@ fn bound(count: usize) -> i64 {
     i64::try_from(count).unwrap_or_else(|_| panic!("the bound {count} passes i64"))
 }
 
-/// A count that a statement read, never below zero.
-fn count_of(value: i64) -> u64 {
-    u64::try_from(value).unwrap_or(0)
+/// A count that a statement read.
+///
+/// Errors: [`RowDecodeError::Shape`] for a negative count (never zero).
+fn count_of(
+    statement: &'static str,
+    column: &'static str,
+    value: i64,
+) -> Result<u64, crate::broker::core_rows::RowDecodeError> {
+    crate::broker::core_rows::count_column(statement, column, value)
 }
 
 /// Runs every check of the live check and returns the findings.

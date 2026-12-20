@@ -282,7 +282,8 @@ async def _left_run(db_url: str, kind: str, which: int, path: pathlib.Path, labe
 
 LEFT_WORK_REASON = (
     'left work: the client tracks no work that a body leaves on its event loop, so the run is completed before that '
-    'work has ended and nothing cancels it (same cause as the isolated case of the tasks report)'
+    'work has ended and nothing cancels it (same cause as the isolated case of the tasks report). Open item: left work after cancel '
+    '(items-open-after-train5.md); seen on horsies-build, 5 of 5 runs: the run ends with no row of the left work in the ledger'
 )
 
 

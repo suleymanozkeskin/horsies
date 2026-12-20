@@ -24,9 +24,8 @@ use crate::broker::outbox::call_names::{
     OutboxTaskRerun, OutboxWorkflowRerun,
 };
 use crate::broker::outbox::{
-    decode_held_signal_payload, CallRefusedAtApply, CallerCommandKind, HeldCallOrigin,
-    HeldSignalCommand, HeldSignalKind, HeldSignalValues, TaskRerunCommandPayload,
-    WorkflowRerunCommand,
+    decode_outbox_signal_payload, CallRefusedAtApply, CallerCommandKind, HeldCallOrigin,
+    HeldSignalCommand, HeldSignalValues, TaskRerunCommandPayload, WorkflowRerunCommand,
 };
 use crate::broker::registries::RetentionFamily;
 use crate::catalog::DeployCode;
@@ -673,8 +672,8 @@ pub(super) async fn resolve_outbox_call(
             Ok(ResolvedOutbox::WorkflowRerun(resolved))
         }
         CallerCommandKind::Signal => {
-            let (command, origin) = decode_held_signal_payload(HeldSignalKind::Signal, payload)
-                .map_err(|_| malformed())?;
+            let (command, origin) =
+                decode_outbox_signal_payload(payload).map_err(|_| malformed())?;
             // An outbox row is written by the caller's own transaction on the
             // app database; a database step never writes one.
             match origin {

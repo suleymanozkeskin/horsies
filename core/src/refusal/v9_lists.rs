@@ -12,7 +12,7 @@
 )]
 
 /// The members of the v9 `RefusalCode`, in the order of the stub.
-pub(crate) const V9_REFUSAL_CODES: [&str; 200] = [
+pub(crate) const V9_REFUSAL_CODES: [&str; 209] = [
     "DATABASE_UNREACHABLE",
     "DATABASE_CONNECTION_LOST",
     "DATABASE_POOL_WAIT_TIMED_OUT",
@@ -111,6 +111,8 @@ pub(crate) const V9_REFUSAL_CODES: [&str; 200] = [
     "DATABASE_INSTALLATION_TABLE_MISSING",
     "WORKER_STOPPED_DURING_CHECK",
     "DATABASE_SERVER_VERSION_UNSUPPORTED",
+    "WAKE_UP_ROUTE_NOT_REGISTERED",
+    "TASK_NOT_QUEUED",
     "INPUT_REFUSED",
     "PAYLOAD_REFUSED",
     "VALUE_TOO_LARGE",
@@ -153,6 +155,13 @@ pub(crate) const V9_REFUSAL_CODES: [&str; 200] = [
     "TIME_BEFORE_MINIMUM",
     "TIME_NOT_WHOLE_MICROSECONDS",
     "DURATION_NOT_WHOLE_MICROSECONDS",
+    "SIGNAL_NAME_RESERVED",
+    "WINDOW_ENDS_BEFORE_START",
+    "BATCH_EMPTY",
+    "QUEUE_NAME_INVALID",
+    "CALL_STORAGE_MISMATCH",
+    "INPUT_NOT_JSON",
+    "ID_GENERATION_FAILED",
     "KEY_CONFLICT",
     "RUN_LIMIT_FULL",
     "RUN_OF_ANOTHER_DEFINITION",
@@ -216,7 +225,7 @@ pub(crate) const V9_REFUSAL_CODES: [&str; 200] = [
 ];
 
 /// The members of the v9 `CheckProblemCode`, in the order of the stub.
-pub(crate) const V9_CHECK_PROBLEM_CODES: [&str; 149] = [
+pub(crate) const V9_CHECK_PROBLEM_CODES: [&str; 150] = [
     "NODE_ID_REPEATED",
     "NODE_ID_INVALID",
     "NODE_VALUE_USED_OUTSIDE_INPUT",
@@ -366,6 +375,7 @@ pub(crate) const V9_CHECK_PROBLEM_CODES: [&str; 149] = [
     "TEXT_NOT_UTF8",
     "APP_DATABASE_NAME_REPEATED",
     "RECORD_UNION_MEMBERS_OVERLAP",
+    "SCHEDULE_LIMIT_KEY_INVALID",
 ];
 
 /// The members of the v9 `CallName`, in the order of the stub.
@@ -555,7 +565,7 @@ pub(crate) const V9_TRANSIENT_CODES: [&str; 30] = [
 ];
 
 /// The `DeployError` codes of the v9 `RefusalCode`.
-pub(crate) const V9_DEPLOY_CODES: [&str; 68] = [
+pub(crate) const V9_DEPLOY_CODES: [&str; 70] = [
     "DATABASE_SERVER_DISK_FULL",
     "DATABASE_AUTHENTICATION_REFUSED",
     "DATABASE_PERMISSION_DENIED",
@@ -624,10 +634,12 @@ pub(crate) const V9_DEPLOY_CODES: [&str; 68] = [
     "DATABASE_INSTALLATION_TABLE_MISSING",
     "WORKER_STOPPED_DURING_CHECK",
     "DATABASE_SERVER_VERSION_UNSUPPORTED",
+    "WAKE_UP_ROUTE_NOT_REGISTERED",
+    "TASK_NOT_QUEUED",
 ];
 
 /// The `InvalidCall` codes of the v9 `RefusalCode`.
-pub(crate) const V9_INVALID_CALL_CODES: [&str; 42] = [
+pub(crate) const V9_INVALID_CALL_CODES: [&str; 49] = [
     "INPUT_REFUSED",
     "PAYLOAD_REFUSED",
     "VALUE_TOO_LARGE",
@@ -670,4 +682,11 @@ pub(crate) const V9_INVALID_CALL_CODES: [&str; 42] = [
     "TIME_BEFORE_MINIMUM",
     "TIME_NOT_WHOLE_MICROSECONDS",
     "DURATION_NOT_WHOLE_MICROSECONDS",
+    "SIGNAL_NAME_RESERVED",
+    "WINDOW_ENDS_BEFORE_START",
+    "BATCH_EMPTY",
+    "QUEUE_NAME_INVALID",
+    "CALL_STORAGE_MISMATCH",
+    "INPUT_NOT_JSON",
+    "ID_GENERATION_FAILED",
 ];

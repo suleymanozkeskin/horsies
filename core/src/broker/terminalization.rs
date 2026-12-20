@@ -677,10 +677,15 @@ fn prepare_items(
             }
         }
 
-        let requires_fence = matches!(
-            item.ended_by,
-            AttemptEndedBy::Worker | AttemptEndedBy::Recovery
-        );
+        let requires_fence = match item.ended_by {
+            AttemptEndedBy::Worker | AttemptEndedBy::Recovery => true,
+            AttemptEndedBy::TaskRunCancel
+            | AttemptEndedBy::WorkflowRunEnding
+            | AttemptEndedBy::DeadlineExpiry
+            | AttemptEndedBy::StoppedByWorkflowCode
+            | AttemptEndedBy::TaskRunCancelByRun
+            | AttemptEndedBy::RefusedByRunLimit => false,
+        };
         if requires_fence && item.fence.is_none() {
             return Err(TerminalizationError::MissingFence {
                 task_run_id: item.task_run_id,
@@ -2813,6 +2818,7 @@ mod tests {
                 limit: crate::broker::claims::ClaimLimit::from_constant(1),
                 lease: Duration::from_secs(60),
                 skipped_task_name_ids: SkippedTaskNameIds::none(),
+                runs_held_by_worker: Vec::new(),
             },
         )
         .await

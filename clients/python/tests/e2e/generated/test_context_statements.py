@@ -70,7 +70,7 @@ def test_g70_a_record_gives_its_text_and_every_read_leaves_an_entry_and_a_read_p
 
 
 def _program(*body: object) -> Case:
-    return case_of(Durable('r', 1, tuple(body), ReturnOk()))  # type: ignore[arg-type]
+    return case_of(Durable('r', 1, tuple(body), ReturnOk()))  # type: ignore[arg-type]  # SAFETY: the test builds the case from plain values; the checker cannot match them to the closed types of the case
 
 
 async def _observed(case: Case) -> JsonObject:

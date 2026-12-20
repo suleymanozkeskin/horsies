@@ -23,11 +23,10 @@ from horsies._catalog import wire_ops as wo
 from horsies.core import refusals as refusal_mod
 # SAFETY: the test pins the behaviour of this private helper of the conftest: no public name exposes it
 from tests.conftest import _admin_url_and_prefix  # pyright: ignore[reportPrivateUsage]
+from tests.v10_paths import V10_ROOT
 
 _PY_CLIENT_DIR = pathlib.Path(__file__).resolve().parents[2]
-_V10_STUB_DIR = pathlib.Path(
-    '/Users/suleyman/Desktop/Personal-Projects/task-lib/roadmap/durable-execution/redesign/api/v10/python/horsies'
-)
+_V10_STUB_DIR = V10_ROOT / 'python' / 'horsies'
 
 
 def _extract_v10_exported_names() -> set[str]:
@@ -325,3 +324,16 @@ def test_signal_refusal_alias_names_resolve() -> None:
     # SAFETY: `members` is the union read above, so `__args__` exists
     assert 'RunAlreadyEnded' in repr(members.__args__)  # pyright: ignore[reportUnknownMemberType]
     assert horsies.RunAlreadyEnded.__name__ == 'RunAlreadyEnded'
+
+
+def test_python_tests_have_no_absolute_v10_spec_paths() -> None:
+    tests_dir = pathlib.Path(__file__).resolve().parents[1]
+    targets = (
+        tests_dir / 'typing' / 'test_v10_typecheck.py',
+        tests_dir / 'integration' / 'test_v10_fixtures_check.py',
+        tests_dir / 'unit' / 'test_catalog_and_surface_pins.py',
+        tests_dir / 'v10_programs_support.py',
+    )
+    needle = '/' + 'Users/'
+    offenders = [str(path.relative_to(tests_dir)) for path in targets if needle in path.read_text(encoding='utf-8')]
+    assert offenders == [], f'absolute spec paths remain in: {offenders}'

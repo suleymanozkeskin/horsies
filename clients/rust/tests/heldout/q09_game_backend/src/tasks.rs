@@ -2,8 +2,8 @@ use std::time::Duration;
 
 use horsies::blocking;
 use horsies::{
-    Attempt, AttemptStop, BlockingTask, BlockingTaskSpec, Execution, HorsiesError, OnStopRequest, PROCESS_LOSS_CODES,
-    Queue, Retention, Retry, Task, TaskSpec,
+    Attempt, AttemptStop, BlockingTask, BlockingTaskSpec, Execution, HorsiesError, OnStopRequest,
+    PROCESS_LOSS_CODES, Queue, Retention, Retry, Task, TaskSpec,
 };
 use serde::{Deserialize, Serialize};
 
@@ -31,7 +31,9 @@ pub enum AntiCheatError {
 
 fn reward_error(error: GameServiceError) -> RewardError {
     match error {
-        GameServiceError::BackendUnavailable(message) => RewardError::EconomyUnavailable { message },
+        GameServiceError::BackendUnavailable(message) => {
+            RewardError::EconomyUnavailable { message }
+        }
         GameServiceError::PlayerSuspended(player_id) => RewardError::PlayerSuspended { player_id },
         GameServiceError::ReplayCorrupt(message) => RewardError::EconomyUnavailable { message },
     }
@@ -39,7 +41,9 @@ fn reward_error(error: GameServiceError) -> RewardError {
 
 fn anticheat_error(error: GameServiceError) -> AntiCheatError {
     match error {
-        GameServiceError::BackendUnavailable(message) => AntiCheatError::EngineUnavailable { message },
+        GameServiceError::BackendUnavailable(message) => {
+            AntiCheatError::EngineUnavailable { message }
+        }
         GameServiceError::ReplayCorrupt(detail) => AntiCheatError::ReplayCorrupt { detail },
         GameServiceError::PlayerSuspended(detail) => AntiCheatError::ReplayCorrupt { detail },
     }
@@ -65,7 +69,10 @@ impl Task for GrantMatchReward {
             .cancel_grace(Duration::from_secs(15))
     }
 
-    async fn run(attempt: Attempt, input: Self::Input) -> Result<Self::Output, AttemptStop<Self::Error>> {
+    async fn run(
+        attempt: Attempt,
+        input: Self::Input,
+    ) -> Result<Self::Output, AttemptStop<Self::Error>> {
         let economy = PlayerEconomyClient::connect();
         economy
             .credit_reward(&input, attempt.operation_key())
@@ -94,10 +101,17 @@ impl BlockingTask for RunAntiCheatScan {
             .on_stop_request(OnStopRequest::KillAfterGrace)
     }
 
-    fn run(attempt: blocking::Attempt, input: Self::Input) -> Result<Self::Output, AttemptStop<Self::Error>> {
+    fn run(
+        attempt: blocking::Attempt,
+        input: Self::Input,
+    ) -> Result<Self::Output, AttemptStop<Self::Error>> {
         let engine = NativeAntiCheatEngine::open();
         engine
-            .scan_replay(&input.match_id, &input.replay_blob_uri, attempt.operation_key())
+            .scan_replay(
+                &input.match_id,
+                &input.replay_blob_uri,
+                attempt.operation_key(),
+            )
             .map_err(|error| anticheat_error(error).into())
     }
 }

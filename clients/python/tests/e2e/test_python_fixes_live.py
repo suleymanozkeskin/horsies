@@ -51,6 +51,30 @@ BAD_MEMBERS = [
 ]
 
 
+async def _wait_for_id_ranges_ahead(app: horsies.AsyncHorsies, *, timeout_s: float = 15.0) -> None:
+    """Wait until the `FUTURE_ID_RANGES` check of `app.ops.health()` passes.
+
+    A worker is visible in `ops.health()` before its boot pass has opened the id ranges of a fresh database (it
+    registers first, opens the ranges next). The pass opens, for each registered retention class, the range of the
+    current leaf and the two leaves ahead. A call whose id lies in a range that is not open yet is refused: a send
+    with the transient `ID_RANGE_NOT_OPEN`, a hand fire with `ID_RANGE_CLOSED`. The check passes while no retention
+    class is registered. A worker registers its classes before it is visible, so call this after
+    `_wait_for_live_worker`."""
+    deadline = time.monotonic() + timeout_s
+    last_seen: object = None
+    while time.monotonic() < deadline:
+        res = await app.ops.health()
+        if isinstance(res, horsies.Found):
+            checks = [c for c in res.value.checks if c.name is horsies.HealthCheckName.FUTURE_ID_RANGES]
+            if len(checks) == 1 and checks[0].status is horsies.HealthCheckStatus.PASSING:
+                return
+            last_seen = checks
+        else:
+            last_seen = res
+        await asyncio.sleep(0.05)
+    raise AssertionError(f'the id ranges were not open within {timeout_s}s: {last_seen}')
+
+
 async def _pause(app: horsies.AsyncHorsies) -> None:
     assert isinstance(await app.queues.pause(apps.HOLD_QUEUE.name, reason='hold'), horsies.Applied)
 
@@ -59,7 +83,7 @@ async def _resume(app: horsies.AsyncHorsies) -> None:
     assert isinstance(await app.queues.resume(apps.HOLD_QUEUE.name, reason='go'), horsies.Applied)
 
 
-def _store_input(db_url: str, run: Any, stored: dict[str, object]) -> None:
+def _store_input(db_url: str, run: Any, stored: dict[str, object]) -> None:  # SAFETY: the stored input is a JSON object with members of any type that the test writes into the table
     with psycopg.connect(db_url, autocommit=True) as connection:
         connection.execute(
             'UPDATE horsies.horsies_task_runs SET input = %s WHERE id = %s',
@@ -86,7 +110,7 @@ async def test_a_record_with_a_class_var_is_sent_and_read_on_each_execution_mode
 @pytest.mark.parametrize('task', TASKS)
 @pytest.mark.parametrize(('member', 'bad'), BAD_MEMBERS)
 async def test_a_stored_input_that_does_not_read_ends_the_run_on_a_live_worker_and_the_failure_names_no_part_of_it(
-    db_url: str, task: Any, member: str, bad: object
+    db_url: str, task: Any, member: str, bad: object  # SAFETY: `bad` is the value of the member that the stored input holds in place of a valid one, of any type
 ) -> None:
     good = {'mode': 'a', 'count': 3, 'day': '2026-01-01', 'color': 'red', 'line': {'quantity': 2}}
     async with _running_worker(LOCATOR, db_url):
@@ -110,7 +134,7 @@ async def test_a_stored_input_that_does_not_read_ends_the_run_on_a_live_worker_a
 @pytest.mark.e2e
 @pytest.mark.asyncio
 async def test_a_send_with_an_argument_that_the_wire_cannot_hold_writes_nothing_and_the_next_send_runs(db_url: str) -> None:
-    refused_arguments: list[tuple[dict[str, Any], horsies.InvalidCallCode]] = [
+    refused_arguments: list[tuple[dict[str, Any], horsies.InvalidCallCode]] = [  # SAFETY: the arguments of the call are keyword arguments of different types; each case holds one that the wire cannot hold
         ({'delay': datetime(2030, 1, 1)}, horsies.InvalidCallCode.TIME_ZONE_MISSING),
         ({'deadline': horsies.Deadline.first_attempt(datetime(2030, 1, 1))}, horsies.InvalidCallCode.TIME_ZONE_MISSING),
         ({'delay': timedelta(microseconds=2**63)}, horsies.InvalidCallCode.DURATION_OUT_OF_RANGE),
@@ -222,6 +246,7 @@ async def test_a_hand_fire_or_a_fire_history_window_with_no_time_zone_is_refused
                 reason='test',
             )
             assert isinstance(created, horsies.Created), created
+            await _wait_for_id_ranges_ahead(app)
             refused_fire = await app.schedules.fire('fix_hourly', fire_time=naive, reason='manual')
             refused_window_start = await app.schedules.fires('fix_hourly', page_size=10, from_at=naive)
             refused_window_end = await app.schedules.fires('fix_hourly', page_size=10, to_at=naive)
@@ -253,7 +278,7 @@ TICKET_TASKS = [
 async def test_a_send_of_a_typed_dict_with_a_key_its_type_does_not_name_is_refused_with_the_path_and_writes_nothing(
     db_url: str, task: Any
 ) -> None:
-    extra = cast('Any', {'seat': 3, 'note': 'extra'})
+    extra = cast('Any', {'seat': 3, 'note': 'extra'})  # SAFETY: a dict with a key that the `TypedDict` of the input does not name, on purpose
     async with _running_worker(LOCATOR, db_url):
         async with _producer(apps.DEFINITIONS, db_url) as app:
             await _wait_for_live_worker(app)

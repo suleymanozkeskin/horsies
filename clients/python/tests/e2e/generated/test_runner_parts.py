@@ -41,7 +41,7 @@ from tests.e2e.generated.sets import (
 from tests.e2e.generated.validate import validate
 
 DAY = datetime.date(2026, 12, 19)
-SKIPPED = {s.seed for s in load_sets()['landing'].seeds.skipped}  # type: ignore[union-attr]
+SKIPPED = {s.seed for s in load_sets()['landing'].seeds.skipped}  # type: ignore[union-attr]  # SAFETY: the observation is a JSON object whose shape this test knows; its type does not declare the shape
 HISTORY = Signature('engine_clean', 'app.history PATH', 'HistoryReadContract', None)
 STATE = Signature('engine_clean', 'app.state PATH', 'ReadTaskStateAnsRunQueueNotQueued', None)
 
@@ -54,7 +54,7 @@ def entry(name: str, status: str, known: tuple[Signature, ...], seed: int = 3) -
         known=known,
         reason='a reason',
         saved_on=DAY,
-        status=status,  # type: ignore[arg-type]
+        status=status,  # type: ignore[arg-type]  # SAFETY: the test builds the case from plain values; the checker cannot match them to the closed types of the case
     )
 
 

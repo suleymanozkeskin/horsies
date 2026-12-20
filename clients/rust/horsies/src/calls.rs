@@ -6,6 +6,7 @@
 
 use std::future::Future;
 use std::pin::Pin;
+use std::time::Instant;
 
 use horsies_core::client::CancellationToken;
 use horsies_core::operations::repeat::{FirstCall, Repeat, RepeatedAnswer};
@@ -16,12 +17,14 @@ use horsies_core::operations::sends::workflow_start::{
 };
 use horsies_core::operations::wire::families::repeat::RepeatRequest;
 use horsies_core::refusal::Refusal as CoreRefusal;
+use horsies_core::telemetry::labels::CallResult;
 
 use crate::client::{Client, LogFormat};
 use crate::code_sets::*;
-use crate::definitions::{HorsiesError, Once, SignalCall, StartCall, TaskCall, Value};
+use crate::definitions::{HorsiesError, Once, Queue, SignalCall, StartCall, TaskCall, Value};
 use crate::link::CallRunner;
 use crate::outcomes::*;
+use crate::producer_metrics;
 use crate::reasons::*;
 use crate::refusal_map::{AnyRefusal, FromAnyRefusal, any_refusal, from_any};
 use crate::registry::CallSpecs;
@@ -128,6 +131,275 @@ fn sent_of<In: Value, T: Value, E: HorsiesError>(
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
+// Producer metric label mapping
+// ---------------------------------------------------------------------------------------------------------------------
+
+fn task_labels(
+    specs: &CallSpecs,
+    name: &'static str,
+    queue_override: Option<&Queue>,
+) -> (&'static str, &'static str) {
+    match specs.task(name) {
+        Some(spec) => (
+            spec.name,
+            queue_override.map(Queue::name).unwrap_or(spec.queue_name),
+        ),
+        None => (
+            producer_metrics::UNREGISTERED_NAME,
+            producer_metrics::UNKNOWN_QUEUE,
+        ),
+    }
+}
+
+fn batch_task_labels<In: Value, T: Value, E: HorsiesError>(
+    specs: &CallSpecs,
+    items: &[(&TaskCall<In, T, E>, Option<&Once>)],
+) -> (&'static str, &'static str) {
+    let Some((first, _)) = items.first() else {
+        return (
+            producer_metrics::UNREGISTERED_NAME,
+            producer_metrics::UNKNOWN_QUEUE,
+        );
+    };
+    let Some(spec) = specs.task(first.task_name()) else {
+        return (
+            producer_metrics::UNREGISTERED_NAME,
+            producer_metrics::UNKNOWN_QUEUE,
+        );
+    };
+    let mut only_queue: Option<&'static str> = None;
+    for (call, _) in items {
+        let q = call
+            .options()
+            .queue
+            .as_ref()
+            .map(Queue::name)
+            .unwrap_or(spec.queue_name);
+        match only_queue {
+            None => only_queue = Some(q),
+            Some(prev) if prev == q => {}
+            Some(_) => return (spec.name, producer_metrics::UNKNOWN_QUEUE),
+        }
+    }
+    (spec.name, only_queue.unwrap_or(spec.queue_name))
+}
+
+fn workflow_label(specs: &CallSpecs, name: &'static str, version: u16) -> &'static str {
+    specs
+        .workflow(name, version)
+        .map(|spec| spec.name)
+        .unwrap_or(producer_metrics::UNREGISTERED_NAME)
+}
+
+fn result_of_send_reason(reason: &SendReason) -> CallResult {
+    match reason {
+        SendReason::InvalidCall(_) => CallResult::InvalidCall,
+        SendReason::RunLimitFull(_) => CallResult::RunLimitFull,
+        SendReason::DeployError(_) => CallResult::DeployError,
+        SendReason::TransientError(_) => CallResult::TransientError,
+    }
+}
+
+fn result_of_keyed_send_reason(reason: &KeyedSendReason) -> CallResult {
+    match reason {
+        KeyedSendReason::InvalidCall(_) => CallResult::InvalidCall,
+        KeyedSendReason::RunLimitFull(_) => CallResult::RunLimitFull,
+        KeyedSendReason::DeployError(_) => CallResult::DeployError,
+        KeyedSendReason::TransientError(_) => CallResult::TransientError,
+    }
+}
+
+fn result_of_batch_send_reason(reason: &BatchSendReason) -> CallResult {
+    match reason {
+        BatchSendReason::BatchItemRefused(_) | BatchSendReason::InvalidCall(_) => {
+            CallResult::InvalidCall
+        }
+        BatchSendReason::BatchItemRunLimitFull(_) => CallResult::RunLimitFull,
+        BatchSendReason::DeployError(_) => CallResult::DeployError,
+        BatchSendReason::TransientError(_) => CallResult::TransientError,
+    }
+}
+
+fn result_of_keyed_batch_send_reason(reason: &KeyedBatchSendReason) -> CallResult {
+    match reason {
+        KeyedBatchSendReason::BatchItemRefused(_) | KeyedBatchSendReason::InvalidCall(_) => {
+            CallResult::InvalidCall
+        }
+        KeyedBatchSendReason::BatchItemKeyConflict(_) => CallResult::KeyConflict,
+        KeyedBatchSendReason::BatchItemRunLimitFull(_) => CallResult::RunLimitFull,
+        KeyedBatchSendReason::DeployError(_) => CallResult::DeployError,
+        KeyedBatchSendReason::TransientError(_) => CallResult::TransientError,
+    }
+}
+
+fn result_of_start_reason(reason: &StartReason) -> CallResult {
+    match reason {
+        StartReason::InvalidCall(_) => CallResult::InvalidCall,
+        StartReason::RunLimitFull(_) => CallResult::RunLimitFull,
+        StartReason::DeployError(_) => CallResult::DeployError,
+        StartReason::TransientError(_) => CallResult::TransientError,
+    }
+}
+
+fn result_of_keyed_start_reason(reason: &KeyedStartReason) -> CallResult {
+    match reason {
+        KeyedStartReason::InvalidCall(_) => CallResult::InvalidCall,
+        KeyedStartReason::RunLimitFull(_) => CallResult::RunLimitFull,
+        KeyedStartReason::DeployError(_) => CallResult::DeployError,
+        KeyedStartReason::TransientError(_) => CallResult::TransientError,
+    }
+}
+
+fn result_of_batch_start_reason(reason: &BatchStartReason) -> CallResult {
+    match reason {
+        BatchStartReason::BatchItemRefused(_) | BatchStartReason::InvalidCall(_) => {
+            CallResult::InvalidCall
+        }
+        BatchStartReason::BatchItemRunLimitFull(_) => CallResult::RunLimitFull,
+        BatchStartReason::DeployError(_) => CallResult::DeployError,
+        BatchStartReason::TransientError(_) => CallResult::TransientError,
+    }
+}
+
+fn result_of_keyed_batch_start_reason(reason: &KeyedBatchStartReason) -> CallResult {
+    match reason {
+        KeyedBatchStartReason::BatchItemRefused(_) | KeyedBatchStartReason::InvalidCall(_) => {
+            CallResult::InvalidCall
+        }
+        KeyedBatchStartReason::BatchItemKeyConflict(_) => CallResult::KeyConflict,
+        KeyedBatchStartReason::BatchItemRunLimitFull(_) => CallResult::RunLimitFull,
+        KeyedBatchStartReason::DeployError(_) => CallResult::DeployError,
+        KeyedBatchStartReason::TransientError(_) => CallResult::TransientError,
+    }
+}
+
+fn result_of_send_outcome<R>(outcome: &SendOutcome<R>) -> CallResult {
+    match outcome {
+        SendOutcome::Sent(_) => CallResult::Ok,
+        SendOutcome::NotSent(reason) => result_of_send_reason(reason),
+        SendOutcome::MaybeSent(_) => CallResult::OutcomeUnknown,
+    }
+}
+
+fn result_of_keyed_send_outcome<R>(outcome: &KeyedSendOutcome<R>) -> CallResult {
+    match outcome {
+        KeyedSendOutcome::Sent(_) => CallResult::Ok,
+        KeyedSendOutcome::KeyConflict(_) => CallResult::KeyConflict,
+        KeyedSendOutcome::NotSent(reason) => result_of_keyed_send_reason(reason),
+        KeyedSendOutcome::MaybeSent(_) => CallResult::OutcomeUnknown,
+    }
+}
+
+fn result_of_batch_send_outcome<R>(outcome: &BatchSendOutcome<R>) -> CallResult {
+    match outcome {
+        BatchSendOutcome::BatchSent(_) => CallResult::Ok,
+        BatchSendOutcome::NotSent(reason) => result_of_batch_send_reason(reason),
+        BatchSendOutcome::MaybeBatchSent(_) => CallResult::OutcomeUnknown,
+    }
+}
+
+fn result_of_keyed_batch_send_outcome<R>(
+    outcome: &BatchSendOutcome<R, KeyedBatchSendReason, LostReply<RepairBySameCall>>,
+) -> CallResult {
+    match outcome {
+        BatchSendOutcome::BatchSent(_) => CallResult::Ok,
+        BatchSendOutcome::NotSent(reason) => result_of_keyed_batch_send_reason(reason),
+        BatchSendOutcome::MaybeBatchSent(_) => CallResult::OutcomeUnknown,
+    }
+}
+
+fn result_of_start_outcome<R>(outcome: &StartOutcome<R>) -> CallResult {
+    match outcome {
+        StartOutcome::Started(_) => CallResult::Ok,
+        StartOutcome::NotStarted(reason) => result_of_start_reason(reason),
+        StartOutcome::MaybeStarted(_) => CallResult::OutcomeUnknown,
+    }
+}
+
+fn result_of_keyed_start_outcome<R>(outcome: &KeyedStartOutcome<R>) -> CallResult {
+    match outcome {
+        KeyedStartOutcome::Started(_) => CallResult::Ok,
+        KeyedStartOutcome::KeyConflict(_) => CallResult::KeyConflict,
+        KeyedStartOutcome::NotStarted(reason) => result_of_keyed_start_reason(reason),
+        KeyedStartOutcome::MaybeStarted(_) => CallResult::OutcomeUnknown,
+    }
+}
+
+fn result_of_batch_start_outcome<R>(outcome: &BatchStartOutcome<R>) -> CallResult {
+    match outcome {
+        BatchStartOutcome::BatchStarted(_) => CallResult::Ok,
+        BatchStartOutcome::NotStarted(reason) => result_of_batch_start_reason(reason),
+        BatchStartOutcome::MaybeBatchStarted(_) => CallResult::OutcomeUnknown,
+    }
+}
+
+fn result_of_keyed_batch_start_outcome<R>(
+    outcome: &BatchStartOutcome<R, KeyedBatchStartReason, LostReply<RepairBySameCall>>,
+) -> CallResult {
+    match outcome {
+        BatchStartOutcome::BatchStarted(_) => CallResult::Ok,
+        BatchStartOutcome::NotStarted(reason) => result_of_keyed_batch_start_reason(reason),
+        BatchStartOutcome::MaybeBatchStarted(_) => CallResult::OutcomeUnknown,
+    }
+}
+
+fn finish_send<In: Value, T: Value, E: HorsiesError>(
+    task_label: &'static str,
+    queue_label: &'static str,
+    started_at: Instant,
+    outcome: SendOutcome<TaskRunRef<In, T, E>>,
+) -> SendOutcome<TaskRunRef<In, T, E>> {
+    producer_metrics::record_task_send(
+        task_label,
+        queue_label,
+        result_of_send_outcome(&outcome),
+        started_at,
+    );
+    outcome
+}
+
+fn finish_keyed_send<In: Value, T: Value, E: HorsiesError>(
+    task_label: &'static str,
+    queue_label: &'static str,
+    started_at: Instant,
+    outcome: KeyedSendOutcome<TaskRunRef<In, T, E>>,
+) -> KeyedSendOutcome<TaskRunRef<In, T, E>> {
+    producer_metrics::record_task_send(
+        task_label,
+        queue_label,
+        result_of_keyed_send_outcome(&outcome),
+        started_at,
+    );
+    outcome
+}
+
+fn finish_start<R>(
+    workflow_name: &'static str,
+    started_at: Instant,
+    outcome: StartOutcome<R>,
+) -> StartOutcome<R> {
+    producer_metrics::record_workflow_start(
+        workflow_name,
+        result_of_start_outcome(&outcome),
+        started_at,
+    );
+    outcome
+}
+
+fn finish_keyed_start<R>(
+    workflow_name: &'static str,
+    started_at: Instant,
+    outcome: KeyedStartOutcome<R>,
+) -> KeyedStartOutcome<R> {
+    producer_metrics::record_workflow_start(
+        workflow_name,
+        result_of_keyed_start_outcome(&outcome),
+        started_at,
+    );
+    outcome
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
 // send, send_keyed, send_batch, send_batch_keyed
 // ---------------------------------------------------------------------------------------------------------------------
 
@@ -137,19 +409,21 @@ pub(crate) async fn send<In: Value, T: Value, E: HorsiesError>(
     specs: &CallSpecs,
     call: TaskCall<In, T, E>,
 ) -> SendOutcome<TaskRunRef<In, T, E>> {
+    let started_at = Instant::now();
     let name = call.task_name();
-    let request = match wire::send_task_request(specs, &call, None, CallName::Send) {
-        Ok(request) => request,
-        Err(invalid) => return SendOutcome::NotSent(reason_of_invalid(invalid)),
+    let (task_label, queue_label) = task_labels(specs, name, call.options().queue.as_ref());
+    let outcome = match wire::send_task_request(specs, &call, None, CallName::Send) {
+        Ok(request) => send_result(
+            name,
+            runner
+                .run::<SendTask>(request)
+                .await
+                .map(|answer| answer.item)
+                .map_err(split::<SendReason>),
+        ),
+        Err(invalid) => SendOutcome::NotSent(reason_of_invalid(invalid)),
     };
-    send_result(
-        name,
-        runner
-            .run::<SendTask>(request)
-            .await
-            .map(|answer| answer.item)
-            .map_err(split::<SendReason>),
-    )
+    finish_send(task_label, queue_label, started_at, outcome)
 }
 
 fn first_run<'a>(ids: &'a [RunId], call: &str) -> &'a RunId {
@@ -166,19 +440,21 @@ pub(crate) async fn send_keyed<In: Value, T: Value, E: HorsiesError>(
     call: TaskCall<In, T, E>,
     key: Once,
 ) -> KeyedSendOutcome<TaskRunRef<In, T, E>> {
+    let started_at = Instant::now();
     let name = call.task_name();
-    let request = match wire::send_task_request(specs, &call, Some(&key), CallName::Send) {
-        Ok(request) => request,
-        Err(invalid) => return KeyedSendOutcome::NotSent(reason_of_invalid(invalid)),
+    let (task_label, queue_label) = task_labels(specs, name, call.options().queue.as_ref());
+    let outcome = match wire::send_task_request(specs, &call, Some(&key), CallName::Send) {
+        Ok(request) => send_keyed_result(
+            name,
+            runner
+                .run::<SendTask>(request)
+                .await
+                .map(|answer| answer.item)
+                .map_err(split::<KeyedSendReason>),
+        ),
+        Err(invalid) => KeyedSendOutcome::NotSent(reason_of_invalid(invalid)),
     };
-    send_keyed_result(
-        name,
-        runner
-            .run::<SendTask>(request)
-            .await
-            .map(|answer| answer.item)
-            .map_err(split::<KeyedSendReason>),
-    )
+    finish_keyed_send(task_label, queue_label, started_at, outcome)
 }
 
 /// `Client::send_batch` and `NoWaitApp::send_batch`.
@@ -187,9 +463,18 @@ pub(crate) async fn send_batch<In: Value, T: Value, E: HorsiesError>(
     specs: &CallSpecs,
     calls: Vec<TaskCall<In, T, E>>,
 ) -> BatchSendOutcome<TaskRunRef<In, T, E>> {
+    let started_at = Instant::now();
     let items: Vec<(&TaskCall<In, T, E>, Option<&Once>)> =
         calls.iter().map(|call| (call, None)).collect();
-    batch_send_outcome(send_batch_of(runner, specs, &items).await)
+    let (task_label, queue_label) = batch_task_labels(specs, &items);
+    let outcome = batch_send_outcome(send_batch_of(runner, specs, &items).await);
+    producer_metrics::record_task_send(
+        task_label,
+        queue_label,
+        result_of_batch_send_outcome(&outcome),
+        started_at,
+    );
+    outcome
 }
 
 /// `Client::send_batch_keyed` and `NoWaitApp::send_batch_keyed`.
@@ -198,9 +483,18 @@ pub(crate) async fn send_batch_keyed<In: Value, T: Value, E: HorsiesError>(
     specs: &CallSpecs,
     items: Vec<(TaskCall<In, T, E>, Once)>,
 ) -> BatchSendOutcome<TaskRunRef<In, T, E>, KeyedBatchSendReason, LostReply<RepairBySameCall>> {
+    let started_at = Instant::now();
     let refs: Vec<(&TaskCall<In, T, E>, Option<&Once>)> =
         items.iter().map(|(call, key)| (call, Some(key))).collect();
-    batch_send_keyed_outcome(send_batch_of(runner, specs, &refs).await)
+    let (task_label, queue_label) = batch_task_labels(specs, &refs);
+    let outcome = batch_send_keyed_outcome(send_batch_of(runner, specs, &refs).await);
+    producer_metrics::record_task_send(
+        task_label,
+        queue_label,
+        result_of_keyed_batch_send_outcome(&outcome),
+        started_at,
+    );
+    outcome
 }
 
 /// How a batch was refused.
@@ -290,18 +584,21 @@ pub(crate) async fn start<S: StartCall>(
     specs: &CallSpecs,
     call: S,
 ) -> StartOutcome<S::Run> {
-    let request = match wire::start_workflow_request(specs, &call, None, CallName::Start) {
-        Ok(request) => request,
-        Err(invalid) => return StartOutcome::NotStarted(reason_of_invalid(invalid)),
+    let started_at = Instant::now();
+    let parts = call.start_parts();
+    let wf_label = workflow_label(specs, parts.name, parts.version);
+    let outcome = match wire::start_workflow_request(specs, &call, None, CallName::Start) {
+        Ok(request) => start_result(
+            &call,
+            runner
+                .run::<StartWorkflow>(request)
+                .await
+                .map(|answered| answered.answer.item)
+                .map_err(split::<StartReason>),
+        ),
+        Err(invalid) => StartOutcome::NotStarted(reason_of_invalid(invalid)),
     };
-    start_result(
-        &call,
-        runner
-            .run::<StartWorkflow>(request)
-            .await
-            .map(|answered| answered.answer.item)
-            .map_err(split::<StartReason>),
-    )
+    finish_start(wf_label, started_at, outcome)
 }
 
 /// `Client::start_keyed`, `NoWaitApp::start_keyed` and the recorded keyed start.
@@ -311,18 +608,21 @@ pub(crate) async fn start_keyed<S: StartCall>(
     call: S,
     key: Once,
 ) -> KeyedStartOutcome<S::Run> {
-    let request = match wire::start_workflow_request(specs, &call, Some(&key), CallName::Start) {
-        Ok(request) => request,
-        Err(invalid) => return KeyedStartOutcome::NotStarted(reason_of_invalid(invalid)),
+    let started_at = Instant::now();
+    let parts = call.start_parts();
+    let wf_label = workflow_label(specs, parts.name, parts.version);
+    let outcome = match wire::start_workflow_request(specs, &call, Some(&key), CallName::Start) {
+        Ok(request) => start_keyed_result(
+            &call,
+            runner
+                .run::<StartWorkflow>(request)
+                .await
+                .map(|answered| answered.answer.item)
+                .map_err(split::<KeyedStartReason>),
+        ),
+        Err(invalid) => KeyedStartOutcome::NotStarted(reason_of_invalid(invalid)),
     };
-    start_keyed_result(
-        &call,
-        runner
-            .run::<StartWorkflow>(request)
-            .await
-            .map(|answered| answered.answer.item)
-            .map_err(split::<KeyedStartReason>),
-    )
+    finish_keyed_start(wf_label, started_at, outcome)
 }
 
 /// `Client::start_batch` and `NoWaitApp::start_batch`.
@@ -331,8 +631,22 @@ pub(crate) async fn start_batch<S: StartCall>(
     specs: &CallSpecs,
     calls: Vec<S>,
 ) -> BatchStartOutcome<S::Run> {
+    let started_at = Instant::now();
+    let wf_label = calls
+        .first()
+        .map(|call| {
+            let parts = call.start_parts();
+            workflow_label(specs, parts.name, parts.version)
+        })
+        .unwrap_or(producer_metrics::UNREGISTERED_NAME);
     let items: Vec<(&S, Option<&Once>)> = calls.iter().map(|call| (call, None)).collect();
-    batch_start_outcome(start_batch_of(runner, specs, &items).await)
+    let outcome = batch_start_outcome(start_batch_of(runner, specs, &items).await);
+    producer_metrics::record_workflow_start(
+        wf_label,
+        result_of_batch_start_outcome(&outcome),
+        started_at,
+    );
+    outcome
 }
 
 /// `Client::start_batch_keyed` and `NoWaitApp::start_batch_keyed`.
@@ -341,9 +655,23 @@ pub(crate) async fn start_batch_keyed<S: StartCall>(
     specs: &CallSpecs,
     items: Vec<(S, Once)>,
 ) -> BatchStartOutcome<S::Run, KeyedBatchStartReason, LostReply<RepairBySameCall>> {
+    let started_at = Instant::now();
+    let wf_label = items
+        .first()
+        .map(|(call, _)| {
+            let parts = call.start_parts();
+            workflow_label(specs, parts.name, parts.version)
+        })
+        .unwrap_or(producer_metrics::UNREGISTERED_NAME);
     let refs: Vec<(&S, Option<&Once>)> =
         items.iter().map(|(call, key)| (call, Some(key))).collect();
-    batch_start_keyed_outcome(start_batch_of(runner, specs, &refs).await)
+    let outcome = batch_start_keyed_outcome(start_batch_of(runner, specs, &refs).await);
+    producer_metrics::record_workflow_start(
+        wf_label,
+        result_of_keyed_batch_start_outcome(&outcome),
+        started_at,
+    );
+    outcome
 }
 
 async fn start_batch_of<S: StartCall, N: FromAnyRefusal>(
@@ -1417,5 +1745,222 @@ mod tests {
             }
             other => panic!("a lost reply of a send is MaybeSent, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn producer_metrics_record_send_and_start_outcomes_with_catalog_labels() {
+        use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData};
+        use opentelemetry_sdk::metrics::{InMemoryMetricExporter, SdkMeterProvider};
+        use std::collections::BTreeMap;
+
+        let exporter = InMemoryMetricExporter::default();
+        let provider = SdkMeterProvider::builder()
+            .with_periodic_exporter(exporter.clone())
+            .build();
+        opentelemetry::global::set_meter_provider(provider.clone());
+
+        let started_at = Instant::now();
+        let ok_send = SendOutcome::Sent(Sent {
+            run: task_ref_of::<EncodedValue, EncodedValue, crate::definitions::NoError>(
+                "charge",
+                &run_id(1),
+            ),
+            already_sent: false,
+        });
+        let _ = finish_send("charge", "payments", started_at, ok_send);
+
+        let invalid = crate::wire::invalid_call(
+            CallName::Send,
+            InvalidCallCode::InputRefused,
+            "input",
+            "bad",
+        );
+        let refused = reason_of_invalid::<SendReason>(invalid);
+        let refused_send = send_result::<EncodedValue, EncodedValue, crate::definitions::NoError>(
+            "charge",
+            Err(Split::Reason(refused)),
+        );
+        let _ = finish_send("charge", "payments", started_at, refused_send);
+
+        let limit_send = send_result::<EncodedValue, EncodedValue, crate::definitions::NoError>(
+            "charge",
+            Err(Split::Reason(SendReason::RunLimitFull(RunLimitFull {
+                limit: "payments".to_owned(),
+                max_open: 1,
+                subject: ReasonSubject {
+                    call: CallName::Send,
+                    target: None,
+                },
+                detail: "full".to_owned(),
+            }))),
+        );
+        let _ = finish_send("charge", "payments", started_at, limit_send);
+
+        let lost_send = send_result::<EncodedValue, EncodedValue, crate::definitions::NoError>(
+            "charge",
+            Err(Split::Lost {
+                reply: lost_reply(RetryCondition::OnlyAsRepeat),
+                run_ids: vec![run_id(9)],
+            }),
+        );
+        let _ = finish_send("charge", "payments", started_at, lost_send);
+
+        let conflict_send = send_keyed_result::<
+            EncodedValue,
+            EncodedValue,
+            crate::definitions::NoError,
+        >("charge", Err(Split::KeyConflict(run_id(7))));
+        let _ = finish_keyed_send("charge", "payments", started_at, conflict_send);
+
+        let wf_id = WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(
+            uuid::Uuid::from_u128(11),
+        ));
+        let ok_start = StartOutcome::Started(Started {
+            run: DurableRunRef::<EncodedValue, EncodedValue, crate::definitions::NoError>::of_parts(
+                wf_id.clone(),
+                "order".to_owned(),
+                1,
+            ),
+            already_started: false,
+        });
+        let _ = finish_start("order", started_at, ok_start);
+
+        let lost_start = StartOutcome::<
+            DurableRunRef<EncodedValue, EncodedValue, crate::definitions::NoError>,
+        >::MaybeStarted(MaybeStarted {
+            run: DurableRunRef::of_parts(wf_id, "order".to_owned(), 1),
+            reason: lost_reply(RetryCondition::OnlyAsRepeat),
+        });
+        let _ = finish_start("order", started_at, lost_start);
+
+        provider.force_flush().expect("flush succeeds");
+        let finished = exporter
+            .get_finished_metrics()
+            .expect("finished metrics readable");
+
+        let expected_bounds: Vec<f64> = horsies_core::telemetry::catalog::COMPACT_BUCKET_BOUNDS
+            .iter()
+            .map(std::time::Duration::as_secs_f64)
+            .collect();
+
+        let mut sent_counts: BTreeMap<Vec<(String, String)>, u64> = BTreeMap::new();
+        let mut send_dur_counts: BTreeMap<Vec<(String, String)>, u64> = BTreeMap::new();
+        let mut started_counts: BTreeMap<Vec<(String, String)>, u64> = BTreeMap::new();
+        let mut start_dur_counts: BTreeMap<Vec<(String, String)>, u64> = BTreeMap::new();
+
+        for rm in &finished {
+            for sm in rm.scope_metrics() {
+                for m in sm.metrics() {
+                    match (m.name(), m.data()) {
+                        ("horsies.task.sent", AggregatedMetrics::U64(MetricData::Sum(sum))) => {
+                            assert_eq!(m.unit(), "1");
+                            for dp in sum.data_points() {
+                                let mut attrs: Vec<(String, String)> = dp
+                                    .attributes()
+                                    .map(|kv| {
+                                        (kv.key.as_str().to_owned(), kv.value.as_str().into_owned())
+                                    })
+                                    .collect();
+                                attrs.sort();
+                                *sent_counts.entry(attrs).or_default() += dp.value();
+                            }
+                        }
+                        (
+                            "horsies.task.send.duration",
+                            AggregatedMetrics::F64(MetricData::Histogram(hist)),
+                        ) => {
+                            assert_eq!(m.unit(), "s");
+                            for dp in hist.data_points() {
+                                assert_eq!(dp.bounds().collect::<Vec<_>>(), expected_bounds);
+                                let mut attrs: Vec<(String, String)> = dp
+                                    .attributes()
+                                    .map(|kv| {
+                                        (kv.key.as_str().to_owned(), kv.value.as_str().into_owned())
+                                    })
+                                    .collect();
+                                attrs.sort();
+                                *send_dur_counts.entry(attrs).or_default() += dp.count();
+                            }
+                        }
+                        (
+                            "horsies.workflow.started",
+                            AggregatedMetrics::U64(MetricData::Sum(sum)),
+                        ) => {
+                            assert_eq!(m.unit(), "1");
+                            for dp in sum.data_points() {
+                                let mut attrs: Vec<(String, String)> = dp
+                                    .attributes()
+                                    .map(|kv| {
+                                        (kv.key.as_str().to_owned(), kv.value.as_str().into_owned())
+                                    })
+                                    .collect();
+                                attrs.sort();
+                                *started_counts.entry(attrs).or_default() += dp.value();
+                            }
+                        }
+                        (
+                            "horsies.workflow.start.duration",
+                            AggregatedMetrics::F64(MetricData::Histogram(hist)),
+                        ) => {
+                            assert_eq!(m.unit(), "s");
+                            for dp in hist.data_points() {
+                                assert_eq!(dp.bounds().collect::<Vec<_>>(), expected_bounds);
+                                let mut attrs: Vec<(String, String)> = dp
+                                    .attributes()
+                                    .map(|kv| {
+                                        (kv.key.as_str().to_owned(), kv.value.as_str().into_owned())
+                                    })
+                                    .collect();
+                                attrs.sort();
+                                *start_dur_counts.entry(attrs).or_default() += dp.count();
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+
+        let send_key = |result: &str| {
+            vec![
+                ("horsies.queue".to_owned(), "payments".to_owned()),
+                ("horsies.result".to_owned(), result.to_owned()),
+                ("horsies.task.name".to_owned(), "charge".to_owned()),
+            ]
+        };
+        assert_eq!(
+            sent_counts,
+            BTreeMap::from([
+                (send_key("ok"), 1),
+                (send_key("INVALID_CALL"), 1),
+                (send_key("RUN_LIMIT_FULL"), 1),
+                (send_key("OUTCOME_UNKNOWN"), 1),
+                (send_key("KEY_CONFLICT"), 1),
+            ])
+        );
+        assert_eq!(
+            send_dur_counts,
+            BTreeMap::from([(vec![("horsies.queue".to_owned(), "payments".to_owned())], 5)])
+        );
+
+        let start_key = |result: &str| {
+            vec![
+                ("horsies.result".to_owned(), result.to_owned()),
+                ("horsies.workflow.name".to_owned(), "order".to_owned()),
+            ]
+        };
+        assert_eq!(
+            started_counts,
+            BTreeMap::from([(start_key("ok"), 1), (start_key("OUTCOME_UNKNOWN"), 1)])
+        );
+        assert_eq!(
+            start_dur_counts,
+            BTreeMap::from([(
+                vec![("horsies.workflow.name".to_owned(), "order".to_owned())],
+                2
+            )])
+        );
+
+        let _ = provider.shutdown();
     }
 }

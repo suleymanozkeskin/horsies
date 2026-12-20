@@ -55,7 +55,7 @@ async def test_ver_01_a_patch_keeps_old_runs_on_the_old_path_and_new_runs_on_the
     build1 = scenario.workers.start(locator, name='build1', env={BUILD_VARIABLE: str(UNPATCHED_BUILD)})
     async with open_app(old.definitions, scenario.url) as app_old, open_app(new.definitions, scenario.url) as app_new:
         build1_id = await live_worker_id(app_old, build1.pid)
-        runs: dict[str, Any] = {}
+        runs: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         for loan in OLD_LOANS:
             started = await when_range_open(lambda loan=loan: app_old.start(old.loan_application, Loan(loan_id=loan)))
             assert isinstance(started, horsies.Started), started
@@ -129,7 +129,7 @@ async def test_ver_01_a_patch_keeps_old_runs_on_the_old_path_and_new_runs_on_the
         inv.check_body_starts(scenario.url, starts)
 
         # history_matches_effects: one attempt for each body start, completed.
-        attempts: dict[tuple[str, str], Any] = {}
+        attempts: dict[tuple[str, str], Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         for loan in OLD_LOANS:
             credit, disburse = await task_run_refs(app_new, runs[loan], new.check, [1]), await task_run_refs(app_new, runs[loan], new.disburse, [3])
             attempts[('credit', loan)], attempts[('disburse', loan)] = credit[0], disburse[0]

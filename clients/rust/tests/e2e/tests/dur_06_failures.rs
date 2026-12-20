@@ -13,9 +13,7 @@ use horsies_e2e::invariants::{
 };
 use horsies_e2e::liveness::STEP_BOUND;
 use horsies_e2e::mix;
-use horsies_e2e::programs::failures::{
-    self as program, Catalogue, CatalogueIn, CatalogueRef,
-};
+use horsies_e2e::programs::failures::{self as program, Catalogue, CatalogueIn, CatalogueRef};
 use horsies_e2e::selection::{Mode, Program, Selection};
 use horsies_e2e::{scenario_per_mode, scenario_per_mode_ignored};
 
@@ -63,8 +61,15 @@ fn expected_end(name: &str, mode: Mode) -> String {
 fn expected_attempts(name: &str) -> usize {
     match name {
         "exhausts" => 3,
-        "raises" | "wrong_type" | "unencodable" | "returns_none" | "times_out" | "too_large"
-        | "drops_refusal" | "returns_refusal" | "blocked_by_deadline" => 1,
+        "raises"
+        | "wrong_type"
+        | "unencodable"
+        | "returns_none"
+        | "times_out"
+        | "too_large"
+        | "drops_refusal"
+        | "returns_refusal"
+        | "blocked_by_deadline" => 1,
         other => panic!("the catalogue has no step {other}"),
     }
 }
@@ -139,10 +144,7 @@ async fn scenario_with(mode: Mode, names: &[&str]) {
     let _id = live_worker_id(&app, pid).await;
     let (run, end) = run_names(&app, mode, names).await;
     let expected = Catalogue {
-        ends: names
-            .iter()
-            .map(|name| expected_end(name, mode))
-            .collect(),
+        ends: names.iter().map(|name| expected_end(name, mode)).collect(),
     };
     match end {
         Ok(actual) => assert_eq!(actual, expected, "failure_catalogue end"),
@@ -177,7 +179,7 @@ async fn scenario(mode: Mode) {
 
 scenario_per_mode_ignored!(
     scenario,
-    ignore = "Rust client gap: a typed Rust task body cannot produce UNHANDLED_FAILED_OUTCOME by discarding a refused send outcome (no runtime tracking; the body compiles to an explicit discard and the step completes COMPLETED).",
+    ignore = "Planned difference: a Rust body cannot end UNHANDLED_FAILED_OUTCOME. A dropped outcome is a compile refusal (`#[must_use]` outcomes, `unused_must_use` denied on the body that `#[horsies::workflow]` owns). The step here discards the outcome with `let _outcome = ..`, an explicit discard that compiles, so it completes COMPLETED; known_gap_the_dropped_refusal_and_returns_none_steps_complete_* pins that.",
     [
         Isolated => dur_06_every_built_in_end_of_a_step_body_reaches_the_durable_body_typed_isolated,
         SharedAsync => dur_06_every_built_in_end_of_a_step_body_reaches_the_durable_body_typed_shared_async,
@@ -234,7 +236,7 @@ async fn type_spec(mode: Mode) {
 
 scenario_per_mode_ignored!(
     type_spec,
-    ignore = "Rust client gap: a typed Rust task body cannot return None (RETURN_NOT_A_TASK_RESULT); the port represents returns_none as a Value and the step completes COMPLETED. The wrong_type, unencodable and too_large steps are checked by dur_06_the_expressible_type_failure_steps_*.",
+    ignore = "Planned difference: RETURN_NOT_A_TASK_RESULT cannot occur in the Rust types: a task body returns Result<Output, AttemptStop<E>> and has no value that is not a task result. The port represents returns_none as a Value and the step completes COMPLETED (pinned by known_gap_the_dropped_refusal_and_returns_none_steps_complete_*). The wrong_type, unencodable and too_large steps are checked by dur_06_the_expressible_type_failure_steps_*.",
     [
         Isolated => dur_06_type_failures_of_a_return_value_reach_the_durable_body_typed_isolated,
         SharedAsync => dur_06_type_failures_of_a_return_value_reach_the_durable_body_typed_shared_async,

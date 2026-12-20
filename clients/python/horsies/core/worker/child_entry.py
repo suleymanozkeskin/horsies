@@ -13,10 +13,11 @@ import asyncio
 import os
 import sys
 from dataclasses import dataclass
-from typing import Any, NoReturn
+from typing import TYPE_CHECKING, NoReturn
 
 from horsies._codes import ServeInvalid
 from horsies._reasons import CallName, InvalidCall, InvalidCallCode, ReasonSubject
+from horsies.core.settings import app_locator_from_environment
 from horsies.core.worker.rerun_entry import (
     ModuleEntry,
     NotRerunnableEntry,
@@ -24,6 +25,10 @@ from horsies.core.worker.rerun_entry import (
     WorkerEntry,
     read_worker_entry,
 )
+
+if TYPE_CHECKING:
+    from horsies._app_calls import AsyncHorsies
+    from horsies._blocking_calls import Horsies
 
 CHILD_LAUNCH_MODULE = 'horsies.core.worker.child_launch'
 SCRIPT_KIND = 'script'
@@ -63,7 +68,7 @@ def child_launch_arguments(entry: WorkerEntry) -> list[str] | None:
             return None
 
 
-def _serve_as_child_blocking(app: Any, start: ChildStart) -> NoReturn:
+def _serve_as_child_blocking(app: AsyncHorsies | Horsies, start: ChildStart) -> NoReturn:
     from horsies.core.worker.child_main import run_child_with_app
 
     code = run_child_with_app(start.socket_fd, start.worker_pid, app)
@@ -71,7 +76,7 @@ def _serve_as_child_blocking(app: Any, start: ChildStart) -> NoReturn:
     os._exit(code)
 
 
-async def enter_serve_async(app: Any, *, has_worker: bool) -> InvalidCall[ServeInvalid] | None:
+async def enter_serve_async(app: AsyncHorsies, *, has_worker: bool) -> InvalidCall[ServeInvalid] | None:
     """Called first by `AsyncHorsies.serve`. In a child it serves as the child and never returns. In the worker it
     returns the refusal for an entry that no child can run again, or `None`. Nothing is started by a refusal."""
     start = current_child_start()
@@ -80,7 +85,7 @@ async def enter_serve_async(app: Any, *, has_worker: bool) -> InvalidCall[ServeI
     return _refusal_of_unrerunnable_entry(has_worker=has_worker)
 
 
-def enter_serve_blocking(app: Any, *, has_worker: bool) -> InvalidCall[ServeInvalid] | None:
+def enter_serve_blocking(app: Horsies, *, has_worker: bool) -> InvalidCall[ServeInvalid] | None:
     """Called first by `Horsies.serve`; as `enter_serve_async`."""
     start = current_child_start()
     if start is not None:
@@ -89,7 +94,7 @@ def enter_serve_blocking(app: Any, *, has_worker: bool) -> InvalidCall[ServeInva
 
 
 def _refusal_of_unrerunnable_entry(*, has_worker: bool) -> InvalidCall[ServeInvalid] | None:
-    if not has_worker or os.environ.get('HORSIES_APP_LOCATOR'):
+    if not has_worker or app_locator_from_environment() is not None:
         return None
     entry = read_worker_entry(list(sys.orig_argv), interactive=bool(sys.flags.interactive))
     match entry:

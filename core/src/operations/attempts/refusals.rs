@@ -120,6 +120,8 @@ pub(super) const DEPLOY_CODES: &[RefusalCode] = &[
     RefusalCode::DatabaseInstallationTableMissing,
     RefusalCode::WorkerStoppedDuringCheck,
     RefusalCode::DatabaseServerVersionUnsupported,
+    RefusalCode::WakeUpRouteNotRegistered,
+    RefusalCode::TaskNotQueued,
 ];
 
 /// The codes of the class `InvalidCall`.
@@ -166,6 +168,13 @@ pub(super) const INVALID_CALL_CODES: &[RefusalCode] = &[
     RefusalCode::TimeBeforeMinimum,
     RefusalCode::TimeNotWholeMicroseconds,
     RefusalCode::DurationNotWholeMicroseconds,
+    RefusalCode::SignalNameReserved,
+    RefusalCode::WindowEndsBeforeStart,
+    RefusalCode::BatchEmpty,
+    RefusalCode::QueueNameInvalid,
+    RefusalCode::CallStorageMismatch,
+    RefusalCode::InputNotJson,
+    RefusalCode::IdGenerationFailed,
 ];
 
 /// The number of codes in `parts`.

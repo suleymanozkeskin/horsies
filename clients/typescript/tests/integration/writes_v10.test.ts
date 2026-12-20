@@ -224,6 +224,20 @@ describe("batches", () => {
     });
   });
 
+  test("a batch of no item is NOT_SENT with INVALID_CALL and the code BATCH_EMPTY", async () => {
+    await withApp("emptybatch", async (app) => {
+      const batch = await app.sendBatch(echo, []);
+
+      assert.equal(batch.kind, "NOT_SENT");
+
+      if (batch.kind === "NOT_SENT") {
+        assert.equal(batch.reason.kind, "INVALID_CALL");
+        assert.equal(batch.reason.code, "BATCH_EMPTY");
+        assert.equal(batch.reason.retry, "AFTER_CALL_CHANGE");
+      }
+    });
+  });
+
   test("a batch reply lost once is repaired inside the call: BATCH_SENT with the runs", async () => {
     await withApp("lostbatch", async (app, rt) => {
       rt.loseNextReply("SEND_BATCH");

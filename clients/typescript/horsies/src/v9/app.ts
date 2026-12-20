@@ -2,9 +2,11 @@
 // `createHorsiesApp`, and `Horsies.create`.
 
 import { withChildStartHook } from "./child_start_hook.ts";
+import { applyLogFormat } from "./log_format.ts";
 import { readSeatMarker } from "./seat_marker.ts";
 import path from "node:path";
 import { sendTrace } from "./trace_context.ts";
+import { recordTaskSend, recordWorkflowStart, startProducerTimer } from "./producer_metrics.ts";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { CHILD_MODE_FLAG } from "./child_flag.ts";
@@ -14,7 +16,7 @@ import { firstSendOptionRefusal } from "./send_option_checks.ts";
 import { runLimitWireOf } from "./run_limit_key.ts";
 import { whileRunning } from "./detached_failures.ts";
 import { definitionTextProblems } from "./definition_texts.ts";
-import { configProblemOf, problemsOfRefusedCheck } from "./native_problems.ts";
+import { configProblemOf, definitionDefaultsOf, problemsOfRefusedCheck } from "./native_problems.ts";
 import { deadlineFact, onceFact, retentionFact } from "./definitions.ts";
 import { CLIENT_DEFAULTS } from "../_catalog/defaults.ts";
 import {
@@ -285,6 +287,7 @@ import type {
   Definitions,
   Duration,
   EncodedError,
+  EndedBy,
   ErrorDataErased,
   EncodedValue,
   EndHooksStarted,
@@ -293,6 +296,7 @@ import type {
   HorsiesApi,
   InvalidConfig,
   KeyedRun,
+  LogFormat,
   Ok,
   Once,
   Origin,
@@ -681,14 +685,16 @@ export function check(definitions: Definitions): Ok<CheckPassed> | Err<InvalidCo
       outcome.definitions === undefined || outcome.definitions === null
       || outcome.buildersRun === undefined || outcome.buildersRun === null
       || outcome.findings === undefined || outcome.findings === null
+      || outcome.defaults === undefined || outcome.defaults === null
     ) {
-      throw new HorsiesDefect("app.check", "core fact missing: a passed check names no definition count, builder count or findings");
+      throw new HorsiesDefect("app.check", "core fact missing: a passed check names no definition count, builder count, findings or defaults");
     }
 
     return ok({
       definitions: outcome.definitions,
       buildersRun: outcome.buildersRun,
       findings: outcome.findings.map((finding) => configProblemOf(finding, "app.check")),
+      defaults: definitionDefaultsOf(outcome.defaults, "app.check"),
     });
   }
 
@@ -1961,7 +1967,25 @@ export function decodeAttemptEnd(
 
   const code: BuiltInCode | DeadlineCause = cause.kind === "built_in" ? cause.code : cause.cause;
 
-  return { kind: "ATTEMPT_ENDED_BY_HORSIES", code, endedBy: item.endedBy === "RECOVERY" ? "RECOVERY" : "WORKER", endedAt };
+  return { kind: "ATTEMPT_ENDED_BY_HORSIES", code, endedBy: attemptEndedBy(item.endedBy), endedAt };
+}
+
+/** The recorder of the end of an attempt that horsies ended. The core always names it for such an attempt: a missing or
+ * unknown value is a defect of the core fact, never read as `WORKER` (the Python form: `_attempt_ended_by`). */
+function attemptEndedBy(endedBy: ReadAttemptsAnsAttemptsItem["endedBy"]): EndedBy {
+  switch (endedBy) {
+    case "WORKER":
+      return "WORKER";
+    case "RECOVERY":
+      return "RECOVERY";
+    case null:
+      throw new HorsiesDefect("app.attempts", "core fact missing: an ended attempt has no endedBy");
+    default:
+      throw new HorsiesDefect(
+        "app.attempts",
+        `core fact broken: the endedBy of an ended attempt is ${JSON.stringify(endedBy satisfies never)}`,
+      );
+  }
 }
 
 /** The text form of the end of an attempt: `ENDED COMPLETED`, `ENDED FAILED`, `ENDED BY_HORSIES <code>`, `ENDED CANCELLED <cause>`. */
@@ -2875,6 +2899,8 @@ export function createHorsiesApp(
     readonly valueCodec?: ValueCodec | undefined;
     /** The `worker.childProcessStart.run` of the config: a task child of the worker runs it once, at its start. */
     readonly childProcessStart?: (() => Promise<void>) | undefined;
+    /** The `telemetry.logs` of the config: the format of the stderr lines of the log of the worker and of its children. Absent: text. */
+    readonly logs?: LogFormat | undefined;
     readonly replayTestFn?:
       | ((maxRuns: number) => Promise<ReplayTestOutcome>)
       | undefined;
@@ -2912,8 +2938,17 @@ export function createHorsiesApp(
     sendOptions: SendOptions | KeyedSendOptions | undefined,
     key: Once | undefined,
   ): Promise<object> => {
+    const startedAt = startProducerTimer();
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as unknown as TaskDefinitionInternal<I, O, E>;
+    const queueName = sendOptions?.queue?.name ?? def._execution._queue.name;
+
+    const record = (outcome: object): object => {
+      recordTaskSend(task.name, queueName, outcome, startedAt);
+
+      return outcome;
+    };
+
     const subject = key === undefined ? "app.send" : "app.sendKeyed";
 
     const refs: WriteRefs = {
@@ -2936,13 +2971,13 @@ export function createHorsiesApp(
     const notUtf8 = firstTextNotUtf8({ key: onceKeyText(key) });
 
     if (notUtf8 !== undefined) {
-      return notWritten(spec, "TEXT_NOT_UTF8", "SEND", notUtf8.message, notUtf8.field);
+      return record(notWritten(spec, "TEXT_NOT_UTF8", "SEND", notUtf8.message, notUtf8.field));
     }
 
     const optionRefusal = firstSendOptionRefusal(sendOptions);
 
     if (optionRefusal !== undefined) {
-      return notWritten(spec, optionRefusal.code, "SEND", optionRefusal.message, optionRefusal.field);
+      return record(notWritten(spec, optionRefusal.code, "SEND", optionRefusal.message, optionRefusal.field));
     }
 
     let inputBytes: Uint8Array;
@@ -2952,13 +2987,13 @@ export function createHorsiesApp(
       const encodedInputBytes = encodeSchemaBytes(def._signature.input, input);
 
       if (!encodedInputBytes.ok) {
-        return notWritten(spec, "INPUT_REFUSED", "SEND", encodedInputBytes.error.message, "input");
+        return record(notWritten(spec, "INPUT_REFUSED", "SEND", encodedInputBytes.error.message, "input"));
       }
 
       inputBytes = encodedInputBytes.value;
       runLimit = encodeRunLimitOption(def._runLimit, input);
     } catch (err) {
-      return notWritten(spec, "INPUT_REFUSED", "SEND", err, "input");
+      return record(notWritten(spec, "INPUT_REFUSED", "SEND", err, "input"));
     }
 
     const encoded = encodingDurations(() =>
@@ -2979,7 +3014,7 @@ export function createHorsiesApp(
     );
 
     if (encoded instanceof DurationNotWholeMicroseconds) {
-      return notWritten(spec, "DURATION_NOT_WHOLE_MICROSECONDS", "SEND", encoded, encoded.field);
+      return record(notWritten(spec, "DURATION_NOT_WHOLE_MICROSECONDS", "SEND", encoded, encoded.field));
     }
 
     const call = encoded;
@@ -2987,12 +3022,12 @@ export function createHorsiesApp(
     const reply = await unwrapAsync(subject, () => client.runWire(call.meta, call.values));
 
     if (!reply.answered) {
-      return failedWrite(refusalFromWireMeta(reply.meta), spec);
+      return record(failedWrite(refusalFromWireMeta(reply.meta), spec));
     }
 
     const ans = decodeSendTaskAnswer(reply.meta, reply.values);
 
-    return sentOutcome(refs.task(makeTaskRunIdFromUuid(ans.item.run)), ans.item.kind === "replayed");
+    return record(sentOutcome(refs.task(makeTaskRunIdFromUuid(ans.item.run)), ans.item.kind === "replayed"));
   };
 
   /** Starts one workflow run (`start`, `startKeyed`). */
@@ -3002,6 +3037,14 @@ export function createHorsiesApp(
     startOptions: StartOptions | KeyedStartOptions | undefined,
     key: Once | undefined,
   ): Promise<object> => {
+    const startedAt = startProducerTimer();
+
+    const record = (outcome: object): object => {
+      recordWorkflowStart(workflow.name, outcome, startedAt);
+
+      return outcome;
+    };
+
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = workflow as unknown as DurableFunctionDefinitionInternal<I, O, E> | GraphDefinitionInternal<I, O>;
     const subject = key === undefined ? "app.start" : "app.startKeyed";
@@ -3026,13 +3069,13 @@ export function createHorsiesApp(
     const notUtf8 = firstTextNotUtf8({ key: onceKeyText(key) });
 
     if (notUtf8 !== undefined) {
-      return notWritten(spec, "TEXT_NOT_UTF8", "START", notUtf8.message, notUtf8.field);
+      return record(notWritten(spec, "TEXT_NOT_UTF8", "START", notUtf8.message, notUtf8.field));
     }
 
     const startOptionRefusal = firstSendOptionRefusal(startOptions);
 
     if (startOptionRefusal !== undefined) {
-      return notWritten(spec, startOptionRefusal.code, "START", startOptionRefusal.message, startOptionRefusal.field);
+      return record(notWritten(spec, startOptionRefusal.code, "START", startOptionRefusal.message, startOptionRefusal.field));
     }
 
     let inputBytes: Uint8Array;
@@ -3042,13 +3085,13 @@ export function createHorsiesApp(
       const encodedInputBytes = encodeSchemaBytes(def._signature.input, input);
 
       if (!encodedInputBytes.ok) {
-        return notWritten(spec, "INPUT_REFUSED", "START", encodedInputBytes.error.message, "input");
+        return record(notWritten(spec, "INPUT_REFUSED", "START", encodedInputBytes.error.message, "input"));
       }
 
       inputBytes = encodedInputBytes.value;
       runLimit = encodeRunLimitOption(def._runLimit, input);
     } catch (err) {
-      return notWritten(spec, "INPUT_REFUSED", "START", err, "input");
+      return record(notWritten(spec, "INPUT_REFUSED", "START", err, "input"));
     }
 
     const encoded = encodingDurations(() =>
@@ -3068,7 +3111,7 @@ export function createHorsiesApp(
     );
 
     if (encoded instanceof DurationNotWholeMicroseconds) {
-      return notWritten(spec, "DURATION_NOT_WHOLE_MICROSECONDS", "START", encoded, encoded.field);
+      return record(notWritten(spec, "DURATION_NOT_WHOLE_MICROSECONDS", "START", encoded, encoded.field));
     }
 
     const call = encoded;
@@ -3076,17 +3119,19 @@ export function createHorsiesApp(
     const reply = await unwrapAsync(subject, () => client.runWire(call.meta, call.values));
 
     if (!reply.answered) {
-      return failedWrite(refusalFromWireMeta(reply.meta), spec);
+      return record(failedWrite(refusalFromWireMeta(reply.meta), spec));
     }
 
     const ans = decodeStartWorkflowAnswer(reply.meta, reply.values);
     const item = ans.answer.item;
 
-    return makeOutcome(
-      "STARTED",
-      { run: refs.workflow(makeWorkflowRunIdFromUuid(item.run)), alreadyStarted: item.kind === "replayed" },
-      undefined,
-      subject,
+    return record(
+      makeOutcome(
+        "STARTED",
+        { run: refs.workflow(makeWorkflowRunIdFromUuid(item.run)), alreadyStarted: item.kind === "replayed" },
+        undefined,
+        subject,
+      ),
     );
   };
 
@@ -3096,8 +3141,24 @@ export function createHorsiesApp(
     items: readonly (SendItem<I> | KeyedSendItem<I>)[],
     keyed: boolean,
   ): Promise<object> => {
+    const startedAt = startProducerTimer();
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as unknown as TaskDefinitionInternal<I, O, E>;
+    const queueNames = new Set(items.map((item) => item.queue?.name ?? def._execution._queue.name));
+
+    const queueName =
+      queueNames.size === 0
+        ? def._execution._queue.name
+        : queueNames.size === 1
+          ? [...queueNames][0]!
+          : "(unknown)";
+
+    const record = (outcome: object): object => {
+      recordTaskSend(task.name, queueName, outcome, startedAt);
+
+      return outcome;
+    };
+
     const subject = keyed ? "app.sendBatchKeyed" : "app.sendBatch";
 
     const refs: WriteRefs = {
@@ -3122,20 +3183,20 @@ export function createHorsiesApp(
       const notUtf8 = firstTextNotUtf8({ items: onceKeyText("key" in item ? item.key : undefined) });
 
       if (notUtf8 !== undefined) {
-        return notWritten(spec, "TEXT_NOT_UTF8", "SEND_BATCH", notUtf8.message, notUtf8.field);
+        return record(notWritten(spec, "TEXT_NOT_UTF8", "SEND_BATCH", notUtf8.message, notUtf8.field));
       }
 
       const optionRefusal = firstSendOptionRefusal(item);
 
       if (optionRefusal !== undefined) {
-        return notWritten(spec, optionRefusal.code, "SEND_BATCH", optionRefusal.message, "items");
+        return record(notWritten(spec, optionRefusal.code, "SEND_BATCH", optionRefusal.message, "items"));
       }
 
       try {
         const encodedInputBytes = encodeSchemaBytes(def._signature.input, item.input);
 
         if (!encodedInputBytes.ok) {
-          return notWritten(spec, "INPUT_REFUSED", "SEND_BATCH", encodedInputBytes.error.message, "items");
+          return record(notWritten(spec, "INPUT_REFUSED", "SEND_BATCH", encodedInputBytes.error.message, "items"));
         }
 
         const inputBytes = encodedInputBytes.value;
@@ -3152,12 +3213,14 @@ export function createHorsiesApp(
           runLimit,
         });
       } catch (err) {
-        return notWritten(
-          spec,
-          err instanceof DurationNotWholeMicroseconds ? "DURATION_NOT_WHOLE_MICROSECONDS" : "INPUT_REFUSED",
-          "SEND_BATCH",
-          err,
-          "items",
+        return record(
+          notWritten(
+            spec,
+            err instanceof DurationNotWholeMicroseconds ? "DURATION_NOT_WHOLE_MICROSECONDS" : "INPUT_REFUSED",
+            "SEND_BATCH",
+            err,
+            "items",
+          ),
         );
       }
     }
@@ -3166,13 +3229,15 @@ export function createHorsiesApp(
     const reply = await unwrapAsync(subject, () => client.runWire(call.meta, call.values));
 
     if (!reply.answered) {
-      return failedWrite(refusalFromWireMeta(reply.meta), spec);
+      return record(failedWrite(refusalFromWireMeta(reply.meta), spec));
     }
 
     const ans = decodeSendTaskBatchAnswer(reply.meta, reply.values);
 
-    return batchSentOutcome(
-      ans.items.map((it) => sentOutcome(refs.task(makeTaskRunIdFromUuid(it.run)), it.kind === "replayed")),
+    return record(
+      batchSentOutcome(
+        ans.items.map((it) => sentOutcome(refs.task(makeTaskRunIdFromUuid(it.run)), it.kind === "replayed")),
+      ),
     );
   };
 
@@ -3182,6 +3247,14 @@ export function createHorsiesApp(
     items: readonly (StartItem<I> | KeyedStartItem<I>)[],
     keyed: boolean,
   ): Promise<object> => {
+    const startedAt = startProducerTimer();
+
+    const record = (outcome: object): object => {
+      recordWorkflowStart(workflow.name, outcome, startedAt);
+
+      return outcome;
+    };
+
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = workflow as unknown as DurableFunctionDefinitionInternal<I, O, E> | GraphDefinitionInternal<I, O>;
     const subject = keyed ? "app.startBatchKeyed" : "app.startBatch";
@@ -3208,20 +3281,20 @@ export function createHorsiesApp(
       const notUtf8 = firstTextNotUtf8({ items: onceKeyText("key" in item ? item.key : undefined) });
 
       if (notUtf8 !== undefined) {
-        return notWritten(spec, "TEXT_NOT_UTF8", "START_BATCH", notUtf8.message, notUtf8.field);
+        return record(notWritten(spec, "TEXT_NOT_UTF8", "START_BATCH", notUtf8.message, notUtf8.field));
       }
 
       const optionRefusal = firstSendOptionRefusal(item);
 
       if (optionRefusal !== undefined) {
-        return notWritten(spec, optionRefusal.code, "START_BATCH", optionRefusal.message, "items");
+        return record(notWritten(spec, optionRefusal.code, "START_BATCH", optionRefusal.message, "items"));
       }
 
       try {
         const encodedInputBytes = encodeSchemaBytes(def._signature.input, item.input);
 
         if (!encodedInputBytes.ok) {
-          return notWritten(spec, "INPUT_REFUSED", "START_BATCH", encodedInputBytes.error.message, "items");
+          return record(notWritten(spec, "INPUT_REFUSED", "START_BATCH", encodedInputBytes.error.message, "items"));
         }
 
         const inputBytes = encodedInputBytes.value;
@@ -3237,12 +3310,14 @@ export function createHorsiesApp(
           runLimit,
         });
       } catch (err) {
-        return notWritten(
-          spec,
-          err instanceof DurationNotWholeMicroseconds ? "DURATION_NOT_WHOLE_MICROSECONDS" : "INPUT_REFUSED",
-          "START_BATCH",
-          err,
-          "items",
+        return record(
+          notWritten(
+            spec,
+            err instanceof DurationNotWholeMicroseconds ? "DURATION_NOT_WHOLE_MICROSECONDS" : "INPUT_REFUSED",
+            "START_BATCH",
+            err,
+            "items",
+          ),
         );
       }
     }
@@ -3256,25 +3331,27 @@ export function createHorsiesApp(
     const reply = await unwrapAsync(subject, () => client.runWire(call.meta, call.values));
 
     if (!reply.answered) {
-      return failedWrite(refusalFromWireMeta(reply.meta), spec);
+      return record(failedWrite(refusalFromWireMeta(reply.meta), spec));
     }
 
     const ans = decodeStartWorkflowBatchAnswer(reply.meta, reply.values);
 
-    return makeOutcome(
-      "BATCH_STARTED",
-      {
-        answers: ans.answer.items.map((it) =>
-          makeOutcome(
-            "STARTED",
-            { run: refs.workflow(makeWorkflowRunIdFromUuid(it.run)), alreadyStarted: it.kind === "replayed" },
-            undefined,
-            subject,
+    return record(
+      makeOutcome(
+        "BATCH_STARTED",
+        {
+          answers: ans.answer.items.map((it) =>
+            makeOutcome(
+              "STARTED",
+              { run: refs.workflow(makeWorkflowRunIdFromUuid(it.run)), alreadyStarted: it.kind === "replayed" },
+              undefined,
+              subject,
+            ),
           ),
-        ),
-      },
-      undefined,
-      subject,
+        },
+        undefined,
+        subject,
+      ),
     );
   };
 
@@ -4710,6 +4787,7 @@ export function createHorsiesApp(
           ...childState,
           definitions,
           valueCodec: options.valueCodec,
+          logs: options.logs,
           noticeHandlers,
           seatTarget: { kind: "PROGRAM_SCRIPT", scriptPath: path.resolve(command.workingDirectory, script) },
         });
@@ -4728,6 +4806,8 @@ export function createHorsiesApp(
         // SAFETY: the refusal is an invalid-call reason of `serve`, with the sibling code named above.
         return makeErr(refusal as ServeFaults, ledger, "app.serve");
       }
+
+      applyLogFormat(options.logs ?? "TEXT");
 
       const addon = getAddon();
       const stopSignal = new addon.CoreStopSignal();
@@ -4785,6 +4865,7 @@ export function createHorsiesApp(
   Object.defineProperty(app, "_definitions", { value: definitions, enumerable: false });
   Object.defineProperty(app, "_valueCodec", { value: options.valueCodec, enumerable: false });
   Object.defineProperty(app, "_childProcessStart", { value: options.childProcessStart, enumerable: false });
+  Object.defineProperty(app, "_logs", { value: options.logs, enumerable: false });
 
   return app;
 }
@@ -4879,6 +4960,7 @@ export const Horsies: HorsiesApi = Object.freeze({
       createHorsiesApp(outcome.client, definitions, {
         valueCodec: config.valueCodec,
         childProcessStart: config.worker?.childProcessStart?.run,
+        logs: config.telemetry?.logs,
       }),
     );
   },

@@ -416,8 +416,7 @@ pub(crate) async fn run_send(
         run,
     );
     let prepared = SendTask::prepare(&item, &send_config(codec, limit))?;
-    let op =
-        SendTaskInCaller::new(prepared, CallerDatabase::Horsies, record_name).with_origin(origin);
+    let op = SendTaskInCaller::new(prepared, record_name).with_origin(origin);
     let target = op.target();
     settle_step::<SendTaskInCaller>(target, op.apply_in_tx(tx, log, deadline).await)
 }
@@ -477,8 +476,7 @@ pub(crate) async fn run_send_batch(
         ));
     }
     let batch = SendTaskBatch::prepare(&TaskSendBatch::new(items), &send_config(codec, limit))?;
-    let op =
-        SendTaskBatchInCaller::new(batch, CallerDatabase::Horsies, record_name).with_origin(origin);
+    let op = SendTaskBatchInCaller::new(batch, record_name).with_origin(origin);
     let target = op.target();
     settle_step::<SendTaskBatchInCaller>(target, op.apply_in_tx(tx, log, deadline).await)
 }
@@ -528,8 +526,7 @@ pub(crate) async fn run_start(
             )
         })
         .map_err(build_err::<StartWorkflowInCaller>)?;
-    let op = StartWorkflowInCaller::new(prepared, definition, CallerDatabase::Horsies, record_name)
-        .with_origin(origin);
+    let op = StartWorkflowInCaller::new(prepared, definition, record_name).with_origin(origin);
     let target = op.target();
     let mut own = OwnTransaction::new(tx, deadline);
     settle_step::<StartWorkflowInCaller>(target, op.apply_on_caller(&mut own).await)
@@ -587,9 +584,7 @@ pub(crate) async fn run_start_batch(
                 )
             })
             .map_err(build_err::<StartWorkflowBatchInCaller>)?;
-    let op =
-        StartWorkflowBatchInCaller::new(prepared, definition, CallerDatabase::Horsies, record_name)
-            .with_origin(origin);
+    let op = StartWorkflowBatchInCaller::new(prepared, definition, record_name).with_origin(origin);
     let target = op.target();
     let mut own = OwnTransaction::new(tx, deadline);
     settle_step::<StartWorkflowBatchInCaller>(target, op.apply_on_caller(&mut own).await)

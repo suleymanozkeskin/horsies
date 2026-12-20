@@ -247,5 +247,25 @@ async fn the_test_runtime_scheduler_decodes_its_stored_input_with_the_app_codec(
     idle(&runtime).await;
     let runs = task_run_ids(&database).await;
     assert_eq!(runs.len(), 1, "the keyed schedule fires one slot: {runs:?}");
+    let stored_digest: Option<Uuid> = database
+        .client()
+        .query_one(
+            "SELECT limit_key_digest FROM horsies.horsies_task_runs WHERE id = $1",
+            &[&runs[0]],
+        )
+        .await
+        .expect("read the limit key digest")
+        .get(0);
+    assert_eq!(
+        stored_digest,
+        Some(
+            crate::core::history::enqueue::DeclaredRunLimitBinding::input_field(
+                KEYED_LIMIT,
+                "tenant",
+                br#""acme""#,
+            )
+            .limit_key_digest
+        )
+    );
     runtime.close().await.expect("close");
 }

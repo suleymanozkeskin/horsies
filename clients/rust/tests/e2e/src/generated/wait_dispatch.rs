@@ -7,9 +7,9 @@ use horsies::blocking;
 use horsies::{SignalReceived, WaitMember, WorkflowContext};
 
 use crate::generated::interpreter::{
-    first_of_1, first_of_2, first_of_3, first_of_4, MemberAnswer, Slot, WaitResult,
+    MemberAnswer, Slot, WaitResult, first_of_1, first_of_2, first_of_3, first_of_4,
 };
-use crate::generated::palette_types::{PaletteNodeValue, GEN_ASK, GEN_NOTE, GEN_TIGHT};
+use crate::generated::palette_types::{GEN_ASK, GEN_NOTE, GEN_TIGHT, PaletteNodeValue};
 
 pub fn arrival_member(
     signal: &str,
@@ -32,7 +32,11 @@ pub fn arrival_member(
     }
 }
 
-pub async fn wait_first_async(ctx: &WorkflowContext, members: &[Slot], until: Duration) -> WaitResult {
+pub async fn wait_first_async(
+    ctx: &WorkflowContext,
+    members: &[Slot],
+    until: Duration,
+) -> WaitResult {
     match members {
         [a] => match a {
             Slot::Step(p0) => {
@@ -47,7 +51,10 @@ pub async fn wait_first_async(ctx: &WorkflowContext, members: &[Slot], until: Du
                 let answer = ctx.wait_first((p0.clone(),), until).await;
                 first_of_1(answer)
             }
-            Slot::Arrival { signal: s0, match_key: k0 } => {
+            Slot::Arrival {
+                signal: s0,
+                match_key: k0,
+            } => {
                 let answer = ctx.wait_first((arrival_member(s0, k0),), until).await;
                 first_of_1(answer)
             }
@@ -65,8 +72,16 @@ pub async fn wait_first_async(ctx: &WorkflowContext, members: &[Slot], until: Du
                 let answer = ctx.wait_first((p0.clone(), p1.clone()), until).await;
                 first_of_2(answer)
             }
-            (Slot::Step(p0), Slot::Arrival { signal: s1, match_key: k1 }) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1)), until).await;
+            (
+                Slot::Step(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first((p0.clone(), arrival_member(s1, k1)), until)
+                    .await;
                 first_of_2(answer)
             }
             (Slot::Durable(p0), Slot::Step(p1)) => {
@@ -81,8 +96,16 @@ pub async fn wait_first_async(ctx: &WorkflowContext, members: &[Slot], until: Du
                 let answer = ctx.wait_first((p0.clone(), p1.clone()), until).await;
                 first_of_2(answer)
             }
-            (Slot::Durable(p0), Slot::Arrival { signal: s1, match_key: k1 }) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1)), until).await;
+            (
+                Slot::Durable(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first((p0.clone(), arrival_member(s1, k1)), until)
+                    .await;
                 first_of_2(answer)
             }
             (Slot::Graph(p0), Slot::Step(p1)) => {
@@ -97,1308 +120,4820 @@ pub async fn wait_first_async(ctx: &WorkflowContext, members: &[Slot], until: Du
                 let answer = ctx.wait_first((p0.clone(), p1.clone()), until).await;
                 first_of_2(answer)
             }
-            (Slot::Graph(p0), Slot::Arrival { signal: s1, match_key: k1 }) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1)), until).await;
+            (
+                Slot::Graph(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first((p0.clone(), arrival_member(s1, k1)), until)
+                    .await;
                 first_of_2(answer)
             }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Step(p1)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone()), until).await;
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Step(p1),
+            ) => {
+                let answer = ctx
+                    .wait_first((arrival_member(s0, k0), p1.clone()), until)
+                    .await;
                 first_of_2(answer)
             }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Durable(p1)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone()), until).await;
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Durable(p1),
+            ) => {
+                let answer = ctx
+                    .wait_first((arrival_member(s0, k0), p1.clone()), until)
+                    .await;
                 first_of_2(answer)
             }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Graph(p1)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone()), until).await;
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Graph(p1),
+            ) => {
+                let answer = ctx
+                    .wait_first((arrival_member(s0, k0), p1.clone()), until)
+                    .await;
                 first_of_2(answer)
             }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Arrival { signal: s1, match_key: k1 }) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), arrival_member(s1, k1)), until).await;
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first((arrival_member(s0, k0), arrival_member(s1, k1)), until)
+                    .await;
                 first_of_2(answer)
             }
         },
         [a, b, c] => match (a, b, c) {
             (Slot::Step(p0), Slot::Step(p1), Slot::Step(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone()), until)
+                    .await;
                 first_of_3(answer)
             }
             (Slot::Step(p0), Slot::Step(p1), Slot::Durable(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone()), until)
+                    .await;
                 first_of_3(answer)
             }
             (Slot::Step(p0), Slot::Step(p1), Slot::Graph(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone()), until)
+                    .await;
                 first_of_3(answer)
             }
-            (Slot::Step(p0), Slot::Step(p1), Slot::Arrival { signal: s2, match_key: k2 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2)), until).await;
+            (
+                Slot::Step(p0),
+                Slot::Step(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2)), until)
+                    .await;
                 first_of_3(answer)
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Step(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone()), until)
+                    .await;
                 first_of_3(answer)
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Durable(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone()), until)
+                    .await;
                 first_of_3(answer)
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Graph(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone()), until)
+                    .await;
                 first_of_3(answer)
             }
-            (Slot::Step(p0), Slot::Durable(p1), Slot::Arrival { signal: s2, match_key: k2 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2)), until).await;
+            (
+                Slot::Step(p0),
+                Slot::Durable(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2)), until)
+                    .await;
                 first_of_3(answer)
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Step(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone()), until)
+                    .await;
                 first_of_3(answer)
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Durable(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone()), until)
+                    .await;
                 first_of_3(answer)
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Graph(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone()), until)
+                    .await;
                 first_of_3(answer)
             }
-            (Slot::Step(p0), Slot::Graph(p1), Slot::Arrival { signal: s2, match_key: k2 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2)), until).await;
+            (
+                Slot::Step(p0),
+                Slot::Graph(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2)), until)
+                    .await;
                 first_of_3(answer)
             }
-            (Slot::Step(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Step(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone()), until).await;
+            (
+                Slot::Step(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Step(p2),
+            ) => {
+                let answer = ctx
+                    .wait_first((p0.clone(), arrival_member(s1, k1), p2.clone()), until)
+                    .await;
                 first_of_3(answer)
             }
-            (Slot::Step(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Durable(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone()), until).await;
+            (
+                Slot::Step(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Durable(p2),
+            ) => {
+                let answer = ctx
+                    .wait_first((p0.clone(), arrival_member(s1, k1), p2.clone()), until)
+                    .await;
                 first_of_3(answer)
             }
-            (Slot::Step(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Graph(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone()), until).await;
+            (
+                Slot::Step(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Graph(p2),
+            ) => {
+                let answer = ctx
+                    .wait_first((p0.clone(), arrival_member(s1, k1), p2.clone()), until)
+                    .await;
                 first_of_3(answer)
             }
-            (Slot::Step(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Arrival { signal: s2, match_key: k2 }) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), arrival_member(s2, k2)), until).await;
+            (
+                Slot::Step(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), arrival_member(s1, k1), arrival_member(s2, k2)),
+                        until,
+                    )
+                    .await;
                 first_of_3(answer)
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Step(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone()), until)
+                    .await;
                 first_of_3(answer)
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Durable(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone()), until)
+                    .await;
                 first_of_3(answer)
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Graph(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone()), until)
+                    .await;
                 first_of_3(answer)
             }
-            (Slot::Durable(p0), Slot::Step(p1), Slot::Arrival { signal: s2, match_key: k2 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2)), until).await;
+            (
+                Slot::Durable(p0),
+                Slot::Step(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2)), until)
+                    .await;
                 first_of_3(answer)
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Step(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone()), until)
+                    .await;
                 first_of_3(answer)
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Durable(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone()), until)
+                    .await;
                 first_of_3(answer)
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Graph(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone()), until)
+                    .await;
                 first_of_3(answer)
             }
-            (Slot::Durable(p0), Slot::Durable(p1), Slot::Arrival { signal: s2, match_key: k2 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2)), until).await;
+            (
+                Slot::Durable(p0),
+                Slot::Durable(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2)), until)
+                    .await;
                 first_of_3(answer)
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Step(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone()), until)
+                    .await;
                 first_of_3(answer)
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Durable(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone()), until)
+                    .await;
                 first_of_3(answer)
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Graph(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone()), until)
+                    .await;
                 first_of_3(answer)
             }
-            (Slot::Durable(p0), Slot::Graph(p1), Slot::Arrival { signal: s2, match_key: k2 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2)), until).await;
+            (
+                Slot::Durable(p0),
+                Slot::Graph(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2)), until)
+                    .await;
                 first_of_3(answer)
             }
-            (Slot::Durable(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Step(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone()), until).await;
+            (
+                Slot::Durable(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Step(p2),
+            ) => {
+                let answer = ctx
+                    .wait_first((p0.clone(), arrival_member(s1, k1), p2.clone()), until)
+                    .await;
                 first_of_3(answer)
             }
-            (Slot::Durable(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Durable(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone()), until).await;
+            (
+                Slot::Durable(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Durable(p2),
+            ) => {
+                let answer = ctx
+                    .wait_first((p0.clone(), arrival_member(s1, k1), p2.clone()), until)
+                    .await;
                 first_of_3(answer)
             }
-            (Slot::Durable(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Graph(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone()), until).await;
+            (
+                Slot::Durable(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Graph(p2),
+            ) => {
+                let answer = ctx
+                    .wait_first((p0.clone(), arrival_member(s1, k1), p2.clone()), until)
+                    .await;
                 first_of_3(answer)
             }
-            (Slot::Durable(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Arrival { signal: s2, match_key: k2 }) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), arrival_member(s2, k2)), until).await;
+            (
+                Slot::Durable(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), arrival_member(s1, k1), arrival_member(s2, k2)),
+                        until,
+                    )
+                    .await;
                 first_of_3(answer)
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Step(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone()), until)
+                    .await;
                 first_of_3(answer)
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Durable(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone()), until)
+                    .await;
                 first_of_3(answer)
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Graph(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone()), until)
+                    .await;
                 first_of_3(answer)
             }
-            (Slot::Graph(p0), Slot::Step(p1), Slot::Arrival { signal: s2, match_key: k2 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2)), until).await;
+            (
+                Slot::Graph(p0),
+                Slot::Step(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2)), until)
+                    .await;
                 first_of_3(answer)
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Step(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone()), until)
+                    .await;
                 first_of_3(answer)
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Durable(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone()), until)
+                    .await;
                 first_of_3(answer)
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Graph(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone()), until)
+                    .await;
                 first_of_3(answer)
             }
-            (Slot::Graph(p0), Slot::Durable(p1), Slot::Arrival { signal: s2, match_key: k2 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2)), until).await;
+            (
+                Slot::Graph(p0),
+                Slot::Durable(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2)), until)
+                    .await;
                 first_of_3(answer)
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Step(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone()), until)
+                    .await;
                 first_of_3(answer)
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Durable(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone()), until)
+                    .await;
                 first_of_3(answer)
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Graph(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone()), until)
+                    .await;
                 first_of_3(answer)
             }
-            (Slot::Graph(p0), Slot::Graph(p1), Slot::Arrival { signal: s2, match_key: k2 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2)), until).await;
+            (
+                Slot::Graph(p0),
+                Slot::Graph(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2)), until)
+                    .await;
                 first_of_3(answer)
             }
-            (Slot::Graph(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Step(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone()), until).await;
+            (
+                Slot::Graph(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Step(p2),
+            ) => {
+                let answer = ctx
+                    .wait_first((p0.clone(), arrival_member(s1, k1), p2.clone()), until)
+                    .await;
                 first_of_3(answer)
             }
-            (Slot::Graph(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Durable(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone()), until).await;
+            (
+                Slot::Graph(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Durable(p2),
+            ) => {
+                let answer = ctx
+                    .wait_first((p0.clone(), arrival_member(s1, k1), p2.clone()), until)
+                    .await;
                 first_of_3(answer)
             }
-            (Slot::Graph(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Graph(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone()), until).await;
+            (
+                Slot::Graph(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Graph(p2),
+            ) => {
+                let answer = ctx
+                    .wait_first((p0.clone(), arrival_member(s1, k1), p2.clone()), until)
+                    .await;
                 first_of_3(answer)
             }
-            (Slot::Graph(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Arrival { signal: s2, match_key: k2 }) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), arrival_member(s2, k2)), until).await;
+            (
+                Slot::Graph(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), arrival_member(s1, k1), arrival_member(s2, k2)),
+                        until,
+                    )
+                    .await;
                 first_of_3(answer)
             }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Step(p1), Slot::Step(p2)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone()), until).await;
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Step(p1),
+                Slot::Step(p2),
+            ) => {
+                let answer = ctx
+                    .wait_first((arrival_member(s0, k0), p1.clone(), p2.clone()), until)
+                    .await;
                 first_of_3(answer)
             }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Step(p1), Slot::Durable(p2)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone()), until).await;
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Step(p1),
+                Slot::Durable(p2),
+            ) => {
+                let answer = ctx
+                    .wait_first((arrival_member(s0, k0), p1.clone(), p2.clone()), until)
+                    .await;
                 first_of_3(answer)
             }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Step(p1), Slot::Graph(p2)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone()), until).await;
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Step(p1),
+                Slot::Graph(p2),
+            ) => {
+                let answer = ctx
+                    .wait_first((arrival_member(s0, k0), p1.clone(), p2.clone()), until)
+                    .await;
                 first_of_3(answer)
             }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Step(p1), Slot::Arrival { signal: s2, match_key: k2 }) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), arrival_member(s2, k2)), until).await;
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Step(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (arrival_member(s0, k0), p1.clone(), arrival_member(s2, k2)),
+                        until,
+                    )
+                    .await;
                 first_of_3(answer)
             }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Durable(p1), Slot::Step(p2)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone()), until).await;
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Durable(p1),
+                Slot::Step(p2),
+            ) => {
+                let answer = ctx
+                    .wait_first((arrival_member(s0, k0), p1.clone(), p2.clone()), until)
+                    .await;
                 first_of_3(answer)
             }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Durable(p1), Slot::Durable(p2)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone()), until).await;
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Durable(p1),
+                Slot::Durable(p2),
+            ) => {
+                let answer = ctx
+                    .wait_first((arrival_member(s0, k0), p1.clone(), p2.clone()), until)
+                    .await;
                 first_of_3(answer)
             }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Durable(p1), Slot::Graph(p2)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone()), until).await;
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Durable(p1),
+                Slot::Graph(p2),
+            ) => {
+                let answer = ctx
+                    .wait_first((arrival_member(s0, k0), p1.clone(), p2.clone()), until)
+                    .await;
                 first_of_3(answer)
             }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Durable(p1), Slot::Arrival { signal: s2, match_key: k2 }) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), arrival_member(s2, k2)), until).await;
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Durable(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (arrival_member(s0, k0), p1.clone(), arrival_member(s2, k2)),
+                        until,
+                    )
+                    .await;
                 first_of_3(answer)
             }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Graph(p1), Slot::Step(p2)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone()), until).await;
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Graph(p1),
+                Slot::Step(p2),
+            ) => {
+                let answer = ctx
+                    .wait_first((arrival_member(s0, k0), p1.clone(), p2.clone()), until)
+                    .await;
                 first_of_3(answer)
             }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Graph(p1), Slot::Durable(p2)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone()), until).await;
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Graph(p1),
+                Slot::Durable(p2),
+            ) => {
+                let answer = ctx
+                    .wait_first((arrival_member(s0, k0), p1.clone(), p2.clone()), until)
+                    .await;
                 first_of_3(answer)
             }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Graph(p1), Slot::Graph(p2)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone()), until).await;
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Graph(p1),
+                Slot::Graph(p2),
+            ) => {
+                let answer = ctx
+                    .wait_first((arrival_member(s0, k0), p1.clone(), p2.clone()), until)
+                    .await;
                 first_of_3(answer)
             }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Graph(p1), Slot::Arrival { signal: s2, match_key: k2 }) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), arrival_member(s2, k2)), until).await;
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Graph(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (arrival_member(s0, k0), p1.clone(), arrival_member(s2, k2)),
+                        until,
+                    )
+                    .await;
                 first_of_3(answer)
             }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Arrival { signal: s1, match_key: k1 }, Slot::Step(p2)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), arrival_member(s1, k1), p2.clone()), until).await;
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Step(p2),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (arrival_member(s0, k0), arrival_member(s1, k1), p2.clone()),
+                        until,
+                    )
+                    .await;
                 first_of_3(answer)
             }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Arrival { signal: s1, match_key: k1 }, Slot::Durable(p2)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), arrival_member(s1, k1), p2.clone()), until).await;
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Durable(p2),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (arrival_member(s0, k0), arrival_member(s1, k1), p2.clone()),
+                        until,
+                    )
+                    .await;
                 first_of_3(answer)
             }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Arrival { signal: s1, match_key: k1 }, Slot::Graph(p2)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), arrival_member(s1, k1), p2.clone()), until).await;
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Graph(p2),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (arrival_member(s0, k0), arrival_member(s1, k1), p2.clone()),
+                        until,
+                    )
+                    .await;
                 first_of_3(answer)
             }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Arrival { signal: s1, match_key: k1 }, Slot::Arrival { signal: s2, match_key: k2 }) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), arrival_member(s1, k1), arrival_member(s2, k2)), until).await;
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (
+                            arrival_member(s0, k0),
+                            arrival_member(s1, k1),
+                            arrival_member(s2, k2),
+                        ),
+                        until,
+                    )
+                    .await;
                 first_of_3(answer)
             }
         },
         [a, b, c, d] => match (a, b, c, d) {
             (Slot::Step(p0), Slot::Step(p1), Slot::Step(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Step(p0), Slot::Step(p1), Slot::Step(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Step(p0), Slot::Step(p1), Slot::Step(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Step(p1), Slot::Step(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)), until).await;
+            (
+                Slot::Step(p0),
+                Slot::Step(p1),
+                Slot::Step(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Step(p0), Slot::Step(p1), Slot::Durable(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Step(p0), Slot::Step(p1), Slot::Durable(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Step(p0), Slot::Step(p1), Slot::Durable(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Step(p1), Slot::Durable(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)), until).await;
+            (
+                Slot::Step(p0),
+                Slot::Step(p1),
+                Slot::Durable(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Step(p0), Slot::Step(p1), Slot::Graph(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Step(p0), Slot::Step(p1), Slot::Graph(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Step(p0), Slot::Step(p1), Slot::Graph(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Step(p1), Slot::Graph(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)), until).await;
+            (
+                Slot::Step(p0),
+                Slot::Step(p1),
+                Slot::Graph(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Step(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()), until).await;
+            (
+                Slot::Step(p0),
+                Slot::Step(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Step(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()), until).await;
+            (
+                Slot::Step(p0),
+                Slot::Step(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Step(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()), until).await;
+            (
+                Slot::Step(p0),
+                Slot::Step(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Step(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), arrival_member(s3, k3)), until).await;
+            (
+                Slot::Step(p0),
+                Slot::Step(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (
+                            p0.clone(),
+                            p1.clone(),
+                            arrival_member(s2, k2),
+                            arrival_member(s3, k3),
+                        ),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Step(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Step(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Step(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Durable(p1), Slot::Step(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)), until).await;
+            (
+                Slot::Step(p0),
+                Slot::Durable(p1),
+                Slot::Step(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Durable(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Durable(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Durable(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Durable(p1), Slot::Durable(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)), until).await;
+            (
+                Slot::Step(p0),
+                Slot::Durable(p1),
+                Slot::Durable(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Graph(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Graph(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Graph(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Durable(p1), Slot::Graph(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)), until).await;
+            (
+                Slot::Step(p0),
+                Slot::Durable(p1),
+                Slot::Graph(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Durable(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()), until).await;
+            (
+                Slot::Step(p0),
+                Slot::Durable(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Durable(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()), until).await;
+            (
+                Slot::Step(p0),
+                Slot::Durable(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Durable(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()), until).await;
+            (
+                Slot::Step(p0),
+                Slot::Durable(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Durable(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), arrival_member(s3, k3)), until).await;
+            (
+                Slot::Step(p0),
+                Slot::Durable(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (
+                            p0.clone(),
+                            p1.clone(),
+                            arrival_member(s2, k2),
+                            arrival_member(s3, k3),
+                        ),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Step(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Step(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Step(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Graph(p1), Slot::Step(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)), until).await;
+            (
+                Slot::Step(p0),
+                Slot::Graph(p1),
+                Slot::Step(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Durable(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Durable(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Durable(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Graph(p1), Slot::Durable(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)), until).await;
+            (
+                Slot::Step(p0),
+                Slot::Graph(p1),
+                Slot::Durable(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Graph(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Graph(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Graph(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Graph(p1), Slot::Graph(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)), until).await;
+            (
+                Slot::Step(p0),
+                Slot::Graph(p1),
+                Slot::Graph(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Graph(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()), until).await;
+            (
+                Slot::Step(p0),
+                Slot::Graph(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Graph(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()), until).await;
+            (
+                Slot::Step(p0),
+                Slot::Graph(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Graph(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()), until).await;
+            (
+                Slot::Step(p0),
+                Slot::Graph(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Graph(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), arrival_member(s3, k3)), until).await;
+            (
+                Slot::Step(p0),
+                Slot::Graph(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (
+                            p0.clone(),
+                            p1.clone(),
+                            arrival_member(s2, k2),
+                            arrival_member(s3, k3),
+                        ),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Step(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()), until).await;
+            (
+                Slot::Step(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Step(p2),
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Step(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()), until).await;
+            (
+                Slot::Step(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Step(p2),
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Step(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()), until).await;
+            (
+                Slot::Step(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Step(p2),
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Step(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), arrival_member(s3, k3)), until).await;
+            (
+                Slot::Step(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Step(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (
+                            p0.clone(),
+                            arrival_member(s1, k1),
+                            p2.clone(),
+                            arrival_member(s3, k3),
+                        ),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Durable(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()), until).await;
+            (
+                Slot::Step(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Durable(p2),
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Durable(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()), until).await;
+            (
+                Slot::Step(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Durable(p2),
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Durable(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()), until).await;
+            (
+                Slot::Step(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Durable(p2),
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Durable(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), arrival_member(s3, k3)), until).await;
+            (
+                Slot::Step(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Durable(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (
+                            p0.clone(),
+                            arrival_member(s1, k1),
+                            p2.clone(),
+                            arrival_member(s3, k3),
+                        ),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Graph(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()), until).await;
+            (
+                Slot::Step(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Graph(p2),
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Graph(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()), until).await;
+            (
+                Slot::Step(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Graph(p2),
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Graph(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()), until).await;
+            (
+                Slot::Step(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Graph(p2),
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Graph(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), arrival_member(s3, k3)), until).await;
+            (
+                Slot::Step(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Graph(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (
+                            p0.clone(),
+                            arrival_member(s1, k1),
+                            p2.clone(),
+                            arrival_member(s3, k3),
+                        ),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Arrival { signal: s2, match_key: k2 }, Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), arrival_member(s2, k2), p3.clone()), until).await;
+            (
+                Slot::Step(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (
+                            p0.clone(),
+                            arrival_member(s1, k1),
+                            arrival_member(s2, k2),
+                            p3.clone(),
+                        ),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Arrival { signal: s2, match_key: k2 }, Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), arrival_member(s2, k2), p3.clone()), until).await;
+            (
+                Slot::Step(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (
+                            p0.clone(),
+                            arrival_member(s1, k1),
+                            arrival_member(s2, k2),
+                            p3.clone(),
+                        ),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Arrival { signal: s2, match_key: k2 }, Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), arrival_member(s2, k2), p3.clone()), until).await;
+            (
+                Slot::Step(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (
+                            p0.clone(),
+                            arrival_member(s1, k1),
+                            arrival_member(s2, k2),
+                            p3.clone(),
+                        ),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Arrival { signal: s2, match_key: k2 }, Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), arrival_member(s2, k2), arrival_member(s3, k3)), until).await;
+            (
+                Slot::Step(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (
+                            p0.clone(),
+                            arrival_member(s1, k1),
+                            arrival_member(s2, k2),
+                            arrival_member(s3, k3),
+                        ),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Step(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Step(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Step(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Step(p1), Slot::Step(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)), until).await;
+            (
+                Slot::Durable(p0),
+                Slot::Step(p1),
+                Slot::Step(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Durable(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Durable(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Durable(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Step(p1), Slot::Durable(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)), until).await;
+            (
+                Slot::Durable(p0),
+                Slot::Step(p1),
+                Slot::Durable(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Graph(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Graph(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Graph(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Step(p1), Slot::Graph(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)), until).await;
+            (
+                Slot::Durable(p0),
+                Slot::Step(p1),
+                Slot::Graph(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Step(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()), until).await;
+            (
+                Slot::Durable(p0),
+                Slot::Step(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Step(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()), until).await;
+            (
+                Slot::Durable(p0),
+                Slot::Step(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Step(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()), until).await;
+            (
+                Slot::Durable(p0),
+                Slot::Step(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Step(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), arrival_member(s3, k3)), until).await;
+            (
+                Slot::Durable(p0),
+                Slot::Step(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (
+                            p0.clone(),
+                            p1.clone(),
+                            arrival_member(s2, k2),
+                            arrival_member(s3, k3),
+                        ),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Step(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Step(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Step(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Durable(p1), Slot::Step(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)), until).await;
+            (
+                Slot::Durable(p0),
+                Slot::Durable(p1),
+                Slot::Step(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Durable(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Durable(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Durable(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Durable(p1), Slot::Durable(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)), until).await;
+            (
+                Slot::Durable(p0),
+                Slot::Durable(p1),
+                Slot::Durable(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Graph(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Graph(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Graph(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Durable(p1), Slot::Graph(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)), until).await;
+            (
+                Slot::Durable(p0),
+                Slot::Durable(p1),
+                Slot::Graph(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Durable(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()), until).await;
+            (
+                Slot::Durable(p0),
+                Slot::Durable(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Durable(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()), until).await;
+            (
+                Slot::Durable(p0),
+                Slot::Durable(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Durable(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()), until).await;
+            (
+                Slot::Durable(p0),
+                Slot::Durable(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Durable(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), arrival_member(s3, k3)), until).await;
+            (
+                Slot::Durable(p0),
+                Slot::Durable(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (
+                            p0.clone(),
+                            p1.clone(),
+                            arrival_member(s2, k2),
+                            arrival_member(s3, k3),
+                        ),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Step(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Step(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Step(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Graph(p1), Slot::Step(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)), until).await;
+            (
+                Slot::Durable(p0),
+                Slot::Graph(p1),
+                Slot::Step(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Durable(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Durable(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Durable(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Graph(p1), Slot::Durable(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)), until).await;
+            (
+                Slot::Durable(p0),
+                Slot::Graph(p1),
+                Slot::Durable(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Graph(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Graph(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Graph(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Graph(p1), Slot::Graph(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)), until).await;
+            (
+                Slot::Durable(p0),
+                Slot::Graph(p1),
+                Slot::Graph(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Graph(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()), until).await;
+            (
+                Slot::Durable(p0),
+                Slot::Graph(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Graph(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()), until).await;
+            (
+                Slot::Durable(p0),
+                Slot::Graph(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Graph(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()), until).await;
+            (
+                Slot::Durable(p0),
+                Slot::Graph(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Graph(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), arrival_member(s3, k3)), until).await;
+            (
+                Slot::Durable(p0),
+                Slot::Graph(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (
+                            p0.clone(),
+                            p1.clone(),
+                            arrival_member(s2, k2),
+                            arrival_member(s3, k3),
+                        ),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Step(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()), until).await;
+            (
+                Slot::Durable(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Step(p2),
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Step(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()), until).await;
+            (
+                Slot::Durable(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Step(p2),
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Step(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()), until).await;
+            (
+                Slot::Durable(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Step(p2),
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Step(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), arrival_member(s3, k3)), until).await;
+            (
+                Slot::Durable(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Step(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (
+                            p0.clone(),
+                            arrival_member(s1, k1),
+                            p2.clone(),
+                            arrival_member(s3, k3),
+                        ),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Durable(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()), until).await;
+            (
+                Slot::Durable(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Durable(p2),
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Durable(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()), until).await;
+            (
+                Slot::Durable(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Durable(p2),
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Durable(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()), until).await;
+            (
+                Slot::Durable(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Durable(p2),
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Durable(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), arrival_member(s3, k3)), until).await;
+            (
+                Slot::Durable(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Durable(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (
+                            p0.clone(),
+                            arrival_member(s1, k1),
+                            p2.clone(),
+                            arrival_member(s3, k3),
+                        ),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Graph(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()), until).await;
+            (
+                Slot::Durable(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Graph(p2),
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Graph(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()), until).await;
+            (
+                Slot::Durable(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Graph(p2),
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Graph(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()), until).await;
+            (
+                Slot::Durable(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Graph(p2),
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Graph(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), arrival_member(s3, k3)), until).await;
+            (
+                Slot::Durable(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Graph(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (
+                            p0.clone(),
+                            arrival_member(s1, k1),
+                            p2.clone(),
+                            arrival_member(s3, k3),
+                        ),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Arrival { signal: s2, match_key: k2 }, Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), arrival_member(s2, k2), p3.clone()), until).await;
+            (
+                Slot::Durable(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (
+                            p0.clone(),
+                            arrival_member(s1, k1),
+                            arrival_member(s2, k2),
+                            p3.clone(),
+                        ),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Arrival { signal: s2, match_key: k2 }, Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), arrival_member(s2, k2), p3.clone()), until).await;
+            (
+                Slot::Durable(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (
+                            p0.clone(),
+                            arrival_member(s1, k1),
+                            arrival_member(s2, k2),
+                            p3.clone(),
+                        ),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Arrival { signal: s2, match_key: k2 }, Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), arrival_member(s2, k2), p3.clone()), until).await;
+            (
+                Slot::Durable(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (
+                            p0.clone(),
+                            arrival_member(s1, k1),
+                            arrival_member(s2, k2),
+                            p3.clone(),
+                        ),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Arrival { signal: s2, match_key: k2 }, Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), arrival_member(s2, k2), arrival_member(s3, k3)), until).await;
+            (
+                Slot::Durable(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (
+                            p0.clone(),
+                            arrival_member(s1, k1),
+                            arrival_member(s2, k2),
+                            arrival_member(s3, k3),
+                        ),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Step(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Step(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Step(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Graph(p0), Slot::Step(p1), Slot::Step(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)), until).await;
+            (
+                Slot::Graph(p0),
+                Slot::Step(p1),
+                Slot::Step(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Durable(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Durable(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Durable(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Graph(p0), Slot::Step(p1), Slot::Durable(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)), until).await;
+            (
+                Slot::Graph(p0),
+                Slot::Step(p1),
+                Slot::Durable(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Graph(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Graph(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Graph(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Graph(p0), Slot::Step(p1), Slot::Graph(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)), until).await;
+            (
+                Slot::Graph(p0),
+                Slot::Step(p1),
+                Slot::Graph(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Graph(p0), Slot::Step(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()), until).await;
+            (
+                Slot::Graph(p0),
+                Slot::Step(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Graph(p0), Slot::Step(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()), until).await;
+            (
+                Slot::Graph(p0),
+                Slot::Step(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Graph(p0), Slot::Step(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()), until).await;
+            (
+                Slot::Graph(p0),
+                Slot::Step(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Graph(p0), Slot::Step(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), arrival_member(s3, k3)), until).await;
+            (
+                Slot::Graph(p0),
+                Slot::Step(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (
+                            p0.clone(),
+                            p1.clone(),
+                            arrival_member(s2, k2),
+                            arrival_member(s3, k3),
+                        ),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Step(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Step(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Step(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Graph(p0), Slot::Durable(p1), Slot::Step(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)), until).await;
+            (
+                Slot::Graph(p0),
+                Slot::Durable(p1),
+                Slot::Step(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Durable(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Durable(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Durable(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Graph(p0), Slot::Durable(p1), Slot::Durable(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)), until).await;
+            (
+                Slot::Graph(p0),
+                Slot::Durable(p1),
+                Slot::Durable(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Graph(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Graph(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Graph(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Graph(p0), Slot::Durable(p1), Slot::Graph(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)), until).await;
+            (
+                Slot::Graph(p0),
+                Slot::Durable(p1),
+                Slot::Graph(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Graph(p0), Slot::Durable(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()), until).await;
+            (
+                Slot::Graph(p0),
+                Slot::Durable(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Graph(p0), Slot::Durable(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()), until).await;
+            (
+                Slot::Graph(p0),
+                Slot::Durable(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Graph(p0), Slot::Durable(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()), until).await;
+            (
+                Slot::Graph(p0),
+                Slot::Durable(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Graph(p0), Slot::Durable(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), arrival_member(s3, k3)), until).await;
+            (
+                Slot::Graph(p0),
+                Slot::Durable(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (
+                            p0.clone(),
+                            p1.clone(),
+                            arrival_member(s2, k2),
+                            arrival_member(s3, k3),
+                        ),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Step(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Step(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Step(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Graph(p0), Slot::Graph(p1), Slot::Step(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)), until).await;
+            (
+                Slot::Graph(p0),
+                Slot::Graph(p1),
+                Slot::Step(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Durable(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Durable(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Durable(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
-            (Slot::Graph(p0), Slot::Graph(p1), Slot::Durable(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)), until).await;
+            (
+                Slot::Graph(p0),
+                Slot::Graph(p1),
+                Slot::Durable(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Graph(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Graph(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
                 first_of_4(answer)
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Graph(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Graph(p0), Slot::Graph(p1), Slot::Graph(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Graph(p0), Slot::Graph(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Graph(p0), Slot::Graph(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Graph(p0), Slot::Graph(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Graph(p0), Slot::Graph(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), arrival_member(s3, k3)), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Graph(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Step(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Graph(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Step(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Graph(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Step(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Graph(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Step(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), arrival_member(s3, k3)), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Graph(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Durable(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Graph(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Durable(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Graph(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Durable(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Graph(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Durable(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), arrival_member(s3, k3)), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Graph(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Graph(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Graph(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Graph(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Graph(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Graph(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Graph(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Graph(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), arrival_member(s3, k3)), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Graph(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Arrival { signal: s2, match_key: k2 }, Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), arrival_member(s2, k2), p3.clone()), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Graph(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Arrival { signal: s2, match_key: k2 }, Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), arrival_member(s2, k2), p3.clone()), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Graph(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Arrival { signal: s2, match_key: k2 }, Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), arrival_member(s2, k2), p3.clone()), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Graph(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Arrival { signal: s2, match_key: k2 }, Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), arrival_member(s2, k2), arrival_member(s3, k3)), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Step(p1), Slot::Step(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Step(p1), Slot::Step(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Step(p1), Slot::Step(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Step(p1), Slot::Step(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), arrival_member(s3, k3)), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Step(p1), Slot::Durable(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Step(p1), Slot::Durable(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Step(p1), Slot::Durable(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Step(p1), Slot::Durable(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), arrival_member(s3, k3)), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Step(p1), Slot::Graph(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Step(p1), Slot::Graph(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Step(p1), Slot::Graph(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Step(p1), Slot::Graph(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), arrival_member(s3, k3)), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Step(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Step(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), arrival_member(s2, k2), p3.clone()), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Step(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), arrival_member(s2, k2), p3.clone()), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Step(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), arrival_member(s2, k2), p3.clone()), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Step(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), arrival_member(s2, k2), arrival_member(s3, k3)), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Durable(p1), Slot::Step(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Durable(p1), Slot::Step(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Durable(p1), Slot::Step(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Durable(p1), Slot::Step(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), arrival_member(s3, k3)), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Durable(p1), Slot::Durable(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Durable(p1), Slot::Durable(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Durable(p1), Slot::Durable(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Durable(p1), Slot::Durable(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), arrival_member(s3, k3)), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Durable(p1), Slot::Graph(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Durable(p1), Slot::Graph(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Durable(p1), Slot::Graph(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Durable(p1), Slot::Graph(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), arrival_member(s3, k3)), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Durable(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Step(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), arrival_member(s2, k2), p3.clone()), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Durable(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), arrival_member(s2, k2), p3.clone()), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Durable(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), arrival_member(s2, k2), p3.clone()), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Durable(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), arrival_member(s2, k2), arrival_member(s3, k3)), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Graph(p1), Slot::Step(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Graph(p1), Slot::Step(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Graph(p1), Slot::Step(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Graph(p1), Slot::Step(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), arrival_member(s3, k3)), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Graph(p1), Slot::Durable(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Graph(p1), Slot::Durable(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Graph(p1), Slot::Durable(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Graph(p1), Slot::Durable(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), arrival_member(s3, k3)), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Graph(p1), Slot::Graph(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Graph(p1), Slot::Graph(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Graph(p1), Slot::Graph(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Graph(p1), Slot::Graph(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), arrival_member(s3, k3)), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Graph(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Step(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), arrival_member(s2, k2), p3.clone()), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Graph(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), arrival_member(s2, k2), p3.clone()), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Graph(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), arrival_member(s2, k2), p3.clone()), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Graph(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), arrival_member(s2, k2), arrival_member(s3, k3)), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Arrival { signal: s1, match_key: k1 }, Slot::Step(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), arrival_member(s1, k1), p2.clone(), p3.clone()), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Arrival { signal: s1, match_key: k1 }, Slot::Step(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), arrival_member(s1, k1), p2.clone(), p3.clone()), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Arrival { signal: s1, match_key: k1 }, Slot::Step(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), arrival_member(s1, k1), p2.clone(), p3.clone()), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Arrival { signal: s1, match_key: k1 }, Slot::Step(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), arrival_member(s1, k1), p2.clone(), arrival_member(s3, k3)), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Arrival { signal: s1, match_key: k1 }, Slot::Durable(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), arrival_member(s1, k1), p2.clone(), p3.clone()), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Arrival { signal: s1, match_key: k1 }, Slot::Durable(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), arrival_member(s1, k1), p2.clone(), p3.clone()), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Arrival { signal: s1, match_key: k1 }, Slot::Durable(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), arrival_member(s1, k1), p2.clone(), p3.clone()), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Arrival { signal: s1, match_key: k1 }, Slot::Durable(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), arrival_member(s1, k1), p2.clone(), arrival_member(s3, k3)), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Arrival { signal: s1, match_key: k1 }, Slot::Graph(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), arrival_member(s1, k1), p2.clone(), p3.clone()), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Arrival { signal: s1, match_key: k1 }, Slot::Graph(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), arrival_member(s1, k1), p2.clone(), p3.clone()), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Arrival { signal: s1, match_key: k1 }, Slot::Graph(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), arrival_member(s1, k1), p2.clone(), p3.clone()), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Arrival { signal: s1, match_key: k1 }, Slot::Graph(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), arrival_member(s1, k1), p2.clone(), arrival_member(s3, k3)), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Arrival { signal: s1, match_key: k1 }, Slot::Arrival { signal: s2, match_key: k2 }, Slot::Step(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), arrival_member(s1, k1), arrival_member(s2, k2), p3.clone()), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Arrival { signal: s1, match_key: k1 }, Slot::Arrival { signal: s2, match_key: k2 }, Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), arrival_member(s1, k1), arrival_member(s2, k2), p3.clone()), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Arrival { signal: s1, match_key: k1 }, Slot::Arrival { signal: s2, match_key: k2 }, Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), arrival_member(s1, k1), arrival_member(s2, k2), p3.clone()), until).await;
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Arrival { signal: s1, match_key: k1 }, Slot::Arrival { signal: s2, match_key: k2 }, Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), arrival_member(s1, k1), arrival_member(s2, k2), arrival_member(s3, k3)), until).await;
+                let answer = ctx
+                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Graph(p0),
+                Slot::Graph(p1),
+                Slot::Graph(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Graph(p0),
+                Slot::Graph(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Graph(p0),
+                Slot::Graph(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Graph(p0),
+                Slot::Graph(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Graph(p0),
+                Slot::Graph(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (
+                            p0.clone(),
+                            p1.clone(),
+                            arrival_member(s2, k2),
+                            arrival_member(s3, k3),
+                        ),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Graph(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Step(p2),
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Graph(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Step(p2),
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Graph(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Step(p2),
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Graph(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Step(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (
+                            p0.clone(),
+                            arrival_member(s1, k1),
+                            p2.clone(),
+                            arrival_member(s3, k3),
+                        ),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Graph(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Durable(p2),
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Graph(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Durable(p2),
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Graph(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Durable(p2),
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Graph(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Durable(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (
+                            p0.clone(),
+                            arrival_member(s1, k1),
+                            p2.clone(),
+                            arrival_member(s3, k3),
+                        ),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Graph(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Graph(p2),
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Graph(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Graph(p2),
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Graph(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Graph(p2),
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Graph(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Graph(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (
+                            p0.clone(),
+                            arrival_member(s1, k1),
+                            p2.clone(),
+                            arrival_member(s3, k3),
+                        ),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Graph(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (
+                            p0.clone(),
+                            arrival_member(s1, k1),
+                            arrival_member(s2, k2),
+                            p3.clone(),
+                        ),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Graph(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (
+                            p0.clone(),
+                            arrival_member(s1, k1),
+                            arrival_member(s2, k2),
+                            p3.clone(),
+                        ),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Graph(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (
+                            p0.clone(),
+                            arrival_member(s1, k1),
+                            arrival_member(s2, k2),
+                            p3.clone(),
+                        ),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Graph(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (
+                            p0.clone(),
+                            arrival_member(s1, k1),
+                            arrival_member(s2, k2),
+                            arrival_member(s3, k3),
+                        ),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Step(p1),
+                Slot::Step(p2),
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Step(p1),
+                Slot::Step(p2),
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Step(p1),
+                Slot::Step(p2),
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Step(p1),
+                Slot::Step(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (
+                            arrival_member(s0, k0),
+                            p1.clone(),
+                            p2.clone(),
+                            arrival_member(s3, k3),
+                        ),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Step(p1),
+                Slot::Durable(p2),
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Step(p1),
+                Slot::Durable(p2),
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Step(p1),
+                Slot::Durable(p2),
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Step(p1),
+                Slot::Durable(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (
+                            arrival_member(s0, k0),
+                            p1.clone(),
+                            p2.clone(),
+                            arrival_member(s3, k3),
+                        ),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Step(p1),
+                Slot::Graph(p2),
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Step(p1),
+                Slot::Graph(p2),
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Step(p1),
+                Slot::Graph(p2),
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Step(p1),
+                Slot::Graph(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (
+                            arrival_member(s0, k0),
+                            p1.clone(),
+                            p2.clone(),
+                            arrival_member(s3, k3),
+                        ),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Step(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (
+                            arrival_member(s0, k0),
+                            p1.clone(),
+                            arrival_member(s2, k2),
+                            p3.clone(),
+                        ),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Step(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (
+                            arrival_member(s0, k0),
+                            p1.clone(),
+                            arrival_member(s2, k2),
+                            p3.clone(),
+                        ),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Step(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (
+                            arrival_member(s0, k0),
+                            p1.clone(),
+                            arrival_member(s2, k2),
+                            p3.clone(),
+                        ),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Step(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (
+                            arrival_member(s0, k0),
+                            p1.clone(),
+                            arrival_member(s2, k2),
+                            arrival_member(s3, k3),
+                        ),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Durable(p1),
+                Slot::Step(p2),
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Durable(p1),
+                Slot::Step(p2),
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Durable(p1),
+                Slot::Step(p2),
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Durable(p1),
+                Slot::Step(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (
+                            arrival_member(s0, k0),
+                            p1.clone(),
+                            p2.clone(),
+                            arrival_member(s3, k3),
+                        ),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Durable(p1),
+                Slot::Durable(p2),
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Durable(p1),
+                Slot::Durable(p2),
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Durable(p1),
+                Slot::Durable(p2),
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Durable(p1),
+                Slot::Durable(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (
+                            arrival_member(s0, k0),
+                            p1.clone(),
+                            p2.clone(),
+                            arrival_member(s3, k3),
+                        ),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Durable(p1),
+                Slot::Graph(p2),
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Durable(p1),
+                Slot::Graph(p2),
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Durable(p1),
+                Slot::Graph(p2),
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Durable(p1),
+                Slot::Graph(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (
+                            arrival_member(s0, k0),
+                            p1.clone(),
+                            p2.clone(),
+                            arrival_member(s3, k3),
+                        ),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Durable(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (
+                            arrival_member(s0, k0),
+                            p1.clone(),
+                            arrival_member(s2, k2),
+                            p3.clone(),
+                        ),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Durable(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (
+                            arrival_member(s0, k0),
+                            p1.clone(),
+                            arrival_member(s2, k2),
+                            p3.clone(),
+                        ),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Durable(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (
+                            arrival_member(s0, k0),
+                            p1.clone(),
+                            arrival_member(s2, k2),
+                            p3.clone(),
+                        ),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Durable(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (
+                            arrival_member(s0, k0),
+                            p1.clone(),
+                            arrival_member(s2, k2),
+                            arrival_member(s3, k3),
+                        ),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Graph(p1),
+                Slot::Step(p2),
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Graph(p1),
+                Slot::Step(p2),
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Graph(p1),
+                Slot::Step(p2),
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Graph(p1),
+                Slot::Step(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (
+                            arrival_member(s0, k0),
+                            p1.clone(),
+                            p2.clone(),
+                            arrival_member(s3, k3),
+                        ),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Graph(p1),
+                Slot::Durable(p2),
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Graph(p1),
+                Slot::Durable(p2),
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Graph(p1),
+                Slot::Durable(p2),
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Graph(p1),
+                Slot::Durable(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (
+                            arrival_member(s0, k0),
+                            p1.clone(),
+                            p2.clone(),
+                            arrival_member(s3, k3),
+                        ),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Graph(p1),
+                Slot::Graph(p2),
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Graph(p1),
+                Slot::Graph(p2),
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Graph(p1),
+                Slot::Graph(p2),
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Graph(p1),
+                Slot::Graph(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (
+                            arrival_member(s0, k0),
+                            p1.clone(),
+                            p2.clone(),
+                            arrival_member(s3, k3),
+                        ),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Graph(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (
+                            arrival_member(s0, k0),
+                            p1.clone(),
+                            arrival_member(s2, k2),
+                            p3.clone(),
+                        ),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Graph(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (
+                            arrival_member(s0, k0),
+                            p1.clone(),
+                            arrival_member(s2, k2),
+                            p3.clone(),
+                        ),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Graph(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (
+                            arrival_member(s0, k0),
+                            p1.clone(),
+                            arrival_member(s2, k2),
+                            p3.clone(),
+                        ),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Graph(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (
+                            arrival_member(s0, k0),
+                            p1.clone(),
+                            arrival_member(s2, k2),
+                            arrival_member(s3, k3),
+                        ),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Step(p2),
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (
+                            arrival_member(s0, k0),
+                            arrival_member(s1, k1),
+                            p2.clone(),
+                            p3.clone(),
+                        ),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Step(p2),
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (
+                            arrival_member(s0, k0),
+                            arrival_member(s1, k1),
+                            p2.clone(),
+                            p3.clone(),
+                        ),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Step(p2),
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (
+                            arrival_member(s0, k0),
+                            arrival_member(s1, k1),
+                            p2.clone(),
+                            p3.clone(),
+                        ),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Step(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (
+                            arrival_member(s0, k0),
+                            arrival_member(s1, k1),
+                            p2.clone(),
+                            arrival_member(s3, k3),
+                        ),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Durable(p2),
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (
+                            arrival_member(s0, k0),
+                            arrival_member(s1, k1),
+                            p2.clone(),
+                            p3.clone(),
+                        ),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Durable(p2),
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (
+                            arrival_member(s0, k0),
+                            arrival_member(s1, k1),
+                            p2.clone(),
+                            p3.clone(),
+                        ),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Durable(p2),
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (
+                            arrival_member(s0, k0),
+                            arrival_member(s1, k1),
+                            p2.clone(),
+                            p3.clone(),
+                        ),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Durable(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (
+                            arrival_member(s0, k0),
+                            arrival_member(s1, k1),
+                            p2.clone(),
+                            arrival_member(s3, k3),
+                        ),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Graph(p2),
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (
+                            arrival_member(s0, k0),
+                            arrival_member(s1, k1),
+                            p2.clone(),
+                            p3.clone(),
+                        ),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Graph(p2),
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (
+                            arrival_member(s0, k0),
+                            arrival_member(s1, k1),
+                            p2.clone(),
+                            p3.clone(),
+                        ),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Graph(p2),
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (
+                            arrival_member(s0, k0),
+                            arrival_member(s1, k1),
+                            p2.clone(),
+                            p3.clone(),
+                        ),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Graph(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (
+                            arrival_member(s0, k0),
+                            arrival_member(s1, k1),
+                            p2.clone(),
+                            arrival_member(s3, k3),
+                        ),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (
+                            arrival_member(s0, k0),
+                            arrival_member(s1, k1),
+                            arrival_member(s2, k2),
+                            p3.clone(),
+                        ),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (
+                            arrival_member(s0, k0),
+                            arrival_member(s1, k1),
+                            arrival_member(s2, k2),
+                            p3.clone(),
+                        ),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (
+                            arrival_member(s0, k0),
+                            arrival_member(s1, k1),
+                            arrival_member(s2, k2),
+                            p3.clone(),
+                        ),
+                        until,
+                    )
+                    .await;
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx
+                    .wait_first(
+                        (
+                            arrival_member(s0, k0),
+                            arrival_member(s1, k1),
+                            arrival_member(s2, k2),
+                            arrival_member(s3, k3),
+                        ),
+                        until,
+                    )
+                    .await;
                 first_of_4(answer)
             }
         },
@@ -1465,438 +5000,1113 @@ pub async fn wait_all_async(ctx: &WorkflowContext, members: &[Slot]) -> Vec<Memb
         [a, b, c] => match (a, b, c) {
             (Slot::Step(p0), Slot::Step(p1), Slot::Step(p2)) => {
                 let (a0, a1, a2) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2)]
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                ]
             }
             (Slot::Step(p0), Slot::Step(p1), Slot::Durable(p2)) => {
                 let (a0, a1, a2) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2)]
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                ]
             }
             (Slot::Step(p0), Slot::Step(p1), Slot::Graph(p2)) => {
                 let (a0, a1, a2) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2)]
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                ]
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Step(p2)) => {
                 let (a0, a1, a2) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2)]
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                ]
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Durable(p2)) => {
                 let (a0, a1, a2) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2)]
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                ]
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Graph(p2)) => {
                 let (a0, a1, a2) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2)]
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                ]
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Step(p2)) => {
                 let (a0, a1, a2) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2)]
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                ]
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Durable(p2)) => {
                 let (a0, a1, a2) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2)]
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                ]
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Graph(p2)) => {
                 let (a0, a1, a2) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2)]
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                ]
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Step(p2)) => {
                 let (a0, a1, a2) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2)]
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                ]
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Durable(p2)) => {
                 let (a0, a1, a2) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2)]
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                ]
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Graph(p2)) => {
                 let (a0, a1, a2) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2)]
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                ]
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Step(p2)) => {
                 let (a0, a1, a2) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2)]
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                ]
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Durable(p2)) => {
                 let (a0, a1, a2) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2)]
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                ]
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Graph(p2)) => {
                 let (a0, a1, a2) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2)]
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                ]
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Step(p2)) => {
                 let (a0, a1, a2) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2)]
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                ]
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Durable(p2)) => {
                 let (a0, a1, a2) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2)]
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                ]
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Graph(p2)) => {
                 let (a0, a1, a2) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2)]
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                ]
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Step(p2)) => {
                 let (a0, a1, a2) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2)]
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                ]
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Durable(p2)) => {
                 let (a0, a1, a2) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2)]
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                ]
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Graph(p2)) => {
                 let (a0, a1, a2) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2)]
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                ]
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Step(p2)) => {
                 let (a0, a1, a2) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2)]
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                ]
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Durable(p2)) => {
                 let (a0, a1, a2) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2)]
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                ]
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Graph(p2)) => {
                 let (a0, a1, a2) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2)]
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                ]
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Step(p2)) => {
                 let (a0, a1, a2) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2)]
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                ]
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Durable(p2)) => {
                 let (a0, a1, a2) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2)]
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                ]
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Graph(p2)) => {
                 let (a0, a1, a2) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2)]
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                ]
             }
             _ => panic!("a wait_all has only pending members"),
         },
         [a, b, c, d] => match (a, b, c, d) {
             (Slot::Step(p0), Slot::Step(p1), Slot::Step(p2), Slot::Step(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Step(p0), Slot::Step(p1), Slot::Step(p2), Slot::Durable(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Step(p0), Slot::Step(p1), Slot::Step(p2), Slot::Graph(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Step(p0), Slot::Step(p1), Slot::Durable(p2), Slot::Step(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Step(p0), Slot::Step(p1), Slot::Durable(p2), Slot::Durable(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Step(p0), Slot::Step(p1), Slot::Durable(p2), Slot::Graph(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Step(p0), Slot::Step(p1), Slot::Graph(p2), Slot::Step(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Step(p0), Slot::Step(p1), Slot::Graph(p2), Slot::Durable(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Step(p0), Slot::Step(p1), Slot::Graph(p2), Slot::Graph(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Step(p2), Slot::Step(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Step(p2), Slot::Durable(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Step(p2), Slot::Graph(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Durable(p2), Slot::Step(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Durable(p2), Slot::Durable(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Durable(p2), Slot::Graph(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Graph(p2), Slot::Step(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Graph(p2), Slot::Durable(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Graph(p2), Slot::Graph(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Step(p2), Slot::Step(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Step(p2), Slot::Durable(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Step(p2), Slot::Graph(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Durable(p2), Slot::Step(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Durable(p2), Slot::Durable(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Durable(p2), Slot::Graph(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Graph(p2), Slot::Step(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Graph(p2), Slot::Durable(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Graph(p2), Slot::Graph(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Step(p2), Slot::Step(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Step(p2), Slot::Durable(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Step(p2), Slot::Graph(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Durable(p2), Slot::Step(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Durable(p2), Slot::Durable(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Durable(p2), Slot::Graph(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Graph(p2), Slot::Step(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Graph(p2), Slot::Durable(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Graph(p2), Slot::Graph(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Step(p2), Slot::Step(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Step(p2), Slot::Durable(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Step(p2), Slot::Graph(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Durable(p2), Slot::Step(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Durable(p2), Slot::Durable(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Durable(p2), Slot::Graph(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Graph(p2), Slot::Step(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Graph(p2), Slot::Durable(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Graph(p2), Slot::Graph(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Step(p2), Slot::Step(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Step(p2), Slot::Durable(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Step(p2), Slot::Graph(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Durable(p2), Slot::Step(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Durable(p2), Slot::Durable(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Durable(p2), Slot::Graph(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Graph(p2), Slot::Step(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Graph(p2), Slot::Durable(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Graph(p2), Slot::Graph(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Step(p2), Slot::Step(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Step(p2), Slot::Durable(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Step(p2), Slot::Graph(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Durable(p2), Slot::Step(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Durable(p2), Slot::Durable(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Durable(p2), Slot::Graph(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Graph(p2), Slot::Step(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Graph(p2), Slot::Durable(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Graph(p2), Slot::Graph(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Step(p2), Slot::Step(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Step(p2), Slot::Durable(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Step(p2), Slot::Graph(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Durable(p2), Slot::Step(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Durable(p2), Slot::Durable(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Durable(p2), Slot::Graph(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Graph(p2), Slot::Step(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Graph(p2), Slot::Durable(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Graph(p2), Slot::Graph(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Step(p2), Slot::Step(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Step(p2), Slot::Durable(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Step(p2), Slot::Graph(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Durable(p2), Slot::Step(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Durable(p2), Slot::Durable(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Durable(p2), Slot::Graph(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Graph(p2), Slot::Step(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Graph(p2), Slot::Durable(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Graph(p2), Slot::Graph(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone())).await;
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) = ctx
+                    .wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()))
+                    .await;
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             _ => panic!("a wait_all has only pending members"),
         },
@@ -1904,7 +6114,11 @@ pub async fn wait_all_async(ctx: &WorkflowContext, members: &[Slot]) -> Vec<Memb
     }
 }
 
-pub fn wait_first_blocking(ctx: &blocking::WorkflowContext, members: &[Slot], until: Duration) -> WaitResult {
+pub fn wait_first_blocking(
+    ctx: &blocking::WorkflowContext,
+    members: &[Slot],
+    until: Duration,
+) -> WaitResult {
     match members {
         [a] => match a {
             Slot::Step(p0) => {
@@ -1919,7 +6133,10 @@ pub fn wait_first_blocking(ctx: &blocking::WorkflowContext, members: &[Slot], un
                 let answer = ctx.wait_first((p0.clone(),), until);
                 first_of_1(answer)
             }
-            Slot::Arrival { signal: s0, match_key: k0 } => {
+            Slot::Arrival {
+                signal: s0,
+                match_key: k0,
+            } => {
                 let answer = ctx.wait_first((arrival_member(s0, k0),), until);
                 first_of_1(answer)
             }
@@ -1937,7 +6154,13 @@ pub fn wait_first_blocking(ctx: &blocking::WorkflowContext, members: &[Slot], un
                 let answer = ctx.wait_first((p0.clone(), p1.clone()), until);
                 first_of_2(answer)
             }
-            (Slot::Step(p0), Slot::Arrival { signal: s1, match_key: k1 }) => {
+            (
+                Slot::Step(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+            ) => {
                 let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1)), until);
                 first_of_2(answer)
             }
@@ -1953,7 +6176,13 @@ pub fn wait_first_blocking(ctx: &blocking::WorkflowContext, members: &[Slot], un
                 let answer = ctx.wait_first((p0.clone(), p1.clone()), until);
                 first_of_2(answer)
             }
-            (Slot::Durable(p0), Slot::Arrival { signal: s1, match_key: k1 }) => {
+            (
+                Slot::Durable(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+            ) => {
                 let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1)), until);
                 first_of_2(answer)
             }
@@ -1969,24 +6198,58 @@ pub fn wait_first_blocking(ctx: &blocking::WorkflowContext, members: &[Slot], un
                 let answer = ctx.wait_first((p0.clone(), p1.clone()), until);
                 first_of_2(answer)
             }
-            (Slot::Graph(p0), Slot::Arrival { signal: s1, match_key: k1 }) => {
+            (
+                Slot::Graph(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+            ) => {
                 let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1)), until);
                 first_of_2(answer)
             }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Step(p1)) => {
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Step(p1),
+            ) => {
                 let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone()), until);
                 first_of_2(answer)
             }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Durable(p1)) => {
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Durable(p1),
+            ) => {
                 let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone()), until);
                 first_of_2(answer)
             }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Graph(p1)) => {
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Graph(p1),
+            ) => {
                 let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone()), until);
                 first_of_2(answer)
             }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Arrival { signal: s1, match_key: k1 }) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), arrival_member(s1, k1)), until);
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+            ) => {
+                let answer =
+                    ctx.wait_first((arrival_member(s0, k0), arrival_member(s1, k1)), until);
                 first_of_2(answer)
             }
         },
@@ -2003,8 +6266,16 @@ pub fn wait_first_blocking(ctx: &blocking::WorkflowContext, members: &[Slot], un
                 let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone()), until);
                 first_of_3(answer)
             }
-            (Slot::Step(p0), Slot::Step(p1), Slot::Arrival { signal: s2, match_key: k2 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2)), until);
+            (
+                Slot::Step(p0),
+                Slot::Step(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+            ) => {
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2)), until);
                 first_of_3(answer)
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Step(p2)) => {
@@ -2019,8 +6290,16 @@ pub fn wait_first_blocking(ctx: &blocking::WorkflowContext, members: &[Slot], un
                 let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone()), until);
                 first_of_3(answer)
             }
-            (Slot::Step(p0), Slot::Durable(p1), Slot::Arrival { signal: s2, match_key: k2 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2)), until);
+            (
+                Slot::Step(p0),
+                Slot::Durable(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+            ) => {
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2)), until);
                 first_of_3(answer)
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Step(p2)) => {
@@ -2035,24 +6314,69 @@ pub fn wait_first_blocking(ctx: &blocking::WorkflowContext, members: &[Slot], un
                 let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone()), until);
                 first_of_3(answer)
             }
-            (Slot::Step(p0), Slot::Graph(p1), Slot::Arrival { signal: s2, match_key: k2 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2)), until);
+            (
+                Slot::Step(p0),
+                Slot::Graph(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+            ) => {
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2)), until);
                 first_of_3(answer)
             }
-            (Slot::Step(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Step(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone()), until);
+            (
+                Slot::Step(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Step(p2),
+            ) => {
+                let answer =
+                    ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone()), until);
                 first_of_3(answer)
             }
-            (Slot::Step(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Durable(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone()), until);
+            (
+                Slot::Step(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Durable(p2),
+            ) => {
+                let answer =
+                    ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone()), until);
                 first_of_3(answer)
             }
-            (Slot::Step(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Graph(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone()), until);
+            (
+                Slot::Step(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Graph(p2),
+            ) => {
+                let answer =
+                    ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone()), until);
                 first_of_3(answer)
             }
-            (Slot::Step(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Arrival { signal: s2, match_key: k2 }) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), arrival_member(s2, k2)), until);
+            (
+                Slot::Step(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), arrival_member(s1, k1), arrival_member(s2, k2)),
+                    until,
+                );
                 first_of_3(answer)
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Step(p2)) => {
@@ -2067,8 +6391,16 @@ pub fn wait_first_blocking(ctx: &blocking::WorkflowContext, members: &[Slot], un
                 let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone()), until);
                 first_of_3(answer)
             }
-            (Slot::Durable(p0), Slot::Step(p1), Slot::Arrival { signal: s2, match_key: k2 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2)), until);
+            (
+                Slot::Durable(p0),
+                Slot::Step(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+            ) => {
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2)), until);
                 first_of_3(answer)
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Step(p2)) => {
@@ -2083,8 +6415,16 @@ pub fn wait_first_blocking(ctx: &blocking::WorkflowContext, members: &[Slot], un
                 let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone()), until);
                 first_of_3(answer)
             }
-            (Slot::Durable(p0), Slot::Durable(p1), Slot::Arrival { signal: s2, match_key: k2 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2)), until);
+            (
+                Slot::Durable(p0),
+                Slot::Durable(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+            ) => {
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2)), until);
                 first_of_3(answer)
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Step(p2)) => {
@@ -2099,24 +6439,69 @@ pub fn wait_first_blocking(ctx: &blocking::WorkflowContext, members: &[Slot], un
                 let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone()), until);
                 first_of_3(answer)
             }
-            (Slot::Durable(p0), Slot::Graph(p1), Slot::Arrival { signal: s2, match_key: k2 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2)), until);
+            (
+                Slot::Durable(p0),
+                Slot::Graph(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+            ) => {
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2)), until);
                 first_of_3(answer)
             }
-            (Slot::Durable(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Step(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone()), until);
+            (
+                Slot::Durable(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Step(p2),
+            ) => {
+                let answer =
+                    ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone()), until);
                 first_of_3(answer)
             }
-            (Slot::Durable(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Durable(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone()), until);
+            (
+                Slot::Durable(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Durable(p2),
+            ) => {
+                let answer =
+                    ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone()), until);
                 first_of_3(answer)
             }
-            (Slot::Durable(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Graph(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone()), until);
+            (
+                Slot::Durable(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Graph(p2),
+            ) => {
+                let answer =
+                    ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone()), until);
                 first_of_3(answer)
             }
-            (Slot::Durable(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Arrival { signal: s2, match_key: k2 }) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), arrival_member(s2, k2)), until);
+            (
+                Slot::Durable(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), arrival_member(s1, k1), arrival_member(s2, k2)),
+                    until,
+                );
                 first_of_3(answer)
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Step(p2)) => {
@@ -2131,8 +6516,16 @@ pub fn wait_first_blocking(ctx: &blocking::WorkflowContext, members: &[Slot], un
                 let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone()), until);
                 first_of_3(answer)
             }
-            (Slot::Graph(p0), Slot::Step(p1), Slot::Arrival { signal: s2, match_key: k2 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2)), until);
+            (
+                Slot::Graph(p0),
+                Slot::Step(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+            ) => {
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2)), until);
                 first_of_3(answer)
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Step(p2)) => {
@@ -2147,8 +6540,16 @@ pub fn wait_first_blocking(ctx: &blocking::WorkflowContext, members: &[Slot], un
                 let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone()), until);
                 first_of_3(answer)
             }
-            (Slot::Graph(p0), Slot::Durable(p1), Slot::Arrival { signal: s2, match_key: k2 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2)), until);
+            (
+                Slot::Graph(p0),
+                Slot::Durable(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+            ) => {
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2)), until);
                 first_of_3(answer)
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Step(p2)) => {
@@ -2163,1114 +6564,3913 @@ pub fn wait_first_blocking(ctx: &blocking::WorkflowContext, members: &[Slot], un
                 let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone()), until);
                 first_of_3(answer)
             }
-            (Slot::Graph(p0), Slot::Graph(p1), Slot::Arrival { signal: s2, match_key: k2 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2)), until);
+            (
+                Slot::Graph(p0),
+                Slot::Graph(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+            ) => {
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2)), until);
                 first_of_3(answer)
             }
-            (Slot::Graph(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Step(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone()), until);
+            (
+                Slot::Graph(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Step(p2),
+            ) => {
+                let answer =
+                    ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone()), until);
                 first_of_3(answer)
             }
-            (Slot::Graph(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Durable(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone()), until);
+            (
+                Slot::Graph(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Durable(p2),
+            ) => {
+                let answer =
+                    ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone()), until);
                 first_of_3(answer)
             }
-            (Slot::Graph(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Graph(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone()), until);
+            (
+                Slot::Graph(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Graph(p2),
+            ) => {
+                let answer =
+                    ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone()), until);
                 first_of_3(answer)
             }
-            (Slot::Graph(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Arrival { signal: s2, match_key: k2 }) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), arrival_member(s2, k2)), until);
+            (
+                Slot::Graph(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), arrival_member(s1, k1), arrival_member(s2, k2)),
+                    until,
+                );
                 first_of_3(answer)
             }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Step(p1), Slot::Step(p2)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone()), until);
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Step(p1),
+                Slot::Step(p2),
+            ) => {
+                let answer =
+                    ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone()), until);
                 first_of_3(answer)
             }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Step(p1), Slot::Durable(p2)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone()), until);
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Step(p1),
+                Slot::Durable(p2),
+            ) => {
+                let answer =
+                    ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone()), until);
                 first_of_3(answer)
             }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Step(p1), Slot::Graph(p2)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone()), until);
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Step(p1),
+                Slot::Graph(p2),
+            ) => {
+                let answer =
+                    ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone()), until);
                 first_of_3(answer)
             }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Step(p1), Slot::Arrival { signal: s2, match_key: k2 }) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), arrival_member(s2, k2)), until);
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Step(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (arrival_member(s0, k0), p1.clone(), arrival_member(s2, k2)),
+                    until,
+                );
                 first_of_3(answer)
             }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Durable(p1), Slot::Step(p2)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone()), until);
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Durable(p1),
+                Slot::Step(p2),
+            ) => {
+                let answer =
+                    ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone()), until);
                 first_of_3(answer)
             }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Durable(p1), Slot::Durable(p2)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone()), until);
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Durable(p1),
+                Slot::Durable(p2),
+            ) => {
+                let answer =
+                    ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone()), until);
                 first_of_3(answer)
             }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Durable(p1), Slot::Graph(p2)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone()), until);
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Durable(p1),
+                Slot::Graph(p2),
+            ) => {
+                let answer =
+                    ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone()), until);
                 first_of_3(answer)
             }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Durable(p1), Slot::Arrival { signal: s2, match_key: k2 }) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), arrival_member(s2, k2)), until);
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Durable(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (arrival_member(s0, k0), p1.clone(), arrival_member(s2, k2)),
+                    until,
+                );
                 first_of_3(answer)
             }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Graph(p1), Slot::Step(p2)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone()), until);
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Graph(p1),
+                Slot::Step(p2),
+            ) => {
+                let answer =
+                    ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone()), until);
                 first_of_3(answer)
             }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Graph(p1), Slot::Durable(p2)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone()), until);
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Graph(p1),
+                Slot::Durable(p2),
+            ) => {
+                let answer =
+                    ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone()), until);
                 first_of_3(answer)
             }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Graph(p1), Slot::Graph(p2)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone()), until);
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Graph(p1),
+                Slot::Graph(p2),
+            ) => {
+                let answer =
+                    ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone()), until);
                 first_of_3(answer)
             }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Graph(p1), Slot::Arrival { signal: s2, match_key: k2 }) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), arrival_member(s2, k2)), until);
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Graph(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (arrival_member(s0, k0), p1.clone(), arrival_member(s2, k2)),
+                    until,
+                );
                 first_of_3(answer)
             }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Arrival { signal: s1, match_key: k1 }, Slot::Step(p2)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), arrival_member(s1, k1), p2.clone()), until);
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Step(p2),
+            ) => {
+                let answer = ctx.wait_first(
+                    (arrival_member(s0, k0), arrival_member(s1, k1), p2.clone()),
+                    until,
+                );
                 first_of_3(answer)
             }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Arrival { signal: s1, match_key: k1 }, Slot::Durable(p2)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), arrival_member(s1, k1), p2.clone()), until);
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Durable(p2),
+            ) => {
+                let answer = ctx.wait_first(
+                    (arrival_member(s0, k0), arrival_member(s1, k1), p2.clone()),
+                    until,
+                );
                 first_of_3(answer)
             }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Arrival { signal: s1, match_key: k1 }, Slot::Graph(p2)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), arrival_member(s1, k1), p2.clone()), until);
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Graph(p2),
+            ) => {
+                let answer = ctx.wait_first(
+                    (arrival_member(s0, k0), arrival_member(s1, k1), p2.clone()),
+                    until,
+                );
                 first_of_3(answer)
             }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Arrival { signal: s1, match_key: k1 }, Slot::Arrival { signal: s2, match_key: k2 }) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), arrival_member(s1, k1), arrival_member(s2, k2)), until);
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (
+                        arrival_member(s0, k0),
+                        arrival_member(s1, k1),
+                        arrival_member(s2, k2),
+                    ),
+                    until,
+                );
                 first_of_3(answer)
             }
         },
         [a, b, c, d] => match (a, b, c, d) {
             (Slot::Step(p0), Slot::Step(p1), Slot::Step(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
             (Slot::Step(p0), Slot::Step(p1), Slot::Step(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
             (Slot::Step(p0), Slot::Step(p1), Slot::Step(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Step(p1), Slot::Step(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)), until);
+            (
+                Slot::Step(p0),
+                Slot::Step(p1),
+                Slot::Step(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
+                    until,
+                );
                 first_of_4(answer)
             }
             (Slot::Step(p0), Slot::Step(p1), Slot::Durable(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
             (Slot::Step(p0), Slot::Step(p1), Slot::Durable(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
             (Slot::Step(p0), Slot::Step(p1), Slot::Durable(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Step(p1), Slot::Durable(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)), until);
+            (
+                Slot::Step(p0),
+                Slot::Step(p1),
+                Slot::Durable(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
+                    until,
+                );
                 first_of_4(answer)
             }
             (Slot::Step(p0), Slot::Step(p1), Slot::Graph(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
             (Slot::Step(p0), Slot::Step(p1), Slot::Graph(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
             (Slot::Step(p0), Slot::Step(p1), Slot::Graph(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Step(p1), Slot::Graph(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)), until);
+            (
+                Slot::Step(p0),
+                Slot::Step(p1),
+                Slot::Graph(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
+                    until,
+                );
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Step(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()), until);
+            (
+                Slot::Step(p0),
+                Slot::Step(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
+                    until,
+                );
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Step(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()), until);
+            (
+                Slot::Step(p0),
+                Slot::Step(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
+                    until,
+                );
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Step(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()), until);
+            (
+                Slot::Step(p0),
+                Slot::Step(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
+                    until,
+                );
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Step(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), arrival_member(s3, k3)), until);
+            (
+                Slot::Step(p0),
+                Slot::Step(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (
+                        p0.clone(),
+                        p1.clone(),
+                        arrival_member(s2, k2),
+                        arrival_member(s3, k3),
+                    ),
+                    until,
+                );
                 first_of_4(answer)
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Step(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Step(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Step(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Durable(p1), Slot::Step(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)), until);
+            (
+                Slot::Step(p0),
+                Slot::Durable(p1),
+                Slot::Step(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
+                    until,
+                );
                 first_of_4(answer)
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Durable(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Durable(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Durable(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Durable(p1), Slot::Durable(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)), until);
+            (
+                Slot::Step(p0),
+                Slot::Durable(p1),
+                Slot::Durable(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
+                    until,
+                );
                 first_of_4(answer)
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Graph(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Graph(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Graph(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Durable(p1), Slot::Graph(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)), until);
+            (
+                Slot::Step(p0),
+                Slot::Durable(p1),
+                Slot::Graph(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
+                    until,
+                );
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Durable(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()), until);
+            (
+                Slot::Step(p0),
+                Slot::Durable(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
+                    until,
+                );
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Durable(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()), until);
+            (
+                Slot::Step(p0),
+                Slot::Durable(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
+                    until,
+                );
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Durable(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()), until);
+            (
+                Slot::Step(p0),
+                Slot::Durable(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
+                    until,
+                );
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Durable(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), arrival_member(s3, k3)), until);
+            (
+                Slot::Step(p0),
+                Slot::Durable(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (
+                        p0.clone(),
+                        p1.clone(),
+                        arrival_member(s2, k2),
+                        arrival_member(s3, k3),
+                    ),
+                    until,
+                );
                 first_of_4(answer)
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Step(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Step(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Step(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Graph(p1), Slot::Step(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)), until);
+            (
+                Slot::Step(p0),
+                Slot::Graph(p1),
+                Slot::Step(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
+                    until,
+                );
                 first_of_4(answer)
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Durable(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Durable(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Durable(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Graph(p1), Slot::Durable(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)), until);
+            (
+                Slot::Step(p0),
+                Slot::Graph(p1),
+                Slot::Durable(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
+                    until,
+                );
                 first_of_4(answer)
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Graph(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Graph(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Graph(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Graph(p1), Slot::Graph(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)), until);
+            (
+                Slot::Step(p0),
+                Slot::Graph(p1),
+                Slot::Graph(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
+                    until,
+                );
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Graph(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()), until);
+            (
+                Slot::Step(p0),
+                Slot::Graph(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
+                    until,
+                );
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Graph(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()), until);
+            (
+                Slot::Step(p0),
+                Slot::Graph(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
+                    until,
+                );
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Graph(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()), until);
+            (
+                Slot::Step(p0),
+                Slot::Graph(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
+                    until,
+                );
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Graph(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), arrival_member(s3, k3)), until);
+            (
+                Slot::Step(p0),
+                Slot::Graph(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (
+                        p0.clone(),
+                        p1.clone(),
+                        arrival_member(s2, k2),
+                        arrival_member(s3, k3),
+                    ),
+                    until,
+                );
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Step(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()), until);
+            (
+                Slot::Step(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Step(p2),
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
+                    until,
+                );
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Step(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()), until);
+            (
+                Slot::Step(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Step(p2),
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
+                    until,
+                );
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Step(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()), until);
+            (
+                Slot::Step(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Step(p2),
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
+                    until,
+                );
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Step(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), arrival_member(s3, k3)), until);
+            (
+                Slot::Step(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Step(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (
+                        p0.clone(),
+                        arrival_member(s1, k1),
+                        p2.clone(),
+                        arrival_member(s3, k3),
+                    ),
+                    until,
+                );
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Durable(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()), until);
+            (
+                Slot::Step(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Durable(p2),
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
+                    until,
+                );
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Durable(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()), until);
+            (
+                Slot::Step(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Durable(p2),
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
+                    until,
+                );
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Durable(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()), until);
+            (
+                Slot::Step(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Durable(p2),
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
+                    until,
+                );
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Durable(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), arrival_member(s3, k3)), until);
+            (
+                Slot::Step(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Durable(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (
+                        p0.clone(),
+                        arrival_member(s1, k1),
+                        p2.clone(),
+                        arrival_member(s3, k3),
+                    ),
+                    until,
+                );
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Graph(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()), until);
+            (
+                Slot::Step(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Graph(p2),
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
+                    until,
+                );
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Graph(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()), until);
+            (
+                Slot::Step(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Graph(p2),
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
+                    until,
+                );
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Graph(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()), until);
+            (
+                Slot::Step(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Graph(p2),
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
+                    until,
+                );
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Graph(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), arrival_member(s3, k3)), until);
+            (
+                Slot::Step(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Graph(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (
+                        p0.clone(),
+                        arrival_member(s1, k1),
+                        p2.clone(),
+                        arrival_member(s3, k3),
+                    ),
+                    until,
+                );
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Arrival { signal: s2, match_key: k2 }, Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), arrival_member(s2, k2), p3.clone()), until);
+            (
+                Slot::Step(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (
+                        p0.clone(),
+                        arrival_member(s1, k1),
+                        arrival_member(s2, k2),
+                        p3.clone(),
+                    ),
+                    until,
+                );
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Arrival { signal: s2, match_key: k2 }, Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), arrival_member(s2, k2), p3.clone()), until);
+            (
+                Slot::Step(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (
+                        p0.clone(),
+                        arrival_member(s1, k1),
+                        arrival_member(s2, k2),
+                        p3.clone(),
+                    ),
+                    until,
+                );
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Arrival { signal: s2, match_key: k2 }, Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), arrival_member(s2, k2), p3.clone()), until);
+            (
+                Slot::Step(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (
+                        p0.clone(),
+                        arrival_member(s1, k1),
+                        arrival_member(s2, k2),
+                        p3.clone(),
+                    ),
+                    until,
+                );
                 first_of_4(answer)
             }
-            (Slot::Step(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Arrival { signal: s2, match_key: k2 }, Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), arrival_member(s2, k2), arrival_member(s3, k3)), until);
+            (
+                Slot::Step(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (
+                        p0.clone(),
+                        arrival_member(s1, k1),
+                        arrival_member(s2, k2),
+                        arrival_member(s3, k3),
+                    ),
+                    until,
+                );
                 first_of_4(answer)
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Step(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Step(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Step(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Step(p1), Slot::Step(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)), until);
+            (
+                Slot::Durable(p0),
+                Slot::Step(p1),
+                Slot::Step(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
+                    until,
+                );
                 first_of_4(answer)
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Durable(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Durable(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Durable(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Step(p1), Slot::Durable(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)), until);
+            (
+                Slot::Durable(p0),
+                Slot::Step(p1),
+                Slot::Durable(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
+                    until,
+                );
                 first_of_4(answer)
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Graph(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Graph(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Graph(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Step(p1), Slot::Graph(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)), until);
+            (
+                Slot::Durable(p0),
+                Slot::Step(p1),
+                Slot::Graph(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
+                    until,
+                );
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Step(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()), until);
+            (
+                Slot::Durable(p0),
+                Slot::Step(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
+                    until,
+                );
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Step(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()), until);
+            (
+                Slot::Durable(p0),
+                Slot::Step(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
+                    until,
+                );
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Step(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()), until);
+            (
+                Slot::Durable(p0),
+                Slot::Step(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
+                    until,
+                );
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Step(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), arrival_member(s3, k3)), until);
+            (
+                Slot::Durable(p0),
+                Slot::Step(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (
+                        p0.clone(),
+                        p1.clone(),
+                        arrival_member(s2, k2),
+                        arrival_member(s3, k3),
+                    ),
+                    until,
+                );
                 first_of_4(answer)
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Step(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Step(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Step(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Durable(p1), Slot::Step(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)), until);
+            (
+                Slot::Durable(p0),
+                Slot::Durable(p1),
+                Slot::Step(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
+                    until,
+                );
                 first_of_4(answer)
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Durable(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Durable(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Durable(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Durable(p1), Slot::Durable(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)), until);
+            (
+                Slot::Durable(p0),
+                Slot::Durable(p1),
+                Slot::Durable(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
+                    until,
+                );
                 first_of_4(answer)
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Graph(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Graph(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Graph(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Durable(p1), Slot::Graph(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)), until);
+            (
+                Slot::Durable(p0),
+                Slot::Durable(p1),
+                Slot::Graph(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
+                    until,
+                );
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Durable(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()), until);
+            (
+                Slot::Durable(p0),
+                Slot::Durable(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
+                    until,
+                );
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Durable(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()), until);
+            (
+                Slot::Durable(p0),
+                Slot::Durable(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
+                    until,
+                );
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Durable(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()), until);
+            (
+                Slot::Durable(p0),
+                Slot::Durable(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
+                    until,
+                );
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Durable(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), arrival_member(s3, k3)), until);
+            (
+                Slot::Durable(p0),
+                Slot::Durable(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (
+                        p0.clone(),
+                        p1.clone(),
+                        arrival_member(s2, k2),
+                        arrival_member(s3, k3),
+                    ),
+                    until,
+                );
                 first_of_4(answer)
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Step(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Step(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Step(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Graph(p1), Slot::Step(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)), until);
+            (
+                Slot::Durable(p0),
+                Slot::Graph(p1),
+                Slot::Step(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
+                    until,
+                );
                 first_of_4(answer)
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Durable(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Durable(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Durable(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Graph(p1), Slot::Durable(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)), until);
+            (
+                Slot::Durable(p0),
+                Slot::Graph(p1),
+                Slot::Durable(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
+                    until,
+                );
                 first_of_4(answer)
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Graph(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Graph(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Graph(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Graph(p1), Slot::Graph(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)), until);
+            (
+                Slot::Durable(p0),
+                Slot::Graph(p1),
+                Slot::Graph(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
+                    until,
+                );
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Graph(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()), until);
+            (
+                Slot::Durable(p0),
+                Slot::Graph(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
+                    until,
+                );
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Graph(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()), until);
+            (
+                Slot::Durable(p0),
+                Slot::Graph(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
+                    until,
+                );
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Graph(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()), until);
+            (
+                Slot::Durable(p0),
+                Slot::Graph(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
+                    until,
+                );
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Graph(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), arrival_member(s3, k3)), until);
+            (
+                Slot::Durable(p0),
+                Slot::Graph(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (
+                        p0.clone(),
+                        p1.clone(),
+                        arrival_member(s2, k2),
+                        arrival_member(s3, k3),
+                    ),
+                    until,
+                );
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Step(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()), until);
+            (
+                Slot::Durable(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Step(p2),
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
+                    until,
+                );
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Step(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()), until);
+            (
+                Slot::Durable(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Step(p2),
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
+                    until,
+                );
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Step(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()), until);
+            (
+                Slot::Durable(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Step(p2),
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
+                    until,
+                );
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Step(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), arrival_member(s3, k3)), until);
+            (
+                Slot::Durable(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Step(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (
+                        p0.clone(),
+                        arrival_member(s1, k1),
+                        p2.clone(),
+                        arrival_member(s3, k3),
+                    ),
+                    until,
+                );
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Durable(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()), until);
+            (
+                Slot::Durable(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Durable(p2),
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
+                    until,
+                );
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Durable(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()), until);
+            (
+                Slot::Durable(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Durable(p2),
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
+                    until,
+                );
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Durable(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()), until);
+            (
+                Slot::Durable(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Durable(p2),
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
+                    until,
+                );
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Durable(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), arrival_member(s3, k3)), until);
+            (
+                Slot::Durable(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Durable(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (
+                        p0.clone(),
+                        arrival_member(s1, k1),
+                        p2.clone(),
+                        arrival_member(s3, k3),
+                    ),
+                    until,
+                );
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Graph(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()), until);
+            (
+                Slot::Durable(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Graph(p2),
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
+                    until,
+                );
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Graph(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()), until);
+            (
+                Slot::Durable(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Graph(p2),
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
+                    until,
+                );
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Graph(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()), until);
+            (
+                Slot::Durable(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Graph(p2),
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
+                    until,
+                );
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Graph(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), arrival_member(s3, k3)), until);
+            (
+                Slot::Durable(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Graph(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (
+                        p0.clone(),
+                        arrival_member(s1, k1),
+                        p2.clone(),
+                        arrival_member(s3, k3),
+                    ),
+                    until,
+                );
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Arrival { signal: s2, match_key: k2 }, Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), arrival_member(s2, k2), p3.clone()), until);
+            (
+                Slot::Durable(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (
+                        p0.clone(),
+                        arrival_member(s1, k1),
+                        arrival_member(s2, k2),
+                        p3.clone(),
+                    ),
+                    until,
+                );
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Arrival { signal: s2, match_key: k2 }, Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), arrival_member(s2, k2), p3.clone()), until);
+            (
+                Slot::Durable(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (
+                        p0.clone(),
+                        arrival_member(s1, k1),
+                        arrival_member(s2, k2),
+                        p3.clone(),
+                    ),
+                    until,
+                );
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Arrival { signal: s2, match_key: k2 }, Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), arrival_member(s2, k2), p3.clone()), until);
+            (
+                Slot::Durable(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (
+                        p0.clone(),
+                        arrival_member(s1, k1),
+                        arrival_member(s2, k2),
+                        p3.clone(),
+                    ),
+                    until,
+                );
                 first_of_4(answer)
             }
-            (Slot::Durable(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Arrival { signal: s2, match_key: k2 }, Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), arrival_member(s2, k2), arrival_member(s3, k3)), until);
+            (
+                Slot::Durable(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (
+                        p0.clone(),
+                        arrival_member(s1, k1),
+                        arrival_member(s2, k2),
+                        arrival_member(s3, k3),
+                    ),
+                    until,
+                );
                 first_of_4(answer)
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Step(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Step(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Step(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
-            (Slot::Graph(p0), Slot::Step(p1), Slot::Step(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)), until);
+            (
+                Slot::Graph(p0),
+                Slot::Step(p1),
+                Slot::Step(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
+                    until,
+                );
                 first_of_4(answer)
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Durable(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Durable(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Durable(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
-            (Slot::Graph(p0), Slot::Step(p1), Slot::Durable(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)), until);
+            (
+                Slot::Graph(p0),
+                Slot::Step(p1),
+                Slot::Durable(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
+                    until,
+                );
                 first_of_4(answer)
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Graph(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Graph(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Graph(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
-            (Slot::Graph(p0), Slot::Step(p1), Slot::Graph(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)), until);
+            (
+                Slot::Graph(p0),
+                Slot::Step(p1),
+                Slot::Graph(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
+                    until,
+                );
                 first_of_4(answer)
             }
-            (Slot::Graph(p0), Slot::Step(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()), until);
+            (
+                Slot::Graph(p0),
+                Slot::Step(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
+                    until,
+                );
                 first_of_4(answer)
             }
-            (Slot::Graph(p0), Slot::Step(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()), until);
+            (
+                Slot::Graph(p0),
+                Slot::Step(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
+                    until,
+                );
                 first_of_4(answer)
             }
-            (Slot::Graph(p0), Slot::Step(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()), until);
+            (
+                Slot::Graph(p0),
+                Slot::Step(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
+                    until,
+                );
                 first_of_4(answer)
             }
-            (Slot::Graph(p0), Slot::Step(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), arrival_member(s3, k3)), until);
+            (
+                Slot::Graph(p0),
+                Slot::Step(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (
+                        p0.clone(),
+                        p1.clone(),
+                        arrival_member(s2, k2),
+                        arrival_member(s3, k3),
+                    ),
+                    until,
+                );
                 first_of_4(answer)
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Step(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Step(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Step(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
-            (Slot::Graph(p0), Slot::Durable(p1), Slot::Step(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)), until);
+            (
+                Slot::Graph(p0),
+                Slot::Durable(p1),
+                Slot::Step(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
+                    until,
+                );
                 first_of_4(answer)
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Durable(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Durable(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Durable(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
-            (Slot::Graph(p0), Slot::Durable(p1), Slot::Durable(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)), until);
+            (
+                Slot::Graph(p0),
+                Slot::Durable(p1),
+                Slot::Durable(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
+                    until,
+                );
                 first_of_4(answer)
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Graph(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Graph(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Graph(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
-            (Slot::Graph(p0), Slot::Durable(p1), Slot::Graph(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)), until);
+            (
+                Slot::Graph(p0),
+                Slot::Durable(p1),
+                Slot::Graph(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
+                    until,
+                );
                 first_of_4(answer)
             }
-            (Slot::Graph(p0), Slot::Durable(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()), until);
+            (
+                Slot::Graph(p0),
+                Slot::Durable(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
+                    until,
+                );
                 first_of_4(answer)
             }
-            (Slot::Graph(p0), Slot::Durable(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()), until);
+            (
+                Slot::Graph(p0),
+                Slot::Durable(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
+                    until,
+                );
                 first_of_4(answer)
             }
-            (Slot::Graph(p0), Slot::Durable(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()), until);
+            (
+                Slot::Graph(p0),
+                Slot::Durable(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
+                    until,
+                );
                 first_of_4(answer)
             }
-            (Slot::Graph(p0), Slot::Durable(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), arrival_member(s3, k3)), until);
+            (
+                Slot::Graph(p0),
+                Slot::Durable(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (
+                        p0.clone(),
+                        p1.clone(),
+                        arrival_member(s2, k2),
+                        arrival_member(s3, k3),
+                    ),
+                    until,
+                );
                 first_of_4(answer)
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Step(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Step(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Step(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
-            (Slot::Graph(p0), Slot::Graph(p1), Slot::Step(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)), until);
+            (
+                Slot::Graph(p0),
+                Slot::Graph(p1),
+                Slot::Step(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
+                    until,
+                );
                 first_of_4(answer)
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Durable(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Durable(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Durable(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
-            (Slot::Graph(p0), Slot::Graph(p1), Slot::Durable(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)), until);
+            (
+                Slot::Graph(p0),
+                Slot::Graph(p1),
+                Slot::Durable(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
+                    until,
+                );
                 first_of_4(answer)
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Graph(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Graph(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
                 first_of_4(answer)
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Graph(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
-            }
-            (Slot::Graph(p0), Slot::Graph(p1), Slot::Graph(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)), until);
-                first_of_4(answer)
-            }
-            (Slot::Graph(p0), Slot::Graph(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()), until);
-                first_of_4(answer)
-            }
-            (Slot::Graph(p0), Slot::Graph(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()), until);
-                first_of_4(answer)
-            }
-            (Slot::Graph(p0), Slot::Graph(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()), until);
-                first_of_4(answer)
-            }
-            (Slot::Graph(p0), Slot::Graph(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2), arrival_member(s3, k3)), until);
-                first_of_4(answer)
-            }
-            (Slot::Graph(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Step(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
-            }
-            (Slot::Graph(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Step(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
-            }
-            (Slot::Graph(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Step(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
-            }
-            (Slot::Graph(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Step(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), arrival_member(s3, k3)), until);
-                first_of_4(answer)
-            }
-            (Slot::Graph(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Durable(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
-            }
-            (Slot::Graph(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Durable(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
-            }
-            (Slot::Graph(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Durable(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
-            }
-            (Slot::Graph(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Durable(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), arrival_member(s3, k3)), until);
-                first_of_4(answer)
-            }
-            (Slot::Graph(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Graph(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
-            }
-            (Slot::Graph(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Graph(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
-            }
-            (Slot::Graph(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Graph(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
-            }
-            (Slot::Graph(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Graph(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone(), arrival_member(s3, k3)), until);
-                first_of_4(answer)
-            }
-            (Slot::Graph(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Arrival { signal: s2, match_key: k2 }, Slot::Step(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), arrival_member(s2, k2), p3.clone()), until);
-                first_of_4(answer)
-            }
-            (Slot::Graph(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Arrival { signal: s2, match_key: k2 }, Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), arrival_member(s2, k2), p3.clone()), until);
-                first_of_4(answer)
-            }
-            (Slot::Graph(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Arrival { signal: s2, match_key: k2 }, Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), arrival_member(s2, k2), p3.clone()), until);
-                first_of_4(answer)
-            }
-            (Slot::Graph(p0), Slot::Arrival { signal: s1, match_key: k1 }, Slot::Arrival { signal: s2, match_key: k2 }, Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1), arrival_member(s2, k2), arrival_member(s3, k3)), until);
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Step(p1), Slot::Step(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Step(p1), Slot::Step(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Step(p1), Slot::Step(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Step(p1), Slot::Step(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), arrival_member(s3, k3)), until);
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Step(p1), Slot::Durable(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Step(p1), Slot::Durable(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Step(p1), Slot::Durable(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Step(p1), Slot::Durable(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), arrival_member(s3, k3)), until);
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Step(p1), Slot::Graph(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Step(p1), Slot::Graph(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Step(p1), Slot::Graph(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Step(p1), Slot::Graph(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), arrival_member(s3, k3)), until);
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Step(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Step(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), arrival_member(s2, k2), p3.clone()), until);
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Step(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), arrival_member(s2, k2), p3.clone()), until);
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Step(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), arrival_member(s2, k2), p3.clone()), until);
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Step(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), arrival_member(s2, k2), arrival_member(s3, k3)), until);
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Durable(p1), Slot::Step(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Durable(p1), Slot::Step(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Durable(p1), Slot::Step(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Durable(p1), Slot::Step(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), arrival_member(s3, k3)), until);
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Durable(p1), Slot::Durable(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Durable(p1), Slot::Durable(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Durable(p1), Slot::Durable(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Durable(p1), Slot::Durable(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), arrival_member(s3, k3)), until);
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Durable(p1), Slot::Graph(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Durable(p1), Slot::Graph(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Durable(p1), Slot::Graph(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Durable(p1), Slot::Graph(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), arrival_member(s3, k3)), until);
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Durable(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Step(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), arrival_member(s2, k2), p3.clone()), until);
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Durable(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), arrival_member(s2, k2), p3.clone()), until);
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Durable(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), arrival_member(s2, k2), p3.clone()), until);
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Durable(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), arrival_member(s2, k2), arrival_member(s3, k3)), until);
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Graph(p1), Slot::Step(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Graph(p1), Slot::Step(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Graph(p1), Slot::Step(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Graph(p1), Slot::Step(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), arrival_member(s3, k3)), until);
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Graph(p1), Slot::Durable(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Graph(p1), Slot::Durable(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Graph(p1), Slot::Durable(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Graph(p1), Slot::Durable(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), arrival_member(s3, k3)), until);
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Graph(p1), Slot::Graph(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Graph(p1), Slot::Graph(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Graph(p1), Slot::Graph(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Graph(p1), Slot::Graph(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone(), arrival_member(s3, k3)), until);
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Graph(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Step(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), arrival_member(s2, k2), p3.clone()), until);
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Graph(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), arrival_member(s2, k2), p3.clone()), until);
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Graph(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), arrival_member(s2, k2), p3.clone()), until);
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Graph(p1), Slot::Arrival { signal: s2, match_key: k2 }, Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone(), arrival_member(s2, k2), arrival_member(s3, k3)), until);
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Arrival { signal: s1, match_key: k1 }, Slot::Step(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), arrival_member(s1, k1), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Arrival { signal: s1, match_key: k1 }, Slot::Step(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), arrival_member(s1, k1), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Arrival { signal: s1, match_key: k1 }, Slot::Step(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), arrival_member(s1, k1), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Arrival { signal: s1, match_key: k1 }, Slot::Step(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), arrival_member(s1, k1), p2.clone(), arrival_member(s3, k3)), until);
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Arrival { signal: s1, match_key: k1 }, Slot::Durable(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), arrival_member(s1, k1), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Arrival { signal: s1, match_key: k1 }, Slot::Durable(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), arrival_member(s1, k1), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Arrival { signal: s1, match_key: k1 }, Slot::Durable(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), arrival_member(s1, k1), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Arrival { signal: s1, match_key: k1 }, Slot::Durable(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), arrival_member(s1, k1), p2.clone(), arrival_member(s3, k3)), until);
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Arrival { signal: s1, match_key: k1 }, Slot::Graph(p2), Slot::Step(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), arrival_member(s1, k1), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Arrival { signal: s1, match_key: k1 }, Slot::Graph(p2), Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), arrival_member(s1, k1), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Arrival { signal: s1, match_key: k1 }, Slot::Graph(p2), Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), arrival_member(s1, k1), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Arrival { signal: s1, match_key: k1 }, Slot::Graph(p2), Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), arrival_member(s1, k1), p2.clone(), arrival_member(s3, k3)), until);
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Arrival { signal: s1, match_key: k1 }, Slot::Arrival { signal: s2, match_key: k2 }, Slot::Step(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), arrival_member(s1, k1), arrival_member(s2, k2), p3.clone()), until);
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Arrival { signal: s1, match_key: k1 }, Slot::Arrival { signal: s2, match_key: k2 }, Slot::Durable(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), arrival_member(s1, k1), arrival_member(s2, k2), p3.clone()), until);
-                first_of_4(answer)
-            }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Arrival { signal: s1, match_key: k1 }, Slot::Arrival { signal: s2, match_key: k2 }, Slot::Graph(p3)) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), arrival_member(s1, k1), arrival_member(s2, k2), p3.clone()), until);
-                first_of_4(answer)
+                let answer =
+                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
+                first_of_4(answer)
+            }
+            (
+                Slot::Graph(p0),
+                Slot::Graph(p1),
+                Slot::Graph(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Graph(p0),
+                Slot::Graph(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Graph(p0),
+                Slot::Graph(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Graph(p0),
+                Slot::Graph(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Graph(p0),
+                Slot::Graph(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (
+                        p0.clone(),
+                        p1.clone(),
+                        arrival_member(s2, k2),
+                        arrival_member(s3, k3),
+                    ),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Graph(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Step(p2),
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
+                    until,
+                );
+                first_of_4(answer)
             }
-            (Slot::Arrival { signal: s0, match_key: k0 }, Slot::Arrival { signal: s1, match_key: k1 }, Slot::Arrival { signal: s2, match_key: k2 }, Slot::Arrival { signal: s3, match_key: k3 }) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), arrival_member(s1, k1), arrival_member(s2, k2), arrival_member(s3, k3)), until);
+            (
+                Slot::Graph(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Step(p2),
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Graph(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Step(p2),
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Graph(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Step(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (
+                        p0.clone(),
+                        arrival_member(s1, k1),
+                        p2.clone(),
+                        arrival_member(s3, k3),
+                    ),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Graph(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Durable(p2),
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Graph(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Durable(p2),
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Graph(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Durable(p2),
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Graph(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Durable(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (
+                        p0.clone(),
+                        arrival_member(s1, k1),
+                        p2.clone(),
+                        arrival_member(s3, k3),
+                    ),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Graph(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Graph(p2),
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Graph(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Graph(p2),
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Graph(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Graph(p2),
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Graph(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Graph(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (
+                        p0.clone(),
+                        arrival_member(s1, k1),
+                        p2.clone(),
+                        arrival_member(s3, k3),
+                    ),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Graph(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (
+                        p0.clone(),
+                        arrival_member(s1, k1),
+                        arrival_member(s2, k2),
+                        p3.clone(),
+                    ),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Graph(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (
+                        p0.clone(),
+                        arrival_member(s1, k1),
+                        arrival_member(s2, k2),
+                        p3.clone(),
+                    ),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Graph(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (
+                        p0.clone(),
+                        arrival_member(s1, k1),
+                        arrival_member(s2, k2),
+                        p3.clone(),
+                    ),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Graph(p0),
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (
+                        p0.clone(),
+                        arrival_member(s1, k1),
+                        arrival_member(s2, k2),
+                        arrival_member(s3, k3),
+                    ),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Step(p1),
+                Slot::Step(p2),
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Step(p1),
+                Slot::Step(p2),
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Step(p1),
+                Slot::Step(p2),
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Step(p1),
+                Slot::Step(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (
+                        arrival_member(s0, k0),
+                        p1.clone(),
+                        p2.clone(),
+                        arrival_member(s3, k3),
+                    ),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Step(p1),
+                Slot::Durable(p2),
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Step(p1),
+                Slot::Durable(p2),
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Step(p1),
+                Slot::Durable(p2),
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Step(p1),
+                Slot::Durable(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (
+                        arrival_member(s0, k0),
+                        p1.clone(),
+                        p2.clone(),
+                        arrival_member(s3, k3),
+                    ),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Step(p1),
+                Slot::Graph(p2),
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Step(p1),
+                Slot::Graph(p2),
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Step(p1),
+                Slot::Graph(p2),
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Step(p1),
+                Slot::Graph(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (
+                        arrival_member(s0, k0),
+                        p1.clone(),
+                        p2.clone(),
+                        arrival_member(s3, k3),
+                    ),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Step(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (
+                        arrival_member(s0, k0),
+                        p1.clone(),
+                        arrival_member(s2, k2),
+                        p3.clone(),
+                    ),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Step(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (
+                        arrival_member(s0, k0),
+                        p1.clone(),
+                        arrival_member(s2, k2),
+                        p3.clone(),
+                    ),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Step(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (
+                        arrival_member(s0, k0),
+                        p1.clone(),
+                        arrival_member(s2, k2),
+                        p3.clone(),
+                    ),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Step(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (
+                        arrival_member(s0, k0),
+                        p1.clone(),
+                        arrival_member(s2, k2),
+                        arrival_member(s3, k3),
+                    ),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Durable(p1),
+                Slot::Step(p2),
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Durable(p1),
+                Slot::Step(p2),
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Durable(p1),
+                Slot::Step(p2),
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Durable(p1),
+                Slot::Step(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (
+                        arrival_member(s0, k0),
+                        p1.clone(),
+                        p2.clone(),
+                        arrival_member(s3, k3),
+                    ),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Durable(p1),
+                Slot::Durable(p2),
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Durable(p1),
+                Slot::Durable(p2),
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Durable(p1),
+                Slot::Durable(p2),
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Durable(p1),
+                Slot::Durable(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (
+                        arrival_member(s0, k0),
+                        p1.clone(),
+                        p2.clone(),
+                        arrival_member(s3, k3),
+                    ),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Durable(p1),
+                Slot::Graph(p2),
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Durable(p1),
+                Slot::Graph(p2),
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Durable(p1),
+                Slot::Graph(p2),
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Durable(p1),
+                Slot::Graph(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (
+                        arrival_member(s0, k0),
+                        p1.clone(),
+                        p2.clone(),
+                        arrival_member(s3, k3),
+                    ),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Durable(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (
+                        arrival_member(s0, k0),
+                        p1.clone(),
+                        arrival_member(s2, k2),
+                        p3.clone(),
+                    ),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Durable(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (
+                        arrival_member(s0, k0),
+                        p1.clone(),
+                        arrival_member(s2, k2),
+                        p3.clone(),
+                    ),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Durable(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (
+                        arrival_member(s0, k0),
+                        p1.clone(),
+                        arrival_member(s2, k2),
+                        p3.clone(),
+                    ),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Durable(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (
+                        arrival_member(s0, k0),
+                        p1.clone(),
+                        arrival_member(s2, k2),
+                        arrival_member(s3, k3),
+                    ),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Graph(p1),
+                Slot::Step(p2),
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Graph(p1),
+                Slot::Step(p2),
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Graph(p1),
+                Slot::Step(p2),
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Graph(p1),
+                Slot::Step(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (
+                        arrival_member(s0, k0),
+                        p1.clone(),
+                        p2.clone(),
+                        arrival_member(s3, k3),
+                    ),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Graph(p1),
+                Slot::Durable(p2),
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Graph(p1),
+                Slot::Durable(p2),
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Graph(p1),
+                Slot::Durable(p2),
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Graph(p1),
+                Slot::Durable(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (
+                        arrival_member(s0, k0),
+                        p1.clone(),
+                        p2.clone(),
+                        arrival_member(s3, k3),
+                    ),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Graph(p1),
+                Slot::Graph(p2),
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Graph(p1),
+                Slot::Graph(p2),
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Graph(p1),
+                Slot::Graph(p2),
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Graph(p1),
+                Slot::Graph(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (
+                        arrival_member(s0, k0),
+                        p1.clone(),
+                        p2.clone(),
+                        arrival_member(s3, k3),
+                    ),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Graph(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (
+                        arrival_member(s0, k0),
+                        p1.clone(),
+                        arrival_member(s2, k2),
+                        p3.clone(),
+                    ),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Graph(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (
+                        arrival_member(s0, k0),
+                        p1.clone(),
+                        arrival_member(s2, k2),
+                        p3.clone(),
+                    ),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Graph(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (
+                        arrival_member(s0, k0),
+                        p1.clone(),
+                        arrival_member(s2, k2),
+                        p3.clone(),
+                    ),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Graph(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (
+                        arrival_member(s0, k0),
+                        p1.clone(),
+                        arrival_member(s2, k2),
+                        arrival_member(s3, k3),
+                    ),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Step(p2),
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (
+                        arrival_member(s0, k0),
+                        arrival_member(s1, k1),
+                        p2.clone(),
+                        p3.clone(),
+                    ),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Step(p2),
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (
+                        arrival_member(s0, k0),
+                        arrival_member(s1, k1),
+                        p2.clone(),
+                        p3.clone(),
+                    ),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Step(p2),
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (
+                        arrival_member(s0, k0),
+                        arrival_member(s1, k1),
+                        p2.clone(),
+                        p3.clone(),
+                    ),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Step(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (
+                        arrival_member(s0, k0),
+                        arrival_member(s1, k1),
+                        p2.clone(),
+                        arrival_member(s3, k3),
+                    ),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Durable(p2),
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (
+                        arrival_member(s0, k0),
+                        arrival_member(s1, k1),
+                        p2.clone(),
+                        p3.clone(),
+                    ),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Durable(p2),
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (
+                        arrival_member(s0, k0),
+                        arrival_member(s1, k1),
+                        p2.clone(),
+                        p3.clone(),
+                    ),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Durable(p2),
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (
+                        arrival_member(s0, k0),
+                        arrival_member(s1, k1),
+                        p2.clone(),
+                        p3.clone(),
+                    ),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Durable(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (
+                        arrival_member(s0, k0),
+                        arrival_member(s1, k1),
+                        p2.clone(),
+                        arrival_member(s3, k3),
+                    ),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Graph(p2),
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (
+                        arrival_member(s0, k0),
+                        arrival_member(s1, k1),
+                        p2.clone(),
+                        p3.clone(),
+                    ),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Graph(p2),
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (
+                        arrival_member(s0, k0),
+                        arrival_member(s1, k1),
+                        p2.clone(),
+                        p3.clone(),
+                    ),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Graph(p2),
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (
+                        arrival_member(s0, k0),
+                        arrival_member(s1, k1),
+                        p2.clone(),
+                        p3.clone(),
+                    ),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Graph(p2),
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (
+                        arrival_member(s0, k0),
+                        arrival_member(s1, k1),
+                        p2.clone(),
+                        arrival_member(s3, k3),
+                    ),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Step(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (
+                        arrival_member(s0, k0),
+                        arrival_member(s1, k1),
+                        arrival_member(s2, k2),
+                        p3.clone(),
+                    ),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Durable(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (
+                        arrival_member(s0, k0),
+                        arrival_member(s1, k1),
+                        arrival_member(s2, k2),
+                        p3.clone(),
+                    ),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Graph(p3),
+            ) => {
+                let answer = ctx.wait_first(
+                    (
+                        arrival_member(s0, k0),
+                        arrival_member(s1, k1),
+                        arrival_member(s2, k2),
+                        p3.clone(),
+                    ),
+                    until,
+                );
+                first_of_4(answer)
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Arrival {
+                    signal: s1,
+                    match_key: k1,
+                },
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
+                Slot::Arrival {
+                    signal: s3,
+                    match_key: k3,
+                },
+            ) => {
+                let answer = ctx.wait_first(
+                    (
+                        arrival_member(s0, k0),
+                        arrival_member(s1, k1),
+                        arrival_member(s2, k2),
+                        arrival_member(s3, k3),
+                    ),
+                    until,
+                );
                 first_of_4(answer)
             }
         },
@@ -3337,438 +10537,1032 @@ pub fn wait_all_blocking(ctx: &blocking::WorkflowContext, members: &[Slot]) -> V
         [a, b, c] => match (a, b, c) {
             (Slot::Step(p0), Slot::Step(p1), Slot::Step(p2)) => {
                 let (a0, a1, a2) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2)]
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                ]
             }
             (Slot::Step(p0), Slot::Step(p1), Slot::Durable(p2)) => {
                 let (a0, a1, a2) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2)]
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                ]
             }
             (Slot::Step(p0), Slot::Step(p1), Slot::Graph(p2)) => {
                 let (a0, a1, a2) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2)]
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                ]
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Step(p2)) => {
                 let (a0, a1, a2) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2)]
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                ]
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Durable(p2)) => {
                 let (a0, a1, a2) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2)]
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                ]
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Graph(p2)) => {
                 let (a0, a1, a2) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2)]
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                ]
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Step(p2)) => {
                 let (a0, a1, a2) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2)]
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                ]
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Durable(p2)) => {
                 let (a0, a1, a2) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2)]
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                ]
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Graph(p2)) => {
                 let (a0, a1, a2) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2)]
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                ]
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Step(p2)) => {
                 let (a0, a1, a2) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2)]
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                ]
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Durable(p2)) => {
                 let (a0, a1, a2) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2)]
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                ]
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Graph(p2)) => {
                 let (a0, a1, a2) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2)]
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                ]
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Step(p2)) => {
                 let (a0, a1, a2) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2)]
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                ]
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Durable(p2)) => {
                 let (a0, a1, a2) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2)]
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                ]
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Graph(p2)) => {
                 let (a0, a1, a2) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2)]
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                ]
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Step(p2)) => {
                 let (a0, a1, a2) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2)]
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                ]
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Durable(p2)) => {
                 let (a0, a1, a2) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2)]
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                ]
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Graph(p2)) => {
                 let (a0, a1, a2) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2)]
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                ]
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Step(p2)) => {
                 let (a0, a1, a2) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2)]
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                ]
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Durable(p2)) => {
                 let (a0, a1, a2) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2)]
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                ]
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Graph(p2)) => {
                 let (a0, a1, a2) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2)]
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                ]
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Step(p2)) => {
                 let (a0, a1, a2) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2)]
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                ]
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Durable(p2)) => {
                 let (a0, a1, a2) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2)]
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                ]
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Graph(p2)) => {
                 let (a0, a1, a2) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2)]
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                ]
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Step(p2)) => {
                 let (a0, a1, a2) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2)]
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                ]
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Durable(p2)) => {
                 let (a0, a1, a2) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2)]
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                ]
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Graph(p2)) => {
                 let (a0, a1, a2) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2)]
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                ]
             }
             _ => panic!("a wait_all has only pending members"),
         },
         [a, b, c, d] => match (a, b, c, d) {
             (Slot::Step(p0), Slot::Step(p1), Slot::Step(p2), Slot::Step(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Step(p0), Slot::Step(p1), Slot::Step(p2), Slot::Durable(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Step(p0), Slot::Step(p1), Slot::Step(p2), Slot::Graph(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Step(p0), Slot::Step(p1), Slot::Durable(p2), Slot::Step(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Step(p0), Slot::Step(p1), Slot::Durable(p2), Slot::Durable(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Step(p0), Slot::Step(p1), Slot::Durable(p2), Slot::Graph(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Step(p0), Slot::Step(p1), Slot::Graph(p2), Slot::Step(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Step(p0), Slot::Step(p1), Slot::Graph(p2), Slot::Durable(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Step(p0), Slot::Step(p1), Slot::Graph(p2), Slot::Graph(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Step(p2), Slot::Step(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Step(p2), Slot::Durable(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Step(p2), Slot::Graph(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Durable(p2), Slot::Step(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Durable(p2), Slot::Durable(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Durable(p2), Slot::Graph(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Graph(p2), Slot::Step(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Graph(p2), Slot::Durable(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Graph(p2), Slot::Graph(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Step(p2), Slot::Step(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Step(p2), Slot::Durable(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Step(p2), Slot::Graph(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Durable(p2), Slot::Step(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Durable(p2), Slot::Durable(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Durable(p2), Slot::Graph(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Graph(p2), Slot::Step(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Graph(p2), Slot::Durable(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Graph(p2), Slot::Graph(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Step(p2), Slot::Step(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Step(p2), Slot::Durable(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Step(p2), Slot::Graph(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Durable(p2), Slot::Step(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Durable(p2), Slot::Durable(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Durable(p2), Slot::Graph(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Graph(p2), Slot::Step(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Graph(p2), Slot::Durable(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Graph(p2), Slot::Graph(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Step(p2), Slot::Step(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Step(p2), Slot::Durable(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Step(p2), Slot::Graph(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Durable(p2), Slot::Step(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Durable(p2), Slot::Durable(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Durable(p2), Slot::Graph(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Graph(p2), Slot::Step(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Graph(p2), Slot::Durable(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Graph(p2), Slot::Graph(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Step(p2), Slot::Step(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Step(p2), Slot::Durable(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Step(p2), Slot::Graph(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Durable(p2), Slot::Step(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Durable(p2), Slot::Durable(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Durable(p2), Slot::Graph(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Graph(p2), Slot::Step(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Graph(p2), Slot::Durable(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Graph(p2), Slot::Graph(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Step(p2), Slot::Step(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Step(p2), Slot::Durable(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Step(p2), Slot::Graph(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Durable(p2), Slot::Step(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Durable(p2), Slot::Durable(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Durable(p2), Slot::Graph(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Graph(p2), Slot::Step(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Graph(p2), Slot::Durable(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Graph(p2), Slot::Graph(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Step(p2), Slot::Step(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Step(p2), Slot::Durable(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Step(p2), Slot::Graph(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Durable(p2), Slot::Step(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Durable(p2), Slot::Durable(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Durable(p2), Slot::Graph(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Graph(p2), Slot::Step(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Graph(p2), Slot::Durable(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Graph(p2), Slot::Graph(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Step(p2), Slot::Step(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Step(p2), Slot::Durable(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Step(p2), Slot::Graph(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Durable(p2), Slot::Step(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Durable(p2), Slot::Durable(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Durable(p2), Slot::Graph(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Graph(p2), Slot::Step(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Graph(p2), Slot::Durable(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Graph(p2), Slot::Graph(p3)) => {
-                let (a0, a1, a2, a3) = ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
-                vec![MemberAnswer::from(a0), MemberAnswer::from(a1), MemberAnswer::from(a2), MemberAnswer::from(a3)]
+                let (a0, a1, a2, a3) =
+                    ctx.wait_all((p0.clone(), p1.clone(), p2.clone(), p3.clone()));
+                vec![
+                    MemberAnswer::from(a0),
+                    MemberAnswer::from(a1),
+                    MemberAnswer::from(a2),
+                    MemberAnswer::from(a3),
+                ]
             }
             _ => panic!("a wait_all has only pending members"),
         },

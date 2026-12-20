@@ -4,6 +4,7 @@ import {
   AllOf,
   AnyOf,
   Duration,
+  EndHook,
   Once,
   QuorumOf,
   type JoinMembers,
@@ -24,7 +25,7 @@ import {
   inlineAllowed,
 } from "./tasks.ts";
 import type { ModePlan, PaletteTaskName } from "./tasks.ts";
-import { GEN_PUBLISHED, GenAsk, GenNote, GenTight, RunInSchema, RunSummarySchema } from "./signals.ts";
+import { GEN_PATCH, GEN_PUBLISHED, GenAsk, GenNote, GenTight, RunInSchema, RunSummarySchema } from "./signals.ts";
 import {
   BodyRaised,
   ReadLog,
@@ -190,22 +191,32 @@ export function buildWorkflows(options: BuildOptions): WorkflowSet {
   const { tasks, plan, logs } = options;
   const inlineOK = inlineAllowed(plan);
 
+  const hooksOf = (work: Work): readonly unknown[] | undefined =>
+    work.hook ? [EndHook.task(tasks.gen_hook_task as never)] : undefined;
+
+  const stepOptions = (work: Work): { readonly endHooks?: readonly unknown[] | undefined } => {
+    const endHooks = hooksOf(work);
+
+    return endHooks === undefined ? {} : { endHooks: endHooks as never };
+  };
+
   async function queuedCall(ctx: unknown, work: Work, stepIn: unknown): Promise<unknown> {
     const c = asRecord(ctx);
+    const options = stepOptions(work);
 
     switch (work.palette_task) {
       case "gen_task_none":
-        return await (c.runStep as (t: unknown, i: unknown) => Promise<unknown>)(tasks.gen_task_none, stepIn);
+        return await (c.runStep as (t: unknown, i: unknown, o: unknown) => Promise<unknown>)(tasks.gen_task_none, stepIn, options);
       case "gen_task_declared":
-        return await (c.runStep as (t: unknown, i: unknown) => Promise<unknown>)(tasks.gen_task_declared, stepIn);
+        return await (c.runStep as (t: unknown, i: unknown, o: unknown) => Promise<unknown>)(tasks.gen_task_declared, stepIn, options);
       case "gen_task_loss":
-        return await (c.runStep as (t: unknown, i: unknown) => Promise<unknown>)(tasks.gen_task_loss, stepIn);
+        return await (c.runStep as (t: unknown, i: unknown, o: unknown) => Promise<unknown>)(tasks.gen_task_loss, stepIn, options);
       case "gen_task_exponential":
-        return await (c.runStep as (t: unknown, i: unknown) => Promise<unknown>)(tasks.gen_task_exponential, stepIn);
+        return await (c.runStep as (t: unknown, i: unknown, o: unknown) => Promise<unknown>)(tasks.gen_task_exponential, stepIn, options);
       case "gen_task_slow":
-        return await (c.runStep as (t: unknown, i: unknown) => Promise<unknown>)(tasks.gen_task_slow, stepIn);
+        return await (c.runStep as (t: unknown, i: unknown, o: unknown) => Promise<unknown>)(tasks.gen_task_slow, stepIn, options);
       case "gen_task_fanout":
-        return await (c.runStep as (t: unknown, i: unknown) => Promise<unknown>)(tasks.gen_task_fanout, stepIn);
+        return await (c.runStep as (t: unknown, i: unknown, o: unknown) => Promise<unknown>)(tasks.gen_task_fanout, stepIn, options);
       default:
         throw new Error(`${work.path}: ${work.palette_task} is no queued task`);
     }
@@ -217,18 +228,19 @@ export function buildWorkflows(options: BuildOptions): WorkflowSet {
     }
 
     const c = asRecord(ctx);
+    const options = stepOptions(work);
 
     switch (work.palette_task) {
       case "gen_task_none":
-        return await (c.runInlineStep as (t: unknown, i: unknown) => Promise<unknown>)(tasks.gen_task_none, stepIn);
+        return await (c.runInlineStep as (t: unknown, i: unknown, o: unknown) => Promise<unknown>)(tasks.gen_task_none, stepIn, options);
       case "gen_task_declared":
-        return await (c.runInlineStep as (t: unknown, i: unknown) => Promise<unknown>)(tasks.gen_task_declared, stepIn);
+        return await (c.runInlineStep as (t: unknown, i: unknown, o: unknown) => Promise<unknown>)(tasks.gen_task_declared, stepIn, options);
       case "gen_task_loss":
-        return await (c.runInlineStep as (t: unknown, i: unknown) => Promise<unknown>)(tasks.gen_task_loss, stepIn);
+        return await (c.runInlineStep as (t: unknown, i: unknown, o: unknown) => Promise<unknown>)(tasks.gen_task_loss, stepIn, options);
       case "gen_task_exponential":
-        return await (c.runInlineStep as (t: unknown, i: unknown) => Promise<unknown>)(tasks.gen_task_exponential, stepIn);
+        return await (c.runInlineStep as (t: unknown, i: unknown, o: unknown) => Promise<unknown>)(tasks.gen_task_exponential, stepIn, options);
       case "gen_task_slow":
-        return await (c.runInlineStep as (t: unknown, i: unknown) => Promise<unknown>)(tasks.gen_task_slow, stepIn);
+        return await (c.runInlineStep as (t: unknown, i: unknown, o: unknown) => Promise<unknown>)(tasks.gen_task_slow, stepIn, options);
       default:
         throw new Error(`${work.path}: ${work.palette_task} is no inline task`);
     }
@@ -236,12 +248,13 @@ export function buildWorkflows(options: BuildOptions): WorkflowSet {
 
   async function databaseCall(ctx: unknown, work: Work, stepIn: unknown): Promise<unknown> {
     const c = asRecord(ctx);
+    const options = stepOptions(work);
 
     switch (work.palette_task) {
       case "gen_db_step":
-        return await (c.runDatabaseStep as (t: unknown, i: unknown) => Promise<unknown>)(tasks.gen_db_step, stepIn);
+        return await (c.runDatabaseStep as (t: unknown, i: unknown, o: unknown) => Promise<unknown>)(tasks.gen_db_step, stepIn, options);
       case "gen_db_step_retry":
-        return await (c.runDatabaseStep as (t: unknown, i: unknown) => Promise<unknown>)(tasks.gen_db_step_retry, stepIn);
+        return await (c.runDatabaseStep as (t: unknown, i: unknown, o: unknown) => Promise<unknown>)(tasks.gen_db_step_retry, stepIn, options);
       default:
         throw new Error(`${work.path}: ${work.palette_task} is no database step`);
     }
@@ -250,20 +263,21 @@ export function buildWorkflows(options: BuildOptions): WorkflowSet {
   async function startCall(ctx: unknown, work: Work): Promise<unknown> {
     const c = asRecord(ctx);
     const stepIn = workInputOf(work, "queued");
+    const options = stepOptions(work);
 
     switch (work.palette_task) {
       case "gen_task_none":
-        return await (c.startStep as (t: unknown, i: unknown) => Promise<unknown>)(tasks.gen_task_none, stepIn);
+        return await (c.startStep as (t: unknown, i: unknown, o: unknown) => Promise<unknown>)(tasks.gen_task_none, stepIn, options);
       case "gen_task_declared":
-        return await (c.startStep as (t: unknown, i: unknown) => Promise<unknown>)(tasks.gen_task_declared, stepIn);
+        return await (c.startStep as (t: unknown, i: unknown, o: unknown) => Promise<unknown>)(tasks.gen_task_declared, stepIn, options);
       case "gen_task_loss":
-        return await (c.startStep as (t: unknown, i: unknown) => Promise<unknown>)(tasks.gen_task_loss, stepIn);
+        return await (c.startStep as (t: unknown, i: unknown, o: unknown) => Promise<unknown>)(tasks.gen_task_loss, stepIn, options);
       case "gen_task_exponential":
-        return await (c.startStep as (t: unknown, i: unknown) => Promise<unknown>)(tasks.gen_task_exponential, stepIn);
+        return await (c.startStep as (t: unknown, i: unknown, o: unknown) => Promise<unknown>)(tasks.gen_task_exponential, stepIn, options);
       case "gen_task_slow":
-        return await (c.startStep as (t: unknown, i: unknown) => Promise<unknown>)(tasks.gen_task_slow, stepIn);
+        return await (c.startStep as (t: unknown, i: unknown, o: unknown) => Promise<unknown>)(tasks.gen_task_slow, stepIn, options);
       case "gen_task_fanout":
-        return await (c.startStep as (t: unknown, i: unknown) => Promise<unknown>)(tasks.gen_task_fanout, stepIn);
+        return await (c.startStep as (t: unknown, i: unknown, o: unknown) => Promise<unknown>)(tasks.gen_task_fanout, stepIn, options);
       default:
         throw new Error(`${work.path}: ${work.palette_task} is no queued task`);
     }
@@ -347,20 +361,22 @@ export function buildWorkflows(options: BuildOptions): WorkflowSet {
     return `unmodelled ${JSON.stringify(outcome)}`;
   }
 
+  function durableOf(child: Run & { readonly t: "Durable" }): unknown {
+    return child.version === 1 ? durableV1 : durableV2;
+  }
+
+  function workflowOf(child: Run): unknown {
+    return child.t === "Durable" ? durableOf(child) : graph;
+  }
+
   async function startRootCall(ctx: unknown, child: Run, key: SendKey | null, sender: string): Promise<string> {
     const c = asRecord(ctx);
     const stepIn = runInput(child);
-    let outcome: unknown;
+    const definition = workflowOf(child);
 
-    if (child.t === "Durable") {
-      outcome = key === null
-        ? await (c.start as (w: unknown, i: unknown) => Promise<unknown>)(durableV1, stepIn)
-        : await (c.startKeyed as (w: unknown, i: unknown, o: unknown) => Promise<unknown>)(durableV1, stepIn, { key: onceOf(key) });
-    } else {
-      outcome = key === null
-        ? await (c.start as (w: unknown, i: unknown) => Promise<unknown>)(graph, stepIn)
-        : await (c.startKeyed as (w: unknown, i: unknown, o: unknown) => Promise<unknown>)(graph, stepIn, { key: onceOf(key) });
-    }
+    const outcome: unknown = key === null
+      ? await (c.start as (w: unknown, i: unknown) => Promise<unknown>)(definition, stepIn)
+      : await (c.startKeyed as (w: unknown, i: unknown, o: unknown) => Promise<unknown>)(definition, stepIn, { key: onceOf(key) });
 
     const kind = outcomeKind(outcome);
     const rec = asRecord(outcome);
@@ -381,27 +397,15 @@ export function buildWorkflows(options: BuildOptions): WorkflowSet {
   async function runChildCall(ctx: unknown, child: Run): Promise<unknown> {
     const c = asRecord(ctx);
 
-    if (child.t === "Durable") {
-      return await (c.runChild as (w: unknown, i: unknown) => Promise<unknown>)(durableV1, runInput(child));
-    }
-
-    return await (c.runChild as (w: unknown, i: unknown) => Promise<unknown>)(graph, runInput(child));
+    return await (c.runChild as (w: unknown, i: unknown) => Promise<unknown>)(workflowOf(child), runInput(child));
   }
 
   async function startChildCall(ctx: unknown, child: Run, keepRunning: boolean): Promise<unknown> {
     const c = asRecord(ctx);
     const whenParentEnds = keepRunning ? "KEEP_RUNNING" : "CANCEL";
 
-    if (child.t === "Durable") {
-      return await (c.startChild as (w: unknown, i: unknown, o: unknown) => Promise<unknown>)(
-        durableV1,
-        runInput(child),
-        { whenParentEnds },
-      );
-    }
-
     return await (c.startChild as (w: unknown, i: unknown, o: unknown) => Promise<unknown>)(
-      graph,
+      workflowOf(child),
       runInput(child),
       { whenParentEnds },
     );
@@ -462,9 +466,13 @@ export function buildWorkflows(options: BuildOptions): WorkflowSet {
 
     switch (kind) {
       case "now": {
-        const answer = await (c.now as () => Promise<Date>)();
+        const answer = await (c.now as () => Promise<{ readonly toJSON?: () => string; readonly toISOString?: () => string }>)();
 
-        return answer.toISOString();
+        if (typeof answer.toJSON === "function") {
+          return answer.toJSON();
+        }
+
+        return answer.toISOString !== undefined ? answer.toISOString() : String(answer);
       }
 
       case "new_id":
@@ -475,6 +483,8 @@ export function buildWorkflows(options: BuildOptions): WorkflowSet {
         return canonicalJson(stableAnswer((c.rootOrigin as () => unknown)()));
       case "segment_steps_left":
         return String((c.segmentStepsLeft as () => number)());
+      case "patch_applies":
+        return String(await (c.patchApplies as (patch: unknown) => Promise<boolean>)(GEN_PATCH));
       default:
         throw new Error(`unknown read kind ${kind}`);
     }
@@ -673,6 +683,7 @@ export function buildWorkflows(options: BuildOptions): WorkflowSet {
   }
 
   async function interpretDurable(ctx: unknown, value: RunInput): Promise<unknown> {
+    const c = asRecord(ctx);
     const spec = parseDurableText(value.text);
     const state = new RunState();
 
@@ -691,6 +702,28 @@ export function buildWorkflows(options: BuildOptions): WorkflowSet {
         return err(GenError({ error_code: spec.ending.code, path: spec.path, trail: trailOf(state) }));
       case "BodyRaises":
         throw new BodyRaised(`${spec.path}: the body raises after its last statement`);
+      case "NewSegment": {
+        const nextSpec: Run = {
+          t: "Durable",
+          path: spec.path,
+          version: spec.ending.version,
+          body: spec.ending.body,
+          ending: spec.ending.ending,
+        };
+
+        const target = spec.ending.version === 1 ? durableV1 : durableV2;
+
+        const made = (c.newSegment as (w: unknown, i: unknown) => unknown)(target, runInput(nextSpec)) as {
+          readonly kind: string;
+          readonly value?: unknown;
+        };
+
+        if (made.kind === "OK") {
+          return made.value;
+        }
+
+        throw new Error(`${spec.path}: new segment refused: ${JSON.stringify(made)}`);
+      }
     }
   }
 
@@ -747,9 +780,11 @@ export function buildWorkflows(options: BuildOptions): WorkflowSet {
   function addTaskNode(g: any, node: Node & { readonly t: "TaskNode" }, nodes: Map<string, any>): unknown {
     const stepIn = taskNodeInput(node, nodes);
     const waitsFor = waitsForOf(node.waits_for, nodes);
+    const endHooks = hooksOf(node.work);
+    const options = endHooks === undefined ? { waitsFor } : { waitsFor, endHooks };
 
     const taskOptions = (task: unknown): unknown =>
-      (g.task as (id: string, t: unknown, i: unknown, o: unknown) => unknown)(node.id, task, stepIn, { waitsFor });
+      (g.task as (id: string, t: unknown, i: unknown, o: unknown) => unknown)(node.id, task, stepIn, options);
 
     switch (node.work.palette_task) {
       case "gen_task_none":
@@ -775,7 +810,7 @@ export function buildWorkflows(options: BuildOptions): WorkflowSet {
     if (node.child.t === "Durable") {
       return (g.child as (id: string, w: unknown, i: unknown, o: unknown) => unknown)(
         node.id,
-        durableV1,
+        durableOf(node.child),
         runInput(node.child),
         { waitsFor },
       );
@@ -853,6 +888,7 @@ export function buildWorkflows(options: BuildOptions): WorkflowSet {
     deadline: null,
     signals: [GenNote, GenTight, GenAsk],
     published: [GEN_PUBLISHED],
+    patches: [GEN_PATCH],
     waitsOn: [
       tasks.gen_task_none,
       tasks.gen_task_declared,
@@ -864,6 +900,7 @@ export function buildWorkflows(options: BuildOptions): WorkflowSet {
       tasks.gen_task_wait,
       tasks.gen_db_step,
       tasks.gen_db_step_retry,
+      tasks.gen_hook_task,
     ] as never,
   });
 
@@ -879,6 +916,7 @@ export function buildWorkflows(options: BuildOptions): WorkflowSet {
     deadline: null,
     signals: [GenNote, GenTight, GenAsk],
     published: [GEN_PUBLISHED],
+    patches: [GEN_PATCH],
     waitsOn: [
       tasks.gen_task_none,
       tasks.gen_task_declared,
@@ -890,6 +928,7 @@ export function buildWorkflows(options: BuildOptions): WorkflowSet {
       tasks.gen_task_wait,
       tasks.gen_db_step,
       tasks.gen_db_step_retry,
+      tasks.gen_hook_task,
     ] as never,
   });
 
@@ -910,7 +949,9 @@ export function buildWorkflows(options: BuildOptions): WorkflowSet {
       tasks.gen_task_exponential,
       tasks.gen_task_slow,
       tasks.gen_task_fanout,
+      tasks.gen_hook_task,
       durableV1,
+      durableV2,
     ] as never,
   });
 
@@ -939,12 +980,13 @@ export function buildWorkflows(options: BuildOptions): WorkflowSet {
   };
 }
 
-function checkWork(path: string, task = "gen_task_none"): Work {
+function checkWork(path: string, task: PaletteTaskName = "gen_task_none"): Work {
   return {
     t: "Work",
     path,
     palette_task: task,
     script: [{ t: "ScriptOk" }],
+    hook: false,
   };
 }
 

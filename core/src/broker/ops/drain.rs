@@ -28,7 +28,8 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::core_rows::{
-    checkout_batch, column, execute_in, first_row, one_row, query_in, roll_back, StatementLog,
+    checkout_batch, column, execute_in, first_row, one_row, query_in, required_column, roll_back,
+    StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::core::defaults::{MAX_CLIENT_CLOCK_SKEW_SECS, OPERATOR_REASON_MAXIMUM};
@@ -340,7 +341,12 @@ async fn probe_in(
                 column(&row, &PROBE_COMMAND, "deleted_below").map_err(BrokerError::from)?;
             Err(DrainError::RequestRecordLostToRetention {
                 command_id: request.command_id,
-                deleted_below: deleted_below.unwrap_or(DateTime::<Utc>::MAX_UTC),
+                deleted_below: required_column(
+                    PROBE_COMMAND.name(),
+                    "deleted_below",
+                    deleted_below,
+                )
+                .map_err(BrokerError::RowDecode)?,
             })
         }
     }

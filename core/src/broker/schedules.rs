@@ -41,7 +41,7 @@ use uuid::Uuid;
 use crate::broker::claims::{is_undefined_table, retention_leaf_name, RetentionClassMeta};
 use crate::broker::core_rows::{
     checkout_batch, column, execute_in, first_row, one_row, query_in, query_on, query_unnamed_in,
-    roll_back, RowDecodeError, StatementLog,
+    required_column, roll_back, RowDecodeError, StatementLog,
 };
 use crate::broker::enqueue_task::{
     apply_schedule_fire_item_on_tx, ScheduleFireLineage, SendItemOutcome, SendTaskError,
@@ -196,6 +196,20 @@ impl ScheduleOwner {
     }
 }
 
+/// The owner that a stored `horsies_schedule_definitions.owner` code names.
+///
+/// Errors: [`RowDecodeError::Shape`] for a code outside the owner codes; the
+/// table's CHECK admits no other value, so such a row is corrupt and the
+/// answer never names an owner that the row does not hold.
+fn owner_of_stored_code(code: i16) -> Result<ScheduleOwner, BrokerError> {
+    ScheduleOwner::from_db_code(code).ok_or_else(|| {
+        BrokerError::RowDecode(RowDecodeError::Shape {
+            statement: LOOKUP_SCHEDULE_OWNER.name(),
+            reason: format!("schedule owner code {code} is neither code nor data"),
+        })
+    })
+}
+
 /// Inline firing state stored on `horsies_schedule_state.firing_state`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ScheduleFiringState {
@@ -244,8 +258,8 @@ impl ScheduleFiredBy {
     }
 }
 
-/// Closed list of all 5 causes of a refused scheduled fire
-/// (`horsies_schedule_fire_refusals.refusal_cause` `1..=5`).
+/// Closed list of all 7 causes of a refused scheduled fire
+/// (`horsies_schedule_fire_refusals.refusal_cause` `1..=7`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ScheduleRefusalCause {
     /// `1`: The partition id range covering the fire time is closed or absent.
@@ -258,16 +272,22 @@ pub enum ScheduleRefusalCause {
     ValueOverRegisteredLimit,
     /// `5`: The fixed fire UUID is already held by a run with a different request digest.
     FireTimeHeldByAnotherRun,
+    /// `6`: The stored schedule input lacks the target's `InputField` run limit key field or holds a non-canonical key text.
+    LimitKeyInvalid,
+    /// `7`: The stored schedule input cannot be read (codec decode refused, invalid UTF-8, invalid strict JSON, or not a JSON object).
+    StoredInputUnreadable,
 }
 
 impl ScheduleRefusalCause {
-    /// All 5 refused-fire causes in schema-code order (`1..=5`).
-    pub const ALL: [Self; 5] = [
+    /// All 7 refused-fire causes in schema-code order (`1..=7`).
+    pub const ALL: [Self; 7] = [
         Self::IdRangeClosed,
         Self::RunLimitFull,
         Self::QueueNotServedForTaskMode,
         Self::ValueOverRegisteredLimit,
         Self::FireTimeHeldByAnotherRun,
+        Self::LimitKeyInvalid,
+        Self::StoredInputUnreadable,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -277,6 +297,8 @@ impl ScheduleRefusalCause {
             Self::QueueNotServedForTaskMode => "QUEUE_NOT_SERVED_FOR_TASK_MODE",
             Self::ValueOverRegisteredLimit => "VALUE_OVER_REGISTERED_LIMIT",
             Self::FireTimeHeldByAnotherRun => "FIRE_TIME_HELD_BY_ANOTHER_RUN",
+            Self::LimitKeyInvalid => "LIMIT_KEY_INVALID",
+            Self::StoredInputUnreadable => "STORED_INPUT_UNREADABLE",
         }
     }
 
@@ -287,6 +309,8 @@ impl ScheduleRefusalCause {
             Self::QueueNotServedForTaskMode => 3,
             Self::ValueOverRegisteredLimit => 4,
             Self::FireTimeHeldByAnotherRun => 5,
+            Self::LimitKeyInvalid => 6,
+            Self::StoredInputUnreadable => 7,
         }
     }
 
@@ -297,6 +321,8 @@ impl ScheduleRefusalCause {
             3 => Some(Self::QueueNotServedForTaskMode),
             4 => Some(Self::ValueOverRegisteredLimit),
             5 => Some(Self::FireTimeHeldByAnotherRun),
+            6 => Some(Self::LimitKeyInvalid),
+            7 => Some(Self::StoredInputUnreadable),
             _ => None,
         }
     }
@@ -907,6 +933,9 @@ pub enum ScheduleError {
 
     #[error("command_id {command_id} must be a valid client UUIDv7")]
     InvalidCommandId { command_id: Uuid },
+
+    #[error("invalid schedule input: {reason}")]
+    InvalidInput { reason: String },
 
     #[error("invalid schedule pattern: {reason}")]
     InvalidPattern { reason: String },
@@ -1807,6 +1836,16 @@ pub(crate) fn prepare_schedule_definition(
         }
     };
 
+    let plain_input_text =
+        std::str::from_utf8(plain_input).map_err(|_| ScheduleError::InvalidInput {
+            reason: "schedule input is not valid UTF-8".to_owned(),
+        })?;
+    crate::core::codec::check_json_text(plain_input_text).map_err(|refusal| {
+        ScheduleError::InvalidInput {
+            reason: refusal.to_string(),
+        }
+    })?;
+
     let codec_ctx = CodecContext {
         role: CodecRole::StoredScheduleInput,
         root: schedule_codec_root(name),
@@ -2105,7 +2144,12 @@ async fn probe_operator_command_in_tx(
                 .map_err(BrokerError::from)?;
         return Err(ScheduleError::RequestRecordLostToRetention {
             command_id,
-            deleted_below: deleted_below.unwrap_or(DateTime::<Utc>::MAX_UTC),
+            deleted_below: required_column(
+                PROBE_SCHEDULE_OPERATOR_COMMAND.name(),
+                "deleted_below",
+                deleted_below,
+            )
+            .map_err(BrokerError::RowDecode)?,
         });
     }
 
@@ -2849,8 +2893,7 @@ pub(crate) async fn create_data_schedule(
                 if let Some(owner_row) = first_row(owner_rows) {
                     let owner_code: i16 = column(&owner_row, &LOOKUP_SCHEDULE_OWNER, "owner")
                         .map_err(BrokerError::from)?;
-                    let existing_owner =
-                        ScheduleOwner::from_db_code(owner_code).unwrap_or(ScheduleOwner::Code);
+                    let existing_owner = owner_of_stored_code(owner_code)?;
                     return Err(ScheduleError::ScheduleNameTaken {
                         name: def.name.clone(),
                         existing_owner,
@@ -4442,22 +4485,16 @@ pub(crate) async fn fire_schedule_slot_in_tx_with_codec(
 
     // 4. Plan due slots (respecting catch_up >= 1 and batch_cap). A deferred
     // fire at `next_fire_at` is kept until it fires: it is retried first, and
-    // only after it resolves does the schedule move to its next fire time.
+    // only after it resolves does the schedule move to its next fire time. If
+    // the pattern has no next fire time after the due deferred slot, still
+    // fire that due slot and clear `fire_deferred` with `has_more_due = false`
+    // (never `NotDueYet` for a due slot).
     let (slots_to_fire, plan_next_fire_at, mut pending_skipped) = if deferred_fire {
-        let Some(next) = next_fire_time_after(&def.pattern, &def.time_zone, current_next_fire_at)
+        let next = next_fire_time_after(&def.pattern, &def.time_zone, current_next_fire_at)
             .map_err(|err| ScheduleError::InvalidTimezone {
-            timezone: def.time_zone.clone(),
-            reason: err.to_string(),
-        })?
-        else {
-            return Ok((
-                FireScheduleSlotOutcome::NotDueYet {
-                    next_fire_at: current_next_fire_at,
-                },
-                false,
-                false,
-            ));
-        };
+                timezone: def.time_zone.clone(),
+                reason: err.to_string(),
+            })?;
         (vec![current_next_fire_at], next, old_skipped)
     } else {
         let Some(plan) = compute_due_slots(
@@ -4509,10 +4546,20 @@ pub(crate) async fn fire_schedule_slot_in_tx_with_codec(
                 false,
             ));
         }
-        (plan.slots_to_fire, plan.next_fire_at, pending)
+        (plan.slots_to_fire, Some(plan.next_fire_at), pending)
     };
 
-    let target = fire_targets::load_fire_target_in_tx(tx, log, &def, codec, deadline).await?;
+    let target = match fire_targets::load_fire_target_in_tx(tx, log, &def, codec, deadline).await {
+        Ok(target) => Ok(target),
+        Err(
+            ScheduleError::InputFieldRunLimitKeyMissing { .. }
+            | ScheduleError::InputFieldRunLimitKeyNotCanonical { .. },
+        ) => Err(ScheduleRefusalCause::LimitKeyInvalid),
+        Err(ScheduleError::InvalidInput { .. } | ScheduleError::Codec(_)) => {
+            Err(ScheduleRefusalCause::StoredInputUnreadable)
+        }
+        Err(other) => return Err(other),
+    };
 
     let mut slot_outcomes = Vec::with_capacity(slots_to_fire.len());
     let mut created_count: i32 = 0;
@@ -4522,6 +4569,31 @@ pub(crate) async fn fire_schedule_slot_in_tx_with_codec(
     let mut deferred_fire_time: Option<DateTime<Utc>> = None;
 
     for fire_time in slots_to_fire {
+        let target = match &target {
+            Ok(target) => target,
+            Err(cause) => {
+                let skipped_for_row = pending_skipped;
+                record_refused_fire_in_tx(
+                    tx,
+                    log,
+                    schedule_name_id,
+                    fire_time,
+                    db_now,
+                    skipped_for_row,
+                    *cause,
+                    deadline,
+                )
+                .await?;
+                pending_skipped = 0;
+                slot_outcomes.push(FireSlotOutcome::Refused {
+                    fire_time,
+                    cause: *cause,
+                    skipped_before: skipped_for_row,
+                    refused_at: db_now,
+                });
+                continue;
+            }
+        };
         let fire_id = try_mint_schedule_fire_id(&def.name, fire_time).map_err(|err| {
             BrokerError::HistoryReadContract(format!(
                 "cannot mint fire_id for schedule {:?} at {fire_time}: {err}",
@@ -4542,7 +4614,7 @@ pub(crate) async fn fire_schedule_slot_in_tx_with_codec(
             },
         };
         let fired =
-            fire_targets::fire_slot_of_scheduler_in_tx(tx, log, &def, &target, &slot, deadline)
+            fire_targets::fire_slot_of_scheduler_in_tx(tx, log, &def, target, &slot, deadline)
                 .await?;
         match fired {
             fire_targets::SlotFired::Fired {
@@ -4597,7 +4669,11 @@ pub(crate) async fn fire_schedule_slot_in_tx_with_codec(
 
     // A deferred fire leaves the schedule due at that fire time: the skipped
     // older slots are counted once, and a later tick fires the deferred time.
-    let state_next_fire_at = deferred_fire_time.unwrap_or(plan_next_fire_at);
+    // When a deferred fire resolved and the pattern has no next fire time,
+    // `next_fire_at` stays at the fired time with `fire_deferred = false` and
+    // `has_more_due = false`.
+    let state_next_fire_at =
+        deferred_fire_time.unwrap_or(plan_next_fire_at.unwrap_or(current_next_fire_at));
     let state_skipped = pending_skipped;
     let state_deferred = deferred_fire_time.is_some();
     // 5. Advance horsies_schedule_state preserving last_fire CHECK invariants.
@@ -4644,7 +4720,7 @@ pub(crate) async fn fire_schedule_slot_in_tx_with_codec(
             slots: slot_outcomes,
             skipped_without_fire: 0,
             next_fire_at: state_next_fire_at,
-            has_more_due: !state_deferred && state_next_fire_at <= db_now,
+            has_more_due: !state_deferred && plan_next_fire_at.is_some_and(|next| next <= db_now),
         },
         true,
         should_poke_notice,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections import Counter
 from pathlib import Path
 
@@ -14,9 +15,10 @@ from faults.runner.execute import (
     _classify_bun_test_output,
     _classify_cargo_output,
     _classify_pytest_output,
-    _classify_ts_e2e_output,
+    _classify_ts_output,
     _harness_row_pytest_targets,
     _split_harness_entries_by_tier,
+    _ts_test_command,
     missing_requirements_for,
     parse_harness_report_rows,
 )
@@ -49,8 +51,9 @@ from faults.runner.report import (
     write_run_report,
 )
 from faults.runner.resolve import (
-    _E2E_TEST_TITLE_RE,
-    _TS_UNIT_TITLE_RE,
+    _TS_TEST_TITLE_RE,
+    cargo_package_selector,
+    ts_title_pattern,
     _extract_regex_titles,
     resolve_entries,
     strip_js_comments,
@@ -121,9 +124,9 @@ def test_real_manifest_loads_with_expected_guarantee_and_cell_counts() -> None:
     kind_counts = Counter(cell_kind_by_cell.values())
     assert kind_counts[CellKind.ROW] == 78
     assert kind_counts[CellKind.ROW_CALIBRATION] == 3
-    assert kind_counts[CellKind.LINK] == 78
-    assert kind_counts[CellKind.SUITE_GAP] == 23
-    assert kind_counts[CellKind.UNMAPPED] == 3
+    assert kind_counts[CellKind.LINK] == 91
+    assert kind_counts[CellKind.SUITE_GAP] == 13  # the cells with a TypeScript gap only
+    assert kind_counts[CellKind.UNMAPPED] == 0
 
     # Cells that are fully LINK stay LINK; cells with any deferred missing
     # entry take the gap kind regardless of entry order.
@@ -134,8 +137,8 @@ def test_real_manifest_loads_with_expected_guarantee_and_cell_counts() -> None:
     assert cell_kind_by_cell['schema-version-gate/refusal'] is CellKind.LINK
     assert cell_kind_by_cell['child-containment/isolated'] is CellKind.LINK
     assert cell_kind_by_cell['child-containment/solo-probation-and-fresh-confirm'] is CellKind.LINK
-    assert cell_kind_by_cell['no-overlapping-attempts/in-worker'] is CellKind.LINK
-    assert cell_kind_by_cell['child-containment/parent-death'] is CellKind.SUITE_GAP
+    assert cell_kind_by_cell['no-overlapping-attempts/in-worker'] is CellKind.SUITE_GAP  # the TypeScript gap
+    assert cell_kind_by_cell['child-containment/parent-death'] is CellKind.LINK
     assert cell_kind_by_cell['rerun-in-caller-tx/commit-rollback'] is CellKind.LINK
     assert cell_kind_by_cell['unstarted-is-not-a-crash/lost-begin-reply'] is CellKind.LINK
     assert cell_kind_by_cell['task-end-once/live-output-chunk-fence'] is CellKind.LINK
@@ -146,7 +149,8 @@ def test_real_manifest_loads_with_expected_guarantee_and_cell_counts() -> None:
     assert cell_kind_by_cell['node-advance-once/wire-faults'] is CellKind.LINK
     assert cell_kind_by_cell['node-advance-once/reply-reset'] is CellKind.ROW
     assert cell_kind_by_cell['workflow-terminates/reconcile'] is CellKind.LINK
-    assert cell_kind_by_cell['workflow-start-once/lost-reply'] is CellKind.SUITE_GAP
+    assert cell_kind_by_cell['workflow-start-once/lost-reply'] is CellKind.LINK
+    assert cell_kind_by_cell['cancel/per-mode'] is CellKind.SUITE_GAP
     assert cell_kind_by_cell['node-advance-once/lost-reply'] is CellKind.LINK
     assert cell_kind_by_cell['pause-resume/lost-reply'] is CellKind.LINK
 
@@ -563,22 +567,29 @@ def test_disposability_probe_and_prefix_validation(tmp_path: Path) -> None:
 def test_ts_resolver_ignores_commented_out_test_declarations(tmp_path: Path) -> None:
     ts_file = tmp_path / 'sample.ts'
     ts_file.write_text(
-        '// e2eTest("commented line title", "default", async () => {});\n'
+        '// test("commented line title", async () => {});\n'
         '/*\n'
-        '  e2eTest("commented block title", "default", async () => {});\n'
-        '  test("commented unit title", () => {});\n'
+        '  test("commented block title", async () => {});\n'
+        '  it("commented unit title", () => {});\n'
         '*/\n'
         'const note = "not // a comment /* ok */";\n'
-        'e2eTest("real e2e title", "default", async () => {});\n'
-        'test("real unit title", () => {});\n',
+        'test("real e2e title", async () => {});\n'
+        'it("real unit title", () => {});\n'
+        'test(`a title made once per mode [${mode}]`, () => {});\n'
+        'test(`${label} only`, () => {});\n',
         encoding='utf-8',
     )
     stripped = strip_js_comments(ts_file.read_text(encoding='utf-8'))
     assert 'commented line title' not in stripped
     assert 'commented block title' not in stripped
     assert 'not // a comment /* ok */' in stripped
-    assert _extract_regex_titles(ts_file, _E2E_TEST_TITLE_RE) == {'real e2e title'}
-    assert _extract_regex_titles(ts_file, _TS_UNIT_TITLE_RE) == {'real unit title'}
+    assert _extract_regex_titles(ts_file, _TS_TEST_TITLE_RE) == {
+        'real e2e title',
+        'real unit title',
+        'a title made once per mode [${mode}]',
+        'a title made once per mode',
+        '${label} only',
+    }
 
 
 def test_missing_requirements_names_all_unmet_capabilities() -> None:
@@ -732,10 +743,10 @@ def test_resolve_only_fails_closed_on_missing_targets(tmp_path: Path) -> None:
         'id = "L999"\nrequires = ["docker-toxiproxy"]\nkind = "ROW"\n\n'
         '[[entry]]\n'
         'cell = "g1/ts-e2e"\nguarantee = "g1"\nclient = "typescript"\nrunner = "ts-e2e"\n'
-        'id = "layer1-tasks::no such test title"\nrequires = ["postgres-createdb"]\nkind = "LINK"\n\n'
+        'id = "clients/typescript/tests/e2e/live_worker.test.ts::no such test title"\nrequires = ["postgres-createdb"]\nkind = "LINK"\n\n'
         '[[entry]]\n'
         'cell = "g1/ts-unit"\nguarantee = "g1"\nclient = "typescript"\nrunner = "ts-unit"\n'
-        'id = "clients/typescript/tests/unit/workflow/checks.test.ts::no such test title"\n'
+        'id = "clients/typescript/tests/unit/seat_pool.test.ts::no such test title"\n'
         'requires = []\nkind = "LINK"\n',
         encoding='utf-8',
     )
@@ -765,7 +776,7 @@ def test_cli_refuses_execution_without_opt_in_and_allows_resolve_only_with_empty
         '[[entry]]\n'
         'cell = "workflow-limits/depth-nodes"\nguarantee = "workflow-limits"\n'
         'client = "typescript"\nrunner = "ts-unit"\n'
-        'id = "clients/typescript/tests/unit/workflow/checks.test.ts::a build with 10,001 nodes: HRS-038"\n'
+        'id = "clients/typescript/tests/e2e/thread_seat_isolation_live.test.ts::a child of a CLI worker ends with its parent while a seat body runs"\n'
         'requires = []\nkind = "LINK"\n',
         encoding='utf-8',
     )
@@ -849,12 +860,12 @@ def test_output_classifiers_and_harness_report_schema(tmp_path: Path) -> None:
         'ℹ tests 1\nℹ pass 1\nℹ fail 0\nℹ skipped 0\n'
     )
     assert (
-        _classify_ts_e2e_output(
+        _classify_ts_output(
             0,
             node_matched,
             runtime='node',
             expected_title='the retry of a task runs with a greater token',
-            layer='layer1-tasks',
+            label='ts-e2e test file',
         )[0]
         is Verdict.GREEN
     )
@@ -863,12 +874,12 @@ def test_output_classifiers_and_harness_report_schema(tmp_path: Path) -> None:
         'ℹ tests 1\nℹ pass 1\nℹ fail 0\nℹ skipped 0\n'
     )
     assert (
-        _classify_ts_e2e_output(
+        _classify_ts_output(
             0,
             node_unmatched,
             runtime='node',
             expected_title='the retry of a task runs with a greater token',
-            layer='layer1-tasks',
+            label='ts-e2e test file',
         )[0]
         is Verdict.NOT_EXERCISED
     )
@@ -877,12 +888,12 @@ def test_output_classifiers_and_harness_report_schema(tmp_path: Path) -> None:
         'ℹ tests 1\nℹ pass 0\nℹ fail 0\nℹ skipped 1\n'
     )
     assert (
-        _classify_ts_e2e_output(
+        _classify_ts_output(
             0,
             node_skipped,
             runtime='node',
             expected_title='the retry of a task runs with a greater token',
-            layer='layer1-tasks',
+            label='ts-e2e test file',
         )[0]
         is Verdict.NOT_EXERCISED
     )
@@ -891,12 +902,12 @@ def test_output_classifiers_and_harness_report_schema(tmp_path: Path) -> None:
         'ℹ tests 1\nℹ pass 0\nℹ fail 1\n'
     )
     assert (
-        _classify_ts_e2e_output(
+        _classify_ts_output(
             1,
             node_failed,
             runtime='node',
             expected_title='the retry of a task runs with a greater token',
-            layer='layer1-tasks',
+            label='ts-e2e test file',
         )[0]
         is Verdict.RED
     )
@@ -944,7 +955,7 @@ def test_ts_resolver_reads_the_title_of_a_seat_test_on_the_next_line(tmp_path: P
         'seatTest("a title on the call line", "thread_profiles", async () => {});\n',
         encoding='utf-8',
     )
-    assert _extract_regex_titles(ts_file, _E2E_TEST_TITLE_RE) == {
+    assert _extract_regex_titles(ts_file, _TS_TEST_TITLE_RE) == {
         'a title on its own line',
         'a title on the call line',
     }
@@ -958,3 +969,70 @@ def test_harness_row_pytest_targets_preserve_node_ids_for_multi_row_files() -> N
     nodes, missing = _harness_row_pytest_targets(row_markers, ['L37-rust-L2', 'L99'])
     assert nodes == ['/workspace/faults/tier1/tests/test_l37_client_workers.py::test_l37_rust_l2']
     assert missing == {'L99'}
+
+
+def test_ts_title_pattern_makes_a_template_hole_match_anything_and_escapes_the_rest() -> None:
+    pattern = ts_title_pattern('send, ${keyed ? "keyed" : "unkeyed"}, on the ${form} form (a+b)')
+    assert re.fullmatch(pattern, 'send, keyed, on the pg form (a+b)')
+    assert not re.fullmatch(pattern, 'send, keyed, on the pg form (aab)')
+    assert ts_title_pattern('plain title') == 'plain\\ title'
+
+
+def test_ts_test_command_selects_one_test_on_each_runtime() -> None:
+    bun = _ts_test_command('bun', 'tests/e2e/a.test.ts', 'a title')
+    assert bun[:3] == ['bun', 'test', 'tests/e2e/a.test.ts'] and '--timeout' in bun and bun[-2] == '-t'
+    node = _ts_test_command('node', 'tests/e2e/a.test.ts', 'a title')
+    assert node[0] == 'node' and node[-1] == 'tests/e2e/a.test.ts' and '--test' in node
+    with pytest.raises(ValueError, match='unknown TypeScript runtime'):
+        _ts_test_command('deno', 'x.test.ts', 't')
+
+
+def test_cargo_package_selector_names_a_workspace_member_or_a_manifest_outside_it() -> None:
+    assert cargo_package_selector('horsies-core', None) == ['-p', 'horsies-core']
+    assert cargo_package_selector('horsies-test-worker', 'clients/rust/tests/worker/Cargo.toml') == [
+        '--manifest-path',
+        'clients/rust/tests/worker/Cargo.toml',
+    ]
+
+
+@pytest.mark.parametrize(
+    ('manifest_value', 'accepted'),
+    [
+        ('"clients/rust/tests/worker/Cargo.toml"', True),
+        ('"/abs/Cargo.toml"', False),
+        ('"../Cargo.toml"', False),
+        ('"clients/rust/tests/worker/Cargo.lock"', False),
+        ('""', False),
+    ],
+)
+def test_cargo_manifest_is_a_relative_cargo_toml_path_and_only_for_the_cargo_runner(
+    tmp_path: Path, manifest_value: str, accepted: bool
+) -> None:
+    base = (
+        'version = 1\nguarantees = ["g1"]\n\n[[entry]]\ncell = "g1/a"\nguarantee = "g1"\nclient = "rust"\n'
+        'id = "horsies-test-worker --exact t"\nrequires = []\nkind = "LINK"\n'
+    )
+    path = tmp_path / 'm.toml'
+    path.write_text(base + f'runner = "cargo"\ncargo_manifest = {manifest_value}\n', encoding='utf-8')
+    assert isinstance(load_manifest(path), Ok) is accepted
+    path.write_text(
+        base.replace('horsies-test-worker --exact t', 'a.py::t')
+        + f'runner = "pytest"\ncargo_manifest = {manifest_value}\n',
+        encoding='utf-8',
+    )
+    assert isinstance(load_manifest(path), Err)
+
+
+def test_a_bun_pipe_line_and_a_template_title_count_as_a_passed_test() -> None:
+    piped = (
+        '(pass) seat workers on Bun > a child of a CLI worker ends with its parent [4659.41ms]\n'
+        '(pass) send, keyed, on the pg form: a commit runs once, a rollback never exists [3.1ms]\n'
+        '(pass) mod_01_a_page_that_kills_its_child [shared_async] [12.5ms]\n 3 pass\n 0 fail\n'
+    )
+    for title in (
+        'a child of a CLI worker ends with its parent',
+        'send, ${keyed ? "keyed" : "unkeyed"}, on the ${form} form: a commit runs once, a rollback never exists',
+        'mod_01_a_page_that_kills_its_child',
+    ):
+        verdict, _ = _classify_bun_test_output(0, piped, expected_title=title, label='bun test')
+        assert verdict is Verdict.GREEN, title

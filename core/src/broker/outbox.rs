@@ -45,8 +45,8 @@ use chrono::{DateTime, Duration as ChronoDuration, TimeZone, Utc};
 use uuid::Uuid;
 
 use crate::broker::core_rows::{
-    checkout_batch, column, execute_in, one_row, query_in, query_on, roll_back, RowDecodeError,
-    StatementLog,
+    checkout_batch, column, execute_in, one_row, query_in, query_on, required_column, roll_back,
+    RowDecodeError, StatementLog,
 };
 use crate::broker::enqueue_task::UnknownRunEndCode;
 use crate::broker::enqueue_task::{
@@ -77,6 +77,7 @@ use crate::core::history::rerun::caller::{
     CallerColumn, CallerStatement, CallerStatementRefused, CallerTransactionId, CallerType,
     StatementValue,
 };
+use crate::core::width::item_index_i32;
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, PooledConnection, Transaction, TypedStatement,
     WorkDeadline,
@@ -93,12 +94,19 @@ mod held_signal_calls;
 mod held_workflow_calls;
 mod held_workflow_reruns;
 #[cfg(test)]
+mod names_test_rows;
+#[cfg(test)]
 mod own_transaction_calls;
 pub(crate) mod task_caller;
 #[cfg(test)]
+pub(crate) use names_test_rows::{
+    outbox_send_batch_in_tx, outbox_send_batch_row, outbox_send_in_tx, outbox_send_row,
+    outbox_start_batch_in_tx, outbox_start_batch_row, outbox_start_in_tx, outbox_start_item_of,
+    outbox_start_row, FIXTURE_RETENTION,
+};
+#[cfg(test)]
 pub(crate) use own_transaction_calls::{
-    outbox_rerun_prepared_in_tx, outbox_send_batch_in_tx, outbox_send_in_tx,
-    send_batch_in_caller_tx, send_in_caller_tx,
+    outbox_rerun_prepared_in_tx, send_batch_in_caller_tx, send_in_caller_tx,
 };
 
 pub(crate) use app_outbox::AppOutboxStatements;
@@ -112,12 +120,15 @@ pub(crate) use held_signal_answers::{
 pub use held_signal_calls::HeldSignalCallError;
 pub(crate) use held_signal_calls::{
     check_call_id_skew, declared_signal_of, encode_held_values, encode_outbox_signal_payload,
-    encode_signal_or_start_payload, encode_signal_payload, HeldPayloadTooLarge, PayloadBound,
+    encode_signal_or_start_payload, encode_signal_payload, signal_target_not_yet_located,
+    HeldPayloadTooLarge, PayloadBound,
 };
 pub(crate) use held_signal_calls::{
-    decode_held_signal_payload, outbox_signal_in_tx, signal_in_caller_tx, HeldMatchKey,
-    HeldSignalCommand, HeldSignalKind, HeldSignalValues,
+    decode_held_signal_payload, decode_outbox_signal_payload, outbox_signal_in_tx,
+    signal_in_caller_tx, HeldMatchKey, HeldSignalCommand, HeldSignalKind, HeldSignalValues,
 };
+#[cfg(test)]
+pub(crate) use held_signal_calls::{outbox_retention_of_class, outbox_signal_or_start_row};
 #[cfg(test)]
 pub(crate) use held_signal_calls::{outbox_signal_or_start_in_tx, signal_or_start_in_caller_tx};
 #[cfg(test)]
@@ -129,9 +140,7 @@ pub(crate) use held_workflow_calls::{
     HeldWriteError,
 };
 #[cfg(test)]
-pub(crate) use held_workflow_calls::{
-    outbox_start_batch_in_tx, outbox_start_in_tx, start_batch_in_caller_tx, start_in_caller_tx,
-};
+pub(crate) use held_workflow_calls::{start_batch_in_caller_tx, start_in_caller_tx};
 pub(crate) use held_workflow_reruns::{
     decode_workflow_rerun_payload, encode_workflow_rerun_answer, encode_workflow_rerun_payload,
     WorkflowRerunCommand,
@@ -2665,6 +2674,36 @@ pub fn app_outbox_insert_statement(
     Ok(stmt)
 }
 
+/// The range ids that the admission of a held call refused.
+///
+/// The insert statement writes the row exactly when no range is refused, so
+/// a refused insert lists at least one range id. Pure.
+///
+/// Errors: [`OutboxError::CorruptCommandRecord`] when the column is missing,
+/// lists no range id, or lists a text that is not a range id.
+pub(crate) fn refused_range_ids(not_open: Option<&str>) -> Result<Vec<i32>, OutboxError> {
+    let csv = not_open.ok_or_else(|| OutboxError::CorruptCommandRecord {
+        reason: "the held insert was refused and its not_open_ranges column is missing".to_owned(),
+    })?;
+    let ids = csv
+        .split(',')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            part.parse::<i32>()
+                .map_err(|err| OutboxError::CorruptCommandRecord {
+                    reason: format!("range admission listed {part:?}: {err}"),
+                })
+        })
+        .collect::<Result<Vec<i32>, OutboxError>>()?;
+    match ids.is_empty() {
+        true => Err(OutboxError::CorruptCommandRecord {
+            reason: "the held insert was refused and the admission listed no range id".to_owned(),
+        }),
+        false => Ok(ids),
+    }
+}
+
 /// Builds the single `CallerStatement` that admits any period ranges, inserts a
 /// held command (`state = 1`) into `horsies_caller_commands`, and owes a relay
 /// notice on the horsies database.
@@ -2852,9 +2891,7 @@ async fn call_answer_horsies_inline(
 ) -> Result<CallAnswerOutcome, OutboxError> {
     let entries = call.located_entries()?;
     let (first_run_id, first_class_id) = entries[0];
-    let item_indexes: Vec<i32> = (0..entries.len())
-        .map(|i| i32::try_from(i).unwrap_or(0))
-        .collect();
+    let item_indexes: Vec<i32> = (0..entries.len()).map(item_index_i32).collect();
     let class_ids: Vec<i16> = entries.iter().map(|(_, c)| *c).collect();
     let run_ids: Vec<Uuid> = entries.iter().map(|(id, _)| *id).collect();
 
@@ -2918,7 +2955,13 @@ async fn call_answer_horsies_inline(
                 }
             }
             CallerCommandKind::TaskSendBatch => {
-                let count = u32::try_from(entries.len()).unwrap_or(0);
+                // A batch holds at most `BATCH_ITEM_MAXIMUM` items.
+                let count = u32::try_from(entries.len()).unwrap_or_else(|_| {
+                    panic!(
+                        "the held batch holds {} items, above u32::MAX",
+                        entries.len()
+                    )
+                });
                 let items = entries
                     .iter()
                     .map(|(task_run_id, _)| BatchAppliedItem {
@@ -2951,9 +2994,7 @@ async fn call_answer_horsies_held(
     call: &DeferredCallRecord,
 ) -> Result<CallAnswerOutcome, OutboxError> {
     let entries = call.located_entries()?;
-    let item_indexes: Vec<i32> = (0..entries.len())
-        .map(|i| i32::try_from(i).unwrap_or(0))
-        .collect();
+    let item_indexes: Vec<i32> = (0..entries.len()).map(item_index_i32).collect();
     let class_ids: Vec<i16> = entries.iter().map(|(_, c)| *c).collect();
     let run_ids: Vec<Uuid> = entries.iter().map(|(id, _)| *id).collect();
 
@@ -3030,7 +3071,14 @@ async fn call_answer_horsies_held(
     let deleted_below: Option<DateTime<Utc>> =
         column(first_row, &PROBE_HORSIES_HELD_CALL, "deleted_below").map_err(BrokerError::from)?;
     let sweep_loss = if lost_to_sweep {
-        Some(deleted_below.unwrap_or_else(Utc::now))
+        Some(
+            required_column(
+                PROBE_HORSIES_HELD_CALL.name(),
+                "deleted_below",
+                deleted_below,
+            )
+            .map_err(BrokerError::RowDecode)?,
+        )
     } else {
         None
     };
@@ -3353,7 +3401,12 @@ pub(crate) async fn call_answer_outbox(
                 .map_err(BrokerError::from)?;
         return Ok(CallAnswerOutcome::OutcomeUnknowable(
             OutcomeUnknowableReason::SweptPastMark {
-                deleted_below: deleted_below.unwrap_or_else(Utc::now),
+                deleted_below: required_column(
+                    PROBE_HORSIES_CALLER_COMMAND_OUTBOX.name(),
+                    "deleted_below",
+                    deleted_below,
+                )
+                .map_err(BrokerError::RowDecode)?,
             },
         ));
     }
@@ -4602,9 +4655,16 @@ mod tests {
             .begin(IsolationLevel::ReadCommitted, app_deadline)
             .await
             .expect("begin app tx");
-        let call = outbox_send_in_tx(&mut app_tx, StatementLog::Off, &outbox, &item, app_deadline)
-            .await
-            .expect("insert app outbox row");
+        let call = outbox_send_in_tx(
+            &mut app_tx,
+            StatementLog::Off,
+            &outbox,
+            &item,
+            FIXTURE_RETENTION,
+            app_deadline,
+        )
+        .await
+        .expect("insert app outbox row");
 
         // While app_tx is open, concurrent call_answer_outbox MUST return
         // NotCommittedYet immediately without blocking!
@@ -4644,6 +4704,7 @@ mod tests {
             StatementLog::Off,
             &outbox,
             &rb_item,
+            FIXTURE_RETENTION,
             app_deadline,
         )
         .await

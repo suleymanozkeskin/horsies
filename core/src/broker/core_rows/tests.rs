@@ -166,3 +166,59 @@ async fn a_rollback_after_a_statement_that_the_server_refused_keeps_the_connecti
     assert_eq!(rows.len(), 1);
     roll_back(next, deadline).await.expect("rollback");
 }
+
+/// A column that the table requires and that a row lacks is a shape error
+/// that names the statement and the column, never a default.
+#[test]
+fn a_required_column_that_is_missing_is_a_shape_error_naming_its_statement_and_column() {
+    let refused = required_column::<i16>("probe_statement", "intended_end", None)
+        .expect_err("a missing required column is refused");
+    let RowDecodeError::Shape { statement, reason } = refused else {
+        panic!("a shape error, got {refused:?}");
+    };
+    assert_eq!(statement, "probe_statement");
+    assert!(reason.contains("intended_end"), "{reason}");
+    assert_eq!(
+        required_column("probe_statement", "intended_end", Some(8_i16)).expect("a present value"),
+        8
+    );
+}
+
+/// A count that a statement read is refused when it is negative or above
+/// the range of its reader; it is never read as zero.
+#[test]
+fn a_negative_count_is_a_shape_error_and_never_zero() {
+    assert_eq!(
+        count_column::<u64>("probe", "n", 7_i64).expect("a count"),
+        7
+    );
+    assert_eq!(count_column::<u32>("probe", "n", 0_i32).expect("zero"), 0);
+    for bad in [-1_i64, i64::MIN] {
+        assert!(matches!(
+            count_column::<u64>("probe", "n", bad),
+            Err(RowDecodeError::Shape {
+                statement: "probe",
+                ..
+            })
+        ));
+    }
+    assert!(matches!(
+        count_column::<u16>("probe", "n", 70_000_i64),
+        Err(RowDecodeError::Shape { .. })
+    ));
+}
+
+#[test]
+fn non_negative_age_seconds_refuses_non_finite_values_and_clamps_finite_negative_to_zero() {
+    assert_eq!(
+        non_negative_age_seconds(-3.0).expect("finite negative clamps"),
+        std::time::Duration::ZERO
+    );
+    assert_eq!(
+        non_negative_age_seconds(2.5).expect("positive age"),
+        std::time::Duration::from_millis(2_500)
+    );
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert!(non_negative_age_seconds(bad).is_err(), "{bad}");
+    }
+}

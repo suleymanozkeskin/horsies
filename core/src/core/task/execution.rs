@@ -85,6 +85,15 @@ impl ExecutionMode {
         }
     }
 
+    /// Whether attempts of the mode share one child process with other
+    /// attempts (`SHARED_ASYNC` and `SHARED_THREAD`).
+    pub const fn is_shared(self) -> bool {
+        match self {
+            Self::SharedAsync | Self::SharedThread => true,
+            Self::Isolated => false,
+        }
+    }
+
     /// Whether the mode needs a `timeout_micros`. One fact for the check of a
     /// declaration (`check_declared_options`) and the check of a new send
     /// (`check_shared_timeout`).
@@ -710,5 +719,12 @@ mod tests {
         ] {
             assert!(serde_json::from_value::<ReportedExecution>(refused).is_err());
         }
+    }
+
+    #[test]
+    fn only_the_two_shared_modes_share_a_child_process() {
+        assert!(!ExecutionMode::Isolated.is_shared());
+        assert!(ExecutionMode::SharedAsync.is_shared());
+        assert!(ExecutionMode::SharedThread.is_shared());
     }
 }

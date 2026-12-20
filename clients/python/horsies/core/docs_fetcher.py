@@ -60,6 +60,19 @@ DocsRef = ReleaseTag | MainBranch
 
 
 @dataclass(frozen=True, slots=True)
+class GitReady:
+    """`git` runs and supports `sparse-checkout`."""
+
+
+@dataclass(frozen=True, slots=True)
+class GitUnavailable:
+    """`git` cannot give the docs: it is not installed, it has no `sparse-checkout`, it did not answer in time, or it
+    could not be started. `cause` says which."""
+
+    cause: str
+
+
+@dataclass(frozen=True, slots=True)
 class VersionHasNoTag:
     """The installed version is not a plain release number, so no tag matches it.
 
@@ -130,14 +143,17 @@ def fetch_docs(*, ref: DocsRef, output_dir: str = DEFAULT_OUTPUT_DIR) -> int:
     output_path = Path(output_dir)
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
-    if _has_git():
-        _print_status('Fetching docs via git sparse checkout...')
-        try:
-            count = _fetch_via_sparse_checkout(output_path, ref)
-            _print_status(f'Done. {count} files written to {output_dir}/')
-            return count
-        except DocsFetchError as exc:
-            _print_status(f'Git sparse checkout failed ({exc}), falling back to tarball...')
+    match _probe_git():
+        case GitReady():
+            _print_status('Fetching docs via git sparse checkout...')
+            try:
+                count = _fetch_via_sparse_checkout(output_path, ref)
+                _print_status(f'Done. {count} files written to {output_dir}/')
+                return count
+            except DocsFetchError as exc:
+                _print_status(f'Git sparse checkout failed ({exc}), falling back to tarball...')
+        case GitUnavailable(cause=cause):
+            _print_status(f'Git cannot give the docs ({cause}), falling back to tarball...')
 
     _print_status('Fetching docs via tarball download...')
     count = _fetch_via_tarball(output_path, ref)
@@ -145,19 +161,24 @@ def fetch_docs(*, ref: DocsRef, output_dir: str = DEFAULT_OUTPUT_DIR) -> int:
     return count
 
 
-def _has_git() -> bool:
-    """Check if git is available and supports sparse-checkout."""
+def _probe_git() -> GitReady | GitUnavailable:
+    """Whether `git` is installed and supports sparse-checkout. Runs `git sparse-checkout --help` once and writes
+    nothing."""
     if shutil.which('git') is None:
-        return False
+        return GitUnavailable('git is not installed')
     try:
         result = subprocess.run(
             ['git', 'sparse-checkout', '--help'],
             capture_output=True,
             timeout=_GIT_PROBE_TIMEOUT_SECONDS,
         )
-        return result.returncode == 0
-    except (subprocess.TimeoutExpired, OSError):
-        return False
+    except subprocess.TimeoutExpired:
+        return GitUnavailable(f'git did not answer in {_GIT_PROBE_TIMEOUT_SECONDS} seconds')
+    except OSError as error:
+        return GitUnavailable(f'git could not be started: {error}')
+    if result.returncode != 0:
+        return GitUnavailable(f'git sparse-checkout --help exited with {result.returncode}')
+    return GitReady()
 
 
 def _run_git(args: list[str], cwd: Path) -> None:

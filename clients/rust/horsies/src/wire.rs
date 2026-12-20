@@ -666,7 +666,7 @@ pub(crate) fn send_task_batch_request<In: 'static, T, E>(
         }),
         None => Err(invalid_call(
             call_name,
-            InvalidCallCode::CountOutOfRange,
+            InvalidCallCode::BatchEmpty,
             "items",
             "a batch holds 1 to 1,000 items",
         )),
@@ -776,7 +776,7 @@ pub(crate) fn start_workflow_batch_request<S: StartCall>(
         }),
         None => Err(invalid_call(
             call_name,
-            InvalidCallCode::CountOutOfRange,
+            InvalidCallCode::BatchEmpty,
             "items",
             "a batch holds 1 to 1,000 items",
         )),
@@ -1080,6 +1080,7 @@ mod tests {
                 timeout: Duration::from_secs(30),
                 stored_options: None,
                 queue_priority: 50,
+                queue_name: "default",
             }],
             database_steps: Vec::new(),
             workflows: vec![WorkflowCallSpec {
@@ -1169,7 +1170,7 @@ mod tests {
         ); 0] = [];
         assert_eq!(
             code_of(send_task_batch_request(&specs(), &empty)),
-            InvalidCallCode::CountOutOfRange
+            InvalidCallCode::BatchEmpty
         );
     }
 
@@ -1241,7 +1242,7 @@ mod tests {
         ); 0] = [];
         assert_eq!(
             code_of(start_workflow_batch_request(&specs(), &empty)),
-            InvalidCallCode::CountOutOfRange
+            InvalidCallCode::BatchEmpty
         );
     }
 

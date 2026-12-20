@@ -100,6 +100,7 @@ pub struct ParsedDefinitionsBundle {
 pub struct DeclaredDefinitionsDto {
     pub queues: Vec<QueueDto>,
     pub retention_classes: Vec<RetentionClassDto>,
+    pub default_retention: RetentionDto,
     pub error_codes: Vec<String>,
     pub run_limits: Vec<RunLimitDto>,
     pub tasks: Vec<TaskDto>,
@@ -175,6 +176,7 @@ pub enum TaskPlacementDto {
         execution_mode: String,
         run_limit: Option<RunLimitBindingDto>,
         cancel_grace_micros: Option<WideNumber>,
+        retention: RetentionDto,
     },
     #[serde(rename = "DATABASE_STEP")]
     DatabaseStep,
@@ -267,6 +269,7 @@ pub struct WorkflowVersionDto {
     pub wake_up_priority: WideNumber,
     pub execution_mode: String,
     pub run_limit: Option<RunLimitBindingDto>,
+    pub retention: RetentionDto,
     pub run_deadline_us: Option<WideNumber>,
     pub body: VersionBodyDto,
     pub run_hooks: Vec<HookTargetDto>,
@@ -490,6 +493,7 @@ fn convert_definitions(dto: DeclaredDefinitionsDto) -> Result<DeclaredDefinition
     Ok(DeclaredDefinitions {
         queues: dto.queues.into_iter().map(convert_queue).collect(),
         retention_classes,
+        default_retention: convert_retention(dto.default_retention),
         error_codes: dto.error_codes,
         run_limits,
         tasks,
@@ -601,6 +605,7 @@ fn convert_task(dto: TaskDto) -> Result<DeclaredTask, String> {
             execution_mode,
             run_limit,
             cancel_grace_micros,
+            retention,
         } => DeclaredTaskPlacement::Queued {
             queue_name,
             execution_mode: parse_execution_mode(&execution_mode)?,
@@ -609,6 +614,7 @@ fn convert_task(dto: TaskDto) -> Result<DeclaredTask, String> {
                 Some(micros) => DeclaredCancelGrace::Microseconds(micros.declared()),
                 None => DeclaredCancelGrace::NotSet,
             },
+            retention: convert_retention(retention),
         },
         TaskPlacementDto::DatabaseStep => DeclaredTaskPlacement::DatabaseStep,
     };
@@ -738,6 +744,7 @@ fn convert_workflow_version(dto: WorkflowVersionDto) -> Result<DeclaredWorkflowV
         wake_up_priority: dto.wake_up_priority.declared(),
         execution_mode: parse_execution_mode(&dto.execution_mode)?,
         run_limit: convert_run_limit_binding(dto.run_limit)?,
+        retention: convert_retention(dto.retention),
         run_deadline,
         body,
         run_hooks: dto.run_hooks.into_iter().map(convert_hook_target).collect(),
@@ -926,7 +933,8 @@ mod tests {
         format!(
             r#"{{
             "definitions": {{
-                "queues": [{queues}], "retention_classes": [], "error_codes": [],
+                "queues": [{queues}], "retention_classes": [],
+                "default_retention": {{"kind": "PERIOD", "days": 7}}, "error_codes": [],
                 "run_limits": [], "tasks": [{tasks}], "workflows": [],
                 "workflow_versions": [], "code_schedules": [],
                 "cluster_settings": {CLUSTER_SETTINGS}
@@ -973,7 +981,8 @@ mod tests {
     fn a_task_reaches_the_check_with_its_options_as_given() {
         let task = r#"{"name": "t",
             "placement": {"kind": "QUEUED", "queue_name": "q", "execution_mode": "SHARED_ASYNC",
-                          "run_limit": null, "cancel_grace_micros": null},
+                          "run_limit": null, "cancel_grace_micros": null,
+                          "retention": {"kind": "PERIOD", "days": 7}},
             "timeout_micros": 1,
             "retry": {"kind": "RETRY_ON", "codes": [{"kind": "BUILT_IN", "code": "TASK_TIMEOUT"},
                                                     {"kind": "DECLARED", "code": "BUSY"}],
@@ -1004,7 +1013,8 @@ mod tests {
     #[test]
     fn a_member_of_a_removed_form_is_a_defect_of_the_package() {
         let stale = r#"{
-            "definitions": {"queues": [], "retention_classes": [], "error_codes": [],
+            "definitions": {"queues": [], "retention_classes": [],
+                "default_retention": {"kind": "PERIOD", "days": 7}, "error_codes": [],
                 "run_limits": [], "tasks": [], "workflows": [], "workflow_versions": [],
                 "code_schedules": [], "cluster_settings": CLUSTER},
             "task_checks": []

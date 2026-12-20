@@ -125,7 +125,7 @@ pub fn check_lost_once(facts: &[AttemptFacts], worker: &horsies::WorkerId, subje
             AttemptEnd::EndedByHorsies { code, ended_by, .. } => {
                 assert_eq!(
                     *code,
-                    BuiltInCode::AttemptLostWithWorker,
+                    horsies::AttemptEndCode::BuiltIn(BuiltInCode::AttemptLostWithWorker),
                     "{subject}: {attempt}"
                 );
                 assert_eq!(*ended_by, EndedBy::Recovery, "{subject}: {attempt}");

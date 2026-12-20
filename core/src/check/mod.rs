@@ -16,6 +16,8 @@ pub mod blueprint;
 pub mod client;
 pub mod client_problem;
 pub mod declared;
+pub mod defaults;
+pub mod exit_code;
 pub mod inputs;
 pub mod merge;
 pub mod origin;
@@ -37,6 +39,8 @@ pub use declared::{
     DeclaredTask, DeclaredTaskPlacement, DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow,
     DeclaredWorkflowVersion,
 };
+pub use defaults::{used_defaults, DefaultedOption, DefinitionDefaults, UsedDefault};
+pub use exit_code::{CheckExitCode, NotRunCause};
 pub use inputs::{
     BodyKind, DurableBodyScan, RecordLiteralField, RecordMemberShape, RecordUnionDeclaration,
     RetryCodeDeclaration, WakeUpTimeLimit, BODY_SCAN_DEPTH_MAXIMUM, BODY_SCAN_SOURCE_MAXIMUM_BYTES,

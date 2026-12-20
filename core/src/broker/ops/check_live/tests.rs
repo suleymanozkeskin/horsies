@@ -13,6 +13,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use super::registry::task_reference_of;
 use super::{
     check_live, DecodeSample, LiveCheckAnswer, LiveCheckInputs, LiveFinding, RegistryConflict,
     SeparateAppDatabaseConnection, TaskReference, WakeUpTimeLimit, DECODE_SAMPLE_MAXIMUM,
@@ -920,6 +921,7 @@ async fn insert_serving_worker(client: &tokio_postgres::Client, worker_id: i32, 
                  seats_isolated, seats_shared_async, seats_shared_thread, seats_down, \
                  child_process_count, tasks_without_body_count, telemetry_state, handler_child_state, queue_ids, \
                  child_pids, child_modes, child_states, child_occupants, child_stuck, \
+                 child_drain_started_at, child_drain_deadline, \
                  tasks_without_body, hostname, profile_name \
              ) VALUES ( \
                  $1, horsies.horsies_now(), horsies.horsies_now(), NULL, NULL, \
@@ -927,6 +929,7 @@ async fn insert_serving_worker(client: &tokio_postgres::Client, worker_id: i32, 
                  2, 0, 0, 0, \
                  0, 0, 1, 1, $2, \
                  $3, $4, $4, $4, $4, \
+                 '{}', '{}', \
                  $3, 'test-worker-host', NULL \
              )",
             &[&worker_id, &queue_ids, &empty_i32, &empty_i16],
@@ -1913,4 +1916,16 @@ async fn the_live_check_answer_carries_the_recorded_installation_id() {
     };
     assert_eq!(installation, RecordedInstallation::Recorded(stored_id));
     harness.teardown().await;
+}
+
+/// Tag 1 is a wait edge and tag 2 a hook; any other tag is a shape error
+/// text, never a hook.
+#[test]
+fn a_task_reference_tag_other_than_wait_edge_or_hook_is_refused_and_never_a_hook() {
+    assert_eq!(task_reference_of(1), Ok(TaskReference::WaitEdge));
+    assert_eq!(task_reference_of(2), Ok(TaskReference::Hook));
+    for tag in [0, 3, -1] {
+        let refused = task_reference_of(tag).expect_err("a tag outside 1 and 2");
+        assert!(refused.contains(&format!("reference {tag}")), "{refused}");
+    }
 }

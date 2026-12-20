@@ -8,9 +8,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use horsies::{StateChangeCause, WorkflowRunEvent};
 use horsies_e2e::harness::{Scenario, producer, wait_for_workers};
 use horsies_e2e::invariants::{self, body_key, effect_set};
-use horsies_e2e::programs::payouts::{self as program, child_label, ChildForm, ROLES};
-use horsies_e2e::selection::{Mode, Program, Selection};
+use horsies_e2e::programs::payouts::{self as program, ChildForm, ROLES, child_label};
 use horsies_e2e::scenario_per_mode;
+use horsies_e2e::selection::{Mode, Program, Selection};
 
 use support::*;
 
@@ -115,8 +115,7 @@ async fn scenario(mode: Mode) {
     let mut starts: BTreeMap<invariants::BodyKey, usize> = BTreeMap::new();
     for batch in failed.iter().chain(late.iter()) {
         for role in ROLES {
-            let _previous =
-                starts.insert(body_key("payout", &child_label(batch.label, role)), 1);
+            let _previous = starts.insert(body_key("payout", &child_label(batch.label, role)), 1);
         }
     }
     for key in &keeps {

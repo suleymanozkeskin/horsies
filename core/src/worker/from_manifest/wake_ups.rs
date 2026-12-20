@@ -154,7 +154,9 @@ pub(super) enum AfterWakeUp {
 }
 
 /// Waits for the end of the submitted `wake_up` and settles it; a wake-up
-/// kept for its fresh confirmation goes to the confirmations.
+/// kept for its fresh confirmation goes to the confirmations. The freed seat
+/// is notified only by [`forget_settled`], after the run is forgotten: a
+/// claim loop that wakes earlier would see the run still held.
 async fn settle_wake_up(
     dispatch: WakeUpDispatch,
     wake_up: PreparedBegunWakeUp,
@@ -162,13 +164,28 @@ async fn settle_wake_up(
     dispatched_at: tokio::time::Instant,
 ) {
     let end = wake_up_end(submitted).await;
-    dispatch.freed.notify_one();
+    #[cfg(test)]
+    super::seat_notify_probe::before_end_write(
+        super::seat_notify_probe::SettlePath::WakeUp,
+        &wake_up.workflow_name,
+        wake_up.workflow_run_id,
+        &dispatch.dispatched,
+    )
+    .await;
     dispatch
         .telemetry
         .wake_up_ended(&end, &wake_up, dispatched_at);
     let after = settle_end(&dispatch, &wake_up, end).await;
     #[cfg(test)]
     super::forget_hold::before_forget(&wake_up.workflow_name, wake_up.workflow_run_id).await;
+    #[cfg(test)]
+    super::seat_notify_probe::before_forget(
+        super::seat_notify_probe::SettlePath::WakeUp,
+        &wake_up.workflow_name,
+        wake_up.workflow_run_id,
+        &dispatch.dispatched,
+    )
+    .await;
     after_settled(&dispatch, wake_up, after);
 }
 

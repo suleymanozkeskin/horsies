@@ -142,6 +142,25 @@ impl HandlerChildSnapshotState {
     }
 }
 
+/// The drain clock of a child process in a snapshot
+/// (`horsies_worker_states.child_drain_started_at` and
+/// `child_drain_deadline`, one element per draining child in list order).
+/// A draining child ([`ChildState::Draining`]) carries its running clock;
+/// a child in any other state carries none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChildDrainClock {
+    /// No drain clock runs: the child serves, closes while its occupants
+    /// finish, or was killed.
+    NoDrainClock,
+    /// The drain clock runs since `started_at`, when an occupant of the
+    /// child was first stuck; the worker kills the child at `deadline` at
+    /// the latest (the `max_drain_time` of its pool after `started_at`).
+    Running {
+        started_at: DateTime<Utc>,
+        deadline: DateTime<Utc>,
+    },
+}
+
 /// One element of the parallel child process arrays in `horsies_worker_states`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChildProcessFact {
@@ -150,6 +169,9 @@ pub struct ChildProcessFact {
     pub state: ChildState,
     pub occupants: i16,
     pub stuck: i16,
+    /// The drain clock: [`ChildDrainClock::Running`] exactly when `state` is
+    /// [`ChildState::Draining`]; the writer refuses any other pair.
+    pub drain: ChildDrainClock,
 }
 
 /// Typed worker monitoring snapshot matching every column of
@@ -320,6 +342,7 @@ impl WorkerStateSnapshot {
                     child.stuck
                 )));
             }
+            check_drain_clock(idx, child)?;
         }
 
         let mut normalized = self.clone();
@@ -337,6 +360,106 @@ impl WorkerStateSnapshot {
     }
 }
 
+/// Refuses the drain clock of `child` (at `idx` of the list) unless it runs
+/// exactly when the child drains, and its deadline is not before its start.
+/// Pure.
+fn check_drain_clock(idx: usize, child: &ChildProcessFact) -> Result<(), WorkerStateError> {
+    match (child.state, child.drain) {
+        (
+            ChildState::Draining,
+            ChildDrainClock::Running {
+                started_at,
+                deadline,
+            },
+        ) => match deadline >= started_at {
+            true => Ok(()),
+            false => Err(WorkerStateError::Validation(format!(
+                "children[{idx}] drains with a deadline {deadline} before its drain start \
+                     {started_at}"
+            ))),
+        },
+        (ChildState::Draining, ChildDrainClock::NoDrainClock) => Err(WorkerStateError::Validation(
+            format!("children[{idx}] drains with no drain clock"),
+        )),
+        (
+            state @ (ChildState::Serving | ChildState::Killed | ChildState::Closing),
+            ChildDrainClock::Running { .. },
+        ) => Err(WorkerStateError::Validation(format!(
+            "children[{idx}] is {state:?} and carries a drain clock, which only a draining child \
+             has"
+        ))),
+        (
+            ChildState::Serving | ChildState::Killed | ChildState::Closing,
+            ChildDrainClock::NoDrainClock,
+        ) => Ok(()),
+    }
+}
+
+/// Why the drain clock arrays of a snapshot row do not pair with its
+/// draining children. The schema check `horsies_worker_states_child_drain_clocks`
+/// refuses each of these rows, so a reader that meets one reads a row that
+/// broke its contract.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum DrainClockShape {
+    #[error("the drain clock arrays differ in length: {started_at} starts, {deadlines} deadlines")]
+    ArraysDiffer { started_at: usize, deadlines: usize },
+    #[error("the draining child {index} has no drain clock: {clocks} clocks in the row")]
+    DrainingChildWithoutClock { index: usize, clocks: usize },
+    #[error("{clocks} drain clocks for {draining} draining children")]
+    ClocksWithoutDrainingChild { clocks: usize, draining: usize },
+}
+
+/// The drain clock of each child of `states`, in list order: the clocks of
+/// `started_at` and `deadline` (one per draining child, in list order) go to
+/// the draining children, and every other child has none. Pure.
+///
+/// Errors: [`DrainClockShape`] when the clocks do not pair with the
+/// draining children.
+pub(crate) fn drain_clocks_of(
+    states: &[ChildState],
+    started_at: &[DateTime<Utc>],
+    deadline: &[DateTime<Utc>],
+) -> Result<Vec<ChildDrainClock>, DrainClockShape> {
+    if started_at.len() != deadline.len() {
+        return Err(DrainClockShape::ArraysDiffer {
+            started_at: started_at.len(),
+            deadlines: deadline.len(),
+        });
+    }
+    let mut clocks = started_at.iter().zip(deadline.iter());
+    let mut drains = Vec::with_capacity(states.len());
+    for (index, state) in states.iter().enumerate() {
+        let drain = match state {
+            ChildState::Draining => match clocks.next() {
+                Some((started_at, deadline)) => ChildDrainClock::Running {
+                    started_at: *started_at,
+                    deadline: *deadline,
+                },
+                None => {
+                    return Err(DrainClockShape::DrainingChildWithoutClock {
+                        index,
+                        clocks: started_at.len(),
+                    })
+                }
+            },
+            ChildState::Serving | ChildState::Killed | ChildState::Closing => {
+                ChildDrainClock::NoDrainClock
+            }
+        };
+        drains.push(drain);
+    }
+    match clocks.next() {
+        None => Ok(drains),
+        Some(_) => Err(DrainClockShape::ClocksWithoutDrainingChild {
+            clocks: started_at.len(),
+            draining: states
+                .iter()
+                .filter(|state| **state == ChildState::Draining)
+                .count(),
+        }),
+    }
+}
+
 static INSERT_WORKER_STATE_SNAPSHOT: TypedStatement = TypedStatement::new(
     "insert_worker_state_snapshot",
     "INSERT INTO horsies.horsies_worker_states ( \
@@ -345,44 +468,48 @@ static INSERT_WORKER_STATE_SNAPSHOT: TypedStatement = TypedStatement::new(
          seats_isolated, seats_shared_async, seats_shared_thread, seats_down, \
          child_process_count, tasks_without_body_count, telemetry_state, queue_ids, \
          child_pids, child_modes, child_states, child_occupants, child_stuck, \
-         tasks_without_body, hostname, profile_name, handler_child_state \
+         tasks_without_body, hostname, profile_name, handler_child_state, \
+         child_drain_started_at, child_drain_deadline \
      ) VALUES ( \
          $1, COALESCE($2, horsies.horsies_now()), $3, $4, $5, \
          $6, $7, $8, $9, $10, \
          $11, $12, $13, $14, \
          $15, $16, $17, $18, \
          $19, $20, $21, $22, $23, \
-         $24, $25, $26, $27 \
+         $24, $25, $26, $27, \
+         $28, $29 \
      ) \
      RETURNING snapshot_at",
     &[
-        ParameterType::Int4,        // $1  worker_id
-        ParameterType::Timestamptz, // $2  snapshot_at (optional)
-        ParameterType::Timestamptz, // $3  worker_started_at
-        ParameterType::Int8,        // $4  memory_bytes
-        ParameterType::Int8,        // $5  children_memory_bytes
-        ParameterType::Int4,        // $6  pid
-        ParameterType::Int4,        // $7  cpu_millicores
-        ParameterType::Int4,        // $8  attempts_running
-        ParameterType::Int4,        // $9  attempts_claimed
-        ParameterType::Int4,        // $10 wake_ups_running
-        ParameterType::Int4,        // $11 seats_isolated
-        ParameterType::Int4,        // $12 seats_shared_async
-        ParameterType::Int4,        // $13 seats_shared_thread
-        ParameterType::Int4,        // $14 seats_down
-        ParameterType::Int4,        // $15 child_process_count
-        ParameterType::Int4,        // $16 tasks_without_body_count
-        ParameterType::Int2,        // $17 telemetry_state
-        ParameterType::Int2Array,   // $18 queue_ids
-        ParameterType::Int4Array,   // $19 child_pids
-        ParameterType::Int2Array,   // $20 child_modes
-        ParameterType::Int2Array,   // $21 child_states
-        ParameterType::Int2Array,   // $22 child_occupants
-        ParameterType::Int2Array,   // $23 child_stuck
-        ParameterType::Int4Array,   // $24 tasks_without_body
-        ParameterType::Text,        // $25 hostname
-        ParameterType::Text,        // $26 profile_name
-        ParameterType::Int2,        // $27 handler_child_state
+        ParameterType::Int4,             // $1  worker_id
+        ParameterType::Timestamptz,      // $2  snapshot_at (optional)
+        ParameterType::Timestamptz,      // $3  worker_started_at
+        ParameterType::Int8,             // $4  memory_bytes
+        ParameterType::Int8,             // $5  children_memory_bytes
+        ParameterType::Int4,             // $6  pid
+        ParameterType::Int4,             // $7  cpu_millicores
+        ParameterType::Int4,             // $8  attempts_running
+        ParameterType::Int4,             // $9  attempts_claimed
+        ParameterType::Int4,             // $10 wake_ups_running
+        ParameterType::Int4,             // $11 seats_isolated
+        ParameterType::Int4,             // $12 seats_shared_async
+        ParameterType::Int4,             // $13 seats_shared_thread
+        ParameterType::Int4,             // $14 seats_down
+        ParameterType::Int4,             // $15 child_process_count
+        ParameterType::Int4,             // $16 tasks_without_body_count
+        ParameterType::Int2,             // $17 telemetry_state
+        ParameterType::Int2Array,        // $18 queue_ids
+        ParameterType::Int4Array,        // $19 child_pids
+        ParameterType::Int2Array,        // $20 child_modes
+        ParameterType::Int2Array,        // $21 child_states
+        ParameterType::Int2Array,        // $22 child_occupants
+        ParameterType::Int2Array,        // $23 child_stuck
+        ParameterType::Int4Array,        // $24 tasks_without_body
+        ParameterType::Text,             // $25 hostname
+        ParameterType::Text,             // $26 profile_name
+        ParameterType::Int2,             // $27 handler_child_state
+        ParameterType::TimestamptzArray, // $28 child_drain_started_at
+        ParameterType::TimestamptzArray, // $29 child_drain_deadline
     ],
 );
 
@@ -394,7 +521,8 @@ static READ_LATEST_WORKER_STATES: TypedStatement = TypedStatement::new(
          seats_isolated, seats_shared_async, seats_shared_thread, seats_down, \
          child_process_count, tasks_without_body_count, telemetry_state, queue_ids, \
          child_pids, child_modes, child_states, child_occupants, child_stuck, \
-         tasks_without_body, hostname, profile_name, handler_child_state \
+         tasks_without_body, hostname, profile_name, handler_child_state, \
+         child_drain_started_at, child_drain_deadline \
      FROM horsies.horsies_worker_states \
      ORDER BY worker_id, snapshot_at DESC",
     &[],
@@ -418,12 +546,24 @@ pub async fn write_worker_state_snapshot(
     let mut child_states = Vec::with_capacity(normalized.children.len());
     let mut child_occupants = Vec::with_capacity(normalized.children.len());
     let mut child_stuck = Vec::with_capacity(normalized.children.len());
+    let mut child_drain_started_at = Vec::new();
+    let mut child_drain_deadline = Vec::new();
     for child in &normalized.children {
         child_pids.push(child.pid);
         child_modes.push(child.mode.to_db_code());
         child_states.push(child.state.as_i16());
         child_occupants.push(child.occupants);
         child_stuck.push(child.stuck);
+        match child.drain {
+            ChildDrainClock::NoDrainClock => {}
+            ChildDrainClock::Running {
+                started_at,
+                deadline,
+            } => {
+                child_drain_started_at.push(started_at);
+                child_drain_deadline.push(deadline);
+            }
+        }
     }
 
     let stmt = &INSERT_WORKER_STATE_SNAPSHOT;
@@ -456,6 +596,8 @@ pub async fn write_worker_state_snapshot(
         .value(&normalized.hostname)
         .value(&normalized.profile_name)
         .value(&handler_child_state)
+        .value(&child_drain_started_at)
+        .value(&child_drain_deadline)
         .finish();
     log.log(stmt);
     let rows = pool
@@ -498,6 +640,8 @@ pub async fn read_latest_worker_states(
         let child_states: Vec<i16> = column(row, stmt, "child_states")?;
         let child_occupants: Vec<i16> = column(row, stmt, "child_occupants")?;
         let child_stuck: Vec<i16> = column(row, stmt, "child_stuck")?;
+        let drain_started_at: Vec<DateTime<Utc>> = column(row, stmt, "child_drain_started_at")?;
+        let drain_deadline: Vec<DateTime<Utc>> = column(row, stmt, "child_drain_deadline")?;
 
         let count = child_pids.len();
         if child_modes.len() != count
@@ -518,14 +662,26 @@ pub async fn read_latest_worker_states(
             }));
         }
 
+        let states = child_states
+            .iter()
+            .map(|code| ChildState::from_i16(*code))
+            .collect::<Result<Vec<_>, _>>()?;
+        let drains =
+            drain_clocks_of(&states, &drain_started_at, &drain_deadline).map_err(|shape| {
+                WorkerStateError::RowDecode(RowDecodeError::Shape {
+                    statement: stmt.name(),
+                    reason: shape.to_string(),
+                })
+            })?;
         let mut children = Vec::with_capacity(count);
         for idx in 0..count {
             children.push(ChildProcessFact {
                 pid: child_pids[idx],
                 mode: stored_child_mode(child_modes[idx])?,
-                state: ChildState::from_i16(child_states[idx])?,
+                state: states[idx],
                 occupants: child_occupants[idx],
                 stuck: child_stuck[idx],
+                drain: drains[idx],
             });
         }
 

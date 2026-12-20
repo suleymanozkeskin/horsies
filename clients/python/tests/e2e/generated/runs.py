@@ -82,7 +82,7 @@ def _workflow_ref(
                     raise AssertionError(f'a gen_durable of version {other}')
 
 
-def _path_of_input(value: object) -> str:
+def _path_of_input(value: object) -> str:  # SAFETY: the value is the input of a run read back as JSON data of any type; the function checks its type before it reads it
     assert isinstance(value, RunIn), f'the input of a workflow run is not a RunIn: {value!r}'
     return parse_run(value.text).path
 
@@ -179,9 +179,9 @@ async def _index_pass(app: horsies.AsyncHorsies, pal: Palette) -> dict[str, RunH
     return found
 
 
-def _first_path(value: object) -> str | None:
+def _first_path(value: object) -> str | None:  # SAFETY: the value is the input of a run read back as JSON data of any type; the function checks its type before it reads it
     if isinstance(value, dict):
-        record = cast('dict[str, object]', value)
+        record = cast('dict[str, object]', value)  # SAFETY: the value is the input of a run read back as JSON data of any type; the function checks its type before it reads it
         path = record.get('path')
         if isinstance(path, str):
             return path
@@ -190,7 +190,7 @@ def _first_path(value: object) -> str | None:
             if found_item is not None:
                 return found_item
     elif isinstance(value, list):
-        for item in cast('list[object]', value):
+        for item in cast('list[object]', value):  # SAFETY: the value is the input of a run read back as JSON data of any type; the function checks its type before it reads it
             found_item = _first_path(item)
             if found_item is not None:
                 return found_item

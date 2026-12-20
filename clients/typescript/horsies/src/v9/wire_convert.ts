@@ -17,6 +17,7 @@ import type {
   WorkflowRunNotice,
 } from "../_catalog/events.ts";
 import type {
+  ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrain as WireDrainClock,
   ReadTaskStateAns,
   ReadTaskStateAnsRunOrigin,
   ReadWorkflowStateAns,
@@ -37,6 +38,7 @@ import type {
   CancelCause,
   DeadlineCause,
   DeclaredErrorCode,
+  DrainClock,
   DroppedByRetention,
   FeedEvent,
   Origin,
@@ -59,6 +61,20 @@ import type {
   WorkflowRunId,
   WorkflowRunState,
 } from "./types.ts";
+
+/** The drain clock of a child process, from its wire form: each wire kind is its own public kind. */
+export function convertDrainClock(drain: WireDrainClock): DrainClock {
+  switch (drain.kind) {
+    case "no_drain_clock":
+      return { kind: "NO_DRAIN_CLOCK" };
+    case "running":
+      return {
+        kind: "RUNNING",
+        startedAt: microsToDate(drain.startedAt),
+        deadline: microsToDate(drain.deadline),
+      };
+  }
+}
 
 /** Convert epoch microseconds (wire number) to JS `Date`. */
 export function microsToDate(us: number): Date {

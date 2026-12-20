@@ -15,9 +15,9 @@ use horsies::{
     AllOf, Attempt, AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec,
     BlockingTask, BlockingTaskSpec, BuiltInCode, ChildAtParentEnd, Definitions, DurableFunction,
     DurableFunctionCall, DurableFunctionSpec, DurableRunRef, Execution, FirstOf1, Graph,
-    GraphBuilder, GraphChildEndReason, GraphEnd, GraphRunRef, GraphSpec,
-    HorsiesError, NoError, RunDeadline, RunStop, Signal, StepError,
-    StopRequestAnswer, Task, TaskRunRef, TaskSpec, Worker, WorkflowContext,
+    GraphBuilder, GraphChildEndReason, GraphEnd, GraphRunRef, GraphSpec, HorsiesError, NoError,
+    RunDeadline, RunStop, Signal, StepError, StopRequestAnswer, Task, TaskRunRef, TaskSpec, Worker,
+    WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
 
@@ -177,10 +177,7 @@ macro_rules! async_program {
                     TaskSpec::new($execution, GATED_BODY_TIMEOUT).retry(loss_retry())
                 }
 
-                async fn run(
-                    attempt: Attempt,
-                    input: Label,
-                ) -> Result<Done, AttemptStop<NoError>> {
+                async fn run(attempt: Attempt, input: Label) -> Result<Done, AttemptStop<NoError>> {
                     let label = input.label;
                     start_only("settle", &label, &attempt).await;
                     let gate = gate_name("settle", &label);
@@ -190,7 +187,7 @@ macro_rules! async_program {
                             return Ok(Done {
                                 stage: "settle".to_owned(),
                                 label,
-                            })
+                            });
                         }
                         Ok(StoppableGateAnswer::TimedOut(closed)) => {
                             panic!("settle {label}: the gate {} was never opened", closed.gate)
@@ -217,10 +214,7 @@ macro_rules! async_program {
                     TaskSpec::new($execution, GATED_BODY_TIMEOUT).retry(loss_retry())
                 }
 
-                async fn run(
-                    attempt: Attempt,
-                    input: Label,
-                ) -> Result<Done, AttemptStop<NoError>> {
+                async fn run(attempt: Attempt, input: Label) -> Result<Done, AttemptStop<NoError>> {
                     let label = input.label;
                     start_only("ledger", &label, &attempt).await;
                     let gate = gate_name("ledger", &label);
@@ -230,7 +224,7 @@ macro_rules! async_program {
                             return Ok(Done {
                                 stage: "ledger".to_owned(),
                                 label,
-                            })
+                            });
                         }
                         Ok(StoppableGateAnswer::TimedOut(closed)) => {
                             panic!("ledger {label}: the gate {} was never opened", closed.gate)
@@ -257,15 +251,9 @@ macro_rules! async_program {
                     TaskSpec::new($execution, BODY_TIMEOUT).retry(exception_retry())
                 }
 
-                async fn run(
-                    attempt: Attempt,
-                    input: Label,
-                ) -> Result<Done, AttemptStop<NoError>> {
+                async fn run(attempt: Attempt, input: Label) -> Result<Done, AttemptStop<NoError>> {
                     start_only("flaky", &input.label, &attempt).await;
-                    panic!(
-                        "flaky {}: raises on every attempt, on purpose",
-                        input.label
-                    );
+                    panic!("flaky {}: raises on every attempt, on purpose", input.label);
                 }
             }
 
@@ -431,9 +419,8 @@ macro_rules! async_program {
                             ChildAtParentEnd::Cancel,
                         )
                         .await;
-                    let (a1, a2, a3, a4, a5, l1, l2, l3) = ctx
-                        .wait_all((a1, a2, a3, a4, a5, l1, l2, l3))
-                        .await;
+                    let (a1, a2, a3, a4, a5, l1, l2, l3) =
+                        ctx.wait_all((a1, a2, a3, a4, a5, l1, l2, l3)).await;
                     let names = ACCOUNTS.into_iter().chain(LEDGERS);
                     let ends = names
                         .zip([
@@ -469,7 +456,9 @@ macro_rules! async_program {
                     .graph::<LedgerCheck>()
             }
 
-            pub fn accounts_call(value: Accounts) -> DurableFunctionCall<Accounts, Settlement, NoError> {
+            pub fn accounts_call(
+                value: Accounts,
+            ) -> DurableFunctionCall<Accounts, Settlement, NoError> {
                 SettleAccounts::call(value)
             }
         }
@@ -494,10 +483,7 @@ pub mod shared_thread {
             BlockingTaskSpec::new(Execution::Shared, GATED_BODY_TIMEOUT).retry(loss_retry())
         }
 
-        fn run(
-            attempt: blocking::Attempt,
-            input: Label,
-        ) -> Result<Done, AttemptStop<NoError>> {
+        fn run(attempt: blocking::Attempt, input: Label) -> Result<Done, AttemptStop<NoError>> {
             let label = input.label;
             start_only_blocking("settle", &label, &attempt);
             let gate = gate_name("settle", &label);
@@ -507,7 +493,7 @@ pub mod shared_thread {
                     return Ok(Done {
                         stage: "settle".to_owned(),
                         label,
-                    })
+                    });
                 }
                 Ok(StoppableGateAnswer::TimedOut(closed)) => {
                     panic!("settle {label}: the gate {} was never opened", closed.gate)
@@ -534,10 +520,7 @@ pub mod shared_thread {
             BlockingTaskSpec::new(Execution::Shared, GATED_BODY_TIMEOUT).retry(loss_retry())
         }
 
-        fn run(
-            attempt: blocking::Attempt,
-            input: Label,
-        ) -> Result<Done, AttemptStop<NoError>> {
+        fn run(attempt: blocking::Attempt, input: Label) -> Result<Done, AttemptStop<NoError>> {
             let label = input.label;
             start_only_blocking("ledger", &label, &attempt);
             let gate = gate_name("ledger", &label);
@@ -547,7 +530,7 @@ pub mod shared_thread {
                     return Ok(Done {
                         stage: "ledger".to_owned(),
                         label,
-                    })
+                    });
                 }
                 Ok(StoppableGateAnswer::TimedOut(closed)) => {
                     panic!("ledger {label}: the gate {} was never opened", closed.gate)
@@ -574,15 +557,9 @@ pub mod shared_thread {
             BlockingTaskSpec::new(Execution::Shared, BODY_TIMEOUT).retry(exception_retry())
         }
 
-        fn run(
-            attempt: blocking::Attempt,
-            input: Label,
-        ) -> Result<Done, AttemptStop<NoError>> {
+        fn run(attempt: blocking::Attempt, input: Label) -> Result<Done, AttemptStop<NoError>> {
             start_only_blocking("flaky", &input.label, &attempt);
-            panic!(
-                "flaky {}: raises on every attempt, on purpose",
-                input.label
-            );
+            panic!("flaky {}: raises on every attempt, on purpose", input.label);
         }
     }
 
@@ -732,8 +709,7 @@ pub mod shared_thread {
                 .deadline(RunDeadline::After(CHILD_DEADLINE)),
                 ChildAtParentEnd::Cancel,
             );
-            let (a1, a2, a3, a4, a5, l1, l2, l3) =
-                ctx.wait_all((a1, a2, a3, a4, a5, l1, l2, l3));
+            let (a1, a2, a3, a4, a5, l1, l2, l3) = ctx.wait_all((a1, a2, a3, a4, a5, l1, l2, l3));
             let names = ACCOUNTS.into_iter().chain(LEDGERS);
             let ends = names
                 .zip([
@@ -785,7 +761,10 @@ pub fn worker(mode: Mode) -> Worker {
     mixed_worker(&format!("cmp04-{}", mode.name()), ISOLATED_PROCESSES)
 }
 
-pub fn accounts_call(mode: Mode, value: Accounts) -> DurableFunctionCall<Accounts, Settlement, NoError> {
+pub fn accounts_call(
+    mode: Mode,
+    value: Accounts,
+) -> DurableFunctionCall<Accounts, Settlement, NoError> {
     match mode {
         Mode::Isolated => isolated::accounts_call(value),
         Mode::SharedAsync => shared_async::accounts_call(value),

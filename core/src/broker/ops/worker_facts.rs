@@ -27,7 +27,8 @@ use crate::broker::core_rows::{checkout_batch, column, query_on, RowDecodeError,
 use crate::broker::error::BrokerError;
 use crate::db::{CorePool, ParameterType, Row, TypedStatement};
 use crate::worker::worker_state::{
-    stored_child_mode, ChildState, HandlerChildSnapshotState, TelemetryState, WorkerStateError,
+    drain_clocks_of, stored_child_mode, ChildDrainClock, ChildState, HandlerChildSnapshotState,
+    TelemetryState, WorkerStateError,
 };
 
 /// The most workers one read lists. A fleet of this size is beyond what a
@@ -68,6 +69,9 @@ pub struct ChildProcessFacts {
     pub state: ChildState,
     pub occupants: i16,
     pub stuck_occupants: i16,
+    /// The drain clock: running exactly when `state` is
+    /// [`ChildState::Draining`] (the row's schema check holds it).
+    pub drain: ChildDrainClock,
 }
 
 /// The seats that a snapshot declares, by mode, and the seats out of service.
@@ -214,7 +218,7 @@ static READ_WORKER_FACTS: TypedStatement = TypedStatement::new(
          s.seats_isolated, s.seats_shared_async, s.seats_shared_thread, s.seats_down, \
          s.child_process_count, s.tasks_without_body_count, s.telemetry_state, s.handler_child_state, \
          s.child_pids, s.child_modes, s.child_states, s.child_occupants, s.child_stuck, \
-         s.hostname, s.profile_name, \
+         s.child_drain_started_at, s.child_drain_deadline, s.hostname, s.profile_name, \
          coalesce((SELECT array_agg(q.name ORDER BY q.name) FROM horsies.horsies_queues q \
                    WHERE q.queue_id = ANY (s.queue_ids)), ARRAY[]::text[]) AS queue_names, \
          coalesce((SELECT array_agg(t.name ORDER BY t.name) FROM horsies.horsies_task_names t \
@@ -383,14 +387,30 @@ fn decode_children(row: &Row, worker_id: i32) -> Result<Vec<ChildProcessFacts>, 
         )));
     }
     let stored = |cause| WorkerFactsError::StoredFact { worker_id, cause };
+    let states = states
+        .iter()
+        .map(|code| ChildState::from_i16(*code))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(stored)?;
+    let drain_started_at: Vec<DateTime<Utc>> =
+        column(row, statement, "child_drain_started_at").map_err(BrokerError::from)?;
+    let drain_deadline: Vec<DateTime<Utc>> =
+        column(row, statement, "child_drain_deadline").map_err(BrokerError::from)?;
+    let drains = drain_clocks_of(&states, &drain_started_at, &drain_deadline).map_err(|shape| {
+        WorkerFactsError::Broker(BrokerError::RowDecode(RowDecodeError::Shape {
+            statement: statement.name(),
+            reason: format!("worker {worker_id}: {shape}"),
+        }))
+    })?;
     let mut children = Vec::with_capacity(pids.len());
     for index in 0..pids.len() {
         children.push(ChildProcessFacts {
             pid: pids[index],
             mode: stored_child_mode(modes[index]).map_err(stored)?,
-            state: ChildState::from_i16(states[index]).map_err(stored)?,
+            state: states[index],
             occupants: occupants[index],
             stuck_occupants: stuck[index],
+            drain: drains[index],
         });
     }
     Ok(children)

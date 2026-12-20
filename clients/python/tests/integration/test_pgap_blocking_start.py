@@ -90,8 +90,8 @@ async def test_a_start_with_an_input_that_the_wire_cannot_hold_is_refused_in_bot
     async with runtime:
         blocking = _blocking_app(db_url)
         before = await table_count(db_url, 'horsies_workflow_runs')
-        refused_async: Any = await runtime.app.start(_graph, Plan(n=float('nan')))  # type: ignore[arg-type]
-        refused_blocking: Any = await asyncio.to_thread(blocking.start, _graph, Plan(n=float('nan')))  # type: ignore[arg-type]
+        refused_async: Any = await runtime.app.start(_graph, Plan(n=float('nan')))  # type: ignore[arg-type]  # SAFETY: the input holds a value that the wire refuses on purpose: the test sends it to see the refusal
+        refused_blocking: Any = await asyncio.to_thread(blocking.start, _graph, Plan(n=float('nan')))  # type: ignore[arg-type]  # SAFETY: the input holds a value that the wire refuses on purpose: the test sends it to see the refusal
         after = await table_count(db_url, 'horsies_workflow_runs')
         await asyncio.to_thread(blocking.close)
     for refused in (refused_async, refused_blocking):

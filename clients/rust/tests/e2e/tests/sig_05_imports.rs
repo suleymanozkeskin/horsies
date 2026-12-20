@@ -6,22 +6,22 @@ use std::time::Duration;
 
 use horsies::{
     Client, DurableRunEndReason, EndRequestOutcome, Origin, RunEndKind, RunId, StateChangeCause,
-    StepFacts, WaitError, WorkflowRunEvent, WorkflowRunEndCancel,
+    StepFacts, WaitError, WorkflowRunEndCancel, WorkflowRunEvent,
 };
 use horsies_e2e::harness::{Scenario, producer, wait_for_workers};
 use horsies_e2e::helpers::{child_run, wait_body_keys, wait_for_end};
 use horsies_e2e::invariants::{
-    self, body_key, completed_text, effect_set, workflow_id, StepAddress,
+    self, StepAddress, body_key, completed_text, effect_set, workflow_id,
 };
 use horsies_e2e::ledger;
 use horsies_e2e::liveness::STEP_BOUND;
 use horsies_e2e::mix;
 use horsies_e2e::programs::imports::{
-    self as program, child_label, gate_name, ChildForm, ChildGraphRef, ChildDurableRef, Done,
-    ImportIn, ImportRef, CHILD_STEP_CANCEL, CHILD_STEP_KEEP, CHILD_STEP_WAITED, ROLES,
+    self as program, CHILD_STEP_CANCEL, CHILD_STEP_KEEP, CHILD_STEP_WAITED, ChildDurableRef,
+    ChildForm, ChildGraphRef, Done, ImportIn, ImportRef, ROLES, child_label, gate_name,
 };
-use horsies_e2e::selection::{Mode, Program, Selection};
 use horsies_e2e::scenario_per_mode;
+use horsies_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const WINDOW: Duration = Duration::from_secs(3);
@@ -174,10 +174,7 @@ async fn scenario(mode: Mode) {
         let _previous = roots.insert(job, root);
     }
     for (job, _, _) in JOBS {
-        let labels: Vec<String> = ROLES
-            .iter()
-            .map(|role| child_label(job, role))
-            .collect();
+        let labels: Vec<String> = ROLES.iter().map(|role| child_label(job, role)).collect();
         let label_refs: Vec<&str> = labels.iter().map(String::as_str).collect();
         wait_body_keys(&url, "child", &label_refs, 1).await;
     }
@@ -213,7 +210,11 @@ async fn scenario(mode: Mode) {
         }
     }
     let again = app
-        .request_end(&roots["JD"], Duration::from_secs(300), "JD: a later request")
+        .request_end(
+            &roots["JD"],
+            Duration::from_secs(300),
+            "JD: a later request",
+        )
         .await;
     match again {
         EndRequestOutcome::EarlierEndRequestKept { window_ends_at } => {
@@ -313,11 +314,9 @@ async fn scenario(mode: Mode) {
             }
         };
         match definition {
-            StepFacts::Released(released) => assert_eq!(
-                &released.child,
-                keep.id(),
-                "{job}: released child"
-            ),
+            StepFacts::Released(released) => {
+                assert_eq!(&released.child, keep.id(), "{job}: released child")
+            }
             other => panic!("{job}: keep step facts {other}"),
         }
         for role in ROLES {

@@ -31,6 +31,7 @@
     clippy::unused_result_ok
 )]
 
+use chrono::{DateTime, Utc};
 use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
 use std::sync::Arc;
 use std::time::Duration;
@@ -55,7 +56,7 @@ use crate::worker::executor::protocol::{
     NoticeForwarding, PoolMaxSize, PoolMinSize, ProcessId, SharedAsyncChild, SharedThreadChild,
     StartHookLimit, StoredValueLimitBytes, ThreadSeats, WakeUpFrame,
 };
-use crate::worker::executor::slots::board::DrainingChild;
+use crate::worker::executor::slots::board::{DrainClockRun, DrainingChild};
 use crate::worker::executor::slots::pool::IsolatedWakeUpSeats;
 use crate::worker::executor::slots::shared::SharedWakeUpSeats;
 #[cfg(test)]
@@ -76,7 +77,7 @@ use crate::worker::executor::supervisor::{
     ChildCommand, PreloadMode, PreloadPlan, SpawnerHandle, CHILD_KILL_WAIT,
 };
 use crate::worker::held_ends::HeldEndsCapacity;
-use crate::worker::worker_state::{ChildProcessFact, ChildState, ClassCounts};
+use crate::worker::worker_state::{ChildDrainClock, ChildProcessFact, ChildState, ClassCounts};
 use crate::worker_manifest::WorkerEndedSpans;
 
 #[cfg(test)]
@@ -593,6 +594,7 @@ impl ChildrenView {
     /// isolated child reports no occupant count here; the snapshot counts
     /// the held attempts apart.
     pub fn board_facts(&self) -> BoardFacts {
+        let now = SnapshotClock::now();
         let mut facts = BoardFacts::default();
         for mode in ExecutionMode::ALL {
             let seats_per_child = match mode {
@@ -608,21 +610,31 @@ impl ChildrenView {
                     }
                     SlotPhase::Serving { pid } => {
                         facts.seats = facts.seats.plus(mode, seats_per_child);
-                        facts.push_child(pid, mode, ChildState::Serving, 0, 0);
+                        facts.push_child(pid, mode, SnapshotChild::Serving);
                     }
                     SlotPhase::Closing { pid, runs } => {
                         facts.seats = facts.seats.plus(mode, seats_per_child);
-                        facts.push_child(pid, mode, ChildState::Closing, runs, 0);
+                        facts.push_child(pid, mode, SnapshotChild::Closing { runs });
                     }
                 }
                 for child in &slot.draining {
                     match child {
                         DrainingChild::NoChild => {}
                         DrainingChild::Closing { pid, runs } => {
-                            facts.push_child(*pid, mode, ChildState::Closing, *runs, 0);
+                            facts.push_child(*pid, mode, SnapshotChild::Closing { runs: *runs });
                         }
-                        DrainingChild::Draining { pid, runs, stuck } => {
-                            facts.push_child(*pid, mode, ChildState::Draining, *runs, *stuck);
+                        DrainingChild::Draining {
+                            pid,
+                            runs,
+                            stuck,
+                            clock,
+                        } => {
+                            let draining = SnapshotChild::Draining {
+                                runs: *runs,
+                                stuck: *stuck,
+                                clock: now.wall_clock_of(*clock),
+                            };
+                            facts.push_child(*pid, mode, draining);
                         }
                     }
                 }
@@ -643,21 +655,92 @@ pub struct BoardFacts {
     pub children: Vec<ChildProcessFact>,
 }
 
-impl BoardFacts {
-    fn push_child(
-        &mut self,
-        pid: ProcessId,
-        mode: ExecutionMode,
-        state: ChildState,
+/// A child process with a slot, as the snapshot writes it: each state with
+/// its own facts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SnapshotChild {
+    /// It serves its slot; an isolated child reports no occupant count here.
+    Serving,
+    /// It is closed and its `runs` occupants are finishing: no drain clock.
+    Closing { runs: u32 },
+    /// It is closed, with `runs` occupants of which `stuck` are stuck, and
+    /// its drain clock `clock` runs.
+    Draining {
         runs: u32,
         stuck: u32,
-    ) {
+        clock: ChildDrainClock,
+    },
+}
+
+/// The monotonic clock and the wall clock, read together once for a
+/// snapshot: a drain clock of the board, kept on the monotonic clock, is
+/// written in wall-clock time against this pair.
+#[derive(Debug, Clone, Copy)]
+struct SnapshotClock {
+    monotonic: tokio::time::Instant,
+    wall: DateTime<Utc>,
+}
+
+impl SnapshotClock {
+    fn now() -> Self {
+        Self {
+            monotonic: tokio::time::Instant::now(),
+            wall: Utc::now(),
+        }
+    }
+
+    /// The running drain clock `clock` in wall-clock time. Pure.
+    fn wall_clock_of(self, clock: DrainClockRun) -> ChildDrainClock {
+        ChildDrainClock::Running {
+            started_at: self.wall_time_of(clock.started_at),
+            deadline: self.wall_time_of(clock.kill_at),
+        }
+    }
+
+    /// The wall-clock time of the monotonic instant `instant`. Pure.
+    ///
+    /// # Panics
+    ///
+    /// When `instant` is so far from this snapshot that the wall clock
+    /// cannot hold it: an instant of a drain clock of this process is at most
+    /// a `max_drain_time` away from its start, far within the range.
+    fn wall_time_of(self, instant: tokio::time::Instant) -> DateTime<Utc> {
+        let wall = match instant.checked_duration_since(self.monotonic) {
+            Some(ahead) => chrono::TimeDelta::from_std(ahead)
+                .ok()
+                .and_then(|ahead| self.wall.checked_add_signed(ahead)),
+            None => chrono::TimeDelta::from_std(self.monotonic.duration_since(instant))
+                .ok()
+                .and_then(|behind| self.wall.checked_sub_signed(behind)),
+        };
+        wall.unwrap_or_else(|| {
+            panic!(
+                "the drain clock instant {instant:?} is too far from the snapshot at {:?} ({}) \
+                 for a wall-clock time",
+                self.monotonic, self.wall
+            )
+        })
+    }
+}
+
+impl BoardFacts {
+    fn push_child(&mut self, pid: ProcessId, mode: ExecutionMode, child: SnapshotChild) {
+        let (state, runs, stuck, drain) = match child {
+            SnapshotChild::Serving => (ChildState::Serving, 0, 0, ChildDrainClock::NoDrainClock),
+            SnapshotChild::Closing { runs } => {
+                (ChildState::Closing, runs, 0, ChildDrainClock::NoDrainClock)
+            }
+            SnapshotChild::Draining { runs, stuck, clock } => {
+                (ChildState::Draining, runs, stuck, clock)
+            }
+        };
         self.children.push(ChildProcessFact {
             pid: i32::try_from(pid.get()).unwrap_or(i32::MAX),
             mode,
             state,
             occupants: i16::try_from(runs).unwrap_or(i16::MAX),
             stuck: i16::try_from(stuck).unwrap_or(i16::MAX),
+            drain,
         });
     }
 }

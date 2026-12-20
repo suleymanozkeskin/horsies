@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import asyncio
-import os
 import pathlib
 import threading
 import time
@@ -13,6 +12,7 @@ from datetime import timedelta
 from typing import Any
 
 import horsies
+from tests import environment
 
 
 class Marked(horsies.Error, code='SS2_MARKED'):
@@ -44,7 +44,7 @@ def _thread_task(name: str, timeout_s: float, **kwargs: Any) -> Any:
 
 
 def _async_task(name: str, timeout_s: float, **kwargs: Any) -> Any:
-    options: dict[str, Any] = {'cancel_grace': timedelta(milliseconds=500), **kwargs}
+    options: dict[str, Any] = {'cancel_grace': timedelta(milliseconds=500), **kwargs}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     return horsies.task(
         name,
         execution=horsies.Execution.SHARED,
@@ -55,7 +55,7 @@ def _async_task(name: str, timeout_s: float, **kwargs: Any) -> Any:
 
 
 def _isolated_task(name: str, timeout_s: float, **kwargs: Any) -> Any:
-    options: dict[str, Any] = {'cancel_grace': timedelta(milliseconds=500), **kwargs}
+    options: dict[str, Any] = {'cancel_grace': timedelta(milliseconds=500), **kwargs}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     return horsies.task(
         name,
         execution=horsies.Execution.ISOLATED,
@@ -282,7 +282,7 @@ def _build(name: str, *, thread_seats: int = 3, **worker_kwargs: Any) -> horsies
         shutdown_wait_limit=timedelta(seconds=10),
         **worker_kwargs,
     )
-    created = horsies.AsyncHorsies.create(S2_DEFS, database=horsies.Database(url=os.environ['DATABASE_URL']), worker=worker)
+    created = horsies.AsyncHorsies.create(S2_DEFS, database=horsies.Database(url=environment.required_variable('DATABASE_URL')), worker=worker)
     assert isinstance(created, horsies.Ok), created
     return created.value
 

@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import importlib
 import os
-import pathlib
 import sys
 from dataclasses import dataclass
 from enum import Enum
@@ -24,15 +23,11 @@ class ReportFormatValue(Protocol):
     def value(self) -> str: ...
 
 
-V10_PROGRAMS_PY = pathlib.Path(
-    '/Users/suleyman/Desktop/Personal-Projects/task-lib/roadmap/durable-execution/redesign/api/v10/programs/python'
-)
-V10_ACME_SRC = pathlib.Path(
-    '/Users/suleyman/Desktop/Personal-Projects/task-lib/roadmap/durable-execution/redesign/api/v10/programs/python/acme_billing/src'
-)
-V10_ACME_TESTS = pathlib.Path(
-    '/Users/suleyman/Desktop/Personal-Projects/task-lib/roadmap/durable-execution/redesign/api/v10/programs/python/acme_billing/tests'
-)
+from tests.v10_paths import V10_ROOT
+
+V10_PROGRAMS_PY = V10_ROOT / 'programs' / 'python'
+V10_ACME_SRC = V10_PROGRAMS_PY / 'acme_billing' / 'src'
+V10_ACME_TESTS = V10_PROGRAMS_PY / 'acme_billing' / 'tests'
 
 
 def ensure_v10_program_paths(*, database_url: str | None = None) -> None:

@@ -10,6 +10,7 @@ output JSON file named by the caller.
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import datetime
 import importlib.abc
 import importlib.util
@@ -96,6 +97,7 @@ from tests.e2e.generated.checks import CheckReport, format_report, judge
 from tests.e2e.generated.corpus import CorpusEntry, known_open_signatures, load_corpus, parse_entry, signature_from, signature_json
 from tests.e2e.generated.generate import generate
 from tests.e2e.generated.listing import listing
+from tests.e2e.generated.live_filter import LivePlan, NotLive, plan_live
 from tests.e2e.generated.runner import KnownFindings, classify
 from tests.e2e.generated.selection import CorpusItem, FileItem, Item, RepeatItem, SeedItem, item_id, select_items
 from tests.e2e.generated.signature import Signature, signatures_of
@@ -344,6 +346,38 @@ def judge_command(args: argparse.Namespace) -> int:
     return 0
 
 
+def live_plan_command(args: argparse.Namespace) -> int:
+    plans: list[JsonObject] = []
+    for seed in args.seed:
+        case = dataclasses.replace(generate(seed), runtime='live')
+        plan = plan_live(case)
+        if isinstance(plan, NotLive):
+            plans.append({'seed': seed, 'live': False, 'reason': plan.reason, 'detail': plan.detail})
+            continue
+        assert isinstance(plan, LivePlan)
+        plans.append(
+            {
+                'seed': seed,
+                'live': True,
+                'mode': case.mode,
+                'case_text': canonical_json(case),
+                'faults': [
+                    {
+                        'case_index': fault.case_index,
+                        'point': fault.point,
+                        'path': fault.path,
+                        'form': fault.form,
+                        'stage': fault.stage,
+                    }
+                    for fault in plan.faults
+                ],
+                'held_gates': sorted([stage, path] for stage, path in plan.held_gates),
+            }
+        )
+    pathlib.Path(args.out).write_text(json.dumps({'plans': plans}, sort_keys=True, ensure_ascii=True), encoding='utf-8')
+    return 0
+
+
 def parse_arguments(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description='Select and judge TypeScript generated cases with the Python runner.')
     commands = parser.add_subparsers(dest='command', required=True)
@@ -363,6 +397,10 @@ def parse_arguments(argv: list[str]) -> argparse.Namespace:
     judge_parser.add_argument('--ts-corpus', required=True)
     judge_parser.add_argument('--out', required=True)
     judge_parser.set_defaults(handler=judge_command)
+    live_parser = commands.add_parser('live-plan')
+    live_parser.add_argument('--seed', action='append', type=int, default=[])
+    live_parser.add_argument('--out', required=True)
+    live_parser.set_defaults(handler=live_plan_command)
     return parser.parse_args(argv)
 
 

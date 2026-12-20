@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 
 import horsies
+from tests import environment
 
 
 @dataclass(frozen=True)
@@ -86,7 +87,7 @@ def build_worker() -> horsies.Worker:
 
 
 def database() -> horsies.Database:
-    return horsies.Database(url=os.environ['DATABASE_URL'])
+    return horsies.Database(url=environment.required_variable('DATABASE_URL'))
 
 
 def first_run_only(marker_path: str) -> bool:

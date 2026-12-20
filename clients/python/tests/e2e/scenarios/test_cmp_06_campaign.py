@@ -73,7 +73,7 @@ async def test_cmp_06_a_returning_parent_cancels_its_cancel_children_and_release
         # The cancel children end CANCELLED_BY_PARENT; the keep children are open, and the parent's steps read RELEASED
         # with the child id; the parent's history records the release twice.
         all_outcomes: list[tuple[Any, object]] = [(root, end)]
-        cancelled_outcomes: dict[str, object] = {}
+        cancelled_outcomes: dict[str, object] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         for label in CANCELLED:
 
             async def ended(label: str = label) -> object | None:

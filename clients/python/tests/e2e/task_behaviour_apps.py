@@ -270,6 +270,22 @@ async def crash_body(attempt: horsies.AsyncAttempt, path: PathOnly) -> horsies.T
     return horsies.Ok(0)
 
 
+CRASH_RETRY_ATTEMPTS: Final = 4
+"""The most attempts of `crash_every_attempt`: its policy retries a crash until this many attempts have been made."""
+
+
+CRASH_AND_LOSS_CODES: Final = (horsies.BuiltInCode.ATTEMPT_CRASHED_ITS_CHILD_PROCESS, *horsies.PROCESS_LOSS_CODES)
+"""A policy that retries the crash of its own child must name every process-loss code too (the check refuses it otherwise)."""
+
+
+@_isolated('lv_crash_every_attempt', 20, retry=horsies.Retry.fixed(
+    max_attempts=CRASH_RETRY_ATTEMPTS, delay=SECOND, on=CRASH_AND_LOSS_CODES))
+async def crash_every_attempt(attempt: horsies.AsyncAttempt, path: PathOnly) -> horsies.TaskResult[int]:
+    append_line(path.path, f'{attempt.number}:{os.getpid()}')
+    os.kill(os.getpid(), signal.SIGKILL)
+    return horsies.Ok(0)
+
+
 @_isolated('lv_ok_after', 60)
 async def ok_after(attempt: horsies.AsyncAttempt, seconds: float) -> horsies.TaskResult[int]:
     _ = attempt
@@ -570,6 +586,7 @@ LIVE_DEFS = horsies.Definitions(
         hold_gil_forever,
         hold_gil_seconds,
         crash_body,
+        crash_every_attempt,
         ok_after,
         edge_of_deadline,
         spawn_then_hang,

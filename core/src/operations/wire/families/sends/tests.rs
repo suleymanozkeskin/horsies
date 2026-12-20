@@ -79,7 +79,7 @@ async fn a_wire_send_with_a_priority_above_its_bound_is_refused_on_the_priority(
 }
 
 #[tokio::test]
-async fn an_input_slot_that_is_not_json_is_refused_input_refused_on_the_input() {
+async fn an_input_slot_that_is_not_json_is_refused_input_not_json_on_the_input() {
     let fixture = TaskSendFixture::new().await;
     let client = client_on(fixture.pool.url());
     let input = b"{not json";
@@ -92,7 +92,7 @@ async fn an_input_slot_that_is_not_json_is_refused_input_refused_on_the_input() 
         )
         .await,
     );
-    assert_refused(&record, "InvalidCall", "INPUT_REFUSED", "input");
+    assert_refused(&record, "InvalidCall", "INPUT_NOT_JSON", "input");
 }
 
 #[tokio::test]
@@ -338,7 +338,9 @@ fn orders_declared_at(url: &str) -> crate::core::config::app_databases::AppDatab
 #[tokio::test]
 async fn a_wire_call_answer_of_a_call_held_in_a_separate_app_database_reads_that_database() {
     use crate::broker::core_rows::{checkout_batch, StatementLog};
-    use crate::broker::outbox::{ensure_app_outbox_schema, outbox_send_in_tx, AppOutbox};
+    use crate::broker::outbox::{
+        ensure_app_outbox_schema, outbox_send_in_tx, AppOutbox, FIXTURE_RETENTION,
+    };
     use crate::broker::pools::session_core_pool_for_test_url;
     use crate::core::config::app_databases::{
         AppDatabaseName, OutboxSchema, RelayWake, SeparateAppDatabase,
@@ -375,6 +377,7 @@ async fn a_wire_call_answer_of_a_call_held_in_a_separate_app_database_reads_that
         StatementLog::Off,
         &outbox,
         &prepared,
+        FIXTURE_RETENTION,
         deadline,
     )
     .await

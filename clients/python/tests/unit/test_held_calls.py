@@ -41,7 +41,7 @@ def _apply(verb: HeldVerb, pre_assigned: tuple[uuid.UUID, ...] = (_RUN_A,)) -> H
     return HeldApply(verb, _task_ref, pre_assigned, typing.Never)
 
 
-def _wire_call(verb_class: type, definition: object) -> wo.SendTaskInCallerAnsHorsiesOutcomeDeferredCall:
+def _wire_call(verb_class: type, definition: object) -> wo.SendTaskInCallerAnsHorsiesOutcomeDeferredCall:  # SAFETY: `definition` is a generated wire class of the definition of the held call; the tests build each variant
     return wo.SendTaskInCallerAnsHorsiesOutcomeDeferredCall(
         text='dc_text',
         app_database='horsies',
@@ -49,7 +49,7 @@ def _wire_call(verb_class: type, definition: object) -> wo.SendTaskInCallerAnsHo
         verb=verb_class(),
         command_id=_COMMAND,
         runs=(),
-        definition=definition,  # type: ignore[arg-type]
+        definition=definition,  # type: ignore[arg-type]  # SAFETY: the field is typed as the union of the generated definition classes; the test builds a held call with each variant
     )
 
 
@@ -304,7 +304,7 @@ def test_a_text_that_is_no_held_call_is_an_invalid_call_not_a_defect() -> None:
 
 
 def test_the_apply_of_a_workflow_call_makes_workflow_refs_of_the_definition() -> None:
-    def ref_of(run: uuid.UUID) -> Any:
+    def ref_of(run: uuid.UUID) -> horsies.DurableRunRef[object, object, object]:
         return horsies.DurableRunRef(WorkflowRunId._from_uuid(run), 'flow', 3, None)
 
     apply = HeldApply(HeldVerb.WORKFLOW_START, ref_of, (_RUN_A,), typing.Never)

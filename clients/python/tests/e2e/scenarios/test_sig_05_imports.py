@@ -44,7 +44,7 @@ END_OF: Final = {
 }
 
 
-async def children_of(app: horsies.AsyncHorsies, prog: Program, job: str, root: Any) -> dict[str, Any]:
+async def children_of(app: horsies.AsyncHorsies, prog: Program, job: str, root: Any) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     definition = prog.child_definition(JOBS[job].child_form)
     return {role: await child_ref(app, root, CHILD_STEP_NUMBER[role], definition) for role in ROLES}
 
@@ -64,7 +64,7 @@ async def test_sig_05_end_requests_reach_durable_parents_with_every_kind_of_open
         kids = {job: await children_of(app, prog, job, root) for job, root in roots.items()}
 
         # The end request: recorded once per run; a second request keeps the first window.
-        windows: dict[str, Any] = {}
+        windows: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         for job, root in roots.items():
             requested = await app.request_end(root, window=WINDOW, reason=f'{job}: shut down')
             assert isinstance(requested, horsies.EndRequestRecorded), requested
@@ -83,8 +83,8 @@ async def test_sig_05_end_requests_reach_durable_parents_with_every_kind_of_open
             await wait_end(app, kids[job]['keep'])
 
         fresh_reads: list[tuple[Any, object]] = []
-        task_runs: dict[tuple[str, str], Any] = {}
-        task_origins: dict[tuple[str, str], Any] = {}
+        task_runs: dict[tuple[str, str], Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
+        task_origins: dict[tuple[str, str], Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         flush_run: Any = None
         flush_run_seen = False
         for job, root in roots.items():

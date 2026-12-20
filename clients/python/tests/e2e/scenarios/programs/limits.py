@@ -87,7 +87,7 @@ class Program:
     vendor_graph: horsies.Graph[SessionIn, SessionOut]
 
 
-def code_of(outcome: object) -> str:
+def code_of(outcome: object) -> str:  # SAFETY: `outcome` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
     """The code of a refused call, or COMPLETED when the call was not refused."""
     match outcome:
         case horsies.NotCompleted(reason=reason):

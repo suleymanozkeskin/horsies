@@ -155,8 +155,8 @@ async def test_dur_02_inline_steps_follow_their_retry_policies_through_two_worke
             'compute_fee': prog.compute_fee, 'quote_fx': prog.quote_fx, 'check_limits': prog.check_limits,
             'sign': prog.sign, 'stamp': prog.stamp,
         }
-        task_runs: dict[tuple[str, str], Any] = {}
-        attempts: dict[str, tuple[Any, ...]] = {}
+        task_runs: dict[tuple[str, str], Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
+        attempts: dict[str, tuple[Any, ...]] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         for number, (name, definition) in zip(inline_numbers, definitions.items(), strict=True):
             made = await inv.step_run_id(app, run, number, definition)
             assert made is not None, f'step {number} ({name}) made no run'
@@ -302,8 +302,8 @@ async def test_dur_02_database_steps_survive_a_worker_kill_in_the_open_transacti
             'post_entry': prog.post_entry, 'reject_entry': prog.reject_entry, 'flaky_entry': prog.flaky_entry,
             'bad_entry': prog.bad_entry,
         }
-        attempts: dict[str, tuple[Any, ...]] = {}
-        db_runs: dict[str, Any] = {}
+        attempts: dict[str, tuple[Any, ...]] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
+        db_runs: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         for number, (name, definition) in zip(db_numbers, db_definitions.items(), strict=True):
             made = await inv.step_run_id(app, run, number, definition)
             assert made is not None, f'step {number} ({name}) made no run'

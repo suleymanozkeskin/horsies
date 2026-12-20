@@ -213,6 +213,8 @@ pub enum ProbationError {
     ExitKindNotSeenForbidden,
     #[error("child process incident suspect_count {count} must be in {MIN_INCIDENT_SUSPECTS}..={MAX_INCIDENT_SUSPECTS}")]
     SuspectCountOutOfRange { count: usize },
+    #[error("child process incident suspect_count {count} is below zero")]
+    SuspectCountNegative { count: i16 },
     #[error("encoded incident suspects payload ({actual} bytes) exceeds limit of {INCIDENT_SUSPECTS_MAXIMUM} bytes")]
     SuspectsPayloadTooLarge { actual: usize },
     #[error("incident payload serialization failed: {0}")]
@@ -494,10 +496,7 @@ fn classify_unexplained_death(
     occupants: &[ChildOccupantFacts],
 ) -> ChildExitClassification {
     let non_stuck: Vec<&ChildOccupantFacts> = occupants.iter().filter(|o| !o.is_stuck).collect();
-    let is_shared_mode = matches!(
-        execution_mode,
-        ExecutionMode::SharedAsync | ExecutionMode::SharedThread
-    );
+    let is_shared_mode = execution_mode.is_shared();
 
     if scope.non_stuck >= MIN_INCIDENT_SUSPECTS && is_shared_mode {
         let verdicts = occupants
@@ -675,10 +674,7 @@ pub async fn record_child_process_incident(
     worker_id: i32,
     draft: &ChildProcessIncidentDraft,
 ) -> Result<RecordedIncident, ProbationError> {
-    if !matches!(
-        draft.execution_mode,
-        ExecutionMode::SharedAsync | ExecutionMode::SharedThread
-    ) {
+    if !draft.execution_mode.is_shared() {
         return Err(ProbationError::NotSharedMode {
             mode: draft.execution_mode,
         });
@@ -686,7 +682,11 @@ pub async fn record_child_process_incident(
     if draft.exit_facts.kind == ChildProcessExitKind::NotSeen {
         return Err(ProbationError::ExitKindNotSeenForbidden);
     }
-    let suspect_count_usize = usize::try_from(draft.suspect_count).unwrap_or(0);
+    let suspect_count_usize = usize::try_from(draft.suspect_count).map_err(|_negative| {
+        ProbationError::SuspectCountNegative {
+            count: draft.suspect_count,
+        }
+    })?;
     if !(MIN_INCIDENT_SUSPECTS..=MAX_INCIDENT_SUSPECTS).contains(&suspect_count_usize) {
         return Err(ProbationError::SuspectCountOutOfRange {
             count: suspect_count_usize,
@@ -1015,10 +1015,7 @@ fn classify_unexplained_wake_up_death(
     occupants: &[WakeUpOccupantFacts],
 ) -> WakeUpExitClassification {
     let non_stuck: Vec<&WakeUpOccupantFacts> = occupants.iter().filter(|o| !o.is_stuck).collect();
-    let is_shared_mode = matches!(
-        execution_mode,
-        ExecutionMode::SharedAsync | ExecutionMode::SharedThread
-    );
+    let is_shared_mode = execution_mode.is_shared();
 
     if scope.non_stuck >= MIN_INCIDENT_SUSPECTS && is_shared_mode {
         let verdicts = occupants

@@ -35,8 +35,7 @@ def _definitions(queue_name: str = 'pu_cli_q') -> horsies.Definitions:
 
 def _install(monkeypatch: pytest.MonkeyPatch, name: str, **attributes: object) -> None:
     module = types.ModuleType(name)
-    for key, value in attributes.items():
-        setattr(module, key, value)
+    vars(module).update(attributes)
     monkeypatch.setitem(sys.modules, name, module)
 
 
@@ -47,7 +46,11 @@ def test_a_passing_check_prints_the_counts_on_stdout_and_nothing_on_stderr_and_e
     code = cli_mod.main(['check', '_pu_cli_ok:DEFS'])
     captured = capsys.readouterr()
     assert code == cli_mod.EXIT_OK
-    assert captured.out == 'check passed: 1 definitions, 0 builders\n'
+    # The task names its queue, its retention and its cancel grace. `Retry.none()` is the default value, so it is listed.
+    assert captured.out == (
+        'check passed: 1 definitions, 0 builders\n'
+        '[DEFAULT] retry (task pu_cli_task): none (at most one attempt)\n'
+    )
     assert captured.err == ''
 
 
@@ -101,7 +104,7 @@ def test_a_module_that_raises_when_it_is_imported_exits_5_and_names_the_error(
     def fail_on_access(name: str) -> object:
         raise RuntimeError('the module failed at import')
 
-    broken.__getattr__ = fail_on_access  # type: ignore[attr-defined]
+    broken.__getattr__ = fail_on_access  # type: ignore[attr-defined]  # SAFETY: a module attribute `__getattr__` that the checker does not declare for a module
     monkeypatch.setitem(sys.modules, '_pu_cli_raises', broken)
     code = cli_mod.main(['check', '_pu_cli_raises:app'])
     assert code == cli_mod.EXIT_IMPORT_ERROR

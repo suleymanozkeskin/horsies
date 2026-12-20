@@ -12,10 +12,12 @@
 
 use super::found::Found;
 use crate::broker::registries::{
-    RunLimitWhenFull, StoredLengthError, HOOKS_PER_SUBJECT_MAXIMUM, STORED_VALUE_MAXIMUM,
-    STORED_VALUE_MIN_BYTES,
+    HookTargetSpec, QueueDeclaration, RunLimitScope, RunLimitWhenFull, ScheduleTargetSpec,
+    StoredLengthError, WorkflowRunDeadline, BATCHES_AT_ONCE_MAXIMUM, HOOKS_PER_SUBJECT_MAXIMUM,
+    MAX_CLUSTER_WINDOW_DAYS, MAX_PERMIT_STRIPES, MAX_PRIORITY, MAX_SIGNAL_BUFFER_LIMIT,
+    MIN_PRIORITY, RUN_LIMIT_MAXIMUM, STORED_VALUE_MAXIMUM, STORED_VALUE_MIN_BYTES,
 };
-use crate::check::declared::{DeclaredDefinitions, DeclaredRunDeadline};
+use crate::check::declared::{DeclaredDefinitions, DeclaredRunDeadline, DeclaredScheduleTarget};
 use crate::check::{CheckProblem, CheckProblemCode};
 use crate::worker::scheduler::calculator::{
     parse_schedule_pattern, parse_timezone, SCHEDULE_TIMEZONE_MAX_BYTES,
@@ -107,6 +109,7 @@ pub(crate) fn size_and_count_problems(defs: &DeclaredDefinitions, found: &mut Fo
             );
         }
     }
+    schedule_limit_key_problems(defs, found);
     for version in &defs.workflow_versions {
         let owner = format!(
             "workflow {} version {}",
@@ -140,4 +143,78 @@ pub(crate) fn size_and_count_problems(defs: &DeclaredDefinitions, found: &mut Fo
             );
         }
     }
+}
+
+/// `SCHEDULE_LIMIT_KEY_INVALID`: a code schedule whose target has an
+/// `InputField` run limit must carry a strict JSON object with that top-level
+/// field holding a canonical key text (a JSON string or a signed 64-bit
+/// integer). The subject names the schedule and the key field.
+fn schedule_limit_key_problems(defs: &DeclaredDefinitions, found: &mut Found) {
+    for schedule in &defs.code_schedules {
+        let binding = match &schedule.target {
+            DeclaredScheduleTarget::Task { task_name, .. } => defs
+                .tasks
+                .iter()
+                .find(|task| task.name == *task_name)
+                .and_then(|task| task.run_limit()),
+            DeclaredScheduleTarget::Workflow {
+                workflow_name,
+                version,
+                ..
+            } => defs
+                .workflow_versions
+                .iter()
+                .find(|wf| wf.workflow_name == *workflow_name && wf.version == *version)
+                .and_then(|wf| wf.run_limit.as_ref()),
+        };
+        let Some(binding) = binding.filter(|b| b.scope == RunLimitScope::InputField) else {
+            continue;
+        };
+        let Some(key_field) = defs
+            .run_limits
+            .iter()
+            .find(|limit| limit.name == binding.limit_name)
+            .and_then(|limit| limit.key_field.as_deref())
+        else {
+            continue;
+        };
+        let subject = format!("schedule {} key field {key_field}", schedule.name);
+        let detail = match std::str::from_utf8(&schedule.input) {
+            Err(_) => Some(format!(
+                "the schedule input is not valid UTF-8 (run limit {:?})",
+                binding.limit_name
+            )),
+            Ok(text) => check_schedule_key_text(text, key_field, &binding.limit_name),
+        };
+        if let Some(detail) = detail {
+            found.add(CheckProblemCode::ScheduleLimitKeyInvalid, &subject, &detail);
+        }
+    }
+}
+
+fn check_schedule_key_text(text: &str, key_field: &str, limit_name: &str) -> Option<String> {
+    use crate::core::codec::check_json_text;
+    use crate::core::history::identity::key_text::canonical_key_text;
+    use std::collections::HashMap;
+
+    if let Err(refusal) = check_json_text(text) {
+        return Some(format!(
+            "the schedule input is not strict JSON (run limit {limit_name:?}): {refusal}"
+        ));
+    }
+    let Ok(fields) =
+        serde_json::from_str::<HashMap<String, Box<serde_json::value::RawValue>>>(text)
+    else {
+        return Some(format!(
+            "the schedule input is not a JSON object (run limit {limit_name:?})"
+        ));
+    };
+    let Some(field_raw) = fields.get(key_field) else {
+        return Some(format!(
+            "the schedule input has no top-level field {key_field:?} for run limit {limit_name:?}"
+        ));
+    };
+    canonical_key_text(field_raw.get().as_bytes())
+        .err()
+        .map(|refused| format!("field {key_field:?} for run limit {limit_name:?}: {refused}"))
 }

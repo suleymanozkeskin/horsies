@@ -2,13 +2,13 @@
 
 use horsies::{TestRuntime, TestRuntimeReason, TestSettings};
 use horsies_program_test_support::database::ScratchDatabase;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::generated::case_model::Case;
-use crate::generated::driver::{drive, DriveFailure};
+use crate::generated::driver::{DriveFailure, drive};
 use crate::generated::ledger_gen;
 use crate::generated::logs;
-use crate::generated::observe::{observe, ObserveFailure};
+use crate::generated::observe::{ObserveFailure, observe};
 use crate::generated::palette;
 
 #[derive(Debug)]

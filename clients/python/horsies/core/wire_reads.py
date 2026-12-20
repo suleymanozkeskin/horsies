@@ -26,6 +26,7 @@ from horsies._outcomes import (
     PublishedReadOutcome,
     PublishedWaitOutcome,
     LiveCheckOutcome,
+    OutboxInstallOutcome,
     ReplayTestOutcome,
     StateReadOutcome,
     AttemptsReadOutcome,
@@ -118,6 +119,7 @@ from horsies._reasons import (
     QuarantineReason,
     ReasonCode,
     ReasonSubject,
+    TransientError,
     ValueErased,
     WorkflowFailureCause,
 )
@@ -153,6 +155,9 @@ from horsies._runs import (
     ChangeToken,
     ChildProcessFacts,
     CreatedByNoRun,
+    DrainClock,
+    DrainClockRunning,
+    NoDrainClock,
     EncodedError,
     ErrorDataErased,
     EncodedValue,
@@ -1747,6 +1752,18 @@ def _parse_worker_id_trusted(text: str) -> WorkerId:
 
 
 # SAFETY: `st` is the worker state of one of two answers, one generated class in each (`wire_ops`); the function reads the class name suffix only.
+def _drain_clock(drain: object) -> DrainClock:
+    match drain:
+        case wo.ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrainNoDrainClock():
+            return NoDrainClock()
+        case wo.ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrainRunning(
+            started_at=started_at, deadline=deadline
+        ):
+            return DrainClockRunning(started_at=started_at, deadline=deadline)
+        case _:
+            raise HorsiesDefect('wire.drain_clock', f'core returned an unknown drain clock {type(drain).__name__!r}')
+
+
 def _worker_state_code(st: object) -> WorkerStateCode:
     name = type(st).__name__
     if name.endswith('Live'):
@@ -1778,6 +1795,7 @@ def decode_health_reply(answered: bool, meta: bytes, values: bytes) -> HealthOut
                     state=cp.state,
                     occupants=cp.occupants,
                     stuck=cp.stuck_occupants,
+                    drain=_drain_clock(cp.drain),
                 )
                 for cp in s.child_processes
             )
@@ -1870,10 +1888,17 @@ def decode_check_live_reply(answered: bool, meta: bytes, values: bytes) -> LiveC
     return LiveCheckFoundProblems(problems=(probs[0], *probs[1:]), installation=ans.installation)
 
 
-# kein-slop: ignore[no-any-returns] -- `reason_of` in core/outcome_map.py returns the wide `Reason`, and `OutboxInstallOutcome` allows only `OutboxNotInstalled[InvalidCall[OutboxInstallInvalid]]`, `OutboxNotInstalled[DeployError[OutboxInstallDeploy]]` and `OutboxNotInstalled[TransientError[OutboxInstallTransient]]`; the narrower type needs `reason_of` to name its reason set.
-def decode_install_outbox_reply(answered: bool, meta: bytes, values: bytes) -> Any:
+def decode_install_outbox_reply(answered: bool, meta: bytes, values: bytes) -> OutboxInstallOutcome:
     if not answered:
-        return OutboxNotInstalled(reason_of(decode_refusal(meta), CallName.INSTALL_OUTBOX))
+        reason = reason_of(decode_refusal(meta), CallName.INSTALL_OUTBOX)
+        outcome = OutboxNotInstalled(reason)
+        if not isinstance(reason, (InvalidCall, DeployError, TransientError)):
+            raise HorsiesDefect(
+                CallName.INSTALL_OUTBOX.value,
+                f'install_outbox met an unexpected refusal reason: {reason!r}',
+            )
+        # SAFETY: the core refusal profile of `install_outbox` allows only the invalid, deploy and transient codes of its call.
+        return cast('OutboxInstallOutcome', outcome)
     ans = wo.decode_install_outbox_answer(meta, values)
     if isinstance(ans, wo.InstallOutboxAnsInstalled):
         return OutboxInstalled()

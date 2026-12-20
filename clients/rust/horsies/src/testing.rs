@@ -661,6 +661,34 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn a_stand_in_body_sees_that_the_test_runtime_ran_its_attempt_and_no_worker_number() {
+        let database = ScratchDatabase::create("ran_on_test_runtime");
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let recorded = std::sync::Arc::clone(&seen);
+        let answer: Result<(), TestRuntimeReason> = TestRuntime::run(
+            definitions(),
+            TestSettings::new(database.url.clone()),
+            async |rt| {
+                let recorded = std::sync::Arc::clone(&recorded);
+                rt.with_body::<Echo, _, _>(move |attempt, input| {
+                    let worker = format!("{:?}", attempt.worker());
+                    if let Ok(mut seen) = recorded.lock() {
+                        seen.push(worker);
+                    }
+                    async move { Ok(input) }
+                });
+                let _sent = rt.app().send(Echo::call(1)).await;
+                rt.run_until_idle(100).await.expect("the engine goes idle");
+                Ok(())
+            },
+        )
+        .await;
+        answer.expect("the scope answers the body");
+        let seen = seen.lock().expect("the lock").clone();
+        assert_eq!(seen, vec!["RanOnTestRuntime".to_owned()]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn a_lost_reply_of_a_send_still_commits_the_run() {
         let database = ScratchDatabase::create("lost_reply");
         let calls = std::sync::Arc::new(AtomicU32::new(0));

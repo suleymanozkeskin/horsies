@@ -3,11 +3,13 @@ data of its kind is a defect that names the state. Nothing is read as a known st
 
 from __future__ import annotations
 
+import typing
 import uuid
 
 import pytest
 
 import horsies
+from horsies._catalog import wire_ops
 from horsies._catalog.wire_common import WireDecoder, WireDecodeError
 from horsies.core.wire_reads import task_status_of, workflow_status_of
 
@@ -48,3 +50,15 @@ def test_a_workflow_run_in_the_ended_state_with_no_end_kind_is_a_defect_that_nam
             end_kind=None,
             subject='ctx.state',
         )
+
+
+def test_each_reason_that_a_replay_group_could_not_be_tested_for_is_one_public_member_and_one_wire_text() -> None:
+    wire_texts = typing.get_args(typing.get_type_hints(wire_ops.ReplayTestAnsCouldNotTestItem)['reason'])
+    assert sorted(member.value for member in horsies.ReplayCouldNotTestReason) == sorted(wire_texts)
+    assert {
+        'BODY_NEW_SEGMENT_REFUSED',
+        'BODY_WORKFLOW_FAILED',
+        'BODY_CALL_INVALID',
+        'BODY_CALL_DEFERRED',
+    } <= set(wire_texts)
+    assert 'BODY_CALL_REFUSED' not in wire_texts

@@ -11,16 +11,16 @@ use horsies::{
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
 use horsies_e2e::helpers::{child_run, wait_body_keys, wait_effect_keys, wait_for_end};
 use horsies_e2e::invariants::{
-    self, BodyKey, StepAddress, body_key, completed_text, effect_set, origin_text, workflow_id,
-    PAGE_SIZE,
+    self, BodyKey, PAGE_SIZE, StepAddress, body_key, completed_text, effect_set, origin_text,
+    workflow_id,
 };
 use horsies_e2e::ledger;
 use horsies_e2e::liveness::{RECOVERY_BOUND, STEP_BOUND};
 use horsies_e2e::programs::digest::{
-    self as program, CleanedUp, DigestIn, Digested, DIGEST_GATE, EMAILS,
+    self as program, CleanedUp, DIGEST_GATE, DigestIn, Digested, EMAILS,
 };
-use horsies_e2e::selection::{Mode, Program, Selection};
 use horsies_e2e::scenario_per_mode;
+use horsies_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const DAY: &str = "d1";
@@ -34,10 +34,7 @@ fn email_keys() -> Vec<String> {
         .collect()
 }
 
-async fn list_runs(
-    app: &Client,
-    filter: RunFilter,
-) -> Vec<RunSummary> {
+async fn list_runs(app: &Client, filter: RunFilter) -> Vec<RunSummary> {
     match app
         .ops()
         .list_runs(filter, PageRequest::first(PAGE_SIZE))
@@ -104,7 +101,10 @@ async fn scenario_detail(mode: Mode) -> String {
     )
     .await;
     assert!(
-        matches!(invariants::wait_now(&app, &root).await, Ok(WaitAnswer::StillOpen(_))),
+        matches!(
+            invariants::wait_now(&app, &root).await,
+            Ok(WaitAnswer::StillOpen(_))
+        ),
         "the digest ended before the kill"
     );
     let _exit = scenario
@@ -253,7 +253,7 @@ async fn scenario_detail(mode: Mode) -> String {
     match &aggregate_attempts[0] {
         AttemptFacts::Ended(ended) => match &ended.end {
             AttemptEnd::EndedByHorsies { code, .. } => {
-                assert_eq!(*code, BuiltInCode::UnhandledException, "{ended:?}")
+                assert_eq!(*code, horsies::AttemptEndCode::BuiltIn(BuiltInCode::UnhandledException), "{ended:?}")
             }
             other => panic!("aggregate attempt end: {other:?}"),
         },
@@ -267,7 +267,10 @@ async fn scenario_detail(mode: Mode) -> String {
         Some(Err(StepError::NotCompleted(not_completed))) => match not_completed.reason {
             NodeEndReason::SystemFailure(failure) => match failure.detail {
                 Some(detail) => detail,
-                None => panic!("the aggregate failure {} has no detail", failure.code.text()),
+                None => panic!(
+                    "the aggregate failure {} has no detail",
+                    failure.code.text()
+                ),
             },
             other => panic!("the aggregate failure reason: {other:?}"),
         },

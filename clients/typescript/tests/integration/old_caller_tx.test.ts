@@ -1,5 +1,5 @@
-// The caller transaction used when it is not open, and a statement of the driver that fails inside it. `test.failing`
-// marks a promise of the stub that 0.9.0 does not keep: bun fails it when it starts to pass. Needs the addon
+// The caller transaction used when it is not open, and a statement of the driver that fails inside it. A promise of the stub
+// that 0.9.0 does not keep would be a `test.failing`; none is left. Needs the addon
 // (HORSIES_NATIVE_ADDON_PATH) and the test database (HORSIES_TEST_DATABASE_URL).
 
 import assert from "node:assert/strict";

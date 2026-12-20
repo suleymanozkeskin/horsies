@@ -94,7 +94,7 @@ async def _describe(attempt: horsies.AsyncAttempt, value: Profile) -> horsies.Ta
             tags=value.tags,
             kind=value.detail.kind,
             loud=value.detail.loud,
-            detail_is_typed=isinstance(value.detail, Detail),  # pyright: ignore[reportUnnecessaryIsInstance]
+            detail_is_typed=isinstance(value.detail, Detail),  # pyright: ignore[reportUnnecessaryIsInstance]  # SAFETY: the checker sees the isinstance as always true; the test records the class that the decoder gave
         )
     )
 

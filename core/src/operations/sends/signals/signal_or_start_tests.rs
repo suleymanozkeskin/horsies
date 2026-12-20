@@ -353,7 +353,7 @@ fn each_refusal_of_the_key_and_of_the_signal_converts_to_its_class() {
             SignalValidationError::SignalNameReserved
         ))
         .code(),
-        RefusalCode::NameInvalid
+        RefusalCode::SignalNameReserved
     );
 }
 

@@ -460,6 +460,12 @@ pub(crate) async fn schedule_fires(
                                 ScheduleRefusalCause::FireTimeHeldByAnotherRun => {
                                     FireRefusalCode::FireTimeTakenByAnotherRun
                                 }
+                                ScheduleRefusalCause::LimitKeyInvalid => {
+                                    FireRefusalCode::LimitKeyInvalid
+                                }
+                                ScheduleRefusalCause::StoredInputUnreadable => {
+                                    FireRefusalCode::StoredInputUnreadable
+                                }
                             },
                             skipped_before: crate::link::narrowed::<_, u32>(
                                 "schedule fires",
@@ -1164,6 +1170,20 @@ fn child_state_of(state: horsies_core::operations::ops::ChildState) -> ChildProc
     }
 }
 
+fn drain_clock_of(drain: horsies_core::operations::ops::ChildDrainClock) -> DrainClock {
+    use horsies_core::operations::ops::ChildDrainClock as Core;
+    match drain {
+        Core::NoDrainClock => DrainClock::NoDrainClock,
+        Core::Running {
+            started_at,
+            deadline,
+        } => DrainClock::DrainClockRunning(DrainClockRunning {
+            started_at,
+            deadline,
+        }),
+    }
+}
+
 fn health_check_name_of(name: horsies_core::operations::ops::HealthCheckName) -> HealthCheckName {
     use horsies_core::operations::ops::HealthCheckName as Core;
     match name {
@@ -1238,6 +1258,7 @@ fn worker_entry_of(entry: horsies_core::operations::ops::WorkerEntry) -> WorkerE
                         state: child_state_of(child.state),
                         occupants: crate::link::narrowed::<_, u32>("health", child.occupants),
                         stuck: crate::link::narrowed::<_, u32>("health", child.stuck_occupants),
+                        drain: drain_clock_of(child.drain),
                     })
                     .collect(),
                 child_process_count: snap.child_process_count,
@@ -1324,14 +1345,30 @@ pub(crate) async fn install_outbox(shared: &ClientShared, database: &str) -> Out
     }
 }
 
+/// The public reason of a report group that the core could not test. Pure.
+fn could_not_test_reason_of(
+    reason: horsies_core::operations::ops::replay_test::ReplayCouldNotTestReason,
+) -> ReplayCouldNotTestReason {
+    use horsies_core::operations::ops::replay_test::ReplayCouldNotTestReason as CoreReason;
+    match reason {
+        CoreReason::NoBodyInThisBuild => ReplayCouldNotTestReason::NoBodyInThisBuild,
+        CoreReason::ReadFailed => ReplayCouldNotTestReason::ReadFailed,
+        CoreReason::RunEndedDuringTest => ReplayCouldNotTestReason::RunEndedDuringTest,
+        CoreReason::BodyNewSegmentRefused => ReplayCouldNotTestReason::BodyNewSegmentRefused,
+        CoreReason::BodyWorkflowFailed => ReplayCouldNotTestReason::BodyWorkflowFailed,
+        CoreReason::BodyCallInvalid => ReplayCouldNotTestReason::BodyCallInvalid,
+        CoreReason::BodyCallDeferred => ReplayCouldNotTestReason::BodyCallDeferred,
+        CoreReason::RecordUnreadable => ReplayCouldNotTestReason::RecordUnreadable,
+    }
+}
+
 /// `Ops::replay_test`.
 pub(crate) async fn replay_test(
     shared: &ClientShared,
     max_runs: u32,
 ) -> Result<ReplayAnswer, ReplayTestReason> {
     use horsies_core::operations::ops::replay_test::{
-        REPLAY_RUNS_MAXIMUM, REPLAY_RUNS_MINIMUM, ReplayCouldNotTestReason as CoreReason,
-        ReplayReachedStep, ReplayTest,
+        REPLAY_RUNS_MAXIMUM, REPLAY_RUNS_MINIMUM, ReplayReachedStep, ReplayTest,
     };
     use horsies_core::operations::wire::families::feed_ops::ReplayTestRequest;
     let max_runs_wire =
@@ -1377,17 +1414,7 @@ pub(crate) async fn replay_test(
                         ReplayReachedStep::NoStepReached => ReplayStopStep::NoStepReached,
                         ReplayReachedStep::Step(number) => ReplayStopStep::Step(number),
                     },
-                    reason: match group.reason {
-                        CoreReason::NoBodyInThisBuild => {
-                            ReplayCouldNotTestReason::NoBodyInThisBuild
-                        }
-                        CoreReason::ReadFailed => ReplayCouldNotTestReason::ReadFailed,
-                        CoreReason::RunEndedDuringTest => {
-                            ReplayCouldNotTestReason::RunEndedDuringTest
-                        }
-                        CoreReason::BodyCallRefused => ReplayCouldNotTestReason::BodyCallRefused,
-                        CoreReason::RecordUnreadable => ReplayCouldNotTestReason::RecordUnreadable,
-                    },
+                    reason: could_not_test_reason_of(group.reason),
                     runs: group.runs.into_iter().map(workflow_run_of).collect(),
                     total: group.total,
                 })
@@ -1510,4 +1537,88 @@ pub(crate) async fn web_ui_handle(
         response.status.as_u16(),
         String::from_utf8_lossy(&response.body).into_owned(),
     )
+}
+
+#[cfg(test)]
+mod replay_reason_tests {
+    use super::*;
+    use horsies_core::operations::ops::replay_test::ReplayCouldNotTestReason as CoreReason;
+
+    /// Each reason of the core has its own public reason; no two share one.
+    #[test]
+    fn each_core_reason_of_a_replay_group_is_its_own_public_reason() {
+        let cases = [
+            (
+                CoreReason::NoBodyInThisBuild,
+                ReplayCouldNotTestReason::NoBodyInThisBuild,
+            ),
+            (CoreReason::ReadFailed, ReplayCouldNotTestReason::ReadFailed),
+            (
+                CoreReason::RunEndedDuringTest,
+                ReplayCouldNotTestReason::RunEndedDuringTest,
+            ),
+            (
+                CoreReason::BodyNewSegmentRefused,
+                ReplayCouldNotTestReason::BodyNewSegmentRefused,
+            ),
+            (
+                CoreReason::BodyWorkflowFailed,
+                ReplayCouldNotTestReason::BodyWorkflowFailed,
+            ),
+            (
+                CoreReason::BodyCallInvalid,
+                ReplayCouldNotTestReason::BodyCallInvalid,
+            ),
+            (
+                CoreReason::BodyCallDeferred,
+                ReplayCouldNotTestReason::BodyCallDeferred,
+            ),
+            (
+                CoreReason::RecordUnreadable,
+                ReplayCouldNotTestReason::RecordUnreadable,
+            ),
+        ];
+        let mut seen = std::collections::HashSet::new();
+        for (core, public) in cases {
+            assert_eq!(could_not_test_reason_of(core), public, "{core:?}");
+            assert!(seen.insert(public), "{public:?} answers two core reasons");
+        }
+    }
+}
+
+#[cfg(test)]
+mod drain_clock_tests {
+    use chrono::{TimeZone, Utc};
+    use horsies_core::operations::ops::ChildDrainClock as Core;
+
+    use super::drain_clock_of;
+    use crate::runs::DrainClock;
+
+    #[test]
+    fn a_child_process_without_a_drain_clock_reads_as_no_drain_clock() {
+        assert_eq!(drain_clock_of(Core::NoDrainClock), DrainClock::NoDrainClock);
+    }
+
+    #[test]
+    fn a_running_drain_clock_reads_with_its_start_and_its_deadline() {
+        let started_at = Utc
+            .with_ymd_and_hms(2026, 12, 20, 12, 0, 0)
+            .single()
+            .expect("a valid time");
+        let deadline = Utc
+            .with_ymd_and_hms(2026, 12, 20, 12, 5, 0)
+            .single()
+            .expect("a valid time");
+        let read = drain_clock_of(Core::Running {
+            started_at,
+            deadline,
+        });
+        match read {
+            DrainClock::DrainClockRunning(running) => {
+                assert_eq!(running.started_at, started_at);
+                assert_eq!(running.deadline, deadline);
+            }
+            DrainClock::NoDrainClock => panic!("a running clock read as no clock"),
+        }
+    }
 }

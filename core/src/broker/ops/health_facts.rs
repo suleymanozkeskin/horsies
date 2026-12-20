@@ -84,9 +84,7 @@ impl FeedSequencerWatch {
 
 fn pending_count(groups: PendingGroups) -> u64 {
     match groups {
-        PendingGroups::Exactly(count) | PendingGroups::AtLeast(count) => {
-            u64::try_from(count).unwrap_or(0)
-        }
+        PendingGroups::Exactly(count) | PendingGroups::AtLeast(count) => count,
     }
 }
 
@@ -210,7 +208,7 @@ fn horizon_facts(horizon: &[LeafHorizon], ranges_required: u32) -> Vec<ClassHori
         .iter()
         .map(|class| ClassHorizonFacts {
             retention_class_id: class.retention_class_id,
-            ranges_ahead: u32::try_from(class.ranges_ahead).unwrap_or(0),
+            ranges_ahead: class.ranges_ahead,
             ranges_required,
         })
         .collect()

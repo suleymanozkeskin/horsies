@@ -16,7 +16,6 @@ configuration refuses makes the module raise, as an app module of a user does.
 from __future__ import annotations
 
 import functools
-import os
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Final
@@ -36,6 +35,7 @@ from tests.e2e.scenarios.programs.common import (
     mixed_worker,
     worker_app,
 )
+from tests import environment
 
 BUILD_VARIABLE: Final = 'HORSIES_E2E_OBS02_BUILD'
 URL_VARIABLE: Final = 'HORSIES_E2E_OBS02_URL'
@@ -169,10 +169,10 @@ def shared_async_worker(name: str) -> horsies.Worker:
 
 
 def _app() -> horsies.AsyncHorsies:
-    build = int(os.environ[BUILD_VARIABLE])
+    build = int(environment.required_variable(BUILD_VARIABLE))
     created = horsies.AsyncHorsies.create(
         program(build).definitions,
-        database=horsies.Database(url=os.environ[URL_VARIABLE]),
+        database=horsies.Database(url=environment.required_variable(URL_VARIABLE)),
         worker=shared_async_worker('obs02') if build == SHARED_WORKER_BUILD else None,
     )
     match created:

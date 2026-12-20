@@ -12,14 +12,16 @@ use horsies_e2e::harness::{
     Scenario, live_worker_id, producer, wait_for_workers, wait_until, when_range_open,
 };
 use horsies_e2e::helpers::wait_for_end;
-use horsies_e2e::invariants::{self, StepAddress, body_key, completed_text, effect_set, task_id, workflow_id};
+use horsies_e2e::invariants::{
+    self, StepAddress, body_key, completed_text, effect_set, task_id, workflow_id,
+};
 use horsies_e2e::ledger;
 use horsies_e2e::liveness::{RECOVERY_BOUND, STEP_BOUND};
 use horsies_e2e::programs::fleet::{
-    self as program, Done, Label, MemberRef, SupervisorRef, Supervised, Wake,
+    self as program, Done, Label, MemberRef, Supervised, SupervisorRef, Wake,
 };
-use horsies_e2e::selection::{Mode, Program, Selection};
 use horsies_e2e::scenario_per_mode;
+use horsies_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const LABEL: &str = "S1";
@@ -116,9 +118,9 @@ async fn wait_for_starts(
             }
             match app.wait(root, Duration::ZERO).await {
                 Ok(WaitAnswer::StillOpen(_)) => None,
-                other => panic!(
-                    "the supervisor ended before {count} starts of {body} {key}: {other:?}"
-                ),
+                other => {
+                    panic!("the supervisor ended before {count} starts of {body} {key}: {other:?}")
+                }
             }
         },
         RECOVERY_BOUND,
@@ -180,11 +182,7 @@ fn expected_step_kinds(supervisor_signals: bool, inline_checkpoint: bool) -> Vec
     kinds
 }
 
-async fn wait_state_paused_run<W: WorkflowRef>(
-    app: &horsies::Client,
-    run: &W,
-    what: &str,
-) {
+async fn wait_state_paused_run<W: WorkflowRef>(app: &horsies::Client, run: &W, what: &str) {
     wait_until(
         async || match app.state(run).await {
             Ok(state) => matches!(

@@ -52,7 +52,9 @@ async fn main() -> ExitCode {
         }
     };
     let Some(program) = Program::parse(&name) else {
-        eprintln!("{PROGRAM_VARIABLE}: {name:?} is not quick_start, keyed_send, durable_order or graph_fanout");
+        eprintln!(
+            "{PROGRAM_VARIABLE}: {name:?} is not quick_start, keyed_send, durable_order or graph_fanout"
+        );
         return ExitCode::from(EXIT_USAGE);
     };
     let app = program.build_app();

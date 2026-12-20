@@ -103,7 +103,7 @@ class Release(horsies.Signal):
     reason: str
 
 
-def outcome_tag(outcome: object) -> str:
+def outcome_tag(outcome: object) -> str:  # SAFETY: `outcome` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
     """The type of an end, as a word: what a hook input says about how its subject ended."""
     match outcome:
         case horsies.Completed():

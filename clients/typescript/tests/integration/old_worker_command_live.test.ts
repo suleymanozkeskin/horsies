@@ -1,7 +1,6 @@
 // The commands of the `horsies` bin and the worker processes that they start, in real processes: the exit status of
 // `check` and `worker`, a module that throws, the log format and the metrics endpoint of a live worker, and the runtime
-// flags of the worker that its children keep. A case with `test.failing` states a promise that 0.9.0 does not keep: bun
-// fails it when it starts to pass. Needs the addon (HORSIES_NATIVE_ADDON_PATH) and the test database.
+// flags of the worker that its children keep. Needs the addon (HORSIES_NATIVE_ADDON_PATH) and the test database.
 
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
@@ -140,6 +139,8 @@ describe("the check command: the end of the command", () => {
       const result = runBin(["check", modulePath, "--live"], UNREACHABLE_DATABASE);
 
       assert.notEqual(result.status, 0, `${result.stdout}${result.stderr}`);
+      // A passed static check writes nothing of its own with `--live` (the Python command): stdout holds only the live answer.
+      assert.equal(result.stdout, "", result.stdout);
     });
   }, LIVE_TEST_TIMEOUT_MS);
 });
@@ -246,8 +247,8 @@ describe("a live worker: the configuration of its telemetry", () => {
     });
   }, LIVE_TEST_TIMEOUT_MS);
 
-  for (const [format, expectJson, run] of [["JSON", true, test.failing], ["TEXT", false, test]] as const) {
-    run(`the ${format} log format: each line of a worker that cannot reach its database is ${expectJson ? "" : "not "}a JSON object`, async () => {
+  for (const [format, expectJson] of [["JSON", true], ["TEXT", false]] as const) {
+    test(`the ${format} log format: each line of a worker that cannot reach its database is ${expectJson ? "" : "not "}a JSON object`, async () => {
       await inFolder("logs", async (directory) => {
         const scriptPath = path.join(directory, "logs_worker.ts");
 

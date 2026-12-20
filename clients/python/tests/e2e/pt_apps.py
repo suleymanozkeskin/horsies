@@ -4,7 +4,6 @@ hook and a task body call the client of their own app, and write what they got i
 
 from __future__ import annotations
 
-import os
 import pathlib
 import uuid
 from collections.abc import Awaitable, Callable
@@ -13,12 +12,13 @@ from typing import Any
 
 import horsies
 from tests.flow_support import Num
+from tests import environment
 
 _APP: dict[str, horsies.AsyncHorsies] = {}
 
 
 def _append(line: str) -> None:
-    with pathlib.Path(os.environ['HORSIES_CALLS_FILE']).open('a', encoding='utf-8') as handle:
+    with pathlib.Path(environment.required_variable('HORSIES_CALLS_FILE')).open('a', encoding='utf-8') as handle:
         handle.write(line + '\n')
 
 
@@ -78,7 +78,7 @@ def _build() -> horsies.AsyncHorsies:
         shutdown_wait_limit=timedelta(seconds=10),
     )
     created = horsies.AsyncHorsies.create(
-        DEFINITIONS, database=horsies.Database(url=os.environ['DATABASE_URL']), worker=worker
+        DEFINITIONS, database=horsies.Database(url=environment.required_variable('DATABASE_URL')), worker=worker
     )
     assert isinstance(created, horsies.Ok), created
     _APP['app'] = created.value

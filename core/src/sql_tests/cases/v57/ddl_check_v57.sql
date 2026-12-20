@@ -2692,8 +2692,8 @@ SELECT ddl_case('J', 'refused fire: cause 2, 5 skipped before', 'ACCEPT',
     $q$INSERT INTO horsies_schedule_fire_refusals VALUES ('2026-12-06 10:00+00', now(), 1, 5, 2)$q$);
 SELECT ddl_case('J', 'refused fire: a second event of one fire time (a refused fire time never fires again)', 'REFUSE horsies_schedule_fire_refusals_pkey',
     $q$INSERT INTO horsies_schedule_fire_refusals VALUES ('2026-12-06 10:00+00', now(), 1, 0, 1)$q$);
-SELECT ddl_case('J', 'refused fire: cause 6 (unknown; 5 is FIRE_TIME_HELD_BY_ANOTHER_RUN)', 'REFUSE horsies_schedule_fire_refusals_shape',
-    $q$INSERT INTO horsies_schedule_fire_refusals VALUES ('2026-12-06 11:00+00', now(), 1, 0, 6)$q$);
+SELECT ddl_case('J', 'refused fire: cause 8 (unknown; 7 is STORED_INPUT_UNREADABLE)', 'REFUSE horsies_schedule_fire_refusals_shape',
+    $q$INSERT INTO horsies_schedule_fire_refusals VALUES ('2026-12-06 11:00+00', now(), 1, 0, 8)$q$);
 SELECT ddl_case('J', 'refused fire: a negative skipped count', 'REFUSE horsies_schedule_fire_refusals_shape',
     $q$INSERT INTO horsies_schedule_fire_refusals VALUES ('2026-12-06 12:00+00', now(), 1, -1, 1)$q$);
 SELECT ddl_case('J', 'cluster settings: no batches_at_once', 'REFUSE not_null:batches_at_once',
@@ -2948,8 +2948,8 @@ SELECT ddl_case('K', 'operator command: a run issues a version move (kind 23)', 
 -- (4): refused-fire cause 5, the request digest of a schedule definition
 SELECT ddl_case('K', 'refused fire: cause 5 (the fire time is held by another run)', 'ACCEPT',
     $q$INSERT INTO horsies_schedule_fire_refusals VALUES ('2026-12-06 12:00+00', now(), 1, 0, 5)$q$);
-SELECT ddl_case('K', 'refused fire: cause 6 (unknown)', 'REFUSE horsies_schedule_fire_refusals_shape',
-    $q$INSERT INTO horsies_schedule_fire_refusals VALUES ('2026-12-06 13:00+00', now(), 1, 0, 6)$q$);
+SELECT ddl_case('K', 'refused fire: cause 8 (unknown)', 'REFUSE horsies_schedule_fire_refusals_shape',
+    $q$INSERT INTO horsies_schedule_fire_refusals VALUES ('2026-12-06 13:00+00', now(), 1, 0, 8)$q$);
 SELECT ddl_case('K', 'schedule definition: with its request digest', 'ACCEPT',
     $q$INSERT INTO horsies_schedule_definitions VALUES (40, NULL, uuidv7(), now(), NULL, 1, NULL, NULL, 1, NULL, 1, 1, 1, '\x00', '0 * * * *', 'UTC')$q$);
 SELECT ddl_case('K', 'schedule definition: no request digest', 'REFUSE not_null:request_digest',
@@ -3240,6 +3240,8 @@ SELECT ddl_case('L', 'L10 sweep mark: kind 1 again', 'REFUSE horsies_sweep_marks
     $q$INSERT INTO horsies_sweep_marks VALUES (now(), 1)$q$);
 SELECT ddl_case('L', 'L10 sweep mark: kind 3', 'REFUSE horsies_sweep_marks_kind_known',
     $q$INSERT INTO horsies_sweep_marks VALUES (now(), 3)$q$);
+SELECT ddl_case('L', 'L10 sweep mark: +infinity forbidden', 'REFUSE horsies_sweep_marks_not_plus_infinity',
+    $q$INSERT INTO horsies_sweep_marks VALUES ('infinity'::timestamptz, 1)$q$);
 SELECT ddl_case('L', 'L10 the caller command sweep mark table is gone', 'REFUSE undefined_table:horsies_caller_command_sweep_mark',
     $q$INSERT INTO horsies_caller_command_sweep_mark VALUES (now())$q$);
 SELECT ddl_case('L', 'L10 the operator command sweep mark table is gone', 'REFUSE undefined_table:horsies_operator_command_sweep_mark',
@@ -3267,20 +3269,23 @@ SELECT ddl_case('L', 'L11 schedule state: no column schedule_name', 'REFUSE unde
 SELECT ddl_case('L', 'L11 the schedule pause table is gone', 'REFUSE undefined_table:horsies_schedule_pauses',
     $q$INSERT INTO horsies_schedule_pauses VALUES (uuidv7(), now(), 9001)$q$);
 
--- L12 + = B: the typed worker snapshot (solo-at-once probation: child_states 1..3, no child_incident_ids)
+-- L12 + = B: the typed worker snapshot (solo-at-once probation: child_states 1..3, no child_incident_ids); every
+-- child in state p_state, and the drain clock lists p_drain_started and p_drain_deadline
 CREATE FUNCTION l_snapshot(p_cols text DEFAULT '', p_vals text DEFAULT '', p_children int DEFAULT 1,
-                           p_child_count int DEFAULT 1) RETURNS text LANGUAGE sql AS $$
+                           p_child_count int DEFAULT 1, p_state int DEFAULT 1, p_drain_started text DEFAULT '{}',
+                           p_drain_deadline text DEFAULT '{}') RETURNS text LANGUAGE sql AS $$
 SELECT format($f$INSERT INTO horsies_worker_states (worker_id, snapshot_at, worker_started_at, memory_bytes,
     children_memory_bytes, pid, cpu_millicores, attempts_running, attempts_claimed, wake_ups_running, seats_isolated,
     seats_shared_async, seats_shared_thread, seats_down, child_process_count, tasks_without_body_count, telemetry_state,
     handler_child_state, queue_ids, child_pids, child_modes, child_states, child_occupants, child_stuck,
-    tasks_without_body, hostname, profile_name%s)
+    child_drain_started_at, child_drain_deadline, tasks_without_body, hostname, profile_name%s)
     VALUES (9001, clock_timestamp(), now(), 104857600, NULL, 4001, 250, 3, 1, 2, 4, 2, 0, 0, %s, 0, 3, 1,
-    '{1}', %s, %s, %s, %s, %s, '{}', 'host-a', 'default'%s)$f$,
+    '{1}', %s, %s, %s, %s, %s, %s, %s, '{}', 'host-a', 'default'%s)$f$,
     CASE WHEN p_cols = '' THEN '' ELSE ', ' || p_cols END, p_child_count,
     quote_literal(array_fill(5001, ARRAY[p_children])::text), quote_literal(array_fill(2, ARRAY[p_children])::text),
-    quote_literal(array_fill(1, ARRAY[p_children])::text), quote_literal(array_fill(3, ARRAY[p_children])::text),
-    quote_literal(array_fill(0, ARRAY[p_children])::text),
+    quote_literal(array_fill(p_state, ARRAY[p_children])::text), quote_literal(array_fill(3, ARRAY[p_children])::text),
+    quote_literal(array_fill(0, ARRAY[p_children])::text), quote_literal(p_drain_started),
+    quote_literal(p_drain_deadline),
     CASE WHEN p_vals = '' THEN '' ELSE ', ' || p_vals END)
 $$;
 SELECT ddl_case('L', 'L12 worker snapshot: one child process', 'ACCEPT', l_snapshot());
@@ -3288,6 +3293,20 @@ SELECT ddl_case('L', 'L12 worker snapshot: 64 child processes (MONITORING_LIST_C
 SELECT ddl_case('L', 'L12 worker snapshot: 65 child processes', 'REFUSE horsies_worker_states_child_list', l_snapshot(p_children => 65, p_child_count => 70));
 SELECT ddl_case('L', 'L12 worker snapshot: a list longer than its total', 'REFUSE horsies_worker_states_child_list', l_snapshot(p_children => 2, p_child_count => 1));
 SELECT ddl_case('L', 'L12 worker snapshot: no child process (empty lists)', 'ACCEPT', l_snapshot(p_children => 0, p_child_count => 0));
+SELECT ddl_case('L', 'L12 worker snapshot: a draining child process with its drain clock', 'ACCEPT',
+    l_snapshot(p_state => 2, p_drain_started => '{"2027-01-15 08:00:00+00"}',
+               p_drain_deadline => '{"2027-01-15 08:05:00+00"}'));
+SELECT ddl_case('L', 'L12 worker snapshot: a draining child process with no drain clock',
+    'REFUSE horsies_worker_states_child_drain_clocks', l_snapshot(p_state => 2));
+SELECT ddl_case('L', 'L12 worker snapshot: a drain clock beside a serving child process',
+    'REFUSE horsies_worker_states_child_drain_clocks',
+    l_snapshot(p_drain_started => '{"2027-01-15 08:00:00+00"}', p_drain_deadline => '{"2027-01-15 08:05:00+00"}'));
+SELECT ddl_case('L', 'L12 worker snapshot: a drain clock start with no deadline',
+    'REFUSE horsies_worker_states_child_drain_clocks',
+    l_snapshot(p_state => 2, p_drain_started => '{"2027-01-15 08:00:00+00"}'));
+SELECT ddl_case('L', 'L12 worker snapshot: a drain clock with a NULL start',
+    'REFUSE horsies_worker_states_child_drain_clocks',
+    l_snapshot(p_state => 2, p_drain_started => '{NULL}', p_drain_deadline => '{"2027-01-15 08:05:00+00"}'));
 SELECT ddl_case('L', 'L12 worker snapshot: telemetry state 5', 'REFUSE horsies_worker_states_telemetry_known',
     replace(l_snapshot(), ', 0, 3, 1,' || chr(10), ', 0, 5, 1,' || chr(10)));
 SELECT ddl_case('L', 'L12 worker snapshot: handler child state 5', 'REFUSE horsies_worker_states_handler_child_known',
@@ -3387,8 +3406,8 @@ SELECT ddl_case('L', 'L13 refused fire: cause 3, queue not served for the mode',
     $q$INSERT INTO horsies_schedule_fire_refusals VALUES ('2026-12-07 11:00+00', now(), 9001, 0, 3)$q$);
 SELECT ddl_case('L', 'L13 refused fire: cause 4, value over the registered limit', 'ACCEPT',
     $q$INSERT INTO horsies_schedule_fire_refusals VALUES ('2026-12-07 12:00+00', now(), 9001, 0, 4)$q$);
-SELECT ddl_case('L', 'L13 refused fire: cause 6 (no such code in )', 'REFUSE horsies_schedule_fire_refusals_shape',
-    $q$INSERT INTO horsies_schedule_fire_refusals VALUES ('2026-12-07 13:00+00', now(), 9001, 0, 6)$q$);
+SELECT ddl_case('L', 'L13 refused fire: cause 8 (no such code in )', 'REFUSE horsies_schedule_fire_refusals_shape',
+    $q$INSERT INTO horsies_schedule_fire_refusals VALUES ('2026-12-07 13:00+00', now(), 9001, 0, 8)$q$);
 SELECT ddl_case('L', 'L13 refused fire: cause 0', 'REFUSE horsies_schedule_fire_refusals_shape',
     $q$INSERT INTO horsies_schedule_fire_refusals VALUES ('2026-12-07 14:00+00', now(), 9001, 0, 0)$q$);
 
@@ -4170,7 +4189,7 @@ SELECT ddl_case('W', 'w109 feed group: one event, sequenced (packed bytea)', 'AC
     $q$INSERT INTO horsies_feed_events (position, xact_id, sequenced_at, event_count, events) VALUES (1, 100, now(), 1, horsies_feed_event(1::smallint, uuidv7(), NULL, 1::smallint, 1::smallint, 1::bigint, now(), NULL, NULL))$q$);
 SELECT ddl_width('feed event group: one event, sequenced (position, sequenced_at, packed bytea; = B)', 'horsies_feed_events');
 SELECT ddl_case('W', 'w110 worker snapshot: typed, two child processes, one task name without a body', 'ACCEPT',
-    $q$INSERT INTO horsies_worker_states (worker_id, snapshot_at, worker_started_at, memory_bytes, children_memory_bytes, pid, cpu_millicores, attempts_running, attempts_claimed, wake_ups_running, seats_isolated, seats_shared_async, seats_shared_thread, seats_down, child_process_count, tasks_without_body_count, telemetry_state, handler_child_state, queue_ids, child_pids, child_modes, child_states, child_occupants, child_stuck, tasks_without_body, hostname, profile_name) VALUES (9001, now(), now(), 104857600, 209715200, 4001, 250, 3, 1, 2, 4, 2, 0, 0, 2, 1, 3, 1, '{1,2}', '{5001,5002}', '{2,3}', '{1,1}', '{12,3}', '{0,0}', '{7}', 'host-a', 'default')$q$);
+    $q$INSERT INTO horsies_worker_states (worker_id, snapshot_at, worker_started_at, memory_bytes, children_memory_bytes, pid, cpu_millicores, attempts_running, attempts_claimed, wake_ups_running, seats_isolated, seats_shared_async, seats_shared_thread, seats_down, child_process_count, tasks_without_body_count, telemetry_state, handler_child_state, queue_ids, child_pids, child_modes, child_states, child_occupants, child_stuck, child_drain_started_at, child_drain_deadline, tasks_without_body, hostname, profile_name) VALUES (9001, now(), now(), 104857600, 209715200, 4001, 250, 3, 1, 2, 4, 2, 0, 0, 2, 1, 3, 1, '{1,2}', '{5001,5002}', '{2,3}', '{1,1}', '{12,3}', '{0,0}', '{}', '{}', '{7}', 'host-a', 'default')$q$);
 SELECT ddl_width('worker snapshot: typed columns, two child processes, two queues, one task name without a body', 'horsies_worker_states');
 SELECT ddl_case('W', 'w111 schedule state: paused (its time and command)', 'ACCEPT',
     $q$INSERT INTO horsies_schedule_state VALUES (9001, now(), now(), now(), now(), uuidv7(), uuidv7(), 3, 1, 2, decode(repeat('ab', 32), 'hex'), now(), false)$q$);

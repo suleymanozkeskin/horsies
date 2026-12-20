@@ -221,7 +221,11 @@ async fn read_ranges<T: CallerTransaction>(
     for row in rows.rows() {
         let index: i32 = read(row, &statement, "item_index")?;
         let range: Option<i32> = read_opt(row, &statement, "range_id")?;
-        pairs.push((usize::try_from(index).unwrap_or(0), range));
+        let index: usize =
+            crate::broker::core_rows::count_column(statement.name(), "item_index", index)
+                .map_err(crate::broker::error::BrokerError::from)
+                .map_err(StartWorkflowError::Broker)?;
+        pairs.push((index, range));
     }
     Ok(range_assignments(items, &pairs)?)
 }
@@ -300,10 +304,7 @@ async fn admit_ranges<T: CallerTransaction>(
     .map_err(CallerTxError::from)?;
     let row = run.one(&statement).await?;
     let not_open: Vec<i32> = read(&row, &statement, "not_open")?;
-    match closed_range_refusal(items, ranges, &not_open) {
-        Some(refusal) => Err(refusal.into()),
-        None => Ok(()),
-    }
+    closed_range_refusal(items, ranges, &not_open).map_err(InlineStartError::from)
 }
 
 #[cfg(test)]

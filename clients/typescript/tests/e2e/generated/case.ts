@@ -9,11 +9,24 @@ export type StepKindName = "queued" | "inline" | "database";
 
 export type SignalNameText = "GenNote" | "GenTight" | "GenAsk";
 
+export type PaletteTaskName =
+  | "gen_task_none"
+  | "gen_task_declared"
+  | "gen_task_loss"
+  | "gen_task_exponential"
+  | "gen_task_slow"
+  | "gen_task_fanout"
+  | "gen_task_refuse"
+  | "gen_task_wait"
+  | "gen_db_step"
+  | "gen_db_step_retry"
+  | "gen_hook_task";
+
 export type RunningStepsName = "LET_RUNNING_STEPS_FINISH" | "STOP_RUNNING_STEPS";
 
 export type KeepName = "forever" | "long";
 
-export type ReadKindName = "now" | "new_id" | "origin" | "root_origin" | "segment_steps_left";
+export type ReadKindName = "now" | "new_id" | "origin" | "root_origin" | "segment_steps_left" | "patch_applies";
 
 export interface ScriptOk {
   readonly t: "ScriptOk";
@@ -33,8 +46,9 @@ export type Behaviour = ScriptOk | ScriptDeclaredError | ScriptRaises;
 export interface Work {
   readonly t: "Work";
   readonly path: string;
-  readonly palette_task: string;
+  readonly palette_task: PaletteTaskName;
   readonly script: readonly Behaviour[];
+  readonly hook: boolean;
 }
 
 export interface OnFailContinue {
@@ -188,12 +202,21 @@ export interface BodyRaises {
   readonly t: "BodyRaises";
 }
 
-export type Ending = ReturnOk | ReturnErr | BodyRaises;
+export type FinalEnding = ReturnOk | ReturnErr | BodyRaises;
+
+export interface NewSegment {
+  readonly t: "NewSegment";
+  readonly version: 1 | 2;
+  readonly body: readonly Stmt[];
+  readonly ending: FinalEnding;
+}
+
+export type Ending = ReturnOk | ReturnErr | BodyRaises | NewSegment;
 
 export interface Durable {
   readonly t: "Durable";
   readonly path: string;
-  readonly version: 1;
+  readonly version: 1 | 2;
   readonly body: readonly Stmt[];
   readonly ending: Ending;
 }
@@ -309,7 +332,23 @@ export interface RepeatStart {
   readonly same_input: boolean;
 }
 
-export type EventKind = SendSignal | CancelRun | RepeatStart;
+export interface PauseRun {
+  readonly t: "PauseRun";
+  readonly path: string;
+}
+
+export interface ResumeRun {
+  readonly t: "ResumeRun";
+  readonly path: string;
+}
+
+export interface MoveToVersion {
+  readonly t: "MoveToVersion";
+  readonly path: string;
+  readonly version: 1 | 2;
+}
+
+export type EventKind = SendSignal | CancelRun | PauseRun | ResumeRun | MoveToVersion | RepeatStart;
 
 export interface Event {
   readonly t: "Event";
@@ -334,6 +373,13 @@ export interface KeyedStart {
 
 export type RootStart = PlainStart | KeyedStart;
 
+export interface KeyedSendRoot {
+  readonly t: "KeyedSendRoot";
+  readonly work: Work;
+  readonly key: SendKey;
+  readonly lose_first_reply: boolean;
+}
+
 export interface Case {
   readonly gen_version: number;
   readonly seed: string;
@@ -343,6 +389,7 @@ export interface Case {
   readonly events: readonly Event[];
   readonly faults: readonly Fault[];
   readonly root_start: RootStart;
+  readonly root_send: KeyedSendRoot | null;
 }
 
 export class CaseTextError extends Error {
@@ -356,6 +403,7 @@ type FieldSpec =
   | { readonly k: "string" }
   | { readonly k: "int" }
   | { readonly k: "intLiteral"; readonly value: number }
+  | { readonly k: "intValues"; readonly values: readonly number[] }
   | { readonly k: "bool" }
   | { readonly k: "literal"; readonly values: readonly string[] }
   | { readonly k: "nullableString" }
@@ -400,6 +448,7 @@ const PALETTE_TASKS = [
   "gen_task_wait",
   "gen_db_step",
   "gen_db_step_retry",
+  "gen_hook_task",
 ];
 
 const STEP_KINDS = ["queued", "inline", "database"];
@@ -408,7 +457,7 @@ const LIST_LIMITS = ["per_creating_run", "none"];
 const AT_PARENT_ENDS = ["CANCEL", "KEEP_RUNNING"];
 const RUNNING_STEPS = ["LET_RUNNING_STEPS_FINISH", "STOP_RUNNING_STEPS"];
 const KEEP_NAMES = ["forever", "long"];
-const READ_KINDS = ["now", "new_id", "origin", "root_origin", "segment_steps_left"];
+const READ_KINDS = ["now", "new_id", "origin", "root_origin", "segment_steps_left", "patch_applies"];
 
 const BEHAVIOURS = ["ScriptOk", "ScriptDeclaredError", "ScriptRaises"];
 const ON_FAILS = ["OnFailContinue", "OnFailReturnErr", "OnFailReturnOutcome"];
@@ -432,16 +481,17 @@ const STMTS = [
   "StartRun",
 ];
 
-const ENDINGS = ["ReturnOk", "ReturnErr", "BodyRaises"];
+const FINAL_ENDINGS = ["ReturnOk", "ReturnErr", "BodyRaises"];
+const ENDINGS = ["ReturnOk", "ReturnErr", "BodyRaises", "NewSegment"];
 const RUNS = ["Durable", "Graph"];
 const JOINS = ["AllOf", "AnyOf", "QuorumOf"];
 const BOUNDS = ["ValueOf", "OutcomeOf"];
 const NODES = ["TaskNode", "ChildNode", "SignalWaitNode", "SleepNode", "JoinNode"];
-const EVENT_KINDS = ["SendSignal", "CancelRun", "RepeatStart"];
+const EVENT_KINDS = ["SendSignal", "CancelRun", "PauseRun", "ResumeRun", "MoveToVersion", "RepeatStart"];
 const ROOT_STARTS = ["PlainStart", "KeyedStart"];
 
 const REF: DataclassSpec = { k: "dataclass", name: "Ref", fields: { node: STRING, ended: BOOL } };
-const WORK: DataclassSpec = { k: "dataclass", name: "Work", fields: { path: STRING, palette_task: literal(...PALETTE_TASKS), script: array(tag(...BEHAVIOURS)) } };
+const WORK: DataclassSpec = { k: "dataclass", name: "Work", fields: { path: STRING, palette_task: literal(...PALETTE_TASKS), script: array(tag(...BEHAVIOURS)), hook: BOOL } };
 const SEND_KEY: DataclassSpec = { k: "dataclass", name: "SendKey", fields: { text: STRING, keep: literal(...KEEP_NAMES) } };
 const DURABLE_OR_GRAPH = tag(...RUNS);
 const JOIN = tag(...JOINS);
@@ -479,7 +529,8 @@ const DATACLASSES: Readonly<{ [key: string]: DataclassSpec }> = {
   ReturnOk: { k: "dataclass", name: "ReturnOk", fields: {} },
   ReturnErr: { k: "dataclass", name: "ReturnErr", fields: { code: STRING } },
   BodyRaises: { k: "dataclass", name: "BodyRaises", fields: {} },
-  Durable: { k: "dataclass", name: "Durable", fields: { path: STRING, version: { k: "intLiteral", value: 1 }, body: array(STMT), ending: tag(...ENDINGS) } },
+  NewSegment: { k: "dataclass", name: "NewSegment", fields: { version: { k: "intValues", values: [1, 2] }, body: array(STMT), ending: tag(...FINAL_ENDINGS) } },
+  Durable: { k: "dataclass", name: "Durable", fields: { path: STRING, version: { k: "intValues", values: [1, 2] }, body: array(STMT), ending: tag(...ENDINGS) } },
   Ref: REF,
   AllOf: { k: "dataclass", name: "AllOf", fields: { refs: array({ k: "tag", tags: ["Ref"] }) } },
   AnyOf: { k: "dataclass", name: "AnyOf", fields: { refs: array({ k: "tag", tags: ["Ref"] }) } },
@@ -495,11 +546,15 @@ const DATACLASSES: Readonly<{ [key: string]: DataclassSpec }> = {
   Graph: { k: "dataclass", name: "Graph", fields: { path: STRING, nodes: array(NODE), end: { k: "tag", tags: ["GraphEnd"] } } },
   SendSignal: { k: "dataclass", name: "SendSignal", fields: { path: STRING, signal: literal(...SIGNAL_NAMES), payload: STRING, match_key: NULLABLE_STRING, dedup_key: NULLABLE_STRING } },
   CancelRun: { k: "dataclass", name: "CancelRun", fields: { path: STRING, running_steps: literal(...RUNNING_STEPS) } },
+  PauseRun: { k: "dataclass", name: "PauseRun", fields: { path: STRING } },
+  ResumeRun: { k: "dataclass", name: "ResumeRun", fields: { path: STRING } },
+  MoveToVersion: { k: "dataclass", name: "MoveToVersion", fields: { path: STRING, version: { k: "intValues", values: [1, 2] } } },
   RepeatStart: { k: "dataclass", name: "RepeatStart", fields: { path: STRING, same_input: BOOL } },
   Event: { k: "dataclass", name: "Event", fields: { window: INT, kind: tag(...EVENT_KINDS) } },
   Fault: { k: "dataclass", name: "Fault", fields: { step_index: INT, point: STRING } },
   PlainStart: { k: "dataclass", name: "PlainStart", fields: {} },
   KeyedStart: { k: "dataclass", name: "KeyedStart", fields: { lose_first_reply: BOOL } },
+  KeyedSendRoot: { k: "dataclass", name: "KeyedSendRoot", fields: { work: { k: "tag", tags: ["Work"] }, key: { k: "tag", tags: ["SendKey"] }, lose_first_reply: BOOL } },
   Case: {
     k: "dataclass",
     name: "Case",
@@ -512,6 +567,7 @@ const DATACLASSES: Readonly<{ [key: string]: DataclassSpec }> = {
       events: array({ k: "tag", tags: ["Event"] }),
       faults: array({ k: "tag", tags: ["Fault"] }),
       root_start: tag(...ROOT_STARTS),
+      root_send: nullableTag("KeyedSendRoot"),
     },
   },
 };
@@ -625,6 +681,12 @@ function decodeSpec(spec: FieldSpec, data: unknown, where: string): void {
       }
 
       return;
+    case "intValues":
+      if (typeof data !== "number" || !spec.values.includes(data)) {
+        throw new CaseTextError(`${where}: ${JSON.stringify(data)} is not one of ${JSON.stringify(spec.values)}`);
+      }
+
+      return;
     case "bool":
       if (typeof data !== "boolean") {
         throw new CaseTextError(`${where}: expected a boolean`);
@@ -714,6 +776,18 @@ export function runInput(run: Run): { readonly text: string } {
   return { text: canonicalJson(run) };
 }
 
+export function durableBodies(run: Durable): Stmt[][] {
+  const bodies: Stmt[][] = [[...run.body]];
+  let ending: Ending = run.ending;
+
+  while (ending.t === "NewSegment") {
+    bodies.push([...ending.body]);
+    ending = ending.ending;
+  }
+
+  return bodies;
+}
+
 export function childRuns(run: Run): Run[] {
   if (run.t === "Graph") {
     return run.nodes.filter((node): node is ChildNode => node.t === "ChildNode").map((node) => node.child);
@@ -721,11 +795,13 @@ export function childRuns(run: Run): Run[] {
 
   const found: Run[] = [];
 
-  for (const stmt of run.body) {
-    if (stmt.t === "RunChild" || stmt.t === "StartChild") {
-      found.push(stmt.child);
-    } else if (stmt.t === "StartRun" && !found.includes(stmt.child)) {
-      found.push(stmt.child);
+  for (const body of durableBodies(run)) {
+    for (const stmt of body) {
+      if (stmt.t === "RunChild" || stmt.t === "StartChild") {
+        found.push(stmt.child);
+      } else if (stmt.t === "StartRun" && !found.includes(stmt.child)) {
+        found.push(stmt.child);
+      }
     }
   }
 

@@ -534,7 +534,7 @@ async fn ensure_period_leaf(
             return Err(error);
         }
     }
-    let attach_result: Result<bool, StatementFailure> = async {
+    let attach_result: Result<bool, HistoryError> = async {
         match inspect_leaf_attachment_in(&mut tx, log, plan.leaf.as_str(), deadline).await {
             Ok(LeafAttachState::Attached { parent_name, .. })
                 if parent_name == plan.class_partition.as_str() =>
@@ -549,8 +549,7 @@ async fn ensure_period_leaf(
                     plan.constraint_name.as_str(),
                     deadline,
                 )
-                .await
-                .unwrap_or(false);
+                .await?;
                 if !exists {
                     run_ddl_in(&mut tx, log, &plan.add_check, deadline).await?;
                 }
@@ -558,8 +557,7 @@ async fn ensure_period_leaf(
                 return Ok(true);
             }
             Ok(LeafAttachState::Absent) | Ok(LeafAttachState::Attached { .. }) => {}
-            Err(HistoryError::Statement(failure)) => return Err(failure),
-            Err(_) => {}
+            Err(error) => return Err(error),
         }
 
         run_ddl_in(&mut tx, log, &plan.create_plain, deadline).await?;
@@ -570,8 +568,7 @@ async fn ensure_period_leaf(
             plan.constraint_name.as_str(),
             deadline,
         )
-        .await
-        .unwrap_or(false);
+        .await?;
         if !exists {
             run_ddl_in(&mut tx, log, &plan.add_check, deadline).await?;
         }
@@ -588,7 +585,7 @@ async fn ensure_period_leaf(
                 false => LeafCreation::AlreadyAttached,
             })
         }
-        Err(failure) if is_concurrent_create_race(&failure) => {
+        Err(HistoryError::Statement(failure)) if is_concurrent_create_race(&failure) => {
             let _rolled = tx.rollback(deadline).await;
             match inspect_leaf_attachment_on(&mut conn, log, plan.leaf.as_str(), deadline).await? {
                 LeafAttachState::Attached { parent_name, .. }
@@ -599,9 +596,9 @@ async fn ensure_period_leaf(
                 _ => Err(HistoryError::Statement(failure)),
             }
         }
-        Err(failure) => {
+        Err(error) => {
             let _rolled = tx.rollback(deadline).await;
-            Err(HistoryError::Statement(failure))
+            Err(error)
         }
     }
 }

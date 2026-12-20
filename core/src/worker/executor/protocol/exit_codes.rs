@@ -40,6 +40,14 @@ pub const RUN_LEASE_ENDED_EXIT_CODE: i32 = 83;
 /// the two causes never share one code. The worker settles the wake-up and
 /// every other occupant by the exit (`exit_kind = 3, exit_value = 84`).
 pub const ENGINE_PANICKED_EXIT_CODE: i32 = 84;
+/// A seat of a thread child was lost while the child held runs: a seat worker
+/// thread ended, failed, broke its protocol or could not start, or the
+/// bridge failed to hand a run to its seat. The seat is a part of the child,
+/// so the child ends itself; every run that it holds is lost with it and
+/// takes the blame rule of a lost child (no second blame rule for seats).
+/// Its own code, not [`CORE_STOPPED_EXIT_CODE`] and not
+/// [`RUN_LEASE_ENDED_EXIT_CODE`]: the causes never share one code.
+pub const SEAT_LOST_EXIT_CODE: i32 = 85;
 /// A start hook of the child failed or hung.
 pub const CHILD_HOOK_FAILED_EXIT_CODE: i32 = 173;
 
@@ -57,12 +65,13 @@ pub enum ChildExitCode {
     MemoryLimit,
     RunLeaseEnded,
     EnginePanicked,
+    SeatLost,
     ChildHookFailed,
 }
 
 impl ChildExitCode {
     /// Every code of the protocol, for checks over the whole set.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::ParentGone,
         Self::BadParentFrame,
         Self::BadArguments,
@@ -74,6 +83,7 @@ impl ChildExitCode {
         Self::MemoryLimit,
         Self::RunLeaseEnded,
         Self::EnginePanicked,
+        Self::SeatLost,
         Self::ChildHookFailed,
     ];
 
@@ -90,6 +100,7 @@ impl ChildExitCode {
             Self::MemoryLimit => MEMORY_LIMIT_EXIT_CODE,
             Self::RunLeaseEnded => RUN_LEASE_ENDED_EXIT_CODE,
             Self::EnginePanicked => ENGINE_PANICKED_EXIT_CODE,
+            Self::SeatLost => SEAT_LOST_EXIT_CODE,
             Self::ChildHookFailed => CHILD_HOOK_FAILED_EXIT_CODE,
         }
     }

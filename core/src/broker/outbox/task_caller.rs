@@ -4,8 +4,10 @@
 //!   transaction ([`apply_send_in_caller`]).
 //! - Same database, keyed: the call is held in `horsies_caller_commands` and
 //!   applied after the caller's commit.
-//! - Separate app database: the call is deferred into the outbox of that
-//!   database.
+//! - Separate app database: a rerun is deferred into the outbox of that
+//!   database. A send is not here: its outbox row is the names form that the
+//!   call builds (`OutboxRow`), and no function of this module writes a send
+//!   into an outbox.
 //!
 //! Every function runs on a [`CallerRun`] and never commits and never rolls
 //! back. The own-pool prelude of a call (the route priorities) is not here.
@@ -28,9 +30,10 @@ use crate::broker::enqueue_task::{
 use crate::broker::outbox::{
     app_outbox_insert_statement, encode_task_rerun_command_payload,
     encode_task_send_batch_command_payload, encode_task_send_command_payload,
-    held_caller_command_statement, AppOutbox, CallerBatchOutcome, CallerCommandKind,
-    CallerSendOutcome, DeferredCallRecord, DeferredCallStorage, DeferredRunEntry, DeferredVerb,
-    HeldCallOrigin, Keying, OutboxError, RunDefinition, TaskRerunCommandPayload,
+    held_caller_command_statement, refused_range_ids, AppOutbox, CallerBatchOutcome,
+    CallerCommandKind, CallerSendOutcome, DeferredCallRecord, DeferredCallStorage,
+    DeferredRunEntry, DeferredVerb, HeldCallOrigin, Keying, OutboxError, RunDefinition,
+    TaskRerunCommandPayload,
 };
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::defaults::BATCH_ITEM_MAXIMUM;
@@ -119,11 +122,8 @@ async fn hold_command<T: CallerTransaction>(
         return Ok(CallerTransactionId::from_i64(xid));
     }
     let not_open: Option<String> = read_opt(&row, &statement, "not_open_ranges")?;
-    let not_open_set = not_open
-        .as_deref()
-        .unwrap_or("")
-        .split(',')
-        .filter_map(|part| part.trim().parse::<i32>().ok())
+    let not_open_set = refused_range_ids(not_open.as_deref())?
+        .into_iter()
         .collect();
     Err(crate::core::history::enqueue::resolve::range_not_open(
         items,
@@ -418,64 +418,6 @@ fn outbox_record(
         items,
         None,
     )
-}
-
-/// Defers a task send into the outbox of a separate app database.
-pub(crate) async fn outbox_send<T: CallerTransaction>(
-    run: &mut CallerRun<'_, T>,
-    outbox: &AppOutbox,
-    item: &PreparedTaskSend,
-) -> Result<DeferredCallRecord, CallerCallError> {
-    if !is_client_uuid7(item.task_run_id) {
-        return Err(OutboxError::InvalidCommandId {
-            command_id: item.task_run_id,
-        }
-        .into());
-    }
-    let payload = encode_task_send_command_payload(item, HeldCallOrigin::Caller)?;
-    insert_into_outbox(
-        run,
-        outbox,
-        item.task_run_id,
-        CallerCommandKind::TaskSend,
-        payload,
-    )
-    .await?;
-    Ok(outbox_record(
-        outbox,
-        CallerCommandKind::TaskSend,
-        item.task_run_id,
-        std::slice::from_ref(item),
-    ))
-}
-
-/// Defers a task send batch into the outbox of a separate app database.
-pub(crate) async fn outbox_send_batch<T: CallerTransaction>(
-    run: &mut CallerRun<'_, T>,
-    outbox: &AppOutbox,
-    batch: &PreparedTaskSendBatch,
-    explicit_command_id: Option<Uuid>,
-) -> Result<DeferredCallRecord, CallerCallError> {
-    check_batch_size(&batch.items)?;
-    let command_id = explicit_command_id.unwrap_or(batch.items[0].task_run_id);
-    if !is_client_uuid7(command_id) {
-        return Err(OutboxError::InvalidCommandId { command_id }.into());
-    }
-    let payload = encode_task_send_batch_command_payload(batch, HeldCallOrigin::Caller)?;
-    insert_into_outbox(
-        run,
-        outbox,
-        command_id,
-        CallerCommandKind::TaskSendBatch,
-        payload,
-    )
-    .await?;
-    Ok(outbox_record(
-        outbox,
-        CallerCommandKind::TaskSendBatch,
-        command_id,
-        &batch.items,
-    ))
 }
 
 /// Defers a prepared task rerun into the outbox of a separate app database.

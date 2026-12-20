@@ -43,7 +43,7 @@ class BookingModel(pydantic.BaseModel):
         pytest.param({'seat': 1, 'x': 2}, Ticket | None, 'x', id='optional'),
     ],
 )
-def test_the_first_key_that_the_type_does_not_name_is_found_with_its_path(value: object, declared: object, path: str) -> None:
+def test_the_first_key_that_the_type_does_not_name_is_found_with_its_path(value: object, declared: object, path: str) -> None:  # SAFETY: the parametrized cases give a user value of any type and the declared type expression
     found = undeclared_member(value, declared)
     assert found is not None and found.path == path, found
 
@@ -57,7 +57,7 @@ def test_the_first_key_that_the_type_does_not_name_is_found_with_its_path(value:
         pytest.param({'anything': 1}, object, id='no-declared-type'),
     ],
 )
-def test_a_value_that_the_type_names_completely_has_no_undeclared_key(value: object, declared: object) -> None:
+def test_a_value_that_the_type_names_completely_has_no_undeclared_key(value: object, declared: object) -> None:  # SAFETY: the parametrized cases give a user value of any type and the declared type expression
     assert undeclared_member(value, declared) is None
 
 

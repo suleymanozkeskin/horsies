@@ -1,11 +1,12 @@
 use horsies::{
-    CheckProblemCode, Client, CommandApplied, CommandOutcome, DurableFunction, LiveCheckAnswer, PageRequest, QuarantineReason,
-    Reason, ReplayAnswer, RunFilter, RunSummary, Timestamp, UnblockReason, WorkflowRunStatus,
+    CheckProblemCode, Client, CommandApplied, CommandOutcome, DurableFunction, LiveCheckAnswer,
+    PageRequest, QuarantineReason, Reason, ReplayAnswer, RunFilter, RunSummary, Timestamp,
+    UnblockReason, WorkflowRunStatus,
 };
 
 use crate::domain::{
-    BulkUnblockEntry, BulkUnblockReport, LogisticsOpsError, PerRunUnblockStatus, PreDeployCheckReport,
-    ReplayMismatchSummary, ReplayVerdict,
+    BulkUnblockEntry, BulkUnblockReport, LogisticsOpsError, PerRunUnblockStatus,
+    PreDeployCheckReport, ReplayMismatchSummary, ReplayVerdict,
 };
 use crate::workflow::RouteShipmentV1;
 
@@ -28,11 +29,19 @@ pub async fn run_pre_deploy_checks(
     let mut dropped_version_problems = Vec::new();
     let mut other_live_problems = Vec::new();
 
-    match app.ops().check_live().await.map_err(|reason| to_ops_error(&reason))? {
+    match app
+        .ops()
+        .check_live()
+        .await
+        .map_err(|reason| to_ops_error(&reason))?
+    {
         LiveCheckAnswer::LiveCheckPassed { .. } => {}
         LiveCheckAnswer::LiveCheckFoundProblems { problems, .. } => {
             for problem in problems {
-                let text = format!("{:?} on {}: {}", problem.code, problem.subject, problem.detail);
+                let text = format!(
+                    "{:?} on {}: {}",
+                    problem.code, problem.subject, problem.detail
+                );
                 if problem.code == CheckProblemCode::VersionWithOpenRunsRemoved {
                     dropped_version_problems.push(text);
                 } else {
@@ -42,8 +51,15 @@ pub async fn run_pre_deploy_checks(
         }
     }
 
-    let replay = match app.ops().replay_test(max_replay_runs).await.map_err(|reason| to_ops_error(&reason))? {
-        ReplayAnswer::ReplayClean { report } => ReplayVerdict::Clean { tested: report.tested },
+    let replay = match app
+        .ops()
+        .replay_test(max_replay_runs)
+        .await
+        .map_err(|reason| to_ops_error(&reason))?
+    {
+        ReplayAnswer::ReplayClean { report } => ReplayVerdict::Clean {
+            tested: report.tested,
+        },
         ReplayAnswer::ReplayFoundProblems { groups, .. } => ReplayVerdict::FoundProblems {
             mismatches: groups
                 .iter()
@@ -68,18 +84,32 @@ pub async fn run_pre_deploy_checks(
         .registered_workflow(RouteShipmentV1::NAME, None)
         .await
         .map_err(|reason| to_ops_error(&reason))?;
-    let registered_versions = registered.versions.iter().map(|version| version.version).collect();
+    let registered_versions = registered
+        .versions
+        .iter()
+        .map(|version| version.version)
+        .collect();
 
     let replay_clean = matches!(replay, ReplayVerdict::Clean { .. });
-    let safe_to_deploy = dropped_version_problems.is_empty() && other_live_problems.is_empty() && replay_clean;
+    let safe_to_deploy =
+        dropped_version_problems.is_empty() && other_live_problems.is_empty() && replay_clean;
 
-    Ok(PreDeployCheckReport { safe_to_deploy, dropped_version_problems, other_live_problems, replay, registered_versions })
+    Ok(PreDeployCheckReport {
+        safe_to_deploy,
+        dropped_version_problems,
+        other_live_problems,
+        replay,
+        registered_versions,
+    })
 }
 
 /// Reads the database time before the fix is deployed, so the bulk unblock touches only the runs quarantined before
 /// this cutoff and leaves newly started runs alone.
 pub async fn capture_recovery_cutoff(app: &Client) -> Result<Timestamp, LogisticsOpsError> {
-    app.ops().database_time().await.map_err(|reason| to_ops_error(&reason))
+    app.ops()
+        .database_time()
+        .await
+        .map_err(|reason| to_ops_error(&reason))
 }
 
 /// The status of one run after `unblock` was not applied.
@@ -89,7 +119,10 @@ fn unblock_not_applied(reason: &UnblockReason) -> PerRunUnblockStatus {
         UnblockReason::NotQuarantined(_) | UnblockReason::QuarantineNotCurrent(_) => {
             PerRunUnblockStatus::SkippedNotCurrentQuarantine
         }
-        other => PerRunUnblockStatus::Refused { code: other.code().to_string(), detail: other.detail().map(str::to_owned) },
+        other => PerRunUnblockStatus::Refused {
+            code: other.code().to_string(),
+            detail: other.detail().map(str::to_owned),
+        },
     }
 }
 
@@ -126,7 +159,9 @@ pub async fn bulk_unblock_before_cutoff(
             let quarantine = match row.state {
                 WorkflowRunStatus::Quarantined(quarantined) => quarantined.quarantine,
                 WorkflowRunStatus::QuarantinedWhilePaused(quarantined) => quarantined.quarantine,
-                WorkflowRunStatus::Open(_) | WorkflowRunStatus::Paused(_) | WorkflowRunStatus::Ended(_) => continue,
+                WorkflowRunStatus::Open(_)
+                | WorkflowRunStatus::Paused(_)
+                | WorkflowRunStatus::Ended(_) => continue,
             };
             if quarantine.reason != reason_filter {
                 continue;
@@ -138,16 +173,18 @@ pub async fn bulk_unblock_before_cutoff(
             // A command is safe to make again: a lost reply is repaired by the same unblock.
             let first = app.unblock(&run_ref, &quarantine.id, operator_reason).await;
             let outcome = match first {
-                CommandOutcome::MaybeApplied(_) => app.unblock(&run_ref, &quarantine.id, operator_reason).await,
+                CommandOutcome::MaybeApplied(_) => {
+                    app.unblock(&run_ref, &quarantine.id, operator_reason).await
+                }
                 other => other,
             };
             let status = match outcome {
-                CommandOutcome::Applied { applied_at } => {
-                    PerRunUnblockStatus::Unblocked { applied: CommandApplied::Applied { applied_at } }
-                }
-                CommandOutcome::AlreadyInTargetState => {
-                    PerRunUnblockStatus::Unblocked { applied: CommandApplied::AlreadyInTargetState }
-                }
+                CommandOutcome::Applied { applied_at } => PerRunUnblockStatus::Unblocked {
+                    applied: CommandApplied::Applied { applied_at },
+                },
+                CommandOutcome::AlreadyInTargetState => PerRunUnblockStatus::Unblocked {
+                    applied: CommandApplied::AlreadyInTargetState,
+                },
                 CommandOutcome::NotApplied(reason) => unblock_not_applied(&reason),
                 CommandOutcome::MaybeApplied(maybe) => PerRunUnblockStatus::Refused {
                     code: maybe.reason.code().to_string(),
@@ -155,7 +192,10 @@ pub async fn bulk_unblock_before_cutoff(
                 },
             };
 
-            results.push(BulkUnblockEntry { run_id_text, status });
+            results.push(BulkUnblockEntry {
+                run_id_text,
+                status,
+            });
         }
 
         match page.next_page {
@@ -164,5 +204,8 @@ pub async fn bulk_unblock_before_cutoff(
         }
     }
 
-    Ok(BulkUnblockReport { cutoff_text, results })
+    Ok(BulkUnblockReport {
+        cutoff_text,
+        results,
+    })
 }

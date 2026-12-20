@@ -84,70 +84,64 @@ fn item_invalid_call(
 impl RefusalOf for SendValidationError {
     fn failure(self, _site: &CallSite) -> Failure {
         let detail = self.to_string();
+        let invalid = |code, field| invalid_call(code, field, &detail);
+        let deployed = |code| deploy(code, &detail);
         match self {
             SendValidationError::SendsAndStartsTurnedOff => {
-                deploy(DeployCode::SendsAndStartsTurnedOff, &detail)
+                deployed(DeployCode::SendsAndStartsTurnedOff)
             }
-            SendValidationError::PriorityOutOfRange { .. } => invalid_call(
-                InvalidCallCode::CountOutOfRange,
-                CallField::Priority,
-                &detail,
-            ),
+            SendValidationError::PriorityOutOfRange { .. } => {
+                invalid(InvalidCallCode::CountOutOfRange, CallField::Priority)
+            }
             SendValidationError::MaxAttemptsOutOfRange { .. } => {
-                invalid_call(InvalidCallCode::CountOutOfRange, CallField::Task, &detail)
+                invalid(InvalidCallCode::CountOutOfRange, CallField::Task)
             }
-            SendValidationError::InvalidTaskName { .. }
-            | SendValidationError::InvalidQueueName { .. } => {
-                invalid_call(InvalidCallCode::NameInvalid, CallField::Task, &detail)
+            SendValidationError::InvalidTaskName { .. } => {
+                invalid(InvalidCallCode::NameInvalid, CallField::Task)
             }
-            SendValidationError::InvalidRetentionClassId { .. } => invalid_call(
-                InvalidCallCode::CountOutOfRange,
-                CallField::Retention,
-                &detail,
-            ),
+            SendValidationError::InvalidQueueName { .. } => {
+                invalid(InvalidCallCode::QueueNameInvalid, CallField::Task)
+            }
+            SendValidationError::InvalidRetentionClassId { .. } => {
+                invalid(InvalidCallCode::CountOutOfRange, CallField::Retention)
+            }
             SendValidationError::InvalidTaskRunId { .. } => {
-                invalid_call(InvalidCallCode::TextFormMalformed, CallField::Id, &detail)
+                invalid(InvalidCallCode::TextFormMalformed, CallField::Id)
             }
-            SendValidationError::BatchEmpty | SendValidationError::BatchOverMaximum { .. } => {
-                invalid_call(InvalidCallCode::CountOutOfRange, CallField::Items, &detail)
+            SendValidationError::BatchEmpty => {
+                invalid(InvalidCallCode::BatchEmpty, CallField::Items)
             }
-            SendValidationError::KeyRepeatedInBatch { .. } => invalid_call(
-                InvalidCallCode::KeyRepeatedInBatch,
-                CallField::Items,
-                &detail,
-            ),
+            SendValidationError::BatchOverMaximum { .. } => {
+                invalid(InvalidCallCode::CountOutOfRange, CallField::Items)
+            }
+            SendValidationError::KeyRepeatedInBatch { .. } => {
+                invalid(InvalidCallCode::KeyRepeatedInBatch, CallField::Items)
+            }
             SendValidationError::InvalidKey { .. } => {
-                invalid_call(InvalidCallCode::TextSizeOutOfRange, CallField::Key, &detail)
+                invalid(InvalidCallCode::TextSizeOutOfRange, CallField::Key)
             }
-            SendValidationError::KeyWindowOutOfRange { .. } => invalid_call(
-                InvalidCallCode::DurationOutOfRange,
-                CallField::KeyKeep,
-                &detail,
-            ),
-            SendValidationError::DueTimeOverMaximum { .. } => invalid_call(
-                InvalidCallCode::DueTimeOverMaximum,
-                CallField::Delay,
-                &detail,
-            ),
-            SendValidationError::DeadlineNotAfterDueTime => invalid_call(
+            SendValidationError::KeyWindowOutOfRange { .. } => {
+                invalid(InvalidCallCode::DurationOutOfRange, CallField::KeyKeep)
+            }
+            SendValidationError::DueTimeOverMaximum { .. } => {
+                invalid(InvalidCallCode::DueTimeOverMaximum, CallField::Delay)
+            }
+            SendValidationError::DeadlineNotAfterDueTime => invalid(
                 InvalidCallCode::DeadlineNotAfterDueTime,
                 CallField::Deadline,
-                &detail,
             ),
-            SendValidationError::TraceCarrierTooLarge { .. } => invalid_call(
-                InvalidCallCode::TextSizeOutOfRange,
-                CallField::Input,
-                &detail,
-            ),
-            SendValidationError::ValueOverRegisteredLimit { .. } => {
-                deploy(DeployCode::ValueOverRegisteredLimit, &detail)
+            SendValidationError::TraceCarrierTooLarge { .. } => {
+                invalid(InvalidCallCode::TextSizeOutOfRange, CallField::Input)
             }
-            SendValidationError::BatchTooLarge { .. } => deploy(DeployCode::BatchTooLarge, &detail),
+            SendValidationError::ValueOverRegisteredLimit { .. } => {
+                deployed(DeployCode::ValueOverRegisteredLimit)
+            }
+            SendValidationError::BatchTooLarge { .. } => deployed(DeployCode::BatchTooLarge),
             SendValidationError::ValueCodecRefused { .. } => {
-                deploy(DeployCode::ValueCodecRefused, &detail)
+                deployed(DeployCode::ValueCodecRefused)
             }
             SendValidationError::IdGenerationFailed(_) => {
-                invalid_call(InvalidCallCode::CountOutOfRange, CallField::Id, &detail)
+                invalid(InvalidCallCode::IdGenerationFailed, CallField::Id)
             }
         }
     }
@@ -230,9 +224,10 @@ impl RefusalOf for SendTaskError {
                 RefusalKind::Transient(TransientCode::IdRangeNotOpen),
                 &detail,
             ),
-            SendTaskError::TaskNotRegistered { .. } | SendTaskError::TaskNotQueued { .. } => {
+            SendTaskError::TaskNotRegistered { .. } => {
                 deploy(DeployCode::TaskNotRegistered, &detail)
             }
+            SendTaskError::TaskNotQueued { .. } => deploy(DeployCode::TaskNotQueued, &detail),
             SendTaskError::QueueNotRegistered { .. } => {
                 deploy(DeployCode::QueueNotRegistered, &detail)
             }

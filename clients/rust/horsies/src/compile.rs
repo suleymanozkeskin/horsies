@@ -32,7 +32,7 @@ use horsies_core::host::{
 use horsies_core::refusal::RegisteredName;
 
 use crate::client::{ChildProcessStart, Cluster, ValueCodec};
-use crate::definitions::{Cap, ExecutionKind, OnStopRequest, Retention, WhenFull};
+use crate::definitions::{BodyRead, Cap, ExecutionKind, OnStopRequest, Retention, WhenFull};
 use crate::registry::{
     CallSpecs, CodeScheduleEntry, DatabaseStepEntry, EndHookTargetData, ExecutionData, PatternData,
     Registry, RetryData, RetryPolicy, RunLimitData, ScheduleTargetKind, ScopeData,
@@ -224,6 +224,7 @@ fn declared_task(entry: &TaskEntry) -> DeclaredTask {
             execution_mode: execution_mode_of(spec.execution.kind),
             run_limit: spec.run_limit.as_ref().map(binding_of),
             cancel_grace: declared_cancel_grace(&spec.execution),
+            retention: declared_retention(spec.retention),
         },
         timeout_micros: DeclaredNumber::microseconds_of(spec.timeout),
         retry: declared_retry(&spec.retry),
@@ -749,6 +750,24 @@ fn build_check_inputs(
     step_targets
 }
 
+/// `BODY_SCAN_BOUND_REACHED` for a version whose body or builder the attribute scan could not read to its end. The
+/// core gives it the severity of a finding: `check` lists it and `create` goes on.
+fn body_scan_bound_problem(entry: &WorkflowEntry) -> Option<ClientCheckProblem> {
+    match entry.body_read() {
+        BodyRead::Finished => None,
+        BodyRead::CutShort { depth_limit } => Some(ClientCheckProblem::new(
+            ClientCheckCode::BodyScanBoundReached,
+            CheckSubject::WorkflowVersion {
+                name: entry.name.to_owned(),
+                version: declared_version(entry.version),
+            },
+            &format!(
+                "the scan stopped at a group nested deeper than {depth_limit}; the rest of the body is not scanned"
+            ),
+        )),
+    }
+}
+
 /// The body of a workflow version as declared, with its code registered under its key and its step targets.
 ///
 /// The step limit of a durable body's segments is the checked declaration of the version; the code holds no copy.
@@ -761,6 +780,7 @@ fn version_body(
     if let Some(key) = &key {
         register_workflow_value_types(out.value_types, key, entry);
     }
+    out.client_problems.extend(body_scan_bound_problem(entry));
     match &entry.kind {
         WorkflowKindEntry::Durable {
             spec,
@@ -820,6 +840,7 @@ fn declared_workflow_version(
         wake_up_priority: DeclaredNumber::from(execution.queue.priority()),
         execution_mode: execution_mode_of(execution.kind),
         run_limit: entry.run_limit().map(binding_of),
+        retention: declared_retention(entry.retention()),
         run_deadline: match entry.deadline() {
             Some(duration) => {
                 DeclaredRunDeadline::AfterDueMicros(DeclaredNumber::microseconds_of(duration))
@@ -1296,6 +1317,7 @@ pub(crate) fn compile(
     let definitions = DeclaredDefinitions {
         queues: declared_queues(registry),
         retention_classes: retention_classes(registry, &code_schedules),
+        default_retention: declared_retention(registry.default_retention),
         error_codes: declared.error_codes,
         run_limits,
         tasks: declared.tasks,

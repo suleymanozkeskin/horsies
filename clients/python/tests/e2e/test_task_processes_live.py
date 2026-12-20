@@ -156,7 +156,7 @@ async def test_a_graph_runs_a_def_task_then_an_async_task_then_a_def_task_and_co
 
 @pytest.mark.xfail(
     strict=True,
-    reason='an async attempt ends only after the asyncio tasks it started ended, and a graph successor starts after that: the run completes at the return of the body, the successor reads the marker as absent, and the left task ends 0.6 s later',
+    reason='an async attempt ends only after the asyncio tasks it started ended, and a graph successor starts after that: the run completes at the return of the body, the successor reads the marker as absent, and the left task ends 0.6 s later (open item: task processes, items-open-after-train5.md; seen on horsies-build, 5 of 5 runs: the successor returns absent)',
 )
 @pytest.mark.e2e
 @pytest.mark.asyncio
@@ -231,6 +231,27 @@ async def test_a_crash_in_the_middle_of_a_body_gives_one_attempt_and_one_start(
 
 @pytest.mark.e2e
 @pytest.mark.asyncio
+async def test_a_task_that_crashes_in_every_attempt_under_a_retry_on_a_crash_ends_after_its_last_attempt_and_the_worker_serves_on(
+    db_url: str, tmp_path: pathlib.Path
+) -> None:
+    start_file = tmp_path / 'starts'
+    async with _running_worker(_locator('live_main_app'), db_url):
+        async with _producer(apps.LIVE_DEFS, db_url) as app:
+            await _wait_for_live_worker(app)
+            run = await _sent(app, apps.crash_every_attempt, apps.PathOnly(path=str(start_file)))
+            out = await _end(app, run, seconds=60)
+            await asyncio.sleep(apps.CRASH_RETRY_ATTEMPTS)  # a retry that the bound does not stop would show here
+            attempts = await _attempt_count(app, run)
+            later = await _end(app, await _sent(app, apps.double, 4))
+    assert _failure_code(out) is horsies.BuiltInCode.ATTEMPT_CRASHED_ITS_CHILD_PROCESS
+    assert attempts == apps.CRASH_RETRY_ATTEMPTS
+    starts = start_file.read_text(encoding='utf-8').splitlines()
+    assert [line.split(':')[0] for line in starts] == [str(n) for n in range(1, apps.CRASH_RETRY_ATTEMPTS + 1)], starts
+    assert later == horsies.Completed(8)
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
 async def test_a_task_that_ends_near_its_deadline_does_not_cost_the_next_task_its_run(db_url: str) -> None:
     async with _running_worker(_locator('live_one_child_app'), db_url):
         async with _producer(apps.LIVE_DEFS, db_url) as app:
@@ -276,7 +297,7 @@ async def test_a_task_may_start_its_own_processes_with_the_spawn_and_forkserver_
 
 @pytest.mark.xfail(
     strict=True,
-    reason='a send from a fork-pool worker that a task opens raises ForkedAfterCoreStart: it raises RuntimeStartFailed (its text names the pids and says to start with exec)',
+    reason='a send from a fork-pool worker that a task opens raises ForkedAfterCoreStart: it raises RuntimeStartFailed (its text names the pids and says to start with exec) (open item: task processes, items-open-after-train5.md; seen on horsies-build, 5 of 5 runs)',
 )
 @pytest.mark.e2e
 @pytest.mark.asyncio

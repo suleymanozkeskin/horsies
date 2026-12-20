@@ -14,7 +14,7 @@ def test_an_ok_and_an_err_that_hold_the_same_value_are_not_equal() -> None:
 
 
 @pytest.mark.parametrize('other', ['abc', 1, None, (1,), [1]])
-def test_an_ok_and_an_err_are_not_equal_to_a_value_that_is_not_a_result(other: object) -> None:
+def test_an_ok_and_an_err_are_not_equal_to_a_value_that_is_not_a_result(other: object) -> None:  # SAFETY: the parametrized cases give values of different types
     assert horsies.Ok(1) != other
     assert horsies.Err(1) != other
 
@@ -51,7 +51,7 @@ def test_the_text_form_of_a_result_evaluates_to_an_equal_result() -> None:
 @pytest.mark.parametrize('result', [horsies.Ok(1), horsies.Err(1)], ids=['ok', 'err'])
 def test_a_result_refuses_an_attribute_that_it_does_not_have(result: horsies.Ok[int] | horsies.Err[int]) -> None:
     with pytest.raises(AttributeError):
-        result.extra = 1  # pyright: ignore[reportAttributeAccessIssue]
+        result.extra = 1  # pyright: ignore[reportAttributeAccessIssue]  # SAFETY: a result refuses a new member; the test assigns one on purpose
 
 
 def _an_ok() -> horsies.Ok[int] | horsies.Err[int]:

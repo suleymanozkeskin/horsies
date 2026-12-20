@@ -15,7 +15,7 @@
       }
     ],
     "faults": [],
-    "gen_version": 7,
+    "gen_version": 10,
     "mode": "isolated",
     "program": {
       "body": [
@@ -26,6 +26,7 @@
           },
           "t": "RunStep",
           "work": {
+            "hook": false,
             "palette_task": "gen_task_none",
             "path": "r.s0",
             "script": [
@@ -45,6 +46,7 @@
       "t": "Durable",
       "version": 1
     },
+    "root_send": null,
     "root_start": {
       "t": "PlainStart"
     },
@@ -79,9 +81,9 @@
     }
   ],
   "name": "f1_quarantined_returned_outcome_leaves_signals",
-  "reason": "TypeScript client finding F1 surface: the quarantine of a returned failed outcome leaves the run open with its buffered signals, so the model end and the signals left at the end disagree.",
+  "reason": "Fixed in the TypeScript client; the case must pass. The finding was: the quarantine of a returned failed outcome leaves the run open with its buffered signals, so the model end and the signals left at the end disagree.",
   "saved_on": "2026-12-19",
-  "status": "open",
+  "status": "fixed",
   "target": {
     "difference": null,
     "engine_code": null,

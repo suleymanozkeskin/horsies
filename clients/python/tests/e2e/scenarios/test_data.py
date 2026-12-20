@@ -171,7 +171,7 @@ def blob_of(size: int) -> str:
 NEAR_LIMIT_BLOB: Final = blob_of(LIMIT - NEAR_LIMIT_MARGIN_BYTES)
 
 
-def types_equal(read: object, expected: object) -> bool:
+def types_equal(read: object, expected: object) -> bool:  # SAFETY: `read` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
     """Equality that also needs the same type at every level: a float 3.5 is not an int, a frozenset is not a list, and
     collections, dataclasses and pydantic models are compared element by element and field by field."""
     if type(read) is not type(expected):
@@ -210,7 +210,7 @@ def check_echo_types(echo: EchoOut) -> None:
             assert types_equal(read_value, expected_value), f'{name}.{field}: {read_value!r}, expected {expected_value!r}'
 
 
-def is_over_registered_limit(refused: object) -> bool:
+def is_over_registered_limit(refused: object) -> bool:  # SAFETY: `refused` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
     return (
         isinstance(refused, (horsies.NotSent, horsies.NotStarted))
         and isinstance(refused.reason, horsies.DeployError)

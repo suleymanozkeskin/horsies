@@ -113,24 +113,24 @@ def test_an_unknown_app_name_is_an_attribute_error() -> None:
 
 
 def wake_up(began: int, ended_how: horsies.WakeUpEndCode = horsies.WakeUpEndCode.SUSPENDED) -> tuple[datetime, Any]:
-    event = horsies.WakeUpEndedEvent(None, None, 1, at(began), at(began + 1), 0, ended_how, None, None)  # type: ignore[arg-type]
+    event = horsies.WakeUpEndedEvent(None, None, 1, at(began), at(began + 1), 0, ended_how, None, None)  # type: ignore[arg-type]  # SAFETY: the test builds the case from plain values; the checker cannot match them to the closed types of the case
     return at(began + 1), event
 
 
 def started() -> tuple[datetime, Any]:
-    return at(0), horsies.WorkflowRunStartedEvent(None, 'gen_durable', 1, None)  # type: ignore[arg-type]
+    return at(0), horsies.WorkflowRunStartedEvent(None, 'gen_durable', 1, None)  # type: ignore[arg-type]  # SAFETY: the test builds the case from plain values; the checker cannot match them to the closed types of the case
 
 
 def ended() -> tuple[datetime, Any]:
-    return at(30), horsies.WorkflowRunEndedEvent(None, horsies.RunEndKind.COMPLETED, None)  # type: ignore[arg-type]
+    return at(30), horsies.WorkflowRunEndedEvent(None, horsies.RunEndKind.COMPLETED, None)  # type: ignore[arg-type]  # SAFETY: the test builds the case from plain values; the checker cannot match them to the closed types of the case
 
 
 def accepted(second: int) -> tuple[datetime, Any]:
-    return at(second), horsies.SignalAcceptedEvent(None, 'gen_note', horsies.SignalDelivery.BUFFERED)  # type: ignore[arg-type]
+    return at(second), horsies.SignalAcceptedEvent(None, 'gen_note', horsies.SignalDelivery.BUFFERED)  # type: ignore[arg-type]  # SAFETY: the test builds the case from plain values; the checker cannot match them to the closed types of the case
 
 
 def sweep(
-    histories: dict[str, list[tuple[datetime, Any]]],
+    histories: dict[str, list[tuple[datetime, Any]]],  # SAFETY: a history is the list of the events of a run: each event is a class of the history of the app
     *,
     task_ends: dict[str, datetime | None] | None = None,
     makers: dict[str, str | None] | None = None,
@@ -235,7 +235,7 @@ def test_an_ended_run_is_no_waiting_run_and_needs_no_wake_up() -> None:
 
 def _task_run_in(state: horsies.TaskRunStateCode) -> horsies.TaskRunSummary:
     return horsies.TaskRunSummary(
-        horsies.TaskRunId(uuid.UUID(int=1)), horsies.RunForm.TASK, 'gen_task_none', horsies.TaskRunOpen(state), T0  # type: ignore[arg-type]
+        horsies.TaskRunId(uuid.UUID(int=1)), horsies.RunForm.TASK, 'gen_task_none', horsies.TaskRunOpen(state), T0  # type: ignore[arg-type]  # SAFETY: the test builds the case from plain values; the checker cannot match them to the closed types of the case
     )
 
 

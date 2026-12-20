@@ -45,12 +45,37 @@ pub const PRODUCER_MAX_BLOCKING_THREADS: NonZeroUsize = match NonZeroUsize::new(
 /// Name of the threads of a producer runtime.
 pub const PRODUCER_THREAD_NAME: &str = "horsies-core";
 
-/// Stack of each thread of the process runtime: 8 MiB, the default stack of a
-/// Linux main thread (`ulimit -s`). Tokio's default (2 MiB) is overrun by the
-/// wake-up of a graph with nested joins in a debug build of the core. Engine
-/// tuning: a larger stack reserves more address space per thread and touches
-/// only the pages that a call uses; correctness does not depend on it.
-const RUNTIME_THREAD_STACK_BYTES: usize = 8 * 1024 * 1024;
+/// Stack of each thread of the process runtime (the worker threads and the
+/// blocking threads): 8 MiB, the default stack of a Linux main thread
+/// (`ulimit -s`).
+///
+/// A stack that is too small is a crash, not a slow run: the thread overruns
+/// its guard page and the OS ends the process with a signal. So this is a
+/// correctness bound. Tokio's default of 2 MiB is too small: in a debug
+/// build each `async` frame keeps a slot for every future that it builds
+/// inline, and the deepest paths of an engine hold 100 to 200 KB in one frame.
+///
+/// Measured need, debug build, Linux x86_64, smallest size that passes:
+/// - the wake-up of a graph with three levels of nested joins, run by the
+///   test runtime: 2,048 KiB overflows, 2,112 KiB passes;
+/// - the apply of a held signal-or-start, from the relay down to the first
+///   statement: 896 KiB overflows, 960 KiB passes;
+/// - the whole chain of a worker for a held signal-or-start, from its serve
+///   to the first statement: 2,108,928 bytes (read from the frame prologues
+///   of the debug build); it overran the 2 MiB of tokio;
+/// - the TypeScript graph integration test with nested joins
+///   (`durable_and_graph.test.ts`, Bun): 2,048 KiB ends in SIGSEGV (exit 139,
+///   inside the nested-joins test), 2,112 KiB passes (8/8, confirmed across
+///   three runs; margin 3.9 times at 8 MiB).
+///
+/// Margin: 8 MiB is 3.8 times the deepest measured need (2.1 MiB). The
+/// tests `a_graph_with_nested_joins_completes_on_threads_of_half_the_runtime_stack`
+/// and `a_held_signal_or_start_is_applied_on_threads_of_half_the_runtime_stack`
+/// run the two deepest paths on threads of half of this size, so a change
+/// that doubles the stack use of either path fails a test before it crashes
+/// a worker. A larger stack reserves more address space for each thread and
+/// touches only the pages that a call uses.
+pub(crate) const RUNTIME_THREAD_STACK_BYTES: usize = 8 * 1024 * 1024;
 
 /// What each thread of the runtime runs when it starts.
 #[derive(Clone)]

@@ -51,10 +51,10 @@ from horsies.core.events_conv import decode_feed_event_raw
 FIXTURES: Final[Path] = Path(__file__).resolve().parents[4] / 'core' / 'tests' / 'fixtures'
 ENDED_AT: Final[dt.datetime] = dt.datetime(2026, 12, 18, tzinfo=dt.timezone.utc)
 
-type Row = dict[str, object]
+type Row = dict[str, object]  # SAFETY: a row of a golden fixture is a JSON object: text keys, values of any JSON type that the helpers below check one by one
 
 
-def _unwrap(result: Ok[Any] | Err[Any]) -> Any:
+def _unwrap[T](result: Ok[T] | Err[object]) -> T:
     """The value of an `Ok`; an `Err` fails the test with its text."""
     match result:
         case Ok(value):
@@ -79,20 +79,34 @@ KNOWN_DRIFT: Final[dict[str, str]] = {
 
 
 
-def _load(relative: str) -> dict[str, object]:
-    document: object = json.loads((FIXTURES / relative).read_text(encoding='utf-8'))
-    assert isinstance(document, dict), f'{relative} is not a JSON object'
-    return cast('dict[str, object]', document)
+def _as_text(value: object) -> str:  # SAFETY: `value` is a member of a parsed JSON fixture, of any JSON type; the assert refuses all but text
+    assert isinstance(value, str), f'{value!r} is not a string'
+    return value
 
 
-def _rows(document: dict[str, object], key: str) -> list[Row]:
-    listed = document[key]
-    assert isinstance(listed, list), f'{key} is not a list'
-    found: list[Row] = []
-    for row in cast('list[object]', listed):
-        assert isinstance(row, dict), f'a row of {key} is not an object'
-        found.append(cast('Row', row))
-    return found
+def _as_text_or_none(value: object) -> str | None:  # SAFETY: `value` is a member of a parsed JSON fixture, of any JSON type; the assert refuses all but text and null
+    assert value is None or isinstance(value, str), f'{value!r} is neither a string nor null'
+    return value
+
+
+def _as_list(value: object) -> list[object]:  # SAFETY: `value` is a member of a parsed JSON fixture, of any JSON type; the assert refuses all but a list
+    assert isinstance(value, list), f'{value!r} is not a list'
+    # SAFETY: the assert above proves a list; the members of a JSON array are of any JSON type
+    return cast('list[object]', value)
+
+
+def _as_row(value: object) -> Row:  # SAFETY: `value` is a member of a parsed JSON fixture, of any JSON type; the assert refuses all but an object
+    assert isinstance(value, dict), f'{value!r} is not an object'
+    # SAFETY: the assert above proves a dict; the keys of a JSON object are text
+    return cast('Row', value)
+
+
+def _load(relative: str) -> Row:
+    return _as_row(json.loads((FIXTURES / relative).read_text(encoding='utf-8')))
+
+
+def _rows(document: Row, key: str) -> list[Row]:
+    return [_as_row(row) for row in _as_list(document[key])]
 
 
 def _text(row: Row, key: str) -> str:
@@ -101,9 +115,9 @@ def _text(row: Row, key: str) -> str:
     return value
 
 
-def _cases(file_key: str, rows: list[Row]) -> list[Any]:
+def _cases(file_key: str, rows: list[Row]) -> list[pytest.ParameterSet]:
     """The pytest params of `rows`: the vector name as id, a strict xfail for a known drift."""
-    params: list[Any] = []
+    params: list[pytest.ParameterSet] = []
     for row in rows:
         name = _text(row, 'name')
         reason = KNOWN_DRIFT.get(f'{file_key}::{name}')
@@ -173,44 +187,44 @@ def _annotation(type_name: str) -> object:
             raise AssertionError(f'unknown vector type {type_name!r}')
 
 
-def _expected(type_name: str, notation: object) -> object:
+def _expected(type_name: str, notation: object) -> object:  # SAFETY: `notation` is the value of a vector in the neutral notation of the fixtures (text, list or object); each branch checks its kind
     match type_name:
         case 'none' | 'bool' | 'str' | 'json':
             return notation
         case 'i64' | 'u64' | 'i128' | 'u128' | 'big_int':
-            return int(cast('str', notation))
+            return int(_as_text(notation))
         case 'f64':
-            return float(cast('str', notation))
+            return float(_as_text(notation))
         case 'datetime_utc' | 'datetime_offset' | 'datetime_naive':
-            return dt.datetime.fromisoformat(cast('str', notation))
+            return dt.datetime.fromisoformat(_as_text(notation))
         case 'date':
-            return dt.date.fromisoformat(cast('str', notation))
+            return dt.date.fromisoformat(_as_text(notation))
         case 'time':
-            return dt.time.fromisoformat(cast('str', notation))
+            return dt.time.fromisoformat(_as_text(notation))
         case 'uuid':
-            return UUID(cast('str', notation))
+            return UUID(_as_text(notation))
         case 'decimal':
-            return Decimal(cast('str', notation))
+            return Decimal(_as_text(notation))
         case 'bytes':
-            return cast('str', notation).encode('utf-8')
+            return _as_text(notation).encode('utf-8')
         case 'str_enum':
-            return Color(cast('str', notation))
+            return Color(_as_text(notation))
         case 'int_enum':
-            return Level(int(cast('str', notation)))
+            return Level(int(_as_text(notation)))
         case 'optional_i64':
-            return None if notation is None else int(cast('str', notation))
+            return None if notation is None else int(_as_text(notation))
         case 'list_i64':
-            return [int(item) for item in cast('list[str]', notation)]
+            return [int(_as_text(item)) for item in _as_list(notation)]
         case 'map_str_i64':
-            return {key: int(item) for key, item in cast('dict[str, str]', notation).items()}
+            return {key: int(_as_text(item)) for key, item in _as_row(notation).items()}
         case 'record_order':
-            fields = cast('dict[str, str]', notation)
+            fields = {key: _as_text(item) for key, item in _as_row(notation).items()}
             return Order(id=int(fields['id']), amount=float(fields['amount']))
         case _:
             raise AssertionError(f'unknown vector type {type_name!r}')
 
 
-def _assert_same_value(got: object, expected: object, what: str) -> None:
+def _assert_same_value(got: object, expected: object, what: str) -> None:  # SAFETY: `got` is the value that the client decoded and `expected` is the value of the vector, of any type; the function compares their types and values
     assert type(got) is type(expected), f'{what}: decoded {type(got).__name__}, expected {type(expected).__name__}'
     if isinstance(expected, float):
         assert repr(got) == repr(expected), f'{what}: decoded {got!r}, expected {expected!r}'
@@ -218,7 +232,7 @@ def _assert_same_value(got: object, expected: object, what: str) -> None:
         assert got == expected, f'{what}: decoded {got!r}, expected {expected!r}'
 
 
-def _decode_typed(typed: Row, raw: object, what: str) -> None:
+def _decode_typed(typed: Row, raw: object, what: str) -> None:  # SAFETY: `raw` is a member of the parsed input, of any JSON type; the decode refuses a value that does not fit its type
     type_name = _text(typed, 'type')
     got = _unwrap(decode_parsed(raw, _annotation(type_name)))
     _assert_same_value(got, _expected(type_name, typed['value']), what)
@@ -233,8 +247,7 @@ _TASK_INPUT = _load('stored_forms/task_input.json')
 @pytest.mark.parametrize('vector', _cases('task_input', _rows(_TASK_INPUT, 'vectors')))
 def test_task_input_each_member_decodes_to_its_value(vector: Row) -> None:
     parsed = _unwrap(parse_json_bytes(_text(vector, 'text').encode('utf-8')))
-    assert isinstance(parsed, dict)
-    members = cast('dict[str, object]', parsed)
+    members = _as_row(parsed)
     parameters = _rows(vector, 'parameters')
     assert list(members) == [_text(parameter, 'name') for parameter in parameters]
     for parameter in parameters:
@@ -247,33 +260,32 @@ def test_task_input_text_that_does_not_fit_its_type_is_refused(refused: Row) -> 
     if _text(refused, 'name') == 'unknown_member':
         pytest.skip('the input is one value; a member that no parameter names is not a decode of a type')
     parsed = _unwrap(parse_json_bytes(_text(refused, 'text').encode('utf-8')))
-    assert isinstance(parsed, dict)
-    members = cast('dict[str, object]', parsed)
+    members = _as_row(parsed)
     parameters = _rows(refused, 'parameters')
     assert any(
         _refuses(_text(parameter, 'type'), members[_text(parameter, 'name')]) for parameter in parameters
     )
 
 
-def _refuses(type_name: str, raw: object) -> bool:
+def _refuses(type_name: str, raw: object) -> bool:  # SAFETY: `raw` is a member of the parsed input, of any JSON type; the decode refuses a value that does not fit its type
     return isinstance(decode_parsed(raw, _annotation(type_name)), Err)
 
 
 # --------------------------------------------------------------------------------------------------------------
 # stored_forms/result_envelope.json and error_data.json: the client reads the ok value, or code, message, data.
 # --------------------------------------------------------------------------------------------------------------
-def _error_data_bytes(data: object) -> bytes | None:
+def _error_data_bytes(data: object) -> bytes | None:  # SAFETY: `data` is the data of an error vector, of any JSON type or null
     if data is None:
         return None
     return json.dumps(data, separators=(',', ':'), ensure_ascii=False).encode('utf-8')
 
 
-def _check_decoded_error(error: Row, stored_data: object) -> None:
+def _check_decoded_error(error: Row, stored_data: object) -> None:  # SAFETY: `stored_data` is the stored data of an error vector, of any JSON type or null
     """Decode (code, message, data) of a vector's error and check what the client gives back."""
-    notation = cast('dict[str, object]', error['error_code'])
-    message = cast('str | None', error['message'])
+    notation = _as_row(error['error_code'])
+    message = _as_text_or_none(error['message'])
     data = stored_data if stored_data is not None else error['data']
-    code = cast('str', notation['built_in'] if 'built_in' in notation else notation['user'])
+    code = _as_text(notation['built_in'] if 'built_in' in notation else notation['user'])
     declared = 'user' in notation
     outcome = _unwrap(decode_error_outcome(
         code, message, _error_data_bytes(data), {}, ended_at=ENDED_AT, return_encoded=declared
@@ -288,7 +300,7 @@ def _check_decoded_error(error: Row, stored_data: object) -> None:
         assert json.loads(outcome.data.text) == data
         return
     assert isinstance(outcome, NotCompleted), f'{code}: decoded {outcome!r}'
-    reason = cast('Any', outcome.reason)
+    reason = cast('Any', outcome.reason)  # SAFETY: the decode gives a `NotCompleted` whose reason class has a `code` and, for a system failure, a `detail`; the assertions below read them
     assert reason.code.value == code, f'the client reads the code {code} as {reason.code!r}'
     if isinstance(reason, SystemFailure):
         assert reason.detail == message
@@ -300,14 +312,13 @@ _RESULT_ENVELOPE = _load('stored_forms/result_envelope.json')
 @pytest.mark.parametrize('vector', _cases('result_envelope', _rows(_RESULT_ENVELOPE, 'vectors')))
 def test_result_envelope_ok_value_or_error_decodes(vector: Row) -> None:
     parsed = _unwrap(parse_json_bytes(_text(vector, 'text').encode('utf-8')))
-    assert isinstance(parsed, dict)
-    envelope = cast('dict[str, object]', parsed)
+    envelope = _as_row(parsed)
     match vector:
-        case {'ok': dict() as ok}:
-            _decode_typed(cast('Row', ok), envelope['ok'], _text(vector, 'name'))
-        case {'err': dict() as error}:
+        case {'ok': ok}:
+            _decode_typed(_as_row(ok), envelope['ok'], _text(vector, 'name'))
+        case {'err': error}:
             stored = vector.get('stored_data')
-            _check_decoded_error(cast('Row', error), stored)
+            _check_decoded_error(_as_row(error), stored)
         case _:
             raise AssertionError(f'{_text(vector, "name")}: a vector holds ok or err')
 
@@ -317,7 +328,7 @@ _ERROR_DATA = _load('stored_forms/error_data.json')
 
 @pytest.mark.parametrize('vector', _cases('error_data', _rows(_ERROR_DATA, 'vectors')))
 def test_error_data_decodes_with_its_code(vector: Row) -> None:
-    error = cast('Row', vector['error'])
+    error = _as_row(vector['error'])
     _check_decoded_error(error, None)
 
 
@@ -335,10 +346,10 @@ _DECLARED_CODES_OF_V57: Final[frozenset[str]] = frozenset({'PAYMENT_DECLINED', '
 class _BodyCodec:
     """A value codec that gives the framed body back, to read the 0x01 frame."""
 
-    def encode(self, plain: bytes, ctx: object) -> bytes:
+    def encode(self, plain: bytes, ctx: object) -> bytes:  # SAFETY: the codec protocol passes the codec context, which this codec does not read
         return plain
 
-    def decode(self, stored: bytes, ctx: object) -> bytes:
+    def decode(self, stored: bytes, ctx: object) -> bytes:  # SAFETY: the codec protocol passes the codec context, which this codec does not read
         return stored
 
 
@@ -348,16 +359,16 @@ def test_step_end_envelope_code_message_and_data_decode(vector: Row) -> None:
     from horsies._catalog.catalog import CallName
 
     code = _text(vector, 'code')
-    message = cast('str | None', vector['message'])
-    stored_hex = cast('str | None', vector['data_stored_hex'])
+    message = _as_text_or_none(vector['message'])
+    stored_hex = _as_text_or_none(vector['data_stored_hex'])
     data: bytes | None = None
     if stored_hex is not None:
         raw = bytes.fromhex(stored_hex)
         unwrapped = _unwrap_stored_bytes(
             raw,
             role=CodecRole.ERROR_DATA,
-            root=cast('Any', None),
-            value_codec=cast('Any', _BodyCodec()),
+            root=cast('Any', None),  # SAFETY: `None` stands in for the root ref: the frame test does not read it
+            value_codec=cast('Any', _BodyCodec()),  # SAFETY: `_BodyCodec` stands in for the value codec of the app: it gives the framed body back
             call=CallName.WAIT,
         )
         assert isinstance(unwrapped, bytes)
@@ -370,7 +381,7 @@ def test_step_end_envelope_code_message_and_data_decode(vector: Row) -> None:
         return
     outcome = _unwrap(decode_error_outcome(code, message, data, {}, ended_at=ENDED_AT))
     assert isinstance(outcome, NotCompleted), f'{code}: decoded {outcome!r}'
-    reason = cast('Any', outcome.reason)
+    reason = cast('Any', outcome.reason)  # SAFETY: the decode gives a `NotCompleted` whose reason class has a `code` and, for a system failure, a `detail`; the assertions below read them
     assert reason.code.value == code, f'the client reads the code {code} as {reason.code!r}'
     if isinstance(reason, SystemFailure):
         assert reason.detail == message
@@ -383,7 +394,7 @@ def test_stored_value_with_a_codec_frame_and_no_codec_is_a_defect() -> None:
     framed = bytes.fromhex('017f7e7d')
     with pytest.raises(HorsiesDefect):
         _unwrap_stored_bytes(
-            framed, role=CodecRole.ERROR_DATA, root=cast('Any', None), value_codec=None, call=CallName.WAIT
+            framed, role=CodecRole.ERROR_DATA, root=cast('Any', None), value_codec=None, call=CallName.WAIT  # SAFETY: `None` stands in for the root ref: the frame test does not read it
         )
 
 
@@ -394,7 +405,7 @@ _SHAPE = _load('stored_forms_v57/workflow_shape_v57.json')
 _END_STATES: Final[frozenset[str]] = frozenset({'COMPLETED', 'FAILED', 'CANCELLED', 'EXPIRED'})
 """The four stored run states of an ended run: a client reads each as `WorkflowRunStateCode.ENDED`."""
 
-_STEP_KIND_NAMES: Final[frozenset[str]] = frozenset(cast('tuple[str, ...]', ev.StepKindNotice.__value__.__args__))  # type: ignore[attr-defined]
+_STEP_KIND_NAMES: Final[frozenset[str]] = frozenset(cast('tuple[str, ...]', ev.StepKindNotice.__value__.__args__))  # type: ignore[attr-defined]  # SAFETY: the alias `StepKindNotice` is a union of `Literal` texts; `__value__.__args__` lists them
 
 
 @pytest.mark.parametrize(
@@ -474,28 +485,28 @@ _EVENT_CLASS_OF_FEED_TAG: Final[dict[str, str]] = {
 
 def _expected_event_class(wire: list[object]) -> str:
     assert wire[0] == 'FeedNotice'
-    feed = cast('list[object]', wire[1])
-    tag = cast('str', feed[0])
+    feed = _as_list(wire[1])
+    tag = _as_text(feed[0])
     if tag in _EVENT_CLASS_OF_FEED_TAG:
         return _EVENT_CLASS_OF_FEED_TAG[tag]
-    inner = cast('list[object]', feed[1])
-    return _EVENT_CLASS_OF_TAG[(tag, cast('str', inner[0]))]
+    inner = _as_list(feed[1])
+    return _EVENT_CLASS_OF_TAG[(tag, _as_text(inner[0]))]
 
 
 @pytest.mark.parametrize('vector', _rows(_EVENT_WIRE, 'vectors'), ids=lambda row: _text(row, 'name'))
 def test_each_feed_event_vector_decodes_to_the_event_of_its_tag(vector: Row) -> None:
-    wire = cast('list[object]', vector['wire'])
+    wire = _as_list(vector['wire'])
     decoded = decode_feed_event_raw(wire)
     assert type(decoded).__name__ == _expected_event_class(wire)
-    feed = cast('list[object]', wire[1])
+    feed = _as_list(wire[1])
     if feed[0] in ('TaskRun', 'WorkflowRun'):
-        subject = cast('list[object]', feed[1])[1]
-        assert cast('Any', decoded).run._uuid == UUID(cast('str', subject))
+        subject = _as_list(feed[1])[1]
+        assert cast('Any', decoded).run._uuid == UUID(_as_text(subject))  # SAFETY: the decoded feed event is of a class that has a `run` with a `_uuid`; the tag test above checks the class
 
 
 def test_every_feed_event_tag_of_the_vectors_is_known_here() -> None:
     for vector in _rows(_EVENT_WIRE, 'vectors'):
-        _expected_event_class(cast('list[object]', vector['wire']))
+        _expected_event_class(_as_list(vector['wire']))
 
 
 # --------------------------------------------------------------------------------------------------------------

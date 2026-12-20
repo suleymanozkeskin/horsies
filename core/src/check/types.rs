@@ -22,6 +22,7 @@ use crate::broker::terminalization::truncate_utf8_to_bytes;
 use crate::check::blueprint::BuiltBlueprint;
 use crate::check::client_problem::ClientCheckProblem;
 use crate::check::declared::DeclaredDefinitions;
+use crate::check::defaults::DefinitionDefaults;
 use crate::check::inputs::{DurableBodyScan, RecordUnionDeclaration};
 use crate::check::problem_code::CheckProblemCode;
 use crate::client::{ClientConfig, ClientConfigData};
@@ -172,6 +173,10 @@ pub struct CheckPassed {
     /// [`CheckSeverity::Finding`], in the order of the check, at most
     /// [`CHECK_PROBLEM_LIST_MAXIMUM`]. Empty when the check found nothing.
     pub findings: Vec<CheckProblem>,
+    /// The defaults that each definition uses, in the order of
+    /// [`crate::check::used_defaults`]. Empty when no definition uses a
+    /// default, and for a live check, which reads no definition.
+    pub defaults: Vec<DefinitionDefaults>,
 }
 
 /// What a client gives to `create`.

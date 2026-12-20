@@ -2,15 +2,15 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use horsies::{
-    Attempt, AttemptStop, BuiltInCode, Execution, HorsiesError, KeyedSendOutcome, NoWaitApp, Once, Origin,
-    PROCESS_LOSS_CODES, Queue, Retention, Retry, Task, TaskRunRef, TaskSpec,
+    Attempt, AttemptStop, BuiltInCode, Execution, HorsiesError, KeyedSendOutcome, NoWaitApp, Once,
+    Origin, PROCESS_LOSS_CODES, Queue, Retention, Retry, Task, TaskRunRef, TaskSpec,
 };
 use serde::{Deserialize, Serialize};
 
 use super::clients::{DriverLedgerClient, PayoutClientError, PayoutGatewayClient};
 use super::domain::{
-    DriverKeyConflictRecord, DriverPayoutInput, DriverPayoutReceipt, DriverWeeklyEarnings, WeeklyPayoutBatchInput,
-    WeeklyPayoutBatchOutput, driver_payout_key, iso_week_from_slot,
+    DriverKeyConflictRecord, DriverPayoutInput, DriverPayoutReceipt, DriverWeeklyEarnings,
+    WeeklyPayoutBatchInput, WeeklyPayoutBatchOutput, driver_payout_key, iso_week_from_slot,
 };
 use super::zones::parse_zone;
 
@@ -50,23 +50,34 @@ enum DriverDispatch {
 fn slot_from_origins(origin: &Origin, root_origin: &Origin) -> Option<DateTime<Utc>> {
     match origin {
         Origin::ScheduledFire { fire_time, .. } => Some(*fire_time),
-        Origin::SentByCaller | Origin::SentByRun { .. } | Origin::RerunOf { .. } | Origin::EndHookOf { .. } => {
-            match root_origin {
-                Origin::ScheduledFire { fire_time, .. } => Some(*fire_time),
-                Origin::SentByCaller | Origin::SentByRun { .. } | Origin::RerunOf { .. } | Origin::EndHookOf { .. } => {
-                    None
-                }
-            }
-        }
+        Origin::SentByCaller
+        | Origin::SentByRun { .. }
+        | Origin::RerunOf { .. }
+        | Origin::EndHookOf { .. } => match root_origin {
+            Origin::ScheduledFire { fire_time, .. } => Some(*fire_time),
+            Origin::SentByCaller
+            | Origin::SentByRun { .. }
+            | Origin::RerunOf { .. }
+            | Origin::EndHookOf { .. } => None,
+        },
     }
 }
 
 /// Sends one driver's payout under its driver-and-week key. The key makes the same call again safe, so a send whose
 /// reply was lost is made again once; a second lost reply is the outcome `MaybeSent`.
-async fn send_driver_payout(app: &NoWaitApp, input: &DriverPayoutInput, key: &Once) -> KeyedSendOutcome<PayDriverRun> {
-    let first = app.send_keyed(PayDriver::call(input.clone()), key.clone()).await;
+async fn send_driver_payout(
+    app: &NoWaitApp,
+    input: &DriverPayoutInput,
+    key: &Once,
+) -> KeyedSendOutcome<PayDriverRun> {
+    let first = app
+        .send_keyed(PayDriver::call(input.clone()), key.clone())
+        .await;
     match first {
-        KeyedSendOutcome::MaybeSent(_) => app.send_keyed(PayDriver::call(input.clone()), key.clone()).await,
+        KeyedSendOutcome::MaybeSent(_) => {
+            app.send_keyed(PayDriver::call(input.clone()), key.clone())
+                .await
+        }
         other => other,
     }
 }
@@ -76,7 +87,10 @@ async fn dispatch_driver(
     driver: DriverWeeklyEarnings,
     week_id: &str,
 ) -> Result<DriverDispatch, AttemptStop<DispatchPayoutsError>> {
-    let key = Once::keep(driver_payout_key(&driver.driver_id, week_id), PAYOUT_KEY_KEEP);
+    let key = Once::keep(
+        driver_payout_key(&driver.driver_id, week_id),
+        PAYOUT_KEY_KEEP,
+    );
     let input = DriverPayoutInput {
         driver_id: driver.driver_id,
         week_id: week_id.to_string(),
@@ -86,11 +100,13 @@ async fn dispatch_driver(
     match send_driver_payout(app, &input, &key).await {
         KeyedSendOutcome::Sent(sent) if sent.already_sent => Ok(DriverDispatch::ReplayedExisting),
         KeyedSendOutcome::Sent(_) => Ok(DriverDispatch::SentNew),
-        KeyedSendOutcome::KeyConflict(conflict) => Ok(DriverDispatch::Conflict(DriverKeyConflictRecord {
-            driver_id: input.driver_id,
-            week_id: input.week_id,
-            existing_run_id: conflict.run.id().to_string(),
-        })),
+        KeyedSendOutcome::KeyConflict(conflict) => {
+            Ok(DriverDispatch::Conflict(DriverKeyConflictRecord {
+                driver_id: input.driver_id,
+                week_id: input.week_id,
+                existing_run_id: conflict.run.id().to_string(),
+            }))
+        }
         // The payout key makes the same send again safe, so the body returns both failures: the attempt fails with
         // `FailedOutcomeReturned` and the retry policy runs the body again. A send with no key could not return its
         // Maybe: the compiler refuses it.
@@ -101,10 +117,13 @@ async fn dispatch_driver(
 
 fn payout_error(error: PayoutClientError) -> DriverPayoutError {
     match error {
-        PayoutClientError::BankGatewayUnavailable(message) | PayoutClientError::LedgerUnavailable(message) => {
+        PayoutClientError::BankGatewayUnavailable(message)
+        | PayoutClientError::LedgerUnavailable(message) => {
             DriverPayoutError::BankGatewayUnavailable { message }
         }
-        PayoutClientError::InvalidBankAccount(driver_id) => DriverPayoutError::InvalidBankAccount { driver_id },
+        PayoutClientError::InvalidBankAccount(driver_id) => {
+            DriverPayoutError::InvalidBankAccount { driver_id }
+        }
     }
 }
 
@@ -128,7 +147,10 @@ impl Task for PayDriver {
             .cancel_grace(Duration::from_secs(30))
     }
 
-    async fn run(attempt: Attempt, input: Self::Input) -> Result<Self::Output, AttemptStop<Self::Error>> {
+    async fn run(
+        attempt: Attempt,
+        input: Self::Input,
+    ) -> Result<Self::Output, AttemptStop<Self::Error>> {
         let gateway = PayoutGatewayClient::connect();
         gateway
             .send_transfer(&input, attempt.operation_key())
@@ -160,9 +182,14 @@ impl Task for DispatchWeeklyPayouts {
             .cancel_grace(Duration::from_secs(30))
     }
 
-    async fn run(attempt: Attempt, input: Self::Input) -> Result<Self::Output, AttemptStop<Self::Error>> {
-        let timezone = parse_zone(&input.timezone_name).ok_or_else(|| DispatchPayoutsError::InvalidTimezone {
-            timezone_name: input.timezone_name.clone(),
+    async fn run(
+        attempt: Attempt,
+        input: Self::Input,
+    ) -> Result<Self::Output, AttemptStop<Self::Error>> {
+        let timezone = parse_zone(&input.timezone_name).ok_or_else(|| {
+            DispatchPayoutsError::InvalidTimezone {
+                timezone_name: input.timezone_name.clone(),
+            }
         })?;
         let planned_time = slot_from_origins(attempt.origin(), attempt.root_origin())
             .ok_or(DispatchPayoutsError::MissingScheduleSlot)?;
@@ -173,7 +200,9 @@ impl Task for DispatchWeeklyPayouts {
             .map_err(|error| match error {
                 PayoutClientError::LedgerUnavailable(message)
                 | PayoutClientError::BankGatewayUnavailable(message)
-                | PayoutClientError::InvalidBankAccount(message) => DispatchPayoutsError::LedgerUnavailable { message },
+                | PayoutClientError::InvalidBankAccount(message) => {
+                    DispatchPayoutsError::LedgerUnavailable { message }
+                }
             })?;
 
         let mut output = WeeklyPayoutBatchOutput {

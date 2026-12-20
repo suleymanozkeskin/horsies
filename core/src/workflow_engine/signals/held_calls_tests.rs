@@ -14,10 +14,11 @@ use super::*;
 use crate::broker::core_rows::{checkout_batch, roll_back, StatementLog};
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::outbox::{
-    call_answer_horsies, call_answer_outbox, ensure_app_outbox_schema, outbox_signal_in_tx,
-    outbox_signal_or_start_in_tx, outbox_start_batch_in_tx, outbox_start_in_tx,
-    signal_in_caller_tx, signal_or_start_in_caller_tx, AppOutbox, AppliedCommandOutcome,
-    CallAnswerOutcome, CallRefusedAtApply, DeferredCallRecord, SignalRefusedAtApply,
+    call_answer_horsies, call_answer_outbox, ensure_app_outbox_schema, outbox_retention_of_class,
+    outbox_signal_in_tx, outbox_signal_or_start_in_tx, outbox_start_batch_in_tx,
+    outbox_start_in_tx, signal_in_caller_tx, signal_or_start_in_caller_tx, AppOutbox,
+    AppliedCommandOutcome, CallAnswerOutcome, CallRefusedAtApply, DeferredCallRecord,
+    SignalRefusedAtApply,
 };
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::broker::registries::{
@@ -684,6 +685,29 @@ async fn a_held_signal_or_start_starts_one_run_then_signals_the_open_run_and_a_d
     assert_eq!(count(&h, runs, third.command_id).await, 0);
 }
 
+/// The apply of a held signal-or-start (the start of its run with the signal, the deepest call
+/// path of the relay in a debug build) runs on threads of half the stack bound of the process
+/// runtime.
+#[tokio::test]
+async fn a_held_signal_or_start_is_applied_on_threads_of_half_the_runtime_stack() {
+    let h = held_fixture().await;
+    let item = keyed_item(&h, "dur.peer", "peer-stack");
+    let call = signal_or_start_call(&item, b"1", SignalDedup::ByRequestId);
+    let held = hold_signal_or_start(&h, None, &call).await;
+    let report = crate::test_support::stack::block_on_with_stack(
+        crate::test_support::stack::HALF_RUNTIME_STACK_BYTES,
+        relay(&h, None),
+    );
+    assert_eq!(report.applied, 1, "{report:?}");
+    assert!(
+        matches!(
+            answer_of(&h, &held).await,
+            CallAnswerOutcome::Applied(AppliedCommandOutcome::RunStartedWithSignal { .. })
+        ),
+        "the held call was applied"
+    );
+}
+
 #[tokio::test]
 async fn a_held_signal_or_start_stores_key_run_ending_and_key_run_ended_inside_its_window() {
     let h = held_fixture().await;
@@ -910,11 +934,12 @@ async fn write_outbox_calls(
     let signal = prepared(request(h, run, "dur.sig", "ask", b"\"app\""));
     let item = keyed_item(h, "dur.peer", "app-sos");
     let signal_or_start = signal_or_start_call(&item, b"1", SignalDedup::ByRequestId);
+    let retention = outbox_retention_of_class(h.db.url(), h.workflow_class_id).await;
     let calls = vec![
-        outbox_start_in_tx(&mut tx, log, &outbox, &start, deadline)
+        outbox_start_in_tx(&mut tx, log, &outbox, &start, retention, deadline)
             .await
             .expect("start"),
-        outbox_start_batch_in_tx(&mut tx, log, &outbox, &batch, None, deadline)
+        outbox_start_batch_in_tx(&mut tx, log, &outbox, &batch, None, retention, deadline)
             .await
             .expect("batch"),
         outbox_signal_in_tx(&mut tx, log, &outbox, with(codec), &signal, deadline)
@@ -926,6 +951,7 @@ async fn write_outbox_calls(
             &outbox,
             with(codec),
             &signal_or_start,
+            retention,
             deadline,
         )
         .await

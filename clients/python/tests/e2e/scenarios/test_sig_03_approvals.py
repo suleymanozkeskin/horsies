@@ -135,9 +135,9 @@ async def test_sig_03_signal_wait_nodes_take_buffered_signals_by_match_key_and_t
         assert len(inv.events_of(await inv.history(app, second), horsies.SignalNotConsumedAtEndEvent)) == 1
 
         # outcome_everywhere, effects_once, bodies_bounded, history_matches_effects, lineage, no_stuck_run.
-        task_runs: dict[tuple[str, str], Any] = {}
-        task_origins: dict[tuple[str, str], Any] = {}
-        task_ends: dict[tuple[str, str], object] = {}
+        task_runs: dict[tuple[str, str], Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
+        task_origins: dict[tuple[str, str], Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
+        task_ends: dict[tuple[str, str], object] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         for label, target, node_id, task, key in (
             ('E1', run, 'submit', prog.submit, E1),
             ('E1', run, 'pay', prog.pay, E1),

@@ -16,7 +16,9 @@ use crate::liveness::{
     BEAT_INTERVAL, CLAIM_LEASE, LIVENESS_MARGIN, MAX_DRAIN_TIME, SELF_STOP_AFTER,
     SHUTDOWN_WAIT_LIMIT, WAKE_UP_CRASH_LIMIT,
 };
-use crate::programs::common::{BODY_TIMEOUT, GATED_BODY_TIMEOUT, WORKFLOW_DEADLINE, apply, start_only};
+use crate::programs::common::{
+    BODY_TIMEOUT, GATED_BODY_TIMEOUT, WORKFLOW_DEADLINE, apply, start_only,
+};
 use crate::selection::Mode;
 
 pub const FAN_WIDTH: usize = 50;
@@ -134,9 +136,7 @@ macro_rules! async_program {
                     match ledger::wait_gate_or_stop(&gate, || stopped(&attempt)).await {
                         Ok(StoppableGateAnswer::Open) => {}
                         Ok(StoppableGateAnswer::Stopped(_)) => {
-                            return Ok(NodeOut {
-                                node: value.node,
-                            })
+                            return Ok(NodeOut { node: value.node });
                         }
                         Ok(StoppableGateAnswer::TimedOut(closed)) => {
                             panic!("{key}: the gate {} was never opened", closed.gate)
@@ -144,9 +144,7 @@ macro_rules! async_program {
                         Err(error) => panic!("{key}: the gate: {error}"),
                     }
                     apply("slow", &key, &attempt).await;
-                    Ok(NodeOut {
-                        node: value.node,
-                    })
+                    Ok(NodeOut { node: value.node })
                 }
             }
 
@@ -170,9 +168,7 @@ macro_rules! async_program {
                     start_only("blocker", &key, &attempt).await;
                     tokio::time::sleep(BLOCKER_HOLD).await;
                     apply("blocker", &key, &attempt).await;
-                    Ok(NodeOut {
-                        node: value.node,
-                    })
+                    Ok(NodeOut { node: value.node })
                 }
             }
 
@@ -195,9 +191,7 @@ macro_rules! async_program {
                     let key = key_of(&value);
                     start_only("late", &key, &attempt).await;
                     apply("late", &key, &attempt).await;
-                    Ok(NodeOut {
-                        node: value.node,
-                    })
+                    Ok(NodeOut { node: value.node })
                 }
             }
 
@@ -350,12 +344,7 @@ macro_rules! async_program {
                         &out,
                         AllOf::new()
                             .completed(&out)
-                            .join(
-                                QuorumOf::new(2)
-                                    .completed(&a)
-                                    .completed(&b)
-                                    .completed(&c),
-                            ),
+                            .join(QuorumOf::new(2).completed(&a).completed(&b).completed(&c)),
                     )
                 }
             }
@@ -386,10 +375,7 @@ macro_rules! async_program {
                         LateNode::call(node_in(&value, "late"))
                             .deadline(Deadline::first_attempt_start_by(LATE_START_BY)),
                     );
-                    g.end(
-                        &blocker,
-                        AllOf::new().completed(&blocker).completed(&late),
-                    )
+                    g.end(&blocker, AllOf::new().completed(&blocker).completed(&late))
                 }
             }
 
@@ -494,23 +480,28 @@ macro_rules! async_program {
                 }
             }
 
-            pub fn ok_definition() -> horsies::DefinitionRef<horsies::TaskRunRef<NodeIn, NodeOut, NoError>> {
+            pub fn ok_definition()
+            -> horsies::DefinitionRef<horsies::TaskRunRef<NodeIn, NodeOut, NoError>> {
                 OkNode::definition()
             }
 
-            pub fn boom_definition() -> horsies::DefinitionRef<horsies::TaskRunRef<NodeIn, NodeOut, NoError>> {
+            pub fn boom_definition()
+            -> horsies::DefinitionRef<horsies::TaskRunRef<NodeIn, NodeOut, NoError>> {
                 BoomNode::definition()
             }
 
-            pub fn slow_definition() -> horsies::DefinitionRef<horsies::TaskRunRef<NodeIn, NodeOut, NoError>> {
+            pub fn slow_definition()
+            -> horsies::DefinitionRef<horsies::TaskRunRef<NodeIn, NodeOut, NoError>> {
                 SlowNode::definition()
             }
 
-            pub fn blocker_definition() -> horsies::DefinitionRef<horsies::TaskRunRef<NodeIn, NodeOut, NoError>> {
+            pub fn blocker_definition()
+            -> horsies::DefinitionRef<horsies::TaskRunRef<NodeIn, NodeOut, NoError>> {
                 BlockerNode::definition()
             }
 
-            pub fn late_definition() -> horsies::DefinitionRef<horsies::TaskRunRef<NodeIn, NodeOut, NoError>> {
+            pub fn late_definition()
+            -> horsies::DefinitionRef<horsies::TaskRunRef<NodeIn, NodeOut, NoError>> {
                 LateNode::definition()
             }
 
@@ -518,7 +509,8 @@ macro_rules! async_program {
                 FlakyNode::ref_of(id)
             }
 
-            pub fn flaky_definition() -> horsies::DefinitionRef<horsies::TaskRunRef<NodeIn, NodeOut, Late>> {
+            pub fn flaky_definition()
+            -> horsies::DefinitionRef<horsies::TaskRunRef<NodeIn, NodeOut, Late>> {
                 FlakyNode::definition()
             }
         }
@@ -549,7 +541,11 @@ pub fn definitions(mode: Mode) -> Definitions {
 
 fn worker_named(name: &str, mode: Mode, one_seat: bool) -> Worker {
     let isolated = if one_seat { 1 } else { ISOLATED_PROCESSES };
-    let seats = if one_seat { 1 } else { SEATS_PER_SHARED_PROCESS };
+    let seats = if one_seat {
+        1
+    } else {
+        SEATS_PER_SHARED_PROCESS
+    };
     let spec = || SharedProcessSpec {
         count: 1,
         seats_per_process: seats,
@@ -598,7 +594,8 @@ pub fn slow_definition() -> horsies::DefinitionRef<horsies::TaskRunRef<NodeIn, N
     isolated::slow_definition()
 }
 
-pub fn blocker_definition() -> horsies::DefinitionRef<horsies::TaskRunRef<NodeIn, NodeOut, NoError>> {
+pub fn blocker_definition() -> horsies::DefinitionRef<horsies::TaskRunRef<NodeIn, NodeOut, NoError>>
+{
     isolated::blocker_definition()
 }
 

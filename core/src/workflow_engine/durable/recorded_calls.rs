@@ -184,6 +184,19 @@ struct RecordedStepWrite {
     outcome: RecordedOutcome,
 }
 
+/// The stored envelope of the outcome row of a recorded step. Pure.
+///
+/// Errors: a quarantine for an outcome row with no envelope: the row is
+/// unreadable and its answer is not made up as empty bytes.
+fn recorded_envelope(step_seq: i32, envelope: Option<&[u8]>) -> Result<Vec<u8>, DurableBodyError> {
+    envelope.map(<[u8]>::to_vec).ok_or_else(|| {
+        DurableBodyError::Quarantine(QuarantineDetail::record_unreadable(
+            UnreadableRecord::RecordedCall,
+            &format!("recorded call step {step_seq} has an outcome row with no envelope"),
+        ))
+    })
+}
+
 fn encode_record<T: Serialize>(value: &T) -> Result<Vec<u8>, DurableBodyError> {
     serde_json::to_vec(value).map_err(|err| {
         DurableBodyError::Broker(BrokerError::HistoryReadContract(format!(
@@ -239,7 +252,7 @@ impl DurableContext {
                 &format!("recorded call step {} has no outcome row", row.step_seq),
             ))
         })?;
-        let envelope = raw.envelope.clone().unwrap_or_default();
+        let envelope = recorded_envelope(row.step_seq, raw.envelope.as_deref())?;
         match row.state {
             DurableStepState::Failed => {
                 let decoded = decode_step_error_envelope(&envelope).map_err(|err| {
@@ -1166,6 +1179,29 @@ mod stored_refusal_tests {
 
     fn hex(bytes: &[u8]) -> String {
         bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    /// An outcome row with no envelope is an unreadable record; an empty
+    /// envelope is a stored value.
+    #[test]
+    fn an_outcome_row_with_no_envelope_is_an_unreadable_record_and_not_empty_bytes() {
+        assert_eq!(
+            recorded_envelope(4, Some(b"")).expect("empty bytes"),
+            Vec::<u8>::new()
+        );
+        assert_eq!(
+            recorded_envelope(4, Some(b"x")).expect("bytes"),
+            b"x".to_vec()
+        );
+        assert!(matches!(
+            recorded_envelope(4, None),
+            Err(DurableBodyError::Quarantine(
+                QuarantineDetail::RecordUnreadable {
+                    record: UnreadableRecord::RecordedCall,
+                    ..
+                }
+            ))
+        ));
     }
 
     /// The golden stored-form vector of a recorded refusal: the refusal

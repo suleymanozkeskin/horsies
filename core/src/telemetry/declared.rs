@@ -363,7 +363,9 @@ impl DeclaredNames<ScheduleName> {
 /// [`MAX_DECLARED_NAMES`] names, so every index of a set and the one after
 /// it fit in `u32`.
 fn position_of(index: usize) -> u32 {
-    u32::try_from(index).unwrap_or(u32::MAX)
+    u32::try_from(index).unwrap_or_else(|_| {
+        panic!("position_of: index {index} is above the {MAX_DECLARED_NAMES} names of a set")
+    })
 }
 
 /// The values of the `error_code` label in one registry: no code, every

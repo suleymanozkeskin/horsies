@@ -36,13 +36,14 @@ from horsies.core.skills_installer import (
     install_skill,
 )
 
-EXIT_OK: Final[int] = 0
-EXIT_FINDINGS: Final[int] = 1
-EXIT_REFUSED: Final[int] = 2
-EXIT_TRANSIENT: Final[int] = 3
-EXIT_USAGE_INVALID: Final[int] = WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.USAGE_INVALID]
-"""The command line was called wrong (`EX_USAGE` of sysexits.h): no other cause shares this code."""
-EXIT_IMPORT_ERROR: Final[int] = 5
+EXIT_OK: Final[int] = _core.check_exit_code_named('PASSED')
+EXIT_FINDINGS: Final[int] = _core.check_exit_code_named('FINDINGS')
+EXIT_REFUSED: Final[int] = _core.check_exit_code_named('PROBLEMS')
+EXIT_TRANSIENT: Final[int] = _core.check_exit_code_named('TRANSIENT')
+EXIT_USAGE_INVALID: Final[int] = _core.check_exit_code_named('USAGE_INVALID')
+"""The command line was called wrong (`EX_USAGE` of sysexits.h): no other cause shares this code. The statuses above
+and this one are the closed `CheckExitCode` set of the core; `worker` has its own set, `WorkerExitCode`."""
+EXIT_IMPORT_ERROR: Final[int] = _core.check_exit_code_named('APP_IMPORT_RAISED')
 EXIT_TOOL_FAILED: Final[int] = 1
 """`skills install` and `get-docs` give this for every failure: a refused install, no matching tag, a failed download or write."""
 WORKER_EXIT_MODULE_IMPORT_FAILED: Final[int] = WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.MODULE_IMPORT_FAILED]
@@ -57,16 +58,33 @@ def _print_problems(problems: tuple[ConfigProblem, ...]) -> None:
         sys.stderr.write(f'[{p.severity}] {p.code.value} ({p.subject.text}): {p.detail}\n')
 
 
+def _exit_of_listed(problems: tuple[ConfigProblem, ...]) -> int:
+    """The exit code of a list of problems and findings, from the core: a problem (2), findings only (1), none (0)."""
+    blocking = sum(1 for problem in problems if problem.severity == 'PROBLEM')
+    return _core.check_exit_code_of_listed(blocking, len(problems) - blocking)
+
+
+def _default_lines(passed: CheckPassed) -> list[str]:
+    """One line for each default that a definition uses: `[DEFAULT] queue (task charge): default (priority 50)`. The
+    three clients print the same line."""
+    return [
+        f'[DEFAULT] {used.option.value.lower()} ({definition.subject.text}): {used.value}\n'
+        for definition in passed.defaults
+        for used in definition.used
+    ]
+
+
 def _report_static_check(res: Ok[CheckPassed] | Err[InvalidConfig]) -> int:
     """Prints the result of the static check; the exit code says problems (2), findings only (1) or none (0)."""
     match res:
         case Err(error):
             _print_problems(error.problems)
-            return EXIT_REFUSED
+            return _exit_of_listed(error.problems)
         case Ok(passed):
             _print_problems(passed.findings)
             sys.stdout.write(f'check passed: {passed.definitions} definitions, {passed.builders_run} builders\n')
-            return EXIT_FINDINGS if passed.findings else EXIT_OK
+            sys.stdout.writelines(_default_lines(passed))
+            return _exit_of_listed(passed.findings)
 
 
 def _report_live_check(res: LiveCheckOutcome) -> int:
@@ -80,13 +98,13 @@ def _report_live_check(res: LiveCheckOutcome) -> int:
         case LiveCheckFoundProblems(problems=problems, installation=installation):
             sys.stdout.write(f'installation id: {installation}\n')
             _print_problems(problems)
-            return EXIT_REFUSED if any(p.severity == 'PROBLEM' for p in problems) else EXIT_FINDINGS
+            return _exit_of_listed(problems)
         case NotChecked(reason=TransientError() as reason):
             sys.stderr.write(f'transient error ({reason.code.value}): {reason.detail}\n')
-            return EXIT_TRANSIENT
+            return _core.check_exit_code_of_not_run('TRANSIENT_FAULT')
         case NotChecked(reason=reason):
             sys.stderr.write(f'deploy error ({reason.code.value}): {reason.detail}\n')
-            return EXIT_REFUSED
+            return _core.check_exit_code_of_not_run('DEPLOY_REFUSAL')
         case _:
             assert_never(res)
 
@@ -252,7 +270,7 @@ def _cmd_get_docs(output: str, *, use_main_branch: bool) -> int:
 
 
 def _core_version() -> str:
-    return str(getattr(horsies, '__version__'))
+    return str(horsies.__version__)
 
 
 def _build_parser() -> argparse.ArgumentParser:

@@ -2,24 +2,22 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use horsies::{ChildAtParentEnd, KeyedSent, RunStop, WorkflowContext};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use crate::generated::case_model::{
-    canonical_run, Ending, FinalEnding, Member, Run, Stmt, Work,
-};
-use crate::generated::logs::{with_logs, SendRecord, StartRecord};
+use crate::generated::case_model::{Ending, FinalEnding, Member, Run, Stmt, Work, canonical_run};
+use crate::generated::logs::{SendRecord, StartRecord, with_logs};
 use crate::generated::palette::PaletteOps;
 use crate::generated::palette_types::{
-    GenError, GenPublished, PaletteNodeValue, RunIn, WorkIn, GEN_PATCH, GEN_PUBLISHED,
+    GEN_PATCH, GEN_PUBLISHED, GenError, GenPublished, PaletteNodeValue, RunIn, WorkIn,
 };
 use crate::generated::views::{
     view_of_durable_child_outcome, view_of_graph_child_outcome, view_of_step_outcome,
 };
 
 use super::{
-    after_failure_durable, after_failure_graph, after_failure_step, hooks_of, once_of,
-    read_record, slot_of_handle, stop_step_tuple_async, trail_of, work_input, Flow, Handle,
-    MemberAnswer, Slot, StepPending, StepResult,
+    Flow, Handle, MemberAnswer, Slot, StepPending, StepResult, after_failure_durable,
+    after_failure_graph, after_failure_step, hooks_of, once_of, read_record, slot_of_handle,
+    stop_step_tuple_async, trail_of, work_input,
 };
 use crate::generated::wait_dispatch::{wait_all_async, wait_first_async};
 
@@ -138,11 +136,18 @@ async fn start_root_call_async(
     let child_path = child.path().to_owned();
     match child {
         Run::Durable { version, .. } => {
-            let call = (ops.durable_call)(*version, RunIn { text: canonical_run(child) });
+            let call = (ops.durable_call)(
+                *version,
+                RunIn {
+                    text: canonical_run(child),
+                },
+            );
             start_call_word_async(ctx, call, key, sender, &child_path).await
         }
         Run::Graph { .. } => {
-            let call = (ops.graph_call)(RunIn { text: canonical_run(child) });
+            let call = (ops.graph_call)(RunIn {
+                text: canonical_run(child),
+            });
             start_call_word_async(ctx, call, key, sender, &child_path).await
         }
     }
@@ -157,7 +162,11 @@ async fn execute_async(
     path: &str,
 ) -> Flow {
     match stmt {
-        Stmt::RunStep { kind, work, on_fail } => {
+        Stmt::RunStep {
+            kind,
+            work,
+            on_fail,
+        } => {
             let step_in = work_input(work, kind);
             let hooks = hooks_of(ops, work);
             let outcome: StepResult = match kind.as_str() {
@@ -231,7 +240,12 @@ async fn execute_async(
         }
         Stmt::RunChild { child, on_fail } => match child.as_ref() {
             Run::Durable { version, .. } => {
-                let call = (ops.durable_call)(*version, RunIn { text: canonical_run(child) });
+                let call = (ops.durable_call)(
+                    *version,
+                    RunIn {
+                        text: canonical_run(child),
+                    },
+                );
                 let outcome = ctx.run_child(call).await;
                 state.entries.push(json!({
                     "i": index,
@@ -241,7 +255,9 @@ async fn execute_async(
                 after_failure_durable(on_fail, &outcome, path, &state.entries)
             }
             Run::Graph { .. } => {
-                let call = (ops.graph_call)(RunIn { text: canonical_run(child) });
+                let call = (ops.graph_call)(RunIn {
+                    text: canonical_run(child),
+                });
                 let outcome = ctx.run_child(call).await;
                 state.entries.push(json!({
                     "i": index,
@@ -263,12 +279,21 @@ async fn execute_async(
             };
             match child.as_ref() {
                 Run::Durable { version, .. } => {
-                    let call = (ops.durable_call)(*version, RunIn { text: canonical_run(child) });
+                    let call = (ops.durable_call)(
+                        *version,
+                        RunIn {
+                            text: canonical_run(child),
+                        },
+                    );
                     let pending = ctx.start_child(call, when).await;
-                    state.handles.insert(label.clone(), Handle::Durable(pending));
+                    state
+                        .handles
+                        .insert(label.clone(), Handle::Durable(pending));
                 }
                 Run::Graph { .. } => {
-                    let call = (ops.graph_call)(RunIn { text: canonical_run(child) });
+                    let call = (ops.graph_call)(RunIn {
+                        text: canonical_run(child),
+                    });
                     let pending = ctx.start_child(call, when).await;
                     state.handles.insert(label.clone(), Handle::Graph(pending));
                 }
@@ -369,9 +394,7 @@ async fn execute_async(
                 }
             }
             stop_step_tuple_async(ctx, pending).await;
-            state
-                .entries
-                .push(json!({"i": index, "s": "stop"}));
+            state.entries.push(json!({"i": index, "s": "stop"}));
             Flow::Continue
         }
         Stmt::Sleep { units } => {
@@ -383,9 +406,7 @@ async fn execute_async(
         Stmt::Publish { text } => {
             ctx.publish(GEN_PUBLISHED, GenPublished { text: text.clone() })
                 .await;
-            state
-                .entries
-                .push(json!({"i": index, "s": "publish"}));
+            state.entries.push(json!({"i": index, "s": "publish"}));
             Flow::Continue
         }
         Stmt::Read { kind } => {
@@ -428,8 +449,7 @@ async fn execute_async(
         }
         Stmt::Send { work, key } => {
             let step_in = work_input(work, "queued");
-            let answer =
-                send_call_async(ops, ctx, work, &step_in, key.as_ref(), path).await;
+            let answer = send_call_async(ops, ctx, work, &step_in, key.as_ref(), path).await;
             state.entries.push(json!({
                 "i": index,
                 "s": "send",
@@ -438,8 +458,7 @@ async fn execute_async(
             Flow::Continue
         }
         Stmt::StartRun { child, key } => {
-            let answer =
-                start_root_call_async(ops, ctx, child, key.as_ref(), path).await;
+            let answer = start_root_call_async(ops, ctx, child, key.as_ref(), path).await;
             state.entries.push(json!({
                 "i": index,
                 "s": "start_run",

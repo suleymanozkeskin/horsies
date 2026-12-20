@@ -920,7 +920,7 @@ impl TransientCode {
 impl_str_code_boilerplate!(TransientCode, "TransientCode");
 
 // ---------------------------------------------------------------------------
-// 7. DeployCode (68 variants)
+// 7. DeployCode (70 variants)
 // ---------------------------------------------------------------------------
 
 /// Causes of a deployment failure (retry after deployment change).
@@ -995,10 +995,12 @@ pub enum DeployCode {
     DatabaseInstallationTableMissing,
     WorkerStoppedDuringCheck,
     DatabaseServerVersionUnsupported,
+    WakeUpRouteNotRegistered,
+    TaskNotQueued,
 }
 
 impl DeployCode {
-    pub const ALL: [Self; 68] = [
+    pub const ALL: [Self; 70] = [
         Self::DatabaseServerDiskFull,
         Self::DatabaseAuthenticationRefused,
         Self::DatabasePermissionDenied,
@@ -1067,6 +1069,8 @@ impl DeployCode {
         Self::DatabaseInstallationTableMissing,
         Self::WorkerStoppedDuringCheck,
         Self::DatabaseServerVersionUnsupported,
+        Self::WakeUpRouteNotRegistered,
+        Self::TaskNotQueued,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -1145,6 +1149,8 @@ impl DeployCode {
             Self::DatabaseInstallationTableMissing => "DATABASE_INSTALLATION_TABLE_MISSING",
             Self::WorkerStoppedDuringCheck => "WORKER_STOPPED_DURING_CHECK",
             Self::DatabaseServerVersionUnsupported => "DATABASE_SERVER_VERSION_UNSUPPORTED",
+            Self::WakeUpRouteNotRegistered => "WAKE_UP_ROUTE_NOT_REGISTERED",
+            Self::TaskNotQueued => "TASK_NOT_QUEUED",
         }
     }
 
@@ -1228,6 +1234,8 @@ impl DeployCode {
             "DATABASE_INSTALLATION_TABLE_MISSING" => Some(Self::DatabaseInstallationTableMissing),
             "WORKER_STOPPED_DURING_CHECK" => Some(Self::WorkerStoppedDuringCheck),
             "DATABASE_SERVER_VERSION_UNSUPPORTED" => Some(Self::DatabaseServerVersionUnsupported),
+            "WAKE_UP_ROUTE_NOT_REGISTERED" => Some(Self::WakeUpRouteNotRegistered),
+            "TASK_NOT_QUEUED" => Some(Self::TaskNotQueued),
             _ => None,
         }
     }
@@ -1285,10 +1293,17 @@ pub enum InvalidCallCode {
     TimeBeforeMinimum,
     TimeNotWholeMicroseconds,
     DurationNotWholeMicroseconds,
+    SignalNameReserved,
+    WindowEndsBeforeStart,
+    BatchEmpty,
+    QueueNameInvalid,
+    CallStorageMismatch,
+    InputNotJson,
+    IdGenerationFailed,
 }
 
 impl InvalidCallCode {
-    pub const ALL: [Self; 42] = [
+    pub const ALL: [Self; 49] = [
         Self::InputRefused,
         Self::PayloadRefused,
         Self::ValueTooLarge,
@@ -1331,6 +1346,13 @@ impl InvalidCallCode {
         Self::TimeBeforeMinimum,
         Self::TimeNotWholeMicroseconds,
         Self::DurationNotWholeMicroseconds,
+        Self::SignalNameReserved,
+        Self::WindowEndsBeforeStart,
+        Self::BatchEmpty,
+        Self::QueueNameInvalid,
+        Self::CallStorageMismatch,
+        Self::InputNotJson,
+        Self::IdGenerationFailed,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -1377,6 +1399,13 @@ impl InvalidCallCode {
             Self::TimeBeforeMinimum => "TIME_BEFORE_MINIMUM",
             Self::TimeNotWholeMicroseconds => "TIME_NOT_WHOLE_MICROSECONDS",
             Self::DurationNotWholeMicroseconds => "DURATION_NOT_WHOLE_MICROSECONDS",
+            Self::SignalNameReserved => "SIGNAL_NAME_RESERVED",
+            Self::WindowEndsBeforeStart => "WINDOW_ENDS_BEFORE_START",
+            Self::BatchEmpty => "BATCH_EMPTY",
+            Self::QueueNameInvalid => "QUEUE_NAME_INVALID",
+            Self::CallStorageMismatch => "CALL_STORAGE_MISMATCH",
+            Self::InputNotJson => "INPUT_NOT_JSON",
+            Self::IdGenerationFailed => "ID_GENERATION_FAILED",
         }
     }
 
@@ -1424,6 +1453,13 @@ impl InvalidCallCode {
             "TIME_BEFORE_MINIMUM" => Some(Self::TimeBeforeMinimum),
             "TIME_NOT_WHOLE_MICROSECONDS" => Some(Self::TimeNotWholeMicroseconds),
             "DURATION_NOT_WHOLE_MICROSECONDS" => Some(Self::DurationNotWholeMicroseconds),
+            "SIGNAL_NAME_RESERVED" => Some(Self::SignalNameReserved),
+            "WINDOW_ENDS_BEFORE_START" => Some(Self::WindowEndsBeforeStart),
+            "BATCH_EMPTY" => Some(Self::BatchEmpty),
+            "QUEUE_NAME_INVALID" => Some(Self::QueueNameInvalid),
+            "CALL_STORAGE_MISMATCH" => Some(Self::CallStorageMismatch),
+            "INPUT_NOT_JSON" => Some(Self::InputNotJson),
+            "ID_GENERATION_FAILED" => Some(Self::IdGenerationFailed),
             _ => None,
         }
     }
@@ -3414,8 +3450,8 @@ mod tests {
         assert_eq!(DeadlineCause::ALL.len(), 6);
         assert_eq!(QuarantineReason::ALL.len(), 16);
         assert_eq!(TransientCode::ALL.len(), 30);
-        assert_eq!(DeployCode::ALL.len(), 68);
-        assert_eq!(InvalidCallCode::ALL.len(), 42);
+        assert_eq!(DeployCode::ALL.len(), 70);
+        assert_eq!(InvalidCallCode::ALL.len(), 49);
         assert_eq!(RetryCondition::ALL.len(), 9);
         assert_eq!(RunEndKind::ALL.len(), 4);
         assert_eq!(TaskRunStateCode::ALL.len(), 6);

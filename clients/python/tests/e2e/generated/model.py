@@ -90,7 +90,7 @@ from tests.e2e.generated.case import (
 )
 from tests.e2e.generated.palette_spec import CRASH_POINTS, DATABASE_TASKS, LIMIT_OF_TASK, RETRY_SPECS, SIGNAL_BUFFER_LIMITS
 
-JsonObject: TypeAlias = 'dict[str, object]'
+JsonObject: TypeAlias = 'dict[str, object]'  # SAFETY: a JSON object of the model forms: text keys, values of any JSON type
 
 # --- Views: how a step, a child or a node ended, as the reader sees it ------------------------------------------
 
@@ -528,7 +528,7 @@ class Expectation:
     works: Mapping[str, WorkExpectation]
     signals: Mapping[str, tuple[SignalFact, ...]]
     left_buffered: Mapping[str, tuple[int, ...]]
-    node_inputs: Mapping[str, tuple[View | object, ...]]
+    node_inputs: Mapping[str, tuple[View | object, ...]]  # SAFETY: the inputs of a node are views or plain values, by node name
     choice_points: tuple[ChoicePoint, ...]
     assumptions: frozenset[str]
     open_runs: frozenset[str]
@@ -650,7 +650,7 @@ class _WaitBlock:
     stmt: WaitFirst
     opened_at: int
     consumers: dict[str, _Consumer]
-    entry: dict[str, object]
+    entry: dict[str, object]  # SAFETY: a JSON object of the model forms: text keys, values of any JSON type
     group: int
 
 
@@ -664,7 +664,7 @@ class _HandlesBlock:
     handles: list[_Handle]
     after: Literal['run_step', 'run_child', 'wait_all', 'wait_all_list']
     on_fail: OnFail | None
-    entry: dict[str, object]
+    entry: dict[str, object]  # SAFETY: a JSON object of the model forms: text keys, values of any JSON type
 
 
 @dataclass(slots=True)
@@ -719,7 +719,7 @@ class _Run:
     pc: int = 0
     block: _Block | None = None
     handles: dict[str, _Handle] = field(default_factory=lambda: {})
-    entries: list[dict[str, object]] = field(default_factory=lambda: [])
+    entries: list[dict[str, object]] = field(default_factory=lambda: [])  # SAFETY: a JSON object of the model forms: text keys, values of any JSON type
     # graph state
     nodes: dict[str, _Node] = field(default_factory=lambda: {})
     events: list[tuple[Key, str]] = field(default_factory=lambda: [])
@@ -769,7 +769,7 @@ class _Fact:
 class _CancelStep:
     step: _Step
     cause: Literal['parent_ended', 'stopped']
-    entry: dict[str, object] | None
+    entry: dict[str, object] | None  # SAFETY: a JSON object of the model forms: text keys, values of any JSON type
     slot: int
 
 
@@ -1383,7 +1383,7 @@ class _World:
             progressed = True
         return progressed
 
-    def starts_new_work(self, stmt: object) -> bool:
+    def starts_new_work(self, stmt: object) -> bool:  # SAFETY: the statement or the node is a case type of the palette, matched by its class
         """R34, question 19: the calls that start a new run or attempt suspend the body while paused; waits, reads, publishes,
         records, stops and sleeps keep resolving."""
         match stmt:
@@ -1473,9 +1473,9 @@ class _World:
             case 'list':
                 raise AssertionError('a list handle has one view per member')
 
-    def execute(self, run: _Run, stmt: object, spec: Durable) -> None:
+    def execute(self, run: _Run, stmt: object, spec: Durable) -> None:  # SAFETY: the statement or the node is a case type of the palette, matched by its class
         index = run.pc
-        entry: dict[str, object] = {'i': index}
+        entry: dict[str, object] = {'i': index}  # SAFETY: a JSON object of the model forms: text keys, values of any JSON type
         match stmt:
             case RunStep(kind=kind, work=work, on_fail=on_fail):
                 step = self.start_step(run, work, kind)
@@ -1572,7 +1572,7 @@ class _World:
             case OnFailReturnOutcome():
                 self.finish(run, EndFailed(ViewOutcomeReturned(view)))
 
-    def stop_steps(self, run: _Run, labels: tuple[str, ...], entry: dict[str, object]) -> None:
+    def stop_steps(self, run: _Run, labels: tuple[str, ...], entry: dict[str, object]) -> None:  # SAFETY: a JSON object of the model forms: text keys, values of any JSON type
         """Cancel open steps. A step that ended in an earlier window is read as it ended; a step that ends in this window
         may or may not be stopped first (a pick point); a later one is stopped."""
         entry['s'] = 'stop'
@@ -1589,7 +1589,7 @@ class _World:
 
     # --- WaitFirst -------------------------------------------------------------------------------------------
 
-    def open_wait(self, run: _Run, stmt: WaitFirst, entry: dict[str, object]) -> None:
+    def open_wait(self, run: _Run, stmt: WaitFirst, entry: dict[str, object]) -> None:  # SAFETY: a JSON object of the model forms: text keys, values of any JSON type
         self.next_group += 1
         consumers: dict[str, _Consumer] = {}
         for member in stmt.members:
@@ -2195,8 +2195,8 @@ class _World:
                 node = next(n for n in spec.nodes if n.id == end.output)
                 return self.node_value(run, node)
 
-    def node_value(self, run: _Run, node: object) -> object:
-        state = run.nodes[getattr(node, 'id')]
+    def node_value(self, run: _Run, node: Node) -> object:
+        state = run.nodes[node.id]
         match node:
             case TaskNode(work=work):
                 return {'path': work.path}
@@ -2368,8 +2368,8 @@ class _World:
                 found[run.path] = tuple(left)
         return found
 
-    def node_input_views(self) -> dict[str, tuple[View | object, ...]]:
-        found: dict[str, tuple[View | object, ...]] = {}
+    def node_input_views(self) -> dict[str, tuple[View | object, ...]]:  # SAFETY: the inputs of a node are views or plain values, by node name
+        found: dict[str, tuple[View | object, ...]] = {}  # SAFETY: the inputs of a node are views or plain values, by node name
         for recorded in self.node_inputs:
             run = self.by_path[recorded.run_path]
             assert isinstance(run.spec, Graph)

@@ -1,7 +1,6 @@
 // A promise that rejects with nobody to handle it, and an error that is thrown from a timer, while an attempt runs on a
-// real worker process: the run of the attempt ends as its body returned, and the worker serves the next run. 0.9.0 ends
-// the child process (exit 1) and the run as ATTEMPT_CRASHED_ITS_CHILD_PROCESS, so each case is a `test.failing`: bun fails it
-// when it starts to pass. Needs the addon and the test database.
+// real worker process: the run of the attempt ends as its body returned, and the worker serves the next run. The cases pass
+// (they were `test.failing` while 0.9.0 ended the child process and the run as ATTEMPT_CRASHED_ITS_CHILD_PROCESS). Needs the addon and the test database.
 
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";

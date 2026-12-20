@@ -11,7 +11,7 @@ from horsies._catalog import wire_ops as wo
 from horsies.core.wire_reads import (
     # SAFETY: the test pins the private decoders `_decode_step_outcome_wire` and `_step_facts_from_wire`; no public name reaches them.
     _decode_step_outcome_wire,  # pyright: ignore[reportPrivateUsage]
-    _step_facts_from_wire,  # pyright: ignore[reportPrivateUsage]
+    _step_facts_from_wire,  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
 )
 
 _NOW = datetime(2026, 12, 19, tzinfo=timezone.utc)

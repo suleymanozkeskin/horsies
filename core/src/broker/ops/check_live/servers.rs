@@ -11,7 +11,9 @@
 )]
 
 use super::{CheckLiveError, LiveCheckInputs, LiveFinding, SeparateAppDatabaseConnection};
-use crate::broker::core_rows::{checkout_batch, column, one_row, query_on, StatementLog};
+use crate::broker::core_rows::{
+    checkout_batch, column, count_column, one_row, query_on, StatementLog,
+};
 use crate::broker::ops::worker_facts::{
     read_worker_facts, WorkerEntry, WorkerFacts, WorkerStateOfRow,
 };
@@ -199,7 +201,8 @@ fn finding_of_fit(profile: &str, fit: ServerConnectionFit) -> Option<LiveFinding
 /// transaction id entry).
 fn worker_lock_entries(worker: &WorkerFacts) -> u64 {
     let pass = DEFAULT_TASK_MAINTENANCE_BATCH.max(i32::try_from(GROW_BATCH).unwrap_or(i32::MAX));
-    let pass_entries = u64::try_from(pass).unwrap_or(0) + 1;
+    // `pass` is at least `DEFAULT_TASK_MAINTENANCE_BATCH`, a positive constant.
+    let pass_entries = u64::from(pass.unsigned_abs()) + 1;
     LOCK_ENTRIES_PER_WORKER_BASE
         + worker.snapshot.seats.total() * LOCK_ENTRIES_PER_WAKE_UP_SEAT
         + pass_entries
@@ -238,7 +241,8 @@ async fn lock_table_findings(
     let row = one_row(rows, &LOCK_TABLE_SIZE).map_err(crate::broker::error::BrokerError::from)?;
     let entries: i64 = column(&row, &LOCK_TABLE_SIZE, "entries")
         .map_err(crate::broker::error::BrokerError::from)?;
-    let table_entries = u64::try_from(entries).unwrap_or(0);
+    let table_entries: u64 = count_column(LOCK_TABLE_SIZE.name(), "entries", entries)
+        .map_err(crate::broker::error::BrokerError::from)?;
     let margin = inputs.config.lock_entries_for_other_apps;
     let needed = needed_lock_entries(&live, inputs.config.batches_at_once);
     Ok(

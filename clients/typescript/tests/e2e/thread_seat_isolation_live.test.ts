@@ -5,6 +5,12 @@
 // - A body part that fails with nobody awaiting it does not end the seat worker, nor the run that it holds.
 // - A seat worker that ends while it holds a run ends the child process, and the run ends as a lost attempt of its
 //   child, never as an exception of the body.
+// - A failure of `attempt.metadata()` in the seat dispatch is a defect of the bridge: it takes the path of a lost seat
+//   (the child ends, the run ends as a lost attempt of its child), never `UNHANDLED_EXCEPTION`.
+// - A seat worker that ends while neighbour seats run blocking bodies ends the child through the immediate exit of the
+//   bridge with the core's code `SEAT_LOST` (85), never `process.exit(3)`: every run of the child reads the same exit fact.
+// - A child whose app declares thread tasks checks its seat setup once at boot: an option text that cannot be read ends
+//   the child before it is ready with the core's code `BAD_ARGUMENTS` (73), and no run is taken to end the child later.
 // - A child of a CLI worker leaves with its parent, also while a seat body runs.
 // - A seat worker sees the arguments of the command line of its child, and a Bun seat worker keeps the preload files
 //   of its process.
@@ -40,8 +46,27 @@ import {
 import { withTempDatabase } from "../support/pg.ts";
 
 const CHILD_HOST_URL = pathToFileURL(path.join(TS_ROOT, "horsies/src/v9/child_host.ts")).href;
+const BRIDGE_URL = pathToFileURL(path.join(TS_ROOT, "horsies/src/v9/bridge.ts")).href;
+
+/** The task whose `attempt.metadata()` the worker script makes fail in the child, before its seat dispatch reads it. */
+const METADATA_FAULT_TASK = "seat_metadata_fault";
+
 const TIMEOUT_MS = 180_000;
 const POLL_MS = 50;
+
+/** The code of the child exit table of the core for a lost seat (`core/src/worker/executor/protocol/exit_codes.rs`, `SEAT_LOST_EXIT_CODE`). */
+const SEAT_LOST_EXIT_CODE = 85;
+
+/** The rounds of the seat loss test: each round loses one seat of a child that runs two more blocking bodies. */
+const SEAT_LOSS_ROUNDS = 20;
+
+/** The code of the child exit table of the core for arguments that a child cannot use (`BAD_ARGUMENTS_EXIT_CODE`). */
+const BAD_ARGUMENTS_EXIT_CODE = 73;
+
+/** The longest time from the exit of the seat body to the recorded end of any run of its child. The child ends at once,
+ * and the worker records each end after it reaps the child; a bound of the test, not of the product. */
+const SEAT_LOSS_END_BOUND_MS = 2_000;
+
 const RUN_WAIT = Duration.seconds(25);
 const PROGRAM_ARGUMENT = "--seat-program-argument";
 const PRELOAD_GLOBAL = "__seatPreloadProbe";
@@ -71,6 +96,9 @@ const VALUE = defineTask({ name: "seat_value", input: h.int(), output: h.int(), 
 const DETACHED = defineTask({ name: "seat_detached", input: PATH_INPUT, output: h.int(), ...OPTIONS });
 const LATE_TIMER = defineTask({ name: "seat_late_timer", input: PATH_INPUT, output: h.int(), ...OPTIONS });
 const EXIT = defineTask({ name: "seat_exit", input: PATH_INPUT, output: h.int(), ...OPTIONS });
+const METADATA_FAULT = defineTask({ name: METADATA_FAULT_TASK, input: h.none(), output: h.int(), ...OPTIONS });
+const BUSY = defineTask({ name: "seat_busy", input: PATH_INPUT, output: h.int(), ...OPTIONS });
+const EXIT_WHEN_BUSY = defineTask({ name: "seat_exit_when_busy", input: PATH_INPUT, output: h.int(), ...OPTIONS });
 const HOLD = defineTask({ name: "seat_hold", input: PATH_INPUT, output: h.int(), ...OPTIONS });
 const SEES = defineTask({ name: "seat_sees", input: h.none(), output: h.string(), ...OPTIONS });
 
@@ -82,6 +110,9 @@ const CLIENT_DEFINITIONS = Definitions({
     implement(DETACHED, async () => ok(0)),
     implement(LATE_TIMER, async () => ok(0)),
     implement(EXIT, async () => ok(0)),
+    implement(METADATA_FAULT, async () => ok(0)),
+    implement(BUSY, async () => ok(0)),
+    implement(EXIT_WHEN_BUSY, async () => ok(0)),
     implement(HOLD, async () => ok(0)),
     implement(SEES, async () => ok("")),
   ],
@@ -99,6 +130,9 @@ const value = defineTask({ name: "seat_value", input: h.int(), output: h.int(), 
 const detached = defineTask({ name: "seat_detached", input: pathInput, output: h.int(), ...options });
 const lateTimer = defineTask({ name: "seat_late_timer", input: pathInput, output: h.int(), ...options });
 const exitTask = defineTask({ name: "seat_exit", input: pathInput, output: h.int(), ...options });
+const metadataFault = defineTask({ name: ${JSON.stringify(METADATA_FAULT_TASK)}, input: h.none(), output: h.int(), ...options });
+const busy = defineTask({ name: "seat_busy", input: pathInput, output: h.int(), ...options });
+const exitWhenBusy = defineTask({ name: "seat_exit_when_busy", input: pathInput, output: h.int(), ...options });
 const hold = defineTask({ name: "seat_hold", input: pathInput, output: h.int(), ...options });
 const sees = defineTask({ name: "seat_sees", input: h.none(), output: h.string(), ...options });
 const implementations = [
@@ -139,6 +173,21 @@ const implementations = [
     append(input.path, String(process.pid));
     process.exit(9);
   }),
+  implement(metadataFault, async () => ok(1)),
+  implement(busy, async (_attempt, input) => {
+    // A body that blocks its seat thread in a synchronous loop, so its seat cannot answer the main thread.
+    writeFileSync(input.path + ".started", String(process.pid));
+    const until = Date.now() + 25000;
+    while (Date.now() < until) {}
+    return ok(1);
+  }),
+  implement(exitWhenBusy, async (_attempt, input) => {
+    while (!(existsSync(input.path + ".a.started") && existsSync(input.path + ".b.started"))) {
+      await sleep(0.01);
+    }
+    append(input.path + ".exit", String(Date.now()));
+    process.exit(9);
+  }),
   implement(hold, async (_attempt, input) => {
     append(input.path, String(process.pid));
     await sleep(40);
@@ -148,6 +197,28 @@ const implementations = [
 ];
 `;
 
+/** The lines that make attempt.metadata() throw for the metadata fault task in this child: the child host hands its
+ * callbacks to the addon, and the task body callback gets an attempt whose metadata call fails. Every other call of the
+ * attempt, and every other task, reach the core unchanged. */
+const METADATA_FAULT_SOURCE = [
+  `  const addon = getAddon();`,
+  `  const nativeServeChild = addon.serveChild.bind(addon);`,
+  `  addon.serveChild = (socketFd, workerPid, manifest, callbacks, noticeNames, noticeCallback, flushBound, extra) => {`,
+  `    const taskBody = callbacks.taskBody;`,
+  `    const faulty = (inv) => ({`,
+  `      taskName: inv.taskName,`,
+  `      input: inv.input,`,
+  `      attempt: {`,
+  `        metadata: () => { throw new Error("metadata fault of the test"); },`,
+  `        stopRequest: () => inv.attempt.stopRequest(),`,
+  `        runWire: (meta, values) => inv.attempt.runWire(meta, values),`,
+  `      },`,
+  `    });`,
+  `    const wrapped = { ...callbacks, taskBody: (callId, inv) => taskBody(callId, inv.taskName === ${JSON.stringify(METADATA_FAULT_TASK)} ? faulty(inv) : inv) };`,
+  `    return nativeServeChild(socketFd, workerPid, manifest, wrapped, noticeNames, noticeCallback, flushBound, extra);`,
+  `  };`,
+].join("\n");
+
 /** The worker script: its own worker and its own child. `prologue` runs first in every process and in every seat
  * worker (it is the place of a top-level read of `process.argv`). */
 function workerScript(prologue: string, perProcess: string): string {
@@ -155,11 +226,13 @@ function workerScript(prologue: string, perProcess: string): string {
     `import { appendFileSync, existsSync, writeFileSync } from "node:fs";`,
     `import { Definitions, Duration, Horsies, Retention, Retry, defineTask, h, implement, ok } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
     `import { checkChildMode, serveChildProcess } from ${JSON.stringify(CHILD_HOST_URL)};`,
+    `import { getAddon } from ${JSON.stringify(BRIDGE_URL)};`,
     prologue,
     TASKS_SOURCE,
     `const definitions = Definitions({ tasks: implementations });`,
     `const childMode = checkChildMode();`,
     `if (childMode.mode === "CHILD" && childMode.socketFd !== undefined && childMode.workerPid !== undefined) {`,
+    METADATA_FAULT_SOURCE,
     `  const code = await serveChildProcess({ socketFd: childMode.socketFd, workerPid: childMode.workerPid, definitions });`,
     `  process.exit(code);`,
     `}`,
@@ -321,6 +394,89 @@ for (const runtime of RUNTIMES) {
       });
     });
 
+    test("a failure of the attempt metadata in the seat dispatch ends the run as a lost attempt of its child, and the worker serves on", { timeout: TIMEOUT_MS }, async () => {
+      await withWorker("seat_metadata", runtime, PLAIN_LAUNCH, workerScript("", "1"), async ({ client, stderr }) => {
+        const ended = await sendAndWait(client, METADATA_FAULT, null);
+
+        assert.equal(ended.kind, "NOT_COMPLETED", JSON.stringify(ended));
+        assert.equal(
+          ended.reason?.code,
+          "ATTEMPT_CRASHED_ITS_CHILD_PROCESS",
+          `a failure of our bridge blamed the body: ${JSON.stringify(ended)}; stderr: ${stderr().slice(-1500)}`,
+        );
+        assert.ok(stderr().includes("the metadata of the attempt failed"), stderr().slice(-2000));
+
+        const later = await sendAndWait(client, VALUE, 5);
+
+        assert.equal(later.kind, "COMPLETED", JSON.stringify(later));
+        assert.equal(later.value, 5);
+      });
+    });
+
+    test("a seat that ends while two neighbour seats run blocking bodies ends the child with the code SEAT_LOST, each time", { timeout: TIMEOUT_MS }, async () => {
+      await withWorker("seat_loss_busy", runtime, PLAIN_LAUNCH, workerScript("", "3"), async ({ client, directory, stderr }) => {
+        const facts: string[] = [];
+        const slowest: number[] = [];
+
+        for (let round = 0; round < SEAT_LOSS_ROUNDS; round += 1) {
+          const base = path.join(directory, `round${String(round)}`);
+
+          const sent = await Promise.all([
+            client.send(BUSY, { path: `${base}.a` }),
+            client.send(BUSY, { path: `${base}.b` }),
+            client.send(EXIT_WHEN_BUSY, { path: base }),
+          ]);
+
+          for (const one of sent) {
+            assert.equal(one.kind, "SENT", JSON.stringify(one));
+          }
+
+          for (const one of sent) {
+            if (one.kind !== "SENT") {
+              return;
+            }
+
+            const ended = (await client.wait(one.run, { maxWait: RUN_WAIT })) as unknown as Ended;
+
+            assert.equal(ended.kind, "NOT_COMPLETED", `round ${String(round)}: ${JSON.stringify(ended)}; stderr: ${stderr().slice(-1500)}`);
+
+            const attempts = await client.attempts(one.run);
+
+            assert.equal(attempts.kind, "FOUND", JSON.stringify(attempts));
+
+            if (attempts.kind !== "FOUND") {
+              return;
+            }
+
+            const first = attempts.value[0];
+
+            assert.equal(first?.kind, "ENDED", JSON.stringify(first));
+
+            if (first?.kind !== "ENDED") {
+              return;
+            }
+
+            facts.push(`${String(first.exitKind)}:${String(first.exitValue)}`);
+
+            const exitedAt = Number(lines(`${base}.exit`)[0]);
+
+            slowest.push(first.end.endedAt.getTime() - exitedAt);
+          }
+        }
+
+        assert.deepEqual(
+          [...new Set(facts)],
+          [`EXIT_CODE:${String(SEAT_LOST_EXIT_CODE)}`],
+          `the exit facts of ${String(facts.length)} attempts differ: ${JSON.stringify(facts)}`,
+        );
+        assert.equal(facts.length, SEAT_LOSS_ROUNDS * 3);
+        assert.ok(
+          Math.max(...slowest) <= SEAT_LOSS_END_BOUND_MS,
+          `a run ended ${String(Math.max(...slowest))} ms after the seat body exited; bound ${String(SEAT_LOSS_END_BOUND_MS)} ms`,
+        );
+      });
+    });
+
     test("a child of a CLI worker ends with its parent while a seat body runs", { timeout: TIMEOUT_MS }, async () => {
       const directory = mkdtempSync(path.join(tmpdir(), "horsies-seat-parent-gone-"));
       let childPid = 0;
@@ -386,6 +542,41 @@ for (const runtime of RUNTIMES) {
     });
   });
 }
+
+describe("a child whose seat setup is wrong", () => {
+  const bun = RUNTIMES.find((runtime) => runtime.label === "Bun");
+
+  test("ends before it is ready with the code BAD_ARGUMENTS when BUN_OPTIONS has a quote that is not closed", { timeout: TIMEOUT_MS }, async () => {
+    assert.ok(bun !== undefined);
+
+    const directory = mkdtempSync(path.join(tmpdir(), "horsies-seat-setup-"));
+
+    try {
+      await withTempDatabase("seat_setup", async (databaseUrl) => {
+        const scriptPath = path.join(directory, "program.ts");
+
+        writeFileSync(scriptPath, workerScript("", "1"), "utf8");
+
+        const bunOptions = `${process.env["BUN_OPTIONS"] ?? ""} --preload 'not-closed`;
+        const worker = spawnWorker([scriptPath], databaseUrl, { BUN_OPTIONS: bunOptions }, bun.path);
+
+        try {
+          await endedWithin(worker.ended);
+          assert.ok(
+            worker.stderr().includes(`exit code ${String(BAD_ARGUMENTS_EXIT_CODE)} (BAD_ARGUMENTS)`),
+            `the child did not end with BAD_ARGUMENTS: ${worker.stderr().slice(-2500)}`,
+          );
+          assert.ok(worker.stderr().includes("quote that is not closed"), worker.stderr().slice(-2500));
+          assert.ok(!worker.stderr().includes("SEAT_LOST"), "a seat was started and lost");
+        } finally {
+          worker.child.kill("SIGKILL");
+        }
+      });
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+});
 
 /** The module of a CLI worker (`horsies worker <module>`) that has the hold task and one thread seat. */
 function cliModuleSource(): string {

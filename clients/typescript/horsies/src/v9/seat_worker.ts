@@ -23,6 +23,7 @@ import {
   attachSeatStopCell,
   parseMainToSeat,
   readSeatStopCell,
+  SEAT_WORKER_DEFECT_EXIT_CODE,
   type SeatStopCell,
   type SeatToMain,
   seatFailureText,
@@ -50,6 +51,18 @@ interface WorkerJob {
 
 /** The text of the refusal of a call that a body makes after its job ended. */
 const ENDED_JOB_REFUSAL = "the attempt of this body has ended: a call that outlives its body is refused";
+
+/** Ends this seat worker after a defect outside the body (`subject` names the protocol code that failed). The worker
+ * thread ends with [`SEAT_WORKER_DEFECT_EXIT_CODE`]; the pool of the child then reads the end of a seat that holds a run as
+ * the loss of the seat. The detached-failure handlers of this thread cover the work of bodies only: they never see this
+ * failure. Writes one stderr line, then ends the thread; does not return. */
+function endSeatWorkerOnDefect(subject: string, cause: unknown): never {
+  process.stderr.write(
+    `horsies seat worker: a defect of the seat protocol code in ${subject}: ${seatFailureText(cause)}; the seat worker ends\n`,
+  );
+
+  return process.exit(SEAT_WORKER_DEFECT_EXIT_CODE);
+}
 
 /** The attempt proxy of one seat run: metadata from the run message, the stop request from the shared cell, and the
  * wire calls through the parent. */
@@ -195,7 +208,8 @@ export function serveSeatWorker(options: SeatWorkerOptions): Promise<never> {
     return pending;
   };
 
-  port.on("message", (raw: unknown) => {
+  /** Handles one message of the main thread. Protocol code: a throw here is a defect outside the body. */
+  const handleMessage = (raw: unknown): void => {
     const message = parseMainToSeat(raw);
 
     switch (message.kind) {
@@ -210,7 +224,10 @@ export function serveSeatWorker(options: SeatWorkerOptions): Promise<never> {
         const job: WorkerJob = { id: message.jobId, metadata: message.metadata, pending: new Map(), ended: false };
 
         current = job;
-        void runJob(job, message.taskName, message.input);
+        // `runJob` catches what the body throws; a rejection of `runJob` itself is a defect of the protocol code.
+        runJob(job, message.taskName, message.input).catch((cause: unknown) => {
+          endSeatWorkerOnDefect(`the end of the run ${String(job.id)}`, cause);
+        });
 
         return;
       }
@@ -241,6 +258,14 @@ export function serveSeatWorker(options: SeatWorkerOptions): Promise<never> {
 
       default:
         return message satisfies never;
+    }
+  };
+
+  port.on("message", (raw: unknown) => {
+    try {
+      handleMessage(raw);
+    } catch (cause) {
+      endSeatWorkerOnDefect("a message of the main thread", cause);
     }
   });
 

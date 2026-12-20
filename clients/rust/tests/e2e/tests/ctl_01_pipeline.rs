@@ -4,14 +4,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use horsies::{
-    Client, CommandOutcome, DurableRunEndReason, GraphRunEndReason, Origin, PauseReason, RunEndKind, RunId, RunningSteps, StateChangeCause, StepFacts, StepStateCode,
-    WaitAnswer, WaitError, WorkflowCommandReason, WorkflowRef, WorkflowRunEndCancel,
-    WorkflowRunEndDeadline, WorkflowRunEndFailure, WorkflowRunEvent, WorkflowRunOpenCode,
-    WorkflowRunStatus,
+    Client, CommandOutcome, DurableRunEndReason, GraphRunEndReason, Origin, PauseReason,
+    RunEndKind, RunId, RunningSteps, StateChangeCause, StepFacts, StepStateCode, WaitAnswer,
+    WaitError, WorkflowCommandReason, WorkflowRef, WorkflowRunEndCancel, WorkflowRunEndDeadline,
+    WorkflowRunEndFailure, WorkflowRunEvent, WorkflowRunOpenCode, WorkflowRunStatus,
 };
-use horsies_e2e::harness::{
-    Scenario, producer, wait_for_workers, wait_until, when_range_open,
-};
+use horsies_e2e::harness::{Scenario, producer, wait_for_workers, wait_until, when_range_open};
 use horsies_e2e::helpers::wait_for_end;
 use horsies_e2e::invariants::{
     self, StepAddress, body_key, completed_text, effect_set, workflow_id,
@@ -19,11 +17,11 @@ use horsies_e2e::invariants::{
 use horsies_e2e::ledger;
 use horsies_e2e::liveness::STEP_BOUND;
 use horsies_e2e::programs::pipeline::{
-    self as program, Done, Label, LoadRef, NormalizeRef, PipelineRef, Published, TransformRef,
-    STAGES,
+    self as program, Done, Label, LoadRef, NormalizeRef, PipelineRef, Published, STAGES,
+    TransformRef,
 };
-use horsies_e2e::selection::{Mode, Program, Selection};
 use horsies_e2e::scenario_per_mode;
+use horsies_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const P5_DEADLINE: Duration = Duration::from_secs(15);
@@ -194,7 +192,11 @@ async fn check_publish_never_ran(app: &Client, tree: &Tree) {
 
 async fn check_lineage(app: &Client, tree: &Tree) {
     let state = app
-        .step(&tree.root, "transform".to_owned(), program::transform_definition())
+        .step(
+            &tree.root,
+            "transform".to_owned(),
+            program::transform_definition(),
+        )
         .await
         .unwrap_or_else(|reason| panic!("{}: step transform: {reason}", tree.label));
     invariants::check_origin(
@@ -323,15 +325,14 @@ async fn stopped_run(
     tree
 }
 
-async fn let_finish_run(
-    app: &Client,
-    mode: Mode,
-    url: &str,
-    label: &'static str,
-) -> Tree {
+async fn let_finish_run(app: &Client, mode: Mode, url: &str, label: &'static str) -> Tree {
     let tree = start_pipeline(app, mode, url, label, None).await;
     match app
-        .cancel(&tree.root, RunningSteps::LetRunningStepsFinish, "let finish")
+        .cancel(
+            &tree.root,
+            RunningSteps::LetRunningStepsFinish,
+            "let finish",
+        )
         .await
     {
         CommandOutcome::Applied { .. } => {}
@@ -354,12 +355,7 @@ async fn let_finish_run(
     tree
 }
 
-async fn paused_run(
-    app: &Client,
-    mode: Mode,
-    url: &str,
-    label: &'static str,
-) -> Tree {
+async fn paused_run(app: &Client, mode: Mode, url: &str, label: &'static str) -> Tree {
     let tree = start_pipeline(app, mode, url, label, None).await;
     match app.resume(&tree.root, "resume of an active run").await {
         CommandOutcome::AlreadyInTargetState => {}
@@ -413,7 +409,11 @@ async fn paused_run(
 
     wait_until(
         async || match app
-            .step(&tree.root, "extract".to_owned(), program::extract_definition())
+            .step(
+                &tree.root,
+                "extract".to_owned(),
+                program::extract_definition(),
+            )
             .await
         {
             Ok(found) if matches!(found.facts, StepFacts::Ended(_)) => Some(()),
@@ -440,7 +440,11 @@ async fn paused_run(
         .into_iter()
         .filter(|step| step.node() == Some("publish"))
         .collect();
-    assert_eq!(publish.len(), 1, "{label}: publish while paused: {publish:?}");
+    assert_eq!(
+        publish.len(),
+        1,
+        "{label}: publish while paused: {publish:?}"
+    );
     assert!(
         !matches!(publish[0], StepFacts::Ended(_)),
         "{label}: publish while paused: {publish:?}"
@@ -607,7 +611,11 @@ async fn scenario(mode: Mode) {
 
     // The publish node of P1 recorded no start before the resume.
     let publish_step = app
-        .step(&p1.root, "publish".to_owned(), program::publish_definition())
+        .step(
+            &p1.root,
+            "publish".to_owned(),
+            program::publish_definition(),
+        )
         .await
         .expect("the publish node of P1");
     let number = publish_step.facts.number();

@@ -69,7 +69,7 @@ use std::sync::Arc;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use super::board::SlotPhase;
+use super::board::{ChildDrain, DrainClockRun, SlotPhase};
 use super::booting::{boot_child, BootSlot, Booted};
 use super::child_exit::{exit_facts_of, trigger_of_loss, ChildExitReport, SlotOccupant};
 use super::defects::{AfterDefect, CatchPanic, GenerationEnd, SharedSlotDefects, SlotDefect};
@@ -233,6 +233,18 @@ impl Generation {
         self.occupant_count() > 0 && runs_out && self.wake_ups.all_stuck()
     }
 
+    /// The drain of the child now, as the board keeps it: no drain clock, or
+    /// its running drain clock with its stuck occupants.
+    pub(super) fn drain_of(&self, kind: SharedChildKind) -> ChildDrain {
+        match self.drain {
+            DrainClock::NotDraining => ChildDrain::NoDrainClock,
+            DrainClock::Draining(clock) => ChildDrain::Running {
+                stuck: self.stuck_count(kind),
+                clock,
+            },
+        }
+    }
+
     /// The stuck occupants of the child now: its runs out of time and its
     /// stuck wake-ups. A count above zero starts or continues its drain clock.
     pub(super) fn stuck_count(&self, kind: SharedChildKind) -> u32 {
@@ -252,7 +264,7 @@ impl Generation {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DrainClock {
     NotDraining,
-    Draining { kill_at: Instant },
+    Draining(DrainClockRun),
 }
 
 /// What woke the slot.
@@ -682,9 +694,9 @@ fn publish_serving(pool: &SharedPoolShared, local: usize, generation: &Generatio
 fn publish_draining(pool: &SharedPoolShared, local: usize, generation: &Generation) {
     let pid = generation.channel.pid();
     let runs = u32::try_from(generation.occupant_count()).unwrap_or(u32::MAX);
-    let stuck = generation.stuck_count(pool.kind);
+    let drain = generation.drain_of(pool.kind);
     pool.board
-        .set_draining_runs(pool.first + local, pid, runs, stuck);
+        .set_draining_runs(pool.first + local, pid, runs, drain);
     pool.publish_draining_load(local, pid, generation.occupants());
 }
 
@@ -725,7 +737,7 @@ async fn next_event(
     let cancel_bell = generation.cancel_bell.clone();
     let wake_up_bell = generation.wake_ups.bell();
     let drain_kill_at = match generation.drain {
-        DrainClock::Draining { kill_at } => Some(kill_at),
+        DrainClock::Draining(clock) => Some(clock.kill_at),
         DrainClock::NotDraining => None,
     };
     let drain_limit = drain_kill && drain_kill_at.is_some();
@@ -805,9 +817,11 @@ fn note_drain(pool: &SharedPoolShared, generation: &mut Generation) {
     match (generation.drain, stuck) {
         (DrainClock::NotDraining, 1..) => {
             let max_drain_time = pool.max_drain_time();
-            generation.drain = DrainClock::Draining {
-                kill_at: Instant::now() + max_drain_time,
-            };
+            let started_at = Instant::now();
+            generation.drain = DrainClock::Draining(DrainClockRun {
+                started_at,
+                kill_at: started_at + max_drain_time,
+            });
             tracing::warn!(
                 pid = generation.channel.pid().get(),
                 stuck,
@@ -817,7 +831,7 @@ fn note_drain(pool: &SharedPoolShared, generation: &mut Generation) {
                  killed when only stuck tasks remain, or at its max_drain_time",
             );
         }
-        (DrainClock::NotDraining, 0) | (DrainClock::Draining { .. }, _) => {}
+        (DrainClock::NotDraining, 0) | (DrainClock::Draining(_), _) => {}
     }
 }
 
