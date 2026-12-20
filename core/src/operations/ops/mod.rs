@@ -38,7 +38,7 @@ pub use crate::broker::ops::worker_facts::{
     WorkerFactsRead, WorkerStateOfRow,
 };
 pub use crate::worker::worker_state::{
-    ChildState, HandlerChildSnapshotState, TelemetryState, WorkerStateError,
+    ChildDrainClock, ChildState, HandlerChildSnapshotState, TelemetryState, WorkerStateError,
 };
 pub use install_outbox::{InstallOutbox, OutboxInstallAnswer};
 

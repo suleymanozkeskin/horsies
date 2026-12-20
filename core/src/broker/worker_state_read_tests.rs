@@ -18,7 +18,21 @@ use crate::broker::ops::worker_facts::{
 };
 use crate::core::task::ExecutionMode;
 use crate::test_support::task_send_fixture::TaskSendFixture;
-use crate::worker::worker_state::{ChildState, HandlerChildSnapshotState, TelemetryState};
+use crate::worker::worker_state::{
+    ChildDrainClock, ChildState, HandlerChildSnapshotState, TelemetryState,
+};
+
+/// When the drain clock of the draining child of [`insert_snapshot`]
+/// started, in seconds of the Unix epoch.
+const DRAIN_STARTED_AT_SECONDS: i64 = 1_800_000_100;
+
+/// The deadline of that drain clock, in seconds of the Unix epoch.
+const DRAIN_DEADLINE_SECONDS: i64 = 1_800_000_400;
+
+/// The time `seconds` after the Unix epoch.
+fn epoch_seconds(seconds: i64) -> chrono::DateTime<chrono::Utc> {
+    chrono::DateTime::from_timestamp(seconds, 0).expect("a time")
+}
 
 /// The columns of one snapshot that a test sets.
 pub(crate) struct Snapshot<'a> {
@@ -55,6 +69,7 @@ pub(crate) async fn insert_snapshot(
                  seats_isolated, seats_shared_async, seats_shared_thread, seats_down, \
                  child_process_count, tasks_without_body_count, telemetry_state, handler_child_state, queue_ids, \
                  child_pids, child_modes, child_states, child_occupants, child_stuck, \
+                 child_drain_started_at, child_drain_deadline, \
                  tasks_without_body, hostname, profile_name \
              ) VALUES ( \
                  $1, horsies.horsies_now() - ($2::bigint * interval '1 second'), \
@@ -64,6 +79,7 @@ pub(crate) async fn insert_snapshot(
                  2, 1, 3, 1, $4, \
                  ARRAY[7001, 7002]::integer[], ARRAY[2, 3]::smallint[], ARRAY[1, 2]::smallint[], \
                  ARRAY[2, 1]::smallint[], ARRAY[0, 1]::smallint[], \
+                 $6, $7, \
                  ARRAY[(SELECT min(task_name_id) FROM horsies.horsies_task_names)]::integer[], \
                  'snapshot-host', $5 \
              )",
@@ -73,6 +89,8 @@ pub(crate) async fn insert_snapshot(
                 &snapshot.attempts_running,
                 &queues,
                 &snapshot.profile,
+                &vec![epoch_seconds(DRAIN_STARTED_AT_SECONDS)],
+                &vec![epoch_seconds(DRAIN_DEADLINE_SECONDS)],
             ],
         )
         .await
@@ -234,10 +252,19 @@ async fn a_worker_that_reported_reads_its_typed_facts() {
         ),
         (7001, ExecutionMode::SharedAsync, ChildState::Serving, 2, 0)
     );
+    assert_eq!(serving.drain, ChildDrainClock::NoDrainClock);
     let draining = &snapshot.child_processes[1];
     assert_eq!(
         (draining.mode, draining.state, draining.stuck_occupants),
         (ExecutionMode::SharedThread, ChildState::Draining, 1)
+    );
+    assert_eq!(
+        draining.drain,
+        ChildDrainClock::Running {
+            started_at: epoch_seconds(DRAIN_STARTED_AT_SECONDS),
+            deadline: epoch_seconds(DRAIN_DEADLINE_SECONDS),
+        },
+        "the draining child reads back with its drain clock"
     );
     assert_eq!(snapshot.hostname, "snapshot-host");
     assert_eq!(snapshot.pid, 4242);

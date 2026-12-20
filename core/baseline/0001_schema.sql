@@ -2701,9 +2701,10 @@ CREATE INDEX horsies_child_process_incidents_at ON horsies_child_process_inciden
 -- separately and, like the notice functions, is not repeated here. A list holds its first MONITORING_LIST_CAP items
 -- (64 here) and its total count. The child process list has one element per child process, in parallel arrays: its
 -- pid, its execution mode, its state (1 serving, 2 draining with stuck seat occupants, 3 killed with its exit not
--- seen, 4 closing with healthy occupants), its seat occupants and its stuck seat occupants. No primary key constraint:
--- the unique index
--- horsies_worker_states_identity is the identity.
+-- seen, 4 closing with healthy occupants), its seat occupants and its stuck seat occupants. The drain clock list has
+-- one element per draining child process (state 2), in the order of the child process list: when its drain clock
+-- started and its deadline (the worker kills the child then at the latest). No primary key constraint: the unique
+-- index horsies_worker_states_identity is the identity.
 CREATE TABLE horsies_worker_states (
     worker_id integer NOT NULL,           -- horsies_workers.worker_id
     snapshot_at timestamptz NOT NULL,
@@ -2730,6 +2731,9 @@ CREATE TABLE horsies_worker_states (
     child_states smallint[] NOT NULL,     -- 1 serving, 2 draining, 3 killed exit not seen, 4 closing
     child_occupants smallint[] NOT NULL,  -- seat occupants in it
     child_stuck smallint[] NOT NULL,      -- stuck seat occupants in it
+    child_drain_started_at timestamptz[] NOT NULL, -- one per draining child process (state 2), in list order: when
+                                                   -- its drain clock started
+    child_drain_deadline timestamptz[] NOT NULL,   -- the same children: when the worker kills it at the latest
     tasks_without_body integer[] NOT NULL, -- the task names whose entries it claimed and released since its start
                                            -- because it registered no body for them (the health read lists their
                                            -- names), at most MONITORING_LIST_CAP
@@ -2770,6 +2774,17 @@ CREATE TABLE horsies_worker_states (
         AND array_position(child_stuck, NULL) IS NULL
         AND child_modes <@ ARRAY[1, 2, 3]::smallint[] AND child_states <@ ARRAY[1, 2, 3, 4]::smallint[]
         AND 0 <= ALL (child_occupants) AND 1000 >= ALL (child_occupants) AND 0 <= ALL (child_stuck)
+    ),
+    -- the drain clocks: one dimension from 1 or empty, no NULL element, one per child process in state 2
+    CONSTRAINT horsies_worker_states_child_drain_clocks CHECK (
+        array_ndims(child_drain_started_at) IS NOT DISTINCT FROM
+            (CASE WHEN cardinality(child_drain_started_at) = 0 THEN NULL ELSE 1 END)
+        AND array_ndims(child_drain_deadline) IS NOT DISTINCT FROM
+            (CASE WHEN cardinality(child_drain_deadline) = 0 THEN NULL ELSE 1 END)
+        AND cardinality(child_drain_started_at) = cardinality(array_positions(child_states, 2::smallint))
+        AND cardinality(child_drain_deadline) = cardinality(child_drain_started_at)
+        AND array_position(child_drain_started_at, NULL) IS NULL
+        AND array_position(child_drain_deadline, NULL) IS NULL
     )
 );
 -- The row identity: the latest snapshot per worker, the latest of one worker, the history of one worker, and the

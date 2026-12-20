@@ -474,7 +474,36 @@ async fn an_unreadable_worker_snapshot_refuses_only_the_workers_part_and_names_t
         "{err}"
     );
 
-    // 3. Negative seats_down refuses ONLY the workers part of read_fleet.
+    // 3. A draining child with no drain clock refuses and names the worker.
+    client
+        .batch_execute(
+            "ALTER TABLE horsies.horsies_worker_states \
+             DROP CONSTRAINT horsies_worker_states_child_drain_clocks",
+        )
+        .await
+        .expect("relax the drain clock check");
+    client
+        .execute(
+            "UPDATE horsies.horsies_worker_states \
+             SET child_pids = ARRAY[100], child_modes = ARRAY[2::smallint], \
+                 child_states = ARRAY[2::smallint], child_occupants = ARRAY[1::smallint], \
+                 child_stuck = ARRAY[1::smallint], child_drain_started_at = ARRAY[]::timestamptz[], \
+                 child_drain_deadline = ARRAY[]::timestamptz[] \
+             WHERE worker_id = $1",
+            &[&worker_id],
+        )
+        .await
+        .expect("write a draining child with no drain clock");
+    let err = read_worker_facts(&fx.core, StatementLog::Off)
+        .await
+        .expect_err("a draining child with no drain clock refuses");
+    assert!(
+        err.to_string().contains(&format!("worker {worker_id}"))
+            && err.to_string().contains("no drain clock"),
+        "{err}"
+    );
+
+    // 4. Negative seats_down refuses ONLY the workers part of read_fleet.
     client
         .execute(
             "UPDATE horsies.horsies_worker_states \
@@ -670,7 +699,9 @@ async fn the_class_parts_give_workers_seats_in_use_waits_and_coverage() {
     use crate::core::task::ExecutionMode;
     use crate::telemetry::fleet::{render_fleet, FleetErrors};
     use crate::test_support::sql;
-    use crate::worker::worker_state::{ChildProcessFact, ChildState, TelemetryState};
+    use crate::worker::worker_state::{
+        ChildDrainClock, ChildProcessFact, ChildState, TelemetryState,
+    };
 
     let fx = TaskSendFixture::new().await;
     let w1 = fx.ids.worker_id;
@@ -709,6 +740,7 @@ async fn the_class_parts_give_workers_seats_in_use_waits_and_coverage() {
                 state: ChildState::Serving,
                 occupants: 2,
                 stuck: 0,
+                drain: ChildDrainClock::NoDrainClock,
             },
             ChildProcessFact {
                 pid: 102,
@@ -716,6 +748,7 @@ async fn the_class_parts_give_workers_seats_in_use_waits_and_coverage() {
                 state: ChildState::Serving,
                 occupants: 7,
                 stuck: 0,
+                drain: ChildDrainClock::NoDrainClock,
             },
         ],
     )
@@ -734,6 +767,7 @@ async fn the_class_parts_give_workers_seats_in_use_waits_and_coverage() {
             state: ChildState::Serving,
             occupants: 1,
             stuck: 0,
+            drain: ChildDrainClock::NoDrainClock,
         }],
     )
     .await;

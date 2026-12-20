@@ -93,6 +93,37 @@ impl From<stored::ChildState> for ChildState {
     }
 }
 
+/// The drain clock of a child process: a draining child has its running
+/// clock, every other child has none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum ChildDrain {
+    NoDrainClock,
+    /// The clock runs since `started_at`; the worker kills the child at
+    /// `deadline` at the latest.
+    Running {
+        #[serde(serialize_with = "utc")]
+        started_at: DateTime<Utc>,
+        #[serde(serialize_with = "utc")]
+        deadline: DateTime<Utc>,
+    },
+}
+
+impl From<stored::ChildDrainClock> for ChildDrain {
+    fn from(drain: stored::ChildDrainClock) -> Self {
+        match drain {
+            stored::ChildDrainClock::NoDrainClock => Self::NoDrainClock,
+            stored::ChildDrainClock::Running {
+                started_at,
+                deadline,
+            } => Self::Running {
+                started_at,
+                deadline,
+            },
+        }
+    }
+}
+
 /// The state of the worker's metrics endpoint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -121,6 +152,7 @@ pub(crate) struct ChildFacts {
     pub state: ChildState,
     pub occupants: i16,
     pub stuck: i16,
+    pub drain: ChildDrain,
 }
 
 /// The seats of a worker by mode, and the seats out of service.
@@ -212,6 +244,7 @@ fn snapshot_view(snapshot: &ops::SnapshotFacts) -> SnapshotFacts {
                 state: child.state.into(),
                 occupants: child.occupants,
                 stuck: child.stuck_occupants,
+                drain: child.drain.into(),
             })
             .collect(),
         tasks_without_body: snapshot.tasks_without_body.clone(),
@@ -294,6 +327,14 @@ pub(crate) async fn list_run_limit_names(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::python_text::pydantic_json_utc;
+
+    /// When the drain clock of the draining child of the test snapshot
+    /// started, in seconds after the base time of [`at`].
+    const DRAIN_STARTED_AT_SECONDS: i64 = 100;
+
+    /// The deadline of that drain clock, in seconds after the base time.
+    const DRAIN_DEADLINE_SECONDS: i64 = 400;
 
     #[test]
     fn a_liveness_serializes_with_its_kind_and_its_time() {
@@ -372,6 +413,10 @@ mod tests {
                 state: stored::ChildState::Draining,
                 occupants: 2,
                 stuck_occupants: 1,
+                drain: stored::ChildDrainClock::Running {
+                    started_at: at(DRAIN_STARTED_AT_SECONDS),
+                    deadline: at(DRAIN_DEADLINE_SECONDS),
+                },
             }],
             child_process_count: 4,
         }
@@ -467,7 +512,12 @@ mod tests {
             snapshot["children"],
             serde_json::json!([{
                 "pid": 77, "mode": "SHARED_ASYNC", "state": "DRAINING",
-                "occupants": 2, "stuck": 1
+                "occupants": 2, "stuck": 1,
+                "drain": {
+                    "kind": "running",
+                    "started_at": pydantic_json_utc(at(DRAIN_STARTED_AT_SECONDS)),
+                    "deadline": pydantic_json_utc(at(DRAIN_DEADLINE_SECONDS)),
+                },
             }])
         );
     }
