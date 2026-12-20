@@ -600,6 +600,7 @@ async fn a_concurrent_claim_and_cancel_leave_one_consistent_outcome() {
             limit: crate::broker::claims::ClaimLimit::from_constant(1),
             lease: std::time::Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
+            runs_held_by_worker: Vec::new(),
         };
         let (cancelled, claimed) = tokio::join!(
             cancel_task_run(&fx.core, StatementLog::Off, &cancel_req, None),

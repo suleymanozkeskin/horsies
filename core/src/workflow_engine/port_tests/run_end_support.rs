@@ -197,6 +197,7 @@ pub(crate) async fn claim_without_begin(h: &GraphTestHarness) -> ClaimedAttempt 
         limit: crate::broker::claims::ClaimLimit::from_constant(1),
         lease: std::time::Duration::from_secs(60),
         skipped_task_name_ids: SkippedTaskNameIds::none(),
+        runs_held_by_worker: Vec::new(),
     };
     claim_attempts(&h.pool, StatementLog::Off, &request)
         .await

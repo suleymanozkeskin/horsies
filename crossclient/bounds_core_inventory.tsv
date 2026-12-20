@@ -34,7 +34,7 @@ core/src/broker/ops/health.rs	75	DETAIL_NAMES_MAXIMUM	usize	5	no
 core/src/broker/ops/limits.rs	34	LIMIT_RUNS_CURSOR_VERSION	u8	1	no
 core/src/broker/ops/limits.rs	35	LIMIT_RUNS_CURSOR_LIST_TAG	u8	30	no
 core/src/broker/ops/list_runs/filter.rs	25	RUN_LIST_CURSOR_VERSION	u8	1	no
-core/src/broker/ops/worker_facts.rs	36	WORKER_FACTS_MAXIMUM	usize	10_000	no
+core/src/broker/ops/worker_facts.rs	37	WORKER_FACTS_MAXIMUM	usize	10_000	no
 core/src/broker/outbox/call_names.rs	46	OUTBOX_PAYLOAD_VERSION	u8	3	no
 core/src/broker/outbox/held_signal_answers.rs	28	ANSWER_TAG_SIGNAL_SENT	u8	9	no
 core/src/broker/outbox/held_signal_answers.rs	29	ANSWER_TAG_RUN_STARTED_WITH_SIGNAL	u8	10	no
@@ -53,6 +53,7 @@ core/src/broker/outbox/held_workflow_calls.rs	76	ANSWER_TAG_WORKFLOW_KEY_REPLAYE
 core/src/broker/outbox/held_workflow_calls.rs	77	ANSWER_TAG_WORKFLOW_BATCH_APPLIED	u8	8	no
 core/src/broker/outbox/held_workflow_reruns.rs	47	ANSWER_TAG_WORKFLOW_RERUN_STARTED	u8	12	no
 core/src/broker/outbox/held_workflow_reruns.rs	50	ANSWER_TAG_WORKFLOW_KEY_REPLAYED	u8	7	no
+core/src/broker/outbox/names_test_rows.rs	44	FIXTURE_RETENTION	OutboxRetention	OutboxRetention::Days(14)	no
 core/src/broker/owed_notices.rs	51	DRAIN_MEMORY_BOUND_BYTES	usize	8 * 1024 * 1024	no
 core/src/broker/owed_notices.rs	54	NOTICE_PAYLOAD_LIMIT_BYTES	usize	8_000	no
 core/src/broker/owed_notices.rs	62	OUTBOX_ROW_BOUND	u32	65_536	no
@@ -712,8 +713,8 @@ core/src/worker/executor/slots/scripted.rs	64	NO_TICKET_EXIT_CODE	i32	97	no
 core/src/worker/executor/slots/scripted.rs	634	HELD_RUN_LEASE_FRAMES	usize	600	no
 core/src/worker/executor/slots/scripted.rs	674	ANSWERING_CHILD_FRAMES	usize	600	no
 core/src/worker/executor/slots/scripted.rs	677	PLACEHOLDER_TASK_ID	&str	"00000000-0000-0000-0000-000000000000"	no
-core/src/worker/executor/slots/scripted.rs	1429	CONCURRENT_TAKERS	usize	32	no
-core/src/worker/executor/slots/scripted.rs	1435	TAKERS_WAIT	Duration	Duration::from_secs(30)	no
+core/src/worker/executor/slots/scripted.rs	1431	CONCURRENT_TAKERS	usize	32	no
+core/src/worker/executor/slots/scripted.rs	1437	TAKERS_WAIT	Duration	Duration::from_secs(30)	no
 core/src/worker/executor/slots/seat_runs.rs	77	LOOP_BLOCK_REPORT_WAIT	Duration	Duration::from_secs(5)	no
 core/src/worker/executor/slots/start.rs	23	BASELINE_WARN_SHARE	f64	0.8	no
 core/src/worker/executor/supervisor/boot.rs	19	CHILD_BOOT_ATTEMPTS	u32	3	no
@@ -767,13 +768,14 @@ core/src/worker/from_manifest/boot.rs	110	SPAWNER_STOP_BOUND	Duration	Duration::
 core/src/worker/from_manifest/boot.rs	113	END_BATCH_FLUSHERS	NonZeroUsize	match NonZeroUsize::new(4) {	no
 core/src/worker/from_manifest/feed_sequencer.rs	54	PASSES_PER_TURN	u32	32	no
 core/src/worker/from_manifest/feed_sequencer.rs	58	PENDING_READ_INTERVAL	Duration	Duration::from_secs(1)	no
+core/src/worker/from_manifest/seat_notify_probe.rs	73	WAKES_BUFFERED	usize	64	no
 core/src/worker/from_manifest/serve.rs	113	CLAIM_STEP_ALLOWANCE	Duration	Duration::from_secs(60)	no
 core/src/worker/from_manifest/snapshots.rs	70	PINNED_READ_INTERVAL	Duration	Duration::from_secs(60)	no
 core/src/worker/from_manifest/test_child/app_relay_bodies.rs	41	DELAY_MICROS	i64	3_600_000_000	no
 core/src/worker/from_manifest/test_child/loss_bodies.rs	81	INLINE_STEP_OPTIONS	&[u8]	br#"{"retry_policy":{"max_retries":1,"intervals_micros":[1000000],"backoff_strategy":"fixed","jitter_percent":0,"max_delay_micros":null,"retry_for":["ATTEMPT_CRASHED_ITS_CHILD_PROCESS"]}}"#	no
-core/src/worker/from_manifest/test_child.rs	75	STEP_INPUT	&[u8]	br#"{"n":1}"#	no
-core/src/worker/from_manifest/test_child.rs	77	FLOW_SLEEP	Duration	Duration::from_secs(1)	no
-core/src/worker/from_manifest/test_child.rs	145	BOOT_FAILURE_EXIT_CODE	i32	3	no
+core/src/worker/from_manifest/test_child.rs	79	STEP_INPUT	&[u8]	br#"{"n":1}"#	no
+core/src/worker/from_manifest/test_child.rs	81	FLOW_SLEEP	Duration	Duration::from_secs(1)	no
+core/src/worker/from_manifest/test_child.rs	149	BOOT_FAILURE_EXIT_CODE	i32	3	no
 core/src/worker/metrics_endpoint/serve.rs	34	PROBE_CONTENT_TYPE	&str	"text/plain; charset=utf-8"	no
 core/src/worker/probation.rs	44	MIN_INCIDENT_SUSPECTS	usize	2	no
 core/src/worker/probation.rs	47	MAX_INCIDENT_SUSPECTS	usize	1_000	no

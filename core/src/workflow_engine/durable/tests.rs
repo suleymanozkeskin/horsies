@@ -463,6 +463,7 @@ impl DurableFixture {
                 limit: crate::broker::claims::ClaimLimit::from_constant(1),
                 lease: Duration::from_secs(30),
                 skipped_task_name_ids: SkippedTaskNameIds::none(),
+                runs_held_by_worker: Vec::new(),
             },
         )
         .await

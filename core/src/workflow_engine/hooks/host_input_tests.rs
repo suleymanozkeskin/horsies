@@ -54,6 +54,7 @@ async fn begin_hook_attempts(h: &GraphTestHarness) -> Vec<PreparedBegunAttempt> 
         limit: crate::broker::claims::ClaimLimit::from_constant(16),
         lease: Duration::from_secs(60),
         skipped_task_name_ids: SkippedTaskNameIds::none(),
+        runs_held_by_worker: Vec::new(),
     };
     let bodies =
         RegisteredTaskBodies::from_ids([(h.ids.task_names["t.hook"], ExecutionMode::SharedAsync)]);

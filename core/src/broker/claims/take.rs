@@ -329,6 +329,7 @@ impl ClaimKind for AttemptsPass<'_> {
                     .value(&b.queue_pool_ids)
                     .value(&b.cluster_pool_id)
                     .value(&b.only_without_permit_pools)
+                    .value(&request.runs_held_by_worker)
                     .finish(),
             ),
             false => (
@@ -351,6 +352,7 @@ impl ClaimKind for AttemptsPass<'_> {
                     .value(&b.queue_pool_ids)
                     .value(&b.cluster_pool_id)
                     .value(&b.only_without_permit_pools)
+                    .value(&request.runs_held_by_worker)
                     .finish(),
             ),
         }
@@ -989,6 +991,7 @@ impl From<PassParts<ClaimedWakeUp>> for ClaimWakeUpsOutcome {
 /// - queue and cluster permit stripes (`horsies_queue_permit_pools` /
 ///   `horsies_queue_permit_stripes`), locked with `SKIP LOCKED`
 /// - skipped task names (`NOT coalesce(e.task_name_id = ANY($skipped), false)`)
+/// - the task runs that the worker holds (`e.task_run_id <> ALL($held)`)
 /// - route priority ordering `(queue_priority, priority, due_at, task_run_id)`
 ///   with `FOR UPDATE SKIP LOCKED`
 ///

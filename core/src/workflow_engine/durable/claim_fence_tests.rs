@@ -637,6 +637,7 @@ async fn claim_the_step(fx: &DurableFixture) {
             limit: crate::broker::claims::ClaimLimit::from_constant(1),
             lease: STEP_CLAIM_LEASE,
             skipped_task_name_ids: crate::broker::claims::SkippedTaskNameIds::none(),
+            runs_held_by_worker: Vec::new(),
         },
     )
     .await

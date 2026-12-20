@@ -658,7 +658,13 @@ async fn claim_turn(
 ) -> TaskTurnEnd {
     match serving
         .coordinator
-        .run_claim_turn_of(stop, modes, room, begin_room)
+        .run_claim_turn_of(
+            stop,
+            modes,
+            room,
+            begin_room,
+            serving.dispatched.attempts.held_runs(),
+        )
         .await
     {
         Ok(turn) => {
@@ -1126,6 +1132,14 @@ async fn settle_attempt(
         }
     };
     drop(placement);
+    #[cfg(test)]
+    super::seat_notify_probe::before_forget(
+        super::seat_notify_probe::SettlePath::Attempt,
+        &task.task_name,
+        task.task_id,
+        &paths.dispatched,
+    )
+    .await;
     forget_attempt_then_notify(
         || paths.dispatched.attempts.forget(task.task_id),
         || paths.freed.notify_one(),
