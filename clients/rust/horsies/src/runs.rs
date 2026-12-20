@@ -264,6 +264,84 @@ impl serde::Serialize for EncodedError {
         }
     }
 }
+/// Decode raw stored/wire error data JSON into [`EncodedErrorData`].
+///
+/// Matches Python and TypeScript:
+/// - JSON `null` maps to [`EncodedErrorData::NoData`].
+/// - Only an exact single-member object `{"kind":"ERROR_DATA_ERASED"}` (with no
+///   duplicate keys) maps to [`EncodedErrorData::Erased`].
+/// - Every other valid JSON value keeps its raw text as
+///   [`EncodedErrorData::Encoded`].
+pub(crate) fn encoded_error_data_of_raw(raw: &str) -> Result<EncodedErrorData, String> {
+    let trimmed = raw.trim();
+    if trimmed == "null" {
+        return Ok(EncodedErrorData::NoData);
+    }
+    serde_json::value::RawValue::from_string(raw.to_owned()).map_err(|cause| cause.to_string())?;
+    let is_erased = is_exact_erased_marker(raw);
+    if is_erased {
+        return Ok(EncodedErrorData::Erased(ErrorDataErased));
+    }
+    Ok(EncodedErrorData::Encoded(EncodedValue {
+        text: raw.to_owned(),
+        size_bytes: raw.len() as u64,
+    }))
+}
+
+fn is_exact_erased_marker(raw: &str) -> bool {
+    struct ErasedMarkerVisitor;
+
+    impl<'de> serde::de::Visitor<'de> for ErasedMarkerVisitor {
+        type Value = bool;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a JSON value")
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<bool, A::Error> {
+            let mut count: usize = 0;
+            let mut matched = false;
+            while let Some(key) = map.next_key::<String>()? {
+                if count == 0 && key == "kind" {
+                    let value = map.next_value::<serde_json::Value>()?;
+                    matched = value.as_str() == Some("ERROR_DATA_ERASED");
+                } else {
+                    let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                    matched = false;
+                }
+                count = count.saturating_add(1);
+            }
+            Ok(count == 1 && matched)
+        }
+
+        fn visit_bool<E: serde::de::Error>(self, _v: bool) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_i64<E: serde::de::Error>(self, _v: i64) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_u64<E: serde::de::Error>(self, _v: u64) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_f64<E: serde::de::Error>(self, _v: f64) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_str<E: serde::de::Error>(self, _v: &str) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_unit<E: serde::de::Error>(self) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<bool, A::Error> {
+            while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+            Ok(false)
+        }
+    }
+
+    let mut deserializer = serde_json::Deserializer::from_str(raw);
+    serde::Deserializer::deserialize_any(&mut deserializer, ErasedMarkerVisitor).unwrap_or(false)
+}
+
 impl<'de> serde::Deserialize<'de> for EncodedError {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         #[derive(serde::Deserialize)]
@@ -274,24 +352,7 @@ impl<'de> serde::Deserialize<'de> for EncodedError {
         let parts = Parts::deserialize(deserializer)?;
         let data = match parts.data {
             None => EncodedErrorData::NoData,
-            Some(raw) => {
-                let erased =
-                    serde_json::from_str::<serde_json::Value>(raw.get()).is_ok_and(|value| {
-                        value.as_object().is_some_and(|members| {
-                            members.len() == 1
-                                && members.get("kind").and_then(serde_json::Value::as_str)
-                                    == Some("ERROR_DATA_ERASED")
-                        })
-                    });
-                match erased {
-                    true => EncodedErrorData::Erased(ErrorDataErased),
-                    false => {
-                        let text = raw.get().to_owned();
-                        let size_bytes = text.len() as u64;
-                        EncodedErrorData::Encoded(EncodedValue { text, size_bytes })
-                    }
-                }
-            }
+            Some(raw) => encoded_error_data_of_raw(raw.get()).map_err(serde::de::Error::custom)?,
         };
         Ok(EncodedError {
             code: parts.code,
@@ -2389,5 +2450,38 @@ mod id_tests {
         let absent: EncodedError =
             serde_json::from_str(r#"{"code":"CARD_DECLINED"}"#).expect("reads");
         assert_eq!(absent.data, EncodedErrorData::NoData);
+    }
+
+    #[test]
+    fn an_encoded_error_with_duplicate_kind_stays_encoded_and_null_is_no_data() {
+        let dup_text = r#"{"kind":"OTHER","kind":"ERROR_DATA_ERASED"}"#;
+        let dup_json = format!(r#"{{"code":"CARD_DECLINED","data":{dup_text}}}"#);
+        let dup: EncodedError = serde_json::from_str(&dup_json).expect("reads");
+        assert_eq!(
+            dup.data,
+            EncodedErrorData::Encoded(EncodedValue {
+                text: dup_text.to_owned(),
+                size_bytes: dup_text.len() as u64,
+            })
+        );
+        let null_data: EncodedError =
+            serde_json::from_str(r#"{"code":"CARD_DECLINED","data":null}"#).expect("reads");
+        assert_eq!(null_data.data, EncodedErrorData::NoData);
+        let read_erased = <EncodedError as crate::run_ops::StoredError>::read_stored(
+            "CARD_DECLINED",
+            r#"{"kind":"ERROR_DATA_ERASED"}"#,
+        )
+        .expect("reads stored");
+        assert_eq!(read_erased.data, EncodedErrorData::Erased(ErrorDataErased));
+        let read_dup =
+            <EncodedError as crate::run_ops::StoredError>::read_stored("CARD_DECLINED", dup_text)
+                .expect("reads stored");
+        assert_eq!(
+            read_dup.data,
+            EncodedErrorData::Encoded(EncodedValue {
+                text: dup_text.to_owned(),
+                size_bytes: dup_text.len() as u64,
+            })
+        );
     }
 }
