@@ -1,0 +1,59 @@
+// The end of an attempt that horsies ended: who recorded the end (`endedBy`) is a fact of the core. A missing value is
+// a defect of the core fact, as in the Python client (`_attempt_ended_by` in `core/wire_reads.py`); the client never
+// reads it as `WORKER`.
+
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+
+import type { ReadAttemptsAnsAttemptsItem } from "../../horsies/src/_catalog/wire_ops.ts";
+import { decodeAttemptEnd } from "../../horsies/src/v9/app.ts";
+import { HorsiesDefect } from "../../horsies/src/v9/results.ts";
+
+const ENDED_AT_US = 1_800_000_000_000_000;
+
+function endedByHorsies(endedBy: ReadAttemptsAnsAttemptsItem["endedBy"]): ReadAttemptsAnsAttemptsItem {
+  return {
+    attempt: 1,
+    status: { kind: "final", end: "FAILED" },
+    claims: 1,
+    workerId: 1,
+    claimedAt: ENDED_AT_US - 2_000_000,
+    beganAt: ENDED_AT_US - 1_000_000,
+    endedAt: ENDED_AT_US,
+    retryDueAt: null,
+    endedBy,
+    endedHow: "TASK_TIMEOUT",
+    exitKind: null,
+    exitValue: null,
+    cause: { kind: "built_in", code: "TASK_TIMEOUT" },
+    errorCode: null,
+    errorMessage: null,
+    errorData: null,
+  };
+}
+
+describe("the recorder of the end of an attempt that horsies ended", () => {
+  it("reads WORKER and RECOVERY as they are", () => {
+    const worker = decodeAttemptEnd(endedByHorsies("WORKER"));
+    const recovery = decodeAttemptEnd(endedByHorsies("RECOVERY"));
+
+    assert.equal(worker.kind === "ATTEMPT_ENDED_BY_HORSIES" ? worker.endedBy : undefined, "WORKER");
+    assert.equal(recovery.kind === "ATTEMPT_ENDED_BY_HORSIES" ? recovery.endedBy : undefined, "RECOVERY");
+  });
+
+  it("refuses a missing value as a defect and never reads it as WORKER", () => {
+    assert.throws(
+      () => decodeAttemptEnd(endedByHorsies(null)),
+      (error: unknown) => error instanceof HorsiesDefect && /core fact missing: an ended attempt has no endedBy/u.test(error.message),
+    );
+  });
+
+  it("refuses a value that is neither WORKER nor RECOVERY as a defect", () => {
+    const broken = endedByHorsies("MOON" as unknown as "WORKER");
+
+    assert.throws(
+      () => decodeAttemptEnd(broken),
+      (error: unknown) => error instanceof HorsiesDefect && /core fact broken: the endedBy of an ended attempt is "MOON"/u.test(error.message),
+    );
+  });
+});
