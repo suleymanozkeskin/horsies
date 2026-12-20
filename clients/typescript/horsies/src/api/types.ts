@@ -4898,12 +4898,27 @@ export interface ConfigProblem {
   readonly subject: CheckSubject;
   readonly detail: string;
 }
-/** What a check that found no problem counted. */
-/** `check` found no problem. `findings` lists what it could not check (for example a body with no source). */
+/** An option of a definition that has a default. */
+export type DefaultedOption = "QUEUE" | "RETRY" | "RETENTION" | "CANCEL_GRACE";
+/** A default that a definition uses: the option, and its value as `check` prints it (`default (priority 50)`,
+ * `none (at most one attempt)`, `7 days`, `forever`, `5 s`). */
+export interface UsedDefault {
+  readonly option: DefaultedOption;
+  readonly value: string;
+}
+/** The defaults that one definition uses: at least one. `subject`: the task or the workflow version. */
+export interface DefinitionDefaults {
+  readonly subject: CheckSubject;
+  readonly used: readonly [UsedDefault, ...UsedDefault[]];
+}
+/** `check` found no problem. `findings` lists what it could not check (for example a body with no source).
+ * `defaults` lists the defaults that each definition uses (queue, retry, retention, cancel grace), in the order of
+ * the definitions. */
 export interface CheckPassed {
   readonly definitions: number;
   readonly buildersRun: number;
   readonly findings: readonly ConfigProblem[];
+  readonly defaults: readonly DefinitionDefaults[];
 }
 
 // =====================================================================================================================

@@ -3,7 +3,9 @@
 //! installation reset CLI bridge.
 
 use chrono::{DateTime, Utc};
-use horsies_core::check::{check_definitions, schedule_pattern_text_problems, DefinitionInputs};
+use horsies_core::check::{
+    check_definitions, schedule_pattern_text_problems, CheckExitCode, DefinitionInputs, NotRunCause,
+};
 use horsies_core::client::{ClientFamily, ConnectInputs, PoolProfile};
 use horsies_core::definitions::{fire_times_between, parse_schedule_pattern, WorkflowForm};
 use horsies_core::host::{
@@ -31,7 +33,9 @@ use crate::call::thrown::Envelope;
 use crate::parse_config::parse_database_settings_json;
 use crate::parse_definitions::parse_definitions_bundle_json;
 use crate::values::boundary::{bigint_of_i64, i64_of_bigint};
-use crate::wire::{native_check_problems, NativeCheckProblem};
+use crate::wire::{
+    native_check_problems, native_definition_defaults, NativeCheckProblem, NativeDefinitionDefaults,
+};
 
 /// Result of a pure parse/format operation that can return an invalid-call code.
 #[napi(object)]
@@ -137,6 +141,8 @@ pub struct NativeCheckOutcome {
     pub builders_run: Option<u32>,
     /// The findings of a check that passed; none for a check that failed.
     pub findings: Option<Vec<NativeCheckProblem>>,
+    /// The defaults that each definition uses, of a check that passed; none for a check that failed.
+    pub defaults: Option<Vec<NativeDefinitionDefaults>>,
     pub problems: Option<Vec<NativeCheckProblem>>,
 }
 
@@ -645,6 +651,50 @@ pub fn stored_step_options(
     )
 }
 
+/// The exit status of a check command that listed `problems` problems that block and `findings` findings that do
+/// not: the closed `CheckExitCode` set of the core. Pure.
+#[napi(ts_return_type = "NativeEnvelope<number>")]
+pub fn check_exit_code_of_listed(problems: u32, findings: u32) -> Envelope<u32> {
+    sync_call("check_exit_code_of_listed", || {
+        let listed = CheckExitCode::of_listed(problems as usize, findings as usize);
+        Envelope::Value(u32::from(listed.number()))
+    })
+}
+
+/// The exit status of a live check that could not run: `TRANSIENT_FAULT` or `DEPLOY_REFUSAL`. Another text is a
+/// defect of the package.
+#[napi(ts_return_type = "NativeEnvelope<number>")]
+pub fn check_exit_code_of_not_run(cause: String) -> Envelope<u32> {
+    sync_call("check_exit_code_of_not_run", || {
+        let cause = match cause.as_str() {
+            "TRANSIENT_FAULT" => NotRunCause::TransientFault,
+            "DEPLOY_REFUSAL" => NotRunCause::DeployRefusal,
+            other => {
+                return Envelope::Thrown(crate::call::thrown::NativeThrown::ClientDefect {
+                    subject: "check_exit_code_of_not_run".to_owned(),
+                    rule: format!("unknown cause of a check that did not run: {other:?}"),
+                })
+            }
+        };
+        Envelope::Value(u32::from(CheckExitCode::of_not_run(cause).number()))
+    })
+}
+
+/// The exit status that the wire text `name` names (`PASSED`, `FINDINGS`, `PROBLEMS`, `TRANSIENT`,
+/// `APP_IMPORT_RAISED`, `USAGE_INVALID`). Another text is a defect of the package.
+#[napi(ts_return_type = "NativeEnvelope<number>")]
+pub fn check_exit_code_named(name: String) -> Envelope<u32> {
+    sync_call("check_exit_code_named", || {
+        match CheckExitCode::from_text(&name) {
+            Some(code) => Envelope::Value(u32::from(code.number())),
+            None => Envelope::Thrown(crate::call::thrown::NativeThrown::ClientDefect {
+                subject: "check_exit_code_named".to_owned(),
+                rule: format!("unknown check exit code {name:?}"),
+            }),
+        }
+    })
+}
+
 #[napi(ts_return_type = "NativeEnvelope<NativeTextOutcome>")]
 pub fn parse_graph_blueprint_data(text: String) -> Envelope<NativeTextOutcome> {
     sync_call(
@@ -710,6 +760,7 @@ pub fn check_definitions_static(
                 definitions: Some(passed.definitions),
                 builders_run: Some(passed.builders_run),
                 findings: Some(native_check_problems(&passed.findings)),
+                defaults: Some(native_definition_defaults(&passed.defaults)),
                 problems: None,
             }),
             Err(invalid) => Envelope::Value(NativeCheckOutcome {
@@ -717,6 +768,7 @@ pub fn check_definitions_static(
                 definitions: None,
                 builders_run: None,
                 findings: None,
+                defaults: None,
                 problems: Some(native_check_problems(invalid.problems.problems())),
             }),
         }

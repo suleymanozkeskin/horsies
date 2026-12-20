@@ -583,6 +583,7 @@ export function serializeDefinitions(
           execution_mode: def._execution._mode,
           run_limit: serializeRunLimitBinding(def._runLimit),
           cancel_grace_micros: cancelGraceMicros,
+          retention: serializeRetention(def._retention ?? defs._defaultRetention),
         },
         timeout_micros: declaredMicros(def._timeout, "timeout"),
         retry: serializeRetry(def._retry),
@@ -774,6 +775,7 @@ export function serializeDefinitions(
         wake_up_priority: durDef._execution._queue._priority,
         execution_mode: durDef._execution._mode,
         run_limit: serializeRunLimitBinding(durDef._runLimit),
+        retention: serializeRetention(durDef._retention ?? defs._defaultRetention),
         run_deadline_us: durDef._deadline !== null ? declaredMicros(durDef._deadline, "deadline") : null,
         body: {
           kind: "DURABLE_FUNCTION",
@@ -918,6 +920,7 @@ export function serializeDefinitions(
         wake_up_priority: graphDef._execution._queue._priority,
         execution_mode: graphDef._execution._mode,
         run_limit: serializeRunLimitBinding(graphDef._runLimit),
+        retention: serializeRetention(graphDef._retention ?? defs._defaultRetention),
         run_deadline_us: graphDef._deadline !== null ? declaredMicros(graphDef._deadline, "deadline") : null,
         body: { kind: "GRAPH" },
         run_hooks: graphDef._endHooks.map(serializeHookTarget),
@@ -1006,6 +1009,7 @@ export function serializeDefinitions(
     definitions: {
       queues: queuesDto,
       retention_classes: [...retentionMap.values()],
+      default_retention: serializeRetention(defs._defaultRetention),
       error_codes: [...errorCodes],
       run_limits: [...runLimitMap.values()],
       tasks: tasksDto,

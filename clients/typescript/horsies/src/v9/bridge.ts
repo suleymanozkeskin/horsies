@@ -112,7 +112,21 @@ export interface NativeCheckOutcome {
   readonly buildersRun?: number | null;
   /** The findings of a check that passed; none for a check that failed. */
   readonly findings?: ReadonlyArray<NativeCheckProblem> | null;
+  /** The defaults that each definition uses, of a check that passed; none for a check that failed. */
+  readonly defaults?: ReadonlyArray<NativeDefinitionDefaults> | null;
   readonly problems?: ReadonlyArray<NativeCheckProblem> | null;
+}
+
+/** One default that a definition uses: the wire text of its option and its value as `check` prints it. */
+export interface NativeUsedDefault {
+  readonly option: string;
+  readonly value: string;
+}
+
+/** The defaults that one definition uses: the text of its subject, and at least one default. */
+export interface NativeDefinitionDefaults {
+  readonly subject: string;
+  readonly used: ReadonlyArray<NativeUsedDefault>;
 }
 
 export interface NativeResetOutcome {
@@ -509,6 +523,9 @@ export interface BridgeAddon {
     registeredDurableKeys: ReadonlyArray<string>,
     registeredGraphKeys: ReadonlyArray<string>,
   ): NativeEnvelope<NativeCheckOutcome>;
+  checkExitCodeOfListed(problems: number, findings: number): NativeEnvelope<number>;
+  checkExitCodeOfNotRun(cause: string): NativeEnvelope<number>;
+  checkExitCodeNamed(name: string): NativeEnvelope<number>;
   createTestRuntime(
     definitionsBundleJson: string,
     codeManifestJson: string,

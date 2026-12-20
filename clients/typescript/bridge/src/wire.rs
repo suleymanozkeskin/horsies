@@ -1,7 +1,7 @@
 //! Shared wire-reply and check-problem N-API records for the v9 bridge.
 
 use horsies_core::catalog::CodeEnum;
-use horsies_core::check::{CheckProblem, CheckSeverity};
+use horsies_core::check::{CheckProblem, CheckSeverity, DefinitionDefaults};
 use horsies_core::client::ClientFamily;
 use horsies_core::operations::wire::refusal_record::refusal_record;
 use horsies_core::operations::wire::{WireCall, WireReply};
@@ -80,6 +80,42 @@ impl From<&CheckProblem> for NativeCheckProblem {
             detail: problem.detail.as_str().to_owned(),
         }
     }
+}
+
+/// One default that a definition uses: the wire text of its option and its value as `check` prints it.
+#[napi(object)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NativeUsedDefault {
+    pub option: String,
+    pub value: String,
+}
+
+/// The defaults that one definition uses: the text of its subject, and at least one default.
+#[napi(object)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NativeDefinitionDefaults {
+    pub subject: String,
+    pub used: Vec<NativeUsedDefault>,
+}
+
+/// Convert the defaults that the core lists into N-API objects.
+pub fn native_definition_defaults(
+    defaults: &[DefinitionDefaults],
+) -> Vec<NativeDefinitionDefaults> {
+    defaults
+        .iter()
+        .map(|definition| NativeDefinitionDefaults {
+            subject: definition.subject.rendered(),
+            used: definition
+                .used
+                .iter()
+                .map(|used| NativeUsedDefault {
+                    option: used.option().as_text().to_owned(),
+                    value: used.value_text(),
+                })
+                .collect(),
+        })
+        .collect()
 }
 
 /// Convert a slice of core `CheckProblem`s into N-API objects.
