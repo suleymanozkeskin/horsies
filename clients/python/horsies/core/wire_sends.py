@@ -56,7 +56,7 @@ from horsies._runs import (
     WorkflowRunId,
 )
 from horsies._class_markers import signal_name_of
-from horsies._definitions import DEFAULT_RETENTION_DAYS, DatabaseStepTask, Retention, Task, retention_of
+from horsies._definitions import DatabaseStepTask, Retention, Task, retention_of
 from horsies.core.codec import (
     decode_bytes,
     encode_value,
@@ -97,6 +97,12 @@ def _encode_ret[D, F](retention: Retention, days_cls: Callable[..., D], forever_
     if retention._days is None:
         return forever_cls()
     return days_cls(days=retention._days)
+
+
+def _encode_opt_ret[D, F](retention: Retention | None, days_cls: Callable[..., D], forever_cls: type[F]) -> D | F | None:
+    if retention is None:
+        return None
+    return _encode_ret(retention, days_cls, forever_cls)
 
 
 def _encode_due[N, A, D](
@@ -313,14 +319,15 @@ def _run_limit_to_send(task: SentTask) -> RunLimit | KeyedRunLimit | None:
             assert_never(task)
 
 
-def _retention_to_send(task: SentTask) -> Retention:
+def _retention_to_send(task: SentTask) -> Retention | None:
     """The retention that a send gives a run of `task` when the call names none. A database step task has no
-    retention of its own: the core refuses its send before any retention is read."""
+    retention of its own: the send carries none and the core refuses it with `TASK_NOT_QUEUED` before any
+    retention lookup."""
     match task:
         case Task():
             return retention_of(task)
         case DatabaseStepTask():
-            return Retention.days(DEFAULT_RETENTION_DAYS)
+            return None
         case _:
             assert_never(task)
 
@@ -396,7 +403,7 @@ def build_send_task_call(
             input=plain_input,
             priority=priority,
             queue=queue.name if queue is not None else None,
-            retention=_encode_ret(ret, wo.SendTaskReqItemRetentionDays, wo.SendTaskReqItemRetentionForever),
+            retention=_encode_opt_ret(ret, wo.SendTaskReqItemRetentionDays, wo.SendTaskReqItemRetentionForever),
             due=_encode_due(delay, wo.SendTaskReqItemDueNow, wo.SendTaskReqItemDueAt, wo.SendTaskReqItemDueAfter),
             deadline=_encode_task_deadline(deadline, wo.SendTaskReqItemDeadlineAt, wo.SendTaskReqItemDeadlineAfterDue),
             key=_encode_once(key, wo.SendTaskReqItemKey, wo.SendTaskReqItemKeyKeepWindow, wo.SendTaskReqItemKeyKeepForever),
@@ -455,7 +462,7 @@ def build_send_batch_call(task: SentTask, items: Sequence[SendItem[Any] | KeyedS
                 input=plain_input,
                 priority=it._priority,
                 queue=it._queue.name if it._queue is not None else None,
-                retention=_encode_ret(ret, wo.SendTaskBatchReqItemsItemRetentionDays, wo.SendTaskBatchReqItemsItemRetentionForever),
+                retention=_encode_opt_ret(ret, wo.SendTaskBatchReqItemsItemRetentionDays, wo.SendTaskBatchReqItemsItemRetentionForever),
                 due=_encode_due(it._delay, wo.SendTaskBatchReqItemsItemDueNow, wo.SendTaskBatchReqItemsItemDueAt, wo.SendTaskBatchReqItemsItemDueAfter),
                 deadline=_encode_task_deadline(it._deadline, wo.SendTaskBatchReqItemsItemDeadlineAt, wo.SendTaskBatchReqItemsItemDeadlineAfterDue),
                 key=_encode_once(it._key, wo.SendTaskBatchReqItemsItemKey, wo.SendTaskBatchReqItemsItemKeyKeepWindow, wo.SendTaskBatchReqItemsItemKeyKeepForever),
@@ -1025,7 +1032,7 @@ def build_send_in_caller_call(
                 input=plain_input,
                 priority=priority,
                 queue=queue.name if queue is not None else None,
-                retention=_encode_ret(ret, wo.SendTaskInCallerReqCallItemRetentionDays, wo.SendTaskInCallerReqCallItemRetentionForever),
+                retention=_encode_opt_ret(ret, wo.SendTaskInCallerReqCallItemRetentionDays, wo.SendTaskInCallerReqCallItemRetentionForever),
                 due=_encode_due(delay, wo.SendTaskInCallerReqCallItemDueNow, wo.SendTaskInCallerReqCallItemDueAt, wo.SendTaskInCallerReqCallItemDueAfter),
                 deadline=_encode_task_deadline(deadline, wo.SendTaskInCallerReqCallItemDeadlineAt, wo.SendTaskInCallerReqCallItemDeadlineAfterDue),
                 key=_encode_once(key, wo.SendTaskInCallerReqCallItemKey, wo.SendTaskInCallerReqCallItemKeyKeepWindow, wo.SendTaskInCallerReqCallItemKeyKeepForever),
@@ -1067,7 +1074,7 @@ def build_send_batch_in_caller_call(
                 input=plain_input,
                 priority=it._priority,
                 queue=it._queue.name if it._queue is not None else None,
-                retention=_encode_ret(ret, wo.SendTaskBatchInCallerReqCallItemsItemRetentionDays, wo.SendTaskBatchInCallerReqCallItemsItemRetentionForever),
+                retention=_encode_opt_ret(ret, wo.SendTaskBatchInCallerReqCallItemsItemRetentionDays, wo.SendTaskBatchInCallerReqCallItemsItemRetentionForever),
                 due=_encode_due(it._delay, wo.SendTaskBatchInCallerReqCallItemsItemDueNow, wo.SendTaskBatchInCallerReqCallItemsItemDueAt, wo.SendTaskBatchInCallerReqCallItemsItemDueAfter),
                 deadline=_encode_task_deadline(it._deadline, wo.SendTaskBatchInCallerReqCallItemsItemDeadlineAt, wo.SendTaskBatchInCallerReqCallItemsItemDeadlineAfterDue),
                 key=_encode_once(it._key, wo.SendTaskBatchInCallerReqCallItemsItemKey, wo.SendTaskBatchInCallerReqCallItemsItemKeyKeepWindow, wo.SendTaskBatchInCallerReqCallItemsItemKeyKeepForever),

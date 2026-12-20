@@ -979,11 +979,16 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
       return encodedInput;
     }
 
+    // SAFETY: a caller bypassing the public signature may pass a database step task, whose `kind` is "DATABASE_STEP_TASK".
+    const isDatabaseStep = (def as { readonly kind?: string }).kind === "DATABASE_STEP_TASK";
+
     return schemaOk({
       input: encodedInput.value,
       priority: options?.priority ?? null,
       queue: options?.queue?.name ?? null,
-      retention: encodeRetention(this.#retentionOf(options?.retention, def._retention)),
+      retention: isDatabaseStep && options?.retention === undefined
+        ? null
+        : encodeRetention(this.#retentionOf(options?.retention, def._retention)),
       due: encodeDue(options?.delay),
       deadline: encodeTaskDeadline(options?.deadline),
       key: encodeOnce(options?.key),

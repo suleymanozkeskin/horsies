@@ -72,14 +72,16 @@ wire_request!(TaskTarget {
 /// One task run to send: the v9 `input`, `key`, `deadline`, `delay`,
 /// `priority` (none: the priority of the queue that the run goes to), `queue`
 /// (none: the queue of the task) and `retention` (the task's retention when
-/// the call names none), the run limit that the task declares, the send time
-/// and the run id that the client minted.
+/// the call names none; left out when sending a task that is not queued, so
+/// the core refuses it with `TASK_NOT_QUEUED` before any retention lookup),
+/// the run limit that the task declares, the send time and the run id that the
+/// client minted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskItem {
     pub input: UserJson,
     pub priority: Option<TaskPriority>,
     pub queue: Option<Text<QUEUE_NAME_MAX_BYTES>>,
-    pub retention: RetentionWire,
+    pub retention: Option<RetentionWire>,
     pub due: DueWire,
     pub deadline: Option<TaskDeadlineWire>,
     pub key: Option<OnceWire>,
@@ -92,7 +94,7 @@ wire_request!(TaskItem {
     input: UserJson => CallField::Input,
     priority: Option<TaskPriority> => CallField::Priority,
     queue: Option<Text<QUEUE_NAME_MAX_BYTES>> => CallField::Task,
-    retention: RetentionWire => CallField::Retention,
+    retention: Option<RetentionWire> => CallField::Retention,
     due: DueWire => CallField::Delay,
     deadline: Option<TaskDeadlineWire> => CallField::Deadline,
     key: Option<OnceWire> => CallField::Key,

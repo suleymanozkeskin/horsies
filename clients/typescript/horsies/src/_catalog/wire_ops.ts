@@ -739,7 +739,7 @@ export interface SendTaskReqItem {
   readonly input: Uint8Array;
   readonly priority?: number | null | undefined;
   readonly queue?: string | null | undefined;
-  readonly retention: SendTaskReqItemRetention;
+  readonly retention?: SendTaskReqItemRetention | null | undefined;
   readonly due: SendTaskReqItemDue;
   readonly deadline?: SendTaskReqItemDeadline | null | undefined;
   readonly key?: SendTaskReqItemKey | null | undefined;
@@ -907,7 +907,7 @@ export interface SendTaskBatchReqItemsItem {
   readonly input: Uint8Array;
   readonly priority?: number | null | undefined;
   readonly queue?: string | null | undefined;
-  readonly retention: SendTaskBatchReqItemsItemRetention;
+  readonly retention?: SendTaskBatchReqItemsItemRetention | null | undefined;
   readonly due: SendTaskBatchReqItemsItemDue;
   readonly deadline?: SendTaskBatchReqItemsItemDeadline | null | undefined;
   readonly key?: SendTaskBatchReqItemsItemKey | null | undefined;
@@ -2519,7 +2519,7 @@ export interface SendTaskInCallerReqCallItem {
   readonly input: Uint8Array;
   readonly priority?: number | null | undefined;
   readonly queue?: string | null | undefined;
-  readonly retention: SendTaskInCallerReqCallItemRetention;
+  readonly retention?: SendTaskInCallerReqCallItemRetention | null | undefined;
   readonly due: SendTaskInCallerReqCallItemDue;
   readonly deadline?: SendTaskInCallerReqCallItemDeadline | null | undefined;
   readonly key?: SendTaskInCallerReqCallItemKey | null | undefined;
@@ -3175,7 +3175,7 @@ export interface SendTaskBatchInCallerReqCallItemsItem {
   readonly input: Uint8Array;
   readonly priority?: number | null | undefined;
   readonly queue?: string | null | undefined;
-  readonly retention: SendTaskBatchInCallerReqCallItemsItemRetention;
+  readonly retention?: SendTaskBatchInCallerReqCallItemsItemRetention | null | undefined;
   readonly due: SendTaskBatchInCallerReqCallItemsItemDue;
   readonly deadline?: SendTaskBatchInCallerReqCallItemsItemDeadline | null | undefined;
   readonly key?: SendTaskBatchInCallerReqCallItemsItemKey | null | undefined;
@@ -12298,7 +12298,11 @@ function encSendTaskReqItem(val: SendTaskReqItem, enc: WireEncoder): Record<stri
     obj["queue"] = vQueue;
   }
 
-  obj["retention"] = encSendTaskReqItemRetention(val.retention, enc);
+  if (val.retention !== undefined && val.retention !== null) {
+    const vRetention = val.retention;
+    obj["retention"] = encSendTaskReqItemRetention(vRetention, enc);
+  }
+
   obj["due"] = encSendTaskReqItemDue(val.due, enc);
 
   if (val.deadline !== undefined && val.deadline !== null) {
@@ -12698,7 +12702,11 @@ function encSendTaskBatchReqItemsItem(val: SendTaskBatchReqItemsItem, enc: WireE
     obj["queue"] = vQueue;
   }
 
-  obj["retention"] = encSendTaskBatchReqItemsItemRetention(val.retention, enc);
+  if (val.retention !== undefined && val.retention !== null) {
+    const vRetention = val.retention;
+    obj["retention"] = encSendTaskBatchReqItemsItemRetention(vRetention, enc);
+  }
+
   obj["due"] = encSendTaskBatchReqItemsItemDue(val.due, enc);
 
   if (val.deadline !== undefined && val.deadline !== null) {
@@ -17332,7 +17340,11 @@ function encSendTaskInCallerReqCallItem(val: SendTaskInCallerReqCallItem, enc: W
     obj["queue"] = vQueue;
   }
 
-  obj["retention"] = encSendTaskInCallerReqCallItemRetention(val.retention, enc);
+  if (val.retention !== undefined && val.retention !== null) {
+    const vRetention = val.retention;
+    obj["retention"] = encSendTaskInCallerReqCallItemRetention(vRetention, enc);
+  }
+
   obj["due"] = encSendTaskInCallerReqCallItemDue(val.due, enc);
 
   if (val.deadline !== undefined && val.deadline !== null) {
@@ -18984,7 +18996,11 @@ function encSendTaskBatchInCallerReqCallItemsItem(val: SendTaskBatchInCallerReqC
     obj["queue"] = vQueue;
   }
 
-  obj["retention"] = encSendTaskBatchInCallerReqCallItemsItemRetention(val.retention, enc);
+  if (val.retention !== undefined && val.retention !== null) {
+    const vRetention = val.retention;
+    obj["retention"] = encSendTaskBatchInCallerReqCallItemsItemRetention(vRetention, enc);
+  }
+
   obj["due"] = encSendTaskBatchInCallerReqCallItemsItemDue(val.due, enc);
 
   if (val.deadline !== undefined && val.deadline !== null) {

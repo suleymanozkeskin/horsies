@@ -60,7 +60,7 @@ use crate::operations::wire::families::sends::requests::{
 };
 use crate::operations::wire::families::sends::resolve::build_site;
 use crate::operations::wire::families::sends::resolve::{
-    max_attempts_of_options, send_config, start_config, stored_value_limit,
+    max_attempts_of_options, require_retention, send_config, start_config, stored_value_limit,
 };
 use crate::operations::wire::families::sends::values::RetentionWire;
 use crate::operations::wire::operation::{BuildContext, BuildFailure};
@@ -266,7 +266,9 @@ fn raw_task_item(
     item: &TaskItem,
     trace: Option<&TaskSendTrace>,
     context: &BuildContext<'_>,
-) -> Result<TaskSendItem, Failure> {
+    call: CallName,
+    retention_path: &str,
+) -> Result<(TaskSendItem, RetentionWire), Failure> {
     let task = task_declaration(defs, task_name)?;
     let Some(default_queue) = task.queue_name() else {
         return Err(invalid_name(CallField::Task, "task is not a queued task"));
@@ -276,7 +278,8 @@ fn raw_task_item(
     if let Some(queue) = queue_override.as_deref() {
         let _queue = queue_declaration(defs, queue, CallField::Task)?;
     }
-    let retention = retention_of(item.retention);
+    let retention_wire = require_retention(call, item.retention, retention_path)?;
+    let retention = retention_of(retention_wire);
     check_retention(defs, RetentionFamily::Task, retention, CallField::Retention)?;
     let declared_run_limit = item
         .run_limit
@@ -290,26 +293,30 @@ fn raw_task_item(
         item.priority.map(|priority| to_i16(priority.0)),
     )?;
     let max_attempts = max_attempts_of_options(&task.options.encoded)?;
-    Ok(TaskSendItem {
-        task_run_id: item.run.map(|run| run.uuid()),
-        task_name: task_name.to_owned(),
-        queue_override,
-        priority,
-        max_attempts,
-        retention_class_id: 1,
-        plain_input: item.input.0.clone(),
-        due: item.due.0,
-        deadline: item.deadline.map(|deadline| deadline.0),
-        once: item.key.as_ref().map(|key| key.0.clone()),
-        declared_run_limit,
-        trace: trace.cloned(),
-        sent_at: item.sent_at,
-    })
+    Ok((
+        TaskSendItem {
+            task_run_id: item.run.map(|run| run.uuid()),
+            task_name: task_name.to_owned(),
+            queue_override,
+            priority,
+            max_attempts,
+            retention_class_id: 1,
+            plain_input: item.input.0.clone(),
+            due: item.due.0,
+            deadline: item.deadline.map(|deadline| deadline.0),
+            once: item.key.as_ref().map(|key| key.0.clone()),
+            declared_run_limit,
+            trace: trace.cloned(),
+            sent_at: item.sent_at,
+        },
+        retention_wire,
+    ))
 }
 
 fn outbox_task_item(
     prepared: &PreparedTaskSend,
     item: &TaskItem,
+    retention: RetentionWire,
     trace: Option<&TaskSendTrace>,
 ) -> OutboxTaskItem {
     let once = prepared.once.as_ref().map(|once| OutboxOnce {
@@ -322,7 +329,7 @@ fn outbox_task_item(
         task_name: prepared.task_name.clone(),
         queue_override: item.queue.as_ref().map(|queue| queue.0.clone()),
         priority: item.priority.map(|priority| to_i16(priority.0)),
-        retention: retention_of(item.retention),
+        retention: retention_of(retention),
         encoded_input: prepared.encoded_input.clone(),
         sent_at: prepared.sent_at,
         due: prepared.due,
@@ -345,17 +352,19 @@ pub(crate) fn send(
 ) -> Result<OutboxRow, BuildFailure> {
     let defs = context.checked.definitions();
     let trace: Option<TaskSendTrace> = request.trace.as_ref().map(task_trace);
-    let raw = raw_task_item(
+    let (raw, retention) = raw_task_item(
         defs,
         request.task.name.as_str(),
         &request.item,
         trace.as_ref(),
         context,
+        CallName::Send,
+        "args.call.item.retention",
     )?;
     let config = send_config(context);
     let send = SendTask::prepare(&raw, &config).map_err(prepare_task_refusal)?;
     let prepared = send.prepared();
-    let item = outbox_task_item(prepared, &request.item, trace.as_ref());
+    let item = outbox_task_item(prepared, &request.item, retention, trace.as_ref());
     let payload = encode_outbox_task_send(&item)
         .map_err(|error| BuildFailure::Failed(error.failure(&build_site(CallName::Send))))?;
     let keying = Keying::of_once(&prepared.once);
@@ -381,14 +390,19 @@ pub(crate) fn send_batch(
     let defs = context.checked.definitions();
     let trace: Option<TaskSendTrace> = request.trace.as_ref().map(task_trace);
     let mut raw_items = Vec::with_capacity(request.items.0.len());
-    for item in &request.items.0 {
-        raw_items.push(raw_task_item(
+    let mut retentions = Vec::with_capacity(request.items.0.len());
+    for (idx, item) in request.items.0.iter().enumerate() {
+        let (raw, retention) = raw_task_item(
             defs,
             request.task.name.as_str(),
             item,
             trace.as_ref(),
             context,
-        )?);
+            CallName::SendBatch,
+            &format!("args.call.items[{idx}].retention"),
+        )?;
+        raw_items.push(raw);
+        retentions.push(retention);
     }
     let config = send_config(context);
     let batch = SendTaskBatch::prepare(&TaskSendBatch::new(raw_items), &config)
@@ -398,7 +412,10 @@ pub(crate) fn send_batch(
         .items
         .iter()
         .zip(request.items.0.iter())
-        .map(|(prepared, item)| outbox_task_item(prepared, item, trace.as_ref()))
+        .zip(retentions)
+        .map(|((prepared, item), retention)| {
+            outbox_task_item(prepared, item, retention, trace.as_ref())
+        })
         .collect();
     let payload = encode_outbox_task_send_batch(&items)
         .map_err(|error| BuildFailure::Failed(error.failure(&build_site(CallName::SendBatch))))?;

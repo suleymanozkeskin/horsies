@@ -63,8 +63,9 @@ use crate::operations::wire::families::sends::requests::{
     StartWorkflowRequest,
 };
 use crate::operations::wire::families::sends::resolve::{
-    max_attempts_of_options, mint_failure, rerun_limit_in, IdSource, TaskSendDefaults,
-    FIRST_WORKFLOW_CLASS, FOREVER_CLASS, PERIOD_CLASS, QUEUE_PRIORITY, TASK_DEFAULTS,
+    max_attempts_of_options, mint_failure, require_batch_retentions, require_retention,
+    rerun_limit_in, IdSource, TaskSendDefaults, FIRST_WORKFLOW_CLASS, FOREVER_CLASS, PERIOD_CLASS,
+    QUEUE_PRIORITY, TASK_DEFAULTS,
 };
 use crate::operations::wire::families::sends::values::RetentionWire;
 use crate::operations::wire::operation::BuildFailure;
@@ -273,16 +274,20 @@ async fn task_send_defaults_in(
     let rows = query_in(tx, log, &bound, deadline)
         .await
         .map_err(|error| error.failure(&site))?;
-    let not_queued = || {
+    let row = first_row(rows).ok_or_else(|| {
         Failure::refused(
             RefusalKind::Deploy(DeployCode::TaskNotRegistered),
-            &format!("task {task_name} is not registered as a queued task"),
+            &format!("task {task_name} is not registered"),
         )
-    };
-    let row = first_row(rows).ok_or_else(not_queued)?;
+    })?;
     let queue_priority: Option<i16> =
         column(&row, &TASK_DEFAULTS, "queue_priority").map_err(|error| error.failure(&site))?;
-    let task_queue_priority = queue_priority.ok_or_else(not_queued)?;
+    let task_queue_priority = queue_priority.ok_or_else(|| {
+        Failure::refused(
+            RefusalKind::Deploy(DeployCode::TaskNotQueued),
+            &format!("task {task_name} is not a queued task"),
+        )
+    })?;
     let options: Vec<u8> =
         column(&row, &TASK_DEFAULTS, "task_options").map_err(|error| error.failure(&site))?;
     let max_attempts = max_attempts_of_options(&options)?;
@@ -377,16 +382,6 @@ pub(crate) async fn run_send(
     let origin = step_tx.held_origin();
     let (tx, log, deadline, codec, limit, creating_run, _pool) = step_tx.caller_parts();
     let call = SendTaskInCaller::CALL;
-    let class = retention_class_id_in(
-        tx,
-        log,
-        deadline,
-        call,
-        RetentionFamily::Task,
-        request.call.item.retention,
-    )
-    .await
-    .map_err(|f| build_err::<SendTaskInCaller>(f.into()))?;
     let queues: Vec<&str> = request
         .call
         .item
@@ -404,6 +399,15 @@ pub(crate) async fn run_send(
     )
     .await
     .map_err(|f| build_err::<SendTaskInCaller>(f.into()))?;
+    let retention = require_retention(
+        call,
+        request.call.item.retention,
+        "args.call.item.retention",
+    )
+    .map_err(|f| build_err::<SendTaskInCaller>(f.into()))?;
+    let class = retention_class_id_in(tx, log, deadline, call, RetentionFamily::Task, retention)
+        .await
+        .map_err(|f| build_err::<SendTaskInCaller>(f.into()))?;
     let run = item_id_from(ids, request.call.item.run.map(|run| run.uuid()), call)
         .map_err(|f| build_err::<SendTaskInCaller>(f.into()))?;
     let item = task_send_item(
@@ -433,17 +437,6 @@ pub(crate) async fn run_send_batch(
     let origin = step_tx.held_origin();
     let (tx, log, deadline, codec, limit, creating_run, _pool) = step_tx.caller_parts();
     let call = SendTaskBatchInCaller::CALL;
-    let retentions: Vec<_> = request
-        .call
-        .items
-        .0
-        .iter()
-        .map(|item| item.retention)
-        .collect();
-    let classes =
-        retention_class_ids_in(tx, log, deadline, call, RetentionFamily::Task, &retentions)
-            .await
-            .map_err(|f| build_err::<SendTaskBatchInCaller>(f.into()))?;
     let queues: Vec<&str> = request
         .call
         .items
@@ -461,6 +454,13 @@ pub(crate) async fn run_send_batch(
     )
     .await
     .map_err(|f| build_err::<SendTaskBatchInCaller>(f.into()))?;
+    let retentions =
+        require_batch_retentions(call, request.call.items.0.iter().map(|i| i.retention))
+            .map_err(|f| build_err::<SendTaskBatchInCaller>(f.into()))?;
+    let classes =
+        retention_class_ids_in(tx, log, deadline, call, RetentionFamily::Task, &retentions)
+            .await
+            .map_err(|f| build_err::<SendTaskBatchInCaller>(f.into()))?;
     let mut items = Vec::with_capacity(classes.len());
     for (item, class) in request.call.items.0.into_iter().zip(classes) {
         let run = item_id_from(ids, item.run.map(|run| run.uuid()), call)

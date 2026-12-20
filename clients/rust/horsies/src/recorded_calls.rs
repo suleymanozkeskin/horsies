@@ -149,13 +149,19 @@ fn send_call_of<In: Value, T, E>(
             },
         }),
     };
+    let Some(retention) = item.retention else {
+        crate::link::defect(
+            format!("task {}", call.task_name()),
+            "a typed task send carried no retention".to_owned(),
+        )
+    };
     Ok(SendCall {
         task_run_id: None,
         task_name: wire::text(name, "task", call.task_name())?,
         queue_override: item.queue,
         priority: Small(priority),
         max_attempts: Small(max_attempts),
-        retention: item.retention,
+        retention,
         plain_input: item.input,
         due: due_of(item.due.0),
         deadline,

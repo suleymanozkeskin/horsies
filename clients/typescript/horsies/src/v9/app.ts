@@ -2941,7 +2941,10 @@ export function createHorsiesApp(
     const startedAt = startProducerTimer();
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as unknown as TaskDefinitionInternal<I, O, E>;
-    const queueName = sendOptions?.queue?.name ?? def._execution._queue.name;
+    // SAFETY: a caller bypassing the public signature may pass a database step task, whose `kind` is "DATABASE_STEP_TASK" and which has no `_execution`.
+    const isDatabaseStep = (def as { readonly kind?: string }).kind === "DATABASE_STEP_TASK";
+    const defaultQueueName = isDatabaseStep ? "(unknown)" : def._execution._queue.name;
+    const queueName = sendOptions?.queue?.name ?? defaultQueueName;
 
     const record = (outcome: object): object => {
       recordTaskSend(task.name, queueName, outcome, startedAt);
@@ -3004,7 +3007,9 @@ export function createHorsiesApp(
           input: inputBytes,
           priority: sendOptions?.priority ?? null,
           queue: sendOptions?.queue?.name ?? null,
-          retention: encodeRetentionOption(sendOptions?.retention, def._retention ?? defaultRetention),
+          retention: isDatabaseStep && sendOptions?.retention === undefined
+            ? null
+            : encodeRetentionOption(sendOptions?.retention, def._retention ?? defaultRetention),
           due: encodeDueOption(sendOptions?.delay),
           deadline: encodeTaskDeadlineOption(sendOptions?.deadline),
           key: encodeOnceOption(key),
@@ -3144,11 +3149,14 @@ export function createHorsiesApp(
     const startedAt = startProducerTimer();
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as unknown as TaskDefinitionInternal<I, O, E>;
-    const queueNames = new Set(items.map((item) => item.queue?.name ?? def._execution._queue.name));
+    // SAFETY: a caller bypassing the public signature may pass a database step task, whose `kind` is "DATABASE_STEP_TASK" and which has no `_execution`.
+    const isDatabaseStep = (def as { readonly kind?: string }).kind === "DATABASE_STEP_TASK";
+    const defaultQueueName = isDatabaseStep ? "(unknown)" : def._execution._queue.name;
+    const queueNames = new Set(items.map((item) => item.queue?.name ?? defaultQueueName));
 
     const queueName =
       queueNames.size === 0
-        ? def._execution._queue.name
+        ? defaultQueueName
         : queueNames.size === 1
           ? [...queueNames][0]!
           : "(unknown)";
@@ -3206,7 +3214,9 @@ export function createHorsiesApp(
           input: inputBytes,
           priority: item.priority ?? null,
           queue: item.queue?.name ?? null,
-          retention: encodeRetentionOption(item.retention, def._retention ?? defaultRetention),
+          retention: isDatabaseStep && item.retention === undefined
+            ? null
+            : encodeRetentionOption(item.retention, def._retention ?? defaultRetention),
           due: encodeDueOption(item.delay),
           deadline: encodeTaskDeadlineOption(item.deadline),
           key: encodeOnceOption("key" in item ? item.key : undefined),

@@ -604,7 +604,7 @@ pub(crate) fn task_target_and_item<In: 'static, T, E>(
         input,
         priority,
         queue,
-        retention,
+        retention: Some(retention),
         due: due_wire(name_of_call, options.delay)?,
         deadline: options
             .deadline
@@ -1098,7 +1098,7 @@ mod tests {
     fn a_task_send_takes_the_retention_and_limit_of_its_definition() {
         let (target, item) = task_target_and_item(&specs(), &charge(), None, CALL).expect("built");
         assert_eq!(target.name.as_str(), "charge");
-        assert!(matches!(item.retention, RetentionWire::Days(_)));
+        assert!(matches!(item.retention, Some(RetentionWire::Days(_))));
         assert!(matches!(item.run_limit, Some(RunLimitWire::Whole { .. })));
         assert!(
             item.priority.is_none()
@@ -1122,7 +1122,7 @@ mod tests {
         let (_, item) = task_target_and_item(&specs(), &call, Some(&key), CALL).expect("built");
         assert_eq!(item.priority.map(|priority| priority.get()), Some(7));
         assert!(item.queue.is_some());
-        assert!(matches!(item.retention, RetentionWire::Forever));
+        assert!(matches!(item.retention, Some(RetentionWire::Forever)));
         assert!(
             matches!(item.due.0, TaskSendDue::AfterDelay(delay) if delay == Duration::from_secs(5))
         );
@@ -1134,7 +1134,7 @@ mod tests {
      {
         let call = TaskCall::<Payment, (), crate::definitions::NoError>::new("unlisted", payment());
         let (_, item) = task_target_and_item(&specs(), &call, None, CALL).expect("built");
-        assert!(matches!(item.retention, RetentionWire::Forever));
+        assert!(matches!(item.retention, Some(RetentionWire::Forever)));
         assert!(item.run_limit.is_none());
     }
 
