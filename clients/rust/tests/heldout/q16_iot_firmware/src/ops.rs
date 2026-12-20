@@ -40,9 +40,19 @@ fn classify_builtin_code(code: BuiltInCode) -> (CrashCauseCategory, &'static str
             (CrashCauseCategory::WorkerOrHostLost, "attempt lost when seat lease expired")
         }
         BuiltInCode::AttemptLostSeatDefect => (CrashCauseCategory::WorkerOrHostLost, "attempt lost to seat defect"),
+        BuiltInCode::WorkerCrashed | BuiltInCode::RunRecoveryLimitReached => {
+            (CrashCauseCategory::WorkerOrHostLost, "attempt lost to a worker crash or its recovery limit")
+        }
+        BuiltInCode::TaskCancelled | BuiltInCode::RunCancelled => {
+            (CrashCauseCategory::Cancelled, "task or run cancelled")
+        }
         BuiltInCode::TaskTimeout
         | BuiltInCode::TaskStuck
         | BuiltInCode::TaskBlockedEventLoop
+        | BuiltInCode::TaskBlockedLoop
+        | BuiltInCode::WaitTimeout
+        | BuiltInCode::TaskExpired
+        | BuiltInCode::RunExpired
         | BuiltInCode::InlineStepStoppedByWakeUpTimeLimit => {
             (CrashCauseCategory::TimeoutOrBlockedLoop, "attempt timed out or blocked its runtime")
         }
@@ -57,7 +67,35 @@ fn classify_builtin_code(code: BuiltInCode) -> (CrashCauseCategory, &'static str
         | BuiltInCode::SignalWaitTimedOut
         | BuiltInCode::UnhandledFailedOutcome
         | BuiltInCode::FailedOutcomeReturned
-        | BuiltInCode::UnhandledMaybeOutcome => {
+        | BuiltInCode::UnhandledMaybeOutcome
+        | BuiltInCode::TaskException
+        | BuiltInCode::DatabaseError
+        | BuiltInCode::WorkerResolutionError
+        | BuiltInCode::WorkerSerializationError
+        | BuiltInCode::ResultDeserializationError
+        | BuiltInCode::RunEnqueueFailed
+        | BuiltInCode::ChildGraphLoadFailed
+        | BuiltInCode::ChildGraphDepthLimitReached
+        | BuiltInCode::RunStartIncomplete
+        | BuiltInCode::StartRefused
+        | BuiltInCode::GraphContextMissingId
+        | BuiltInCode::NodeNotInContext
+        | BuiltInCode::NoTypeAvailable
+        | BuiltInCode::TaskNotFound
+        | BuiltInCode::RunNotFound
+        | BuiltInCode::NodeNotFound
+        | BuiltInCode::ResultNotAvailable
+        | BuiltInCode::ResultNotReady
+        | BuiltInCode::AsyncContext
+        | BuiltInCode::InvalidInput
+        | BuiltInCode::WaitInsideTask
+        | BuiltInCode::UnknownCustomCode
+        | BuiltInCode::RunFailed
+        | BuiltInCode::ChildRunFailed
+        | BuiltInCode::RunSuccessCaseNotMet
+        | BuiltInCode::RunOutputSkipped
+        | BuiltInCode::ValueTooLargeToRecord
+        | BuiltInCode::ValueTooLargeToPublish => {
             (CrashCauseCategory::OtherBuiltInFailure, "other built-in task failure")
         }
     }
