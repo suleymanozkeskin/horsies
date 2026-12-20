@@ -2,7 +2,7 @@
 // a hyphenated UUID and the canonical JSON carrier of the global propagator.
 
 import assert from "node:assert/strict";
-import { afterEach, describe, test } from "bun:test";
+import { afterEach, describe, test } from "node:test";
 
 import * as otel from "@opentelemetry/api";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
