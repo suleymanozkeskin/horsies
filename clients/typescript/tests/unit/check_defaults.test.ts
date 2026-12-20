@@ -45,6 +45,7 @@ function definitionsOf(options: { readonly defaultRetention?: ReturnType<typeof 
     execution: "SHARED_ASYNC",
     timeout: Duration.seconds(30),
   });
+
   const named = defineTask({
     name: "named_task",
     input: h.int(),
@@ -56,6 +57,7 @@ function definitionsOf(options: { readonly defaultRetention?: ReturnType<typeof 
     retention: Retention.days(30),
     cancelGrace: Duration.seconds(2),
   });
+
   const flow = defineDurableFunction({
     name: "plain_flow",
     version: 1,
