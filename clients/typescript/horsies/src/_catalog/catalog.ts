@@ -532,6 +532,7 @@ export const CheckProblemCode = {
   TEXT_NOT_UTF8: "TEXT_NOT_UTF8",
   APP_DATABASE_NAME_REPEATED: "APP_DATABASE_NAME_REPEATED",
   RECORD_UNION_MEMBERS_OVERLAP: "RECORD_UNION_MEMBERS_OVERLAP",
+  SCHEDULE_LIMIT_KEY_INVALID: "SCHEDULE_LIMIT_KEY_INVALID",
 } as const;
 
 export type CheckProblemCode = (typeof CheckProblemCode)[keyof typeof CheckProblemCode];
