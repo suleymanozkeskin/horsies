@@ -342,7 +342,10 @@ fn read_opt_once(reader: &mut BinaryReader<'_>) -> Result<Option<OutboxOnce>, Ou
     }
 }
 
-fn write_opt_limit(buf: &mut Vec<u8>, limit: Option<&DeclaredRunLimitBinding>) -> Result<(), OutboxError> {
+fn write_opt_limit(
+    buf: &mut Vec<u8>,
+    limit: Option<&DeclaredRunLimitBinding>,
+) -> Result<(), OutboxError> {
     match limit {
         None => {
             buf.push(0);
@@ -366,7 +369,9 @@ fn write_opt_limit(buf: &mut Vec<u8>, limit: Option<&DeclaredRunLimitBinding>) -
     }
 }
 
-fn read_opt_limit(reader: &mut BinaryReader<'_>) -> Result<Option<DeclaredRunLimitBinding>, OutboxError> {
+fn read_opt_limit(
+    reader: &mut BinaryReader<'_>,
+) -> Result<Option<DeclaredRunLimitBinding>, OutboxError> {
     match reader.read_u8().map_err(|_| malformed("bad limit tag"))? {
         0 => Ok(None),
         1 => {
@@ -380,11 +385,13 @@ fn read_opt_limit(reader: &mut BinaryReader<'_>) -> Result<Option<DeclaredRunLim
                 .map_err(|_| malformed("bad limit scope"))?
             {
                 crate::broker::registries::RunLimitScope::WholeLimit => RunLimitKeying::WholeLimit,
-                crate::broker::registries::RunLimitScope::InputField => RunLimitKeying::InputField {
-                    key_field: reader
-                        .read_string()
-                        .map_err(|_| malformed("bad limit key field"))?,
-                },
+                crate::broker::registries::RunLimitScope::InputField => {
+                    RunLimitKeying::InputField {
+                        key_field: reader
+                            .read_string()
+                            .map_err(|_| malformed("bad limit key field"))?,
+                    }
+                }
                 crate::broker::registries::RunLimitScope::CreatingRun => {
                     RunLimitKeying::CreatingRun
                 }

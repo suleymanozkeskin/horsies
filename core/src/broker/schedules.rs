@@ -4021,7 +4021,9 @@ async fn load_task_fire_metadata_in_tx(
         run_limit_key_field,
     ) {
         (None, None, None, None) => None,
-        (Some(_), Some(1), Some(limit_name), None) => Some(DeclaredRunLimitBinding::whole(limit_name)),
+        (Some(_), Some(1), Some(limit_name), None) => {
+            Some(DeclaredRunLimitBinding::whole(limit_name))
+        }
         (Some(_), Some(3), Some(limit_name), None) => {
             Some(DeclaredRunLimitBinding::creating_run(limit_name, None))
         }

@@ -265,10 +265,12 @@ fn rerun_run_limit(
         (RunLimitKeying::WholeLimit, _, _) | (RunLimitKeying::InputField { .. }, true, _) => {
             declared.clone()
         }
-        (RunLimitKeying::InputField { .. }, false, Some(limit_key_digest)) => DeclaredRunLimitBinding {
-            limit_key_digest,
-            ..declared.clone()
-        },
+        (RunLimitKeying::InputField { .. }, false, Some(limit_key_digest)) => {
+            DeclaredRunLimitBinding {
+                limit_key_digest,
+                ..declared.clone()
+            }
+        }
         (RunLimitKeying::InputField { .. }, false, None) => {
             return Err(TaskRerunError::CorruptCommandRecord {
                 reason: format!(

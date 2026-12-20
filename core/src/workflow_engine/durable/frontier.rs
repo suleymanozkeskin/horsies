@@ -1465,7 +1465,10 @@ impl DurableContext {
             .begin(IsolationLevel::ReadCommitted, deadline)
             .await
             .map_err(BrokerError::from)?;
-        tx.watch_spans(self.wake_up.workflow_run_id(), self.wake_up.retention_class_id());
+        tx.watch_spans(
+            self.wake_up.workflow_run_id(),
+            self.wake_up.retention_class_id(),
+        );
 
         let result = async {
             let run = self.lock_and_fence_in_tx(&mut tx, deadline).await?;
@@ -2111,7 +2114,10 @@ impl DurableContext {
             .begin(IsolationLevel::ReadCommitted, deadline)
             .await
             .map_err(BrokerError::from)?;
-        tx.watch_spans(self.wake_up.workflow_run_id(), self.wake_up.retention_class_id());
+        tx.watch_spans(
+            self.wake_up.workflow_run_id(),
+            self.wake_up.retention_class_id(),
+        );
 
         let result = async {
             let run = self.lock_and_fence_in_tx(&mut tx, deadline).await?;
@@ -2651,7 +2657,10 @@ impl DurableContext {
             .begin(IsolationLevel::ReadCommitted, deadline)
             .await
             .map_err(BrokerError::from)?;
-        tx.watch_spans(self.wake_up.workflow_run_id(), self.wake_up.retention_class_id());
+        tx.watch_spans(
+            self.wake_up.workflow_run_id(),
+            self.wake_up.retention_class_id(),
+        );
 
         let result = async {
             let run = self
@@ -2934,7 +2943,10 @@ impl DurableContext {
             .begin(IsolationLevel::ReadCommitted, deadline)
             .await
             .map_err(BrokerError::from)?;
-        tx.watch_spans(self.wake_up.workflow_run_id(), self.wake_up.retention_class_id());
+        tx.watch_spans(
+            self.wake_up.workflow_run_id(),
+            self.wake_up.retention_class_id(),
+        );
 
         let mut cascades: Vec<ChildCascadeAction> = Vec::new();
         let mut newly_cancelled_members: Vec<(i32, DateTime<Utc>, i32)> = Vec::new();
@@ -3812,7 +3824,10 @@ impl DurableContext {
             .begin(IsolationLevel::ReadCommitted, deadline)
             .await
             .map_err(BrokerError::from)?;
-        tx.watch_spans(self.wake_up.workflow_run_id(), self.wake_up.retention_class_id());
+        tx.watch_spans(
+            self.wake_up.workflow_run_id(),
+            self.wake_up.retention_class_id(),
+        );
 
         let result = async {
             let run = self.lock_and_fence_resolving_in_tx(&mut tx, deadline).await?;
@@ -4878,7 +4893,10 @@ impl DurableContext {
             .begin(IsolationLevel::ReadCommitted, deadline)
             .await
             .map_err(BrokerError::from)?;
-        tx.watch_spans(self.wake_up.workflow_run_id(), self.wake_up.retention_class_id());
+        tx.watch_spans(
+            self.wake_up.workflow_run_id(),
+            self.wake_up.retention_class_id(),
+        );
 
         let result = async {
             let run = self

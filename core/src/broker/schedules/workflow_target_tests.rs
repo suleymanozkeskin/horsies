@@ -749,7 +749,10 @@ async fn a_scheduler_fire_of_a_workflow_with_an_input_field_limit_takes_the_key_
         .get(0);
     assert_eq!(
         stored,
-        Some(DeclaredRunLimitBinding::input_field("wf.tenant", "tenant", br#""acme""#).limit_key_digest)
+        Some(
+            DeclaredRunLimitBinding::input_field("wf.tenant", "tenant", br#""acme""#)
+                .limit_key_digest
+        )
     );
     h.teardown().await;
 }

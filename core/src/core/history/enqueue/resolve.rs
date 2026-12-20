@@ -457,8 +457,7 @@ pub(crate) fn bind_routes(
 mod tests {
     use super::*;
     use crate::core::history::enqueue::{
-        prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, RunLimitKeying,
-        TaskSendItem,
+        prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, RunLimitKeying, TaskSendItem,
     };
     use crate::workflow_engine::limit_keying::RegisteredRunLimit;
 

@@ -135,7 +135,11 @@ async fn a_paused_run_starts_no_new_step_and_resumes_at_the_call() {
                 .await
                 .expect("read the steps before the pause");
             assert_eq!(
-                before.items.iter().map(|step| step.kind()).collect::<Vec<_>>(),
+                before
+                    .items
+                    .iter()
+                    .map(|step| step.kind())
+                    .collect::<Vec<_>>(),
                 vec![StepKind::Sleep]
             );
             assert_applied(app.pause(&started.run, "hold the task step").await);
@@ -161,7 +165,10 @@ async fn a_paused_run_starts_no_new_step_and_resumes_at_the_call() {
                 vec![StepKind::Sleep],
                 "a paused run started no new step"
             );
-            let state = app.state(&started.run).await.expect("read the paused state");
+            let state = app
+                .state(&started.run)
+                .await
+                .expect("read the paused state");
             assert!(
                 matches!(state.state, WorkflowRunStatus::Paused(_)),
                 "{}",

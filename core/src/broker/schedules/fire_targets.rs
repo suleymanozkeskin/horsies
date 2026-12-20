@@ -408,7 +408,9 @@ fn declared_fire_limit(
     });
     match scope {
         RunLimitScope::WholeLimit => Ok(Some(DeclaredRunLimitBinding::whole(limit_name))),
-        RunLimitScope::CreatingRun => Ok(Some(DeclaredRunLimitBinding::creating_run(limit_name, None))),
+        RunLimitScope::CreatingRun => Ok(Some(DeclaredRunLimitBinding::creating_run(
+            limit_name, None,
+        ))),
         RunLimitScope::InputField => {
             let Some(field) = key_field else {
                 panic!(

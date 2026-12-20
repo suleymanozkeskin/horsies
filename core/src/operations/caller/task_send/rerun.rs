@@ -203,16 +203,12 @@ impl RerunTaskRunInCaller {
                 Ok(outcome
                     .map(|outcome| CallerRerunAnswer::Horsies(rerun_outcome(outcome, lineage))))
             }
-            CallerDatabase::App(outbox) => outbox_rerun_with_origin(
-                &mut run,
-                outbox,
-                prepared.command_id,
-                &payload,
-                origin,
-            )
-            .await
-            .map(|call| queued(CallerRerunAnswer::Queued { lineage, call }))
-            .map_err(|error| error.failure(&site)),
+            CallerDatabase::App(outbox) => {
+                outbox_rerun_with_origin(&mut run, outbox, prepared.command_id, &payload, origin)
+                    .await
+                    .map(|call| queued(CallerRerunAnswer::Queued { lineage, call }))
+                    .map_err(|error| error.failure(&site))
+            }
         }
     }
 }
