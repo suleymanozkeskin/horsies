@@ -338,17 +338,15 @@ def test_several_independent_problems_of_one_worker_are_one_invalid_config_that_
     assert codes.count(horsies.CheckProblemCode.SELF_STOP_NOT_ABOVE_BEAT_INTERVAL) == 1
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason='every independent problem of one configuration is in one InvalidConfig: a problem of the database stops '
-    'the check, so the problems of the worker are not listed',
-)
 def test_independent_problems_of_the_database_and_of_the_worker_are_listed_in_one_invalid_config() -> None:
     created = _create(
         database=horsies.Database(url='mysql://h/d'), worker=_shared_worker(claim_lease=timedelta(0))
     )
     codes = {code for code, _, _ in _problems(created)}
-    assert codes == {horsies.CheckProblemCode.DATABASE_URL_MALFORMED, horsies.CheckProblemCode.VALUE_OUT_OF_BOUND}
+    assert codes == {
+        horsies.CheckProblemCode.DATABASE_URL_MALFORMED,
+        horsies.CheckProblemCode.DURATION_NOT_ABOVE_ZERO,
+    }
 
 
 def test_one_problem_is_one_invalid_config_with_one_problem() -> None:
