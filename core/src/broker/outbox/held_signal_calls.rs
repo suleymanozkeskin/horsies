@@ -413,8 +413,10 @@ pub(crate) fn encode_signal_payload(
 }
 
 /// The payload of a signal in the outbox of a separate app database (kind 2):
-/// version 3 (the names form), the target run and the values, with the target class 0 and the
-/// target flag not yet located. The relay locates the target when it applies
+/// version 3 (the names form), then the body of a held signal that
+/// `decode_held_signal_payload` reads: the caller origin, the target run with
+/// the target class 0 and the target flag not yet located, the expected
+/// workflow name and the values. The relay locates the target when it applies
 /// the row.
 pub(crate) fn encode_outbox_signal_payload(
     target_run_id: Uuid,
@@ -423,9 +425,11 @@ pub(crate) fn encode_outbox_signal_payload(
 ) -> Result<Vec<u8>, HeldPayloadTooLarge> {
     let [_, kind_byte] = CallerCommandKind::Signal.to_db_code().to_be_bytes();
     let mut buf = vec![super::call_names::OUTBOX_PAYLOAD_VERSION, kind_byte];
+    HeldCallOrigin::Caller.write(&mut buf);
     buf.extend_from_slice(target_run_id.as_bytes());
     buf.extend_from_slice(&0_i16.to_be_bytes());
     buf.push(TARGET_NOT_YET_LOCATED);
+    buf.push(WORKFLOW_NAME_KNOWN);
     write_bytes(&mut buf, expected_workflow_name.as_bytes())?;
     write_values(&mut buf, values)?;
     bounded_payload(buf)
@@ -751,6 +755,32 @@ mod pure_tests {
             }
         );
         assert!(decode_held_signal_payload(HeldSignalKind::SignalOrStart, &bytes).is_err());
+    }
+
+    #[test]
+    fn an_outbox_signal_payload_decodes_as_a_caller_signal_for_a_run_not_yet_located() {
+        let prepared = prepared_signal(SignalMatchKey::NoKey);
+        let command_id = prepared.request_id;
+        let values = encode_held_values(None, &prepared, command_id, PayloadBound::StoredMaximum)
+            .expect("values");
+        let run = prepared.target.workflow_run_id;
+        let bytes = encode_outbox_signal_payload(run, "wf.held", &values).expect("encode");
+        assert_eq!(bytes.first(), Some(&super::super::call_names::OUTBOX_PAYLOAD_VERSION));
+        let (command, origin) =
+            decode_held_signal_payload(HeldSignalKind::Signal, &bytes).expect("decode");
+        assert_eq!(origin, HeldCallOrigin::Caller);
+        assert_eq!(
+            command,
+            HeldSignalCommand::Signal {
+                target: WorkflowRunLocation {
+                    workflow_run_id: run,
+                    retention_class_id: 0,
+                },
+                target_knowledge: SignalTargetKnowledge::NotYetLocated,
+                expected_workflow_name: Some("wf.held".to_owned()),
+                values,
+            }
+        );
     }
 
     #[test]
