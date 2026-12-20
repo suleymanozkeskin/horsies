@@ -93,6 +93,8 @@ pub mod reviews;
 pub mod claims_desk;
 pub mod fleet;
 pub mod refunds;
+pub mod rerun_desk;
+pub mod whole_key;
 pub mod back_office;
 pub mod batch_import;
 pub mod books;
@@ -140,6 +142,9 @@ use crate::selection::{Program, Selection};
 pub fn worker_client(selection: Selection, database_url: &str) -> Result<Client, InvalidConfig> {
     if matches!(selection.program, Program::Storefront) {
         return storefront::create_worker_client(selection, database_url);
+    }
+    if matches!(selection.program, Program::RerunDesk) {
+        return rerun_desk::create_worker_client(selection, database_url);
     }
     if matches!(selection.program, Program::Console) {
         let client = Client::create(
@@ -448,6 +453,14 @@ pub fn worker_client(selection: Selection, database_url: &str) -> Result<Client,
         Program::Notifications => (
             notifications::definitions(selection.mode),
             notifications::worker(selection.mode),
+        ),
+        Program::RerunDesk => (
+            rerun_desk::definitions(selection.mode),
+            rerun_desk::worker(selection.mode),
+        ),
+        Program::WholeKey => (
+            whole_key::definitions(selection.mode),
+            whole_key::worker(selection.mode),
         ),
     };
     Client::create(
