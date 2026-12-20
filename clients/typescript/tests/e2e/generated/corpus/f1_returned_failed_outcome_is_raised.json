@@ -62,9 +62,9 @@
     }
   ],
   "name": "f1_returned_failed_outcome_is_raised",
-  "reason": "TypeScript client finding F1: a durable body that returns a failed outcome is encoded as RAISED (WORKFLOW_CODE_RAISED) and quarantined; it must end FAILED with the view outcome_returned.",
+  "reason": "Fixed in the TypeScript client; the case must pass. The finding was: a durable body that returns a failed outcome is encoded as RAISED (WORKFLOW_CODE_RAISED) and quarantined; it must end FAILED with the view outcome_returned.",
   "saved_on": "2026-12-19",
-  "status": "open",
+  "status": "fixed",
   "target": {
     "difference": "/end",
     "engine_code": null,

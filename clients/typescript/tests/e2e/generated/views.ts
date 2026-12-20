@@ -168,11 +168,11 @@ function viewOfReason(reason: unknown): JsonObject {
   const code = String(reason.code ?? "");
 
   switch (kind) {
+    case "FAILED_OUTCOME_RETURNED":
+      return typeof reason.detail === "string"
+        ? { class: "outcome_returned", cause: viewOfReturnedCode(reason.detail) }
+        : unmodelled(reason);
     case "SYSTEM_FAILURE":
-      if (code === "FAILED_OUTCOME_RETURNED") {
-        return { class: "outcome_returned", cause: viewOfReturnedCode(String(reason.detail ?? "")) };
-      }
-
       return { class: "system_failure", code };
     case "CANCELLED":
       switch (code) {

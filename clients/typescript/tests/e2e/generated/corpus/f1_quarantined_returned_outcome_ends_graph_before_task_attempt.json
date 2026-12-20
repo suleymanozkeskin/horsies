@@ -143,9 +143,9 @@
     }
   ],
   "name": "f1_quarantined_returned_outcome_ends_graph_before_task_attempt",
-  "reason": "TypeScript client finding F1 surface: the quarantine of a child that returns a failed outcome keeps the graph open, so a task node behind a join makes its attempt where the model expects the graph ending to cancel it before any attempt.",
+  "reason": "Fixed in the TypeScript client; the case must pass. The finding was: the quarantine of a child that returns a failed outcome keeps the graph open, so a task node behind a join makes its attempt where the model expects the graph ending to cancel it before any attempt.",
   "saved_on": "2026-12-19",
-  "status": "open",
+  "status": "fixed",
   "target": {
     "difference": null,
     "engine_code": null,

@@ -123,9 +123,9 @@
     }
   ],
   "name": "f1_quarantined_returned_outcome_stops_later_reads",
-  "reason": "TypeScript client finding F1 surface: a child that returns a failed outcome is quarantined instead of ending FAILED, so the parent waits past its WaitAll and the record and reads after it never run.",
+  "reason": "Fixed in the TypeScript client; the case must pass. The finding was: a child that returns a failed outcome is quarantined instead of ending FAILED, so the parent waits past its WaitAll and the record and reads after it never run.",
   "saved_on": "2026-12-19",
-  "status": "open",
+  "status": "fixed",
   "target": {
     "difference": null,
     "engine_code": null,

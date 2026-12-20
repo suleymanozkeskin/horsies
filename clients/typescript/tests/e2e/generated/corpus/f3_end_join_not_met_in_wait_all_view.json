@@ -80,9 +80,9 @@
     }
   ],
   "name": "f3_end_join_not_met_in_wait_all_view",
-  "reason": "TypeScript client finding F3 surface: the WaitAll view of a child graph whose end join cannot hold decodes END_JOIN_NOT_MET as a system failure instead of end_join_not_met.",
+  "reason": "Fixed in the TypeScript client; the case must pass. The finding was: the WaitAll view of a child graph whose end join cannot hold decodes END_JOIN_NOT_MET as a system failure instead of end_join_not_met.",
   "saved_on": "2026-12-19",
-  "status": "open",
+  "status": "fixed",
   "target": {
     "difference": "/value/entries[]/views[]/class",
     "engine_code": null,

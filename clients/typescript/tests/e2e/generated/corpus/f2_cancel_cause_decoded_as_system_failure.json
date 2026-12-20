@@ -67,9 +67,9 @@
     }
   ],
   "name": "f2_cancel_cause_decoded_as_system_failure",
-  "reason": "TypeScript client finding F2: reviveFailedStep decodes a failed step or child outcome with a cancel-cause code (CANCELLED_BY_OPERATOR) as a system failure; it must be NotCompleted(Cancelled(...)).",
+  "reason": "Fixed in the TypeScript client; the case must pass. The finding was: reviveFailedStep decodes a failed step or child outcome with a cancel-cause code (CANCELLED_BY_OPERATOR) as a system failure; it must be NotCompleted(Cancelled(...)).",
   "saved_on": "2026-12-19",
-  "status": "open",
+  "status": "fixed",
   "target": {
     "difference": "/value/entries[]/view/cause",
     "engine_code": null,

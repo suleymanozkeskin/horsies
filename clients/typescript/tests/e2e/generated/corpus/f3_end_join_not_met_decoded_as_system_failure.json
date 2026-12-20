@@ -81,9 +81,9 @@
     }
   ],
   "name": "f3_end_join_not_met_decoded_as_system_failure",
-  "reason": "TypeScript client finding F3: reviveFailedStep decodes the code END_JOIN_NOT_MET of a failed child graph outcome as a system failure; it must be NotCompleted(EndJoinNotMet).",
+  "reason": "Fixed in the TypeScript client; the case must pass. The finding was: reviveFailedStep decodes the code END_JOIN_NOT_MET of a failed child graph outcome as a system failure; it must be NotCompleted(EndJoinNotMet).",
   "saved_on": "2026-12-19",
-  "status": "open",
+  "status": "fixed",
   "target": {
     "difference": "/value/entries[]/view/class",
     "engine_code": null,
