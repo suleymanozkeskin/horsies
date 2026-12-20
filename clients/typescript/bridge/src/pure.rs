@@ -3,8 +3,13 @@
 //! installation reset CLI bridge.
 
 use chrono::{DateTime, Utc};
+use horsies_core::catalog::CodeEnum;
 use horsies_core::check::{
-    check_definitions, schedule_pattern_text_problems, CheckExitCode, DefinitionInputs, NotRunCause,
+    check_definitions, format_default_line, render_live_check_found_problems,
+    render_live_check_not_run, render_live_check_passed, render_static_check_passed,
+    render_static_check_refused, schedule_pattern_text_problems, CheckExitCode,
+    CheckPassed as CoreCheckPassed, CheckProblem as CoreCheckProblem, CheckProblemCode,
+    CheckReport, CheckReportLine, CheckSeverity, CheckStream, DefinitionInputs, NotRunCause,
 };
 use horsies_core::client::{ClientFamily, ConnectInputs, PoolProfile};
 use horsies_core::definitions::{fire_times_between, parse_schedule_pattern, WorkflowForm};
@@ -649,6 +654,170 @@ pub fn stored_step_options(
             }),
         },
     )
+}
+
+/// One line of a rendered check report.
+#[napi(object)]
+pub struct NativeCheckReportLine {
+    pub stream: String,
+    pub text: String,
+}
+
+/// The rendered lines and exit code of a `check` or `check --live` command.
+#[napi(object)]
+pub struct NativeCheckReport {
+    pub lines: Vec<NativeCheckReportLine>,
+    pub exit_code: u32,
+}
+
+/// One rendered default entry to pass into `render_static_check_report`.
+#[napi(object)]
+pub struct NativeRenderedDefault {
+    pub subject: String,
+    pub option: String,
+    pub value: String,
+}
+
+fn parse_native_problems(
+    problems: Vec<NativeCheckProblem>,
+) -> Result<Vec<CoreCheckProblem>, String> {
+    let mut out = Vec::with_capacity(problems.len());
+    for problem in problems {
+        let code = CheckProblemCode::VARIANTS
+            .iter()
+            .copied()
+            .find(|c| CodeEnum::wire_value(c) == problem.code)
+            .ok_or_else(|| format!("unknown check problem code {:?}", problem.code))?;
+        let severity = match problem.severity.as_str() {
+            "PROBLEM" => CheckSeverity::Problem,
+            "FINDING" => CheckSeverity::Finding,
+            other => return Err(format!("unknown check severity {other:?}")),
+        };
+        out.push(CoreCheckProblem::new(
+            code,
+            severity,
+            &problem.subject,
+            &problem.detail,
+        ));
+    }
+    Ok(out)
+}
+
+fn native_check_report(report: &CheckReport) -> NativeCheckReport {
+    NativeCheckReport {
+        lines: report
+            .lines
+            .iter()
+            .map(|line| NativeCheckReportLine {
+                stream: line.stream.as_text().to_owned(),
+                text: line.text.clone(),
+            })
+            .collect(),
+        exit_code: u32::from(report.exit_code.number()),
+    }
+}
+
+/// Renders a static `check` report via the core renderer. Pure.
+#[napi(ts_return_type = "NativeEnvelope<NativeCheckReport>")]
+pub fn render_static_check_report(
+    ok: bool,
+    definitions: u32,
+    builders_run: u32,
+    problems: Vec<NativeCheckProblem>,
+    defaults: Vec<NativeRenderedDefault>,
+) -> Envelope<NativeCheckReport> {
+    sync_call("render_static_check_report", || {
+        let parsed = match parse_native_problems(problems) {
+            Ok(p) => p,
+            Err(rule) => {
+                return Envelope::Thrown(crate::call::thrown::NativeThrown::ClientDefect {
+                    subject: "render_static_check_report".to_owned(),
+                    rule,
+                });
+            }
+        };
+        let report = if ok {
+            let mut r = render_static_check_passed(&CoreCheckPassed {
+                definitions,
+                builders_run,
+                findings: parsed,
+                defaults: Vec::new(),
+            });
+            for entry in defaults {
+                r.lines.push(CheckReportLine {
+                    stream: CheckStream::Stdout,
+                    text: format_default_line(&entry.subject, &entry.option, &entry.value),
+                });
+            }
+            r
+        } else {
+            render_static_check_refused(&parsed)
+        };
+        Envelope::Value(native_check_report(&report))
+    })
+}
+
+/// Renders a `check --live` report via the core renderer, carrying static findings. Pure.
+#[napi(ts_return_type = "NativeEnvelope<NativeCheckReport>")]
+pub fn render_live_check_report(
+    kind: String,
+    installation: Option<String>,
+    static_findings: Vec<NativeCheckProblem>,
+    live_problems: Vec<NativeCheckProblem>,
+    error_code: Option<String>,
+    error_detail: Option<String>,
+) -> Envelope<NativeCheckReport> {
+    sync_call("render_live_check_report", || {
+        let static_core = match parse_native_problems(static_findings) {
+            Ok(p) => p,
+            Err(rule) => {
+                return Envelope::Thrown(crate::call::thrown::NativeThrown::ClientDefect {
+                    subject: "render_live_check_report".to_owned(),
+                    rule,
+                });
+            }
+        };
+        let report = match kind.as_str() {
+            "PASSED" => {
+                render_live_check_passed(installation.as_deref().unwrap_or(""), &static_core)
+            }
+            "FOUND_PROBLEMS" => {
+                let live_core = match parse_native_problems(live_problems) {
+                    Ok(p) => p,
+                    Err(rule) => {
+                        return Envelope::Thrown(crate::call::thrown::NativeThrown::ClientDefect {
+                            subject: "render_live_check_report".to_owned(),
+                            rule,
+                        });
+                    }
+                };
+                render_live_check_found_problems(
+                    installation.as_deref().unwrap_or(""),
+                    &static_core,
+                    &live_core,
+                )
+            }
+            "TRANSIENT_FAULT" => render_live_check_not_run(
+                &static_core,
+                NotRunCause::TransientFault,
+                error_code.as_deref().unwrap_or(""),
+                error_detail.as_deref().unwrap_or(""),
+            ),
+            "DEPLOY_REFUSAL" => render_live_check_not_run(
+                &static_core,
+                NotRunCause::DeployRefusal,
+                error_code.as_deref().unwrap_or(""),
+                error_detail.as_deref().unwrap_or(""),
+            ),
+            other => {
+                return Envelope::Thrown(crate::call::thrown::NativeThrown::ClientDefect {
+                    subject: "render_live_check_report".to_owned(),
+                    rule: format!("unknown live check report kind {other:?}"),
+                });
+            }
+        };
+        Envelope::Value(native_check_report(&report))
+    })
 }
 
 /// The exit status of a check command that listed `problems` problems that block and `findings` findings that do

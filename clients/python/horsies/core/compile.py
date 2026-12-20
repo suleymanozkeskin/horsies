@@ -70,12 +70,12 @@ if TYPE_CHECKING:
         DatabaseStepTask,
         Definitions,
         EndHook,
-        ExecutionKind,
         Graph,
         KeyedRunLimit,
         OnStopRequest,
         Queue,
         Retention,
+        Retry,
         RunLimit,
         Schedule,
         Task,
@@ -184,20 +184,35 @@ def _distinct(declarations: list[BridgeDict]) -> list[BridgeDict]:
     return distinct
 
 
-def _compiled_cancel_grace_micros(
-    kind: ExecutionKind,
-    on_stop_request: OnStopRequest | None,
-    cancel_grace: timedelta | None,
-) -> int | None:
-    """The stored `cancel_grace_micros` of a task, as the core reads it for its stop request choice: an isolated task
-    with `LEAVE_TO_BODY` stores none, every other task with a grace stores its microsecond count."""
-    from horsies._definitions import ExecutionKind, OnStopRequest
-
-    if cancel_grace is None:
+def _declared_retry(retry: Retry | None, is_set: bool) -> BridgeDict | None:
+    """The declared retry policy for the core check: `None` when omitted, `{'kind': 'NONE'}` when explicitly set to
+    `Retry.none()`, else the full retry declaration."""
+    if not is_set:
         return None
-    if kind is ExecutionKind.ISOLATED and on_stop_request is OnStopRequest.LEAVE_TO_BODY:
+    if retry is None or retry._kind == 'NONE':
+        return {'kind': 'NONE'}
+    return retry_declaration(retry)
+
+
+def _declared_cancel_grace_micros(
+    cancel_grace: timedelta | None,
+    is_set: bool,
+) -> int | None:
+    """The declared `cancel_grace_micros` for the core check: `None` when omitted; the core applies the default for
+    the execution mode and stop policy."""
+    if not is_set or cancel_grace is None:
         return None
     return td_us(cancel_grace)
+
+
+def _declared_on_stop_request(
+    on_stop_request: OnStopRequest | None,
+    is_set: bool,
+) -> str:
+    """The declared `on_stop_request` for the core check: `'NOT_SET'` when omitted."""
+    if not is_set or on_stop_request is None:
+        return 'NOT_SET'
+    return on_stop_request.value
 
 
 def compile_app_definitions(
@@ -272,13 +287,20 @@ def compile_app_definitions(
                 {
                     'kind': 'QUEUED',
                     'name': t.name,
-                    'queue_name': t._execution.queue.name,
+                    'queue_name': t._execution.queue.name if t._execution._queue_is_set else None,
                     'execution_mode': t._execution.kind.value,
                     'run_limit': _run_limit_binding(t._run_limit),
                     'timeout_micros': td_us(t._timeout),
-                    'cancel_grace_micros': _compiled_cancel_grace_micros(t._execution.kind, t._execution._on_stop_request, t._execution._cancel_grace),
-                    'retention': _retention_dict(retention_of(cast('Task[Any, Any, Any]', t))),
-                    'retry': retry_declaration(t._retry),
+                    'cancel_grace_micros': _declared_cancel_grace_micros(
+                        t._execution._cancel_grace, t._execution._cancel_grace_is_set
+                    ),
+                    'on_stop_request': _declared_on_stop_request(
+                        t._execution._on_stop_request, t._execution._on_stop_request_is_set
+                    ),
+                    'retention': (
+                        _retention_dict(retention_of(cast('Task[Any, Any, Any]', t))) if t._retention_is_set else None
+                    ),
+                    'retry': _declared_retry(t._retry, t._retry_is_set),
                     'declared_error_codes': decl_codes,
                     'published_value_names': [p.name for p in t._published],
                 }
@@ -291,7 +313,7 @@ def compile_app_definitions(
                     'kind': 'DATABASE_STEP',
                     'name': t.name,
                     'timeout_micros': td_us(t._timeout),
-                    'retry': retry_declaration(t._retry),
+                    'retry': _declared_retry(t._retry, t._retry_is_set),
                     'declared_error_codes': decl_codes,
                     'published_value_names': [],
                 }
@@ -314,11 +336,11 @@ def compile_app_definitions(
         ver_entry: BridgeDict = {
             'workflow_name': wf.name,
             'version': wf.version,
-            'wake_up_queue': wf_impl._execution.queue.name,
-            'wake_up_priority': wf_impl._execution.queue._priority,
+            'wake_up_queue': wf_impl._execution.queue.name if wf_impl._execution._queue_is_set else None,
+            'wake_up_priority': wf_impl._execution.queue._priority if wf_impl._execution._queue_is_set else None,
             'execution_mode': wf_impl._execution.kind.value,
             'run_limit': _run_limit_binding(wf_impl._run_limit),
-            'retention': _retention_dict(retention_of(wf_impl)),
+            'retention': _retention_dict(retention_of(wf_impl)) if wf_impl._retention_is_set else None,
             'run_deadline_us': None if wf_impl._deadline is None else td_us(wf_impl._deadline),
             'form': form,
             'run_hooks': [_hook_target_dict(h) for h in wf_impl._end_hooks],
@@ -339,7 +361,9 @@ def compile_app_definitions(
     app_defs: BridgeDict = {
         'queues': _queue_declarations(definitions),
         'retention_classes': retention_classes,
-        'default_retention': _retention_dict(definitions._default_retention),
+        'default_retention': (
+            _retention_dict(definitions._default_retention) if definitions._default_retention_is_set else None
+        ),
         'error_codes': sorted(error_codes),
         'run_limits': run_limits,
         'tasks': tasks_list,

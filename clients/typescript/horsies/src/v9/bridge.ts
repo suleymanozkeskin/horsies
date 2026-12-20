@@ -526,6 +526,27 @@ export interface BridgeAddon {
   checkExitCodeOfListed(problems: number, findings: number): NativeEnvelope<number>;
   checkExitCodeOfNotRun(cause: string): NativeEnvelope<number>;
   checkExitCodeNamed(name: string): NativeEnvelope<number>;
+  renderStaticCheckReport(
+    ok: boolean,
+    definitions: number,
+    buildersRun: number,
+    problems: ReadonlyArray<{ readonly code: string; readonly severity: string; readonly subject: string; readonly detail: string }>,
+    defaults: ReadonlyArray<{ readonly subject: string; readonly option: string; readonly value: string }>,
+  ): NativeEnvelope<{
+    readonly lines: ReadonlyArray<{ readonly stream: string; readonly text: string }>;
+    readonly exitCode: number;
+  }>;
+  renderLiveCheckReport(
+    kind: string,
+    installation: string | null | undefined,
+    staticFindings: ReadonlyArray<{ readonly code: string; readonly severity: string; readonly subject: string; readonly detail: string }>,
+    liveProblems: ReadonlyArray<{ readonly code: string; readonly severity: string; readonly subject: string; readonly detail: string }>,
+    errorCode?: string | null | undefined,
+    errorDetail?: string | null | undefined,
+  ): NativeEnvelope<{
+    readonly lines: ReadonlyArray<{ readonly stream: string; readonly text: string }>;
+    readonly exitCode: number;
+  }>;
   createTestRuntime(
     definitionsBundleJson: string,
     codeManifestJson: string,

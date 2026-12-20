@@ -1,21 +1,24 @@
 //! The defaults that the definitions of an app use: the one list that
 //! `check` gives to every client.
 //!
-//! A definition uses a default of an option when the value of the option is
-//! the default value. A definition that names the default value itself uses
-//! the default too: the value is the same, so the list says nothing false.
+//! Defaults live in the core only. A client sends "not set" for every option
+//! the user did not set; a definition uses a default exactly when that option
+//! was not set by the user (an explicit value equal to the default is a user
+//! choice, not a default).
 //!
 //! The default values are:
-//! - queue: [`DEFAULT_QUEUE_NAME`], priority [`DEFAULT_QUEUE_PRIORITY`], no cap;
+//! - queue: [`DEFAULT_QUEUE_NAME`], priority [`DEFAULT_QUEUE_PRIORITY`];
 //! - retry: none (at most one attempt);
 //! - retention: the default retention of the definitions
-//!   ([`DeclaredDefinitions::default_retention`]);
-//! - cancel grace: [`DEFAULT_CANCEL_GRACE_MICROS`].
+//!   ([`effective_default_retention`]: `DeclaredDefinitions::default_retention`,
+//!   or [`DEFAULT_DEFINITION_RETENTION_DAYS`] when not set);
+//! - cancel grace: [`DEFAULT_CANCEL_GRACE_MICROS`] for `SHARED_ASYNC` and for
+//!   `ISOLATED` unless `on_stop_request` is `LeaveToBody`.
 //!
 //! Each option applies where its definition has it: a queued task has the
-//! queue, the retry, the retention and (with a seat to cancel) the cancel
-//! grace; a database step task has the retry; a workflow version has the
-//! queue of its wake-ups and the retention.
+//! queue, the retry, the retention and (when its mode and stop policy take a
+//! grace) the cancel grace; a database step task has the retry; a workflow
+//! version has the queue of its wake-ups and the retention.
 
 #![deny(
     clippy::too_many_lines,
@@ -29,12 +32,16 @@
 use crate::broker::registries::ExecutionMode;
 use crate::check::client_problem::CheckSubject;
 use crate::check::declared::{
-    DeclaredCancelGrace, DeclaredDefinitions, DeclaredQueue, DeclaredQueueCap, DeclaredRetention,
-    DeclaredTask, DeclaredTaskPlacement, DeclaredTaskRetry, DeclaredWorkflowVersion,
+    DeclaredCancelGrace, DeclaredDefinitions, DeclaredNumber, DeclaredOnStopRequest,
+    DeclaredRetention, DeclaredTask, DeclaredTaskPlacement, DeclaredTaskRetry,
+    DeclaredWorkflowVersion,
 };
 use crate::core::config::queue::{DEFAULT_QUEUE_NAME, DEFAULT_QUEUE_PRIORITY};
-use crate::core::task::execution::GraceUse;
 use crate::core::task::DEFAULT_CANCEL_GRACE_MICROS;
+
+/// The default retention of a definition when neither the definition nor
+/// `Definitions::default_retention` names one (API v10: 7 days).
+pub const DEFAULT_DEFINITION_RETENTION_DAYS: i64 = 7;
 
 /// An option of a definition that has a default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -69,11 +76,11 @@ impl DefaultedOption {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UsedDefault {
     /// The default queue: [`DEFAULT_QUEUE_NAME`], priority
-    /// [`DEFAULT_QUEUE_PRIORITY`], no cap.
+    /// [`DEFAULT_QUEUE_PRIORITY`].
     Queue,
     /// No retry: the first failed attempt ends the run.
     Retry,
-    /// The default retention of the definitions.
+    /// The effective default retention of the definitions.
     Retention(DeclaredRetention),
     /// The cancel grace [`DEFAULT_CANCEL_GRACE_MICROS`].
     CancelGrace,
@@ -136,40 +143,76 @@ impl DefinitionDefaults {
     }
 }
 
-/// Whether the queue `name` is the default queue: it has the default name,
-/// and every declaration of that name has the default priority and no cap.
-/// A definition that names the default queue with no declaration of it uses
-/// the default queue itself. Pure.
-fn is_default_queue(queues: &[DeclaredQueue], name: &str) -> bool {
-    name == DEFAULT_QUEUE_NAME
-        && queues
-            .iter()
-            .filter(|queue| queue.name == name)
-            .all(|queue| {
-                queue.priority.is(i64::from(DEFAULT_QUEUE_PRIORITY))
-                    && matches!(queue.cap, DeclaredQueueCap::Unlimited)
-            })
+/// The effective default retention of `definitions`: its own
+/// `default_retention`, or [`DEFAULT_DEFINITION_RETENTION_DAYS`] when not set.
+/// Pure.
+pub(crate) fn effective_default_retention(definitions: &DeclaredDefinitions) -> DeclaredRetention {
+    definitions
+        .default_retention
+        .clone()
+        .unwrap_or(DeclaredRetention::Days(DeclaredNumber::Whole(
+            DEFAULT_DEFINITION_RETENTION_DAYS,
+        )))
 }
 
-/// Whether a task with this retry policy uses the default retry. Pure.
-const fn is_default_retry(retry: &DeclaredTaskRetry) -> bool {
-    match retry {
-        DeclaredTaskRetry::NoRetry => true,
-        DeclaredTaskRetry::RetryOn { .. } => false,
+/// Whether `mode` and `on_stop_request` take the core default cancel grace when
+/// none was set by the user: `SHARED_ASYNC` always, `ISOLATED` unless
+/// `LeaveToBody`, and never `SHARED_THREAD`. Pure.
+pub(crate) const fn mode_takes_default_cancel_grace(
+    mode: ExecutionMode,
+    on_stop_request: DeclaredOnStopRequest,
+) -> bool {
+    match (mode, on_stop_request) {
+        (ExecutionMode::SharedAsync, _) => true,
+        (ExecutionMode::Isolated, DeclaredOnStopRequest::LeaveToBody) => false,
+        (
+            ExecutionMode::Isolated,
+            DeclaredOnStopRequest::NotSet | DeclaredOnStopRequest::KillAfterGrace,
+        ) => true,
+        (ExecutionMode::SharedThread, _) => false,
     }
 }
 
-/// Whether a queued task with this cancel grace and mode uses the default
-/// cancel grace. A task with no grace and a mode that takes none uses no
-/// grace at all. Pure.
-fn uses_default_cancel_grace(grace: &DeclaredCancelGrace, mode: ExecutionMode) -> bool {
-    match (grace, mode.grace_use()) {
-        (DeclaredCancelGrace::NotSet, GraceUse::Needed) => true,
-        (DeclaredCancelGrace::NotSet, GraceUse::Optional | GraceUse::NotTaken) => false,
-        (
-            DeclaredCancelGrace::Microseconds(micros),
-            GraceUse::Needed | GraceUse::Optional | GraceUse::NotTaken,
-        ) => i64::try_from(DEFAULT_CANCEL_GRACE_MICROS).is_ok_and(|default| micros.is(default)),
+/// The effective cancel grace of a queued task: leaves explicit values intact
+/// and applies [`DEFAULT_CANCEL_GRACE_MICROS`] when not set and the mode and
+/// stop policy take one. Pure.
+pub(crate) fn effective_cancel_grace(
+    mode: ExecutionMode,
+    on_stop_request: DeclaredOnStopRequest,
+    grace: &DeclaredCancelGrace,
+) -> DeclaredCancelGrace {
+    match grace {
+        DeclaredCancelGrace::Microseconds(micros) => {
+            DeclaredCancelGrace::Microseconds(micros.clone())
+        }
+        DeclaredCancelGrace::NotSet if mode_takes_default_cancel_grace(mode, on_stop_request) => {
+            match i64::try_from(DEFAULT_CANCEL_GRACE_MICROS) {
+                Ok(micros) => DeclaredCancelGrace::Microseconds(DeclaredNumber::Whole(micros)),
+                Err(_) => panic!("DEFAULT_CANCEL_GRACE_MICROS fits i64"),
+            }
+        }
+        DeclaredCancelGrace::NotSet => DeclaredCancelGrace::NotSet,
+    }
+}
+
+/// Whether a retry policy was not set by the user. Pure.
+const fn is_retry_not_set(retry: &DeclaredTaskRetry) -> bool {
+    match retry {
+        DeclaredTaskRetry::NotSet => true,
+        DeclaredTaskRetry::NoRetry | DeclaredTaskRetry::RetryOn { .. } => false,
+    }
+}
+
+/// Whether a queued task used the default cancel grace (not set by the user,
+/// and its mode and stop policy take one). Pure.
+const fn uses_default_cancel_grace(
+    grace: &DeclaredCancelGrace,
+    mode: ExecutionMode,
+    on_stop_request: DeclaredOnStopRequest,
+) -> bool {
+    match grace {
+        DeclaredCancelGrace::NotSet => mode_takes_default_cancel_grace(mode, on_stop_request),
+        DeclaredCancelGrace::Microseconds(_) => false,
     }
 }
 
@@ -181,24 +224,27 @@ fn task_defaults(definitions: &DeclaredDefinitions, task: &DeclaredTask) -> Vec<
             queue_name,
             execution_mode,
             cancel_grace,
+            on_stop_request,
             retention,
             ..
         } => {
-            if is_default_queue(&definitions.queues, queue_name) {
+            if queue_name.is_none() {
                 used.push(UsedDefault::Queue);
             }
-            if is_default_retry(&task.retry) {
+            if is_retry_not_set(&task.retry) {
                 used.push(UsedDefault::Retry);
             }
-            if *retention == definitions.default_retention {
-                used.push(UsedDefault::Retention(retention.clone()));
+            if retention.is_none() {
+                used.push(UsedDefault::Retention(effective_default_retention(
+                    definitions,
+                )));
             }
-            if uses_default_cancel_grace(cancel_grace, *execution_mode) {
+            if uses_default_cancel_grace(cancel_grace, *execution_mode, *on_stop_request) {
                 used.push(UsedDefault::CancelGrace);
             }
         }
         DeclaredTaskPlacement::DatabaseStep => {
-            if is_default_retry(&task.retry) {
+            if is_retry_not_set(&task.retry) {
                 used.push(UsedDefault::Retry);
             }
         }
@@ -212,14 +258,13 @@ fn version_defaults(
     version: &DeclaredWorkflowVersion,
 ) -> Vec<UsedDefault> {
     let mut used = Vec::new();
-    let queue_priority_is_default = version
-        .wake_up_priority
-        .is(i64::from(DEFAULT_QUEUE_PRIORITY));
-    if queue_priority_is_default && is_default_queue(&definitions.queues, &version.wake_up_queue) {
+    if version.wake_up_queue.is_none() {
         used.push(UsedDefault::Queue);
     }
-    if version.retention == definitions.default_retention {
-        used.push(UsedDefault::Retention(version.retention.clone()));
+    if version.retention.is_none() {
+        used.push(UsedDefault::Retention(effective_default_retention(
+            definitions,
+        )));
     }
     used
 }
@@ -255,17 +300,8 @@ pub fn used_defaults(definitions: &DeclaredDefinitions) -> Vec<DefinitionDefault
 mod tests {
     use super::*;
     use crate::broker::client_family::ClientFamily;
-    use crate::check::declared::DeclaredNumber;
     use crate::check::static_tests::{clean_definitions, code_of};
     use crate::check::{check_definitions, DefinitionInputs};
-
-    /// The declared form of the clean fixture: `t.a` (shared async) and
-    /// `t.b` (isolated) on the default queue, with no retry and no grace,
-    /// and two workflow versions on the default queue, all with the default
-    /// retention of 7 days.
-    fn clean_declared() -> DeclaredDefinitions {
-        DeclaredDefinitions::widened_for_test(&clean_definitions())
-    }
 
     fn task_subject(name: &str) -> CheckSubject {
         CheckSubject::Task {
@@ -284,9 +320,36 @@ mod tests {
         DeclaredRetention::Days(DeclaredNumber::Whole(count))
     }
 
+    fn unset_all(declared: &mut DeclaredDefinitions) {
+        declared.default_retention = None;
+        for task in &mut declared.tasks {
+            task.retry = DeclaredTaskRetry::NotSet;
+            if let DeclaredTaskPlacement::Queued {
+                queue_name,
+                cancel_grace,
+                on_stop_request,
+                retention,
+                ..
+            } = &mut task.placement
+            {
+                *queue_name = None;
+                *cancel_grace = DeclaredCancelGrace::NotSet;
+                *on_stop_request = DeclaredOnStopRequest::NotSet;
+                *retention = None;
+            }
+        }
+        for version in &mut declared.workflow_versions {
+            version.wake_up_queue = None;
+            version.wake_up_priority = None;
+            version.retention = None;
+        }
+    }
+
     #[test]
-    fn a_definition_with_no_option_named_uses_every_default_that_it_has() {
-        let listed = used_defaults(&clean_declared());
+    fn a_definition_with_no_option_set_uses_every_default_that_it_has() {
+        let mut declared = DeclaredDefinitions::widened_for_test(&clean_definitions());
+        unset_all(&mut declared);
+        let listed = used_defaults(&declared);
         assert_eq!(
             listed,
             vec![
@@ -305,6 +368,7 @@ mod tests {
                         UsedDefault::Queue,
                         UsedDefault::Retry,
                         UsedDefault::Retention(days(7)),
+                        UsedDefault::CancelGrace,
                     ],
                 },
                 DefinitionDefaults {
@@ -320,129 +384,82 @@ mod tests {
     }
 
     #[test]
-    fn an_option_that_a_definition_names_with_another_value_is_no_default() {
-        let mut declared = clean_declared();
-        declared.queues.push(DeclaredQueue {
-            name: "high".to_owned(),
-            priority: DeclaredNumber::Whole(1),
-            cap: DeclaredQueueCap::Unlimited,
-        });
-        let task = &mut declared.tasks[0];
-        task.retry = DeclaredTaskRetry::RetryOn {
-            codes: Vec::new(),
-            max_attempts: DeclaredNumber::Whole(3),
-            jitter_percent: DeclaredNumber::Whole(0),
-            backoff: crate::check::declared::DeclaredBackoff::Fixed {
-                intervals_micros: vec![DeclaredNumber::Whole(1_000_000)],
-            },
-        };
-        if let DeclaredTaskPlacement::Queued {
-            queue_name,
-            cancel_grace,
-            retention,
-            ..
-        } = &mut task.placement
-        {
-            *queue_name = "high".to_owned();
-            *cancel_grace = DeclaredCancelGrace::Microseconds(DeclaredNumber::Whole(2_000_000));
-            *retention = days(30);
+    fn an_explicit_value_equal_to_the_default_is_not_listed_as_a_default() {
+        let declared = DeclaredDefinitions::widened_for_test(&clean_definitions());
+        // `widened_for_test` sets queue, retention, and retry explicitly, and
+        // leaves cancel_grace NotSet.
+        let mut explicit = declared;
+        for task in &mut explicit.tasks {
+            if let DeclaredTaskPlacement::Queued { cancel_grace, .. } = &mut task.placement {
+                *cancel_grace = DeclaredCancelGrace::Microseconds(DeclaredNumber::Whole(
+                    i64::try_from(DEFAULT_CANCEL_GRACE_MICROS).expect("fits"),
+                ));
+            }
         }
-        let listed = used_defaults(&declared);
-        assert_eq!(listed[0].subject, task_subject("t.b"));
+        assert!(used_defaults(&explicit).is_empty());
     }
 
     #[test]
-    fn a_value_equal_to_the_default_is_the_default() {
-        let mut declared = clean_declared();
-        if let DeclaredTaskPlacement::Queued { cancel_grace, .. } = &mut declared.tasks[1].placement
+    fn isolated_with_leave_to_body_takes_no_default_cancel_grace() {
+        let mut declared = DeclaredDefinitions::widened_for_test(&clean_definitions());
+        unset_all(&mut declared);
+        if let DeclaredTaskPlacement::Queued {
+            on_stop_request, ..
+        } = &mut declared.tasks[1].placement
         {
-            *cancel_grace = DeclaredCancelGrace::Microseconds(DeclaredNumber::Whole(
-                i64::try_from(DEFAULT_CANCEL_GRACE_MICROS).expect("fits"),
-            ));
+            *on_stop_request = DeclaredOnStopRequest::LeaveToBody;
         }
-        let listed = used_defaults(&declared);
         assert_eq!(
-            listed[1].used,
+            effective_cancel_grace(
+                ExecutionMode::Isolated,
+                DeclaredOnStopRequest::LeaveToBody,
+                &DeclaredCancelGrace::NotSet,
+            ),
+            DeclaredCancelGrace::NotSet
+        );
+        assert_eq!(
+            effective_cancel_grace(
+                ExecutionMode::Isolated,
+                DeclaredOnStopRequest::KillAfterGrace,
+                &DeclaredCancelGrace::NotSet,
+            ),
+            DeclaredCancelGrace::Microseconds(DeclaredNumber::Whole(5_000_000))
+        );
+        let listed = used_defaults(&declared);
+        let tb = listed
+            .iter()
+            .find(|entry| entry.subject == task_subject("t.b"))
+            .expect("t.b listed");
+        assert_eq!(
+            tb.used,
             vec![
                 UsedDefault::Queue,
                 UsedDefault::Retry,
                 UsedDefault::Retention(days(7)),
-                UsedDefault::CancelGrace,
             ]
         );
     }
 
     #[test]
-    fn a_queue_with_the_default_name_and_another_priority_or_a_cap_is_not_the_default_queue() {
-        let queue = |priority: i64, cap: DeclaredQueueCap| {
-            vec![DeclaredQueue {
-                name: DEFAULT_QUEUE_NAME.to_owned(),
-                priority: DeclaredNumber::Whole(priority),
-                cap,
-            }]
-        };
-        let capped = DeclaredQueueCap::AtMost {
-            limit: DeclaredNumber::Whole(5),
-            stripes: crate::check::declared::DeclaredStripes::Default,
-        };
-        assert!(is_default_queue(&[], DEFAULT_QUEUE_NAME));
-        assert!(is_default_queue(
-            &queue(50, DeclaredQueueCap::Unlimited),
-            DEFAULT_QUEUE_NAME
-        ));
-        assert!(!is_default_queue(
-            &queue(10, DeclaredQueueCap::Unlimited),
-            DEFAULT_QUEUE_NAME
-        ));
-        assert!(!is_default_queue(&queue(50, capped), DEFAULT_QUEUE_NAME));
-        assert!(!is_default_queue(&[], "high"));
-    }
-
-    #[test]
     fn a_database_step_task_uses_only_the_default_retry() {
-        let mut declared = clean_declared();
+        let mut declared = DeclaredDefinitions::widened_for_test(&clean_definitions());
+        unset_all(&mut declared);
         declared.tasks[1].placement = DeclaredTaskPlacement::DatabaseStep;
         let listed = used_defaults(&declared);
-        assert_eq!(listed[1].subject, task_subject("t.b"));
-        assert_eq!(listed[1].used, vec![UsedDefault::Retry]);
+        let tb = listed
+            .iter()
+            .find(|entry| entry.subject == task_subject("t.b"))
+            .expect("t.b listed");
+        assert_eq!(tb.used, vec![UsedDefault::Retry]);
     }
 
     #[test]
-    fn a_workflow_version_names_its_queue_priority_and_retention() {
-        let mut declared = clean_declared();
-        declared.workflow_versions[0].wake_up_priority = DeclaredNumber::Whole(10);
-        declared.workflow_versions[1].retention = DeclaredRetention::Forever;
+    fn a_custom_default_retention_is_printed_for_unset_definitions() {
+        let mut declared = DeclaredDefinitions::widened_for_test(&clean_definitions());
+        unset_all(&mut declared);
+        declared.default_retention = Some(days(30));
         let listed = used_defaults(&declared);
-        let of_versions: Vec<&DefinitionDefaults> = listed
-            .iter()
-            .filter(|entry| matches!(entry.subject, CheckSubject::WorkflowVersion { .. }))
-            .collect();
-        assert_eq!(of_versions.len(), 2);
-        assert_eq!(of_versions[0].used, vec![UsedDefault::Retention(days(7))]);
-        assert_eq!(of_versions[1].used, vec![UsedDefault::Queue]);
-    }
-
-    #[test]
-    fn a_definition_that_uses_no_default_is_not_listed() {
-        let mut declared = clean_declared();
-        declared.default_retention = days(30);
-        declared.tasks[1].retry = DeclaredTaskRetry::RetryOn {
-            codes: Vec::new(),
-            max_attempts: DeclaredNumber::Whole(2),
-            jitter_percent: DeclaredNumber::Whole(0),
-            backoff: crate::check::declared::DeclaredBackoff::Fixed {
-                intervals_micros: vec![DeclaredNumber::Whole(1_000_000)],
-            },
-        };
-        declared.queues.push(DeclaredQueue {
-            name: DEFAULT_QUEUE_NAME.to_owned(),
-            priority: DeclaredNumber::Whole(40),
-            cap: DeclaredQueueCap::Unlimited,
-        });
-        let listed = used_defaults(&declared);
-        assert!(listed
-            .iter()
-            .all(|entry| entry.subject != task_subject("t.b")));
+        assert!(listed[0].used.contains(&UsedDefault::Retention(days(30))));
     }
 
     #[test]
@@ -497,7 +514,8 @@ mod tests {
     fn check_definitions_gives_the_defaults_of_a_passed_check() {
         let narrow = clean_definitions();
         let code = code_of(&narrow);
-        let declared = DeclaredDefinitions::widened_for_test(&narrow);
+        let mut declared = DeclaredDefinitions::widened_for_test(&narrow);
+        unset_all(&mut declared);
         let inputs = DefinitionInputs {
             family: ClientFamily::Python,
             definitions: &declared,

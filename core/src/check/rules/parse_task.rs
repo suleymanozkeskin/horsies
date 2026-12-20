@@ -28,7 +28,9 @@ use crate::check::declared::{
     DeclaredBackoff, DeclaredCancelGrace, DeclaredMaxDelayMicros, DeclaredTask,
     DeclaredTaskPlacement, DeclaredTaskRetry,
 };
+use crate::check::defaults::effective_cancel_grace;
 use crate::check::{CheckProblemCode, RetryCodeDeclaration};
+use crate::core::config::queue::DEFAULT_QUEUE_NAME;
 use crate::core::task::declared_options::{
     DeclaredDatabaseStepOptions, DeclaredMaxDelay, DeclaredMicroseconds, DeclaredRetry,
     DeclaredTaskOptions, RetryCodeScope,
@@ -96,14 +98,19 @@ pub(super) fn checked_task(task: &DeclaredTask, found: &mut Found) -> Option<Tas
             execution_mode,
             run_limit,
             cancel_grace,
-            // The bound of a retention is checked on the retention classes,
-            // which hold the retention of every definition.
+            on_stop_request,
+            // Bounds and retention-class membership are checked in `parse.rs`.
             retention: _,
         } => {
-            let grace = checked_grace(found, &owner, *execution_mode, cancel_grace);
+            let resolved_queue = queue_name
+                .clone()
+                .unwrap_or_else(|| DEFAULT_QUEUE_NAME.to_owned());
+            let effective_grace =
+                effective_cancel_grace(*execution_mode, *on_stop_request, cancel_grace);
+            let grace = checked_grace(found, &owner, *execution_mode, &effective_grace);
             let declared = DeclaredTaskOptions {
                 task_name: task.name.clone(),
-                queue: queue_name.clone(),
+                queue: resolved_queue.clone(),
                 execution: *execution_mode,
                 timeout_micros: DeclaredMicroseconds::Set(timeout?),
                 cancel_grace_micros: grace?,
@@ -111,7 +118,7 @@ pub(super) fn checked_task(task: &DeclaredTask, found: &mut Found) -> Option<Tas
                 retry_codes: RetryCodeScope::Declared(task.declared_error_codes.clone()),
             };
             let placement = TaskPlacement::Queued {
-                queue_name: queue_name.clone(),
+                queue_name: resolved_queue,
                 execution_mode: *execution_mode,
                 run_limit: run_limit.clone(),
             };
@@ -190,7 +197,9 @@ fn checked_retry(
     retry: &DeclaredTaskRetry,
 ) -> Option<DeclaredRetry> {
     let (codes, max_attempts, jitter_percent, backoff) = match retry {
-        DeclaredTaskRetry::NoRetry => return Some(DeclaredRetry::NoRetry),
+        DeclaredTaskRetry::NotSet | DeclaredTaskRetry::NoRetry => {
+            return Some(DeclaredRetry::NoRetry)
+        }
         DeclaredTaskRetry::RetryOn {
             codes,
             max_attempts,

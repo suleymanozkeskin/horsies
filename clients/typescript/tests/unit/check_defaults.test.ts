@@ -23,7 +23,7 @@ import {
   Retention,
   Retry,
 } from "../../horsies/src/index.ts";
-import { loadCheckExits } from "../../horsies/src/tools/check-exit.ts";
+import { loadCheckExits, renderLiveCheckReport } from "../../horsies/src/tools/check-exit.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const TS_ROOT = path.resolve(HERE, "../..");
@@ -104,6 +104,132 @@ describe("check lists the defaults that each definition uses", () => {
 
     assert.deepEqual(outcome.value.defaults[0]?.used[2], { option: "RETENTION", value: "14 days" });
   });
+
+  it("explicit default values are not listed, and isolated LEAVE_TO_BODY takes no default cancel grace", () => {
+    const explicit = defineTask({
+      name: "explicit_defaults",
+      input: h.int(),
+      output: h.int(),
+      execution: "SHARED_ASYNC",
+      timeout: Duration.seconds(30),
+      queue: Queue("default", { priority: 50 }),
+      retry: Retry.none(),
+      retention: Retention.days(7),
+      cancelGrace: Duration.seconds(5),
+    });
+
+    const isoDefault = defineTask({
+      name: "iso_default",
+      input: h.int(),
+      output: h.int(),
+      execution: "ISOLATED",
+      timeout: Duration.seconds(30),
+    });
+
+    const isoLeave = defineTask({
+      name: "iso_leave",
+      input: h.int(),
+      output: h.int(),
+      execution: "ISOLATED",
+      timeout: Duration.seconds(30),
+      onStopRequest: "LEAVE_TO_BODY",
+    });
+
+    const outcome = check(
+      Definitions({
+        tasks: [
+          implement(explicit, async (_attempt, input) => ok(input)),
+          implement(isoDefault, async (_attempt, input) => ok(input)),
+          implement(isoLeave, async (_attempt, input) => ok(input)),
+        ],
+      }),
+    );
+
+    assert.equal(outcome.kind, "OK");
+
+    if (outcome.kind !== "OK") {
+      return;
+    }
+
+    const bySubject = new Map(outcome.value.defaults.map((entry) => [entry.subject.text, entry.used]));
+
+    assert.equal(bySubject.has("task explicit_defaults"), false);
+    assert.ok(
+      bySubject.get("task iso_default")?.some((u) => u.option === "CANCEL_GRACE" && u.value === "5 s"),
+    );
+    assert.equal(
+      bySubject.get("task iso_leave")?.some((u) => u.option === "CANCEL_GRACE"),
+      false,
+    );
+  });
+});
+
+describe("live check report carries static findings", () => {
+  const staticFinding = {
+    code: "BODY_SOURCE_NOT_AVAILABLE",
+    severity: "FINDING" as const,
+    subject: "workflow f version 1",
+    detail: "no source",
+  };
+
+  const liveFinding = {
+    code: "SYNCHRONOUS_REPLICATION_OFF",
+    severity: "FINDING" as const,
+    subject: "database",
+    detail: "off",
+  };
+
+  const liveProblem = {
+    code: "IDLE_TRANSACTION_TIMEOUT_OFF",
+    severity: "PROBLEM" as const,
+    subject: "database",
+    detail: "off",
+  };
+
+  it("exits 1 on passed live check with static findings, 2 on live problem, 3 on transient, 2 on deploy", () => {
+    const passed = renderLiveCheckReport("PASSED", "inst-1", [staticFinding], []);
+
+    assert.equal(passed.exitCode, 1);
+    assert.deepEqual(passed.lines, [
+      { stream: "STDERR", text: "[FINDING] BODY_SOURCE_NOT_AVAILABLE (workflow f version 1): no source" },
+      { stream: "STDOUT", text: "installation id: inst-1" },
+      { stream: "STDOUT", text: "live check passed" },
+    ]);
+
+    const foundFinding = renderLiveCheckReport("FOUND_PROBLEMS", "inst-1", [staticFinding], [liveFinding]);
+
+    assert.equal(foundFinding.exitCode, 1);
+    assert.deepEqual(foundFinding.lines, [
+      { stream: "STDERR", text: "[FINDING] BODY_SOURCE_NOT_AVAILABLE (workflow f version 1): no source" },
+      { stream: "STDOUT", text: "installation id: inst-1" },
+      { stream: "STDERR", text: "[FINDING] SYNCHRONOUS_REPLICATION_OFF (database): off" },
+    ]);
+
+    const foundProblem = renderLiveCheckReport("FOUND_PROBLEMS", "inst-1", [staticFinding], [liveProblem]);
+
+    assert.equal(foundProblem.exitCode, 2);
+    assert.deepEqual(foundProblem.lines, [
+      { stream: "STDERR", text: "[FINDING] BODY_SOURCE_NOT_AVAILABLE (workflow f version 1): no source" },
+      { stream: "STDOUT", text: "installation id: inst-1" },
+      { stream: "STDERR", text: "[PROBLEM] IDLE_TRANSACTION_TIMEOUT_OFF (database): off" },
+    ]);
+
+    const transient = renderLiveCheckReport("TRANSIENT_FAULT", null, [staticFinding], [], "DATABASE_UNREACHABLE", "no route");
+
+    assert.equal(transient.exitCode, 3);
+    assert.deepEqual(transient.lines, [
+      { stream: "STDERR", text: "[FINDING] BODY_SOURCE_NOT_AVAILABLE (workflow f version 1): no source" },
+      { stream: "STDERR", text: "transient error (DATABASE_UNREACHABLE): no route" },
+    ]);
+
+    const deploy = renderLiveCheckReport("DEPLOY_REFUSAL", null, [staticFinding], [], "DATABASE_SCHEMA_OBJECT_MISSING", "no schema");
+
+    assert.equal(deploy.exitCode, 2);
+    assert.deepEqual(deploy.lines, [
+      { stream: "STDERR", text: "[FINDING] BODY_SOURCE_NOT_AVAILABLE (workflow f version 1): no source" },
+      { stream: "STDERR", text: "deploy error (DATABASE_SCHEMA_OBJECT_MISSING): no schema" },
+    ]);
+  });
 });
 
 describe("the exit statuses of `horsies check` are the closed set of the core", () => {
@@ -141,7 +267,7 @@ describe("`horsies check` prints the defaults", () => {
 
       assert.equal(res.status, 0, res.stderr);
       assert.deepEqual(res.stdout.split("\n").filter((line) => line !== ""), [
-        "horsies check passed (1 definitions, 0 builders run)",
+        "check passed: 1 definitions, 0 builders",
         "[DEFAULT] queue (task plain_task): default (priority 50)",
         "[DEFAULT] retry (task plain_task): none (at most one attempt)",
         "[DEFAULT] retention (task plain_task): 7 days",

@@ -33,6 +33,54 @@ function named(name: CheckExitName): number {
   return unwrapSync("checkExitCodeNamed", () => getAddon().checkExitCodeNamed(name));
 }
 
+/** A problem or finding shaped for the core report renderer. */
+export interface ReportProblem {
+  readonly code: string;
+  readonly severity: "PROBLEM" | "FINDING";
+  readonly subject: string;
+  readonly detail: string;
+}
+
+/** A rendered default shaped for the core report renderer. */
+export interface ReportDefault {
+  readonly subject: string;
+  readonly option: string;
+  readonly value: string;
+}
+
+/** A rendered check report from the core. */
+export interface RenderedCheckReport {
+  readonly lines: readonly { readonly stream: string; readonly text: string }[];
+  readonly exitCode: number;
+}
+
+/** Renders a static check report through the core. */
+export function renderStaticCheckReport(
+  ok: boolean,
+  definitions: number,
+  buildersRun: number,
+  problems: readonly ReportProblem[],
+  defaults: readonly ReportDefault[],
+): RenderedCheckReport {
+  return unwrapSync("renderStaticCheckReport", () =>
+    getAddon().renderStaticCheckReport(ok, definitions, buildersRun, problems, defaults),
+  );
+}
+
+/** Renders a live check report through the core, carrying static findings. */
+export function renderLiveCheckReport(
+  kind: "PASSED" | "FOUND_PROBLEMS" | "TRANSIENT_FAULT" | "DEPLOY_REFUSAL",
+  installation: string | null,
+  staticFindings: readonly ReportProblem[],
+  liveProblems: readonly ReportProblem[],
+  errorCode?: string,
+  errorDetail?: string,
+): RenderedCheckReport {
+  return unwrapSync("renderLiveCheckReport", () =>
+    getAddon().renderLiveCheckReport(kind, installation, staticFindings, liveProblems, errorCode, errorDetail),
+  );
+}
+
 /** The exit statuses of the core. Defect: the addon refuses a name that the core lists. */
 export function loadCheckExits(): CheckExits {
   return {

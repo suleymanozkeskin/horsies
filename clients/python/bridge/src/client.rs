@@ -15,7 +15,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use horsies_core::check::{
-    check_client, check_definitions as core_check_definitions, CheckExitCode, ClientInputs,
+    check_client, check_definitions as core_check_definitions, format_default_line,
+    render_live_check_found_problems, render_live_check_not_run, render_live_check_passed,
+    render_static_check_passed, render_static_check_refused, CheckExitCode,
+    CheckPassed as CoreCheckPassed, CheckReport, CheckReportLine, CheckStream, ClientInputs,
     DefinitionInputs, NotRunCause,
 };
 use horsies_core::client::{
@@ -46,7 +49,8 @@ use crate::errors::refusal_error;
 use crate::parse_config::{parse_client_config, req_dict, req_list};
 use crate::parse_definitions::{
     check_defaults_to_py, check_problems_to_py, parse_blueprints, parse_body_scans,
-    parse_declared_definitions, parse_host_problems, parse_record_unions,
+    parse_check_problems, parse_declared_definitions, parse_host_problems, parse_record_unions,
+    parse_rendered_defaults,
 };
 use crate::process_core::core_for_call;
 
@@ -624,6 +628,90 @@ pub fn check_exit_code_named(name: &str) -> PyResult<u8> {
             "unknown check exit code {name:?}"
         ))),
     }
+}
+
+fn check_report_to_py<'py>(py: Python<'py>, report: &CheckReport) -> PyResult<Bound<'py, PyDict>> {
+    let lines = pyo3::types::PyList::empty(py);
+    for line in &report.lines {
+        let pair = (line.stream.as_text(), line.text.as_str());
+        lines.append(pair)?;
+    }
+    let d = PyDict::new(py);
+    d.set_item("lines", lines)?;
+    d.set_item("exit_code", report.exit_code.number())?;
+    Ok(d)
+}
+
+/// Renders a static `check` report via the core renderer.
+#[pyfunction]
+#[pyo3(signature = (ok, definitions, builders_run, problems, defaults))]
+pub fn render_static_check_report<'py>(
+    py: Python<'py>,
+    ok: bool,
+    definitions: u32,
+    builders_run: u32,
+    problems: &Bound<'py, pyo3::types::PyList>,
+    defaults: &Bound<'py, pyo3::types::PyList>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let parsed_problems = parse_check_problems(problems)?;
+    let report = if ok {
+        let mut r = render_static_check_passed(&CoreCheckPassed {
+            definitions,
+            builders_run,
+            findings: parsed_problems,
+            defaults: Vec::new(),
+        });
+        for (subject, option, value) in parse_rendered_defaults(defaults)? {
+            r.lines.push(CheckReportLine {
+                stream: CheckStream::Stdout,
+                text: format_default_line(&subject, &option, &value),
+            });
+        }
+        r
+    } else {
+        render_static_check_refused(&parsed_problems)
+    };
+    check_report_to_py(py, &report)
+}
+
+/// Renders a `check --live` report via the core renderer, carrying static findings.
+#[pyfunction]
+#[pyo3(signature = (kind, installation, static_findings, live_problems, error_code=None, error_detail=None))]
+pub fn render_live_check_report<'py>(
+    py: Python<'py>,
+    kind: &str,
+    installation: Option<&str>,
+    static_findings: &Bound<'py, pyo3::types::PyList>,
+    live_problems: &Bound<'py, pyo3::types::PyList>,
+    error_code: Option<&str>,
+    error_detail: Option<&str>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let static_core = parse_check_problems(static_findings)?;
+    let report = match kind {
+        "PASSED" => render_live_check_passed(installation.unwrap_or(""), &static_core),
+        "FOUND_PROBLEMS" => {
+            let live_core = parse_check_problems(live_problems)?;
+            render_live_check_found_problems(installation.unwrap_or(""), &static_core, &live_core)
+        }
+        "TRANSIENT_FAULT" => render_live_check_not_run(
+            &static_core,
+            NotRunCause::TransientFault,
+            error_code.unwrap_or(""),
+            error_detail.unwrap_or(""),
+        ),
+        "DEPLOY_REFUSAL" => render_live_check_not_run(
+            &static_core,
+            NotRunCause::DeployRefusal,
+            error_code.unwrap_or(""),
+            error_detail.unwrap_or(""),
+        ),
+        other => {
+            return Err(PyValueError::new_err(format!(
+                "unknown live check report kind {other:?}"
+            )))
+        }
+    };
+    check_report_to_py(py, &report)
 }
 
 /// The check problems of the pattern texts of code schedules, as `(name, text)`

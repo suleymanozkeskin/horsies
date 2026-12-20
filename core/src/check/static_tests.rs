@@ -141,7 +141,16 @@ pub(super) fn clean_definitions() -> AppDefinitions {
     durable.body = test_durable_body();
     AppDefinitions {
         queues: vec![queue_of("high", 1, Some(3)), queue_of("low", 100, None)],
-        retention_classes: Vec::new(),
+        retention_classes: vec![
+            RetentionClassDeclaration {
+                family: RetentionFamily::Task,
+                kind: RetentionKind::Period { days: 7 },
+            },
+            RetentionClassDeclaration {
+                family: RetentionFamily::Workflow,
+                kind: RetentionKind::Period { days: 7 },
+            },
+        ],
         error_codes: vec!["MY_ERROR".to_owned()],
         run_limits: Vec::new(),
         tasks: vec![
@@ -2465,7 +2474,7 @@ fn definition_number_fields() -> Vec<(&'static str, NumberEdit)> {
             };
         }),
         ("wake-up priority", |d, n| {
-            d.workflow_versions[1].wake_up_priority = n;
+            d.workflow_versions[1].wake_up_priority = Some(n);
         }),
         ("segment limit", |d, n| {
             d.workflow_versions[1].body = DeclaredVersionBody::DurableFunction {
@@ -3586,5 +3595,37 @@ fn a_version_of_another_form_than_its_workflow_is_one_workflow_form_mismatch() {
     assert_eq!(
         codes_of(fixture),
         vec![CheckProblemCode::WorkflowFormMismatch]
+    );
+}
+
+#[test]
+fn retention_and_default_retention_are_checked_against_bounds_and_retention_classes() {
+    let mut bad_default = Fixture::clean();
+    bad_default.declared_edits.push(Box::new(|d| {
+        d.default_retention = Some(DeclaredRetention::Days(DeclaredNumber::Whole(999_999)));
+    }));
+    assert_eq!(
+        codes_of(bad_default),
+        vec![CheckProblemCode::ValueOutOfBound]
+    );
+
+    let mut unlisted_task = Fixture::clean();
+    unlisted_task.declared_edits.push(Box::new(|d| {
+        if let DeclaredTaskPlacement::Queued { retention, .. } = &mut d.tasks[0].placement {
+            *retention = Some(DeclaredRetention::Days(DeclaredNumber::Whole(30)));
+        }
+    }));
+    assert_eq!(
+        codes_of(unlisted_task),
+        vec![CheckProblemCode::DefinitionReferencedNotListed]
+    );
+
+    let mut unlisted_wf = Fixture::clean();
+    unlisted_wf.declared_edits.push(Box::new(|d| {
+        d.workflow_versions[0].retention = Some(DeclaredRetention::Forever);
+    }));
+    assert_eq!(
+        codes_of(unlisted_wf),
+        vec![CheckProblemCode::DefinitionReferencedNotListed]
     );
 }

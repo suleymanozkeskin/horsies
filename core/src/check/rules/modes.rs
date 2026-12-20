@@ -85,7 +85,7 @@ fn needs_of(defs: &DeclaredDefinitions, queues: &Queues) -> ModeNeeds {
         }
     }
     for version in &defs.workflow_versions {
-        if queue_is_served(queues, &version.wake_up_queue) {
+        if queue_is_served(queues, version.resolved_wake_up_queue()) {
             needs.names_of(version.execution_mode).push(format!(
                 "workflow {} version {}",
                 version.workflow_name, version.version

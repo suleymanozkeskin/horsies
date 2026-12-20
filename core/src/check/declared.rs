@@ -202,18 +202,30 @@ pub struct DeclaredRunLimit {
     pub scope: RunLimitScope,
 }
 
+/// What an isolated task does on a stop request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeclaredOnStopRequest {
+    /// Not set by the user: the core applies `KillAfterGrace` for an isolated
+    /// task (with the default cancel grace when `cancel_grace` is also not set).
+    NotSet,
+    KillAfterGrace,
+    LeaveToBody,
+}
+
 /// Where a task runs, by its kind.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeclaredTaskPlacement {
     /// A task that a worker claims from a queue.
     Queued {
-        queue_name: String,
+        /// None when the user named no queue: the core uses `DEFAULT_QUEUE_NAME`.
+        queue_name: Option<String>,
         execution_mode: ExecutionMode,
         run_limit: Option<RunLimitBinding>,
         cancel_grace: DeclaredCancelGrace,
-        /// The retention of the runs of the task: the one the task names, or
-        /// the default retention of the definitions.
-        retention: DeclaredRetention,
+        /// Stop policy for isolated tasks; `NotSet` means the core default.
+        on_stop_request: DeclaredOnStopRequest,
+        /// None when the user named no retention: the core uses `default_retention`.
+        retention: Option<DeclaredRetention>,
     },
     /// A task that runs inside the transaction of its workflow's wake-up.
     DatabaseStep,
@@ -256,6 +268,9 @@ pub enum DeclaredMaxDelayMicros {
 /// The retry policy of a task.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeclaredTaskRetry {
+    /// Not set by the user: the core applies `NoRetry` and lists `retry` as a
+    /// used default.
+    NotSet,
     /// The first failed attempt ends the run.
     NoRetry,
     /// These failures start a new attempt, up to `max_attempts` attempts.
@@ -371,7 +386,11 @@ impl DeclaredTask {
     /// The queue of a queued task; none for a database step task.
     pub fn queue_name(&self) -> Option<&str> {
         match &self.placement {
-            DeclaredTaskPlacement::Queued { queue_name, .. } => Some(queue_name),
+            DeclaredTaskPlacement::Queued { queue_name, .. } => Some(
+                queue_name
+                    .as_deref()
+                    .unwrap_or(crate::core::config::queue::DEFAULT_QUEUE_NAME),
+            ),
             DeclaredTaskPlacement::DatabaseStep => None,
         }
     }
@@ -513,14 +532,14 @@ pub struct DeclaredWorkflowVersion {
     pub workflow_name: String,
     /// 1 to 32,767.
     pub version: DeclaredNumber,
-    pub wake_up_queue: String,
-    /// 1 to 100.
-    pub wake_up_priority: DeclaredNumber,
+    /// None when the user named no queue: the core uses `DEFAULT_QUEUE_NAME`.
+    pub wake_up_queue: Option<String>,
+    /// 1 to 100. None when the user named no queue: the core uses `DEFAULT_QUEUE_PRIORITY`.
+    pub wake_up_priority: Option<DeclaredNumber>,
     pub execution_mode: ExecutionMode,
     pub run_limit: Option<RunLimitBinding>,
-    /// The retention of the runs of the version: the one the workflow names,
-    /// or the default retention of the definitions.
-    pub retention: DeclaredRetention,
+    /// None when the user named no retention: the core uses `default_retention`.
+    pub retention: Option<DeclaredRetention>,
     pub run_deadline: DeclaredRunDeadline,
     pub body: DeclaredVersionBody,
     pub run_hooks: Vec<DeclaredHookTarget>,
@@ -530,6 +549,13 @@ pub struct DeclaredWorkflowVersion {
 }
 
 impl DeclaredWorkflowVersion {
+    /// The wake-up queue name, defaulting to `DEFAULT_QUEUE_NAME` when not set.
+    pub fn resolved_wake_up_queue(&self) -> &str {
+        self.wake_up_queue
+            .as_deref()
+            .unwrap_or(crate::core::config::queue::DEFAULT_QUEUE_NAME)
+    }
+
     /// The runs that the version waits on by reference; none for a graph.
     pub fn observed_definitions(&self) -> &[WaitTarget] {
         match &self.body {
@@ -678,9 +704,9 @@ pub struct DeclaredDefinitions {
     /// The queues that the tasks and the workflows of the app name.
     pub queues: Vec<DeclaredQueue>,
     pub retention_classes: Vec<DeclaredRetentionClass>,
-    /// The retention of a definition that names none. `check` lists a
-    /// definition whose retention is this one as using the default.
-    pub default_retention: DeclaredRetention,
+    /// The retention of a definition that names none. `None` means the core
+    /// default (`DEFAULT_DEFINITION_RETENTION_DAYS`, 7 days).
+    pub default_retention: Option<DeclaredRetention>,
     pub error_codes: Vec<String>,
     pub run_limits: Vec<DeclaredRunLimit>,
     pub tasks: Vec<DeclaredTask>,
@@ -744,11 +770,12 @@ mod widened_for_tests {
                 execution_mode,
                 run_limit,
             } => DeclaredTaskPlacement::Queued {
-                queue_name: queue_name.clone(),
+                queue_name: Some(queue_name.clone()),
                 execution_mode: *execution_mode,
                 run_limit: run_limit.clone(),
                 cancel_grace: DeclaredCancelGrace::NotSet,
-                retention: widened_default_retention(),
+                on_stop_request: DeclaredOnStopRequest::NotSet,
+                retention: Some(widened_default_retention()),
             },
             TaskPlacement::DatabaseStep => DeclaredTaskPlacement::DatabaseStep,
         };
@@ -780,11 +807,11 @@ mod widened_for_tests {
         DeclaredWorkflowVersion {
             workflow_name: version.workflow_name.clone(),
             version: version.version.into(),
-            wake_up_queue: version.wake_up_queue.clone(),
-            wake_up_priority: version.wake_up_priority.into(),
+            wake_up_queue: Some(version.wake_up_queue.clone()),
+            wake_up_priority: Some(version.wake_up_priority.into()),
             execution_mode: version.execution_mode,
             run_limit: version.run_limit.clone(),
-            retention: widened_default_retention(),
+            retention: Some(widened_default_retention()),
             run_deadline: match version.run_deadline {
                 crate::broker::registries::WorkflowRunDeadline::AfterDue(length) => {
                     DeclaredRunDeadline::AfterDueMicros(DeclaredNumber::microseconds_of(length))
@@ -869,7 +896,7 @@ mod widened_for_tests {
                         retention: retention_of(class.kind),
                     })
                     .collect(),
-                default_retention: widened_default_retention(),
+                default_retention: Some(widened_default_retention()),
                 error_codes: defs.error_codes.clone(),
                 run_limits: defs
                     .run_limits

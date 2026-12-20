@@ -16,12 +16,16 @@
 use std::io::Write;
 use std::process::ExitCode;
 
-use horsies_core::check::{CheckExitCode, NotRunCause};
+use horsies_core::check::{
+    CheckExitCode, CheckPassed as CoreCheckPassed, CheckProblem as CoreCheckProblem, CheckReport,
+    CheckStream, NotRunCause, render_live_check_found_problems, render_live_check_not_run,
+    render_live_check_passed, render_static_check_passed, render_static_check_refused,
+};
 
 use crate::blocking::Client;
 use crate::{
-    CheckPassed, CheckSeverity, ConfigProblem, InvalidConfig, LiveCheckAnswer, OpsReadReason,
-    ServeReason, Timestamp, WorkerExitCode, WorkerStopCause, WorkerStopped,
+    CheckPassed, ConfigProblem, InvalidConfig, LiveCheckAnswer, OpsReadReason, ServeReason,
+    Timestamp, WorkerExitCode, WorkerStopCause, WorkerStopped,
 };
 
 /// What a command line asks for.
@@ -91,13 +95,23 @@ fn parse_command(arguments: &[String]) -> Result<Command, UsageRefused> {
         return Err(UsageRefused::NoCommand);
     };
     match (first.as_str(), rest) {
-        ("-h" | "--help", _) => Ok(Command::Help),
-        ("--version", _) => Ok(Command::Version),
+        ("-h" | "--help", []) => Ok(Command::Help),
+        ("-h" | "--help", [given, ..]) => Err(extra_or_flag("--help", given)),
+        ("--version", []) => Ok(Command::Version),
+        ("--version", [given, ..]) => Err(extra_or_flag("--version", given)),
         ("worker", []) => Ok(Command::Worker),
+        ("worker", [flag]) if flag == "-h" || flag == "--help" => Ok(Command::Help),
         ("worker", [given, ..]) => Err(extra_or_flag("worker", given)),
         ("check", []) => Ok(Command::Check(CheckScope::Definitions)),
+        ("check", [flag]) if flag == "-h" || flag == "--help" => Ok(Command::Help),
         ("check", [flag]) if flag == "--live" => {
             Ok(Command::Check(CheckScope::DefinitionsAndDatabase))
+        }
+        ("check", [first_flag, second_flag])
+            if (first_flag == "--live" && (second_flag == "-h" || second_flag == "--help"))
+                || (second_flag == "--live" && (first_flag == "-h" || first_flag == "--help")) =>
+        {
+            Ok(Command::Help)
         }
         ("check", [given, ..]) => Err(extra_or_flag("check", given)),
         (other, _) => Err(UsageRefused::UnknownCommand {
@@ -163,105 +177,93 @@ impl Streams<'_> {
         let _ = self.stderr.write_all(text.as_bytes());
     }
 
-    /// One problem or finding: `[PROBLEM] CODE (subject): detail`, on standard error.
-    fn problem(&mut self, problem: &ConfigProblem) {
-        let severity = match problem.severity {
-            CheckSeverity::Problem => "PROBLEM",
-            CheckSeverity::Finding => "FINDING",
-        };
-        self.complain(&format!(
-            "[{severity}] {} ({}): {}\n",
-            problem.code.text(),
-            problem.subject,
-            problem.detail
-        ));
+    /// Writes a rendered core check report line by line to its stream and returns its exit code.
+    fn report(&mut self, report: &CheckReport) -> CheckExitCode {
+        for line in &report.lines {
+            let text = format!("{}\n", line.text);
+            match line.stream {
+                CheckStream::Stdout => self.say(&text),
+                CheckStream::Stderr => self.complain(&text),
+            }
+        }
+        report.exit_code
     }
 }
 
-fn count_of(problems: &[ConfigProblem], severity: CheckSeverity) -> usize {
+fn core_problems_of(problems: &[ConfigProblem]) -> Vec<CoreCheckProblem> {
     problems
         .iter()
-        .filter(|problem| problem.severity == severity)
-        .count()
+        .map(crate::checks::core_problem_of)
+        .collect()
 }
 
-/// The exit code of a list of problems and findings. Pure.
-fn exit_of_listed(problems: &[ConfigProblem]) -> CheckExitCode {
-    CheckExitCode::of_listed(
-        count_of(problems, CheckSeverity::Problem),
-        count_of(problems, CheckSeverity::Finding),
-    )
-}
-
-/// Prints the answer of the static check and gives its exit code: problems 2, findings only 1, none 0.
+/// Prints the answer of the static check through the core's check renderer.
 fn report_static(
     answer: &Result<CheckPassed, InvalidConfig>,
     streams: &mut Streams<'_>,
 ) -> CheckExitCode {
     match answer {
-        Err(invalid) => {
-            for problem in &invalid.problems {
-                streams.problem(problem);
-            }
-            exit_of_listed(&invalid.problems)
-        }
+        Err(invalid) => streams.report(&render_static_check_refused(&core_problems_of(
+            &invalid.problems,
+        ))),
         Ok(passed) => {
-            for finding in &passed.findings {
-                streams.problem(finding);
-            }
-            streams.say(&format!(
-                "check passed: {} definitions, {} builders\n",
-                passed.definitions, passed.builders_run
-            ));
+            let core_findings = core_problems_of(&passed.findings);
+            let mut report = render_static_check_passed(&CoreCheckPassed {
+                definitions: passed.definitions,
+                builders_run: passed.builders_run,
+                findings: core_findings,
+                defaults: Vec::new(),
+            });
             for definition in &passed.defaults {
                 for used in &definition.used {
-                    streams.say(&format!("{}\n", definition.line_of(used)));
+                    report.lines.push(horsies_core::check::CheckReportLine {
+                        stream: CheckStream::Stdout,
+                        text: horsies_core::check::format_default_line(
+                            &definition.subject.text,
+                            used.option.text(),
+                            &used.value,
+                        ),
+                    });
                 }
             }
-            exit_of_listed(&passed.findings)
+            streams.report(&report)
         }
     }
 }
 
-/// Prints the answer of the live check and gives its exit code: problems 2, findings only 1, none 0, a transient
-/// fault 3, a refusal of the deployment 2.
+/// Prints the answer of the live check (carrying any static findings) through the core's check renderer.
 fn report_live(
+    static_findings: &[ConfigProblem],
     answer: &Result<LiveCheckAnswer, OpsReadReason>,
     streams: &mut Streams<'_>,
 ) -> CheckExitCode {
-    match answer {
+    let static_core = core_problems_of(static_findings);
+    let report = match answer {
         Ok(LiveCheckAnswer::LiveCheckPassed { installation }) => {
-            streams.say(&format!("installation id: {installation}\n"));
-            streams.say("live check passed\n");
-            CheckExitCode::Passed
+            render_live_check_passed(installation, &static_core)
         }
         Ok(LiveCheckAnswer::LiveCheckFoundProblems {
             problems,
             installation,
-        }) => {
-            streams.say(&format!("installation id: {installation}\n"));
-            for problem in problems {
-                streams.problem(problem);
-            }
-            exit_of_listed(problems)
-        }
-        Err(OpsReadReason::TransientError(reason)) => {
-            streams.complain(&format!(
-                "transient error ({}): {}\n",
-                reason.code.text(),
-                reason.detail
-            ));
-            CheckExitCode::of_not_run(NotRunCause::TransientFault)
-        }
-        Err(OpsReadReason::DeployError(reason)) => {
-            streams.complain(&format!(
-                "deploy error ({}): {}\n",
-                reason.code.text(),
-                reason.detail
-            ));
-            CheckExitCode::of_not_run(NotRunCause::DeployRefusal)
-        }
-    }
+        }) => render_live_check_found_problems(
+            installation,
+            &static_core,
+            &core_problems_of(problems),
+        ),
+        Err(OpsReadReason::TransientError(reason)) => render_live_check_not_run(
+            &static_core,
+            NotRunCause::TransientFault,
+            reason.code.text(),
+            &reason.detail,
+        ),
+        Err(OpsReadReason::DeployError(reason)) => render_live_check_not_run(
+            &static_core,
+            NotRunCause::DeployRefusal,
+            reason.code.text(),
+            &reason.detail,
+        ),
+    };
+    streams.report(&report)
 }
 
 /// The text of a stop cause as the worker line prints it. Pure.
@@ -322,7 +324,9 @@ fn run_check(app: &dyn CliApp, scope: CheckScope, streams: &mut Streams<'_>) -> 
         (CheckScope::Definitions, _) | (CheckScope::DefinitionsAndDatabase, Err(_)) => {
             report_static(&static_answer, streams)
         }
-        (CheckScope::DefinitionsAndDatabase, Ok(_)) => report_live(&app.check_live(), streams),
+        (CheckScope::DefinitionsAndDatabase, Ok(passed)) => {
+            report_live(&passed.findings, &app.check_live(), streams)
+        }
     }
 }
 
@@ -390,6 +394,7 @@ pub fn run(client: Client) -> ExitCode {
     );
     client.close();
     let _ = stdout.flush();
+    let _ = stderr.flush();
     ExitCode::from(status)
 }
 
@@ -397,9 +402,9 @@ pub fn run(client: Client) -> ExitCode {
 mod tests {
     use super::*;
     use crate::{
-        CheckProblemCode, CheckSubject, DefaultedOption, DefinitionDefaults, DeployError,
-        InvalidCall, OpsReadDeploy, OpsReadTransient, ReasonSubject, ServeDeploy, ServeInvalid,
-        ServeTransient, TransientError, UsedDefault,
+        CheckProblemCode, CheckSeverity, CheckSubject, DefaultedOption, DefinitionDefaults,
+        DeployError, InvalidCall, OpsReadDeploy, OpsReadTransient, ReasonSubject, ServeDeploy,
+        ServeInvalid, ServeTransient, TransientError, UsedDefault,
     };
 
     fn words(text: &str) -> Vec<String> {
@@ -782,6 +787,114 @@ mod tests {
         assert_eq!(
             stderr,
             "[FINDING] BODY_SCAN_BOUND_REACHED (workflow deep_body version 1): the scan stopped at a group nested deeper than 128; the rest of the body is not scanned\n"
+        );
+    }
+
+    #[test]
+    fn subcommand_help_exits_0_and_extra_words_after_help_or_version_exit_64() {
+        let app = app(Ok(passed(Vec::new())));
+        for line in [
+            "worker --help",
+            "worker -h",
+            "check --help",
+            "check -h",
+            "check --live --help",
+            "check --help --live",
+        ] {
+            let (status, stdout, stderr) = ran(&app, line);
+            assert_eq!(status, 0, "{line}");
+            assert!(stdout.starts_with("usage: prog"), "{line}: {stdout}");
+            assert_eq!(stderr, "", "{line}");
+        }
+        for line in ["--help extra", "-h extra", "--version extra", "--help -x"] {
+            let (status, stdout, stderr) = ran(&app, line);
+            assert_eq!(status, 64, "{line}");
+            assert_eq!(stdout, "", "{line}");
+            assert!(stderr.contains("prog: error:"), "{line}: {stderr}");
+        }
+        assert!(app.calls.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_live_check_carries_static_findings_into_its_output_and_exit_code() {
+        let static_finding = problem(
+            CheckSeverity::Finding,
+            CheckProblemCode::BodySourceNotAvailable,
+        );
+        let live_finding = problem(
+            CheckSeverity::Finding,
+            CheckProblemCode::SynchronousReplicationOff,
+        );
+        let live_problem = problem(
+            CheckSeverity::Problem,
+            CheckProblemCode::IdleTransactionTimeoutOff,
+        );
+
+        let passed_app = app(Ok(passed(vec![static_finding.clone()])));
+        let (status, stdout, stderr) = ran(&passed_app, "check --live");
+        assert_eq!(status, 1);
+        assert_eq!(stdout, "installation id: inst-1\nlive check passed\n");
+        assert_eq!(
+            stderr,
+            "[FINDING] BODY_SOURCE_NOT_AVAILABLE (task charge): the detail\n"
+        );
+
+        let mut live_findings_app = app(Ok(passed(vec![static_finding.clone()])));
+        live_findings_app.live = Ok(LiveCheckAnswer::LiveCheckFoundProblems {
+            problems: vec![live_finding],
+            installation: "inst-1".to_owned(),
+        });
+        let (status, stdout, stderr) = ran(&live_findings_app, "check --live");
+        assert_eq!(status, 1);
+        assert_eq!(stdout, "installation id: inst-1\n");
+        assert_eq!(
+            stderr,
+            "[FINDING] BODY_SOURCE_NOT_AVAILABLE (task charge): the detail\n\
+             [FINDING] SYNCHRONOUS_REPLICATION_OFF (task charge): the detail\n"
+        );
+
+        let mut live_problem_app = app(Ok(passed(vec![static_finding.clone()])));
+        live_problem_app.live = Ok(LiveCheckAnswer::LiveCheckFoundProblems {
+            problems: vec![live_problem],
+            installation: "inst-1".to_owned(),
+        });
+        let (status, stdout, stderr) = ran(&live_problem_app, "check --live");
+        assert_eq!(status, 2);
+        assert_eq!(stdout, "installation id: inst-1\n");
+        assert_eq!(
+            stderr,
+            "[FINDING] BODY_SOURCE_NOT_AVAILABLE (task charge): the detail\n\
+             [PROBLEM] IDLE_TRANSACTION_TIMEOUT_OFF (task charge): the detail\n"
+        );
+
+        let mut transient_app = app(Ok(passed(vec![static_finding.clone()])));
+        transient_app.live = Err(OpsReadReason::TransientError(TransientError {
+            code: OpsReadTransient::DatabaseUnreachable,
+            subject: subject_of(crate::CallName::CheckLive),
+            detail: "no route".to_owned(),
+        }));
+        let (status, stdout, stderr) = ran(&transient_app, "check --live");
+        assert_eq!(status, 3);
+        assert_eq!(stdout, "");
+        assert_eq!(
+            stderr,
+            "[FINDING] BODY_SOURCE_NOT_AVAILABLE (task charge): the detail\n\
+             transient error (DATABASE_UNREACHABLE): no route\n"
+        );
+
+        let mut deploy_app = app(Ok(passed(vec![static_finding])));
+        deploy_app.live = Err(OpsReadReason::DeployError(DeployError {
+            code: OpsReadDeploy::DatabaseSchemaObjectMissing,
+            subject: subject_of(crate::CallName::CheckLive),
+            detail: "no schema".to_owned(),
+        }));
+        let (status, stdout, stderr) = ran(&deploy_app, "check --live");
+        assert_eq!(status, 2);
+        assert_eq!(stdout, "");
+        assert_eq!(
+            stderr,
+            "[FINDING] BODY_SOURCE_NOT_AVAILABLE (task charge): the detail\n\
+             deploy error (DATABASE_SCHEMA_OBJECT_MISSING): no schema\n"
         );
     }
 }

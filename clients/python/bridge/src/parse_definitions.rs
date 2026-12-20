@@ -24,16 +24,16 @@
 
 use horsies_core::catalog::{BuiltInCode, CodeEnum};
 use horsies_core::check::{
-    BodyKind, BuiltBlueprint, CheckProblem, CheckSeverity, CheckSubject, ClientCheckCode,
-    ClientCheckCodeRefused, ClientCheckProblem, DeclaredBackoff, DeclaredCancelGrace,
-    DeclaredClusterCap, DeclaredClusterSettings, DeclaredCodeSchedule, DeclaredDefinitions,
-    DeclaredHookDeadline, DeclaredHookTarget, DeclaredMaxDelayMicros, DeclaredNumber,
-    DeclaredQueue, DeclaredQueueCap, DeclaredRetention, DeclaredRetentionClass,
-    DeclaredRunDeadline, DeclaredRunLimit, DeclaredScheduleTarget, DeclaredSign, DeclaredSignal,
-    DeclaredStripes, DeclaredTargetRetention, DeclaredTask, DeclaredTaskPlacement,
-    DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion,
-    DefinitionDefaults, DurableBodyScan, RecordLiteralField, RecordMemberShape,
-    RecordUnionDeclaration, RetryCodeDeclaration,
+    BodyKind, BuiltBlueprint, CheckProblem, CheckProblemCode, CheckSeverity, CheckSubject,
+    ClientCheckCode, ClientCheckCodeRefused, ClientCheckProblem, DeclaredBackoff,
+    DeclaredCancelGrace, DeclaredClusterCap, DeclaredClusterSettings, DeclaredCodeSchedule,
+    DeclaredDefinitions, DeclaredHookDeadline, DeclaredHookTarget, DeclaredMaxDelayMicros,
+    DeclaredNumber, DeclaredOnStopRequest, DeclaredQueue, DeclaredQueueCap, DeclaredRetention,
+    DeclaredRetentionClass, DeclaredRunDeadline, DeclaredRunLimit, DeclaredScheduleTarget,
+    DeclaredSign, DeclaredSignal, DeclaredStripes, DeclaredTargetRetention, DeclaredTask,
+    DeclaredTaskPlacement, DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow,
+    DeclaredWorkflowVersion, DefinitionDefaults, DurableBodyScan, RecordLiteralField,
+    RecordMemberShape, RecordUnionDeclaration, RetryCodeDeclaration,
 };
 use horsies_core::definitions::{
     ExecutionMode, RetentionFamily, RunLimitBinding, RunLimitScope, RunLimitWhenFull, WaitTarget,
@@ -60,7 +60,10 @@ pub fn parse_declared_definitions(dict: &Bound<'_, PyDict>) -> PyResult<Declared
             "retention class",
             parse_retention_class,
         )?,
-        default_retention: parse_retention(&req_dict(dict, "default_retention")?)?,
+        default_retention: opt_dict(dict, "default_retention")?
+            .as_ref()
+            .map(parse_retention)
+            .transpose()?,
         error_codes: extract_str_list(&req_list(dict, "error_codes")?)?,
         run_limits: each_dict(&req_list(dict, "run_limits")?, "run limit", parse_run_limit)?,
         tasks: each_dict(&req_list(dict, "tasks")?, "task", parse_task)?,
@@ -410,6 +413,60 @@ fn parse_check_subject(dict: &Bound<'_, PyDict>) -> PyResult<CheckSubject> {
     }
 }
 
+/// Parses a list of rendered Python check problem dicts (`code`, `severity`,
+/// `subject`, `detail`) back into core `CheckProblem` values.
+pub fn parse_check_problems(list: &Bound<'_, PyList>) -> PyResult<Vec<CheckProblem>> {
+    each_dict(list, "check problem", |d| {
+        let code_text = req_str(d, "code")?;
+        let code = CheckProblemCode::VARIANTS
+            .iter()
+            .copied()
+            .find(|c| c.wire_value() == code_text)
+            .ok_or_else(|| {
+                PyValueError::new_err(format!("unknown check problem code {code_text:?}"))
+            })?;
+        let severity = match req_str(d, "severity")?.as_str() {
+            "PROBLEM" => CheckSeverity::Problem,
+            "FINDING" => CheckSeverity::Finding,
+            other => {
+                return Err(PyValueError::new_err(format!(
+                    "unknown check severity {other:?}"
+                )))
+            }
+        };
+        Ok(CheckProblem::new(
+            code,
+            severity,
+            &req_str(d, "subject")?,
+            &req_str(d, "detail")?,
+        ))
+    })
+}
+
+/// Parses a list of rendered Python default entries (`subject`, `used: [{option, value}]`).
+pub fn parse_rendered_defaults(
+    list: &Bound<'_, PyList>,
+) -> PyResult<Vec<(String, String, String)>> {
+    let mut out = Vec::new();
+    for item in list.iter() {
+        let d = item
+            .cast::<PyDict>()
+            .map_err(|_| PyValueError::new_err("a default entry must be a dict"))?;
+        let subject = req_str(d, "subject")?;
+        for used_item in req_list(d, "used")?.iter() {
+            let used = used_item
+                .cast::<PyDict>()
+                .map_err(|_| PyValueError::new_err("a used default entry must be a dict"))?;
+            out.push((
+                subject.clone(),
+                req_str(used, "option")?,
+                req_str(used, "value")?,
+            ));
+        }
+    }
+    Ok(out)
+}
+
 /// Serialize a slice of `CheckProblem` to Python dicts.
 pub fn check_problems_to_py<'py>(
     py: Python<'py>,
@@ -566,19 +623,34 @@ fn parse_execution_mode(text: &str) -> PyResult<ExecutionMode> {
     }
 }
 
+fn parse_on_stop_request(text: Option<&str>) -> PyResult<DeclaredOnStopRequest> {
+    match text {
+        None | Some("NOT_SET") => Ok(DeclaredOnStopRequest::NotSet),
+        Some("KILL_AFTER_GRACE") => Ok(DeclaredOnStopRequest::KillAfterGrace),
+        Some("LEAVE_TO_BODY") => Ok(DeclaredOnStopRequest::LeaveToBody),
+        Some(other) => Err(PyValueError::new_err(format!(
+            "unknown on_stop_request {other:?}"
+        ))),
+    }
+}
+
 /// One task as the client declares it: its options as given, its retry
 /// codes typed and its declared error codes.
 fn parse_task(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredTask> {
     let placement = match req_str(dict, "kind")?.as_str() {
         "QUEUED" => DeclaredTaskPlacement::Queued {
-            queue_name: req_str(dict, "queue_name")?,
+            queue_name: opt_str(dict, "queue_name")?,
             execution_mode: parse_execution_mode(&req_str(dict, "execution_mode")?)?,
             run_limit: parse_run_limit_binding(opt_dict(dict, "run_limit")?.as_ref())?,
             cancel_grace: match opt_duration(dict, "cancel_grace_micros")? {
                 None => DeclaredCancelGrace::NotSet,
                 Some(micros) => DeclaredCancelGrace::Microseconds(micros),
             },
-            retention: parse_retention(&req_dict(dict, "retention")?)?,
+            on_stop_request: parse_on_stop_request(opt_str(dict, "on_stop_request")?.as_deref())?,
+            retention: opt_dict(dict, "retention")?
+                .as_ref()
+                .map(parse_retention)
+                .transpose()?,
         },
         "DATABASE_STEP" => DeclaredTaskPlacement::DatabaseStep,
         other => {
@@ -597,11 +669,14 @@ fn parse_task(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredTask> {
     })
 }
 
-/// The retry policy of a task: none for no retry.
+/// The retry policy of a task: `NotSet` when `None`, `NoRetry` when `kind == "NONE"`.
 pub(crate) fn parse_retry(dict: Option<&Bound<'_, PyDict>>) -> PyResult<DeclaredTaskRetry> {
     let Some(d) = dict else {
-        return Ok(DeclaredTaskRetry::NoRetry);
+        return Ok(DeclaredTaskRetry::NotSet);
     };
+    if opt_str(d, "kind")?.as_deref() == Some("NONE") {
+        return Ok(DeclaredTaskRetry::NoRetry);
+    }
     Ok(DeclaredTaskRetry::RetryOn {
         codes: each_dict(&req_list(d, "codes")?, "retry code", parse_retry_code_decl)?,
         max_attempts: req_number(d, "max_attempts")?,
@@ -677,11 +752,14 @@ fn parse_workflow_version(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredWorkflow
     Ok(DeclaredWorkflowVersion {
         workflow_name: req_str(dict, "workflow_name")?,
         version: req_number(dict, "version")?,
-        wake_up_queue: req_str(dict, "wake_up_queue")?,
-        wake_up_priority: req_number(dict, "wake_up_priority")?,
+        wake_up_queue: opt_str(dict, "wake_up_queue")?,
+        wake_up_priority: opt_number(dict, "wake_up_priority")?,
         execution_mode: parse_execution_mode(&req_str(dict, "execution_mode")?)?,
         run_limit: parse_run_limit_binding(opt_dict(dict, "run_limit")?.as_ref())?,
-        retention: parse_retention(&req_dict(dict, "retention")?)?,
+        retention: opt_dict(dict, "retention")?
+            .as_ref()
+            .map(parse_retention)
+            .transpose()?,
         run_deadline,
         body: parse_version_body(dict)?,
         run_hooks: each_dict(

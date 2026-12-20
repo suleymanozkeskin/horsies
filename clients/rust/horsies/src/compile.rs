@@ -14,11 +14,11 @@ use horsies_core::check::{
     CheckSeverity as CoreSeverity, CheckSubject, ClientCheckCode, ClientCheckProblem,
     DeclaredBackoff, DeclaredCancelGrace, DeclaredClusterCap, DeclaredClusterSettings,
     DeclaredCodeSchedule, DeclaredDefinitions, DeclaredHookDeadline, DeclaredHookTarget,
-    DeclaredMaxDelayMicros, DeclaredNumber, DeclaredQueue, DeclaredQueueCap, DeclaredRetention,
-    DeclaredRetentionClass, DeclaredRunDeadline, DeclaredRunLimit, DeclaredScheduleTarget,
-    DeclaredSignal, DeclaredStripes, DeclaredTargetRetention, DeclaredTask, DeclaredTaskPlacement,
-    DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion,
-    RecordUnionDeclaration, RetryCodeDeclaration,
+    DeclaredMaxDelayMicros, DeclaredNumber, DeclaredOnStopRequest, DeclaredQueue, DeclaredQueueCap,
+    DeclaredRetention, DeclaredRetentionClass, DeclaredRunDeadline, DeclaredRunLimit,
+    DeclaredScheduleTarget, DeclaredSignal, DeclaredStripes, DeclaredTargetRetention, DeclaredTask,
+    DeclaredTaskPlacement, DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow,
+    DeclaredWorkflowVersion, RecordUnionDeclaration, RetryCodeDeclaration,
 };
 use horsies_core::definitions::{
     DeclaredDatabaseStepOptions, DeclaredMaxDelay, DeclaredMicroseconds, DeclaredRetry,
@@ -201,6 +201,9 @@ fn declared_retry(retry: &RetryData) -> DeclaredTaskRetry {
 /// stop request names none: the worker does not end it after a grace. A grace on a blocking task of a shared child
 /// process is sent as declared: the core refuses it (`CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`).
 fn declared_cancel_grace(execution: &ExecutionData) -> DeclaredCancelGrace {
+    if !execution.cancel_grace_set {
+        return DeclaredCancelGrace::NotSet;
+    }
     match (
         execution.kind,
         execution.on_stop_request,
@@ -215,19 +218,39 @@ fn declared_cancel_grace(execution: &ExecutionData) -> DeclaredCancelGrace {
     }
 }
 
+fn declared_on_stop_request(execution: &ExecutionData) -> DeclaredOnStopRequest {
+    if !execution.on_stop_request_set {
+        return DeclaredOnStopRequest::NotSet;
+    }
+    match execution.on_stop_request {
+        OnStopRequest::KillAfterGrace => DeclaredOnStopRequest::KillAfterGrace,
+        OnStopRequest::LeaveToBody => DeclaredOnStopRequest::LeaveToBody,
+    }
+}
+
 fn declared_task(entry: &TaskEntry) -> DeclaredTask {
     let spec = &entry.spec;
     DeclaredTask {
         name: entry.name.to_owned(),
         placement: DeclaredTaskPlacement::Queued {
-            queue_name: spec.execution.queue.name().to_owned(),
+            queue_name: spec
+                .execution
+                .queue_set
+                .then(|| spec.execution.queue.name().to_owned()),
             execution_mode: execution_mode_of(spec.execution.kind),
             run_limit: spec.run_limit.as_ref().map(binding_of),
             cancel_grace: declared_cancel_grace(&spec.execution),
-            retention: declared_retention(spec.retention),
+            on_stop_request: declared_on_stop_request(&spec.execution),
+            retention: spec
+                .retention_set
+                .then(|| declared_retention(spec.retention)),
         },
         timeout_micros: DeclaredNumber::microseconds_of(spec.timeout),
-        retry: declared_retry(&spec.retry),
+        retry: if spec.retry_set {
+            declared_retry(&spec.retry)
+        } else {
+            DeclaredTaskRetry::NotSet
+        },
         declared_error_codes: owned_texts(entry.error_codes),
         published_value_names: owned_texts(&spec.published),
     }
@@ -239,7 +262,7 @@ fn declared_database_step(entry: &DatabaseStepEntry) -> DeclaredTask {
         placement: DeclaredTaskPlacement::DatabaseStep,
         timeout_micros: DeclaredNumber::microseconds_of(entry.spec.timeout),
         retry: match &entry.spec.retry {
-            None => DeclaredTaskRetry::NoRetry,
+            None => DeclaredTaskRetry::NotSet,
             Some(retry) => declared_retry(retry),
         },
         declared_error_codes: owned_texts(entry.error_codes),
@@ -280,7 +303,9 @@ fn retry_code_text(code: &RetryCodeDeclaration) -> String {
 /// The retry policy of a declaration with its numbers in their stored types; none when one does not fit. Pure.
 fn stored_retry(retry: &DeclaredTaskRetry) -> Option<DeclaredRetry> {
     let (codes, max_attempts, jitter_percent, backoff) = match retry {
-        DeclaredTaskRetry::NoRetry => return Some(DeclaredRetry::NoRetry),
+        DeclaredTaskRetry::NotSet | DeclaredTaskRetry::NoRetry => {
+            return Some(DeclaredRetry::NoRetry);
+        }
         DeclaredTaskRetry::RetryOn {
             codes,
             max_attempts,
@@ -338,7 +363,7 @@ fn step_options_text(task: &DeclaredTask) -> Option<String> {
             ..
         } => TaskOptionsSpec::of_declared(DeclaredTaskOptions {
             task_name: task.name.clone(),
-            queue: queue_name.clone(),
+            queue: queue_name.clone().unwrap_or_else(|| "default".to_owned()),
             execution: *execution_mode,
             timeout_micros: DeclaredMicroseconds::Set(timeout_micros),
             cancel_grace_micros: stored_grace(cancel_grace)?,
@@ -836,11 +861,17 @@ fn declared_workflow_version(
     DeclaredWorkflowVersion {
         workflow_name: entry.name.to_owned(),
         version: declared_version(entry.version),
-        wake_up_queue: execution.queue.name().to_owned(),
-        wake_up_priority: DeclaredNumber::from(execution.queue.priority()),
+        wake_up_queue: execution
+            .queue_set
+            .then(|| execution.queue.name().to_owned()),
+        wake_up_priority: execution
+            .queue_set
+            .then(|| DeclaredNumber::from(execution.queue.priority())),
         execution_mode: execution_mode_of(execution.kind),
         run_limit: entry.run_limit().map(binding_of),
-        retention: declared_retention(entry.retention()),
+        retention: entry
+            .retention_set()
+            .then(|| declared_retention(entry.retention())),
         run_deadline: match entry.deadline() {
             Some(duration) => {
                 DeclaredRunDeadline::AfterDueMicros(DeclaredNumber::microseconds_of(duration))
@@ -1317,7 +1348,9 @@ pub(crate) fn compile(
     let definitions = DeclaredDefinitions {
         queues: declared_queues(registry),
         retention_classes: retention_classes(registry, &code_schedules),
-        default_retention: declared_retention(registry.default_retention),
+        default_retention: registry
+            .default_retention_set
+            .then(|| declared_retention(registry.default_retention)),
         error_codes: declared.error_codes,
         run_limits,
         tasks: declared.tasks,

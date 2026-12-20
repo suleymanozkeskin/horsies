@@ -6,8 +6,8 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { processToolDeps, runTool } from "./run.ts";
 import type { serveChildProcess } from "../v9/child_host.ts";
-import type { CheckExits } from "./check-exit.ts";
-import type { DefinitionDefaults, UsedDefault } from "../api/types.ts";
+import type { CheckExits, RenderedCheckReport, ReportDefault, ReportProblem } from "./check-exit.ts";
+import type { DefinitionDefaults } from "../api/types.ts";
 import type { Definitions, FeedEvent, Horsies, LogFormat, ValueCodec } from "../v9/types.ts";
 
 type ChildPartsOfApp = Pick<Parameters<typeof serveChildProcess>[0], "noticeHandlers" | "valueCodec" | "childProcessStart" | "logs">;
@@ -78,15 +78,48 @@ function findExport<T>(mod: Record<string, unknown>, names: readonly string[]): 
 /** The exit status of a `horsies worker` refused for its configuration (`CONFIG_INVALID`). */
 const CONFIG_INVALID_EXIT_STATUS = 1;
 
-/** The line of one default that a definition uses: `[DEFAULT] queue (task charge): default (priority 50)`. The three
- * clients print the same line. */
-function defaultLine(definition: DefinitionDefaults, used: UsedDefault): string {
-  return `[DEFAULT] ${used.option.toLowerCase()} (${definition.subject.text}): ${used.value}\n`;
+/** The exit status of a command line called wrong (`EX_USAGE` of sysexits.h), used before loading the addon. */
+const USAGE_INVALID_EXIT_STATUS = 64;
+
+function toReportProblems(
+  problems: readonly { readonly severity: "PROBLEM" | "FINDING"; readonly code: string; readonly subject: { readonly text: string }; readonly detail: string }[],
+): ReportProblem[] {
+  return problems.map((p) => ({
+    code: p.code,
+    severity: p.severity,
+    subject: p.subject.text,
+    detail: p.detail,
+  }));
 }
 
-/** The line of one problem of a check: the form of the Python command, `[SEVERITY] CODE (subject): detail`. */
-function problemLine(problem: { readonly severity: string; readonly code: string; readonly subject: { readonly text: string }; readonly detail: string }): string {
-  return `[${problem.severity}] ${problem.code} (${problem.subject.text}): ${problem.detail}\n`;
+function toReportDefaults(defaults: readonly DefinitionDefaults[]): ReportDefault[] {
+  const out: ReportDefault[] = [];
+
+  for (const definition of defaults) {
+    for (const used of definition.used) {
+      out.push({
+        subject: definition.subject.text,
+        option: used.option,
+        value: used.value,
+      });
+    }
+  }
+
+  return out;
+}
+
+function writeReport(report: RenderedCheckReport): number {
+  for (const line of report.lines) {
+    const text = `${line.text}\n`;
+
+    if (line.stream === "STDOUT") {
+      process.stdout.write(text);
+    } else {
+      process.stderr.write(text);
+    }
+  }
+
+  return report.exitCode;
 }
 
 /** The exit status of `horsies worker` when importing the module of the app raised (`MODULE_IMPORT_FAILED`). */
@@ -137,8 +170,14 @@ function workerExitStatusOf(refusal: { readonly kind: string; readonly code: str
   }
 }
 
-/** Runs `ops.checkLive` on the `app` export of the module and writes its answer; the exit status says it. */
-async function runLiveCheck(mod: Record<string, unknown>, modulePath: string, exits: CheckExits): Promise<number> {
+/** Runs `ops.checkLive` on the `app` export of the module and writes its core-rendered answer (carrying static findings). */
+async function runLiveCheck(
+  mod: Record<string, unknown>,
+  modulePath: string,
+  exits: CheckExits,
+  staticFindings: readonly ReportProblem[],
+  renderLive: typeof import("./check-exit.ts").renderLiveCheckReport,
+): Promise<number> {
   const app = findExport<Horsies>(mod, ["app", "default"]);
 
   if (app === undefined || typeof app.ops?.checkLive !== "function") {
@@ -152,22 +191,22 @@ async function runLiveCheck(mod: Record<string, unknown>, modulePath: string, ex
 
     switch (outcome.kind) {
       case "LIVE_CHECK_PASSED":
-        process.stdout.write(`installation id: ${outcome.installation}\n`);
-        process.stdout.write("horsies live check passed\n");
-
-        return exits.passed;
+        return writeReport(renderLive("PASSED", outcome.installation, staticFindings, []));
       case "LIVE_CHECK_FOUND_PROBLEMS":
-        process.stdout.write(`installation id: ${outcome.installation}\n`);
-
-        for (const problem of outcome.problems) {
-          process.stderr.write(problemLine(problem));
-        }
-
-        return exits.ofListed(outcome.problems);
+        return writeReport(
+          renderLive("FOUND_PROBLEMS", outcome.installation, staticFindings, toReportProblems(outcome.problems)),
+        );
       case "NOT_CHECKED":
-        process.stderr.write(`horsies live check did not run [${outcome.reason.code}]: ${outcome.reason.detail}\n`);
-
-        return exits.ofNotRun(outcome.reason.kind === "TRANSIENT_ERROR" ? "TRANSIENT_FAULT" : "DEPLOY_REFUSAL");
+        return writeReport(
+          renderLive(
+            outcome.reason.kind === "TRANSIENT_ERROR" ? "TRANSIENT_FAULT" : "DEPLOY_REFUSAL",
+            null,
+            staticFindings,
+            [],
+            outcome.reason.code,
+            outcome.reason.detail,
+          ),
+        );
       default:
         return outcome satisfies never;
     }
@@ -180,13 +219,37 @@ async function run(): Promise<number> {
   const args = process.argv.slice(2);
   const command = args[0];
 
-  // The tool commands load no native addon: this branch runs before any module of the addon is imported.
+  // The tool commands, help, and no-command load no native addon: this branch runs before any addon module is imported.
   if (command === "get-docs" || command === "skills" || command === "-V" || command === "--version") {
     return runTool(args, processToolDeps());
   }
 
+  if (command === undefined) {
+    printUsage();
+
+    return USAGE_INVALID_EXIT_STATUS;
+  }
+
+  if (command === "--help" || command === "-h") {
+    if (args.length > 1) {
+      printUsage();
+
+      return USAGE_INVALID_EXIT_STATUS;
+    }
+
+    printUsage();
+
+    return 0;
+  }
+
+  if ((command === "worker" || command === "check") && args.slice(1).some((a) => a === "--help" || a === "-h")) {
+    printUsage();
+
+    return 0;
+  }
+
   const { checkChildMode, serveChildProcess } = await import("../v9/child_host.ts");
-  const { loadCheckExits } = await import("./check-exit.ts");
+  const { loadCheckExits, renderLiveCheckReport, renderStaticCheckReport } = await import("./check-exit.ts");
   const exits = loadCheckExits();
   const childMode = checkChildMode();
 
@@ -239,12 +302,6 @@ async function run(): Promise<number> {
   const modulePath = parsed.modulePath;
   const live = parsed.flags.includes("--live");
 
-  if (command === undefined || command === "--help" || command === "-h") {
-    printUsage();
-
-    return 0;
-  }
-
   if (modulePath === undefined) {
     printUsage();
 
@@ -276,33 +333,25 @@ async function run(): Promise<number> {
 
     switch (result.kind) {
       case "ERR":
-        for (const problem of result.error.problems) {
-          process.stderr.write(problemLine(problem));
-        }
+        return writeReport(renderStaticCheckReport(false, 0, 0, toReportProblems(result.error.problems), []));
+      case "OK": {
+        const staticFindings = toReportProblems(result.value.findings);
 
-        return exits.ofListed(result.error.problems);
-      case "OK":
-        // With `--live` the answer of the live check is the whole output, as in the Python command: a passed static check
-        // writes nothing of its own.
         if (live) {
-          return await runLiveCheck(mod, modulePath, exits);
+          return await runLiveCheck(mod, modulePath, exits, staticFindings, renderLiveCheckReport);
         }
 
-        for (const finding of result.value.findings) {
-          process.stderr.write(problemLine(finding));
-        }
-
-        process.stdout.write(
-          `horsies check passed (${result.value.definitions} definitions, ${result.value.buildersRun} builders run)\n`,
+        return writeReport(
+          renderStaticCheckReport(
+            true,
+            result.value.definitions,
+            result.value.buildersRun,
+            staticFindings,
+            toReportDefaults(result.value.defaults),
+          ),
         );
+      }
 
-        for (const definition of result.value.defaults) {
-          for (const used of definition.used) {
-            process.stdout.write(defaultLine(definition, used));
-          }
-        }
-
-        return exits.ofListed(result.value.findings);
       default:
         return result satisfies never;
     }

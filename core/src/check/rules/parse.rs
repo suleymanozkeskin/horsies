@@ -22,7 +22,7 @@ use super::found::Found;
 use super::parse_task::checked_task;
 use crate::broker::registries::{
     ClusterCapDeclaration, ClusterSettingsDeclaration, CodeScheduleDeclaration, EndHookDeadline,
-    HookTargetSpec, QueueDeclaration, RetentionClassDeclaration, RetentionKind,
+    HookTargetSpec, QueueDeclaration, RetentionClassDeclaration, RetentionFamily, RetentionKind,
     RunLimitDeclaration, ScheduleTargetSpec, SegmentStepLimit, SignalDeclaration,
     WorkflowDeclaration, WorkflowRunDeadline, WorkflowVersionBody, WorkflowVersionDeclaration,
     BATCHES_AT_ONCE_MAXIMUM, DEADLINE_LENGTH_MAXIMUM, MAX_CLUSTER_WINDOW_DAYS, MAX_PERMIT_STRIPES,
@@ -33,13 +33,16 @@ use crate::check::declared::{
     DeclaredClusterCap, DeclaredClusterSettings, DeclaredCodeSchedule, DeclaredDefinitions,
     DeclaredHookDeadline, DeclaredHookTarget, DeclaredNumber, DeclaredQueue, DeclaredQueueCap,
     DeclaredRetention, DeclaredRunDeadline, DeclaredRunLimit, DeclaredScheduleTarget,
-    DeclaredSignal, DeclaredStripes, DeclaredTargetRetention, DeclaredVersionBody,
+    DeclaredSignal, DeclaredStripes, DeclaredTargetRetention, DeclaredTask, DeclaredVersionBody,
     DeclaredWorkflow, DeclaredWorkflowVersion,
 };
+use crate::check::defaults::effective_default_retention;
 use crate::check::CheckProblemCode;
+use crate::core::config::queue::{DEFAULT_QUEUE_NAME, DEFAULT_QUEUE_PRIORITY};
 use crate::core::defaults::MAX_STEPS_PER_SEGMENT_MAXIMUM;
 use crate::core::workflow::definition::{MAX_WORKFLOW_VERSION, MIN_WORKFLOW_VERSION};
 use crate::worker::from_manifest::AppDefinitions;
+use crate::TaskDeclaration;
 
 /// The bound of a workflow version number: 1 to 32,767.
 const VERSION_BOUND: (i64, i64) = (MIN_WORKFLOW_VERSION as i64, MAX_WORKFLOW_VERSION as i64);
@@ -229,6 +232,65 @@ pub(crate) fn segment_limit(segment_limit: &DeclaredNumber) -> Option<SegmentSte
         .and_then(|limit| SegmentStepLimit::new(limit).ok())
 }
 
+fn checked_default_retention(
+    declared: &DeclaredDefinitions,
+    found: &mut Found,
+) -> Option<RetentionKind> {
+    let retention = match &declared.default_retention {
+        Some(explicit) => explicit,
+        None => &effective_default_retention(declared),
+    };
+    checked_retention(found, "definitions default_retention", retention)
+}
+
+fn checked_task_entry(
+    task: &DeclaredTask,
+    default_retention: Option<RetentionKind>,
+    listed_classes: &[RetentionClassDeclaration],
+    classes_valid: bool,
+    found: &mut Found,
+) -> Option<TaskDeclaration> {
+    let retention = match &task.placement {
+        crate::check::declared::DeclaredTaskPlacement::Queued { retention, .. } => {
+            Some(retention.as_ref())
+        }
+        crate::check::declared::DeclaredTaskPlacement::DatabaseStep => None,
+    };
+    checked_definition_retention(
+        found,
+        &format!("task {}", task.name),
+        RetentionFamily::Task,
+        retention,
+        default_retention,
+        listed_classes,
+        classes_valid,
+    );
+    checked_task(task, found)
+}
+
+fn checked_version_entry(
+    version: &DeclaredWorkflowVersion,
+    default_retention: Option<RetentionKind>,
+    listed_classes: &[RetentionClassDeclaration],
+    classes_valid: bool,
+    found: &mut Found,
+) -> Option<WorkflowVersionDeclaration> {
+    let owner = format!(
+        "workflow {} version {}",
+        version.workflow_name, version.version
+    );
+    checked_definition_retention(
+        found,
+        &owner,
+        RetentionFamily::Workflow,
+        Some(version.retention.as_ref()),
+        default_retention,
+        listed_classes,
+        classes_valid,
+    );
+    checked_version(version, found)
+}
+
 /// The definitions that registration reads, built from `declared`, or none
 /// when a number or a task option of it is refused. Each refusal that this
 /// parse owns is a problem in `found`; the refusals of a task's retry codes
@@ -246,19 +308,35 @@ pub(crate) fn checked_definitions(
             }
         })
     }));
+    let default_retention = checked_default_retention(declared, found);
+    let listed_classes = retention_classes.as_deref().unwrap_or(&[]);
+    let classes_valid = retention_classes.is_some();
     let run_limits = all(declared
         .run_limits
         .iter()
         .map(|limit| checked_run_limit(limit, found)));
-    let tasks = all(declared.tasks.iter().map(|task| checked_task(task, found)));
+    let tasks = all(declared.tasks.iter().map(|task| {
+        checked_task_entry(
+            task,
+            default_retention,
+            listed_classes,
+            classes_valid,
+            found,
+        )
+    }));
     let workflows = all(declared
         .workflows
         .iter()
         .map(|workflow| checked_workflow(workflow, found)));
-    let workflow_versions = all(declared
-        .workflow_versions
-        .iter()
-        .map(|version| checked_version(version, found)));
+    let workflow_versions = all(declared.workflow_versions.iter().map(|version| {
+        checked_version_entry(
+            version,
+            default_retention,
+            listed_classes,
+            classes_valid,
+            found,
+        )
+    }));
     let code_schedules = all(declared
         .code_schedules
         .iter()
@@ -425,6 +503,42 @@ fn checked_signal(
     })
 }
 
+fn checked_definition_retention(
+    found: &mut Found,
+    owner: &str,
+    family: RetentionFamily,
+    declared: Option<Option<&DeclaredRetention>>,
+    default_retention: Option<RetentionKind>,
+    classes: &[RetentionClassDeclaration],
+    classes_valid: bool,
+) {
+    let Some(declared_opt) = declared else {
+        return;
+    };
+    let kind = match declared_opt {
+        Some(retention) => checked_retention(found, owner, retention),
+        None => default_retention,
+    };
+    let Some(kind) = kind else {
+        return;
+    };
+    if classes_valid
+        && !classes
+            .iter()
+            .any(|class| class.family == family && class.kind == kind)
+    {
+        let text = match kind {
+            RetentionKind::Forever => "forever".to_owned(),
+            RetentionKind::Period { days } => format!("{days} days"),
+        };
+        found.add(
+            CheckProblemCode::DefinitionReferencedNotListed,
+            owner,
+            &format!("retention `{text}` is not in the declared retention classes"),
+        );
+    }
+}
+
 fn checked_version(
     version: &DeclaredWorkflowVersion,
     found: &mut Found,
@@ -434,10 +548,14 @@ fn checked_version(
         version.workflow_name, version.version
     );
     let number = bounded(found, (&owner, "version"), &version.version, VERSION_BOUND);
+    let default_priority = DeclaredNumber::from(DEFAULT_QUEUE_PRIORITY);
     let priority = bounded(
         found,
         (&owner, "wake_up_priority"),
-        &version.wake_up_priority,
+        version
+            .wake_up_priority
+            .as_ref()
+            .unwrap_or(&default_priority),
         PRIORITY_BOUND,
     );
     let body = checked_body(found, &owner, &version.body);
@@ -455,7 +573,10 @@ fn checked_version(
     Some(WorkflowVersionDeclaration {
         workflow_name: version.workflow_name.clone(),
         version: number?,
-        wake_up_queue: version.wake_up_queue.clone(),
+        wake_up_queue: version
+            .wake_up_queue
+            .clone()
+            .unwrap_or_else(|| DEFAULT_QUEUE_NAME.to_owned()),
         wake_up_priority: priority?,
         execution_mode: version.execution_mode,
         run_limit: version.run_limit.clone(),

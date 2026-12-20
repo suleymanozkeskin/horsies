@@ -22,9 +22,9 @@ use std::sync::Arc;
 
 use horsies_core::check::{
     DeclaredCancelGrace, DeclaredClusterCap, DeclaredClusterSettings, DeclaredDefinitions,
-    DeclaredQueue, DeclaredQueueCap, DeclaredRetention, DeclaredRetentionClass,
-    DeclaredRunDeadline, DeclaredTask, DeclaredTaskPlacement, DeclaredTaskRetry,
-    DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion,
+    DeclaredOnStopRequest, DeclaredQueue, DeclaredQueueCap, DeclaredRetention,
+    DeclaredRetentionClass, DeclaredRunDeadline, DeclaredTask, DeclaredTaskPlacement,
+    DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion,
 };
 use horsies_core::client::{
     AppDatabasesManifest, AppDatabasesRefused, ChildLaunchSettings, ClientConfigData,
@@ -326,11 +326,11 @@ fn version_declaration(
     DeclaredWorkflowVersion {
         workflow_name: name.to_owned(),
         version: 1.into(),
-        wake_up_queue: QUEUE.to_owned(),
-        wake_up_priority: WAKE_UP_PRIORITY.into(),
+        wake_up_queue: Some(QUEUE.to_owned()),
+        wake_up_priority: Some(WAKE_UP_PRIORITY.into()),
         execution_mode: ExecutionMode::Isolated,
         run_limit: None,
-        retention: DeclaredRetention::Days(RETENTION_DAYS.into()),
+        retention: Some(DeclaredRetention::Days(RETENTION_DAYS.into())),
         run_deadline: DeclaredRunDeadline::NoDeadline,
         body,
         run_hooks: Vec::new(),
@@ -376,18 +376,19 @@ pub fn definitions() -> DeclaredDefinitions {
             retention(RetentionFamily::Task),
             retention(RetentionFamily::Workflow),
         ],
-        default_retention: DeclaredRetention::Days(RETENTION_DAYS.into()),
+        default_retention: Some(DeclaredRetention::Days(RETENTION_DAYS.into())),
         error_codes: vec![STEP_FAILED.to_owned()],
         run_limits: Vec::new(),
         tasks: vec![
             DeclaredTask {
                 name: ECHO_TASK.to_owned(),
                 placement: DeclaredTaskPlacement::Queued {
-                    queue_name: QUEUE.to_owned(),
+                    queue_name: Some(QUEUE.to_owned()),
                     execution_mode: ExecutionMode::Isolated,
                     run_limit: None,
                     cancel_grace: DeclaredCancelGrace::NotSet,
-                    retention: DeclaredRetention::Days(RETENTION_DAYS.into()),
+                    on_stop_request: DeclaredOnStopRequest::NotSet,
+                    retention: Some(DeclaredRetention::Days(RETENTION_DAYS.into())),
                 },
                 timeout_micros: ECHO_TIMEOUT_MICROS.into(),
                 retry: DeclaredTaskRetry::NoRetry,

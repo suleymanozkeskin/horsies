@@ -11,7 +11,7 @@ import { makeOutcome } from "../api/outcomes.ts";
 import { makeTaskRunRef, makeWorkflowRunRef } from "./ids.ts";
 import { err, HorsiesDefect, lostCallText, makeInvalidCall, ok, parseLostCallTextForm, PROCESS_LOSS_CODES } from "./results.ts";
 import type { LostRunsFacts } from "./results.ts";
-import { Duration as DurationValue, durationToMicros, MICROS_PER_SECOND } from "./units.ts";
+import { durationToMicros, MICROS_PER_SECOND } from "./units.ts";
 import { brand } from "./types.ts";
 import type {
   AnyErrorDefinition,
@@ -109,14 +109,18 @@ export interface RetentionInternal extends RetentionType {
 export interface ExecutionInternal {
   readonly _mode: ExecutionKind;
   readonly _queue: QueueInternal;
+  readonly _queueIsSet?: boolean | undefined;
   readonly _onStopRequest?: OnStopRequest | undefined;
+  readonly _onStopRequestIsSet?: boolean | undefined;
   readonly _grace?: Duration | undefined;
+  readonly _graceIsSet?: boolean | undefined;
 }
 
 /** Where a workflow runs: its kind and its queue. */
 export interface WorkflowExecutionInternal {
   readonly _mode: ExecutionKind;
   readonly _queue: QueueInternal;
+  readonly _queueIsSet?: boolean | undefined;
 }
 
 export interface RetryInternal<X extends AnyErrorDefinition> extends RetryType<X> {
@@ -177,6 +181,7 @@ export interface TaskDefinitionInternal<I, O, E> extends TaskDefinition<I, O, E>
   readonly _execution: ExecutionInternal;
   readonly _timeout: Duration;
   readonly _retry: RetryInternal<AnyErrorDefinition>;
+  readonly _retryIsSet?: boolean | undefined;
   readonly _retention: RetentionInternal | undefined;
   readonly _published: readonly AnyPublishedValue[];
   readonly _runLimit?: RunLimitInternal | undefined;
@@ -190,6 +195,7 @@ export interface DatabaseStepTaskDefinitionInternal<I, O, E>
   readonly _signature: Signature<I, O, AnyErrorDefinition>;
   readonly _timeout: Duration;
   readonly _retry?: RetryInternal<AnyErrorDefinition> | undefined;
+  readonly _retryIsSet?: boolean | undefined;
 }
 
 export interface DurableFunctionDefinitionInternal<I, O, E>
@@ -271,6 +277,7 @@ export interface ScheduleInternal extends ScheduleType {
 export interface DefinitionsInternal extends DefinitionsType {
   /** The retention of a definition that names none (default 7 days). */
   readonly _defaultRetention: RetentionInternal;
+  readonly _defaultRetentionIsSet?: boolean | undefined;
   readonly _tasks: readonly TaskImplementationInternal[];
   readonly _workflows: readonly WorkflowImplementationInternal[];
   readonly _schedules: readonly ScheduleInternal[];
@@ -328,10 +335,6 @@ export const SUPPORTED_EXECUTION_KINDS: readonly ExecutionKind[] = Object.freeze
   "SHARED_THREAD",
 ]);
 
-/** The default cancel grace of a task that names none: 5 seconds. */
-const DEFAULT_CANCEL_GRACE_SECONDS = 5;
-const DEFAULT_CANCEL_GRACE: Duration = DurationValue.seconds(DEFAULT_CANCEL_GRACE_SECONDS);
-
 /** The queue that a definition names none uses: name `default`, priority 50, no cap. */
 export const DEFAULT_QUEUE: QueueType = Queue("default", { priority: QUEUE_DEFAULT_PRIORITY });
 
@@ -343,27 +346,49 @@ function taskExecutionOf(parts: {
 }): ExecutionInternal {
   // SAFETY: a queue is made by `Queue`, which builds a `QueueInternal`.
   const queue = (parts.queue ?? DEFAULT_QUEUE) as unknown as QueueInternal;
+  const queueIsSet = parts.queue !== undefined;
+  const graceIsSet = parts.cancelGrace !== undefined;
+  const onStopRequestIsSet = parts.onStopRequest !== undefined;
 
   switch (parts.execution) {
     case "SHARED_ASYNC":
-      return Object.freeze({ _mode: "SHARED_ASYNC", _queue: queue, _grace: parts.cancelGrace ?? DEFAULT_CANCEL_GRACE });
+      return Object.freeze({
+        _mode: "SHARED_ASYNC",
+        _queue: queue,
+        _queueIsSet: queueIsSet,
+        _grace: parts.cancelGrace,
+        _graceIsSet: graceIsSet,
+      });
     case "SHARED_THREAD":
       // No default grace: a thread cannot be cancelled. A declared grace is kept, and the check refuses it
       // (`CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`).
-      return Object.freeze({ _mode: "SHARED_THREAD", _queue: queue, _grace: parts.cancelGrace });
+      return Object.freeze({
+        _mode: "SHARED_THREAD",
+        _queue: queue,
+        _queueIsSet: queueIsSet,
+        _grace: parts.cancelGrace,
+        _graceIsSet: graceIsSet,
+      });
     case "ISOLATED":
       return Object.freeze({
         _mode: "ISOLATED",
         _queue: queue,
-        _onStopRequest: parts.onStopRequest ?? "KILL_AFTER_GRACE",
-        _grace: parts.cancelGrace ?? DEFAULT_CANCEL_GRACE,
+        _queueIsSet: queueIsSet,
+        _onStopRequest: parts.onStopRequest,
+        _onStopRequestIsSet: onStopRequestIsSet,
+        _grace: parts.cancelGrace,
+        _graceIsSet: graceIsSet,
       });
   }
 }
 
 function workflowExecutionOf(execution: ExecutionKind, queue: QueueType | undefined): WorkflowExecutionInternal {
   // SAFETY: a queue is made by `Queue`, which builds a `QueueInternal`.
-  return Object.freeze({ _mode: execution, _queue: (queue ?? DEFAULT_QUEUE) as unknown as QueueInternal });
+  return Object.freeze({
+    _mode: execution,
+    _queue: (queue ?? DEFAULT_QUEUE) as unknown as QueueInternal,
+    _queueIsSet: queue !== undefined,
+  });
 }
 
 export function defineError<const C extends string>(code: C): ErrorDefinition<C, void>;
@@ -946,6 +971,7 @@ function defineTaskImpl<I, O, X extends AnyErrorDefinition>(declaration: {
     _execution: taskExecutionOf(declaration),
     _timeout: declaration.timeout,
     _retry: retry,
+    _retryIsSet: declaration.retry !== undefined,
     // SAFETY: a retention is made by `Retention`, which builds a `RetentionInternal`; absent: the default of `Definitions`.
     _retention: declaration.retention as unknown as RetentionInternal | undefined,
     _published: [...(declaration.published ?? [])],
@@ -987,6 +1013,7 @@ export const defineDatabaseStepTask: defineDatabaseStepTaskApi = function define
     _timeout: declaration.timeout,
     // SAFETY: a retry is made by `Retry`, which builds a `RetryInternal`.
     _retry: declaration.retry as unknown as RetryInternal<AnyErrorDefinition> | undefined,
+    _retryIsSet: declaration.retry !== undefined,
   };
 
   return Object.freeze(def);
@@ -1311,6 +1338,7 @@ export function Definitions(bundle: {
     [brand]: "Definitions",
     // SAFETY: a retention is made by `Retention`, which builds a `RetentionInternal`.
     _defaultRetention: (bundle.defaultRetention ?? Retention.days(DEFAULT_RETENTION_DAYS)) as unknown as RetentionInternal,
+    _defaultRetentionIsSet: bundle.defaultRetention !== undefined,
     _tasks: [...(/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ (bundle.tasks ?? []) as unknown as TaskImplementationInternal[])],
     _workflows: [...(/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ (bundle.workflows ?? []) as unknown as WorkflowImplementationInternal[])],
     _schedules: [...(/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ (bundle.schedules ?? []) as unknown as ScheduleInternal[])],
