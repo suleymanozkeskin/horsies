@@ -621,15 +621,13 @@ fn failed_read(
                         detail: message,
                         ended_at,
                     }),
-                    Err(cause) => crate::link::defect(
-                        call.to_owned(),
-                        format!("the returned failed outcome has no valid cause envelope: {cause}"),
-                    ),
+                    Err(cause) => EndRead::Unreadable(format!(
+                        "the returned failed outcome has no valid cause envelope: {cause}"
+                    )),
                 },
                 Err(()) => EndRead::Erased,
             },
-            None => crate::link::defect(
-                call.to_owned(),
+            None => EndRead::Unreadable(
                 "a FAILED_OUTCOME_RETURNED end holds no cause envelope".to_owned(),
             ),
         };
@@ -715,6 +713,11 @@ pub(crate) fn decode_end<
     ) {
         EndResult::Outcome(outcome) => Ok(outcome),
         EndResult::Erased => Err(from_any(value_erased(subject))),
+        EndResult::Unreadable(detail) => Err(from_any(AnyRefusal::DeployError(DeployError {
+            code: DeployCode::RunValueUnreadable,
+            subject,
+            detail,
+        }))),
     }
 }
 
@@ -1090,6 +1093,32 @@ mod tests {
             .downcast_ref::<crate::HorsiesDefect>()
             .expect("the payload is a HorsiesDefect")
             .clone()
+    }
+
+    #[test]
+    fn a_returned_failed_outcome_with_no_cause_data_is_not_read_and_does_not_panic() {
+        let kind = WaitMemberKind::ChangeEnd { run: task(6) };
+        let failed = ChangeAnswer::Observed(ObservedFact::TaskEnded {
+            outcome: TaskEndOutcome::Failed,
+            ended_at: instant(),
+            cancel_cause: None,
+            deadline_cause: None,
+            failure: Some(TaskEndFailure {
+                failure: EndFailure {
+                    code: "FAILED_OUTCOME_RETURNED".to_owned(),
+                    message: FailureMessage::Given("outer".to_owned()),
+                },
+                stored_error_data: None,
+            }),
+            stored_result: None,
+        });
+        let reason = decode_end::<String, crate::NoError, TaskRunEndReason, ChangeOfTaskEndReason>(
+            &kind,
+            failed,
+            &ErasedCodec,
+        )
+        .expect_err("not read");
+        assert!(matches!(reason, ChangeOfTaskEndReason::DeployError(_)));
     }
 
     #[test]

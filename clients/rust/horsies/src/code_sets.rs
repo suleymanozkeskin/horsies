@@ -11831,6 +11831,7 @@ pub enum ChangeOfTaskEndReason {
     RunDroppedByRetention(RunDroppedByRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
+    DeployError(DeployError<WaitRunDeploy>),
     InvalidCall(InvalidCall<RecordedReadInvalid>),
 }
 
@@ -11841,6 +11842,7 @@ reason_set!(ChangeOfTaskEndReason {
     RunDroppedByRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
+    DeployError,
     InvalidCall
 });
 
@@ -11861,6 +11863,10 @@ impl FromAnyRefusal for ChangeOfTaskEndReason {
             AnyRefusal::RunOfAnotherDefinition(found) => {
                 Ok(ChangeOfTaskEndReason::RunOfAnotherDefinition(found))
             }
+            AnyRefusal::DeployError(found) => found
+                .narrow()
+                .map(ChangeOfTaskEndReason::DeployError)
+                .map_err(AnyRefusal::DeployError),
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
                 .map(ChangeOfTaskEndReason::InvalidCall)
@@ -11878,6 +11884,7 @@ pub enum ChangeOfWorkflowEndReason {
     RunDroppedByRetention(RunDroppedByRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
+    DeployError(DeployError<WaitRunDeploy>),
     InvalidCall(InvalidCall<RecordedReadInvalid>),
 }
 
@@ -11887,6 +11894,7 @@ reason_set!(ChangeOfWorkflowEndReason {
     RunDroppedByRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
+    DeployError,
     InvalidCall
 });
 
@@ -11904,6 +11912,10 @@ impl FromAnyRefusal for ChangeOfWorkflowEndReason {
             AnyRefusal::RunOfAnotherDefinition(found) => {
                 Ok(ChangeOfWorkflowEndReason::RunOfAnotherDefinition(found))
             }
+            AnyRefusal::DeployError(found) => found
+                .narrow()
+                .map(ChangeOfWorkflowEndReason::DeployError)
+                .map_err(AnyRefusal::DeployError),
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
                 .map(ChangeOfWorkflowEndReason::InvalidCall)

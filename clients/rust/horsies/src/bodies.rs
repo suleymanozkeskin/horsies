@@ -81,13 +81,21 @@ fn returned_failed_outcome(
     cause: &ReturnedOutcome,
 ) -> ReturnedFailedOutcome {
     let error_data = crate::error_codec::returned_outcome_envelope_bytes(cause);
-    match ReturnedFailedOutcome::new(&format!("{:?}", call.call), kind, reason_code) {
-        Ok(returned) => returned.with_error_data(error_data),
+    let returned = match ReturnedFailedOutcome::new(&format!("{:?}", call.call), kind, reason_code)
+    {
+        Ok(returned) => returned,
         Err(refused) => crate::link::defect(
             "returned failed outcome".to_owned(),
             format!(
                 "the core refuses the call, kind or reason code of the failed outcome: {refused:?}"
             ),
+        ),
+    };
+    match returned.with_error_data(error_data) {
+        Ok(returned) => returned,
+        Err(refused) => crate::link::defect(
+            "returned failed outcome".to_owned(),
+            format!("the core refuses the encoded error data of the failed outcome: {refused}"),
         ),
     }
 }

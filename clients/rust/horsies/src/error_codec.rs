@@ -292,13 +292,19 @@ pub(crate) fn returned_outcome_from_value(
         Some(serde_json::Value::String(text)) => {
             serde_json::from_str::<serde_json::Value>(text)
                 .map_err(|cause| format!("the returned outcome data_text is not JSON: {cause}"))?;
-            text.clone()
+            Some(text.clone())
         }
-        Some(serde_json::Value::Null) | None => "null".to_owned(),
+        Some(serde_json::Value::Null) | None => None,
         Some(_) => return Err("the returned outcome data_text is not text".to_owned()),
     };
     match kind {
         "DECLARED_ERROR" => {
+            let Some(data_text) = data_text else {
+                return Err(
+                    "the declared error cause has no data_text; absent data is not the JSON value null"
+                        .to_owned(),
+                );
+            };
             let size_bytes = u64::try_from(data_text.len()).unwrap_or(u64::MAX);
             Ok(ReturnedOutcome::ReturnedDeclaredError(
                 ReturnedDeclaredError {
@@ -335,9 +341,19 @@ pub(crate) fn returned_outcome_from_value(
 }
 
 /// Reads a returned failed outcome from its canonical `error_data` JSON bytes.
+///
+/// The nesting bound is the stored JSON nesting maximum of the core
+/// (`horsies_core::core::codec::MAX_JSON_DEPTH`, 300 levels), checked by the
+/// core's strict reader (`JsonText::parse`) before the decode, which turns
+/// `serde_json`'s own recursion limit (128 levels) off. A text that breaks the
+/// strict rule, or nests deeper, is refused with the cause.
 pub(crate) fn returned_outcome_from_bytes(bytes: &[u8]) -> Result<ReturnedOutcome, String> {
-    let value: serde_json::Value =
-        serde_json::from_slice(bytes).map_err(|cause| format!("not JSON: {cause}"))?;
+    let text = std::str::from_utf8(bytes).map_err(|cause| format!("not UTF-8: {cause}"))?;
+    let checked = horsies_core::values::JsonText::parse(text)
+        .map_err(|cause| format!("not strict stored JSON: {cause}"))?;
+    let value: serde_json::Value = checked
+        .decode()
+        .map_err(|cause| format!("not JSON: {cause}"))?;
     returned_outcome_from_value(&value)
 }
 
@@ -1875,5 +1891,39 @@ mod tests {
         };
         assert_eq!(declared.code, "WHY");
         assert_eq!(declared.data.text, r#"{"reason":"nested"}"#);
+    }
+
+    #[test]
+    fn a_returned_failed_outcome_reader_refuses_an_unknown_reason_code() {
+        let unknown = r#"{"v":1,"kind":"FAILED_OUTCOME","code":"NOT_A_REAL_CODE","message":"x","data_text":null,"ended_at_micros":null,"cause":null}"#;
+        assert!(returned_outcome_from_bytes(unknown.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn a_returned_failed_outcome_reader_refuses_a_declared_error_with_no_data_text() {
+        let no_data = r#"{"v":1,"kind":"DECLARED_ERROR","code":"WHY","message":null,"data_text":null,"ended_at_micros":null,"cause":null}"#;
+        assert!(returned_outcome_from_bytes(no_data.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn a_returned_failed_outcome_reader_refuses_a_cause_nested_beyond_the_core_bound() {
+        let mut deep = r#"{"v":1,"kind":"DECLARED_ERROR","code":"WHY","message":null,"data_text":"{}","ended_at_micros":null,"cause":null}"#.to_owned();
+        for _ in 0..400 {
+            deep = format!(
+                r#"{{"v":1,"kind":"FAILED_OUTCOME","outcome":"FailedOutcomeWithCause","code":"FAILED_OUTCOME_RETURNED","message":null,"data_text":null,"ended_at_micros":null,"cause":{deep}}}"#
+            );
+        }
+        assert!(returned_outcome_from_bytes(deep.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn a_returned_failed_outcome_reader_accepts_a_cause_nested_up_to_the_core_bound() {
+        let mut nested = r#"{"v":1,"kind":"DECLARED_ERROR","code":"WHY","message":null,"data_text":"{}","ended_at_micros":null,"cause":null}"#.to_owned();
+        for _ in 0..200 {
+            nested = format!(
+                r#"{{"v":1,"kind":"FAILED_OUTCOME","outcome":"FailedOutcomeWithCause","code":"FAILED_OUTCOME_RETURNED","message":null,"data_text":null,"ended_at_micros":null,"cause":{nested}}}"#
+            );
+        }
+        assert!(returned_outcome_from_bytes(nested.as_bytes()).is_ok());
     }
 }

@@ -262,10 +262,12 @@ pub(crate) enum EndRead {
     Other(EndWire),
     /// A value of the end was erased (its key was destroyed).
     Erased,
+    /// The stored cause envelope of the end is absent or does not decode.
+    Unreadable(String),
 }
 
 fn returned_failed_outcome_end(
-    call: &str,
+    _call: &str,
     message: Option<&str>,
     data: Option<&DecodedValue>,
     ended_at: crate::runs::Timestamp,
@@ -279,16 +281,14 @@ fn returned_failed_outcome_end(
                     detail: message.unwrap_or_default().to_owned(),
                     ended_at,
                 }),
-                Err(cause) => defect(
-                    call.to_owned(),
-                    format!("the returned failed outcome has no valid cause envelope: {cause}"),
-                ),
+                Err(cause) => EndRead::Unreadable(format!(
+                    "the returned failed outcome has no valid cause envelope: {cause}"
+                )),
             }
         }
-        None => defect(
-            call.to_owned(),
-            "a FAILED_OUTCOME_RETURNED end holds no cause envelope".to_owned(),
-        ),
+        None => {
+            EndRead::Unreadable("a FAILED_OUTCOME_RETURNED end holds no cause envelope".to_owned())
+        }
     }
 }
 
@@ -519,6 +519,7 @@ pub(crate) fn step_end_read(
 pub(crate) enum EndResult<T, E, N> {
     Outcome(Result<T, StepError<E, N>>),
     Erased,
+    Unreadable(String),
 }
 
 /// Reads an end with the readers of its types. A stored value or error that does not read as its type is a defect:
@@ -531,6 +532,7 @@ pub(crate) fn end_result_of<T, E, N: EndReasonWire>(
 ) -> EndResult<T, E, N> {
     match end {
         EndRead::Erased => EndResult::Erased,
+        EndRead::Unreadable(cause) => EndResult::Unreadable(cause),
         EndRead::Value(DecodedValue::Decoded(bytes)) => match read_value(&bytes) {
             Ok(value) => EndResult::Outcome(Ok(value)),
             Err(cause) => defect(
@@ -914,5 +916,19 @@ mod attempt_tests {
         let mut no_begin = row(TaskAttemptEntryStatus::ReleasedAtDrain);
         no_begin.began_at = None;
         assert!(defect_of(no_begin).cause.contains("begin time"));
+    }
+
+    #[test]
+    fn a_returned_failed_outcome_end_with_no_or_invalid_cause_data_is_unreadable_not_a_defect() {
+        let ended_at = chrono::Utc::now();
+        assert!(matches!(
+            returned_failed_outcome_end("WAIT", Some("outer"), None, ended_at),
+            EndRead::Unreadable(_)
+        ));
+        let invalid = DecodedValue::Decoded(b"not json".to_vec());
+        assert!(matches!(
+            returned_failed_outcome_end("WAIT", None, Some(&invalid), ended_at),
+            EndRead::Unreadable(_)
+        ));
     }
 }
