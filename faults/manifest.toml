@@ -2656,7 +2656,37 @@ cell = "send-in/logic"
 guarantee = "send-in"
 client = "typescript"
 runner = "ts-e2e"
-id = "clients/typescript/tests/e2e/caller_transactions_live.test.ts::send, ${keyed ? \"keyed\" : \"unkeyed\"}, on the ${form} form: a commit runs once, a rollback never exists"
+id = "clients/typescript/tests/e2e/caller_transactions_live.test.ts::send, unkeyed, on the horsies form: a commit runs once, a rollback never exists"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "A send in the caller transaction: a commit runs once, a rollback never exists, on each form (driver) of the transaction."
+
+[[entry]]
+cell = "send-in/logic"
+guarantee = "send-in"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/caller_transactions_live.test.ts::send, keyed, on the horsies form: a commit runs once, a rollback never exists"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "A send in the caller transaction: a commit runs once, a rollback never exists, on each form (driver) of the transaction."
+
+[[entry]]
+cell = "send-in/logic"
+guarantee = "send-in"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/caller_transactions_live.test.ts::send, unkeyed, on the outbox form: a commit runs once, a rollback never exists"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "A send in the caller transaction: a commit runs once, a rollback never exists, on each form (driver) of the transaction."
+
+[[entry]]
+cell = "send-in/logic"
+guarantee = "send-in"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/caller_transactions_live.test.ts::send, keyed, on the outbox form: a commit runs once, a rollback never exists"
 requires = ["postgres-createdb"]
 kind = "LINK"
 note = "A send in the caller transaction: a commit runs once, a rollback never exists, on each form (driver) of the transaction."
@@ -2730,7 +2760,77 @@ cell = "rerun-in-caller-tx/typescript-db"
 guarantee = "rerun-in-caller-tx"
 client = "typescript"
 runner = "ts-e2e"
-id = "clients/typescript/tests/e2e/caller_transactions_live.test.ts::rerun of a failed ${workflow ? \"workflow\" : \"task\"} run, ${keyed ? \"keyed\" : \"unkeyed\"}, on the ${form} form: a commit makes one new run, a rollback none"
+id = "clients/typescript/tests/e2e/caller_transactions_live.test.ts::rerun of a failed task run, unkeyed, on the horsies form: a commit makes one new run, a rollback none"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "A rerun in the caller transaction: a commit makes one new run, a rollback none, on each form."
+
+[[entry]]
+cell = "rerun-in-caller-tx/typescript-db"
+guarantee = "rerun-in-caller-tx"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/caller_transactions_live.test.ts::rerun of a failed workflow run, unkeyed, on the horsies form: a commit makes one new run, a rollback none"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "A rerun in the caller transaction: a commit makes one new run, a rollback none, on each form."
+
+[[entry]]
+cell = "rerun-in-caller-tx/typescript-db"
+guarantee = "rerun-in-caller-tx"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/caller_transactions_live.test.ts::rerun of a failed task run, keyed, on the horsies form: a commit makes one new run, a rollback none"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "A rerun in the caller transaction: a commit makes one new run, a rollback none, on each form."
+
+[[entry]]
+cell = "rerun-in-caller-tx/typescript-db"
+guarantee = "rerun-in-caller-tx"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/caller_transactions_live.test.ts::rerun of a failed workflow run, keyed, on the horsies form: a commit makes one new run, a rollback none"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "A rerun in the caller transaction: a commit makes one new run, a rollback none, on each form."
+
+[[entry]]
+cell = "rerun-in-caller-tx/typescript-db"
+guarantee = "rerun-in-caller-tx"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/caller_transactions_live.test.ts::rerun of a failed task run, unkeyed, on the outbox form: a commit makes one new run, a rollback none"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "A rerun in the caller transaction: a commit makes one new run, a rollback none, on each form."
+
+[[entry]]
+cell = "rerun-in-caller-tx/typescript-db"
+guarantee = "rerun-in-caller-tx"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/caller_transactions_live.test.ts::rerun of a failed workflow run, unkeyed, on the outbox form: a commit makes one new run, a rollback none"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "A rerun in the caller transaction: a commit makes one new run, a rollback none, on each form."
+
+[[entry]]
+cell = "rerun-in-caller-tx/typescript-db"
+guarantee = "rerun-in-caller-tx"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/caller_transactions_live.test.ts::rerun of a failed task run, keyed, on the outbox form: a commit makes one new run, a rollback none"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "A rerun in the caller transaction: a commit makes one new run, a rollback none, on each form."
+
+[[entry]]
+cell = "rerun-in-caller-tx/typescript-db"
+guarantee = "rerun-in-caller-tx"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/caller_transactions_live.test.ts::rerun of a failed workflow run, keyed, on the outbox form: a commit makes one new run, a rollback none"
 requires = ["postgres-createdb"]
 kind = "LINK"
 note = "A rerun in the caller transaction: a commit makes one new run, a rollback none, on each form."
@@ -4450,7 +4550,27 @@ cell = "config-refused-at-boot/check"
 guarantee = "config-refused-at-boot"
 client = "typescript"
 runner = "ts-e2e"
-id = "clients/typescript/tests/e2e/ts_fixes_live.test.ts::${label} stops the worker before it serves, with INVALID_CONFIG"
+id = "clients/typescript/tests/e2e/ts_fixes_live.test.ts::a time zone that does not exist stops the worker before it serves, with INVALID_CONFIG"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "A refused configuration stops the worker before it serves."
+
+[[entry]]
+cell = "config-refused-at-boot/check"
+guarantee = "config-refused-at-boot"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/ts_fixes_live.test.ts::a cron text of four fields stops the worker before it serves, with INVALID_CONFIG"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "A refused configuration stops the worker before it serves."
+
+[[entry]]
+cell = "config-refused-at-boot/check"
+guarantee = "config-refused-at-boot"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/ts_fixes_live.test.ts::an hourly minute of 60 stops the worker before it serves, with INVALID_CONFIG"
 requires = ["postgres-createdb"]
 kind = "LINK"
 note = "A refused configuration stops the worker before it serves."

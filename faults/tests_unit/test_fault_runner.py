@@ -1013,6 +1013,42 @@ def test_ts_title_pattern_makes_a_template_hole_match_anything_and_escapes_the_r
     assert ts_title_pattern('plain title') == 'plain\\ title'
 
 
+def test_resolve_ts_entries_refuses_unexpanded_template_title_and_matches_expanded_title(
+    tmp_path: Path,
+) -> None:
+    from faults.runner.resolve import TS_TEMPLATE_TITLE_ERROR
+
+    ts_file = tmp_path / 'clients' / 'typescript' / 'tests' / 'e2e' / 'sample.test.ts'
+    ts_file.parent.mkdir(parents=True)
+    ts_file.write_text(
+        'test(`${label} stops the worker`, () => {});\n',
+        encoding='utf-8',
+    )
+    manifest = tmp_path / 'manifest.toml'
+    manifest.write_text(
+        'version = 1\n'
+        'guarantees = ["g1"]\n\n'
+        '[[entry]]\n'
+        'cell = "g1/raw"\nguarantee = "g1"\nclient = "typescript"\nrunner = "ts-e2e"\n'
+        'id = "clients/typescript/tests/e2e/sample.test.ts::${label} stops the worker"\n'
+        'requires = ["postgres-createdb"]\nkind = "LINK"\n\n'
+        '[[entry]]\n'
+        'cell = "g1/expanded"\nguarantee = "g1"\nclient = "typescript"\nrunner = "ts-e2e"\n'
+        'id = "clients/typescript/tests/e2e/sample.test.ts::bad tz stops the worker"\n'
+        'requires = ["postgres-createdb"]\nkind = "LINK"\n',
+        encoding='utf-8',
+    )
+    loaded = load_manifest(manifest)
+    assert isinstance(loaded, Ok)
+    report = resolve_entries(tmp_path, loaded.value.entries)
+    assert not report.ok
+    assert [u.id for u in report.unresolved] == [
+        'clients/typescript/tests/e2e/sample.test.ts::${label} stops the worker',
+    ]
+    assert TS_TEMPLATE_TITLE_ERROR in report.unresolved[0].reason
+    assert '${' in report.unresolved[0].reason
+
+
 def test_ts_test_command_selects_one_test_on_each_runtime() -> None:
     bun = _ts_test_command('bun', 'tests/e2e/a.test.ts', 'a title')
     assert bun[:3] == ['bun', 'test', 'tests/e2e/a.test.ts'] and '--timeout' in bun and bun[-2] == '-t'
