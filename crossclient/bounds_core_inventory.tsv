@@ -917,15 +917,16 @@ clients/typescript/bridge/src/app_code.rs	52	CHILD_HOOK_QUEUE	usize	32	no
 clients/typescript/bridge/src/app_code.rs	53	NOTICE_QUEUE	usize	256	no
 clients/typescript/bridge/src/call/callback.rs	65	MAX_PENDING_CALLBACKS	usize	65_536	no
 clients/typescript/bridge/src/call/callback.rs	368	NEXT_CALL_ID	AtomicU64	AtomicU64::new(1)	no
+clients/typescript/bridge/src/call/callback.rs	372	ABANDONED_CALLBACKS	AtomicU64	AtomicU64::new(0)	no
 clients/typescript/bridge/src/call/callback_probe.rs	19	PROBE_QUEUE_BOUND	usize	1	no
 clients/typescript/bridge/src/call/operation.rs	38	MAX_CALLS_IN_FLIGHT	u32	65_536	no
 clients/typescript/bridge/src/call/operation.rs	41	CALLS_IN_FLIGHT	AtomicU32	AtomicU32::new(0)	no
 clients/typescript/bridge/src/caller_tx.rs	20	CALLER_TX_QUEUE	usize	32	no
-clients/typescript/bridge/src/child/exit.rs	47	CHILD_STOP_TIMEOUT	Duration	Duration::from_secs(10)	no
-clients/typescript/bridge/src/child/exit.rs	48	CHILD_READY_TIMEOUT	Duration	Duration::from_secs(120)	no
-clients/typescript/bridge/src/child/exit.rs	52	CHILD_EXIT_BACKSTOP_MARGIN	Duration	Duration::from_secs(1)	no
-clients/typescript/bridge/src/child/exit.rs	56	MAX_CHILD_EXIT_FLUSH_BOUND	Duration	Duration::from_secs(8)	no
-clients/typescript/bridge/src/child/exit.rs	75	FIRST_DUPLICATE_DESCRIPTOR	RawFd	libc::STDERR_FILENO + 1	no
+clients/typescript/bridge/src/child/exit.rs	49	CHILD_STOP_TIMEOUT	Duration	Duration::from_secs(10)	no
+clients/typescript/bridge/src/child/exit.rs	50	CHILD_READY_TIMEOUT	Duration	Duration::from_secs(120)	no
+clients/typescript/bridge/src/child/exit.rs	54	CHILD_EXIT_BACKSTOP_MARGIN	Duration	Duration::from_secs(1)	no
+clients/typescript/bridge/src/child/exit.rs	58	MAX_CHILD_EXIT_FLUSH_BOUND	Duration	Duration::from_secs(8)	no
+clients/typescript/bridge/src/child/exit.rs	77	FIRST_DUPLICATE_DESCRIPTOR	RawFd	libc::STDERR_FILENO + 1	no
 clients/typescript/bridge/src/logging/bridge.rs	41	LOG_CHANNEL_CAPACITY	usize	8_192	no
 clients/typescript/bridge/src/logging/bridge.rs	45	HIGH_RECORD_WAIT	Duration	Duration::from_millis(100)	no
 clients/typescript/bridge/src/logging/bridge.rs	48	HIGH_RECORD_RETRY_PAUSE	Duration	Duration::from_millis(1)	no
