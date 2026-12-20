@@ -124,8 +124,8 @@ def test_real_manifest_loads_with_expected_guarantee_and_cell_counts() -> None:
     kind_counts = Counter(cell_kind_by_cell.values())
     assert kind_counts[CellKind.ROW] == 78
     assert kind_counts[CellKind.ROW_CALIBRATION] == 3
-    assert kind_counts[CellKind.LINK] == 91
-    assert kind_counts[CellKind.SUITE_GAP] == 13  # the cells with a TypeScript gap only
+    assert kind_counts[CellKind.LINK] == 84
+    assert kind_counts[CellKind.SUITE_GAP] == 20  # TypeScript gaps and retired 0.8 tests with no current replacement
     assert kind_counts[CellKind.UNMAPPED] == 0
 
     # Cells that are fully LINK stay LINK; cells with any deferred missing
@@ -969,6 +969,41 @@ def test_harness_row_pytest_targets_preserve_node_ids_for_multi_row_files() -> N
     nodes, missing = _harness_row_pytest_targets(row_markers, ['L37-rust-L2', 'L99'])
     assert nodes == ['/workspace/faults/tier1/tests/test_l37_client_workers.py::test_l37_rust_l2']
     assert missing == {'L99'}
+
+
+def test_harness_resolver_isolates_a_broken_file_from_healthy_files(tmp_path: Path) -> None:
+    tests_dir = tmp_path / 'faults' / 'tier1' / 'tests'
+    tests_dir.mkdir(parents=True)
+    py_cfg = tmp_path / 'clients' / 'python'
+    py_cfg.mkdir(parents=True)
+    (py_cfg / 'pyproject.toml').write_text('[tool.pytest.ini_options]\n', encoding='utf-8')
+    (tests_dir / 'test_good.py').write_text(
+        'import pytest\n\n@pytest.mark.fault_row("L1-good")\ndef test_good():\n    pass\n',
+        encoding='utf-8',
+    )
+    (tests_dir / 'test_bad.py').write_text(
+        'import no_such_removed_module\nimport pytest\n\n'
+        '@pytest.mark.fault_row("L2-bad")\ndef test_bad():\n    pass\n',
+        encoding='utf-8',
+    )
+    manifest = tmp_path / 'manifest.toml'
+    manifest.write_text(
+        'version = 1\n'
+        'guarantees = ["g1"]\n\n'
+        '[[entry]]\n'
+        'cell = "g1/good"\nguarantee = "g1"\nclient = "python"\nrunner = "harness-row"\n'
+        'id = "L1-good"\nrequires = ["docker-toxiproxy"]\nkind = "ROW"\n\n'
+        '[[entry]]\n'
+        'cell = "g1/bad"\nguarantee = "g1"\nclient = "python"\nrunner = "harness-row"\n'
+        'id = "L2-bad"\nrequires = ["docker-toxiproxy"]\nkind = "ROW"\n',
+        encoding='utf-8',
+    )
+    loaded = load_manifest(manifest)
+    assert isinstance(loaded, Ok)
+    report = resolve_entries(tmp_path, loaded.value.entries)
+    assert not report.ok
+    assert [u.id for u in report.unresolved] == ['L2-bad']
+    assert 'test_bad.py' in report.unresolved[0].reason
 
 
 def test_ts_title_pattern_makes_a_template_hole_match_anything_and_escapes_the_rest() -> None:

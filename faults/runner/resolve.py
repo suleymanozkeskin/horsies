@@ -244,25 +244,21 @@ def _resolve_harness_rows(
     if not entries:
         return []
     row_markers = _extract_fault_row_markers(repo_root)
-    targets = tuple(d.relative_to(repo_root).as_posix() for d in _harness_test_dirs(repo_root))
-    collected_res = _run_pytest_collect(
-        repo_root,
-        cwd=repo_root,
-        extra_args=('-c', 'clients/python/pyproject.toml', '--rootdir', '.'),
-        targets=targets,
-    )
-    if isinstance(collected_res, Err):
-        return [
-            UnresolvedEntry(
-                cell=e.cell,
-                client=e.client.value,
-                runner=e.runner.value,
-                id=e.id,
-                reason=f'harness pytest collection failed: {collected_res.error}',
-            )
-            for e in entries
-        ]
-    collected = collected_res.value
+    collected_by_file: dict[str, Outcome[set[str], str]] = {}
+
+    def _collect_file(rel_file: str) -> Outcome[set[str], str]:
+        cached = collected_by_file.get(rel_file)
+        if cached is not None:
+            return cached
+        res = _run_pytest_collect(
+            repo_root,
+            cwd=repo_root,
+            extra_args=('-c', 'clients/python/pyproject.toml', '--rootdir', '.'),
+            targets=(rel_file,),
+        )
+        collected_by_file[rel_file] = res
+        return res
+
     failures: list[UnresolvedEntry] = []
     for entry in entries:
         mapped_nodes = row_markers.get(entry.id)
@@ -273,21 +269,38 @@ def _resolve_harness_rows(
                     client=entry.client.value,
                     runner=entry.runner.value,
                     id=entry.id,
-                    reason=f'no @pytest.mark.fault_row({entry.id!r}) found under faults/tier1/tests/',
+                    reason=(
+                        f'no @pytest.mark.fault_row({entry.id!r}) found under '
+                        'faults/tier1/tests/ or faults/tier2/tests/'
+                    ),
                 ),
             )
             continue
-        if not any(_pytest_node_matches(node, collected) for node in mapped_nodes):
+        file_errors: list[str] = []
+        matched = False
+        for rel_file in sorted({node.split('::', 1)[0] for node in mapped_nodes}):
+            file_nodes = {node for node in mapped_nodes if node.split('::', 1)[0] == rel_file}
+            collected_res = _collect_file(rel_file)
+            if isinstance(collected_res, Err):
+                file_errors.append(f'{rel_file}: {collected_res.error}')
+                continue
+            if any(_pytest_node_matches(node, collected_res.value) for node in file_nodes):
+                matched = True
+        if not matched:
+            if file_errors:
+                reason = f'harness pytest collection failed: {"; ".join(file_errors)}'
+            else:
+                reason = (
+                    f'@pytest.mark.fault_row({entry.id!r}) mapped to {sorted(mapped_nodes)}, '
+                    'none of which were collected by pytest'
+                )
             failures.append(
                 UnresolvedEntry(
                     cell=entry.cell,
                     client=entry.client.value,
                     runner=entry.runner.value,
                     id=entry.id,
-                    reason=(
-                        f'@pytest.mark.fault_row({entry.id!r}) mapped to {sorted(mapped_nodes)}, '
-                        'none of which were collected by pytest'
-                    ),
+                    reason=reason,
                 ),
             )
     return failures
