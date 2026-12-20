@@ -2835,9 +2835,10 @@ CREATE TABLE horsies_schedule_fire_refusals (
     skipped_before integer NOT NULL,      -- fire times skipped since the previous fire (catch-up bound, pause, a fire
                                           -- time before the last resume)
     refusal_cause smallint NOT NULL,      -- 1 id range closed, 2 RUN_LIMIT_FULL, 3 queue not served for the task's
-                                          -- mode, 4 value over the registered limit, 5 FIRE_TIME_HELD_BY_ANOTHER_RUN
+                                          -- mode, 4 value over the registered limit, 5 FIRE_TIME_HELD_BY_ANOTHER_RUN,
+                                          -- 6 LIMIT_KEY_INVALID, 7 STORED_INPUT_UNREADABLE
     CONSTRAINT horsies_schedule_fire_refusals_pkey PRIMARY KEY (schedule_name_id, fire_time),
-    CONSTRAINT horsies_schedule_fire_refusals_shape CHECK (refusal_cause BETWEEN 1 AND 5 AND skipped_before >= 0)
+    CONSTRAINT horsies_schedule_fire_refusals_shape CHECK (refusal_cause BETWEEN 1 AND 7 AND skipped_before >= 0)
 ) WITH (fillfactor = 100);
 CREATE INDEX horsies_schedule_fire_refusals_refused_at ON horsies_schedule_fire_refusals (refused_at);
 

@@ -460,6 +460,12 @@ pub(crate) async fn schedule_fires(
                                 ScheduleRefusalCause::FireTimeHeldByAnotherRun => {
                                     FireRefusalCode::FireTimeTakenByAnotherRun
                                 }
+                                ScheduleRefusalCause::LimitKeyInvalid => {
+                                    FireRefusalCode::LimitKeyInvalid
+                                }
+                                ScheduleRefusalCause::StoredInputUnreadable => {
+                                    FireRefusalCode::StoredInputUnreadable
+                                }
                             },
                             skipped_before: crate::link::narrowed::<_, u32>(
                                 "schedule fires",

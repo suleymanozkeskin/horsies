@@ -152,6 +152,9 @@ pub use crate::workflow_engine::graph_runtime::{
 // and the detail of a quarantine of its run.
 pub use crate::broker::workflow_reads::WorkflowAbsenceReason;
 pub use crate::core::history::enqueue::{TaskSendItem, TaskSendTrace};
+pub use crate::core::history::identity::key_text::{
+    canonical_key_text, CanonicalKeyText, KeyTextKind, KeyTextRefusal,
+};
 pub use crate::core::task::error::{
     DeclaredCodeRefusal, DeclaredCodesRefused, DeclaredErrorCode, DeclaredErrorCodes,
 };

@@ -174,6 +174,7 @@ impl CheckProblemCode {
             CheckProblemCode::GraphJoinMemberRepeated => CheckOrigin::CoreStatic,
             CheckProblemCode::OutputNodeHasNoValue => CheckOrigin::CoreStatic,
             CheckProblemCode::NodeValueOfNodeWithoutValue => CheckOrigin::CoreStatic,
+            CheckProblemCode::ScheduleLimitKeyInvalid => CheckOrigin::CoreStatic,
             CheckProblemCode::NodeValueNotRequiredByWaitsFor => CheckOrigin::CoreStatic,
             CheckProblemCode::QuorumNotAboveZero => CheckOrigin::CoreStatic,
             CheckProblemCode::PoolerSessionUrlEqualsDatabaseUrl => CheckOrigin::CoreStatic,

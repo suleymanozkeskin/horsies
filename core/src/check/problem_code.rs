@@ -315,4 +315,6 @@ pub enum CheckProblemCode {
     AppDatabaseNameRepeated,
     /// A union of records has two members that a decoder cannot tell apart: one input fits both, and the decoder takes the first member.
     RecordUnionMembersOverlap,
+    /// A code schedule whose input lacks its target's `InputField` run limit key field, or holds a value that is not a canonical key text (or is not a strict JSON object).
+    ScheduleLimitKeyInvalid,
 }

@@ -50,6 +50,7 @@ use crate::core::defaults::{
 };
 use crate::core::history::enqueue::TaskSendDeadline;
 use crate::core::history::identity::fingerprint::workflow_request_digest;
+use crate::core::history::identity::key_text::CanonicalKeyText;
 use crate::core::history::identity::keys::input_field_limit_key_digest;
 use crate::core::history::identity::uuid7::mint_task_id;
 use crate::core::value_codec::{
@@ -778,11 +779,12 @@ pub struct DurableTaskRequest {
     pub plain_input: Vec<u8>,
     pub queue_override: Option<String>,
     pub priority_override: Option<i16>,
-    /// The plain canonical JSON of the key value of the target's run limit
-    /// when the limit is keyed by an input field: the bytes that a send of
-    /// the same input carries (`RunLimitWire::InputField.value`). `None` for
-    /// a target whose limit has another scope or that names no limit.
-    pub limit_key_json: Option<Vec<u8>>,
+    /// The canonical key text of the target's run limit when the limit is
+    /// keyed by an input field. Only the parser (`canonical_key_text` /
+    /// `canonical_key_text_of_value`) constructs a [`CanonicalKeyText`].
+    /// `None` for a target whose limit has another scope or that names no
+    /// limit.
+    pub limit_key_json: Option<CanonicalKeyText>,
     /// The step's end hooks (0 to `HOOKS_PER_SUBJECT_MAXIMUM` targets), written
     /// as target ids with the step row; not part of the call's identity (a
     /// changed list is no journal mismatch).
@@ -815,11 +817,12 @@ pub struct DurableChildRequest {
     pub plain_input: Vec<u8>,
     pub priority_override: Option<i16>,
     pub when_parent_ends: ChildAtParentEnd,
-    /// The plain canonical JSON of the key value of the target's run limit
-    /// when the limit is keyed by an input field: the bytes that a send of
-    /// the same input carries (`RunLimitWire::InputField.value`). `None` for
-    /// a target whose limit has another scope or that names no limit.
-    pub limit_key_json: Option<Vec<u8>>,
+    /// The canonical key text of the target's run limit when the limit is
+    /// keyed by an input field. Only the parser (`canonical_key_text` /
+    /// `canonical_key_text_of_value`) constructs a [`CanonicalKeyText`].
+    /// `None` for a target whose limit has another scope or that names no
+    /// limit.
+    pub limit_key_json: Option<CanonicalKeyText>,
     /// The step's end hooks (0 to `HOOKS_PER_SUBJECT_MAXIMUM` targets), written
     /// as target ids with the step row.
     pub end_hooks: Vec<HookTargetSpec>,
@@ -1612,7 +1615,7 @@ impl DurableContext {
                 let digest = step_limit_key_digest(
                     target_limit,
                     self.wake_up.workflow_run_id(),
-                    req.limit_key_json.as_deref(),
+                    req.limit_key_json.as_ref(),
                 )?;
                 limit_key_digest = Some(digest);
                 let _ = query_in(
@@ -2274,7 +2277,7 @@ impl DurableContext {
                 let digest = step_limit_key_digest(
                     target_limit,
                     self.wake_up.workflow_run_id(),
-                    req.limit_key_json.as_deref(),
+                    req.limit_key_json.as_ref(),
                 )?;
                 limit_key_digest = Some(digest);
                 let _ = query_in(
@@ -7809,7 +7812,7 @@ fn step_start_deployment_problem(step_seq: i32, deploy_code: DeployCode) -> Dura
 fn step_limit_key_digest(
     limit: TargetRunLimit<'_>,
     creating_run: Uuid,
-    key_json: Option<&[u8]>,
+    key_json: Option<&CanonicalKeyText>,
 ) -> Result<Uuid, DurableBodyError> {
     match (limit.scope_key(creating_run), key_json) {
         (ScopeKey::Known(digest), _) => Ok(digest),
@@ -7820,7 +7823,9 @@ fn step_limit_key_digest(
             },
             Some(key_json),
         ) => Ok(input_field_limit_key_digest(
-            limit_name, key_field, key_json,
+            limit_name,
+            key_field,
+            key_json.as_bytes(),
         )),
         (ScopeKey::FromKeyValue { limit_name, .. }, None) => Err(DurableBodyError::InvalidCall(
             InvalidDurableCall::RunLimitKeyMissingAtRun {

@@ -443,16 +443,26 @@ fn end_hooks_of<I>(
     Ok(specs)
 }
 
-/// The plain canonical JSON of the key value of a run limit that keys by an input field; `None` for another limit.
+/// The canonical key text of a run limit that keys by an input field; `None` for another limit.
 fn limit_key_json_of(
     call: CallName,
     limit: Option<&RunLimitData>,
     input: &dyn std::any::Any,
-) -> Result<Option<Vec<u8>>, InvalidCall> {
+) -> Result<Option<horsies_core::host::CanonicalKeyText>, InvalidCall> {
     match limit.map(|limit| &limit.scope) {
         None | Some(ScopeData::WholeLimit | ScopeData::CreatingRun) => Ok(None),
         Some(ScopeData::InputField { key, .. }) => {
-            crate::wire::limit_key_json_of(call, key, input).map(Some)
+            let raw = crate::wire::limit_key_json_of(call, key, input)?;
+            horsies_core::host::canonical_key_text(&raw)
+                .map(Some)
+                .map_err(|refused| {
+                    crate::wire::invalid_call(
+                        call,
+                        InvalidCallCode::InputRefused,
+                        "input",
+                        refused.to_string(),
+                    )
+                })
         }
     }
 }

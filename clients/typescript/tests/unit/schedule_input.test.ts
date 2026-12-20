@@ -15,6 +15,7 @@ import {
   Queue,
   Retention,
   Retry,
+  RunLimit,
   Schedule,
   SchedulePattern,
   defineTask,
@@ -79,5 +80,81 @@ describe("a schedule input that does not fit its target", () => {
 
   it("passes check when the input fits", () => {
     assert.equal(check(definitionsWithInput({ id: "a" })).kind, "OK");
+  });
+});
+
+describe("a schedule whose target run limit key cannot be made", () => {
+  const keyedLimit = RunLimit("si_ts_limit", { initialMaxOpen: 2, whenFull: "WAIT" });
+
+  it("is refused by check when the input lacks the limit key field", () => {
+    const target = defineTask({
+      name: "si_ts_missing_key_task",
+      input: h.object({ other: h.string() }),
+      output: h.bool(),
+      execution: "SHARED_ASYNC",
+      cancelGrace: Duration.seconds(5),
+      queue,
+      timeout: Duration.seconds(30),
+      retry: Retry.none(),
+      retention: Retention.days(7),
+      runLimit: keyedLimit.perKey((inp: { readonly other: string }) => inp.other, { field: "tenant" }),
+    });
+
+    const defs = Definitions({
+      tasks: [implement(target, async () => ok(true))],
+      schedules: [
+        Schedule({
+          name: "si_ts_missing_key",
+          target,
+          input: { other: "acme" },
+          pattern: SchedulePattern.daily({ hour: 2, minute: 0 }),
+          timezone: "UTC",
+          catchUp: 1,
+        }),
+      ],
+    });
+
+    const res = check(defs);
+    assert.equal(res.kind, "ERR");
+    assert.ok(
+      res.error.problems.some((p) => p.code === "SCHEDULE_LIMIT_KEY_INVALID"),
+      JSON.stringify(res.error.problems),
+    );
+  });
+
+  it("is refused by check when the input holds a non-canonical key value", () => {
+    const target = defineTask({
+      name: "si_ts_bad_key_task",
+      input: h.object({ tenant: h.float() }),
+      output: h.bool(),
+      execution: "SHARED_ASYNC",
+      cancelGrace: Duration.seconds(5),
+      queue,
+      timeout: Duration.seconds(30),
+      retry: Retry.none(),
+      retention: Retention.days(7),
+      runLimit: keyedLimit.perKey((inp: { readonly tenant: number }) => String(inp.tenant), { field: "tenant" }),
+    });
+
+    const defs = Definitions({
+      tasks: [implement(target, async () => ok(true))],
+      schedules: [
+        Schedule({
+          name: "si_ts_bad_key",
+          target,
+          input: { tenant: 1.5 },
+          pattern: SchedulePattern.daily({ hour: 2, minute: 0 }),
+          timezone: "UTC",
+          catchUp: 1,
+        }),
+      ],
+    });
+
+    const res = check(defs);
+    assert.equal(res.kind, "ERR");
+    assert.ok(
+      res.error.problems.some((p) => p.code === "SCHEDULE_LIMIT_KEY_INVALID"),
+      JSON.stringify(res.error.problems),
+    );
   });
 });

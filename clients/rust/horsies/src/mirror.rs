@@ -2137,6 +2137,9 @@ pub(crate) fn check_problem_code_to_core(
         CheckProblemCode::RecordUnionMembersOverlap => {
             Some(horsies_core::check::CheckProblemCode::RecordUnionMembersOverlap)
         }
+        CheckProblemCode::ScheduleLimitKeyInvalid => {
+            Some(horsies_core::check::CheckProblemCode::ScheduleLimitKeyInvalid)
+        }
     }
 }
 
@@ -2581,6 +2584,9 @@ pub(crate) fn check_problem_code_of_core(
         horsies_core::check::CheckProblemCode::TextNotUtf8 => Some(CheckProblemCode::TextNotUtf8),
         horsies_core::check::CheckProblemCode::AppDatabaseNameRepeated => {
             Some(CheckProblemCode::AppDatabaseNameRepeated)
+        }
+        horsies_core::check::CheckProblemCode::ScheduleLimitKeyInvalid => {
+            Some(CheckProblemCode::ScheduleLimitKeyInvalid)
         }
     }
 }

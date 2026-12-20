@@ -453,6 +453,8 @@ pub enum FireRefusalNotice {
     QueueNotServedForTaskMode,
     ValueOverRegisteredLimit,
     FireTimeTakenByAnotherRun,
+    LimitKeyInvalid,
+    StoredInputUnreadable,
 }
 
 /// Who issued a command.

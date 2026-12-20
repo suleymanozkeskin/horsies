@@ -633,6 +633,8 @@ fn fire_refused(source: &ScheduleFireRefused) -> Result<FeedEventNotice, NoticeR
             FireRefusalCode::FireTimeTakenByAnotherRun => {
                 FireRefusalNotice::FireTimeTakenByAnotherRun
             }
+            FireRefusalCode::LimitKeyInvalid => FireRefusalNotice::LimitKeyInvalid,
+            FireRefusalCode::StoredInputUnreadable => FireRefusalNotice::StoredInputUnreadable,
         },
         refused_at: source.refused_at,
         skipped_before: number("skipped_before", source.skipped_before)?,

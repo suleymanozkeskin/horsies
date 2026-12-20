@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, cast
 from zoneinfo import ZoneInfo
@@ -12,6 +13,16 @@ from horsies.core.compile import compile_check_inputs
 
 _QUEUE = horsies.Queue('si_q', priority=1)
 _DATABASE = horsies.Database(url='postgresql://postgres@127.0.0.1:1/never_connected')
+
+
+@dataclass(frozen=True)
+class _OtherIn:
+    other: str
+
+
+@dataclass(frozen=True)
+class _FloatKeyIn:
+    tenant: float
 
 
 @horsies.task(
@@ -80,3 +91,66 @@ def test_an_input_that_fits_is_compiled_with_its_bytes() -> None:
     assert [s['name'] for s in schedules] == ['si_nightly']
     assert schedules[0]['input'] == b'7'
     assert isinstance(horsies.check(_definitions(7)), horsies.Ok)
+
+
+def test_schedule_without_limit_key_field_is_refused_at_check_and_create() -> None:
+    lim = horsies.RunLimit('si_lim', initial_max_open=2, when_full=horsies.WhenFull.WAIT)
+
+    @horsies.task(
+        'si_keyed_task',
+        execution=horsies.Execution.SHARED,
+        queue=_QUEUE,
+        cancel_grace=timedelta(seconds=1),
+        timeout=timedelta(seconds=10),
+        retry=horsies.Retry.none(),
+        retention=horsies.Retention.days(7),
+        run_limit=lim.per_key(lambda inp: inp.other, field='tenant'),
+    )
+    async def _keyed_task(attempt: horsies.AsyncAttempt, data: _OtherIn) -> horsies.TaskResult[int]:
+        _ = (attempt, data)
+        return horsies.Ok(1)
+
+    schedule = horsies.Schedule(
+        'si_missing_key',
+        target=_keyed_task,
+        input=_OtherIn(other='acme'),
+        pattern=horsies.SchedulePattern.daily(hour=3, minute=0),
+        timezone=ZoneInfo('UTC'),
+        catch_up=1,
+    )
+    definitions = horsies.Definitions(tasks=(_keyed_task,), schedules=(schedule,))
+    checked = horsies.check(definitions)
+    assert isinstance(checked, horsies.Err), checked
+    assert any(p.code.value == 'SCHEDULE_LIMIT_KEY_INVALID' for p in checked.error.problems), checked.error.problems
+
+
+def test_schedule_with_non_canonical_limit_key_value_is_refused_at_check() -> None:
+    lim = horsies.RunLimit('si_lim_float', initial_max_open=2, when_full=horsies.WhenFull.WAIT)
+
+    @horsies.task(
+        'si_float_keyed_task',
+        execution=horsies.Execution.SHARED,
+        queue=_QUEUE,
+        cancel_grace=timedelta(seconds=1),
+        timeout=timedelta(seconds=10),
+        retry=horsies.Retry.none(),
+        retention=horsies.Retention.days(7),
+        # SAFETY: intentionally non-canonical float key value to verify check refuses it.
+        run_limit=lim.per_key(lambda inp: cast('Any', inp.tenant), field='tenant'),
+    )
+    async def _float_keyed_task(attempt: horsies.AsyncAttempt, data: _FloatKeyIn) -> horsies.TaskResult[int]:
+        _ = (attempt, data)
+        return horsies.Ok(1)
+
+    schedule = horsies.Schedule(
+        'si_bad_key',
+        target=_float_keyed_task,
+        input=_FloatKeyIn(tenant=1.5),
+        pattern=horsies.SchedulePattern.daily(hour=3, minute=0),
+        timezone=ZoneInfo('UTC'),
+        catch_up=1,
+    )
+    definitions = horsies.Definitions(tasks=(_float_keyed_task,), schedules=(schedule,))
+    checked = horsies.check(definitions)
+    assert isinstance(checked, horsies.Err), checked
+    assert any(p.code.value == 'SCHEDULE_LIMIT_KEY_INVALID' for p in checked.error.problems), checked.error.problems

@@ -32,16 +32,11 @@ impl<E: HorsiesError> StoredError for E {
 
 impl StoredError for EncodedError {
     fn read_stored(code: &str, data: &str) -> Result<EncodedError, String> {
-        match serde_json::value::RawValue::from_string(data.to_owned()) {
-            Ok(_) => Ok(EncodedError {
-                code: code.to_owned(),
-                data: EncodedErrorData::Encoded(EncodedValue {
-                    text: data.to_owned(),
-                    size_bytes: data.len() as u64,
-                }),
-            }),
-            Err(cause) => Err(cause.to_string()),
-        }
+        let decoded = crate::runs::encoded_error_data_of_raw(data)?;
+        Ok(EncodedError {
+            code: code.to_owned(),
+            data: decoded,
+        })
     }
 }
 

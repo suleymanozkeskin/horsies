@@ -856,6 +856,8 @@ pub enum CheckProblemCode {
     /// disjoint or adds a required literal tag field: serde ignores unknown fields by default and takes the first
     /// variant that fits.
     RecordUnionMembersOverlap,
+    /// A code schedule whose input lacks its target's `InputField` run limit key field, or holds a value that is not a canonical key text.
+    ScheduleLimitKeyInvalid,
 }
 
 impl CheckProblemCode {

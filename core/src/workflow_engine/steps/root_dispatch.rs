@@ -45,14 +45,14 @@ use crate::broker::error::BrokerError;
 use crate::catalog::{BuiltInCode, CancelCause, DeployCode, InvalidCallCode};
 use crate::core::defaults::{FEED_GROUP_EVENTS_MAXIMUM, WORKFLOW_TREE_DEPTH_MAXIMUM};
 use crate::core::history::identity::fingerprint::workflow_request_digest;
-use crate::core::history::identity::key_text::{canonical_key_text_of_value, CanonicalKeyText};
+use crate::core::history::identity::key_text::{canonical_key_text, CanonicalKeyText};
 use crate::core::history::identity::keys::input_field_limit_key_digest;
 use crate::core::value_codec::{
     decode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec,
 };
 use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
 use crate::workflow_engine::args_merge::{
-    assemble_step_input, whole_value_source, NodeInputBinding, StepInputEncoding,
+    assemble_step_input_with_plain, whole_value_source, NodeInputBinding, StepInputEncoding,
 };
 use crate::workflow_engine::durable::step_deadline::{
     resolve_child_deadline, resolve_step_deadline,
@@ -666,7 +666,7 @@ async fn assemble_root_input_in(
     outcomes: &HashMap<i32, StepOutcomeRow>,
     rank_bound: i32,
     spec: RootInputSpec<'_>,
-) -> Result<Result<Vec<u8>, QuarantineDetail>, BrokerError> {
+) -> Result<Result<(Vec<u8>, Option<Vec<u8>>), QuarantineDetail>, BrokerError> {
     let signal_payloads =
         load_bound_signal_payloads_in(tx, ctx, steps, outcomes, rank_bound, spec.bindings).await?;
     let cancelled_causes =
@@ -694,7 +694,7 @@ async fn assemble_root_input_in(
         target_root: CodecRoot::workflow_run(ctx.root_workflow_run_id),
         upstream_role,
     };
-    Ok(assemble_step_input(
+    Ok(assemble_step_input_with_plain(
         static_input,
         spec.bindings,
         &upstream,
@@ -730,8 +730,9 @@ fn upstream_value_role(shape: &DecodedGraphShape, step_seq: i32) -> CodecRole {
 
 /// The key text of the top-level field `key_field` of the plain JSON text
 /// `plain`, or the quarantine detail that the node `step_seq` answers for a
-/// value without that field (`RUN_LIMIT_KEY_MISSING`) or with a field value
-/// that is not a canonical key text (`INPUT_REFUSED`). Pure.
+/// value that is not a JSON object (`INPUT_REFUSED`), an object without that
+/// field (`RUN_LIMIT_KEY_MISSING`), or a field value that is not a canonical
+/// key text (`INPUT_REFUSED`). Pure.
 fn whole_value_key_text(
     step_seq: i32,
     plain: &[u8],
@@ -746,7 +747,25 @@ fn whole_value_key_text(
             ),
         )));
     };
-    let Some(field_value) = value.get(key_field) else {
+    if !value.is_object() {
+        return Err(QuarantineDetail::graph_build_refused(std::iter::once(
+            DetailProblem::new(
+                InvalidCallCode::InputRefused.as_str(),
+                &format!(
+                    "step {step_seq} whole-value input is not a JSON object (cannot read run limit \
+                     key field {key_field:?})"
+                ),
+            ),
+        )));
+    }
+    let fields: HashMap<String, Box<serde_json::value::RawValue>> = serde_json::from_slice(plain)
+        .map_err(|_| {
+        QuarantineDetail::graph_build_refused(std::iter::once(DetailProblem::new(
+            InvalidCallCode::InputRefused.as_str(),
+            &format!("step {step_seq} whole input is not a JSON object"),
+        )))
+    })?;
+    let Some(field_raw) = fields.get(key_field) else {
         return Err(QuarantineDetail::graph_build_refused(std::iter::once(
             DetailProblem::new(
                 InvalidCallCode::RunLimitKeyMissing.as_str(),
@@ -757,7 +776,7 @@ fn whole_value_key_text(
             ),
         )));
     };
-    canonical_key_text_of_value(field_value).map_err(|refused| {
+    canonical_key_text(field_raw.get().as_bytes()).map_err(|refused| {
         QuarantineDetail::graph_build_refused(std::iter::once(DetailProblem::new(
             InvalidCallCode::InputRefused.as_str(),
             &format!(
@@ -916,44 +935,15 @@ pub(super) async fn derive_whole_value_limit_keys_in(
     Ok(())
 }
 
-/// The key of a whole-value node start whose prepass left no stored key: the
-/// real assembled input bytes are decoded for the `Input` role and the key
-/// field is read from their plain JSON text. Pure.
-fn whole_value_key_digest_of_input(
-    ctx: &RootStartContext<'_>,
-    step_seq: i32,
-    input: &[u8],
-    limit_name: &str,
-    key_field: &str,
-) -> Result<uuid::Uuid, QuarantineDetail> {
-    let context = CodecContext::new(
-        CodecRole::Input,
-        CodecRoot::workflow_run(ctx.root_workflow_run_id),
-    );
-    let plain = decode_stored_bytes(ctx.codec, input, &context).map_err(|error| {
-        QuarantineDetail::record_unreadable(
-            UnreadableRecord::StepInput,
-            &format!("step {step_seq} whole-value input: {error}"),
-        )
-    })?;
-    let key_text = whole_value_key_text(step_seq, &plain, key_field)?;
-    Ok(input_field_limit_key_digest(
-        limit_name,
-        key_field,
-        key_text.as_bytes(),
-    ))
-}
-
 /// Sets the stored limit key of whole-value task node `step_seq` from the
-/// assembled input `input` when the prepass did not fill it yet. A refused
-/// value answers the quarantine detail of the node start.
+/// already-decoded plain input `plain_input` when the prepass did not fill it
+/// yet. A refused value answers the quarantine detail of the node start.
 fn fill_whole_value_task_key(
-    ctx: &RootStartContext<'_>,
     steps: &mut BTreeMap<i32, StepRow>,
     step_seq: i32,
     spec: &GraphTaskNodeSpec,
     meta: &TaskDispatchMeta,
-    input: &[u8],
+    plain_input: Option<&[u8]>,
 ) -> Result<Result<(), QuarantineDetail>, BrokerError> {
     if whole_value_source(spec.static_input.as_deref(), &spec.input_bindings).is_none() {
         return Ok(Ok(()));
@@ -962,24 +952,23 @@ fn fill_whole_value_task_key(
         return Ok(Ok(()));
     };
     fill_whole_value_limit_key(
-        ctx,
         steps,
         step_seq,
         limit,
         spec.run_limit_key_field.as_deref(),
-        input,
+        plain_input,
     )
 }
 
 /// Sets the stored limit key of whole-value child node `step_seq` from the
-/// assembled input `input` when the prepass did not fill it yet.
+/// already-decoded plain input `plain_input` when the prepass did not fill it
+/// yet.
 fn fill_whole_value_child_key(
-    ctx: &RootStartContext<'_>,
     steps: &mut BTreeMap<i32, StepRow>,
     step_seq: i32,
     spec: &GraphChildNodeSpec,
     meta: &ChildVersionDispatchMeta,
-    input: &[u8],
+    plain_input: Option<&[u8]>,
 ) -> Result<Result<(), QuarantineDetail>, BrokerError> {
     if whole_value_source(spec.static_input.as_deref(), &spec.input_bindings).is_none() {
         return Ok(Ok(()));
@@ -988,22 +977,20 @@ fn fill_whole_value_child_key(
         return Ok(Ok(()));
     };
     fill_whole_value_limit_key(
-        ctx,
         steps,
         step_seq,
         limit,
         spec.run_limit_key_field.as_deref(),
-        input,
+        plain_input,
     )
 }
 
 fn fill_whole_value_limit_key(
-    ctx: &RootStartContext<'_>,
     steps: &mut BTreeMap<i32, StepRow>,
     step_seq: i32,
     limit: TargetRunLimit<'_>,
     node_field: Option<&str>,
-    input: &[u8],
+    plain_input: Option<&[u8]>,
 ) -> Result<Result<(), QuarantineDetail>, BrokerError> {
     let LimitKeying::InputField { key_field } = limit.keying else {
         return Ok(Ok(()));
@@ -1015,8 +1002,16 @@ fn fill_whole_value_limit_key(
     {
         return Ok(Ok(()));
     }
-    match whole_value_key_digest_of_input(ctx, step_seq, input, limit.limit_name, key_field) {
-        Ok(digest) => {
+    let Some(plain) = plain_input else {
+        return Ok(Err(QuarantineDetail::record_unreadable(
+            UnreadableRecord::StepInput,
+            &format!("step {step_seq} whole-value input missing decoded plain bytes"),
+        )));
+    };
+    match whole_value_key_text(step_seq, plain, key_field) {
+        Ok(key_text) => {
+            let digest =
+                input_field_limit_key_digest(limit.limit_name, key_field, key_text.as_bytes());
             if let Some(step) = steps.get_mut(&step_seq) {
                 step.limit_key_digest = Some(digest);
             }
@@ -1256,16 +1251,16 @@ pub(super) async fn prepare_task_root_in(
     let task_run_id = mint_step_task_run_id(run.root_workflow_run_id, run.id, step_seq)?;
     let rank_bound = run.next_ended_rank;
     let input_spec = RootInputSpec::new(step_seq, &spec.input_bindings, "step");
-    let input =
+    let (input, plain_input) =
         match assemble_root_input_in(tx, ctx, steps, outcomes, rank_bound, input_spec).await? {
-            Ok(input) => input,
+            Ok(assembled) => assembled,
             Err(detail) => return Ok(DispatchStepResult::Quarantine(detail)),
         };
     let Ok(initial_deadline) = resolve_step_deadline(spec.deadline, ctx.db_now) else {
         let message = "task step deadline passed before dispatch";
         return fail_deadline_passed_in(tx, ctx, run, steps, outcomes, step_seq, message).await;
     };
-    match fill_whole_value_task_key(ctx, steps, step_seq, spec, meta, &input)? {
+    match fill_whole_value_task_key(steps, step_seq, spec, meta, plain_input.as_deref())? {
         Ok(()) => {}
         Err(detail) => return Ok(DispatchStepResult::Quarantine(detail)),
     }
@@ -1425,11 +1420,11 @@ pub(super) async fn prepare_child_root_in(
     };
     let child_run_id = mint_child_workflow_run_id(run.root_workflow_run_id, run.id, step_seq)?;
     let input_spec = RootInputSpec::new(step_seq, &spec.input_bindings, "child step");
-    let input =
+    let (input, plain_input) =
         match assemble_root_input_in(tx, ctx, steps, outcomes, run.next_ended_rank, input_spec)
             .await?
         {
-            Ok(input) => input,
+            Ok(assembled) => assembled,
             Err(detail) => return Ok(DispatchStepResult::Quarantine(detail)),
         };
     let Ok(initial_deadline) = resolve_child_deadline(spec.deadline, meta.run_deadline, ctx.db_now)
@@ -1437,7 +1432,7 @@ pub(super) async fn prepare_child_root_in(
         let message = "child workflow step deadline passed before dispatch";
         return fail_deadline_passed_in(tx, ctx, run, steps, outcomes, step_seq, message).await;
     };
-    match fill_whole_value_child_key(ctx, steps, step_seq, spec, meta, &input)? {
+    match fill_whole_value_child_key(steps, step_seq, spec, meta, plain_input.as_deref())? {
         Ok(()) => {}
         Err(detail) => return Ok(DispatchStepResult::Quarantine(detail)),
     }

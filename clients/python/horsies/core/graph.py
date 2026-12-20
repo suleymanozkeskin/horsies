@@ -146,6 +146,19 @@ def _is_pydantic_instance(val: object) -> TypeIs[_PydanticModel]:
 
 
 # SAFETY: `input_val` is the input of a node, a user value of any type; the checks below read fields only from a mapping, a dataclass or a pydantic instance and give `None` for the rest.
+def is_whole_value_input(static_json: str | None, bindings: list[BridgeDict]) -> bool:
+    """The one whole-value rule shared by Python, TypeScript and Rust graph builders:
+    no static input, and exactly one binding which is a NODE_VALUE binding with an empty field."""
+    if static_json is not None or len(bindings) != 1:
+        return False
+    node_value = bindings[0].get('NODE_VALUE')
+    if not isinstance(node_value, dict):
+        return False
+    # SAFETY: a `NODE_VALUE` binding is a JSON object with string keys (the `BridgeDict` form of the bridge); `dict` narrows it to unknown key and value types.
+    node_value_fields = cast('BridgeDict', node_value)
+    return node_value_fields.get('field') == ''
+
+
 def _extract_top_level_fields(input_val: object) -> BridgeDict | None:
     if isinstance(input_val, Mapping):
         # SAFETY: the isinstance above makes `input_val` a `Mapping` with unknown key and value types; `object` names them, and the next line checks that every key is a `str`.
@@ -237,7 +250,6 @@ class GraphBuildState:
 
         keyed = run_limit if isinstance(run_limit, KeyedRunLimit) and run_limit._scope == 'INPUT_FIELD' else None
         key_field = limit_key_field(keyed, 'GraphBuilder') if keyed is not None else None
-        whole_value_input = isinstance(input_val, NodeBindingPlaceholder) and input_val.kind == 'NODE_VALUE'
 
         fields = _extract_top_level_fields(input_val)
         bindings: list[BridgeDict] = []
@@ -270,6 +282,7 @@ class GraphBuildState:
             else:
                 static_json = _encoded_or_defect(input_val, 'the input').decode('utf-8')
 
+        whole_value_input = is_whole_value_input(static_json, bindings)
         key_json: str | None = None
         if keyed is not None and key_field not in bound_field_names and not whole_value_input:
             encoded_key = limit_key_json(keyed, input_val, 'GraphBuilder')

@@ -10226,7 +10226,7 @@ export interface ListScheduleFiresAnsEntriesItemKindFiredWorkflowRun {
 
 export interface ListScheduleFiresAnsEntriesItemKindRefused {
   readonly kind: "refused";
-  readonly cause: "ID_RANGE_CLOSED" | "RUN_LIMIT_FULL" | "QUEUE_NOT_SERVED_FOR_TASK_MODE" | "VALUE_OVER_REGISTERED_LIMIT" | "FIRE_TIME_TAKEN_BY_ANOTHER_RUN";
+  readonly cause: "ID_RANGE_CLOSED" | "RUN_LIMIT_FULL" | "QUEUE_NOT_SERVED_FOR_TASK_MODE" | "VALUE_OVER_REGISTERED_LIMIT" | "FIRE_TIME_TAKEN_BY_ANOTHER_RUN" | "LIMIT_KEY_INVALID" | "STORED_INPUT_UNREADABLE";
   readonly refusedAt: number;
   readonly skippedBefore: number;
 }
@@ -39859,7 +39859,7 @@ function decListScheduleFiresAnsEntriesItemKindRefused(raw: WireJson | undefined
   }
 
   const rawCause = obj["cause"];
-  const fCause = dec.expectChoice(rawCause, ["ID_RANGE_CLOSED", "RUN_LIMIT_FULL", "QUEUE_NOT_SERVED_FOR_TASK_MODE", "VALUE_OVER_REGISTERED_LIMIT", "FIRE_TIME_TAKEN_BY_ANOTHER_RUN"] as const, "ListScheduleFiresAnsEntriesItemKindRefused.cause");
+  const fCause = dec.expectChoice(rawCause, ["ID_RANGE_CLOSED", "RUN_LIMIT_FULL", "QUEUE_NOT_SERVED_FOR_TASK_MODE", "VALUE_OVER_REGISTERED_LIMIT", "FIRE_TIME_TAKEN_BY_ANOTHER_RUN", "LIMIT_KEY_INVALID", "STORED_INPUT_UNREADABLE"] as const, "ListScheduleFiresAnsEntriesItemKindRefused.cause");
 
   if (!Object.hasOwn(obj, "refused_at")) {
     throw new WireDecodeError("missing member ListScheduleFiresAnsEntriesItemKindRefused.refused_at");

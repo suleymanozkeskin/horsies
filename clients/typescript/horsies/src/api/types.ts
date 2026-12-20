@@ -1509,7 +1509,7 @@ export interface FiredRun {
   readonly run: TaskRunId | WorkflowRunId;
   readonly skippedBefore: number;
 }
-/** A fire time made no run, and why: one of five causes. The same type is the feed event payload and the schedule fire
+/** A fire time made no run, and why: one of seven causes. The same type is the feed event payload and the schedule fire
  * history entry. */
 export interface FireRefused {
   readonly kind: "FIRE_REFUSED";
@@ -1519,7 +1519,9 @@ export interface FireRefused {
     | "RUN_LIMIT_FULL"
     | "QUEUE_NOT_SERVED_FOR_TASK_MODE"
     | "VALUE_OVER_REGISTERED_LIMIT"
-    | "FIRE_TIME_TAKEN_BY_ANOTHER_RUN";
+    | "FIRE_TIME_TAKEN_BY_ANOTHER_RUN"
+    | "LIMIT_KEY_INVALID"
+    | "STORED_INPUT_UNREADABLE";
   readonly skippedBefore: number;
 }
 export type Fire = FiredRun | FireRefused;
@@ -4778,6 +4780,7 @@ export type CheckProblemCode =
   | "POOLER_SESSION_URL_EQUALS_DATABASE_URL"
   | "WORKFLOW_POLICY_MISSING"
   | "WORKER_HAS_NO_CHILD_PROCESSES"
+  | "SCHEDULE_LIMIT_KEY_INVALID"
   | "WORKER_SERVES_NO_QUEUE"
   | "WAKE_UP_SLICE_AND_LINGER_NOT_BELOW_TIME_LIMIT"
   | "SELF_STOP_NOT_ABOVE_BEAT_INTERVAL"

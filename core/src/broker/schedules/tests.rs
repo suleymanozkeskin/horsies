@@ -1191,7 +1191,7 @@ async fn all_five_refused_fire_causes_feed_events_and_list_fires_pagination() {
             pattern: interval_pattern(60),
             timezone: "UTC".to_owned(),
             target: task_target("refuse_whole_task"),
-            plain_input: vec![b'a'; 2048],
+            plain_input: format!("\"{}\"", "a".repeat(2046)).into_bytes(),
             retention_class_id: fx.period_14d_class,
             catch_up: 1,
         },
@@ -1260,7 +1260,7 @@ async fn all_five_refused_fire_causes_feed_events_and_list_fires_pagination() {
             pattern: interval_pattern(60),
             timezone: "UTC".to_owned(),
             target: task_target("unserved_mode_task"),
-            plain_input: vec![b'b'; 2048],
+            plain_input: format!("\"{}\"", "b".repeat(2046)).into_bytes(),
             retention_class_id: fx.period_14d_class,
             catch_up: 1,
         },
@@ -1299,7 +1299,7 @@ async fn all_five_refused_fire_causes_feed_events_and_list_fires_pagination() {
             pattern: interval_pattern(60),
             timezone: "UTC".to_owned(),
             target: task_target("plain_task"),
-            plain_input: vec![b'c'; 2048],
+            plain_input: format!("\"{}\"", "c".repeat(2046)).into_bytes(),
             retention_class_id: fx.period_14d_class,
             catch_up: 1,
         },
@@ -1971,4 +1971,510 @@ async fn a_deferred_schedule_fire_is_retried_when_the_id_range_opens() {
         FireScheduleSlotOutcome::Processed { slots, .. }
             if matches!(slots.as_slice(), [FireSlotOutcome::Fired { fire_time: fired_at, .. }] if *fired_at == *fire_time + ChronoDuration::seconds(60))
     ));
+}
+
+#[tokio::test]
+async fn a_deferred_fire_is_kept_across_pause_and_resume() {
+    let fx = TaskSendFixture::new().await;
+    let cmd = fx.mint_id_at_db_now().await;
+    let created = create_data_schedule(
+        &fx.core,
+        StatementLog::Off,
+        &CreateDataScheduleRequest {
+            name: "deferred.pause".to_owned(),
+            command_id: cmd,
+            operator_reason: "deferred pause test".to_owned(),
+            pattern: interval_pattern(60),
+            timezone: "UTC".to_owned(),
+            target: task_target("plain_task"),
+            plain_input: b"{}".to_vec(),
+            retention_class_id: fx.period_14d_class,
+            catch_up: 1,
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    let CreateDataScheduleOutcome::Applied {
+        schedule_name_id: schedule,
+        ..
+    } = created
+    else {
+        panic!("unexpected {created:?}");
+    };
+    fx.advance_clock(Duration::from_secs(5 * 86_400)).await;
+    let _closed = close_eligible_ranges(&fx.core, StatementLog::Off, &CloseOptions::default())
+        .await
+        .expect("close old ranges");
+    let deferred = fire_schedule_slot(&fx.core, StatementLog::Off, None, schedule, 32)
+        .await
+        .expect("the deferred fire");
+    let FireScheduleSlotOutcome::Processed { slots, .. } = deferred else {
+        panic!("expected a processed fire, got {deferred:?}");
+    };
+    let [FireSlotOutcome::Deferred { fire_time }] = slots.as_slice() else {
+        panic!("expected one deferred fire, got {slots:?}");
+    };
+
+    let pause_cmd = fx.mint_id_at_db_now().await;
+    let _paused = pause_schedule(
+        &fx.core,
+        StatementLog::Off,
+        &PauseScheduleRequest {
+            name: "deferred.pause".to_owned(),
+            command_id: pause_cmd,
+            operator_reason: "pause while deferred".to_owned(),
+        },
+    )
+    .await
+    .expect("pause");
+    let _covered =
+        ensure_partition_coverage(&fx.core, StatementLog::Off, &CoverageOptions::default())
+            .await
+            .expect("open the id range");
+    fx.advance_clock(Duration::from_secs(120)).await;
+    let resume_cmd = fx.mint_id_at_db_now().await;
+    let _resumed = resume_schedule(
+        &fx.core,
+        StatementLog::Off,
+        &ResumeScheduleRequest {
+            name: "deferred.pause".to_owned(),
+            command_id: resume_cmd,
+            operator_reason: "resume after range open".to_owned(),
+        },
+    )
+    .await
+    .expect("resume");
+
+    let retried = fire_schedule_slot(&fx.core, StatementLog::Off, None, schedule, 32)
+        .await
+        .expect("the retry");
+    let FireScheduleSlotOutcome::Processed { slots, .. } = retried else {
+        panic!("expected a processed retry, got {retried:?}");
+    };
+    assert!(matches!(
+        slots.as_slice(),
+        [FireSlotOutcome::Fired { fire_time: fired_at, .. }] if fired_at == fire_time
+    ));
+}
+
+#[tokio::test]
+async fn a_config_change_clears_a_deferred_fire() {
+    let fx = TaskSendFixture::new().await;
+    let cmd = fx.mint_id_at_db_now().await;
+    let created = create_data_schedule(
+        &fx.core,
+        StatementLog::Off,
+        &CreateDataScheduleRequest {
+            name: "deferred.edit".to_owned(),
+            command_id: cmd,
+            operator_reason: "deferred edit test".to_owned(),
+            pattern: interval_pattern(60),
+            timezone: "UTC".to_owned(),
+            target: task_target("plain_task"),
+            plain_input: b"{}".to_vec(),
+            retention_class_id: fx.period_14d_class,
+            catch_up: 1,
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    let CreateDataScheduleOutcome::Applied {
+        schedule_name_id: schedule,
+        ..
+    } = created
+    else {
+        panic!("unexpected {created:?}");
+    };
+    fx.advance_clock(Duration::from_secs(5 * 86_400)).await;
+    let _closed = close_eligible_ranges(&fx.core, StatementLog::Off, &CloseOptions::default())
+        .await
+        .expect("close old ranges");
+    let deferred = fire_schedule_slot(&fx.core, StatementLog::Off, None, schedule, 32)
+        .await
+        .expect("the deferred fire");
+    assert!(matches!(
+        deferred,
+        FireScheduleSlotOutcome::Processed { slots, .. }
+            if matches!(slots.as_slice(), [FireSlotOutcome::Deferred { .. }])
+    ));
+    let before: bool = sql::query_scalar(
+        "SELECT fire_deferred FROM horsies.horsies_schedule_state WHERE schedule_name_id = $1",
+    )
+    .bind(schedule)
+    .fetch_one(&fx.pool)
+    .await
+    .unwrap();
+    assert!(before, "fire_deferred is set after a deferred fire");
+
+    let edit_cmd = fx.mint_id_at_db_now().await;
+    let _updated = update_data_schedule(
+        &fx.core,
+        StatementLog::Off,
+        &UpdateDataScheduleRequest {
+            name: "deferred.edit".to_owned(),
+            command_id: edit_cmd,
+            operator_reason: "change interval".to_owned(),
+            pattern: interval_pattern(120),
+            timezone: "UTC".to_owned(),
+            target: task_target("plain_task"),
+            plain_input: b"{}".to_vec(),
+            retention_class_id: fx.period_14d_class,
+            catch_up: 1,
+        },
+        None,
+    )
+    .await
+    .expect("update schedule");
+    let after: bool = sql::query_scalar(
+        "SELECT fire_deferred FROM horsies.horsies_schedule_state WHERE schedule_name_id = $1",
+    )
+    .bind(schedule)
+    .fetch_one(&fx.pool)
+    .await
+    .unwrap();
+    assert!(!after, "a config change clears fire_deferred");
+}
+
+#[tokio::test]
+async fn a_deferred_fire_whose_pattern_has_no_next_time_fires_and_clears_deferred() {
+    let fx = TaskSendFixture::new().await;
+    let cmd = fx.mint_id_at_db_now().await;
+    let created = create_data_schedule(
+        &fx.core,
+        StatementLog::Off,
+        &CreateDataScheduleRequest {
+            name: "deferred.nonext".to_owned(),
+            command_id: cmd,
+            operator_reason: "deferred no-next test".to_owned(),
+            pattern: interval_pattern(60),
+            timezone: "UTC".to_owned(),
+            target: task_target("plain_task"),
+            plain_input: b"{}".to_vec(),
+            retention_class_id: fx.period_14d_class,
+            catch_up: 1,
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    let CreateDataScheduleOutcome::Applied {
+        schedule_name_id: schedule,
+        ..
+    } = created
+    else {
+        panic!("unexpected {created:?}");
+    };
+    fx.advance_clock(Duration::from_secs(5 * 86_400)).await;
+    let _closed = close_eligible_ranges(&fx.core, StatementLog::Off, &CloseOptions::default())
+        .await
+        .expect("close old ranges");
+    let deferred = fire_schedule_slot(&fx.core, StatementLog::Off, None, schedule, 32)
+        .await
+        .expect("the deferred fire");
+    let FireScheduleSlotOutcome::Processed { slots, .. } = deferred else {
+        panic!("expected processed, got {deferred:?}");
+    };
+    let [FireSlotOutcome::Deferred { fire_time }] = slots.as_slice() else {
+        panic!("expected deferred, got {slots:?}");
+    };
+    let _covered =
+        ensure_partition_coverage(&fx.core, StatementLog::Off, &CoverageOptions::default())
+            .await
+            .expect("open the id range");
+    // A 999,999,999-day interval overflows chrono's representable date range,
+    // so `next_fire_time_after` returns `None`.
+    sql::query(
+        "UPDATE horsies.horsies_schedule_definitions SET pattern = $2 WHERE schedule_name_id = $1",
+    )
+    .bind(schedule)
+    .bind(r#"{"kind":"interval","every":"P999999999D"}"#)
+    .execute(&fx.pool)
+    .await
+    .unwrap();
+
+    let fired = fire_schedule_slot(&fx.core, StatementLog::Off, None, schedule, 32)
+        .await
+        .expect("the retry");
+    let FireScheduleSlotOutcome::Processed {
+        slots,
+        has_more_due,
+        ..
+    } = fired
+    else {
+        panic!("expected the due deferred slot to fire, got {fired:?}");
+    };
+    assert!(matches!(
+        slots.as_slice(),
+        [FireSlotOutcome::Fired { fire_time: fired_at, .. }] if fired_at == fire_time
+    ));
+    assert!(!has_more_due, "no next fire time remains due");
+    let still_deferred: bool = sql::query_scalar(
+        "SELECT fire_deferred FROM horsies.horsies_schedule_state WHERE schedule_name_id = $1",
+    )
+    .bind(schedule)
+    .fetch_one(&fx.pool)
+    .await
+    .unwrap();
+    assert!(!still_deferred, "fire_deferred is cleared after firing");
+}
+
+#[test]
+fn prepare_schedule_definition_refuses_duplicate_object_keys() {
+    let refused = prepare_schedule_definition(
+        "dup.keys",
+        &interval_pattern(60),
+        "UTC",
+        &task_target("plain_task"),
+        br#"{"tenant":"a","tenant":"b"}"#,
+        1,
+        1,
+        None,
+    )
+    .err()
+    .expect("duplicate keys in schedule plain_input must be refused");
+    assert!(
+        matches!(&refused, ScheduleError::InvalidInput { reason } if reason.contains("repeats the key")),
+        "unexpected error: {refused}"
+    );
+}
+
+#[tokio::test]
+async fn a_stored_schedule_whose_target_limit_changed_writes_refused_fire_rows_and_advances() {
+    let fx = TaskSendFixture::new().await;
+    let cmd = fx.mint_id_at_db_now().await;
+    let created = create_data_schedule(
+        &fx.core,
+        StatementLog::Off,
+        &CreateDataScheduleRequest {
+            name: "task.missing.key".to_owned(),
+            command_id: cmd,
+            operator_reason: "simulate stored schedule whose target gained a keyed limit"
+                .to_owned(),
+            pattern: interval_pattern(60),
+            timezone: "UTC".to_owned(),
+            target: task_target("wait_per_field_task"),
+            plain_input: b"{}".to_vec(),
+            retention_class_id: fx.period_14d_class,
+            catch_up: 5,
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    let schedule = match created {
+        CreateDataScheduleOutcome::Applied {
+            schedule_name_id, ..
+        } => schedule_name_id,
+        other => panic!("unexpected {other:?}"),
+    };
+
+    // First due tick: must NOT return Err (rollback forever); must write a
+    // refused-fire row and advance past the slot.
+    fx.advance_clock(Duration::from_secs(65)).await;
+    let first = fire_schedule_slot(&fx.core, StatementLog::Off, None, schedule, 32)
+        .await
+        .expect("bad limit key at fire time writes a refused-fire row instead of rolling back");
+    let FireScheduleSlotOutcome::Processed {
+        slots: first_slots, ..
+    } = first
+    else {
+        panic!("expected Processed, got {first:?}");
+    };
+    assert!(matches!(
+        first_slots.as_slice(),
+        [FireSlotOutcome::Refused {
+            cause: ScheduleRefusalCause::LimitKeyInvalid,
+            ..
+        }]
+    ));
+
+    // Second due tick: the schedule kept its later ticks and records one
+    // refused-fire row per due tick.
+    fx.advance_clock(Duration::from_secs(60)).await;
+    let second = fire_schedule_slot(&fx.core, StatementLog::Off, None, schedule, 32)
+        .await
+        .expect("second due tick also writes a refused-fire row");
+    let FireScheduleSlotOutcome::Processed {
+        slots: second_slots,
+        ..
+    } = second
+    else {
+        panic!("expected Processed, got {second:?}");
+    };
+    assert!(matches!(
+        second_slots.as_slice(),
+        [FireSlotOutcome::Refused {
+            cause: ScheduleRefusalCause::LimitKeyInvalid,
+            ..
+        }]
+    ));
+
+    let causes: Vec<i16> = sql::query_scalar(
+        "SELECT refusal_cause FROM horsies.horsies_schedule_fire_refusals \
+         WHERE schedule_name_id = $1 ORDER BY fire_time ASC",
+    )
+    .bind(schedule)
+    .fetch_all(&fx.pool)
+    .await
+    .unwrap();
+    assert_eq!(causes, vec![6, 6], "one LIMIT_KEY_INVALID row per due tick");
+}
+
+struct RefusingDecodeCodec;
+
+impl ValueCodec for RefusingDecodeCodec {
+    fn encode(&self, plain: &[u8], _ctx: &CodecContext) -> Vec<u8> {
+        plain.to_vec()
+    }
+
+    fn decode(&self, _stored: &[u8], _ctx: &CodecContext) -> Option<Vec<u8>> {
+        None
+    }
+}
+
+async fn create_keyed_schedule(
+    fx: &TaskSendFixture,
+    name: &str,
+    codec: Option<&dyn ValueCodec>,
+) -> i32 {
+    let cmd = fx.mint_id_at_db_now().await;
+    let created = create_data_schedule(
+        &fx.core,
+        StatementLog::Off,
+        &CreateDataScheduleRequest {
+            name: name.to_owned(),
+            command_id: cmd,
+            operator_reason: "stored input unreadable test".to_owned(),
+            pattern: interval_pattern(60),
+            timezone: "UTC".to_owned(),
+            target: task_target("wait_per_field_task"),
+            plain_input: br#"{"tenant":"acme"}"#.to_vec(),
+            retention_class_id: fx.period_14d_class,
+            catch_up: 5,
+        },
+        codec,
+    )
+    .await
+    .unwrap();
+    match created {
+        CreateDataScheduleOutcome::Applied {
+            schedule_name_id, ..
+        } => schedule_name_id,
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+async fn assert_refused_unreadable_and_advances(
+    fx: &TaskSendFixture,
+    schedule: i32,
+    codec: Option<&dyn ValueCodec>,
+) {
+    fx.advance_clock(Duration::from_secs(65)).await;
+    let first =
+        fire_schedule_slot_with_codec(&fx.core, StatementLog::Off, None, schedule, 32, codec)
+            .await
+            .expect("unreadable stored input writes a refused-fire row instead of rolling back");
+    assert!(matches!(
+        first,
+        FireScheduleSlotOutcome::Processed { ref slots, .. }
+            if matches!(slots.as_slice(), [FireSlotOutcome::Refused { .. }])
+    ));
+    let first_cause: i16 = sql::query_scalar(
+        "SELECT refusal_cause FROM horsies.horsies_schedule_fire_refusals \
+         WHERE schedule_name_id = $1 ORDER BY fire_time ASC LIMIT 1",
+    )
+    .bind(schedule)
+    .fetch_one(&fx.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        first_cause, 7,
+        "expected STORED_INPUT_UNREADABLE (7), got {first_cause}"
+    );
+
+    fx.advance_clock(Duration::from_secs(60)).await;
+    let second =
+        fire_schedule_slot_with_codec(&fx.core, StatementLog::Off, None, schedule, 32, codec)
+            .await
+            .expect("second due tick also writes a refused-fire row");
+    assert!(matches!(
+        second,
+        FireScheduleSlotOutcome::Processed { ref slots, .. }
+            if matches!(slots.as_slice(), [FireSlotOutcome::Refused { .. }])
+    ));
+    let causes: Vec<i16> = sql::query_scalar(
+        "SELECT refusal_cause FROM horsies.horsies_schedule_fire_refusals \
+         WHERE schedule_name_id = $1 ORDER BY fire_time ASC",
+    )
+    .bind(schedule)
+    .fetch_all(&fx.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        causes,
+        vec![7, 7],
+        "one STORED_INPUT_UNREADABLE row per due tick"
+    );
+}
+
+#[tokio::test]
+async fn a_stored_schedule_whose_codec_refuses_writes_stored_input_unreadable_and_advances() {
+    let fx = TaskSendFixture::new().await;
+    let codec = RefusingDecodeCodec;
+    let schedule = create_keyed_schedule(&fx, "unreadable.codec", Some(&codec)).await;
+    assert_refused_unreadable_and_advances(&fx, schedule, Some(&codec)).await;
+}
+
+#[tokio::test]
+async fn a_stored_schedule_whose_input_is_not_an_object_writes_stored_input_unreadable_and_advances(
+) {
+    let fx = TaskSendFixture::new().await;
+    let schedule = create_keyed_schedule(&fx, "unreadable.non_object", None).await;
+    let mut stored = vec![CODEC_HEADER_PLAIN];
+    stored.extend_from_slice(b"42");
+    sql::query(
+        "UPDATE horsies.horsies_schedule_definitions SET input = $2 WHERE schedule_name_id = $1",
+    )
+    .bind(schedule)
+    .bind(stored)
+    .execute(&fx.pool)
+    .await
+    .unwrap();
+    assert_refused_unreadable_and_advances(&fx, schedule, None).await;
+}
+
+#[tokio::test]
+async fn a_stored_schedule_whose_input_is_not_utf8_writes_stored_input_unreadable_and_advances() {
+    let fx = TaskSendFixture::new().await;
+    let schedule = create_keyed_schedule(&fx, "unreadable.utf8", None).await;
+    let stored = vec![CODEC_HEADER_PLAIN, 0xff, 0xfe];
+    sql::query(
+        "UPDATE horsies.horsies_schedule_definitions SET input = $2 WHERE schedule_name_id = $1",
+    )
+    .bind(schedule)
+    .bind(stored)
+    .execute(&fx.pool)
+    .await
+    .unwrap();
+    assert_refused_unreadable_and_advances(&fx, schedule, None).await;
+}
+
+#[tokio::test]
+async fn a_stored_schedule_whose_input_is_not_strict_json_writes_stored_input_unreadable_and_advances(
+) {
+    let fx = TaskSendFixture::new().await;
+    let schedule = create_keyed_schedule(&fx, "unreadable.dupkey", None).await;
+    let mut stored = vec![CODEC_HEADER_PLAIN];
+    stored.extend_from_slice(br#"{"tenant":"a","tenant":"b"}"#);
+    sql::query(
+        "UPDATE horsies.horsies_schedule_definitions SET input = $2 WHERE schedule_name_id = $1",
+    )
+    .bind(schedule)
+    .bind(stored)
+    .execute(&fx.pool)
+    .await
+    .unwrap();
+    assert_refused_unreadable_and_advances(&fx, schedule, None).await;
 }

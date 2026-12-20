@@ -974,6 +974,8 @@ fn decode_fire_refused(
         3 => FireRefusalCode::QueueNotServedForTaskMode,
         4 => FireRefusalCode::ValueOverRegisteredLimit,
         5 => FireRefusalCode::FireTimeTakenByAnotherRun,
+        6 => FireRefusalCode::LimitKeyInvalid,
+        7 => FireRefusalCode::StoredInputUnreadable,
         other => {
             return Err(EventDecodeError::CodeNotInCatalog {
                 kind: event.kind,
