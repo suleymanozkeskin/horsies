@@ -3,7 +3,8 @@
 //! `refuse_sends_and_starts`, the use-after-close defect guard, `TestRuntime` fault injection (`crash_at`,
 //! `lose_next_reply`, `with_body`), and `Task::parse_lost_send` repair.
 //!
-//! Each test makes its own database named with the prefix of `HORSIES_TEST_DATABASE_PREFIX` (default `horsies_l3m_`) and drops it at the end.
+//! Each test makes its own database on the server of `HORSIES_TEST_DATABASE_URL` (`horsies_test_support::database::TestDatabase`,
+//! named with the prefix of `HORSIES_TEST_DATABASE_PREFIX`) and drops it at the end.
 
 use std::time::Duration;
 
@@ -15,52 +16,10 @@ use horsies::{
     ScheduleStateCode, Task, TaskSpec, TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer,
     WhenFull, WorkflowContext,
 };
+use horsies_test_support::database::TestDatabase;
 
-const PSQL: &str = "/Applications/Postgres.app/Contents/Versions/18/bin/psql";
 const Q: Queue = Queue::new("ops_q", 1);
 const LIM: RunLimit = RunLimit::new("ops_limit", 2, WhenFull::Refuse);
-
-/// A scratch database of one test; dropped when it goes out of scope.
-struct ScratchDatabase {
-    admin_url: String,
-    name: String,
-    url: String,
-}
-
-impl ScratchDatabase {
-    fn create(suffix: &str) -> ScratchDatabase {
-        let admin_url = std::env::var("HORSIES_TEST_DATABASE_URL")
-            .expect("HORSIES_TEST_DATABASE_URL must be set");
-        let prefix = std::env::var("HORSIES_TEST_DATABASE_PREFIX")
-            .unwrap_or_else(|_| "horsies_l3m_".to_owned());
-        let name = format!("{prefix}{suffix}");
-        let (server, _) = admin_url
-            .rsplit_once('/')
-            .expect("the URL ends with a database name");
-        let scratch = ScratchDatabase {
-            url: format!("{server}/{name}"),
-            admin_url,
-            name,
-        };
-        scratch.statement(&format!("DROP DATABASE IF EXISTS {}", scratch.name));
-        scratch.statement(&format!("CREATE DATABASE {}", scratch.name));
-        scratch
-    }
-
-    fn statement(&self, sql: &str) {
-        let status = std::process::Command::new(PSQL)
-            .args([self.admin_url.as_str(), "-v", "ON_ERROR_STOP=1", "-qc", sql])
-            .status()
-            .expect("psql starts");
-        assert!(status.success(), "{sql} failed");
-    }
-}
-
-impl Drop for ScratchDatabase {
-    fn drop(&mut self) {
-        self.statement(&format!("DROP DATABASE IF EXISTS {}", self.name));
-    }
-}
 
 struct DoubleTask;
 
@@ -161,10 +120,10 @@ fn batch_started<R: std::fmt::Debug, N: std::fmt::Debug, M: std::fmt::Debug>(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn queues_limits_schedules_batches_and_list_runs_work_e2e() {
-    let database = ScratchDatabase::create("ops_surface");
+    let database = TestDatabase::create().await;
     let scope: Result<(), TestRuntimeReason> = TestRuntime::run(
         defs(),
-        TestSettings::new(database.url.clone()),
+        TestSettings::new(database.url().to_owned()),
         async |rt| {
             let app = rt.app();
 
@@ -335,10 +294,10 @@ async fn queues_limits_schedules_batches_and_list_runs_work_e2e() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn fault_injection_lost_send_repair_and_stand_in_body_work() {
-    let database = ScratchDatabase::create("ops_fault");
+    let database = TestDatabase::create().await;
     let scope: Result<(), TestRuntimeReason> = TestRuntime::run(
         defs(),
-        TestSettings::new(database.url.clone()),
+        TestSettings::new(database.url().to_owned()),
         async |rt| {
             rt.with_body::<DoubleTask, _, _>(|_attempt, x| async move { Ok(x * 10) });
             rt.crash_at(CrashPoint::AfterClaimCommit);
@@ -365,10 +324,10 @@ async fn fault_injection_lost_send_repair_and_stand_in_body_work() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_reply_lost_until_give_up_answers_maybe_sent_and_its_text_repairs_the_send() {
-    let database = ScratchDatabase::create("ops_fault_until");
+    let database = TestDatabase::create().await;
     let scope: Result<(), TestRuntimeReason> = TestRuntime::run(
         defs(),
-        TestSettings::new(database.url.clone()).give_up_after(Duration::from_millis(300)),
+        TestSettings::new(database.url().to_owned()).give_up_after(Duration::from_millis(300)),
         async |rt| {
             rt.with_body::<DoubleTask, _, _>(|_attempt, x| async move { Ok(x * 10) });
             rt.lose_reply_until_give_up(CallName::Send);
@@ -393,10 +352,10 @@ async fn a_reply_lost_until_give_up_answers_maybe_sent_and_its_text_repairs_the_
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_lost_call_read_back_from_its_text_has_the_definition_of_its_runs() {
-    let database = ScratchDatabase::create("ops_lost_definition");
+    let database = TestDatabase::create().await;
     let scope: Result<(), TestRuntimeReason> = TestRuntime::run(
         defs(),
-        TestSettings::new(database.url.clone()).give_up_after(Duration::from_millis(300)),
+        TestSettings::new(database.url().to_owned()).give_up_after(Duration::from_millis(300)),
         async |rt| {
             rt.lose_reply_until_give_up(CallName::Send);
             let lost_send = match rt.app().send(DoubleTask::call(7)).await {
@@ -463,8 +422,8 @@ async fn a_lost_call_read_back_from_its_text_has_the_definition_of_its_runs() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn refuse_sends_and_starts_and_use_after_close_guards_work() {
-    let database = ScratchDatabase::create("ops_refuse");
-    let url = database.url.clone();
+    let database = TestDatabase::create().await;
+    let url = database.url().to_owned();
     let scope: Result<(), TestRuntimeReason> =
         TestRuntime::run(defs(), TestSettings::new(url.clone()), async |_rt| {
             // A client with refuse_sends_and_starts() refuses send, send_keyed and start.

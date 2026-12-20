@@ -893,6 +893,7 @@ dependencies = [
  "chrono-tz",
  "horsies-core",
  "horsies-derive",
+ "horsies-test-support",
  "opentelemetry",
  "serde",
  "serde_json",
@@ -1017,6 +1018,18 @@ dependencies = [
  "sha2 0.10.9",
  "tokio",
  "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "horsies-test-support"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "chrono",
+ "libc",
+ "tokio",
+ "tokio-postgres",
+ "url",
  "uuid",
 ]
 
