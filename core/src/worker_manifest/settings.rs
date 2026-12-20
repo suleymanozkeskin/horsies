@@ -742,6 +742,42 @@ fn wake_up_micros(
     }
 }
 
+/// The beat interval and the self-stop time of a worker, as the rule that
+/// orders them reads them.
+pub(crate) enum BeatAndSelfStopAfter {
+    /// Both settings are inside their bounds.
+    Both {
+        beat: BeatIntervalMicros,
+        self_stop: SelfStopAfterMicros,
+    },
+    /// At least one of the two is refused: the refusal is listed, and the
+    /// order of the two is not read.
+    SomeRefused,
+}
+
+/// The beat interval and the self-stop time of `worker`, with each refused
+/// one in `refusals`. Pure.
+fn beat_and_self_stop_of(
+    worker: &WorkerSettings,
+    refusals: &mut Vec<WorkerSettingRefused>,
+) -> BeatAndSelfStopAfter {
+    let beat = take(
+        bounded_micros(worker.beat_interval, WorkerSettingField::BeatInterval),
+        refusals,
+    );
+    let self_stop = take(
+        bounded_micros(worker.self_stop_after, WorkerSettingField::SelfStopAfter),
+        refusals,
+    );
+    match (beat, self_stop) {
+        (Some(beat), Some(self_stop)) => BeatAndSelfStopAfter::Both {
+            beat: BeatIntervalMicros(beat),
+            self_stop: SelfStopAfterMicros(self_stop),
+        },
+        (None, _) | (_, None) => BeatAndSelfStopAfter::SomeRefused,
+    }
+}
+
 /// The recovery section of the settings, with every refusal of its section
 /// in `refusals`. Pure.
 fn recovery_of(
@@ -752,14 +788,7 @@ fn recovery_of(
     let wake_up = wake_up_micros(worker.workflows, refusals);
     let field = WorkerSettingField::Workflows;
     let defaults = RecoveryConfig::default();
-    let beat = take(
-        bounded_micros(worker.beat_interval, F::BeatInterval),
-        refusals,
-    );
-    let self_stop = take(
-        bounded_micros(worker.self_stop_after, F::SelfStopAfter),
-        refusals,
-    );
+    let beat_and_self_stop = beat_and_self_stop_of(worker, refusals);
     let liveness = take(
         bounded_micros(worker.liveness_margin, F::LivenessMargin),
         refusals,
@@ -770,6 +799,9 @@ fn recovery_of(
         refusals,
     );
     let (crash, limit, slice, linger) = wake_up?;
+    let BeatAndSelfStopAfter::Both { beat, self_stop } = beat_and_self_stop else {
+        return None;
+    };
     let (limit, slice, linger) = match crash {
         WakeUpCrashLimitChoice::NotSet => (
             WakeUpTimeLimitMicros(default_bounded_micros(limit, "wake-up time limit")),
@@ -796,8 +828,8 @@ fn recovery_of(
         }
     };
     Some(RecoveryManifest {
-        beat_interval_micros: BeatIntervalMicros(beat?),
-        self_stop_after_micros: SelfStopAfterMicros(self_stop?),
+        beat_interval_micros: beat,
+        self_stop_after_micros: self_stop,
         liveness_margin_micros: LivenessMarginMicros(liveness?),
         claim_lease_micros: ClaimLeaseMicros(claim_lease?),
         shutdown_wait_limit_micros: ShutdownWaitLimitMicros(shutdown?),
@@ -1128,6 +1160,10 @@ pub(crate) enum ClaimSection {
 pub(crate) struct WorkerSections {
     pub(crate) profile: Result<WorkerProfileManifest, Vec<WorkerSettingRefused>>,
     pub(crate) recovery: Result<RecoveryManifest, Vec<WorkerSettingRefused>>,
+    /// The two settings of the recovery section that a rule orders, read on
+    /// their own: a refusal of another setting of the section does not hide
+    /// the order of these two.
+    pub(crate) beat_and_self_stop: BeatAndSelfStopAfter,
     pub(crate) claim: ClaimSection,
     /// The refusals of the sections that no rule reads: the retention
     /// windows, the launch and the scheduler.
@@ -1197,9 +1233,12 @@ impl WorkerSections {
             Some(recovery) => Ok(recovery),
             None => Err(recovery_refusals),
         };
+        // The refusals of the two settings are listed by `recovery_of`.
+        let beat_and_self_stop = beat_and_self_stop_of(worker, &mut Vec::new());
         Self {
             profile,
             recovery,
+            beat_and_self_stop,
             claim,
             other_refusals,
         }

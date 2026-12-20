@@ -996,6 +996,24 @@ fn config_refuses_invalid_worker_and_policy_settings() {
         "{err:?}"
     );
 
+    // self_stop_after <= beat_interval, listed with a refused claim lease of the same section
+    let err = Client::create(
+        Definitions::new().task::<HighQueueTask>(),
+        Config::new(Database::new(UNUSED_DB)).worker(
+            Worker::new("bad-stop-and-lease")
+                .isolated(IsolatedProcesses::new(1))
+                .beat_interval(Duration::from_secs(30))
+                .self_stop_after(Duration::from_secs(30))
+                .claim_lease(Duration::from_secs(7_200)),
+        ),
+    )
+    .expect_err("a refused claim lease and a self stop not above the beat must fail");
+    assert!(
+        has_code(&err, CheckProblemCode::ValueOutOfBound)
+            && has_code(&err, CheckProblemCode::SelfStopNotAboveBeatInterval),
+        "{err:?}"
+    );
+
     // cluster_cap with prefetch_buffer > 0
     let err = Client::create(
         Definitions::new().task::<HighQueueTask>(),

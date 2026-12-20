@@ -171,7 +171,8 @@ pub use sections::{
     MAX_PAYLOAD_BYTES,
 };
 pub(crate) use settings::{
-    ClaimSection, WorkerManifestParts, WorkerSections, WorkerSettingCause, WorkerSettingRefused,
+    BeatAndSelfStopAfter, ClaimSection, WorkerManifestParts, WorkerSections, WorkerSettingCause,
+    WorkerSettingRefused,
 };
 
 /// The manifest version. Only the parser constructs it, and it accepts only

@@ -424,6 +424,26 @@ describe("Horsies.create pure configuration validation", () => {
       resWake.error.problems.some((p) => p.code === "WAKE_UP_SLICE_AND_LINGER_NOT_BELOW_TIME_LIMIT"),
     );
   });
+
+  it("lists a selfStopAfter that is not above the beatInterval together with a refused claimLease of the same section", () => {
+    const res = Horsies.create(taskOnlyDefs, {
+      database: { url: VALID_DB_URL },
+      worker: {
+        name: "two-in-recovery",
+        sharedAsync: { count: 1, seatsPerProcess: 4, maxDrainTime: Duration.seconds(10) },
+        beatInterval: Duration.seconds(30),
+        selfStopAfter: Duration.seconds(30),
+        claimLease: Duration.hours(2),
+      },
+    });
+
+    assert.equal(res.kind, "ERR");
+
+    const codes = res.error.problems.map((p) => p.code);
+
+    assert.ok(codes.includes("VALUE_OUT_OF_BOUND"), codes.join(","));
+    assert.ok(codes.includes("SELF_STOP_NOT_ABOVE_BEAT_INTERVAL"), codes.join(","));
+  });
 });
 
 describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", () => {

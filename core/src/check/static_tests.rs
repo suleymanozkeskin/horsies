@@ -3166,6 +3166,46 @@ fn every_refused_setting_of_one_worker_section_is_reported() {
     );
 }
 
+/// A refused setting of the recovery section does not hide the order of the
+/// beat interval and the self-stop time, when both are inside their bounds:
+/// the refused claim lease (recovery section) and the refused prefetch
+/// buffer (claim section) are listed with it.
+#[test]
+fn a_refused_claim_lease_does_not_hide_a_self_stop_that_is_not_above_the_beat() {
+    let mut fixture = Fixture::clean();
+    fixture.worker.claim_lease = Duration::ZERO;
+    fixture.worker.beat_interval = Duration::from_secs(30);
+    fixture.worker.self_stop_after = Duration::from_secs(30);
+    fixture.worker.prefetch_buffer = 2_147_483_648;
+    let codes = codes_of(fixture);
+    let count = |wanted: CheckProblemCode| codes.iter().filter(|code| **code == wanted).count();
+    assert_eq!(codes.len(), 3, "{codes:?}");
+    assert_eq!(
+        count(CheckProblemCode::DurationNotAboveZero),
+        1,
+        "{codes:?}"
+    );
+    assert_eq!(count(CheckProblemCode::ValueOutOfBound), 1, "{codes:?}");
+    assert_eq!(
+        count(CheckProblemCode::SelfStopNotAboveBeatInterval),
+        1,
+        "{codes:?}"
+    );
+}
+
+/// A refused beat interval or self-stop time is its own problem, and the
+/// order of the two is not read from a refused value.
+#[test]
+fn a_refused_beat_interval_gives_no_self_stop_order_problem() {
+    let mut fixture = Fixture::clean();
+    fixture.worker.beat_interval = Duration::ZERO;
+    fixture.worker.self_stop_after = Duration::from_secs(30);
+    assert_eq!(
+        codes_of(fixture),
+        vec![CheckProblemCode::DurationNotAboveZero]
+    );
+}
+
 /// The sign of a whole number outside the signed 64-bit range is its typed
 /// field, not the first character of its text: a negative number writes
 /// `a negative int of N bits` with no leading `-` and is still not above zero.

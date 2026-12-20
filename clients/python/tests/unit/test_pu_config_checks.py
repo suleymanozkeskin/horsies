@@ -323,11 +323,6 @@ def test_a_worker_with_no_child_process_group_is_refused_with_both_the_no_child_
 # --- every problem of one configuration in one answer -------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason='every independent problem of one worker is in one InvalidConfig: a worker with a claim lease of 0, a '
-    'prefetch buffer above its bound and a self stop that is not above the beat interval lists the first problem only',
-)
 def test_several_independent_problems_of_one_worker_are_one_invalid_config_that_lists_each() -> None:
     worker = _shared_worker(
         claim_lease=timedelta(0),
@@ -338,7 +333,8 @@ def test_several_independent_problems_of_one_worker_are_one_invalid_config_that_
     created = _create(worker=worker)
     problems = _problems(created)
     codes = [code for code, _, _ in problems]
-    assert codes.count(horsies.CheckProblemCode.VALUE_OUT_OF_BOUND) == 2
+    assert codes.count(horsies.CheckProblemCode.DURATION_NOT_ABOVE_ZERO) == 1
+    assert codes.count(horsies.CheckProblemCode.VALUE_OUT_OF_BOUND) == 1
     assert codes.count(horsies.CheckProblemCode.SELF_STOP_NOT_ABOVE_BEAT_INTERVAL) == 1
 
 
