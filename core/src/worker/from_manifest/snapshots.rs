@@ -226,12 +226,31 @@ impl SnapshotLoop {
             attempts: self.dispatched.attempts.counts_by_class(),
             wake_ups: self.dispatched.wake_ups.held_count(),
         };
-        // A process id below zero is no process: nothing is read for it.
-        let pid = u32::try_from(self.facts.pid).ok().map(Pid::from_u32);
+        // A process id below zero is no process: log it and read nothing for it.
+        let pid = match u32::try_from(self.facts.pid) {
+            Ok(pid) => Some(Pid::from_u32(pid)),
+            Err(_negative) => {
+                tracing::error!(
+                    pid = self.facts.pid,
+                    "the worker process id is negative; process and child resource metrics are \
+                     not read"
+                );
+                None
+            }
+        };
         let child_pids: Vec<Pid> = board
             .children
             .iter()
-            .filter_map(|child| u32::try_from(child.pid).ok().map(Pid::from_u32))
+            .filter_map(|child| match u32::try_from(child.pid) {
+                Ok(pid) => Some(Pid::from_u32(pid)),
+                Err(_negative) => {
+                    tracing::error!(
+                        pid = child.pid,
+                        "a child process id is negative; its resource metrics are not read"
+                    );
+                    None
+                }
+            })
             .collect();
         let resources = match (system, pid) {
             (Some(system), Some(pid)) => collect_resource_metrics(system, pid, &child_pids),
@@ -299,9 +318,24 @@ impl SnapshotLoop {
         self.telemetry
             .parent_rss_read(match resources.memory_bytes {
                 // A negative byte count is no reading.
-                Some(bytes) => u64::try_from(bytes).map_or(ParentRss::Unreadable, ParentRss::Bytes),
+                Some(bytes) => match u64::try_from(bytes) {
+                    Ok(bytes) => ParentRss::Bytes(bytes),
+                    Err(_negative) => {
+                        tracing::error!(
+                            bytes,
+                            "the parent RSS reading is negative; the gauge keeps its last value"
+                        );
+                        ParentRss::Unreadable
+                    }
+                },
                 None => ParentRss::Unreadable,
             });
+        if let Some(bytes) = resources.children_memory_bytes.filter(|&bytes| bytes < 0) {
+            tracing::error!(
+                bytes,
+                "the children RSS reading is negative; the gauge keeps its last value"
+            );
+        }
         self.telemetry
             .children_rss_read(&children_rss_of_row(resources));
     }

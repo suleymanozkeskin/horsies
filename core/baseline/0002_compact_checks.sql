@@ -152,7 +152,7 @@ ALTER TABLE horsies_queue_permit_pools
     ADD CONSTRAINT horsies_queue_permit_pools_kind_known CHECK (kind = ANY ('{1,2}'::smallint[]));
 COMMENT ON CONSTRAINT horsies_queue_permit_pools_kind_known ON horsies_queue_permit_pools IS 'readable form: kind IN (1, 2)';
 
--- horsies_sweep_marks: 1 of 1 CHECKs in form A
+-- horsies_sweep_marks: 1 of 2 CHECKs in form A
 ALTER TABLE horsies_sweep_marks
     DROP CONSTRAINT horsies_sweep_marks_kind_known,
     -- readable: record_kind IN (1, 2)

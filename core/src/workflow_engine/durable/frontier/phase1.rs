@@ -1519,6 +1519,19 @@ async fn complete_due_sleep(
     Ok(true)
 }
 
+fn stop_steps_remaining(
+    run_id: Uuid,
+    step_seq: i32,
+    still_open: usize,
+) -> Result<i32, BrokerError> {
+    i32::try_from(still_open).map_err(|_| {
+        BrokerError::HistoryReadContract(format!(
+            "open stop_steps wait {step_seq} of durable run {run_id} has {still_open} open \
+             members, above i32::MAX"
+        ))
+    })
+}
+
 /// Resolves the open `stop_steps` step `wseq`: completes it when every member
 /// ended, else updates its count of members left. Gives whether it closed the
 /// wait.
@@ -1551,13 +1564,11 @@ async fn resolve_stop_steps(
                 .is_some_and(|&mi| !state.steps[mi].state.is_ended())
         })
         .count();
-    // A count that passes `i32` is a defect: zero would complete the wait.
-    let rem = i32::try_from(still_open).unwrap_or_else(|_| {
-        panic!(
-            "the stop steps of step {} have {still_open} open members",
-            state.steps[idx].step_seq
-        )
-    });
+    let rem = stop_steps_remaining(
+        cx.begun.workflow_run_id,
+        state.steps[idx].step_seq,
+        still_open,
+    )?;
     if rem == 0 {
         complete_stop_steps(tx, cx, state, idx).await?;
         return Ok(true);
@@ -1704,4 +1715,25 @@ async fn write_run_counters(
     )
     .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::stop_steps_remaining;
+    use crate::broker::error::BrokerError;
+
+    #[test]
+    fn stop_steps_remaining_returns_an_error_above_i32_max_instead_of_panicking() {
+        assert_eq!(
+            stop_steps_remaining(uuid::Uuid::nil(), 7, 3).expect("fits i32"),
+            3
+        );
+        let above = usize::try_from(i64::from(i32::MAX) + 1).expect("a 64-bit usize");
+        let err = stop_steps_remaining(uuid::Uuid::nil(), 7, above)
+            .expect_err("above i32::MAX returns an error");
+        assert!(
+            matches!(err, BrokerError::HistoryReadContract(_)),
+            "{err:?}"
+        );
+    }
 }

@@ -2948,8 +2948,12 @@ async fn call_answer_horsies_inline(
             }
             CallerCommandKind::TaskSendBatch => {
                 // A batch holds at most `BATCH_ITEM_MAXIMUM` items.
-                let count = u32::try_from(entries.len())
-                    .unwrap_or_else(|_| panic!("the held batch holds {} items", entries.len()));
+                let count = u32::try_from(entries.len()).unwrap_or_else(|_| {
+                    panic!(
+                        "the held batch holds {} items, above u32::MAX",
+                        entries.len()
+                    )
+                });
                 let items = entries
                     .iter()
                     .map(|(task_run_id, _)| BatchAppliedItem {

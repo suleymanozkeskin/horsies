@@ -334,6 +334,18 @@ enum StepAttemptFactsRefused {
     MaxAttemptsBelowOne { max_attempts: i16 },
 }
 
+fn checked_step_attempt_facts(
+    task_run_id: Uuid,
+    attempt: i16,
+    max_attempts: i16,
+) -> Result<(crate::events::AttemptNumber, crate::events::MaxRetries), DurableBodyError> {
+    step_attempt_facts(attempt, max_attempts).map_err(|refused| {
+        DurableBodyError::Broker(BrokerError::HistoryReadContract(format!(
+            "inline step {task_run_id} has attempt facts outside their bounds: {refused}"
+        )))
+    })
+}
+
 /// Executes a durable inline step (`kind = 2`, `invocation = 2`) under
 /// `WakeUpPhase::InlineStep`, persisting the live begin facts BEFORE executing
 /// the body and writing the attempt end exclusively through
@@ -476,10 +488,8 @@ where
         } else {
             let _inline_phase = phase.enter(WakeUpPhase::InlineStep);
             let inline_signal = crate::worker::executor::child_host::RunCancelSignal::new();
-            let (attempt_number, max_retries) = step_attempt_facts(attempt, max_attempts)
-                .unwrap_or_else(|refused| {
-                    panic!("execute_inline_step: the attempt facts of step {task_run_id} break their bounds: {refused}")
-                });
+            let (attempt_number, max_retries) =
+                checked_step_attempt_facts(task_run_id, attempt, max_attempts)?;
             let raw_fut = body(
                 InlineAttemptFacts {
                     worker_id: req.worker_id,
@@ -2645,5 +2655,16 @@ mod attempt_facts_tests {
             step_attempt_facts(1, 0).expect_err("no attempts allowed"),
             StepAttemptFactsRefused::MaxAttemptsBelowOne { max_attempts: 0 }
         );
+        for (attempt, max_attempts) in [(0, 5), (1, 0)] {
+            let err = super::checked_step_attempt_facts(uuid::Uuid::nil(), attempt, max_attempts)
+                .expect_err("out-of-bounds attempt facts return an error, not a panic");
+            assert!(
+                matches!(
+                    err,
+                    super::DurableBodyError::Broker(super::BrokerError::HistoryReadContract(_))
+                ),
+                "{err:?}"
+            );
+        }
     }
 }

@@ -26,7 +26,8 @@ use super::child_exits::{read_child_exits, ChildExitsError, WorkerChildExits};
 use super::health_facts::{read_health_inputs, FeedSequencerWatch, HealthInputsError};
 use super::worker_facts::{read_worker_facts, WorkerFactsError, WorkerFactsRead, WorkerStateOfRow};
 use crate::broker::core_rows::{
-    checkout_batch, column, count_column, one_row, query_on, StatementLog,
+    checkout_batch, column, count_column, non_negative_age_seconds, one_row, query_on,
+    RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::migrations::chain::{classify_chain, ChainState, StoredMigration};
@@ -618,6 +619,15 @@ pub(super) fn admission_of(stored: &[StoredMigration]) -> SchemaAdmission {
     }
 }
 
+pub(super) fn longest_ending_of(seconds: f64) -> Result<Duration, RowDecodeError> {
+    non_negative_age_seconds(seconds).map_err(|cause| RowDecodeError::Shape {
+        statement: READ_ENDING_FACTS.name(),
+        reason: format!(
+            "column `longest_ending_secs` holds {seconds}, which is no duration: {cause}"
+        ),
+    })
+}
+
 async fn read_ending_facts(
     pool: &CorePool,
     log: StatementLog,
@@ -646,7 +656,7 @@ async fn read_ending_facts(
     Ok(EndingRunFacts {
         scan,
         ending_runs: count_column(READ_ENDING_FACTS.name(), "ending_runs", ending_runs)?,
-        longest_ending: longest.map(|secs| Duration::from_secs_f64(secs.max(0.0))),
+        longest_ending: longest.map(longest_ending_of).transpose()?,
         overdue_end_windows: count_column(
             READ_ENDING_FACTS.name(),
             "overdue_end_windows",

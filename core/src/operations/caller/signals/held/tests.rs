@@ -429,12 +429,16 @@ fn the_failures_of_a_held_write_convert_to_their_classes() {
 fn the_first_refused_range_of_a_held_signal_insert_needs_a_readable_list() {
     assert_eq!(first_refused_range(" 4,9").expect("a list"), 4);
     for text in ["", " , ", "x,4"] {
+        let err = first_refused_range(text).expect_err("unreadable list is refused");
         assert!(
-            matches!(
-                first_refused_range(text),
-                Err(SignalCallerError::RangeListUnreadable { .. })
-            ),
-            "{text:?}"
+            matches!(err, SignalCallerError::RangeListUnreadable { .. }),
+            "{text:?}: {err:?}"
         );
+        let msg = err.to_string();
+        if text == "x,4" {
+            assert!(msg.contains("not a range id"), "{text:?}: {msg}");
+        } else {
+            assert!(msg.contains("no range id"), "{text:?}: {msg}");
+        }
     }
 }

@@ -153,7 +153,7 @@ pub enum SignalCallerError {
     #[error(transparent)]
     Tx(#[from] CallerTxError),
     /// The admission listed a range that is not a number, or listed none.
-    #[error("the range admission listed {text:?}, which is not a range id")]
+    #[error("{}", format_unreadable_range_list(.text))]
     RangeListUnreadable { text: String },
     /// The insert was refused and its list of refused ranges is missing.
     #[error("the held insert was refused and its not_open_ranges column is missing")]
@@ -371,6 +371,14 @@ async fn insert_held_row<T: CallerTransaction>(
         range_id: Some(first),
     }
     .into())
+}
+
+fn format_unreadable_range_list(text: &str) -> String {
+    if text.split(',').map(str::trim).all(str::is_empty) {
+        format!("the range admission listed no range id ({text:?})")
+    } else {
+        format!("the range admission listed {text:?}, which is not a range id")
+    }
 }
 
 /// The first range id of the list that a refused held insert returned. Pure.

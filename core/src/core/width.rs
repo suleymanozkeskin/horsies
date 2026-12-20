@@ -23,9 +23,8 @@ pub(crate) const fn u64_of_usize(value: usize) -> u64 {
 /// `i32::MAX`, so an index above it is a defect of the caller: it crashes
 /// naming the index and is never read as item 0. Pure.
 pub(crate) fn item_index_i32(index: usize) -> i32 {
-    i32::try_from(index).unwrap_or_else(|_| {
-        panic!("item_index_i32: the item index {index} is above the batch bound")
-    })
+    i32::try_from(index)
+        .unwrap_or_else(|_| panic!("item_index_i32: the item index {index} is above i32::MAX"))
 }
 
 #[cfg(test)]
@@ -38,7 +37,13 @@ mod tests {
         assert_eq!(item_index_i32(0), 0);
         assert_eq!(item_index_i32(999), 999);
         let above = usize::try_from(i64::from(i32::MAX) + 1).expect("a 64-bit usize");
-        assert!(std::panic::catch_unwind(|| item_index_i32(above)).is_err());
+        let err = std::panic::catch_unwind(|| item_index_i32(above)).expect_err("panics");
+        let text = err
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| err.downcast_ref::<&str>().copied())
+            .expect("panic text");
+        assert!(text.contains("above i32::MAX"), "{text}");
     }
 
     /// The widths keep every value, at the edges of both ranges.

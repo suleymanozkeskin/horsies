@@ -380,6 +380,20 @@ pub(crate) fn count_column<T: TryFrom<i64>>(
     })
 }
 
+/// An age or elapsed time read in seconds from a statement. A finite negative
+/// value comes from bounded clock skew and reads as zero; a NaN, an infinity,
+/// or a value that does not fit `Duration` is refused and never read as zero.
+/// Pure.
+pub(crate) fn non_negative_age_seconds(seconds: f64) -> Result<std::time::Duration, String> {
+    if seconds.is_nan() {
+        return Err("not a number".to_owned());
+    }
+    if !seconds.is_finite() {
+        return Err("not finite".to_owned());
+    }
+    std::time::Duration::try_from_secs_f64(seconds.max(0.0)).map_err(|error| error.to_string())
+}
+
 // Deferred to observability phase: `stored_worker_state` and `listed_worker_state_row`.
 
 #[cfg(test)]

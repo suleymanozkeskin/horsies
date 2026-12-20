@@ -33,7 +33,9 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use crate::broker::core_rows::{checkout_batch, column, query_on, RowDecodeError, StatementLog};
+use crate::broker::core_rows::{
+    checkout_batch, column, non_negative_age_seconds, query_on, RowDecodeError, StatementLog,
+};
 use crate::broker::error::BrokerError;
 use crate::broker::ops::worker_facts::{
     read_worker_facts, WorkerFactsError, WorkerFactsRead, WorkerStateOfRow,
@@ -381,22 +383,17 @@ fn waiting_count_of(statement: &'static str, counted: i64) -> Result<WaitingCoun
     }
 }
 
-/// The age that a statement read in seconds. A negative age is the age of an
-/// entry that its client clock dated ahead of the database clock, within the
-/// allowed skew: it has age zero.
+/// The age that a statement read in seconds. A finite negative age is the age
+/// of an entry that its client clock dated ahead of the database clock, within
+/// the allowed skew: it has age zero.
 ///
-/// Errors: [`QueryFailed::Stored`] for an age that is not a number or does
-/// not fit a duration; it is not read as zero. Pure.
+/// Errors: [`QueryFailed::Stored`] for an age that is not a number, not
+/// finite, or does not fit a duration; it is not read as zero. Pure.
 fn age_of(statement: &'static str, seconds: f64) -> Result<Duration, QueryFailed> {
-    let refused = |cause: String| QueryFailed::Stored {
+    non_negative_age_seconds(seconds).map_err(|cause| QueryFailed::Stored {
         statement,
         reason: format!("the age {seconds} seconds is no duration: {cause}"),
-    };
-    // `f64::max` answers the other side for a NaN, so a NaN is refused first.
-    if seconds.is_nan() {
-        return Err(refused("not a number".to_owned()));
-    }
-    Duration::try_from_secs_f64(seconds.max(0.0)).map_err(|error| refused(error.to_string()))
+    })
 }
 
 /// Runs `read`, and gives its outcome with its time.
@@ -939,13 +936,6 @@ impl WorkerTotals {
         let Some(state) = worker_state_of(facts.state, facts.snapshot.seats.down) else {
             return;
         };
-        let Some(occupants) = occupants_of(&facts.snapshot.child_processes) else {
-            tracing::error!(
-                worker = %facts.worker_id,
-                "a worker snapshot holds a negative occupant count; the worker is not counted"
-            );
-            return;
-        };
         self.count_state(state);
         if facts.snapshot.telemetry == TelemetryState::Down {
             self.telemetry_down += 1.0;
@@ -955,13 +945,24 @@ impl WorkerTotals {
         for (index, count) in per_class.into_iter().enumerate() {
             self.seats[index] += u64::from(count);
         }
-        for (mode, count) in occupants {
-            let index = match mode {
-                ExecutionMode::Isolated => 0,
-                ExecutionMode::SharedAsync => 1,
-                ExecutionMode::SharedThread => 2,
-            };
-            self.in_use[index] += count;
+        match occupants_of(&facts.snapshot.child_processes) {
+            Some(occupants) => {
+                for (mode, count) in occupants {
+                    let index = match mode {
+                        ExecutionMode::Isolated => 0,
+                        ExecutionMode::SharedAsync => 1,
+                        ExecutionMode::SharedThread => 2,
+                    };
+                    self.in_use[index] += count;
+                }
+            }
+            None => {
+                tracing::error!(
+                    worker = %facts.worker_id,
+                    "a worker snapshot holds a negative occupant count; its in-use counts are \
+                     not counted"
+                );
+            }
         }
         for queue in &facts.snapshot.queues {
             for (index, count) in per_class.into_iter().enumerate() {
@@ -1358,12 +1359,61 @@ mod tests {
             Err(QueryFailed::Stored { .. })
         ));
         assert_eq!(count_of("probe", 0).expect("zero"), 0);
-        for seconds in [f64::NAN, f64::INFINITY] {
+        for seconds in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             assert!(
                 matches!(age_of("probe", seconds), Err(QueryFailed::Stored { .. })),
                 "{seconds}"
             );
         }
+    }
+
+    #[test]
+    fn a_negative_occupant_count_skips_only_in_use_and_still_counts_the_worker_and_its_classes() {
+        let mut live = worker(WorkerStateOfRow::Live, 0, &["default"]);
+        live.snapshot.telemetry = TelemetryState::Down;
+        live.snapshot.child_processes = vec![crate::broker::ops::worker_facts::ChildProcessFacts {
+            pid: 100,
+            mode: ExecutionMode::Isolated,
+            state: crate::worker::worker_state::ChildState::Serving,
+            occupants: -1,
+            stuck_occupants: 0,
+        }];
+        live.snapshot.child_process_count = 1;
+        let mut sample = reading();
+        sample.queue_tasks = answered(QueueTasksRead {
+            waiting: vec![(
+                class("default", ExecutionMode::Isolated),
+                WaitingCount::Exactly(1),
+            )],
+            other: Vec::new(),
+        });
+        sample.workers = answered(WorkerFactsRead {
+            workers: vec![WorkerEntry::Reported(live)],
+        });
+
+        let text = text_of(&sample);
+        assert!(
+            text.contains("horsies_fleet_workers{state=\"serving\"} 1\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("horsies_fleet_workers_telemetry_down 1\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("horsies_fleet_seats{execution=\"ISOLATED\"} 2\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("horsies_fleet_seats_in_use{execution=\"ISOLATED\"} 0\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "horsies_fleet_unserved_classes{queue=\"default\",execution=\"ISOLATED\"} 0\n"
+            ),
+            "{text}"
+        );
     }
 
     #[test]

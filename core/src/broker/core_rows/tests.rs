@@ -207,3 +207,18 @@ fn a_negative_count_is_a_shape_error_and_never_zero() {
         Err(RowDecodeError::Shape { .. })
     ));
 }
+
+#[test]
+fn non_negative_age_seconds_refuses_non_finite_values_and_clamps_finite_negative_to_zero() {
+    assert_eq!(
+        non_negative_age_seconds(-3.0).expect("finite negative clamps"),
+        std::time::Duration::ZERO
+    );
+    assert_eq!(
+        non_negative_age_seconds(2.5).expect("positive age"),
+        std::time::Duration::from_millis(2_500)
+    );
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert!(non_negative_age_seconds(bad).is_err(), "{bad}");
+    }
+}

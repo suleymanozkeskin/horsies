@@ -744,7 +744,8 @@ CREATE TABLE horsies_sweep_marks (
     deleted_below timestamptz NOT NULL,
     record_kind smallint NOT NULL,        -- 1 applied caller commands, 2 operator commands
     CONSTRAINT horsies_sweep_marks_pkey PRIMARY KEY (record_kind),
-    CONSTRAINT horsies_sweep_marks_kind_known CHECK (record_kind IN (1, 2))
+    CONSTRAINT horsies_sweep_marks_kind_known CHECK (record_kind IN (1, 2)),
+    CONSTRAINT horsies_sweep_marks_not_plus_infinity CHECK (deleted_below <> 'infinity'::timestamptz)
 );
 
 ------------------------------------------------------------------------------------------------------------------------
