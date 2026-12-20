@@ -877,7 +877,7 @@ clients/rust/horsies/src/compile.rs	43	NANOS_PER_DAY	u128	86_400 * 1_000_000_000
 clients/rust/horsies/src/compile.rs	48	DAY_FRACTION_DIGITS	u32	14	no
 clients/rust/horsies/src/definitions.rs	2210	DEFAULT_CANCEL_GRACE	Duration	Duration::from_secs(5)	yes
 clients/rust/horsies/src/definitions.rs	2213	DEFAULT_MAX_STEPS_PER_SEGMENT	u32	1_000	yes
-clients/rust/horsies/src/error_codec.rs	953	END_HOOK_INPUT_VERSION	u8	2	no
+clients/rust/horsies/src/error_codec.rs	992	END_HOOK_INPUT_VERSION	u8	2	no
 clients/rust/horsies/src/graph_build.rs	39	NEXT_BUILDER_ID	AtomicU64	AtomicU64::new(1)	no
 clients/rust/horsies/src/step_connection.rs	23	CONNECTION_FAILURE_SQLSTATE	&str	"08006"	no
 clients/rust/horsies/src/step_connection.rs	26	QUERY_CANCELED_SQLSTATE	&str	"57014"	no

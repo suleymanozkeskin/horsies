@@ -252,7 +252,39 @@ pub enum EndWire {
 type Timestampz = DateTime<Utc>;
 
 /// The canonical `error_data` envelope object of a returned failed outcome.
+///
+/// A cause nested deeper than the stored JSON nesting maximum of the core (`horsies_core::values::MAX_JSON_DEPTH`;
+/// the outermost cause is level 1) is a defect of the body that built it, with the subject `failed outcome`: the core
+/// would refuse the text. Nothing is written for it. The walk has no recursion: its length is at most the maximum,
+/// and a deep chain does not use the stack of the thread.
 pub(crate) fn returned_outcome_envelope(cause: &ReturnedOutcome) -> serde_json::Value {
+    let mut chain: Vec<&ReturnedOutcome> = Vec::new();
+    let mut current = cause;
+    loop {
+        if chain.len() >= horsies_core::values::MAX_JSON_DEPTH {
+            crate::link::defect(
+                "failed outcome".to_owned(),
+                format!(
+                    "the returned failed outcome cause nests deeper than {} levels",
+                    horsies_core::values::MAX_JSON_DEPTH
+                ),
+            );
+        }
+        chain.push(current);
+        match current {
+            ReturnedOutcome::FailedOutcomeWithCause(outcome) => current = &outcome.cause,
+            ReturnedOutcome::ReturnedDeclaredError(_) | ReturnedOutcome::FailedOutcome(_) => break,
+        }
+    }
+    let mut nested = serde_json::Value::Null;
+    for one in chain.into_iter().rev() {
+        nested = returned_outcome_level(one, nested);
+    }
+    nested
+}
+
+/// The envelope object of one level. `nested` is the envelope of the cause of the level (`null` for the innermost).
+fn returned_outcome_level(cause: &ReturnedOutcome, nested: serde_json::Value) -> serde_json::Value {
     match cause {
         ReturnedOutcome::ReturnedDeclaredError(error) => serde_json::json!({
             "v": 1,
@@ -282,14 +314,21 @@ pub(crate) fn returned_outcome_envelope(cause: &ReturnedOutcome) -> serde_json::
             "message": outcome.detail,
             "data_text": serde_json::Value::Null,
             "ended_at_micros": serde_json::Value::Null,
-            "cause": returned_outcome_envelope(&outcome.cause),
+            "cause": nested,
         }),
     }
 }
 
-/// The canonical `error_data` JSON bytes of a returned failed outcome.
+/// The canonical `error_data` JSON bytes of a returned failed outcome. A cause nested beyond the bound is a defect
+/// (see [`returned_outcome_envelope`]).
 pub(crate) fn returned_outcome_envelope_bytes(cause: &ReturnedOutcome) -> Vec<u8> {
-    serde_json::to_vec(&returned_outcome_envelope(cause)).unwrap_or_default()
+    match serde_json::to_vec(&returned_outcome_envelope(cause)) {
+        Ok(bytes) => bytes,
+        Err(failure) => crate::link::defect(
+            "failed outcome".to_owned(),
+            format!("the returned failed outcome envelope did not write as JSON text: {failure}"),
+        ),
+    }
 }
 
 /// Reads a returned failed outcome from its canonical `error_data` envelope value.
@@ -2218,6 +2257,44 @@ mod tests {
         assert_eq!(envelope["code"], "UNHANDLED_EXCEPTION");
         let decoded = returned_outcome_from_bytes(&returned_outcome_envelope_bytes(&cause))
             .expect("the envelope reads back");
+        assert_eq!(decoded, cause);
+    }
+
+    /// A returned cause with `levels` levels: `levels - 1` wrappers around one failed outcome.
+    fn returned_cause_of_levels(levels: usize) -> ReturnedOutcome {
+        let mut cause = ReturnedOutcome::FailedOutcome(FailedOutcome {
+            code: ReasonCode::UnhandledException,
+            detail: Some("innermost".to_owned()),
+        });
+        for _ in 1..levels {
+            cause = ReturnedOutcome::FailedOutcomeWithCause(FailedOutcomeWithCause {
+                detail: Some("nested".to_owned()),
+                cause: Box::new(cause),
+            });
+        }
+        cause
+    }
+
+    #[test]
+    fn a_returned_cause_nested_beyond_the_stored_json_bound_is_refused_as_a_defect() {
+        let cause = returned_cause_of_levels(horsies_core::values::MAX_JSON_DEPTH + 1);
+        let defect = std::panic::catch_unwind(|| returned_outcome_envelope_bytes(&cause))
+            .expect_err("the encoder refuses a cause nested beyond the bound")
+            .downcast::<crate::HorsiesDefect>()
+            .map(|boxed| *boxed)
+            .expect("a HorsiesDefect");
+        assert_eq!(defect.subject, "failed outcome");
+        assert_eq!(
+            defect.cause,
+            "the returned failed outcome cause nests deeper than 300 levels"
+        );
+    }
+
+    #[test]
+    fn a_returned_cause_nested_up_to_the_stored_json_bound_encodes_and_reads_back() {
+        let cause = returned_cause_of_levels(horsies_core::values::MAX_JSON_DEPTH);
+        let decoded = returned_outcome_from_bytes(&returned_outcome_envelope_bytes(&cause))
+            .expect("the envelope at the bound reads back");
         assert_eq!(decoded, cause);
     }
 
