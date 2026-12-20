@@ -94,7 +94,6 @@ NOT_MET_GRAPH_VARIANTS: Final[dict[str, str]] = {
     'GraphCycleDetected': BUILDER_NEVER_MAKES + 'a node waits only for nodes that exist, so the dependencies point to earlier nodes',
     'InvalidEndHooks': GRAMMAR_HAS_NONE + 'end hooks on nodes (a node of the grammar has no hook list)',
     'DuplicateInputField': BUILDER_NEVER_MAKES + 'the node input of the palette has one `values` and one `outcomes` field, each bound once',
-    'InvalidMaxAttempts': BUILDER_NEVER_MAKES + 'the Python graph builder takes the attempts from the task, not from the node',
     'InvalidPriority': BUILDER_NEVER_MAKES + 'the Python graph builder gives no priority to a node',
     'InvalidDeadline': GRAMMAR_HAS_NONE + 'a deadline on a task node or a child node',
     'SignalWaitEndRequestForbidden': GRAMMAR_HAS_NONE + 'the signal `horsies.end_request` (the signal names of the grammar are `GenNote`, `GenTight`, `GenAsk`)',
@@ -128,7 +127,7 @@ NOT_MET_CHECK_CODES: Final[dict[str, str]] = {
             'WORKFLOW_POLICY_MISSING',
             'QUEUE_NAME_REPEATED',
             'INLINE_STEP_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT',
-            'COMMAND_NOT_UTF8',
+            'APP_DATABASE_NAME_REPEATED',
             'DURATION_NOT_WHOLE_DAYS',
         )
     },
@@ -163,6 +162,8 @@ NOT_MET_CHECK_CODES: Final[dict[str, str]] = {
     'RECORD_FUNCTION_CALLS_HORSIES': GRAMMAR_HAS_NONE + 'a recorded value (`record`; a later grammar extension adds it)',
     'RECORD_FUNCTION_DOES_IO': GRAMMAR_HAS_NONE + 'a recorded value (`record`; a later grammar extension adds it)',
     'RUN_LIMIT_KEY_OF_ANOTHER_INPUT': NOT_BUILT + '; a limit key function that reads another input type',
+    'RECORD_UNION_MEMBERS_OVERLAP': NOT_BUILT + '; a union of two records of one shape in a declared type (the palette types hold no record union)',
+    'TEXT_NOT_UTF8': NOT_BUILT + '; a definition text with a lone surrogate (the palette names are ASCII)',
 }
 RUST_ONLY_CODES: Final[dict[str, str]] = {
     'BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND': RUST_ONLY,
