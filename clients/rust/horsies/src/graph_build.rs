@@ -1000,6 +1000,74 @@ mod tests {
     }
 
     #[test]
+    fn a_signal_wait_is_an_outcome_stand_in_and_the_output_of_end() {
+        let signal =
+            crate::definitions::Signal::<String, std::convert::Infallible>::new("approved", 4);
+        let mut g = builder();
+        let wait = g.signal_wait("wait", signal.arrival(), Duration::from_secs(60));
+        let stand_ins = outcomes_of(std::slice::from_ref(&wait));
+        let marker = serde_json::to_value(&stand_ins[0]).expect("a stand-in writes");
+        assert_eq!(marker[OUTCOME_PLACEHOLDER_KEY]["of"], "outcome");
+        let end = g.end(&wait, AllOf::new().completed(&wait));
+        let blueprint = g.finish(&end).expect("accepted");
+        assert_eq!(blueprint.end.output_step_seq, Some(1));
+    }
+
+    #[test]
+    fn sleep_and_join_nodes_are_outcome_stand_ins_and_outputs_of_end() {
+        #[derive(Debug, Serialize, Deserialize)]
+        struct Watch {
+            sleep: crate::graph::NodeOutcomeValue<(), NoError>,
+            join: crate::graph::NodeOutcomeValue<(), NoError>,
+        }
+        let mut g = builder();
+        let fetch = g.task("fetch", fetch_call("a"));
+        let sleep = g.sleep("pause", Duration::from_secs(5));
+        let joined = g.join("joined", AllOf::new().completed(&fetch));
+        let sleep_marker =
+            serde_json::to_value(outcomes_of(std::slice::from_ref(&sleep))[0].clone())
+                .expect("a sleep stand-in writes");
+        assert_eq!(sleep_marker[OUTCOME_PLACEHOLDER_KEY]["of"], "outcome");
+        let join_marker =
+            serde_json::to_value(outcomes_of(std::slice::from_ref(&joined))[0].clone())
+                .expect("a join stand-in writes");
+        assert_eq!(join_marker[OUTCOME_PLACEHOLDER_KEY]["of"], "outcome");
+        let watch = g.task_after(
+            "watch",
+            TaskCall::<Watch, String, NoError>::new(
+                "watch",
+                Watch {
+                    sleep: sleep.outcome(),
+                    join: joined.outcome(),
+                },
+            ),
+            AllOf::new().ended(&sleep).ended(&joined),
+        );
+        let end = g.end(&watch, AllOf::new().completed(&watch));
+        let blueprint = g.finish(&end).expect("accepted");
+        assert!(matches!(
+            task_spec(&blueprint, 3).input_bindings.as_slice(),
+            [
+                NodeInputBinding::NodeOutcome { field: sleep_field, source_step_seq: 2 },
+                NodeInputBinding::NodeOutcome { field: join_field, source_step_seq: 3 },
+            ] if sleep_field == "sleep" && join_field == "join"
+        ));
+
+        let mut g = builder();
+        let sleep = g.sleep("pause", Duration::from_secs(5));
+        let sleep_end = g.end(&sleep, AllOf::new().completed(&sleep));
+        let blueprint = g.finish(&sleep_end).expect("accepted");
+        assert_eq!(blueprint.end.output_step_seq, Some(1));
+
+        let mut g = builder();
+        let fetch = g.task("fetch", fetch_call("a"));
+        let joined = g.join("joined", AllOf::new().completed(&fetch));
+        let join_end = g.end(&joined, AllOf::new().completed(&joined));
+        let blueprint = g.finish(&join_end).expect("accepted");
+        assert_eq!(blueprint.end.output_step_seq, Some(2));
+    }
+
+    #[test]
     fn a_list_that_mixes_values_and_outcomes_is_refused() {
         let mut g = builder();
         let fetch = g.task("fetch", fetch_call("a"));

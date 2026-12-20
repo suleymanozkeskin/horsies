@@ -6,6 +6,7 @@
 //! attempt and the workflow context, so they are written with `context.rs`; their signatures are the ones that
 //! `Definitions` registers.
 
+use std::any::Any;
 use std::future::Future;
 use std::marker::PhantomData;
 use std::pin::Pin;
@@ -17,10 +18,11 @@ use horsies_core::host::{
     AppCodec, AsyncTaskFn, BlockingTaskFn, ChildHookFailure, ChildStartHook, CodePlace,
     DatabaseStepBody, DatabaseStepBodyError, DatabaseStepFuture, DatabaseStepTx, DurableBody,
     DurableBodyError, DurableBodyFuture, DurableBodyResult, DurableContextHandle,
-    GraphBuildContext, GraphBuildFuture, GraphBuilder, NamedChildStartHook, QuarantineDetail,
-    RawTaskResult, RegisteredTask, ResultBlocks, ReturnedFailedOutcome, StoredValueTypeCheck,
-    TaskError, TaskMetadata, TypeMismatch,
+    GraphBuildContext, GraphBuildFuture, GraphBuilder, HostBodyEnd, NamedChildStartHook,
+    QuarantineDetail, RawTaskResult, RegisteredTask, ResultBlocks, ReturnedFailedOutcome,
+    StoredValueTypeCheck, TaskError, TaskMetadata, TypeMismatch,
 };
+use horsies_core::refusal::BoundedText;
 use horsies_core::values::{
     CodecContext as CoreCodecContext, CodecRole as CoreCodecRole, CodecRoot as CoreCodecRoot,
     ValueCodec as CoreValueCodec,
@@ -38,7 +40,10 @@ use crate::definitions::{
     DurableFunction, Graph, HorsiesError, Task,
 };
 use crate::durable_calls::SuspendMode;
-use crate::reasons::{FailedOutcome, Reason, ReasonSubject, ReturnedOutcome};
+use crate::panics::{self, RaisedDefect};
+use crate::reasons::{
+    FailedOutcome, Reason, ReasonSubject, ReturnedDeclaredError, ReturnedOutcome,
+};
 use crate::registry::CallSpecs;
 use crate::runs::{TaskRunId, WorkflowRunId};
 
@@ -174,9 +179,11 @@ impl<D: Task> AsyncTaskFn for AsyncBodyOf<D> {
                 Err(cause) => return unreadable_input(&cause),
             };
             let attempt = Attempt::of_current_scope(specs);
-            match D::run(attempt, input).await {
-                Ok(output) => result_of_output(&output),
-                Err(stop) => result_of_stop(&stop),
+            match panics::caught_defect(D::run(attempt, input)).await {
+                Ok(Ok(output)) => result_of_output(&output),
+                Ok(Err(stop)) => result_of_stop(&stop),
+                // The child host reads the text from its panic hook record, so raise a text panic.
+                Err(defect) => std::panic::panic_any(defect.text()),
             }
         })
     }
@@ -195,9 +202,10 @@ impl<D: BlockingTask> BlockingTaskFn for BlockingBodyOf<D> {
         };
         let attempt =
             blocking_forms::Attempt::of(Attempt::of_current_scope(Arc::clone(&self.specs)));
-        match D::run(attempt, input) {
-            Ok(output) => result_of_output(&output),
-            Err(stop) => result_of_stop(&stop),
+        match panics::catch_defect(|| D::run(attempt, input)) {
+            Ok(Ok(output)) => result_of_output(&output),
+            Ok(Err(stop)) => result_of_stop(&stop),
+            Err(defect) => std::panic::panic_any(defect.text()),
         }
     }
 }
@@ -305,9 +313,17 @@ where
         let mut transaction = crate::CallerTransaction::of_step(specs, connection);
         let user = body(&mut transaction, input);
         let (result, deciding_failure) =
-            crate::step_connection::serve_step(&mut tx, jobs, user).await;
-        step_end(result, deciding_failure)
+            crate::step_connection::serve_step(&mut tx, jobs, panics::caught_panic(user)).await;
+        match result {
+            Ok(result) => step_end(result, deciding_failure),
+            Err(payload) => Err(step_unhandled(payload.as_ref())),
+        }
     })
+}
+
+/// The database step error of a body that panicked: the step ends as an unhandled exception of the body.
+fn step_unhandled(payload: &(dyn Any + Send)) -> DatabaseStepBodyError {
+    DatabaseStepBodyError::Unhandled(panics::payload_text(payload))
 }
 
 /// The body of a blocking database step: `body` runs on a blocking thread, on a blocking caller transaction over the
@@ -333,14 +349,20 @@ where
             let mut connection = blocking_forms::StepConnection::of_requests(requests);
             let mut transaction =
                 blocking_forms::CallerTransaction::of_step(specs, &mut connection);
-            body(&mut transaction, input)
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                body(&mut transaction, input)
+            })) {
+                Ok(result) => Ok(result),
+                Err(payload) => Err(payload),
+            }
         });
         let (joined, deciding_failure) =
             crate::step_connection::serve_step(&mut tx, jobs, user).await;
         match joined {
-            Ok(result) => step_end(result, deciding_failure),
+            Ok(Ok(result)) => step_end(result, deciding_failure),
+            Ok(Err(payload)) => Err(step_unhandled(payload.as_ref())),
             Err(join_error) => match join_error.try_into_panic() {
-                Ok(payload) => std::panic::resume_unwind(payload),
+                Ok(payload) => Err(step_unhandled(payload.as_ref())),
                 Err(cancelled) => Err(DatabaseStepBodyError::Unhandled(format!(
                     "the blocking database step body did not finish: {cancelled}"
                 ))),
@@ -537,6 +559,33 @@ fn step_not_completed_result(not_completed: &StepNotCompleted) -> DurableBodyRes
     returned_failed_outcome(subject, kind, code.text(), &cause).into_body_result()
 }
 
+/// The end of a durable body that returned the declared-error outcome of a step or child: `FAILED_OUTCOME_RETURNED`
+/// whose cause is a `ReturnedDeclaredError` with the code of the error and its JSON data, as Python ends it. The
+/// outcome names the call `Step` and the kind `DeclaredError`.
+///
+/// Errors: the text of why the run quarantines: the error does not encode as JSON, or the core refuses the code or
+/// the encoded cause (over the stored value maximum, or not strict JSON). The error data is user data, so a refusal
+/// is not a defect.
+fn returned_declared_error_result<E: HorsiesError>(error: &E) -> Result<DurableBodyResult, String> {
+    let code = error.code();
+    let text = serde_json::to_string(error).map_err(|cause| {
+        format!("the returned declared error `{code}` did not encode as JSON: {cause}")
+    })?;
+    let size_bytes = text.len() as u64;
+    let cause = ReturnedOutcome::ReturnedDeclaredError(ReturnedDeclaredError {
+        code: code.to_owned(),
+        data: crate::runs::EncodedValue { text, size_bytes },
+    });
+    let error_data = crate::error_codec::returned_outcome_envelope_bytes(&cause);
+    let call = format!("{:?}", crate::reasons::CallName::Step);
+    ReturnedFailedOutcome::new(&call, "DeclaredError", code)
+        .and_then(|returned| returned.with_error_data(error_data))
+        .map(ReturnedFailedOutcome::into_body_result)
+        .map_err(|refused| {
+            format!("the core refuses the returned declared error `{code}`: {refused}")
+        })
+}
+
 /// The end of a durable run, from the stop or the output of its body.
 fn durable_result_of<T: serde::Serialize, E: HorsiesError>(
     result: Result<T, RunStop<E>>,
@@ -569,6 +618,9 @@ fn durable_result_of<T: serde::Serialize, E: HorsiesError>(
                     "the workflow error `{error_code}` did not encode as JSON: {cause}"
                 ))),
             }
+        }
+        Err(RunStop::ReturnedDeclaredError(error)) => {
+            returned_declared_error_result(&error).map_err(quarantine)
         }
         Err(RunStop::StepNotCompleted(not_completed)) => {
             Ok(step_not_completed_result(&not_completed))
@@ -611,17 +663,34 @@ struct AsyncDurableBodyOf<D> {
     definition: PhantomData<fn() -> D>,
 }
 
+/// The end of a durable body that raised a defect: Python's `RAISED` end with
+/// the type name and message of the defect, settled by the core.
+async fn settle_raised_defect(
+    handle: &DurableContextHandle,
+    defect: RaisedDefect,
+) -> Result<DurableBodyResult, DurableBodyError> {
+    handle
+        .settle_body_end(HostBodyEnd::Raised {
+            error_type: BoundedText::new(&defect.error_type),
+            message: BoundedText::new(&defect.message),
+        })
+        .await
+}
+
 impl<D: DurableFunction> DurableBody for AsyncDurableBodyOf<D> {
     fn run(&self, context: DurableContextHandle) -> DurableBodyFuture {
         let specs = Arc::clone(&self.specs);
         let codec = Arc::clone(&self.codec);
         Box::pin(async move {
+            let handle = context.clone();
             let input = durable_input::<D::Input>(&context)?;
             let ctx =
                 WorkflowContext::new(context, specs, codec, D::NAME, SuspendMode::AsyncPending);
             let end_run_slot = ctx.end_run_cancelled_slot();
-            let result = D::run(ctx, input).await;
-            durable_result_of(result, &end_run_slot)
+            match panics::caught_defect(D::run(ctx, input)).await {
+                Ok(result) => durable_result_of(result, &end_run_slot),
+                Err(defect) => settle_raised_defect(&handle, defect).await,
+            }
         })
     }
 }
@@ -637,6 +706,7 @@ impl<D: BlockingDurableFunction> DurableBody for BlockingDurableBodyOf<D> {
         let specs = Arc::clone(&self.specs);
         let codec = Arc::clone(&self.codec);
         Box::pin(async move {
+            let handle = context.clone();
             let input = durable_input::<D::Input>(&context)?;
             let ctx = blocking_forms::WorkflowContext::of(WorkflowContext::new(
                 context,
@@ -646,10 +716,17 @@ impl<D: BlockingDurableFunction> DurableBody for BlockingDurableBodyOf<D> {
                 SuspendMode::BlockingUnwind,
             ));
             let end_run_slot = ctx.end_run_cancelled_slot();
-            match tokio::task::spawn_blocking(move || D::run(ctx, input)).await {
-                Ok(result) => durable_result_of(result, &end_run_slot),
+            let joined =
+                tokio::task::spawn_blocking(move || panics::catch_defect(|| D::run(ctx, input)))
+                    .await;
+            match joined {
+                Ok(Ok(result)) => durable_result_of(result, &end_run_slot),
+                Ok(Err(defect)) => settle_raised_defect(&handle, defect).await,
                 Err(failed) => match failed.try_into_panic() {
-                    Ok(payload) => std::panic::resume_unwind(payload),
+                    Ok(payload) => match panics::defect_of_payload(payload.as_ref()) {
+                        Some(defect) => settle_raised_defect(&handle, defect).await,
+                        None => std::panic::resume_unwind(payload),
+                    },
                     Err(cancelled) => {
                         Err(DurableBodyError::Quarantine(QuarantineDetail::code_raised(
                             CodePlace::DurableFunctionBody,
@@ -938,6 +1015,75 @@ mod durable_body_tests {
 
     fn reason_code_cancelled() -> &'static str {
         StepEndCancel::ALL[0].text()
+    }
+
+    #[derive(
+        Debug, Clone, PartialEq, Eq, crate::HorsiesError, serde::Serialize, serde::Deserialize,
+    )]
+    enum Declined {
+        #[horsies(code = "CARD_DECLINED")]
+        CardDeclined,
+    }
+
+    #[test]
+    fn a_run_whose_body_returns_a_declared_error_outcome_ends_failed_outcome_returned() {
+        let stop = RunStop::ReturnedDeclaredError(Declined::CardDeclined);
+        match durable_result_of::<u32, Declined>(Err(stop), &slot()).expect("a result") {
+            DurableBodyResult::Failed {
+                error_code,
+                error_message,
+                error_data,
+            } => {
+                assert_eq!(error_code, "FAILED_OUTCOME_RETURNED");
+                let message = error_message.expect("a message");
+                assert!(message.contains("DeclaredError"), "{message}");
+                assert!(message.contains("CARD_DECLINED"), "{message}");
+                let bytes = error_data.expect("the returned outcome cause is stored");
+                let envelope: serde_json::Value =
+                    serde_json::from_slice(&bytes).expect("a JSON envelope");
+                assert_eq!(envelope["v"], 1);
+                assert_eq!(envelope["kind"], "DECLARED_ERROR");
+                assert_eq!(envelope["code"], "CARD_DECLINED");
+                // The serde form of a unit variant is its name as a JSON string.
+                assert_eq!(envelope["data_text"], r#""CardDeclined""#);
+                match crate::error_codec::returned_outcome_from_bytes(&bytes) {
+                    Ok(ReturnedOutcome::ReturnedDeclaredError(declared)) => {
+                        assert_eq!(declared.code, "CARD_DECLINED");
+                        assert_eq!(declared.data.text, r#""CardDeclined""#);
+                    }
+                    other => panic!("another returned outcome: {other:?}"),
+                }
+            }
+            other => panic!("another result: {other:?}"),
+        }
+    }
+
+    /// A code of 256 bytes: one byte over the core's `DEFINITION_NAME_MAX_BYTES` (255), the bound of the reason code
+    /// of a returned failed outcome. The derive refuses such a code (1 to 64 bytes), so the error implements
+    /// `HorsiesError` by hand, as the trait allows.
+    const LONG_CODE: &str = "CODE_XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX";
+
+    #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+    struct LongCode;
+
+    impl HorsiesError for LongCode {
+        const CODES: &'static [&'static str] = &[LONG_CODE];
+        fn code(&self) -> &'static str {
+            LONG_CODE
+        }
+    }
+
+    #[test]
+    fn a_returned_declared_error_that_the_core_refuses_quarantines_the_run() {
+        assert!(
+            ReturnedFailedOutcome::new("Step", "DeclaredError", LongCode.code()).is_err(),
+            "the core refuses the code"
+        );
+        let stop = RunStop::ReturnedDeclaredError(LongCode);
+        match durable_result_of::<u32, LongCode>(Err(stop), &slot()) {
+            Err(DurableBodyError::Quarantine(_)) => {}
+            other => panic!("not a quarantine: {other:?}"),
+        }
     }
 
     #[test]

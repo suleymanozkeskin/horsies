@@ -306,6 +306,7 @@ pub use reasons::*;
 pub use runs::*;
 pub use testing::*;
 
+mod panics;
 mod trace_context;
 
 /// The panic payload of a programmer defect or a catastrophic failure. It is never returned. Examples: a second

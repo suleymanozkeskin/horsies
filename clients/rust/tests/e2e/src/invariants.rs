@@ -1,0 +1,1583 @@
+//! Reads of every page of a run, and the invariant checks of the catalog.
+//!
+//! Each check reads public surfaces (the app's reads) and the ledger, and panics naming the subject and the
+//! difference: a failed check fails the scenario. Expected values come from the scenario's own specification, never
+//! from the reads under test.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Debug;
+use std::time::{Duration, Instant};
+
+use chrono::{DateTime, Utc};
+use horsies::{
+    AttemptEnd, AttemptFacts as AttemptRead, BuiltInCode, Client, EndedBy, EventAtPosition,
+    FeedEvent, FeedPosition, FeedReadOutcome, FeedStart, HistoryRow, HorsiesError, Origin,
+    PageRequest, Reason, ReasonCode, RegisterOutcome, RunEndKind, RunFilter, RunId, RunRef,
+    SignalDelivery, StepFacts, StepKind, StepRun, StepStateCode, TaskRunRef, TaskRunStateCode,
+    UnregisterOutcome, WaitAnswer, WaitError, WakeUpEndCode, WorkerId, WorkflowForm, WorkflowRef,
+    WorkflowRunEndCause, WorkflowRunEvent, WorkflowRunStateCode, WorkflowRunStatus,
+};
+use serde::Serialize;
+
+use crate::ledger;
+
+/// The largest page of a read (the API bound `PageRequest::first` documents: 1 to 1,000); a scenario's runs have far
+/// fewer events or steps.
+pub const PAGE_SIZE: u32 = 1_000;
+
+/// The most pages that one read follows: 100,000 items, far above any scenario; more is a defect of the read.
+pub const PAGE_BOUND: usize = 100;
+
+/// How long the feed read waits for the end event of a run whose end is already readable through `wait`: the end
+/// event is written in the end transaction, so only a loaded machine can delay the read.
+pub const FEED_END_BOUND: Duration = Duration::from_secs(30);
+
+/// One read of the feed waits this long for events: the end event is already committed when this check runs.
+pub const FEED_READ_WAIT: Duration = Duration::from_secs(1);
+
+/// How much unread feed a reader of a check may lag (the API minimum is one minute).
+pub const FEED_READER_MAX_LAG: Duration = Duration::from_secs(300);
+
+// --- Reads
+
+/// Every event of a workflow run, in order.
+pub async fn history<W: WorkflowRef>(app: &Client, run: &W) -> Vec<HistoryRow> {
+    let mut rows = Vec::new();
+    let mut page = PageRequest::first(PAGE_SIZE);
+    for _ in 0..PAGE_BOUND {
+        let found = match app.history(run, page.clone()).await {
+            Ok(found) => found,
+            Err(reason) => panic!("history of {}: {reason}", run.id()),
+        };
+        rows.extend(found.items);
+        match found.next_page {
+            None => return rows,
+            Some(cursor) => page = PageRequest::after(cursor, PAGE_SIZE),
+        }
+    }
+    panic!("history of {}: more than {PAGE_BOUND} pages", run.id())
+}
+
+/// Every step of a workflow run, in order (empty while a graph is not built).
+pub async fn steps<W: WorkflowRef>(app: &Client, run: &W) -> Vec<StepFacts> {
+    let mut facts = Vec::new();
+    let mut page = PageRequest::first(PAGE_SIZE);
+    for _ in 0..PAGE_BOUND {
+        let found = match app.steps(run, page.clone()).await {
+            Ok(found) => found,
+            Err(reason) if reason.code() == ReasonCode::GraphNotBuiltYet => return Vec::new(),
+            Err(reason) => panic!("steps of {}: {reason}", run.id()),
+        };
+        facts.extend(found.items);
+        match found.next_page {
+            None => return facts,
+            Some(cursor) => page = PageRequest::after(cursor, PAGE_SIZE),
+        }
+    }
+    panic!("steps of {}: more than {PAGE_BOUND} pages", run.id())
+}
+
+/// The attempts of a task run, in attempt order.
+pub async fn attempts<In, T, E>(app: &Client, run: &TaskRunRef<In, T, E>) -> Vec<AttemptRead> {
+    match app.attempts(run).await {
+        Ok(found) => found,
+        Err(reason) => panic!("attempts of {}: {reason}", run.id()),
+    }
+}
+
+/// How a step read names a step: its number (a durable function) or its node id (a graph).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepAddress<'a> {
+    Number(u32),
+    Node(&'a str),
+}
+
+impl StepAddress<'_> {
+    fn names(self, step: &StepFacts) -> bool {
+        match self {
+            StepAddress::Number(number) => step.number() == number,
+            StepAddress::Node(node) => step.node() == Some(node),
+        }
+    }
+}
+
+/// The run that a step or a node made, or `None` while it has made none.
+pub async fn step_run_id<W: WorkflowRef>(
+    app: &Client,
+    run: &W,
+    step: StepAddress<'_>,
+) -> Option<RunId> {
+    for facts in steps(app, run).await {
+        if !step.names(&facts) {
+            continue;
+        }
+        return match facts {
+            StepFacts::Open(open) => match open.run {
+                horsies::OpenStepRun::StepHasRun(made) => Some(made.run),
+                horsies::OpenStepRun::StepHasNoRun | horsies::OpenStepRun::StepRunNotMadeYet => {
+                    None
+                }
+            },
+            StepFacts::Ended(ended) => match ended.run {
+                StepRun::StepHasRun(made) => Some(made.run),
+                StepRun::StepHasNoRun => None,
+            },
+            StepFacts::Skipped(_) | StepFacts::Released(_) => None,
+        };
+    }
+    None
+}
+
+/// The id of the workflow run that `run` names. A task run id here is a defect of the scenario.
+pub fn workflow_id(run: RunId, subject: &str) -> horsies::WorkflowRunId {
+    match run {
+        RunId::Workflow(id) => id,
+        RunId::Task(id) => {
+            panic!("{subject}: expected a workflow run, the step made the task run {id}")
+        }
+    }
+}
+
+/// The id of the task run that `run` names. A workflow run id here is a defect of the scenario.
+pub fn task_id(run: RunId, subject: &str) -> horsies::TaskRunId {
+    match run {
+        RunId::Task(id) => id,
+        RunId::Workflow(id) => {
+            panic!("{subject}: expected a task run, the step made the workflow run {id}")
+        }
+    }
+}
+
+/// The text of the event kind, for the message of a failed wait.
+pub fn event_kind(event: &WorkflowRunEvent) -> &'static str {
+    match event {
+        WorkflowRunEvent::Started { .. } => "Started",
+        WorkflowRunEvent::Ended { .. } => "Ended",
+        WorkflowRunEvent::SignalAccepted { .. } => "SignalAccepted",
+        WorkflowRunEvent::SignalConsumed { .. } => "SignalConsumed",
+        WorkflowRunEvent::SignalNotConsumedAtEnd { .. } => "SignalNotConsumedAtEnd",
+        WorkflowRunEvent::WakeUpEnded { .. } => "WakeUpEnded",
+        WorkflowRunEvent::StateChanged { .. } => "StateChanged",
+        WorkflowRunEvent::Quarantined { .. } => "Quarantined",
+        WorkflowRunEvent::CommandApplied { .. } => "CommandApplied",
+        WorkflowRunEvent::EndRequested { .. } => "EndRequested",
+        WorkflowRunEvent::EndHookNotStarted { .. } => "EndHookNotStarted",
+        WorkflowRunEvent::ChildStepReleased { .. } => "ChildStepReleased",
+        WorkflowRunEvent::StepRecorded { .. } => "StepRecorded",
+        WorkflowRunEvent::DuplicateInboxItemDropped { .. } => "DuplicateInboxItemDropped",
+        WorkflowRunEvent::VersionMoved { .. } => "VersionMoved",
+        WorkflowRunEvent::VersionMoveRefused { .. } => "VersionMoveRefused",
+    }
+}
+
+// --- The text of an outcome
+
+/// What `wait` answers for a run, as one text: the value (JSON), the declared error (code and JSON), or the end
+/// reason (its flat code and its facts). Two reads that give the same text gave the same outcome.
+pub fn wait_text<R: RunRef>(answer: &Waited<R>) -> String
+where
+    R::Output: Serialize,
+    R::StateCode: Debug,
+    R::Error: HorsiesError,
+    R::EndReason: Reason,
+{
+    match answer {
+        Ok(WaitAnswer::Completed(value)) => completed_text(value),
+        Ok(WaitAnswer::StillOpen(open)) => format!("STILL_OPEN {:?}", open.state),
+        Err(WaitError::Failed(error)) => failed_text(error),
+        Err(WaitError::NotCompleted(not_completed)) => {
+            format!(
+                "NOT_COMPLETED {} {:?}",
+                not_completed.reason.code().text(),
+                not_completed.reason
+            )
+        }
+        Err(WaitError::NotRead(reason)) => format!("NOT_READ {reason:?}"),
+    }
+}
+
+/// The text of a run that completed with `value`: the text that `wait_text` gives for it.
+pub fn completed_text<T: Serialize>(value: &T) -> String {
+    match serde_json::to_string(value) {
+        Ok(json) => format!("COMPLETED {json}"),
+        Err(cause) => panic!("the value of a completed run does not encode: {cause}"),
+    }
+}
+
+/// The text of a run that failed with the declared error `error`: the text that `wait_text` gives for it.
+pub fn failed_text<E: HorsiesError>(error: &E) -> String {
+    match serde_json::to_string(error) {
+        Ok(json) => format!("FAILED {} {json}", error.code()),
+        Err(cause) => panic!(
+            "the declared error {} does not encode: {cause}",
+            error.code()
+        ),
+    }
+}
+
+/// The wait of a run that has ended, read once (`max_wait` 0).
+pub async fn wait_now<R: RunRef>(app: &Client, run: &R) -> Waited<R> {
+    app.wait(run, Duration::ZERO).await
+}
+
+/// `wait_text` of the wait of `run` read once.
+pub async fn read_text<R: RunRef>(app: &Client, run: &R) -> String
+where
+    R::Output: Serialize,
+    R::StateCode: Debug,
+    R::Error: HorsiesError,
+    R::EndReason: Reason,
+{
+    wait_text::<R>(&wait_now(app, run).await)
+}
+
+// --- Ledger invariants
+
+/// The effects of a scenario by name: the keys that each effect holds.
+pub type EffectSet = BTreeMap<String, BTreeSet<String>>;
+
+/// The effect set that `entries` list: `("schema", &["t1:db", "t1:cache"])`. An effect with no key is not in the set.
+pub fn effect_set(entries: &[(&str, &[&str])]) -> EffectSet {
+    entries
+        .iter()
+        .filter(|(_, keys)| !keys.is_empty())
+        .map(|(effect, keys)| {
+            (
+                (*effect).to_owned(),
+                keys.iter().map(|key| (*key).to_owned()).collect(),
+            )
+        })
+        .collect()
+}
+
+/// A body and the business key of one of its starts.
+pub type BodyKey = (String, String);
+
+/// `("reserve", "A")` as a [`BodyKey`].
+pub fn body_key(body: &str, key: &str) -> BodyKey {
+    (body.to_owned(), key.to_owned())
+}
+
+async fn ledger_effects(url: &str) -> Vec<ledger::Effect> {
+    match ledger::effects(url).await {
+        Ok(found) => found,
+        Err(error) => panic!("read the effects of the ledger: {error}"),
+    }
+}
+
+async fn ledger_repeats(url: &str) -> Vec<ledger::Repeat> {
+    match ledger::repeats(url).await {
+        Ok(found) => found,
+        Err(error) => panic!("read the repeats of the ledger: {error}"),
+    }
+}
+
+/// The starts of the ledger, oldest first; those of `body` when it is given.
+pub async fn ledger_starts(url: &str, body: Option<&str>) -> Vec<ledger::BodyStart> {
+    match ledger::body_starts(url, body).await {
+        Ok(found) => found,
+        Err(error) => panic!("read the body starts of the ledger: {error}"),
+    }
+}
+
+fn applied_effects(effects: &[ledger::Effect]) -> EffectSet {
+    let mut applied = EffectSet::new();
+    for effect in effects {
+        let _inserted = applied
+            .entry(effect.effect.clone())
+            .or_default()
+            .insert(effect.key.clone());
+    }
+    applied
+}
+
+fn without_empty(expected: &EffectSet) -> EffectSet {
+    expected
+        .iter()
+        .filter(|(_, keys)| !keys.is_empty())
+        .map(|(effect, keys)| (effect.clone(), keys.clone()))
+        .collect()
+}
+
+/// effects_once: the ledger holds exactly the expected effects, and no effect was applied a second time.
+pub async fn check_effects_once(url: &str, expected: &EffectSet) {
+    let applied = applied_effects(&ledger_effects(url).await);
+    assert_eq!(
+        applied,
+        without_empty(expected),
+        "effects: applied {applied:?}, expected {expected:?}"
+    );
+    let repeats = ledger_repeats(url).await;
+    assert!(
+        repeats.is_empty(),
+        "effects applied a second time: {repeats:?}"
+    );
+}
+
+fn start_counts(starts: &[ledger::BodyStart]) -> BTreeMap<BodyKey, usize> {
+    let mut counted = BTreeMap::new();
+    for start in starts {
+        *counted
+            .entry((start.body.clone(), start.key.clone()))
+            .or_insert(0) += 1;
+    }
+    counted
+}
+
+/// bodies_bounded: each body started exactly as often as the faults and the retry policies give.
+pub async fn check_body_starts(url: &str, expected: &BTreeMap<BodyKey, usize>) {
+    let counted = start_counts(&ledger_starts(url, None).await);
+    assert_eq!(
+        &counted, expected,
+        "body starts: {counted:?}, expected {expected:?}"
+    );
+}
+
+/// no_overlap, from the ledger: the fencing tokens of the starts of one key strictly grow, attempt by attempt, and
+/// the body of a later attempt never started before the body of the attempt before it. Each of `attempts` is also
+/// checked with [`check_attempt_sequence`] (the read's begin and end facts).
+pub async fn check_tokens_grow(url: &str, body: &str, attempts: &[&[AttemptRead]]) {
+    let mut by_key: BTreeMap<String, Vec<ledger::BodyStart>> = BTreeMap::new();
+    for start in ledger_starts(url, Some(body)).await {
+        by_key.entry(start.key.clone()).or_default().push(start);
+    }
+    for (key, mut starts) in by_key {
+        starts.sort_by_key(|start| start.attempt);
+        let tokens: Vec<u64> = starts.iter().map(|start| start.fencing_token).collect();
+        let distinct: BTreeSet<u64> = tokens.iter().copied().collect();
+        assert!(
+            tokens.iter().copied().eq(distinct.iter().copied()),
+            "{body} {key}: fencing tokens {tokens:?} do not strictly grow"
+        );
+        let numbers: Vec<u32> = starts.iter().map(|start| start.attempt).collect();
+        let distinct_numbers: BTreeSet<u32> = numbers.iter().copied().collect();
+        assert!(
+            numbers.iter().copied().eq(distinct_numbers.iter().copied()),
+            "{body} {key}: body starts {numbers:?} repeat an attempt"
+        );
+        for pair in starts.windows(2) {
+            let (earlier, later) = (&pair[0], &pair[1]);
+            assert!(
+                earlier.started_at <= later.started_at,
+                "{body} {key}: attempt {} body started at {}, before attempt {} body at {}",
+                later.attempt,
+                later.started_at,
+                earlier.attempt,
+                earlier.started_at
+            );
+        }
+    }
+    for facts in attempts {
+        check_attempt_sequence(facts, &format!("{body} attempts"));
+    }
+}
+
+// --- Run invariants
+
+/// no_stuck_run: no task run is claimed or running, and no workflow run is open.
+pub async fn check_no_stuck_run(app: &Client) {
+    let live = match app
+        .ops()
+        .list_runs(RunFilter::live_task_runs(), PageRequest::first(PAGE_SIZE))
+        .await
+    {
+        Ok(page) => page,
+        Err(reason) => panic!("list the live task runs: {reason}"),
+    };
+    assert!(
+        live.items.is_empty(),
+        "task runs still claimed or running: {:?}",
+        live.items
+    );
+    for code in [
+        WorkflowRunStateCode::Active,
+        WorkflowRunStateCode::Ending,
+        WorkflowRunStateCode::Paused,
+        WorkflowRunStateCode::Quarantined,
+        WorkflowRunStateCode::QuarantinedWhilePaused,
+        WorkflowRunStateCode::QuarantinedWhileEnding,
+    ] {
+        let found = match app
+            .ops()
+            .list_runs(
+                RunFilter::workflow_runs().workflow_state(code),
+                PageRequest::first(PAGE_SIZE),
+            )
+            .await
+        {
+            Ok(page) => page,
+            Err(reason) => panic!("list the workflow runs in state {code}: {reason}"),
+        };
+        assert!(
+            found.items.is_empty(),
+            "workflow runs still {code}: {:?}",
+            found.items
+        );
+    }
+    let waiting = match app
+        .ops()
+        .list_runs(
+            RunFilter::task_runs().task_state(TaskRunStateCode::Waiting),
+            PageRequest::first(PAGE_SIZE),
+        )
+        .await
+    {
+        Ok(page) => page,
+        Err(reason) => panic!("list the waiting task runs: {reason}"),
+    };
+    assert!(
+        waiting.items.is_empty(),
+        "task runs still waiting: {:?}",
+        waiting.items
+    );
+}
+
+/// signals_once: the accepted signals of a run, in order, each consumed or not-consumed exactly once after its
+/// acceptance, in event order and per signal name.
+pub async fn check_signals_once<W: WorkflowRef>(
+    app: &Client,
+    run: &W,
+    expected: &[SignalDelivery],
+) {
+    let rows = history(app, run).await;
+    let accepted: Vec<SignalDelivery> = rows
+        .iter()
+        .filter_map(|row| match &row.event {
+            WorkflowRunEvent::SignalAccepted { delivery, .. } => Some(*delivery),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        accepted,
+        expected,
+        "{}: accepted {accepted:?}, expected {expected:?}",
+        run.id()
+    );
+    let mut accepted_by_name: BTreeMap<String, usize> = BTreeMap::new();
+    let mut resolved_by_name: BTreeMap<String, usize> = BTreeMap::new();
+    let mut consumed_steps = Vec::new();
+    for row in &rows {
+        match &row.event {
+            WorkflowRunEvent::SignalAccepted { signal, .. } => {
+                *accepted_by_name.entry(signal.clone()).or_insert(0) += 1
+            }
+            WorkflowRunEvent::SignalConsumed { signal, step, .. } => {
+                consumed_steps.push(*step);
+                resolve_signal(
+                    run,
+                    &accepted_by_name,
+                    &mut resolved_by_name,
+                    signal,
+                    &row.event,
+                );
+            }
+            WorkflowRunEvent::SignalNotConsumedAtEnd { signal, .. } => resolve_signal(
+                run,
+                &accepted_by_name,
+                &mut resolved_by_name,
+                signal,
+                &row.event,
+            ),
+            WorkflowRunEvent::Started { .. }
+            | WorkflowRunEvent::Ended { .. }
+            | WorkflowRunEvent::WakeUpEnded { .. }
+            | WorkflowRunEvent::StateChanged { .. }
+            | WorkflowRunEvent::Quarantined { .. }
+            | WorkflowRunEvent::CommandApplied { .. }
+            | WorkflowRunEvent::EndRequested { .. }
+            | WorkflowRunEvent::EndHookNotStarted { .. }
+            | WorkflowRunEvent::ChildStepReleased { .. }
+            | WorkflowRunEvent::StepRecorded { .. }
+            | WorkflowRunEvent::DuplicateInboxItemDropped { .. }
+            | WorkflowRunEvent::VersionMoved { .. }
+            | WorkflowRunEvent::VersionMoveRefused { .. } => {}
+        }
+    }
+    assert_eq!(
+        resolved_by_name,
+        accepted_by_name,
+        "{}: accepted {accepted_by_name:?} but resolved {resolved_by_name:?}",
+        run.id()
+    );
+    let distinct: BTreeSet<u32> = consumed_steps.iter().copied().collect();
+    assert_eq!(
+        distinct.len(),
+        consumed_steps.len(),
+        "{}: one step consumed two signals: {consumed_steps:?}",
+        run.id()
+    );
+}
+
+fn resolve_signal<W: WorkflowRef>(
+    run: &W,
+    accepted: &BTreeMap<String, usize>,
+    resolved: &mut BTreeMap<String, usize>,
+    signal: &str,
+    event: &WorkflowRunEvent,
+) {
+    let accepted_so_far = accepted.get(signal).copied().unwrap_or(0);
+    let resolved_so_far = resolved.get(signal).copied().unwrap_or(0);
+    assert!(
+        accepted_so_far > resolved_so_far,
+        "{}: {} for signal {signal:?} has no earlier accepted signal: {event:?}",
+        run.id(),
+        event_kind(event)
+    );
+    *resolved.entry(signal.to_owned()).or_insert(0) += 1;
+}
+
+/// The end of a workflow run as an end event states it.
+#[derive(Debug, Clone)]
+pub struct EndFacts {
+    pub end: RunEndKind,
+    pub cause: Option<WorkflowRunEndCause>,
+}
+
+impl EndFacts {
+    /// The cause as text: the cause type has no equality, and its debug text states every field.
+    fn cause_text(&self) -> String {
+        format!("{:?}", self.cause)
+    }
+}
+
+/// The one end event of the history of `run`, with its time.
+pub async fn end_event<W: WorkflowRef>(app: &Client, run: &W) -> (DateTime<Utc>, EndFacts) {
+    let mut ends: Vec<(DateTime<Utc>, EndFacts)> = history(app, run)
+        .await
+        .into_iter()
+        .filter_map(|row| match row.event {
+            WorkflowRunEvent::Ended { end, cause, .. } => Some((row.at, EndFacts { end, cause })),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ends.len(), 1, "{}: {} end events", run.id(), ends.len());
+    ends.remove(0)
+}
+
+fn feed_ends_of(
+    events: &[EventAtPosition<FeedEvent>],
+    run: &horsies::WorkflowRunId,
+) -> Vec<EndFacts> {
+    events
+        .iter()
+        .filter_map(|item| match &item.event {
+            FeedEvent::WorkflowRun(WorkflowRunEvent::Ended {
+                run: ended,
+                end,
+                cause,
+            }) if ended == run => Some(EndFacts {
+                end: *end,
+                cause: cause.clone(),
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+async fn read_feed_end(
+    app: &Client,
+    reader: &str,
+    mut position: FeedPosition,
+    run: &horsies::WorkflowRunId,
+) -> Result<EndFacts, String> {
+    let deadline = Instant::now() + FEED_END_BOUND;
+    loop {
+        match app.feed().read(reader, &position, FEED_READ_WAIT).await {
+            FeedReadOutcome::FeedWindow {
+                events,
+                last_position,
+            } => {
+                position = last_position;
+                let mut ends = feed_ends_of(&events, run);
+                if ends.len() > 1 {
+                    return Err(format!(
+                        "{run}: {} end events in the feed: {ends:?}",
+                        ends.len()
+                    ));
+                }
+                if let Some(end) = ends.pop() {
+                    return Ok(end);
+                }
+            }
+            FeedReadOutcome::FeedEmpty {
+                position: last_position,
+            } => position = last_position,
+            other @ (FeedReadOutcome::NotRead(_) | FeedReadOutcome::MaybeRead(_)) => {
+                return Err(format!("{run}: feed read failed: {other:?}"));
+            }
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "{run}: no end event in the feed within {} s",
+                FEED_END_BOUND.as_secs()
+            ));
+        }
+    }
+}
+
+/// The one end event of `run` in the sequenced feed; read by a fresh reader from the oldest event. Fails if the feed
+/// does not hold the end event within [`FEED_END_BOUND`].
+pub async fn feed_end_event<W: WorkflowRef>(app: &Client, run: &W) -> EndFacts {
+    let reader = format!("e2e-feed-{}", uuid::Uuid::new_v4().simple());
+    let position = match app
+        .feed()
+        .register(&reader, FeedStart::Oldest, FEED_READER_MAX_LAG)
+        .await
+    {
+        RegisterOutcome::ReaderRegistered { position }
+        | RegisterOutcome::ReaderAlreadyRegistered { position } => position,
+        other @ (RegisterOutcome::NotRegistered(_) | RegisterOutcome::MaybeRegistered(_)) => {
+            panic!(
+                "{}: feed reader {reader} not registered: {other:?}",
+                run.id()
+            )
+        }
+    };
+    let read = read_feed_end(app, &reader, position, run.id()).await;
+    match app.feed().unregister(&reader).await {
+        UnregisterOutcome::ReaderRemoved | UnregisterOutcome::ReaderAlreadyAbsent => {}
+        other @ (UnregisterOutcome::NotRemoved(_) | UnregisterOutcome::MaybeRemoved(_)) => {
+            panic!("{}: feed reader {reader} not removed: {other:?}", run.id())
+        }
+    }
+    match read {
+        Ok(end) => end,
+        Err(message) => panic!("{message}"),
+    }
+}
+
+async fn check_feed_end<W: WorkflowRef>(app: &Client, run: &W, history_end: &EndFacts) {
+    let feed_end = feed_end_event(app, run).await;
+    assert_eq!(
+        feed_end.end,
+        history_end.end,
+        "{}: feed end {:?}, history end {:?}",
+        run.id(),
+        feed_end.end,
+        history_end.end
+    );
+    assert_eq!(
+        feed_end.cause_text(),
+        history_end.cause_text(),
+        "{}: feed end cause {}, history end cause {}",
+        run.id(),
+        feed_end.cause_text(),
+        history_end.cause_text()
+    );
+}
+
+fn is_graph_step_end(state: StepStateCode) -> bool {
+    match state {
+        StepStateCode::Succeeded
+        | StepStateCode::Failed
+        | StepStateCode::Skipped
+        | StepStateCode::Cancelled
+        | StepStateCode::Released => true,
+        StepStateCode::Pending | StepStateCode::Ready | StepStateCode::Started => false,
+    }
+}
+
+/// The time at which an ended attempt ended (every end variant carries it).
+pub fn attempt_end_time(end: &AttemptEnd) -> DateTime<Utc> {
+    match end {
+        AttemptEnd::Completed { ended_at }
+        | AttemptEnd::Failed { ended_at, .. }
+        | AttemptEnd::EndedByHorsies { ended_at, .. }
+        | AttemptEnd::Cancelled { ended_at, .. } => *ended_at,
+    }
+}
+
+/// The time at which an attempt ended or was released at a drain. An open attempt has no such time.
+fn attempt_over_at(attempt: &AttemptRead) -> Option<DateTime<Utc>> {
+    match attempt {
+        AttemptRead::Ended(ended) => Some(attempt_end_time(&ended.end)),
+        AttemptRead::ReleasedAtDrain(released) => Some(released.released_at),
+        AttemptRead::Open(_) => None,
+    }
+}
+
+/// The form of a workflow run, read from its state.
+pub async fn form_of<W: WorkflowRef>(app: &Client, run: &W) -> WorkflowForm {
+    match app.state(run).await {
+        Ok(state) => state.form,
+        Err(reason) => panic!("state of {}: {reason}", run.id()),
+    }
+}
+
+/// graph_ends_after_nodes (promise G4): a graph run ends only after every node is terminal. The run end event time is
+/// at or after each node's step end in the history and each node task run's last attempt end. No node attempt begins
+/// after the run end.
+pub async fn check_graph_end_order<W: WorkflowRef>(app: &Client, run: &W) {
+    let rows = history(app, run).await;
+    let ends: Vec<DateTime<Utc>> = rows
+        .iter()
+        .filter_map(|row| match &row.event {
+            WorkflowRunEvent::Ended { run: ended, .. } if ended == run.id() => Some(row.at),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ends.len(), 1, "{}: {} end events", run.id(), ends.len());
+    let end_at = ends[0];
+    for step in steps(app, run).await {
+        let subject = format!("{} node {} ({:?})", run.id(), step.number(), step.node());
+        let terminal_times: Vec<DateTime<Utc>> = rows
+            .iter()
+            .filter_map(|row| match &row.event {
+                WorkflowRunEvent::StepRecorded {
+                    run: recorded,
+                    step: number,
+                    state,
+                    ..
+                } if recorded == run.id()
+                    && *number == step.number()
+                    && is_graph_step_end(*state) =>
+                {
+                    Some(row.at)
+                }
+                _ => None,
+            })
+            .collect();
+        if let Some(latest) = terminal_times.iter().max() {
+            assert!(
+                *latest <= end_at,
+                "{subject} step ended at {latest}, after the run end at {end_at}"
+            );
+        }
+        match &step {
+            StepFacts::Open(_) => panic!("{subject} is open at the run end: {step}"),
+            StepFacts::Released(released) => {
+                assert!(
+                    released.released_at <= end_at,
+                    "{subject} released at {}, after the run end at {end_at}",
+                    released.released_at
+                );
+            }
+            StepFacts::Ended(ended) => match ended.kind {
+                StepKind::Task => {
+                    if let StepRun::StepHasRun(made) = &ended.run {
+                        let task = TaskRunRef::of_id(task_id(made.run.clone(), &subject));
+                        check_node_attempts(app, &task, &subject, end_at).await;
+                    }
+                }
+                _ => assert!(
+                    !terminal_times.is_empty(),
+                    "{subject}: no step end event in the history for ended step {step}"
+                ),
+            },
+            StepFacts::Skipped(skipped) => {
+                if skipped.kind != StepKind::Task {
+                    assert!(
+                        !terminal_times.is_empty(),
+                        "{subject}: no skipped step event in the history for step {step}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+async fn check_node_attempts<In, T, E>(
+    app: &Client,
+    task: &TaskRunRef<In, T, E>,
+    subject: &str,
+    end_at: DateTime<Utc>,
+) {
+    let facts = attempts(app, task).await;
+    for attempt in &facts {
+        if let Some(began) = attempt.began_at() {
+            assert!(
+                began <= end_at,
+                "{subject} attempt {} began at {began}, after the run end at {end_at}",
+                attempt.number()
+            );
+        }
+    }
+    if let Some(last) = facts.last() {
+        match last {
+            AttemptRead::Ended(ended) => {
+                let ended_at = attempt_end_time(&ended.end);
+                assert!(
+                    ended_at <= end_at,
+                    "{subject}: last attempt ended at {ended_at}, after the run end at {end_at}"
+                );
+            }
+            AttemptRead::Open(_) | AttemptRead::ReleasedAtDrain(_) => {
+                panic!("{subject}: last attempt is not ended at the run end: {last}")
+            }
+        }
+    }
+}
+
+/// outcome_everywhere, for one workflow run: `wait`, `state`, the history end event and the feed end event agree with
+/// the expected outcome text (see [`wait_text`]). A graph run also checks its end order against its nodes.
+pub async fn check_workflow_end<W: WorkflowRef>(
+    app: &Client,
+    run: &W,
+    end: RunEndKind,
+    expected_text: &str,
+) where
+    W::Output: Serialize,
+    W::StateCode: Debug,
+    W::Error: HorsiesError,
+    W::EndReason: Reason,
+{
+    let waited = read_text(app, run).await;
+    assert_eq!(
+        waited,
+        expected_text,
+        "{}: wait read {waited}, expected {expected_text}",
+        run.id()
+    );
+    check_end_surfaces(app, run, end).await;
+}
+
+/// The surfaces of an ended workflow run besides `wait`: `state`, the end event of the history, the end event of the
+/// feed, and, for a graph, the end order.
+async fn check_end_surfaces<W: WorkflowRef>(app: &Client, run: &W, end: RunEndKind) {
+    let state = match app.state(run).await {
+        Ok(state) => state,
+        Err(reason) => panic!("state of {}: {reason}", run.id()),
+    };
+    match &state.state {
+        WorkflowRunStatus::Ended(ended) => assert_eq!(
+            ended.end,
+            end,
+            "{}: state {}, expected {end:?}",
+            run.id(),
+            state.state
+        ),
+        other => panic!("{}: state {other}, expected ENDED {end:?}", run.id()),
+    }
+    let (_, event) = end_event(app, run).await;
+    assert_eq!(
+        event.end,
+        end,
+        "{}: end event {event:?}, expected {end:?}",
+        run.id()
+    );
+    check_feed_end(app, run, &event).await;
+    if state.form == WorkflowForm::Graph {
+        check_graph_end_order(app, run).await;
+    }
+}
+
+/// What a read of `wait` answers for a run of kind `W`.
+pub type Waited<W> = Result<
+    WaitAnswer<<W as RunRef>::Output, <W as RunRef>::StateCode>,
+    WaitError<<W as RunRef>::Error, <W as RunRef>::EndReason>,
+>;
+
+/// outcome_everywhere, for a run whose outcome carries a reason that has no equality (a refusal, an end join, a
+/// cancel cause): `wait` gives an outcome that `matches` accepts, `state` reads the end, and a workflow run's history
+/// end event and feed end event read the same end. Gives the waited outcome.
+pub async fn check_end_reads<W: WorkflowRef>(
+    app: &Client,
+    run: &W,
+    end: RunEndKind,
+    matches: impl Fn(&Waited<W>) -> bool,
+    subject: &str,
+) -> Waited<W> {
+    let waited = wait_now(app, run).await;
+    assert!(
+        matches(&waited),
+        "{subject}: wait read an outcome that the scenario does not accept"
+    );
+    check_end_surfaces(app, run, end).await;
+    waited
+}
+
+/// outcome_everywhere, for a workflow run that ended with no output: `wait` reads `NotCompleted` with the reason
+/// code `code`, `state` reads the end, and the one end event agrees. A graph run also checks its end order.
+pub async fn check_workflow_not_completed<W: WorkflowRef>(
+    app: &Client,
+    run: &W,
+    end: RunEndKind,
+    code: ReasonCode,
+) where
+    W::EndReason: Reason,
+{
+    match wait_now(app, run).await {
+        Err(WaitError::NotCompleted(not_completed)) => {
+            let found = not_completed.reason.code();
+            assert_eq!(
+                found,
+                code,
+                "{}: reason code {found}, expected {code}",
+                run.id()
+            );
+        }
+        Ok(_) => panic!(
+            "{}: wait read an outcome that is no NotCompleted, expected NotCompleted {code}",
+            run.id()
+        ),
+        Err(WaitError::Failed(_)) => panic!(
+            "{}: wait read a declared error, expected NotCompleted {code}",
+            run.id()
+        ),
+        Err(WaitError::NotRead(reason)) => {
+            panic!("{}: wait could not read the run: {reason:?}", run.id())
+        }
+    }
+    check_end_surfaces(app, run, end).await;
+}
+
+// --- Attempt invariants
+
+/// How an attempt ended, as far as the sequence and loss checks read it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SpanEnd {
+    Completed,
+    Failed,
+    Cancelled,
+    /// Ended by horsies with a built-in code, by the worker or by recovery.
+    EndedByHorsies {
+        code: BuiltInCode,
+        ended_by: EndedBy,
+    },
+    ReleasedAtDrain,
+    /// Not ended: the attempt is still open.
+    Open,
+}
+
+/// The times and the end of one attempt, in plain values: the checks of the attempt order run on these, and a
+/// self-test plants a bad value in them (the read types of the client cannot be built outside the client).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttemptSpan {
+    pub number: u32,
+    pub worker: String,
+    pub claimed_at: DateTime<Utc>,
+    pub began_at: Option<DateTime<Utc>>,
+    /// When the attempt ended or was released; `None` while it is open.
+    pub over_at: Option<DateTime<Utc>>,
+    pub end: SpanEnd,
+}
+
+impl AttemptSpan {
+    pub fn of(attempt: &AttemptRead) -> AttemptSpan {
+        let end = match attempt {
+            AttemptRead::Ended(ended) => match &ended.end {
+                AttemptEnd::Completed { .. } => SpanEnd::Completed,
+                AttemptEnd::Failed { .. } => SpanEnd::Failed,
+                AttemptEnd::Cancelled { .. } => SpanEnd::Cancelled,
+                AttemptEnd::EndedByHorsies { code, ended_by, .. } => SpanEnd::EndedByHorsies {
+                    code: *code,
+                    ended_by: *ended_by,
+                },
+            },
+            AttemptRead::ReleasedAtDrain(_) => SpanEnd::ReleasedAtDrain,
+            AttemptRead::Open(_) => SpanEnd::Open,
+        };
+        AttemptSpan {
+            number: attempt.number(),
+            worker: attempt.worker().to_string(),
+            claimed_at: attempt.claimed_at(),
+            began_at: attempt.began_at(),
+            over_at: attempt_over_at(attempt),
+            end,
+        }
+    }
+}
+
+fn spans_of(facts: &[AttemptRead]) -> Vec<AttemptSpan> {
+    facts.iter().map(AttemptSpan::of).collect()
+}
+
+fn span_over_at(span: &AttemptSpan) -> DateTime<Utc> {
+    match span.over_at {
+        Some(at) => at,
+        None => panic!("attempt {} is not ended", span.number),
+    }
+}
+
+/// no_overlap, from the attempt facts the read gives: attempts are in increasing number order; every attempt began at
+/// or after it was claimed and ended at or after it began; every attempt after the first began at or after the attempt
+/// before it ended (README rule 5: a retry never starts while the earlier attempt runs).
+///
+/// The read names the attempt's end time; it does not name the child process exit time. A worker-loss attempt ends by
+/// recovery after the process is gone, so its end time is later than the exit; the check uses that readable time.
+pub fn check_attempt_sequence(facts: &[AttemptRead], subject: &str) {
+    check_span_sequence(&spans_of(facts), subject);
+}
+
+/// [`check_attempt_sequence`] on plain values.
+pub fn check_span_sequence(spans: &[AttemptSpan], subject: &str) {
+    let mut previous_end: Option<DateTime<Utc>> = None;
+    let mut previous_number: Option<u32> = None;
+    for span in spans {
+        let number = span.number;
+        if let Some(before) = previous_number {
+            assert!(
+                number >= before,
+                "{subject}: attempt {number} follows attempt {before}"
+            );
+        }
+        previous_number = Some(number);
+        let claimed = span.claimed_at;
+        let ended = span_over_at(span);
+        assert!(
+            claimed <= ended,
+            "{subject}: attempt {number} ended at {ended}, before its claim at {claimed}"
+        );
+        if let Some(began) = span.began_at {
+            assert!(
+                claimed <= began,
+                "{subject}: attempt {number} began at {began}, before its claim at {claimed}"
+            );
+            assert!(
+                began <= ended,
+                "{subject}: attempt {number} ended at {ended}, before it began at {began}"
+            );
+        }
+        if let Some(before_end) = previous_end {
+            assert!(
+                claimed >= before_end,
+                "{subject}: attempt {number} claimed at {claimed}, before the attempt before it ended at {before_end}"
+            );
+            if let Some(began) = span.began_at {
+                assert!(
+                    began >= before_end,
+                    "{subject}: attempt {number} began at {began}, before the attempt before it ended at {before_end}"
+                );
+            }
+        }
+        previous_end = Some(ended);
+    }
+}
+
+/// crash_traceable: every attempt that the kill ended reads `AttemptLostWithWorker`, ended by recovery, on the killed
+/// worker; the last attempt is not a loss. Gives the number of lost attempts. Also checks the attempt order and
+/// no_overlap facts.
+pub fn check_lost_then_retried(facts: &[AttemptRead], worker: &WorkerId, subject: &str) -> usize {
+    check_lost_spans(&spans_of(facts), &worker.to_string(), subject)
+}
+
+/// [`check_lost_then_retried`] on plain values.
+pub fn check_lost_spans(spans: &[AttemptSpan], worker: &str, subject: &str) -> usize {
+    assert!(!spans.is_empty(), "{subject}: no attempts");
+    check_span_sequence(spans, subject);
+    let (last, earlier) = match spans.split_last() {
+        Some(split) => split,
+        None => panic!("{subject}: no attempts"),
+    };
+    let mut lost = 0;
+    for span in earlier {
+        assert!(
+            is_ended(&span.end),
+            "{subject}: an earlier attempt is not ended: {span:?}"
+        );
+        if let SpanEnd::EndedByHorsies {
+            code: BuiltInCode::AttemptLostWithWorker,
+            ended_by,
+        } = &span.end
+        {
+            assert_eq!(
+                *ended_by,
+                EndedBy::Recovery,
+                "{subject}: loss not ended by recovery: {span:?}"
+            );
+            assert_eq!(
+                span.worker, worker,
+                "{subject}: loss on {}, the killed worker is {worker}",
+                span.worker
+            );
+            lost += 1;
+        }
+    }
+    assert!(
+        is_ended(&last.end),
+        "{subject}: the last attempt is not ended: {last:?}"
+    );
+    assert!(
+        !matches!(
+            last.end,
+            SpanEnd::EndedByHorsies {
+                code: BuiltInCode::AttemptLostWithWorker,
+                ..
+            }
+        ),
+        "{subject}: the last attempt is a loss: {last:?}"
+    );
+    lost
+}
+
+fn is_ended(end: &SpanEnd) -> bool {
+    match end {
+        SpanEnd::Completed
+        | SpanEnd::Failed
+        | SpanEnd::Cancelled
+        | SpanEnd::EndedByHorsies { .. } => true,
+        SpanEnd::ReleasedAtDrain | SpanEnd::Open => false,
+    }
+}
+
+/// Whether the attempt ended with the built-in code `code` (any end by horsies).
+fn ended_by_code(attempt: &AttemptRead, code: BuiltInCode) -> Option<EndedBy> {
+    match AttemptSpan::of(attempt).end {
+        SpanEnd::EndedByHorsies {
+            code: found,
+            ended_by,
+        } if found == code => Some(ended_by),
+        SpanEnd::EndedByHorsies { .. }
+        | SpanEnd::Completed
+        | SpanEnd::Failed
+        | SpanEnd::Cancelled
+        | SpanEnd::ReleasedAtDrain
+        | SpanEnd::Open => None,
+    }
+}
+
+/// Wake-up ends that are normal progress, not a fault or a loss. The match is exhaustive: a new end code is a build
+/// failure until it is placed here or in the loss codes.
+pub fn is_wake_up_loss(code: WakeUpEndCode) -> bool {
+    match code {
+        WakeUpEndCode::Suspended
+        | WakeUpEndCode::ReArmed
+        | WakeUpEndCode::Yielded
+        | WakeUpEndCode::WorkflowRunEnded
+        | WakeUpEndCode::QuarantinedWorkflowRun
+        | WakeUpEndCode::NewSegment
+        | WakeUpEndCode::WorkerShutdownDrainBound => false,
+        WakeUpEndCode::CrashedAloneInFreshChildProcess
+        | WakeUpEndCode::TimeLimitAloneInOwnCode
+        | WakeUpEndCode::WorkerLost
+        | WakeUpEndCode::LostWithSharedChildProcess
+        | WakeUpEndCode::KilledAsNeighbourOfBlockedLoop
+        | WakeUpEndCode::BlockedSharedEventLoop
+        | WakeUpEndCode::StuckChildKilled
+        | WakeUpEndCode::EndNotRecorded
+        | WakeUpEndCode::LostInReusedChildProcess
+        | WakeUpEndCode::TimeLimitOnSharedSeat
+        | WakeUpEndCode::TimeLimitInDatabaseCall
+        | WakeUpEndCode::KilledAsNeighbourOfStuckOccupant
+        | WakeUpEndCode::SeatOccupantLeaseExpired
+        | WakeUpEndCode::SeatDefect => true,
+    }
+}
+
+/// The built-in attempt end code that matches a wake-up loss code, or `None` when no attempt code matches.
+pub fn attempt_code_for_wake_up(code: WakeUpEndCode) -> Option<BuiltInCode> {
+    match code {
+        WakeUpEndCode::WorkerLost => Some(BuiltInCode::AttemptLostWithWorker),
+        WakeUpEndCode::LostWithSharedChildProcess => {
+            Some(BuiltInCode::AttemptLostWithSharedChildProcess)
+        }
+        WakeUpEndCode::CrashedAloneInFreshChildProcess => {
+            Some(BuiltInCode::AttemptCrashedItsChildProcess)
+        }
+        WakeUpEndCode::KilledAsNeighbourOfBlockedLoop => Some(BuiltInCode::NeighbourBlockedLoop),
+        WakeUpEndCode::BlockedSharedEventLoop => Some(BuiltInCode::TaskBlockedEventLoop),
+        WakeUpEndCode::StuckChildKilled => Some(BuiltInCode::NeighbourStuck),
+        WakeUpEndCode::LostInReusedChildProcess => {
+            Some(BuiltInCode::AttemptLostWhenReusedChildProcessDied)
+        }
+        WakeUpEndCode::Suspended
+        | WakeUpEndCode::ReArmed
+        | WakeUpEndCode::Yielded
+        | WakeUpEndCode::WorkflowRunEnded
+        | WakeUpEndCode::QuarantinedWorkflowRun
+        | WakeUpEndCode::NewSegment
+        | WakeUpEndCode::WorkerShutdownDrainBound
+        | WakeUpEndCode::TimeLimitAloneInOwnCode
+        | WakeUpEndCode::EndNotRecorded
+        | WakeUpEndCode::TimeLimitOnSharedSeat
+        | WakeUpEndCode::TimeLimitInDatabaseCall
+        | WakeUpEndCode::KilledAsNeighbourOfStuckOccupant
+        | WakeUpEndCode::SeatOccupantLeaseExpired
+        | WakeUpEndCode::SeatDefect => None,
+    }
+}
+
+/// What [`check_lost_wake_ups_with`] expects of the loss that a kill left.
+#[derive(Debug, Clone, Copy)]
+pub struct LostWakeUpExpectation<'a> {
+    /// The only loss code that a wake-up of the run may end with.
+    pub expected_code: WakeUpEndCode,
+    /// Attempt facts of task runs of the scenario: a loss attempt with the code that matches `expected_code`, on the
+    /// worker, counts as a lost attempt.
+    pub attempts: &'a [&'a [AttemptRead]],
+    /// The call also requires at least one lost attempt or wake-up with that code.
+    pub require_loss: bool,
+}
+
+/// crash_traceable, for wake-ups, with `WorkerLost` as the expected code and no required loss: every wake-up end that
+/// is a loss code equals `WorkerLost`, names the killed worker, and has valid begin and end times; no other loss code
+/// is accepted. Runs that were suspended when the kill landed have no loss. Gives the number of lost wake-ups.
+pub async fn check_lost_wake_ups<W: WorkflowRef>(
+    app: &Client,
+    run: &W,
+    worker: &WorkerId,
+) -> usize {
+    let expectation = LostWakeUpExpectation {
+        expected_code: WakeUpEndCode::WorkerLost,
+        attempts: &[],
+        require_loss: false,
+    };
+    check_lost_wake_ups_with(app, run, worker, expectation).await
+}
+
+/// crash_traceable, for wake-ups: see [`check_lost_wake_ups`] and [`LostWakeUpExpectation`].
+pub async fn check_lost_wake_ups_with<W: WorkflowRef>(
+    app: &Client,
+    run: &W,
+    worker: &WorkerId,
+    expectation: LostWakeUpExpectation<'_>,
+) -> usize {
+    let expected_attempt_code = attempt_code_for_wake_up(expectation.expected_code);
+    let mut lost_wake_ups = 0;
+    for row in history(app, run).await {
+        if let WorkflowRunEvent::WakeUpEnded {
+            began_at,
+            ended_at,
+            ended_how,
+            worker: on,
+            ..
+        } = &row.event
+            && is_wake_up_loss(*ended_how)
+        {
+            assert_eq!(
+                *ended_how,
+                expectation.expected_code,
+                "{}: wake-up ended {ended_how:?}, expected {:?}: {:?}",
+                run.id(),
+                expectation.expected_code,
+                row.event
+            );
+            assert_eq!(
+                on,
+                worker,
+                "{}: wake-up lost on {on}, the killed worker is {worker}",
+                run.id()
+            );
+            assert!(
+                began_at <= ended_at,
+                "{}: wake-up ended before it began: {:?}",
+                run.id(),
+                row.event
+            );
+            lost_wake_ups += 1;
+        }
+    }
+    let mut lost_attempts = 0;
+    for facts in expectation.attempts {
+        for attempt in *facts {
+            if let (Some(code), AttemptRead::Ended(_)) = (expected_attempt_code, attempt)
+                && ended_by_code(attempt, code).is_some()
+            {
+                assert_eq!(
+                    attempt.worker(),
+                    worker,
+                    "{}: attempt loss on {}, the killed worker is {worker}",
+                    run.id(),
+                    attempt.worker()
+                );
+                lost_attempts += 1;
+            }
+        }
+    }
+    if expectation.require_loss {
+        assert!(
+            lost_wake_ups + lost_attempts >= 1,
+            "{}: no lost attempt or wake-up with {:?} on worker {worker}",
+            run.id(),
+            expectation.expected_code
+        );
+    }
+    lost_wake_ups
+}
+
+// --- Lineage
+
+/// A stable text of an origin, for ledger keys and messages: the Debug form with its fields and ids.
+pub fn origin_text(origin: &Origin) -> String {
+    format!("{origin:?}")
+}
+
+/// Whether two origins name the same maker: the origin type has no equality, so the check compares every field.
+pub fn same_origin(left: &Origin, right: &Origin) -> bool {
+    match (left, right) {
+        (Origin::SentByCaller, Origin::SentByCaller) => true,
+        (
+            Origin::ScheduledFire {
+                schedule: a,
+                fire_time: at,
+            },
+            Origin::ScheduledFire {
+                schedule: b,
+                fire_time: bt,
+            },
+        ) => a == b && at == bt,
+        (
+            Origin::SentByRun {
+                run: a,
+                step: astep,
+            },
+            Origin::SentByRun {
+                run: b,
+                step: bstep,
+            },
+        ) => a == b && astep == bstep,
+        (Origin::RerunOf { source: a }, Origin::RerunOf { source: b }) => a == b,
+        (
+            Origin::EndHookOf {
+                run: a,
+                step: astep,
+            },
+            Origin::EndHookOf {
+                run: b,
+                step: bstep,
+            },
+        ) => a == b && astep == bstep,
+        (Origin::SentByCaller, _)
+        | (Origin::ScheduledFire { .. }, _)
+        | (Origin::SentByRun { .. }, _)
+        | (Origin::RerunOf { .. }, _)
+        | (Origin::EndHookOf { .. }, _) => false,
+    }
+}
+
+/// lineage: the origin of a workflow run (its state; the root origin is read inside the run's own code).
+pub async fn check_origin<W: WorkflowRef>(app: &Client, run: &W, expected: &Origin) {
+    let state = match app.state(run).await {
+        Ok(state) => state,
+        Err(reason) => panic!("state of {}: {reason}", run.id()),
+    };
+    assert!(
+        same_origin(&state.origin, expected),
+        "{}: origin {}, expected {}",
+        run.id(),
+        origin_text(&state.origin),
+        origin_text(expected)
+    );
+}
+
+/// lineage, for a task run.
+pub async fn check_task_origin<In, T, E>(
+    app: &Client,
+    run: &TaskRunRef<In, T, E>,
+    expected: &Origin,
+) where
+    TaskRunRef<In, T, E>: RunRef<State = horsies::TaskRunState>,
+{
+    let state = match app.state(run).await {
+        Ok(state) => state,
+        Err(reason) => panic!("state of {}: {reason}", run.id()),
+    };
+    assert!(
+        same_origin(&state.origin, expected),
+        "{}: origin {}, expected {}",
+        run.id(),
+        origin_text(&state.origin),
+        origin_text(expected)
+    );
+}
+
+// --- After a crash
+
+/// The attempt numbers that a kill ended, by `(effect or body, key)`.
+pub type LostAttempts = BTreeMap<BodyKey, BTreeSet<u32>>;
+
+/// effects_once, for a run that an engine crash may have repeated: the ledger holds exactly the expected effects; a
+/// second apply is allowed only by the step that applied the key first (same operation key: the retry of the attempt
+/// that the crash ended). Each repeat must follow a lost attempt of its own `(effect, key)`, and the first apply must
+/// be in that lost attempt. Gives the number of repeats.
+pub async fn check_effects_once_after_crash(
+    url: &str,
+    expected: &EffectSet,
+    lost_by_label: &LostAttempts,
+) -> usize {
+    let effects = ledger_effects(url).await;
+    let applied = applied_effects(&effects);
+    assert_eq!(
+        applied,
+        without_empty(expected),
+        "effects: applied {applied:?}, expected {expected:?}"
+    );
+    let first: BTreeMap<BodyKey, &ledger::Effect> = effects
+        .iter()
+        .map(|effect| ((effect.effect.clone(), effect.key.clone()), effect))
+        .collect();
+    let repeats = ledger_repeats(url).await;
+    let mut repeated_in_attempt: BTreeSet<(String, String, u32)> = BTreeSet::new();
+    for repeat in &repeats {
+        let label = (repeat.effect.clone(), repeat.key.clone());
+        let original = match first.get(&label) {
+            Some(original) => original,
+            None => panic!(
+                "{} {}: a repeat with no first apply",
+                repeat.effect, repeat.key
+            ),
+        };
+        let lost = lost_by_label.get(&label).cloned().unwrap_or_default();
+        assert_eq!(
+            repeat.operation_key, original.operation_key,
+            "{} {} applied by another step: {repeat:?}",
+            repeat.effect, repeat.key
+        );
+        assert!(
+            repeat.attempt > original.attempt,
+            "{} {}: repeat of attempt {} before {}",
+            repeat.effect,
+            repeat.key,
+            repeat.attempt,
+            original.attempt
+        );
+        assert!(
+            lost.contains(&(repeat.attempt - 1)),
+            "{} {}: repeat in attempt {} does not follow a lost attempt of {label:?}; lost attempts: {lost:?}",
+            repeat.effect,
+            repeat.key,
+            repeat.attempt
+        );
+        assert_eq!(
+            original.attempt,
+            repeat.attempt - 1,
+            "{} {}: repeat in attempt {}, first apply in attempt {}",
+            repeat.effect,
+            repeat.key,
+            repeat.attempt,
+            original.attempt
+        );
+        let seen = (repeat.effect.clone(), repeat.key.clone(), repeat.attempt);
+        assert!(
+            repeated_in_attempt.insert(seen),
+            "{} {}: two repeats in attempt {}",
+            repeat.effect,
+            repeat.key,
+            repeat.attempt
+        );
+    }
+    repeats.len()
+}
+
+/// bodies_bounded, for a run that an engine crash may have repeated: each body started as often as the program gives,
+/// or once less for a key in `may_start_fewer` (a crash ended an attempt before its body ran, and the retry skipped the
+/// behaviour of attempt 1). A body key cannot start twice in one attempt. Each extra start must belong to a lost
+/// attempt of its own `(body, key)`, and a lost attempt that started its body must have the start of its retry. Gives
+/// the number of extra starts.
+pub async fn check_body_starts_after_crash(
+    url: &str,
+    normal: &BTreeMap<BodyKey, usize>,
+    lost_by_label: &LostAttempts,
+    may_start_fewer: &BTreeSet<BodyKey>,
+) -> usize {
+    let starts = ledger_starts(url, None).await;
+    let counted = start_counts(&starts);
+    let seen_keys: BTreeSet<&BodyKey> = counted.keys().collect();
+    let normal_keys: BTreeSet<&BodyKey> = normal.keys().collect();
+    assert_eq!(
+        seen_keys, normal_keys,
+        "body starts: {counted:?}, expected keys {normal_keys:?}"
+    );
+    let mut extra = 0;
+    for (label, count) in normal {
+        let lost = lost_by_label.get(label).cloned().unwrap_or_default();
+        let starts_here: Vec<&ledger::BodyStart> = starts
+            .iter()
+            .filter(|start| start.body == label.0 && start.key == label.1)
+            .collect();
+        let attempts: Vec<u32> = starts_here.iter().map(|start| start.attempt).collect();
+        let distinct: BTreeSet<u32> = attempts.iter().copied().collect();
+        assert_eq!(
+            distinct.len(),
+            attempts.len(),
+            "{label:?}: body started twice in one attempt: {starts_here:?}"
+        );
+        let lowest = if may_start_fewer.contains(label) {
+            count - 1
+        } else {
+            *count
+        };
+        let found = counted[label];
+        assert!(
+            found >= lowest,
+            "{label:?}: {found} starts, at least {lowest} expected"
+        );
+        if found > *count {
+            let explained = lost
+                .iter()
+                .filter(|number| attempts.contains(number))
+                .count();
+            assert_eq!(
+                found - count,
+                explained,
+                "{label:?}: {found} starts, {} extra without a lost body attempt: starts {starts_here:?}, lost attempts {lost:?}",
+                found - count
+            );
+            extra += found - count;
+        }
+        for lost_number in &lost {
+            if attempts.contains(lost_number) {
+                assert!(
+                    attempts.contains(&(lost_number + 1)),
+                    "{label:?}: attempt {lost_number} started its body and was lost, but attempt {} has no body start: {starts_here:?}",
+                    lost_number + 1
+                );
+            }
+        }
+    }
+    extra
+}
+
+// --- Control scenarios
+
+/// The cause of every state change of a workflow run, in order.
+pub async fn state_causes<W: WorkflowRef>(app: &Client, run: &W) -> Vec<horsies::StateChangeCause> {
+    history(app, run)
+        .await
+        .into_iter()
+        .filter_map(|row| match row.event {
+            WorkflowRunEvent::StateChanged {
+                run: changed,
+                cause,
+                ..
+            } if &changed == run.id() => Some(cause),
+            _ => None,
+        })
+        .collect()
+}
+
+/// True when the task step or node ended with a completed outcome; false when it has another outcome or none.
+pub async fn step_was_completed<W, In, T, E>(
+    app: &Client,
+    run: &W,
+    step: impl Into<W::Step>,
+    definition: horsies::DefinitionRef<TaskRunRef<In, T, E>>,
+) -> bool
+where
+    W: WorkflowRef,
+    TaskRunRef<In, T, E>:
+        RunRef<StepOutcome = Result<T, horsies::StepError<E, horsies::NodeEndReason>>>,
+{
+    match app.step(run, step, definition).await {
+        Ok(found) => matches!(found.outcome, Some(Ok(_))),
+        Err(reason) => panic!("{} step: {reason}", run.id()),
+    }
+}
+
+/// history_matches_effects, for one task step: the step read completed exactly when its effect is in the ledger. A
+/// completed step without its effect, or an effect of a step that did not complete, is a mismatch.
+pub async fn check_completed_iff_effect<W, In, T, E>(
+    app: &Client,
+    url: &str,
+    run: &W,
+    step: impl Into<W::Step>,
+    definition: horsies::DefinitionRef<TaskRunRef<In, T, E>>,
+    effect: &str,
+    key: &str,
+) where
+    W: WorkflowRef,
+    TaskRunRef<In, T, E>:
+        RunRef<StepOutcome = Result<T, horsies::StepError<E, horsies::NodeEndReason>>>,
+{
+    let completed = step_was_completed(app, run, step, definition).await;
+    let applied = ledger_effects(url)
+        .await
+        .iter()
+        .any(|found| found.effect == effect && found.key == key);
+    assert_eq!(
+        completed,
+        applied,
+        "{}: completed={completed} but effect {effect}/{key} applied={applied}",
+        run.id()
+    );
+}

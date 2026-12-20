@@ -11,7 +11,7 @@ use horsies::{
     blocking, AllOf, Attempt, AttemptStop, BlockingTask, BlockingTaskSpec, Client, Config,
     Database, Definitions, Execution, Graph, GraphBuilder, GraphEnd, GraphNodeEndReason,
     GraphRunRef, GraphSpec, HorsiesError, InvalidConfig, IsolatedProcesses, CommandOutcome, KeyedSendOutcome,
-    NoError, NodeOutcomeValue, OnStopRequest, Once, Queue, Retention, Retry, RunDeadline,
+    NoError, NodeOutcome, NodeOutcomeValue, OnStopRequest, Once, Queue, Retention, Retry, RunDeadline,
     RerunOutcome, RunningSteps, Schedule, SchedulePattern, Scheduler, SendOutcome, SharedAsyncProcesses,
     SharedProcessSpec, SharedThreadProcesses, StartOutcome, StopRequestAnswer, Task, TaskRunRef, TaskSpec, WaitError, Worker,
     WorkflowPolicy,
@@ -183,8 +183,10 @@ impl Task for Double {
     }
     async fn run(_attempt: Attempt, input: DoubleInput) -> Result<i64, AttemptStop<ParityCode>> {
         match input.upstream.into_inner() {
-            Ok(value) => Ok(value * 2),
-            Err(_) => Err(ParityCode::UpstreamFailed {
+            NodeOutcome::Completed(value) => Ok(value * 2),
+            NodeOutcome::Failed(_)
+            | NodeOutcome::NotCompleted(_)
+            | NodeOutcome::NodeNotEnded(_) => Err(ParityCode::UpstreamFailed {
                 detail: "the upstream failed".to_owned(),
             }.into()),
         }
@@ -207,8 +209,10 @@ impl Task for DoubleChild {
     }
     async fn run(_attempt: Attempt, input: DoubleChildInput) -> Result<i64, AttemptStop<ParityCode>> {
         match input.upstream.into_inner() {
-            Ok(value) => Ok(value * 2),
-            Err(_) => Err(ParityCode::UpstreamFailed {
+            NodeOutcome::Completed(value) => Ok(value * 2),
+            NodeOutcome::Failed(_)
+            | NodeOutcome::NotCompleted(_)
+            | NodeOutcome::NodeNotEnded(_) => Err(ParityCode::UpstreamFailed {
                 detail: "the upstream child failed".to_owned(),
             }.into()),
         }

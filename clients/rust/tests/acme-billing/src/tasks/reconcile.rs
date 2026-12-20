@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use horsies::{
-    Attempt, AttemptStop, Execution, NoError, PROCESS_LOSS_CODES, Retention, Retry, StepError, Task, TaskSpec,
+    Attempt, AttemptStop, Execution, NoError, NodeOutcome, PROCESS_LOSS_CODES, Retention, Retry, Task, TaskSpec,
 };
 
 use crate::clients::LEDGER;
@@ -72,17 +72,16 @@ impl Task for FinalizeReconciliation {
         let mut failed = 0;
         let mut total_discrepancy = 0;
         for outcome in input.outcomes {
-            // A graph node outcome has the names of a step outcome; a skipped node is
-            // StepError::NotCompleted with the reason NodeSkipped.
+            // A skipped node is NotCompleted with the reason NodeSkipped; a node that had not
+            // ended is NodeNotEnded.
             match outcome.into_inner() {
-                Ok(row) => {
+                NodeOutcome::Completed(row) => {
                     checked += 1;
                     total_discrepancy += row.discrepancy_cents.abs();
                 }
-                Err(
-                    StepError::Failed(LedgerCheckError::LedgerApiUnavailable { .. })
-                    | StepError::NotCompleted(_),
-                ) => failed += 1,
+                NodeOutcome::Failed(LedgerCheckError::LedgerApiUnavailable { .. })
+                | NodeOutcome::NotCompleted(_)
+                | NodeOutcome::NodeNotEnded(_) => failed += 1,
             }
         }
         // The ledger store compares fencing tokens, so an older attempt never overwrites a newer
