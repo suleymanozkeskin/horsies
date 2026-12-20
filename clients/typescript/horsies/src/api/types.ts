@@ -1538,6 +1538,20 @@ export interface RunLimitState {
 }
 export type FeedStart = "NOW" | "OLDEST";
 export type WorkerStateCode = "LIVE" | "DRAIN_REQUESTED" | "STOPPED" | "DECLARED_DEAD";
+/** The child process has no drain clock: it serves, it closes while its occupants finish, or it was killed. */
+export interface NoDrainClock {
+  readonly kind: "NO_DRAIN_CLOCK";
+}
+/** The drain clock of a draining child process: it runs since `startedAt`, when an occupant of the child process was
+ * first stuck; the worker kills the child process at `deadline` at the latest. */
+export interface DrainClockRunning {
+  readonly kind: "RUNNING";
+  readonly startedAt: Date;
+  readonly deadline: Date;
+}
+/** The drain clock of a child process: none, or running. It runs exactly when the state of the child process is
+ * `"DRAINING"`. */
+export type DrainClock = NoDrainClock | DrainClockRunning;
 /** Runtime snapshot of one worker child process. */
 export interface ChildProcessFacts {
   readonly pid: number;
@@ -1546,6 +1560,7 @@ export interface ChildProcessFacts {
   readonly occupants: number;
   /** The number of occupants that are stuck. */
   readonly stuck: number;
+  readonly drain: DrainClock;
 }
 /** Latest typed worker snapshot. `tasksWithoutBody` and `childProcesses` hold up to 64 items each alongside their full
  * counts (`tasksWithoutBodyCount`, `childProcessCount`). */

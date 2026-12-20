@@ -1164,6 +1164,20 @@ fn child_state_of(state: horsies_core::operations::ops::ChildState) -> ChildProc
     }
 }
 
+fn drain_clock_of(drain: horsies_core::operations::ops::ChildDrainClock) -> DrainClock {
+    use horsies_core::operations::ops::ChildDrainClock as Core;
+    match drain {
+        Core::NoDrainClock => DrainClock::NoDrainClock,
+        Core::Running {
+            started_at,
+            deadline,
+        } => DrainClock::DrainClockRunning(DrainClockRunning {
+            started_at,
+            deadline,
+        }),
+    }
+}
+
 fn health_check_name_of(name: horsies_core::operations::ops::HealthCheckName) -> HealthCheckName {
     use horsies_core::operations::ops::HealthCheckName as Core;
     match name {
@@ -1238,6 +1252,7 @@ fn worker_entry_of(entry: horsies_core::operations::ops::WorkerEntry) -> WorkerE
                         state: child_state_of(child.state),
                         occupants: crate::link::narrowed::<_, u32>("health", child.occupants),
                         stuck: crate::link::narrowed::<_, u32>("health", child.stuck_occupants),
+                        drain: drain_clock_of(child.drain),
                     })
                     .collect(),
                 child_process_count: snap.child_process_count,
@@ -1510,4 +1525,41 @@ pub(crate) async fn web_ui_handle(
         response.status.as_u16(),
         String::from_utf8_lossy(&response.body).into_owned(),
     )
+}
+
+#[cfg(test)]
+mod drain_clock_tests {
+    use chrono::{TimeZone, Utc};
+    use horsies_core::operations::ops::ChildDrainClock as Core;
+
+    use super::drain_clock_of;
+    use crate::runs::DrainClock;
+
+    #[test]
+    fn a_child_process_without_a_drain_clock_reads_as_no_drain_clock() {
+        assert_eq!(drain_clock_of(Core::NoDrainClock), DrainClock::NoDrainClock);
+    }
+
+    #[test]
+    fn a_running_drain_clock_reads_with_its_start_and_its_deadline() {
+        let started_at = Utc
+            .with_ymd_and_hms(2026, 12, 20, 12, 0, 0)
+            .single()
+            .expect("a valid time");
+        let deadline = Utc
+            .with_ymd_and_hms(2026, 12, 20, 12, 5, 0)
+            .single()
+            .expect("a valid time");
+        let read = drain_clock_of(Core::Running {
+            started_at,
+            deadline,
+        });
+        match read {
+            DrainClock::DrainClockRunning(running) => {
+                assert_eq!(running.started_at, started_at);
+                assert_eq!(running.deadline, deadline);
+            }
+            DrainClock::NoDrainClock => panic!("a running clock read as no clock"),
+        }
+    }
 }

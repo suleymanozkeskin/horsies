@@ -1944,6 +1944,24 @@ pub enum ChildProcessState {
     KilledExitNotSeen,
 }
 
+/// The drain clock of a child process: none, or running. It runs exactly when the state of the child process is
+/// [`ChildProcessState::Draining`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum DrainClock {
+    /// The child process has no drain clock: it serves, it closes while its occupants finish, or it was killed.
+    NoDrainClock,
+    DrainClockRunning(DrainClockRunning),
+}
+
+/// The drain clock of a draining child process: it runs since `started_at`, when an occupant of the child process was
+/// first stuck; the worker kills the child process at `deadline` at the latest.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct DrainClockRunning {
+    pub started_at: Timestamp,
+    pub deadline: Timestamp,
+}
+
 /// One child process in a worker snapshot (at most 64 listed per worker).
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -1954,6 +1972,7 @@ pub struct ChildProcessFacts {
     pub occupants: u32,
     /// The number of occupants that are stuck.
     pub stuck: u32,
+    pub drain: DrainClock,
 }
 
 #[derive(Debug, Clone, PartialEq)]

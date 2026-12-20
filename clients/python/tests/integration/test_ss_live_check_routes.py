@@ -47,9 +47,10 @@ _SNAPSHOT = (
     'INSERT INTO horsies.horsies_worker_states (worker_id, snapshot_at, worker_started_at, pid, attempts_running, '
     'attempts_claimed, wake_ups_running, seats_isolated, seats_shared_async, seats_shared_thread, seats_down, '
     'child_process_count, tasks_without_body_count, telemetry_state, handler_child_state, queue_ids, child_pids, '
-    "child_modes, child_states, child_occupants, child_stuck, tasks_without_body, hostname, profile_name) VALUES "
+    "child_modes, child_states, child_occupants, child_stuck, child_drain_started_at, child_drain_deadline, "
+    "tasks_without_body, hostname, profile_name) VALUES "
     "(1, now() - %s::interval, now() - interval '2 days', 111, 0, 0, 0, %s, %s, 0, %s, 0, 0, 1, 1, %s, '{}', '{}', "
-    "'{}', '{}', '{}', '{}', 'seed-host', 'seed')"
+    "'{}', '{}', '{}', '{}', '{}', '{}', 'seed-host', 'seed')"
 )
 
 

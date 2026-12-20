@@ -10773,12 +10773,27 @@ export interface ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotSeats {
   readonly down: number;
 }
 
+export interface ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrainNoDrainClock {
+  readonly kind: "no_drain_clock";
+}
+
+export interface ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrainRunning {
+  readonly kind: "running";
+  readonly startedAt: number;
+  readonly deadline: number;
+}
+
+export type ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrain =
+  | ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrainNoDrainClock
+  | ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrainRunning;
+
 export interface ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItem {
   readonly pid: number;
   readonly mode: "ISOLATED" | "SHARED_ASYNC" | "SHARED_THREAD";
   readonly state: "SERVING" | "DRAINING" | "KILLED_EXIT_NOT_SEEN" | "CLOSING";
   readonly occupants: number;
   readonly stuckOccupants: number;
+  readonly drain: ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrain;
 }
 
 export interface ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot {
@@ -41378,6 +41393,50 @@ function decReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotSeats(raw: Wire
   };
 }
 
+function decReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrainNoDrainClock(raw: WireJson | undefined, dec: WireDecoder): ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrainNoDrainClock {
+  dec.expectObject(raw, "ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrainNoDrainClock");
+
+  return { kind: "no_drain_clock" };
+}
+
+function decReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrainRunning(raw: WireJson | undefined, dec: WireDecoder): ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrainRunning {
+  const obj = dec.expectObject(raw, "ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrainRunning");
+
+  if (!Object.hasOwn(obj, "started_at")) {
+    throw new WireDecodeError("missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrainRunning.started_at");
+  }
+
+  const rawStartedAt = obj["started_at"];
+  const fStartedAt = dec.expectEpochMicros(rawStartedAt, "ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrainRunning.started_at");
+
+  if (!Object.hasOwn(obj, "deadline")) {
+    throw new WireDecodeError("missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrainRunning.deadline");
+  }
+
+  const rawDeadline = obj["deadline"];
+  const fDeadline = dec.expectEpochMicros(rawDeadline, "ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrainRunning.deadline");
+
+  return {
+    kind: "running",
+    startedAt: fStartedAt,
+    deadline: fDeadline,
+  };
+}
+
+function decReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrain(raw: WireJson | undefined, dec: WireDecoder): ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrain {
+  const obj = dec.expectObject(raw, "ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrain");
+  const tagVal = dec.expectStr(obj["kind"], "ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrain.kind");
+
+  switch (tagVal) {
+    case "no_drain_clock":
+      return decReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrainNoDrainClock(obj, dec);
+    case "running":
+      return decReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrainRunning(obj, dec);
+    default:
+      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrain`);
+  }
+}
+
 function decReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItem(raw: WireJson | undefined, dec: WireDecoder): ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItem {
   const obj = dec.expectObject(raw, "ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItem");
 
@@ -41416,12 +41475,20 @@ function decReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesI
   const rawStuckOccupants = obj["stuck_occupants"];
   const fStuckOccupants = dec.expectInt(rawStuckOccupants, "ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItem.stuck_occupants");
 
+  if (!Object.hasOwn(obj, "drain")) {
+    throw new WireDecodeError("missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItem.drain");
+  }
+
+  const rawDrain = obj["drain"];
+  const fDrain = decReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrain(rawDrain, dec);
+
   return {
     pid: fPid,
     mode: fMode,
     state: fState,
     occupants: fOccupants,
     stuckOccupants: fStuckOccupants,
+    drain: fDrain,
   };
 }
 

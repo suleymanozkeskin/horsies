@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import psycopg
@@ -44,9 +44,10 @@ SNAPSHOT = (
     'INSERT INTO horsies.horsies_worker_states (worker_id, snapshot_at, worker_started_at, pid, attempts_running, '
     'attempts_claimed, wake_ups_running, seats_isolated, seats_shared_async, seats_shared_thread, seats_down, '
     'child_process_count, tasks_without_body_count, telemetry_state, handler_child_state, queue_ids, child_pids, '
-    "child_modes, child_states, child_occupants, child_stuck, tasks_without_body, hostname, profile_name) VALUES "
+    "child_modes, child_states, child_occupants, child_stuck, child_drain_started_at, child_drain_deadline, "
+    "tasks_without_body, hostname, profile_name) VALUES "
     "(%s, now() - %s::interval, now() - interval '2 days', %s, %s, 0, 0, 2, 8, 0, %s, 0, 0, %s, 1, '{}', '{}', '{}', "
-    "'{}', '{}', '{}', '{}', 'seed-host', 'seed')"
+    "'{}', '{}', '{}', '{}', '{}', '{}', 'seed-host', 'seed')"
 )
 
 
@@ -116,6 +117,47 @@ async def test_the_database_refuses_a_stored_telemetry_state_or_negative_count_t
                 connection.execute(SNAPSHOT, (1, '1 minute', 111, 0, 0, 9))  # pyright: ignore[reportArgumentType]
             with pytest.raises(psycopg.errors.CheckViolation, match='horsies_worker_states_counts'):
                 connection.execute(SNAPSHOT, (1, '1 minute', 111, -1, 0, 1))  # pyright: ignore[reportArgumentType]
+
+
+_SNAPSHOT_WITH_TWO_CHILDREN = (
+    'INSERT INTO horsies.horsies_worker_states (worker_id, snapshot_at, worker_started_at, pid, attempts_running, '
+    'attempts_claimed, wake_ups_running, seats_isolated, seats_shared_async, seats_shared_thread, seats_down, '
+    'child_process_count, tasks_without_body_count, telemetry_state, handler_child_state, queue_ids, child_pids, '
+    'child_modes, child_states, child_occupants, child_stuck, child_drain_started_at, child_drain_deadline, '
+    "tasks_without_body, hostname, profile_name) VALUES "
+    "(1, now(), now() - interval '2 days', 111, 0, 0, 0, 2, 8, 0, 0, 2, 0, 1, 1, '{}', '{4001,4002}', '{2,2}', "
+    "'{1,2}', '{1,2}', '{0,1}', ARRAY[%s]::timestamptz[], ARRAY[%s]::timestamptz[], '{}', 'seed-host', 'seed')"
+)
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_the_health_report_gives_a_draining_child_its_running_drain_clock_and_a_serving_child_none(
+    db_url: str,
+) -> None:
+    started = datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
+    deadline = datetime(2026, 12, 20, 12, 5, tzinfo=timezone.utc)
+    async with await _open(db_url) as rt:
+        with psycopg.connect(db_url, autocommit=True) as connection:
+            connection.execute(_SNAPSHOT_WITH_TWO_CHILDREN, (started, deadline))  # pyright: ignore[reportArgumentType]
+        workers = await _workers(rt)
+    serving, draining = workers[111].child_processes
+    assert (serving.state, serving.drain) == ('SERVING', horsies.NoDrainClock()), serving
+    assert (draining.state, draining.drain) == (
+        'DRAINING',
+        horsies.DrainClockRunning(started_at=started, deadline=deadline),
+    ), draining
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_the_database_refuses_a_draining_child_without_a_drain_clock(db_url: str) -> None:
+    async with await _open(db_url):
+        with psycopg.connect(db_url, autocommit=True) as connection:
+            with pytest.raises(psycopg.errors.CheckViolation, match='horsies_worker_states_child_drain_clocks'):
+                connection.execute(  # pyright: ignore[reportArgumentType]
+                    _SNAPSHOT_WITH_TWO_CHILDREN.replace('ARRAY[%s]::timestamptz[], ARRAY[%s]::timestamptz[]', "'{}', '{}'")
+                )
 
 
 # --- the live check of the connections of a worker profile
