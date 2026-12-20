@@ -218,7 +218,12 @@ async fn a_failed_start_hook_of_a_replacement_fails_the_pool_with_no_restart_loo
         pool.submit(
             &next,
             input(),
-            IsolatedWork::Run,
+            IsolatedWork::Run {
+                cancel_grace_micros: crate::worker::executor::protocol::CancelGraceMicros::new(
+                    crate::core::task::DEFAULT_CANCEL_GRACE_MICROS
+                )
+                .expect("default grace")
+            },
             IsolatedDeadline::NoDeadline
         ),
         Submitted::NotDispatched(NotRunCause::PoolFailed)

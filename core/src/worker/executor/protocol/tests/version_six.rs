@@ -35,7 +35,12 @@ fn run_with(run_lease: RunLease) -> ParentFrame {
             lineage: crate::core::task::AttemptLineage::of_plain_send(),
             origin: 1,
             workflow: crate::worker::executor::protocol::RunWorkflow::NotInWorkflow,
-            work: IsolatedWork::Run,
+            work: IsolatedWork::Run {
+                cancel_grace_micros: crate::worker::executor::protocol::CancelGraceMicros::new(
+                    crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+                )
+                .expect("default grace"),
+            },
             trace: crate::events::RunTrace::NoCarrier,
             input: TaskInputText::new("{}".to_owned()),
         },
@@ -90,7 +95,7 @@ fn run_meta_without_lease() -> Value {
         "origin": 1,
         "workflow": {"kind": "not_in_workflow"},
         "lineage": {"rerun_epoch": null, "origin": {"kind": "sent_by_caller"}, "root_origin": {"kind": "sent_by_caller"}},
-        "work": {"kind": "run"},
+        "work": {"kind": "run", "cancel_grace_micros": 1000000},
         "trace": {"kind": "no_carrier"},
     })
 }
@@ -152,7 +157,7 @@ fn the_run_frames_carry_their_run_lease() {
                 r#""task_name":"app.tasks.add","queue_name":"default","attempt":1,"max_retries":0,"#,
                 r#""worker_id":1,"claim_generation":7,"#,
                 r#""begun_at":"2026-11-16T09:30:00Z","retention_class_id":1,"tree_root":"00000000-0000-0000-0000-000000007007","operation_chain_root":"00000000-0000-0000-0000-000000007007","origin":1,"workflow":{"kind":"not_in_workflow"},"lineage":{"rerun_epoch":null,"origin":{"kind":"sent_by_caller"},"root_origin":{"kind":"sent_by_caller"}},"#,
-                r#""work":{"kind":"run"},"trace":{"kind":"no_carrier"},"#,
+                r#""work":{"kind":"run","cancel_grace_micros":1000000},"trace":{"kind":"no_carrier"},"#,
                 r#""run_lease":{"kind":"until","remaining_micros":25000000}}"#,
             ),
             b"{}",

@@ -123,7 +123,12 @@ fn an_isolated_row_runs_with_its_stored_deadline_or_none() {
             &options(r#"{"timeout_micros": 2000000}"#)
         ),
         Ok(DispatchRoute::Isolated {
-            work: IsolatedWork::Run,
+            work: IsolatedWork::Run {
+                cancel_grace_micros: CancelGraceMicros::new(
+                    crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+                )
+                .unwrap(),
+            },
             deadline: IsolatedDeadline::After(TaskTimeoutMicros::new(2_000_000).unwrap()),
             cancel_stop: IsolatedCancelStop::CooperativeOnly,
         })
@@ -131,7 +136,12 @@ fn an_isolated_row_runs_with_its_stored_deadline_or_none() {
     assert_eq!(
         dispatch_route(ExecutionMode::Isolated, plan, &options("{}")),
         Ok(DispatchRoute::Isolated {
-            work: IsolatedWork::Run,
+            work: IsolatedWork::Run {
+                cancel_grace_micros: CancelGraceMicros::new(
+                    crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+                )
+                .unwrap(),
+            },
             deadline: IsolatedDeadline::NoDeadline,
             cancel_stop: IsolatedCancelStop::CooperativeOnly,
         })
@@ -207,7 +217,9 @@ fn a_shared_row_on_the_isolated_budget_keeps_its_seat_rules() {
             &options(r#"{"timeout_micros": 3000000, "cancel_grace_micros": 500000}"#)
         ),
         Ok(DispatchRoute::Isolated {
-            work: IsolatedWork::Run,
+            work: IsolatedWork::Run {
+                cancel_grace_micros: CancelGraceMicros::new(500_000).unwrap(),
+            },
             deadline: IsolatedDeadline::After(TaskTimeoutMicros::new(3_000_000).unwrap()),
             cancel_stop: IsolatedCancelStop::KillAfterGrace(
                 CancelGraceMicros::new(500_000).unwrap()
@@ -229,7 +241,12 @@ fn a_shared_row_on_the_isolated_budget_keeps_its_seat_rules() {
             &options(r#"{"timeout_micros": 3000000}"#)
         ),
         Ok(DispatchRoute::Isolated {
-            work: IsolatedWork::Run,
+            work: IsolatedWork::Run {
+                cancel_grace_micros: CancelGraceMicros::new(
+                    crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+                )
+                .unwrap(),
+            },
             deadline: IsolatedDeadline::After(TaskTimeoutMicros::new(3_000_000).unwrap()),
             cancel_stop: IsolatedCancelStop::CooperativeOnly,
         })
@@ -249,7 +266,9 @@ fn an_isolated_row_takes_its_stored_cancel_grace_as_its_hard_stop() {
             &options(r#"{"timeout_micros": 2000000, "cancel_grace_micros": 750000}"#)
         ),
         Ok(DispatchRoute::Isolated {
-            work: IsolatedWork::Run,
+            work: IsolatedWork::Run {
+                cancel_grace_micros: CancelGraceMicros::new(750_000).unwrap(),
+            },
             deadline: IsolatedDeadline::After(TaskTimeoutMicros::new(2_000_000).unwrap()),
             cancel_stop: IsolatedCancelStop::KillAfterGrace(
                 CancelGraceMicros::new(750_000).unwrap()
@@ -263,7 +282,12 @@ fn an_isolated_row_takes_its_stored_cancel_grace_as_its_hard_stop() {
             &options(r#"{"cancel_grace_micros": null}"#)
         ),
         Ok(DispatchRoute::Isolated {
-            work: IsolatedWork::Run,
+            work: IsolatedWork::Run {
+                cancel_grace_micros: CancelGraceMicros::new(
+                    crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+                )
+                .unwrap(),
+            },
             deadline: IsolatedDeadline::NoDeadline,
             cancel_stop: IsolatedCancelStop::CooperativeOnly,
         })
@@ -598,7 +622,12 @@ fn run_frame_bytes(claimed: &ClaimedTask) -> Vec<u8> {
             lineage: crate::core::task::AttemptLineage::of_plain_send(),
             origin: claimed.origin,
             workflow: claimed.workflow,
-            work: IsolatedWork::Run,
+            work: IsolatedWork::Run {
+                cancel_grace_micros: CancelGraceMicros::new(
+                    crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+                )
+                .unwrap(),
+            },
             input: TaskInputText::new("{}".to_owned()),
             trace: crate::events::RunTrace::NoCarrier,
         },
@@ -659,7 +688,12 @@ async fn run_through_pool(after_run: &str, deadline: IsolatedDeadline) -> Attemp
     let receiver = match pool.submit(
         &claimed,
         TaskInputText::new("{}".to_owned()),
-        IsolatedWork::Run,
+        IsolatedWork::Run {
+            cancel_grace_micros: CancelGraceMicros::new(
+                crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+            )
+            .unwrap(),
+        },
         deadline,
     ) {
         Submitted::Queued(receiver) => receiver,
@@ -815,7 +849,12 @@ async fn an_idle_child_is_a_free_slot_until_a_task_takes_it() {
     let submitted = pool.submit(
         &claimed,
         TaskInputText::new("{}".to_owned()),
-        IsolatedWork::Run,
+        IsolatedWork::Run {
+            cancel_grace_micros: CancelGraceMicros::new(
+                crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+            )
+            .unwrap(),
+        },
         IsolatedDeadline::NoDeadline,
     );
     assert!(matches!(submitted, Submitted::Queued(_)));

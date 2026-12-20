@@ -34,17 +34,24 @@ async fn a_watched_task_is_placed_once_on_the_child_that_took_it() {
     let (watch, receipt) = super::pool::test_watched_placement();
     let before = tokio::time::Instant::now();
 
-    let answer = queued(pool.submit_watched(
-        &routed,
-        input(),
-        IsolatedRunPlan {
-            work: IsolatedWork::Run,
-            deadline: IsolatedDeadline::NoDeadline,
-            cancel_stop: IsolatedCancelStop::CooperativeOnly,
-            child: ChildOfRun::AnyChild,
-        },
-        watch,
-    ));
+    let answer = queued(
+        pool.submit_watched(
+            &routed,
+            input(),
+            IsolatedRunPlan {
+                work: IsolatedWork::Run {
+                    cancel_grace_micros: crate::worker::executor::protocol::CancelGraceMicros::new(
+                        crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+                    )
+                    .expect("default grace"),
+                },
+                deadline: IsolatedDeadline::NoDeadline,
+                cancel_stop: IsolatedCancelStop::CooperativeOnly,
+                child: ChildOfRun::AnyChild,
+            },
+            watch,
+        ),
+    );
     let placement = tokio::time::timeout(ANSWER_WAIT, receipt.placement())
         .await
         .expect("the placement is told within the test wait")
@@ -80,7 +87,12 @@ async fn a_task_that_reaches_no_child_is_not_placed() {
         &refused,
         input(),
         IsolatedRunPlan {
-            work: IsolatedWork::Run,
+            work: IsolatedWork::Run {
+                cancel_grace_micros: crate::worker::executor::protocol::CancelGraceMicros::new(
+                    crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+                )
+                .expect("default grace"),
+            },
             deadline: IsolatedDeadline::NoDeadline,
             cancel_stop: IsolatedCancelStop::CooperativeOnly,
             child: ChildOfRun::AnyChild,

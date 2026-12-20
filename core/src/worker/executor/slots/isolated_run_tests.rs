@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::oneshot::error::TryRecvError;
 
-use super::isolated::ISOLATED_LEFTOVER_BACKSTOP;
+use super::isolated::isolated_leftover_backstop;
 use super::scripted::{
     answer_of, answer_runs, boot, ended, idle_child, isolated_config, isolated_init, ok_envelope,
     queued, read_frame, reported, result_frame, send, serving, shell, start_isolated, started_at,
@@ -321,12 +321,19 @@ async fn a_large_input_and_a_large_result_cross_whole() {
     let (pool, _board) = start_isolated(&spawner, 1, isolated_config(shell(&script)));
     let large_input = TaskInputText::new(format!("\"{}\"", "a".repeat(8 << 20)));
 
-    let receiver = queued(pool.submit(
-        &first,
-        large_input,
-        IsolatedWork::Run,
-        IsolatedDeadline::NoDeadline,
-    ));
+    let receiver = queued(
+        pool.submit(
+            &first,
+            large_input,
+            IsolatedWork::Run {
+                cancel_grace_micros: crate::worker::executor::protocol::CancelGraceMicros::new(
+                    crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+                )
+                .expect("default grace"),
+            },
+            IsolatedDeadline::NoDeadline,
+        ),
+    );
 
     let answer = answer_of(receiver).await;
     let expected = AttemptEnd::Result {
@@ -581,7 +588,11 @@ async fn a_child_silent_after_the_return_is_killed_at_the_backstop() {
 
     let answer = answer_of(submit_isolated(&pool, &first, IsolatedDeadline::NoDeadline)).await;
 
-    assert!(started.elapsed() >= ISOLATED_LEFTOVER_BACKSTOP);
+    let default_grace = crate::worker::executor::protocol::CancelGraceMicros::new(
+        crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+    )
+    .expect("default grace");
+    assert!(started.elapsed() >= isolated_leftover_backstop(default_grace));
     assert_eq!(answer, reported(1));
     ended(pid.as_pid_t()).await;
     stop_pool(pool, spawner).await;

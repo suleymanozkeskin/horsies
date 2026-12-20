@@ -115,7 +115,12 @@ fn the_run_frames_carry_the_stored_trace_carrier() {
                 lineage: crate::core::task::AttemptLineage::of_plain_send(),
                 origin: 1,
                 workflow: crate::worker::executor::protocol::RunWorkflow::NotInWorkflow,
-                work: IsolatedWork::Run,
+                work: IsolatedWork::Run {
+                    cancel_grace_micros: crate::worker::executor::protocol::CancelGraceMicros::new(
+                        crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+                    )
+                    .expect("default grace"),
+                },
                 trace: carrier_trace(),
                 input: TaskInputText::new("{}".to_owned()),
             },
@@ -127,7 +132,7 @@ fn the_run_frames_carry_the_stored_trace_carrier() {
                 r#""task_name":"app.tasks.add","queue_name":"default","attempt":1,"max_retries":0,"#,
                 r#""worker_id":1,"claim_generation":7,"#,
                 r#""begun_at":"2026-11-16T09:30:00Z","retention_class_id":1,"tree_root":"00000000-0000-0000-0000-000000007007","operation_chain_root":"00000000-0000-0000-0000-000000007007","origin":1,"workflow":{"kind":"not_in_workflow"},"lineage":{"rerun_epoch":null,"origin":{"kind":"sent_by_caller"},"root_origin":{"kind":"sent_by_caller"}},"#,
-                r#""work":{"kind":"run"},"#,
+                r#""work":{"kind":"run","cancel_grace_micros":1000000},"#,
                 r#""trace":{"kind":"carrier","text":"#,
                 r#""{\"traceparent\":\"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01\"}"},"run_lease":{"kind":"not_enforced"}}"#,
             ),
@@ -195,7 +200,7 @@ fn run_meta_without_trace() -> Value {
         "origin": 1,
         "workflow": {"kind": "not_in_workflow"},
         "lineage": {"rerun_epoch": null, "origin": {"kind": "sent_by_caller"}, "root_origin": {"kind": "sent_by_caller"}},
-        "work": {"kind": "run"},
+        "work": {"kind": "run", "cancel_grace_micros": 1000000},
         "run_lease": {"kind": "not_enforced"},
     })
 }
@@ -339,7 +344,12 @@ fn the_run_frames_carry_the_queue_and_the_attempt() {
                 lineage: crate::core::task::AttemptLineage::of_plain_send(),
                 origin: 1,
                 workflow: crate::worker::executor::protocol::RunWorkflow::NotInWorkflow,
-                work: IsolatedWork::Run,
+                work: IsolatedWork::Run {
+                    cancel_grace_micros: crate::worker::executor::protocol::CancelGraceMicros::new(
+                        crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+                    )
+                    .expect("default grace"),
+                },
                 trace: RunTrace::NoCarrier,
                 input: TaskInputText::new("{}".to_owned()),
             },
@@ -351,7 +361,7 @@ fn the_run_frames_carry_the_queue_and_the_attempt() {
                 r#""task_name":"app.tasks.add","queue_name":"emails","attempt":3,"max_retries":0,"#,
                 r#""worker_id":1,"claim_generation":7,"#,
                 r#""begun_at":"2026-11-16T09:30:00Z","retention_class_id":1,"tree_root":"00000000-0000-0000-0000-000000007007","operation_chain_root":"00000000-0000-0000-0000-000000007007","origin":1,"workflow":{"kind":"not_in_workflow"},"lineage":{"rerun_epoch":null,"origin":{"kind":"sent_by_caller"},"root_origin":{"kind":"sent_by_caller"}},"#,
-                r#""work":{"kind":"run"},"trace":{"kind":"no_carrier"},"run_lease":{"kind":"not_enforced"}}"#,
+                r#""work":{"kind":"run","cancel_grace_micros":1000000},"trace":{"kind":"no_carrier"},"run_lease":{"kind":"not_enforced"}}"#,
             ),
             b"{}",
         ),
@@ -418,7 +428,12 @@ fn the_largest_attempt_and_queue_name_round_trip_in_both_run_frames() {
             lineage: crate::core::task::AttemptLineage::of_plain_send(),
             origin: 1,
             workflow: crate::worker::executor::protocol::RunWorkflow::NotInWorkflow,
-            work: IsolatedWork::Run,
+            work: IsolatedWork::Run {
+                cancel_grace_micros: crate::worker::executor::protocol::CancelGraceMicros::new(
+                    crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+                )
+                .expect("default grace"),
+            },
             trace: RunTrace::NoCarrier,
             input: TaskInputText::new("{}".to_owned()),
         },

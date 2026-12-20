@@ -93,7 +93,19 @@ impl HeldPool {
         task: &ClaimedTask,
         deadline: IsolatedDeadline,
     ) -> oneshot::Receiver<AttemptEnd> {
-        super::scripted::queued(self.pool.submit(task, input(), IsolatedWork::Run, deadline))
+        super::scripted::queued(
+            self.pool.submit(
+                task,
+                input(),
+                IsolatedWork::Run {
+                    cancel_grace_micros: crate::worker::executor::protocol::CancelGraceMicros::new(
+                        crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+                    )
+                    .expect("default grace"),
+                },
+                deadline,
+            ),
+        )
     }
 
     async fn stop(self) {
@@ -354,12 +366,19 @@ async fn a_parent_short_of_descriptors_takes_only_the_replacing_slot_down() {
     let _ = serving(&board, 1).await;
     source.refuse_next_spawn(ShortageErrno::Emfile);
 
-    let answer = answer_within(super::scripted::queued(pool.submit(
-        &first,
-        input(),
-        IsolatedWork::Run,
-        IsolatedDeadline::NoDeadline,
-    )))
+    let answer = answer_within(super::scripted::queued(
+        pool.submit(
+            &first,
+            input(),
+            IsolatedWork::Run {
+                cancel_grace_micros: crate::worker::executor::protocol::CancelGraceMicros::new(
+                    crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+                )
+                .expect("default grace"),
+            },
+            IsolatedDeadline::NoDeadline,
+        ),
+    ))
     .await;
     // The down slot boots again after its wait, so the view is taken in the
     // poll that sees it down.

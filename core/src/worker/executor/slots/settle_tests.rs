@@ -226,7 +226,12 @@ fn a_shared_thread_row_runs_on_a_thread_seat_or_is_refused_there() {
             &timed
         ),
         Ok(DispatchRoute::Isolated {
-            work: IsolatedWork::Run,
+            work: IsolatedWork::Run {
+                cancel_grace_micros: crate::worker::executor::protocol::CancelGraceMicros::new(
+                    crate::core::task::DEFAULT_CANCEL_GRACE_MICROS
+                )
+                .expect("default grace")
+            },
             deadline: IsolatedDeadline::After(timeout_micros(2_000_000)),
             cancel_stop: IsolatedCancelStop::CooperativeOnly,
         })

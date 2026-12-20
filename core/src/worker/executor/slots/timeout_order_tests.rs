@@ -13,7 +13,6 @@
 
 use std::time::Duration;
 
-use super::isolated::ISOLATED_LEFTOVER_BACKSTOP;
 use super::outcome_tests::{make_claimed_task, seed_codes};
 use super::report_tests::{
     attempt_entry_count, close, stored_end, timed_out, writer_of, TIMEOUT_RETRY_OPTIONS,
@@ -47,35 +46,57 @@ fn the_wait_for_the_exit_of_a_killed_child_has_the_kill_bound() {
     assert_eq!(CHILD_KILL_WAIT, Duration::from_secs(5));
 }
 
-/// The leftover backstop follows from its named parts: the longest end of
-/// the child after a return with work left (the grace and the cancel
-/// rounds), and the margin. The end of the child with the margin does not
-/// pass it.
+/// The leftover backstop follows from its named parts: the task's left-work
+/// grace, the cancel rounds, and the margin.
 #[test]
 fn the_leftover_backstop_is_the_longest_child_end_and_the_margin() {
-    use super::isolated::LONGEST_LEFTOVER_END;
+    use super::isolated::{isolated_leftover_backstop, longest_leftover_end};
     use super::seat_runs::SHARED_BACKSTOP_MARGIN;
-    use crate::worker::executor::protocol::{ISOLATED_LEFTOVER_GRACE, STUCK_REPORT_DELAY};
+    use crate::core::task::DEFAULT_CANCEL_GRACE_MICROS;
+    use crate::worker::executor::protocol::{CancelGraceMicros, STUCK_REPORT_DELAY};
 
-    assert_eq!(
-        LONGEST_LEFTOVER_END,
-        ISOLATED_LEFTOVER_GRACE + STUCK_REPORT_DELAY
-    );
-    assert_eq!(
-        ISOLATED_LEFTOVER_BACKSTOP,
-        LONGEST_LEFTOVER_END + SHARED_BACKSTOP_MARGIN
-    );
+    for micros in [DEFAULT_CANCEL_GRACE_MICROS, 3_000_000, 5_000_000] {
+        let grace = CancelGraceMicros::new(micros).unwrap();
+        let grace_duration = Duration::from_micros(micros);
+        assert_eq!(
+            longest_leftover_end(grace),
+            grace_duration + STUCK_REPORT_DELAY
+        );
+        assert_eq!(
+            isolated_leftover_backstop(grace),
+            longest_leftover_end(grace) + SHARED_BACKSTOP_MARGIN
+        );
+    }
 }
 
-/// The times of the leftover backstop and its parts.
+/// The times of the leftover backstop and its parts for the default 1 s grace
+/// and a declared 5 s grace.
 #[test]
 fn the_leftover_backstop_keeps_its_time() {
-    use super::isolated::LONGEST_LEFTOVER_END;
+    use super::isolated::{isolated_leftover_backstop, longest_leftover_end};
     use super::seat_runs::SHARED_BACKSTOP_MARGIN;
+    use crate::core::task::DEFAULT_CANCEL_GRACE_MICROS;
+    use crate::worker::executor::protocol::CancelGraceMicros;
 
-    assert_eq!(LONGEST_LEFTOVER_END, Duration::from_millis(1_300));
+    let default_grace = CancelGraceMicros::new(DEFAULT_CANCEL_GRACE_MICROS).unwrap();
+    let five_second_grace = CancelGraceMicros::new(5_000_000).unwrap();
     assert_eq!(SHARED_BACKSTOP_MARGIN, Duration::from_secs(10));
-    assert_eq!(ISOLATED_LEFTOVER_BACKSTOP, Duration::from_millis(11_300));
+    assert_eq!(
+        longest_leftover_end(default_grace),
+        Duration::from_millis(1_300)
+    );
+    assert_eq!(
+        isolated_leftover_backstop(default_grace),
+        Duration::from_millis(11_300)
+    );
+    assert_eq!(
+        longest_leftover_end(five_second_grace),
+        Duration::from_millis(5_300)
+    );
+    assert_eq!(
+        isolated_leftover_backstop(five_second_grace),
+        Duration::from_millis(15_300)
+    );
 }
 
 // ---------------------------------------------------------------------------

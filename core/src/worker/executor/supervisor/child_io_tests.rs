@@ -112,7 +112,12 @@ async fn a_frame_reaches_the_child_whole_with_a_small_or_a_large_body() {
                 lineage: crate::core::task::AttemptLineage::of_plain_send(),
                 origin: 1,
                 workflow: crate::worker::executor::protocol::RunWorkflow::NotInWorkflow,
-                work: IsolatedWork::Run,
+                work: IsolatedWork::Run {
+                    cancel_grace_micros: crate::worker::executor::protocol::CancelGraceMicros::new(
+                        crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+                    )
+                    .expect("default grace"),
+                },
                 input: TaskInputText::new(format!("\"{}\"", "a".repeat(body_bytes))),
                 trace: crate::events::RunTrace::NoCarrier,
             },

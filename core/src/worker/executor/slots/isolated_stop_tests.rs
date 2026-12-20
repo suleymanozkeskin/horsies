@@ -471,7 +471,12 @@ async fn a_queue_at_its_pending_limit_refuses_the_next_task() {
     let refused = pool.submit(
         &third,
         input(),
-        IsolatedWork::Run,
+        IsolatedWork::Run {
+            cancel_grace_micros: crate::worker::executor::protocol::CancelGraceMicros::new(
+                crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+            )
+            .expect("default grace"),
+        },
         IsolatedDeadline::NoDeadline,
     );
 
@@ -501,7 +506,12 @@ async fn a_task_after_the_stop_began_is_not_dispatched() {
     let refused = pool.submit(
         &task(1, ExecutionMode::Isolated),
         input(),
-        IsolatedWork::Run,
+        IsolatedWork::Run {
+            cancel_grace_micros: crate::worker::executor::protocol::CancelGraceMicros::new(
+                crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+            )
+            .expect("default grace"),
+        },
         IsolatedDeadline::NoDeadline,
     );
 
@@ -586,7 +596,12 @@ async fn a_failed_replacement_fails_the_pool_and_releases_waiting_tasks() {
         pool.submit(
             &task(3, ExecutionMode::Isolated),
             input(),
-            IsolatedWork::Run,
+            IsolatedWork::Run {
+                cancel_grace_micros: crate::worker::executor::protocol::CancelGraceMicros::new(
+                    crate::core::task::DEFAULT_CANCEL_GRACE_MICROS
+                )
+                .expect("default grace")
+            },
             IsolatedDeadline::NoDeadline,
         ),
         Submitted::NotDispatched(NotRunCause::PoolFailed)

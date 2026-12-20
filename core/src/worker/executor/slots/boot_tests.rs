@@ -249,7 +249,12 @@ async fn a_replacement_short_of_resources_on_the_only_slot_fails_the_pool() {
     let waiting = pool.submit(
         &second,
         input(),
-        IsolatedWork::Run,
+        IsolatedWork::Run {
+            cancel_grace_micros: crate::worker::executor::protocol::CancelGraceMicros::new(
+                crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+            )
+            .expect("default grace"),
+        },
         IsolatedDeadline::NoDeadline,
     );
     let last = exhausted(failure_of(&board).await);
