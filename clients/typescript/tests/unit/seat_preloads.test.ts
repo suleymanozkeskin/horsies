@@ -38,5 +38,36 @@ describe("the preload files of a Bun process", () => {
 
   test("skip a flag that has no file", () => {
     assert.deepEqual(bunPreloads(["--preload"], "--preload= --preload"), []);
+    assert.deepEqual(bunPreloads(["-r"], "--import"), []);
+    assert.deepEqual(bunPreloads(["--require=", "-r="], "--import= --require"), []);
+  });
+
+  test("are also the files of -r, --require and --import, with a blank or with =", () => {
+    assert.deepEqual(bunPreloads(["-r", "a.ts"], undefined), ["a.ts"]);
+    assert.deepEqual(bunPreloads(["--require", "a.ts"], undefined), ["a.ts"]);
+    assert.deepEqual(bunPreloads(["--import", "a.ts"], undefined), ["a.ts"]);
+    assert.deepEqual(bunPreloads(["--import=a.ts"], undefined), ["a.ts"]);
+    assert.deepEqual(bunPreloads(["--require=a.ts"], undefined), ["a.ts"]);
+    assert.deepEqual(bunPreloads(["-r=a.ts"], undefined), ["a.ts"]);
+    assert.deepEqual(bunPreloads(["-ra.ts"], undefined), ["a.ts"]);
+  });
+
+  test("are also the files of those words in BUN_OPTIONS", () => {
+    assert.deepEqual(bunPreloads([], "-r a.ts"), ["a.ts"]);
+    assert.deepEqual(bunPreloads([], "--require a.ts"), ["a.ts"]);
+    assert.deepEqual(bunPreloads([], "--import=a.ts"), ["a.ts"]);
+    assert.deepEqual(bunPreloads([], '--import "/with space/a.ts" -r=b.ts'), ["/with space/a.ts", "b.ts"]);
+  });
+
+  test("keep the order of the words across the four flags, each file once", () => {
+    assert.deepEqual(bunPreloads(["-r", "a.ts", "--preload", "b.ts", "--import=a.ts", "--require", "c.ts"], undefined), [
+      "a.ts",
+      "b.ts",
+      "c.ts",
+    ]);
+  });
+
+  test("leave the words of other flags alone", () => {
+    assert.deepEqual(bunPreloads(["--smol", "--run", "x", "--inspect=9229", "--rebuild"], "--reload"), []);
   });
 });
