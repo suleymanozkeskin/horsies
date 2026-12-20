@@ -878,6 +878,22 @@ mod widened_for_tests {
         }
     }
 
+    fn workflow_of(workflow: &crate::broker::registries::WorkflowDeclaration) -> DeclaredWorkflow {
+        DeclaredWorkflow {
+            name: workflow.name.clone(),
+            form: workflow.form,
+            signals: workflow
+                .signals
+                .iter()
+                .map(|signal| DeclaredSignal {
+                    name: signal.name.clone(),
+                    buffer_limit: signal.buffer_limit.into(),
+                })
+                .collect(),
+            published_value_names: workflow.published_value_names.clone(),
+        }
+    }
+
     impl DeclaredDefinitions {
         /// The declared form of `defs` for a test that builds the narrow
         /// definitions. Every number and name is the same; a task declares
@@ -930,23 +946,7 @@ mod widened_for_tests {
                     .iter()
                     .map(|task| task_of(&task_retention, task))
                     .collect(),
-                workflows: defs
-                    .workflows
-                    .iter()
-                    .map(|workflow| DeclaredWorkflow {
-                        name: workflow.name.clone(),
-                        form: workflow.form,
-                        signals: workflow
-                            .signals
-                            .iter()
-                            .map(|signal| DeclaredSignal {
-                                name: signal.name.clone(),
-                                buffer_limit: signal.buffer_limit.into(),
-                            })
-                            .collect(),
-                        published_value_names: workflow.published_value_names.clone(),
-                    })
-                    .collect(),
+                workflows: defs.workflows.iter().map(workflow_of).collect(),
                 workflow_versions: defs
                     .workflow_versions
                     .iter()
