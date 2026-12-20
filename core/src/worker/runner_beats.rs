@@ -807,6 +807,14 @@ async fn write_beat_on_paths(
     )
     .await
     .map_err(BeatPathError::Main)?;
+    if let Some(session_pool) = &args.session_pool {
+        let bound = SESSION_PATH_CHECK.bind().finish();
+        args.statement_log.log(&SESSION_PATH_CHECK);
+        let _answer = session_pool
+            .query(CheckoutClass::Reserved, &bound, deadline)
+            .await
+            .map_err(BeatPathError::Session)?;
+    }
     Ok(outcome)
 }
 
