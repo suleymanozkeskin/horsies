@@ -1571,6 +1571,7 @@ pub enum OutcomeKind {
     Completed,
     NotCompleted,
     StillOpen,
+    NodeNotEnded,
     NotRead,
     Replied,
     ReplyNotComing,
@@ -1685,6 +1686,7 @@ impl OutcomeKind {
             Self::Completed => "COMPLETED",
             Self::NotCompleted => "NOT_COMPLETED",
             Self::StillOpen => "STILL_OPEN",
+            Self::NodeNotEnded => "NODE_NOT_ENDED",
             Self::NotRead => "NOT_READ",
             Self::Replied => "REPLIED",
             Self::ReplyNotComing => "REPLY_NOT_COMING",
@@ -1728,6 +1730,16 @@ impl OutcomeKind {
             Self::NotCommitted => "NOT_COMMITTED",
             Self::MaybeCommitted => "MAYBE_COMMITTED",
         }
+    }
+}
+
+#[cfg(test)]
+mod outcome_kind_tests {
+    use super::*;
+
+    #[test]
+    fn a_node_that_had_not_ended_has_the_outcome_kind_node_not_ended() {
+        assert_eq!(OutcomeKind::NodeNotEnded.text(), "NODE_NOT_ENDED");
     }
 }
 
