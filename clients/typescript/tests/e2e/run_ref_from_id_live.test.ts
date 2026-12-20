@@ -11,7 +11,7 @@ import { describe, test } from "bun:test";
 import { DurableRunRef, Duration, Horsies } from "../../horsies/src/index.ts";
 import { endedWithin, HORSIES_INDEX_URL, spawnWorker, TS_ROOT, untilLive } from "../support/cli_worker.ts";
 import { withTempDatabase } from "../support/pg.ts";
-import { RESUME_SIGNAL, SIGNAL_WAIT_DEFINITIONS, STARTING_WORKFLOW, WAITING_WORKFLOW } from "../support/signal_wait_definitions.ts";
+import { RESUME_SIGNAL, SIGNAL_BY_ID_WORKFLOW, SIGNAL_WAIT_DEFINITIONS, STARTING_WORKFLOW, WAITING_WORKFLOW } from "../support/signal_wait_definitions.ts";
 
 const TIMEOUT_MS = 120_000;
 
@@ -109,6 +109,36 @@ describe("a signal by a run ref made from an id, on a live worker", () => {
 
       assert.equal(end.kind, "COMPLETED", JSON.stringify(end));
       assert.match(end.value?.started ?? "", /^wr_/u);
+    });
+  }, TIMEOUT_MS);
+
+  test("a durable body signals an id-only ref (not_known retention) to a run in another retention class", async () => {
+    await withSignalWorker("refid_ctx_not_known", async (client) => {
+      const target = await client.start(WAITING_WORKFLOW, { label: "other-class" });
+
+      assert.ok(target.kind === "STARTED");
+
+      const sender = await client.start(SIGNAL_BY_ID_WORKFLOW, {
+        targetRunId: target.run.id.toText(),
+        note: "ctx_of_id",
+      });
+
+      assert.ok(sender.kind === "STARTED");
+
+      const senderEnd = (await client.wait(sender.run, { maxWait: Duration.seconds(25) })) as unknown as {
+        readonly kind: string;
+        readonly value?: { readonly outcome: string };
+      };
+
+      const targetEnd = (await client.wait(target.run, { maxWait: Duration.seconds(25) })) as unknown as {
+        readonly kind: string;
+        readonly value?: { readonly note: string };
+      };
+
+      assert.equal(senderEnd.kind, "COMPLETED", JSON.stringify(senderEnd));
+      assert.equal(senderEnd.value?.outcome, "SIGNALED", JSON.stringify(senderEnd));
+      assert.equal(targetEnd.kind, "COMPLETED", JSON.stringify(targetEnd));
+      assert.deepEqual(targetEnd.value, { note: "other-class:ctx_of_id" });
     });
   }, TIMEOUT_MS);
 });

@@ -20,6 +20,7 @@ import {
 } from "../../horsies/src/v9/caller_tx.ts";
 import { parseChildMode } from "../../horsies/src/v9/child_host.ts";
 import {
+  encodeCtxLocationRetention,
   encodeCtxOnce,
   encodeCtxRetention,
   encodeStepDeadline,
@@ -95,6 +96,9 @@ describe("a missing fact of a reference, deadline, once key or retention is a de
     assert.match(defectOf(() => getWorkflowRefName(durable)).message, /workflow name/);
     assert.match(defectOf(() => getWorkflowRefVersion(durable)).message, /workflow version/);
     assert.match(defectOf(() => getTaskRefName(task)).message, /task name/);
+    assert.deepEqual(encodeCtxLocationRetention(undefined), { kind: "not_known" });
+    assert.deepEqual(encodeCtxLocationRetention(Retention.forever()), { kind: "forever" });
+    assert.deepEqual(encodeCtxLocationRetention(Retention.days(30)), { kind: "days", days: 30 });
   });
 
   it("a deadline with no instant or duration, or an unknown scope, is a defect in the context and the app", () => {
