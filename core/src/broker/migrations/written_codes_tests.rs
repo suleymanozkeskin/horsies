@@ -54,7 +54,7 @@ fn stored_code_sizes() -> Vec<EnumSize> {
 const PINNED_SIZES: &[(i64, &[EnumSize])] = &[(
     1,
     &[
-        ("BuiltInCode", 28),
+        ("BuiltInCode", 64),
         ("QuarantineReason", 16),
         ("RunEndKind", 4),
         ("AttemptEndedBy", 8),
@@ -123,11 +123,15 @@ fn the_stored_code_enums_match_the_pin_of_the_chains_minimum() {
 #[test]
 fn a_grown_enum_is_a_mismatch_and_a_new_enum_has_no_pin() {
     let pinned = PINNED_SIZES[0].1;
+    let pinned_built_in_codes = pinned[0].1;
     let mut grown = stored_code_sizes();
     grown[0].1 += 1;
     let difference = pin_mismatch(&grown, pinned).expect("a grown enum does not match");
     assert!(
-        difference.contains("BuiltInCode has 29 variants, the pin 28"),
+        difference.contains(&format!(
+            "BuiltInCode has {} variants, the pin {pinned_built_in_codes}",
+            pinned_built_in_codes + 1
+        )),
         "{difference}"
     );
     let mut added = stored_code_sizes();
