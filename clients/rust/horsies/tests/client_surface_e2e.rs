@@ -372,6 +372,42 @@ async fn blocking_client_works_off_runtime_and_defects_on_runtime_thread() {
     scope.expect("scope");
 }
 
+/// The stack of the thread that calls the blocking client in the test: the default stack of a Rust
+/// thread (`std::thread::Builder` with no size), the stack that a caller of the client most often has.
+const BLOCKING_CALLER_THREAD_STACK_BYTES: usize = 2 * 1024 * 1024;
+
+/// A blocking start of a workflow runs the start in the engine on the calling thread, not on a thread
+/// of the process runtime. It runs on a thread of the default stack of a Rust thread (a debug build).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_blocking_start_runs_on_a_thread_of_the_default_rust_stack() {
+    let database = ScratchDatabase::create("surface_blocking_stack");
+    let url = database.url.clone();
+    let scope: Result<(), TestRuntimeReason> =
+        TestRuntime::run(defs(), TestSettings::new(url.clone()), async |runtime| {
+            runtime.with_body::<EchoTask, _, _>(echo_body);
+            let handle = std::thread::Builder::new()
+                .stack_size(BLOCKING_CALLER_THREAD_STACK_BYTES)
+                .spawn(move || {
+                    let client = blocking::Client::create(defs(), Config::new(Database::new(url)))
+                        .expect("blocking client should create");
+                    let run = started(
+                        client.start(SimpleWf::call("blocking-stack".to_owned())),
+                        "blocking start",
+                    )
+                    .run;
+                    client.close();
+                    run
+                })
+                .expect("the thread starts");
+            let run = handle.join().expect("the blocking thread ends");
+            runtime.run_until_idle(100).await.expect("run the workflow");
+            assert_eq!(completed(runtime, &run).await, "echo:blocking-stack");
+            Ok(())
+        })
+        .await;
+    scope.expect("scope");
+}
+
 /// A registered body that writes no progress.
 struct PlainTask;
 
