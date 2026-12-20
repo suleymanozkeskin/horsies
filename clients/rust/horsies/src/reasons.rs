@@ -210,6 +210,8 @@ pub enum DeployCode {
     WorkerStoppedDuringCheck,
     /// The PostgreSQL server is older than the minimum supported version, PostgreSQL 16.
     DatabaseServerVersionUnsupported,
+    WakeUpRouteNotRegistered,
+    TaskNotQueued,
 }
 
 /// The causes of an [`InvalidCall`]: a value refused at the boundary. Nothing was written.
@@ -257,6 +259,13 @@ pub enum InvalidCallCode {
     TimeBeforeMinimum,
     TimeNotWholeMicroseconds,
     DurationNotWholeMicroseconds,
+    SignalNameReserved,
+    WindowEndsBeforeStart,
+    BatchEmpty,
+    QueueNameInvalid,
+    CallStorageMismatch,
+    InputNotJson,
+    IdGenerationFailed,
 }
 
 code_text!(

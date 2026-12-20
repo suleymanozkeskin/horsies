@@ -417,7 +417,7 @@ fn the_bounds_of_a_signal_request_refuse_it_at_prepare_with_the_subject_of_the_c
         kinds,
         vec![
             RefusalKind::InvalidCall {
-                code: InvalidCallCode::NameInvalid,
+                code: InvalidCallCode::SignalNameReserved,
                 field: CallField::Payload
             },
             RefusalKind::InvalidCall {
@@ -642,6 +642,14 @@ fn the_validation_and_the_held_errors_convert_to_their_codes() {
     let validation = kind_of(SignalValidationError::SignalNameReserved.failure(&site));
     assert_eq!(
         validation,
+        RefusalKind::InvalidCall {
+            code: InvalidCallCode::SignalNameReserved,
+            field: CallField::Payload
+        }
+    );
+    let name_length = kind_of(SignalValidationError::SignalNameLength { bytes: 0 }.failure(&site));
+    assert_eq!(
+        name_length,
         RefusalKind::InvalidCall {
             code: InvalidCallCode::NameInvalid,
             field: CallField::Payload

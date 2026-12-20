@@ -140,6 +140,9 @@ pub enum StoredWhat {
     InstallationRow,
     /// A stored feed group or one of its events does not decode.
     FeedGroup,
+    /// A stored record of a caller command does not read: it names an entry
+    /// that no command of the outbox holds.
+    CommandRecord,
 }
 
 /// The core invariants that a broken path can break: one variant per
@@ -235,6 +238,9 @@ pub enum ContractDefect {
     /// A held command of the caller's transaction has a payload that the core
     /// wrote and cannot read back.
     HeldCommandPayloadMalformed,
+    /// The detail of a command answer that the core wrote is above the most
+    /// that a stored answer holds.
+    AnswerDetailOverMaximum,
     /// A stored apply refusal is one that the verb of its deferred call never
     /// answers (a key conflict of a call with no key, a batch item refusal of
     /// a single call).

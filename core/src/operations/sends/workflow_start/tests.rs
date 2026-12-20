@@ -14,6 +14,8 @@
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+use crate::core::history::identity::uuid7::Uuid7Error;
+
 use super::fixture::{
     connected, failed_run, harness, lineage, prepared_keyed_start, prepared_start, rerun_key,
     rerun_request, GRAPH,
@@ -226,7 +228,7 @@ fn each_start_error_of_the_registrations_and_the_keys_answers_the_code_of_its_v9
                 workflow_name: "w".to_owned(),
                 version: 1,
             },
-            RefusalCode::WorkflowVersionNotRegistered,
+            RefusalCode::WakeUpRouteNotRegistered,
         ),
         (
             StartWorkflowError::RunLimitOfDefinitionDiffers {
@@ -325,7 +327,11 @@ fn each_validation_error_answers_the_code_of_its_class() {
         ),
         (
             WorkflowStartValidationError::BatchEmpty,
-            RefusalCode::CountOutOfRange,
+            RefusalCode::BatchEmpty,
+        ),
+        (
+            WorkflowStartValidationError::IdGenerationFailed(Uuid7Error::ClockOutOfRange),
+            RefusalCode::IdGenerationFailed,
         ),
         (
             WorkflowStartValidationError::BatchOverMaximum {
@@ -539,7 +545,7 @@ fn the_other_rerun_errors_answer_the_code_of_their_class() {
         ),
         (
             WorkflowRerunError::Prepare(WorkflowStartValidationError::BatchEmpty),
-            RefusalCode::CountOutOfRange,
+            RefusalCode::BatchEmpty,
         ),
         (
             WorkflowRerunError::Start(StartWorkflowError::ClusterSettingsNotRegistered),
@@ -592,7 +598,7 @@ fn a_start_that_fails_its_boundary_check_is_refused_with_the_call_as_subject() {
         WorkflowForm::Graph,
     )
     .expect_err("an empty batch is refused");
-    assert_eq!(refusal.code(), RefusalCode::CountOutOfRange);
+    assert_eq!(refusal.code(), RefusalCode::BatchEmpty);
     assert_eq!(refusal.subject.call, CallName::StartBatch);
 }
 

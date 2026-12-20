@@ -79,7 +79,7 @@ async fn a_wire_send_with_a_priority_above_its_bound_is_refused_on_the_priority(
 }
 
 #[tokio::test]
-async fn an_input_slot_that_is_not_json_is_refused_input_refused_on_the_input() {
+async fn an_input_slot_that_is_not_json_is_refused_input_not_json_on_the_input() {
     let fixture = TaskSendFixture::new().await;
     let client = client_on(fixture.pool.url());
     let input = b"{not json";
@@ -92,7 +92,7 @@ async fn an_input_slot_that_is_not_json_is_refused_input_refused_on_the_input() 
         )
         .await,
     );
-    assert_refused(&record, "InvalidCall", "INPUT_REFUSED", "input");
+    assert_refused(&record, "InvalidCall", "INPUT_NOT_JSON", "input");
 }
 
 #[tokio::test]

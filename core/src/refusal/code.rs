@@ -232,6 +232,10 @@ pub enum RefusalCode {
     WorkerStoppedDuringCheck,
     /// The code of a `DeployError` refusal: the call is valid and the deployment is not ready.
     DatabaseServerVersionUnsupported,
+    /// The code of a `DeployError` refusal: the call is valid and the deployment is not ready.
+    WakeUpRouteNotRegistered,
+    /// The code of a `DeployError` refusal: the call is valid and the deployment is not ready.
+    TaskNotQueued,
     /// Two workflow declarations have the same name. A workflow is declared once.
     /// The code of an `InvalidCall` refusal: a call argument failed its boundary check.
     InputRefused,
@@ -317,6 +321,20 @@ pub enum RefusalCode {
     TimeNotWholeMicroseconds,
     /// The code of an `InvalidCall` refusal: a call argument failed its boundary check.
     DurationNotWholeMicroseconds,
+    /// The code of an `InvalidCall` refusal: a call argument failed its boundary check.
+    SignalNameReserved,
+    /// The code of an `InvalidCall` refusal: a call argument failed its boundary check.
+    WindowEndsBeforeStart,
+    /// The code of an `InvalidCall` refusal: a call argument failed its boundary check.
+    BatchEmpty,
+    /// The code of an `InvalidCall` refusal: a call argument failed its boundary check.
+    QueueNameInvalid,
+    /// The code of an `InvalidCall` refusal: a call argument failed its boundary check.
+    CallStorageMismatch,
+    /// The code of an `InvalidCall` refusal: a call argument failed its boundary check.
+    InputNotJson,
+    /// The code of an `InvalidCall` refusal: a call argument failed its boundary check.
+    IdGenerationFailed,
     /// The code of a domain or recovery class of refusal.
     KeyConflict,
     /// The code of a domain or recovery class of refusal.
@@ -574,6 +592,8 @@ macro_rules! deploy_code_arms {
             DeployCode::DatabaseInstallationTableMissing => Self::DatabaseInstallationTableMissing,
             DeployCode::WorkerStoppedDuringCheck => Self::WorkerStoppedDuringCheck,
             DeployCode::DatabaseServerVersionUnsupported => Self::DatabaseServerVersionUnsupported,
+            DeployCode::WakeUpRouteNotRegistered => Self::WakeUpRouteNotRegistered,
+            DeployCode::TaskNotQueued => Self::TaskNotQueued,
         }
     };
 }
@@ -631,6 +651,13 @@ impl From<InvalidCallCode> for RefusalCode {
             InvalidCallCode::TimeBeforeMinimum => Self::TimeBeforeMinimum,
             InvalidCallCode::TimeNotWholeMicroseconds => Self::TimeNotWholeMicroseconds,
             InvalidCallCode::DurationNotWholeMicroseconds => Self::DurationNotWholeMicroseconds,
+            InvalidCallCode::SignalNameReserved => Self::SignalNameReserved,
+            InvalidCallCode::WindowEndsBeforeStart => Self::WindowEndsBeforeStart,
+            InvalidCallCode::BatchEmpty => Self::BatchEmpty,
+            InvalidCallCode::QueueNameInvalid => Self::QueueNameInvalid,
+            InvalidCallCode::CallStorageMismatch => Self::CallStorageMismatch,
+            InvalidCallCode::InputNotJson => Self::InputNotJson,
+            InvalidCallCode::IdGenerationFailed => Self::IdGenerationFailed,
         }
     }
 }

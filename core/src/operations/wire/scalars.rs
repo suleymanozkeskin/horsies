@@ -135,7 +135,7 @@ pub enum UserJsonRefused {
     /// The text is above [`STORED_VALUE_MAXIMUM`] bytes: `VALUE_TOO_LARGE`.
     #[error(transparent)]
     AboveBound(BytesAboveBound),
-    /// The text is not strict JSON: `INPUT_REFUSED`.
+    /// The text is not strict JSON: `INPUT_NOT_JSON`.
     #[error(transparent)]
     NotJson(StrictJsonError),
     /// The JSON is not a user value (a reserved key, a depth above the
@@ -149,7 +149,8 @@ impl UserJsonRefused {
     pub const fn invalid_call(&self) -> InvalidCallCode {
         match self {
             Self::AboveBound(_) => InvalidCallCode::ValueTooLarge,
-            Self::NotJson(_) | Self::NotUserValue(_) => InvalidCallCode::InputRefused,
+            Self::NotJson(_) => InvalidCallCode::InputNotJson,
+            Self::NotUserValue(_) => InvalidCallCode::InputRefused,
         }
     }
 }

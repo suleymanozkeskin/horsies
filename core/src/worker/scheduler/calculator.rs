@@ -139,7 +139,7 @@ impl FireTimesError {
         match self {
             Self::InvalidPattern { .. } => InvalidCallCode::TextFormMalformed,
             Self::InvalidTimezone(_) => InvalidCallCode::TimeZoneMissing,
-            Self::EndBeforeStart { .. } => InvalidCallCode::DurationOutOfRange,
+            Self::EndBeforeStart { .. } => InvalidCallCode::WindowEndsBeforeStart,
             Self::LimitOutOfRange { .. } => InvalidCallCode::CountOutOfRange,
             Self::AnchorOutOfRange { .. } => InvalidCallCode::DurationOutOfRange,
         }
@@ -1819,6 +1819,22 @@ mod tests {
         assert_eq!(
             try_next_run_at(&cron, utc(2026, 7, 1, 4, 15, 0), "UTC").unwrap(),
             Some(utc(2026, 7, 1, 8, 15, 0))
+        );
+    }
+
+    /// A window that ends before it starts and an interval whose fire times
+    /// overflow from the anchor are two causes: two codes.
+    #[test]
+    fn a_window_that_ends_before_it_starts_and_an_overflowing_anchor_answer_two_codes() {
+        let start = Utc.with_ymd_and_hms(2026, 1, 2, 0, 0, 0).unwrap();
+        let end = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
+        assert_eq!(
+            FireTimesError::EndBeforeStart { start, end }.invalid_call_code(),
+            InvalidCallCode::WindowEndsBeforeStart
+        );
+        assert_eq!(
+            FireTimesError::AnchorOutOfRange { anchor: end, start }.invalid_call_code(),
+            InvalidCallCode::DurationOutOfRange
         );
     }
 }

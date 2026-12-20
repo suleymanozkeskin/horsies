@@ -1346,9 +1346,7 @@ mod tests {
         assert_eq!(empty, SendValidationError::BatchEmpty);
         assert_eq!(
             stored_code_in_test(empty.clone(), CallName::Send),
-            Some(StoredRefusalCode::InvalidCall(
-                InvalidCallCode::CountOutOfRange
-            ))
+            Some(StoredRefusalCode::InvalidCall(InvalidCallCode::BatchEmpty))
         );
 
         let ok_1000 = prepare_task_send_batch(
