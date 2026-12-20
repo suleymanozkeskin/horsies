@@ -402,7 +402,7 @@ pub async fn check_live(
     findings.extend(workers::child_exit_findings(pool, log).await?);
     findings.extend(workers::orphaned_task_run_findings(pool, log).await?);
     findings.extend(routes::unserved_route_findings(pool, log).await?);
-    let installation = RecordedInstallation::NotRecorded;
+    let installation = read_installation_on(pool).await?;
     Ok(match findings.is_empty() {
         true => LiveCheckAnswer::Passed { installation },
         false => LiveCheckAnswer::Problems {
