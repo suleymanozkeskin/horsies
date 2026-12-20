@@ -1,0 +1,142 @@
+{
+  "case": {
+    "events": [],
+    "faults": [],
+    "gen_version": 10,
+    "mode": "mixed",
+    "program": {
+      "end": {
+        "completes_when": {
+          "refs": [
+            {
+              "ended": false,
+              "node": "n0",
+              "t": "Ref"
+            }
+          ],
+          "t": "AllOf"
+        },
+        "output": "n0",
+        "t": "GraphEnd"
+      },
+      "nodes": [
+        {
+          "child": {
+            "body": [
+              {
+                "label": "L1",
+                "t": "StartStep",
+                "work": {
+                  "hook": false,
+                  "palette_task": "gen_task_none",
+                  "path": "r.n0.s0",
+                  "script": [
+                    {
+                      "t": "ScriptOk"
+                    }
+                  ],
+                  "t": "Work"
+                }
+              },
+              {
+                "t": "Sleep",
+                "units": 3
+              },
+              {
+                "at_parent_end": "KEEP_RUNNING",
+                "child": {
+                  "end": {
+                    "completes_when": {
+                      "refs": [
+                        {
+                          "ended": false,
+                          "node": "n0",
+                          "t": "Ref"
+                        }
+                      ],
+                      "t": "AllOf"
+                    },
+                    "output": "n0",
+                    "t": "GraphEnd"
+                  },
+                  "nodes": [
+                    {
+                      "bind": [],
+                      "id": "n0",
+                      "t": "TaskNode",
+                      "waits_for": null,
+                      "work": {
+                        "hook": false,
+                        "palette_task": "gen_task_none",
+                        "path": "r.n0.s2.n0",
+                        "script": [
+                          {
+                            "code": "ERR_A",
+                            "t": "ScriptDeclaredError"
+                          }
+                        ],
+                        "t": "Work"
+                      }
+                    }
+                  ],
+                  "path": "r.n0.s2",
+                  "t": "Graph"
+                },
+                "label": "L2",
+                "t": "StartChild"
+              },
+              {
+                "labels": [
+                  "L1"
+                ],
+                "t": "StopSteps"
+              },
+              {
+                "labels": [
+                  "L2"
+                ],
+                "t": "WaitAll"
+              }
+            ],
+            "ending": {
+              "t": "ReturnOk"
+            },
+            "path": "r.n0",
+            "t": "Durable",
+            "version": 2
+          },
+          "id": "n0",
+          "t": "ChildNode",
+          "waits_for": null
+        }
+      ],
+      "path": "r",
+      "t": "Graph"
+    },
+    "root_send": null,
+    "root_start": {
+      "t": "PlainStart"
+    },
+    "runtime": "test_runtime",
+    "seed": "00000000000000d5",
+    "t": "Case"
+  },
+  "known": [
+    {
+      "difference": "/value/entries[]/views",
+      "engine_code": null,
+      "invariant": "model_end",
+      "subject_kind": "PATH"
+    }
+  ],
+  "name": "graph_output_of_durable_child_keeps_stop_step_views",
+  "reason": "The graph end value that repeats a durable child summary carries the views of its StopSteps entries, as the end value of the durable run does. The Python observer filled the views only in the durable run end value; fixed in observe._stop_views. The case is seed 213 without events and faults.",
+  "saved_on": "2026-12-20",
+  "status": "fixed",
+  "target": {
+    "difference": "/value/entries[]/views",
+    "engine_code": null,
+    "invariant": "model_end",
+    "subject_kind": "PATH"
+  }
+}

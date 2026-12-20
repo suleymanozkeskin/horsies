@@ -10,6 +10,7 @@ from tests.e2e.generated.case import (
     ChildNode,
     Event,
     Fault,
+    OnFailReturnOutcome,
     Publish,
     Ref,
     RunStep,
@@ -21,13 +22,18 @@ from tests.e2e.generated.case import (
 from tests.e2e.generated.model import (
     Choices,
     ChoiceRefused,
+    EndFailed,
     PublishedAnyPrefix,
     ViewCancelled,
+    ViewCompleted,
+    ViewDeclared,
+    ViewOutcomeReturned,
     expect,
     loss_codes_of_mode,
 )
 from tests.e2e.generated.test_model import (
     CONTINUE,
+    OK,
     ZERO_SEED,
     case_of,
     declared,
@@ -72,6 +78,48 @@ def test_m3_a_lost_attempt_has_an_effect_only_when_a_fault_of_the_case_loses_it_
     lost = Choices(lost_attempts={'r.s0': {1: 'ATTEMPT_LOST_WITH_WORKER'}})
     assert result(_lost_case('AFTER_BEGIN_COMMIT'), lost).works['r.s0'].effect == 'absent'
     assert result(_lost_case('BEFORE_END_COMMIT'), lost).works['r.s0'].effect == 'possible'
+
+
+def test_a_database_step_selects_its_script_by_counted_body_start_and_a_commit_fault_adds_one() -> None:
+    """O11: a database step body selects its script entry by its counted body start. A fired
+    `BEFORE_DATABASE_STEP_COMMIT` rolls the attempt back and its body runs again: the extra start selects the next
+    script entry, the attempt ends with that entry, and a retry counts the next body start after it."""
+    step = RunStep('database', work('r.s0', 'gen_db_step_retry', OK, declared('ERR_B')), OnFailReturnOutcome())
+    case = Case(
+        GEN_VERSION,
+        ZERO_SEED,
+        'test_runtime',
+        'isolated',
+        durable('r', step),
+        (),
+        (Fault(0, 'BEFORE_DATABASE_STEP_COMMIT'),),
+    )
+    assert validate(case) == (), validate(case)
+    plain = result(case)
+    assert plain.works['r.s0'].view == ViewCompleted()
+    assert (plain.works['r.s0'].attempts_min, plain.works['r.s0'].attempts_max) == (1, 1)
+    shifted = result(case, Choices(extra_database_starts={'r.s0': {1: 1}}))
+    assert shifted.works['r.s0'].view == ViewDeclared('ERR_B')
+    assert (shifted.works['r.s0'].attempts_min, shifted.works['r.s0'].attempts_max) == (2, 2)
+    assert isinstance(shifted.runs['r'].end, EndFailed)
+    assert shifted.runs['r'].end.view == ViewOutcomeReturned(ViewDeclared('ERR_B'))
+
+
+def test_extra_body_starts_belong_to_a_database_step_and_to_an_attempt_that_ran() -> None:
+    """A queued step has no counted body start, an extra start count is not negative and an attempt that never ran has
+    no extra start: the model refuses each choice with its subject."""
+    queued = case_of(durable('r', RunStep('queued', work('r.s0'), OnFailReturnOutcome())))
+    refused = expect(queued, Choices(extra_database_starts={'r.s0': {1: 1}}))
+    assert isinstance(refused, ChoiceRefused) and refused.subject == 'r.s0' and 'database step' in refused.cause
+    database = case_of(
+        durable('r', RunStep('database', work('r.s0', 'gen_db_step', OK), OnFailReturnOutcome()))
+    )
+    negative = expect(database, Choices(extra_database_starts={'r.s0': {1: -1}}))
+    assert isinstance(negative, ChoiceRefused) and negative.subject == 'r.s0' and 'negative' in negative.cause
+    never_ran = expect(database, Choices(extra_database_starts={'r.s0': {2: 1}}))
+    assert isinstance(never_ran, ChoiceRefused) and never_ran.subject == 'r.s0' and 'never ran' in never_ran.cause
+    unused = expect(database, Choices(extra_database_starts={'r.s9': {1: 1}}))
+    assert isinstance(unused, ChoiceRefused) and unused.subject == 'r.s9'
 
 
 def test_m4_a_cancelled_run_keeps_the_publishes_of_the_windows_before_the_cancel() -> None:

@@ -316,6 +316,9 @@ class Choices:
 
     - `lost_attempts[path][n]`: the end code of attempt `n` of the work at `path`, for each attempt that a fault took. The
       code must be one that a crash point gives in the case's mode (`loss_code_of_crash_point`).
+    - `extra_database_starts[path][n]`: the number of extra body starts of attempt `n` of the database step at `path`.
+      A fired `BEFORE_DATABASE_STEP_COMMIT` rolls the attempt back and runs its body again; the extra start advances the
+      counted body start of every later attempt (the body selects its script entry by its counted start).
     - `picks[key]`: the option the engine took at a pick point (the keys are in `Expectation.choice_points`). The key
       `run_exists:<path>` says `exists` or `never_existed` for a run that the model lists as `possible`.
     - `ended_sets[key]`: the node ids that had ended when a node behind an any-of or quorum join started.
@@ -327,6 +330,7 @@ class Choices:
     """
 
     lost_attempts: Mapping[str, Mapping[int, str]] = field(default_factory=lambda: {})
+    extra_database_starts: Mapping[str, Mapping[int, int]] = field(default_factory=lambda: {})
     picks: Mapping[str, str] = field(default_factory=lambda: {})
     ended_sets: Mapping[str, frozenset[str]] = field(default_factory=lambda: {})
     start_ranks: Mapping[str, int] = field(default_factory=lambda: {})
@@ -800,13 +804,17 @@ def _simulate_step(
     start_window: int,
     start_pass: int,
     lost: Mapping[int, str],
+    extra_starts: Mapping[int, int],
     owner: _Run | None,
     next_rank: Callable[[], int],
     first_rank: int | None = None,
 ) -> _Step:
     """The attempts of one task run: its retry policy, its script and the attempts that a fault took (D05, D07, O08).
 
-    Attempt n runs `script[min(n, len) - 1]`. A failed attempt is retried when its trigger is in the policy's `retry_on`
+    Attempt n runs `script[min(n, len) - 1]` for a queued or inline step. A database step has no attempt number: it counts
+    its body starts (O11). Its body selects `script[min(start, len) - 1]`, where `start` counts every body start of the
+    step: one for each attempt before it, one for the attempt itself and one for each extra start of a fired
+    `BEFORE_DATABASE_STEP_COMMIT` fault. A failed attempt is retried when its trigger is in the policy's `retry_on`
     and attempts are left; the next attempt starts `delay_units` windows later. A raise is not a declared error: no
     palette task retries it. Each attempt has a `Key`: the first runs in `start_pass`; a retry without delay runs one
     pass later; a retry after whole units runs in the pass of the attempt before it (module docstring).
@@ -814,13 +822,21 @@ def _simulate_step(
     spec = RETRY_SPECS[work.palette_task]
     if kind == 'database' and work.palette_task not in DATABASE_TASKS:
         raise ModelRefusal(work.path, f'a database step cannot call {work.palette_task}')
+    if kind != 'database' and extra_starts:
+        raise ModelRefusal(work.path, 'only a database step has extra body starts')
     if kind == 'database' and lost:
         raise ModelRefusal(work.path, 'a database step has no lost attempt: its transaction rolls back (O11)')
     attempts: list[_Attempt] = []
     key: Key = (start_window, start_pass, next_rank() if first_rank is None else first_rank)
+    body_start = 1
     for number in range(1, spec.max_attempts + 1):
-        attempt = _attempt(work, number, key, lost)
+        extra = extra_starts.get(number, 0) if kind == 'database' else 0
+        if extra < 0:
+            raise ModelRefusal(work.path, f'attempt {number} has a negative extra body start count {extra}')
+        script_number = body_start + extra if kind == 'database' else number
+        attempt = _attempt(work, number, key, lost, script_number)
         attempts.append(attempt)
+        body_start += 1 + extra
         retry = number < spec.max_attempts and _trigger(attempt) in spec.retry_on
         if not retry:
             break
@@ -828,17 +844,23 @@ def _simulate_step(
             key = (key[0], key[1] + 1, next_rank())
         else:
             key = (key[0] + spec.delay_units, key[1], next_rank())
-    extra = set(lost) - {a.number for a in attempts}
-    if extra:
-        raise ModelRefusal(work.path, f'lost attempts {sorted(extra)} were never run: only {len(attempts)} attempts ran')
+    extra_lost = set(lost) - {a.number for a in attempts}
+    if extra_lost:
+        raise ModelRefusal(work.path, f'lost attempts {sorted(extra_lost)} were never run: only {len(attempts)} attempts ran')
+    never_ran = set(extra_starts) - {a.number for a in attempts}
+    if never_ran:
+        raise ModelRefusal(
+            work.path,
+            f'extra body starts {sorted(never_ran)} were given for attempts that never ran: only {len(attempts)} attempts ran',
+        )
     last = attempts[-1]
     return _Step(work, kind, start_window, attempts, _view_of(last), last.window, owner, view=_view_of(last))
 
 
-def _attempt(work: Work, number: int, key: Key, lost: Mapping[int, str]) -> _Attempt:
+def _attempt(work: Work, number: int, key: Key, lost: Mapping[int, str], script_number: int) -> _Attempt:
     if number in lost:
         return _Attempt(number, key, 'lost', lost[number])
-    behaviour = work.script[min(number, len(work.script)) - 1]
+    behaviour = work.script[min(script_number, len(work.script)) - 1]
     match behaviour:
         case ScriptOk():
             return _Attempt(number, key, 'ok', None)
@@ -961,11 +983,12 @@ class _World:
     ) -> _Step:
         """The attempts of one task run whose first attempt is in `start_window`, with the attempts that a fault took."""
         lost = self.choices.lost_attempts.get(work.path, {})
+        extra_starts = self.choices.extra_database_starts.get(work.path, {})
         allowed = loss_codes_of_mode(self.case.mode, CRASH_POINTS, self.case.runtime)
         for number, code in sorted(lost.items()):
             if code not in allowed:
                 raise ModelRefusal(work.path, f'attempt {number} ended {code}: no crash point gives it in mode {self.case.mode}')
-        return _simulate_step(work, kind, start_window, start_pass, lost, run, self.next_rank, first_rank)
+        return _simulate_step(work, kind, start_window, start_pass, lost, extra_starts, run, self.next_rank, first_rank)
 
     # --- sends: task runs that a body does not wait for --------------------------------------------------------
 
@@ -2272,6 +2295,9 @@ class _World:
         for path in self.choices.lost_attempts:
             if path not in works and self.choices.lost_attempts[path]:
                 raise ModelRefusal(path, 'lost attempts were given for a task run that the model did not start')
+        for path in self.choices.extra_database_starts:
+            if path not in works and self.choices.extra_database_starts[path]:
+                raise ModelRefusal(path, 'extra body starts were given for a task run that the model did not start')
 
     def loss_may_follow_body(self, step: _Step) -> bool:
         """Whether a lost attempt of `step` may have run its body before the loss (design 3.5). `AFTER_BEGIN_COMMIT` and
