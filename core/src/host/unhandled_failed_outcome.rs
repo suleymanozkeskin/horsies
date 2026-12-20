@@ -19,7 +19,7 @@
 
 use crate::catalog::BuiltInCode;
 use crate::core::codec::JsonText;
-use crate::core::defaults::DEFINITION_NAME_MAX_BYTES;
+use crate::core::defaults::{DEFINITION_NAME_MAX_BYTES, STORED_VALUE_MAXIMUM};
 use crate::core::task::TaskError;
 use crate::workflow_engine::durable::DurableBodyResult;
 
@@ -31,7 +31,7 @@ pub enum UnhandledFailedOutcomeName {
 }
 
 /// Why the names of an unhandled failed outcome are refused.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum UnhandledFailedOutcomeRefused {
     /// A name is empty.
     #[error("the {name:?} name of an unhandled failed outcome is empty")]
@@ -45,6 +45,17 @@ pub enum UnhandledFailedOutcomeRefused {
         bytes: usize,
         maximum: usize,
     },
+    /// The returned outcome's error data is not UTF-8 text.
+    #[error("the error data of a returned failed outcome has {bytes} bytes that are not UTF-8")]
+    ErrorDataNotUtf8 { bytes: usize },
+    /// The returned outcome's error data is not strict JSON.
+    #[error("the error data of a returned failed outcome is not strict JSON ({reason}); it has {bytes} bytes")]
+    ErrorDataNotJson { bytes: usize, reason: String },
+    /// The returned outcome's error data is over the stored value maximum.
+    #[error(
+        "the error data of a returned failed outcome has {bytes} bytes; the most is {maximum}"
+    )]
+    ErrorDataTooLarge { bytes: usize, maximum: usize },
 }
 
 /// A failed outcome that the code of an attempt or a durable body never looked
@@ -137,9 +148,33 @@ impl ReturnedFailedOutcome {
 
     /// This outcome with its encoded error data, as the client encoded the
     /// returned failed outcome. Pure.
-    pub fn with_error_data(mut self, error_data: Vec<u8>) -> Self {
+    ///
+    /// Errors: [`UnhandledFailedOutcomeRefused`] when the data is over
+    /// [`STORED_VALUE_MAXIMUM`] bytes, is not UTF-8, or is not strict JSON.
+    pub fn with_error_data(
+        mut self,
+        error_data: Vec<u8>,
+    ) -> Result<Self, UnhandledFailedOutcomeRefused> {
+        let maximum = usize::try_from(STORED_VALUE_MAXIMUM).unwrap_or(usize::MAX);
+        if error_data.len() > maximum {
+            return Err(UnhandledFailedOutcomeRefused::ErrorDataTooLarge {
+                bytes: error_data.len(),
+                maximum,
+            });
+        }
+        let text = std::str::from_utf8(&error_data).map_err(|_| {
+            UnhandledFailedOutcomeRefused::ErrorDataNotUtf8 {
+                bytes: error_data.len(),
+            }
+        })?;
+        if let Err(error) = JsonText::parse(text) {
+            return Err(UnhandledFailedOutcomeRefused::ErrorDataNotJson {
+                bytes: error_data.len(),
+                reason: error.to_string(),
+            });
+        }
         self.error_data = Some(error_data);
-        self
+        Ok(self)
     }
 
     /// The encoded error data of the returned outcome, when the client gave it.
@@ -159,11 +194,12 @@ impl ReturnedFailedOutcome {
     /// The error that ends a task attempt with this outcome. Pure.
     pub fn into_task_error(self) -> TaskError {
         let message = self.message();
-        let data = self
-            .error_data
-            .as_deref()
-            .and_then(|bytes| std::str::from_utf8(bytes).ok())
-            .and_then(|text| JsonText::parse(text).ok());
+        let data = self.error_data.as_deref().map(|bytes| {
+            let text = std::str::from_utf8(bytes)
+                .expect("a returned failed outcome's error data is UTF-8 after validation");
+            JsonText::parse(text)
+                .expect("a returned failed outcome's error data is strict JSON after validation")
+        });
         let mut error = TaskError::from_built_in_code(BuiltInCode::FailedOutcomeReturned, message);
         error.data = data;
         error
@@ -308,7 +344,9 @@ mod tests {
     #[test]
     fn a_returned_outcome_carries_its_encoded_error_data_into_a_task_error_and_a_body_result() {
         let data = br#"{"error_code":"ERR_A"}"#.to_vec();
-        let returned = returned().with_error_data(data.clone());
+        let returned = returned()
+            .with_error_data(data.clone())
+            .expect("valid strict JSON error data");
         let task_error = returned.clone().into_task_error();
         assert_eq!(
             task_error.data.as_ref().map(|text| text.get()),
@@ -326,6 +364,18 @@ mod tests {
                 error_data: Some(data),
             }
         );
+    }
+
+    #[test]
+    fn invalid_error_data_is_refused_at_the_boundary() {
+        assert!(matches!(
+            returned().with_error_data(b"not json".to_vec()),
+            Err(UnhandledFailedOutcomeRefused::ErrorDataNotJson { .. })
+        ));
+        assert!(matches!(
+            returned().with_error_data(vec![0xff, 0xfe]),
+            Err(UnhandledFailedOutcomeRefused::ErrorDataNotUtf8 { .. })
+        ));
     }
 
     #[test]

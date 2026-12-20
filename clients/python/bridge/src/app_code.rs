@@ -1148,17 +1148,21 @@ fn parse_body_outcome_end(kind: &str, d: &Bound<'_, PyDict>) -> Result<BodyOutco
         )
         .map(BodyOutcomeEnd::MaybeNeverLookedAt)
         .map_err(|refused| refused.to_string()),
-        "FAILED_OUTCOME_RETURNED" => ReturnedFailedOutcome::new(
-            &req_str(d, "call").unwrap_or_default(),
-            &req_str(d, "outcome").unwrap_or_default(),
-            &req_str(d, "reason_code").unwrap_or_default(),
-        )
-        .map(|returned| match opt_py_bytes(d, "error_data") {
-            Some(data) => returned.with_error_data(data),
-            None => returned,
-        })
-        .map(BodyOutcomeEnd::Returned)
-        .map_err(|refused| refused.to_string()),
+        "FAILED_OUTCOME_RETURNED" => {
+            let returned = ReturnedFailedOutcome::new(
+                &req_str(d, "call").unwrap_or_default(),
+                &req_str(d, "outcome").unwrap_or_default(),
+                &req_str(d, "reason_code").unwrap_or_default(),
+            )
+            .map_err(|refused| refused.to_string())?;
+            let returned = match opt_py_bytes(d, "error_data") {
+                Some(data) => returned
+                    .with_error_data(data)
+                    .map_err(|refused| refused.to_string())?,
+                None => returned,
+            };
+            Ok(BodyOutcomeEnd::Returned(returned))
+        }
         other => Err(format!("{other:?} is not the kind of a body outcome end")),
     }
 }

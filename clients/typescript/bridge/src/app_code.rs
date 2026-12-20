@@ -860,17 +860,19 @@ fn returned_failed_outcome_end(
     reason_code: Option<String>,
     error_data: Option<Vec<u8>>,
 ) -> Result<BodyOutcomeEnd, String> {
-    ReturnedFailedOutcome::new(
+    let end = ReturnedFailedOutcome::new(
         call.as_deref().unwrap_or(""),
         outcome.as_deref().unwrap_or(""),
         reason_code.as_deref().unwrap_or(""),
     )
-    .map(|end| match error_data {
-        Some(bytes) => end.with_error_data(bytes),
+    .map_err(|refused| refused.to_string())?;
+    let end = match error_data {
+        Some(bytes) => end
+            .with_error_data(bytes)
+            .map_err(|refused| refused.to_string())?,
         None => end,
-    })
-    .map(BodyOutcomeEnd::Returned)
-    .map_err(|refused| refused.to_string())
+    };
+    Ok(BodyOutcomeEnd::Returned(end))
 }
 
 /// The Maybe outcome the body never looked at. An empty name or a name over the bound is the
