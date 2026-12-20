@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { describe, test } from "bun:test";
+import { describe, test } from "node:test";
 
 import { Client } from "pg";
 
@@ -110,7 +110,7 @@ async function withLiveWorker(label: string, body: (client: Horsies, databaseUrl
 }
 
 describe("a live worker ends and refuses as the spec says", () => {
-  test("the end of a body that is no result, has the wrong type or names an undeclared error; refused send options and inputs", async () => {
+  test("the end of a body that is no result, has the wrong type or names an undeclared error; refused send options and inputs", { timeout: TIMEOUT_MS }, async () => {
     await withLiveWorker("tsfix_ends", async (client) => {
       assert.equal(codeOf(await endOf(client, NOT_A_RESULT, 1)), "RETURN_NOT_A_TASK_RESULT");
       assert.equal(codeOf(await endOf(client, WRONG_TYPE, 1)), "RETURN_TYPE_MISMATCH");
@@ -144,9 +144,9 @@ describe("a live worker ends and refuses as the spec says", () => {
 
       assert.deepEqual([hole.kind, number.kind, noOffset.kind], ["NOT_SENT", "NOT_SENT", "NOT_SENT"]);
     });
-  }, TIMEOUT_MS);
+  });
 
-  test("a priority, retention or delay the wire cannot carry is refused at every send and start entry, in and out of a caller transaction", async () => {
+  test("a priority, retention or delay the wire cannot carry is refused at every send and start entry, in and out of a caller transaction", { timeout: TIMEOUT_MS }, async () => {
     await withLiveWorker("tsfix_options", async (client, databaseUrl) => {
       const refusedOptions: ReadonlyArray<readonly [string, string, Record<string, unknown>]> = [
         ["priority", "COUNT_OUT_OF_RANGE", { priority: 1.5 }],
@@ -214,9 +214,9 @@ describe("a live worker ends and refuses as the spec says", () => {
         await pg.end();
       }
     });
-  }, TIMEOUT_MS);
+  });
 
-  test("a worker that another worker declared dead stops itself and exits with 5 (SELF_STOPPED_BY_LIVENESS)", async () => {
+  test("a worker that another worker declared dead stops itself and exits with 5 (SELF_STOPPED_BY_LIVENESS)", { timeout: TIMEOUT_MS }, async () => {
     const directory = mkdtempSync(path.join(tmpdir(), "horsies-ts-liveness-"));
 
     try {
@@ -252,9 +252,9 @@ describe("a live worker ends and refuses as the spec says", () => {
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
-  }, TIMEOUT_MS);
+  });
 
-  test("a caller transaction used after its commit or rollback sends nothing", async () => {
+  test("a caller transaction used after its commit or rollback sends nothing", { timeout: TIMEOUT_MS }, async () => {
     await withLiveWorker("tsfix_tx", async (client, databaseUrl) => {
       const pg = new Client({ connectionString: databaseUrl });
 
@@ -288,7 +288,7 @@ describe("a live worker ends and refuses as the spec says", () => {
         await pg.end();
       }
     });
-  }, TIMEOUT_MS);
+  });
 });
 
 describe("a worker with a bad schedule", () => {
@@ -300,7 +300,7 @@ describe("a worker with a bad schedule", () => {
   ];
 
   for (const [label, timezone, pattern, code] of BAD_SCHEDULES) {
-    test(`${label} stops the worker before it serves, with INVALID_CONFIG`, async () => {
+    test(`${label} stops the worker before it serves, with INVALID_CONFIG`, { timeout: TIMEOUT_MS }, async () => {
       const directory = mkdtempSync(path.join(tmpdir(), "horsies-ts-fixes-sched-"));
 
       try {
@@ -333,6 +333,6 @@ describe("a worker with a bad schedule", () => {
       } finally {
         rmSync(directory, { recursive: true, force: true });
       }
-    }, TIMEOUT_MS);
+    });
   }
 });

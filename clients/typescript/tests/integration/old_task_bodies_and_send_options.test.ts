@@ -1,9 +1,9 @@
 // Behaviours of the old TypeScript tests (task body ends, retry and attempt facts, the bounds of send options) on the
-// test runtime. A behaviour that the spec promises and that 0.9.0 does not keep would be a `test.failing`; none is left.
+// test runtime.
 // Needs the addon (HORSIES_NATIVE_ADDON_PATH) and the test database (HORSIES_TEST_DATABASE_URL).
 
 import assert from "node:assert/strict";
-import { describe, test } from "bun:test";
+import { describe, test } from "node:test";
 
 import { requireDevAddon } from "../../horsies/src/native/dev-addon.ts";
 import {

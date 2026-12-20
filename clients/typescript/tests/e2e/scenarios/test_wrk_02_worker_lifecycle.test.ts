@@ -4,7 +4,7 @@
 // blocking entry (`serve_blocking`). Each mode runs the two entries x two faults.
 
 import assert from "node:assert/strict";
-import { describe, test } from "bun:test";
+import { describe, test } from "node:test";
 
 import * as H from "../../../horsies/src/index.ts";
 
@@ -170,10 +170,10 @@ async function runMode(scenario: harness.Scenario, mode: Mode): Promise<void> {
 
 describe("WRK-02 worker lifecycle", () => {
   for (const mode of MODE_PARAMS) {
-    test(`wrk_02_every_entry_completes_after_a_kill_and_after_a_sigterm_drain [${mode}]`, async () => {
+    test(`wrk_02_every_entry_completes_after_a_kill_and_after_a_sigterm_drain [${mode}]`, { timeout: 900_000 }, async () => {
       await harness.withScenario(`wrk02_${mode}`, async (scenario) => {
         await runMode(scenario, mode);
       });
-    }, 900_000);
+    });
   }
 });

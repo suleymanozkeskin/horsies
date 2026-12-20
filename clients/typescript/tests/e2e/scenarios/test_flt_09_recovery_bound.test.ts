@@ -1,7 +1,7 @@
 // Scenario FLT-09: the attempt of a killed worker ends within the death span and a few beat intervals.
 
 import assert from "node:assert/strict";
-import { describe, test } from "bun:test";
+import { describe, test } from "node:test";
 
 import * as H from "../../../horsies/src/index.ts";
 
@@ -36,7 +36,7 @@ async function beatOf(app: H.Horsies, worker: H.WorkerId): Promise<Date> {
 }
 
 describe("FLT-09 recovery bound", () => {
-  test("flt_09_the_attempt_of_a_killed_worker_ends_within_the_death_span_and_a_few_beats", async () => {
+  test("flt_09_the_attempt_of_a_killed_worker_ends_within_the_death_span_and_a_few_beats", { timeout: 180_000 }, async () => {
     await harness.withScenario("flt09", async ({ url, workers }) => {
       const prog = program();
       const locator = "recovery_bound:isolated";
@@ -127,5 +127,5 @@ describe("FLT-09 recovery bound", () => {
         await helpers.checkFreshAppReads(prog.definitions, url, [[run, end]]);
       });
     });
-  }, 180_000);
+  });
 });

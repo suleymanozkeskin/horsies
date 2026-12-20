@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
-import { describe, test } from "bun:test";
+import { describe, test } from "node:test";
 
 import { BIN_PATH, TS_ROOT } from "../../support/cli_worker.ts";
 
@@ -15,7 +15,7 @@ import { BUILD_VARIABLE, PERMIT_BUILD, SHARED_WORKER_BUILD, URL_VARIABLE, progra
 const SERVE_ENTRY = path.resolve(import.meta.dirname, "serve_entry.ts");
 
 describe("TypeScript finding: horsies check --live exit code and problem lines", () => {
-  test("the command exits by the worst severity and prints the Python problem line form", async () => {
+  test("the command exits by the worst severity and prints the Python problem line form", { timeout: 120_000 }, async () => {
     // A live worker installs the schema (on a database with no schema the live check does not run: NOT_CHECKED).
     await harness.withScenario("ts_bug_check_cli", async ({ url, workers }) => {
       const definitions = program(PERMIT_BUILD).definitions;
@@ -69,5 +69,5 @@ describe("TypeScript finding: horsies check --live exit code and problem lines",
         }
       });
     });
-  }, 120_000);
+  });
 });

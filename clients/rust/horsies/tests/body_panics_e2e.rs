@@ -2,7 +2,8 @@
 //! keeps its text (`HorsiesDefect: subject: cause`), and a panic of a database-step body ends the step as
 //! `UNHANDLED_EXCEPTION` with its message instead of quarantining the run.
 //!
-//! Each test makes its own database, named with the prefix of `HORSIES_TEST_DATABASE_PREFIX`, and drops it at the end.
+//! Each test makes its own database on the server of `HORSIES_TEST_DATABASE_URL` (`horsies_test_support::database::TestDatabase`,
+//! named with the prefix of `HORSIES_TEST_DATABASE_PREFIX`) and drops it at the end.
 
 use std::time::Duration;
 
@@ -12,50 +13,7 @@ use horsies::{
     NoError, Retry, RunStop, StepEndReason, StepError, Task, TaskSpec, TestRuntime,
     TestRuntimeReason, TestSettings, WaitAnswer, WorkflowContext, blocking,
 };
-
-const PSQL: &str = "psql";
-const DEFAULT_PREFIX: &str = "horsies_l3m_";
-
-struct ScratchDatabase {
-    admin_url: String,
-    name: String,
-    url: String,
-}
-
-impl ScratchDatabase {
-    fn create(suffix: &str) -> ScratchDatabase {
-        let admin_url = std::env::var("HORSIES_TEST_DATABASE_URL")
-            .expect("HORSIES_TEST_DATABASE_URL must be set");
-        let prefix = std::env::var("HORSIES_TEST_DATABASE_PREFIX")
-            .unwrap_or_else(|_| DEFAULT_PREFIX.to_owned());
-        let name = format!("{prefix}{suffix}");
-        let (server, _) = admin_url
-            .rsplit_once('/')
-            .expect("the URL ends with a database name");
-        let scratch = ScratchDatabase {
-            url: format!("{server}/{name}"),
-            admin_url,
-            name,
-        };
-        scratch.statement(&format!("DROP DATABASE IF EXISTS {}", scratch.name));
-        scratch.statement(&format!("CREATE DATABASE {}", scratch.name));
-        scratch
-    }
-
-    fn statement(&self, sql: &str) {
-        let status = std::process::Command::new(PSQL)
-            .args([self.admin_url.as_str(), "-v", "ON_ERROR_STOP=1", "-qc", sql])
-            .status()
-            .expect("psql starts");
-        assert!(status.success(), "{sql} failed");
-    }
-}
-
-impl Drop for ScratchDatabase {
-    fn drop(&mut self) {
-        self.statement(&format!("DROP DATABASE IF EXISTS {}", self.name));
-    }
-}
+use horsies_test_support::database::TestDatabase;
 
 fn describe<T, E: horsies::HorsiesError>(outcome: &Result<T, StepError<E>>) -> String {
     match outcome {
@@ -146,13 +104,13 @@ impl DurableFunction for DefectFlow {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_defect_payload_of_an_inline_task_body_keeps_its_text() {
-    let database = ScratchDatabase::create("defect_body");
+    let database = TestDatabase::create().await;
     let definitions = Definitions::new()
         .task::<DefectBody>()
         .durable_function::<DefectFlow>();
     let output: Result<String, TestRuntimeReason> = TestRuntime::run(
         definitions,
-        TestSettings::new(database.url.clone()),
+        TestSettings::new(database.url().to_owned()),
         async |runtime| {
             let started = started(
                 runtime.app().start(DefectFlow::call("x".to_owned())).await,
@@ -210,13 +168,13 @@ impl DurableFunction for AsyncPanicFlow {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_panic_of_an_async_database_step_body_ends_the_step_as_unhandled_exception() {
-    let database = ScratchDatabase::create("async_step_panic");
+    let database = TestDatabase::create().await;
     let definitions = Definitions::new()
         .database_step_task::<BadAsyncStep>()
         .durable_function::<AsyncPanicFlow>();
     let output: Result<String, TestRuntimeReason> = TestRuntime::run(
         definitions,
-        TestSettings::new(database.url.clone()),
+        TestSettings::new(database.url().to_owned()),
         async |runtime| {
             let started = started(
                 runtime
@@ -274,13 +232,13 @@ impl DurableFunction for BlockingPanicFlow {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_panic_of_a_blocking_database_step_body_ends_the_step_as_unhandled_exception() {
-    let database = ScratchDatabase::create("blocking_step_panic");
+    let database = TestDatabase::create().await;
     let definitions = Definitions::new()
         .blocking_database_step_task::<BadBlockingStep>()
         .durable_function::<BlockingPanicFlow>();
     let output: Result<String, TestRuntimeReason> = TestRuntime::run(
         definitions,
-        TestSettings::new(database.url.clone()),
+        TestSettings::new(database.url().to_owned()),
         async |runtime| {
             let started = started(
                 runtime

@@ -21,7 +21,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { describe, test } from "bun:test";
+import { describe, test } from "node:test";
 
 import {
   Definitions,
@@ -78,7 +78,7 @@ interface RuntimeUnderTest {
 
 const RUNTIMES: readonly RuntimeUnderTest[] = [
   { label: "Node", path: execFileSync("which", ["node"], { encoding: "utf8" }).trim() },
-  { label: "Bun", path: process.execPath },
+  { label: "Bun", path: execFileSync("which", ["bun"], { encoding: "utf8" }).trim() },
 ];
 
 const OPTIONS = {
@@ -333,7 +333,7 @@ const PLAIN_LAUNCH = { before: [], after: [], env: {} } as const;
 
 for (const runtime of RUNTIMES) {
   describe(`seat workers on ${runtime.label}`, () => {
-    test("a call of an ended body is refused and never reaches the next job of the seat", async () => {
+    test("a call of an ended body is refused and never reaches the next job of the seat", { timeout: TIMEOUT_MS }, async () => {
       await withWorker("seat_stale_call", runtime, PLAIN_LAUNCH, workerScript("", "1"), async ({ client, directory }) => {
         const leakPath = path.join(directory, "leak");
         const first = await sendAndWait(client, LEAK, { path: leakPath });
@@ -349,9 +349,9 @@ for (const runtime of RUNTIMES) {
 
         assert.ok(answer?.startsWith("REFUSED "), `the late call was not refused: ${JSON.stringify(lines(leakPath))}`);
       });
-    }, TIMEOUT_MS);
+    });
 
-    test("a body part that fails with nobody awaiting it ends neither its run nor the next run", async () => {
+    test("a body part that fails with nobody awaiting it ends neither its run nor the next run", { timeout: TIMEOUT_MS }, async () => {
       await withWorker("seat_detached", runtime, PLAIN_LAUNCH, workerScript("", "1"), async ({ client, directory, stderr }) => {
         const bodyPath = path.join(directory, "detached");
         const detached = await sendAndWait(client, DETACHED, { path: bodyPath });
@@ -372,9 +372,9 @@ for (const runtime of RUNTIMES) {
         await until(() => stderr().includes("late timer marker"), "the late timer error in the child log");
         assert.ok(stderr().includes("detached rejection marker"), stderr().slice(-2000));
       });
-    }, TIMEOUT_MS);
+    });
 
-    test("a seat worker that ends with a run ends the run as a lost attempt of its child, and the worker serves on", async () => {
+    test("a seat worker that ends with a run ends the run as a lost attempt of its child, and the worker serves on", { timeout: TIMEOUT_MS }, async () => {
       await withWorker("seat_exit", runtime, PLAIN_LAUNCH, workerScript("", "1"), async ({ client, directory, stderr }) => {
         const exitPath = path.join(directory, "exit");
         const ended = await sendAndWait(client, EXIT, { path: exitPath });
@@ -392,9 +392,9 @@ for (const runtime of RUNTIMES) {
         assert.equal(later.kind, "COMPLETED", JSON.stringify(later));
         assert.equal(later.value, 5);
       });
-    }, TIMEOUT_MS);
+    });
 
-    test("a failure of the attempt metadata in the seat dispatch ends the run as a lost attempt of its child, and the worker serves on", async () => {
+    test("a failure of the attempt metadata in the seat dispatch ends the run as a lost attempt of its child, and the worker serves on", { timeout: TIMEOUT_MS }, async () => {
       await withWorker("seat_metadata", runtime, PLAIN_LAUNCH, workerScript("", "1"), async ({ client, stderr }) => {
         const ended = await sendAndWait(client, METADATA_FAULT, null);
 
@@ -411,9 +411,9 @@ for (const runtime of RUNTIMES) {
         assert.equal(later.kind, "COMPLETED", JSON.stringify(later));
         assert.equal(later.value, 5);
       });
-    }, TIMEOUT_MS);
+    });
 
-    test("a seat that ends while two neighbour seats run blocking bodies ends the child with the code SEAT_LOST, each time", async () => {
+    test("a seat that ends while two neighbour seats run blocking bodies ends the child with the code SEAT_LOST, each time", { timeout: TIMEOUT_MS }, async () => {
       await withWorker("seat_loss_busy", runtime, PLAIN_LAUNCH, workerScript("", "3"), async ({ client, directory, stderr }) => {
         const facts: string[] = [];
         const slowest: number[] = [];
@@ -475,9 +475,9 @@ for (const runtime of RUNTIMES) {
           `a run ended ${String(Math.max(...slowest))} ms after the seat body exited; bound ${String(SEAT_LOSS_END_BOUND_MS)} ms`,
         );
       });
-    }, TIMEOUT_MS);
+    });
 
-    test("a child of a CLI worker ends with its parent while a seat body runs", async () => {
+    test("a child of a CLI worker ends with its parent while a seat body runs", { timeout: TIMEOUT_MS }, async () => {
       const directory = mkdtempSync(path.join(tmpdir(), "horsies-seat-parent-gone-"));
       let childPid = 0;
 
@@ -522,9 +522,9 @@ for (const runtime of RUNTIMES) {
 
         rmSync(directory, { recursive: true, force: true });
       }
-    }, TIMEOUT_MS);
+    });
 
-    test("a seat worker sees the arguments of the command line of its child", async () => {
+    test("a seat worker sees the arguments of the command line of its child", { timeout: TIMEOUT_MS }, async () => {
       const prologue = `if (process.argv[2] !== ${JSON.stringify(PROGRAM_ARGUMENT)}) { throw new Error("argv lost: " + JSON.stringify(process.argv.slice(2))); }`;
 
       await withWorker(
@@ -539,14 +539,14 @@ for (const runtime of RUNTIMES) {
           assert.deepEqual((JSON.parse(String(sees.value)) as { argv: string[] }).argv, [PROGRAM_ARGUMENT]);
         },
       );
-    }, TIMEOUT_MS);
+    });
   });
 }
 
 describe("a child whose seat setup is wrong", () => {
   const bun = RUNTIMES.find((runtime) => runtime.label === "Bun");
 
-  test("ends before it is ready with the code BAD_ARGUMENTS when BUN_OPTIONS has a quote that is not closed", async () => {
+  test("ends before it is ready with the code BAD_ARGUMENTS when BUN_OPTIONS has a quote that is not closed", { timeout: TIMEOUT_MS }, async () => {
     assert.ok(bun !== undefined);
 
     const directory = mkdtempSync(path.join(tmpdir(), "horsies-seat-setup-"));
@@ -575,7 +575,7 @@ describe("a child whose seat setup is wrong", () => {
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
-  }, TIMEOUT_MS);
+  });
 });
 
 /** The module of a CLI worker (`horsies worker <module>`) that has the hold task and one thread seat. */
@@ -621,7 +621,7 @@ describe("a Bun seat worker keeps the preload files of its process", () => {
   const preloadSource = `globalThis.${PRELOAD_GLOBAL} = 1;\n`;
 
   for (const placing of ["command line flag", "BUN_OPTIONS with a quoted path that holds a blank"] as const) {
-    test(`a preload given as a ${placing} runs in the seat worker`, async () => {
+    test(`a preload given as a ${placing} runs in the seat worker`, { timeout: TIMEOUT_MS }, async () => {
       const preloadFolder = mkdtempSync(path.join(tmpdir(), "horsies seat preload "));
       const preloadPath = path.join(preloadFolder, "setup file.ts");
 
@@ -643,6 +643,6 @@ describe("a Bun seat worker keeps the preload files of its process", () => {
       } finally {
         rmSync(preloadFolder, { recursive: true, force: true });
       }
-    }, TIMEOUT_MS);
+    });
   }
 });
