@@ -297,21 +297,21 @@ pub enum SignaledOrStarted<W, R> {
     KeyConflict(KeyConflict<W>),
 }
 
-/// `signal_or_start` may have committed. `run`: the run that a start would make. The key makes the same call again
-/// safe.
+/// `signal_or_start` may have committed. `run`: the run that a start would make. `reason` follows the dedup key of
+/// the signal (`SameCallAgain` with a dedup key, `OnlyAsRepeat` without).
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
-pub struct MaybeSignaledOrStarted<W, R, M = LostReply<RepairBySameCall>> {
+pub struct MaybeSignaledOrStarted<W, R, M = LostReply> {
     pub run: W,
     pub reason: M,
     pub(crate) reply: PhantomData<fn() -> R>,
 }
 
-/// The outcome of `signal_or_start` (always keyed): two facts of the write, the key conflict, nothing done, or the
-/// call may have committed.
+/// The outcome of `signal_or_start`: two facts of the write, the key conflict, nothing done, or the call may have
+/// committed.
 #[derive(Debug, Clone, PartialEq)]
 #[must_use = "signal_or_start answers SignaledOpenRun, StartedWithSignal, KeyConflict, NotSignaledOrStarted or MaybeSignaledOrStarted"]
-pub enum SignalOrStartOutcome<W, R, N = SignalOrStartReason, M = LostReply<RepairBySameCall>> {
+pub enum SignalOrStartOutcome<W, R, N = SignalOrStartReason, M = LostReply> {
     SignaledOpenRun(SignaledOpenRun<W, R>),
     StartedWithSignal(StartedWithSignal<W, R>),
     KeyConflict(KeyConflict<W>),
@@ -939,11 +939,11 @@ pub struct MaxOpenChanged {
     pub holders_above: u32,
 }
 
-/// A command may have been applied. A command is safe to make again: `reason.retry()` is `SameCallAgain`.
+/// A command may have been applied. Only `app.repeat` repairs a lost command: `reason.retry()` is `OnlyAsRepeat`.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct MaybeApplied {
-    pub reason: LostReply<RepairBySameCall>,
+    pub reason: LostReply<RepairByRepeat>,
 }
 
 /// The outcome of a command (`cancel`, `pause`, `resume`, `unblock`, `fail`, a queue, schedule or worker command).
@@ -1266,11 +1266,11 @@ pub struct ScheduleCreated {
     pub first_fire_at: Timestamp,
 }
 
-/// A create may have committed. The name acts as a key: `reason.retry()` is `SameCallAgain`.
+/// A create may have committed. Only `app.repeat` repairs a lost create: `reason.retry()` is `OnlyAsRepeat`.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct MaybeCreated {
-    pub reason: LostReply<RepairBySameCall>,
+    pub reason: LostReply<RepairByRepeat>,
 }
 
 /// The outcome of `schedules().create`: the data schedule was created, a schedule of this name exists (the name acts
@@ -1284,11 +1284,11 @@ pub enum ScheduleCreateOutcome {
     MaybeCreated(MaybeCreated),
 }
 
-/// A fire may have committed. The schedule name and the fire time make the same call again safe.
+/// A fire may have committed. Only `app.repeat` repairs a lost fire: `reason.retry()` is `OnlyAsRepeat`.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct MaybeFired {
-    pub reason: LostReply<RepairBySameCall>,
+    pub reason: LostReply<RepairByRepeat>,
 }
 
 /// The outcome of `schedules().fire`: the fire time made a run, it had fired already (`run` is its run), nothing was

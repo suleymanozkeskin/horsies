@@ -2207,7 +2207,7 @@ impl Client {
         call: S,
         key: Once,
         signal: SignalCall<P, R, K>,
-    ) -> SignalOrStartOutcome<S::Run, R> {
+    ) -> SignalOrStartOutcome<S::Run, R, SignalOrStartReason, LostReply<K>> {
         crate::calls::signal_or_start(&self.runner(), &self.shared.specs, call, key, signal).await
     }
     /// Starts a new run from the input of a failed, cancelled or deadline-passed run (`Origin::RerunOf`).

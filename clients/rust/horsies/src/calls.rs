@@ -793,7 +793,7 @@ pub(crate) async fn signal_or_start<
     call: S,
     key: Once,
     signal: SignalCall<P, R, K>,
-) -> SignalOrStartOutcome<S::Run, R> {
+) -> SignalOrStartOutcome<S::Run, R, SignalOrStartReason, LostReply<K>> {
     let request = match wire::signal_or_start_request(specs, &call, &key, signal) {
         Ok(request) => request,
         Err(invalid) => {
@@ -1032,12 +1032,12 @@ pub(crate) fn signal_result<W: WorkflowRef, R: Send + 'static, K: LostReplyRepai
             Split::Reason(reason) => SignalOutcome::NotSignaled(reason),
             Split::Lost { reply, .. } => SignalOutcome::MaybeSignaled(MaybeSignaled {
                 run: run.id().clone(),
-                reason: reply.retyped(),
+                reason: reply.retyped_checked("signal"),
                 reply: std::marker::PhantomData,
             }),
             Split::LostSameCall(reply) => SignalOutcome::MaybeSignaled(MaybeSignaled {
                 run: run.id().clone(),
-                reason: reply.retyped(),
+                reason: reply.retyped_checked("signal"),
                 reply: std::marker::PhantomData,
             }),
             Split::KeyConflict(_) => unexpected_split("signal", "a key conflict"),
@@ -1046,10 +1046,10 @@ pub(crate) fn signal_result<W: WorkflowRef, R: Send + 'static, K: LostReplyRepai
 }
 
 /// Signal or start: the answer of the core, or its refusal, as the outcome of `signal_or_start`.
-pub(crate) fn signal_or_start_result<S: StartCall, R>(
+pub(crate) fn signal_or_start_result<S: StartCall, R, K: LostReplyRepair>(
     call: &S,
     raw: Result<horsies_core::host::SignalOrStartAnswer, Split<SignalOrStartReason>>,
-) -> SignalOrStartOutcome<S::Run, R> {
+) -> SignalOrStartOutcome<S::Run, R, SignalOrStartReason, LostReply<K>> {
     match raw {
         Ok(answer) => match signal_or_start_of(call, answer) {
             SignaledOrStarted::SignaledOpenRun(signaled) => {
@@ -1071,7 +1071,7 @@ pub(crate) fn signal_or_start_result<S: StartCall, R>(
                         "signal_or_start",
                         first_run(&run_ids, "signal_or_start"),
                     )),
-                    reason: same_call_reply(reply),
+                    reason: reply.retyped_checked("signal_or_start"),
                     reply: std::marker::PhantomData,
                 })
             }

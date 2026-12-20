@@ -88,13 +88,20 @@ impl<N> From<CommandApplied> for CommandOutcome<N> {
 pub(crate) fn command_error<N: FromAnyRefusal>(
     refusal: horsies_core::refusal::Refusal,
 ) -> CommandRefused<N> {
-    match any_refusal(refusal) {
-        AnyRefusal::LostReplySameCall(reply) => {
-            CommandRefused::MaybeApplied(MaybeApplied { reason: reply })
+    command_error_of(any_refusal(refusal))
+}
+
+pub(crate) fn command_error_of<N: FromAnyRefusal>(any: AnyRefusal) -> CommandRefused<N> {
+    match any {
+        AnyRefusal::LostReplyRepeatable { reply, .. } => {
+            CommandRefused::MaybeApplied(MaybeApplied {
+                reason: reply.only_as_repeat("command"),
+            })
         }
-        AnyRefusal::LostReplyRepeatable { .. } => crate::link::defect(
+        AnyRefusal::LostReplySameCall(_) => crate::link::defect(
             "command".to_owned(),
-            "the core gave a lost reply that only repeat repairs for a command".to_owned(),
+            "expected a lost reply with retry ONLY_AS_REPEAT for a command, got SAME_CALL_AGAIN"
+                .to_owned(),
         ),
         other => CommandRefused::NotApplied(from_any(other)),
     }
@@ -479,5 +486,70 @@ pub(crate) async fn move_to_version<N: FromAnyRefusal>(
             })
         }
         Err(refusal) => command_error(refusal).into(),
+    }
+}
+
+#[cfg(test)]
+mod lost_reply_reason_tests {
+    use super::*;
+    use crate::refusal_map::any_refusal_parts;
+    use horsies_core::operations::{
+        CallName as CoreCallName, LostCallKeying, LostCallRecord, LostCallText,
+    };
+    use horsies_core::refusal::{BoundedRunIds, RefusalKind, RefusalSubject, SubjectTarget};
+
+    fn lost_repeat(call: CoreCallName, keying: LostCallKeying) -> AnyRefusal {
+        let subject = RefusalSubject {
+            call,
+            target: SubjectTarget::NoTarget,
+        };
+        any_refusal_parts(
+            RefusalKind::OutcomeUnknown {
+                lost_call: LostCallRecord::new(
+                    call,
+                    BoundedRunIds::new(Vec::new()).expect("empty runs"),
+                    LostCallText::new("text".to_owned()).expect("short text"),
+                    keying,
+                ),
+            },
+            &subject,
+            "lost",
+        )
+    }
+
+    fn lost_call_again(call: CoreCallName) -> AnyRefusal {
+        let subject = RefusalSubject {
+            call,
+            target: SubjectTarget::NoTarget,
+        };
+        any_refusal_parts(RefusalKind::OutcomeUnknownCallAgain, &subject, "lost")
+    }
+
+    #[test]
+    fn a_command_accepts_only_as_repeat_and_rejects_same_call_again_as_a_defect() {
+        let refused: CommandRefused<TaskCancelReason> = command_error_of(lost_repeat(
+            CoreCallName::CancelRun,
+            LostCallKeying::Unkeyed,
+        ));
+        match refused {
+            CommandRefused::MaybeApplied(maybe) => {
+                assert_eq!(maybe.reason.retry(), RetryCondition::OnlyAsRepeat);
+            }
+            CommandRefused::NotApplied(other) => panic!("unexpected refusal: {other:?}"),
+        }
+
+        for bad in [
+            lost_call_again(CoreCallName::CancelRun),
+            lost_repeat(CoreCallName::CancelRun, LostCallKeying::Keyed),
+        ] {
+            let caught = std::panic::catch_unwind(|| {
+                let _: CommandRefused<TaskCancelReason> = command_error_of(bad);
+            });
+            let defect = caught
+                .expect_err("a defect")
+                .downcast::<crate::HorsiesDefect>()
+                .expect("a HorsiesDefect");
+            assert!(defect.subject.contains("command"), "{}", defect.subject);
+        }
     }
 }

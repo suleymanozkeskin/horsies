@@ -148,17 +148,14 @@ async fn echo_body(
     Ok(format!("echo:{input}"))
 }
 
+type EchoFuture =
+    Pin<Box<dyn Future<Output = Result<String, horsies::AttemptStop<SampleErr>>> + Send>>;
+
 /// The body of `EchoTask` that fails once with `Boom` while `fail_once` is set, and takes the switch at that
 /// failure. The switch belongs to the test that made it: no other test arms or takes it.
 fn echo_body_that_fails_once(
     fail_once: Arc<AtomicBool>,
-) -> impl Fn(
-    horsies::Attempt,
-    String,
-) -> Pin<Box<dyn Future<Output = Result<String, horsies::AttemptStop<SampleErr>>> + Send>>
-+ Send
-+ Sync
-+ 'static {
+) -> impl Fn(horsies::Attempt, String) -> EchoFuture + Send + Sync + 'static {
     move |attempt, input| {
         let fail_once = Arc::clone(&fail_once);
         Box::pin(async move {
