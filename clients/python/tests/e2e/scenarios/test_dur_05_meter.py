@@ -4,6 +4,7 @@ roll; a run that ignores the segment size quarantines."""
 
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Any, Final
 
 import pytest
@@ -16,6 +17,7 @@ from tests.e2e.scenarios.harness import open_app, wait_until, when_range_open
 from tests.e2e.scenarios.helpers_a import (
     RECOVERY_BOUND,
     STEP_BOUND,
+    check_attempts_match_ledger,
     check_fresh_app_reads,
     describe_run,
     live_worker_id,
@@ -27,6 +29,7 @@ from tests.e2e.scenarios.programs.meter import (
     GREEDY_SEGMENT_STEPS,
     ROLL_GATE,
     TOTAL_USAGES,
+    Billed,
     GreedyIn,
     DEFAULT_SEGMENT_STEPS,
     PROBE_SLEEP,
@@ -94,6 +97,10 @@ async def test_dur_05_a_meter_rolls_into_a_new_segment_on_version_2_through_a_ki
         assert len(first_try) == 1 and first_try[0].pid in pids_of(first), first_try
         billed_before_roll = {e.key for e in ledger.effects(scenario.url) if e.effect == 'bill'}
         assert billed_before_roll == {f'u{n}' for n in range(1, USAGES_IN_FIRST_SEGMENT + 1)}, billed_before_roll
+        run_id_before_roll = run.id
+        before_roll = await inv.history(app, run)
+        assert before_roll and all(e.run == run_id_before_roll for _, e in before_roll), before_roll
+        assert len(inv.events_of(before_roll, horsies.WorkflowRunStartedEvent)) == 1, before_roll
         first.kill_tree()
         second = scenario.workers.start(locator, name='w2')
         await live_worker_id(app, second.pid)
@@ -113,6 +120,9 @@ async def test_dur_05_a_meter_rolls_into_a_new_segment_on_version_2_through_a_ki
 
         # history_matches_effects: one roll; no quarantine; the wake-ups that the kill ended name the killed worker.
         events = await inv.history(app, run)
+        assert run.id == run_id_before_roll
+        assert events and all(e.run == run.id for _, e in events), events
+        assert len(inv.events_of(events, horsies.WorkflowRunStartedEvent)) == 1, events
         wake_ups = inv.events_of(events, horsies.WakeUpEndedEvent)
         rolls = [w for w in wake_ups if w.ended_how is horsies.WakeUpEndCode.NEW_SEGMENT]
         assert len(rolls) == 1, [w.ended_how for w in wake_ups]
@@ -128,6 +138,27 @@ async def test_dur_05_a_meter_rolls_into_a_new_segment_on_version_2_through_a_ki
         # The steps of two segments never share an operation key (step numbers restart in each segment).
         keys = [e.operation_key for e in ledger.effects(scenario.url) if e.effect == 'bill']
         assert len(set(keys)) == TOTAL_USAGES, keys
+
+        # history_matches_effects: each bill step has one task run with one completed attempt and its effect.
+        bill_steps = [s for s in await inv.steps(app, run) if s.kind is horsies.StepKind.TASK]
+        assert len(bill_steps) == TOTAL_USAGES, bill_steps
+        bill_runs: dict[tuple[str, str], Any] = {}
+        bill_task_reads: list[tuple[Any, object]] = []
+        for number, step in enumerate(bill_steps, start=1):
+            usage_id = f'u{number}'
+            found = await app.step(run, step.number, prog.bill_usage)
+            assert isinstance(found, horsies.Found) and found.value.outcome == horsies.Completed(Billed(usage_id=usage_id)), (
+                usage_id, found,
+            )
+            made = await inv.step_run_id(app, run, step.number, prog.bill_usage)
+            assert made is not None, f'{usage_id}: bill step made no run'
+            ref = prog.bill_usage.ref(made)
+            bill_runs[('bill', usage_id)] = ref
+            bill_task_end = await app.wait(ref, max_wait=timedelta(0))
+            assert bill_task_end == horsies.Completed(Billed(usage_id=usage_id)), (usage_id, bill_task_end)
+            bill_task_reads.append((ref, bill_task_end))
+        await check_attempts_match_ledger(app, scenario.url, bill_runs)
+        await check_fresh_app_reads(prog.definitions, scenario.url, bill_task_reads)
 
         # The inline checkpoint: first try lost with the killed worker and recovered, second try completed.
         inline_steps = [s for s in await inv.steps(app, run) if s.kind is horsies.StepKind.INLINE_TASK]
@@ -153,7 +184,9 @@ async def test_dur_05_a_meter_rolls_into_a_new_segment_on_version_2_through_a_ki
         assert isinstance(second_inline_attempts[0].end, horsies.AttemptCompleted), second_inline_attempts[0]
 
         # signals_once: the 20 accepted usages, in order, each consumed once; the repeats are not accepted.
-        await inv.check_signals_once(app, run, deliveries)
+        await inv.check_signals_once(
+            app, run, [(delivery, inv.SignalResolution.CONSUMED) for delivery in deliveries]
+        )
         assert len(inv.events_of(events, horsies.SignalConsumedEvent)) == TOTAL_USAGES, events
         assert inv.events_of(events, horsies.SignalNotConsumedAtEndEvent) == [], events
         await inv.check_origin(app, run, horsies.SentByCaller())
@@ -177,6 +210,7 @@ async def test_dur_05_a_meter_rolls_into_a_new_segment_on_version_2_through_a_ki
         gone = await wait_for_end(app, greedy.run, bound=STEP_BOUND)
         assert isinstance(gone, horsies.NotCompleted) and isinstance(gone.reason, horsies.Cancelled), gone
         await inv.check_workflow_end(app, greedy.run, horsies.RunEndKind.CANCELLED, gone)
+        await check_fresh_app_reads(prog.definitions, scenario.url, [(run, end), (greedy.run, gone)])
         await inv.check_no_stuck_run(app)
 
 

@@ -35,6 +35,7 @@ from tests.e2e.scenarios.programs.price_watch import (
     WATCH,
     PeerOut,
     PersistIn,
+    QuotesDone,
     Watch,
     WatchIn,
     args_key,
@@ -125,6 +126,14 @@ async def test_dur_04_recorded_time_ids_values_and_change_waits_survive_a_crash_
             horsies.StepKind.WAIT_FOR_FIRST: QUOTE_COUNT + 2, horsies.StepKind.START: 1,
             horsies.StepKind.INLINE_TASK: 2,
         }, kinds
+        all_steps = await inv.steps(app, run)
+        published_steps = [s for s in all_steps if s.kind is horsies.StepKind.PUBLISHED_VALUE]
+        assert [(s.number, s.kind) for s in published_steps] == [
+            (4, horsies.StepKind.PUBLISHED_VALUE), (14, horsies.StepKind.PUBLISHED_VALUE),
+        ], published_steps
+        for step in published_steps:
+            assert isinstance(step, horsies.StepEnded) and step.end is horsies.RunEndKind.COMPLETED, step
+            assert isinstance(step.run, horsies.StepHasNoRun), step
         published = await app.published(run, WATCH)
         assert published == horsies.Published(2), published
         inline_numbers = [s.number for s in await inv.steps(app, run) if s.kind is horsies.StepKind.INLINE_TASK]
@@ -142,7 +151,24 @@ async def test_dur_04_recorded_time_ids_values_and_change_waits_survive_a_crash_
         feed_run = send_step.value.facts.run
         assert isinstance(feed_run, horsies.StepHasRun), send_step
         feed = prog.quote_feed.ref(feed_run.run)
+        feed_end = await app.wait(feed, max_wait=timedelta(0))
+        assert feed_end == horsies.Completed(QuotesDone(sku=SKU)), feed_end
+        feed_state = await app.state(feed)
+        assert isinstance(feed_state, horsies.Found) and feed_state.value.state == horsies.RunEnded(
+            end=horsies.RunEndKind.COMPLETED
+        ), feed_state
         assert await app.published(feed, QUOTE) == horsies.Published(QUOTE_COUNT)
+        await inv.check_origin(app, feed, horsies.SentByRun(run=run.id, step=feed_steps[0].number))
+        feed_attempts = await inv.attempts(app, feed)
+        assert len(feed_attempts) == 1 and isinstance(feed_attempts[0], horsies.AttemptEnded), feed_attempts
+        assert isinstance(feed_attempts[0].end, horsies.AttemptCompleted), feed_attempts[0]
+        peers = await app.ops.list_runs(horsies.RunFilter.workflow_runs(workflow=prog.peer), page_size=inv.PAGE_SIZE)
+        assert isinstance(peers, horsies.Found) and len(peers.value.items) == 1, peers
+        peer = prog.peer.ref(peers.value.items[0].run)
+        peer_end = await app.wait(peer, max_wait=timedelta(0))
+        assert peer_end == horsies.Completed(PeerOut(sku=SKU)), peer_end
+        await inv.check_workflow_end(app, peer, horsies.RunEndKind.COMPLETED, peer_end)
+        await inv.check_origin(app, peer, horsies.SentByRun(run=run.id, step=9))
 
         # crash_traceable: the lost try names the killed worker; no wake-up end names another worker as lost.
         lost_ref = prog.persist.ref(lost_step.value.facts.run.run)
@@ -157,7 +183,8 @@ async def test_dur_04_recorded_time_ids_values_and_change_waits_survive_a_crash_
         done_attempts = await inv.attempts(app, done_run)
         assert len(done_attempts) == 1 and isinstance(done_attempts[0], horsies.AttemptEnded), done_attempts
         assert isinstance(done_attempts[0].end, horsies.AttemptCompleted), done_attempts[0]
-        await inv.check_lost_wake_ups(app, run, killed_worker)
+        lost_wake_ups = await inv.check_lost_wake_ups(app, run, killed_worker)
+        assert lost_wake_ups >= 1, f'the kill of the worker running the inline step lost {lost_wake_ups} wake-ups'
 
         # No quarantine: the replay after the crash read the recorded values and the recorded waits.
         causes = await inv.state_causes(app, run)
@@ -182,8 +209,13 @@ async def test_dur_04_recorded_time_ids_values_and_change_waits_survive_a_crash_
         assert 'VALUE_TOO_LARGE' in detail and f'limit of {STORED_VALUE_LIMIT_BYTES} bytes' in detail, detail
         cancelled = await app.cancel(big.run, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='scenario end')
         assert isinstance(cancelled, horsies.Applied), cancelled
-        await wait_for_end(app, big.run, bound=STEP_BOUND)
-        await inv.check_workflow_end(
-            app, big.run, horsies.RunEndKind.CANCELLED, await app.wait(big.run, max_wait=timedelta(0))
+        big_end = await wait_for_end(app, big.run, bound=STEP_BOUND)
+        assert isinstance(big_end, horsies.NotCompleted) and isinstance(big_end.reason, horsies.Cancelled), big_end
+        assert big_end.reason.code is horsies.CancelCause.CANCELLED_BY_OPERATOR, big_end
+        await inv.check_workflow_end(app, big.run, horsies.RunEndKind.CANCELLED, big_end)
+        await inv.check_origin(app, big.run, horsies.SentByCaller())
+        await check_fresh_app_reads(
+            prog.definitions, scenario.url,
+            [(run, end), (feed, feed_end), (peer, peer_end), (big.run, big_end)],
         )
         await inv.check_no_stuck_run(app)

@@ -14,7 +14,7 @@ from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import open_app, wait_until, when_range_open
-from tests.e2e.scenarios.helpers_a import STEP_BOUND, live_worker_id
+from tests.e2e.scenarios.helpers_a import STEP_BOUND, check_fresh_app_reads, live_worker_id
 from tests.e2e.scenarios.helpers_g import (
     UTC,
     database_time,
@@ -30,6 +30,7 @@ from tests.e2e.scenarios.programs.sched_ops import (
     AUDIT_FIRST_EVERY,
     NIGHTLY_CATCH_UP,
     NIGHTLY_EVERY,
+    Done,
     Label,
     program,
 )
@@ -130,6 +131,7 @@ async def test_sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedu
         assert audit_state.value.next_fire_at <= changed_at + AUDIT_CHANGED_EVERY + STEP_BOUND, audit_state.value
         await pass_database_time(app, SETTLE, 'the change settled')
         audit_fires_after_change = len(await fires_of(app, 'audit'))
+        audit_fires = await fires_of(app, 'audit')
         removed = await app.schedules.remove('audit', reason='scenario')
         assert isinstance(removed, horsies.Applied), removed
         gone = await app.schedules.state('audit')
@@ -157,6 +159,28 @@ async def test_sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedu
         await wait_until(runs_ended, bound=STEP_BOUND, what='the fired runs ended')
         tick_fires = await fires_of(app, 'tick')
         nightly_fires = await fires_of(app, 'nightly')
+        # Every fire of every schedule is listed once with its run, and every fired run ended COMPLETED with the
+        # ScheduledFire origin of its fire time, on every end surface and on a fresh app.
+        fresh_reads: list[tuple[Any, object]] = []
+        for name, fires, target in (
+            ('tick', tick_fires, prog.tick), ('nightly', nightly_fires, prog.nightly_graph), ('audit', audit_fires, prog.audit),
+        ):
+            assert len({f.fire_time for f in fires}) == len(fires), f'{name}: a fire time listed twice'
+            assert len({f.run for f in fires}) == len(fires), f'{name}: one run for two fire times: {fires}'
+            for fire in fires:
+                ref = target.ref(fire.run)
+                await inv.check_origin(app, ref, horsies.ScheduledFire(schedule=name, fire_time=fire.fire_time))
+                expected = horsies.Completed(Done(label=name))
+                if name == 'tick':
+                    assert await app.wait(ref, max_wait=timedelta(0)) == expected, (fire, expected)
+                    state = await app.state(ref)
+                    assert isinstance(state, horsies.Found) and state.value.state == horsies.RunEnded(
+                        end=horsies.RunEndKind.COMPLETED
+                    ), (fire, state)
+                else:
+                    await inv.check_workflow_end(app, ref, horsies.RunEndKind.COMPLETED, expected)
+                fresh_reads.append((ref, expected))
+        await check_fresh_app_reads(prog.definitions, scenario.url, fresh_reads)
         audit_effects = {e.key for e in ledger.effects(scenario.url) if e.effect == 'audit'}
         assert len(audit_effects) == audit_fires_after_change, (audit_effects, audit_fires_after_change)
         expected: dict[str, set[str]] = {

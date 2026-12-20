@@ -230,6 +230,7 @@ class Program:
     reject_customer: horsies.Task[Customer, Cleared, DataRejected]
     text_length: horsies.Task[str, int, Any]
     inflate_text: horsies.Task[int, str, Any]
+    report_task: horsies.Task[ReportIn, ReportOut, Any]
 
 
 @functools.cache
@@ -416,6 +417,7 @@ def program() -> Program:
     return Program(
         definitions=definitions, customer_import=customer_import, blob_relay=blob_relay, echo_all=echo_all,
         reject_flow=reject_flow, reject_customer=reject_customer, text_length=text_length, inflate_text=inflate_text,
+        report_task=report,
     )
 
 

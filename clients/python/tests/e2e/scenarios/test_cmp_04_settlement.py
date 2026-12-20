@@ -202,7 +202,7 @@ async def run_settlement(scenario: Scenario, mode: Mode) -> None:
                         assert attempt.worker == killed_worker, f'{name}: loss on {attempt.worker}'
                         assert attempt.end.ended_by is horsies.EndedBy.RECOVERY, f'{name}: loss not ended by recovery: {attempt}'
         for run in (root, *children.values()):
-            await inv.check_lost_wake_ups(app, run, killed_worker)
+            await inv.check_lost_wake_ups(app, run, killed_worker, require_loss=False)
 
         # The parent woke once for the end of wait_all_list, after the last child ended.
         child_histories = {name: await inv.history(app, child) for name, child in children.items()}

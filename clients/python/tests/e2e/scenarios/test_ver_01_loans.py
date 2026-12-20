@@ -106,7 +106,7 @@ async def test_ver_01_a_patch_keeps_old_runs_on_the_old_path_and_new_runs_on_the
         # history: no run quarantined; the signal was delivered to the open wait once.
         for loan in ALL_LOANS:
             assert inv.events_of(await inv.history(app_new, runs[loan]), horsies.WorkflowRunQuarantinedEvent) == [], loan
-            await inv.check_signals_once(app_new, runs[loan], [horsies.SignalDelivery.DELIVERED])
+            await inv.check_signals_once(app_new, runs[loan], [(horsies.SignalDelivery.DELIVERED, inv.SignalResolution.CONSUMED)])
             await inv.check_origin(app_new, runs[loan], horsies.SentByCaller())
 
         # The deploy: the old runs ran their first wake-ups on the worker of build 1 and every later one on build 2.

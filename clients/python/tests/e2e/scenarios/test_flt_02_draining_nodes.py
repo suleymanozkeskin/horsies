@@ -108,7 +108,7 @@ async def test_flt_02_a_cancelled_graph_with_a_draining_node_that_loses_its_work
             await check_lost_once(app, ref, worker=killed, subject=f'node of {label}')
         await check_attempts_match_ledger(app, scenario.url, refs)
         for run in (retried, default):
-            await inv.check_lost_wake_ups(app, run, killed)
+            await inv.check_lost_wake_ups(app, run, killed, require_loss=False)
         await inv.check_no_stuck_run(app)
         await check_fresh_app_reads(
             prog.definitions, scenario.url, [(retried, ends['drain_retried']), (default, ends['drain_default'])]

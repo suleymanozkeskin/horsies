@@ -153,7 +153,7 @@ def program(mode: Mode) -> Program:
         @horsies.task('cmp09_archive', execution=execution, timeout=BODY_TIMEOUT)
         def archive_task(attempt: horsies.Attempt, value: DayRef) -> horsies.TaskResult[Archived]:
             facts = facts_of(attempt)
-            ledger.record_start('archive', value.day, facts)
+            ledger.record_start('archive', value.day, facts, task_run_id=attempt.run.to_text())
             for effect, key in _record_origin(attempt, 'archive', value.day):
                 ledger.apply_effect(effect, key, facts)
             ledger.apply_effect('archive', value.day, facts)
@@ -177,7 +177,7 @@ def program(mode: Mode) -> Program:
         @horsies.task('cmp09_archive', execution=execution, timeout=BODY_TIMEOUT)
         async def archive_task(attempt: horsies.AsyncAttempt, value: DayRef) -> horsies.TaskResult[Archived]:
             facts = facts_of(attempt)
-            await ledger.record_start_async('archive', value.day, facts)
+            await ledger.record_start_async('archive', value.day, facts, task_run_id=attempt.run.to_text())
             for effect, key in _record_origin(attempt, 'archive', value.day):
                 await ledger.apply_effect_async(effect, key, facts)
             await ledger.apply_effect_async('archive', value.day, facts)

@@ -168,10 +168,14 @@ class Program:
     provision: horsies.Graph[ProvisionIn, Smoked]
     configure_service: horsies.DurableFunction[ServiceIn, ServiceReady, Any]
     migrate: horsies.Graph[MigrateIn, Migrated]
+    validate_tenant: Any
+    allocate_dns: Any
     create_schema: Any
     seed_data: Any
     migrate_up: Any
     verify: Any
+    smoke_test: Any
+    notify_owner: Any
 
 
 @functools.cache
@@ -370,8 +374,9 @@ def program(mode: Mode) -> Program:
     )
     return Program(
         mode=mode, definitions=definitions, onboard_tenant=onboard_tenant, provision=provision,
-        configure_service=configure_service, migrate=migrate, create_schema=create_schema, seed_data=seed_data,
-        migrate_up=migrate_up, verify=verify,
+        configure_service=configure_service, migrate=migrate, validate_tenant=validate_tenant,
+        allocate_dns=allocate_dns, create_schema=create_schema, seed_data=seed_data, migrate_up=migrate_up,
+        verify=verify, smoke_test=smoke_test, notify_owner=notify_owner,
     )
 
 

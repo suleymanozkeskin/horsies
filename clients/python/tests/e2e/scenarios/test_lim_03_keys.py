@@ -25,6 +25,21 @@ KEEP: Final = timedelta(seconds=12)
 """The keep window of the timed keys: above the time that a run of this program needs to end and be read, below the
 bound that the scenario waits for the window to pass."""
 CONCURRENT_CALLERS: Final = 10
+FEED_WAIT: Final = timedelta(milliseconds=500)
+READER_LAG: Final = timedelta(minutes=10)
+"""The `max_lag` of the registered feed reader: far above the scenario (the API minimum is one minute)."""
+
+
+async def read_feed(app: horsies.AsyncHorsies, name: str, after: horsies.FeedPosition) -> list[Any]:
+    """Every feed item after `after`, window by window, until the feed answers empty."""
+    items: list[Any] = []
+    while True:
+        window = await app.feed.read(name, after=after, max_wait=FEED_WAIT)
+        if isinstance(window, horsies.FeedEmpty):
+            return items
+        assert isinstance(window, horsies.FeedWindow), window
+        items.extend(window.events)
+        after = window.last_position
 
 
 @dataclass(frozen=True)
@@ -172,11 +187,19 @@ async def test_lim_03_once_keys_replay_conflict_expire_and_name_the_newest_run_o
         ]
         expected: dict[str, set[str]] = {}
         fresh_reads: list[tuple[Any, object]] = []
+        registered = await app.feed.register('lim03', start=horsies.FeedStart.NOW, max_lag=READER_LAG)
+        assert isinstance(registered, horsies.ReaderRegistered), registered
+        feed_start = registered.position
+        made_by_form: dict[str, list[tuple[str, Any]]] = {}
         for form in forms:
             keys, made_runs = await exercise(app, form, scenario.url)
+            made_by_form[form.name] = made_runs
             expected[form.effect] = keys
             for suffix, run in made_runs:
-                fresh_reads.append((run, horsies.Completed(Charged(ref=f'{form.name}-{suffix}'))))
+                outcome = horsies.Completed(Charged(ref=f'{form.name}-{suffix}'))
+                fresh_reads.append((run, outcome))
+                if form.name in ('graph', 'durable'):
+                    await inv.check_workflow_end(app, run, horsies.RunEndKind.COMPLETED, outcome)
             if form.name in ('graph', 'durable'):
                 for _suffix, run in made_runs:
                     events = await inv.history(app, run)
@@ -188,6 +211,15 @@ async def test_lim_03_once_keys_replay_conflict_expire_and_name_the_newest_run_o
                 assert {item.run for item in listed.value.items} == {run.id for _suffix, run in made_runs}, (
                     form.name, listed.value.items
                 )
+        # One TaskRunSent event per task run made; no replay, conflict or concurrent repeat wrote another.
+        feed_items = await read_feed(app, 'lim03', feed_start)
+        task_sent = [
+            item.event for item in feed_items
+            if isinstance(item.event, horsies.TaskRunSentEvent) and item.event.task_name == prog.charge.name
+        ]
+        expected_task_runs = {run.id for _suffix, run in made_by_form['task']}
+        assert len(task_sent) == len(expected_task_runs), f'TaskRunSent events: {task_sent}'
+        assert {event.run for event in task_sent} == expected_task_runs, (task_sent, expected_task_runs)
 
         # Every run that was made applied one effect of its own; a replayed or conflicting call made none.
         for effect, keys in expected.items():

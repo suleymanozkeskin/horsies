@@ -129,6 +129,9 @@ async def test_dur_01_orders_pay_cool_off_and_ship_through_a_kill_with_compensat
             return True
 
         await wait_until(cooling_off, bound=STEP_BOUND, what='A and B asleep in their cool-off')
+        a_wake_ups = inv.events_of(await inv.history(app, runs['A']), horsies.WakeUpEndedEvent)
+        assert a_wake_ups and a_wake_ups[-1].ended_how is horsies.WakeUpEndCode.SUSPENDED, a_wake_ups
+        assert a_wake_ups[-1].ended_at <= datetime.now(timezone.utc), a_wake_ups[-1]
         killed_pids = {p.pid for p in first.descendants()} | {first.pid}
         kill_time = datetime.now(timezone.utc)
         first.kill_tree()
@@ -139,6 +142,7 @@ async def test_dur_01_orders_pay_cool_off_and_ship_through_a_kill_with_compensat
         assert ship_starts_at_kill[0].pid in killed_pids
 
         second = scenario.workers.start(locator, name='w2')
+        replacement_started_at = datetime.now(timezone.utc)
         await live_worker_id(app, second.pid)
         for order_id in ORDERS:
             ledger.open_gate(scenario.url, ship_gate(order_id))  # D's gate opens too: its attempt is gone, no body starts
@@ -152,6 +156,7 @@ async def test_dur_01_orders_pay_cool_off_and_ship_through_a_kill_with_compensat
         lost = ends['D']
         assert isinstance(lost, horsies.NotCompleted) and isinstance(lost.reason, horsies.SystemFailure), lost
         assert lost.reason.code is horsies.BuiltInCode.FAILED_OUTCOME_RETURNED, lost
+        assert lost.reason.detail is not None and 'ATTEMPT_LOST_WITH_WORKER' in lost.reason.detail, lost.reason.detail
 
         # outcome_everywhere: wait, state, history end event, the step of each run, and a fresh app.
         expected_kinds = {
@@ -186,8 +191,15 @@ async def test_dur_01_orders_pay_cool_off_and_ship_through_a_kill_with_compensat
         inv.check_effects_once(scenario.url, EXPECTED_EFFECTS)
         inv.check_body_starts(scenario.url, EXPECTED_BODY_STARTS)
         await check_attempts_match_ledger(app, scenario.url, task_runs)
-        inv.check_tokens_grow(scenario.url, 'reserve')
-        inv.check_tokens_grow(scenario.url, 'ship')
+        reserve_attempts = {o: await inv.attempts(app, r) for (b, o), r in task_runs.items() if b == 'reserve'}
+        ship_attempts = {o: await inv.attempts(app, r) for (b, o), r in task_runs.items() if b == 'ship'}
+        inv.check_tokens_grow(scenario.url, 'reserve', attempts_by_key=reserve_attempts)
+        inv.check_tokens_grow(scenario.url, 'ship', attempts_by_key=ship_attempts)
+        for order_id, steps in layout.items():
+            for number, (body, definition) in zip(task_steps[order_id], steps, strict=True):
+                await inv.check_completed_iff_effect(
+                    app, scenario.url, runs[order_id], number, definition, effect=body, key=order_id
+                )
 
         # crash_traceable: D's ship attempt; no wake-up end names another worker than the killed one.
         lost_attempt_is_recovered(await inv.attempts(app, task_runs[('ship', 'D')]), killed_worker, 'ship D')
@@ -196,8 +208,10 @@ async def test_dur_01_orders_pay_cool_off_and_ship_through_a_kill_with_compensat
         cause = step.value.outcome
         assert isinstance(cause, horsies.NotCompleted) and isinstance(cause.reason, horsies.SystemFailure), cause
         assert cause.reason.code is horsies.BuiltInCode.ATTEMPT_LOST_WITH_WORKER, cause
-        for run in runs.values():
-            await inv.check_lost_wake_ups(app, run, killed_worker)
+        lost_wake_ups = {order_id: await inv.check_lost_wake_ups(app, run, killed_worker, require_loss=False) for order_id, run in runs.items()}
+        assert lost_wake_ups['A'] == 0, (
+            f"A's wake-up ended SUSPENDED before the kill (no seat held), so no wake-up of A reads WORKER_LOST: {lost_wake_ups}"
+        )
 
         # A: reserve attempt 1 ended by the declared error INVENTORY_BUSY, attempt 2 completed.
         reserve_a = await inv.attempts(app, task_runs[('reserve', 'A')])
@@ -214,11 +228,12 @@ async def test_dur_01_orders_pay_cool_off_and_ship_through_a_kill_with_compensat
         assert len(started_at) == 1 and len(succeeded_at) == 1, records
         assert succeeded_at[0] - started_at[0] >= COOL_OFF, f'A slept {succeeded_at[0] - started_at[0]}, the cool-off is {COOL_OFF}'
         assert succeeded_at[0] >= kill_time, (succeeded_at[0], kill_time)
+        assert succeeded_at[0] >= replacement_started_at, (succeeded_at[0], replacement_started_at)
         assert not await open_step_of_kind(app, runs['A'], horsies.StepKind.SLEEP)
 
         # signals_once, and the reply of each paid order (the ack carries a time between the signal and the end).
         for order_id in ('A', 'B', 'D'):
-            await inv.check_signals_once(app, runs[order_id], [horsies.SignalDelivery.DELIVERED])
+            await inv.check_signals_once(app, runs[order_id], [(horsies.SignalDelivery.DELIVERED, inv.SignalResolution.CONSUMED)])
             ack = await read_ack(app, handles[order_id], order_id)
             events = await inv.history(app, runs[order_id])
             accepted_at = next(at for at, e in events if isinstance(e, horsies.SignalAcceptedEvent))

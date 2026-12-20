@@ -252,8 +252,8 @@ async def test_wrk_01_every_worker_entry_serves_the_batch_with_interpreter_optio
         await check_attempts_match_ledger(app, scenario.url, task_runs)
 
         # signals_once, lineage and no_stuck_run.
-        await inv.check_signals_once(app, orders['o1'], [horsies.SignalDelivery.DELIVERED])
-        await inv.check_signals_once(app, orders['o2'], [horsies.SignalDelivery.DELIVERED])
+        await inv.check_signals_once(app, orders['o1'], [(horsies.SignalDelivery.DELIVERED, inv.SignalResolution.CONSUMED)])
+        await inv.check_signals_once(app, orders['o2'], [(horsies.SignalDelivery.DELIVERED, inv.SignalResolution.CONSUMED)])
         await inv.check_signals_once(app, orders['o3'], [])
         await inv.check_origin(app, root, horsies.SentByCaller())
         for order in BATCH.orders:

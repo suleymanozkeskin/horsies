@@ -143,7 +143,7 @@ async def test_txn_01_order_intake_in_the_applications_own_transaction(scenario:
         assert len(started_at) == 1 and len(accepted_at) == 1 and started_at[0] < accepted_at[0], (started_at, accepted_at)
         assert len(inv.events_of(events, horsies.SignalConsumedEvent)) == 1
         assert inv.events_of(events, horsies.SignalNotConsumedAtEndEvent) == []
-        await inv.check_signals_once(app, fulfil, [horsies.SignalDelivery.BUFFERED])
+        await inv.check_signals_once(app, fulfil, [(horsies.SignalDelivery.BUFFERED, inv.SignalResolution.CONSUMED)])
 
         # The rollback: the held call text carries the aborted caller transaction, so each held call reads
         # CallNotCommitted at once, while the id window of today is still open. The calls of the committed twin were

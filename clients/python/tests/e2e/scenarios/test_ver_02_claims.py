@@ -191,7 +191,7 @@ async def test_ver_02_a_reorder_quarantines_the_runs_past_it_and_a_fixed_build_a
             assert not any(isinstance(e, horsies.StepRecordedEvent) for e in between), (claim, between)
             causes = await inv.state_causes(app, runs[claim])
             assert causes.count(horsies.StateChangeCause.UNBLOCKED_BY_OPERATOR) == 1, (claim, causes)
-            await inv.check_signals_once(app, runs[claim], [horsies.SignalDelivery.DELIVERED])
+            await inv.check_signals_once(app, runs[claim], [(horsies.SignalDelivery.DELIVERED, inv.SignalResolution.CONSUMED)])
         r3_events = await inv.history(app, runs[R3])
         assert inv.events_of(r3_events, horsies.WorkflowRunQuarantinedEvent) == []
         assert horsies.StateChangeCause.UNBLOCKED_BY_OPERATOR not in await inv.state_causes(app, runs[R3])
