@@ -121,7 +121,14 @@
     "seed": "00000000000000d5",
     "t": "Case"
   },
-  "known": [],
+  "known": [
+    {
+      "difference": "/value/entries[]/views",
+      "engine_code": null,
+      "invariant": "model_end",
+      "subject_kind": "PATH"
+    }
+  ],
   "name": "graph_output_of_durable_child_keeps_stop_step_views",
   "reason": "The graph end value that repeats a durable child summary carries the views of its StopSteps entries, as the end value of the durable run does. The Python observer filled the views only in the durable run end value; fixed in observe._stop_views. The case is seed 213 without events and faults.",
   "saved_on": "2026-12-20",
