@@ -119,7 +119,7 @@ def test_an_async_def_task_keeps_its_name_and_compiles_with_its_timeout_its_grac
     assert entry['execution_mode'] == 'SHARED_ASYNC'  # pyright: ignore[reportIndexIssue]  # SAFETY: an entry of the compiled `tasks` list is a plain dict whose members the type does not declare
 
 
-def test_an_isolated_task_with_leave_to_body_compiles_no_cancel_grace_and_kill_after_grace_keeps_it() -> None:
+def test_an_isolated_task_compiles_the_cancel_grace_it_declares_whatever_its_stop_request_is() -> None:
     grace = timedelta(milliseconds=1500)
 
     @horsies.task(
@@ -151,7 +151,7 @@ def test_an_isolated_task_with_leave_to_body_compiles_no_cancel_grace_and_kill_a
     compiled = compile_mod.compile_app_definitions(Definitions(tasks=(left, killed)))
     entries = compiled['tasks']  # pyright: ignore[reportGeneralTypeIssues]  # SAFETY: `compile_app_definitions` gives a plain dict whose `tasks` entry is a list of dicts that the type does not declare
     assert [entry['name'] for entry in entries] == ['fs3_isolated_left', 'fs3_isolated_killed']  # pyright: ignore[reportIndexIssue]  # SAFETY: an entry of the compiled `tasks` list is a plain dict whose members the type does not declare
-    assert [entry['cancel_grace_micros'] for entry in entries] == [None, 1_500_000]  # pyright: ignore[reportIndexIssue]  # SAFETY: an entry of the compiled `tasks` list is a plain dict whose members the type does not declare
+    assert [entry['cancel_grace_micros'] for entry in entries] == [1_500_000, 1_500_000]  # pyright: ignore[reportIndexIssue]  # SAFETY: an entry of the compiled `tasks` list is a plain dict whose members the type does not declare
 
 
 def test_a_task_with_a_one_character_name_passes_the_check_and_compiles_under_that_name() -> None:
