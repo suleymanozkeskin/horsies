@@ -27,14 +27,14 @@ def _deadline_system_failure() -> wo.ReadStepAnsOutcomeSystemFailure:
 def _failed_step_ans(outcome: wo.ReadStepAnsOutcome) -> wo.ReadStepAns:
     return wo.ReadStepAns(
         workflow_run_id=_RUN, step_seq=3, kind='TASK', state='FAILED', recorded_at=_NOW, end='FAILED',
-        outcome=outcome, task_run_id=_RUN,
+        ended_at=_NOW, outcome=outcome, task_run_id=_RUN,
     )
 
 
 def _failed_list_item(outcome: wo.ReadStepsAnsItemsItemOutcome) -> wo.ReadStepsAnsItemsItem:
     return wo.ReadStepsAnsItemsItem(
         workflow_run_id=_RUN, step_seq=3, kind='TASK', state='FAILED', recorded_at=_NOW, end='FAILED',
-        outcome=outcome, task_run_id=_RUN,
+        ended_at=_NOW, outcome=outcome, task_run_id=_RUN,
     )
 
 
