@@ -3082,6 +3082,8 @@ async fn durable_stop_steps_cancels_step_1_while_step_2_completes() {
     assert_eq!(st, 7);
 }
 
+// Each wake-up future is boxed: the body holds twelve wake-ups, and its debug
+// build overflows the 2 MiB stack of a test thread with them inline.
 #[tokio::test]
 async fn durable_child_runs_cancel_vs_keep_running_depth_refuse_and_atomic_end_inbox() {
     let fx = DurableFixture::new().await;
@@ -3089,7 +3091,7 @@ async fn durable_child_runs_cancel_vs_keep_running_depth_refuse_and_atomic_end_i
     // Part A: Normal child run completes and delivers atomic kind=3 inbox item back to parent!
     let parent_a = fx.start_parent(b"{}").await;
     let bp1 = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
-    let rp1 = run_durable_wake_up(
+    let rp1 = Box::pin(run_durable_wake_up(
         Arc::clone(&fx.pool),
         StatementLog::Off,
         &bp1,
@@ -3105,14 +3107,14 @@ async fn durable_child_runs_cancel_vs_keep_running_depth_refuse_and_atomic_end_i
                 }
             })
         },
-    )
+    ))
     .await
     .unwrap();
     assert!(matches!(rp1.outcome, DurableTurnOutcome::Suspend { .. }));
 
     // Run child workflow to completion -> horsies_end_workflow_run atomically wakes parent!
     let bc = fx.claim_and_begin(fx.child_route_id, fx.child_vid).await;
-    let rc = run_durable_wake_up(
+    let rc = Box::pin(run_durable_wake_up(
         Arc::clone(&fx.pool),
         StatementLog::Off,
         &bc,
@@ -3123,7 +3125,7 @@ async fn durable_child_runs_cancel_vs_keep_running_depth_refuse_and_atomic_end_i
                 Ok(DurableBodyResult::Completed(b"{\"child_ans\":81}".to_vec()))
             })
         },
-    )
+    ))
     .await
     .unwrap();
     assert!(matches!(rc.outcome, DurableTurnOutcome::Completed { .. }));
@@ -3131,7 +3133,7 @@ async fn durable_child_runs_cancel_vs_keep_running_depth_refuse_and_atomic_end_i
     // Parent wakes up immediately and completes with child's output!
     let bp2 = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
     assert_eq!(bp2.workflow_run_id, parent_a);
-    let rp2 = run_durable_wake_up(
+    let rp2 = Box::pin(run_durable_wake_up(
         Arc::clone(&fx.pool),
         StatementLog::Off,
         &bp2,
@@ -3148,7 +3150,7 @@ async fn durable_child_runs_cancel_vs_keep_running_depth_refuse_and_atomic_end_i
                 Ok(DurableBodyResult::Completed(b"{\"child_ans\":81}".to_vec()))
             })
         },
-    )
+    ))
     .await
     .unwrap();
     assert!(matches!(rp2.outcome, DurableTurnOutcome::Completed { .. }));
@@ -3160,7 +3162,7 @@ async fn durable_child_runs_cancel_vs_keep_running_depth_refuse_and_atomic_end_i
     let cc = Arc::clone(&cancel_child_id);
     let kc = Arc::clone(&keep_child_id);
     let bpb1 = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
-    let rpb1 = run_durable_wake_up(
+    let rpb1 = Box::pin(run_durable_wake_up(
         Arc::clone(&fx.pool),
         StatementLog::Off,
         &bpb1,
@@ -3186,7 +3188,7 @@ async fn durable_child_runs_cancel_vs_keep_running_depth_refuse_and_atomic_end_i
                 })
             })
         },
-    )
+    ))
     .await
     .unwrap();
     // Parent entered ENDING waiting ONLY on the Cancel child (KeepRunning child was released!).
@@ -3219,7 +3221,7 @@ async fn durable_child_runs_cancel_vs_keep_running_depth_refuse_and_atomic_end_i
     // KeepRunning child has NO cancel -> runs normally and completes state 7 (Completed)!
     for _ in 0..2 {
         let child_begun = fx.claim_and_begin(fx.child_route_id, fx.child_vid).await;
-        let _ = run_durable_wake_up(
+        let _ = Box::pin(run_durable_wake_up(
             Arc::clone(&fx.pool),
             StatementLog::Off,
             &child_begun,
@@ -3229,7 +3231,7 @@ async fn durable_child_runs_cancel_vs_keep_running_depth_refuse_and_atomic_end_i
                     async move { Ok(DurableBodyResult::Completed(b"\"detached_ok\"".to_vec())) },
                 )
             },
-        )
+        ))
         .await
         .unwrap();
     }
@@ -3245,13 +3247,13 @@ async fn durable_child_runs_cancel_vs_keep_running_depth_refuse_and_atomic_end_i
     // Parent wakes up after Cancel child ended -> finishes Failed (state 8)!
     let bpb2 = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
     assert_eq!(bpb2.workflow_run_id, parent_b);
-    let rpb2 = run_durable_wake_up(
+    let rpb2 = Box::pin(run_durable_wake_up(
         Arc::clone(&fx.pool),
         StatementLog::Off,
         &bpb2,
         &DurableRunOptions::for_test_url(fx.db.url()),
         |_ctx| Box::pin(async move { unreachable!("ENDING drain never replays user body") }),
-    )
+    ))
     .await
     .unwrap();
     assert!(matches!(rpb2.outcome, DurableTurnOutcome::Failed { .. }));
@@ -3262,7 +3264,7 @@ async fn durable_child_runs_cancel_vs_keep_running_depth_refuse_and_atomic_end_i
     let deep_parent = fx.start_parent(b"{}").await;
     let bdp1 = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
     assert_eq!(bdp1.workflow_run_id, deep_parent);
-    let rdp1 = run_durable_wake_up(
+    let rdp1 = Box::pin(run_durable_wake_up(
         Arc::clone(&fx.pool),
         StatementLog::Off,
         &bdp1,
@@ -3278,7 +3280,7 @@ async fn durable_child_runs_cancel_vs_keep_running_depth_refuse_and_atomic_end_i
                 Ok(DurableBodyResult::Completed(b"\"unreachable\"".to_vec()))
             })
         },
-    )
+    ))
     .await
     .unwrap();
     assert!(matches!(rdp1.outcome, DurableTurnOutcome::Suspend { .. }));
@@ -3304,7 +3306,7 @@ async fn durable_child_runs_cancel_vs_keep_running_depth_refuse_and_atomic_end_i
         .unwrap();
     let bd = fx.claim_and_begin(fx.child_route_id, fx.child_vid).await;
     assert_eq!(bd.workflow_run_id, deep_child);
-    let rd = run_durable_wake_up(
+    let rd = Box::pin(run_durable_wake_up(
         Arc::clone(&fx.pool),
         StatementLog::Off,
         &bd,
@@ -3325,7 +3327,7 @@ async fn durable_child_runs_cancel_vs_keep_running_depth_refuse_and_atomic_end_i
                 Ok(DurableBodyResult::Completed(b"\"depth_handled\"".to_vec()))
             })
         },
-    )
+    ))
     .await
     .unwrap();
     assert!(matches!(rd.outcome, DurableTurnOutcome::Completed { .. }));
@@ -3333,7 +3335,7 @@ async fn durable_child_runs_cancel_vs_keep_running_depth_refuse_and_atomic_end_i
     // Complete deep_parent so parent_route_id queue is empty before Part D.
     let bdp2 = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
     assert_eq!(bdp2.workflow_run_id, deep_parent);
-    let rdp2 = run_durable_wake_up(
+    let rdp2 = Box::pin(run_durable_wake_up(
         Arc::clone(&fx.pool),
         StatementLog::Off,
         &bdp2,
@@ -3355,7 +3357,7 @@ async fn durable_child_runs_cancel_vs_keep_running_depth_refuse_and_atomic_end_i
                 ))
             })
         },
-    )
+    ))
     .await
     .unwrap();
     assert!(matches!(rdp2.outcome, DurableTurnOutcome::Completed { .. }));
@@ -3363,7 +3365,7 @@ async fn durable_child_runs_cancel_vs_keep_running_depth_refuse_and_atomic_end_i
     // Part D: REFUSE run limit (`refuse_one`, max_open = 1) -> second child gets RUN_LIMIT_FULL!
     let lim_parent = fx.start_parent(b"{}").await;
     let bl = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
-    let rl = run_durable_wake_up(
+    let rl = Box::pin(run_durable_wake_up(
         Arc::clone(&fx.pool),
         StatementLog::Off,
         &bl,
@@ -3391,7 +3393,7 @@ async fn durable_child_runs_cancel_vs_keep_running_depth_refuse_and_atomic_end_i
                 Ok(DurableBodyResult::Completed(b"\"done\"".to_vec()))
             })
         },
-    )
+    ))
     .await
     .unwrap();
     assert!(matches!(rl.outcome, DurableTurnOutcome::Suspend { .. }));
@@ -3400,19 +3402,19 @@ async fn durable_child_runs_cancel_vs_keep_running_depth_refuse_and_atomic_end_i
     let b_lim_c = fx
         .claim_and_begin(fx.limited_child_route_id, fx.limited_child_vid)
         .await;
-    let _ = run_durable_wake_up(
+    let _ = Box::pin(run_durable_wake_up(
         Arc::clone(&fx.pool),
         StatementLog::Off,
         &b_lim_c,
         &DurableRunOptions::for_test_url(fx.db.url()),
         |_ctx| Box::pin(async move { Ok(DurableBodyResult::Completed(b"\"lim_ok\"".to_vec())) }),
-    )
+    ))
     .await
     .unwrap();
 
     let bl2 = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
     assert_eq!(bl2.workflow_run_id, lim_parent);
-    let rl2 = run_durable_wake_up(
+    let rl2 = Box::pin(run_durable_wake_up(
         Arc::clone(&fx.pool),
         StatementLog::Off,
         &bl2,
@@ -3441,7 +3443,7 @@ async fn durable_child_runs_cancel_vs_keep_running_depth_refuse_and_atomic_end_i
                 Ok(DurableBodyResult::Completed(b"\"all_done\"".to_vec()))
             })
         },
-    )
+    ))
     .await
     .unwrap();
     assert!(matches!(rl2.outcome, DurableTurnOutcome::Completed { .. }));
