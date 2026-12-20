@@ -62,7 +62,7 @@ use crate::db::{Transaction, WorkDeadline};
 use crate::operations::caller::runner::CallerRun;
 use crate::operations::caller::signals::held::{hold_signal_in_outbox, hold_signal_on_horsies};
 use crate::operations::caller::signals::signal_or_start::{
-    hold_signal_or_start_in_outbox, hold_signal_or_start_on_horsies, SignalOrStartHeldError,
+    hold_signal_or_start_on_horsies, SignalOrStartHeldError,
 };
 use crate::operations::caller::workflow_start::answer::HeldCallAnswer;
 use crate::workflow_engine::signals::{
@@ -663,34 +663,122 @@ pub(crate) async fn outbox_signal_in_tx(
 }
 
 #[cfg(test)]
-/// Writes one signal-or-start as an outbox row of kind 5 in the caller's open
-/// transaction on a separate app database, under the shared call lock, through
-/// the core's own transaction (see [`signal_or_start_in_caller_tx`]).
+/// The outbox row of kind 5 of `prepared` on `outbox`, in the one form of an
+/// outbox signal-or-start: the names form (`encode_outbox_signal_or_start`)
+/// with the start item of `prepared`, the retention `retention` (an outbox
+/// row names the retention; the relay resolves its class), and the signal
+/// values encoded against the stored value maximum. A test of an outbox write
+/// gives it to `SignalOrStartWorkflowInCaller::outbox` or writes it with
+/// [`outbox_signal_or_start_in_tx`]. Pure.
+///
+/// # Panics
+///
+/// When the start of `prepared` names no version: a test start names one.
+pub(crate) fn outbox_signal_or_start_row(
+    outbox: &AppOutbox,
+    codec: Option<&dyn ValueCodec>,
+    prepared: &PreparedSignalOrStart,
+    retention: super::call_names::OutboxRetention,
+) -> Result<super::call_names::OutboxRow, OutboxError> {
+    use super::call_names::{
+        encode_outbox_signal_or_start, unclassed_entry, OutboxOnce, OutboxRow, OutboxSignalOrStart,
+        OutboxStartItem,
+    };
+    use super::DeferredVerb;
+    let start = &prepared.start;
+    let command_id = start.workflow_run_id;
+    let values = encode_held_values(
+        codec,
+        &prepared.signal,
+        command_id,
+        PayloadBound::StoredMaximum,
+    )
+    .map_err(|error| outbox_error_of(SignalOrStartHeldError::from(error)))?;
+    let item = OutboxStartItem {
+        workflow_run_id: command_id,
+        workflow_name: start.workflow_name.clone(),
+        version: start.version.expect("a test start names its version"),
+        priority_override: start.priority_override,
+        retention,
+        encoded_input: start.encoded_input.clone(),
+        started_at: start.started_at,
+        due: start.due,
+        deadline: start.deadline,
+        once: start.once.as_ref().map(|once| OutboxOnce {
+            key_digest: Some(once.key_digest),
+            encoded_text: once.encoded_key_text.clone(),
+            keep_micros: once.keep_micros,
+        }),
+        declared_run_limit: start.declared_run_limit.clone(),
+        trace: start.trace.clone(),
+    };
+    let payload = encode_outbox_signal_or_start(&OutboxSignalOrStart {
+        start: item,
+        values,
+    })?;
+    Ok(OutboxRow {
+        outbox: outbox.clone(),
+        command_id,
+        verb: DeferredVerb::SignalOrStart,
+        payload,
+        definition: test_definition_of(std::slice::from_ref(start)),
+        run_entries: unclassed_entry(command_id),
+    })
+}
+
+#[cfg(test)]
+/// Writes the outbox row of kind 5 of `prepared` ([`outbox_signal_or_start_row`])
+/// in the open transaction on a separate app database, under the shared call
+/// lock, through the core's own transaction (see [`signal_or_start_in_caller_tx`]).
 pub(crate) async fn outbox_signal_or_start_in_tx(
     app_tx: &mut Transaction<'_>,
     _log: StatementLog,
     outbox: &AppOutbox,
     codec: Option<&dyn ValueCodec>,
     prepared: &PreparedSignalOrStart,
+    retention: super::call_names::OutboxRetention,
     deadline: WorkDeadline,
 ) -> Result<DeferredCallRecord, OutboxError> {
+    let row = outbox_signal_or_start_row(outbox, codec, prepared, retention)?;
     let mut own = OwnTransaction::new(app_tx, deadline);
     let mut run = CallerRun::new(&mut own);
-    let held = hold_signal_or_start_in_outbox(
-        &mut run,
-        codec,
-        prepared,
-        &test_definition_of(std::slice::from_ref(&prepared.start)),
-        outbox,
-    )
-    .await
-    .map_err(outbox_error_of)?;
-    match held {
-        HeldCallAnswer::AppOutbox { call } => Ok(call),
-        HeldCallAnswer::SameDatabase { .. } => Err(OutboxError::CallStorageMismatch {
-            expected: DeferredCallStorage::SeparateAppOutbox,
-            actual: DeferredCallStorage::SameDbHeld,
-        }),
+    row.write(&mut run)
+        .await
+        .map_err(|error| outbox_error_of(SignalOrStartHeldError::Write(error)))
+}
+
+#[cfg(test)]
+/// The retention that an outbox row names for the retention class
+/// `retention_class_id` of the database at `url`: its period in days, or
+/// forever.
+///
+/// # Panics
+///
+/// When the class does not exist, or its row breaks the shape check of its
+/// table (`horsies_retention_classes_shape_by_kind`).
+pub(crate) async fn outbox_retention_of_class(
+    url: &str,
+    retention_class_id: i16,
+) -> super::call_names::OutboxRetention {
+    use super::call_names::OutboxRetention;
+    use crate::broker::registries::RetentionKind;
+    let row = crate::test_support::connect(url)
+        .await
+        .query_one(
+            "SELECT kind, period_days FROM horsies.horsies_retention_classes \
+             WHERE retention_class_id = $1",
+            &[&retention_class_id],
+        )
+        .await
+        .expect("the retention class");
+    let (kind, period_days) = (row.get::<_, i16>(0), row.get::<_, Option<i16>>(1));
+    match period_days {
+        Some(days) if kind == RetentionKind::Period { days }.code() => OutboxRetention::Days(days),
+        None if kind == RetentionKind::Forever.code() => OutboxRetention::Forever,
+        Some(_) | None => panic!(
+            "retention class {retention_class_id} has the kind {kind} and the period \
+             {period_days:?}, which its shape check refuses"
+        ),
     }
 }
 
