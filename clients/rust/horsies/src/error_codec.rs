@@ -1227,6 +1227,45 @@ mod tests {
         }
     }
 
+    /// The core ends a run with a code of the task families (a code from the worker's resolution of the task
+    /// or from the body) as well as with the task end codes: every end set of a task run reads them.
+    #[test]
+    fn an_end_with_a_code_of_a_task_family_reads_in_each_task_end_set() {
+        for cause in [
+            FailureCause::WorkerResolutionError,
+            FailureCause::TaskException,
+            FailureCause::TaskCancelled,
+            FailureCause::ValueTooLargeToRecord,
+        ] {
+            let wire = || EndWire::SystemFailure {
+                cause,
+                detail: "boom".into(),
+                ended_at: at(),
+            };
+            assert!(
+                matches!(
+                    TaskRunEndReason::from_wire(wire()),
+                    Ok(TaskRunEndReason::SystemFailure(_))
+                ),
+                "task run end: {cause:?}"
+            );
+            assert!(
+                matches!(
+                    StepEndReason::from_wire(wire()),
+                    Ok(StepEndReason::SystemFailure(_))
+                ),
+                "step end: {cause:?}"
+            );
+            assert!(
+                matches!(
+                    NodeEndReason::from_wire(wire()),
+                    Ok(NodeEndReason::SystemFailure(_))
+                ),
+                "node end: {cause:?}"
+            );
+        }
+    }
+
     #[test]
     fn a_cancelled_end_and_a_passed_deadline_keep_their_own_cause() {
         register_error::<Declined>();
