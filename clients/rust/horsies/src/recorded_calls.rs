@@ -149,11 +149,9 @@ fn send_call_of<In: Value, T, E>(
             },
         }),
     };
-    let Some(retention) = item.retention else {
-        crate::link::defect(
-            format!("task {}", call.task_name()),
-            "a typed task send carried no retention".to_owned(),
-        )
+    let retention = match item.retention {
+        Some(retention) => retention,
+        None => wire::retention_wire(name, inner.specs.task_retention(call.task_name()))?,
     };
     Ok(SendCall {
         task_run_id: None,
@@ -205,6 +203,13 @@ fn start_call_named<S: StartCall>(
             duration: wire::wire_span(name, "deadline", duration)?,
         },
     };
+    let retention = match item.retention {
+        Some(retention) => retention,
+        None => wire::retention_wire(
+            name,
+            inner.specs.workflow_retention(parts.name, parts.version),
+        )?,
+    };
     Ok(WireStartCall {
         workflow_run_id: None,
         workflow_name: wire::text(name, "workflow", parts.name)?,
@@ -215,7 +220,7 @@ fn start_call_named<S: StartCall>(
                 priority.get(),
             ))
         }),
-        retention: item.retention,
+        retention,
         plain_input: item.input,
         due: due_of(item.due.0),
         deadline,

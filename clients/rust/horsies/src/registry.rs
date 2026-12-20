@@ -396,6 +396,7 @@ pub(crate) struct Registry {
 pub(crate) struct TaskCallSpec {
     pub(crate) name: &'static str,
     pub(crate) retention: Retention,
+    pub(crate) retention_set: bool,
     pub(crate) run_limit: Option<RunLimitData>,
     pub(crate) max_attempts: u32,
     pub(crate) timeout: Duration,
@@ -422,6 +423,7 @@ pub(crate) struct WorkflowCallSpec {
     /// The deadline of the version (`None`: the version has no deadline).
     pub(crate) deadline: Option<Duration>,
     pub(crate) retention: Retention,
+    pub(crate) retention_set: bool,
     pub(crate) run_limit: Option<RunLimitData>,
 }
 
@@ -594,6 +596,7 @@ impl Registry {
             .map(|entry| TaskCallSpec {
                 name: entry.name,
                 retention: entry.spec.retention,
+                retention_set: entry.spec.retention_set,
                 run_limit: entry.spec.run_limit.clone(),
                 max_attempts: entry.spec.retry.max_attempts(),
                 timeout: entry.spec.timeout,
@@ -619,6 +622,7 @@ impl Registry {
                 version: entry.version,
                 deadline: entry.deadline(),
                 retention: entry.retention(),
+                retention_set: entry.retention_set(),
                 run_limit: entry.run_limit().cloned(),
             })
             .collect();
