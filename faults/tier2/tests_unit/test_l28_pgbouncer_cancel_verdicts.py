@@ -13,7 +13,16 @@ from typing import Any
 
 import pytest
 
-from horsies import CoreConnectionError, CoreServerError
+from horsies import (
+    CallName,
+    LostReply,
+    MaybeSent,
+    NotSent,
+    ReasonSubject,
+    RetryCondition,
+    TransientCode,
+    TransientError,
+)
 
 from faults.runner.manifest import Ok, Requirement, RunnerKind, load_manifest
 from faults.runner.resolve import _extract_fault_row_markers
@@ -45,7 +54,7 @@ from faults.tier2.harness.verdicts import (
     L28SendErrorKind,
     L28UnpeeredObservation,
     Tier2VerdictReason,
-    classify_l28_send_error,
+    classify_l28_send_outcome,
     decide_l28_peered_verdict,
     decide_l28_unpeered_verdict,
     derive_l28_cancel_bounds,
@@ -129,51 +138,60 @@ def test_derive_l28_cancel_bounds_from_pinned_core_constants() -> None:
     assert default.peered_upper_s < default.unpeered_lower_s < default.unpeered_upper_s
 
 
-def test_classify_l28_send_error_uses_typed_core_causes() -> None:
-    c_57014 = classify_l28_send_error(
-        is_enqueue_failed=True,
-        retryable=True,
-        cause=CoreServerError(
-            'enqueue_task',
-            '57014',
-            'canceling statement due to user request',
-            True,
+def test_classify_l28_send_outcome_uses_typed_core_causes() -> None:
+    subject = ReasonSubject(call=CallName.SEND, target=None)
+    c_57014 = classify_l28_send_outcome(
+        NotSent(
+            TransientError(
+                code=TransientCode.DATABASE_STATEMENT_TIMED_OUT,
+                subject=subject,
+                detail='canceling statement due to user request',
+            ),
         ),
     )
     assert c_57014.kind is L28SendErrorKind.SERVER_57014
     assert c_57014.retryable is True
     assert c_57014.cause_sqlstate == '57014'
 
-    c_other_sql = classify_l28_send_error(
-        is_enqueue_failed=True,
-        retryable=True,
-        cause=CoreServerError('enqueue_task', '55P03', 'lock not available', True),
+    c_other_sql = classify_l28_send_outcome(
+        NotSent(
+            TransientError(
+                code=TransientCode.DATABASE_UNREACHABLE,
+                subject=subject,
+                detail='unreachable',
+            ),
+        ),
     )
     assert c_other_sql.kind is L28SendErrorKind.OTHER_SERVER_ERROR
-    assert c_other_sql.cause_sqlstate == '55P03'
+    assert c_other_sql.retryable is True
 
-    c_conn = classify_l28_send_error(
-        is_enqueue_failed=True,
-        retryable=True,
-        cause=CoreConnectionError('enqueue_task', 'no reply within bound', True),
+    c_conn = classify_l28_send_outcome(
+        NotSent(
+            TransientError(
+                code=TransientCode.DATABASE_CONNECTION_LOST,
+                subject=subject,
+                detail='lost',
+            ),
+        ),
     )
     assert c_conn.kind is L28SendErrorKind.CONNECTION_ERROR
     assert c_conn.retryable is True
-    assert c_conn.cause_sqlstate is None
 
-    c_other_enq = classify_l28_send_error(
-        is_enqueue_failed=True,
-        retryable=False,
-        cause=RuntimeError('unexpected'),
+    c_lost = classify_l28_send_outcome(
+        MaybeSent(
+            LostReply(
+                retry=RetryCondition.ONLY_AS_REPEAT,
+                subject=subject,
+                detail='lost reply',
+            ),
+            None,  # type: ignore[arg-type]
+        ),
     )
-    assert c_other_enq.kind is L28SendErrorKind.OTHER_ENQUEUE_ERROR
+    assert c_lost.kind is L28SendErrorKind.CONNECTION_ERROR
+    assert c_lost.retryable is True
 
-    c_other_send = classify_l28_send_error(
-        is_enqueue_failed=False,
-        retryable=False,
-        cause=ValueError('validation'),
-    )
-    assert c_other_send.kind is L28SendErrorKind.OTHER_SEND_ERROR
+    c_other_send = classify_l28_send_outcome('not-an-outcome')
+    assert c_other_send.kind is L28SendErrorKind.NOT_AN_ERROR
 
 
 def test_decide_l28_peered_green_and_setup_failed() -> None:

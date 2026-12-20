@@ -19,13 +19,10 @@ from uuid import UUID
 
 import psycopg
 import pytest
-from horsies import IntervalSchedule
-from horsies.monitoring import (
-    AttemptPhasesNotCapturedInfo,
-    TaskAttemptDetail,
-    TaskDetail,
-    TaskRowInfo,
-)
+import horsies
+
+from faults.tier1.harness.public_api import AttemptInfo, TaskDetail, TaskRow
+from faults.tier2.app.l19_scheduler_instance import build_l19_definitions
 
 from faults.runner.manifest import Ok, Requirement, RunnerKind, load_manifest
 from faults.runner.resolve import _extract_fault_row_markers
@@ -437,12 +434,12 @@ def test_child_gone_tracker_and_recovery_scraper() -> None:
             return self._payload
 
     w_txt = (
-        'horsies_recovery_tasks_total{action="running_failed"} 1\n'
-        'horsies_recovery_tasks_total{action="running_retried"} 0\n'
+        'horsies_recovery_rows_total{action="running_failed"} 1\n'
+        'horsies_recovery_rows_total{action="running_retried"} 0\n'
     )
     r_txt = (
-        'horsies_recovery_tasks_total{action="running_failed"} 2\n'
-        'horsies_recovery_tasks_total{action="running_retried"} 1\n'
+        'horsies_recovery_rows_total{action="running_failed"} 2\n'
+        'horsies_recovery_rows_total{action="running_retried"} 1\n'
     )
     ok_res = scrape_recovery_totals(_FakeMetrics(w_txt), _FakeMetrics(r_txt), include_reaper=True)  # type: ignore[arg-type]
     assert ok_res == RecoveryTotalsScraped(running_failed=3, running_retried=1)
@@ -460,45 +457,35 @@ def test_child_gone_tracker_and_recovery_scraper() -> None:
         row_failed_at: datetime | None,
     ) -> TaskDetail:
         return TaskDetail(
-            task_row=TaskRowInfo(
-                task_id=tid,
+            task_row=TaskRow(
+                task_id=str(tid),
+                task_name='fault_l18_kill_at_once',
                 status='FAILED',
-                error_code='WORKER_CRASHED',
-                failed_reason='stale running recovery',
-                retry_count=0,
-                max_retries=0,
                 enqueued_at=ts,
                 started_at=ts,
                 completed_at=None,
                 failed_at=row_failed_at,
-                queue_seconds=0.0,
-                execution_seconds=1.0,
+                error_code='WORKER_CRASHED',
+                retry_count=0,
+                max_retries=0,
+                failed_reason='stale running recovery',
                 worker_hostname='worker-1',
-                good_until=None,
-                execution=None,
-                trace_id=None,
             ),
-            task_name='fault_l18_kill_at_once',
-            queue='default',
-            priority=100,
-            task_origin='PLAIN',
-            error_category='operational',
-            attempts=[
-                TaskAttemptDetail(
+            attempts=(
+                AttemptInfo(
                     attempt=1,
+                    worker_id='1',
+                    started_at=ts,
+                    finished_at=attempt_finished_at,
+                    error_code='WORKER_CRASHED',
                     outcome='FAILED',
                     will_retry=False,
-                    error_code='WORKER_CRASHED',
                     error_message='stale running recovery',
                     failed_reason='stale running recovery',
                     worker_hostname='worker-1',
-                    started_at=ts,
-                    finished_at=attempt_finished_at,
-                    phases=AttemptPhasesNotCapturedInfo(),
                 ),
-            ],
-            workflow_id=None,
-            workflow_node_index=None,
+            ),
+            ref=None,  # type: ignore[arg-type]
         )
 
     assert (
@@ -829,20 +816,19 @@ def test_faketime_entrypoint_execs_postgres_with_libfaketime_shared_memory_off(t
 
 
 def test_l19_scheduler_app_and_test_module_validate_against_real_horsies() -> None:
+    defs = build_l19_definitions()
+    checked = horsies.check(defs)
+    assert isinstance(checked, horsies.Ok), checked
     sched_app = build_l19_scheduler_app()
-    report = sched_app.check(live=False)
-    assert not report.refusals, report.format_diagnostic()
-    assert sched_app.config.schedule is not None
-    schedules = {s.name: s for s in sched_app.config.schedule.schedules}
+    assert sched_app is not None
+    schedules = {s._name: s for s in defs._schedules}  # pyright: ignore[reportPrivateUsage]
     assert set(schedules.keys()) == {L19_SCHEDULE_LATEST_NAME, L19_SCHEDULE_CATCHUP_NAME}
     latest = schedules[L19_SCHEDULE_LATEST_NAME]
     catchup = schedules[L19_SCHEDULE_CATCHUP_NAME]
-    assert isinstance(latest.pattern, IntervalSchedule)
-    assert latest.pattern.every == timedelta(seconds=L19_SCHEDULE_INTERVAL_S)
-    assert latest.catch_up_missed is False
-    assert isinstance(catchup.pattern, IntervalSchedule)
-    assert catchup.pattern.every == timedelta(seconds=L19_SCHEDULE_INTERVAL_S)
-    assert catchup.catch_up_missed is True
+    assert latest._pattern._document == {'kind': 'interval', 'every': f'PT{L19_SCHEDULE_INTERVAL_S}S'}  # pyright: ignore[reportPrivateUsage]
+    assert latest._catch_up == 1  # pyright: ignore[reportPrivateUsage]
+    assert catchup._pattern._document == {'kind': 'interval', 'every': f'PT{L19_SCHEDULE_INTERVAL_S}S'}  # pyright: ignore[reportPrivateUsage]
+    assert catchup._catch_up > 1  # pyright: ignore[reportPrivateUsage]
 
     import faults.tier2.tests.test_l19_db_clock_forward as l19_test_mod
 
