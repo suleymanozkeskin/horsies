@@ -359,7 +359,9 @@ async def test_txn_02_storefront_on_its_own_database(scenario: Scenario) -> None
                 session_end = await app.wait(session.run, max_wait=STEP_BOUND)
                 assert session_end == horsies.Completed(f'note-{cart.cart_id}'), session_end
                 await inv.check_workflow_end(app, session.run, horsies.RunEndKind.COMPLETED, session_end)
-                await inv.check_signals_once(app, session.run, [session.sent.delivery])
+                await inv.check_signals_once(
+                    app, session.run, [(session.sent.delivery, inv.SignalResolution.CONSUMED)]
+                )
                 email_end = await app.wait(sent.run, max_wait=STEP_BOUND)
                 assert email_end == horsies.Completed(storefront.Done(effect='email', cart_id=cart.cart_id)), email_end
 
