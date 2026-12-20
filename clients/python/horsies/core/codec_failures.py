@@ -71,6 +71,18 @@ class ObjectKeyNotText:
 
 @final
 @dataclass(frozen=True, slots=True)
+class KeyKindNotCanonical:
+    """A run limit key value has a kind that has no canonical key text (a key is a text or an i64 integer)."""
+
+    kind: str
+
+    @property
+    def message(self) -> str:
+        return f'a run limit key must be a text or an integer in the signed 64-bit range, not {self.kind}'
+
+
+@final
+@dataclass(frozen=True, slots=True)
 class CoreRefusedValue:
     """The core encoder refused a JSON-native value (for example a lone surrogate in a string)."""
 
@@ -104,6 +116,7 @@ type EncodeFailure = (
     | DatetimeNotTimezoneAware
     | NestingTooDeep
     | ObjectKeyNotText
+    | KeyKindNotCanonical
     | CoreRefusedValue
     | MemberNotInType
 )

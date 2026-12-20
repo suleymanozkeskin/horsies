@@ -207,7 +207,8 @@ impl Stepper<'_> {
             stage: "schedule fire pass",
             cause: error.to_string(),
             retryable: false,
-        })?;
+        })?
+        .with_codec(Some(value_codec_of(self.code.codec())));
         let report = scheduler
             .tick()
             .await

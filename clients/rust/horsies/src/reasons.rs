@@ -626,7 +626,7 @@ pub trait Reason: fmt::Debug + fmt::Display {
     fn code(&self) -> ReasonCode;
     fn retry(&self) -> RetryCondition;
     fn subject(&self) -> &ReasonSubject;
-    fn detail(&self) -> &str;
+    fn detail(&self) -> Option<&str>;
     /// The typed returned outcome of a `FailedOutcomeReturned` reason; `None` for every other reason.
     fn returned_outcome(&self) -> Option<ReturnedOutcome> {
         None
@@ -706,7 +706,7 @@ macro_rules! reason_kind {
             fn code(&self) -> ReasonCode { self.code.into() }
             fn retry(&self) -> RetryCondition { RetryCondition::$retry }
             fn subject(&self) -> &ReasonSubject { &self.subject }
-            fn detail(&self) -> &str { &self.detail }
+            fn detail(&self) -> Option<&str> { Some(&self.detail) }
         }
         impl<C: CodeSet> fmt::Display for $name<C> {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -757,8 +757,8 @@ impl Reason for InvalidConfig {
     fn subject(&self) -> &ReasonSubject {
         &self.subject
     }
-    fn detail(&self) -> &str {
-        &self.detail
+    fn detail(&self) -> Option<&str> {
+        Some(&self.detail)
     }
 }
 
@@ -795,7 +795,7 @@ macro_rules! domain_reasons {
             fn code(&self) -> ReasonCode { ReasonCode::$name }
             fn retry(&self) -> RetryCondition { RetryCondition::$retry }
             fn subject(&self) -> &ReasonSubject { &self.subject }
-            fn detail(&self) -> &str { &self.detail }
+            fn detail(&self) -> Option<&str> { Some(&self.detail) }
         }
         impl fmt::Display for $name {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -823,6 +823,8 @@ domain_reasons! {
     WaitTargetRunsInsideWakeUp {} => AfterCallChange;
     /// Code commanded its own run; return from the code instead.
     CommandOnOwnRun {} => AfterCallChange;
+    /// The command id was used for another command. A command id belongs to one command.
+    CommandIdReused {} => AfterCallChange;
     /// (`new_segment`) Steps of this segment are still open.
     NewSegmentWithOpenSteps { open_steps: u32 } => AfterCallChange;
     /// (`move_to_version`) The target version names another run limit.
@@ -926,8 +928,8 @@ impl<C: CodeSet> Reason for CallerTransactionFailed<C> {
     fn subject(&self) -> &ReasonSubject {
         &self.subject
     }
-    fn detail(&self) -> &str {
-        &self.detail
+    fn detail(&self) -> Option<&str> {
+        Some(&self.detail)
     }
 }
 
@@ -1069,8 +1071,8 @@ impl<K: fmt::Debug> Reason for LostReply<K> {
     fn subject(&self) -> &ReasonSubject {
         &self.subject
     }
-    fn detail(&self) -> &str {
-        &self.detail
+    fn detail(&self) -> Option<&str> {
+        Some(&self.detail)
     }
 }
 
@@ -1129,7 +1131,7 @@ macro_rules! end_reasons {
             fn code(&self) -> ReasonCode { ReasonCode::$name }
             fn retry(&self) -> RetryCondition { RetryCondition::$retry }
             fn subject(&self) -> &ReasonSubject { &self.subject }
-            fn detail(&self) -> &str { &self.detail }
+            fn detail(&self) -> Option<&str> { Some(&self.detail) }
         }
         impl fmt::Display for $name {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -1192,7 +1194,7 @@ macro_rules! coded_end_reasons {
             fn code(&self) -> ReasonCode { self.code.into() }
             fn retry(&self) -> RetryCondition { RetryCondition::Never }
             fn subject(&self) -> &ReasonSubject { &self.subject }
-            fn detail(&self) -> &str { &self.detail }
+            fn detail(&self) -> Option<&str> { Some(&self.detail) }
         }
         impl<C: CodeSet> fmt::Display for $name<C> {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -1244,9 +1246,100 @@ macro_rules! coded_end_reasons {
     )*};
 }
 
+/// The step or run failed with a cause that horsies wrote. A second try of the same work never helps by itself.
+/// `detail` is `None` when the core gave no message.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct SystemFailure<C = FailureCause> {
+    pub code: C,
+    pub ended_at: Timestamp,
+    pub subject: ReasonSubject,
+    pub detail: Option<String>,
+}
+
+impl<C: CodeSet> Reason for SystemFailure<C> {
+    fn code(&self) -> ReasonCode {
+        self.code.into()
+    }
+    fn retry(&self) -> RetryCondition {
+        RetryCondition::Never
+    }
+    fn subject(&self) -> &ReasonSubject {
+        &self.subject
+    }
+    fn detail(&self) -> Option<&str> {
+        self.detail.as_deref()
+    }
+}
+
+impl<C: CodeSet> fmt::Display for SystemFailure<C> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.detail {
+            Some(detail) => write!(f, "{}: {}", self.code, detail),
+            None => write!(f, "{}", self.code),
+        }
+    }
+}
+
+impl<C: CodeSet> std::error::Error for SystemFailure<C> {}
+
+impl<C: CodeSet> serde::Serialize for SystemFailure<C> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(serde::Serialize)]
+        struct Wire<'a> {
+            code: &'static str,
+            retry: &'static str,
+            subject: &'a ReasonSubject,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            detail: Option<&'a str>,
+            ended_at: &'a Timestamp,
+        }
+        let code: ReasonCode = self.code.into();
+        Wire {
+            code: code.text(),
+            retry: RetryCondition::Never.text(),
+            subject: &self.subject,
+            detail: self.detail.as_deref(),
+            ended_at: &self.ended_at,
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de, C: CodeSet + TryFrom<ReasonCode, Error = CodeOutsideSet>> serde::Deserialize<'de>
+    for SystemFailure<C>
+{
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        struct Wire {
+            code: String,
+            retry: String,
+            subject: ReasonSubject,
+            #[serde(default)]
+            detail: Option<String>,
+            ended_at: Timestamp,
+        }
+        let wire = <Wire as serde::Deserialize>::deserialize(deserializer)?;
+        let flat = reason_code_of_text(&wire.code).ok_or_else(|| {
+            serde::de::Error::custom(format!("{} is not a reason code", wire.code))
+        })?;
+        let code = C::try_from(flat).map_err(serde::de::Error::custom)?;
+        if wire.retry != RetryCondition::Never.text() {
+            return Err(serde::de::Error::custom(format!(
+                "the retry {} is not NEVER",
+                wire.retry
+            )));
+        }
+        Ok(SystemFailure {
+            code,
+            ended_at: wire.ended_at,
+            subject: wire.subject,
+            detail: wire.detail,
+        })
+    }
+}
+
 coded_end_reasons! {
-    /// The step or run failed with a cause that horsies wrote. A second try of the same work never helps by itself.
-    SystemFailure<FailureCause> { ended_at: Timestamp };
     /// The step or run ended cancelled. Work done before the stop stays done; horsies undoes nothing.
     Cancelled<CancelCause> { ended_at: Timestamp };
     /// The deadline passed before the step or run ended.
@@ -1399,8 +1492,8 @@ impl Reason for FailedOutcomeReturned {
     fn subject(&self) -> &ReasonSubject {
         &self.subject
     }
-    fn detail(&self) -> &str {
-        &self.detail
+    fn detail(&self) -> Option<&str> {
+        Some(&self.detail)
     }
     fn returned_outcome(&self) -> Option<ReturnedOutcome> {
         Some(self.cause.clone())

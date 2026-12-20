@@ -1409,7 +1409,7 @@ export type CtxSignalReqDedup =
 
 export interface CtxSignalReq {
   readonly target: CtxSignalReqTarget;
-  readonly expectedWorkflowName: string;
+  readonly expectedWorkflowName?: string | null | undefined;
   readonly signalName: string;
   readonly payload: Uint8Array;
   readonly matchKey: CtxSignalReqMatchKey;
@@ -8300,7 +8300,12 @@ function encCtxSignalReqDedup(val: CtxSignalReqDedup, enc: WireEncoder): Record<
 function encCtxSignalReq(val: CtxSignalReq, enc: WireEncoder): Record<string, WireJson> {
   const obj: Record<string, WireJson> = {};
   obj["target"] = encCtxSignalReqTarget(val.target, enc);
-  obj["expected_workflow_name"] = val.expectedWorkflowName;
+
+  if (val.expectedWorkflowName !== undefined && val.expectedWorkflowName !== null) {
+    const vExpectedWorkflowName = val.expectedWorkflowName;
+    obj["expected_workflow_name"] = vExpectedWorkflowName;
+  }
+
   obj["signal_name"] = val.signalName;
   obj["payload"] = enc.slot(val.payload);
   obj["match_key"] = encCtxSignalReqMatchKey(val.matchKey, enc);

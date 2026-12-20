@@ -37,7 +37,7 @@ fn signal_for(start: &PreparedWorkflowStart) -> PreparedSignal {
                 workflow_run_id: start.workflow_run_id,
                 retention_class_id: start.retention_class_id,
             },
-            expected_workflow_name: start.workflow_name.clone(),
+            expected_workflow_name: Some(start.workflow_name.clone()),
             signal_name: "ask".to_owned(),
             payload: b"1".to_vec(),
             match_key: SignalMatchKey::Key("eu".to_owned()),
@@ -104,4 +104,39 @@ fn a_lost_signal_text_is_not_a_lost_signal_or_start_text() {
         OutcomeUnknownSignalOrStart::parse(&text),
         Err(TextFormError::Malformed { .. })
     ));
+}
+
+#[test]
+fn a_lost_signal_or_start_text_keeps_the_key_field_of_an_input_field_limit() {
+    let mut start = start();
+    start.declared_run_limit = Some(
+        crate::core::history::enqueue::DeclaredRunLimitBinding::input_field(
+            "per_tenant",
+            "tenant",
+            br#""acme""#,
+        ),
+    );
+    let signal = signal_for(&start);
+    let form = OutcomeUnknownSignalOrStart {
+        start,
+        signal,
+        form: crate::broker::registries::WorkflowForm::Graph,
+    };
+    let text = form.to_text().expect("text");
+    let parsed = OutcomeUnknownSignalOrStart::parse(&text).expect("parse");
+    assert_eq!(parsed, form);
+    assert_eq!(
+        parsed
+            .start
+            .declared_run_limit
+            .as_ref()
+            .and_then(|limit| match &limit.keying {
+                crate::core::history::enqueue::RunLimitKeying::InputField { key_field } => {
+                    Some(key_field.as_str())
+                }
+                crate::core::history::enqueue::RunLimitKeying::WholeLimit
+                | crate::core::history::enqueue::RunLimitKeying::CreatingRun => None,
+            }),
+        Some("tenant")
+    );
 }

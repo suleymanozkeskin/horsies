@@ -40,7 +40,7 @@ use crate::operations::wire::context::scalars::{
 };
 use crate::operations::wire::context::STEP_STATEMENT_PARAMS_MAXIMUM;
 use crate::operations::wire::families::sends::values::{RetentionWire, RunLimitWire};
-use crate::operations::wire::scalars::{Decimal, Items, Text, UserJson};
+use crate::operations::wire::scalars::{Decimal, Items, KeyTextWire, Text, UserJson};
 use crate::workflow_engine::durable::database_step::DatabaseStepConfig;
 use crate::workflow_engine::durable::recorded_calls::DurableSignalOrStartRequest;
 use crate::workflow_engine::durable::{
@@ -73,7 +73,7 @@ context_record! {
         priority_override: Option<StepPriority> => Priority,
         /// The plain canonical JSON of the key value of a run limit keyed by
         /// an input field, as a send carries it; `null` for another limit.
-        limit_key: Option<UserJson> => Input,
+        limit_key: Option<KeyTextWire> => Input,
         end_hooks: EndHooks => EndHooks,
         deadline: Option<TaskDeadlineWire> => Deadline,
     }
@@ -86,7 +86,7 @@ impl From<TaskStepCall> for DurableTaskRequest {
             plain_input: call.plain_input.0,
             queue_override: call.queue_override.map(String::from),
             priority_override: call.priority_override.map(|priority| priority.0),
-            limit_key_json: call.limit_key.map(UserJson::into_bytes),
+            limit_key_json: call.limit_key.map(KeyTextWire::into_bytes),
             end_hooks: hook_specs(call.end_hooks),
             deadline: call.deadline.map(Into::into),
         }
@@ -217,7 +217,7 @@ context_record! {
         when_parent_ends: ChildAtParentEndWire => WhenParentEnds,
         /// The plain canonical JSON of the key value of a run limit keyed by
         /// an input field, as a send carries it; `null` for another limit.
-        limit_key: Option<UserJson> => Input,
+        limit_key: Option<KeyTextWire> => Input,
         end_hooks: EndHooks => EndHooks,
         deadline: Option<StartDeadlineWire> => Deadline,
     }
@@ -231,7 +231,7 @@ impl From<ChildCall> for DurableChildRequest {
             plain_input: call.plain_input.0,
             priority_override: call.priority_override.map(|priority| priority.0),
             when_parent_ends: call.when_parent_ends.into(),
-            limit_key_json: call.limit_key.map(UserJson::into_bytes),
+            limit_key_json: call.limit_key.map(KeyTextWire::into_bytes),
             end_hooks: hook_specs(call.end_hooks),
             deadline: call
                 .deadline
@@ -382,7 +382,7 @@ context_record! {
     /// A recorded signal to another run (`signal`): [`SignalSendRequest`].
     pub struct SignalCall {
         target: RunLocationWire => Run,
-        expected_workflow_name: NameText => Workflow,
+        expected_workflow_name: Option<NameText> => Workflow,
         signal_name: SignalNameText => Name,
         payload: UserJson => Payload,
         match_key: MatchKeyWire => MatchKey,
@@ -397,7 +397,7 @@ impl SignalCall {
     pub fn into_request(self, target: WorkflowRunLocation) -> SignalSendRequest {
         SignalSendRequest {
             target,
-            expected_workflow_name: self.expected_workflow_name.0,
+            expected_workflow_name: self.expected_workflow_name.map(|name| name.0),
             signal_name: self.signal_name.0,
             payload: self.payload.0,
             match_key: self.match_key.into(),

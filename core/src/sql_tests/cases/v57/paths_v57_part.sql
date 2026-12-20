@@ -555,7 +555,7 @@ CREATE FUNCTION a55_schedule_create(p_name text, p_name_id int, p_command uuid, 
 LANGUAGE plpgsql AS $f$
 BEGIN
     INSERT INTO horsies_schedule_names (schedule_name_id, name) VALUES (p_name_id, p_name) ON CONFLICT DO NOTHING;
-    INSERT INTO horsies_schedule_state (schedule_name_id, next_fire_at, last_fire_at, resumed_at, last_fire_subject_id, fire_count, skipped_since_fire, config_hash, updated_at, firing_state, paused_at, pause_command_id) VALUES ((SELECT n.schedule_name_id FROM horsies_schedule_names n WHERE n.name = p_name), horsies_now() + interval '1 hour', NULL, NULL, NULL, 0, 0, decode(repeat('00', 32), 'hex'), horsies_now(), 1, NULL, NULL)
+    INSERT INTO horsies_schedule_state (schedule_name_id, next_fire_at, last_fire_at, resumed_at, last_fire_subject_id, fire_count, skipped_since_fire, config_hash, updated_at, firing_state, paused_at, pause_command_id, fire_deferred) VALUES ((SELECT n.schedule_name_id FROM horsies_schedule_names n WHERE n.name = p_name), horsies_now() + interval '1 hour', NULL, NULL, NULL, 0, 0, decode(repeat('00', 32), 'hex'), horsies_now(), 1, NULL, NULL, false)
     ON CONFLICT DO NOTHING;
     PERFORM 1 FROM horsies_schedule_state WHERE schedule_name_id = p_name_id FOR UPDATE;
     IF EXISTS (SELECT 1 FROM horsies_schedule_definitions WHERE schedule_name_id = p_name_id) THEN
@@ -594,7 +594,7 @@ DECLARE v_owner int;
 BEGIN
     PERFORM pg_advisory_xact_lock(1213354829, 0);
     INSERT INTO horsies_schedule_names (schedule_name_id, name) VALUES (p_name_id, p_name) ON CONFLICT DO NOTHING;
-    INSERT INTO horsies_schedule_state (schedule_name_id, next_fire_at, last_fire_at, resumed_at, last_fire_subject_id, fire_count, skipped_since_fire, config_hash, updated_at, firing_state, paused_at, pause_command_id) VALUES ((SELECT n.schedule_name_id FROM horsies_schedule_names n WHERE n.name = p_name), horsies_now() + interval '1 hour', NULL, NULL, NULL, 0, 0, decode(repeat('00', 32), 'hex'), horsies_now(), 1, NULL, NULL)
+    INSERT INTO horsies_schedule_state (schedule_name_id, next_fire_at, last_fire_at, resumed_at, last_fire_subject_id, fire_count, skipped_since_fire, config_hash, updated_at, firing_state, paused_at, pause_command_id, fire_deferred) VALUES ((SELECT n.schedule_name_id FROM horsies_schedule_names n WHERE n.name = p_name), horsies_now() + interval '1 hour', NULL, NULL, NULL, 0, 0, decode(repeat('00', 32), 'hex'), horsies_now(), 1, NULL, NULL, false)
     ON CONFLICT DO NOTHING;
     PERFORM 1 FROM horsies_schedule_state WHERE schedule_name_id = p_name_id FOR UPDATE;
     IF p_hold > 0 THEN PERFORM pg_sleep(p_hold); END IF;

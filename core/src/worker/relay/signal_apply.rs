@@ -230,7 +230,7 @@ fn plain_signal(
     codec: Option<&dyn ValueCodec>,
     command_id: Uuid,
     (target, target_knowledge): (WorkflowRunLocation, SignalTargetKnowledge),
-    expected_workflow_name: String,
+    expected_workflow_name: Option<String>,
     values: HeldSignalValues,
     origin: crate::broker::outbox::HeldCallOrigin,
 ) -> Result<PreparedSignal, CallRefusedAtApply> {
@@ -281,7 +281,7 @@ fn plain_call(
                 workflow_run_id: start.workflow_run_id,
                 retention_class_id: start.retention_class_id,
             };
-            let expected = start.workflow_name.clone();
+            let expected = Some(start.workflow_name.clone());
             let signal = plain_signal(
                 codec,
                 command_id,

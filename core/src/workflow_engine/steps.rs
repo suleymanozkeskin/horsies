@@ -619,6 +619,9 @@ struct WorkflowRunLeafRow {
     limit_key_digest: Option<Uuid>,
     input: Vec<u8>,
     result_or_error: Option<Vec<u8>>,
+    /// The trace of the run's start; every step of the run copies it.
+    trace_id: Option<Uuid>,
+    trace_carrier: Option<String>,
     /// The name of the schedule that fired the run (origin 2).
     schedule_name: Option<String>,
     lineage: crate::workflow_engine::durable::origin::RunLineage,
@@ -1250,6 +1253,7 @@ pub async fn execute_graph_wake_up(
                 &pinned_blueprint,
                 &encoded_shape,
                 options,
+                codec,
                 deadline,
             ))
             .await
@@ -1311,6 +1315,7 @@ pub async fn execute_graph_wake_up(
             begun,
             &version_meta,
             options,
+            codec,
             deadline,
         ))
         .await
@@ -1524,6 +1529,7 @@ async fn commit_stage2_build_and_dispatch_in(
     blueprint: &GraphBlueprint,
     encoded_shape: &crate::workflow_engine::graph_runtime::EncodedGraphShape,
     options: GraphWakeUpOptions,
+    codec: Option<&dyn ValueCodec>,
     deadline: WorkDeadline,
 ) -> Result<(PostSliceAction, Vec<ChildCascadeAction>, bool), BrokerError> {
     // 1. Lock workflow run leaf row FOR UPDATE + X(R).
@@ -1721,6 +1727,7 @@ async fn commit_stage2_build_and_dispatch_in(
         db_now,
         stored_value_limit,
         options,
+        codec,
         deadline,
     ))
     .await?;
@@ -1740,6 +1747,7 @@ async fn execute_stage1_slice_in(
     begun: &BegunWakeUp,
     version_meta: &WorkflowVersionMeta,
     options: GraphWakeUpOptions,
+    codec: Option<&dyn ValueCodec>,
     deadline: WorkDeadline,
 ) -> Result<(PostSliceAction, Vec<ChildCascadeAction>, bool), BrokerError> {
     // 1. Lock workflow run leaf row FOR UPDATE + X(R).
@@ -1866,6 +1874,37 @@ async fn execute_stage1_slice_in(
     let hook_lists = graph_step_hook_lists(&shape, &open_with_work);
     let step_hooks = StepHookPlan::read_in(tx, log, hook_owner, hook_lists, deadline).await?;
     extra_limit_keys.extend(step_hooks.limit_keys());
+
+    // The real key of every whole-value node whose upstream value is ready is
+    // stored before the prelock so its lock joins the ascending order.
+    {
+        let key_context = RootStartContext {
+            log,
+            outcomes_leaf,
+            signals_leaf,
+            begun,
+            shape: &shape,
+            reg: &reg,
+            db_now,
+            stored_value_limit,
+            deadline,
+            codec,
+            root_workflow_run_id: run.root_workflow_run_id,
+            trace_id: run.trace_id,
+            trace_carrier: run.trace_carrier.clone(),
+        };
+        root_dispatch::derive_whole_value_limit_keys_in(
+            tx,
+            &key_context,
+            &shape,
+            &reg,
+            &mut steps,
+            &outcomes,
+            &inbox,
+            deadline,
+        )
+        .await?;
+    }
 
     // 3. Acquire ALL 1213354828 limit key locks in ascending order BEFORE writing any in-flight row.
     prelock_dispatch_limit_keys_in(
@@ -2580,6 +2619,7 @@ async fn execute_stage1_slice_in(
         db_now,
         stored_value_limit,
         options,
+        codec,
         deadline,
     ))
     .await?;
@@ -2882,6 +2922,7 @@ async fn advance_graph_state_in(
     db_now: DateTime<Utc>,
     stored_value_limit: usize,
     options: GraphWakeUpOptions,
+    codec: Option<&dyn ValueCodec>,
     deadline: WorkDeadline,
 ) -> Result<PostSliceAction, BrokerError> {
     let mut started_this_slice: usize = 0;
@@ -2896,6 +2937,10 @@ async fn advance_graph_state_in(
         db_now,
         stored_value_limit,
         deadline,
+        codec,
+        root_workflow_run_id: run.root_workflow_run_id,
+        trace_id: run.trace_id,
+        trace_carrier: run.trace_carrier.clone(),
     };
     let mut pending_starts = PendingRootStarts::default();
 
@@ -4339,6 +4384,8 @@ fn decode_run_row(row: &crate::db::Row) -> Result<WorkflowRunLeafRow, BrokerErro
         result_or_error: row
             .try_get("result_or_error")
             .map_err(col("result_or_error"))?,
+        trace_id: row.try_get("trace_id").map_err(col("trace_id"))?,
+        trace_carrier: row.try_get("trace_carrier").map_err(col("trace_carrier"))?,
         schedule_name: row.try_get("schedule_name").map_err(col("schedule_name"))?,
         lineage: crate::workflow_engine::durable::origin::RunLineage::of_row(row, LOAD_RUN_LEAF)?,
     })
@@ -4354,7 +4401,7 @@ fn build_run_select_sql(leaf: &str, for_update: bool) -> String {
              r.state, r.form, r.depth, r.build_stage, r.origin, r.wake_up_state, \
              r.wake_up_generation, r.wake_up_worker_id, r.wake_up_placement, r.intended_end, \
              r.ending_task_policy, r.run_limit_id, r.limit_key_digest, r.input, \
-             r.result_or_error, {lineage}, \
+             r.result_or_error, r.trace_id, r.trace_carrier, {lineage}, \
              (SELECT sn.name FROM horsies.horsies_schedule_names sn \
               WHERE sn.schedule_name_id = r.schedule_name_id) AS schedule_name \
          FROM horsies.{leaf} r \

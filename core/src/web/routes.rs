@@ -463,7 +463,9 @@ pub(crate) fn schedule_error(what: &str, error: &ScheduleError) -> ApiError {
         | ScheduleError::IdRangeClosed { .. }
         | ScheduleError::RunLimitFull { .. }
         | ScheduleError::QueueNotServedForTaskMode { .. }
-        | ScheduleError::InputFieldRunLimitNotSupported { .. } => ApiError::new(
+        | ScheduleError::InputFieldRunLimitNotSupported { .. }
+        | ScheduleError::InputFieldRunLimitKeyMissing { .. }
+        | ScheduleError::InputFieldRunLimitKeyNotCanonical { .. } => ApiError::new(
             axum::http::StatusCode::INTERNAL_SERVER_ERROR,
             ApiCode::UnexpectedRefusal,
             detail,

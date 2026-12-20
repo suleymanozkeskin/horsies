@@ -141,12 +141,12 @@ static INSERT_DB_STEP_TASK_RUN_WITH_FEED: TypedStatement = TypedStatement::new(
              trace_carrier, key_text \
          ) VALUES ( \
              $1, $2, NULL, NULL, NULL, \
-             NULL, NULL, NULL, NULL, NULL, \
+             NULL, NULL, NULL, NULL, $10, \
              $3, $3, NULL, $4, NULL, \
              $5, $6, NULL, NULL, NULL, \
              NULL, 50::smallint, $7, $8, 4::smallint, \
              NULL, NULL, NULL, 3::smallint, $9, \
-             NULL, NULL \
+             $11, NULL \
          ) \
          ON CONFLICT (id, retention_class_id) DO NOTHING \
          RETURNING id, workflow_run_id, origin, invocation, task_name_id, sent_at, step_seq \
@@ -178,6 +178,8 @@ static INSERT_DB_STEP_TASK_RUN_WITH_FEED: TypedStatement = TypedStatement::new(
         ParameterType::Int2,        // $7 max_attempts
         ParameterType::Int2,        // $8 retention_class_id
         ParameterType::Bytea,       // $9 input
+        ParameterType::Uuid,        // $10 trace_id
+        ParameterType::Text,        // $11 trace_carrier
     ],
 );
 
@@ -260,6 +262,9 @@ pub struct DatabaseStepRequest {
     pub plain_input: Vec<u8>,
     pub input_digest: Uuid,
     pub config: DatabaseStepConfig,
+    /// The trace of the run's start; the step's task run copies it.
+    pub trace_id: Option<Uuid>,
+    pub trace_carrier: Option<String>,
     /// The step's end hooks, written with the step row in the transaction
     /// that writes the step's first attempt end.
     pub end_hooks: DeclaredEndHooks,
@@ -393,7 +398,9 @@ impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
         &mut self,
         request: O::Request,
     ) -> Result<O::Answer, crate::refusal::Refusal> {
-        let request = crate::operations::wire::run::read_back(O::CALL, O::REFUSALS, &request)?;
+        let target = O::target_of(&request);
+        let request =
+            crate::operations::wire::run::read_back(O::CALL, target, O::REFUSALS, &request)?;
         O::run_in_database_step(request, self).await
     }
 
@@ -1981,6 +1988,8 @@ async fn insert_task_run_in(
         .value(&max_attempts)
         .value(&req.retention_class_id)
         .value(&step.encoded_input)
+        .value(&req.trace_id)
+        .value(&req.trace_carrier)
         .finish();
     let _inserted: u64 = execute_in(tx, call.log, &bound, deadline).await?;
     Ok(())

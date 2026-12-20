@@ -194,6 +194,61 @@ async fn a_graph_start_runs_the_same_statements_for_four_roots_and_for_sixty() {
     h.teardown().await;
 }
 
+/// The roots of a graph slice carry the trace of the run: each task run and
+/// each child run copies the parent run's `trace_id` and `trace_carrier`.
+#[tokio::test]
+async fn a_graph_start_gives_every_task_and_child_root_the_trace_of_its_run() {
+    let h = harness().await;
+    let run = h.start_graph(FEW_ROOTS, 1, b"{}").await;
+    let trace_id = Uuid::from_u128(0x4bf9_2f35_77b3_4da6_a3ce_929d_0e0e_4736);
+    let carrier = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+    let observer = h.db.connect().await;
+    observer
+        .execute(
+            "UPDATE horsies.horsies_workflow_runs SET trace_id = $2, trace_carrier = $3 \
+             WHERE id = $1",
+            &[&run, &trace_id, &carrier],
+        )
+        .await
+        .expect("set the root trace");
+    let _events = logged_wake_up(&h, FEW_ROOTS).await;
+    let tasks = observer
+        .query(
+            "SELECT trace_id, trace_carrier FROM horsies.horsies_task_runs \
+             WHERE workflow_run_id = $1",
+            &[&run],
+        )
+        .await
+        .expect("read the task roots");
+    assert!(!tasks.is_empty(), "the graph started no task root");
+    for row in &tasks {
+        assert_eq!(row.get::<_, Option<Uuid>>(0), Some(trace_id));
+        assert_eq!(
+            row.get::<_, Option<String>>(1).as_deref(),
+            Some(carrier),
+            "a task root carries the run's trace"
+        );
+    }
+    let children = observer
+        .query(
+            "SELECT trace_id, trace_carrier FROM horsies.horsies_workflow_runs \
+             WHERE parent_workflow_run_id = $1",
+            &[&run],
+        )
+        .await
+        .expect("read the child roots");
+    assert!(!children.is_empty(), "the graph started no child root");
+    for row in &children {
+        assert_eq!(row.get::<_, Option<Uuid>>(0), Some(trace_id));
+        assert_eq!(
+            row.get::<_, Option<String>>(1).as_deref(),
+            Some(carrier),
+            "a child root carries the run's trace"
+        );
+    }
+    h.teardown().await;
+}
+
 #[tokio::test]
 async fn a_graph_start_runs_a_second_group_statement_for_the_roots_past_one_feed_group() {
     let mut h = harness().await;

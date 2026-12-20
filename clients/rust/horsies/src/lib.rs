@@ -173,7 +173,7 @@ macro_rules! reason_set {
             fn subject(&self) -> &crate::reasons::ReasonSubject {
                 match self { $(Self::$variant(reason) => reason.subject(),)* }
             }
-            fn detail(&self) -> &str {
+            fn detail(&self) -> Option<&str> {
                 match self { $(Self::$variant(reason) => reason.detail(),)* }
             }
             fn returned_outcome(&self) -> Option<crate::reasons::ReturnedOutcome> {
@@ -182,7 +182,11 @@ macro_rules! reason_set {
         }
         impl std::fmt::Display for $name {
             fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                write!(f, "{}: {}", crate::reasons::Reason::code(self), crate::reasons::Reason::detail(self))
+                let code = crate::reasons::Reason::code(self);
+                match crate::reasons::Reason::detail(self) {
+                    Some(detail) => write!(f, "{code}: {detail}"),
+                    None => write!(f, "{code}"),
+                }
             }
         }
         impl std::error::Error for $name {}

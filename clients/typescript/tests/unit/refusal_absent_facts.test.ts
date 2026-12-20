@@ -94,6 +94,14 @@ describe("a refusal record of the core shape decodes", () => {
     assert.equal("current" in reason, false);
   });
 
+  it("COMMAND_ID_REUSED is its own after-call-change reason", () => {
+    const reason = refusalFromRecord(record("COMMAND_ID_REUSED", {}));
+
+    assert.equal(reason.kind, "COMMAND_ID_REUSED");
+    assert.equal(reason.code, "COMMAND_ID_REUSED");
+    assert.equal(reason.retry, "AFTER_CALL_CHANGE");
+  });
+
   it("no_run_exists is an unknowable outcome with no run ids", () => {
     const reason = refusalFromRecord(record("OUTCOME_UNKNOWABLE", { run_ids: { kind: "no_run_exists" } }));
 

@@ -266,6 +266,8 @@ fn new_context(inputs: &DryReplayInputs<'_>, parts: ContextParts) -> DurableCont
         version_meta,
         root_workflow_run_id: row.root_workflow_run_id,
         depth: row.depth,
+        trace_id: row.trace_id,
+        trace_carrier: row.trace_carrier.clone(),
         stored_value_limit,
         decoded_input,
         cursor,

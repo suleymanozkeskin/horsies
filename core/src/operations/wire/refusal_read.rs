@@ -169,6 +169,7 @@ fn payloadless_kind(class: &str) -> Option<RefusalKind> {
         "StepNotRecordedYet" => RefusalKind::StepNotRecordedYet,
         "GraphNotBuiltYet" => RefusalKind::GraphNotBuiltYet,
         "FeedReaderNotRegistered" => RefusalKind::FeedReaderNotRegistered,
+        "CommandIdReused" => RefusalKind::CommandIdReused,
         _ => return None,
     })
 }

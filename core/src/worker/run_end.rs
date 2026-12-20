@@ -98,7 +98,7 @@ pub enum WorkerBootCause {
     RegistrationRefused,
     /// No child of the profile could start.
     BootAttemptsExhausted,
-    /// An `on_child_start` hook failed in a child.
+    /// A `child_process_start` hook failed in a child.
     ChildHookFailed,
     /// The preload parent refused or failed to start.
     PreloadRefused,

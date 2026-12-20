@@ -609,8 +609,8 @@ fn failed_read(
         crate::link::defect(call.to_owned(), "a failed end holds no failure".to_owned())
     };
     let message = match failure.message {
-        horsies_core::host::FailureMessage::Given(text) => text,
-        horsies_core::host::FailureMessage::NotGiven => String::new(),
+        horsies_core::host::FailureMessage::Given(text) => Some(text),
+        horsies_core::host::FailureMessage::NotGiven => None,
     };
     if failure.code == "FAILED_OUTCOME_RETURNED" {
         return match stored {
@@ -618,7 +618,7 @@ fn failed_read(
                 Ok(plain) => match crate::error_codec::returned_outcome_from_bytes(&plain) {
                     Ok(cause) => EndRead::Other(EndWire::FailedOutcomeReturned {
                         cause,
-                        detail: message,
+                        detail: message.unwrap_or_default(),
                         ended_at,
                     }),
                     Err(cause) => EndRead::Unreadable(format!(

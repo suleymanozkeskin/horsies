@@ -19,6 +19,7 @@ import type {
   DeferredCall as DeferredCallType,
   DeferredCallApi,
   EncodedError,
+  ErrorDataErased,
   EncodedValue,
   FeedPosition as FeedPositionType,
   FeedPositionApi,
@@ -497,11 +498,15 @@ export function makeEncodedValue(bytes: Uint8Array): EncodedValue {
   });
 }
 
-export function makeEncodedError(code: string, dataBytes?: Uint8Array): EncodedError {
+export function makeErrorDataErased(): ErrorDataErased {
+  return Object.freeze({ kind: "ERROR_DATA_ERASED" as const });
+}
+
+export function makeEncodedError(code: string, data?: Uint8Array | ErrorDataErased): EncodedError {
   return Object.freeze({
     kind: "ENCODED_ERROR" as const,
     code,
-    ...(dataBytes !== undefined ? { data: makeEncodedValue(dataBytes) } : {}),
+    ...(data === undefined ? {} : { data: data instanceof Uint8Array ? makeEncodedValue(data) : data }),
   });
 }
 

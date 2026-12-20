@@ -282,6 +282,7 @@ import type {
   Definitions,
   Duration,
   EncodedError,
+  ErrorDataErased,
   EncodedValue,
   EndHooksStarted,
   FeedEvent,
@@ -361,7 +362,7 @@ interface SignalAwaitingReplyInternal<R> extends SignalAwaitingReply<R> {
 }
 
 
-function encodedErrorV9(code: string, data: EncodedValue | undefined): EncodedError {
+function encodedErrorV9(code: string, data: EncodedValue | ErrorDataErased | undefined): EncodedError {
   return Object.freeze({
     kind: "ENCODED_ERROR" as const,
     code,
@@ -369,8 +370,16 @@ function encodedErrorV9(code: string, data: EncodedValue | undefined): EncodedEr
   });
 }
 
-function makeEncodedErrorV9(code: string, dataBytes: Uint8Array | null): EncodedError {
-  return encodedErrorV9(code, dataBytes !== null && dataBytes.byteLength > 0 ? makeEncodedValue(dataBytes) : undefined);
+function makeEncodedErrorV9(code: string, data: Uint8Array | ErrorDataErased | null): EncodedError {
+  if (data === null) {
+    return encodedErrorV9(code, undefined);
+  }
+
+  if (data instanceof Uint8Array) {
+    return encodedErrorV9(code, data.byteLength > 0 ? makeEncodedValue(data) : undefined);
+  }
+
+  return encodedErrorV9(code, data);
 }
 
 function decodedEncodedErrorV9(code: string, dataBytes: Uint8Array | null): SchemaResult<EncodedError> {
@@ -1916,7 +1925,7 @@ function decodeWorkflowWaitEnd(
   }
 }
 
-function decodeAttemptEnd(
+export function decodeAttemptEnd(
   item: ReadAttemptsAnsAttemptsItem,
 ): AttemptCompleted | AttemptFailed | AttemptEndedByHorsies | AttemptCancelled {
   if (item.endedAt === null) {
@@ -1931,9 +1940,14 @@ function decodeAttemptEnd(
   }
 
   if (cause.kind === "declared_error") {
-    const rawData = item.errorData !== null && item.errorData.kind === "decoded" ? item.errorData.value : null;
+    const data =
+      item.errorData === null
+        ? null
+        : item.errorData.kind === "decoded"
+          ? item.errorData.value
+          : Object.freeze({ kind: "ERROR_DATA_ERASED" as const });
 
-    return { kind: "ATTEMPT_FAILED", error: makeEncodedErrorV9(cause.error.code, rawData), endedAt };
+    return { kind: "ATTEMPT_FAILED", error: makeEncodedErrorV9(cause.error.code, data), endedAt };
   }
 
   if (cause.kind === "cancel" || cause.kind === "stopped_at_stop_request") {
@@ -3309,19 +3323,7 @@ export function createHorsiesApp(
       return notWritten(spec, "PAYLOAD_REFUSED", "SIGNAL", err, "payload");
     }
 
-    let workflowName = knownWorkflowName(run) ?? getWorkflowRefMeta(run).expected;
-
-    if (workflowName === null || workflowName === undefined) {
-      // A ref from an id alone has no name; the signal names the workflow of the run, so the call reads it first.
-      const read = encodeReadWorkflowState({ run: workflowRunIdToUuid(run.id), expected: null });
-      const readReply = await unwrapAsync(subject, () => client.runWire(read.meta, read.values));
-
-      if (!readReply.answered) {
-        return failedWrite(refusalFromWireMeta(readReply.meta), spec);
-      }
-
-      workflowName = decodeReadWorkflowStateAnswer(readReply.meta, readReply.values).run.workflowName;
-    }
+    const workflowName = knownWorkflowName(run) ?? getWorkflowRefMeta(run).expected;
 
     const call = encodeSignalWorkflow({
       run: workflowRunIdToUuid(run.id),

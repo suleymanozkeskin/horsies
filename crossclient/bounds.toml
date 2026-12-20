@@ -847,6 +847,7 @@ reason = "The smallest value of `h.int64()`: a signed 64-bit integer (the Postgr
 reason_source = "the docstring of `INT64_MINIMUM` in clients/typescript/horsies/src/v9/schema.ts"
 uses = [
   { language = "typescript", file = "clients/typescript/horsies/src/v9/schema.ts", name = "INT64_MINIMUM", expr = "-(2n ** 63n)" },
+  { language = "python", file = "clients/python/horsies/core/run_limit_key.py", name = "_KEY_INTEGER_MINIMUM", expr = "-2 ** 63" },
 ]
 
 [[bound]]
@@ -859,6 +860,7 @@ reason = "The largest value of `h.int64()`: a signed 64-bit integer (the Postgre
 reason_source = "the docstring of `INT64_MINIMUM` in clients/typescript/horsies/src/v9/schema.ts"
 uses = [
   { language = "typescript", file = "clients/typescript/horsies/src/v9/schema.ts", name = "INT64_MAXIMUM", expr = "2n ** 63n - 1n" },
+  { language = "python", file = "clients/python/horsies/core/run_limit_key.py", name = "_KEY_INTEGER_MAXIMUM", expr = "2**63 - 1" },
 ]
 
 # ---------------------------------------------------------------------------------------------------------------------

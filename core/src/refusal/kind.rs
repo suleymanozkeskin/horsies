@@ -1,7 +1,7 @@
 //! The refusal classes of the public API.
 //!
-//! [`RefusalKind`] is the closed set of the 58 classes of v9: the three
-//! database and call kinds and the 55 domain classes, each with the data of
+//! [`RefusalKind`] is the closed set of the 59 classes of v9: the three
+//! database and call kinds and the 56 domain classes, each with the data of
 //! its class. The code and the retry condition of a class are facts of the
 //! class: [`RefusalKind::code`] and [`RefusalKind::retry`] are exhaustive
 //! matches, and a test compares them with the v9 tables.
@@ -240,6 +240,8 @@ pub enum RefusalKind {
         child: WorkflowRunId,
         released_at: DateTime<Utc>,
     },
+    /// The command id was used for another command: ids are minted for one command each.
+    CommandIdReused,
 }
 
 impl RefusalKind {
@@ -311,6 +313,7 @@ impl RefusalKind {
             Self::GraphNotBuiltYet => RefusalCode::GraphNotBuiltYet,
             Self::FeedReaderNotRegistered => RefusalCode::FeedReaderNotRegistered,
             Self::ChildStepReleased { .. } => RefusalCode::ChildStepReleased,
+            Self::CommandIdReused => RefusalCode::CommandIdReused,
         }
     }
 
@@ -374,6 +377,7 @@ impl RefusalKind {
             | Self::StepNotRecordedYet
             | Self::GraphNotBuiltYet
             | Self::FeedReaderNotRegistered => RetryCondition::AfterTargetStateChange,
+            Self::CommandIdReused => RetryCondition::AfterCallChange,
             Self::ApplyRefused { .. } => RetryCondition::AfterDeploymentChange,
             Self::OutcomeUnknown { lost_call } => lost_call.keying().retry(),
             Self::OutcomeUnknownCallAgain => RetryCondition::SameCallAgain,

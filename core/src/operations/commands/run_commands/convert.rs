@@ -193,7 +193,10 @@ impl RefusalOf for OnRun<EndRequestError> {
             EndRequestError::Refused(refusal) => end_refusal_failure(refusal, run),
             EndRequestError::Absent(reason) => absence_failure(reason),
             EndRequestError::Invalid(_) => typed_value_refused(),
-            EndRequestError::CommandIdReused { .. } => typed_value_refused(),
+            EndRequestError::CommandIdReused { .. } => Failure::refused(
+                RefusalKind::CommandIdReused,
+                "the command id was used for another command",
+            ),
             EndRequestError::ReservedSignalNotRegistered { .. } => Failure::refused(
                 RefusalKind::Deploy(DeployCode::WorkflowVersionNotRegistered),
                 "the reserved end request signal is not registered for the workflow",

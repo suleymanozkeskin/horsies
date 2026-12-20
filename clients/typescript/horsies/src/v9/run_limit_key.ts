@@ -14,25 +14,60 @@ export type RunLimitWireForm =
   | { readonly kind: "input_field"; readonly limit: string; readonly field: string; readonly value: Uint8Array }
   | { readonly kind: "creating_run"; readonly limit: string };
 
+/** Whether `text` holds no unpaired UTF-16 surrogate: only such a text has a canonical UTF-8 JSON form. */
+function isWellFormedText(text: string): boolean {
+  for (let index = 0; index < text.length; index += 1) {
+    const unit = text.charCodeAt(index);
+
+    if (unit >= 0xd800 && unit <= 0xdbff) {
+      if (index + 1 >= text.length) {
+        return false;
+      }
+
+      const next = text.charCodeAt(index + 1);
+
+      if (next < 0xdc00 || next > 0xdfff) {
+        return false;
+      }
+
+      index += 1;
+    } else if (unit >= 0xdc00 && unit <= 0xdfff) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
 /**
  * The plain canonical JSON text of the key value of the INPUT_FIELD limit `limit` for `input` (the input of the run, as
- * the definition types it). `perKey` sets the key function: a limit without one is a defect named by `subject`, and so
- * is a key whose JSON form is `null` (a text is quoted, so only a number with no JSON form, `NaN` or an infinity, gives
- * it). Effects: runs the key function, which may throw.
+ * the definition types it): a text or a safe integer. `perKey` sets the key function: a limit without one is a defect
+ * named by `subject`, and so is a key of another kind (a float, `NaN`, an infinity, a boolean, `null`, an object, an
+ * array or an unpaired surrogate text), because that kind has no canonical key text. Effects: runs the key function,
+ * which may throw.
  */
 export function limitKeyJsonText<I>(limit: RunLimitInternal, input: I, subject: string): string {
   if (limit._keyFn === undefined) {
     throw new HorsiesDefect(subject, `the run limit ${limit.name} has scope INPUT_FIELD and no key function`);
   }
 
-  const key = limit._keyFn(input);
-  const text = JSON.stringify(key);
+  const key: unknown = limit._keyFn(input);
 
-  if (text === "null") {
-    throw new HorsiesDefect(subject, `the key function of the run limit ${limit.name} gave ${String(key)}, which has no JSON form`);
+  if (typeof key === "string") {
+    if (!isWellFormedText(key)) {
+      throw new HorsiesDefect(subject, `the key function of the run limit ${limit.name} gave text with an unpaired surrogate, which has no canonical key text`);
+    }
+
+    return JSON.stringify(key);
   }
 
-  return text;
+  if (typeof key === "number" && Number.isSafeInteger(key)) {
+    return String(key);
+  }
+
+  const kind = typeof key === "number" ? "a non-integer number" : String(key === null ? "null" : typeof key);
+
+  throw new HorsiesDefect(subject, `the key function of the run limit ${limit.name} gave ${kind}, which has no canonical key text; a run limit key is a text or an integer in the signed 64-bit range`);
 }
 
 /** The UTF-8 bytes of `limitKeyJsonText`, as a request slot carries them. */

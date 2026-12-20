@@ -152,6 +152,66 @@ async fn plain_json_dataflow_preserves_arbitrary_precision_number_bytes_verbatim
     h.teardown().await;
 }
 
+/// A codec that frames each value with its role: a whole-value binding must
+/// decode the upstream result for the `Output` role and encode the node input
+/// again for the `Input` role, never copy the output bytes across roles.
+#[derive(Clone, Copy)]
+struct RoleFramedCodec;
+
+impl ValueCodec for RoleFramedCodec {
+    fn encode(&self, data: &[u8], context: &CodecContext) -> Vec<u8> {
+        let mut framed = format!("{}:", context.role.as_str()).into_bytes();
+        framed.extend_from_slice(data);
+        framed
+    }
+
+    fn decode(&self, data: &[u8], context: &CodecContext) -> Option<Vec<u8>> {
+        let prefix = format!("{}:", context.role.as_str());
+        data.strip_prefix(prefix.as_bytes()).map(<[u8]>::to_vec)
+    }
+}
+
+#[tokio::test]
+async fn a_whole_value_binding_reencodes_its_plain_value_for_the_input_role() {
+    let mut h = GraphTestHarness::default_harness().await;
+    let codec = RoleFramedCodec;
+    h.on_task("t.a", |_| {
+        TaskHandlerOutcome::ok_bytes(br#"{"n":7}"#.to_vec())
+    });
+    h.on_task("t.b", move |ctx: &TaskExecContext| {
+        assert_eq!(ctx.raw_input.first().copied(), Some(CODEC_HEADER_CUSTOM));
+        let plain = codec
+            .decode(
+                &ctx.raw_input[1..],
+                &CodecContext::new(CodecRole::Input, ctx.tree_root),
+            )
+            .expect("the node input is encoded for the Input role");
+        assert_eq!(plain, br#"{"n":7}"#);
+        TaskHandlerOutcome::ok_bytes(b"null".to_vec())
+    });
+    h.register_builder("wf.main", 1, |_| {
+        let mut consumer = GraphTaskNodeSpec::new("t.b");
+        consumer.input_bindings.push(NodeInputBinding::NodeValue {
+            field: String::new(),
+            source_step_seq: 1,
+        });
+        Ok(GraphBlueprint {
+            nodes: vec![
+                GraphNodeSpec::task(1, "producer", GraphTaskNodeSpec::new("t.a"), vec![]),
+                GraphNodeSpec::task(2, "consumer", consumer, vec![GraphEdge::succeeded(1)]),
+            ],
+            end: GraphEndRule::all_of(Some(2), vec![GraphEdge::succeeded(2)]),
+        })
+    });
+    let run_id = h
+        .start_graph_with_codec("wf.main", 1, b"{\"seed\":1}", Some(&codec))
+        .await;
+    let _ = h.drive_until_quiescent(Some(&codec), 50).await;
+    let detail = h.read_run(run_id, Some(&codec)).await;
+    assert_eq!(detail.run.state, WorkflowRunState::Completed);
+    h.teardown().await;
+}
+
 #[tokio::test]
 async fn custom_value_codec_bytes_are_copied_opaquely_without_engine_decoding() {
     let mut h = GraphTestHarness::default_harness().await;

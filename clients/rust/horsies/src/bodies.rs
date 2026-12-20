@@ -845,7 +845,7 @@ mod task_body_tests {
                 call: CallName::Send,
                 target: None,
             },
-            detail: "no route".to_owned(),
+            detail: Some("no route".to_owned()),
         }
     }
 

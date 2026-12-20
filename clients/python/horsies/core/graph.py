@@ -229,6 +229,7 @@ class GraphBuildState:
 
         keyed = run_limit if isinstance(run_limit, KeyedRunLimit) and run_limit._scope == 'INPUT_FIELD' else None
         key_field = limit_key_field(keyed, 'GraphBuilder') if keyed is not None else None
+        whole_value_input = isinstance(input_val, NodeBindingPlaceholder) and input_val.kind == 'NODE_VALUE'
 
         fields = _extract_top_level_fields(input_val)
         bindings: list[BridgeDict] = []
@@ -249,15 +250,20 @@ class GraphBuildState:
             )
         else:
             if isinstance(input_val, NodeBindingPlaceholder):
-                raise GraphBuildMistake(
-                    'GraphBuilder',
-                    GraphBuildMistakeCode.NODE_VALUE_USED_OUTSIDE_INPUT,
-                    'node placeholder must be placed in a field of a structured input',
-                )
-            static_json = _encoded_or_defect(input_val, 'the input').decode('utf-8')
+                if input_val.kind != 'NODE_VALUE':
+                    raise GraphBuildMistake(
+                        'GraphBuilder',
+                        GraphBuildMistakeCode.NODE_VALUE_USED_OUTSIDE_INPUT,
+                        'only a node value can be the whole input of a node',
+                    )
+                bindings.append(self._compile_placeholder('', input_val))
+                bound_field_names.add('')
+                static_json = None
+            else:
+                static_json = _encoded_or_defect(input_val, 'the input').decode('utf-8')
 
         key_json: str | None = None
-        if keyed is not None and key_field not in bound_field_names:
+        if keyed is not None and key_field not in bound_field_names and not whole_value_input:
             encoded_key = limit_key_json(keyed, input_val, 'GraphBuilder')
             if isinstance(encoded_key, Err):
                 raise HorsiesDefect(

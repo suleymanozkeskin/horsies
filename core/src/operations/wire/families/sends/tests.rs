@@ -505,6 +505,72 @@ async fn a_send_of_a_task_or_a_queue_that_is_not_registered_is_a_deploy_error() 
     assert_eq!(record["code"], "QUEUE_NOT_REGISTERED", "{record}");
 }
 
+/// A typed build that fails on a missing task names the task as its target,
+/// on the app path and in the caller's transaction.
+#[tokio::test]
+async fn a_typed_build_failure_of_a_missing_task_names_its_subject_target() {
+    use crate::catalog::DeployCode;
+    use crate::client::CallForm;
+    use crate::operations::caller::task_send::SendTaskInCaller;
+    use crate::operations::sends::task_send::SendTask;
+    use crate::operations::wire::families::caller::database::CallerDatabaseWire;
+    use crate::operations::wire::families::caller::InCaller;
+    use crate::operations::wire::families::sends::requests::{
+        SendTaskRequest, TaskItem, TaskTarget,
+    };
+    use crate::operations::wire::families::sends::values::{DueWire, RetentionWire, TaskSendDue};
+    use crate::operations::wire::scalars::{Int, SmallInt, UserJson};
+    use crate::refusal::{NameKind, RefusalKind, RegisteredName, SubjectTarget};
+    let fixture = TaskSendFixture::new().await;
+    let client = client_on(fixture.pool.url());
+    let missing_task = SendTaskRequest {
+        task: TaskTarget {
+            name: RegisteredName::new("no_such_task".to_owned()).expect("a short name"),
+        },
+        trace: None,
+        item: TaskItem {
+            input: UserJson(b"{}".to_vec()),
+            priority: Some(Int(50)),
+            queue: None,
+            retention: RetentionWire::Days(SmallInt(14)),
+            due: DueWire(TaskSendDue::Immediate),
+            deadline: None,
+            key: None,
+            run_limit: None,
+            sent_at: None,
+            run: None,
+        },
+    };
+    let expected = SubjectTarget::named(
+        NameKind::Task,
+        &RegisteredName::new("no_such_task".to_owned()).expect("a short name"),
+    );
+    let app_refused = client
+        .build::<SendTask>(missing_task.clone(), CallForm::Async)
+        .await
+        .expect_err("the task is not registered");
+    assert_eq!(
+        app_refused.kind,
+        RefusalKind::Deploy(DeployCode::TaskNotRegistered)
+    );
+    assert_eq!(app_refused.subject.target, expected);
+    let caller_refused = client
+        .build_caller::<SendTaskInCaller>(
+            InCaller {
+                database: CallerDatabaseWire::Horsies,
+                call: missing_task,
+            },
+            CallForm::Async,
+        )
+        .await
+        .expect_err("the task is not registered");
+    assert_eq!(
+        caller_refused.kind,
+        RefusalKind::Deploy(DeployCode::TaskNotRegistered)
+    );
+    assert_eq!(caller_refused.subject.target, expected);
+}
+
 #[tokio::test]
 async fn a_rerun_keeps_the_retention_class_of_its_source() {
     let fixture = TaskSendFixture::new().await;

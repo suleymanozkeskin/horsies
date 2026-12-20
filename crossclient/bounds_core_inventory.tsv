@@ -33,7 +33,7 @@ core/src/broker/ops/health.rs	75	DETAIL_NAMES_MAXIMUM	usize	5	no
 core/src/broker/ops/limits.rs	34	LIMIT_RUNS_CURSOR_VERSION	u8	1	no
 core/src/broker/ops/limits.rs	35	LIMIT_RUNS_CURSOR_LIST_TAG	u8	30	no
 core/src/broker/ops/list_runs/filter.rs	25	RUN_LIST_CURSOR_VERSION	u8	1	no
-core/src/broker/ops/worker_facts.rs	35	WORKER_FACTS_MAXIMUM	usize	10_000	no
+core/src/broker/ops/worker_facts.rs	36	WORKER_FACTS_MAXIMUM	usize	10_000	no
 core/src/broker/outbox/held_signal_answers.rs	28	ANSWER_TAG_SIGNAL_SENT	u8	9	no
 core/src/broker/outbox/held_signal_answers.rs	29	ANSWER_TAG_RUN_STARTED_WITH_SIGNAL	u8	10	no
 core/src/broker/outbox/held_signal_answers.rs	30	ANSWER_TAG_SIGNALED_OPEN_RUN	u8	11	no
@@ -629,16 +629,16 @@ core/src/worker/executor/child_host/run_lease.rs	48	LEASE_END_LOG_BOUND	Duration
 core/src/worker/executor/child_host/run_work.rs	88	MAX_RUN_WORK	usize	10_000	no
 core/src/worker/executor/child_host/run_work.rs	92	EXTRA_CANCEL_ROUNDS	u32	2	no
 core/src/worker/executor/child_host/run_work.rs	96	CANCEL_ROUND_INTERVAL	Duration	Duration::from_millis(100)	no
-core/src/worker/executor/child_host/run_work.rs	506	SIGNAL_NOT_FIRED	u64	0	no
-core/src/worker/executor/child_host/run_work.rs	508	STATE_BITS	u32	8	no
-core/src/worker/executor/child_host/run_work.rs	510	STATE_MASK	u64	0xFF	no
-core/src/worker/executor/child_host/run_work.rs	512	SIGNAL_DEADLINE	u64	1	no
-core/src/worker/executor/child_host/run_work.rs	514	SIGNAL_OPERATOR	u64	2	no
-core/src/worker/executor/child_host/run_work.rs	516	SIGNAL_CLAIM_LOST	u64	3	no
-core/src/worker/executor/child_host/run_work.rs	519	SIGNAL_END_PATH	u64	4	no
-core/src/worker/executor/child_host/run_work.rs	521	SIGNAL_WAKE_UP_TIME_LIMIT	u64	5	no
-core/src/worker/executor/child_host/run_work.rs	523	SIGNAL_WORKER_DRAINING	u64	6	no
-core/src/worker/executor/child_host/run_work.rs	1024	NO_POLL_IN_PROGRESS	u64	0	no
+core/src/worker/executor/child_host/run_work.rs	512	SIGNAL_NOT_FIRED	u64	0	no
+core/src/worker/executor/child_host/run_work.rs	514	STATE_BITS	u32	8	no
+core/src/worker/executor/child_host/run_work.rs	516	STATE_MASK	u64	0xFF	no
+core/src/worker/executor/child_host/run_work.rs	518	SIGNAL_DEADLINE	u64	1	no
+core/src/worker/executor/child_host/run_work.rs	520	SIGNAL_OPERATOR	u64	2	no
+core/src/worker/executor/child_host/run_work.rs	522	SIGNAL_CLAIM_LOST	u64	3	no
+core/src/worker/executor/child_host/run_work.rs	525	SIGNAL_END_PATH	u64	4	no
+core/src/worker/executor/child_host/run_work.rs	527	SIGNAL_WAKE_UP_TIME_LIMIT	u64	5	no
+core/src/worker/executor/child_host/run_work.rs	529	SIGNAL_WORKER_DRAINING	u64	6	no
+core/src/worker/executor/child_host/run_work.rs	1030	NO_POLL_IN_PROGRESS	u64	0	no
 core/src/worker/executor/child_host/seats.rs	140	POLL_WATCH_INTERVAL	Duration	Duration::from_millis(250)	no
 core/src/worker/executor/child_host/seats.rs	155	CANCEL_REPORT_WAIT	Duration	Duration::from_secs(5)	no
 core/src/worker/executor/child_host/wake_up_seat.rs	100	WAKE_UP_CONTROL_SIGNALS	usize	8	no
@@ -807,12 +807,12 @@ core/src/worker_manifest.rs	68	MAX_DRAIN_TIMEOUT_MICROS	u64	MAX_DRAIN_TIMEOUT.as
 core/src/worker_manifest.rs	72	MAX_QUEUE_PRIORITY	u32	100	no
 core/src/worker_manifest.rs	677	MAX_DRAIN_TIME_MICROS	u64	u64::MAX	no
 core/src/worker_manifest.rs	973	MAX_CHILD_START_HOOK_MICROS	u64	u64::MAX	no
-core/src/workflow_engine/args_merge.rs	33	STEP_ERROR_ENVELOPE_MAGIC	&[u8; 5]	b"HSTE\x01"	no
-core/src/workflow_engine/durable/database_step.rs	1091	STATEMENT_TIMEOUT_MAXIMUM_MS	u64	i32::MAX as u64	no
+core/src/workflow_engine/args_merge.rs	36	STEP_ERROR_ENVELOPE_MAGIC	&[u8; 5]	b"HSTE\x01"	no
+core/src/workflow_engine/durable/database_step.rs	1098	STATEMENT_TIMEOUT_MAXIMUM_MS	u64	i32::MAX as u64	no
 core/src/workflow_engine/durable/frontier/dry_replay.rs	52	DRY_REPLAY_TIME_LIMIT	std::time::Duration	std::time::Duration::from_secs(60)	no
 core/src/workflow_engine/durable/linger.rs	87	READ_LINGER_CHECKOUT	TypedStatement	TypedStatement::new(READ_LINGER, "SELECT 1", &[])	no
 core/src/workflow_engine/durable/observed_definitions.rs	41	EDGE_KIND_OBSERVED	i16	2	no
-core/src/workflow_engine/durable/recorded_calls.rs	73	DOMAIN_RECORDED_COMMAND_ID	&[u8]	b"horsies:0.9:recorded_command_id"	no
+core/src/workflow_engine/durable/recorded_calls.rs	76	DOMAIN_RECORDED_COMMAND_ID	&[u8]	b"horsies:0.9:recorded_command_id"	no
 core/src/workflow_engine/durable/replay.rs	46	DURABLE_INPUT_DIGEST_DOMAIN	&[u8]	b"horsies:0.9:durable_input:v1"	no
 core/src/workflow_engine/durable/replay.rs	47	DURABLE_SLEEP_DIGEST_DOMAIN	&[u8]	b"horsies:0.9:durable_sleep:v1"	no
 core/src/workflow_engine/durable/step_definitions.rs	32	EDGE_KIND_STEP	i16	1	no

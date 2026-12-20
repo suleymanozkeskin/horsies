@@ -192,8 +192,20 @@ async fn run_task_body(
             }
         }
         RegisteredTask::Blocking { task, .. } => {
+            let scope_attempt = crate::worker::executor::child_host::run_task_attempt().ok();
+            let scope_cancel = crate::worker::executor::child_host::run_cancel_signal().ok();
             let joined = tokio::task::spawn_blocking(move || {
-                with_blocking_attempt(attempt, || task.execute(&input))
+                let run = move || with_blocking_attempt(attempt, || task.execute(&input));
+                match (scope_attempt, scope_cancel) {
+                    (Some(run_attempt), Some(cancel)) => {
+                        crate::worker::executor::child_host::with_blocking_inline_step_scope(
+                            run_attempt,
+                            cancel,
+                            run,
+                        )
+                    }
+                    _ => run(),
+                }
             })
             .await;
             match joined {

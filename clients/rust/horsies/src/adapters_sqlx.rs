@@ -16,7 +16,10 @@ use crate::client::{CallerConnection, CallerStatementError};
 
 fn sqlx_err(err: sqlx::Error) -> CallerStatementError {
     let sqlstate = match &err {
-        sqlx::Error::Database(db) => db.code().map(|c| c.into_owned()).unwrap_or_default(),
+        sqlx::Error::Database(db) => match db.code() {
+            Some(code) => code.into_owned(),
+            None => String::new(),
+        },
         sqlx::Error::Io(_) | sqlx::Error::PoolClosed | sqlx::Error::PoolTimedOut => {
             "08006".to_owned()
         }

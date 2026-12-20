@@ -219,7 +219,6 @@ async def test_a_workflow_task_killed_at_its_timeout_gets_one_span_that_names_it
     assert span.attributes['horsies.workflow.root_id'] == str(started.run.id._uuid), span.attributes
 
 
-@pytest.mark.xfail(strict=True, reason='the engine inserts the task run of a graph node with no trace (trace_id and trace_carrier are NULL), so its span is the root of a new trace, not part of the trace of the start')
 @pytest.mark.e2e
 @pytest.mark.asyncio
 async def test_a_graph_node_span_is_in_the_trace_of_the_start_of_its_graph(db_url: str) -> None:

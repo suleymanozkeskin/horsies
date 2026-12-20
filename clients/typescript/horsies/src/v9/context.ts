@@ -2471,7 +2471,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
         workflowRunId: workflowRunIdToUuid(run.id),
         retention: encodeCtxRetention(getRefRetention(run)),
       },
-      expectedWorkflowName: getWorkflowRefName(run),
+      expectedWorkflowName: knownWorkflowName(run) ?? null,
       signalName: sigDef.name,
       payload: payloadBytes,
       matchKey:

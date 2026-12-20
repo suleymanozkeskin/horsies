@@ -117,7 +117,7 @@ pub(crate) enum HeldSignalCommand {
         /// the run, the class of the row that holds the call.
         target: WorkflowRunLocation,
         target_knowledge: SignalTargetKnowledge,
-        expected_workflow_name: String,
+        expected_workflow_name: Option<String>,
         values: HeldSignalValues,
     },
     /// Kind 5: the keyed start, and the signal for the key's run or the new run.
@@ -200,14 +200,12 @@ pub(crate) enum PayloadBound {
 }
 
 /// The declared name and the expected workflow name of a caller's signal.
-/// Every caller's prepared signal has both; the end request is never a held
-/// call, so another form is a defect of the caller.
-pub(crate) fn declared_signal_of(prepared: &PreparedSignal) -> (&str, &str) {
+/// The end request is never a held call, so another form is a defect of the caller.
+pub(crate) fn declared_signal_of(prepared: &PreparedSignal) -> (&str, Option<&str>) {
     match (&prepared.name, &prepared.expected_workflow_name) {
-        (SignalNameKind::Declared(name), Some(expected)) => (name.as_str(), expected.as_str()),
-        (SignalNameKind::Declared(_), None) | (SignalNameKind::EndRequest { .. }, _) => panic!(
-            "held signal call {}: only a caller's declared signal with its workflow name can be \
-             held, got {:?}",
+        (SignalNameKind::Declared(name), expected) => (name.as_str(), expected.as_deref()),
+        (SignalNameKind::EndRequest { .. }, _) => panic!(
+            "held signal call {}: only a caller's declared signal can be held, got {:?}",
             prepared.request_id, prepared.name
         ),
     }
@@ -383,9 +381,12 @@ const TARGET_LOCATED: u8 = 0;
 const TARGET_NOT_YET_LOCATED: u8 = 1;
 
 /// The payload of a held signal (kind 2).
+const WORKFLOW_NAME_KNOWN: u8 = 0;
+const WORKFLOW_NAME_NOT_KNOWN: u8 = 1;
+
 pub(crate) fn encode_signal_payload(
     (target, target_knowledge): (WorkflowRunLocation, SignalTargetKnowledge),
-    expected_workflow_name: &str,
+    expected_workflow_name: Option<&str>,
     values: &HeldSignalValues,
     origin: HeldCallOrigin,
 ) -> Result<Vec<u8>, HeldPayloadTooLarge> {
@@ -397,7 +398,13 @@ pub(crate) fn encode_signal_payload(
         SignalTargetKnowledge::Located => TARGET_LOCATED,
         SignalTargetKnowledge::NotYetLocated => TARGET_NOT_YET_LOCATED,
     });
-    write_bytes(&mut buf, expected_workflow_name.as_bytes())?;
+    match expected_workflow_name {
+        Some(name) => {
+            buf.push(WORKFLOW_NAME_KNOWN);
+            write_bytes(&mut buf, name.as_bytes())?;
+        }
+        None => buf.push(WORKFLOW_NAME_NOT_KNOWN),
+    }
     write_values(&mut buf, values)?;
     bounded_payload(buf)
 }
@@ -443,9 +450,18 @@ pub(crate) fn decode_held_signal_payload(
                 TARGET_NOT_YET_LOCATED => SignalTargetKnowledge::NotYetLocated,
                 _ => return Err(malformed("invalid held signal target flag")),
             };
-            let expected_workflow_name = reader
-                .read_string()
-                .map_err(|_| malformed("invalid held signal workflow name"))?;
+            let expected_workflow_name = match reader
+                .read_u8()
+                .map_err(|_| malformed("truncated held signal workflow name flag"))?
+            {
+                WORKFLOW_NAME_KNOWN => Some(
+                    reader
+                        .read_string()
+                        .map_err(|_| malformed("invalid held signal workflow name"))?,
+                ),
+                WORKFLOW_NAME_NOT_KNOWN => None,
+                _ => return Err(malformed("invalid held signal workflow name flag")),
+            };
             HeldSignalCommand::Signal {
                 target: WorkflowRunLocation {
                     workflow_run_id,
@@ -656,7 +672,7 @@ mod pure_tests {
                     workflow_run_id: Uuid::from_u128(7),
                     retention_class_id: 3,
                 },
-                expected_workflow_name: "wf.held".to_owned(),
+                expected_workflow_name: Some("wf.held".to_owned()),
                 signal_name: "approval".to_owned(),
                 payload: b"\"yes\"".to_vec(),
                 match_key,
@@ -684,7 +700,7 @@ mod pure_tests {
         );
         let bytes = encode_signal_payload(
             (prepared.target, prepared.target_knowledge),
-            "wf.held",
+            Some("wf.held"),
             &values,
             HeldCallOrigin::Caller,
         )
@@ -695,7 +711,7 @@ mod pure_tests {
             HeldSignalCommand::Signal {
                 target: prepared.target,
                 target_knowledge: SignalTargetKnowledge::Located,
-                expected_workflow_name: "wf.held".to_owned(),
+                expected_workflow_name: Some("wf.held".to_owned()),
                 values,
             }
         );
@@ -710,7 +726,7 @@ mod pure_tests {
             .expect("values");
         let bytes = encode_signal_payload(
             (prepared.target, prepared.target_knowledge),
-            "wf.held",
+            Some("wf.held"),
             &values,
             HeldCallOrigin::Caller,
         )

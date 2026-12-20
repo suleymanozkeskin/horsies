@@ -205,6 +205,31 @@ impl GraphBuilderInner {
             }
         };
 
+        if let Some(marker) = parse_placeholder_marker(&value) {
+            if marker.builder_id != self.builder_id {
+                self.record_error(
+                    "the whole input references a node from another GraphBuilder".to_owned(),
+                );
+                return (None, Vec::new());
+            }
+            return match marker.of {
+                PlaceholderOf::Value => (
+                    None,
+                    vec![NodeInputBinding::NodeValue {
+                        field: String::new(),
+                        source_step_seq: marker.step_seq,
+                    }],
+                ),
+                PlaceholderOf::Outcome => {
+                    self.record_error(
+                        "a node outcome stand-in may only be used in a field of a node input"
+                            .to_owned(),
+                    );
+                    (None, Vec::new())
+                }
+            };
+        }
+
         let mut bindings = Vec::new();
         let static_val = match value {
             serde_json::Value::Object(map) => {
@@ -341,8 +366,9 @@ impl GraphBuilderInner {
 
     /// The key field of the node's run limit when the limit is keyed by an input field, and the plain canonical JSON
     /// of the key value that its key function gives for the node's input. A key field that a node binds has no key at
-    /// the build: the core refuses such a graph (`RUN_LIMIT_FIELD_IS_NODE_REFERENCE`). A key function that does not
-    /// read the input is a build mistake.
+    /// the build: the core refuses such a graph (`RUN_LIMIT_FIELD_IS_NODE_REFERENCE`). A whole-value node has no key
+    /// at the build: the core keys it from the real upstream value. A key function that does not read the input is a
+    /// build mistake.
     fn limit_fields_of(
         &mut self,
         limit: Option<&RunLimitData>,
@@ -356,7 +382,10 @@ impl GraphBuilderInner {
             return (None, None);
         };
         let field_name = (*field).to_owned();
-        if bindings.iter().any(|b| b.field() == *field) {
+        if bindings
+            .iter()
+            .any(|b| b.field() == *field || b.field().is_empty())
+        {
             return (Some(field_name), None);
         }
         match crate::wire::limit_key_json_of(CallName::Check, key, input) {
@@ -854,6 +883,55 @@ mod tests {
             spec.static_input.is_some(),
             "the label stays a static input"
         );
+    }
+
+    #[test]
+    fn a_whole_value_node_with_a_keyed_limit_stores_no_key_and_calls_no_key_function() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        use crate::definitions::WhenFull;
+        use crate::registry::{KeyFn, RunLimitData, ScopeData};
+
+        let mut g = builder();
+        let called = Arc::new(AtomicBool::new(false));
+        let called_flag = Arc::clone(&called);
+        let limit = RunLimitData {
+            name: "whole_value",
+            initial_max_open: 5,
+            when_full: WhenFull::Wait,
+            place_reuse_delay: None,
+            scope: ScopeData::InputField {
+                field: "tenant",
+                key: KeyFn::Text(Arc::new(move |_| {
+                    called_flag.store(true, Ordering::SeqCst);
+                    Some("constant".to_owned())
+                })),
+            },
+        };
+        let bindings = [NodeInputBinding::NodeValue {
+            field: String::new(),
+            source_step_seq: 1,
+        }];
+        let (field, key) = g.inner.limit_fields_of(Some(&limit), &(), &bindings);
+        assert_eq!(field.as_deref(), Some("tenant"));
+        assert!(key.is_none());
+        assert!(!called.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn a_node_value_as_the_whole_input_is_a_binding_with_an_empty_field() {
+        let mut g = builder();
+        let fetch = g.task("fetch", fetch_call("a"));
+        let encoded = serde_json::to_vec(&fetch.value()).expect("writes");
+        let (static_input, bindings) = g.inner.extract_inputs(&Ok(encoded));
+        assert!(static_input.is_none(), "the whole input has no static part");
+        assert!(matches!(
+            bindings.as_slice(),
+            [NodeInputBinding::NodeValue {
+                field,
+                source_step_seq: 1
+            }] if field.is_empty()
+        ));
     }
 
     #[test]

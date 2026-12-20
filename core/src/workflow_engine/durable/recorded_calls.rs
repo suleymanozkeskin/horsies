@@ -32,7 +32,10 @@ use crate::broker::core_rows::{
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::{WorkflowAbsenceReason, WorkflowRunLocation};
 use crate::core::history::identity::uuid7::{mint_engine_v8_id, uuid7_birth_at};
-use crate::core::value_codec::{encode_stored_bytes, CodecContext, CodecRole, CodecRoot};
+use crate::core::value_codec::{
+    decode_stored_bytes, encode_stored_bytes, CodecContext, CodecRole, CodecRoot,
+    CODEC_HEADER_PLAIN,
+};
 use crate::db::{IsolationLevel, ParameterType, Transaction, TypedStatement, WorkDeadline};
 use crate::worker::executor::protocol::WakeUpPhase;
 use crate::workflow_engine::args_merge::{decode_step_error_envelope, encode_step_error_envelope};
@@ -189,6 +192,17 @@ fn encode_record<T: Serialize>(value: &T) -> Result<Vec<u8>, DurableBodyError> {
     })
 }
 
+/// The stored detail of a recorded refusal: the plain value codec header and
+/// the refusal record's JSON text. It is the error data of the failed step's
+/// outcome row, so the step read decodes it as a stored value like any other
+/// error data. Pure.
+fn stored_recorded_refusal_detail(detail: &[u8]) -> Vec<u8> {
+    let mut stored = Vec::with_capacity(1 + detail.len());
+    stored.push(CODEC_HEADER_PLAIN);
+    stored.extend_from_slice(detail);
+    stored
+}
+
 fn decode_record<T: for<'de> Deserialize<'de>>(
     step_seq: i32,
     bytes: &[u8],
@@ -234,7 +248,25 @@ impl DurableContext {
                         &format!("recorded refusal of step {}: {err}", row.step_seq),
                     ))
                 })?;
-                Ok(decoded.data_stored.unwrap_or_default())
+                let stored = decoded.data_stored.ok_or_else(|| {
+                    DurableBodyError::Quarantine(QuarantineDetail::record_unreadable(
+                        UnreadableRecord::RecordedCall,
+                        &format!(
+                            "recorded refusal of step {} holds no stored detail",
+                            row.step_seq
+                        ),
+                    ))
+                })?;
+                let ctx = CodecContext::new(
+                    CodecRole::ErrorData,
+                    CodecRoot::workflow_run(self.root_workflow_run_id),
+                );
+                decode_stored_bytes(None, &stored, &ctx).map_err(|err| {
+                    DurableBodyError::Quarantine(QuarantineDetail::record_unreadable(
+                        UnreadableRecord::RecordedCall,
+                        &format!("recorded refusal of step {}: {err}", row.step_seq),
+                    ))
+                })
             }
             DurableStepState::Succeeded
             | DurableStepState::Pending
@@ -261,7 +293,9 @@ impl DurableContext {
             RecordedOutcome::Refused { code, detail } => {
                 let id =
                     lookup_engine_error_code_id_in(tx, self.log, code.as_str(), deadline).await?;
-                let envelope = encode_step_error_envelope(code.as_str(), None, Some(detail));
+                let stored_detail = stored_recorded_refusal_detail(detail);
+                let envelope =
+                    encode_step_error_envelope(code.as_str(), None, Some(&stored_detail));
                 (DurableStepState::Failed, 2_i16, Some(id), envelope)
             }
         };
@@ -1122,5 +1156,55 @@ fn recorded_end_request(
         ) => Err(DurableBodyError::Broker(BrokerError::HistoryReadContract(
             format!("recorded end request: {other}"),
         ))),
+    }
+}
+
+#[cfg(test)]
+mod stored_refusal_tests {
+    use super::*;
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    /// The golden stored-form vector of a recorded refusal: the refusal
+    /// record's JSON text, framed with the plain value codec header in the
+    /// error data of the failed step's error envelope.
+    #[test]
+    fn a_recorded_refusal_stores_its_detail_with_the_plain_codec_header() {
+        let recorded = RecordedSend::Refused(RecordedRunRefusal::InputRefused {
+            cause: "deadline must be strictly after due time".to_owned(),
+        });
+        let detail = encode_record(&recorded).expect("the refusal record encodes");
+        assert_eq!(
+            detail,
+            br#"{"Refused":{"InputRefused":{"cause":"deadline must be strictly after due time"}}}"#
+        );
+        let stored = stored_recorded_refusal_detail(&detail);
+        assert_eq!(
+            hex(&stored),
+            "007b2252656675736564223a7b22496e70757452656675736564223a7b226361757365223a\
+             22646561646c696e65206d757374206265207374726963746c792061667465722064756520\
+             74696d65227d7d7d"
+        );
+        let envelope = encode_step_error_envelope(
+            RecordedRefusalCode::InputRefused.as_str(),
+            None,
+            Some(&stored),
+        );
+        assert_eq!(
+            hex(&envelope),
+            "485354450100000012535445505f494e5055545f52454655534544000100000052007b2252\
+             656675736564223a7b22496e70757452656675736564223a7b226361757365223a226465\
+             61646c696e65206d757374206265207374726963746c7920616674657220647565207469\
+             6d65227d7d7d"
+        );
+        let decoded = decode_step_error_envelope(&envelope).expect("the envelope decodes");
+        assert_eq!(decoded.data_stored.as_deref(), Some(stored.as_slice()));
+        let ctx = CodecContext::new(CodecRole::ErrorData, CodecRoot::workflow_run(Uuid::nil()));
+        assert_eq!(
+            decode_stored_bytes(None, &stored, &ctx).expect("the stored detail decodes"),
+            detail
+        );
     }
 }

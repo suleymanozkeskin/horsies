@@ -495,7 +495,13 @@ impl OtherRun {
         specs: &CallSpecs,
         call: CallName,
     ) -> Result<RunLocationWire, InvalidCall> {
-        let retention = specs.workflow_retention(&self.name, self.version.unwrap_or(0));
+        let Some(version) = self.version else {
+            crate::link::defect(
+                "recorded call".to_owned(),
+                "a workflow ref with no version has no retention class".to_owned(),
+            )
+        };
+        let retention = specs.workflow_retention(&self.name, version);
         Ok(RunLocationWire {
             workflow_run_id: self.uuid(),
             retention: wire::retention_wire(call, retention)?,
@@ -688,9 +694,13 @@ pub(crate) async fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: LostR
     // The core needs a client UUIDv7 as the request id; a recorded new id repeats on replay, so a replay of the call
     // finds its recorded step by the digest of the call (which holds no request id) and mints nothing.
     let request_id = inner.answer(call, inner.handle.new_id().await).await;
+    let expected_workflow_name = match target.name.is_empty() {
+        true => None,
+        false => Some(wire::text(call, "run", &target.name).map_err(invalid)?),
+    };
     let wire_call = WireSignalCall {
         target: location,
-        expected_workflow_name: wire::text(call, "run", &target.name).map_err(invalid)?,
+        expected_workflow_name,
         signal_name: signal.name,
         payload: wire::user_json(call, "payload", signal.payload.as_bytes().to_vec())
             .map_err(invalid)?,

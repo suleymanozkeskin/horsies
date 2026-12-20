@@ -923,11 +923,17 @@ class EncodedValue:
 
 @final
 @dataclass(frozen=True)
+class ErrorDataErased:
+    """The declared error's data existed and was erased by retention."""
+
+
+@final
+@dataclass(frozen=True)
 class EncodedError:
-    """A declared error left encoded: its `code` and encoded `data` (`None` when the error carries no data)."""
+    """A declared error left encoded: its `code` and encoded `data` (`None` when the error carries no data; `ErrorDataErased` when its data was erased by retention)."""
 
     code: str
-    data: EncodedValue | None
+    data: EncodedValue | ErrorDataErased | None
 
 
 class EndedBy(Enum):

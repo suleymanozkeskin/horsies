@@ -769,9 +769,10 @@ $$;
 -- The state row of a schedule (firing state 1), as a registration or a create writes it.
 CREATE FUNCTION z57_schedule_state(p_name_id int) RETURNS void LANGUAGE sql AS $$
 INSERT INTO horsies_schedule_state (schedule_name_id, next_fire_at, last_fire_at, resumed_at, paused_at,
-    last_fire_subject_id, pause_command_id, fire_count, skipped_since_fire, firing_state, config_hash, updated_at)
+    last_fire_subject_id, pause_command_id, fire_count, skipped_since_fire, firing_state, config_hash, updated_at,
+    fire_deferred)
 VALUES (p_name_id, horsies_now() - interval '1 second', NULL, NULL, NULL, NULL, NULL, 0, 0, 1,
-        sha256('\x00'::bytea), horsies_now());
+        sha256('\x00'::bytea), horsies_now(), false);
 $$;
 
 -- The pause of a schedule: the state row FOR UPDATE first; firing

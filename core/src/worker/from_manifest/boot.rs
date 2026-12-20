@@ -916,6 +916,7 @@ async fn boot_serving(
         context.pools,
         context.log,
         &context.telemetry.telemetry,
+        Some(value_codec_of(&context.start.codec)),
     )
     .map_err(WorkerStartRefused::Scheduler)?;
     let setup = claim_setup_of(ids, context.plan, &context.start.definitions);

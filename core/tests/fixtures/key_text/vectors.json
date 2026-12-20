@@ -1,0 +1,65 @@
+{
+  "about": "Canonical key text of an input-field run limit: a text or an integer in the signed 64-bit range, written as plain UTF-8 JSON. Every client produces key_text byte for byte; a vector with refused true names a key kind that has no canonical form and every client refuses it.",
+  "vectors": [
+    {
+      "name": "integer_zero",
+      "value": 0,
+      "key_text": "0"
+    },
+    {
+      "name": "negative_integer",
+      "value": -42,
+      "key_text": "-42"
+    },
+    {
+      "name": "wide_integer_32",
+      "value": 2147483648,
+      "key_text": "2147483648"
+    },
+    {
+      "name": "wide_integer_safe",
+      "value": 9007199254740991,
+      "key_text": "9007199254740991"
+    },
+    {
+      "name": "text",
+      "value": "tenant-7",
+      "key_text": "\"tenant-7\""
+    },
+    {
+      "name": "text_escaped",
+      "value": "a\"b\\c\né",
+      "key_text": "\"a\\\"b\\\\c\\né\""
+    },
+    {
+      "name": "refused_float",
+      "value": 1.5,
+      "refused": true
+    },
+    {
+      "name": "refused_nested_array",
+      "value": [
+        1,
+        "a"
+      ],
+      "refused": true
+    },
+    {
+      "name": "refused_nested_object",
+      "value": {
+        "tenant": "a"
+      },
+      "refused": true
+    },
+    {
+      "name": "refused_boolean",
+      "value": true,
+      "refused": true
+    },
+    {
+      "name": "refused_null",
+      "value": null,
+      "refused": true
+    }
+  ]
+}

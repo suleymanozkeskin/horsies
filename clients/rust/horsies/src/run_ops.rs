@@ -35,10 +35,10 @@ impl StoredError for EncodedError {
         match serde_json::value::RawValue::from_string(data.to_owned()) {
             Ok(_) => Ok(EncodedError {
                 code: code.to_owned(),
-                data: EncodedValue {
+                data: EncodedErrorData::Encoded(EncodedValue {
                     text: data.to_owned(),
                     size_bytes: data.len() as u64,
-                },
+                }),
             }),
             Err(cause) => Err(cause.to_string()),
         }

@@ -46,7 +46,7 @@ macro_rules! workflow_refusals {
     ($($code:ident),* $(,)?) => {
         refusal_set!(
             INFRASTRUCTURE_CODES;
-            RunAlreadyEnded, OutcomeUnknown, RunNotFound, RunDroppedByRetention,
+            RunAlreadyEnded, OutcomeUnknown, CommandIdReused, RunNotFound, RunDroppedByRetention,
             RunNotFoundMayStillCommit, RunOfAnotherDefinition, $($code),*
         )
     };
@@ -56,7 +56,7 @@ macro_rules! workflow_refusals_no_wait {
     ($($code:ident),* $(,)?) => {
         refusal_set!(
             INFRASTRUCTURE_CODES;
-            RunAlreadyEnded, OutcomeUnknown, RunNotFound, RunDroppedByRetention,
+            RunAlreadyEnded, OutcomeUnknown, CommandIdReused, RunNotFound, RunDroppedByRetention,
             RunNotFoundMayStillCommit, RunOfAnotherDefinition, CommandOnOwnRun, $($code),*
         )
     };

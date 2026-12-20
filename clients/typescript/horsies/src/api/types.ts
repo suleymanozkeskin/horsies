@@ -534,12 +534,16 @@ export interface EncodedValue {
   readonly text: string;
   readonly sizeBytes: number;
 }
+/** The declared error's data existed and was erased by retention. */
+export interface ErrorDataErased {
+  readonly kind: "ERROR_DATA_ERASED";
+}
 /** A declared error left encoded (a read by id): its code and its data. */
 export interface EncodedError {
   readonly kind: "ENCODED_ERROR";
   readonly code: string;
-  /** The encoded data (absent: the error carries no data). */
-  readonly data?: EncodedValue | undefined;
+  /** The encoded data (absent: the error carries no data; `ErrorDataErased`: its data was erased by retention). */
+  readonly data?: EncodedValue | ErrorDataErased | undefined;
 }
 
 // =====================================================================================================================
@@ -670,6 +674,8 @@ export interface TaskRunIsStepOfWorkflowRun extends FlatReason<"TASK_RUN_IS_STEP
 }
 /** A run cannot command itself; return or end from its body. */
 export interface CommandOnOwnRun extends FlatReason<"COMMAND_ON_OWN_RUN", "AFTER_CALL_CHANGE"> {}
+/** The command id was used for another command. A command id belongs to one command. */
+export interface CommandIdReused extends FlatReason<"COMMAND_ID_REUSED", "AFTER_CALL_CHANGE"> {}
 /** (`unblock`) The run is not quarantined now. */
 export interface NotQuarantined extends FlatReason<"NOT_QUARANTINED", "NEVER"> {}
 /** (`unblock`) The quarantine id is no longer current. `current`: absent when the run is in no quarantine. */
@@ -804,6 +810,7 @@ export type Reason =
   | CancelRefusedTaskRunning
   | TaskRunIsStepOfWorkflowRun
   | CommandOnOwnRun
+  | CommandIdReused
   | NotQuarantined
   | QuarantineNotCurrent
   | VersionMoveChangesRunLimit
@@ -856,6 +863,7 @@ export type ReasonCode =
   | "CANCEL_REFUSED_TASK_RUNNING"
   | "TASK_RUN_IS_STEP_OF_WORKFLOW_RUN"
   | "COMMAND_ON_OWN_RUN"
+  | "COMMAND_ID_REUSED"
   | "NOT_QUARANTINED"
   | "QUARANTINE_NOT_CURRENT"
   | "VERSION_MOVE_CHANGES_RUN_LIMIT"
@@ -3053,9 +3061,9 @@ export type MoveToVersionReason =
 export type CommandCaller = "APP" | "NO_WAIT" | "RECORDED";
 export type CommandReasonOf<Self extends CommandCaller, Domain extends Reason, Faults extends Reason, RecordedFaults extends Reason> =
   Self extends "APP"
-    ? Domain | Faults
+    ? Domain | CommandIdReused | Faults
     : Self extends "NO_WAIT"
-      ? Domain | CommandOnOwnRun | Faults
+      ? Domain | CommandIdReused | CommandOnOwnRun | Faults
       : Domain | CommandOnOwnRun | RecordedFaults;
 /** A command answers its own fact `A`, `ALREADY_IN_TARGET_STATE` (when `Already` is), `NOT_APPLIED`, or (outside a
  * durable body) `MAYBE_APPLIED`. */
@@ -3076,17 +3084,18 @@ export type NotAppliedReason =
   | RecordedMoveVersionFaults
   | ScheduleChangeReason
   | ScheduleCommandReason
-  | QueueCommandFaults
-  | LimitCommandFaults
+  | QueueCommandReason
+  | LimitCommandReason
   | DrainWorkerReason;
 
 // ── schedules, queues, limits, the feed, operations ──────────────────────────────────────────────────────────────────
 
-export type ScheduleCreateReason = ScheduleCreateFaults;
-export type ScheduleChangeReason = ScheduleOwnedByCode | ScheduleWasRemoved | ScheduleChangeFaults;
-export type ScheduleRemoveReason = ScheduleOwnedByCode | ScheduleWasRemoved | ScheduleCommandFaults;
-export type ScheduleCommandReason = ScheduleWasRemoved | ScheduleCommandFaults;
+export type ScheduleCreateReason = CommandIdReused | ScheduleCreateFaults;
+export type ScheduleChangeReason = CommandIdReused | ScheduleOwnedByCode | ScheduleWasRemoved | ScheduleChangeFaults;
+export type ScheduleRemoveReason = CommandIdReused | ScheduleOwnedByCode | ScheduleWasRemoved | ScheduleCommandFaults;
+export type ScheduleCommandReason = CommandIdReused | ScheduleWasRemoved | ScheduleCommandFaults;
 export type ScheduleFireReason =
+  | CommandIdReused
   | FireTimeTakenByAnotherRun
   | IdRangeClosed
   | RunLimitFull
@@ -3097,7 +3106,9 @@ export type ScheduleFiresReason = ScheduleWasRemoved | ScheduleFiresFaults;
 export type FeedRegisterReason = FeedRegisterFaults;
 export type FeedUnregisterReason = FeedUnregisterFaults;
 export type FeedReadReason = FeedGap | FeedReaderNotRegistered | FeedPositionAheadOfReader | FeedReadFaults;
-export type DrainWorkerReason = WorkerNotFound | WorkerAlreadyDeclaredDead | OpsDrainFaults;
+export type DrainWorkerReason = CommandIdReused | WorkerNotFound | WorkerAlreadyDeclaredDead | OpsDrainFaults;
+export type QueueCommandReason = CommandIdReused | QueueCommandFaults;
+export type LimitCommandReason = CommandIdReused | LimitCommandFaults;
 export type ReplayTestReason = ReplayTestFaults;
 export type CheckLiveReason = OpsReadFaults;
 export type OutboxInstallReason = OutboxInstallFaults;
@@ -5190,8 +5201,8 @@ export interface Schedules {
 export interface Queues {
   state(name: string): Promise<Found<QueueState> | NotRead<QueueReadFaults>>;
   /** No new claims from the queue; running attempts go on. */
-  pause(name: string, options: CommandOptions): Promise<Applied | AlreadyInTargetState | NotApplied<QueueCommandFaults> | MaybeApplied>;
-  resume(name: string, options: CommandOptions): Promise<Applied | AlreadyInTargetState | NotApplied<QueueCommandFaults> | MaybeApplied>;
+  pause(name: string, options: CommandOptions): Promise<Applied | AlreadyInTargetState | NotApplied<QueueCommandReason> | MaybeApplied>;
+  resume(name: string, options: CommandOptions): Promise<Applied | AlreadyInTargetState | NotApplied<QueueCommandReason> | MaybeApplied>;
 }
 
 export interface Limits {
@@ -5199,7 +5210,7 @@ export interface Limits {
   setMaxOpen(
     name: string,
     options: CommandOptions & { readonly maxOpen: number },
-  ): Promise<MaxOpenChanged | NotApplied<LimitCommandFaults> | MaybeApplied>;
+  ): Promise<MaxOpenChanged | NotApplied<LimitCommandReason> | MaybeApplied>;
   state(name: string): Promise<Found<RunLimitState> | NotRead<LimitReadFaults>>;
   /** The runs that hold or wait for a place under a run limit. `role` absent: both. `key`: a value of the key field of
    * the limit (`perKey`), or a creating run id or `{ kind: "CREATED_BY_NO_RUN" }` (`perCreatingRun`); absent: every

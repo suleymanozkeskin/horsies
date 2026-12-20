@@ -540,7 +540,7 @@ SELECT z57_check('Q4 the registry foreign keys refuse a dangling id (a queue, a 
     z57_try($q$INSERT INTO horsies_task_names VALUES (90, 1, 1, NULL, 99, 1, 1, NULL, 'dangling.queue')$q$)
         = 'REFUSE horsies_task_names_queue_fkey'
     AND z57_try($q$INSERT INTO horsies_schedule_state VALUES (999, horsies_now(), NULL, NULL, NULL, NULL, NULL, 0, 0, 1,
-             sha256('\x00'::bytea), horsies_now())$q$) = 'REFUSE horsies_schedule_state_name_fkey'
+             sha256('\x00'::bytea), horsies_now(), false)$q$) = 'REFUSE horsies_schedule_state_name_fkey'
     AND z57_try($q$INSERT INTO horsies_worker_workflow_versions VALUES (2, 9999)$q$)
         = 'REFUSE horsies_worker_workflow_versions_worker_fkey');
 SELECT z57_check('Q5 every feed group that the cases wrote passed the pending CHECK (one event each)',

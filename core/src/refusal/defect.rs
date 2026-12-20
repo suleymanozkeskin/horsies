@@ -252,9 +252,6 @@ pub enum ContractDefect {
     EndRequestSignalRefused,
     /// A command answered with the answer of another command.
     CommandAnswerOfAnotherCommand,
-    /// A command id that the database holds for another command was used
-    /// again: ids are minted for one command each.
-    CommandIdReused,
     /// A call of `attempt.app` was made on an attempt that no client serves (a
     /// worker that tests start without a client).
     AttemptServesNoApp,

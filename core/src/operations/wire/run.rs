@@ -181,6 +181,7 @@ pub(crate) fn raise_shape(call: Option<CallName>, shape: &ShapeRefused) -> ! {
 /// answer it. A shape failure raises the defect.
 pub(crate) fn read_request<R: ReadWire>(
     call: CallName,
+    target: SubjectTarget,
     args: &Value,
     area: ValueArea<'_>,
     allowed: &[crate::refusal::RefusalCode],
@@ -201,7 +202,7 @@ pub(crate) fn read_request<R: ReadWire>(
             };
             Err(refusal_at_prepare(
                 call,
-                SubjectTarget::NoTarget,
+                target,
                 Failure::refused(
                     RefusalKind::InvalidCall {
                         code: refused.code,
@@ -218,14 +219,13 @@ pub(crate) fn read_request<R: ReadWire>(
 /// The refusal of a build failure.
 pub(crate) fn refusal_of_build(
     call: CallName,
+    target: SubjectTarget,
     failure: BuildFailure,
     allowed: &[crate::refusal::RefusalCode],
 ) -> Refusal {
     match failure {
         BuildFailure::Refused(refusal) => refusal,
-        BuildFailure::Failed(failure) => {
-            refusal_at_prepare(call, SubjectTarget::NoTarget, failure, allowed)
-        }
+        BuildFailure::Failed(failure) => refusal_at_prepare(call, target, failure, allowed),
     }
 }
 
@@ -255,7 +255,13 @@ pub(crate) async fn run_one<O: WireOperation>(
             },
         );
     }
-    let request: O::Request = read_request(O::CALL, call.args, call.area, O::REFUSALS)?;
+    let request: O::Request = read_request(
+        O::CALL,
+        SubjectTarget::NoTarget,
+        call.args,
+        call.area,
+        O::REFUSALS,
+    )?;
     let wait = O::connect_wait(&request);
     let operation = build_operation::<O>(call.host, request, call.form, wait).await?;
     let answer = call
@@ -280,7 +286,7 @@ async fn build_operation<O: WireOperation>(
 ) -> Result<O, Refusal> {
     let target = O::target_of(&request);
     let connected = host
-        .connected(O::CALL, target, O::REFUSALS, form, wait)
+        .connected(O::CALL, target.clone(), O::REFUSALS, form, wait)
         .await?;
     let (checked, ids) = host.build_facts();
     let context = BuildContext {
@@ -291,7 +297,7 @@ async fn build_operation<O: WireOperation>(
     };
     O::build(request, &context)
         .await
-        .map_err(|failure| refusal_of_build(O::CALL, failure, O::REFUSALS))
+        .map_err(|failure| refusal_of_build(O::CALL, target, failure, O::REFUSALS))
 }
 
 /// The request `request` after the reader of the wire: it is written to its
@@ -302,13 +308,14 @@ async fn build_operation<O: WireOperation>(
 /// bound. A shape failure is a defect of the writer of the request.
 pub(crate) fn read_back<R: ReadWire + WriteWire>(
     call: CallName,
+    target: SubjectTarget,
     allowed: &[crate::refusal::RefusalCode],
     request: &R,
 ) -> Result<R, Refusal> {
     let mut out = WireOut::new();
     let args = request.write(&mut out);
     let values = out.into_values();
-    read_request(call, &args, ValueArea::new(&values), allowed)
+    read_request(call, target, &args, ValueArea::new(&values), allowed)
 }
 
 impl ClientCore {
@@ -331,7 +338,8 @@ impl ClientCore {
         request: O::Request,
         form: CallForm,
     ) -> Result<O, Refusal> {
-        let request = read_back(O::CALL, O::REFUSALS, &request)?;
+        let target = O::target_of(&request);
+        let request = read_back(O::CALL, target, O::REFUSALS, &request)?;
         let wait = O::connect_wait(&request);
         build_operation::<O>(WireHost::App(self), request, form, wait).await
     }
@@ -346,7 +354,8 @@ impl ClientCore {
         request: O::Request,
         form: CallForm,
     ) -> Result<O, Refusal> {
-        let request = read_back(O::CALL, O::REFUSALS, &request)?;
+        let target = O::target_of(&request);
+        let request = read_back(O::CALL, target, O::REFUSALS, &request)?;
         build_caller_operation::<O>(self, request, form).await
     }
 }
@@ -360,7 +369,8 @@ pub(crate) async fn run_one_in_database_step<O: WireCallerOperation>(
     area: ValueArea<'_>,
     tx: &mut crate::workflow_engine::durable::database_step::DatabaseStepTx<'_, '_>,
 ) -> Result<WireAnswer, Refusal> {
-    let request: O::Request = read_request(O::CALL, args, area, O::REFUSALS)?;
+    let request: O::Request =
+        read_request(O::CALL, SubjectTarget::NoTarget, args, area, O::REFUSALS)?;
     let answer = O::run_in_database_step(request, tx).await?;
     Ok(encode_answer(&answer))
 }
@@ -373,7 +383,13 @@ pub(crate) async fn run_one_caller<O: WireCallerOperation, T: CallerTransaction>
     call: CallerWireRequest<'_>,
     caller: &mut T,
 ) -> Result<WireAnswer, Refusal> {
-    let request: O::Request = read_request(O::CALL, call.args, call.area, O::REFUSALS)?;
+    let request: O::Request = read_request(
+        O::CALL,
+        SubjectTarget::NoTarget,
+        call.args,
+        call.area,
+        O::REFUSALS,
+    )?;
     let operation = build_caller_operation::<O>(call.core, request, call.form).await?;
     let answer = call
         .core
@@ -397,7 +413,7 @@ async fn build_caller_operation<O: WireCallerOperation>(
     let connected = core
         .connected_for_wire(
             O::CALL,
-            target,
+            target.clone(),
             O::REFUSALS,
             form,
             ConnectWait::ForConnectBound,
@@ -412,7 +428,7 @@ async fn build_caller_operation<O: WireCallerOperation>(
     };
     O::build(request, &context)
         .await
-        .map_err(|failure| refusal_of_build(O::CALL, failure, O::REFUSALS))
+        .map_err(|failure| refusal_of_build(O::CALL, target, failure, O::REFUSALS))
 }
 
 /// The wire call of the request `request` of the operation `O`: the writer

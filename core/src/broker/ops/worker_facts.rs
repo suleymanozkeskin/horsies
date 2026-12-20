@@ -6,9 +6,10 @@
 //! entry of the list ([`WorkerEntry::NotYetReported`]) and never filled with
 //! invented zeros.
 //!
-//! Reads only. A worker row is kept after its death until the reaper writes
-//! `reaped_at`, so the list holds the live workers and the declared-dead
-//! workers that no reaper finished.
+//! Reads only. A worker row is kept after its death: a declared-dead worker
+//! stays listed for the live window of the worker state snapshots after its
+//! declaration, whether or not a reaper has finished reaping it; an unreaped
+//! dead worker stays listed until a reaper finishes it.
 
 #![deny(
     clippy::too_many_lines,
@@ -34,11 +35,11 @@ use crate::worker::worker_state::{
 /// connections); a read that meets more fails closed instead of growing.
 pub const WORKER_FACTS_MAXIMUM: usize = 10_000;
 
-/// How long after its stop a worker that stopped cleanly stays in the read:
-/// the live window of the worker state snapshots. Past it, the row is no
-/// longer listed (the rows of dead workers leave the read when the reaper
-/// marks them reaped; a stopped worker is never reaped).
-pub const STOPPED_WORKER_LISTED_SECONDS: f64 =
+/// How long after its end a worker stays in the read when the reaper has
+/// reaped it or it stopped cleanly: the live window of the worker state
+/// snapshots. Past it, the row is no longer listed. A dead worker that no
+/// reaper has reaped stays listed until a reaper finishes it.
+pub const ENDED_WORKER_LISTED_SECONDS: f64 =
     crate::core::defaults::WORKER_STATE_LIVE_WINDOW_SECONDS as f64;
 
 /// The state of a worker row.
@@ -165,7 +166,7 @@ impl WorkerEntry {
 /// The answer of [`read_worker_facts`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkerFactsRead {
-    /// Every unreaped worker, by worker id.
+    /// Every listed worker, by worker id.
     pub workers: Vec<WorkerEntry>,
 }
 
@@ -190,9 +191,9 @@ impl WorkerFactsRead {
 /// Why the worker facts cannot be read.
 #[derive(Debug, thiserror::Error)]
 pub enum WorkerFactsError {
-    /// More than [`WORKER_FACTS_MAXIMUM`] unreaped workers exist. Nothing
+    /// More than [`WORKER_FACTS_MAXIMUM`] listed workers exist. Nothing
     /// is returned.
-    #[error("more than {limit} unreaped workers exist; the worker facts are not listed")]
+    #[error("more than {limit} listed workers exist; the worker facts are not listed")]
     TooManyWorkers { limit: usize },
     /// A stored code or array is outside what the schema allows.
     #[error("worker {worker_id}: {cause}")]
@@ -225,7 +226,8 @@ static READ_WORKER_FACTS: TypedStatement = TypedStatement::new(
          WHERE ws.worker_id = w.worker_id \
          ORDER BY ws.snapshot_at DESC LIMIT 1 \
      ) s ON true \
-     WHERE w.reaped_at IS NULL \
+     WHERE (w.reaped_at IS NULL \
+            OR w.dead_at >= horsies.horsies_now() - make_interval(secs => $2::double precision)) \
        AND (w.stopped_at IS NULL \
             OR w.stopped_at >= horsies.horsies_now() - make_interval(secs => $2::double precision)) \
      ORDER BY w.worker_id \
@@ -233,7 +235,7 @@ static READ_WORKER_FACTS: TypedStatement = TypedStatement::new(
     &[ParameterType::Int8, ParameterType::Float8],
 );
 
-/// Reads the facts of every unreaped worker.
+/// Reads the facts of every listed worker.
 ///
 /// Errors: [`WorkerFactsError`]. Writes nothing.
 pub async fn read_worker_facts(
@@ -247,7 +249,7 @@ pub async fn read_worker_facts(
     let bound = READ_WORKER_FACTS
         .bind()
         .value(&limit)
-        .value(&STOPPED_WORKER_LISTED_SECONDS)
+        .value(&ENDED_WORKER_LISTED_SECONDS)
         .finish();
     let rows = query_on(&mut conn, log, &bound, deadline)
         .await

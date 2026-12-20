@@ -638,7 +638,7 @@ async fn signals_fixture() -> GraphTestHarness {
 async fn buffer_signal(h: &GraphTestHarness, run: Uuid, name: &str) {
     let request = SignalSendRequest {
         target: at(h, run),
-        expected_workflow_name: "dur.sg".to_owned(),
+        expected_workflow_name: Some("dur.sg".to_owned()),
         signal_name: name.to_owned(),
         payload: b"{}".to_vec(),
         match_key: SignalMatchKey::NoKey,

@@ -663,10 +663,10 @@ INSERT INTO horsies_workflow_run_signal_replies (workflow_run_id, dedup_digest, 
     retention_class_id)
 SELECT uuidv7(), md5('reply|' || k)::uuid, k, horsies_now(), 5, 3 FROM generate_series(1, 5000) k;
 INSERT INTO horsies_queue_pauses (command_id, paused_at, queue_id) VALUES (uuidv7(), horsies_now(), 101), (uuidv7(), horsies_now(), 102);
-INSERT INTO horsies_schedule_state (schedule_name_id, next_fire_at, last_fire_at, resumed_at, paused_at, last_fire_subject_id, pause_command_id, fire_count, skipped_since_fire, firing_state, config_hash, updated_at)
+INSERT INTO horsies_schedule_state (schedule_name_id, next_fire_at, last_fire_at, resumed_at, paused_at, last_fire_subject_id, pause_command_id, fire_count, skipped_since_fire, firing_state, config_hash, updated_at, fire_deferred)
 SELECT k, horsies_now() + (k - 50) * interval '1 minute', NULL, NULL, CASE WHEN k > 1950 THEN horsies_now() END,
        NULL, CASE WHEN k > 1950 THEN uuidv7() END, 0, 0, CASE WHEN k > 1950 THEN 2 ELSE 1 END,
-       decode(repeat('00', 32), 'hex'), horsies_now()
+       decode(repeat('00', 32), 'hex'), horsies_now(), false
 FROM generate_series(1, 2000) k;
 INSERT INTO horsies_schedule_definitions (schedule_name_id, command_id, request_digest, created_at, deadline_after, task_name_id, workflow_id, catch_up, priority, retention_class_id, owner, target_kind, input, pattern, time_zone)
 SELECT 5000 + k, CASE WHEN k % 2 = 0 THEN uuidv7() END, md5('\x00')::uuid, horsies_now(), NULL, 1, NULL, 1, 50, 1, 2 - k % 2, 1, '\x00', '*/5 * * * *', 'UTC'

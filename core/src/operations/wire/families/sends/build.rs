@@ -440,7 +440,10 @@ pub(crate) async fn signal(
     let (match_key, dedup) = signal_keys(&request.signal);
     Ok(SignalSendRequest {
         target: location,
-        expected_workflow_name: request.workflow.as_str().to_owned(),
+        expected_workflow_name: request
+            .workflow
+            .as_ref()
+            .map(|name| name.as_str().to_owned()),
         signal_name: request.signal.name.0,
         payload: request.signal.payload.0,
         match_key,
@@ -491,7 +494,10 @@ pub(crate) async fn signal_in_caller(
     let (match_key, dedup) = signal_keys(&request.signal);
     let signal = SignalSendRequest {
         target: location,
-        expected_workflow_name: request.workflow.as_str().to_owned(),
+        expected_workflow_name: request
+            .workflow
+            .as_ref()
+            .map(|name| name.as_str().to_owned()),
         signal_name: request.signal.name.0,
         payload: request.signal.payload.0,
         match_key,

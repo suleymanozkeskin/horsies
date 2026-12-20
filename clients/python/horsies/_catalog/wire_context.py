@@ -2351,7 +2351,7 @@ type CtxSignalReqDedup = CtxSignalReqDedupByRequestId | CtxSignalReqDedupByKey
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CtxSignalReq:
     target: CtxSignalReqTarget
-    expected_workflow_name: str
+    expected_workflow_name: str | None = None
     signal_name: str
     payload: bytes
     match_key: CtxSignalReqMatchKey
@@ -8563,7 +8563,8 @@ def _enc_CtxSignalReqDedup(val: CtxSignalReqDedup, enc: WireEncoder) -> dict[str
 def _enc_CtxSignalReq(val: CtxSignalReq, enc: WireEncoder) -> dict[str, object]:
     obj: dict[str, object] = {}
     obj['target'] = _enc_CtxSignalReqTarget(val.target, enc)
-    obj['expected_workflow_name'] = val.expected_workflow_name
+    if (v := val.expected_workflow_name) is not None:
+        obj['expected_workflow_name'] = v
     obj['signal_name'] = val.signal_name
     obj['payload'] = enc.slot(val.payload)
     obj['match_key'] = _enc_CtxSignalReqMatchKey(val.match_key, enc)

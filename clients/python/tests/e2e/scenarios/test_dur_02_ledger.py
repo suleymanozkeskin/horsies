@@ -100,12 +100,7 @@ BUG_THREAD_ATTEMPT_FACTS: Final = (
     'worker on every attempt (clients/python/bridge/src/attempt.rs meta_from_fence, CallOrigin::InlineStep arm): the '
     'retries run, but the body cannot count them. Rust bridge package.'
 )
-RETRY_MODE_PARAMS: Final = [
-    pytest.param(mode, id=mode.value, marks=pytest.mark.xfail(strict=True, reason=BUG_THREAD_ATTEMPT_FACTS))
-    if mode is Mode.SHARED_THREAD
-    else pytest.param(mode, id=mode.value)
-    for mode in Mode
-]
+RETRY_MODE_PARAMS: Final = [pytest.param(mode, id=mode.value) for mode in Mode]
 """The modes of a test whose inline bodies count their attempts (compute_fee completes on its third attempt)."""
 BUG_DB_STEP_START_ORIGIN: Final = (
     'BUG: the durable function reconcile that the database step post_entry starts in its transaction (tx.start) reads '

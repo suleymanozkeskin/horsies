@@ -196,7 +196,9 @@ async fn a_fire_time_fired_before_the_change_is_held(before: Target, after: Targ
     make_due(&h, schedule, slot).await;
     let (fire_time, fired) = match scheduler_fire(&h, schedule).await {
         FireSlotOutcome::Fired { fire_time, run, .. } => (fire_time, run),
-        other @ (FireSlotOutcome::AlreadyFired { .. } | FireSlotOutcome::Refused { .. }) => {
+        other @ (FireSlotOutcome::AlreadyFired { .. }
+        | FireSlotOutcome::Refused { .. }
+        | FireSlotOutcome::Deferred { .. }) => {
             panic!("{before:?}: expected a fired run, got {other:?}")
         }
     };

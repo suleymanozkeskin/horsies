@@ -100,6 +100,12 @@ async def _g_step(attempt: AsyncAttempt, data: _StepIn) -> TaskResult[int]:
     return Ok(data.value * 2)
 
 
+@horsies.task('g_echo_int', **_EXEC, timeout=timedelta(seconds=10), retry=Retry.none(), retention=_RET)
+async def _g_echo_int(attempt: AsyncAttempt, data: int) -> TaskResult[int]:
+    _ = attempt
+    return Ok(data)
+
+
 @horsies.task('g_sum', **_EXEC, timeout=timedelta(seconds=10), retry=Retry.none(), retention=_RET)
 async def _g_sum(attempt: AsyncAttempt, data: _ListIn) -> TaskResult[int]:
     _ = attempt
@@ -245,6 +251,72 @@ def test_graph_values_of_and_outcomes_of_non_empty_and_empty() -> None:
     assert by_id['s2']['body']['TASK']['input_bindings'] == []
     assert len(by_id['o1']['body']['TASK']['input_bindings']) == 1
     assert by_id['o2']['body']['TASK']['input_bindings'] == []
+
+
+def test_graph_whole_value_node_with_a_keyed_limit_does_not_call_its_key_function_on_the_stand_in() -> None:
+    """A whole-value node's limit key comes from the real upstream value, so the build stores no key and calls no key function."""
+
+    def refuse_key(_input: object) -> str:
+        raise RuntimeError('the key function must not run on the whole-value stand-in')
+
+    @horsies.task(
+        'g_whole_keyed',
+        **_EXEC,
+        timeout=timedelta(seconds=10),
+        retry=Retry.none(),
+        retention=_RET,
+        run_limit=horsies.RunLimit('whole_keyed', initial_max_open=5, when_full=horsies.WhenFull.WAIT).per_key(refuse_key, field='tenant'),
+    )
+    async def _g_whole_keyed(attempt: AsyncAttempt, data: _StepIn) -> TaskResult[int]:
+        _ = attempt
+        return Ok(data.value)
+
+    @horsies.graph(
+        'g_whole_keyed_build',
+        version=1,
+        **_WF_EXEC,
+        deadline=timedelta(minutes=5),
+        retention=_RET,
+        check_inputs=(_StepIn(label='whole', value=3),),
+    )
+    def g_whole_keyed(g: GraphBuilder, data: _StepIn) -> GraphEnd[int]:
+        a = g.task('a', _g_step, data)
+        b = g.task('b', _g_whole_keyed, a.value(), waits_for=AllOf(a))
+        return g.end(output=b, completes_when=AllOf(b))
+
+    raw = _build_graph_json(g_whole_keyed, _StepIn(label='whole', value=3))
+    doc = json.loads(raw)
+    by_id = {node['node_id']: node for node in doc['nodes']}
+    body = by_id['b']['body']['TASK']
+    assert body['run_limit_key_field'] == 'tenant'
+    assert body['limit_key_json'] is None
+
+
+def test_graph_whole_value_binding_is_the_whole_input() -> None:
+    """A node value passed as the whole input emits one empty-field binding and no static input."""
+
+    @horsies.graph(
+        'g_whole_binding',
+        version=1,
+        **_WF_EXEC,
+        deadline=timedelta(minutes=5),
+        retention=_RET,
+        check_inputs=(_StepIn(label='whole', value=3),),
+    )
+    def g_whole(g: GraphBuilder, data: _StepIn) -> GraphEnd[int]:
+        a = g.task('a', _g_step, data)
+        b = g.task('b', _g_echo_int, a.value(), waits_for=AllOf(a))
+        return g.end(output=b, completes_when=AllOf(b))
+
+    res = _check_graph(g_whole, extra_tasks=(_g_echo_int,))
+    assert isinstance(res, Ok) and isinstance(res.value, CheckPassed), res
+    raw = _build_graph_json(g_whole, _StepIn(label='whole', value=3))
+    _core.parse_graph_blueprint_data(raw)
+    doc = json.loads(raw)
+    by_id = {node['node_id']: node for node in doc['nodes']}
+    body = by_id['b']['body']['TASK']
+    assert body['static_input_json'] is None
+    assert body['input_bindings'] == [{'NODE_VALUE': {'field': '', 'source_step_seq': 1}}]
 
 
 def test_graph_sleep_accepts_absolute_utc_datetime() -> None:

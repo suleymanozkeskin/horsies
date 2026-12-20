@@ -247,8 +247,8 @@ SELECT a_check('W3b a completed source is refused (RERUN_SOURCE_COMPLETED), and 
 
 \echo 'S. a schedule fire with a pause and a resume'
 INSERT INTO horsies_schedule_names (schedule_name_id, name) VALUES (41, 'every-minute'), (42, 'every-minute-v53-form');
-INSERT INTO horsies_schedule_state (schedule_name_id, next_fire_at, last_fire_at, resumed_at, last_fire_subject_id, fire_count, skipped_since_fire, config_hash, updated_at, firing_state, paused_at, pause_command_id) VALUES ((SELECT n.schedule_name_id FROM horsies_schedule_names n WHERE n.name = 'every-minute'), horsies_now() - interval '150 seconds', NULL, NULL, NULL, 0, 0, decode(repeat('00', 32), 'hex'), horsies_now(), 1, NULL, NULL), ((SELECT n.schedule_name_id FROM horsies_schedule_names n WHERE n.name = 'every-minute-v53-form'), horsies_now() - interval '150 seconds', NULL, NULL, NULL, 0, 0, decode(repeat('00', 32), 'hex'),
-        horsies_now(), 1, NULL, NULL);
+INSERT INTO horsies_schedule_state (schedule_name_id, next_fire_at, last_fire_at, resumed_at, last_fire_subject_id, fire_count, skipped_since_fire, config_hash, updated_at, firing_state, paused_at, pause_command_id, fire_deferred) VALUES ((SELECT n.schedule_name_id FROM horsies_schedule_names n WHERE n.name = 'every-minute'), horsies_now() - interval '150 seconds', NULL, NULL, NULL, 0, 0, decode(repeat('00', 32), 'hex'), horsies_now(), 1, NULL, NULL, false), ((SELECT n.schedule_name_id FROM horsies_schedule_names n WHERE n.name = 'every-minute-v53-form'), horsies_now() - interval '150 seconds', NULL, NULL, NULL, 0, 0, decode(repeat('00', 32), 'hex'),
+        horsies_now(), 1, NULL, NULL, false);
 SELECT a_fire('every-minute', 41, interval '1 minute') AS res \gset
 SELECT a_check('S1 a fire of three due fire times: three runs (origin 2, the schedule name id), each the record of its fire (fired by the scheduler, nothing skipped); next_fire_at passes now',
     :'res' = 'fired 3, skipped 0'

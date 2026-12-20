@@ -852,6 +852,23 @@ fn next_interval(interval: &IntervalSchedule, after: DateTime<Utc>) -> Option<Da
     }
 }
 
+/// The next fire time of `pattern` in `timezone` strictly after `at`, or none
+/// when the pattern gives none (an invalid interval length or a calendar time
+/// that cannot be represented).
+///
+/// Errors: [`InvalidTimezone`] for a time zone that is not a known IANA name.
+pub fn next_fire_time_after(
+    pattern: &SchedulePattern,
+    timezone: &str,
+    at: DateTime<Utc>,
+) -> Result<Option<DateTime<Utc>>, InvalidTimezone> {
+    let tz = parse_timezone(timezone)?;
+    match pattern {
+        SchedulePattern::Interval(interval) => Ok(next_interval(interval, at)),
+        _ => Ok(next_run_at_tz(pattern, at, tz)),
+    }
+}
+
 fn next_hourly(hourly: &HourlySchedule, local: DateTime<Tz>, tz: Tz) -> Option<DateTime<Utc>> {
     let target_minute = hourly.minute;
     let target_second = hourly.second;

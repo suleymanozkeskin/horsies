@@ -452,3 +452,56 @@ pub(crate) fn bind_routes(
 
     Ok(resolved)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::history::enqueue::{
+        prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, RunLimitKeying,
+        TaskSendItem,
+    };
+    use crate::workflow_engine::limit_keying::RegisteredRunLimit;
+
+    fn registration(key_field: &str) -> RegisteredTaskMeta {
+        RegisteredTaskMeta {
+            task_name_id: 1,
+            kind: 1,
+            queue_id: Some(1),
+            execution_mode: Some(1),
+            options_id: 1,
+            run_limit: Some(RegisteredRunLimit {
+                run_limit_id: 7,
+                limit_name: "per_tenant".to_owned(),
+                keying: RunLimitKeying::InputField {
+                    key_field: key_field.to_owned(),
+                },
+            }),
+        }
+    }
+
+    fn bind_one(declared_key_field: &str) -> Result<Vec<PrelimTaskBinding>, SendTaskError> {
+        let mut item = TaskSendItem::new("t.keyed", 1, b"{}".to_vec());
+        item.declared_run_limit = Some(DeclaredRunLimitBinding::input_field(
+            "per_tenant",
+            declared_key_field,
+            br#""acme""#,
+        ));
+        let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepare");
+        let mut task_map = HashMap::new();
+        task_map.insert("t.keyed".to_owned(), registration("tenant"));
+        bind_registrations(&[prepared], &task_map, &HashMap::new()).map(|(prelim, _)| prelim)
+    }
+
+    #[test]
+    fn a_task_send_keys_by_the_key_field_that_the_registered_limit_stores() {
+        let bound = bind_one("tenant").expect("the matching key field");
+        assert_eq!(bound.len(), 1);
+        let declared = DeclaredRunLimitBinding::input_field("per_tenant", "tenant", br#""acme""#);
+        assert_eq!(bound[0].limit_key_digest, Some(declared.limit_key_digest));
+        let Err(SendTaskError::RunLimitOfDefinitionDiffers { task_name, .. }) = bind_one("other")
+        else {
+            panic!("another key field must not bind");
+        };
+        assert_eq!(task_name, "t.keyed");
+    }
+}

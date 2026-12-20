@@ -484,3 +484,31 @@ async fn a_watch_that_sees_no_commit_ends_within_its_span() {
     assert_eq!(pump.counts().watches_ended_without_commit, 1);
     assert!(!lock(&pump.watch).task_running);
 }
+
+/// A closed pool ends the watches of its pump at once: the watch task leaves
+/// no entry behind and no warning retry waits for the span to pass.
+#[tokio::test]
+async fn a_closed_pool_ends_the_watches_of_its_pump_at_once() {
+    let pool = migrated_pool().await;
+    let owner = owner(&pool);
+    owner.pool.close();
+    let transaction = CallerTransactionId::for_test(42);
+    assert_eq!(NoticePump::watch(&owner, transaction), WatchStart::Watching);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        {
+            let list = lock(&owner.pump.watch);
+            if list.entries.is_empty() && !list.task_running {
+                break;
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the watch of a closed pool did not end"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let counts = owner.pump.counts();
+    assert_eq!(counts.watches_ended_without_commit, 1, "{counts:?}");
+    assert_eq!(counts.watches_committed, 0, "{counts:?}");
+}

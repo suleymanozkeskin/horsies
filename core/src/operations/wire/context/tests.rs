@@ -293,6 +293,48 @@ fn a_value_refused_in_a_member_that_the_engine_writes_names_no_argument() {
 }
 
 #[test]
+fn a_limit_key_that_is_not_a_canonical_key_text_is_refused_as_input_refused() {
+    for raw in [
+        b"null".as_slice(),
+        b"1.5".as_slice(),
+        b"true".as_slice(),
+        b"[1]".as_slice(),
+        b"9223372036854775808".as_slice(),
+        b"{not json".as_slice(),
+    ] {
+        let mut out = WireOut::new();
+        let input = out.slot(b"1");
+        let key = out.slot(raw);
+        let members = json!({
+            "task_name": "t",
+            "plain_input": input,
+            "max_attempts": 1,
+            "limit_key": key,
+            "end_hooks": [],
+        });
+        assert_eq!(
+            refused_field::<TaskStepCall>(&members, &out.into_values()),
+            Some(CallField::Input),
+            "{raw:?}"
+        );
+    }
+    let mut out = WireOut::new();
+    let input = out.slot(b"{}");
+    let key = out.slot(b"null");
+    let members = json!({
+        "workflow_name": "w",
+        "plain_input": input,
+        "when_parent_ends": "CANCEL",
+        "limit_key": key,
+        "end_hooks": [],
+    });
+    assert_eq!(
+        refused_field::<ChildCall>(&members, &out.into_values()),
+        Some(CallField::Input)
+    );
+}
+
+#[test]
 fn a_value_refused_in_the_start_of_a_signal_or_start_names_the_argument_of_the_start() {
     let mut out = WireOut::new();
     let bad_input = out.slot(b"{not json");

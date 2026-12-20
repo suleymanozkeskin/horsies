@@ -156,7 +156,7 @@ impl CoreOperation for DrainWorker {
     const CALL: CallName = CallName::DrainWorker;
     const REFUSALS: &'static [RefusalCode] = refusal_set!(
         INFRASTRUCTURE_CODES;
-        WorkerNotFound, WorkerAlreadyDeclaredDead, OutcomeUnknown
+        WorkerNotFound, WorkerAlreadyDeclaredDead, OutcomeUnknown, CommandIdReused
     );
     type Answer = CommandApplied;
 

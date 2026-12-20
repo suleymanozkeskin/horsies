@@ -51,14 +51,18 @@ pub(crate) fn write_prepared_signal(
     buf: &mut Vec<u8>,
     signal: &PreparedSignal,
 ) -> Result<(), TextFormError> {
-    let (SignalNameKind::Declared(name), Some(expected_workflow_name)) =
-        (&signal.name, &signal.expected_workflow_name)
-    else {
+    let SignalNameKind::Declared(name) = &signal.name else {
         return Err(malformed("only a caller's declared signal has a text form"));
     };
     buf.extend_from_slice(signal.target.workflow_run_id.as_bytes());
     buf.extend_from_slice(&signal.target.retention_class_id.to_be_bytes());
-    write_len_prefixed(buf, expected_workflow_name.as_bytes())?;
+    match &signal.expected_workflow_name {
+        Some(expected_workflow_name) => {
+            buf.push(1);
+            write_len_prefixed(buf, expected_workflow_name.as_bytes())?;
+        }
+        None => buf.push(0),
+    }
     write_len_prefixed(buf, name.as_bytes())?;
     write_len_prefixed(buf, &signal.payload_plain)?;
     match &signal.match_key {
@@ -81,7 +85,11 @@ pub(crate) fn read_prepared_signal(
 ) -> Result<PreparedSignal, TextFormError> {
     let workflow_run_id = reader.read_uuid()?;
     let retention_class_id = reader.read_i16()?;
-    let expected_workflow_name = reader.read_string()?;
+    let expected_workflow_name = match reader.read_u8()? {
+        0 => None,
+        1 => Some(reader.read_string()?),
+        _ => return Err(malformed("invalid expected workflow name flag")),
+    };
     let signal_name = reader.read_string()?;
     validate_signal_name(&signal_name).map_err(|_| malformed("signal name out of bounds"))?;
     let payload_plain = reader.read_bytes()?;

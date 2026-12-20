@@ -213,7 +213,7 @@ async fn invoke_signal(ctx: &mut DurableContext, env: &WorkEnv) -> Result<(), Du
             workflow_run_id: env.run,
             retention_class_id: env.wf_rc,
         },
-        expected_workflow_name: "dur.parent".to_owned(),
+        expected_workflow_name: Some("dur.parent".to_owned()),
         signal_name: "approval".to_owned(),
         payload: b"1".to_vec(),
         match_key: SignalMatchKey::NoKey,

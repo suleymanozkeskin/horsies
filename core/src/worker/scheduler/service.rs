@@ -16,7 +16,7 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
 use crate::broker::pools::OpenPools;
 use crate::broker::schedules::{
-    fire_schedule_slot, sync_code_schedules, CodeScheduleInput, FireScheduleSlotOutcome,
+    fire_schedule_slot_with_codec, sync_code_schedules, CodeScheduleInput, FireScheduleSlotOutcome,
     FireSlotOutcome, ScheduleError, SyncCodeSchedulesOutcome, DEFAULT_SCHEDULE_FIRE_BATCH,
     MAX_SCHEDULE_FIRE_BATCH,
 };
@@ -186,7 +186,7 @@ pub(crate) async fn run_scheduler_tick(
     notice_pump: Option<&Arc<OpenPools>>,
     config: &SchedulerConfig,
 ) -> Result<SchedulerTickReport, BrokerError> {
-    run_scheduler_tick_with_refusals(pool, log, notice_pump, config)
+    run_scheduler_tick_with_refusals(pool, log, notice_pump, config, None)
         .await
         .map(|tick| tick.report)
 }
@@ -204,6 +204,7 @@ pub(crate) async fn run_scheduler_tick_with_refusals(
     log: StatementLog,
     notice_pump: Option<&Arc<OpenPools>>,
     config: &SchedulerConfig,
+    codec: Option<Arc<dyn ValueCodec>>,
 ) -> Result<TickWithRefusals, BrokerError> {
     let mut refused = Vec::new();
     let mut report = SchedulerTickReport::default();
@@ -223,12 +224,13 @@ pub(crate) async fn run_scheduler_tick_with_refusals(
             report.schedules_scanned += 1;
             fire_due_schedule_guarded(
                 entry.schedule_name_id,
-                fire_schedule_slot(
+                fire_schedule_slot_with_codec(
                     pool,
                     log,
                     notice_pump,
                     entry.schedule_name_id,
                     config.fire_batch_size,
+                    codec.as_deref(),
                 ),
                 &mut report,
                 &mut refused,
@@ -288,6 +290,7 @@ async fn fire_due_schedule_guarded<Fut>(
                             cause,
                         });
                     }
+                    FireSlotOutcome::Deferred { .. } => {}
                 }
             }
         }
@@ -327,6 +330,7 @@ pub struct SchedulerService {
     config: SchedulerConfig,
     stop: SchedulerStop,
     telemetry: WorkerTelemetry,
+    codec: Option<Arc<dyn ValueCodec>>,
 }
 
 impl SchedulerService {
@@ -345,7 +349,15 @@ impl SchedulerService {
             config,
             stop,
             telemetry: WorkerTelemetry::Off,
+            codec: None,
         })
+    }
+
+    /// The app codec that decodes a stored schedule input to compute an
+    /// input-field run limit key.
+    pub(crate) fn with_codec(mut self, codec: Option<Arc<dyn ValueCodec>>) -> Self {
+        self.codec = codec;
+        self
     }
 
     /// The service with `telemetry`: each fire that a tick refused counts
@@ -379,6 +391,7 @@ impl SchedulerService {
             self.log,
             Some(&self.notice_pump),
             &self.config,
+            self.codec.clone(),
         )
         .await?;
         count_refused_fires(&self.pool, self.log, &self.telemetry, &tick.refused).await;

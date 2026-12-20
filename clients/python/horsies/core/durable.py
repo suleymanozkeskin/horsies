@@ -281,7 +281,7 @@ class _SignalRequestParts:
     inputs of the call pass validation."""
 
     target: wc.CtxSignalReqTarget
-    expected_workflow_name: str
+    expected_workflow_name: str | None
     signal_name: str
     payload: bytes
     match_key: wc.CtxSignalReqMatchKey
@@ -1559,7 +1559,7 @@ class DurableContextEngine:
                     wc.CtxSignalReqTargetRetentionForever,
                 ),
             ),
-            expected_workflow_name=run.workflow_name,
+            expected_workflow_name=run.workflow_name or None,
             signal_name=str(sig_name),
             payload=raw_payload,
             match_key=mk,

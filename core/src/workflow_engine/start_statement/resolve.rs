@@ -536,3 +536,82 @@ pub(super) fn resolve_items(
     }
     Ok(resolved)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::broker::registries::{WorkflowForm, WorkflowRunDeadline};
+    use crate::core::history::enqueue::{DeclaredRunLimitBinding, RunLimitKeying};
+    use crate::workflow_engine::start::{
+        PreparedWorkflowStart, WorkflowStartDeadline, WorkflowStartDue,
+    };
+
+    fn meta(key_field: &str) -> RegisteredVersionMeta {
+        RegisteredVersionMeta {
+            workflow_version_id: 3,
+            version: 1,
+            form: WorkflowForm::Graph,
+            wake_up_priority: 50,
+            run_limit: Some(RegisteredRunLimit {
+                run_limit_id: 7,
+                limit_name: "per_tenant".to_owned(),
+                keying: RunLimitKeying::InputField {
+                    key_field: key_field.to_owned(),
+                },
+            }),
+            route_id: Some(4),
+            run_deadline: WorkflowRunDeadline::NoDeadline,
+        }
+    }
+
+    fn start() -> PreparedWorkflowStart {
+        PreparedWorkflowStart {
+            workflow_run_id: Uuid::from_u128(1),
+            workflow_name: "wf.lim".to_owned(),
+            version: Some(1),
+            priority_override: None,
+            retention_class_id: 2,
+            request_digest: Uuid::from_u128(3),
+            encoded_input: b"{}".to_vec(),
+            started_at: DateTime::<Utc>::UNIX_EPOCH,
+            due: WorkflowStartDue::Immediate,
+            deadline: WorkflowStartDeadline::OfVersion,
+            once: None,
+            declared_run_limit: Some(DeclaredRunLimitBinding::input_field(
+                "per_tenant",
+                "tenant",
+                br#""acme""#,
+            )),
+            trace: None,
+        }
+    }
+
+    #[test]
+    fn a_workflow_start_keys_by_the_key_field_that_the_registered_limit_stores() {
+        let item = start();
+        let (id, name, digest) = limit_of(0, &item, &meta("tenant")).expect("matching");
+        assert_eq!((id, name), (Some(7), Some("per_tenant".to_owned())));
+        assert_eq!(
+            digest,
+            Some(
+                DeclaredRunLimitBinding::input_field("per_tenant", "tenant", br#""acme""#)
+                    .limit_key_digest
+            )
+        );
+        let mut wrong = start();
+        wrong.declared_run_limit = Some(DeclaredRunLimitBinding::input_field(
+            "per_tenant",
+            "other",
+            br#""acme""#,
+        ));
+        let Err(StartWorkflowError::RunLimitOfDefinitionDiffers {
+            workflow_name,
+            version,
+            ..
+        }) = limit_of(0, &wrong, &meta("tenant"))
+        else {
+            panic!("another key field must not bind");
+        };
+        assert_eq!((workflow_name.as_str(), version), ("wf.lim", 1));
+    }
+}
