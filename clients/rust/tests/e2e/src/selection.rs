@@ -161,6 +161,10 @@ pub enum Program {
     Records,
     /// HOK-01: end hooks.
     Notifications,
+    /// TXN-03: payout desk, a keyed task rerun through the outbox relay.
+    RerunDesk,
+    /// LIM-05: whole-value graph node with a keyed run limit.
+    WholeKey,
 
 }
 
@@ -240,6 +244,8 @@ impl Program {
             Program::Capture => "capture",
             Program::Records => "records",
             Program::Notifications => "notifications",
+            Program::RerunDesk => "rerun_desk",
+            Program::WholeKey => "whole_key",
         }
     }
 
@@ -318,6 +324,8 @@ impl Program {
             "capture" => Ok(Program::Capture),
             "records" => Ok(Program::Records),
             "notifications" => Ok(Program::Notifications),
+            "rerun_desk" => Ok(Program::RerunDesk),
+            "whole_key" => Ok(Program::WholeKey),
             other => Err(SelectionError::Unknown {
                 variable: PROGRAM_VARIABLE,
                 text: other.to_owned(),
