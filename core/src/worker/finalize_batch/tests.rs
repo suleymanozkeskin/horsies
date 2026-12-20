@@ -1213,7 +1213,11 @@ async fn send_deadline_is_bounded_by_beat_interval_and_span_left() {
     assert!(matches!(out2, SubmitOutcome::Written(_)), "{out2:?}");
 
     let recorded = bounds.lock().unwrap().clone();
-    assert_eq!(recorded.len(), 2, "expected 2 recorded bounds, got {recorded:?}");
+    assert_eq!(
+        recorded.len(),
+        2,
+        "expected 2 recorded bounds, got {recorded:?}"
+    );
     assert_eq!(
         recorded[0], beat_interval,
         "end send deadline must be bounded by beat_interval ({beat_interval:?}), got {:?}",
