@@ -63,9 +63,10 @@ pub const PRODUCER_THREAD_NAME: &str = "horsies-core";
 /// - the whole chain of a worker for a held signal-or-start, from its serve
 ///   to the first statement: 2,108,928 bytes (read from the frame prologues
 ///   of the debug build); it overran the 2 MiB of tokio;
-/// - the TypeScript graph integration test with nested joins ended in
-///   SIGSEGV at 2 MiB and passes at 8 MiB; its smallest passing size is not
-///   measured.
+/// - the TypeScript graph integration test with nested joins
+///   (`durable_and_graph.test.ts`, Bun): 2,048 KiB ends in SIGSEGV (exit 139,
+///   inside the nested-joins test), 2,112 KiB passes (8/8, confirmed across
+///   three runs; margin 3.9 times at 8 MiB).
 ///
 /// Margin: 8 MiB is 3.8 times the deepest measured need (2.1 MiB). The
 /// tests `a_graph_with_nested_joins_completes_on_threads_of_half_the_runtime_stack`
