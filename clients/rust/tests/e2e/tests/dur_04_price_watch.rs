@@ -304,10 +304,11 @@ async fn scenario(mode: Mode) {
         AttemptFacts::Ended(ended) => {
             assert_eq!(ended.worker, killed_worker, "{ended:?}");
             match &ended.end {
-                AttemptEnd::EndedByHorsies {
-                    code, ended_by, ..
-                } => {
-                    assert_eq!(*code, horsies::AttemptEndCode::BuiltIn(BuiltInCode::AttemptLostWithWorker));
+                AttemptEnd::EndedByHorsies { code, ended_by, .. } => {
+                    assert_eq!(
+                        *code,
+                        horsies::AttemptEndCode::BuiltIn(BuiltInCode::AttemptLostWithWorker)
+                    );
                     assert_eq!(*ended_by, EndedBy::Recovery);
                 }
                 other => panic!("lost persist end: {other:?}"),

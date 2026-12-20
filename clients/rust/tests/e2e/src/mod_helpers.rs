@@ -146,7 +146,9 @@ pub fn end_code(attempt: &AttemptEnded) -> BuiltInCode {
         AttemptEnd::EndedByHorsies {
             code: horsies::AttemptEndCode::DeadlinePassed(cause),
             ..
-        } => panic!("the attempt ended with the deadline cause {cause:?}, not with a built-in code"),
+        } => {
+            panic!("the attempt ended with the deadline cause {cause:?}, not with a built-in code")
+        }
         other => panic!("the attempt ended with {other:?}, not by horsies"),
     }
 }

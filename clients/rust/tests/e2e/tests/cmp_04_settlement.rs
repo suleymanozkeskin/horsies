@@ -581,7 +581,11 @@ async fn scenario(mode: Mode) {
         match attempt {
             AttemptFacts::Ended(ended) => match &ended.end {
                 AttemptEnd::EndedByHorsies { code, .. } => {
-                    assert_eq!(*code, horsies::AttemptEndCode::BuiltIn(BuiltInCode::UnhandledException), "{ended:?}")
+                    assert_eq!(
+                        *code,
+                        horsies::AttemptEndCode::BuiltIn(BuiltInCode::UnhandledException),
+                        "{ended:?}"
+                    )
                 }
                 other => panic!("flaky attempt ended {other:?}"),
             },

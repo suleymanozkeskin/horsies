@@ -64,8 +64,14 @@ fn url_with_database(server_url: &str, database: &str) -> Result<String, Support
 /// `Url`, so a query that is already present stays.
 ///
 /// Errors: `SupportError::ServerUrlInvalid` when `url` does not parse. Pure.
-pub fn url_with_query_parameter(url: &str, name: &str, value: &str) -> Result<String, SupportError> {
-    let mut parsed = Url::parse(url).map_err(|cause| SupportError::ServerUrlInvalid { cause: cause.to_string() })?;
+pub fn url_with_query_parameter(
+    url: &str,
+    name: &str,
+    value: &str,
+) -> Result<String, SupportError> {
+    let mut parsed = Url::parse(url).map_err(|cause| SupportError::ServerUrlInvalid {
+        cause: cause.to_string(),
+    })?;
     parsed.query_pairs_mut().append_pair(name, value);
     Ok(parsed.to_string())
 }
@@ -167,21 +173,38 @@ mod tests {
 
     #[test]
     fn a_parameter_is_added_to_a_url_without_a_query() {
-        let url = url_with_query_parameter("postgresql://postgres@127.0.0.1:55433/app", "keepalives", "1")
-            .expect("the URL parses");
-        assert_eq!(url, "postgresql://postgres@127.0.0.1:55433/app?keepalives=1");
+        let url = url_with_query_parameter(
+            "postgresql://postgres@127.0.0.1:55433/app",
+            "keepalives",
+            "1",
+        )
+        .expect("the URL parses");
+        assert_eq!(
+            url,
+            "postgresql://postgres@127.0.0.1:55433/app?keepalives=1"
+        );
     }
 
     #[test]
     fn a_parameter_is_added_after_the_query_that_the_url_has() {
-        let url = url_with_query_parameter("postgresql://postgres@127.0.0.1:55433/app?sslmode=disable", "keepalives", "1")
-            .expect("the URL parses");
-        assert_eq!(url, "postgresql://postgres@127.0.0.1:55433/app?sslmode=disable&keepalives=1");
+        let url = url_with_query_parameter(
+            "postgresql://postgres@127.0.0.1:55433/app?sslmode=disable",
+            "keepalives",
+            "1",
+        )
+        .expect("the URL parses");
+        assert_eq!(
+            url,
+            "postgresql://postgres@127.0.0.1:55433/app?sslmode=disable&keepalives=1"
+        );
     }
 
     #[test]
     fn a_url_that_does_not_parse_is_refused_with_the_cause() {
         let refused = url_with_query_parameter("not a url", "keepalives", "1");
-        assert!(matches!(refused, Err(SupportError::ServerUrlInvalid { .. })), "{refused:?}");
+        assert!(
+            matches!(refused, Err(SupportError::ServerUrlInvalid { .. })),
+            "{refused:?}"
+        );
     }
 }

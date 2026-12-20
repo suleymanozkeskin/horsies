@@ -164,7 +164,6 @@ pub enum Program {
     RerunDesk,
     /// LIM-05: whole-value graph node with a keyed run limit.
     WholeKey,
-
 }
 
 impl Program {

@@ -164,9 +164,10 @@ fn classify_attempt_end(ended: Option<AttemptEnded>) -> (CrashCauseCategory, Str
         AttemptEnd::EndedByHorsies { code, ended_by, .. } => {
             let (category, label) = match code {
                 AttemptEndCode::BuiltIn(code) => classify_builtin_code(code),
-                AttemptEndCode::DeadlinePassed(_) => {
-                    (CrashCauseCategory::TimeoutOrBlockedLoop, "attempt deadline passed")
-                }
+                AttemptEndCode::DeadlinePassed(_) => (
+                    CrashCauseCategory::TimeoutOrBlockedLoop,
+                    "attempt deadline passed",
+                ),
             };
             let by_recovery = match ended_by {
                 EndedBy::Worker => false,

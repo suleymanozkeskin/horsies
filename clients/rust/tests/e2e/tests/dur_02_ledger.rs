@@ -362,10 +362,11 @@ async fn scenario(mode: Mode) {
         AttemptFacts::Ended(ended) => {
             assert_eq!(ended.worker, id_w1, "{ended:?}");
             match &ended.end {
-                AttemptEnd::EndedByHorsies {
-                    code, ended_by, ..
-                } => {
-                    assert_eq!(*code, horsies::AttemptEndCode::BuiltIn(BuiltInCode::AttemptLostWithWorker));
+                AttemptEnd::EndedByHorsies { code, ended_by, .. } => {
+                    assert_eq!(
+                        *code,
+                        horsies::AttemptEndCode::BuiltIn(BuiltInCode::AttemptLostWithWorker)
+                    );
                     assert_eq!(*ended_by, EndedBy::Recovery);
                 }
                 other => panic!("sign end: {other:?}"),
@@ -394,7 +395,11 @@ async fn scenario(mode: Mode) {
     match &bad[0] {
         AttemptFacts::Ended(ended) => match &ended.end {
             AttemptEnd::EndedByHorsies { code, .. } => {
-                assert_eq!(*code, horsies::AttemptEndCode::BuiltIn(BuiltInCode::UnhandledException), "{ended:?}")
+                assert_eq!(
+                    *code,
+                    horsies::AttemptEndCode::BuiltIn(BuiltInCode::UnhandledException),
+                    "{ended:?}"
+                )
             }
             other => panic!("bad_entry end: {other:?}"),
         },

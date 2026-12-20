@@ -138,7 +138,11 @@ async fn flt_09_the_attempt_of_a_killed_worker_ends_within_the_death_span_and_a_
     match &facts[0] {
         AttemptFacts::Ended(ended) => match &ended.end {
             AttemptEnd::EndedByHorsies { code, ended_by, .. } => {
-                assert_eq!(*code, horsies::AttemptEndCode::BuiltIn(BuiltInCode::AttemptLostWithWorker), "{ended:?}");
+                assert_eq!(
+                    *code,
+                    horsies::AttemptEndCode::BuiltIn(BuiltInCode::AttemptLostWithWorker),
+                    "{ended:?}"
+                );
                 assert_eq!(*ended_by, EndedBy::Recovery, "{ended:?}");
             }
             other => panic!("the attempt end: {other:?}"),

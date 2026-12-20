@@ -496,10 +496,15 @@ pub mod t39 {
 }
 
 #[cfg(feature = "t40_durable_body_drops_an_outcome_with_the_lint_allowed")]
-#[allow(unused_must_use, reason = "the case allows the lint: the attribute of the body must deny it again")]
+#[allow(
+    unused_must_use,
+    reason = "the case allows the lint: the attribute of the body must deny it again"
+)]
 pub mod t40 {
     use crate::fixtures::*;
-    use horsies::{DurableFunction, DurableFunctionSpec, Execution, RunStop, Task, WorkflowContext};
+    use horsies::{
+        DurableFunction, DurableFunctionSpec, Execution, RunStop, Task, WorkflowContext,
+    };
     use std::time::Duration;
     /// `#[horsies::workflow]` puts `#[deny(unused_must_use)]` on the body `run`: a body that drops a step outcome as a
     /// statement does not compile, also in a module that allows the lint (`unused_must_use` denied).
@@ -523,10 +528,15 @@ pub mod t40 {
 }
 
 #[cfg(feature = "t41_blocking_body_drops_an_outcome_with_the_lint_allowed")]
-#[allow(unused_must_use, reason = "the case allows the lint: the attribute of the body must deny it again")]
+#[allow(
+    unused_must_use,
+    reason = "the case allows the lint: the attribute of the body must deny it again"
+)]
 pub mod t41 {
     use crate::fixtures::*;
-    use horsies::{blocking, BlockingDurableFunction, BlockingDurableFunctionSpec, Execution, RunStop, Task};
+    use horsies::{
+        BlockingDurableFunction, BlockingDurableFunctionSpec, Execution, RunStop, Task, blocking,
+    };
     use std::time::Duration;
     /// `#[horsies::workflow]` puts `#[deny(unused_must_use)]` on the body `run` of a blocking durable function: a body
     /// that drops a step outcome as a statement does not compile, also in a module that allows the lint
@@ -542,7 +552,10 @@ pub mod t41 {
         fn spec() -> BlockingDurableFunctionSpec<Self> {
             BlockingDurableFunctionSpec::new(Execution::Shared, Duration::from_secs(60))
         }
-        fn run(ctx: blocking::WorkflowContext, input: Order) -> Result<Receipt, RunStop<OrderError>> {
+        fn run(
+            ctx: blocking::WorkflowContext,
+            input: Order,
+        ) -> Result<Receipt, RunStop<OrderError>> {
             let account = input.account.clone();
             ctx.run_step(Charge::call(input));
             Ok(Receipt { id: account })
@@ -551,10 +564,13 @@ pub mod t41 {
 }
 
 #[cfg(feature = "t42_graph_builder_drops_a_result_with_the_lint_allowed")]
-#[allow(unused_must_use, reason = "the case allows the lint: the attribute of the body must deny it again")]
+#[allow(
+    unused_must_use,
+    reason = "the case allows the lint: the attribute of the body must deny it again"
+)]
 pub mod t42 {
     use crate::fixtures::*;
-    use horsies::{Graph, GraphBuilder, GraphEnd, GraphSpec, Execution, Task};
+    use horsies::{Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, Task};
     /// `#[horsies::workflow]` puts `#[deny(unused_must_use)]` on the body `build` of a graph: a builder that drops a
     /// `Result` as a statement does not compile, also in a module that allows the lint (`unused_must_use` denied).
     pub struct Drops;
@@ -565,12 +581,18 @@ pub mod t42 {
         type Input = Vec<Order>;
         type Output = Receipt;
         fn spec() -> GraphSpec<Self> {
-            let check = vec![Order { account: "a".to_string(), cents: 1 }];
+            let check = vec![Order {
+                account: "a".to_string(),
+                cents: 1,
+            }];
             GraphSpec::new(Execution::Shared, horsies::RunDeadline::NoDeadline, check)
         }
         fn build(g: &mut GraphBuilder, input: Vec<Order>) -> GraphEnd<Receipt> {
             "5".parse::<u8>();
-            let first = Order { account: input.len().to_string(), cents: 0 };
+            let first = Order {
+                account: input.len().to_string(),
+                cents: 0,
+            };
             let node = g.task("charge", Charge::call(first));
             g.end(&node, horsies::AllOf::new().completed(&node))
         }

@@ -253,7 +253,11 @@ async fn scenario_detail(mode: Mode) -> String {
     match &aggregate_attempts[0] {
         AttemptFacts::Ended(ended) => match &ended.end {
             AttemptEnd::EndedByHorsies { code, .. } => {
-                assert_eq!(*code, horsies::AttemptEndCode::BuiltIn(BuiltInCode::UnhandledException), "{ended:?}")
+                assert_eq!(
+                    *code,
+                    horsies::AttemptEndCode::BuiltIn(BuiltInCode::UnhandledException),
+                    "{ended:?}"
+                )
             }
             other => panic!("aggregate attempt end: {other:?}"),
         },
