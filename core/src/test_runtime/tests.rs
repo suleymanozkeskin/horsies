@@ -48,8 +48,8 @@ use crate::workflow_engine::durable::{
     DurableStepOutcome, DurableTaskRequest,
 };
 use crate::workflow_engine::graph_runtime::{
-    GraphBlueprint, GraphBuildContext, GraphBuildUserError, GraphEdge, GraphEndRule, GraphNodeSpec,
-    GraphTaskNodeSpec,
+    GraphBlueprint, GraphBuildContext, GraphBuildUserError, GraphEdge, GraphEndRule,
+    GraphJoinMember, GraphJoinTree, GraphNodeSpec, GraphTaskNodeSpec,
 };
 use std::collections::BTreeMap;
 
@@ -69,6 +69,7 @@ pub(super) const FOREIGN_WRITE_FLOW: &str = "wf.foreign_write";
 pub(super) const STOP_FLOW: &str = "wf.stop";
 pub(super) const PANIC_FLOW: &str = "wf.panic";
 pub(super) const GRAPH_FLOW: &str = "wf.graph";
+pub(super) const NESTED_GRAPH_FLOW: &str = "wf.nested_graph";
 pub(super) const HOOK_TASK: &str = "t.hook";
 pub(super) const HOOKED_FLOW: &str = "wf.hooked";
 pub(super) const HOOK_FLOW: &str = "wf.hook_body";
@@ -172,6 +173,7 @@ fn workflow_declarations() -> Vec<WorkflowDeclaration> {
         WorkflowForm::DurableFunction,
     ));
     workflows.push(workflow_declaration(GRAPH_FLOW, WorkflowForm::Graph));
+    workflows.push(workflow_declaration(NESTED_GRAPH_FLOW, WorkflowForm::Graph));
     workflows
 }
 
@@ -212,9 +214,12 @@ fn version_declarations() -> Vec<WorkflowVersionDeclaration> {
         },
     ];
     versions.push(hooked);
-    let mut graph = version(GRAPH_FLOW, every_step);
+    let mut graph = version(GRAPH_FLOW, every_step.clone());
     graph.body = WorkflowVersionBody::Graph;
     versions.push(graph);
+    let mut nested_graph = version(NESTED_GRAPH_FLOW, every_step);
+    nested_graph.body = WorkflowVersionBody::Graph;
+    versions.push(nested_graph);
     versions
 }
 
@@ -560,7 +565,62 @@ pub(super) fn code_with_hooks(
     };
     code.register_graph(&graph, Arc::new(single_node_graph))
         .expect("the graph registers");
+    let nested = WorkflowCodeKey {
+        name: RegisteredName::new(NESTED_GRAPH_FLOW.to_owned()).expect("a name"),
+        version: crate::core::workflow::WorkflowVersionNumber::new(1).expect("a version"),
+    };
+    code.register_graph(&nested, Arc::new(nested_join_graph))
+        .expect("the nested graph registers");
     code
+}
+
+/// Four echo tasks, a Join node over three levels of nested joins, and a last echo task that
+/// waits for a join of that node and of the tasks: the graph whose wake-up is the deepest call
+/// path of an engine.
+fn nested_join_graph(_ctx: &GraphBuildContext) -> Result<GraphBlueprint, GraphBuildUserError> {
+    let echo = |seq: i32, id: &str, waits_for: Option<GraphJoinTree>| {
+        let node = GraphNodeSpec::task(seq, id, GraphTaskNodeSpec::new(ECHO), vec![]);
+        match waits_for {
+            Some(tree) => node.with_waits_for(tree),
+            None => node,
+        }
+    };
+    let all = |steps: &[i32]| {
+        GraphJoinTree::all_of(
+            steps
+                .iter()
+                .map(|step| GraphEdge::succeeded(*step))
+                .collect(),
+        )
+    };
+    let three_levels = GraphJoinTree::all_of_members(vec![
+        GraphJoinMember::join(GraphJoinTree::any_of_members(vec![
+            GraphJoinMember::join(all(&[1, 2])),
+            GraphJoinMember::succeeded(3),
+        ])),
+        GraphJoinMember::join(GraphJoinTree::quorum_of_members(
+            1,
+            vec![
+                GraphJoinMember::succeeded(4),
+                GraphJoinMember::join(all(&[1, 4])),
+            ],
+        )),
+    ]);
+    let last = GraphJoinTree::any_of_members(vec![
+        GraphJoinMember::succeeded(5),
+        GraphJoinMember::join(all(&[3, 4])),
+    ]);
+    Ok(GraphBlueprint {
+        nodes: vec![
+            echo(1, "a", None),
+            echo(2, "b", None),
+            echo(3, "c", None),
+            echo(4, "d", None),
+            GraphNodeSpec::join_tree(5, "joined", three_levels),
+            echo(6, "last", Some(last)),
+        ],
+        end: GraphEndRule::all_of(Some(6), vec![GraphEdge::succeeded(6)]),
+    })
 }
 
 fn single_node_graph(_ctx: &GraphBuildContext) -> Result<GraphBlueprint, GraphBuildUserError> {
@@ -1279,6 +1339,25 @@ async fn a_graph_and_a_durable_function_with_a_task_step_complete() {
             WorkflowRunState::Completed
         );
     }
+    runtime.close().await.expect("close");
+}
+
+/// The wake-up of a graph with three levels of nested joins, in a debug build, runs on threads of half
+/// the stack bound of the process runtime.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_graph_with_nested_joins_completes_on_threads_of_half_the_runtime_stack() {
+    let database = TestDatabase::create_empty().await;
+    let runtime = runtime_on(&database).await;
+    let run = start_flow(&runtime, NESTED_GRAPH_FLOW).await;
+    let steps = crate::test_support::stack::block_on_with_stack(
+        crate::test_support::stack::HALF_RUNTIME_STACK_BYTES,
+        idle(&runtime),
+    );
+    assert!(steps > 0, "the graph took steps");
+    assert_eq!(
+        workflow_state(&database, run).await,
+        WorkflowRunState::Completed
+    );
     runtime.close().await.expect("close");
 }
 
