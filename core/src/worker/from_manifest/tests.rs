@@ -247,8 +247,13 @@ pub(super) async fn send_named_when_open(
     class: i16,
     input: &[u8],
 ) -> Uuid {
-    let item = TaskSendItem::new(task_name, class, input.to_vec());
-    let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepare");
+    send_item_when_open(pool, &TaskSendItem::new(task_name, class, input.to_vec())).await
+}
+
+/// Sends `item` once the partitions of its class are open, as
+/// [`send_when_open`] does.
+pub(super) async fn send_item_when_open(pool: &CorePool, item: &TaskSendItem) -> Uuid {
+    let prepared = prepare_task_send(item, &PrepareSendConfig::default()).expect("prepare");
     let sent = tokio::time::timeout(BOOT_WAIT, async {
         loop {
             match send_task(

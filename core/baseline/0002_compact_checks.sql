@@ -850,7 +850,7 @@ ALTER TABLE horsies_child_process_incidents
 COMMENT ON CONSTRAINT horsies_child_process_incidents_mode_shared ON horsies_child_process_incidents IS 'readable form: execution_mode IN (2, 3)';
 COMMENT ON CONSTRAINT horsies_child_process_incidents_exit_shape ON horsies_child_process_incidents IS 'readable form: exit_kind IN (1, 2, 3, 4) AND (exit_kind = 4) = (exit_value IS NULL)';
 
--- horsies_worker_states: 1 of 7 CHECKs in form A
+-- horsies_worker_states: 1 of 8 CHECKs in form A
 ALTER TABLE horsies_worker_states
     DROP CONSTRAINT horsies_worker_states_child_list,
     -- readable: array_ndims(child_pids) IS NOT DISTINCT FROM (CASE WHEN cardinality(child_pids) = 0 THEN NULL ELSE 1 END)

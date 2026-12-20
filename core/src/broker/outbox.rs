@@ -121,6 +121,8 @@ pub(crate) use held_signal_calls::{
     signal_in_caller_tx, HeldMatchKey, HeldSignalCommand, HeldSignalKind, HeldSignalValues,
 };
 #[cfg(test)]
+pub(crate) use held_signal_calls::{outbox_retention_of_class, outbox_signal_or_start_row};
+#[cfg(test)]
 pub(crate) use held_signal_calls::{outbox_signal_or_start_in_tx, signal_or_start_in_caller_tx};
 #[cfg(test)]
 pub(crate) use held_workflow_calls::test_definition_of;

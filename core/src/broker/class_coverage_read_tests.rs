@@ -36,6 +36,7 @@ async fn insert_worker_state(
                  seats_isolated, seats_shared_async, seats_shared_thread, seats_down, \
                  child_process_count, tasks_without_body_count, telemetry_state, handler_child_state, queue_ids, \
                  child_pids, child_modes, child_states, child_occupants, child_stuck, \
+                 child_drain_started_at, child_drain_deadline, \
                  tasks_without_body, hostname, profile_name \
              ) VALUES ( \
                  $1, horsies.horsies_now(), horsies.horsies_now(), NULL, NULL, \
@@ -43,6 +44,7 @@ async fn insert_worker_state(
                  $2, $3, $4, $5, \
                  0, 0, 1, 1, $6, \
                  $7, $8, $8, $8, $8, \
+                 '{}', '{}', \
                  $7, 'test-worker-host', NULL \
              )",
             &[
@@ -281,9 +283,10 @@ async fn insert_snapshots(
                  wake_ups_running, seats_isolated, seats_shared_async, seats_shared_thread, seats_down, \
                  child_process_count, tasks_without_body_count, telemetry_state, handler_child_state, \
                  queue_ids, child_pids, child_modes, child_states, child_occupants, child_stuck, \
-                 tasks_without_body, hostname \
+                 child_drain_started_at, child_drain_deadline, tasks_without_body, hostname \
              ) SELECT $1, horsies.horsies_now() - g * interval '1 millisecond', horsies.horsies_now(), 9001, \
-                 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 1, '{}', '{}', '{}', '{}', '{}', '{}', '{}', 'h' \
+                 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 1, '{}', '{}', '{}', '{}', '{}', '{}', '{}', '{}', '{}', \
+                 'h' \
                FROM generate_series($2::bigint, $2::bigint + $3::bigint - 1) AS g",
             &[&worker_id, &first_millisecond_ago, &count],
         )

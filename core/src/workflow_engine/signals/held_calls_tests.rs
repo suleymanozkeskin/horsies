@@ -14,10 +14,11 @@ use super::*;
 use crate::broker::core_rows::{checkout_batch, roll_back, StatementLog};
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::outbox::{
-    call_answer_horsies, call_answer_outbox, ensure_app_outbox_schema, outbox_signal_in_tx,
-    outbox_signal_or_start_in_tx, outbox_start_batch_in_tx, outbox_start_in_tx,
-    signal_in_caller_tx, signal_or_start_in_caller_tx, AppOutbox, AppliedCommandOutcome,
-    CallAnswerOutcome, CallRefusedAtApply, DeferredCallRecord, SignalRefusedAtApply,
+    call_answer_horsies, call_answer_outbox, ensure_app_outbox_schema, outbox_retention_of_class,
+    outbox_signal_in_tx, outbox_signal_or_start_in_tx, outbox_start_batch_in_tx,
+    outbox_start_in_tx, signal_in_caller_tx, signal_or_start_in_caller_tx, AppOutbox,
+    AppliedCommandOutcome, CallAnswerOutcome, CallRefusedAtApply, DeferredCallRecord,
+    SignalRefusedAtApply,
 };
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::broker::registries::{
@@ -933,6 +934,7 @@ async fn write_outbox_calls(
     let signal = prepared(request(h, run, "dur.sig", "ask", b"\"app\""));
     let item = keyed_item(h, "dur.peer", "app-sos");
     let signal_or_start = signal_or_start_call(&item, b"1", SignalDedup::ByRequestId);
+    let retention = outbox_retention_of_class(h.db.url(), h.workflow_class_id).await;
     let calls = vec![
         outbox_start_in_tx(&mut tx, log, &outbox, &start, deadline)
             .await
@@ -949,6 +951,7 @@ async fn write_outbox_calls(
             &outbox,
             with(codec),
             &signal_or_start,
+            retention,
             deadline,
         )
         .await

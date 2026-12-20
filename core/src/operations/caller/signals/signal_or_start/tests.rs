@@ -4,10 +4,11 @@
 
 use super::*;
 use crate::broker::core_rows::{checkout_batch, roll_back, StatementLog};
+use crate::broker::outbox::call_names::{decode_outbox_signal_or_start, OutboxRetention};
 use crate::broker::outbox::RunDefinition;
 use crate::broker::outbox::{
-    decode_held_signal_payload, ensure_app_outbox_schema, HeldSignalCommand, HeldSignalKind,
-    APP_OUTBOX_TABLE,
+    decode_held_signal_payload, ensure_app_outbox_schema, outbox_retention_of_class,
+    outbox_signal_or_start_row, AppOutbox, HeldSignalCommand, HeldSignalKind, APP_OUTBOX_TABLE,
 };
 use crate::broker::owed_notices::COMMIT_WATCH_SPAN;
 use crate::broker::registries::WorkflowForm;
@@ -252,8 +253,13 @@ async fn the_core_own_transaction_writes_the_same_row_as_a_driver_adapter() {
     h.teardown().await;
 }
 
+/// An outbox signal-or-start written in the caller's transaction is the one
+/// outbox row form: the names form that the relay resolves. Its decoder reads
+/// it, and the decoder of a held row refuses it. The core never commits the
+/// caller's transaction.
 #[tokio::test]
-async fn a_signal_or_start_is_outboxed_on_the_app_database_and_never_committed_by_the_core() {
+async fn a_signal_or_start_is_outboxed_on_the_app_database_in_the_names_form_and_never_committed_by_the_core(
+) {
     let h = fixture().await;
     let on = Connected::for_test_url(h.db.url(), 4).await;
     let outbox =
@@ -263,7 +269,11 @@ async fn a_signal_or_start_is_outboxed_on_the_app_database_and_never_committed_b
         .expect("outbox table");
     let req = request(&h, "k-4", None);
     let command_id = req.start.workflow_run_id;
-    let op = SignalOrStartWorkflowInCaller::on_outbox(req, definition(), outbox).expect("op");
+    let prepared = SignalOrStartWorkflow::prepared_of(req).expect("prepared");
+    let retention = outbox_retention_of_class(h.db.url(), h.workflow_class_id).await;
+    let row = outbox_signal_or_start_row(&outbox, Some(on.codec().as_ref()), &prepared, retention)
+        .expect("the outbox row");
+    let op = SignalOrStartWorkflowInCaller::outbox(row, definition(), command_id);
     let mut caller = TestCallerTransaction::begin(h.db.url()).await;
     let HeldCallAnswer::AppOutbox { call } =
         dispatch_caller(&on, op, &mut caller, &FaultSeam::Production)
@@ -282,6 +292,21 @@ async fn a_signal_or_start_is_outboxed_on_the_app_database_and_never_committed_b
         .expect("count")
         .get(0);
     assert_eq!(inside, 1);
+    let payload_sql =
+        format!("SELECT payload FROM public.{APP_OUTBOX_TABLE} WHERE command_id = $1");
+    let payload: Vec<u8> = caller
+        .client()
+        .query_one(&payload_sql, &[&command_id])
+        .await
+        .expect("the outbox payload")
+        .get(0);
+    let decoded = decode_outbox_signal_or_start(&payload)
+        .expect("the outbox signal-or-start row has the names form that the relay reads");
+    assert_eq!(decoded.start.workflow_run_id, command_id);
+    assert!(
+        decode_held_signal_payload(HeldSignalKind::SignalOrStart, &payload).is_err(),
+        "the decoder of a held row refuses an outbox row"
+    );
     caller.rollback().await;
     let after: i64 = crate::test_support::connect(h.db.url())
         .await
@@ -291,6 +316,106 @@ async fn a_signal_or_start_is_outboxed_on_the_app_database_and_never_committed_b
         .get(0);
     assert_eq!(after, 0, "the core never commits the caller's transaction");
     h.teardown().await;
+}
+
+/// The two forms of a signal-or-start row: the held row of the horsies
+/// database and the outbox row of a separate app database.
+#[derive(Clone, Copy, Debug)]
+enum SignalOrStartForm {
+    Held,
+    Outbox,
+}
+
+const SIGNAL_OR_START_FORMS: [SignalOrStartForm; 2] =
+    [SignalOrStartForm::Held, SignalOrStartForm::Outbox];
+
+/// The prepared signal-or-start of the form tests, on the retention class
+/// `class`. Pure.
+fn prepared_with_class(class: i16) -> PreparedSignalOrStart {
+    let mut item = WorkflowStartItem::new("dur.sig", Some(1), class, b"{}".to_vec());
+    item.once = Some(SendOnce::new("k-forms", 3_600).expect("a key"));
+    SignalOrStartWorkflow::prepared_of(SignalOrStartRequest {
+        start: prepare_workflow_start(&item, &Default::default()).expect("a start"),
+        signal_name: "ask".to_owned(),
+        payload: b"\"yes\"".to_vec(),
+        match_key: SignalMatchKey::Key("eu".to_owned()),
+        dedup: SignalDedup::ByRequestId,
+    })
+    .expect("prepared")
+}
+
+/// The bytes that the writer of `form` makes for `prepared`.
+fn written(form: SignalOrStartForm, prepared: &PreparedSignalOrStart) -> Vec<u8> {
+    match form {
+        SignalOrStartForm::Held => {
+            let values = encode_held_values(
+                None,
+                &prepared.signal,
+                prepared.start.workflow_run_id,
+                PayloadBound::StoredMaximum,
+            )
+            .expect("values");
+            encode_signal_or_start_payload(&prepared.start, &values, HeldCallOrigin::Caller)
+                .expect("the held payload")
+        }
+        SignalOrStartForm::Outbox => {
+            let outbox = AppOutbox::in_public_schema_without_notice(
+                AppDatabaseName::parse("orders").expect("name"),
+            );
+            outbox_signal_or_start_row(&outbox, None, prepared, OutboxRetention::Forever)
+                .expect("the outbox row")
+                .payload
+        }
+    }
+}
+
+/// Whether the decoder of `form` reads `bytes` as the call of `prepared`;
+/// `Err` with its refusal when it does not read them.
+fn read_by(
+    form: SignalOrStartForm,
+    bytes: &[u8],
+    prepared: &PreparedSignalOrStart,
+) -> Result<bool, crate::broker::outbox::OutboxError> {
+    let run = prepared.start.workflow_run_id;
+    match form {
+        SignalOrStartForm::Held => {
+            let (command, origin) =
+                decode_held_signal_payload(HeldSignalKind::SignalOrStart, bytes)?;
+            Ok(origin == HeldCallOrigin::Caller
+                && matches!(
+                    command,
+                    HeldSignalCommand::SignalOrStart { start, .. } if *start == prepared.start
+                ))
+        }
+        SignalOrStartForm::Outbox => {
+            let decoded = decode_outbox_signal_or_start(bytes)?;
+            Ok(decoded.start.workflow_run_id == run
+                && decoded.start.workflow_name == prepared.start.workflow_name)
+        }
+    }
+}
+
+/// Every writer of a signal-or-start row is read by the decoder of its form,
+/// as the call it wrote, and refused by the decoder of the other form.
+#[test]
+fn each_signal_or_start_writer_is_read_by_the_decoder_of_its_form_and_refused_by_the_other() {
+    let prepared = prepared_with_class(3);
+    for form in SIGNAL_OR_START_FORMS {
+        let other = match form {
+            SignalOrStartForm::Held => SignalOrStartForm::Outbox,
+            SignalOrStartForm::Outbox => SignalOrStartForm::Held,
+        };
+        let bytes = written(form, &prepared);
+        assert_eq!(
+            read_by(form, &bytes, &prepared).ok(),
+            Some(true),
+            "{form:?} reads its own row as the call it wrote"
+        );
+        assert!(
+            read_by(other, &bytes, &prepared).is_err(),
+            "{other:?} refuses a {form:?} row"
+        );
+    }
 }
 
 /// A driver that fails the statement `fail_on` with a SQLSTATE the way a

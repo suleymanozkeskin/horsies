@@ -202,6 +202,14 @@ async fn settle_confirmation(
 ) {
     let (placement, end) = tokio::join!(receipt.placement(), attempt_end(submitted));
     let id = confirmation.read.claimed.task_run_id;
+    #[cfg(test)]
+    super::seat_notify_probe::before_end_write(
+        super::seat_notify_probe::SettlePath::Confirmation,
+        &confirmation.read.claimed.task_name,
+        id,
+        &paths.dispatched,
+    )
+    .await;
     let begun = cell.lock().unwrap_or_else(PoisonError::into_inner).take();
     match (end, begun) {
         (AttemptEnd::NotBegun, _) => {}

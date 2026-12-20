@@ -433,12 +433,15 @@ async fn a_deadline_drains_the_thread_child_beside_a_replacement_and_its_neighbo
         STATE_WAIT,
         &[Shown::Board(&board), Shown::Tickets(&dir)],
         || {
-            board.draining_child(0)
-                == DrainingChild::Draining {
-                    pid: first_child,
+            matches!(
+                board.draining_child(0),
+                DrainingChild::Draining {
+                    pid,
                     runs: 2,
                     stuck: 1,
-                }
+                    ..
+                } if pid == first_child
+            )
         },
     )
     .await;

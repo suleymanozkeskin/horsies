@@ -74,6 +74,12 @@ impl DispatchedAttempts {
         let _forgotten = self.lock().remove(&task_run_id);
     }
 
+    /// Whether the worker keeps the attempt of `task_run_id` now.
+    #[cfg(test)]
+    pub(super) fn keeps(&self, task_run_id: Uuid) -> bool {
+        self.lock().contains_key(&task_run_id)
+    }
+
     /// The dispatched attempts by the class of their row. Reads under the
     /// lock of the map.
     pub(super) fn counts_by_class(&self) -> ClassCounts {

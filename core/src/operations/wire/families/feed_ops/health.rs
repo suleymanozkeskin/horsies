@@ -42,8 +42,8 @@ use crate::operations::wire::scalars::{Decimal, Int, Items, Text};
 use crate::operations::wire::shape::{WireShape, WireType};
 use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::worker::worker_state::{
-    ChildState, HandlerChildSnapshotState, TelemetryState, MAX_CHILD_OCCUPANTS, MAX_HOSTNAME_BYTES,
-    MAX_PROFILE_NAME_BYTES,
+    ChildDrainClock, ChildState, HandlerChildSnapshotState, TelemetryState, MAX_CHILD_OCCUPANTS,
+    MAX_HOSTNAME_BYTES, MAX_PROFILE_NAME_BYTES,
 };
 use crate::{wire_answer, wire_union};
 
@@ -163,12 +163,21 @@ wire_union!(WorkerStateOfRow, "kind", {
     },
 });
 
+wire_union!(ChildDrainClock, "kind", {
+    ChildDrainClock::NoDrainClock => "no_drain_clock" {},
+    ChildDrainClock::Running { started_at, deadline } => "running" {
+        started_at: DateTime<Utc> = *started_at,
+        deadline: DateTime<Utc> = *deadline,
+    },
+});
+
 wire_answer!(ChildProcessFacts {
     pid: SignedNumber = |child| Int(i64::from(child.pid)),
     mode: ChildModeWire = |child| ChildModeWire(child.mode),
     state: ChildStateWire = |child| ChildStateWire(child.state),
     occupants: Int<0, OCCUPANTS_MAXIMUM> = |child| Int(i64::from(child.occupants)),
     stuck_occupants: Int<0, OCCUPANTS_MAXIMUM> = |child| Int(i64::from(child.stuck_occupants)),
+    drain: ChildDrainClock = |child| child.drain,
 });
 
 wire_answer!(SeatFacts {

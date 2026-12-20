@@ -921,6 +921,7 @@ async fn insert_serving_worker(client: &tokio_postgres::Client, worker_id: i32, 
                  seats_isolated, seats_shared_async, seats_shared_thread, seats_down, \
                  child_process_count, tasks_without_body_count, telemetry_state, handler_child_state, queue_ids, \
                  child_pids, child_modes, child_states, child_occupants, child_stuck, \
+                 child_drain_started_at, child_drain_deadline, \
                  tasks_without_body, hostname, profile_name \
              ) VALUES ( \
                  $1, horsies.horsies_now(), horsies.horsies_now(), NULL, NULL, \
@@ -928,6 +929,7 @@ async fn insert_serving_worker(client: &tokio_postgres::Client, worker_id: i32, 
                  2, 0, 0, 0, \
                  0, 0, 1, 1, $2, \
                  $3, $4, $4, $4, $4, \
+                 '{}', '{}', \
                  $3, 'test-worker-host', NULL \
              )",
             &[&worker_id, &queue_ids, &empty_i32, &empty_i16],

@@ -29,8 +29,9 @@ use super::seat_runs::{
 use super::shared_stop::ChildKill;
 use super::*;
 use crate::worker::executor::protocol::{
-    ChildAfterFrame, ChildFrame, LoopCulprit, ProcessId, RefusalReason, RssMb, RssReading, RunEnd,
-    SeatEnd, SharedResultFrame, SharedWork, StoredOptionsRefusal, CORE_STOPPED_EXIT_CODE,
+    ChildAfterFrame, ChildFrame, ChildKind, LoopCulprit, ProcessId, RefusalReason, RssMb,
+    RssReading, RunEnd, SeatEnd, SharedResultFrame, SharedWork, StoredOptionsRefusal,
+    CORE_STOPPED_EXIT_CODE,
 };
 use crate::worker::executor::supervisor::{
     ChildExit, ChildLost, LossCause, PartialFrame, ReapedExit, Spawner,
@@ -825,12 +826,15 @@ async fn a_child_that_reported_a_run_stuck_survives_the_backstops_and_ends_at_th
         STATE_WAIT,
         &[Shown::Board(&board)],
         || {
-            board.draining_child(0)
-                == DrainingChild::Draining {
-                    pid,
+            matches!(
+                board.draining_child(0),
+                DrainingChild::Draining {
+                    pid: draining,
                     runs: 2,
                     stuck: 1,
-                }
+                    ..
+                } if draining == pid
+            )
         },
     )
     .await;
@@ -966,11 +970,12 @@ async fn a_stuck_run_drains_its_child_beside_a_replacement_that_serves_the_next_
     ];
     let script = children(&dir, 2, &actions, 2);
     let spawner = Spawner::start().unwrap();
-    let (pool, board) = async_pool(
-        &spawner,
-        1,
-        shared_config(shell(&script), shared_async_init(2)),
-    );
+    let init = shared_async_init(2);
+    let max_drain_time = match &init.child_kind {
+        ChildKind::SharedAsync(child) => Duration::from_micros(child.max_drain_time.get()),
+        other => panic!("a shared async pool starts from a shared async init frame: {other:?}"),
+    };
+    let (pool, board) = async_pool(&spawner, 1, shared_config(shell(&script), init));
     let first_child = serving(&board, 0).await;
     let mut neighbour_answer = submit_shared(&pool, &neighbour, long_work());
     let mut stuck_answer = submit_shared(&pool, &stuck, short_work());
@@ -980,16 +985,30 @@ async fn a_stuck_run_drains_its_child_beside_a_replacement_that_serves_the_next_
         STATE_WAIT,
         &[Shown::Board(&board), Shown::Tickets(&dir)],
         || {
-            board.draining_child(0)
-                == DrainingChild::Draining {
-                    pid: first_child,
+            matches!(
+                board.draining_child(0),
+                DrainingChild::Draining {
+                    pid,
                     runs: 2,
                     stuck: 1,
-                }
-                && pool.free_seats() == 2
+                    ..
+                } if pid == first_child
+            ) && pool.free_seats() == 2
         },
     )
     .await;
+    let DrainingChild::Draining { clock, .. } = board.draining_child(0) else {
+        panic!("the child still drains: {:?}", board.draining_child(0));
+    };
+    assert!(
+        clock.started_at <= tokio::time::Instant::now(),
+        "the drain clock started before it was read"
+    );
+    assert_eq!(
+        clock.kill_at - clock.started_at,
+        max_drain_time,
+        "the drain clock runs from its start to the max_drain_time of the pool"
+    );
     let replacement = serving_pid(&board, 0).expect("the replacement serves");
     assert_ne!(replacement, first_child);
     assert_eq!(shared_capacity(&pool.service()), 4);

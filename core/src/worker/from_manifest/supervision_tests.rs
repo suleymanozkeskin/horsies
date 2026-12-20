@@ -22,7 +22,8 @@ use super::serve_tests::{assert_nothing_left, assert_stopped_clean, RunningWorke
 use super::snapshots::SnapshotLoop;
 use super::supervision::{on_own_task, LoopFault};
 use super::tests::{
-    definitions, ended_run, parsed, registered_class, send_when_open, worker_document_on,
+    definitions, ended_run, parsed, registered_class, send_when_open, until, worker_document_on,
+    END_WAIT,
 };
 use super::*;
 use crate::broker::pools::session_core_pool_for_test_url;
@@ -247,25 +248,73 @@ fn the_linger_wake_router_runs_on_its_own_task_under_the_stack_of_its_loop() {
     ));
 }
 
-/// The serve runs the snapshot loop and the linger wake router each through
-/// `on_own_task`, as it runs the other service loops.
-#[test]
-fn the_serve_runs_the_snapshot_loop_and_the_linger_wake_router_on_their_own_task() {
-    let serve = include_str!("serve.rs");
-    for (service, start) in [
-        ("ServiceLoop::WorkerStateSnapshots", "snapshots.run("),
-        ("ServiceLoop::LingerWakes", "route_linger_wakes("),
-    ] {
-        let at = serve
-            .find(&format!("{service},\n"))
-            .unwrap_or_else(|| panic!("the serve supervises {service}"));
-        let supervised = &serve[at..at + 220];
-        let wrapped = supervised
-            .find("on_own_task(")
-            .unwrap_or_else(|| panic!("{service} runs through on_own_task: {supervised}"));
-        assert!(
-            supervised[wrapped..].contains(start),
-            "{service} wraps {start} in on_own_task: {supervised}"
+/// The loops whose first unit of work runs within the wait of
+/// [`every_service_loop_runs_its_work_outside_the_task_of_the_serve`]: the
+/// worker of that test has no separate app database (no outbox relay) and
+/// holds no command (no held command pass).
+const LOOPS_THAT_RUN_A_UNIT_AT_ONCE: [ServiceLoop; 8] = [
+    ServiceLoop::ClaimLoop,
+    ServiceLoop::RecoveryTurns,
+    ServiceLoop::ClaimRenewal,
+    ServiceLoop::RegistryRefresh,
+    ServiceLoop::Scheduler,
+    ServiceLoop::WorkerStateSnapshots,
+    ServiceLoop::FeedSequencer,
+    ServiceLoop::LingerWakes,
+];
+
+/// Every service loop of a serving worker runs its work outside the task of
+/// the serve: no unit of work of a loop is polled under the frames of the
+/// serve chain. The worker runs the scheduler, turns its recovery at the
+/// shortest beat interval and renews held claims at a short claim lease, so
+/// each loop of [`LOOPS_THAT_RUN_A_UNIT_AT_ONCE`] runs a unit within the
+/// wait. The probe counts the units of every worker of this test process,
+/// so the test reads the counts before its worker starts, waits until its
+/// worker served a task, and then until each count rose past its start. A
+/// unit of any worker in a serve's task fails the test.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_service_loop_runs_its_work_outside_the_task_of_the_serve() {
+    use super::fresh_child_tests::SHORT_CLAIM_LEASE_MICROS;
+    use super::loop_tasks::units_of;
+    use crate::core::config::recovery::BEAT_INTERVAL_MIN_MICROS;
+
+    let database = TestDatabase::create_empty().await;
+    let dir = TestDir::new();
+    let pid_file = dir.file("child.pid");
+    let command = child_answering_every_run(Path::new(&pid_file), 7);
+    let mut document = worker_document_on(database.url(), &command);
+    document["scheduler"] =
+        serde_json::json!({"kind": "RUN_SCHEDULER", "check_interval_seconds": 1});
+    document["recovery"]["beat_interval_micros"] = serde_json::json!(BEAT_INTERVAL_MIN_MICROS);
+    document["claim"]["claim_lease"] =
+        serde_json::json!({"kind": "MICROSECONDS", "micros": SHORT_CLAIM_LEASE_MICROS});
+    let at_start = LOOPS_THAT_RUN_A_UNIT_AT_ONCE.map(|service| units_of(service).ran);
+    let worker = RunningWorker::start(parsed(&document), definitions());
+    let class = registered_class(&database).await;
+    let pool = session_core_pool_for_test_url(database.url(), 2);
+    let run = send_when_open(&pool, class, b"{}").await;
+    assert_eq!(ended_run(&pool, run).await.outcome, RunEndKind::Completed);
+    pool.close();
+    until(
+        "each loop runs a unit of work while the worker serves",
+        END_WAIT,
+        || async {
+            LOOPS_THAT_RUN_A_UNIT_AT_ONCE
+                .iter()
+                .zip(at_start)
+                .all(|(service, ran)| units_of(*service).ran > ran)
+        },
+    )
+    .await;
+    let stopped = worker.stop().await;
+    assert_stopped_clean(&stopped);
+    for service in ServiceLoop::SUPERVISED {
+        assert_eq!(
+            units_of(service).in_a_serve_task,
+            0,
+            "a unit of work of the {service:?} ran in the task of a serve"
         );
     }
+    assert_nothing_left(Path::new(&pid_file), &[&database]).await;
+    database.drop().await;
 }

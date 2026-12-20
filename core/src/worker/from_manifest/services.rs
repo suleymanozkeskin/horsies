@@ -103,8 +103,14 @@ impl SchedulerRun {
                     handle.stop();
                 };
                 let looped = service.clone();
-                let ((), ()) =
-                    tokio::join!(on_own_task(async move { looped.run().await }), stopped);
+                let ((), ()) = tokio::join!(
+                    on_own_task(async move {
+                        #[cfg(test)]
+                        super::loop_tasks::unit_runs(super::supervision::ServiceLoop::Scheduler);
+                        looped.run().await;
+                    }),
+                    stopped
+                );
             }
         }
     }

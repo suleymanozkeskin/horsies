@@ -72,12 +72,12 @@ $f$;
 INSERT INTO horsies_worker_states (worker_id, snapshot_at, worker_started_at, memory_bytes, children_memory_bytes, pid,
     cpu_millicores, attempts_running, attempts_claimed, wake_ups_running, seats_isolated, seats_shared_async,
     seats_shared_thread, seats_down, child_process_count, tasks_without_body_count, telemetry_state, handler_child_state, queue_ids,
-    child_pids, child_modes, child_states, child_occupants, child_stuck, tasks_without_body,
-    hostname, profile_name)
+    child_pids, child_modes, child_states, child_occupants, child_stuck, child_drain_started_at,
+    child_drain_deadline, tasks_without_body, hostname, profile_name)
 VALUES (21, horsies_now(), horsies_now(), NULL, NULL, 1, NULL, 0, 0, 0, 4, 0, 0, 0, 0, 1, 1, 1, '{1}', '{}', '{}', '{}', '{}',
-        '{}', '{3}', 'h', 'default'),
+        '{}', '{}', '{}', '{3}', 'h', 'default'),
        (22, horsies_now(), horsies_now(), NULL, NULL, 2, NULL, 0, 0, 0, 4, 0, 0, 0, 0, 2, 1, 1, '{1}', '{}', '{}', '{}', '{}',
-        '{}', '{3, 2}', 'h', 'default');
+        '{}', '{}', '{}', '{3, 2}', 'h', 'default');
 SELECT am_check('the health read lists the task names without a body of the live workers (names, once each; the typed list)',
     (SELECT array_agg(DISTINCT n.name ORDER BY n.name) FROM horsies_worker_states s
      CROSS JOIN LATERAL unnest(s.tasks_without_body) x(id)
