@@ -4,6 +4,9 @@
 //!
 //! Each test makes its own database named with the prefix of `HORSIES_TEST_DATABASE_PREFIX` (default `horsies_l3m_`) and drops it at the end.
 
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -102,8 +105,6 @@ enum SampleErr {
     Boom { detail: String },
 }
 
-static FAIL_ONCE: AtomicBool = AtomicBool::new(false);
-
 struct EchoTask;
 
 impl Task for EchoTask {
@@ -129,20 +130,45 @@ impl Task for EchoTask {
     }
 }
 
-/// The body of `EchoTask`. It writes progress; the tests run it as a stand-in (`with_body`) or as a registered body.
-async fn echo_body(
-    attempt: horsies::Attempt,
-    input: String,
-) -> Result<String, horsies::AttemptStop<SampleErr>> {
+/// The progress that every body of `EchoTask` writes: the published stage and one output chunk.
+async fn write_progress(attempt: &horsies::Attempt, input: &str) {
     attempt.publish(STAGE, format!("running:{input}")).await;
     attempt
         .output()
         .write(format!("chunk:{input}").as_bytes())
         .await;
-    if FAIL_ONCE.swap(false, Ordering::SeqCst) {
-        return Err(SampleErr::Boom { detail: input }.into());
-    }
+}
+
+/// The body of `EchoTask`. It writes progress; the tests run it as a stand-in (`with_body`) or as a registered body.
+async fn echo_body(
+    attempt: horsies::Attempt,
+    input: String,
+) -> Result<String, horsies::AttemptStop<SampleErr>> {
+    write_progress(&attempt, &input).await;
     Ok(format!("echo:{input}"))
+}
+
+/// The body of `EchoTask` that fails once with `Boom` while `fail_once` is set, and takes the switch at that
+/// failure. The switch belongs to the test that made it: no other test arms or takes it.
+fn echo_body_that_fails_once(
+    fail_once: Arc<AtomicBool>,
+) -> impl Fn(
+    horsies::Attempt,
+    String,
+) -> Pin<Box<dyn Future<Output = Result<String, horsies::AttemptStop<SampleErr>>> + Send>>
++ Send
++ Sync
++ 'static {
+    move |attempt, input| {
+        let fail_once = Arc::clone(&fail_once);
+        Box::pin(async move {
+            write_progress(&attempt, &input).await;
+            if fail_once.swap(false, Ordering::SeqCst) {
+                return Err(SampleErr::Boom { detail: input }.into());
+            }
+            Ok(format!("echo:{input}"))
+        })
+    }
 }
 
 struct SimpleWf;
@@ -199,11 +225,12 @@ where
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reads_waits_reruns_feed_ops_and_web_ui_work_on_test_runtime() {
     let database = ScratchDatabase::create("surface_reads");
+    let fail_once = Arc::new(AtomicBool::new(false));
     let scope: Result<(), TestRuntimeReason> = TestRuntime::run(
         defs(),
         TestSettings::new(database.url.clone()),
         async |runtime| {
-            runtime.with_body::<EchoTask, _, _>(echo_body);
+            runtime.with_body::<EchoTask, _, _>(echo_body_that_fails_once(Arc::clone(&fail_once)));
             let app = runtime.app();
 
             // 1. Feed register + current position.
@@ -224,7 +251,7 @@ async fn reads_waits_reruns_feed_ops_and_web_ui_work_on_test_runtime() {
             }
 
             // 2. Task failure -> rerun -> attempts + output + published reads.
-            FAIL_ONCE.store(true, Ordering::SeqCst);
+            fail_once.store(true, Ordering::SeqCst);
             let first = sent(
                 app.send(EchoTask::call("hello".to_owned())).await,
                 "send EchoTask",

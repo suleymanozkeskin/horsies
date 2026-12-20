@@ -336,14 +336,21 @@ async fn a_latch_that_lost_to_a_stop_sends_no_frame() {
     assert!(matches!(frame, ChildFrame::RunCancelled(_)), "{frame:?}");
 }
 
-/// An async body that latches and then returns an error result.
-struct LatchesThenReturnsAnError;
+/// An async body that latches, waits until the test has read the latch frame
+/// (`latch_read`), and then returns an error result. The writer of the child
+/// drops a latch entry that it has not written when a later frame of the run
+/// is queued, so a body that returns at once does not promise the latch
+/// frame: this body holds its result until the frame is read.
+struct LatchesThenReturnsAnError {
+    latch_read: std::sync::Arc<tokio::sync::Notify>,
+}
 
 impl AsyncTaskFn for LatchesThenReturnsAnError {
     fn execute(&self, _args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
         Box::pin(async move {
             let entry = enter_end_path().expect("a body of a run latches");
             assert_eq!(entry, EndPathEntry::Latched);
+            self.latch_read.notified().await;
             RawTaskResult::Err(
                 crate::core::task::TaskError::custom("PAYMENT_REFUSED", "the card was refused")
                     .expect("a custom error"),
@@ -357,7 +364,10 @@ impl AsyncTaskFn for LatchesThenReturnsAnError {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_error_result_sends_the_latch_frame_before_its_result() {
     let (task_id, begun_at) = begun_attempt();
-    let (context, mut child) = context_with(async_task(LatchesThenReturnsAnError));
+    let latch_read = std::sync::Arc::new(tokio::sync::Notify::new());
+    let (context, mut child) = context_with(async_task(LatchesThenReturnsAnError {
+        latch_read: std::sync::Arc::clone(&latch_read),
+    }));
     let (parent, mut frames) = mpsc::channel(16);
     let serve = serve_isolated(context, &mut frames);
     let script = async {
@@ -366,6 +376,7 @@ async fn an_error_result_sends_the_latch_frame_before_its_result() {
             .await
             .expect("the serve loop reads");
         let latch = latch_frame(child.next().await, task_id);
+        latch_read.notify_one();
         let result = child.next().await;
         parent
             .send(ParentFrame::Stop)

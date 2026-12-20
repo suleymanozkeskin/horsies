@@ -53,10 +53,18 @@ use crate::worker::linger_wakes::LingerWakeEnd;
 const GRAPH_STEP_KINDS: [i16; 4] = [1, 1, 17, 4];
 /// The linger time of the test workers (the recovery default).
 const LINGER: Duration = Duration::from_millis(2_000);
+/// The linger time of a test whose wake-up must still linger when its step
+/// ends, however late the host runs the step: a bound of the manifest
+/// (`WAKE_UP_LINGER_MAX_MICROS` is 60 s) that the default wake-up time limit
+/// (60 s) still exceeds together with the default time slice (10 s).
+const LONG_LINGER: Duration = Duration::from_secs(30);
 /// The pause of the step of the linger run that ends within the linger.
 const FAST_STEP_MICROS: u64 = 1_000_000;
-/// The pause of the step of the linger run that ends after the linger.
-const SLOW_STEP_MICROS: u64 = 4_000_000;
+/// The pause of the step of the linger run that ends after the linger: the
+/// step starts after its wake-up begins to wait, so it ends at least this
+/// long after that, and the wake-up suspends at [`LINGER`], eight seconds
+/// before.
+const SLOW_STEP_MICROS: u64 = 10_000_000;
 /// The pause of the abort-once task before it ends its child: the
 /// wake-up that awaits it lingers on the same child meanwhile.
 const ABORT_AFTER_MICROS: u64 = 1_000_000;
@@ -239,6 +247,14 @@ fn shared_thread_children(count: u32) -> Value {
 /// The `max_drain_time` of the shared children of the tests.
 pub(super) const SHARED_MAX_DRAIN_TIME_MICROS: u64 = 5_000_000;
 
+/// The wake-up linger of a test worker.
+enum WakeUpLinger {
+    /// The recovery default ([`LINGER`]).
+    RecoveryDefault,
+    /// This time.
+    Of(Duration),
+}
+
 /// A worker of the core test child on a new database, with `children`, the
 /// tasks `tasks` and the workflows `workflows`.
 pub(super) struct TestWorker {
@@ -256,6 +272,24 @@ impl TestWorker {
         workflows: Vec<Workflow>,
     ) -> Self {
         Self::start_with(children, tasks, app_definitions(tasks, workflows)).await
+    }
+
+    /// [`TestWorker::start`] for a worker whose wake-ups linger for
+    /// `linger`.
+    pub(super) async fn start_lingering(
+        children: &Children,
+        tasks: &[(&str, ExecutionMode)],
+        workflows: Vec<Workflow>,
+        linger: Duration,
+    ) -> Self {
+        Self::start_configured(
+            children,
+            tasks,
+            app_definitions(tasks, workflows),
+            AttemptApp::NoClient,
+            WakeUpLinger::Of(linger),
+        )
+        .await
     }
 
     /// A worker of the core test child on a new database, with `children`,
@@ -276,10 +310,34 @@ impl TestWorker {
         definitions: AppDefinitions,
         app: AttemptApp,
     ) -> Self {
+        Self::start_configured(
+            children,
+            tasks,
+            definitions,
+            app,
+            WakeUpLinger::RecoveryDefault,
+        )
+        .await
+    }
+
+    async fn start_configured(
+        children: &Children,
+        tasks: &[(&str, ExecutionMode)],
+        definitions: AppDefinitions,
+        app: AttemptApp,
+        linger: WakeUpLinger,
+    ) -> Self {
         let database = TestDatabase::create_empty().await;
         let pid_directory = TestDir::new();
         let command = core_test_child_command(pid_directory.path());
-        let manifest = manifest_of(&database, &command, children, tasks);
+        let mut document = manifest_document_of(database.url(), &command, children, tasks);
+        match linger {
+            WakeUpLinger::RecoveryDefault => {}
+            WakeUpLinger::Of(time) => {
+                document["recovery"]["wake_up_linger_micros"] = json!(time.as_micros());
+            }
+        }
+        let manifest = parsed(&document);
         let worker = RunningWorker::start_serving_app(manifest, definitions, app);
         let class = workflow_class(&database).await;
         let pool = session_core_pool_for_test_url(database.url(), 2);
@@ -436,6 +494,62 @@ async fn wake_up_lengths(database: &TestDatabase, run: Uuid) -> Vec<Duration> {
         .collect()
 }
 
+/// The wake-up records and the task run end of `run`, as milliseconds from
+/// the start of the run, for the message of a failed assertion.
+async fn timeline_of(database: &TestDatabase, run: Uuid) -> String {
+    let rows = database
+        .client()
+        .query(
+            "SELECT 'wake-up ' || w.wake_up_generation || ' ' || w.ended_how || ': ' || \
+                    round(extract(epoch FROM w.began_at - r.started_at) * 1000) || ' to ' || \
+                    round(extract(epoch FROM w.ended_at - r.started_at) * 1000) \
+             FROM horsies.horsies_workflow_run_wake_ups w \
+             JOIN horsies.horsies_workflow_runs r ON r.id = w.workflow_run_id \
+             WHERE w.workflow_run_id = $1 \
+             UNION ALL \
+             SELECT 'task claimed ' || round(extract(epoch FROM e.claimed_at - r.started_at) * 1000) || \
+                    ' began ' || round(extract(epoch FROM e.began_at - r.started_at) * 1000) || \
+                    ' ended ' || round(extract(epoch FROM e.ended_at - r.started_at) * 1000) \
+             FROM horsies.horsies_workflow_run_steps s \
+             JOIN horsies.horsies_task_run_ends e ON e.task_run_id = s.task_run_id \
+             JOIN horsies.horsies_workflow_runs r ON r.id = s.workflow_run_id \
+             WHERE s.workflow_run_id = $1",
+            &[&run],
+        )
+        .await;
+    match rows {
+        Ok(rows) => rows
+            .iter()
+            .map(|row| row.get::<_, String>(0))
+            .collect::<Vec<_>>()
+            .join("; "),
+        Err(error) => format!("the timeline does not read: {error}"),
+    }
+}
+
+/// The end of the first wake-up record of `run` and the end of the task run
+/// of its only step.
+async fn first_wake_up_and_step_ends(
+    database: &TestDatabase,
+    run: Uuid,
+) -> (chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>) {
+    let row = database
+        .client()
+        .query_one(
+            "SELECT (SELECT ended_at FROM horsies.horsies_workflow_run_wake_ups \
+                     WHERE workflow_run_id = $1 \
+                     ORDER BY wake_up_generation LIMIT 1), \
+                    e.ended_at \
+             FROM horsies.horsies_workflow_run_steps s \
+             JOIN horsies.horsies_task_run_ends e ON e.task_run_id = s.task_run_id \
+             WHERE s.workflow_run_id = $1",
+            &[&run],
+        )
+        .await
+        .expect("read the first wake-up end and the step end");
+    (row.get(0), row.get(1))
+}
+
 /// A wake-up that suspends at a step that it just sent (its entry waiting
 /// and due, the body waits at once with no pause) keeps its claim and its
 /// seat: a free seat of the step's mode claims the step at its doorbell,
@@ -450,7 +564,7 @@ async fn a_step_that_ends_within_the_linger_time_goes_on_in_the_same_wake_up() {
         shared_async: 0,
         shared_thread: 0,
     };
-    let worker = TestWorker::start(&children, &tasks, workflows).await;
+    let worker = TestWorker::start_lingering(&children, &tasks, workflows, LONG_LINGER).await;
     let input = json!({ "micros": FAST_STEP_MICROS }).to_string();
     let run = start_when_open(&worker.pool, LINGER_FLOW, worker.class, input.as_bytes()).await;
 
@@ -460,7 +574,8 @@ async fn a_step_that_ends_within_the_linger_time_goes_on_in_the_same_wake_up() {
     assert_eq!(
         records,
         vec![(SeatEndCode::WorkflowRunEnded, None)],
-        "one wake-up ran the run"
+        "one wake-up ran the run: {}",
+        timeline_of(&worker.database, run).await
     );
     let (stopped, _children) = worker.stop().await;
     match stopped.linger_wakes {
@@ -503,8 +618,14 @@ async fn a_step_slower_than_the_linger_time_suspends_the_wake_up_at_the_linger_t
     let lengths = wake_up_lengths(&worker.database, run).await;
     let first = lengths.first().copied().expect("the first record");
     assert!(
-        first >= LINGER && first < Duration::from_micros(SLOW_STEP_MICROS),
+        first >= LINGER,
         "the first wake-up lingered for its linger time: {lengths:?}"
+    );
+    let (suspended_at, step_ended_at) = first_wake_up_and_step_ends(&worker.database, run).await;
+    assert!(
+        suspended_at < step_ended_at,
+        "the first wake-up suspended at the end of its linger time, while its step still ran: \
+         suspended at {suspended_at}, step ended at {step_ended_at}"
     );
     let _stopped = worker.stop().await;
 }
@@ -524,7 +645,7 @@ async fn a_step_with_no_free_seat_of_its_mode_suspends_the_wake_up_at_once() {
         shared_async: 0,
         shared_thread: 0,
     };
-    let worker = TestWorker::start(&children, &tasks, workflows).await;
+    let worker = TestWorker::start_lingering(&children, &tasks, workflows, LONG_LINGER).await;
     let input = json!({ "micros": FAST_STEP_MICROS }).to_string();
     let run = start_when_open(&worker.pool, LINGER_FLOW, worker.class, input.as_bytes()).await;
 
@@ -541,7 +662,7 @@ async fn a_step_with_no_free_seat_of_its_mode_suspends_the_wake_up_at_once() {
     let lengths = wake_up_lengths(&worker.database, run).await;
     let first = lengths.first().copied().expect("the first record");
     assert!(
-        first < LINGER / 2,
+        first < LONG_LINGER / 2,
         "the first wake-up suspended at once, not at its linger time: {lengths:?}"
     );
     let _stopped = worker.stop().await;
@@ -569,7 +690,7 @@ async fn a_shared_child_that_dies_with_a_wake_up_and_a_task_is_settled_once_for_
     let flags = TestDir::new();
     let flag = flags.file("abort-once");
     std::fs::write(&flag, b"").expect("write the abort flag");
-    let worker = TestWorker::start(&children, &tasks, workflows).await;
+    let worker = TestWorker::start_lingering(&children, &tasks, workflows, LONG_LINGER).await;
     let input = json!({ "micros": ABORT_AFTER_MICROS, "abort_flag": flag }).to_string();
     let run = start_when_open(&worker.pool, NEIGHBOUR_FLOW, worker.class, input.as_bytes()).await;
 
@@ -580,7 +701,8 @@ async fn a_shared_child_that_dies_with_a_wake_up_and_a_task_is_settled_once_for_
     assert_eq!(
         records.first().map(|(ended_how, _)| *ended_how),
         Some(SeatEndCode::LostWithSharedChildProcess),
-        "{records:?}"
+        "{records:?} {}",
+        timeline_of(&worker.database, run).await
     );
     let client = worker.database.client();
     let incident = client
