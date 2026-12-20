@@ -830,51 +830,6 @@ def test_fault_plan_refuses_a_row_marked_on_two_tests(tmp_path: Path) -> None:
     assert "['L1-lock']" in _plan_error(repo, 'all')
 
 
-def _add_release_line_file(repo: Path) -> None:
-    (repo / 'faults' / 'tier1' / 'tests' / 'test_l14_l29_l35_release_line.py').write_text(
-        'import pytest\n'
-        '@pytest.mark.fault_row("L14")\n'
-        'async def test_l14_release_line(): pass\n'
-        '@pytest.mark.fault_row("L29")\n'
-        'async def test_l29_release_line(): pass\n',
-        encoding='utf-8',
-    )
-
-
-def test_fault_plan_needs_the_release_line_wheels_only_when_that_file_is_selected(
-    tmp_path: Path,
-) -> None:
-    repo = _make_fault_repo(tmp_path)
-    _add_release_line_file(repo)
-    assert _plan(repo, 'all').needs_release_line_wheels
-    by_id = {entry.id: entry for entry in _plan(repo, 'all').entries}
-    assert by_id['tier1-l14-l29-l35-release-line'].needs_release_line
-    assert not by_id['tier1-l01-outage'].needs_release_line
-    assert _plan(repo, 'L14').needs_release_line_wheels
-    assert _plan(repo, 'l29').needs_release_line_wheels
-    assert _plan(repo, 'test_l14_l29_l35_release_line.py').needs_release_line_wheels
-    assert not _plan(repo, 'l1').needs_release_line_wheels
-    assert not _plan(repo, 'tier2').needs_release_line_wheels
-    assert not _plan(repo, 'L15-rust-cold').needs_release_line_wheels
-
-
-def test_the_fault_plan_command_writes_needs_release_line_wheels(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    repo = _make_fault_repo(tmp_path)
-    _add_release_line_file(repo)
-    out = tmp_path / 'gh_output'
-    monkeypatch.setenv('GITHUB_OUTPUT', str(out))
-    assert group_verify.command_fault_plan(repo, 'l29', FaultProfileChoice.BOTH) == 0
-    outputs = dict(line.split('=', 1) for line in out.read_text(encoding='utf-8').splitlines())
-    assert outputs['needs_release_line_wheels'] == 'true'
-    assert '"needs_release_line": true' in outputs['matrix']
-    out.write_text('', encoding='utf-8')
-    assert group_verify.command_fault_plan(repo, 'l1', FaultProfileChoice.BOTH) == 0
-    outputs = dict(line.split('=', 1) for line in out.read_text(encoding='utf-8').splitlines())
-    assert outputs['needs_release_line_wheels'] == 'false'
-
-
 def test_the_fault_plan_command_writes_a_matrix_that_reads_back(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1461,7 +1416,7 @@ def test_a_typescript_bridge_path_also_selects_rust_core() -> None:
 
 
 def test_a_crossclient_path_selects_crossclient_and_its_needs() -> None:
-    assert _jobs_of('crossclient/parity/run.py').jobs == (
+    assert _jobs_of('crossclient/perf/run.py').jobs == (
         'python-wheel',
         'typescript-addon',
         'crossclient',
@@ -2085,7 +2040,6 @@ PLAN_OUTPUTS: dict[str, dict[str, str]] = {
         'count': '2',
         'needs_rust_worker': 'true',
         'needs_ts_addon': 'true',
-        'needs_release_line_wheels': 'true',
     },
 }
 
@@ -2099,7 +2053,6 @@ def test_a_plain_dispatch_runs_every_suite_job_and_no_fault_job() -> None:
     assert skipped == {
         'fault-plan',
         'rust-fault-worker',
-        'release-line-wheels',
         'fault',
         'revert-2',
         'revert-3',
@@ -2122,7 +2075,6 @@ def test_a_faults_only_dispatch_runs_the_fault_jobs_and_no_suite() -> None:
         'python-wheel',
         'typescript-addon',
         'rust-fault-worker',
-        'release-line-wheels',
         'fault-unit',
         'fault',
         'summary',
@@ -2261,49 +2213,6 @@ def test_every_action_and_service_image_is_pinned() -> None:
             assert re.fullmatch(r'[\w./:-]+@sha256:[0-9a-f]{64}', service['image']), (
                 f'{name}: {service["image"]}'
             )
-
-
-def test_the_release_line_wheels_job_is_built_only_for_the_release_line_rows() -> None:
-    jobs = _workflow_jobs()
-    wheels = jobs['release-line-wheels']
-    assert _needs(wheels) == ['resolve', 'fault-plan']
-    assert _condition(wheels) == (
-        "!cancelled() && needs.fault-plan.result == 'success' "
-        "&& needs.fault-plan.outputs.needs_release_line_wheels == 'true'"
-    )
-    assert wheels['env']['RUSTFLAGS'] == '--cfg horsies_fault_harness'
-    build = next(s for s in wheels['steps'] if s.get('name', '').startswith('Build the release-line'))
-    for variant in ('next-line', 'next-line-exclusive-migration', 'same-line-online-migration'):
-        assert variant in build['run']
-    assert 'HORSIES_FAULT_HARNESS_BUILD' in build['run']
-    fault = jobs['fault']
-    assert 'release-line-wheels' in _needs(fault)
-    assert (
-        "(needs.fault-plan.outputs.needs_release_line_wheels != 'true' "
-        "|| needs.release-line-wheels.result == 'success')"
-    ) in _condition(fault)
-    download = next(s for s in fault['steps'] if s.get('name') == 'Download the release-line variant dev wheels')
-    assert download['if'] == '${{ matrix.needs_release_line }}'
-    assert download['with']['path'] == 'faults/tier1/dist/release-line'
-    upload = next(s for s in wheels['steps'] if 'upload-artifact' in str(s.get('uses', '')))
-    assert upload['with']['name'] == download['with']['name']
-    assert 'release-line-wheels' in _needs(jobs['summary'])
-
-
-def test_the_summary_requires_the_release_line_wheels_job_only_for_its_rows() -> None:
-    plain = _entry(FaultProfile.FAST, ('L1-lock',))
-    release_line = FaultMatrixEntry(
-        id='tier1-l14-l29-l35-release-line',
-        profile=FaultProfile.FAST,
-        tier=group_verify.FaultTier.TIER1,
-        targets=(group_verify.RELEASE_LINE_FAULT_FILE,),
-        rows=('L14',),
-        row_judges={},
-        needs_rust=False,
-        needs_ts=False,
-    )
-    assert 'release-line-wheels' not in group_verify.required_jobs(_scope_with(plain), [])
-    assert 'release-line-wheels' in group_verify.required_jobs(_scope_with(plain, release_line), [])
 
 
 def test_the_fault_job_keeps_the_runner_kernel_log_before_the_artifact_upload() -> None:

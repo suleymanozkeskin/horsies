@@ -29,7 +29,6 @@ from faults.runner.resolve import (
 )
 from faults.runner.safety import (
     NATIVE_ADDON_PATH_ENV,
-    PARITY_RUST_BIN_ENV,
     SafetyConfig,
     sanitized_subprocess_env,
 )
@@ -68,7 +67,6 @@ class HostCapabilities:
     has_virt: bool
     has_scale: bool
     has_native_addon: bool
-    has_parity_rust_bin: bool
     has_bun: bool
     has_cargo: bool
     has_docker_tier2: bool = False
@@ -113,9 +111,6 @@ def detect_host_capabilities(
     has_addon = (bool(addon_path) and Path(addon_path).is_file()) or (
         env.get('HORSIES_E2E_ENTRY', '').strip() == 'package'
     )
-    parity_bin_env = env.get(PARITY_RUST_BIN_ENV, '').strip()
-    default_parity_bin = repo_root / 'target' / 'debug' / 'horsies-parity-tests'
-    has_parity_bin = (bool(parity_bin_env) and Path(parity_bin_env).is_file()) or default_parity_bin.is_file()
 
     return HostCapabilities(
         has_postgres_createdb=safety.test_database_url is not None,
@@ -126,7 +121,6 @@ def detect_host_capabilities(
         has_virt=env.get('HORSIES_FAULTS_VIRT', '').strip() == '1',
         has_scale=env.get('HORSIES_FAULTS_SCALE', '').strip() == '1',
         has_native_addon=has_addon,
-        has_parity_rust_bin=has_parity_bin,
         has_bun=shutil.which('bun') is not None,
         has_cargo=shutil.which('cargo') is not None,
     )
@@ -166,9 +160,6 @@ def missing_requirements_for(
                     missing.append(req.value)
             case Requirement.NATIVE_ADDON:
                 if not caps.has_native_addon:
-                    missing.append(req.value)
-            case Requirement.PARITY_RUST_BIN:
-                if not caps.has_parity_rust_bin:
                     missing.append(req.value)
             case _ as unreachable:
                 assert_never(unreachable)
