@@ -260,16 +260,8 @@ async fn workflow_default_retention_class_id_in(
             &format!("workflow {workflow_name} version {version} is not registered"),
         ));
     };
-    let class_id: Option<i16> = column(&row, &WORKFLOW_DEFAULT_RETENTION, "retention_class_id")
-        .map_err(|error| error.failure(&site))?;
-    class_id.ok_or_else(|| {
-        Failure::refused(
-            RefusalKind::Deploy(DeployCode::RetentionClassNotRegistered),
-            &format!(
-                "workflow {workflow_name} version {version} has no registered retention class"
-            ),
-        )
-    })
+    column(&row, &WORKFLOW_DEFAULT_RETENTION, "retention_class_id")
+        .map_err(|error| error.failure(&site))
 }
 
 async fn resolve_task_retention_classes_in(

@@ -222,7 +222,10 @@ CREATE TABLE horsies_task_names (
     CONSTRAINT horsies_task_names_name_key UNIQUE (name),
     CONSTRAINT horsies_task_names_mode_known CHECK (execution_mode IN (1, 2, 3)),
     CONSTRAINT horsies_task_names_shape_by_kind CHECK (
-        kind IN (1, 2) AND (kind = 1) = (queue_id IS NOT NULL) AND (kind = 1) = (execution_mode IS NOT NULL)
+        kind IN (1, 2)
+        AND (kind = 1) = (queue_id IS NOT NULL)
+        AND (kind = 1) = (execution_mode IS NOT NULL)
+        AND (kind = 1) = (retention_class_id IS NOT NULL)
     ),
     CONSTRAINT horsies_task_names_name_length CHECK (octet_length(name) BETWEEN 1 AND 255),
     -- a queued task names at most one run limit, with its scope; a database step task names none. the limit facts of
@@ -289,7 +292,7 @@ CREATE TABLE horsies_workflow_versions (
                                           -- a signal that the new version does not accept is refused
     registered_at timestamptz NOT NULL,   -- horsies_now() of the registration that wrote the version; never changed
                                           -- (no default: every insert names the value)
-    retention_class_id smallint NULL,     -- the version's registered retention class (its own value, or the app's
+    retention_class_id smallint NOT NULL, -- the version's registered retention class (its own value, or the app's
                                           -- default_retention as registered)
     CONSTRAINT horsies_workflow_versions_pkey PRIMARY KEY (workflow_version_id),
     CONSTRAINT horsies_workflow_versions_identity UNIQUE (workflow_id, version),

@@ -15,14 +15,20 @@ ALTER TABLE horsies_task_names
     DROP CONSTRAINT horsies_task_names_run_limit_shape,
     -- readable: execution_mode IN (1, 2, 3)
     ADD CONSTRAINT horsies_task_names_mode_known CHECK (execution_mode = ANY ('{1,2,3}'::smallint[])),
-    -- readable: kind IN (1, 2) AND (kind = 1) = (queue_id IS NOT NULL) AND (kind = 1) = (execution_mode IS NOT NULL)
-    ADD CONSTRAINT horsies_task_names_shape_by_kind CHECK (kind = ANY ('{1,2}'::smallint[]) AND (kind = 1) = (queue_id IS NOT NULL) AND (kind = 1) = (execution_mode IS NOT NULL)),
+    -- readable: kind IN (1, 2)
+    -- readable: AND (kind = 1) = (queue_id IS NOT NULL)
+    -- readable: AND (kind = 1) = (execution_mode IS NOT NULL)
+    -- readable: AND (kind = 1) = (retention_class_id IS NOT NULL)
+    ADD CONSTRAINT horsies_task_names_shape_by_kind CHECK (kind = ANY ('{1,2}'::smallint[])
+        AND (kind = 1) = (queue_id IS NOT NULL)
+        AND (kind = 1) = (execution_mode IS NOT NULL)
+        AND (kind = 1) = (retention_class_id IS NOT NULL)),
     -- readable: (run_limit_id IS NULL) = (run_limit_scope IS NULL)
     -- readable: AND (run_limit_scope IS NULL OR (run_limit_scope IN (1, 2, 3) AND kind = 1))
     ADD CONSTRAINT horsies_task_names_run_limit_shape CHECK ((run_limit_id IS NULL) = (run_limit_scope IS NULL)
         AND (run_limit_scope IS NULL OR (run_limit_scope = ANY ('{1,2,3}'::smallint[]) AND kind = 1)));
 COMMENT ON CONSTRAINT horsies_task_names_mode_known ON horsies_task_names IS 'readable form: execution_mode IN (1, 2, 3)';
-COMMENT ON CONSTRAINT horsies_task_names_shape_by_kind ON horsies_task_names IS 'readable form: kind IN (1, 2) AND (kind = 1) = (queue_id IS NOT NULL) AND (kind = 1) = (execution_mode IS NOT NULL)';
+COMMENT ON CONSTRAINT horsies_task_names_shape_by_kind ON horsies_task_names IS 'readable form: kind IN (1, 2) AND (kind = 1) = (queue_id IS NOT NULL) AND (kind = 1) = (execution_mode IS NOT NULL) AND (kind = 1) = (retention_class_id IS NOT NULL)';
 COMMENT ON CONSTRAINT horsies_task_names_run_limit_shape ON horsies_task_names IS 'readable form: (run_limit_id IS NULL) = (run_limit_scope IS NULL) AND (run_limit_scope IS NULL OR (run_limit_scope IN (1, 2, 3) AND kind = 1))';
 
 -- horsies_queues: 1 of 3 CHECKs in form A

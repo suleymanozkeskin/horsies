@@ -434,8 +434,8 @@ $$;
 INSERT INTO horsies_run_limits (run_limit_id, max_open, place_reuse_after, name, when_full, initial_max_open) VALUES (2, 2, interval '2 seconds', 'two-per-2s', 1, 1) ON CONFLICT DO NOTHING;
 INSERT INTO horsies_run_limits (run_limit_id, max_open, place_reuse_after, name, when_full, key_field, scope, initial_max_open) VALUES (1, 1, NULL, 'one-at-a-time', 1, 'tenant', 2, 1) ON CONFLICT DO NOTHING;
 INSERT INTO horsies_task_names (task_name_id, options_id, registered_by, run_limit_id, queue_id, kind, execution_mode,
-    run_limit_scope, name)
-VALUES (4, 1, 1, 1, 1, 1, 1, 2, 'bench.limited') ON CONFLICT DO NOTHING;
+    run_limit_scope, name, retention_class_id)
+VALUES (4, 1, 1, 1, 1, 1, 1, 2, 'bench.limited', 1) ON CONFLICT DO NOTHING;
 
 -- The arrival of a limited run: the limit key lock first (after every other advisory lock,
 -- before any in-flight row), the key row (inserted with one place for the first member), then: a free place whose

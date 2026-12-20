@@ -19,17 +19,17 @@ INSERT INTO horsies_value_names (value_name_id, workflow_id, task_name_id, owner
 INSERT INTO horsies_run_limits (run_limit_id, max_open, place_reuse_after, when_full, name, key_field, scope, initial_max_open) VALUES
     (1, 1, NULL, 2, 'refuse.one', 'tenant', 2, 1), (2, 1, NULL, 1, 'wait.one', 'tenant', 2, 1) ON CONFLICT DO NOTHING;
 INSERT INTO horsies_task_names (task_name_id, options_id, registered_by, run_limit_id, queue_id, kind, execution_mode,
-    run_limit_scope, name)
-VALUES (4, 1, 1, 1, 1, 1, 1, 2, 'bench.refused'), (5, 1, 1, 2, 1, 1, 1, 2, 'bench.waited') ON CONFLICT DO NOTHING;
+    run_limit_scope, name, retention_class_id)
+VALUES (4, 1, 1, 1, 1, 1, 1, 2, 'bench.refused', 1), (5, 1, 1, 2, 1, 1, 1, 2, 'bench.waited', 1) ON CONFLICT DO NOTHING;
 INSERT INTO horsies_workflow_versions (workflow_version_id, workflow_id, run_limit_id, wake_up_queue_id,
     wake_up_priority, version, execution_mode, run_limit_scope, hook_target_ids,
-    run_deadline_kind, registered_at)
-VALUES (3, 2, NULL, 2, 50, 2, 2, NULL, NULL, 2, horsies_now()) ON CONFLICT DO NOTHING;
+    run_deadline_kind, registered_at, retention_class_id)
+VALUES (3, 2, NULL, 2, 50, 2, 2, NULL, NULL, 2, horsies_now(), 3) ON CONFLICT DO NOTHING;
 INSERT INTO horsies_workflows VALUES (3, 2, 'bench.refused_flow') ON CONFLICT DO NOTHING;
 INSERT INTO horsies_workflow_versions (workflow_version_id, workflow_id, run_limit_id, wake_up_queue_id,
     wake_up_priority, version, execution_mode, run_limit_scope, hook_target_ids,
-    run_deadline_kind, registered_at)
-VALUES (4, 3, 1, 2, 50, 1, 2, 2, NULL, 2, horsies_now()) ON CONFLICT DO NOTHING;
+    run_deadline_kind, registered_at, retention_class_id)
+VALUES (4, 3, 1, 2, 50, 1, 2, 2, NULL, 2, horsies_now(), 3) ON CONFLICT DO NOTHING;
 INSERT INTO horsies_claim_routes VALUES (7, 3, 2, 2, 2), (8, 4, 2, 2, 2) ON CONFLICT DO NOTHING;
 INSERT INTO horsies_route_priorities VALUES (7, 50), (8, 50) ON CONFLICT DO NOTHING;
 INSERT INTO horsies_schedule_names (schedule_name_id, name) VALUES (1, 'nightly'), (2, 'removed.one')
@@ -898,9 +898,9 @@ INSERT INTO horsies_run_limits VALUES (11, 1, NULL, 1, 'L1', NULL, 1, 1), (12, 1
 INSERT INTO horsies_workflows VALUES (10, 2, 'cycle.A'), (11, 2, 'cycle.B');
 INSERT INTO horsies_workflow_versions (workflow_version_id, workflow_id, run_limit_id, wake_up_queue_id,
     wake_up_priority, version, execution_mode, run_limit_scope, hook_target_ids,
-    run_deadline_kind, registered_at)
-VALUES (111, 11, 11, 2, 50, 1, 2, 1, NULL, 2, horsies_now()), (112, 11, NULL, 2, 50, 2, 2, NULL, NULL, 2, horsies_now()),
-       (110, 10, 12, 2, 50, 1, 2, 1, NULL, 2, horsies_now());
+    run_deadline_kind, registered_at, retention_class_id)
+VALUES (111, 11, 11, 2, 50, 1, 2, 1, NULL, 2, horsies_now(), 3), (112, 11, NULL, 2, 50, 2, 2, NULL, NULL, 2, horsies_now(), 3),
+       (110, 10, 12, 2, 50, 1, 2, 1, NULL, 2, horsies_now(), 3);
 INSERT INTO horsies_workflow_version_waits (workflow_version_id, target_id, edge_kind, target_kind, lowest_target_version)
 VALUES (111, 10, 1, 2, 1), (110, 11, p_edge_kind, 2, CASE WHEN p_edge_kind = 1 THEN 2::smallint END);
 $$;
@@ -940,8 +940,8 @@ BEGIN
     PERFORM pg_advisory_xact_lock(1213354829, 0);
     BEGIN
         INSERT INTO horsies_workflow_versions (workflow_version_id, workflow_id, run_limit_id, wake_up_queue_id,
-            wake_up_priority, version, execution_mode, run_limit_scope, hook_target_ids, run_deadline_kind, registered_at)
-        VALUES (p_version, p_workflow, p_limit, 2, 50, p_number, 2, CASE WHEN p_limit IS NOT NULL THEN 1 END, NULL, 2, horsies_now());
+            wake_up_priority, version, execution_mode, run_limit_scope, hook_target_ids, run_deadline_kind, registered_at, retention_class_id)
+        VALUES (p_version, p_workflow, p_limit, 2, 50, p_number, 2, CASE WHEN p_limit IS NOT NULL THEN 1 END, NULL, 2, horsies_now(), 3);
         INSERT INTO horsies_workflow_version_waits (workflow_version_id, target_id, edge_kind, target_kind,
             lowest_target_version)
         SELECT p_version, t.target_id, p_edge_kind, 2,

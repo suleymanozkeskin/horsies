@@ -750,17 +750,6 @@ async fn a_send_of_a_database_step_task_is_refused_task_not_queued_before_retent
 }
 
 #[tokio::test]
-async fn a_send_with_no_retention_on_a_task_without_a_registered_class_is_refused() {
-    let fixture = TaskSendFixture::new().await;
-    let client = client_on(fixture.pool.url());
-    let input = b"{}";
-    let mut item = task_item(whole(input));
-    item["retention"] = Value::Null;
-    let reply = call(&client, "send_task", send_args(item), input).await;
-    assert_eq!(refused(reply)["code"], "RETENTION_CLASS_NOT_REGISTERED");
-}
-
-#[tokio::test]
 async fn a_send_with_no_retention_uses_the_registered_task_class_and_explicit_overrides_it() {
     let fixture = TaskSendFixture::new().await;
     sql::query(

@@ -61,7 +61,16 @@ fn empty_request(worker_name: &str) -> RegistrationRequest {
     RegistrationRequest {
         worker: default_worker(worker_name),
         prefetch_buffer: 0,
-        retention_classes: vec![],
+        retention_classes: vec![
+            RetentionClassDeclaration {
+                family: RetentionFamily::Task,
+                kind: RetentionKind::Period { days: 14 },
+            },
+            RetentionClassDeclaration {
+                family: RetentionFamily::Workflow,
+                kind: RetentionKind::Period { days: 14 },
+            },
+        ],
         error_codes: vec![],
         queues: vec![],
         run_limits: vec![],
@@ -89,7 +98,7 @@ fn queued_task(name: &str, queue: &str, mode: ExecutionMode) -> TaskDeclaration 
             queue_name: queue.to_owned(),
             execution_mode: mode,
             run_limit: None,
-            retention: None,
+            retention: Some(RetentionKind::Period { days: 14 }),
         },
         options: TaskOptionsSpec::from_encoded(b"default-task-options".to_vec()),
         published_value_names: vec![],
@@ -129,7 +138,7 @@ fn simple_version(
         run_hooks: vec![],
         step_definitions: vec![],
         signals: vec![],
-        retention: None,
+        retention: Some(RetentionKind::Period { days: 14 }),
     }
 }
 
@@ -381,7 +390,7 @@ async fn full_registration_round_trip_populates_every_registry_table() {
                         limit_name: "lim.wait".to_owned(),
                         scope: RunLimitScope::WholeLimit,
                     }),
-                    retention: None,
+                    retention: Some(task_rc_14.kind),
                 },
                 options: shared_opts.clone(),
                 published_value_names: vec!["progress".to_owned(), "summary".to_owned()],
@@ -395,7 +404,7 @@ async fn full_registration_round_trip_populates_every_registry_table() {
                         limit_name: "lim.refuse".to_owned(),
                         scope: RunLimitScope::InputField,
                     }),
-                    retention: None,
+                    retention: Some(task_rc_100.kind),
                 },
                 options: shared_opts.clone(),
                 published_value_names: vec![],
@@ -406,7 +415,7 @@ async fn full_registration_round_trip_populates_every_registry_table() {
                     queue_name: "default".to_owned(),
                     execution_mode: ExecutionMode::SharedThread,
                     run_limit: None,
-                    retention: None,
+                    retention: Some(task_rc_forever.kind),
                 },
                 options: distinct_opts.clone(),
                 published_value_names: vec![],
@@ -451,7 +460,7 @@ async fn full_registration_round_trip_populates_every_registry_table() {
                 run_hooks: vec![hook_task_timed.clone(), hook_wf_durable.clone()],
                 step_definitions: vec![WaitTarget::Task("task.shared_thread".to_owned())],
                 signals: vec![],
-                retention: None,
+                retention: Some(wf_rc_365.kind),
             },
             WorkflowVersionDeclaration {
                 workflow_name: "wf.durable".to_owned(),
@@ -469,7 +478,7 @@ async fn full_registration_round_trip_populates_every_registry_table() {
                 run_hooks: vec![hook_task_no_deadline.clone(), hook_wf_graph.clone()],
                 step_definitions: vec![WaitTarget::Task("task.db_step".to_owned())],
                 signals: vec![],
-                retention: None,
+                retention: Some(wf_rc_forever.kind),
             },
         ],
         code_schedules: vec![
@@ -1728,7 +1737,7 @@ async fn dead_registrant_cas_takeover_updates_once_under_race_and_skips_live_reg
             queue_name: "old_q".to_owned(),
             execution_mode: ExecutionMode::SharedAsync,
             run_limit: None,
-            retention: None,
+            retention: Some(RetentionKind::Period { days: 14 }),
         },
         options: TaskOptionsSpec::from_encoded(b"old-options".to_vec()),
         published_value_names: vec![],
@@ -1744,7 +1753,7 @@ async fn dead_registrant_cas_takeover_updates_once_under_race_and_skips_live_reg
             queue_name: "new_q_a".to_owned(),
             execution_mode: ExecutionMode::SharedThread,
             run_limit: None,
-            retention: None,
+            retention: Some(RetentionKind::Period { days: 14 }),
         },
         options: TaskOptionsSpec::from_encoded(b"new-options-a".to_vec()),
         published_value_names: vec![],
@@ -1755,7 +1764,7 @@ async fn dead_registrant_cas_takeover_updates_once_under_race_and_skips_live_reg
             queue_name: "new_q_b".to_owned(),
             execution_mode: ExecutionMode::Isolated,
             run_limit: None,
-            retention: None,
+            retention: Some(RetentionKind::Period { days: 14 }),
         },
         options: TaskOptionsSpec::from_encoded(b"new-options-b".to_vec()),
         published_value_names: vec![],
@@ -3558,7 +3567,7 @@ async fn a_stopped_registrant_loses_its_rows_to_a_takeover_and_a_stopped_worker_
             queue_name: "old_q".to_owned(),
             execution_mode: ExecutionMode::Isolated,
             run_limit: None,
-            retention: None,
+            retention: Some(RetentionKind::Period { days: 14 }),
         },
         options: TaskOptionsSpec::from_encoded(b"old-options".to_vec()),
         published_value_names: vec![],
@@ -3571,7 +3580,7 @@ async fn a_stopped_registrant_loses_its_rows_to_a_takeover_and_a_stopped_worker_
             queue_name: "new_q".to_owned(),
             execution_mode: ExecutionMode::Isolated,
             run_limit: None,
-            retention: None,
+            retention: Some(RetentionKind::Period { days: 14 }),
         },
         options: TaskOptionsSpec::from_encoded(b"new-options".to_vec()),
         published_value_names: vec![],
@@ -3704,4 +3713,85 @@ async fn the_registry_bounds_are_the_bounds_of_the_schema_checks() {
         retention.contains(&RETENTION_PERIOD_MAXIMUM.to_string()),
         "{retention}"
     );
+}
+
+#[tokio::test]
+async fn registration_and_takeover_refuse_missing_or_unregistered_retention_class() {
+    let db = TestDatabase::create().await;
+    let mut admin = db.connect().await;
+
+    let mut missing_task_ret = empty_request("missing-task-ret");
+    missing_task_ret.queues.push(uncapped_queue("default", 50));
+    let mut bad_task = queued_task("t.no_ret", "default", ExecutionMode::SharedAsync);
+    if let TaskPlacement::Queued { retention, .. } = &mut bad_task.placement {
+        *retention = None;
+    }
+    missing_task_ret.tasks.push(bad_task.clone());
+    assert!(matches!(
+        register_worker(&mut admin, &missing_task_ret).await,
+        Err(RegistrationError::RetentionClassNotRegistered { .. })
+    ));
+
+    let mut unlisted_task_ret = empty_request("unlisted-task-ret");
+    unlisted_task_ret.queues.push(uncapped_queue("default", 50));
+    let mut unlisted_task = queued_task("t.unlisted_ret", "default", ExecutionMode::SharedAsync);
+    if let TaskPlacement::Queued { retention, .. } = &mut unlisted_task.placement {
+        *retention = Some(RetentionKind::Period { days: 99 });
+    }
+    unlisted_task_ret.tasks.push(unlisted_task.clone());
+    assert!(matches!(
+        register_worker(&mut admin, &unlisted_task_ret).await,
+        Err(RegistrationError::RetentionClassNotRegistered { .. })
+    ));
+
+    let mut missing_wf_ret = empty_request("missing-wf-ret");
+    missing_wf_ret.queues.push(uncapped_queue("wakeups", 50));
+    missing_wf_ret
+        .workflows
+        .push(simple_workflow("wf.no_ret", WorkflowForm::DurableFunction));
+    let mut bad_wf = simple_version("wf.no_ret", 1, "wakeups", ExecutionMode::SharedAsync);
+    bad_wf.retention = None;
+    missing_wf_ret.workflow_versions.push(bad_wf);
+    assert!(matches!(
+        register_worker(&mut admin, &missing_wf_ret).await,
+        Err(RegistrationError::RetentionClassNotRegistered { .. })
+    ));
+
+    let mut live_req = empty_request("live-takeover");
+    live_req.queues.push(uncapped_queue("default", 50));
+    let live = register_worker(&mut admin, &live_req).await.unwrap();
+
+    let mut old_req = empty_request("old-takeover");
+    old_req
+        .tasks
+        .push(queued_task("t.take", "default", ExecutionMode::SharedAsync));
+    let old = register_worker(&mut admin, &old_req).await.unwrap();
+    admin
+        .execute(
+            "UPDATE horsies.horsies_workers SET stopped_at = greatest(horsies.horsies_now(), alive_at) \
+             WHERE worker_id = $1",
+            &[&old.worker_id],
+        )
+        .await
+        .unwrap();
+
+    let mut proposal_none = queued_task("t.take", "default", ExecutionMode::SharedAsync);
+    if let TaskPlacement::Queued { retention, .. } = &mut proposal_none.placement {
+        *retention = None;
+    }
+    assert!(matches!(
+        takeover_dead_task_registrations(&mut admin, live.worker_id, &[proposal_none]).await,
+        Err(RegistrationError::RetentionClassNotRegistered { .. })
+    ));
+
+    let mut proposal_unlisted = queued_task("t.take", "default", ExecutionMode::SharedAsync);
+    if let TaskPlacement::Queued { retention, .. } = &mut proposal_unlisted.placement {
+        *retention = Some(RetentionKind::Period { days: 99 });
+    }
+    assert!(matches!(
+        takeover_dead_task_registrations(&mut admin, live.worker_id, &[proposal_unlisted]).await,
+        Err(RegistrationError::RetentionClassNotRegistered { .. })
+    ));
+
+    db.drop().await;
 }

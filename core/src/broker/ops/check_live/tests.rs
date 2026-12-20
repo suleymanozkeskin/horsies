@@ -54,6 +54,19 @@ use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
 
+fn default_retention_classes() -> Vec<RetentionClassDeclaration> {
+    vec![
+        RetentionClassDeclaration {
+            family: RetentionFamily::Task,
+            kind: RetentionKind::Period { days: 14 },
+        },
+        RetentionClassDeclaration {
+            family: RetentionFamily::Workflow,
+            kind: RetentionKind::Period { days: 14 },
+        },
+    ]
+}
+
 /// A declaration of this build: the named tasks, and the named graph
 /// workflows (version 1) with their signals.
 fn declared(tasks: &[&str], workflows: &[(&str, &[&str])]) -> RegistrationRequest {
@@ -65,7 +78,7 @@ fn declared(tasks: &[&str], workflows: &[(&str, &[&str])]) -> RegistrationReques
             capabilities: vec![1],
         },
         prefetch_buffer: 0,
-        retention_classes: Vec::new(),
+        retention_classes: default_retention_classes(),
         error_codes: Vec::new(),
         queues: Vec::new(),
         run_limits: Vec::new(),
@@ -77,7 +90,7 @@ fn declared(tasks: &[&str], workflows: &[(&str, &[&str])]) -> RegistrationReques
                     queue_name: "default".to_owned(),
                     execution_mode: ExecutionMode::SharedAsync,
                     run_limit: None,
-                    retention: None,
+                    retention: Some(RetentionKind::Period { days: 14 }),
                 },
                 options: TaskOptionsSpec::from_encoded(b"{}".to_vec()),
                 published_value_names: Vec::new(),
@@ -112,7 +125,7 @@ fn declared(tasks: &[&str], workflows: &[(&str, &[&str])]) -> RegistrationReques
                 run_hooks: Vec::new(),
                 step_definitions: Vec::new(),
                 signals: signals.iter().map(|signal| (*signal).to_owned()).collect(),
-                retention: None,
+                retention: Some(RetentionKind::Period { days: 14 }),
             })
             .collect(),
         code_schedules: Vec::new(),
@@ -1270,7 +1283,7 @@ async fn a_code_schedule_with_the_name_of_a_data_schedule_is_schedule_name_owned
     let harness = GraphTestHarness::default_harness().await;
     let config = config_of(harness.db.url());
     let mut stored = own_registry();
-    stored.retention_classes = vec![task_retention()];
+    stored.retention_classes.push(task_retention());
     stored.code_schedules = vec![code_schedule("sched.live", task_retention())];
     register(&harness, &stored).await;
     let code_owned = run(&harness, &stored, &config, None, &[]).await;
@@ -1662,7 +1675,7 @@ async fn a_stored_data_schedule_input_that_the_target_type_rejects_is_schedule_s
 ) {
     let harness = GraphTestHarness::default_harness().await;
     let mut stored = own_registry();
-    stored.retention_classes = vec![task_retention()];
+    stored.retention_classes.push(task_retention());
     stored.code_schedules = vec![code_schedule("sched.input", task_retention())];
     register(&harness, &stored).await;
     let accepting = empty_host();

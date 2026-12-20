@@ -163,7 +163,7 @@ impl TaskSendFixture {
                         queue_name: "secondary".to_owned(),
                         execution_mode: ExecutionMode::Isolated,
                         run_limit: None,
-                        retention: None,
+                        retention: Some(RetentionKind::Period { days: 14 }),
                     },
                     options: TaskOptionsSpec::from_encoded(
                         br#"{"task_name":"retrying_task","retry_policy":{"max_retries":2,"intervals_micros":[1000000,1000000],"backoff_strategy":"fixed","jitter_percent":0,"max_delay_micros":null,"retry_for":["TRANSIENT"]}}"#
@@ -371,7 +371,7 @@ fn task_decl(
                 limit_name: limit_name.to_owned(),
                 scope,
             }),
-            retention: None,
+            retention: Some(RetentionKind::Period { days: 14 }),
         },
         options: TaskOptionsSpec::from_encoded(
             format!(r#"{{"retry_policy":null,"fixture":"{name}"}}"#).into_bytes(),

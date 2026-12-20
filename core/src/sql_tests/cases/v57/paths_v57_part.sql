@@ -16,9 +16,9 @@
 INSERT INTO horsies_run_limits (run_limit_id, max_open, place_reuse_after, name, when_full, initial_max_open) VALUES (5, 1, NULL, 'grow-test', 1, 1), (6, 1, NULL, 'arrival-test', 1, 1) ON CONFLICT DO NOTHING;
 INSERT INTO horsies_run_limits (run_limit_id, max_open, place_reuse_after, name, when_full, key_field, scope, initial_max_open) VALUES (7, 2, NULL, 'per-creator', 1, NULL, 3, 1) ON CONFLICT DO NOTHING;
 INSERT INTO horsies_task_names (task_name_id, options_id, registered_by, run_limit_id, queue_id, kind, execution_mode,
-    run_limit_scope, name)
-VALUES (5, 1, 1, 5, 1, 1, 1, 1, 'bench.grow'), (6, 1, 1, 6, 1, 1, 1, 1, 'bench.arrive'),
-       (7, 1, 1, 7, 1, 1, 1, 3, 'bench.per_creator') ON CONFLICT DO NOTHING;
+    run_limit_scope, name, retention_class_id)
+VALUES (5, 1, 1, 5, 1, 1, 1, 1, 'bench.grow', 1), (6, 1, 1, 6, 1, 1, 1, 1, 'bench.arrive', 1),
+       (7, 1, 1, 7, 1, 1, 1, 3, 'bench.per_creator', 1) ON CONFLICT DO NOTHING;
 
 ------------------------------------------------------------------------------------------------------------------------
 -- and the arrival with the grow rule; the place move with the shrink rule; the arrival pass; set_max_open

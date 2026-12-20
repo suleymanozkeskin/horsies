@@ -1275,6 +1275,10 @@ pub enum RegistrationError {
     #[error("referenced queue `{queue_name}` is not registered")]
     QueueNotRegistered { queue_name: String },
 
+    /// A queued task or a workflow version names no registered retention class.
+    #[error("retention class for {owner} is not registered: {detail}")]
+    RetentionClassNotRegistered { owner: String, detail: String },
+
     /// The registry refused a declaration that a rule of the client check
     /// refuses first: a client that passed the check never writes it. At
     /// `serve` it is the defect `WorkerSettingsRefusedAfterCheck`.
@@ -3080,20 +3084,13 @@ async fn register_worker_in_tx(
         let kind_code = task.kind().as_i16();
         let mode_code = task.execution_mode().map(ExecutionMode::to_db_code);
         let retention_class_id = match &task.placement {
-            TaskPlacement::Queued {
-                retention: Some(kind),
-                ..
-            } => ids
-                .retention_classes
-                .get(&RetentionClassDeclaration {
-                    family: RetentionFamily::Task,
-                    kind: *kind,
-                })
-                .copied(),
-            TaskPlacement::Queued {
-                retention: None, ..
-            }
-            | TaskPlacement::DatabaseStep => None,
+            TaskPlacement::Queued { retention, .. } => Some(resolve_declared_retention_class(
+                &format!("task `{}`", task.name),
+                RetentionFamily::Task,
+                *retention,
+                &ids.retention_classes,
+            )?),
+            TaskPlacement::DatabaseStep => None,
         };
 
         let existing = tx
@@ -3364,14 +3361,12 @@ async fn register_worker_in_tx(
             None => {
                 let new_id =
                     next_int_id(tx, "horsies_workflow_versions", "workflow_version_id").await?;
-                let retention_class_id = wv.retention.and_then(|kind| {
-                    ids.retention_classes
-                        .get(&RetentionClassDeclaration {
-                            family: RetentionFamily::Workflow,
-                            kind,
-                        })
-                        .copied()
-                });
+                let retention_class_id = resolve_declared_retention_class(
+                    &format!("workflow `{}` version {}", wv.workflow_name, wv.version),
+                    RetentionFamily::Workflow,
+                    wv.retention,
+                    &ids.retention_classes,
+                )?;
                 tx.execute(
                     "INSERT INTO horsies.horsies_workflow_versions ( \
                          workflow_version_id, workflow_id, run_deadline_length, run_limit_id, \
@@ -3895,11 +3890,39 @@ async fn ensure_worker_is_live(
     }
 }
 
-async fn lookup_retention_class_id(
-    tx: &Transaction<'_>,
+fn resolve_declared_retention_class(
+    owner: &str,
     family: RetentionFamily,
-    kind: RetentionKind,
-) -> Result<Option<i16>, RegistrationError> {
+    retention: Option<RetentionKind>,
+    registered: &HashMap<RetentionClassDeclaration, i16>,
+) -> Result<i16, RegistrationError> {
+    let Some(kind) = retention else {
+        return Err(RegistrationError::RetentionClassNotRegistered {
+            owner: owner.to_owned(),
+            detail: "no retention class declared".to_owned(),
+        });
+    };
+    let declaration = RetentionClassDeclaration { family, kind };
+    registered.get(&declaration).copied().ok_or_else(|| {
+        RegistrationError::RetentionClassNotRegistered {
+            owner: owner.to_owned(),
+            detail: format!("{kind:?} is not in the worker's retention classes"),
+        }
+    })
+}
+
+async fn lookup_required_retention_class_id(
+    tx: &Transaction<'_>,
+    owner: &str,
+    family: RetentionFamily,
+    retention: Option<RetentionKind>,
+) -> Result<i16, RegistrationError> {
+    let Some(kind) = retention else {
+        return Err(RegistrationError::RetentionClassNotRegistered {
+            owner: owner.to_owned(),
+            detail: "no retention class declared".to_owned(),
+        });
+    };
     let family_code = family.as_i16();
     let row = match kind {
         RetentionKind::Period { days } => {
@@ -3919,7 +3942,11 @@ async fn lookup_retention_class_id(
             .await?
         }
     };
-    Ok(row.map(|r| r.get(0)))
+    row.map(|r| r.get(0))
+        .ok_or_else(|| RegistrationError::RetentionClassNotRegistered {
+            owner: owner.to_owned(),
+            detail: format!("{kind:?} is not registered"),
+        })
 }
 
 async fn takeover_dead_task_registrations_in_tx(
@@ -3984,14 +4011,16 @@ async fn takeover_dead_task_registrations_in_tx(
         let kind_code = task.kind().as_i16();
         let mode_code = task.execution_mode().map(ExecutionMode::to_db_code);
         let retention_class_id = match &task.placement {
-            TaskPlacement::Queued {
-                retention: Some(kind),
-                ..
-            } => lookup_retention_class_id(tx, RetentionFamily::Task, *kind).await?,
-            TaskPlacement::Queued {
-                retention: None, ..
-            }
-            | TaskPlacement::DatabaseStep => None,
+            TaskPlacement::Queued { retention, .. } => Some(
+                lookup_required_retention_class_id(
+                    tx,
+                    &format!("task `{}`", task.name),
+                    RetentionFamily::Task,
+                    *retention,
+                )
+                .await?,
+            ),
+            TaskPlacement::DatabaseStep => None,
         };
 
         if let (Some(qid), Some(mode)) = (queue_id, task.execution_mode()) {

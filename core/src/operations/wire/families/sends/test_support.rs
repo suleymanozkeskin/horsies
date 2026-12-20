@@ -57,8 +57,8 @@ fn outbox_workflow() -> (
     crate::broker::registries::WorkflowVersionDeclaration,
 ) {
     use crate::broker::registries::{
-        ExecutionMode, SignalDeclaration, WorkflowDeclaration, WorkflowForm, WorkflowRunDeadline,
-        WorkflowVersionBody, WorkflowVersionDeclaration,
+        ExecutionMode, RetentionKind, SignalDeclaration, WorkflowDeclaration, WorkflowForm,
+        WorkflowRunDeadline, WorkflowVersionBody, WorkflowVersionDeclaration,
     };
     let workflow = WorkflowDeclaration {
         name: "wf.app".to_owned(),
@@ -81,7 +81,7 @@ fn outbox_workflow() -> (
         run_hooks: Vec::new(),
         step_definitions: Vec::new(),
         signals: vec!["go".to_owned()],
-        retention: None,
+        retention: Some(RetentionKind::Period { days: 14 }),
     };
     (workflow, version)
 }
@@ -91,8 +91,8 @@ fn outbox_workflow() -> (
 /// with the signal `go`.
 pub(crate) fn outbox_definitions() -> crate::worker::from_manifest::AppDefinitions {
     use crate::broker::registries::{
-        ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration, TaskDeclaration,
-        TaskOptionsSpec, TaskPlacement,
+        ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration, RetentionKind,
+        TaskDeclaration, TaskOptionsSpec, TaskPlacement,
     };
     let (workflow, version) = outbox_workflow();
     crate::worker::from_manifest::AppDefinitions {
@@ -111,7 +111,7 @@ pub(crate) fn outbox_definitions() -> crate::worker::from_manifest::AppDefinitio
                 queue_name: "default".to_owned(),
                 execution_mode: ExecutionMode::Isolated,
                 run_limit: None,
-                retention: None,
+                retention: Some(RetentionKind::Period { days: 14 }),
             },
             options: TaskOptionsSpec::from_encoded(br#"{"retry_policy":null}"#.to_vec()),
             published_value_names: Vec::new(),

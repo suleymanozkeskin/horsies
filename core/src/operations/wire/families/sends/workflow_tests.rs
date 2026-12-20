@@ -75,20 +75,12 @@ async fn a_wire_start_answers_started_by_the_first_copy() {
 }
 
 #[tokio::test]
-async fn a_wire_start_with_no_retention_uses_the_registered_version_class_or_refuses() {
+async fn a_wire_start_with_no_retention_uses_the_registered_version_class() {
     let h = harness().await;
     let client = client_on(h.db.url());
     let input = b"{}";
     let mut item = workflow_item(whole(input));
     item["retention"] = Value::Null;
-    let reply = call(
-        &client,
-        "start_workflow",
-        start_args(GRAPH, item.clone()),
-        input,
-    )
-    .await;
-    assert_eq!(refused(reply)["code"], "RETENTION_CLASS_NOT_REGISTERED");
     let class_id: i16 = h
         .db
         .client()

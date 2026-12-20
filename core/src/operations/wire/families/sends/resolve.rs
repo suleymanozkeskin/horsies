@@ -192,26 +192,33 @@ impl TaskSendDefaults {
     }
 }
 
-/// The registered default retention class of `task_name`, or
-/// `DeployError(RETENTION_CLASS_NOT_REGISTERED)` when none was registered.
+/// The registered default retention class of `task_name`. The schema
+/// (`horsies_task_names_shape_by_kind`) requires a class for every queued
+/// task, so `None` is a broken storage invariant.
 pub(crate) fn task_default_retention_class_id(
     task_name: &str,
     class_id: Option<i16>,
 ) -> Result<i16, Failure> {
+    assert!(
+        class_id.is_some(),
+        "queued task {task_name} has no retention_class_id"
+    );
     class_id.ok_or_else(|| {
-        Failure::refused(
-            RefusalKind::Deploy(DeployCode::RetentionClassNotRegistered),
-            &format!("task {task_name} has no registered retention class"),
+        defect(
+            DefectCause::StoredValueCorrupt {
+                what: StoredWhat::RowShape,
+            },
+            CoreComponent::Conversion,
         )
     })
 }
 
 /// The registered default retention class of workflow `workflow_name` version
-/// `version`.
+/// `version`. The schema (`horsies_workflow_versions.retention_class_id`) is
+/// `NOT NULL`.
 ///
 /// Errors: `DeployError(WORKFLOW_VERSION_NOT_REGISTERED)` when the version is
-/// absent; `DeployError(RETENTION_CLASS_NOT_REGISTERED)` when it has no
-/// registered retention class.
+/// absent.
 pub(crate) async fn workflow_default_retention_class_id(
     on: &Connected,
     call: CallName,
@@ -240,16 +247,8 @@ pub(crate) async fn workflow_default_retention_class_id(
             &format!("workflow {workflow_name} version {version} is not registered"),
         ));
     };
-    let class_id: Option<i16> = column(&row, &WORKFLOW_DEFAULT_RETENTION, "retention_class_id")
-        .map_err(|error| error.failure(&site))?;
-    class_id.ok_or_else(|| {
-        Failure::refused(
-            RefusalKind::Deploy(DeployCode::RetentionClassNotRegistered),
-            &format!(
-                "workflow {workflow_name} version {version} has no registered retention class"
-            ),
-        )
-    })
+    column(&row, &WORKFLOW_DEFAULT_RETENTION, "retention_class_id")
+        .map_err(|error| error.failure(&site))
 }
 
 /// Resolves the retention class id of each task send item: explicit values via
