@@ -28,7 +28,7 @@ from horsies.core.durable import (
     decode_publish_answer,
     decode_reply_answer,
     decode_step_outcome_fields,
-    encode_ctx_retention,
+    encode_ctx_location_retention,
     encode_wait_all_early,
     encode_wait_all_member,
     encode_wait_first_member,
@@ -127,13 +127,14 @@ def _encode_read_other_target(run: AnyRunRef, what: Any) -> tuple[bytes, bytes]:
                 target=wc.CtxReadOtherRunReqTargetTaskRun(
                     run=wc.CtxReadOtherRunReqTargetTaskRunRun(
                         task_run_id=run.id._uuid,
-                        retention=encode_ctx_retention(
+                        retention=encode_ctx_location_retention(
                             retention_of_ref(run),
                             wc.CtxReadOtherRunReqTargetTaskRunRunRetentionDays,
                             wc.CtxReadOtherRunReqTargetTaskRunRunRetentionForever,
+                            wc.CtxReadOtherRunReqTargetTaskRunRunRetentionNotKnown,
                         ),
                     ),
-                    task_name=run.task_name,
+                    task_name=run._task_name or '',
                 ),
                 what=what,
             )
@@ -143,13 +144,14 @@ def _encode_read_other_target(run: AnyRunRef, what: Any) -> tuple[bytes, bytes]:
             target=wc.CtxReadOtherRunReqTargetWorkflowRun(
                 run=wc.CtxReadOtherRunReqTargetWorkflowRunRun(
                     workflow_run_id=run.id._uuid,
-                    retention=encode_ctx_retention(
+                    retention=encode_ctx_location_retention(
                         retention_of_ref(run),
                         wc.CtxReadOtherRunReqTargetWorkflowRunRunRetentionDays,
                         wc.CtxReadOtherRunReqTargetWorkflowRunRunRetentionForever,
+                        wc.CtxReadOtherRunReqTargetWorkflowRunRunRetentionNotKnown,
                     ),
                 ),
-                workflow_name=run.workflow_name,
+                workflow_name=run._workflow_name or '',
             ),
             what=what,
         )
@@ -163,10 +165,11 @@ def _encode_cmd_wf(
         wc.CtxCommandWorkflowRunReq(
             target=wc.CtxCommandWorkflowRunReqTarget(
                 workflow_run_id=run.id._uuid,
-                retention=encode_ctx_retention(
+                retention=encode_ctx_location_retention(
                     retention_of_ref(run),
                     wc.CtxCommandWorkflowRunReqTargetRetentionDays,
                     wc.CtxCommandWorkflowRunReqTargetRetentionForever,
+                    wc.CtxCommandWorkflowRunReqTargetRetentionNotKnown,
                 ),
             ),
             action=action,
@@ -1008,10 +1011,11 @@ class AsyncWorkflowContext:
                 wc.CtxCancelTaskRunReq(
                     target=wc.CtxCancelTaskRunReqTarget(
                         task_run_id=run.id._uuid,
-                        retention=encode_ctx_retention(
+                        retention=encode_ctx_location_retention(
                             retention_of_ref(run),
                             wc.CtxCancelTaskRunReqTargetRetentionDays,
                             wc.CtxCancelTaskRunReqTargetRetentionForever,
+                            wc.CtxCancelTaskRunReqTargetRetentionNotKnown,
                         ),
                     ),
                     scope=wire_scope,
@@ -1094,10 +1098,11 @@ class AsyncWorkflowContext:
             wc.CtxRequestEndReq(
                 target=wc.CtxRequestEndReqTarget(
                     workflow_run_id=run.id._uuid,
-                    retention=encode_ctx_retention(
+                    retention=encode_ctx_location_retention(
                         retention_of_ref(run),
                         wc.CtxRequestEndReqTargetRetentionDays,
                         wc.CtxRequestEndReqTargetRetentionForever,
+                        wc.CtxRequestEndReqTargetRetentionNotKnown,
                     ),
                 ),
                 window=window,
@@ -1838,10 +1843,11 @@ class WorkflowContext:
                 wc.CtxCancelTaskRunReq(
                     target=wc.CtxCancelTaskRunReqTarget(
                         task_run_id=run.id._uuid,
-                        retention=encode_ctx_retention(
+                        retention=encode_ctx_location_retention(
                             retention_of_ref(run),
                             wc.CtxCancelTaskRunReqTargetRetentionDays,
                             wc.CtxCancelTaskRunReqTargetRetentionForever,
+                            wc.CtxCancelTaskRunReqTargetRetentionNotKnown,
                         ),
                     ),
                     scope=wire_scope,
@@ -1924,10 +1930,11 @@ class WorkflowContext:
             wc.CtxRequestEndReq(
                 target=wc.CtxRequestEndReqTarget(
                     workflow_run_id=run.id._uuid,
-                    retention=encode_ctx_retention(
+                    retention=encode_ctx_location_retention(
                         retention_of_ref(run),
                         wc.CtxRequestEndReqTargetRetentionDays,
                         wc.CtxRequestEndReqTargetRetentionForever,
+                        wc.CtxRequestEndReqTargetRetentionNotKnown,
                     ),
                 ),
                 window=window,

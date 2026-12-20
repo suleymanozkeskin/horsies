@@ -557,7 +557,7 @@ class AsyncNoWaitApp:
                 'ONLY_IF_NOT_RUNNING' if scope is CancelScope.ONLY_IF_NOT_RUNNING else 'STOP_IF_RUNNING'
             )
             meta, values = wo.encode_cancel_task_run(
-                wo.CancelTaskRunReq(run=run.id._uuid, expected=run.task_name or None, scope=task_scope, reason=reason)
+                wo.CancelTaskRunReq(run=run.id._uuid, expected=run._task_name or None, scope=task_scope, reason=reason)
             )
             answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
             return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_cancel_task_run_answer)
@@ -567,21 +567,21 @@ class AsyncNoWaitApp:
             else 'STOP_RUNNING_STEPS'
         )
         meta, values = wo.encode_cancel_workflow_run(
-            wo.CancelWorkflowRunReq(run=run.id._uuid, expected=run.workflow_name or None, running_steps=steps, reason=reason)
+            wo.CancelWorkflowRunReq(run=run.id._uuid, expected=run._workflow_name or None, running_steps=steps, reason=reason)
         )
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
         return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_cancel_workflow_run_answer)
 
     async def pause(self, run: AnyWorkflowRunRef, *, reason: str) -> NoWaitWorkflowCommandOutcome:
         meta, values = wo.encode_pause_workflow_run(
-            wo.PauseWorkflowRunReq(run=run.id._uuid, expected=run.workflow_name or None, reason=reason)
+            wo.PauseWorkflowRunReq(run=run.id._uuid, expected=run._workflow_name or None, reason=reason)
         )
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
         return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_pause_workflow_run_answer)
 
     async def resume(self, run: AnyWorkflowRunRef, *, reason: str) -> NoWaitWorkflowCommandOutcome:
         meta, values = wo.encode_resume_workflow_run(
-            wo.ResumeWorkflowRunReq(run=run.id._uuid, expected=run.workflow_name or None, reason=reason)
+            wo.ResumeWorkflowRunReq(run=run.id._uuid, expected=run._workflow_name or None, reason=reason)
         )
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
         return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_resume_workflow_run_answer)
@@ -589,7 +589,7 @@ class AsyncNoWaitApp:
     async def unblock(self, run: AnyWorkflowRunRef, *, quarantine: QuarantineId, reason: str) -> NoWaitUnblockOutcome:
         meta, values = wo.encode_unblock_workflow_run(
             wo.UnblockWorkflowRunReq(
-                run=run.id._uuid, expected=run.workflow_name or None, quarantine=quarantine._event_seq, reason=reason
+                run=run.id._uuid, expected=run._workflow_name or None, quarantine=quarantine._event_seq, reason=reason
             )
         )
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
@@ -600,14 +600,14 @@ class AsyncNoWaitApp:
             'LET_RUNNING_STEPS_FINISH' if running_steps is RunningSteps.LET_RUNNING_STEPS_FINISH else 'STOP_RUNNING_STEPS'
         )
         meta, values = wo.encode_fail_workflow_run(
-            wo.FailWorkflowRunReq(run=run.id._uuid, expected=run.workflow_name or None, running_steps=steps, reason=reason)
+            wo.FailWorkflowRunReq(run=run.id._uuid, expected=run._workflow_name or None, running_steps=steps, reason=reason)
         )
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
         return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_fail_workflow_run_answer)
 
     async def request_end(self, run: AnyDurableRunRef, *, window: timedelta, reason: str) -> NoWaitRequestEndOutcome:
         meta, values = wo.encode_request_workflow_end(
-            wo.RequestWorkflowEndReq(run=run.id._uuid, expected=run.workflow_name or None, window=window, reason=reason)
+            wo.RequestWorkflowEndReq(run=run.id._uuid, expected=run._workflow_name or None, window=window, reason=reason)
         )
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
         return decode_request_end_reply(answered, ans_meta, ans_values)
@@ -615,7 +615,7 @@ class AsyncNoWaitApp:
     async def move_to_version(self, run: AnyDurableRunRef, *, version: int, reason: str) -> NoWaitMoveToVersionOutcome:
         meta, values = wo.encode_move_workflow_to_version(
             wo.MoveWorkflowToVersionReq(
-                run=run.id._uuid, expected=run.workflow_name or None, version=version, reason=reason
+                run=run.id._uuid, expected=run._workflow_name or None, version=version, reason=reason
             )
         )
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
@@ -1782,7 +1782,7 @@ class AsyncHorsies(AsyncNoWaitApp):
 
     async def attempts(self, run: AnyTaskRunRef) -> AttemptsReadOutcome:
         """The attempts of the run, in attempt order (1 to 32,767)."""
-        meta, values = wo.encode_read_attempts(wo.ReadAttemptsReq(run=run.id._uuid, expected=run.task_name or None))
+        meta, values = wo.encode_read_attempts(wo.ReadAttemptsReq(run=run.id._uuid, expected=run._task_name or None))
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
         return decode_attempts_reply(answered, ans_meta, ans_values)
 
@@ -1796,7 +1796,7 @@ class AsyncHorsies(AsyncNoWaitApp):
         meta, values = wo.encode_read_steps(
             wo.ReadStepsReq(
                 run=run.id._uuid,
-                expected=run.workflow_name or None,
+                expected=run._workflow_name or None,
                 page=wo.ReadStepsReqPage(size=page_size, after=None if after is None else after.to_text()),
             )
         )
@@ -1845,7 +1845,7 @@ class AsyncHorsies(AsyncNoWaitApp):
         meta, values = wo.encode_read_history(
             wo.ReadHistoryReq(
                 run=run.id._uuid,
-                expected=run.workflow_name or None,
+                expected=run._workflow_name or None,
                 page=wo.ReadHistoryReqPage(size=page_size, after=None if after is None else after.to_text()),
             )
         )
@@ -1871,7 +1871,7 @@ class AsyncHorsies(AsyncNoWaitApp):
                 'ONLY_IF_NOT_RUNNING' if scope is CancelScope.ONLY_IF_NOT_RUNNING else 'STOP_IF_RUNNING'
             )
             meta, values = wo.encode_cancel_task_run(
-                wo.CancelTaskRunReq(run=run.id._uuid, expected=run.task_name or None, scope=task_scope, reason=reason)
+                wo.CancelTaskRunReq(run=run.id._uuid, expected=run._task_name or None, scope=task_scope, reason=reason)
             )
             answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
             return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_cancel_task_run_answer)
@@ -1881,7 +1881,7 @@ class AsyncHorsies(AsyncNoWaitApp):
             else 'STOP_RUNNING_STEPS'
         )
         meta, values = wo.encode_cancel_workflow_run(
-            wo.CancelWorkflowRunReq(run=run.id._uuid, expected=run.workflow_name or None, running_steps=steps, reason=reason)
+            wo.CancelWorkflowRunReq(run=run.id._uuid, expected=run._workflow_name or None, running_steps=steps, reason=reason)
         )
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
         return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_cancel_workflow_run_answer)
@@ -1889,14 +1889,14 @@ class AsyncHorsies(AsyncNoWaitApp):
     async def pause(self, run: AnyWorkflowRunRef, *, reason: str) -> WorkflowCommandOutcome:
         """Nothing new starts; running work finishes."""
         meta, values = wo.encode_pause_workflow_run(
-            wo.PauseWorkflowRunReq(run=run.id._uuid, expected=run.workflow_name or None, reason=reason)
+            wo.PauseWorkflowRunReq(run=run.id._uuid, expected=run._workflow_name or None, reason=reason)
         )
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
         return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_pause_workflow_run_answer)
 
     async def resume(self, run: AnyWorkflowRunRef, *, reason: str) -> WorkflowCommandOutcome:
         meta, values = wo.encode_resume_workflow_run(
-            wo.ResumeWorkflowRunReq(run=run.id._uuid, expected=run.workflow_name or None, reason=reason)
+            wo.ResumeWorkflowRunReq(run=run.id._uuid, expected=run._workflow_name or None, reason=reason)
         )
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
         return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_resume_workflow_run_answer)
@@ -1905,7 +1905,7 @@ class AsyncHorsies(AsyncNoWaitApp):
         """Unblocks a quarantined run after its cause is fixed; `quarantine` must be its current id."""
         meta, values = wo.encode_unblock_workflow_run(
             wo.UnblockWorkflowRunReq(
-                run=run.id._uuid, expected=run.workflow_name or None, quarantine=quarantine._event_seq, reason=reason
+                run=run.id._uuid, expected=run._workflow_name or None, quarantine=quarantine._event_seq, reason=reason
             )
         )
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
@@ -1917,7 +1917,7 @@ class AsyncHorsies(AsyncNoWaitApp):
             'LET_RUNNING_STEPS_FINISH' if running_steps is RunningSteps.LET_RUNNING_STEPS_FINISH else 'STOP_RUNNING_STEPS'
         )
         meta, values = wo.encode_fail_workflow_run(
-            wo.FailWorkflowRunReq(run=run.id._uuid, expected=run.workflow_name or None, running_steps=steps, reason=reason)
+            wo.FailWorkflowRunReq(run=run.id._uuid, expected=run._workflow_name or None, running_steps=steps, reason=reason)
         )
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
         return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_fail_workflow_run_answer)
@@ -1926,7 +1926,7 @@ class AsyncHorsies(AsyncNoWaitApp):
         """Delivers the end request once to a durable-function run (`window` > 0, no maximum). A graph run is a type
                 error: a graceful stop of a graph is `cancel(..., running_steps=LET_RUNNING_STEPS_FINISH)` with an end hook."""
         meta, values = wo.encode_request_workflow_end(
-            wo.RequestWorkflowEndReq(run=run.id._uuid, expected=run.workflow_name or None, window=window, reason=reason)
+            wo.RequestWorkflowEndReq(run=run.id._uuid, expected=run._workflow_name or None, window=window, reason=reason)
         )
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
         return decode_request_end_reply(answered, ans_meta, ans_values)
@@ -1935,7 +1935,7 @@ class AsyncHorsies(AsyncNoWaitApp):
         """The next wake-up of the run replays on `version`. A graph run is a type error."""
         meta, values = wo.encode_move_workflow_to_version(
             wo.MoveWorkflowToVersionReq(
-                run=run.id._uuid, expected=run.workflow_name or None, version=version, reason=reason
+                run=run.id._uuid, expected=run._workflow_name or None, version=version, reason=reason
             )
         )
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)

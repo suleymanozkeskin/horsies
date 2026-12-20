@@ -263,7 +263,7 @@ def _limit_place_from_wire(raw: str) -> LimitPlace:
     return LimitPlace(raw)
 
 
-def _expected_name(name: str) -> str | None:
+def _expected_name(name: str | None) -> str | None:
     return name if name else None
 
 
@@ -484,9 +484,9 @@ def decode_task_state_record(ans: Any, call: CallName) -> TaskRunState:
 
 def build_state_call(run: TaskRunRef[Any, Any, Any] | AnyWorkflowRunRef) -> tuple[bytes, bytes]:
     if isinstance(run, TaskRunRef):
-        return wo.encode_read_task_state(wo.ReadTaskStateReq(run=run.id._uuid, expected=_expected_name(run.task_name)))
+        return wo.encode_read_task_state(wo.ReadTaskStateReq(run=run.id._uuid, expected=_expected_name(run._task_name)))
     return wo.encode_read_workflow_state(
-        wo.ReadWorkflowStateReq(run=run.id._uuid, expected=_expected_name(run.workflow_name))
+        wo.ReadWorkflowStateReq(run=run.id._uuid, expected=_expected_name(run._workflow_name))
     )
 
 
@@ -503,9 +503,9 @@ def decode_state_reply(
 
 def build_input_call(run: TaskRunRef[Any, Any, Any] | AnyWorkflowRunRef) -> tuple[bytes, bytes]:
     if isinstance(run, TaskRunRef):
-        return wo.encode_read_task_input(wo.ReadTaskInputReq(run=run.id._uuid, expected=_expected_name(run.task_name)))
+        return wo.encode_read_task_input(wo.ReadTaskInputReq(run=run.id._uuid, expected=_expected_name(run._task_name)))
     return wo.encode_read_workflow_input(
-        wo.ReadWorkflowInputReq(run=run.id._uuid, expected=_expected_name(run.workflow_name))
+        wo.ReadWorkflowInputReq(run=run.id._uuid, expected=_expected_name(run._workflow_name))
     )
 
 
@@ -533,10 +533,10 @@ def build_published_call(
 ) -> tuple[bytes, bytes]:
     if isinstance(run, TaskRunRef):
         return wo.encode_read_task_published(
-            wo.ReadTaskPublishedReq(run=run.id._uuid, expected=_expected_name(run.task_name), value=published.name)
+            wo.ReadTaskPublishedReq(run=run.id._uuid, expected=_expected_name(run._task_name), value=published.name)
         )
     return wo.encode_read_workflow_published(
-        wo.ReadWorkflowPublishedReq(run=run.id._uuid, expected=_expected_name(run.workflow_name), value=published.name)
+        wo.ReadWorkflowPublishedReq(run=run.id._uuid, expected=_expected_name(run._workflow_name), value=published.name)
     )
 
 
@@ -845,7 +845,7 @@ def build_step_call(
     kind: Literal['task', 'workflow'] = 'workflow' if isinstance(definition, AnyWorkflow) else 'task'
     req = wo.ReadStepReq(
         run=run.id._uuid,
-        expected=_expected_name(run.workflow_name),
+        expected=_expected_name(run._workflow_name),
         step=step_arg,
         definition=wo.ReadStepReqDefinition(kind=kind, name=definition.name),
     )
@@ -942,13 +942,13 @@ def _decode_step_outcome_wire(
 def build_end_hooks_call(run: AnyWorkflowRunRef, step: str | int | None) -> tuple[bytes, bytes]:
     if step is None:
         return wo.encode_read_run_end_hooks(
-            wo.ReadRunEndHooksReq(run=run.id._uuid, expected=_expected_name(run.workflow_name))
+            wo.ReadRunEndHooksReq(run=run.id._uuid, expected=_expected_name(run._workflow_name))
         )
     step_arg: wo.ReadStepEndHooksReqStep = (
         wo.ReadStepEndHooksReqStepNode(node=step) if isinstance(step, str) else wo.ReadStepEndHooksReqStepNumber(number=step)
     )
     return wo.encode_read_step_end_hooks(
-        wo.ReadStepEndHooksReq(run=run.id._uuid, expected=_expected_name(run.workflow_name), step=step_arg)
+        wo.ReadStepEndHooksReq(run=run.id._uuid, expected=_expected_name(run._workflow_name), step=step_arg)
     )
 
 
@@ -982,10 +982,10 @@ def decode_history_reply(answered: bool, meta: bytes, values: bytes) -> HistoryR
 def build_wait_call(run: TaskRunRef[Any, Any, Any] | AnyWorkflowRunRef, max_wait: timedelta) -> tuple[bytes, bytes]:
     if isinstance(run, TaskRunRef):
         return wo.encode_wait_task_run(
-            wo.WaitTaskRunReq(run=run.id._uuid, expected=_expected_name(run.task_name), max_wait=max_wait)
+            wo.WaitTaskRunReq(run=run.id._uuid, expected=_expected_name(run._task_name), max_wait=max_wait)
         )
     return wo.encode_wait_workflow_run(
-        wo.WaitWorkflowRunReq(run=run.id._uuid, expected=_expected_name(run.workflow_name), max_wait=max_wait)
+        wo.WaitWorkflowRunReq(run=run.id._uuid, expected=_expected_name(run._workflow_name), max_wait=max_wait)
     )
 
 
@@ -1115,12 +1115,12 @@ def build_wait_change_call(
 ) -> tuple[bytes, bytes]:
     if after is None:
         return wo.encode_wait_change(
-            wo.WaitChangeReq(run=run.id._uuid, expected=_expected_name(run.workflow_name), max_wait=max_wait)
+            wo.WaitChangeReq(run=run.id._uuid, expected=_expected_name(run._workflow_name), max_wait=max_wait)
         )
     return wo.encode_wait_change_after(
         wo.WaitChangeAfterReq(
             run=run.id._uuid,
-            expected=_expected_name(run.workflow_name),
+            expected=_expected_name(run._workflow_name),
             after=after.to_text(),
             max_wait=max_wait,
         )
@@ -1153,13 +1153,13 @@ def build_wait_published_call(
         if after is None:
             return wo.encode_wait_task_published(
                 wo.WaitTaskPublishedReq(
-                    run=run.id._uuid, expected=_expected_name(run.task_name), value=published.name, max_wait=max_wait
+                    run=run.id._uuid, expected=_expected_name(run._task_name), value=published.name, max_wait=max_wait
                 )
             )
         return wo.encode_wait_task_published_after(
             wo.WaitTaskPublishedAfterReq(
                 run=run.id._uuid,
-                expected=_expected_name(run.task_name),
+                expected=_expected_name(run._task_name),
                 value=published.name,
                 after=after.to_text(),
                 max_wait=max_wait,
@@ -1168,13 +1168,13 @@ def build_wait_published_call(
     if after is None:
         return wo.encode_wait_workflow_published(
             wo.WaitWorkflowPublishedReq(
-                run=run.id._uuid, expected=_expected_name(run.workflow_name), value=published.name, max_wait=max_wait
+                run=run.id._uuid, expected=_expected_name(run._workflow_name), value=published.name, max_wait=max_wait
             )
         )
     return wo.encode_wait_workflow_published_after(
         wo.WaitWorkflowPublishedAfterReq(
             run=run.id._uuid,
-            expected=_expected_name(run.workflow_name),
+            expected=_expected_name(run._workflow_name),
             value=published.name,
             after=after.to_text(),
             max_wait=max_wait,
@@ -1271,7 +1271,7 @@ def build_wait_output_call(
 ) -> tuple[bytes, bytes]:
     after_wire = None if after is None else wo.WaitOutputReqAfter(attempt=after.attempt, number=after.number)
     return wo.encode_wait_output(
-        wo.WaitOutputReq(run=run.id._uuid, expected=_expected_name(run.task_name), after=after_wire, max_wait=max_wait)
+        wo.WaitOutputReq(run=run.id._uuid, expected=_expected_name(run._task_name), after=after_wire, max_wait=max_wait)
     )
 
 

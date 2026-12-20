@@ -334,6 +334,7 @@ __all__ = [
     'CtxStartAns',
     'CtxSignalReqTargetRetentionDays',
     'CtxSignalReqTargetRetentionForever',
+    'CtxSignalReqTargetRetentionNotKnown',
     'CtxSignalReqTargetRetention',
     'CtxSignalReqTarget',
     'CtxSignalReqMatchKeyNoKey',
@@ -448,6 +449,7 @@ __all__ = [
     'CtxReplyAns',
     'CtxRequestEndReqTargetRetentionDays',
     'CtxRequestEndReqTargetRetentionForever',
+    'CtxRequestEndReqTargetRetentionNotKnown',
     'CtxRequestEndReqTargetRetention',
     'CtxRequestEndReqTarget',
     'CtxRequestEndReq',
@@ -467,6 +469,7 @@ __all__ = [
     'CtxRequestEndAns',
     'CtxCommandWorkflowRunReqTargetRetentionDays',
     'CtxCommandWorkflowRunReqTargetRetentionForever',
+    'CtxCommandWorkflowRunReqTargetRetentionNotKnown',
     'CtxCommandWorkflowRunReqTargetRetention',
     'CtxCommandWorkflowRunReqTarget',
     'CtxCommandWorkflowRunReqActionPause',
@@ -499,6 +502,7 @@ __all__ = [
     'CtxCommandWorkflowRunAns',
     'CtxCancelTaskRunReqTargetRetentionDays',
     'CtxCancelTaskRunReqTargetRetentionForever',
+    'CtxCancelTaskRunReqTargetRetentionNotKnown',
     'CtxCancelTaskRunReqTargetRetention',
     'CtxCancelTaskRunReqTarget',
     'CtxCancelTaskRunReq',
@@ -511,11 +515,13 @@ __all__ = [
     'CtxCancelTaskRunAns',
     'CtxReadOtherRunReqTargetWorkflowRunRunRetentionDays',
     'CtxReadOtherRunReqTargetWorkflowRunRunRetentionForever',
+    'CtxReadOtherRunReqTargetWorkflowRunRunRetentionNotKnown',
     'CtxReadOtherRunReqTargetWorkflowRunRunRetention',
     'CtxReadOtherRunReqTargetWorkflowRunRun',
     'CtxReadOtherRunReqTargetWorkflowRun',
     'CtxReadOtherRunReqTargetTaskRunRunRetentionDays',
     'CtxReadOtherRunReqTargetTaskRunRunRetentionForever',
+    'CtxReadOtherRunReqTargetTaskRunRunRetentionNotKnown',
     'CtxReadOtherRunReqTargetTaskRunRunRetention',
     'CtxReadOtherRunReqTargetTaskRunRun',
     'CtxReadOtherRunReqTargetTaskRun',
@@ -657,6 +663,7 @@ __all__ = [
     'CtxWaitFirstReqMembersItemSignal',
     'CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionDays',
     'CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionForever',
+    'CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionNotKnown',
     'CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetention',
     'CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRun',
     'CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunFactEnd',
@@ -666,6 +673,7 @@ __all__ = [
     'CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRun',
     'CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionDays',
     'CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionForever',
+    'CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionNotKnown',
     'CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRunRetention',
     'CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRun',
     'CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunFactEnd',
@@ -680,6 +688,7 @@ __all__ = [
     'CtxWaitFirstReqMembersItemChangeMemberObserve',
     'CtxWaitFirstReqMembersItemChangeMemberReplySentReceiverRetentionDays',
     'CtxWaitFirstReqMembersItemChangeMemberReplySentReceiverRetentionForever',
+    'CtxWaitFirstReqMembersItemChangeMemberReplySentReceiverRetentionNotKnown',
     'CtxWaitFirstReqMembersItemChangeMemberReplySentReceiverRetention',
     'CtxWaitFirstReqMembersItemChangeMemberReplySentReceiver',
     'CtxWaitFirstReqMembersItemChangeMemberReplySent',
@@ -794,6 +803,7 @@ __all__ = [
     'CtxWaitAllReqMembersItemSignal',
     'CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionDays',
     'CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionForever',
+    'CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionNotKnown',
     'CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetention',
     'CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRun',
     'CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunFactEnd',
@@ -803,6 +813,7 @@ __all__ = [
     'CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRun',
     'CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionDays',
     'CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionForever',
+    'CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionNotKnown',
     'CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunRunRetention',
     'CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunRun',
     'CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunFactEnd',
@@ -817,6 +828,7 @@ __all__ = [
     'CtxWaitAllReqMembersItemChangeMemberObserve',
     'CtxWaitAllReqMembersItemChangeMemberReplySentReceiverRetentionDays',
     'CtxWaitAllReqMembersItemChangeMemberReplySentReceiverRetentionForever',
+    'CtxWaitAllReqMembersItemChangeMemberReplySentReceiverRetentionNotKnown',
     'CtxWaitAllReqMembersItemChangeMemberReplySentReceiverRetention',
     'CtxWaitAllReqMembersItemChangeMemberReplySentReceiver',
     'CtxWaitAllReqMembersItemChangeMemberReplySent',
@@ -2313,7 +2325,12 @@ class CtxSignalReqTargetRetentionForever:
     pass
 
 
-type CtxSignalReqTargetRetention = CtxSignalReqTargetRetentionDays | CtxSignalReqTargetRetentionForever
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxSignalReqTargetRetentionNotKnown:
+    pass
+
+
+type CtxSignalReqTargetRetention = CtxSignalReqTargetRetentionDays | CtxSignalReqTargetRetentionForever | CtxSignalReqTargetRetentionNotKnown
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -2897,7 +2914,12 @@ class CtxRequestEndReqTargetRetentionForever:
     pass
 
 
-type CtxRequestEndReqTargetRetention = CtxRequestEndReqTargetRetentionDays | CtxRequestEndReqTargetRetentionForever
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxRequestEndReqTargetRetentionNotKnown:
+    pass
+
+
+type CtxRequestEndReqTargetRetention = CtxRequestEndReqTargetRetentionDays | CtxRequestEndReqTargetRetentionForever | CtxRequestEndReqTargetRetentionNotKnown
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -2988,7 +3010,12 @@ class CtxCommandWorkflowRunReqTargetRetentionForever:
     pass
 
 
-type CtxCommandWorkflowRunReqTargetRetention = CtxCommandWorkflowRunReqTargetRetentionDays | CtxCommandWorkflowRunReqTargetRetentionForever
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxCommandWorkflowRunReqTargetRetentionNotKnown:
+    pass
+
+
+type CtxCommandWorkflowRunReqTargetRetention = CtxCommandWorkflowRunReqTargetRetentionDays | CtxCommandWorkflowRunReqTargetRetentionForever | CtxCommandWorkflowRunReqTargetRetentionNotKnown
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -3144,7 +3171,12 @@ class CtxCancelTaskRunReqTargetRetentionForever:
     pass
 
 
-type CtxCancelTaskRunReqTargetRetention = CtxCancelTaskRunReqTargetRetentionDays | CtxCancelTaskRunReqTargetRetentionForever
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxCancelTaskRunReqTargetRetentionNotKnown:
+    pass
+
+
+type CtxCancelTaskRunReqTargetRetention = CtxCancelTaskRunReqTargetRetentionDays | CtxCancelTaskRunReqTargetRetentionForever | CtxCancelTaskRunReqTargetRetentionNotKnown
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -3205,7 +3237,12 @@ class CtxReadOtherRunReqTargetWorkflowRunRunRetentionForever:
     pass
 
 
-type CtxReadOtherRunReqTargetWorkflowRunRunRetention = CtxReadOtherRunReqTargetWorkflowRunRunRetentionDays | CtxReadOtherRunReqTargetWorkflowRunRunRetentionForever
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxReadOtherRunReqTargetWorkflowRunRunRetentionNotKnown:
+    pass
+
+
+type CtxReadOtherRunReqTargetWorkflowRunRunRetention = CtxReadOtherRunReqTargetWorkflowRunRunRetentionDays | CtxReadOtherRunReqTargetWorkflowRunRunRetentionForever | CtxReadOtherRunReqTargetWorkflowRunRunRetentionNotKnown
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -3230,7 +3267,12 @@ class CtxReadOtherRunReqTargetTaskRunRunRetentionForever:
     pass
 
 
-type CtxReadOtherRunReqTargetTaskRunRunRetention = CtxReadOtherRunReqTargetTaskRunRunRetentionDays | CtxReadOtherRunReqTargetTaskRunRunRetentionForever
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxReadOtherRunReqTargetTaskRunRunRetentionNotKnown:
+    pass
+
+
+type CtxReadOtherRunReqTargetTaskRunRunRetention = CtxReadOtherRunReqTargetTaskRunRunRetentionDays | CtxReadOtherRunReqTargetTaskRunRunRetentionForever | CtxReadOtherRunReqTargetTaskRunRunRetentionNotKnown
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -4012,7 +4054,12 @@ class CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentio
     pass
 
 
-type CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetention = CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionDays | CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionForever
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionNotKnown:
+    pass
+
+
+type CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetention = CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionDays | CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionForever | CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionNotKnown
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -4056,7 +4103,12 @@ class CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionFor
     pass
 
 
-type CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRunRetention = CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionDays | CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionForever
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionNotKnown:
+    pass
+
+
+type CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRunRetention = CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionDays | CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionForever | CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionNotKnown
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -4122,7 +4174,12 @@ class CtxWaitFirstReqMembersItemChangeMemberReplySentReceiverRetentionForever:
     pass
 
 
-type CtxWaitFirstReqMembersItemChangeMemberReplySentReceiverRetention = CtxWaitFirstReqMembersItemChangeMemberReplySentReceiverRetentionDays | CtxWaitFirstReqMembersItemChangeMemberReplySentReceiverRetentionForever
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxWaitFirstReqMembersItemChangeMemberReplySentReceiverRetentionNotKnown:
+    pass
+
+
+type CtxWaitFirstReqMembersItemChangeMemberReplySentReceiverRetention = CtxWaitFirstReqMembersItemChangeMemberReplySentReceiverRetentionDays | CtxWaitFirstReqMembersItemChangeMemberReplySentReceiverRetentionForever | CtxWaitFirstReqMembersItemChangeMemberReplySentReceiverRetentionNotKnown
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -4761,7 +4818,12 @@ class CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionF
     pass
 
 
-type CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetention = CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionDays | CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionForever
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionNotKnown:
+    pass
+
+
+type CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetention = CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionDays | CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionForever | CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionNotKnown
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -4805,7 +4867,12 @@ class CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionForev
     pass
 
 
-type CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunRunRetention = CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionDays | CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionForever
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionNotKnown:
+    pass
+
+
+type CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunRunRetention = CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionDays | CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionForever | CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionNotKnown
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -4871,7 +4938,12 @@ class CtxWaitAllReqMembersItemChangeMemberReplySentReceiverRetentionForever:
     pass
 
 
-type CtxWaitAllReqMembersItemChangeMemberReplySentReceiverRetention = CtxWaitAllReqMembersItemChangeMemberReplySentReceiverRetentionDays | CtxWaitAllReqMembersItemChangeMemberReplySentReceiverRetentionForever
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxWaitAllReqMembersItemChangeMemberReplySentReceiverRetentionNotKnown:
+    pass
+
+
+type CtxWaitAllReqMembersItemChangeMemberReplySentReceiverRetention = CtxWaitAllReqMembersItemChangeMemberReplySentReceiverRetentionDays | CtxWaitAllReqMembersItemChangeMemberReplySentReceiverRetentionForever | CtxWaitAllReqMembersItemChangeMemberReplySentReceiverRetentionNotKnown
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -8489,6 +8561,11 @@ def _enc_CtxSignalReqTargetRetentionForever(val: CtxSignalReqTargetRetentionFore
     return obj
 
 
+def _enc_CtxSignalReqTargetRetentionNotKnown(val: CtxSignalReqTargetRetentionNotKnown, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    return obj
+
+
 def _enc_CtxSignalReqTargetRetention(val: CtxSignalReqTargetRetention, enc: WireEncoder) -> dict[str, object]:
     match val:
         case CtxSignalReqTargetRetentionDays():
@@ -8498,6 +8575,10 @@ def _enc_CtxSignalReqTargetRetention(val: CtxSignalReqTargetRetention, enc: Wire
         case CtxSignalReqTargetRetentionForever():
             obj = _enc_CtxSignalReqTargetRetentionForever(val, enc)
             obj['kind'] = 'forever'
+            return obj
+        case CtxSignalReqTargetRetentionNotKnown():
+            obj = _enc_CtxSignalReqTargetRetentionNotKnown(val, enc)
+            obj['kind'] = 'not_known'
             return obj
         case _:
             raise WireEncodeError(f'unexpected variant for CtxSignalReqTargetRetention: {type(val).__name__}')
@@ -9782,6 +9863,11 @@ def _enc_CtxRequestEndReqTargetRetentionForever(val: CtxRequestEndReqTargetReten
     return obj
 
 
+def _enc_CtxRequestEndReqTargetRetentionNotKnown(val: CtxRequestEndReqTargetRetentionNotKnown, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    return obj
+
+
 def _enc_CtxRequestEndReqTargetRetention(val: CtxRequestEndReqTargetRetention, enc: WireEncoder) -> dict[str, object]:
     match val:
         case CtxRequestEndReqTargetRetentionDays():
@@ -9791,6 +9877,10 @@ def _enc_CtxRequestEndReqTargetRetention(val: CtxRequestEndReqTargetRetention, e
         case CtxRequestEndReqTargetRetentionForever():
             obj = _enc_CtxRequestEndReqTargetRetentionForever(val, enc)
             obj['kind'] = 'forever'
+            return obj
+        case CtxRequestEndReqTargetRetentionNotKnown():
+            obj = _enc_CtxRequestEndReqTargetRetentionNotKnown(val, enc)
+            obj['kind'] = 'not_known'
             return obj
         case _:
             raise WireEncodeError(f'unexpected variant for CtxRequestEndReqTargetRetention: {type(val).__name__}')
@@ -9974,6 +10064,11 @@ def _enc_CtxCommandWorkflowRunReqTargetRetentionForever(val: CtxCommandWorkflowR
     return obj
 
 
+def _enc_CtxCommandWorkflowRunReqTargetRetentionNotKnown(val: CtxCommandWorkflowRunReqTargetRetentionNotKnown, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    return obj
+
+
 def _enc_CtxCommandWorkflowRunReqTargetRetention(val: CtxCommandWorkflowRunReqTargetRetention, enc: WireEncoder) -> dict[str, object]:
     match val:
         case CtxCommandWorkflowRunReqTargetRetentionDays():
@@ -9983,6 +10078,10 @@ def _enc_CtxCommandWorkflowRunReqTargetRetention(val: CtxCommandWorkflowRunReqTa
         case CtxCommandWorkflowRunReqTargetRetentionForever():
             obj = _enc_CtxCommandWorkflowRunReqTargetRetentionForever(val, enc)
             obj['kind'] = 'forever'
+            return obj
+        case CtxCommandWorkflowRunReqTargetRetentionNotKnown():
+            obj = _enc_CtxCommandWorkflowRunReqTargetRetentionNotKnown(val, enc)
+            obj['kind'] = 'not_known'
             return obj
         case _:
             raise WireEncodeError(f'unexpected variant for CtxCommandWorkflowRunReqTargetRetention: {type(val).__name__}')
@@ -10320,6 +10419,11 @@ def _enc_CtxCancelTaskRunReqTargetRetentionForever(val: CtxCancelTaskRunReqTarge
     return obj
 
 
+def _enc_CtxCancelTaskRunReqTargetRetentionNotKnown(val: CtxCancelTaskRunReqTargetRetentionNotKnown, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    return obj
+
+
 def _enc_CtxCancelTaskRunReqTargetRetention(val: CtxCancelTaskRunReqTargetRetention, enc: WireEncoder) -> dict[str, object]:
     match val:
         case CtxCancelTaskRunReqTargetRetentionDays():
@@ -10329,6 +10433,10 @@ def _enc_CtxCancelTaskRunReqTargetRetention(val: CtxCancelTaskRunReqTargetRetent
         case CtxCancelTaskRunReqTargetRetentionForever():
             obj = _enc_CtxCancelTaskRunReqTargetRetentionForever(val, enc)
             obj['kind'] = 'forever'
+            return obj
+        case CtxCancelTaskRunReqTargetRetentionNotKnown():
+            obj = _enc_CtxCancelTaskRunReqTargetRetentionNotKnown(val, enc)
+            obj['kind'] = 'not_known'
             return obj
         case _:
             raise WireEncodeError(f'unexpected variant for CtxCancelTaskRunReqTargetRetention: {type(val).__name__}')
@@ -10442,6 +10550,11 @@ def _enc_CtxReadOtherRunReqTargetWorkflowRunRunRetentionForever(val: CtxReadOthe
     return obj
 
 
+def _enc_CtxReadOtherRunReqTargetWorkflowRunRunRetentionNotKnown(val: CtxReadOtherRunReqTargetWorkflowRunRunRetentionNotKnown, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    return obj
+
+
 def _enc_CtxReadOtherRunReqTargetWorkflowRunRunRetention(val: CtxReadOtherRunReqTargetWorkflowRunRunRetention, enc: WireEncoder) -> dict[str, object]:
     match val:
         case CtxReadOtherRunReqTargetWorkflowRunRunRetentionDays():
@@ -10451,6 +10564,10 @@ def _enc_CtxReadOtherRunReqTargetWorkflowRunRunRetention(val: CtxReadOtherRunReq
         case CtxReadOtherRunReqTargetWorkflowRunRunRetentionForever():
             obj = _enc_CtxReadOtherRunReqTargetWorkflowRunRunRetentionForever(val, enc)
             obj['kind'] = 'forever'
+            return obj
+        case CtxReadOtherRunReqTargetWorkflowRunRunRetentionNotKnown():
+            obj = _enc_CtxReadOtherRunReqTargetWorkflowRunRunRetentionNotKnown(val, enc)
+            obj['kind'] = 'not_known'
             return obj
         case _:
             raise WireEncodeError(f'unexpected variant for CtxReadOtherRunReqTargetWorkflowRunRunRetention: {type(val).__name__}')
@@ -10481,6 +10598,11 @@ def _enc_CtxReadOtherRunReqTargetTaskRunRunRetentionForever(val: CtxReadOtherRun
     return obj
 
 
+def _enc_CtxReadOtherRunReqTargetTaskRunRunRetentionNotKnown(val: CtxReadOtherRunReqTargetTaskRunRunRetentionNotKnown, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    return obj
+
+
 def _enc_CtxReadOtherRunReqTargetTaskRunRunRetention(val: CtxReadOtherRunReqTargetTaskRunRunRetention, enc: WireEncoder) -> dict[str, object]:
     match val:
         case CtxReadOtherRunReqTargetTaskRunRunRetentionDays():
@@ -10490,6 +10612,10 @@ def _enc_CtxReadOtherRunReqTargetTaskRunRunRetention(val: CtxReadOtherRunReqTarg
         case CtxReadOtherRunReqTargetTaskRunRunRetentionForever():
             obj = _enc_CtxReadOtherRunReqTargetTaskRunRunRetentionForever(val, enc)
             obj['kind'] = 'forever'
+            return obj
+        case CtxReadOtherRunReqTargetTaskRunRunRetentionNotKnown():
+            obj = _enc_CtxReadOtherRunReqTargetTaskRunRunRetentionNotKnown(val, enc)
+            obj['kind'] = 'not_known'
             return obj
         case _:
             raise WireEncodeError(f'unexpected variant for CtxReadOtherRunReqTargetTaskRunRunRetention: {type(val).__name__}')
@@ -12474,6 +12600,11 @@ def _enc_CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRunReten
     return obj
 
 
+def _enc_CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionNotKnown(val: CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionNotKnown, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    return obj
+
+
 def _enc_CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetention(val: CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetention, enc: WireEncoder) -> dict[str, object]:
     match val:
         case CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionDays():
@@ -12483,6 +12614,10 @@ def _enc_CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRunReten
         case CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionForever():
             obj = _enc_CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionForever(val, enc)
             obj['kind'] = 'forever'
+            return obj
+        case CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionNotKnown():
+            obj = _enc_CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionNotKnown(val, enc)
+            obj['kind'] = 'not_known'
             return obj
         case _:
             raise WireEncodeError(f'unexpected variant for CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetention: {type(val).__name__}')
@@ -12548,6 +12683,11 @@ def _enc_CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRunRetention
     return obj
 
 
+def _enc_CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionNotKnown(val: CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionNotKnown, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    return obj
+
+
 def _enc_CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRunRetention(val: CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRunRetention, enc: WireEncoder) -> dict[str, object]:
     match val:
         case CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionDays():
@@ -12557,6 +12697,10 @@ def _enc_CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRunRetention
         case CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionForever():
             obj = _enc_CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionForever(val, enc)
             obj['kind'] = 'forever'
+            return obj
+        case CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionNotKnown():
+            obj = _enc_CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionNotKnown(val, enc)
+            obj['kind'] = 'not_known'
             return obj
         case _:
             raise WireEncodeError(f'unexpected variant for CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRunRetention: {type(val).__name__}')
@@ -12669,6 +12813,11 @@ def _enc_CtxWaitFirstReqMembersItemChangeMemberReplySentReceiverRetentionForever
     return obj
 
 
+def _enc_CtxWaitFirstReqMembersItemChangeMemberReplySentReceiverRetentionNotKnown(val: CtxWaitFirstReqMembersItemChangeMemberReplySentReceiverRetentionNotKnown, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    return obj
+
+
 def _enc_CtxWaitFirstReqMembersItemChangeMemberReplySentReceiverRetention(val: CtxWaitFirstReqMembersItemChangeMemberReplySentReceiverRetention, enc: WireEncoder) -> dict[str, object]:
     match val:
         case CtxWaitFirstReqMembersItemChangeMemberReplySentReceiverRetentionDays():
@@ -12678,6 +12827,10 @@ def _enc_CtxWaitFirstReqMembersItemChangeMemberReplySentReceiverRetention(val: C
         case CtxWaitFirstReqMembersItemChangeMemberReplySentReceiverRetentionForever():
             obj = _enc_CtxWaitFirstReqMembersItemChangeMemberReplySentReceiverRetentionForever(val, enc)
             obj['kind'] = 'forever'
+            return obj
+        case CtxWaitFirstReqMembersItemChangeMemberReplySentReceiverRetentionNotKnown():
+            obj = _enc_CtxWaitFirstReqMembersItemChangeMemberReplySentReceiverRetentionNotKnown(val, enc)
+            obj['kind'] = 'not_known'
             return obj
         case _:
             raise WireEncodeError(f'unexpected variant for CtxWaitFirstReqMembersItemChangeMemberReplySentReceiverRetention: {type(val).__name__}')
@@ -14319,6 +14472,11 @@ def _enc_CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetenti
     return obj
 
 
+def _enc_CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionNotKnown(val: CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionNotKnown, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    return obj
+
+
 def _enc_CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetention(val: CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetention, enc: WireEncoder) -> dict[str, object]:
     match val:
         case CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionDays():
@@ -14328,6 +14486,10 @@ def _enc_CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetenti
         case CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionForever():
             obj = _enc_CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionForever(val, enc)
             obj['kind'] = 'forever'
+            return obj
+        case CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionNotKnown():
+            obj = _enc_CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionNotKnown(val, enc)
+            obj['kind'] = 'not_known'
             return obj
         case _:
             raise WireEncodeError(f'unexpected variant for CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetention: {type(val).__name__}')
@@ -14393,6 +14555,11 @@ def _enc_CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionFo
     return obj
 
 
+def _enc_CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionNotKnown(val: CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionNotKnown, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    return obj
+
+
 def _enc_CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunRunRetention(val: CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunRunRetention, enc: WireEncoder) -> dict[str, object]:
     match val:
         case CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionDays():
@@ -14402,6 +14569,10 @@ def _enc_CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunRunRetention(v
         case CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionForever():
             obj = _enc_CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionForever(val, enc)
             obj['kind'] = 'forever'
+            return obj
+        case CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionNotKnown():
+            obj = _enc_CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionNotKnown(val, enc)
+            obj['kind'] = 'not_known'
             return obj
         case _:
             raise WireEncodeError(f'unexpected variant for CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunRunRetention: {type(val).__name__}')
@@ -14514,6 +14685,11 @@ def _enc_CtxWaitAllReqMembersItemChangeMemberReplySentReceiverRetentionForever(v
     return obj
 
 
+def _enc_CtxWaitAllReqMembersItemChangeMemberReplySentReceiverRetentionNotKnown(val: CtxWaitAllReqMembersItemChangeMemberReplySentReceiverRetentionNotKnown, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    return obj
+
+
 def _enc_CtxWaitAllReqMembersItemChangeMemberReplySentReceiverRetention(val: CtxWaitAllReqMembersItemChangeMemberReplySentReceiverRetention, enc: WireEncoder) -> dict[str, object]:
     match val:
         case CtxWaitAllReqMembersItemChangeMemberReplySentReceiverRetentionDays():
@@ -14523,6 +14699,10 @@ def _enc_CtxWaitAllReqMembersItemChangeMemberReplySentReceiverRetention(val: Ctx
         case CtxWaitAllReqMembersItemChangeMemberReplySentReceiverRetentionForever():
             obj = _enc_CtxWaitAllReqMembersItemChangeMemberReplySentReceiverRetentionForever(val, enc)
             obj['kind'] = 'forever'
+            return obj
+        case CtxWaitAllReqMembersItemChangeMemberReplySentReceiverRetentionNotKnown():
+            obj = _enc_CtxWaitAllReqMembersItemChangeMemberReplySentReceiverRetentionNotKnown(val, enc)
+            obj['kind'] = 'not_known'
             return obj
         case _:
             raise WireEncodeError(f'unexpected variant for CtxWaitAllReqMembersItemChangeMemberReplySentReceiverRetention: {type(val).__name__}')
