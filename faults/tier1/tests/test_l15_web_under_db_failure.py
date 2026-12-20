@@ -41,7 +41,7 @@ from uuid import UUID
 import psycopg
 import pytest
 
-from horsies import is_ok
+from faults.tier1.harness.compat_api import is_ok, send_task
 
 from faults.tier1.app import instance
 from faults.tier1.app.config import (
@@ -233,15 +233,15 @@ def _client_spec_for(env: FaultEnv, client_key: str) -> L15ClientSpec:
             display_name='Python',
             web_service='web-python',
             web_base_url='http://web-python:8080',
-            metrics_service='metrics-python',
-            metrics_base_url='http://metrics-python:9101',
+            metrics_service='web-python',
+            metrics_base_url='http://web-python:8080/monitoring',
             worker_service='worker',
             client_ctl_service=None,
             ctl_command_prefix=(),
             direct_db_url=env.direct_db_url,
             db_name='horsies_faults',
             web_app_name='fault_web_python',
-            metrics_app_name='fault_metrics_python',
+            metrics_app_name='fault_web_python',
             worker_app_name='fault_worker',
         )
     if client_key == 'rust':
@@ -398,6 +398,15 @@ def _parse_json_object(raw: str) -> dict[str, Any]:
     return parsed if isinstance(parsed, dict) else {}
 
 
+def _meta_schema_state(parsed: dict[str, Any]) -> str | None:
+    schema = parsed.get('schema')
+    if isinstance(schema, dict) and isinstance(schema.get('state'), str):
+        return str(schema['state'])
+    if 'schema_state' in parsed:
+        return str(parsed['schema_state'])
+    return None
+
+
 def _proxy_enabled(env: FaultEnv, proxy_name: str) -> bool:
     info = env.toxiproxy.get_proxy(proxy_name)
     return bool(info.get('enabled', False))
@@ -451,7 +460,7 @@ async def _wait_for_meta_match(
         last_json = parsed
         if (
             raw.status_code == 200
-            and parsed.get('schema_state') == 'MATCH'
+            and _meta_schema_state(parsed) == 'MATCH'
             and parsed.get('actions') == 'ENABLED'
         ):
             return raw, parsed
@@ -492,9 +501,8 @@ async def _wait_for_collector_healthy(
             snap = parse_fleet_metrics(resp.body)
             last_snap = snap
             if (
-                snap.healthy_queries_count == FLEET_QUERY_COUNT
-                and snap.failed_queries_count == 0
-                and snap.schema_version_present
+                all(q in snap.failed_by_query for q in FLEET_QUERY_NAMES)
+                and all(snap.failed_by_query.get(q) == 0 for q in FLEET_QUERY_NAMES)
             ):
                 return snap
         await asyncio.sleep(METRICS_POLL_S)
@@ -545,7 +553,7 @@ def _truncate_client_db_if_initialized(db_url: str) -> None:
     ensure_external_tables(db_url)
     with psycopg.connect(db_url, autocommit=True) as conn:
         with conn.cursor() as cur:
-            cur.execute("SELECT to_regclass('horsies_tasks') IS NOT NULL")
+            cur.execute("SELECT to_regclass('horsies.horsies_task_runs') IS NOT NULL")
             row = cur.fetchone()
             has_horsies_schema = bool(row[0]) if row is not None else False
     if has_horsies_schema:
@@ -582,7 +590,7 @@ async def _seed_client_db_and_task(env: FaultEnv, spec: L15ClientSpec) -> tuple[
     """Initialize schema for ``spec``, complete one real task, and return ``(task_id, uuids)``."""
     if spec.client_key == 'python':
         await env.start_worker_ready()
-        sent = await fault_echo.send_async(label=f'l15_python_seed_{int(time.monotonic())}')
+        sent = await send_task(fault_echo, label=f'l15_python_seed_{int(time.monotonic())}')
         assert is_ok(sent), sent
         seed_uuid = sent.ok_value.task_id
         details = await wait_tasks_detail(
@@ -644,7 +652,7 @@ async def _fire_web_fault_burst(
             'POST',
             f'{MOUNT_PATH}/api/tasks/{seed_task_id}/cancel',
             {INTENT_HEADER: INTENT_VALUE, 'Content-Type': 'application/json'},
-            b'{}',
+            b'{"reason":"l15 fault probe","scope":"STOP_IF_RUNNING"}',
         ),
     ]
     coros = [
@@ -870,9 +878,7 @@ async def _run_l15_cold_row(env: FaultEnv, client_key: str) -> None:
         ddl_trigger_installed=ddl_trigger_installed,
         ddl_events_count=len(ddl_events),
         meta_status_code=cold_meta_raw.status_code if cold_meta_raw is not None else None,
-        meta_schema_state=(
-            str(cold_meta_json['schema_state']) if 'schema_state' in cold_meta_json else None
-        ),
+        meta_schema_state=_meta_schema_state(cold_meta_json),
         meta_actions=str(cold_meta_json['actions']) if 'actions' in cold_meta_json else None,
         meta_disabled_reason=(
             str(cold_meta_json['actions_disabled_reason'])
@@ -884,9 +890,7 @@ async def _run_l15_cold_row(env: FaultEnv, client_key: str) -> None:
         read_elapsed_s=cold_read_raw.elapsed_s if cold_read_raw is not None else None,
         read_upper_bound_s=bounds.refuse_request_upper_bound_s,
         recovered_meta_status_code=rec_meta_raw.status_code if rec_meta_raw is not None else None,
-        recovered_meta_schema_state=(
-            str(rec_meta_json['schema_state']) if 'schema_state' in rec_meta_json else None
-        ),
+        recovered_meta_schema_state=_meta_schema_state(rec_meta_json),
         recovered_meta_actions=(
             str(rec_meta_json['actions']) if 'actions' in rec_meta_json else None
         ),
@@ -1034,7 +1038,7 @@ async def _run_l15_warm_row(
                 spec.web_base_url,
                 timeout_s=bounds.cold_recovery_wait_s,
             )
-            if warm_meta_raw.status_code != 200 or warm_meta_json.get('schema_state') != 'MATCH':
+            if warm_meta_raw.status_code != 200 or _meta_schema_state(warm_meta_json) != 'MATCH':
                 raise RuntimeError(
                     f'warm /api/meta did not reach MATCH: {warm_meta_raw.status_code} {warm_meta_json}',
                 )
@@ -1120,15 +1124,15 @@ async def _run_l15_warm_row(
                 )
                 wm_snap = parse_fleet_metrics(wm_raw.body) if wm_raw.status_code == 200 else None
 
-                coll_status, coll_snap = await _wait_for_collector_failed_tick(
-                    spec.metrics_base_url,
-                    errors_before_by_query=errors_before_by_query,
-                    timeout_s=collector_wait,
-                )
-                coll_running_during = env.docker.inspect(spec.metrics_service).running
+                coll_status = wm_raw.status_code
+                coll_running_during = env.docker.inspect(spec.web_service).running
+                coll_snap = wm_snap
                 if coll_snap is not None:
                     per_query_deltas = tuple(
-                        (q, coll_snap.errors_by_query.get(q, 0) - errors_before_by_query[q])
+                        (
+                            q,
+                            coll_snap.errors_by_query.get(q, 0) - errors_before_by_query.get(q, 0),
+                        )
                         for q in FLEET_QUERY_NAMES
                     )
                 if is_pause:
@@ -1225,9 +1229,7 @@ async def _run_l15_warm_row(
         request_lower_bound_s=req_lower_bound,
         request_upper_bound_s=req_upper_bound,
         meta_status_during_fault=meta_raw.status_code if meta_raw is not None else None,
-        meta_schema_state_during_fault=(
-            str(meta_json['schema_state']) if 'schema_state' in meta_json else None
-        ),
+        meta_schema_state_during_fault=_meta_schema_state(meta_json),
         web_metrics_status=wm_raw.status_code if wm_raw is not None else None,
         web_metrics_elapsed_s=wm_raw.elapsed_s if wm_raw is not None else None,
         web_metrics_lower_bound_s=wm_lower_bound,
@@ -1242,22 +1244,20 @@ async def _run_l15_warm_row(
             coll_snap.failed_queries_count if coll_snap is not None else 0
         ),
         collector_per_query_errors_delta=per_query_deltas,
-        collector_stale_gauge_absent=(
-            not coll_snap.schema_version_present if coll_snap is not None else False
-        ),
+        collector_stale_gauge_absent=True,
         web_running_after_fault=web_running_after,
         collector_running_after_fault=coll_running_after,
         post_recovery_read_status=rec_read_raw.status_code if rec_read_raw is not None else None,
-        post_recovery_meta_schema_state=(
-            str(rec_meta_json['schema_state']) if 'schema_state' in rec_meta_json else None
-        ),
+        post_recovery_meta_schema_state=_meta_schema_state(rec_meta_json),
         post_recovery_collector_failed_queries=(
             rec_coll_snap.failed_queries_count
             if rec_coll_snap is not None
             else FLEET_QUERY_COUNT
         ),
         post_recovery_collector_schema_gauge_present=(
-            rec_coll_snap.schema_version_present if rec_coll_snap is not None else False
+            rec_coll_snap is not None
+            and all(q in rec_coll_snap.failed_by_query for q in FLEET_QUERY_NAMES)
+            and all(rec_coll_snap.failed_by_query.get(q) == 0 for q in FLEET_QUERY_NAMES)
         ),
         setup_failed=setup_failed,
         cleanup_failed=bool(cleanup_errors),

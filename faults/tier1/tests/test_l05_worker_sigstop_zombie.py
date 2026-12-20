@@ -36,8 +36,7 @@ from typing import Any, Final
 import psycopg
 import pytest
 
-from horsies import TaskHandle, is_ok
-from horsies.monitoring import TaskDetail
+from faults.tier1.harness.compat_api import TaskDetail, TaskHandle, is_ok, send_task
 
 from faults.tier1.app import instance
 from faults.tier1.app.config import (
@@ -56,7 +55,7 @@ from faults.tier1.app.instance import (
 from faults.tier1.harness.db import (
     fetch_external_write_summary,
     fetch_pg_clock_epoch,
-    fetch_runner_heartbeat_timestamps,
+    fetch_worker_beat_state,
 )
 from faults.tier1.harness.docker_ctl import ChildProcState, ContainerState, ProcStatSample
 from faults.tier1.harness.invariants import ExitExpectation
@@ -296,6 +295,8 @@ class _L5DispatchedBatch:
     parent_pid: int
     topology_valid: bool
     attempt1_mode_ok: dict[str, bool]
+    worker_hostname: str
+    beat_baseline_count: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -339,19 +340,19 @@ async def _send_l5_subcase(
 ) -> TaskHandle[Any, Any]:
     match (spec.execution_mode, spec.retryable):
         case (TaskExecutionKind.ISOLATED, True):
-            sent = await fault_l5_zombie.send_async(
+            sent = await send_task(fault_l5_zombie, 
                 run_id=run_id, case_id=spec.case_id, hold_timeout_s=hold_timeout_s,
             )
         case (TaskExecutionKind.ISOLATED, False):
-            sent = await fault_l5_zombie_default_policy.send_async(
+            sent = await send_task(fault_l5_zombie_default_policy, 
                 run_id=run_id, case_id=spec.case_id, hold_timeout_s=hold_timeout_s,
             )
         case (TaskExecutionKind.SHARED_ASYNC, True):
-            sent = await fault_l5_zombie_shared_async.send_async(
+            sent = await send_task(fault_l5_zombie_shared_async, 
                 run_id=run_id, case_id=spec.case_id, hold_timeout_s=hold_timeout_s,
             )
         case (TaskExecutionKind.SHARED_THREAD, True):
-            sent = await fault_l5_zombie_shared_thread.send_async(
+            sent = await send_task(fault_l5_zombie_shared_thread, 
                 run_id=run_id, case_id=spec.case_id, hold_timeout_s=hold_timeout_s,
             )
         case _:
@@ -441,6 +442,12 @@ async def _dispatch_l5_batch(
     hold_timeout_s: float,
     expected_task_ids: list[str],
 ) -> _L5DispatchedBatch:
+    worker_hostname = await asyncio.to_thread(
+        lambda: fault_env.docker.inspect('worker').hostname,
+    )
+    baseline = await asyncio.to_thread(
+        fetch_worker_beat_state, fault_env.direct_db_url, hostname=worker_hostname,
+    )
     handles: dict[str, TaskHandle[Any, Any]] = {}
     for spec in L5_SUBCASES:
         handle = await _send_l5_subcase(spec, run_id=run_id, hold_timeout_s=hold_timeout_s)
@@ -484,37 +491,57 @@ async def _dispatch_l5_batch(
         parent_pid=parent_pid,
         topology_valid=topology_valid,
         attempt1_mode_ok=attempt1_mode_ok,
+        worker_hostname=worker_hostname,
+        beat_baseline_count=int(baseline['beat_count']),
     )
 
 
 async def _wait_runner_beats_for_all(
     direct_db_url: str,
     *,
-    task_ids: list[str],
+    hostname: str,
+    baseline_count: int,
     min_beats: int,
     timeout_s: float,
-) -> dict[str, list[float]]:
+) -> None:
     deadline = time.monotonic() + timeout_s
     while True:
-        ts_by_task = await asyncio.to_thread(
-            fetch_runner_heartbeat_timestamps, direct_db_url, task_ids=task_ids,
+        state = await asyncio.to_thread(
+            fetch_worker_beat_state, direct_db_url, hostname=hostname,
         )
-        if all(len(ts_by_task.get(tid, [])) >= min_beats for tid in task_ids):
-            return ts_by_task
+        if int(state['beat_count']) - baseline_count >= min_beats:
+            return
         if time.monotonic() >= deadline:
-            return ts_by_task
+            return
         await asyncio.sleep(L5_BEATS_POLL_S)
+
+
+def _beat_series_from_state(
+    state: dict[str, Any],
+    *,
+    baseline_count: int,
+    case_ids: tuple[str, ...],
+) -> dict[str, list[float]]:
+    delta = max(0, int(state['beat_count']) - baseline_count)
+    alive = state.get('alive_at_epoch')
+    series = [float(alive)] * delta if isinstance(alive, (int, float)) else []
+    return {case_id: list(series) for case_id in case_ids}
 
 
 async def _read_runner_beat_series(
     direct_db_url: str,
-    handles: dict[str, TaskHandle[Any, Any]],
+    *,
+    hostname: str,
+    baseline_count: int,
 ) -> dict[str, list[float]]:
-    tids = [str(handles[s.case_id].task_id) for s in L5_SUBCASES]
-    ts_by_task = await asyncio.to_thread(
-        fetch_runner_heartbeat_timestamps, direct_db_url, task_ids=tids,
+    state = await asyncio.to_thread(
+        fetch_worker_beat_state, direct_db_url, hostname=hostname,
     )
-    return {s.case_id: list(ts_by_task.get(str(handles[s.case_id].task_id), [])) for s in L5_SUBCASES}
+    return _beat_series_from_state(
+        state,
+        baseline_count=baseline_count,
+        case_ids=tuple(s.case_id for s in L5_SUBCASES),
+    )
 
 
 async def _prepare_and_sigstop_for_phase(
@@ -567,7 +594,8 @@ async def _prepare_and_sigstop_for_phase(
         if lease_phase is L5LeasePhase.AFTER_BEATS:
             await _wait_runner_beats_for_all(
                 fault_env.direct_db_url,
-                task_ids=[str(batch.handles[s.case_id].task_id) for s in L5_SUBCASES],
+                hostname=batch.worker_hostname,
+                baseline_count=batch.beat_baseline_count,
                 min_beats=beat_bounds.min_passes,
                 timeout_s=beats_wait_timeout_s,
             )
@@ -588,7 +616,11 @@ async def _prepare_and_sigstop_for_phase(
             )
             for s in L5_SUBCASES
         }
-        beats_after = await _read_runner_beat_series(fault_env.direct_db_url, batch.handles)
+        beats_after = await _read_runner_beat_series(
+            fault_env.direct_db_url,
+            hostname=batch.worker_hostname,
+            baseline_count=batch.beat_baseline_count,
+        )
         beat_counts = {cid: len(ts) for cid, ts in beats_after.items()}
 
         if (
@@ -767,7 +799,9 @@ async def _execute_stopped_window(
             for spec, detail in zip(L5_SUBCASES, details, strict=True):
                 pre_sigcont_details[spec.case_id] = detail
             beats_before_sigcont = await _read_runner_beat_series(
-                fault_env.direct_db_url, batch.handles,
+                fault_env.direct_db_url,
+                hostname=batch.worker_hostname,
+                baseline_count=batch.beat_baseline_count,
             )
             parent_before_release = await asyncio.to_thread(
                 fault_env.docker.sample_proc_stat, 'worker', batch.parent_pid,

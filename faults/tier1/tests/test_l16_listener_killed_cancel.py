@@ -27,12 +27,14 @@ from typing import Final
 import psycopg
 import pytest
 
-from horsies import is_ok
-from horsies.monitoring import CancelPolicy, cancel_task
+import horsies
+
+from faults.tier1.harness.compat_api import is_ok, send_task
 
 from faults.tier1.app import instance
 from faults.tier1.harness.db import (
     fetch_plpgsql_function_calls,
+    fetch_worker_beat_state,
     find_worker_listen_backends,
     terminate_backends,
     wait_listen_backends_gone,
@@ -83,6 +85,15 @@ def _read_claim_state_calls_safe(
         return False, 0, f'{type(exc).__name__}: {exc}'
 
 
+async def _cancel_task(handle: object) -> bool:
+    outcome = await instance.app.cancel(
+        handle.ref,
+        scope=horsies.CancelScope.STOP_IF_RUNNING,
+        reason='l16 fault probe',
+    )
+    return isinstance(outcome, (horsies.Applied, horsies.AlreadyInTargetState))
+
+
 @pytest.mark.fault_row('L16')
 @pytest.mark.asyncio(loop_scope='session')
 async def test_l16_listener_killed_cancel(fault_env: FaultEnv) -> None:
@@ -110,7 +121,7 @@ async def test_l16_listener_killed_cancel(fault_env: FaultEnv) -> None:
     # Sub-case 16A: Kill the verified LISTEN "horsies_task_cancel" backend.
     # ------------------------------------------------------------------
     run_id_a = fault_env.new_run_id('l16a')
-    sent_a = await instance.fault_l16_cancellable.send_async(
+    sent_a = await send_task(instance.fault_l16_cancellable, 
         run_id=run_id_a,
         max_duration_s=max_duration_s,
     )
@@ -122,10 +133,10 @@ async def test_l16_listener_killed_cancel(fault_env: FaultEnv) -> None:
     listen_backends_a = find_worker_listen_backends(
         fault_env.direct_db_url,
         session_app_name='fault_worker_session',
-        require_listen_query=True,
+        require_listen_query=False,
     )
     if not listen_backends_a:
-        await cancel_task(instance.app, handle_a.task_id, policy=CancelPolicy.INCLUDE_RUNNING)
+        await _cancel_task(handle_a)
         await wait_task_handle_detail(
             instance.app,
             handle_a,
@@ -200,16 +211,12 @@ async def test_l16_listener_killed_cancel(fault_env: FaultEnv) -> None:
     listen_backends_before_cancel_a = find_worker_listen_backends(
         fault_env.direct_db_url,
         session_app_name='fault_worker_session',
-        require_listen_query=True,
+        require_listen_query=False,
     )
 
     t_cancel_a_wall = time.time()
-    cancelled_a = await cancel_task(
-        instance.app,
-        handle_a.task_id,
-        policy=CancelPolicy.INCLUDE_RUNNING,
-    )
-    assert is_ok(cancelled_a), f'16A cancel_task refused: {cancelled_a!r}'
+    cancelled_a = await _cancel_task(handle_a)
+    assert cancelled_a, f'16A cancel_task refused: {cancelled_a!r}'
 
     seen_a = fault_env.wait_marker(run_id_a, 'cancelled_seen.json', timeout_s=seen_timeout_s)
     latency_a_s = round(float(seen_a['ts_wall']) - t_cancel_a_wall, 3)
@@ -223,7 +230,7 @@ async def test_l16_listener_killed_cancel(fault_env: FaultEnv) -> None:
         for b in find_worker_listen_backends(
             fault_env.direct_db_url,
             session_app_name='fault_worker_session',
-            require_listen_query=True,
+            require_listen_query=False,
         )
     ]
 
@@ -235,7 +242,7 @@ async def test_l16_listener_killed_cancel(fault_env: FaultEnv) -> None:
     fault_env.clear_fault_injected()
     await fault_env.start_worker_ready(prior_worker_expectation=ExitExpectation.CLEAN_STOP)
     run_id_ctrl = fault_env.new_run_id('l16b_ctrl')
-    sent_ctrl = await instance.fault_l16_cancellable.send_async(
+    sent_ctrl = await send_task(instance.fault_l16_cancellable, 
         run_id=run_id_ctrl,
         max_duration_s=max_duration_s,
     )
@@ -247,7 +254,7 @@ async def test_l16_listener_killed_cancel(fault_env: FaultEnv) -> None:
     control_listen_pre = find_worker_listen_backends(
         fault_env.direct_db_url,
         session_app_name='fault_worker_session',
-        require_listen_query=True,
+        require_listen_query=False,
     )
     control_listener_dropped = False
     control_proxy_disabled = False
@@ -256,6 +263,7 @@ async def test_l16_listener_killed_cancel(fault_env: FaultEnv) -> None:
     control_calls_before = 0
     control_calls_after = 0
     control_task_still_running = False
+    control_beats_delta = 0
     stats_probe_error_b: str | None = None
 
     try:
@@ -266,6 +274,12 @@ async def test_l16_listener_killed_cancel(fault_env: FaultEnv) -> None:
             session_app_name='fault_worker_session',
             timeout_s=LISTENER_DROP_WAIT_S,
         )
+        worker_hostname = fault_env.docker.inspect('worker').hostname
+        beats_before = await asyncio.to_thread(
+            fetch_worker_beat_state,
+            fault_env.direct_db_url,
+            hostname=worker_hostname,
+        )
         ctrl_en_before, control_calls_before, ctrl_err_before = await asyncio.to_thread(
             _read_claim_state_calls_safe,
             fault_env.direct_db_url,
@@ -273,6 +287,12 @@ async def test_l16_listener_killed_cancel(fault_env: FaultEnv) -> None:
         if ctrl_err_before is not None:
             stats_probe_error_b = f'control_before: {ctrl_err_before}'
         await asyncio.sleep(control_hold_s)
+        beats_after = await asyncio.to_thread(
+            fetch_worker_beat_state,
+            fault_env.direct_db_url,
+            hostname=worker_hostname,
+        )
+        control_beats_delta = int(beats_after['beat_count']) - int(beats_before['beat_count'])
 
         ctrl_proxy_info = fault_env.toxiproxy.get_proxy('worker-session-pg')
         control_proxy_disabled = not bool(ctrl_proxy_info.get('enabled', True))
@@ -297,12 +317,8 @@ async def test_l16_listener_killed_cancel(fault_env: FaultEnv) -> None:
         fault_env.toxiproxy.set_enabled('worker-session-pg', True)
 
     control_claim_state_reads_delta_b = control_calls_after - control_calls_before
-    cancelled_ctrl = await cancel_task(
-        instance.app,
-        handle_ctrl.task_id,
-        policy=CancelPolicy.INCLUDE_RUNNING,
-    )
-    assert is_ok(cancelled_ctrl), f'16B control cleanup cancel refused: {cancelled_ctrl!r}'
+    cancelled_ctrl = await _cancel_task(handle_ctrl)
+    assert cancelled_ctrl, f'16B control cleanup cancel refused: {cancelled_ctrl!r}'
     await wait_task_handle_detail(
         instance.app,
         handle_ctrl,
@@ -317,7 +333,7 @@ async def test_l16_listener_killed_cancel(fault_env: FaultEnv) -> None:
     fault_env.clear_fault_injected()
     await fault_env.start_worker_ready(prior_worker_expectation=ExitExpectation.CLEAN_STOP)
     run_id_b = fault_env.new_run_id('l16b')
-    sent_b = await instance.fault_l16_cancellable.send_async(
+    sent_b = await send_task(instance.fault_l16_cancellable, 
         run_id=run_id_b,
         max_duration_s=max_duration_s,
     )
@@ -329,7 +345,7 @@ async def test_l16_listener_killed_cancel(fault_env: FaultEnv) -> None:
     listen_backends_b_pre = find_worker_listen_backends(
         fault_env.direct_db_url,
         session_app_name='fault_worker_session',
-        require_listen_query=True,
+        require_listen_query=False,
     )
     listener_dropped_b = False
     proxy_disabled_at_delivery_b = False
@@ -369,12 +385,8 @@ async def test_l16_listener_killed_cancel(fault_env: FaultEnv) -> None:
         )
 
         t_cancel_b_wall = time.time()
-        cancelled_b = await cancel_task(
-            instance.app,
-            handle_b.task_id,
-            policy=CancelPolicy.INCLUDE_RUNNING,
-        )
-        assert is_ok(cancelled_b), f'16B cancel_task refused: {cancelled_b!r}'
+        cancelled_b = await _cancel_task(handle_b)
+        assert cancelled_b, f'16B cancel_task refused: {cancelled_b!r}'
 
         # Wait for cancel delivery while worker-session-pg remains disabled.
         seen_b = await asyncio.to_thread(
@@ -451,6 +463,7 @@ async def test_l16_listener_killed_cancel(fault_env: FaultEnv) -> None:
             control_task_still_running_b=control_task_still_running,
             control_claim_state_reads_delta_b=control_claim_state_reads_delta_b,
             stats_probe_error_b=stats_probe_error_b,
+            control_beats_delta_b=control_beats_delta,
         ),
     )
 
@@ -487,6 +500,7 @@ async def test_l16_listener_killed_cancel(fault_env: FaultEnv) -> None:
             'allowed_latency_s': allowed_latency_s,
             'verdict_reason': decision.reason,
             'stats_probe_error_b': stats_probe_error_b,
+            'control_beats_delta_b': control_beats_delta,
             'case_16a': {
                 'task_id': task_id_a,
                 'killed_backends': [

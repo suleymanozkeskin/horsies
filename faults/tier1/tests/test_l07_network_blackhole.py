@@ -26,7 +26,7 @@ from typing import Any, Final, assert_never
 
 import pytest
 
-from horsies import is_ok
+from faults.tier1.harness.compat_api import is_ok, send_task
 
 from faults.tier1.app import instance
 from faults.tier1.app.instance import fault_l7_blackhole
@@ -133,10 +133,11 @@ async def _run_l7_subcase(
     await env.start_worker_ready(prior_worker_expectation=ExitExpectation.FAIL_CLOSED)
 
     regain_bound_s = env.timing.liveness_regain_bound_s
+    self_stop_after_s = env.timing.fail_closed_window_s
     owner_gone_span_s = env.timing.owner_gone_span_s
     liveness_path_reachable = env.timing.liveness_fail_closed_isolated
     attempt1_max_s = max(ATTEMPT1_MIN_S, env.timing.running_stale_s + ATTEMPT1_MARGIN_S)
-    sent = await fault_l7_blackhole.send_async(
+    sent = await send_task(fault_l7_blackhole,
         run_id=run_id,
         attempt1_max_s=attempt1_max_s,
     )
@@ -156,11 +157,8 @@ async def _run_l7_subcase(
     child_pid = int(initial_ticks[0]['pid'])
     await env.start_reaper_ready()
 
-    liveness_exit_upper_bound_s = regain_bound_s + LIVENESS_EXIT_MARGIN_S
-    child_kill_upper_bound_s = (
-        min(regain_bound_s, env.timing.fail_closed_window_s)
-        + CHILD_KILL_UPPER_MARGIN_S
-    )
+    liveness_exit_upper_bound_s = self_stop_after_s + LIVENESS_EXIT_MARGIN_S
+    child_kill_upper_bound_s = self_stop_after_s + CHILD_KILL_UPPER_MARGIN_S
     recovery_margin_s = (
         env.timing.check_interval_s
         + env.timing.crashed_worker_recovery_grace_s
@@ -287,6 +285,11 @@ async def _run_l7_subcase(
 
     if mechanism is L7FaultMechanism.PAUSE:
         wait_postgres(env.direct_db_url, timeout_s=POSTGRES_READY_TIMEOUT_S)
+        # Redesigned workers all carry the monotonic beat watchdog. A frozen
+        # PostgreSQL past self_stop_after self-stops the peer reaper too, so a
+        # fresh peer reaper is started after unpause to recover the held task
+        # strictly after the worker self-stopped.
+        await env.start_reaper_ready()
 
     post_clear_exit = (
         state_during_fault
@@ -344,6 +347,7 @@ async def _run_l7_subcase(
         'fault_proven': fault_proven,
         'paused_before_unpause': paused_before_unpause,
         'liveness_path_reachable': liveness_path_reachable,
+        'self_stop_after_s': self_stop_after_s,
         'child_state_during_fault': child_state_during_fault.value,
         'child_process_gone_during_fault': child_process_gone_during_fault,
         'attempt1_finished_normally': attempt1_finished_marker is not None,
@@ -396,27 +400,27 @@ async def test_l07_network_blackhole(fault_env: FaultEnv) -> None:
     expected_task_ids: list[str] = []
 
     regain_bound_s = fault_env.timing.liveness_regain_bound_s
+    self_stop_after_s = fault_env.timing.fail_closed_window_s
     owner_gone_span_s = fault_env.timing.owner_gone_span_s
     liveness_path_reachable = fault_env.timing.liveness_fail_closed_isolated
     if liveness_path_reachable:
         invariant = (
-            f'Liveness watchdog kills held children and exits 79 at derived '
-            f'regain_bound={regain_bound_s:g}s under blackhole and docker pause; '
-            'idle reaper survives and recovers with zero concurrent overlap'
+            f'Liveness watchdog kills held children and self-stops before '
+            f'self_stop_after={self_stop_after_s:g}s under blackhole and docker pause; '
+            'peer reaper recovers after unpause with zero concurrent overlap'
         )
     else:
-        margin_s = fault_env.timing.fail_closed_window_s - fault_env.timing.runner_heartbeat_s
         invariant = (
             f'Fail-closed watchdog kills held children within '
-            f'{min(regain_bound_s, fault_env.timing.fail_closed_window_s):g}s with zero overlap '
-            'under blackhole and docker pause; exit-79 liveness path is not isolated from '
-            f'runner-heartbeat fail-closed (W-I={margin_s:g}s <= RB={regain_bound_s:g}s)'
+            f'{self_stop_after_s:g}s with zero overlap under blackhole and docker pause; '
+            'the liveness exit path is not isolated from runner-heartbeat fail-closed on this profile'
         )
     fault_label = (
         'Network blackhole (Toxiproxy timeout=0) and frozen PostgreSQL server (docker pause)'
     )
     precondition_label = (
-        f'fail_stale_running=True; derived worker regain_bound={regain_bound_s:g}s / '
+        f'fail_stale_running=True; worker self_stop_after={self_stop_after_s:g}s / '
+        f'regain_bound={regain_bound_s:g}s / '
         f'owner_gone_span={owner_gone_span_s:g}s '
         '(reaper reads owner recorded regain_bound + OWNER_GONE_MARGIN)'
     )
@@ -479,6 +483,7 @@ async def test_l07_network_blackhole(fault_env: FaultEnv) -> None:
             'profile': fault_env.timing.name,
             'verdict_reason': decision.reason,
             'liveness_path_reachable': liveness_path_reachable,
+            'self_stop_after_s': self_stop_after_s,
             'liveness_regain_bound_s': regain_bound_s,
             'owner_gone_span_s': owner_gone_span_s,
             'fail_closed_window_s': fault_env.timing.fail_closed_window_s,

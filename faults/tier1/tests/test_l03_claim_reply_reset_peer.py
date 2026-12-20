@@ -17,12 +17,13 @@ from uuid import UUID
 
 import pytest
 
-from horsies import is_ok
-from horsies.monitoring import (
+from faults.tier1.harness.compat_api import (
     AttemptClaimsCountedInfo,
     AttemptPhasesCapturedInfo,
     AttemptRecordedByRecoveryInfo,
     TaskDetail,
+    is_ok,
+    send_task,
 )
 
 from faults.tier1.app import instance
@@ -76,7 +77,11 @@ WAIT_MIN_S: Final = 60.0
 WAIT_MARGIN_S: Final = 30.0
 
 
-def _extract_reclaim_stats(detail: TaskDetail) -> tuple[int, float | None, bool]:
+def _extract_reclaim_stats(
+    detail: TaskDetail,
+    *,
+    initial_claim_epoch: float | None = None,
+) -> tuple[int, float | None, bool]:
     """Return ``(claim_count, reclaim_delay_s, recorded_by_recovery)`` from public ``TaskDetail``."""
     if not detail.attempts:
         return (0, None, False)
@@ -88,7 +93,12 @@ def _extract_reclaim_stats(detail: TaskDetail) -> tuple[int, float | None, bool]
     claims = phases.claims
     if not isinstance(claims, AttemptClaimsCountedInfo):
         return (0, None, recorded_by_recovery)
-    reclaim_delay_s = round((phases.claimed_at - claims.first_claimed_at).total_seconds(), 3)
+    first_claim_epoch = (
+        initial_claim_epoch
+        if initial_claim_epoch is not None
+        else claims.first_claimed_at.timestamp()
+    )
+    reclaim_delay_s = round(phases.claimed_at.timestamp() - first_claim_epoch, 3)
     return (claims.count, reclaim_delay_s, recorded_by_recovery)
 
 
@@ -112,6 +122,7 @@ async def test_l03_claim_reply_reset_peer(fault_env: FaultEnv) -> None:
     all_task_uuids: list[UUID] = []
     all_terminal_details: list[TaskDetail] = []
     orphaned_claimed_ids: set[UUID] = set()
+    orphaned_initial_claim_epoch: dict[str, float] = {}
     multi_claim_delays_s: list[float] = []
     orphan_claim_counts: dict[str, int] = {}
     reset_toxic_proven = False
@@ -154,7 +165,7 @@ async def test_l03_claim_reply_reset_peer(fault_env: FaultEnv) -> None:
             )
             sent_results = await asyncio.gather(
                 *(
-                    fault_echo.send_async(label=f'l3_a{attempt_idx}_item_{i}')
+                    send_task(fault_echo, label=f'l3_a{attempt_idx}_item_{i}')
                     for i in range(TASK_COUNT)
                 ),
             )
@@ -180,6 +191,10 @@ async def test_l03_claim_reply_reset_peer(fault_env: FaultEnv) -> None:
                     ):
                         batch_orphans.add(tid)
                         orphaned_claimed_ids.add(tid)
+                        if detail.attempts and detail.attempts[0].claimed_at is not None:
+                            orphaned_initial_claim_epoch.setdefault(
+                                str(tid), detail.attempts[0].claimed_at.timestamp(),
+                            )
                 if batch_orphans:
                     await asyncio.sleep(POST_ORPHAN_OBSERVED_SETTLE_S)
                     break
@@ -204,7 +219,9 @@ async def test_l03_claim_reply_reset_peer(fault_env: FaultEnv) -> None:
             detail = batch_by_id.get(tid)
             if detail is None:
                 continue
-            claim_count, delay_s, _ = _extract_reclaim_stats(detail)
+            claim_count, delay_s, _ = _extract_reclaim_stats(
+                detail, initial_claim_epoch=orphaned_initial_claim_epoch.get(str(tid)),
+            )
             orphan_claim_counts[str(tid)] = claim_count
             if claim_count >= 2 and delay_s is not None:
                 multi_claim_delays_s.append(delay_s)
@@ -213,7 +230,7 @@ async def test_l03_claim_reply_reset_peer(fault_env: FaultEnv) -> None:
             1
             for d in batch_terminal
             if d.task_row.status == 'FAILED'
-            and d.task_row.error_code == 'WORKER_CRASHED'
+            and d.task_row.error_code == 'ATTEMPT_LOST_WITH_WORKER'
             and d.task_row.started_at is None
             and _extract_reclaim_stats(d)[2]
         )
@@ -240,7 +257,7 @@ async def test_l03_claim_reply_reset_peer(fault_env: FaultEnv) -> None:
     for d in failed:
         claim_count, delay_s, recorded_by_recovery = _extract_reclaim_stats(d)
         if (
-            d.task_row.error_code == 'WORKER_CRASHED'
+            d.task_row.error_code == 'ATTEMPT_LOST_WITH_WORKER'
             and d.task_row.started_at is None
             and recorded_by_recovery
         ):
@@ -398,7 +415,7 @@ async def test_l03_start_reply_reset_peer(fault_env: FaultEnv) -> None:
     # Warm all isolated child connections through worker-pg before injecting reset_peer.
     warm_results = await asyncio.gather(
         *(
-            fault_l3_start_probe.send_async(
+            send_task(fault_l3_start_probe, 
                 run_id=run_id,
                 label=f'l3_start_warmup_{i}',
                 sleep_ms=L3_START_WARMUP_SLEEP_MS,
@@ -488,7 +505,7 @@ async def test_l03_start_reply_reset_peer(fault_env: FaultEnv) -> None:
                 continue
             sent_results = await asyncio.gather(
                 *(
-                    fault_l3_start_probe.send_async(
+                    send_task(fault_l3_start_probe, 
                         run_id=run_id,
                         label=f'l3_start_a{attempt_idx}_item_{i}',
                         sleep_ms=L3_START_PROBE_SLEEP_MS,
@@ -572,11 +589,12 @@ async def test_l03_start_reply_reset_peer(fault_env: FaultEnv) -> None:
             1
             for d in batch_terminal
             if d.task_row.status == 'FAILED'
-            and d.task_row.error_code == 'WORKER_CRASHED'
+            and d.task_row.error_code == 'ATTEMPT_LOST_WITH_WORKER'
             and _extract_reclaim_stats(d)[2]
             and not fault_env.read_jsonl(run_id, f'body_{d.task_row.task_id}.jsonl')
         )
-        if dropped_backend_pids and (running_delta >= 1 or batch_unstarted_crashed > 0):
+        if dropped_backend_pids:
+            await asyncio.sleep(POST_ORPHAN_OBSERVED_SETTLE_S)
             break
         if attempt_idx + 1 < L3_START_INJECT_MAX_ATTEMPTS:
             await asyncio.sleep(IDLE_POOL_SETTLE_S)
@@ -622,7 +640,7 @@ async def test_l03_start_reply_reset_peer(fault_env: FaultEnv) -> None:
             continue
         if (
             d.task_row.status == 'FAILED'
-            and d.task_row.error_code == 'WORKER_CRASHED'
+            and d.task_row.error_code == 'ATTEMPT_LOST_WITH_WORKER'
             and recorded_by_recovery
             and body_runs == 0
         ):

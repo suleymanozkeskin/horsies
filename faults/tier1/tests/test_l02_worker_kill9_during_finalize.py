@@ -21,8 +21,12 @@ from typing import Any, Final
 
 import pytest
 
-from horsies import is_ok
-from horsies.monitoring import AttemptFinalizingMarkedInfo, AttemptPhasesCapturedInfo
+from faults.tier1.harness.compat_api import (
+    AttemptFinalizingMarkedInfo,
+    AttemptPhasesCapturedInfo,
+    is_ok,
+    send_task,
+)
 
 from faults.tier1.app import instance
 from faults.tier1.app.instance import fault_l2_finalize_once, fault_l2_finalize_retryable
@@ -61,7 +65,7 @@ async def _run_kill9_case(
         env.timing.worker_state_snapshot_interval_ms / 1000.0 + HOLD_TIMEOUT_MARGIN_S,
     )
     task_fn = fault_l2_finalize_retryable if retryable else fault_l2_finalize_once
-    sent = await task_fn.send_async(
+    sent = await send_task(task_fn, 
         run_id=run_id,
         case_id=case_id,
         hold_timeout_s=hold_timeout_s,

@@ -67,19 +67,11 @@ from uuid import UUID
 import psycopg
 import pytest
 
-from horsies import (
-    Horsies,
-    Ok,
-    Result,
-    TaskError,
-    TaskSendEnqueueFailed,
-    is_err,
-    is_ok,
-)
+import horsies
 
 from faults.tier1.app import instance
-from faults.tier1.app.config import build_app_config
-from faults.tier1.app.instance import fault_l1_finalize, fault_l7_blackhole
+from faults.tier1.app.instance import fault_echo, fault_l1_finalize, fault_l7_blackhole
+from faults.tier1.harness.compat_api import is_ok, send_task
 from faults.tier1.harness.db import (
     PG_TOO_MANY_CONNECTIONS_SQLSTATE,
     ConnectionExhaustionHog,
@@ -90,6 +82,7 @@ from faults.tier1.harness.db import (
 from faults.tier1.harness.docker_ctl import ChildProcState
 from faults.tier1.harness.invariants import ExitExpectation
 from faults.tier1.harness.public_api import (
+    db_uuid_of,
     read_task_detail,
     wait_task_handle_detail,
     wait_tasks_detail,
@@ -148,8 +141,8 @@ class L40CleanupError(RuntimeError):
     """Raised after verdict recording when post-subcase connection hog cleanup fails."""
 
 
-def _make_fresh_producer(db_url: str, *, app_suffix: str) -> tuple[Horsies, Any]:
-    """Create an unwarmed single-slot producer ``Horsies`` app targeting ``db_url``."""
+def _make_fresh_producer(db_url: str, *, app_suffix: str) -> horsies.AsyncHorsies:
+    """Create an unwarmed single-slot producer app targeting ``db_url``."""
     base, sep, qs = db_url.partition('?')
     parts = [
         p
@@ -158,20 +151,14 @@ def _make_fresh_producer(db_url: str, *, app_suffix: str) -> tuple[Horsies, Any]
     ]
     parts.append(f'application_name=fault_l40_prod_{app_suffix}')
     url = f'{base}?{"&".join(parts)}'
-    cfg = build_app_config(
-        db_url=url,
-        session_db_url=url,
-        pool_pre_ping=True,
-        pool_size=1,
-        max_overflow=0,
+    database = horsies.Database(url=url, pool_size=1)
+    created = horsies.AsyncHorsies.create(
+        horsies.Definitions(tasks=(fault_echo,)),
+        database=database,
     )
-    app = Horsies(cfg)
-
-    @app.task(name='fault_echo')
-    def probe_echo(*, label: str) -> Result[str, TaskError]:
-        return Ok(label)
-
-    return app, probe_echo
+    if not isinstance(created, horsies.Ok):
+        raise RuntimeError(f'fresh producer create refused: {created.error}')
+    return created.value
 
 
 async def _probe_send_during_exhaustion(
@@ -179,24 +166,24 @@ async def _probe_send_during_exhaustion(
     *,
     tag: str,
 ) -> tuple[bool, bool, str | None, str]:
-    """Call ``send_async`` on an unwarmed producer.
+    """Call ``send`` on an unwarmed producer during connection exhaustion.
 
-    Returns ``(returned_ok, retryable_enqueue_err, cause_class, detail_repr)``.
-    ``TaskSendEnqueueFailed`` exposes class and ``retryable`` (plus optional ``cause``
-    when present).
+    Returns ``(returned_ok, retryable_transient_err, cause_class, detail_repr)``.
     """
-    probe_app, probe_echo = _make_fresh_producer(db_url, app_suffix=f'{tag}_exhaust')
+    probe_app = _make_fresh_producer(db_url, app_suffix=f'{tag}_exhaust')
     try:
-        res = await probe_echo.send_async(label=f'l40_{tag}_exhaust')
-        if is_err(res):
-            err = res.err_value
-            retryable = isinstance(err, TaskSendEnqueueFailed) and bool(err.retryable)
-            cause = getattr(err, 'cause', None)
-            cause_class = type(cause).__name__ if cause is not None else None
-            return False, retryable, cause_class, repr(err)
-        return True, False, None, f'unexpected_ok:{res.ok_value.task_id}'
+        res = await probe_app.send(fault_echo, {'label': f'l40_{tag}_exhaust'})
+        match res:
+            case horsies.Sent(run=run):
+                return True, False, None, f'unexpected_ok:{db_uuid_of(run)}'
+            case horsies.NotSent(reason=reason):
+                transient = isinstance(reason, horsies.TransientError)
+                retryable = transient and reason.retry is horsies.RetryCondition.LATER
+                return False, retryable, type(reason).__name__, repr(reason)
+            case other:
+                return False, False, type(other).__name__, repr(other)
     finally:
-        await probe_app.get_broker().close_async()
+        await probe_app.close()
 
 
 async def _probe_send_after_release(
@@ -206,13 +193,13 @@ async def _probe_send_after_release(
     tracked_ids: list[str],
 ) -> bool:
     """Confirm a fresh producer can send and complete a task after hog release."""
-    probe_app, probe_echo = _make_fresh_producer(db_url, app_suffix=f'{tag}_post')
+    probe_app = _make_fresh_producer(db_url, app_suffix=f'{tag}_post')
     try:
-        res = await probe_echo.send_async(label=f'l40_{tag}_post')
-        if not is_ok(res):
+        res = await probe_app.send(fault_echo, {'label': f'l40_{tag}_post'})
+        if not isinstance(res, horsies.Sent):
             return False
-        tid = res.ok_value.task_id
-        tracked_ids.append(str(tid))
+        tid = db_uuid_of(res.run)
+        tracked_ids.append(tid)
         try:
             details = await wait_tasks_detail(
                 instance.app,
@@ -223,7 +210,7 @@ async def _probe_send_after_release(
             return False
         return len(details) == 1 and details[0].task_row.status == 'COMPLETED'
     finally:
-        await probe_app.get_broker().close_async()
+        await probe_app.close()
 
 
 async def _run_below_w(
@@ -239,7 +226,8 @@ async def _run_below_w(
     task_ids: list[UUID] = []
     case_ids = [f'bw_{i}' for i in range(BELOW_W_TASK_COUNT)]
     for cid in case_ids:
-        sent = await fault_l1_finalize.send_async(
+        sent = await send_task(
+            fault_l1_finalize,
             run_id=run_id,
             case_id=cid,
             hold_timeout_s=BELOW_W_HOLD_TIMEOUT_S,
@@ -467,7 +455,8 @@ async def _run_past_w(
         PAST_W_ATTEMPT1_MIN_S,
         env.timing.running_stale_s + PAST_W_ATTEMPT1_MARGIN_S,
     )
-    sent = await fault_l7_blackhole.send_async(
+    sent = await send_task(
+        fault_l7_blackhole,
         run_id=run_id,
         attempt1_max_s=attempt1_max_s,
     )
@@ -491,10 +480,7 @@ async def _run_past_w(
         env.timing.liveness_regain_bound_s,
     )
     hold_budget_s = fail_closed_bound_s + PAST_W_HOLD_MARGIN_S
-    child_kill_upper_bound_s = (
-        min(env.timing.fail_closed_window_s, env.timing.liveness_regain_bound_s)
-        + PAST_W_CHILD_KILL_MARGIN_S
-    )
+    child_kill_upper_bound_s = env.timing.fail_closed_window_s + PAST_W_CHILD_KILL_MARGIN_S
     worker_exit_upper_bound_s = hold_budget_s
 
     hog = ConnectionExhaustionHog(env.direct_db_url)

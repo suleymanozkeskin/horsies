@@ -66,16 +66,14 @@ services:
       FAULT_SESSION_DB_URL: postgresql://horsies:horsies@toxiproxy:15434/horsies_faults?application_name=fault_worker_session
       FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults?application_name=fault_ext_writer
       FAULT_SHARED_DIR: /fault-shared
+      FAULT_METRICS_PORT: "9101"
+      FAULT_METRICS_PROXY_PORT: "9100"
     volumes:
       - fault_shared:/fault-shared
     command:
-      - horsies
-      - worker
-      - faults.tier1.app.instance:app
-      - --profile
-      - fault-worker
-      - --metrics-listen
-      - 0.0.0.0:9100
+      - sh
+      - -c
+      - "python -m faults.tier1.app.metrics_proxy & exec horsies worker faults.tier1.app.instance:worker_app"
     networks:
       - fault_net
 
@@ -89,16 +87,14 @@ services:
       FAULT_SESSION_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults?application_name=fault_reaper_session
       FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults?application_name=fault_ext_reaper
       FAULT_SHARED_DIR: /fault-shared
+      FAULT_METRICS_PORT: "9101"
+      FAULT_METRICS_PROXY_PORT: "9100"
     volumes:
       - fault_shared:/fault-shared
     command:
-      - horsies
-      - worker
-      - faults.tier1.app.instance:app
-      - --profile
-      - fault-reaper
-      - --metrics-listen
-      - 0.0.0.0:9100
+      - sh
+      - -c
+      - "python -m faults.tier1.app.metrics_proxy & exec horsies worker faults.tier1.app.instance:reaper_app"
     networks:
       - fault_net
 
@@ -117,9 +113,7 @@ services:
     command:
       - horsies
       - worker
-      - faults.tier1.app.instance:app
-      - --profile
-      - fault-worker
+      - faults.tier1.app.instance:worker_app
     networks:
       - fault_net
 
@@ -135,16 +129,14 @@ services:
       FAULT_SESSION_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults?application_name=fault_worker_oom_session
       FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults?application_name=fault_ext_oom
       FAULT_SHARED_DIR: /fault-shared
+      FAULT_METRICS_PORT: "9101"
+      FAULT_METRICS_PROXY_PORT: "9100"
     volumes:
       - fault_shared:/fault-shared
     command:
-      - horsies
-      - worker
-      - faults.tier1.app.instance:app
-      - --profile
-      - fault-worker
-      - --metrics-listen
-      - 0.0.0.0:9100
+      - sh
+      - -c
+      - "python -m faults.tier1.app.metrics_proxy & exec horsies worker faults.tier1.app.instance:worker_app"
     networks:
       - fault_net
 
@@ -159,19 +151,17 @@ services:
       FAULT_SESSION_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults?application_name=fault_l18_owner_session
       FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults?application_name=fault_ext_l18_owner
       FAULT_SHARED_DIR: /fault-shared
+      FAULT_METRICS_PORT: "9101"
+      FAULT_METRICS_PROXY_PORT: "9100"
     volumes:
       - fault_shared:/fault-shared
     # Uses fault-reaper (REAPER_ISOLATED_COUNT=2) so both isolated seats are
     # occupied by the two attempt-1 tasks during the lock, ensuring worker-l18-peer
     # claims attempt 2 on a distinct host.
     command:
-      - horsies
-      - worker
-      - faults.tier1.app.instance:app
-      - --profile
-      - fault-reaper
-      - --metrics-listen
-      - 0.0.0.0:9100
+      - sh
+      - -c
+      - "python -m faults.tier1.app.metrics_proxy & exec horsies worker faults.tier1.app.instance:reaper_app"
     networks:
       - fault_net
 
@@ -186,16 +176,14 @@ services:
       FAULT_SESSION_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults?application_name=fault_l18_peer_session
       FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults?application_name=fault_ext_l18_peer
       FAULT_SHARED_DIR: /fault-shared
+      FAULT_METRICS_PORT: "9101"
+      FAULT_METRICS_PROXY_PORT: "9100"
     volumes:
       - fault_shared:/fault-shared
     command:
-      - horsies
-      - worker
-      - faults.tier1.app.instance:app
-      - --profile
-      - fault-reaper
-      - --metrics-listen
-      - 0.0.0.0:9100
+      - sh
+      - -c
+      - "python -m faults.tier1.app.metrics_proxy & exec horsies worker faults.tier1.app.instance:reaper_app"
     networks:
       - fault_net
 

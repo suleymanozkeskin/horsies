@@ -34,7 +34,7 @@ from typing import Any, Final
 import psycopg
 import pytest
 
-from horsies import (
+from faults.tier1.harness.compat_api import (
     Err,
     Failed,
     Ok,
@@ -42,11 +42,12 @@ from horsies import (
     ReadResult,
     ReadWaitTimeout,
     Succeeded,
+    TaskDetail,
     TaskError,
     TaskHandle,
     is_ok,
+    send_task,
 )
-from horsies.monitoring import TaskDetail
 
 from faults.tier1.app import instance
 from faults.tier1.app.config import (
@@ -510,7 +511,7 @@ async def test_l20_sigterm_in_outage(fault_env: FaultEnv) -> None:
             worker_restart_base = worker_initial.restart_count
 
             for idx in range(L20_TASK_COUNT):
-                sent = await fault_l20_sigterm_finalize.send_async(
+                sent = await send_task(fault_l20_sigterm_finalize, 
                     run_id=run_id,
                     case_id=case_id,
                     item_idx=idx,
@@ -1111,7 +1112,7 @@ async def test_l21_past_regain_bound(fault_env: FaultEnv) -> None:
             worker_restart_base = fault_env.docker.inspect('worker').restart_count
 
             for idx in range(L21_TASK_COUNT):
-                sent = await fault_l21_regain_finalize.send_async(
+                sent = await send_task(fault_l21_regain_finalize, 
                     run_id=run_id,
                     case_id=case_id,
                     item_idx=idx,
@@ -1353,7 +1354,7 @@ async def test_l21_past_regain_bound(fault_env: FaultEnv) -> None:
 
                     evidence = classify_recovery_evidence(error_code, error_data)
                     evidence_kinds.append(evidence)
-                    if status == 'FAILED' and error_code == 'WORKER_CRASHED':
+                    if status == 'FAILED' and error_code == 'ATTEMPT_LOST_WITH_WORKER':
                         worker_crashed_count += 1
                     if attempts_count == 1:
                         single_attempt_tasks_count += 1

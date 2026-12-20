@@ -37,8 +37,13 @@ from uuid import UUID
 
 import pytest
 
-from horsies import Succeeded, WorkflowHandle, is_ok
-from horsies.monitoring import TaskDetail, WorkflowRunDetail
+from faults.tier1.harness.compat_api import (
+    Succeeded,
+    TaskDetail,
+    WorkflowHandle,
+    WorkflowRunDetail,
+    is_ok,
+)
 
 from faults.tier1.app import instance
 from faults.tier1.app.config import WORKER_ISOLATED_COUNT
@@ -370,11 +375,7 @@ async def test_l38_workflow_kill_between_phases(fault_env: FaultEnv) -> None:
         if wf_detail.run.status == 'COMPLETED':
             completed_workflows += 1
         expected = f'{label}:joined:{label}:B+{label}:C'
-        if not (
-            is_ok(read)
-            and isinstance(read.ok_value, Succeeded)
-            and read.ok_value.value == expected
-        ):
+        if not (isinstance(read, Succeeded) and read.value == expected):
             output_mismatches.append(f'{label}: got={read!r} expected={expected!r}')
 
     all_wf_task_ids = (
@@ -400,6 +401,7 @@ async def test_l38_workflow_kill_between_phases(fault_env: FaultEnv) -> None:
     held_phase2_completed_after_kill_and_grace = bool(post_kill_held_wf_ids)
     held_dependents_enqueued_after_kill = bool(post_kill_held_wf_ids)
     observed_grace_delays_s: list[float] = []
+    held_phase2_diagnostics: list[dict[str, object]] = []
 
     for wid in post_kill_held_wf_ids:
         wf_detail = wf_detail_by_id.get(wid)
@@ -422,6 +424,22 @@ async def test_l38_workflow_kill_between_phases(fault_env: FaultEnv) -> None:
         td_c = tasks_by_wf_idx.get((wid, node_c.node_index))
         if td_a is None or td_a.task_row.completed_at is None or len(td_a.attempts) != 1:
             held_step_a_single_attempt = False
+        held_phase2_diagnostics.append(
+            {
+                'wid': wid,
+                'node_a_index': node_a.node_index,
+                'td_a_found': td_a is not None,
+                'td_a_completed_at': (
+                    td_a.task_row.completed_at.timestamp()
+                    if td_a is not None and td_a.task_row.completed_at is not None
+                    else None
+                ),
+                'node_a_completed_at': (
+                    node_a.completed_at.timestamp() if node_a.completed_at is not None else None
+                ),
+                't_kill_wall': round(t_kill_wall, 6),
+            },
+        )
         if (
             td_a is None
             or td_a.task_row.completed_at is None
@@ -504,6 +522,7 @@ async def test_l38_workflow_kill_between_phases(fault_env: FaultEnv) -> None:
             't_kill_wall': round(t_kill_wall, 6),
             'crashed_worker_recovery_grace_s': fault_env.timing.crashed_worker_recovery_grace_s,
             'observed_grace_delays_s': observed_grace_delays_s,
+            'held_phase2_diagnostics': held_phase2_diagnostics,
             'held_step_a_single_attempt': held_step_a_single_attempt,
             'held_phase2_completed_after_kill_and_grace': held_phase2_completed_after_kill_and_grace,
             'held_dependents_enqueued_after_kill': held_dependents_enqueued_after_kill,
