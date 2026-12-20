@@ -9,8 +9,9 @@
 //!   writes the hidden trait item `BODY_FACTS`, so an impl without the attribute does not compile. In the client the
 //!   attribute also scans the `run` or `build` body at compile time (the floor lists of the body scan: clock,
 //!   randomness, network, database, environment, files, concurrency, unordered iteration, swallowed suspend, record
-//!   calls) and gives one `compile_error!` per finding at the span of the call. This design crate writes the item and
-//!   does not scan.
+//!   calls) and gives one `compile_error!` per finding at the span of the call. A body nested deeper than the scan walks
+//!   (`NESTING_BOUND` groups) is no compile error: the attribute writes the facts read until then and marks the body as
+//!   cut short, and `horsies check` lists `BODY_SCAN_BOUND_REACHED` for it.
 //!
 //! Written with no `syn` or `quote` (no crates.io on this machine).
 

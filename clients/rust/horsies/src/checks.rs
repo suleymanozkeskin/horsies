@@ -83,19 +83,24 @@ pub(crate) fn invalid_config_of(call: CallName, problems: Vec<ConfigProblem>) ->
 }
 
 /// The answer of the core, with the refusals of the compile listed beside the problems of the core. A refusal is a
-/// problem that this client finds in what the core does not receive (`Compiled::refusals`).
+/// problem that this client finds in what the core does not receive (`Compiled::refusals`). `findings_of` gives the
+/// findings of a passed answer: with a refusal the answer is invalid, and it lists those findings beside the refusals.
 fn answer_with_refusals<Passed>(
     call: CallName,
     core: Result<Passed, CoreInvalidConfig>,
     refusals: &[CheckProblem],
+    findings_of: impl Fn(&Passed) -> &[CheckProblem],
 ) -> Result<Passed, InvalidConfig> {
     let listed = |problems: &[CheckProblem]| problems.iter().map(config_problem_of).collect();
     match (core, refusals.is_empty()) {
         (Ok(passed), true) => Ok(passed),
         (Err(invalid), true) => Err(invalid_config_of(call, listed(invalid.problems.problems()))),
-        (Ok(_passed), false) => Err(invalid_config_of(
+        (Ok(passed), false) => Err(invalid_config_of(
             call,
-            listed(&merge_problems(refusals.to_vec(), Vec::new())),
+            listed(&merge_problems(
+                refusals.to_vec(),
+                findings_of(&passed).to_vec(),
+            )),
         )),
         (Err(invalid), false) => Err(invalid_config_of(
             call,
@@ -138,15 +143,18 @@ pub(crate) fn check_definitions_only(registry: &Registry) -> Result<CheckPassed,
         record_unions: &compiled.record_unions,
         host_problems: &compiled.client_problems,
     };
-    let answer = check_definitions(&inputs).map(|passed| CheckPassed {
+    let passed = answer_with_refusals(
+        CallName::Check,
+        check_definitions(&inputs),
+        &compiled.refusals,
+        |passed| passed.findings.as_slice(),
+    )?;
+    Ok(CheckPassed {
         definitions: passed.definitions,
         builders_run: passed.builders_run,
-        // The core's check gives no findings yet; the body-scan findings come with the check producer of the
-        // `#[horsies::workflow]` macro (waits for it).
-        findings: Vec::new(),
+        findings: passed.findings.iter().map(config_problem_of).collect(),
         defaults: passed.defaults.iter().map(definition_defaults_of).collect(),
-    });
-    answer_with_refusals(CallName::Check, answer, &compiled.refusals)
+    })
 }
 
 /// Checks `config` and the definitions of `registry`: the core's check over what this client declares.
@@ -191,7 +199,7 @@ pub(crate) fn check_config(
         body_scans: Vec::new(),
         record_unions: compiled.record_unions,
     };
-    answer_with_refusals(CallName::Create, check_client(inputs), &refusals)
+    answer_with_refusals(CallName::Create, check_client(inputs), &refusals, |_| &[])
 }
 
 #[cfg(test)]
