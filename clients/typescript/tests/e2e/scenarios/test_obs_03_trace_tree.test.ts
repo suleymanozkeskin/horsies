@@ -158,21 +158,6 @@ async function signalOrder(
   assert.equal(sent.kind, "SIGNALED", `signal to ${orderId}: ${JSON.stringify(sent)}`);
 }
 
-async function waitForSpans(
-  collector: SpanCollector,
-  count: number,
-  bound: H.Duration,
-): Promise<readonly SpanFacts[]> {
-  return await harness.waitUntil(
-    async () => {
-      const spans = collector.spans();
-
-      return spans.length >= count ? spans : undefined;
-    },
-    { bound, what: `${String(count)} exported spans at the collector` },
-  );
-}
-
 function checkNoPayloadAttributes(spans: readonly SpanFacts[], sentinels: readonly string[]): void {
   /** No span attribute has a payload-like key or carries a sentinel text of the scenario input. */
   for (const span of spans) {
@@ -249,37 +234,44 @@ function checkTraceTree(spans: readonly SpanFacts[], rootTrace: string, rootSpan
   assert.equal(root.name, "horsies.workflow.cmp01_fulfil_batch");
   assert.equal(root.parentSpanId, rootSpanId);
   assert.equal(root.attributes.get("horsies.workflow.id"), rootRunText);
+
   for (const span of tree) {
     const unknown = [...span.attributes.keys()].filter((key) => !TREE_ATTRIBUTE_KEYS.has(key));
 
     assert.equal(unknown.length, 0, `${span.name}: unexpected attributes ${JSON.stringify(unknown.sort())}`);
   }
+
   for (const span of runSpans) {
     if (span === root) {
       continue;
     }
+
     const parent = byId.get(span.parentSpanId);
 
     assert.ok(parent !== undefined && parent.name.startsWith("horsies.step."), `child run ${span.name} under a step span`);
   }
+
   for (const span of wakeSpans) {
     const parent = byId.get(span.parentSpanId);
 
     assert.ok(parent !== undefined && parent.name.startsWith("horsies.workflow."), `wake-up ${span.name} under a run span`);
     assert.equal(parent.attributes.get("horsies.workflow.id"), span.attributes.get("horsies.workflow.id"));
   }
+
   for (const span of stepSpans.concat(waitSpans)) {
     const parent = byId.get(span.parentSpanId);
 
     assert.ok(parent !== undefined && parent.name.startsWith("horsies.wake_up."), `step ${span.name} under a wake-up span`);
     assert.equal(parent.attributes.get("horsies.workflow.id"), span.attributes.get("horsies.workflow.id"));
   }
+
   for (const span of attempts) {
     const parent = byId.get(span.parentSpanId);
 
     assert.ok(parent !== undefined && parent.name.startsWith("horsies.step."), `attempt ${span.name} under a step span`);
     assert.equal(parent.attributes.get("horsies.workflow.id"), span.attributes.get("horsies.workflow.id"));
   }
+
   const price = attempts.filter((span) => span.attributes.get("horsies.task.name") === "cmp01_price_batch");
 
   assert.equal(price.length, 2);
@@ -290,27 +282,32 @@ function checkTraceTree(spans: readonly SpanFacts[], rootTrace: string, rootSpan
   const runsWithSignal = runSpans.filter((span) => span.events.some((event) => event.name === "horsies.signal.accepted"));
 
   assert.equal(runsWithSignal.length, 2);
+
   for (const span of runsWithSignal) {
     const names = span.events.map((event) => event.name);
 
     assert.equal(names.filter((name) => name === "horsies.signal.accepted").length, 1);
     assert.equal(names.filter((name) => name === "horsies.signal.consumed").length, 1);
   }
+
   const attemptKeys = attempts.map(
     (span) => `${String(span.attributes.get("horsies.task.id"))}:${String(span.attributes.get("horsies.attempt"))}:${span.parentSpanId}`,
   );
 
   assert.equal(new Set(attemptKeys).size, attemptKeys.length, "duplicate attempt span");
+
   const wakeKeys = wakeSpans.map(
     (span) => `${String(span.attributes.get("horsies.workflow.id"))}:${String(span.attributes.get("horsies.wake_up.generation"))}`,
   );
 
   assert.equal(new Set(wakeKeys).size, wakeKeys.length, "duplicate wake-up span");
   checkNoPayloadAttributes(spans, SENTINELS);
+
   for (const span of spans) {
     for (const event of span.events) {
       for (const [key, value] of event.attributes) {
         assert.ok(!PAYLOAD_LIKE_KEYS.some((word) => key.toLowerCase().includes(word)), `${event.name} ${key}`);
+
         for (const sentinel of SENTINELS) {
           assert.ok(!String(value).includes(sentinel), `${event.name} ${key}`);
         }
