@@ -169,7 +169,9 @@ fn begin_on_ready(
 /// Waits for the end of the submitted `confirmation` and settles it: a
 /// confirmation that reached no child is released with no wake-up record
 /// (its claim, or, once begun, by the release of an unreached confirmation);
-/// a begun one is settled as every begun wake-up.
+/// a begun one is settled as every begun wake-up. The freed seat is notified
+/// only by [`forget_settled`], after the run is forgotten: a claim loop that
+/// wakes earlier would see the run still held.
 ///
 /// # Panics
 ///
@@ -183,7 +185,8 @@ async fn settle_confirmation(
     dispatched_at: tokio::time::Instant,
 ) {
     let end = wake_up_end(submitted).await;
-    dispatch.freed.notify_one();
+    #[cfg(test)]
+    before_confirmation_end_write(&cell, &dispatch.dispatched).await;
     let run = confirmation.workflow_run_id();
     let begun = cell.lock().unwrap_or_else(PoisonError::into_inner).take();
     match (end, begun) {
@@ -205,6 +208,14 @@ async fn settle_confirmation(
                 .telemetry
                 .wake_up_ended(&end, &begun, dispatched_at);
             let after: AfterWakeUp = settle_end(&dispatch, &begun, end).await;
+            #[cfg(test)]
+            super::seat_notify_probe::before_forget(
+                super::seat_notify_probe::SettlePath::WakeUpConfirmation,
+                &begun.workflow_name,
+                begun.workflow_run_id,
+                &dispatch.dispatched,
+            )
+            .await;
             after_settled(&dispatch, begun, after);
         }
         (
@@ -217,6 +228,27 @@ async fn settle_confirmation(
             "a child ended the fresh-process confirmation of workflow run {run}, which was \
              never begun: {end:?}"
         ),
+    }
+}
+
+/// Holds the settle task of a begun confirmation before its end write when a
+/// test armed a [`super::seat_notify_probe::SettlePath::WakeUpConfirmation`]
+/// hold for its workflow.
+#[cfg(test)]
+async fn before_confirmation_end_write(cell: &BegunCell, dispatched: &Arc<Dispatched>) {
+    let target = cell
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .map(|begun| (begun.workflow_name.clone(), begun.workflow_run_id));
+    if let Some((workflow_name, run)) = target {
+        super::seat_notify_probe::before_end_write(
+            super::seat_notify_probe::SettlePath::WakeUpConfirmation,
+            &workflow_name,
+            run,
+            dispatched,
+        )
+        .await;
     }
 }
 
