@@ -1937,18 +1937,11 @@ fn a_declared_number_outside_its_bound_is_one_core_problem_at_check_and_create()
         ),
         (
             || Definitions::new().task::<RetentionAboveBoundTask>(),
-            vec![
-                (
-                    CheckProblemCode::ValueOutOfBound,
-                    "retention classes".to_owned(),
-                    "`retention days` is 20000; the bound is 1..=18250".to_owned(),
-                ),
-                (
-                    CheckProblemCode::ValueOutOfBound,
-                    "task retention_above_bound".to_owned(),
-                    "`retention days` is 20000; the bound is 1..=18250".to_owned(),
-                ),
-            ],
+            vec![(
+                CheckProblemCode::ValueOutOfBound,
+                "retention classes".to_owned(),
+                "`retention days` is 20000; the bound is 1..=18250".to_owned(),
+            )],
         ),
     ];
     for (definitions, expected) in cases {
