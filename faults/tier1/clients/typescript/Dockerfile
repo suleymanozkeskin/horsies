@@ -9,6 +9,7 @@ WORKDIR /workspace
 
 COPY --from=horsies_ts package.json /workspace/clients/typescript/horsies/package.json
 COPY --from=horsies_ts src /workspace/clients/typescript/horsies/src
+RUN npm --prefix /workspace/clients/typescript/horsies install --omit=dev --no-audit --no-fund
 
 COPY tier1/clients/typescript/package.json /workspace/faults/tier1/clients/typescript/package.json
 COPY tier1/clients/typescript/package-lock.json /workspace/faults/tier1/clients/typescript/package-lock.json

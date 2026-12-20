@@ -172,6 +172,7 @@ class _TaskBuilder:
         timeout_ms: int | None = None,
         cancel_grace_ms: int | None = None,
         retry_policy: _LegacyRetryPolicy | None = None,
+        declared_error: type[Any] | None = None,
     ) -> Any:
         timeout = timedelta(seconds=60) if timeout_ms is None else timedelta(milliseconds=timeout_ms)
         new_execution = _redesigned_execution(execution)
@@ -203,6 +204,10 @@ class _TaskBuilder:
                 sync_wrapped.__name__ = body.__name__
                 sync_wrapped.__qualname__ = body.__qualname__
                 sync_wrapped.__doc__ = body.__doc__
+                if declared_error is not None:
+                    sync_wrapped.__annotations__['return'] = (
+                        f'horsies.TaskResult[Any, {declared_error.__name__}]'
+                    )
                 body_to_register = sync_wrapped
             task: horsies.Task[Any, Any, Any] = horsies.task(
                 name,
@@ -2201,7 +2206,7 @@ def fault_l48_send_in_echo(*, label: str) -> Result[str, TaskError]:
     return Ok(f'l48_send_in_ok:{label}')
 
 
-@app.task(name='fault_l48_rerun_source')
+@app.task(name='fault_l48_rerun_source', declared_error=L48SeedFailure)
 def fault_l48_rerun_source(
     *,
     run_id: str,

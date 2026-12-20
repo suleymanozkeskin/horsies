@@ -1479,3 +1479,87 @@ def check_client_db_invariants(
                 for msg in evaluate_inv3_fenced_commits(commit_counts=fenced_counts, mismatch_rows=mismatches)
             )
     return violations
+
+
+def evaluate_client_inv2_details(
+    *,
+    client_label: str,
+    expected_task_ids: Sequence[str],
+    public_details_by_id: dict[str, dict[str, object] | None],
+) -> list[str]:
+    """Evaluate INV-2 (bounded, dense attempt numbers) from normalized client public details. Pure."""
+    violations: list[str] = []
+    for tid in expected_task_ids:
+        detail = public_details_by_id.get(tid)
+        if detail is None:
+            violations.append(
+                f'[{client_label}] INV-2 task_id={tid} missing from public get_task_detail',
+            )
+            continue
+        raw_attempts = detail.get('attempts')
+        raw_max_retries = detail.get('max_retries')
+        if (
+            not isinstance(raw_attempts, list)
+            or not isinstance(raw_max_retries, int)
+            or isinstance(raw_max_retries, bool)
+        ):
+            violations.append(
+                f'[{client_label}] INV-2 task_id={tid} malformed public detail payload',
+            )
+            continue
+        nums: list[int] = []
+        malformed_attempt = False
+        for a in raw_attempts:
+            if not isinstance(a, dict) or 'attempt' not in a:
+                malformed_attempt = True
+                break
+            raw_num = a['attempt']
+            if not isinstance(raw_num, int) or isinstance(raw_num, bool):
+                malformed_attempt = True
+                break
+            nums.append(raw_num)
+        if malformed_attempt:
+            violations.append(
+                f'[{client_label}] INV-2 task_id={tid} malformed attempt entry in public detail',
+            )
+            continue
+        max_allowed = raw_max_retries + 1
+        if len(nums) > max_allowed:
+            violations.append(
+                f'[{client_label}] INV-2 task_id={tid} recorded {len(nums)} attempts > '
+                f'max_retries+1 ({max_allowed})',
+            )
+        expected_dense = list(range(1, len(nums) + 1))
+        if nums != expected_dense:
+            violations.append(
+                f'[{client_label}] INV-2 task_id={tid} non-dense attempt numbers {nums} '
+                f'(expected {expected_dense})',
+            )
+    return violations
+
+
+_shared_check_client_db_invariants = check_client_db_invariants
+
+
+def check_client_db_invariants(
+    db_url: str,
+    *,
+    client_label: str,
+    expected_task_ids: Sequence[object],
+    public_details_by_id: dict[str, dict[str, object] | None] | None = None,
+) -> list[str]:
+    """Check shared client invariants and, when public details are given, INV-2 of the public view."""
+    violations = _shared_check_client_db_invariants(
+        db_url,
+        client_label=client_label,
+        expected_task_ids=expected_task_ids,
+    )
+    if public_details_by_id is not None:
+        violations.extend(
+            evaluate_client_inv2_details(
+                client_label=client_label,
+                expected_task_ids=[str(item) for item in expected_task_ids],
+                public_details_by_id=public_details_by_id,
+            ),
+        )
+    return violations
