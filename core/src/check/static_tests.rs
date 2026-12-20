@@ -3388,6 +3388,27 @@ fn a_self_stop_not_above_the_beat_names_both_values_in_microseconds() {
     );
 }
 
+/// The detail of `WAKE_UP_SLICE_AND_LINGER_NOT_BELOW_TIME_LIMIT` prints the
+/// slice, linger, and time limit in microseconds, their real unit.
+#[test]
+fn a_wake_up_slice_and_linger_not_below_the_limit_names_values_in_microseconds() {
+    let mut fixture = Fixture::clean();
+    fixture.worker.workflows = policy_with_slice(Duration::from_millis(58_500));
+    let Err(invalid) = fixture.checked() else {
+        panic!("the check refuses the wake-up slice and linger");
+    };
+    let problems = invalid.problems.problems();
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert_eq!(
+        problems[0].code,
+        CheckProblemCode::WakeUpSliceAndLingerNotBelowTimeLimit
+    );
+    assert_eq!(
+        problems[0].detail.as_str(),
+        "time slice 58500000 microseconds plus linger 2000000 microseconds is not below the time limit 60000000 microseconds"
+    );
+}
+
 /// The sign of a whole number outside the signed 64-bit range is its typed
 /// field, not the first character of its text: a negative number writes
 /// `a negative int of N bits` with no leading `-` and is still not above zero.

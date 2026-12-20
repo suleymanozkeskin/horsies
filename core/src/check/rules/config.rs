@@ -202,6 +202,11 @@ fn section_problems(
     }
 }
 
+/// A microsecond value formatted with its real unit. Pure.
+fn format_micros(value: u64) -> String {
+    format!("{value} microseconds")
+}
+
 /// `SELF_STOP_NOT_ABOVE_BEAT_INTERVAL` for a self-stop time that is not
 /// above the beat interval. Runs whenever both settings are inside their
 /// bounds, also when another setting of the recovery section is refused.
@@ -214,7 +219,11 @@ fn beat_and_self_stop_problems(pair: &BeatAndSelfStopAfter, found: &mut Found) {
         found.add(
             CheckProblemCode::SelfStopNotAboveBeatInterval,
             "worker",
-            &format!("self_stop_after is {self_stop} microseconds; the beat interval is {beat} microseconds"),
+            &format!(
+                "self_stop_after is {}; the beat interval is {}",
+                format_micros(self_stop),
+                format_micros(beat),
+            ),
         );
     }
 }
@@ -242,7 +251,12 @@ fn recovery_problems(recovery: &RecoveryManifest, defs: &DeclaredDefinitions, fo
         found.add(
             CheckProblemCode::WakeUpSliceAndLingerNotBelowTimeLimit,
             "worker",
-            &format!("time slice {slice} ms plus linger {linger} ms is not below the time limit {limit} ms"),
+            &format!(
+                "time slice {} plus linger {} is not below the time limit {}",
+                format_micros(slice),
+                format_micros(linger),
+                format_micros(limit),
+            ),
         );
     }
 }
