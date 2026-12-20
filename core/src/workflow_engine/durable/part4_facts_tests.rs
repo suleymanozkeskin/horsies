@@ -247,10 +247,11 @@ async fn cancelled_step_error(
             "INSERT INTO horsies.horsies_workflow_run_steps ( \
                  workflow_run_id, step_seq, retention_class_id, kind, state, segment, \
                  started_at, ended_at, ended_rank, task_run_id, child_workflow_run_id, \
-                 static_input \
+                 static_input, span_id, wake_up_span_id \
              ) VALUES ( \
                  $1, 2, $2, $3, 7::smallint, 1, horsies.horsies_now(), \
-                 horsies.horsies_now(), 1, $4, $5, $6 \
+                 horsies.horsies_now(), 1, $4, $5, $6, \
+                 horsies.horsies_mint_span_id(), horsies.horsies_mint_span_id() \
              )",
             &[
                 &run,
