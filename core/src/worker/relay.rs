@@ -545,6 +545,7 @@ async fn apply_command_inside_locked_tx(
                 log,
                 &rerun_cmd.send,
                 lineage,
+                origin,
                 SendMode::Repeat,
                 deadline,
             )

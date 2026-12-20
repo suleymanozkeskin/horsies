@@ -36,7 +36,7 @@ use crate::db::{Transaction, WorkDeadline};
 use crate::operations::CallName;
 use crate::refusal::convert::stored_code::{stored_refusal_code_of, StoredRefusalCode};
 use crate::workflow_engine::start_statement::{
-    apply_start_items_with_lineage_on_tx, StartLineage, StartMode, StartWorkflowError,
+    apply_start_items_with_lineage_on_tx, StartMode, StartWorkflowError,
 };
 
 /// How the relay treats a start that did not apply.
@@ -109,13 +109,13 @@ pub(super) async fn apply_held_workflow_rerun(
     payload: &[u8],
     deadline: WorkDeadline,
 ) -> Result<InnerTxApplyResult, RelayError> {
-    let Ok((command, _origin)) = decode_workflow_rerun_payload(payload) else {
+    let Ok((command, origin)) = decode_workflow_rerun_payload(payload) else {
         return refused(&CallRefusedAtApply::PayloadMalformed);
     };
-    let lineage = StartLineage::RerunOf {
-        rerun_of_workflow_run_id: command.source.workflow_run_id,
-        rerun_root_workflow_run_id: command.rerun_root_workflow_run_id,
-    };
+    let lineage = origin.rerun_start_lineage(
+        command.source.workflow_run_id,
+        command.rerun_root_workflow_run_id,
+    );
     log.log_script(&SAVEPOINT_RELAY_APPLY);
     tx.run_script(&SAVEPOINT_RELAY_APPLY, deadline)
         .await

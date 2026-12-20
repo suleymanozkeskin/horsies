@@ -22,7 +22,7 @@ use uuid::Uuid;
 
 use super::*;
 use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::SendItemOutcome;
+use crate::broker::enqueue_task::{SendItemOutcome, SendLimitDisposition};
 use crate::broker::pools::open_pools_for_test_url;
 use crate::broker::registries::WorkflowForm;
 use crate::catalog::TransientCode;
@@ -660,9 +660,9 @@ async fn a_keyed_send_whose_reply_is_lost_after_the_commit_is_called_again_and_a
     assert!(
         matches!(
             answer.item,
-            SendItemOutcome::Replayed { task_run_id, .. } if task_run_id == id
+            SendItemOutcome::Sent { task_run_id, limit: SendLimitDisposition::Unlimited, .. } if task_run_id == id
         ),
-        "the key holds the call's own first run, so the answer names it: {:?}",
+        "the repaired call answers what its first call answered, a fresh Sent or Started of its own run: {:?}",
         answer.item
     );
     assert_eq!(script.tries(), 2);
@@ -678,7 +678,9 @@ async fn a_keyed_start_whose_reply_is_lost_after_the_commit_is_called_again_and_
         connected, harness, prepared_keyed_start,
     };
     use crate::operations::sends::workflow_start::StartWorkflow;
-    use crate::workflow_engine::start_statement::StartWorkflowItemOutcome;
+    use crate::workflow_engine::start_statement::{
+        StartLimitDisposition, StartWorkflowItemOutcome,
+    };
     let h = harness().await;
     let on = connected(&h).await;
     let prepared = prepared_keyed_start(&h, "{}", "repair-start-key");
@@ -689,9 +691,9 @@ async fn a_keyed_start_whose_reply_is_lost_after_the_commit_is_called_again_and_
     assert!(
         matches!(
             answer.answer.item,
-            StartWorkflowItemOutcome::Replayed { workflow_run_id, .. } if workflow_run_id == id
+            StartWorkflowItemOutcome::Started { workflow_run_id, limit: StartLimitDisposition::Unlimited, .. } if workflow_run_id == id
         ),
-        "the key holds the call's own first run, so the answer names it: {:?}",
+        "the repaired call answers what its first call answered, a fresh Sent or Started of its own run: {:?}",
         answer.answer.item
     );
     assert_eq!(script.tries(), 2);

@@ -160,17 +160,18 @@ pub(crate) async fn write_workflow_rerun_in_caller<T: CallerTransaction>(
     key: &RerunKey,
     command: &WorkflowRerunCommand,
     definition: &RunDefinition,
+    origin: HeldCallOrigin,
 ) -> Result<CallerCommit<CallerWorkflowRerunOutcome>, CallerRerunWriteError> {
     match (database, key) {
         (CallerDatabase::Horsies, RerunKey::Unkeyed) => {
-            Ok(write_inline_rerun(run, app_database, command, definition).await?)
+            Ok(write_inline_rerun(run, app_database, command, definition, origin).await?)
         }
         (CallerDatabase::Horsies, RerunKey::Keyed(_)) => {
-            Ok(hold_rerun(run, app_database, command, definition).await?)
+            Ok(hold_rerun(run, app_database, command, definition, origin).await?)
         }
         (CallerDatabase::App(outbox), RerunKey::Unkeyed | RerunKey::Keyed(_)) => {
-            let payload = encode_workflow_rerun_payload(command, HeldCallOrigin::Caller)
-                .map_err(HeldWriteError::from)?;
+            let payload =
+                encode_workflow_rerun_payload(command, origin).map_err(HeldWriteError::from)?;
             let held = held_write_of(command, definition, &payload);
             let call =
                 write_outbox_row_in_caller(run, outbox, &held, command.run_entries()).await?;
@@ -209,8 +210,9 @@ async fn hold_rerun<T: CallerTransaction>(
     app_database: AppDatabaseName,
     command: &WorkflowRerunCommand,
     definition: &RunDefinition,
+    origin: HeldCallOrigin,
 ) -> Result<CallerCommit<CallerWorkflowRerunOutcome>, HeldWriteError> {
-    let payload = encode_workflow_rerun_payload(command, HeldCallOrigin::Caller)?;
+    let payload = encode_workflow_rerun_payload(command, origin)?;
     let held = held_write_of(command, definition, &payload);
     let items = std::slice::from_ref(&command.start);
     let caller_transaction = hold_starts_in_caller(run, &held, items).await?;
@@ -238,11 +240,12 @@ async fn write_inline_rerun<T: CallerTransaction>(
     app_database: AppDatabaseName,
     command: &WorkflowRerunCommand,
     definition: &RunDefinition,
+    origin: HeldCallOrigin,
 ) -> Result<CallerCommit<CallerWorkflowRerunOutcome>, InlineStartError> {
-    let lineage = StartLineage::RerunOf {
-        rerun_of_workflow_run_id: command.source.workflow_run_id,
-        rerun_root_workflow_run_id: command.rerun_root_workflow_run_id,
-    };
+    let lineage = origin.rerun_start_lineage(
+        command.source.workflow_run_id,
+        command.rerun_root_workflow_run_id,
+    );
     let (applied, owed) = apply_start_inline_in_caller(run, &command.start, lineage)
         .await?
         .into_parts();

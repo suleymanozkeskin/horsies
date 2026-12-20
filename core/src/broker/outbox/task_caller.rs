@@ -369,8 +369,7 @@ pub(crate) async fn rerun_in_caller_with_origin<T: CallerTransaction>(
             rerun_of_task_run_id: rerun.source_task_run_id,
             rerun_root_task_run_id: rerun.rerun_root_task_run_id,
         };
-        let applied =
-            apply_send_in_caller(run, items, Some(lineage), mode, HeldCallOrigin::Caller).await?;
+        let applied = apply_send_in_caller(run, items, Some(lineage), mode, origin).await?;
         return written_send(
             applied,
             app_database,
@@ -486,10 +485,22 @@ pub(crate) async fn outbox_rerun<T: CallerTransaction>(
     command_id: Uuid,
     rerun: &TaskRerunCommandPayload,
 ) -> Result<DeferredCallRecord, CallerCallError> {
+    outbox_rerun_with_origin(run, outbox, command_id, rerun, HeldCallOrigin::Caller).await
+}
+
+/// A prepared task rerun queued in the outbox of a separate app database
+/// with the held-call origin of its caller.
+pub(crate) async fn outbox_rerun_with_origin<T: CallerTransaction>(
+    run: &mut CallerRun<'_, T>,
+    outbox: &AppOutbox,
+    command_id: Uuid,
+    rerun: &TaskRerunCommandPayload,
+    origin: HeldCallOrigin,
+) -> Result<DeferredCallRecord, CallerCallError> {
     if !is_client_uuid7(command_id) {
         return Err(OutboxError::InvalidCommandId { command_id }.into());
     }
-    let payload = encode_task_rerun_command_payload(rerun, HeldCallOrigin::Caller)?;
+    let payload = encode_task_rerun_command_payload(rerun, origin)?;
     insert_into_outbox(
         run,
         outbox,

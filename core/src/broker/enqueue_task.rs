@@ -217,10 +217,9 @@ static LOCK_CONFLICTING_KEYS: TypedStatement = TypedStatement::new(
 /// answer first given for that request.
 static REPLAYED_OWN_SEND_OUTCOME: TypedStatement = TypedStatement::new(
     "enqueue_replayed_own_send_outcome",
-    "SELECT t.due_at, t.deadline, t.route_id, t.run_limit_id, \
-            q.state AS queue_state, q.due_at AS queue_due_at, q.limit_wait_seq, q.arrives_at \
+    "SELECT t.answer_due_at, t.deadline, t.route_id, t.run_limit_id, \
+            t.answer_limit_kind, t.answer_limit_wait_seq, t.answer_limit_arrives_at \
      FROM horsies.horsies_task_runs t \
-     LEFT JOIN horsies.horsies_attempt_queue q ON q.task_run_id = t.id \
      WHERE t.id = $1 AND t.retention_class_id = $2",
     &[ParameterType::Uuid, ParameterType::Int2],
 );
@@ -272,7 +271,8 @@ static INSERT_TASK_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
              sent_at, due_at, deadline, task_name_id, route_id, \
              options_id, step_seq, sent_by_step_seq, run_limit_id, schedule_name_id, \
              skipped_before, priority, max_attempts, retention_class_id, origin, \
-             hook_index, fired_by, deadline_scope, invocation, input, \
+             hook_index, fired_by, deadline_scope, answer_due_at, answer_limit_kind, \
+             answer_limit_wait_seq, answer_limit_arrives_at, invocation, input, \
              trace_carrier, key_text, rerun_epoch \
          ) \
          SELECT \
@@ -281,7 +281,10 @@ static INSERT_TASK_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
              u.sent_at, u.due_at, u.deadline, u.task_name_id, u.route_id, \
              u.options_id, NULL, u.sent_by_step_seq, u.run_limit_id, u.schedule_name_id, \
              u.skipped_before, u.priority, u.max_attempts, u.retention_class_id, u.origin, \
-             NULL, u.fired_by, u.deadline_scope, 1::smallint, u.input, \
+             NULL, u.fired_by, u.deadline_scope, u.answer_due_at, u.answer_limit_kind, \
+             CASE WHEN u.answer_limit_kind = 3 THEN u.answer_limit_wait_seq END, \
+             CASE WHEN u.answer_limit_kind = 4 THEN u.answer_limit_arrives_at END, \
+             1::smallint, u.input, \
              u.trace_carrier, u.key_text, \
              CASE WHEN u.origin = 3 THEN nextval('horsies.horsies_rerun_epoch')::integer END \
          FROM unnest( \
@@ -291,7 +294,8 @@ static INSERT_TASK_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
              $16::smallint[], $17::bytea[], $18::text[], $19::bytea[], \
              $20::smallint[], $21::uuid[], $22::uuid[], \
              $23::integer[], $24::smallint[], $25::uuid[], $26::integer[], \
-             $27::uuid[], $28::integer[] \
+             $27::uuid[], $28::integer[], \
+             $30::timestamptz[], $31::smallint[], $32::bigint[], $33::timestamptz[] \
          ) AS u( \
              id, limit_key_digest, request_digest, key_digest, trace_id, \
              sent_at, due_at, deadline, task_name_id, route_id, \
@@ -299,7 +303,8 @@ static INSERT_TASK_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
              deadline_scope, input, trace_carrier, key_text, \
              origin, rerun_of_task_run_id, rerun_root_task_run_id, \
              schedule_name_id, fired_by, fire_command_id, skipped_before, \
-             sent_by_workflow_run_id, sent_by_step_seq \
+             sent_by_workflow_run_id, sent_by_step_seq, \
+             answer_due_at, answer_limit_kind, answer_limit_wait_seq, answer_limit_arrives_at \
          ) \
          ORDER BY u.id \
          RETURNING id, origin, invocation, task_name_id, sent_at, schedule_name_id, \
@@ -360,6 +365,10 @@ static INSERT_TASK_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
         ParameterType::Int4Array,
         ParameterType::UuidArray,
         ParameterType::Int4Array,
+        ParameterType::TimestamptzArray,
+        ParameterType::TimestamptzArray,
+        ParameterType::Int2Array,
+        ParameterType::Int8Array,
         ParameterType::TimestamptzArray,
     ],
 );
@@ -472,9 +481,17 @@ pub struct DurableSendLineage {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SendTaskLineage {
     Rerun(RerunLineage),
+    /// A rerun that a database step recorded: origin `RERUN` with the
+    /// sender's run and step.
+    RerunByDurableRun {
+        rerun: RerunLineage,
+        sent_by: DurableSendLineage,
+    },
     ScheduleFire(ScheduleFireLineage),
     SentByDurableRun(DurableSendLineage),
-    SentByTaskRun { task_run_id: Uuid },
+    SentByTaskRun {
+        task_run_id: Uuid,
+    },
 }
 
 /// Outcome returned by [`apply_send_items_on_tx`] before the caller commits.
@@ -1214,10 +1231,11 @@ pub(crate) async fn apply_rerun_item_on_tx(
     log: StatementLog,
     item: &PreparedTaskSend,
     lineage: RerunLineage,
+    origin: crate::broker::outbox::HeldCallOrigin,
     mode: SendMode,
     deadline: WorkDeadline,
 ) -> Result<AppliedSendBatch, SendTaskError> {
-    let lineages = [Some(SendTaskLineage::Rerun(lineage))];
+    let lineages = [Some(origin.rerun_send_lineage(lineage))];
     apply_send_items_with_lineage_on_tx(
         tx,
         log,
@@ -1257,6 +1275,10 @@ pub(crate) async fn apply_schedule_fire_item_on_tx(
 
 /// The first answer of a task send whose key names its own pre-assigned run:
 /// the existing run's stored send facts, as `Sent`.
+///
+/// Rule: the pre-assigned run id is the identity of a call. Two calls with
+/// the same pre-assigned run id are the same call by definition, so both
+/// answer the stored first answer `Sent` (never `Replayed`).
 async fn own_replayed_send_outcome_in_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -1279,40 +1301,96 @@ async fn own_replayed_send_outcome_in_tx(
         .into());
     };
     let stmt = &REPLAYED_OWN_SEND_OUTCOME;
-    let due_at: DateTime<Utc> = column(row, stmt, "due_at").map_err(BrokerError::from)?;
-    let deadline_at: Option<DateTime<Utc>> =
-        column(row, stmt, "deadline").map_err(BrokerError::from)?;
-    let route_id: i32 = column(row, stmt, "route_id").map_err(BrokerError::from)?;
-    let run_limit_id: Option<i32> = column(row, stmt, "run_limit_id").map_err(BrokerError::from)?;
-    let queue_state: Option<i16> = column(row, stmt, "queue_state").map_err(BrokerError::from)?;
-    let queue_due_at: Option<DateTime<Utc>> =
-        column(row, stmt, "queue_due_at").map_err(BrokerError::from)?;
-    let limit_wait_seq: Option<i64> =
-        column(row, stmt, "limit_wait_seq").map_err(BrokerError::from)?;
-    let arrives_at: Option<DateTime<Utc>> =
-        column(row, stmt, "arrives_at").map_err(BrokerError::from)?;
-    let effective_due = queue_due_at.unwrap_or(due_at);
-    let limit = match run_limit_id {
-        None => SendLimitDisposition::Unlimited,
-        Some(run_limit_id) => match queue_state {
-            Some(6) => SendLimitDisposition::WaitingForPlace {
-                run_limit_id,
-                wait_seq: limit_wait_seq.unwrap_or(0),
-            },
-            Some(7) => SendLimitDisposition::ArrivesWhenDue {
-                run_limit_id,
-                arrives_at: arrives_at.unwrap_or(due_at),
-            },
-            _ => SendLimitDisposition::HoldsPlace {
-                run_limit_id,
-                may_run_from: effective_due,
-            },
+    let facts = TaskAnswerFacts {
+        answer_due_at: column(row, stmt, "answer_due_at").map_err(BrokerError::from)?,
+        deadline: column(row, stmt, "deadline").map_err(BrokerError::from)?,
+        route_id: column(row, stmt, "route_id").map_err(BrokerError::from)?,
+        run_limit_id: column(row, stmt, "run_limit_id").map_err(BrokerError::from)?,
+        answer_limit_kind: column(row, stmt, "answer_limit_kind").map_err(BrokerError::from)?,
+        answer_limit_wait_seq: column(row, stmt, "answer_limit_wait_seq")
+            .map_err(BrokerError::from)?,
+        answer_limit_arrives_at: column(row, stmt, "answer_limit_arrives_at")
+            .map_err(BrokerError::from)?,
+    };
+    send_outcome_of_answer_facts(item.task_run_id, facts)
+}
+
+/// The stored first-answer facts of a task run, as the send insert wrote them.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TaskAnswerFacts {
+    pub(crate) answer_due_at: Option<DateTime<Utc>>,
+    pub(crate) deadline: Option<DateTime<Utc>>,
+    pub(crate) route_id: Option<i32>,
+    pub(crate) run_limit_id: Option<i32>,
+    pub(crate) answer_limit_kind: Option<i16>,
+    pub(crate) answer_limit_wait_seq: Option<i64>,
+    pub(crate) answer_limit_arrives_at: Option<DateTime<Utc>>,
+}
+
+/// The first `Sent` answer of a task run from the stored answer facts.
+///
+/// Errors: [`SendTaskError::Broker`] with [`BrokerError::HistoryReadContract`]
+/// when the answer facts are absent or outside their closed shape. A missing
+/// fact is never rebuilt from mutable queue state.
+pub(crate) fn send_outcome_of_answer_facts(
+    task_run_id: Uuid,
+    facts: TaskAnswerFacts,
+) -> Result<SendItemOutcome, SendTaskError> {
+    let answer_due_at = facts.answer_due_at.ok_or_else(|| {
+        BrokerError::HistoryReadContract(format!(
+            "task run {task_run_id} has no stored first-answer due time"
+        ))
+    })?;
+    let route_id = facts.route_id.ok_or_else(|| {
+        BrokerError::HistoryReadContract(format!(
+            "task run {task_run_id} has no stored route id for its first answer"
+        ))
+    })?;
+    let kind = facts.answer_limit_kind.ok_or_else(|| {
+        BrokerError::HistoryReadContract(format!(
+            "task run {task_run_id} has no stored first-answer limit kind"
+        ))
+    })?;
+    let limit = match (kind, facts.run_limit_id) {
+        (1, None) => SendLimitDisposition::Unlimited,
+        (2, Some(run_limit_id)) => SendLimitDisposition::HoldsPlace {
+            run_limit_id,
+            may_run_from: answer_due_at,
         },
+        (3, Some(run_limit_id)) => {
+            let wait_seq = facts.answer_limit_wait_seq.ok_or_else(|| {
+                BrokerError::HistoryReadContract(format!(
+                    "task run {task_run_id} first answered WaitingForPlace with no wait sequence"
+                ))
+            })?;
+            SendLimitDisposition::WaitingForPlace {
+                run_limit_id,
+                wait_seq,
+            }
+        }
+        (4, Some(run_limit_id)) => {
+            let arrives_at = facts.answer_limit_arrives_at.ok_or_else(|| {
+                BrokerError::HistoryReadContract(format!(
+                    "task run {task_run_id} first answered ArrivesWhenDue with no arrival time"
+                ))
+            })?;
+            SendLimitDisposition::ArrivesWhenDue {
+                run_limit_id,
+                arrives_at,
+            }
+        }
+        _ => {
+            return Err(BrokerError::HistoryReadContract(format!(
+                "task run {task_run_id} has first-answer limit kind {kind} with run limit {:?}",
+                facts.run_limit_id
+            ))
+            .into())
+        }
     };
     Ok(SendItemOutcome::Sent {
-        task_run_id: item.task_run_id,
-        due_at: effective_due,
-        deadline: deadline_at,
+        task_run_id,
+        due_at: answer_due_at,
+        deadline: facts.deadline,
         route_id,
         limit,
     })
@@ -1953,6 +2031,10 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
     let mut tr_skipped_befores = Vec::with_capacity(n);
     let mut tr_sent_by_runs = Vec::with_capacity(n);
     let mut tr_sent_by_steps = Vec::with_capacity(n);
+    let mut tr_answer_due_ats: Vec<DateTime<Utc>> = Vec::with_capacity(n);
+    let mut tr_answer_limit_kinds: Vec<i16> = Vec::with_capacity(n);
+    let mut tr_answer_limit_wait_seqs: Vec<i64> = Vec::with_capacity(n);
+    let mut tr_answer_limit_arrives_ats: Vec<DateTime<Utc>> = Vec::with_capacity(n);
     let mut tr_fire_times: Vec<Option<DateTime<Utc>>> = Vec::with_capacity(n);
 
     let mut aq_ids = Vec::with_capacity(n);
@@ -1998,6 +2080,15 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
                 None,
                 None,
             ),
+            Some(SendTaskLineage::RerunByDurableRun { rerun, .. }) => (
+                3_i16,
+                Some(rerun.rerun_of_task_run_id),
+                Some(rerun.rerun_root_task_run_id),
+                None,
+                None,
+                None,
+                None,
+            ),
             Some(SendTaskLineage::ScheduleFire(sf)) => (
                 2_i16,
                 None,
@@ -2015,7 +2106,10 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
             }
         };
         let (sent_by_run, sent_by_step) = match lineage {
-            Some(SendTaskLineage::SentByDurableRun(sent_by)) => (
+            Some(
+                SendTaskLineage::SentByDurableRun(sent_by)
+                | SendTaskLineage::RerunByDurableRun { sent_by, .. },
+            ) => (
                 Some(sent_by.sent_by_workflow_run_id),
                 Some(sent_by.sent_by_step_seq),
             ),
@@ -2026,6 +2120,18 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
         };
         tr_sent_by_runs.push(sent_by_run);
         tr_sent_by_steps.push(sent_by_step);
+        let (answer_kind, answer_wait_seq, answer_arrives_at) = match row.disposition {
+            SendLimitDisposition::Unlimited => (1_i16, 0_i64, DateTime::<Utc>::UNIX_EPOCH),
+            SendLimitDisposition::HoldsPlace { .. } => (2_i16, 0_i64, DateTime::<Utc>::UNIX_EPOCH),
+            SendLimitDisposition::WaitingForPlace { wait_seq, .. } => {
+                (3_i16, wait_seq, DateTime::<Utc>::UNIX_EPOCH)
+            }
+            SendLimitDisposition::ArrivesWhenDue { arrives_at, .. } => (4_i16, 0_i64, arrives_at),
+        };
+        tr_answer_due_ats.push(row.entry_due_at);
+        tr_answer_limit_kinds.push(answer_kind);
+        tr_answer_limit_wait_seqs.push(answer_wait_seq);
+        tr_answer_limit_arrives_ats.push(answer_arrives_at);
 
         tr_ids.push(item.task_run_id);
         tr_limit_keys.push(meta.limit_key_digest);
@@ -2035,6 +2141,7 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
             Some(SendTaskLineage::SentByDurableRun(_)) => None,
             Some(
                 SendTaskLineage::Rerun(_)
+                | SendTaskLineage::RerunByDurableRun { .. }
                 | SendTaskLineage::ScheduleFire(_)
                 | SendTaskLineage::SentByTaskRun { .. },
             )
@@ -2067,6 +2174,7 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
             Some(SendTaskLineage::ScheduleFire(sf)) => Some(sf.fire_time),
             Some(
                 SendTaskLineage::Rerun(_)
+                | SendTaskLineage::RerunByDurableRun { .. }
                 | SendTaskLineage::SentByDurableRun(_)
                 | SendTaskLineage::SentByTaskRun { .. },
             )
@@ -2134,6 +2242,10 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
             .value(&tr_sent_by_runs)
             .value(&tr_sent_by_steps)
             .value(&tr_fire_times)
+            .value(&tr_answer_due_ats)
+            .value(&tr_answer_limit_kinds)
+            .value(&tr_answer_limit_wait_seqs)
+            .value(&tr_answer_limit_arrives_ats)
             .finish(),
         deadline,
     )

@@ -106,7 +106,8 @@ static CALLER_INSERT_TASK_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
              sent_at, due_at, deadline, task_name_id, route_id, \
              options_id, step_seq, sent_by_step_seq, run_limit_id, schedule_name_id, \
              skipped_before, priority, max_attempts, retention_class_id, origin, \
-             hook_index, fired_by, deadline_scope, invocation, input, \
+             hook_index, fired_by, deadline_scope, answer_due_at, answer_limit_kind, \
+             answer_limit_wait_seq, answer_limit_arrives_at, invocation, input, \
              trace_carrier, key_text, rerun_epoch \
          ) \
          SELECT \
@@ -115,7 +116,9 @@ static CALLER_INSERT_TASK_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
              u.sent_at, u.due_at, CASE WHEN u.has_deadline = 1 THEN u.deadline END, u.task_name_id, u.route_id, \
              u.options_id, NULL, $25::integer, CASE WHEN u.limited = 1 THEN u.run_limit_id END, NULL, \
              NULL, u.priority, u.max_attempts, u.retention_class_id, $21::smallint, \
-             NULL, NULL, CASE WHEN u.has_deadline = 1 THEN u.deadline_scope END, 1::smallint, u.input, \
+             NULL, NULL, CASE WHEN u.has_deadline = 1 THEN u.deadline_scope END, \
+             u.due_at, CASE WHEN u.limited = 1 THEN 4::smallint ELSE 1::smallint END, NULL, \
+             CASE WHEN u.limited = 1 THEN u.due_at END, 1::smallint, u.input, \
              CASE WHEN u.traced = 1 THEN u.trace_carrier END, NULL, \
              CASE WHEN $21::smallint = 3 THEN nextval('horsies.horsies_rerun_epoch')::integer END \
          FROM unnest( \
@@ -727,10 +730,7 @@ pub(crate) async fn apply_send_in_caller<T: CallerTransaction>(
     let (prelim, pairs) = bind_registrations(items, &task_map, &queue_map)?;
     let route_map = load_route_map(run, &pairs).await?;
     let resolved = bind_routes(items, timings, prelim, &route_map)?;
-    let durable_sender = match lineage {
-        Some(_) => None,
-        None => origin.durable_send_lineage(),
-    };
+    let durable_sender = origin.durable_send_lineage();
     let origin_code = match (lineage, durable_sender) {
         (Some(_), _) => ORIGIN_RERUN,
         (None, Some(_)) => ORIGIN_SENT_BY_RUN,

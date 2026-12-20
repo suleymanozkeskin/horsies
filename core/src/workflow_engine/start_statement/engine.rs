@@ -27,12 +27,13 @@ use super::resolve::{
     RegisteredVersionMeta, ResolvedWorkflowItem, VersionRow,
 };
 use super::{
-    is_unique_violation, read_run_limit_max_open, AppliedStartBatch, StartLimitDisposition,
-    StartLineage, StartMode, StartWorkflowBatchAnswer, StartWorkflowError,
-    StartWorkflowItemOutcome, ACQUIRE_LIMIT_KEY_LOCKS, ACQUIRE_ROOT_START_ID_LOCKS,
-    ADMIT_ID_RANGES, ARRIVE_RUN_LIMIT_LOCKED, COMMIT_WAITS_FOR_REPLICATION,
-    INSERT_IDEMPOTENCY_KEYS, LOAD_RETENTION_CLASSES, LOAD_WORKFLOW_VERSIONS, LOCK_CONFLICTING_KEYS,
-    MOVE_EXPIRED_KEYS, READ_CLOCK_AND_SETTINGS, RESOLVE_PERIOD_RANGES, UPSERT_ROUTE_PRIORITIES,
+    is_unique_violation, read_run_limit_max_open, start_outcome_of_answer_facts, AppliedStartBatch,
+    StartAnswerFacts, StartLimitDisposition, StartLineage, StartMode, StartWorkflowBatchAnswer,
+    StartWorkflowError, StartWorkflowItemOutcome, ACQUIRE_LIMIT_KEY_LOCKS,
+    ACQUIRE_ROOT_START_ID_LOCKS, ADMIT_ID_RANGES, ARRIVE_RUN_LIMIT_LOCKED,
+    COMMIT_WAITS_FOR_REPLICATION, INSERT_IDEMPOTENCY_KEYS, LOAD_RETENTION_CLASSES,
+    LOAD_WORKFLOW_VERSIONS, LOCK_CONFLICTING_KEYS, MOVE_EXPIRED_KEYS, READ_CLOCK_AND_SETTINGS,
+    RESOLVE_PERIOD_RANGES, UPSERT_ROUTE_PRIORITIES,
 };
 use crate::broker::claims::load_classes_in;
 use crate::broker::core_rows::{
@@ -51,16 +52,11 @@ use crate::workflow_engine::start::{PreparedWorkflowStart, WorkflowStartValidati
 /// answer first given for that request.
 static REPLAYED_OWN_START_OUTCOME: TypedStatement = TypedStatement::new(
     "durable_replayed_own_start_outcome",
-    "SELECT w.workflow_version_id, wv.version, w.form, w.due_at, w.deadline, \
-            coalesce(q.route_id, cr.route_id, 0) AS route_id, w.run_limit_id, \
-            q.state AS queue_state, q.due_at AS queue_due_at, q.limit_wait_seq, q.arrives_at \
+    "SELECT w.workflow_version_id, wv.version, w.form, w.deadline, \
+            w.answer_due_at, w.answer_route_id, w.run_limit_id, \
+            w.answer_limit_kind, w.answer_limit_wait_seq, w.answer_limit_arrives_at \
      FROM horsies.horsies_workflow_runs w \
      JOIN horsies.horsies_workflow_versions wv ON wv.workflow_version_id = w.workflow_version_id \
-     LEFT JOIN horsies.horsies_wake_up_queue q ON q.workflow_run_id = w.id \
-     LEFT JOIN horsies.horsies_claim_routes cr \
-       ON cr.kind = 2 \
-      AND cr.workflow_version_id = w.workflow_version_id \
-      AND cr.execution_mode = wv.execution_mode \
      WHERE w.id = $1 AND w.retention_class_id = $2",
     &[ParameterType::Uuid, ParameterType::Int2],
 );
@@ -546,43 +542,23 @@ impl EngineRun {
         let version: i16 = column(row, stmt, "version").map_err(broker)?;
         let form_code: i16 = column(row, stmt, "form").map_err(broker)?;
         let form = form_of(form_code)?;
-        let due_at: DateTime<Utc> = column(row, stmt, "due_at").map_err(broker)?;
-        let deadline: Option<DateTime<Utc>> = column(row, stmt, "deadline").map_err(broker)?;
-        let route_id: i32 = column(row, stmt, "route_id").map_err(broker)?;
-        let run_limit_id: Option<i32> = column(row, stmt, "run_limit_id").map_err(broker)?;
-        let queue_state: Option<i16> = column(row, stmt, "queue_state").map_err(broker)?;
-        let queue_due_at: Option<DateTime<Utc>> =
-            column(row, stmt, "queue_due_at").map_err(broker)?;
-        let limit_wait_seq: Option<i64> = column(row, stmt, "limit_wait_seq").map_err(broker)?;
-        let arrives_at: Option<DateTime<Utc>> = column(row, stmt, "arrives_at").map_err(broker)?;
-        let effective_due = queue_due_at.unwrap_or(due_at);
-        let limit = match run_limit_id {
-            None => StartLimitDisposition::Unlimited,
-            Some(run_limit_id) => match queue_state {
-                Some(6) => StartLimitDisposition::WaitingForPlace {
-                    run_limit_id,
-                    wait_seq: limit_wait_seq.unwrap_or(0),
-                },
-                Some(7) => StartLimitDisposition::ArrivesWhenDue {
-                    run_limit_id,
-                    arrives_at: arrives_at.unwrap_or(due_at),
-                },
-                _ => StartLimitDisposition::HoldsPlace {
-                    run_limit_id,
-                    may_run_from: effective_due,
-                },
-            },
+        let facts = StartAnswerFacts {
+            answer_due_at: column(row, stmt, "answer_due_at").map_err(broker)?,
+            answer_route_id: column(row, stmt, "answer_route_id").map_err(broker)?,
+            deadline: column(row, stmt, "deadline").map_err(broker)?,
+            run_limit_id: column(row, stmt, "run_limit_id").map_err(broker)?,
+            answer_limit_kind: column(row, stmt, "answer_limit_kind").map_err(broker)?,
+            answer_limit_wait_seq: column(row, stmt, "answer_limit_wait_seq").map_err(broker)?,
+            answer_limit_arrives_at: column(row, stmt, "answer_limit_arrives_at")
+                .map_err(broker)?,
         };
-        Ok(StartWorkflowItemOutcome::Started {
-            workflow_run_id: item.workflow_run_id,
+        start_outcome_of_answer_facts(
+            item.workflow_run_id,
             workflow_version_id,
             version,
             form,
-            due_at: effective_due,
-            deadline,
-            route_id,
-            limit,
-        })
+            facts,
+        )
     }
 
     async fn move_expired(
@@ -652,6 +628,11 @@ enum KeyVerdict {
 }
 
 /// The verdict of the key row `key` for the item `item` at `index`.
+///
+/// Rule: the pre-assigned run id is the identity of a call. Two calls with
+/// the same pre-assigned run id are the same call by definition; when the
+/// key names that run and the request digest matches, the item answers the
+/// stored first answer `Started` (never `Replayed`).
 fn judge_key(
     index: usize,
     item: &PreparedWorkflowStart,

@@ -386,6 +386,113 @@ async fn the_same_keyed_send_again_answers_sent_and_another_request_with_the_key
 }
 
 #[tokio::test]
+async fn a_repaired_keyed_send_answers_the_first_limit_disposition_after_the_queue_changes() {
+    use crate::broker::enqueue_task::SendLimitDisposition;
+
+    let fixture = TaskSendFixture::new().await;
+    let on = connected(&fixture).await;
+
+    // A WAIT run limit with one open place: the filler holds it, the keyed
+    // send waits in state 6.
+    let mut filler_item = item(&fixture, "wait_reuse_task", b"{}");
+    filler_item.declared_run_limit = Some(DeclaredRunLimit::whole("wait_reuse"));
+    let filler = SendTask::prepare(&filler_item, &config()).expect("filler prepares");
+    let _ = run_send(&on, filler).await.expect("filler holds the place");
+    let mut waiting = item(&fixture, "wait_reuse_task", b"{\"wait\":1}");
+    waiting.declared_run_limit = Some(DeclaredRunLimit::whole("wait_reuse"));
+    waiting.once = Some(SendOnce::new("k-wait-first-answer", 60).expect("a key"));
+    let waiting = SendTask::prepare(&waiting, &config()).expect("waiting send prepares");
+    let waiting_id = waiting.task_run_id().uuid();
+    let first = run_send(&on, waiting.clone())
+        .await
+        .expect("the waiting send answers");
+    assert!(
+        matches!(
+            first.item,
+            SendItemOutcome::Sent {
+                limit: SendLimitDisposition::WaitingForPlace { .. },
+                ..
+            }
+        ),
+        "the first answer is WaitingForPlace: {:?}",
+        first.item
+    );
+    sql::query(
+        "UPDATE horsies.horsies_attempt_queue \
+         SET state = 1, parked_at = NULL, limit_wait_seq = NULL WHERE task_run_id = $1",
+    )
+    .bind(waiting_id)
+    .execute(&fixture.pool)
+    .await
+    .expect("move the waiting entry to state 1");
+    let repaired = run_send(&on, waiting)
+        .await
+        .expect("the repaired send answers");
+    assert_eq!(repaired.item, first.item);
+
+    // A delayed limited send enters state 7 (ArrivesWhenDue); a drain moves
+    // the entry to state 1, and the repair still answers ArrivesWhenDue.
+    let mut delayed = item(&fixture, "wait_delayed_task", b"{\"delayed\":1}");
+    delayed.declared_run_limit = Some(DeclaredRunLimit::whole("wait_delayed"));
+    delayed.due = crate::core::history::enqueue::TaskSendDue::AfterDelay(Duration::from_secs(60));
+    delayed.once = Some(SendOnce::new("k-delayed-first-answer", 60).expect("a key"));
+    let delayed = SendTask::prepare(&delayed, &config()).expect("delayed send prepares");
+    let delayed_id = delayed.task_run_id().uuid();
+    let first_delayed = run_send(&on, delayed.clone())
+        .await
+        .expect("the delayed send answers");
+    assert!(
+        matches!(
+            first_delayed.item,
+            SendItemOutcome::Sent {
+                limit: SendLimitDisposition::ArrivesWhenDue { .. },
+                ..
+            }
+        ),
+        "the first answer is ArrivesWhenDue: {:?}",
+        first_delayed.item
+    );
+    sql::query(
+        "UPDATE horsies.horsies_attempt_queue \
+         SET state = 1, parked_at = NULL, arrives_at = NULL WHERE task_run_id = $1",
+    )
+    .bind(delayed_id)
+    .execute(&fixture.pool)
+    .await
+    .expect("move the delayed entry to state 1");
+    let repaired_delayed = run_send(&on, delayed)
+        .await
+        .expect("the repaired delayed send answers");
+    assert_eq!(repaired_delayed.item, first_delayed.item);
+}
+
+#[tokio::test]
+async fn two_calls_with_the_same_preassigned_run_id_are_the_same_call() {
+    let fixture = TaskSendFixture::new().await;
+    let on = connected(&fixture).await;
+    let mut first_item = item(&fixture, "plain_task", b"{\"same-call\":1}");
+    first_item.once = Some(SendOnce::new("k-same-call-identity", 60).expect("a key"));
+    let first = SendTask::prepare(&first_item, &config()).expect("prepares");
+    let id = first.task_run_id().uuid();
+    let sent = run_send(&on, first).await.expect("the first send");
+    assert!(matches!(sent.item, SendItemOutcome::Sent { task_run_id, .. } if task_run_id == id));
+
+    let mut second_item = item(&fixture, "plain_task", b"{\"same-call\":1}");
+    second_item.task_run_id = Some(id);
+    second_item.once = Some(SendOnce::new("k-same-call-identity", 60).expect("a key"));
+    let second = SendTask::prepare(&second_item, &config()).expect("prepares");
+    let again = run_send(&on, second)
+        .await
+        .expect("the same call by its run id");
+    assert!(
+        matches!(again.item, SendItemOutcome::Sent { task_run_id, .. } if task_run_id == id),
+        "the same pre-assigned run id is the same call by definition: {:?}",
+        again.item
+    );
+    assert_eq!(count_runs(&fixture, id).await, 1);
+}
+
+#[tokio::test]
 async fn a_send_batch_writes_every_item_or_none() {
     let fixture = TaskSendFixture::new().await;
     let on = connected(&fixture).await;

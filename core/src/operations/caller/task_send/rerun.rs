@@ -15,7 +15,7 @@
 
 use crate::broker::enqueue_task::RerunLineage;
 use crate::broker::enqueue_task::SendMode;
-use crate::broker::outbox::task_caller::{outbox_rerun, rerun_in_caller_with_origin};
+use crate::broker::outbox::task_caller::{outbox_rerun_with_origin, rerun_in_caller_with_origin};
 use crate::broker::outbox::{CallerSendOutcome, DeferredCallRecord, HeldCallOrigin};
 use crate::client::Connected;
 use crate::core::config::app_databases::AppDatabaseName;
@@ -118,12 +118,16 @@ impl RerunTaskRunInCaller {
                 Ok(outcome
                     .map(|outcome| CallerRerunAnswer::Horsies(rerun_outcome(outcome, lineage))))
             }
-            CallerDatabase::App(outbox) => {
-                outbox_rerun(&mut run, outbox, prepared.command_id, &payload)
-                    .await
-                    .map(|call| queued(CallerRerunAnswer::Queued { lineage, call }))
-                    .map_err(|error| error.failure(&site))
-            }
+            CallerDatabase::App(outbox) => outbox_rerun_with_origin(
+                &mut run,
+                outbox,
+                prepared.command_id,
+                &payload,
+                self.origin,
+            )
+            .await
+            .map(|call| queued(CallerRerunAnswer::Queued { lineage, call }))
+            .map_err(|error| error.failure(&site)),
         }
     }
 }

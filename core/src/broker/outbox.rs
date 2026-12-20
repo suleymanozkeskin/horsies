@@ -864,6 +864,12 @@ pub enum OutcomeUnknowableReason {
         retention_class_id: i16,
         range_id: i32,
     },
+    /// `pg_xact_status` gave no status for the caller transaction id: it is
+    /// older than the commit log that the server keeps.
+    CallerTransactionStatusUnknown { transaction: CallerTransactionId },
+    /// The caller transaction committed, and its held command row is absent
+    /// from the open range that still covers the call id.
+    CallerTransactionCommittedRecordAbsent { transaction: CallerTransactionId },
 }
 
 /// Complete state-machine result returned by [`call_answer_horsies`] and
@@ -965,6 +971,37 @@ impl HeldCallOrigin {
     pub(crate) fn send_lineage(self) -> Option<SendTaskLineage> {
         self.durable_send_lineage()
             .map(SendTaskLineage::SentByDurableRun)
+    }
+
+    /// The task-rerun lineage of this origin. Pure.
+    pub(crate) const fn rerun_send_lineage(self, rerun: RerunLineage) -> SendTaskLineage {
+        match self.durable_send_lineage() {
+            None => SendTaskLineage::Rerun(rerun),
+            Some(sent_by) => SendTaskLineage::RerunByDurableRun { rerun, sent_by },
+        }
+    }
+
+    /// The workflow-rerun start lineage of this origin. Pure.
+    pub(crate) const fn rerun_start_lineage(
+        self,
+        rerun_of_workflow_run_id: Uuid,
+        rerun_root_workflow_run_id: Uuid,
+    ) -> StartLineage {
+        match self {
+            Self::Caller => StartLineage::RerunOf {
+                rerun_of_workflow_run_id,
+                rerun_root_workflow_run_id,
+            },
+            Self::DurableRun {
+                workflow_run_id,
+                step_seq,
+            } => StartLineage::RerunByDurableRun {
+                rerun_of_workflow_run_id,
+                rerun_root_workflow_run_id,
+                started_by_workflow_run_id: workflow_run_id,
+                started_by_step_seq: step_seq,
+            },
+        }
     }
 
     /// The signal sender of a held signal or signal-or-start. Pure.
@@ -2799,25 +2836,47 @@ async fn call_answer_horsies_held(
         None
     };
 
-    let outcome = classify_absent_partition_ranges(&rows, &PROBE_HORSIES_HELD_CALL, sweep_loss)?;
-    if outcome == CallAnswerOutcome::NotCommittedYet {
-        if let Some(transaction) = call.caller_transaction {
-            if caller_transaction_aborted(&mut conn, log, transaction, deadline).await? {
-                return Ok(CallAnswerOutcome::NotCommitted);
+    if let Some(transaction) = call.caller_transaction {
+        let status = caller_transaction_status(&mut conn, log, transaction, deadline).await?;
+        match status {
+            CallerTransactionStatus::Aborted => return Ok(CallAnswerOutcome::NotCommitted),
+            CallerTransactionStatus::Unknown => {
+                return Ok(CallAnswerOutcome::OutcomeUnknowable(
+                    OutcomeUnknowableReason::CallerTransactionStatusUnknown { transaction },
+                ))
             }
+            CallerTransactionStatus::Committed => {
+                return Ok(CallAnswerOutcome::OutcomeUnknowable(
+                    OutcomeUnknowableReason::CallerTransactionCommittedRecordAbsent { transaction },
+                ))
+            }
+            CallerTransactionStatus::InProgress => {}
         }
     }
-    Ok(outcome)
+    classify_absent_partition_ranges(&rows, &PROBE_HORSIES_HELD_CALL, sweep_loss)
 }
 
-/// Whether the transaction `transaction` aborted. Reads only: a status that
-/// is not `aborted` leaves the caller to the range classification.
-async fn caller_transaction_aborted(
+/// The status that `pg_xact_status` gives for one caller transaction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CallerTransactionStatus {
+    Committed,
+    Aborted,
+    InProgress,
+    /// NULL: the transaction is older than the commit log that the server keeps.
+    Unknown,
+}
+
+/// Reads the status of `transaction` with `pg_xact_status`. Reads only.
+///
+/// Errors: [`OutboxError::Broker`] for a failed statement or row decode, and
+/// [`OutboxError::CorruptCommandRecord`] for a status that `pg_xact_status`
+/// does not give.
+async fn caller_transaction_status(
     conn: &mut PooledConnection,
     log: StatementLog,
     transaction: CallerTransactionId,
     deadline: WorkDeadline,
-) -> Result<bool, OutboxError> {
+) -> Result<CallerTransactionStatus, OutboxError> {
     let transaction_id = transaction.as_i64();
     let bound = CALLER_TRANSACTION_STATUS
         .bind()
@@ -2829,7 +2888,15 @@ async fn caller_transaction_aborted(
     let row = one_row(rows, &CALLER_TRANSACTION_STATUS).map_err(BrokerError::from)?;
     let status: Option<String> =
         column(&row, &CALLER_TRANSACTION_STATUS, "status").map_err(BrokerError::from)?;
-    Ok(status.as_deref() == Some("aborted"))
+    match status.as_deref() {
+        Some("committed") => Ok(CallerTransactionStatus::Committed),
+        Some("aborted") => Ok(CallerTransactionStatus::Aborted),
+        Some("in progress") => Ok(CallerTransactionStatus::InProgress),
+        None => Ok(CallerTransactionStatus::Unknown),
+        Some(other) => Err(OutboxError::CorruptCommandRecord {
+            reason: format!("pg_xact_status gave the unknown status {other:?}"),
+        }),
+    }
 }
 
 fn classify_absent_partition_ranges(
@@ -3158,6 +3225,47 @@ mod tests {
                 kept_until: None,
             }],
         }
+    }
+
+    #[test]
+    fn a_database_step_origin_gives_the_rerun_lineages_with_its_parent_run_and_step() {
+        use crate::broker::enqueue_task::{DurableSendLineage, RerunLineage};
+        let rerun = RerunLineage {
+            rerun_of_task_run_id: Uuid::from_u128(1),
+            rerun_root_task_run_id: Uuid::from_u128(2),
+        };
+        let parent = Uuid::from_u128(3);
+        assert_eq!(
+            HeldCallOrigin::Caller.rerun_send_lineage(rerun),
+            SendTaskLineage::Rerun(rerun)
+        );
+        assert_eq!(
+            HeldCallOrigin::database_step(parent, 7).rerun_send_lineage(rerun),
+            SendTaskLineage::RerunByDurableRun {
+                rerun,
+                sent_by: DurableSendLineage {
+                    sent_by_workflow_run_id: parent,
+                    sent_by_step_seq: 7,
+                },
+            }
+        );
+        assert_eq!(
+            HeldCallOrigin::database_step(parent, 7)
+                .rerun_start_lineage(Uuid::from_u128(1), Uuid::from_u128(2)),
+            StartLineage::RerunByDurableRun {
+                rerun_of_workflow_run_id: Uuid::from_u128(1),
+                rerun_root_workflow_run_id: Uuid::from_u128(2),
+                started_by_workflow_run_id: parent,
+                started_by_step_seq: 7,
+            }
+        );
+        assert_eq!(
+            HeldCallOrigin::Caller.rerun_start_lineage(Uuid::from_u128(1), Uuid::from_u128(2)),
+            StartLineage::RerunOf {
+                rerun_of_workflow_run_id: Uuid::from_u128(1),
+                rerun_root_workflow_run_id: Uuid::from_u128(2),
+            }
+        );
     }
 
     #[test]
@@ -3989,8 +4097,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn same_db_held_call_blocks_range_close_and_reports_not_committed_after_close_and_unknowable_after_drop(
-    ) {
+    async fn same_db_held_call_blocks_range_close_and_reports_not_committed_after_close_and_drop() {
         let fx = TaskSendFixture::new().await;
         let db_name = AppDatabaseName::parse("main").expect("valid db name");
         let now = fx.db_now().await;
@@ -4069,8 +4176,8 @@ mod tests {
             CallAnswerOutcome::NotCommitted
         );
 
-        // Drop the closed range -> call_answer MUST report OutcomeUnknowable
-        // (never NotCommitted after state transitions to dropped = 4!).
+        // The caller transaction status is read first: after the rollback the
+        // answer stays NotCommitted even after the range is dropped.
         let _ = fx.advance_clock(Duration::from_secs(15 * 86_400)).await;
         let drop_report = drop_expired_ranges(&fx.core, StatementLog::Off, &DropOptions::default())
             .await
@@ -4079,15 +4186,96 @@ mod tests {
             .fact_outcomes
             .iter()
             .any(|o| matches!(o, RangeDropOutcome::Dropped { .. })));
-        assert!(matches!(
+        assert_eq!(
             call_answer_horsies(&fx.core, StatementLog::Off, &db_name, &call)
                 .await
                 .expect("call_answer after drop"),
-            CallAnswerOutcome::OutcomeUnknowable(OutcomeUnknowableReason::PartitionRangeLost {
-                state: 4,
-                ..
-            })
-        ));
+            CallAnswerOutcome::NotCommitted
+        );
+    }
+
+    #[tokio::test]
+    async fn a_rolled_back_held_call_reads_not_committed_before_range_loss_and_an_old_xid_is_unknowable(
+    ) {
+        let fx = TaskSendFixture::new().await;
+        let db_name = AppDatabaseName::parse("main").expect("valid db name");
+        let now = fx.db_now().await;
+
+        let cmd_id = fx.mint_id_at_db_now().await;
+        let mut spec = make_item(
+            "plain_task",
+            cmd_id,
+            fx.period_14d_class,
+            b"{\"held\":true,\"loss\":1}",
+            now,
+        );
+        spec.once = Some(SendOnce::forever("held-loss-test").expect("valid key"));
+        let item = prepare_one(&spec);
+
+        let deadline = fx.core.caller_work_deadline();
+        let mut conn = checkout_batch(&fx.core, &READ_CLOCK_AND_SETTINGS, deadline)
+            .await
+            .expect("checkout");
+        let mut tx = conn
+            .begin(IsolationLevel::ReadCommitted, deadline)
+            .await
+            .expect("begin");
+        let deferred = send_in_caller_tx(
+            &mut tx,
+            StatementLog::Off,
+            db_name.clone(),
+            &item,
+            SendMode::Fresh,
+            deadline,
+        )
+        .await
+        .expect("held keyed send");
+        let call = match deferred {
+            CallerSendOutcome::Deferred { call, .. } => call,
+            CallerSendOutcome::Written { .. } => panic!("keyed send must be held"),
+        };
+        tx.rollback(deadline).await;
+
+        // Scenario A: a sweep mark past the command id and a dropped range
+        // must not hide the aborted caller transaction.
+        let future_mark = now + ChronoDuration::hours(2);
+        let _ = sql::query(
+            "UPDATE horsies.horsies_sweep_marks SET deleted_below = $1 WHERE record_kind = 1",
+        )
+        .bind(future_mark)
+        .execute(&fx.pool)
+        .await
+        .expect("raise caller command sweep mark");
+        assert_eq!(
+            call_answer_horsies(&fx.core, StatementLog::Off, &db_name, &call)
+                .await
+                .expect("call_answer of rolled back call past sweep mark"),
+            CallAnswerOutcome::NotCommitted
+        );
+
+        // Scenario B: a caller transaction id older than the commit log that
+        // pg_xact_status cannot know (NULL) answers OutcomeUnknowable.
+        let old_id = fx.mint_id_at_db_now().await;
+        let old_call = DeferredCallRecord {
+            app_database: db_name.clone(),
+            storage: DeferredCallStorage::SameDbHeld,
+            verb: DeferredVerb::of(CallerCommandKind::TaskSend, Keying::Keyed),
+            command_id: old_id,
+            caller_transaction: Some(CallerTransactionId::for_test(3)),
+            run_entries: vec![DeferredRunEntry::in_class(old_id, fx.period_14d_class)],
+            definition: RunDefinition::Task {
+                task_name: "plain_task".to_owned(),
+            },
+        };
+        let answer = call_answer_horsies(&fx.core, StatementLog::Off, &db_name, &old_call)
+            .await
+            .expect("call_answer of old transaction id");
+        match answer {
+            CallAnswerOutcome::OutcomeUnknowable(
+                OutcomeUnknowableReason::CallerTransactionStatusUnknown { transaction },
+            ) => assert_eq!(transaction.as_i64(), 3),
+            other => panic!("expected CallerTransactionStatusUnknown, got {other:?}"),
+        }
     }
 
     #[tokio::test]

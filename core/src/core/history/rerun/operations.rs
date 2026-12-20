@@ -249,6 +249,7 @@ pub(crate) async fn rerun_task(
         log,
         &prepared.send,
         prepared.lineage,
+        crate::broker::outbox::HeldCallOrigin::Caller,
         mode,
         deadline,
     )

@@ -794,6 +794,7 @@ pub(crate) async fn run_workflow_rerun(
 ) -> Result<CallerWorkflowRerunOutcome, Refusal> {
     let record_name = require_horsies_database(&request.database)
         .map_err(build_err::<RerunWorkflowRunInCaller>)?;
+    let origin = step_tx.held_origin();
     let ids = id_source_in(step_tx, RerunWorkflowRunInCaller::CALL)
         .await
         .map_err(|f| build_err::<RerunWorkflowRunInCaller>(f.into()))?;
@@ -821,7 +822,8 @@ pub(crate) async fn run_workflow_rerun(
         key,
         trace: request.call.trace.as_ref().map(workflow_trace),
     };
-    let op = RerunWorkflowRunInCaller::new(rerun, CallerDatabase::Horsies, record_name);
+    let op = RerunWorkflowRunInCaller::new(rerun, CallerDatabase::Horsies, record_name)
+        .with_origin(origin);
     let target = op.target();
     let mut own = OwnTransaction::new(tx, deadline);
     settle_step::<RerunWorkflowRunInCaller>(
