@@ -43,9 +43,10 @@ describe("failed writes", () => {
   });
 
   it("a lost reply is the MAYBE_ outcome; its retry follows the key", () => {
-    const lost = makeLostReply(SUBJECT, "lost", { keyed: false, text: "t", runs: [RUN] });
-    const plain = failedWrite(lost, specOf(undefined, false)) as { kind: string; reason: { retry: string } };
-    const keyed = failedWrite(lost, specOf(undefined, true)) as { kind: string; reason: { retry: string } };
+    const lostUnkeyed = makeLostReply(SUBJECT, "lost", { keyed: false, text: "t", runs: [RUN] });
+    const lostKeyed = makeLostReply(SUBJECT, "lost", { keyed: true, text: "t", runs: [RUN] });
+    const plain = failedWrite(lostUnkeyed, specOf(undefined, false)) as { kind: string; reason: { retry: string } };
+    const keyed = failedWrite(lostKeyed, specOf(undefined, true)) as { kind: string; reason: { retry: string } };
 
     assert.equal(plain.kind, "MAYBE_SENT");
     assert.equal(plain.reason.retry, "ONLY_AS_REPEAT");
@@ -70,13 +71,13 @@ describe("failed writes", () => {
     assert.equal(ledger.unlooked().length, 0);
   });
 
-  it("a lost command is MAYBE_APPLIED with SAME_CALL_AGAIN; a refused one is NOT_APPLIED", () => {
+  it("a lost command is MAYBE_APPLIED with ONLY_AS_REPEAT; a refused one is NOT_APPLIED", () => {
     const lost = makeLostReply(SUBJECT, "lost", { keyed: false, text: "t", runs: [] });
     const maybe = failedCommand(lost, "app.pause", undefined) as { kind: string; reason: { retry: string } };
     const not = failedCommand(RUN_LIMIT_FULL, "app.pause", undefined) as { kind: string };
 
     assert.equal(maybe.kind, "MAYBE_APPLIED");
-    assert.equal(maybe.reason.retry, "SAME_CALL_AGAIN");
+    assert.equal(maybe.reason.retry, "ONLY_AS_REPEAT");
     assert.equal(not.kind, "NOT_APPLIED");
   });
 });
