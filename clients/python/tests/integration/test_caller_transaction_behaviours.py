@@ -235,7 +235,7 @@ async def test_a_connection_that_the_server_ends_before_the_send_fails_the_send_
                     raise AssertionError('the terminated backend is still listed after 10 s')
             sent = await rt.app.transaction(victim).send(_double, 1)
     reason = _caller_failed(sent)
-    assert reason.cause is horsies.TransientCode.DATABASE_SERVER_UNAVAILABLE, sent  # the server said: terminated by the administrator
+    assert reason.cause is horsies.TransientCode.DATABASE_SERVER_ADMIN_SHUTDOWN, sent  # the server said: terminated by the administrator
     assert reason.retry is RETRY_AFTER_RESTART
 
 
