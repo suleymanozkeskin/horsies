@@ -261,6 +261,15 @@ const KNOWN_SITES: &[Known] = &[
         ),
     },
     Known {
+        file: "core/src/core/history/identity/key_text.rs",
+        item: "canonical_key_text",
+        kind: SiteKind::TypedLetParse,
+        count: 1,
+        allowed: Allowed::NotUserValue(
+            "a run limit key: the value is a JSON string or a signed 64-bit integer, which a `Value` holds exactly, and every other value is refused (`KeyTextRefusal::Kind`); the canonical key text is written from the value, not the value itself",
+        ),
+    },
+    Known {
         file: "core/src/core/history/rerun/input_envelope.rs",
         item: "decode_input_envelope",
         kind: SiteKind::TypedLetParse,
@@ -335,6 +344,24 @@ const KNOWN_SITES: &[Known] = &[
         kind: SiteKind::TurbofishValue,
         count: 1,
         allowed: Allowed::NotUserValue("the metadata of a call: `op` and `args` members of the wire, and a user value of the args is a slot of the value area"),
+    },
+    Known {
+        file: "core/src/broker/schedules/fire_targets.rs",
+        item: "schedule_input_field_key_json",
+        kind: SiteKind::TypedLetParse,
+        count: 1,
+        allowed: Allowed::NotUserValue(
+            "the run limit key field of an input: only that field is read, through `canonical_key_text_of_value` (a JSON string or a signed 64-bit integer, held exactly; every other value is refused), and the parsed input is dropped; the input keeps its text",
+        ),
+    },
+    Known {
+        file: "core/src/workflow_engine/steps/root_dispatch.rs",
+        item: "whole_value_key_text",
+        kind: SiteKind::TypedLetParse,
+        count: 1,
+        allowed: Allowed::NotUserValue(
+            "the run limit key field of an input: only that field is read, through `canonical_key_text_of_value` (a JSON string or a signed 64-bit integer, held exactly; every other value is refused), and the parsed input is dropped; the input keeps its text",
+        ),
     },
 ];
 
