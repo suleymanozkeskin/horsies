@@ -214,7 +214,7 @@ fn beat_and_self_stop_problems(pair: &BeatAndSelfStopAfter, found: &mut Found) {
         found.add(
             CheckProblemCode::SelfStopNotAboveBeatInterval,
             "worker",
-            &format!("self_stop_after is {self_stop} ms; the beat interval is {beat} ms"),
+            &format!("self_stop_after is {self_stop} microseconds; the beat interval is {beat} microseconds"),
         );
     }
 }

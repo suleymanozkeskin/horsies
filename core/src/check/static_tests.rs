@@ -3357,6 +3357,28 @@ fn a_refused_beat_interval_gives_no_self_stop_order_problem() {
     );
 }
 
+/// The detail of `SELF_STOP_NOT_ABOVE_BEAT_INTERVAL` prints both values in
+/// microseconds, their real unit.
+#[test]
+fn a_self_stop_not_above_the_beat_names_both_values_in_microseconds() {
+    let mut fixture = Fixture::clean();
+    fixture.worker.beat_interval = Duration::from_secs(30);
+    fixture.worker.self_stop_after = Duration::from_millis(12_500);
+    let Err(invalid) = fixture.checked() else {
+        panic!("the check refuses the self-stop time");
+    };
+    let problems = invalid.problems.problems();
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert_eq!(
+        problems[0].code,
+        CheckProblemCode::SelfStopNotAboveBeatInterval
+    );
+    assert_eq!(
+        problems[0].detail.as_str(),
+        "self_stop_after is 12500000 microseconds; the beat interval is 30000000 microseconds"
+    );
+}
+
 /// The sign of a whole number outside the signed 64-bit range is its typed
 /// field, not the first character of its text: a negative number writes
 /// `a negative int of N bits` with no leading `-` and is still not above zero.
