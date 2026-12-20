@@ -163,10 +163,11 @@ async def test_flt_04_frozen_worker_declared_dead_recovers_and_writes_nothing_on
         inv.check_body_starts(scenario.url, {('import', key): 2 for key in KEYS})
         inv.check_tokens_grow(scenario.url, 'import')
         await check_attempts_match_ledger(app, scenario.url, {('import', key): run for key, run in step_runs.items()})
-        await inv.check_lost_wake_ups(app, root, w1_id)
+        # The loss of W1 counts its six import attempts too: the root run may hold no wake-up when W1 freezes.
+        attempts_before = await task_snapshot(app, step_runs)
+        await inv.check_lost_wake_ups(app, root, w1_id, attempts=attempts_before.values())
         await inv.check_no_stuck_run(app)
 
-        attempts_before = await task_snapshot(app, step_runs)
         effects_before = ledger.effects(scenario.url)
         starts_before = ledger.body_starts(scenario.url, 'import')
         w1.stop_signal(signal.SIGCONT)
