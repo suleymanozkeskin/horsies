@@ -104,6 +104,11 @@ mod tests {
     const UNMARKED_PROBE_ENV: &str = "HORSIES_TEST_ROLE_UNMARKED_PROBE";
     const UNMARKED_PROBE_TEST: &str =
         "worker::executor::child_host::role::tests::unmarked_process_probe";
+    /// Set only in the process that
+    /// [`the_child_host_mark_sets_the_role_of_the_process`] starts.
+    const MARKED_PROBE_ENV: &str = "HORSIES_TEST_ROLE_MARKED_PROBE";
+    const MARKED_PROBE_TEST: &str =
+        "worker::executor::child_host::role::tests::marked_process_probe";
 
     /// The body of the probe: a process of its own, where no test marked the role.
     /// Without the variable it returns at once.
@@ -115,31 +120,78 @@ mod tests {
         assert_eq!(process_role(), ProcessRole::RunsNoTaskBodies);
     }
 
-    /// The role starts as `RunsNoTaskBodies`: the other tests of the test binary mark the role of
-    /// their process, so this one reads it in a process that runs the probe alone.
+    /// The role starts as `RunsNoTaskBodies`: the probe reads it in a process
+    /// of its own, where no child host marked the role.
     #[test]
     fn a_process_that_no_child_host_marked_runs_no_task_bodies() {
-        let probe = std::process::Command::new(std::env::current_exe().expect("the test binary"))
-            .args(["--exact", UNMARKED_PROBE_TEST, "--test-threads=1"])
-            .env(UNMARKED_PROBE_ENV, "1")
-            .output()
-            .expect("the probe process runs");
-        let report = String::from_utf8_lossy(&probe.stdout);
-        assert!(probe.status.success(), "{:?}: {report}", probe.status);
+        let probe = unmarked_probe_output();
         assert!(
-            report.contains("1 passed"),
-            "the probe did not run: {report}"
+            probe_output_is_one_passed(&probe),
+            "the probe did not run: {:?}: {}{}",
+            probe.status,
+            String::from_utf8_lossy(&probe.stdout),
+            String::from_utf8_lossy(&probe.stderr)
         );
     }
 
+    fn unmarked_probe_output() -> std::process::Output {
+        std::process::Command::new(std::env::current_exe().expect("the test binary"))
+            .args(["--exact", UNMARKED_PROBE_TEST, "--test-threads=1"])
+            .env(UNMARKED_PROBE_ENV, "1")
+            .output()
+            .expect("the probe process runs")
+    }
+
+    /// The body of the probe: the role starts as `RunsNoTaskBodies` and the
+    /// child host mark sets it for the whole process; a second mark keeps it.
+    #[test]
+    fn marked_process_probe() {
+        if std::env::var_os(MARKED_PROBE_ENV).is_none() {
+            return;
+        }
+        assert_eq!(process_role(), ProcessRole::RunsNoTaskBodies);
+        mark_process_runs_task_bodies();
+        assert_eq!(process_role(), ProcessRole::RunsTaskBodies);
+        mark_process_runs_task_bodies();
+        assert_eq!(process_role(), ProcessRole::RunsTaskBodies);
+    }
+
+    fn marked_probe_output() -> std::process::Output {
+        std::process::Command::new(std::env::current_exe().expect("the test binary"))
+            .args(["--exact", MARKED_PROBE_TEST, "--test-threads=1"])
+            .env(MARKED_PROBE_ENV, "1")
+            .output()
+            .expect("the probe process runs")
+    }
+
+    fn probe_output_is_one_passed(probe: &std::process::Output) -> bool {
+        probe.status.success()
+            && String::from_utf8_lossy(&probe.stdout).contains("1 passed; 0 failed")
+    }
+
     /// The role is the process's: once the child host marks it, every read
-    /// gives `RunsTaskBodies`. No other core test reads the role.
+    /// gives `RunsTaskBodies`. The mark never goes back, so the probe runs in
+    /// a process of its own: a mark in this process would turn every client
+    /// call of the library's other tests into the
+    /// `AppCallInsideWorkerChildProcess` defect.
     #[test]
     fn the_child_host_mark_sets_the_role_of_the_process() {
-        mark_process_runs_task_bodies();
-        assert_eq!(process_role(), ProcessRole::RunsTaskBodies);
-        mark_process_runs_task_bodies();
-        assert_eq!(process_role(), ProcessRole::RunsTaskBodies);
+        let probe = marked_probe_output();
+        assert!(
+            probe_output_is_one_passed(&probe),
+            "the probe did not run: {:?}: {}{}",
+            probe.status,
+            String::from_utf8_lossy(&probe.stdout),
+            String::from_utf8_lossy(&probe.stderr)
+        );
+    }
+
+    /// The mark probe leaves the test process of the library unmarked, so a
+    /// client call of another test in that process passes its guard.
+    #[test]
+    fn a_marked_process_probe_leaves_the_test_process_unmarked() {
+        the_child_host_mark_sets_the_role_of_the_process();
+        assert_eq!(process_role(), ProcessRole::RunsNoTaskBodies);
     }
 
     /// A blocking body marks its thread while it runs; the mark goes with
