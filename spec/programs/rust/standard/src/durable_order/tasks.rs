@@ -25,6 +25,7 @@ fn order_task_spec<D: Task>() -> TaskSpec<D> {
 
 pub struct ReserveStock;
 
+#[horsies::task]
 impl Task for ReserveStock {
     const NAME: &'static str = "reserve_stock";
     type Input = ReserveStockInput;
@@ -46,6 +47,7 @@ impl Task for ReserveStock {
 
 pub struct ReleaseStock;
 
+#[horsies::task]
 impl Task for ReleaseStock {
     const NAME: &'static str = "release_stock";
     type Input = ReleaseStockInput;
@@ -64,6 +66,7 @@ impl Task for ReleaseStock {
 
 pub struct ShipOrder;
 
+#[horsies::task]
 impl Task for ShipOrder {
     const NAME: &'static str = "ship_order";
     type Input = ShipOrderInput;
@@ -91,6 +94,7 @@ impl Task for ShipOrder {
 
 pub struct RefundPayment;
 
+#[horsies::task]
 impl Task for RefundPayment {
     const NAME: &'static str = "refund_payment";
     type Input = RefundPaymentInput;

@@ -865,6 +865,7 @@ pub mod v9_39 {
     use std::time::Duration;
     /// A blocking task body is a plain `fn` (E0053).
     pub struct Wrong;
+    #[horsies::task]
     impl BlockingTask for Wrong {
         const NAME: &'static str = "wrong";
         type Input = Order;

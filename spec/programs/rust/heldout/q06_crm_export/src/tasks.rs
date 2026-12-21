@@ -43,6 +43,7 @@ fn stop_cause_label(cause: StopCause) -> &'static str {
 
 pub struct ExportCrmData;
 
+#[horsies::task]
 impl Task for ExportCrmData {
     const NAME: &'static str = "crm.export_data";
     type Input = ExportRequest;

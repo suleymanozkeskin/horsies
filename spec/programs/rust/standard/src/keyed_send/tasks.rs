@@ -20,6 +20,7 @@ pub enum ReportError {
 
 pub struct GenerateReport;
 
+#[horsies::task]
 impl Task for GenerateReport {
     const NAME: &'static str = "generate_report";
     type Input = ReportInput;
