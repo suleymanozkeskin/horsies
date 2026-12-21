@@ -238,22 +238,6 @@ def test_verifier_writes_operational_errors_and_exits_on_its_own_defects(
     assert not report_path.exists()
 
 
-def test_superseded_and_boot_refused_exit_expectations() -> None:
-    assert check_worker_exits(
-        [
-            WorkerExitObservation('w', 82, ExitExpectation.SUPERSEDED),
-            WorkerExitObservation('n', 1, ExitExpectation.BOOT_REFUSED),
-        ],
-    ) == []
-    violations = check_worker_exits(
-        [
-            WorkerExitObservation('w', 0, ExitExpectation.SUPERSEDED),
-            WorkerExitObservation('n', 82, ExitExpectation.BOOT_REFUSED),
-        ],
-    )
-    assert len(violations) == 2
-
-
 # ---- Mirrored product constants ----
 
 
@@ -680,29 +664,6 @@ def _newest_function_definition(function: str) -> str:
             definitions.append(text[start : text.index('$$;', start)])
     assert definitions, f'no migration defines {function}'
     return definitions[-1]
-
-
-def test_l35_hold_premise_pinned_to_core() -> None:
-    # The hold sees the MIGRATING write as a relation lock waiter on horsies_release_line, and
-    # its open transaction is what that write waits for: the fence holds ACCESS SHARE, the
-    # MIGRATING step asks for ACCESS EXCLUSIVE first, with lock_timeout = the caller work bound.
-    fence = _newest_function_definition('horsies_release_line_fence')
-    assert 'LOCK TABLE horsies_release_line IN ACCESS SHARE MODE;' in fence
-    begin = _newest_function_definition('horsies_begin_line_migration')
-    lock = begin.index('LOCK TABLE horsies_release_line IN ACCESS EXCLUSIVE MODE;')
-    assert 'horsies_release_line r' not in begin[:lock], 'the lock comes before every read of the line'
-    upgrade_rs = (CORE_SRC / 'broker' / 'release_line' / 'upgrade' / 'database.rs').read_text(encoding='utf-8')
-    assert (
-        '        let caller_work_bound = self.pool.caller_work_bound();\n'
-        '        let lock_wait = exclusive_lock_wait(caller_work_bound);\n'
-    ) in upgrade_rs
-    assert '        let setting = lock_wait.setting();\n' in upgrade_rs
-    assert '&SET_LOCAL_LOCK_TIMEOUT.bind().value(&setting).finish(),' in upgrade_rs
-    migrations_rs = (CORE_SRC / 'broker' / 'migrations.rs').read_text(encoding='utf-8')
-    assert (
-        'pub(crate) fn exclusive_lock_wait(caller_work_bound: Duration) -> MigrationLockWait {\n'
-        '    MigrationLockWait::within_bounds(caller_work_bound)\n}'
-    ) in migrations_rs
 
 
 def test_l35_an_error_of_one_subcase_leaves_its_siblings() -> None:

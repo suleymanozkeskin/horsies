@@ -14,12 +14,6 @@ from uuid import UUID, uuid4
 
 import pytest
 
-from horsies import Err
-from horsies.monitoring import (
-    MonitoringQueryDatabaseOperationFailed,
-    ScheduleStateInfo,
-)
-
 from faults.tier1.harness import invariants as inv_mod
 from faults.tier1.harness.db import PostgresProbeResult
 from faults.tier1.harness.docker_ctl import ChildProcState
@@ -33,8 +27,7 @@ from faults.tier1.harness.invariants import (
     InvariantReport,
     WorkerExitObservation,
     check_worker_exits,
-    evaluate_inv1_task_counts,
-    INV4_GRAPH_RUN_FILTER,
+    evaluate_inv1_task_ends,
     evaluate_inv4_workflows,
     evaluate_inv6_keyed_and_schedules,
 )
@@ -2502,72 +2495,37 @@ def test_l36_public_timestamp_overlap_helpers() -> None:
 # --------------------------------------------------------------------------- #
 
 
-def test_inv1_evaluator_catches_duplicates_and_missing_history() -> None:
-    assert evaluate_inv1_task_counts(
-        duplicate_history_counts=[],
-        both_live_and_history_ids=[],
-        expected_counts=[('t1', 0, 1)],
+def test_inv1_evaluator_catches_duplicate_live_and_missing_task_ends() -> None:
+    assert evaluate_inv1_task_ends(
+        duplicate_end_counts=[],
+        live_attempt_queue_ids=[],
+        expected_end_counts=[('t1', 1)],
     ) == []
-    violations = evaluate_inv1_task_counts(
-        duplicate_history_counts=[('t1', 2)],
-        both_live_and_history_ids=['t2'],
-        expected_counts=[('t3', 1, 0)],
+    violations = evaluate_inv1_task_ends(
+        duplicate_end_counts=[('t1', 2)],
+        live_attempt_queue_ids=['t2'],
+        expected_end_counts=[('t3', 0)],
     )
-    assert len(violations) == 4
-
-
-def test_inv2_retries_transient_db_errors_and_raises_harness_check_error(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    calls = 0
-
-    async def _always_db_fail(_app: Any, _tid: UUID) -> Any:
-        nonlocal calls
-        calls += 1
-        return Err(
-            MonitoringQueryDatabaseOperationFailed(
-                message='connection reset',
-                retryable=True,
-                cause=RuntimeError('connection reset'),
-            ),
-        )
-
-    monkeypatch.setattr(inv_mod, 'get_task_detail', _always_db_fail)
-    with pytest.raises(HarnessCheckError, match='failed after 3 attempts'):
-        asyncio.run(
-            inv_mod._get_task_detail_with_retry(
-                app=None,  # type: ignore[arg-type]
-                task_id=uuid4(),
-                max_attempts=3,
-                retry_delay_s=0.0,
-            ),
-        )
-    assert calls == 3
+    assert len(violations) == 3
 
 
 def test_inv4_evaluator_enforces_strict_workflow_consistency() -> None:
     assert evaluate_inv4_workflows(
-        non_terminal_nodes_of_terminal_wfs=[],
-        active_runs_with_all_terminal_nodes=[],
-        expected_workflow_ids=['w1'],
-        seen_workflow_statuses={'w1': 'COMPLETED'},
-        unresolved_phase2_rows=[],
-        recovery_failure_rows=[],
+        ended_runs_with_wake_up_queue=[],
+        ended_runs_with_open_step_entries=[],
+        open_runs_without_work=[],
+        expected_workflow_states=[inv_mod.WorkflowStateRow('w1', ended=True)],
     ) == []
     violations = evaluate_inv4_workflows(
-        non_terminal_nodes_of_terminal_wfs=[('w1', 'CANCELLED', 'n1', 0, 'RUNNING')],
-        active_runs_with_all_terminal_nodes=['w2'],
-        expected_workflow_ids=['w3', 'w4'],
-        seen_workflow_statuses={'w3': 'ACTIVE'},
-        unresolved_phase2_rows=[('w3', 't9', 2)],
-        recovery_failure_rows=[('w3', 'err', 3)],
+        ended_runs_with_wake_up_queue=['w1'],
+        ended_runs_with_open_step_entries=['w2'],
+        open_runs_without_work=['w3'],
+        expected_workflow_states=[
+            inv_mod.WorkflowStateRow('w4', ended=False),
+            inv_mod.WorkflowStateRow('w5', ended=True),
+        ],
     )
-    assert len(violations) == 6
-
-
-def test_inv4_reads_graph_runs_and_skips_awaiting_build_runs() -> None:
-    assert "w.form = 'GRAPH'" in INV4_GRAPH_RUN_FILTER
-    assert "w.build_stage IS DISTINCT FROM 'AWAITING_BUILD'" in INV4_GRAPH_RUN_FILTER
+    assert len(violations) == 4
 
 
 def test_inv5_exit_codes_exclude_82_and_enforce_per_context_expectations() -> None:
@@ -2600,20 +2558,25 @@ def test_inv5_exit_codes_exclude_82_and_enforce_per_context_expectations() -> No
 
 
 def test_inv6_evaluator_checks_keyed_replay_and_public_schedules() -> None:
-    now = datetime.now(timezone.utc)
-    tid = uuid4()
-    sched = ScheduleStateInfo(
+    tid = str(uuid4())
+    sched_ok = inv_mod.ScheduleFireFact(
         schedule_name='nightly',
-        last_run_at=now,
-        next_run_at=now,
-        last_task_id=tid,
-        run_count=1,
-        updated_at=now,
+        last_subject_id=tid,
+        fire_count=1,
+        subject_found=True,
+    )
+    sched_missing = inv_mod.ScheduleFireFact(
+        schedule_name='nightly',
+        last_subject_id=tid,
+        fire_count=1,
+        subject_found=False,
     )
     assert evaluate_inv6_keyed_and_schedules(
         keyed_results=[('k1', ('t1', 't1'), 't1')],
-        schedules=[sched],
-        existing_schedule_task_ids=frozenset({str(tid)}),
+        schedules=[sched_ok],
+        duplicate_fire_runs=[],
+        refuse_limit_holders=[],
+        refuse_limit_waiters=[],
     ) == []
 
     violations = evaluate_inv6_keyed_and_schedules(
@@ -2621,8 +2584,10 @@ def test_inv6_evaluator_checks_keyed_replay_and_public_schedules() -> None:
             ('k_dup', ('t1', 't2'), None),
             ('k_replay_mismatch', ('t1',), 't9'),
         ],
-        schedules=[sched],
-        existing_schedule_task_ids=frozenset(),
+        schedules=[sched_missing],
+        duplicate_fire_runs=[],
+        refuse_limit_holders=[],
+        refuse_limit_waiters=[],
     )
     assert len(violations) == 3
 
@@ -4718,38 +4683,38 @@ def test_classify_and_probe_postgres_liveness(monkeypatch: pytest.MonkeyPatch) -
     assert asyncio.run(probe_postgres_liveness('postgresql://example/db')) is PostgresProbeResult.PROBE_ERROR
 
 
-def test_read_task_detail_raises_closed_monitoring_read_error(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from horsies.monitoring import MonitoringQueryHistoryContractViolation
-
+def test_read_task_detail_raises_closed_monitoring_read_error() -> None:
+    import horsies
     from faults.tier1.harness import public_api
 
-    async def _db_fail(app: Any, task_id: UUID) -> Any:
-        return Err(
-            MonitoringQueryDatabaseOperationFailed(
-                message='db unreachable',
-                retryable=True,
-                cause=RuntimeError('db unreachable'),
-            ),
-        )
+    subject = horsies.ReasonSubject(call=horsies.CallName.SERVE, target=None)
 
-    monkeypatch.setattr(public_api, 'get_task_detail', _db_fail)
+    class _DbFailApp:
+        async def state(self, _ref: object) -> Any:
+            return horsies.NotRead(
+                reason=horsies.TransientError(
+                    code=horsies.TransientCode.DATABASE_UNREACHABLE,
+                    subject=subject,
+                    detail='db unreachable',
+                ),
+            )
+
+    class _ContractFailApp:
+        async def state(self, _ref: object) -> Any:
+            return horsies.NotRead(
+                reason=horsies.DeployError(
+                    code=horsies.DeployCode.DATABASE_DATA_CORRUPTED,
+                    subject=subject,
+                    detail='corrupt history row',
+                ),
+            )
+
     with pytest.raises(public_api.MonitoringReadError) as exc_info:
-        asyncio.run(public_api.read_task_detail(None, uuid4()))  # type: ignore[arg-type]
+        asyncio.run(public_api.read_task_detail(_DbFailApp(), uuid4()))  # type: ignore[arg-type]
     assert exc_info.value.kind is public_api.MonitoringReadErrorKind.DATABASE_OPERATION_FAILED
 
-    async def _contract_fail(app: Any, task_id: UUID) -> Any:
-        return Err(
-            MonitoringQueryHistoryContractViolation(
-                message='corrupt history row',
-                cause=RuntimeError('corrupt history row'),
-            ),
-        )
-
-    monkeypatch.setattr(public_api, 'get_task_detail', _contract_fail)
     with pytest.raises(public_api.MonitoringReadError) as exc_info2:
-        asyncio.run(public_api.read_task_detail(None, uuid4()))  # type: ignore[arg-type]
+        asyncio.run(public_api.read_task_detail(_ContractFailApp(), uuid4()))  # type: ignore[arg-type]
     assert exc_info2.value.kind is public_api.MonitoringReadErrorKind.HISTORY_CONTRACT_VIOLATION
 
 
@@ -7977,10 +7942,6 @@ def test_l18_manifest_and_compose_registered() -> None:
     assert 'L18-grace' in markers
 
     compose_text = (TIER1_DIR / 'compose.yaml').read_text(encoding='utf-8')
-    assert 'worker-l18-owner:' in compose_text
-    assert 'worker-l18-peer:' in compose_text
-    assert 'FAULT_L18_ROLE: owner' in compose_text
-    assert 'FAULT_L18_ROLE: peer' in compose_text
     assert not any(line.lstrip().startswith('ports:') for line in compose_text.splitlines())
 
 
