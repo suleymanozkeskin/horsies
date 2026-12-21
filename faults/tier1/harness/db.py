@@ -1089,6 +1089,35 @@ class ConnectionExhaustionHog:
         self._ensure_control()
         return self._fill_until_53300()
 
+    def top_up_evicting_worker(self, *, worker_app_names: Sequence[str]) -> int:
+        """Claim freed slots and evict any worker backend that reconnected, until none remain.
+
+        Returns the worker backend count after the bounded eviction rounds.
+        """
+        ctrl = self._ensure_control()
+        names = list(worker_app_names)
+        self._fill_until_53300()
+        remaining = 0
+        for _ in range(HOG_EVICT_ROUNDS):
+            if names:
+                with ctrl.cursor() as cur:
+                    cur.execute(
+                        """
+                        SELECT pg_terminate_backend(pid)
+                        FROM pg_stat_activity
+                        WHERE application_name = ANY(%s)
+                          AND pid <> pg_backend_pid()
+                        """,
+                        (names,),
+                    )
+                    cur.fetchall()
+            time.sleep(HOG_EVICT_SETTLE_S)
+            self._fill_until_53300()
+            _, remaining = self.active_counts(names)
+            if remaining == 0:
+                return 0
+        return remaining
+
     def active_counts(self, worker_app_names: Sequence[str]) -> tuple[int, int]:
         """Return ``(total_active_connections, matching_worker_backends)`` via control conn."""
         ctrl = self._ensure_control()
@@ -1327,43 +1356,6 @@ def reset_server_tcp_keepalives(db_url: str) -> ServerTcpKeepaliveSettings:
 
 APP_BACKENDS_GONE_DEFAULT_TIMEOUT_S: Final = 10.0
 APP_BACKENDS_GONE_POLL_S: Final = 0.05
-
-
-def parse_plpgsql_function_calls_result(
-    setting_row: tuple[Any, ...] | None,
-    calls_row: tuple[Any, ...] | None,
-) -> tuple[bool, int]:
-    """Parse ``SHOW track_functions`` and ``pg_stat_user_functions`` sum rows. Pure."""
-    setting = str(setting_row[0]).strip().lower() if (setting_row is not None and setting_row[0] is not None) else 'none'
-    enabled = setting in ('pl', 'all')
-    calls = int(calls_row[0]) if (calls_row is not None and calls_row[0] is not None) else 0
-    return enabled, calls
-
-
-def fetch_plpgsql_function_calls(
-    db_url: str,
-    *,
-    funcname: str,
-    schemaname: str = 'public',
-) -> tuple[bool, int]:
-    """Read PostgreSQL ``pg_stat_user_functions`` call count for ``schemaname.funcname``.
-
-    Returns ``(tracking_enabled, total_calls)``. Calls ``pg_stat_clear_snapshot()``
-    first so the session reads fresh shared-memory stats without stale caching.
-    """
-    with psycopg.connect(db_url, autocommit=True) as conn:
-        with conn.cursor() as cur:
-            cur.execute('SHOW track_functions')
-            setting_row = cur.fetchone()
-            cur.execute('SELECT pg_stat_clear_snapshot()')
-            cur.execute(
-                'SELECT COALESCE(SUM(calls), 0)::bigint '
-                'FROM pg_stat_user_functions '
-                'WHERE schemaname = %s AND funcname = %s',
-                (schemaname, funcname),
-            )
-            calls_row = cur.fetchone()
-    return parse_plpgsql_function_calls_result(setting_row, calls_row)
 
 
 def count_send_in_orders(db_url: str, *, order_key: str) -> int:

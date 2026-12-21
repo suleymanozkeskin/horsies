@@ -1406,18 +1406,9 @@ def test_decide_l10_verdict_all_outcomes() -> None:
     assert decide_l10_verdict(L10Observation(21, 21, 'FAILED', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', dense, False, True)).verdict is Verdict.RED
 
 
-def test_decide_l16_verdict_all_outcomes(monkeypatch: pytest.MonkeyPatch) -> None:
-    import psycopg
-
-    from faults.tier1.harness import db as db_mod
-    from faults.tier1.harness.db import (
-        fetch_plpgsql_function_calls,
-        parse_plpgsql_function_calls_result,
-    )
-    from faults.tier1.tests.test_l16_listener_killed_cancel import _read_claim_state_calls_safe
-
+def test_decide_l16_verdict_all_outcomes() -> None:
     # L16Observation has no passing defaults (omitting required fields raises TypeError).
-    with pytest.raises(TypeError, match='track_functions_enabled_b'):
+    with pytest.raises(TypeError, match='cancel_while_listener_down_b'):
         L16Observation(  # type: ignore[call-arg]
             found_listen_backend_a=True,
             terminated_a_ok=True,
@@ -1429,8 +1420,8 @@ def test_decide_l16_verdict_all_outcomes(monkeypatch: pytest.MonkeyPatch) -> Non
             latency_a_s=0.4,
             pre_listen_count_b=1,
             listener_dropped_b=True,
-            proxy_disabled_at_delivery_b=True,
-            session_backends_at_delivery_b=0,
+            session_backends_at_cancel_b=0,
+            no_cancel_before_restore_b=True,
             status_b='CANCELLED',
             error_code_b='TASK_CANCELLED',
             cancel_cause_b='OPERATOR',
@@ -1449,25 +1440,20 @@ def test_decide_l16_verdict_all_outcomes(monkeypatch: pytest.MonkeyPatch) -> Non
         latency_a_s=0.4,
         pre_listen_count_b=1,
         listener_dropped_b=True,
-        proxy_disabled_at_delivery_b=True,
-        session_backends_at_delivery_b=0,
+        cancel_while_listener_down_b=True,
+        session_backends_at_cancel_b=0,
+        no_cancel_before_restore_b=True,
         status_b='CANCELLED',
         error_code_b='TASK_CANCELLED',
         cancel_cause_b='OPERATOR',
         latency_b_s=0.8,
         allowed_latency_s=3.5,
-        track_functions_enabled_b=True,
-        quiet_before_cancel_b=True,
-        claim_state_reads_delta_b=1,
         control_pre_listen_count_b=1,
         control_listener_dropped_b=True,
         control_proxy_disabled_b=True,
         control_session_backends_b=0,
-        control_track_functions_enabled_b=True,
         control_task_still_running_b=True,
-        control_claim_state_reads_delta_b=0,
         control_beats_delta_b=1,
-        stats_probe_error_b=None,
     )
     green = decide_l16_verdict(base)
     assert green.verdict is Verdict.GREEN
@@ -1475,27 +1461,31 @@ def test_decide_l16_verdict_all_outcomes(monkeypatch: pytest.MonkeyPatch) -> Non
     assert green.fault_proof is not None
     assert '16b_control_task_still_running=True' in green.fault_proof
     assert '16b_beats_landed_delta=1' in green.fault_proof
+    assert '16b_no_cancel_before_restore=True' in green.fault_proof
 
     no_listen = decide_l16_verdict(replace(base, found_listen_backend_a=False))
     assert no_listen.verdict is Verdict.NOT_EXERCISED
     assert no_listen.reason == L16VerdictReason.NO_LISTEN_BACKEND.value
-
-    # Stats probe DB error -> INCONCLUSIVE strictly before RED.
-    probe_err = decide_l16_verdict(
-        replace(base, stats_probe_error_b='OperationalError: connection closed', latency_b_s=9.0),
-    )
-    assert probe_err.verdict is Verdict.INCONCLUSIVE
-    assert probe_err.reason == L16VerdictReason.STATS_PROBE_ERROR.value
 
     # 16A listener already reconnected before cancel_task -> INCONCLUSIVE (FAULT_NOT_PROVEN).
     reconn_a = decide_l16_verdict(replace(base, listen_backends_before_cancel_a=1))
     assert reconn_a.verdict is Verdict.INCONCLUSIVE
     assert reconn_a.reason == L16VerdictReason.FAULT_NOT_PROVEN.value
 
+    # 16B session-cut fault proof: cancel must be issued while the listener is down with zero
+    # session backends and must not reach the body before the session path returns.
+    not_down = decide_l16_verdict(replace(base, cancel_while_listener_down_b=False))
+    assert not_down.verdict is Verdict.INCONCLUSIVE
+    assert not_down.reason == L16VerdictReason.FAULT_NOT_PROVEN.value
+    session_up = decide_l16_verdict(replace(base, session_backends_at_cancel_b=1))
+    assert session_up.verdict is Verdict.INCONCLUSIVE
+    assert session_up.reason == L16VerdictReason.FAULT_NOT_PROVEN.value
+    delivered_early = decide_l16_verdict(replace(base, no_cancel_before_restore_b=False))
+    assert delivered_early.verdict is Verdict.INCONCLUSIVE
+    assert delivered_early.reason == L16VerdictReason.FAULT_NOT_PROVEN.value
+
     # 16B no-cancel control failed preconditions or unproven beat landing -> INCONCLUSIVE before RED.
-    ctrl_pre_fail = decide_l16_verdict(
-        replace(base, control_task_still_running_b=False, claim_state_reads_delta_b=0),
-    )
+    ctrl_pre_fail = decide_l16_verdict(replace(base, control_task_still_running_b=False))
     assert ctrl_pre_fail.verdict is Verdict.INCONCLUSIVE
     assert ctrl_pre_fail.reason == L16VerdictReason.CONTROL_PRECONDITION_FAILED.value
     ctrl_no_beats = decide_l16_verdict(replace(base, control_beats_delta_b=0))
@@ -1510,81 +1500,6 @@ def test_decide_l16_verdict_all_outcomes(monkeypatch: pytest.MonkeyPatch) -> Non
     late = decide_l16_verdict(replace(base, latency_b_s=9.0))
     assert late.verdict is Verdict.RED
     assert late.reason == L16VerdictReason.PRODUCT_DEFECT.value
-
-    # Pure parser for SHOW track_functions + pg_stat_user_functions rows.
-    assert parse_plpgsql_function_calls_result(('pl',), (3,)) == (True, 3)
-    assert parse_plpgsql_function_calls_result(('all',), (None,)) == (True, 0)
-    assert parse_plpgsql_function_calls_result(('pl',), None) == (True, 0)
-    assert parse_plpgsql_function_calls_result(('none',), (5,)) == (False, 5)
-    assert parse_plpgsql_function_calls_result(None, None) == (False, 0)
-
-    # Schema-qualified SQL query check for fetch_plpgsql_function_calls.
-    executed: list[tuple[str, tuple[object, ...] | None]] = []
-
-    class _FakeCursor:
-        def __init__(self) -> None:
-            self._rows: list[tuple[object, ...] | None] = [('pl',), (7,)]
-
-        def __enter__(self) -> _FakeCursor:
-            return self
-
-        def __exit__(self, *args: object) -> None:
-            return None
-
-        def execute(self, sql: str, params: tuple[object, ...] | None = None) -> None:
-            executed.append((sql, params))
-
-        def fetchone(self) -> tuple[object, ...] | None:
-            return self._rows.pop(0)
-
-    class _FakeConn:
-        def __enter__(self) -> _FakeConn:
-            return self
-
-        def __exit__(self, *args: object) -> None:
-            return None
-
-        def cursor(self) -> _FakeCursor:
-            return _FakeCursor()
-
-    monkeypatch.setattr(db_mod.psycopg, 'connect', lambda *_a, **_kw: _FakeConn())
-    assert fetch_plpgsql_function_calls(
-        'postgresql://fake',
-        funcname='horsies_claim_states',
-        schemaname='public',
-    ) == (True, 7)
-    assert any(
-        'WHERE schemaname = %s AND funcname = %s' in sql and params == ('public', 'horsies_claim_states')
-        for sql, params in executed
-    )
-
-    # _read_claim_state_calls_safe converts psycopg.Error into an error string, never catching AssertionError.
-    def _raise_pg(*_a: object, **_kw: object) -> tuple[bool, int]:
-        raise psycopg.OperationalError('db closed')
-
-    monkeypatch.setattr(
-        'faults.tier1.tests.test_l16_listener_killed_cancel.fetch_plpgsql_function_calls',
-        _raise_pg,
-    )
-    en, calls, err = _read_claim_state_calls_safe('postgresql://fake')
-    assert en is False and calls == 0 and err is not None and 'OperationalError' in err
-
-    def _raise_bug(*_a: object, **_kw: object) -> tuple[bool, int]:
-        raise AssertionError('bug must crash loud')
-
-    monkeypatch.setattr(
-        'faults.tier1.tests.test_l16_listener_killed_cancel.fetch_plpgsql_function_calls',
-        _raise_bug,
-    )
-    with pytest.raises(AssertionError, match='bug must crash loud'):
-        _read_claim_state_calls_safe('postgresql://fake')
-
-    compose_text = (TIER1_DIR / 'compose.yaml').read_text(encoding='utf-8')
-    assert 'track_functions=pl' in compose_text
-    manifest_text = (REPO_ROOT / 'faults' / 'manifest.toml').read_text(encoding='utf-8')
-    assert 'public.horsies_claim_states' in manifest_text
-    readme_text = (REPO_ROOT / 'faults' / 'README.md').read_text(encoding='utf-8')
-    assert 'cluster-wide on the Tier 1 Compose PostgreSQL service' in readme_text
 
 
 def test_decide_l17_verdict_all_outcomes() -> None:
@@ -1934,6 +1849,8 @@ def test_l39_supervisor_restarts_until_cap_and_returns() -> None:
 
 
 def test_decide_l39b_verdict_all_outcomes() -> None:
+    from faults.tier1.harness.verdicts import L39BVerdictReason
+
     base = L39BObservation(
         task_count=4,
         regain_bound_s=25.0,
@@ -1967,11 +1884,32 @@ def test_decide_l39b_verdict_all_outcomes() -> None:
         max_attempts=1,
         worker_running_after=True,
     )
-    assert decide_l39b_verdict(replace(base, task_count=0)).verdict is Verdict.NOT_EXERCISED
+    no_tasks = decide_l39b_verdict(replace(base, task_count=0))
+    assert no_tasks.verdict is Verdict.NOT_EXERCISED
+    assert no_tasks.reason == L39BVerdictReason.NO_TASKS.value
 
     green = decide_l39b_verdict(base)
     assert green.verdict is Verdict.GREEN
     assert green.fault_proof is not None and 'claimed_before_regain=0' in green.fault_proof
+
+    # An early worker exit before the pre-regain probe names the profile limit reason.
+    self_stopped = decide_l39b_verdict(
+        replace(
+            base,
+            elapsed_outage_s=28.0,
+            worker_running_at_outage_end=False,
+            worker_pg_reconnected_during_probe=False,
+            probe_elapsed_s=0.0,
+            worker_running_at_probe_end=False,
+            worker_probe_exit_code=5,
+            liveness_regained_after_restore=False,
+            post_restore_readyz_ok=False,
+            post_restore_claim_pass_observed=False,
+            worker_running_after=False,
+        ),
+    )
+    assert self_stopped.verdict is Verdict.INCONCLUSIVE
+    assert self_stopped.reason == L39BVerdictReason.WORKER_SELF_STOPPED_BEFORE_PROBE.value
 
     # Fault proof checked BEFORE RED across every INCONCLUSIVE precondition.
     assert decide_l39b_verdict(
@@ -2001,9 +1939,11 @@ def test_decide_l39b_verdict_all_outcomes() -> None:
     assert decide_l39b_verdict(
         replace(base, zero_session_backends_during_probe=False, tasks_claimed_before_regain=4),
     ).verdict is Verdict.INCONCLUSIVE
-    assert decide_l39b_verdict(
+    no_main_pool = decide_l39b_verdict(
         replace(base, worker_pg_reconnected_during_probe=False, tasks_claimed_before_regain=0),
-    ).verdict is Verdict.INCONCLUSIVE
+    )
+    assert no_main_pool.verdict is Verdict.INCONCLUSIVE
+    assert no_main_pool.reason == L39BVerdictReason.FAULT_NOT_PROVEN.value
     assert decide_l39b_verdict(
         replace(base, probe_elapsed_s=2.0, worker_running_at_probe_end=True),
     ).verdict is Verdict.INCONCLUSIVE
@@ -3275,6 +3215,64 @@ def test_connection_exhaustion_hog_release_all_non_lossy() -> None:
     assert ctrl.close_called and ctrl.closed
     assert hog._hog_conns == []
     assert hog._control_conn is None
+
+
+def test_connection_exhaustion_hog_top_up_evicts_reconnected_worker_backends(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from faults.tier1.harness import db as db_mod
+    from faults.tier1.harness.db import HOG_EVICT_ROUNDS, ConnectionExhaustionHog
+
+    executed: list[tuple[str, tuple[object, ...] | None]] = []
+
+    class _FakeCursor:
+        def __enter__(self) -> _FakeCursor:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def execute(self, sql: str, params: tuple[object, ...] | None = None) -> None:
+            executed.append((sql, params))
+
+        def fetchall(self) -> list[tuple[int]]:
+            return [(1,)]
+
+    class _FakeControl:
+        def cursor(self) -> _FakeCursor:
+            return _FakeCursor()
+
+    monkeypatch.setattr(db_mod.time, 'sleep', lambda _seconds: None)
+    hog = ConnectionExhaustionHog('postgresql://unused')
+    fills = 0
+
+    def _fake_fill() -> tuple[str | None, str]:
+        nonlocal fills
+        fills += 1
+        return None, 'none'
+
+    remaining_counts = iter([1, 0])
+    monkeypatch.setattr(hog, '_ensure_control', lambda: _FakeControl())
+    monkeypatch.setattr(hog, '_fill_until_53300', _fake_fill)
+    monkeypatch.setattr(
+        hog,
+        'active_counts',
+        lambda _names: (200, next(remaining_counts)),
+    )
+
+    remaining = hog.top_up_evicting_worker(worker_app_names=('fault_worker', 'fault_worker_session'))
+    assert remaining == 0
+    assert fills == 3
+    terminate_calls = [params for sql, params in executed if 'pg_terminate_backend' in sql]
+    assert terminate_calls == [
+        (['fault_worker', 'fault_worker_session'],),
+        (['fault_worker', 'fault_worker_session'],),
+    ]
+
+    # The bounded eviction rounds return the last observed worker backend count.
+    monkeypatch.setattr(hog, 'active_counts', lambda _names: (200, 1))
+    assert hog.top_up_evicting_worker(worker_app_names=('fault_worker',)) == 1
+    assert len([1 for sql, _ in executed if 'pg_terminate_backend' in sql]) == 2 + HOG_EVICT_ROUNDS
 
 
 def test_docker_ctl_cpu_quota_and_ensure_unlimited(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -9025,6 +9023,7 @@ def test_manifest_fast_inconclusive_reasons_are_profile_limits_of_the_tier1_verd
         L1_PROFILE_LIMIT_REASONS,
         L1VerdictReason,
         L22VerdictReason,
+        L39BVerdictReason,
         L44SilentPeerVerdictReason,
     )
 
@@ -9034,6 +9033,7 @@ def test_manifest_fast_inconclusive_reasons_are_profile_limits_of_the_tier1_verd
         'L1-pause': {L1VerdictReason.OUTAGE_EXCEEDS_PROFILE_TOLERANCE.value},
         'L7': {L7VerdictReason.PROFILE_DOES_NOT_ISOLATE_EXIT_79.value},
         'L22': {L22VerdictReason.PROFILE_CANNOT_SEPARATE_TOLERANCE_FROM_OVERHEAD.value},
+        'L39B': {L39BVerdictReason.WORKER_SELF_STOPPED_BEFORE_PROBE.value},
         'L44-silent-peer': {L44SilentPeerVerdictReason.PROFILE_CANNOT_COMPARE_KEEPALIVE_RECOVERY.value},
     }
     declared: dict[str, set[str]] = {}
