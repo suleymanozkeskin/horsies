@@ -2142,11 +2142,44 @@ export interface CallAnswerAnsAppliedOutcomeWorkflowKeyReplayed {
   readonly keptUntil: number | null;
 }
 
+export interface CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedFormGraph {
+  readonly kind: "graph";
+}
+
+export interface CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedFormDurableFunction {
+  readonly kind: "durable_function";
+}
+
+export type CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedForm =
+  | CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedFormGraph
+  | CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedFormDurableFunction;
+
 export interface CallAnswerAnsAppliedOutcomeWorkflowRerunApplied {
   readonly kind: "workflow_rerun_applied";
   readonly run: string;
   readonly source: string;
   readonly rerunRoot: string;
+  readonly form: CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedForm;
+}
+
+export interface CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedFormGraph {
+  readonly kind: "graph";
+}
+
+export interface CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedFormDurableFunction {
+  readonly kind: "durable_function";
+}
+
+export type CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedForm =
+  | CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedFormGraph
+  | CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedFormDurableFunction;
+
+export interface CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayed {
+  readonly kind: "workflow_rerun_key_replayed";
+  readonly run: string;
+  readonly end: "COMPLETED" | "FAILED" | "CANCELLED" | "DEADLINE_PASSED" | null;
+  readonly keptUntil: number | null;
+  readonly form: CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedForm;
 }
 
 export interface CallAnswerAnsAppliedOutcomeWorkflowBatchAppliedItemsItem {
@@ -2390,6 +2423,7 @@ export type CallAnswerAnsAppliedOutcome =
   | CallAnswerAnsAppliedOutcomeWorkflowStarted
   | CallAnswerAnsAppliedOutcomeWorkflowKeyReplayed
   | CallAnswerAnsAppliedOutcomeWorkflowRerunApplied
+  | CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayed
   | CallAnswerAnsAppliedOutcomeWorkflowBatchApplied
   | CallAnswerAnsAppliedOutcomeSignalSent
   | CallAnswerAnsAppliedOutcomeRunStartedWithSignal
@@ -16629,6 +16663,32 @@ function decCallAnswerAnsAppliedOutcomeWorkflowKeyReplayed(raw: WireJson | undef
   };
 }
 
+function decCallAnswerAnsAppliedOutcomeWorkflowRerunAppliedFormGraph(raw: WireJson | undefined, dec: WireDecoder): CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedFormGraph {
+  dec.expectObject(raw, "CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedFormGraph");
+
+  return { kind: "graph" };
+}
+
+function decCallAnswerAnsAppliedOutcomeWorkflowRerunAppliedFormDurableFunction(raw: WireJson | undefined, dec: WireDecoder): CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedFormDurableFunction {
+  dec.expectObject(raw, "CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedFormDurableFunction");
+
+  return { kind: "durable_function" };
+}
+
+function decCallAnswerAnsAppliedOutcomeWorkflowRerunAppliedForm(raw: WireJson | undefined, dec: WireDecoder): CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedForm {
+  const obj = dec.expectObject(raw, "CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedForm");
+  const tagVal = dec.expectStr(obj["kind"], "CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedForm.kind");
+
+  switch (tagVal) {
+    case "graph":
+      return decCallAnswerAnsAppliedOutcomeWorkflowRerunAppliedFormGraph(obj, dec);
+    case "durable_function":
+      return decCallAnswerAnsAppliedOutcomeWorkflowRerunAppliedFormDurableFunction(obj, dec);
+    default:
+      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedForm`);
+  }
+}
+
 function decCallAnswerAnsAppliedOutcomeWorkflowRerunApplied(raw: WireJson | undefined, dec: WireDecoder): CallAnswerAnsAppliedOutcomeWorkflowRerunApplied {
   const obj = dec.expectObject(raw, "CallAnswerAnsAppliedOutcomeWorkflowRerunApplied");
 
@@ -16653,11 +16713,75 @@ function decCallAnswerAnsAppliedOutcomeWorkflowRerunApplied(raw: WireJson | unde
   const rawRerunRoot = obj["rerun_root"];
   const fRerunRoot = dec.expectUuid(rawRerunRoot, "CallAnswerAnsAppliedOutcomeWorkflowRerunApplied.rerun_root");
 
+  if (!Object.hasOwn(obj, "form")) {
+    throw new WireDecodeError("missing member CallAnswerAnsAppliedOutcomeWorkflowRerunApplied.form");
+  }
+
+  const rawForm = obj["form"];
+  const fForm = decCallAnswerAnsAppliedOutcomeWorkflowRerunAppliedForm(rawForm, dec);
+
   return {
     kind: "workflow_rerun_applied",
     run: fRun,
     source: fSource,
     rerunRoot: fRerunRoot,
+    form: fForm,
+  };
+}
+
+function decCallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedFormGraph(raw: WireJson | undefined, dec: WireDecoder): CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedFormGraph {
+  dec.expectObject(raw, "CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedFormGraph");
+
+  return { kind: "graph" };
+}
+
+function decCallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedFormDurableFunction(raw: WireJson | undefined, dec: WireDecoder): CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedFormDurableFunction {
+  dec.expectObject(raw, "CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedFormDurableFunction");
+
+  return { kind: "durable_function" };
+}
+
+function decCallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedForm(raw: WireJson | undefined, dec: WireDecoder): CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedForm {
+  const obj = dec.expectObject(raw, "CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedForm");
+  const tagVal = dec.expectStr(obj["kind"], "CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedForm.kind");
+
+  switch (tagVal) {
+    case "graph":
+      return decCallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedFormGraph(obj, dec);
+    case "durable_function":
+      return decCallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedFormDurableFunction(obj, dec);
+    default:
+      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedForm`);
+  }
+}
+
+function decCallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayed(raw: WireJson | undefined, dec: WireDecoder): CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayed {
+  const obj = dec.expectObject(raw, "CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayed");
+
+  if (!Object.hasOwn(obj, "run")) {
+    throw new WireDecodeError("missing member CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayed.run");
+  }
+
+  const rawRun = obj["run"];
+  const fRun = dec.expectUuid(rawRun, "CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayed.run");
+  const rawEnd = obj["end"];
+  const fEnd = rawEnd === undefined || rawEnd === null ? null : dec.expectChoice(rawEnd, ["COMPLETED", "FAILED", "CANCELLED", "DEADLINE_PASSED"] as const, "CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayed.end");
+  const rawKeptUntil = obj["kept_until"];
+  const fKeptUntil = rawKeptUntil === undefined || rawKeptUntil === null ? null : dec.expectEpochMicros(rawKeptUntil, "CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayed.kept_until");
+
+  if (!Object.hasOwn(obj, "form")) {
+    throw new WireDecodeError("missing member CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayed.form");
+  }
+
+  const rawForm = obj["form"];
+  const fForm = decCallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedForm(rawForm, dec);
+
+  return {
+    kind: "workflow_rerun_key_replayed",
+    run: fRun,
+    end: fEnd,
+    keptUntil: fKeptUntil,
+    form: fForm,
   };
 }
 
@@ -17590,6 +17714,8 @@ function decCallAnswerAnsAppliedOutcome(raw: WireJson | undefined, dec: WireDeco
       return decCallAnswerAnsAppliedOutcomeWorkflowKeyReplayed(obj, dec);
     case "workflow_rerun_applied":
       return decCallAnswerAnsAppliedOutcomeWorkflowRerunApplied(obj, dec);
+    case "workflow_rerun_key_replayed":
+      return decCallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayed(obj, dec);
     case "workflow_batch_applied":
       return decCallAnswerAnsAppliedOutcomeWorkflowBatchApplied(obj, dec);
     case "signal_sent":

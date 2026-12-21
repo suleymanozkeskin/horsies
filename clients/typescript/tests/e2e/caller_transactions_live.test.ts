@@ -961,13 +961,17 @@ describe("caller transactions on a live worker", () => {
         assert.ok(source.kind === "STARTED" || source.kind === "SENT", JSON.stringify(source));
         assert.equal(asOutcome(await app.wait(source["run"], { maxWait: RUN_WAIT })).kind, "TX_FAILURE");
 
-        const byId = workflow ? DurableRunRef.ofId(source["run"].id) : TaskRunRef.ofId(source["run"].id);
         const before = markers(label).length;
 
         assert.equal(before, 1);
 
         const outcome = asOutcome(
-          await inTransaction(app, "outbox", true, (tx): Promise<unknown> => tx.rerun(byId, { reason: "id-only-outbox" })),
+          await inTransaction(app, "outbox", true, (tx): Promise<unknown> => {
+            if (workflow) {
+              return tx.rerun(DurableRunRef.ofId(source["run"].id), { reason: "id-only-outbox" });
+            }
+            return tx.rerun(TaskRunRef.ofId(source["run"].id), { reason: "id-only-outbox" });
+          }),
         );
 
         assert.equal(outcome.kind, "RERUN_HELD", JSON.stringify(outcome));
