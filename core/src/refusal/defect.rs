@@ -509,10 +509,10 @@ impl std::error::Error for HorsiesDefect {}
 
 impl HorsiesDefect {
     /// Raises the defect as a panic payload. A binding converts the payload
-    /// with [`defect_of_panic`]; the Rust client lets it unwind.
+    /// with [`defect_of_panic`]; the Rust client lets it unwind. A process
+    /// that has created a client or a worker prints the subject and cause of
+    /// the defect from its panic hook.
     pub fn raise(self) -> ! {
-        #[cfg(test)]
-        crate::test_support::install_defect_panic_hook();
         std::panic::panic_any(self)
     }
 }
