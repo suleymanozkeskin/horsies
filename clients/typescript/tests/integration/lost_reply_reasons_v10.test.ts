@@ -29,6 +29,9 @@ import { withTempDatabase } from "../support/pg.ts";
 
 requireDevAddon();
 
+/** The hourly pattern of the test fires at the start of an hour: the start of the current hour is a fire time in an open id range. */
+const MILLISECONDS_PER_HOUR = 3_600_000;
+
 const QUEUE = Queue("lr_ts_queue", { priority: 10 });
 const LIMIT = RunLimit("lr_ts_limit", { initialMaxOpen: 1, whenFull: "REFUSE" });
 const Ping = defineSignal({ name: "lr_ts_ping", payload: h.object({ value: h.int() }), bufferLimit: 10 });
@@ -179,7 +182,7 @@ describe("lost reply retry reasons", () => {
         rt.loseReplyUntilGiveUp("FIRE_SCHEDULE");
 
         const fired = await rt.app.schedules.fire("lr_ts_sched_fire", {
-          fireTime: new Date("2026-12-20T12:00:00Z"),
+          fireTime: new Date(Math.floor(Date.now() / MILLISECONDS_PER_HOUR) * MILLISECONDS_PER_HOUR),
           reason: "lost fire",
         });
 

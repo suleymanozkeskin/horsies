@@ -554,6 +554,7 @@ function extractRunLimitKeyField(def: unknown): string | null {
  */
 export function isWholeValueInput(staticInputJson: string | null, bindings: readonly BindingDataJson[]): boolean {
   const [onlyBinding, ...otherBindings] = bindings;
+
   return (
     staticInputJson === null &&
     onlyBinding !== undefined &&

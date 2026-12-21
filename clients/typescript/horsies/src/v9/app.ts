@@ -3155,6 +3155,7 @@ export function createHorsiesApp(
     const queueNames = new Set(items.map((item) => item.queue?.name ?? defaultQueueName));
 
     const [firstQueueName, secondQueueName] = queueNames;
+
     const queueName =
       firstQueueName === undefined ? defaultQueueName : secondQueueName === undefined ? firstQueueName : "(unknown)";
 
