@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import time
+from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Final
 
@@ -29,7 +30,7 @@ CASE: Final = 'R1'
 OPERATOR_CANCEL: Final = horsies.CancelCause.TASK_RUN_CANCELLED_BY_OPERATOR
 
 
-def is_operator_cancel(outcome: Any) -> bool:
+def is_operator_cancel(outcome: object) -> bool:  # SAFETY: `outcome` is the outcome of `app.wait`, of any run kind; the function narrows it by `isinstance`
     return (
         isinstance(outcome, horsies.NotCompleted)
         and isinstance(outcome.reason, horsies.Cancelled)
@@ -37,13 +38,13 @@ def is_operator_cancel(outcome: Any) -> bool:
     )
 
 
-async def wait_cancelled(app: horsies.AsyncHorsies, run: Any, *, subject: str) -> None:
+async def wait_cancelled(app: horsies.AsyncHorsies, run: horsies.AnyRunRef, *, subject: str) -> None:
     """The task run ended cancelled by the operator; `app.wait` and `app.state` agree."""
     await wait_end(app, run)
     await inv.check_end_reads(app, run, horsies.RunEndKind.CANCELLED, is_operator_cancel, subject=subject)
 
 
-async def check_one_cancelled_attempt(app: horsies.AsyncHorsies, run: Any, *, subject: str) -> None:
+async def check_one_cancelled_attempt(app: horsies.AsyncHorsies, run: horsies.AnyTaskRunRef, *, subject: str) -> None:
     """history_matches_effects: one attempt, ended by the operator's cancel."""
     facts = await inv.attempts(app, run)
     assert len(facts) == 1, f'{subject}: {len(facts)} attempts: {facts}'
@@ -53,12 +54,26 @@ async def check_one_cancelled_attempt(app: horsies.AsyncHorsies, run: Any, *, su
     assert attempt.end.cause is OPERATOR_CANCEL, f'{subject}: {attempt.end}'
 
 
-def process_alive(pid: int) -> bool:
+@dataclass(frozen=True)
+class _ProcessExists:
+    pass
+
+
+@dataclass(frozen=True)
+class _ProcessMissing:
+    cause: str
+
+
+def _probe_process(pid: int) -> _ProcessExists | _ProcessMissing:
     try:
         os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    return True
+    except ProcessLookupError as missing:
+        return _ProcessMissing(cause=str(missing))
+    return _ProcessExists()
+
+
+def process_alive(pid: int) -> bool:
+    return isinstance(_probe_process(pid), _ProcessExists)
 
 
 @pytest.mark.e2e
@@ -101,6 +116,8 @@ async def test_ctl_04_task_cancel_scopes_on_runs_that_a_durable_function_made(sc
 
         # 3. Isolated seats: a body that ignores the stop request is killed after its grace. The other sent task
         # (`hold_left`) is not touched by any of these commands and runs on.
+        extra_reads: list[tuple[Any, object]] = []
+        extra_task_runs: dict[tuple[str, str], Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         if isolated and prog.hold_killed is not None and prog.hold_left is not None:
             killed_ref = await child_ref(app, root, 2, prog.hold_killed)
             killed_pid = ledger.body_starts(url, 'hold_killed')[0].pid
@@ -116,6 +133,9 @@ async def test_ctl_04_task_cancel_scopes_on_runs_that_a_durable_function_made(sc
             left_ref = await child_ref(app, root, 3, prog.hold_left)
             left_end = await wait_end(app, left_ref)
             assert left_end == horsies.Completed(Done(stage='hold_left', label=CASE)), left_end
+            extra_reads.append((left_ref, left_end))
+            extra_task_runs[('hold_killed', CASE)] = killed_ref
+            extra_task_runs[('hold_left', CASE)] = left_ref
 
         # 4. The parent completes after its step; the hook run waits on the paused queue: cancelled before any claim.
         ledger.open_gate(url, f'score:{CASE}')
@@ -123,13 +143,15 @@ async def test_ctl_04_task_cancel_scopes_on_runs_that_a_durable_function_made(sc
         assert end == horsies.Completed(Reviewed(label=CASE)), end
         await inv.check_workflow_end(app, root, horsies.RunEndKind.COMPLETED, end)
 
-        async def hook_run() -> Any | None:
+        async def hook_run() -> horsies.TaskRunId | horsies.WorkflowRunId | None:
             found = await app.end_hooks(root)
             if isinstance(found, horsies.Found) and len(found.value.runs) == 1:
                 return found.value.runs[0]
             return None
 
-        archive_ref = prog.archive_case.ref(await wait_until(hook_run, bound=STEP_BOUND, what='the end hook run'))
+        hook_id = await wait_until(hook_run, bound=STEP_BOUND, what='the end hook run')
+        assert isinstance(hook_id, horsies.TaskRunId), hook_id
+        archive_ref = prog.archive_case.ref(hook_id)
         waiting = await app.state(archive_ref)
         assert isinstance(waiting, horsies.Found) and isinstance(waiting.value.state, horsies.TaskRunOpen), waiting
         assert waiting.value.state.code is horsies.TaskRunStateCode.WAITING, waiting
@@ -142,16 +164,12 @@ async def test_ctl_04_task_cancel_scopes_on_runs_that_a_durable_function_made(sc
         # lineage, effects_once, outcome_everywhere (fresh app), no_stuck_run.
         await inv.check_origin(app, root, horsies.SentByCaller())
         await inv.check_origin(app, notify_ref, horsies.SentByRun(run=root.id, step=1))
-        fresh_reads: list[tuple[Any, object]] = [(root, end)]
+        fresh_reads: list[tuple[Any, object]] = [(root, end), *extra_reads]
         for ref in (notify_ref, archive_ref):
             waited = await app.wait(ref, max_wait=timedelta(0))
             assert isinstance(waited, horsies.NotCompleted) and isinstance(waited.reason, horsies.Cancelled), waited
             fresh_reads.append((ref, waited))
-        task_runs: dict[tuple[str, str], Any] = {('score', CASE): score_ref}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
-        if isolated and prog.hold_killed is not None and prog.hold_left is not None:
-            fresh_reads.append((left_ref, left_end))
-            task_runs[('hold_killed', CASE)] = killed_ref
-            task_runs[('hold_left', CASE)] = left_ref
+        task_runs: dict[tuple[str, str], Any] = {('score', CASE): score_ref} | extra_task_runs  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         await check_attempts_match_ledger(app, url, task_runs)
         score_final = await inv.attempts(app, score_ref)
         assert len(score_final) == 1 and isinstance(score_final[0].end, horsies.AttemptCompleted), score_final

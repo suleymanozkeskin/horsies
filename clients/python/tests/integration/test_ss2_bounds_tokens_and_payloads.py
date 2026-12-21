@@ -4,11 +4,13 @@
 from __future__ import annotations
 
 from datetime import timedelta
-from typing import Any
+from collections.abc import Callable
+from typing import Never
 
 import pytest
 
 import horsies
+from tests.task_support import isolated_task, shared_task, thread_task
 
 MAX_ATTEMPTS_LOW, MAX_ATTEMPTS_HIGH = 2, 32_767
 """`Retry.exponential` doc of the stub: `max_attempts` 2 to 32,767; it counts every attempt."""
@@ -18,15 +20,8 @@ class Again(horsies.Error, code='SS2_AGAIN'):
     number: int
 
 
-def _task_with(retry: horsies.Retry, name: str) -> Any:
-    @horsies.task(
-        name,
-        execution=horsies.Execution.ISOLATED,
-        timeout=timedelta(seconds=5),
-        cancel_grace=timedelta(seconds=1),
-        retention=horsies.Retention.days(1),
-        retry=retry,
-    )
+def _task_with(retry: horsies.Retry, name: str) -> horsies.Task[int, int, Again]:
+    @isolated_task(name, timeout=timedelta(seconds=5), retention=horsies.Retention.days(1), retry=retry)
     def body(attempt: horsies.Attempt, value: int) -> horsies.TaskResult[int, Again]:
         _ = attempt
         return horsies.Ok(value)
@@ -52,7 +47,7 @@ def _exponential(attempts: int) -> horsies.Retry:
 @pytest.mark.parametrize('policy', [_fixed, _exponential], ids=['fixed', 'exponential'])
 @pytest.mark.parametrize('attempts', [MAX_ATTEMPTS_LOW, 3, MAX_ATTEMPTS_HIGH])
 async def test_a_retry_policy_with_an_attempt_count_inside_the_bounds_is_accepted(
-    db_url: str, policy: Any, attempts: int
+    db_url: str, policy: Callable[[int], horsies.Retry], attempts: int
 ) -> None:
     task = _task_with(policy(attempts), f'ss2_in_{policy.__name__}_{attempts}')
     created = await horsies.TestRuntime.create(horsies.Definitions(tasks=(task,)), url=db_url)
@@ -65,7 +60,7 @@ async def test_a_retry_policy_with_an_attempt_count_inside_the_bounds_is_accepte
 @pytest.mark.parametrize('policy', [_fixed, _exponential], ids=['fixed', 'exponential'])
 @pytest.mark.parametrize('attempts', [0, 1, MAX_ATTEMPTS_HIGH + 1])
 async def test_a_retry_policy_with_an_attempt_count_outside_the_bounds_is_refused_naming_the_number(
-    db_url: str, policy: Any, attempts: int
+    db_url: str, policy: Callable[[int], horsies.Retry], attempts: int
 ) -> None:
     task = _task_with(policy(attempts), f'ss2_out_{policy.__name__}_{attempts}')
     created = await horsies.TestRuntime.create(horsies.Definitions(tasks=(task,)), url=db_url)
@@ -83,17 +78,11 @@ class Retried(horsies.Error, code='SS2_RETRIED'):
     number: int
 
 
-def _retrying(name: str, **extra: Any) -> Any:
-    return horsies.task(
-        name,
-        timeout=timedelta(seconds=10),
-        retention=horsies.Retention.days(1),
-        retry=horsies.Retry.fixed(max_attempts=4, delay=timedelta(seconds=2), on=(Retried,)),
-        **extra,
-    )
+def _four_attempts() -> horsies.Retry:
+    return horsies.Retry.fixed(max_attempts=4, delay=timedelta(seconds=2), on=(Retried,))
 
 
-@_retrying('ss2_token_isolated_def', execution=horsies.Execution.ISOLATED, cancel_grace=timedelta(seconds=1))
+@isolated_task('ss2_token_isolated_def', retry=_four_attempts(), retention=horsies.Retention.days(1))
 def _isolated_def(attempt: horsies.Attempt, value: int) -> horsies.TaskResult[str, Retried]:
     _SEEN.append(('isolated_def', attempt.number, attempt.fencing_token, attempt.run.to_text()))
     if attempt.number < 4:
@@ -101,7 +90,7 @@ def _isolated_def(attempt: horsies.Attempt, value: int) -> horsies.TaskResult[st
     return horsies.Ok(f'{value}')
 
 
-@_retrying('ss2_token_isolated_async', execution=horsies.Execution.ISOLATED, cancel_grace=timedelta(seconds=1))
+@isolated_task('ss2_token_isolated_async', retry=_four_attempts(), retention=horsies.Retention.days(1))
 async def _isolated_async(attempt: horsies.AsyncAttempt, value: int) -> horsies.TaskResult[str, Retried]:
     _SEEN.append(('isolated_async', attempt.number, attempt.fencing_token, attempt.run.to_text()))
     if attempt.number < 4:
@@ -109,7 +98,7 @@ async def _isolated_async(attempt: horsies.AsyncAttempt, value: int) -> horsies.
     return horsies.Ok(f'{value}')
 
 
-@_retrying('ss2_token_thread', execution=horsies.Execution.SHARED)
+@thread_task('ss2_token_thread', retry=_four_attempts(), retention=horsies.Retention.days(1))
 def _thread(attempt: horsies.Attempt, value: int) -> horsies.TaskResult[str, Retried]:
     _SEEN.append(('thread', attempt.number, attempt.fencing_token, attempt.run.to_text()))
     if attempt.number < 4:
@@ -196,14 +185,8 @@ async def _run_count(db_url: str) -> int:
 # --- the bounds of the timeout and of the cancel grace
 
 
-def _shared_async_task(name: str, timeout: timedelta, grace: timedelta) -> Any:
-    @horsies.task(
-        name,
-        execution=horsies.Execution.SHARED,
-        timeout=timeout,
-        cancel_grace=grace,
-        retention=horsies.Retention.days(1),
-    )
+def _shared_async_task(name: str, timeout: timedelta, grace: timedelta) -> horsies.Task[int, int, Never]:
+    @shared_task(name, timeout=timeout, cancel_grace=grace, retention=horsies.Retention.days(1))
     async def body(attempt: horsies.AsyncAttempt, value: int) -> horsies.TaskResult[int]:
         _ = attempt
         return horsies.Ok(value)

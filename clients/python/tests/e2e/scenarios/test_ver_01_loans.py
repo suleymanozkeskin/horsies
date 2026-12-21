@@ -39,7 +39,7 @@ NEW_LOAN: Final = 'L3'
 ALL_LOANS: Final = (*OLD_LOANS, NEW_LOAN)
 
 
-async def wait_at_approval(app: horsies.AsyncHorsies, run: Any, what: str) -> None:
+async def wait_at_approval(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, what: str) -> None:
     async def read() -> bool | None:
         return True if await suspended_in_step_of_kind(app, run, horsies.StepKind.WAIT_FOR_FIRST) else None
 

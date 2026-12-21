@@ -9,7 +9,8 @@ because a wrong return type also quarantines the run that reads it.
 
 from __future__ import annotations
 
-from typing import Any, Final
+from datetime import timedelta
+from typing import Final
 
 import pytest
 
@@ -67,8 +68,8 @@ def expected_end(name: str, mode: Mode) -> str:
 
 
 async def run_names(
-    app: horsies.AsyncHorsies, prog: Program, names: tuple[str, ...], *, bound: Any
-) -> tuple[Any, Any]:
+    app: horsies.AsyncHorsies, prog: Program, names: tuple[str, ...], *, bound: timedelta
+) -> tuple[horsies.AnyDurableRunRef, horsies.DurableWaitOutcome[object, object]]:
     started = await when_range_open(lambda: app.start(prog.failure_catalogue, CatalogueIn(names=names)))
     assert isinstance(started, horsies.Started), started
     end = await wait_for_end(app, started.run, bound=bound)
@@ -76,7 +77,7 @@ async def run_names(
 
 
 async def check_steps(
-    app: horsies.AsyncHorsies, prog: Program, run: Any, names: tuple[str, ...], mode: Mode
+    app: horsies.AsyncHorsies, prog: Program, run: horsies.AnyWorkflowRunRef, names: tuple[str, ...], mode: Mode
 ) -> dict[tuple[str, str], int]:
     """The attempts and the step reads of each step of `run`; gives the body starts that the steps make."""
     task_numbers = [s.number for s in await inv.steps(app, run) if s.kind is horsies.StepKind.TASK]

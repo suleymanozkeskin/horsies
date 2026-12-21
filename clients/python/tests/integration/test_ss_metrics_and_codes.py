@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import enum
 import inspect
+from collections.abc import MutableMapping
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
@@ -16,30 +17,19 @@ import pytest
 import horsies
 from horsies import _codes, _reasons
 from tests.flow_support import FlowError, Num, open_runtime, run_idle
+from tests.task_support import WEEK, shared_task
 
 UNREACHABLE_URL = 'postgresql://postgres@127.0.0.1:1/horsies_closed?connect_timeout=1'
 ALPHA = horsies.Queue('alpha', priority=5)
 
 
-def _task(name: str, queue: horsies.Queue = horsies.Queue.DEFAULT) -> Any:
-    return horsies.task(
-        name,
-        execution=horsies.Execution.SHARED,
-        timeout=timedelta(seconds=10),
-        cancel_grace=timedelta(seconds=1),
-        retry=horsies.Retry.none(),
-        retention=horsies.Retention.days(7),
-        queue=queue,
-    )
-
-
-@_task('ss8_default_queue')
+@shared_task('ss8_default_queue', retention=WEEK)
 async def _on_default(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult[int, FlowError]:
     _ = attempt
     return horsies.Ok(value.n)
 
 
-@_task('ss8_alpha_queue', ALPHA)
+@shared_task('ss8_alpha_queue', queue=ALPHA, retention=WEEK)
 async def _on_alpha(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult[int, FlowError]:
     _ = attempt
     return horsies.Ok(value.n)
@@ -69,7 +59,7 @@ class WrapperSeen:
     inner_is_model: bool
 
 
-@_task('ss8_wrapper')
+@shared_task('ss8_wrapper', retention=WEEK)
 async def _wrapper(attempt: horsies.AsyncAttempt, value: Wrapper) -> horsies.TaskResult[WrapperSeen]:
     _ = attempt
     inner = value.inner
@@ -89,7 +79,7 @@ async def _wrapper(attempt: horsies.AsyncAttempt, value: Wrapper) -> horsies.Tas
 # --- the fleet series per declared queue -----------------------------------------------------------------------
 
 
-async def _get_metrics(asgi: Any) -> str:
+async def _get_metrics(asgi: horsies.AsgiApp) -> str:
     status = 0
     chunks: list[bytes] = []
     sent = False
@@ -99,7 +89,7 @@ async def _get_metrics(asgi: Any) -> str:
         first, sent = not sent, True
         return {'type': 'http.request', 'body': b'', 'more_body': not first}
 
-    async def send(message: dict[str, Any]) -> None:  # SAFETY: the ASGI protocol types the message and the scope as dicts of any value
+    async def send(message: MutableMapping[str, Any]) -> None:  # SAFETY: the ASGI protocol types the message and the scope as dicts of any value
         nonlocal status
         if message['type'] == 'http.response.start':
             status = int(message['status'])
@@ -159,7 +149,7 @@ async def test_the_fleet_series_name_the_queues_that_the_registered_tasks_use_th
 # --- the reads of the operator surface when the database does not answer ----------------------------------------
 
 
-def _reason_of(answer: Any) -> Any:
+def _reason_of(answer: object) -> object:  # SAFETY: the answers of five different reads, each of its own outcome type
     """The reason of a failed read: the read answers it inside `NotRead` or `NotChecked`, or as the reason itself."""
     return answer.reason if isinstance(answer, horsies.NotRead | horsies.NotChecked) else answer
 
@@ -180,12 +170,14 @@ async def test_every_read_of_the_operator_surface_through_an_app_whose_database_
             'queue_state': await app.queues.state('default'),
         }
     reasons = {name: _reason_of(answer) for name, answer in answers.items()}
+    transient: list[horsies.TransientError] = []
     for name, reason in reasons.items():
         assert isinstance(reason, horsies.TransientError), (name, answers[name])
+        transient.append(reason)
         assert reason.code is horsies.TransientCode.DATABASE_UNREACHABLE, name
         assert reason.retry is horsies.RetryCondition.LATER, name
         assert 'could not open a connection' in reason.detail, (name, reason.detail)
-    details = {reason.detail for reason in reasons.values()}
+    details = {reason.detail for reason in transient}
     assert len(details) == 1, 'every read gives the same cause text'
 
 

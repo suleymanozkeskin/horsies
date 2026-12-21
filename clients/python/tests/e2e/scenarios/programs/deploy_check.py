@@ -18,7 +18,8 @@ from __future__ import annotations
 import functools
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Any, Final
+from collections.abc import Callable
+from typing import Any, Final, Never, Protocol
 
 import horsies
 from tests.e2e.scenarios import ledger
@@ -88,8 +89,17 @@ class Program:
     file_permit: Any | None
 
 
-def _task(name: str, effect: str, input_type: type, output_type: type, result_of: Any, execution: horsies.Execution) -> Any:
-    async def body(attempt: Any, value: Any) -> Any:
+class _OfPermit(Protocol):
+    """An input of a task of this program: it names its permit."""
+
+    @property
+    def permit_id(self) -> str: ...
+
+
+def _task[In: _OfPermit, T](
+    name: str, effect: str, input_type: type[In], output_type: type[T], result_of: Callable[[In], T], execution: horsies.Execution
+) -> horsies.Task[In, T, Never]:
+    async def body(attempt: horsies.AsyncAttempt, value: In) -> horsies.TaskResult[T]:
         await ledger.record_start_async(effect, value.permit_id, facts_of(attempt))
         await ledger.apply_effect_async(effect, value.permit_id, facts_of(attempt))
         return horsies.Ok(result_of(value))

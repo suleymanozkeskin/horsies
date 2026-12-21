@@ -18,7 +18,7 @@ from __future__ import annotations
 import functools
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Any, Final
+from typing import Any, Final, Protocol
 
 import horsies
 from tests.e2e.scenarios import ledger
@@ -155,7 +155,17 @@ def host_of(tenant_id: str) -> str:
     return f'{tenant_id}.tenants.example'
 
 
-def service_key(value: Any) -> str:
+class _OfService(Protocol):
+    """An input or a result of a step of one service of one tenant."""
+
+    @property
+    def tenant_id(self) -> str: ...
+
+    @property
+    def name(self) -> str: ...
+
+
+def service_key(value: _OfService) -> str:
     """The business key of a step of one service of one tenant."""
     return f'{value.tenant_id}:{value.name}'
 

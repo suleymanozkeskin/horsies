@@ -5,12 +5,11 @@ field, a later node that reads that a child failed, and the queue and priority o
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import timedelta
-from typing import Any
 
 import pytest
 
 import horsies
+from tests.task_support import WEEK, shared_graph, shared_task
 from tests.flow_support import (
     Num,
     end_of,
@@ -60,31 +59,19 @@ class ChildFacts:
     total: int
 
 
-def _task(name: str, **kwargs: Any) -> Any:
-    return horsies.task(
-        name,
-        execution=horsies.Execution.SHARED,
-        timeout=timedelta(seconds=10),
-        cancel_grace=timedelta(seconds=1),
-        retry=horsies.Retry.none(),
-        retention=horsies.Retention.days(7),
-        **kwargs,
-    )
-
-
-@_task('ss1_cw_const')
+@shared_task('ss1_cw_const', retention=WEEK)
 async def _const(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult[int]:
     _ = attempt
     return horsies.Ok(value.n)
 
 
-@_task('ss1_cw_affine')
+@shared_task('ss1_cw_affine', retention=WEEK)
 async def _affine(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult[int]:
     _ = attempt
     return horsies.Ok(value.n * 2 + 3)
 
 
-@_task('ss1_cw_describe')
+@shared_task('ss1_cw_describe', retention=WEEK)
 async def _describe(attempt: horsies.AsyncAttempt, value: Profile) -> horsies.TaskResult[Described]:
     _ = attempt
     return horsies.Ok(
@@ -99,7 +86,7 @@ async def _describe(attempt: horsies.AsyncAttempt, value: Profile) -> horsies.Ta
     )
 
 
-@_task('ss1_cw_read_child')
+@shared_task('ss1_cw_read_child', retention=WEEK)
 async def _read_child(attempt: horsies.AsyncAttempt, value: ChildReport) -> horsies.TaskResult[ChildFacts]:
     _ = attempt
     outcome = value.outcome
@@ -110,69 +97,58 @@ async def _read_child(attempt: horsies.AsyncAttempt, value: ChildReport) -> hors
     return horsies.Ok(ChildFacts(failed=False, not_completed=(), total=0))
 
 
-@_task('ss1_cw_serial_scrape', queue=SERIAL)
+@shared_task('ss1_cw_serial_scrape', queue=SERIAL, retention=WEEK)
 async def _serial_scrape(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult[int]:
     _ = attempt
     return horsies.Ok(value.n)
 
 
-@_task('ss1_cw_serial_direct', queue=SERIAL)
+@shared_task('ss1_cw_serial_direct', queue=SERIAL, retention=WEEK)
 async def _serial_direct(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult[int]:
     _ = attempt
     return horsies.Ok(value.n)
 
 
-def _graph(name: str, checks: tuple[Any, ...]) -> Any:
-    return horsies.graph(
-        name,
-        version=1,
-        execution=horsies.Execution.SHARED,
-        deadline=timedelta(minutes=30),
-        retention=horsies.Retention.days(7),
-        check_inputs=checks,
-    )
-
-
-@_graph('ss1_cw_child_affine', (Num(n=1),))
+@shared_graph('ss1_cw_child_affine', check_input=Num(n=1), retention=WEEK)
 def _child_affine(g: horsies.GraphBuilder, data: Num) -> horsies.GraphEnd[int]:
     computed = g.task('computed', _affine, data)
     return g.end(output=computed, completes_when=horsies.AllOf(computed))
 
 
-@_graph('ss1_cw_child_fails', (Num(n=1),))
+@shared_graph('ss1_cw_child_fails', check_input=Num(n=1), retention=WEEK)
 def _child_fails(g: horsies.GraphBuilder, data: Num) -> horsies.GraphEnd[int]:
     only = g.task('only', fail_task, data)
     return g.end(output=only, completes_when=horsies.AllOf(only))
 
 
-@_graph('ss1_cw_child_describes', (Profile(name='a', volume=1, tags=('x',), detail=Detail(kind='cat', loud=False)),))
+@shared_graph('ss1_cw_child_describes', check_input=Profile(name='a', volume=1, tags=('x',), detail=Detail(kind='cat', loud=False)), retention=WEEK)
 def _child_describes(g: horsies.GraphBuilder, data: Profile) -> horsies.GraphEnd[Described]:
     # The builder sees the typed input: the node id is made from an int and a field of the nested record.
     node = g.task(f'describe_{data.detail.kind}_{data.volume}', _describe, data)
     return g.end(output=node, completes_when=horsies.AllOf(node))
 
 
-@_graph('ss1_cw_child_serial', (Num(n=1),))
+@shared_graph('ss1_cw_child_serial', check_input=Num(n=1), retention=WEEK)
 def _child_serial(g: horsies.GraphBuilder, data: Num) -> horsies.GraphEnd[int]:
     scrape = g.task('scrape', _serial_scrape, data)
     return g.end(output=scrape, completes_when=horsies.AllOf(scrape))
 
 
-@_graph('ss1_cw_parent_value_to_child', (Num(n=17),))
+@shared_graph('ss1_cw_parent_value_to_child', check_input=Num(n=17), retention=WEEK)
 def _parent_value_to_child(g: horsies.GraphBuilder, data: Num) -> horsies.GraphEnd[int]:
     producer = g.task('producer', _const, data)
     child = g.child('child', _child_affine, Num(n=producer.value()), waits_for=horsies.AllOf(producer))
     return g.end(output=child, completes_when=horsies.AllOf(child))
 
 
-@_graph('ss1_cw_parent_typed_input', (Num(n=1),))
+@shared_graph('ss1_cw_parent_typed_input', check_input=Num(n=1), retention=WEEK)
 def _parent_typed_input(g: horsies.GraphBuilder, data: Num) -> horsies.GraphEnd[Described]:
     profile = Profile(name='rex', volume=data.n, tags=('a', 'b'), detail=Detail(kind='dog', loud=True))
     child = g.child('child', _child_describes, profile)
     return g.end(output=child, completes_when=horsies.AllOf(child))
 
 
-@_graph('ss1_cw_parent_reads_failed_child', (Num(n=1),))
+@shared_graph('ss1_cw_parent_reads_failed_child', check_input=Num(n=1), retention=WEEK)
 def _parent_reads_failed_child(g: horsies.GraphBuilder, data: Num) -> horsies.GraphEnd[ChildFacts]:
     failed = g.child('failed_child', _child_fails, data)
     reader = g.task(
@@ -181,7 +157,7 @@ def _parent_reads_failed_child(g: horsies.GraphBuilder, data: Num) -> horsies.Gr
     return g.end(output=reader, completes_when=horsies.AllOf(reader, failed.ended()))
 
 
-@_graph('ss1_cw_parent_serial_child', (Num(n=1),))
+@shared_graph('ss1_cw_parent_serial_child', check_input=Num(n=1), retention=WEEK)
 def _parent_serial_child(g: horsies.GraphBuilder, data: Num) -> horsies.GraphEnd[int]:
     child = g.child('child', _child_serial, data)
     return g.end(output=child, completes_when=horsies.AllOf(child))
@@ -202,21 +178,28 @@ DEFINITIONS = horsies.Definitions(
 )
 
 
-async def _run(db_url: str, graph: Any, value: Any) -> tuple[horsies.TestRuntime, Any]:
+async def _run[In, T](
+    db_url: str, graph: horsies.Graph[In, T], value: In
+) -> tuple[horsies.TestRuntime, horsies.GraphRunRef[In, T]]:
     runtime = await open_runtime(DEFINITIONS, db_url)
     run = await start_graph(runtime, graph, value)
     await run_idle(runtime)
     return runtime, run
 
 
-async def _child_ref(runtime: horsies.TestRuntime, run: Any, node: str, definition: Any) -> Any:
+async def _child_ref[In, T](
+    runtime: horsies.TestRuntime,
+    run: horsies.GraphRunRef[object, object],
+    node: str,
+    definition: horsies.Graph[In, T],
+) -> horsies.GraphRunRef[horsies.EncodedValue, horsies.EncodedValue]:
     """The ref of the child run that a parent step made, read from the step."""
     step = await node_of(runtime, run, node, definition)
     assert isinstance(step.facts, horsies.StepEnded | horsies.StepOpen), step.facts
     assert isinstance(step.facts.run, horsies.StepHasRun), step.facts
     assert isinstance(step.facts.run.run, horsies.WorkflowRunId), step.facts
     found = await runtime.app.workflow_run(step.facts.run.run)
-    assert isinstance(found, horsies.Found), found
+    assert isinstance(found, horsies.Found) and isinstance(found.value, horsies.GraphRunRef), found
     return found.value
 
 
@@ -275,13 +258,13 @@ async def test_a_later_task_reads_which_node_of_a_failed_child_graph_did_not_com
     assert end == horsies.Completed(ChildFacts(failed=True, not_completed=('only',), total=1))
 
 
-async def _task_state(runtime: horsies.TestRuntime, ref: Any) -> horsies.TaskRunState:
+async def _task_state(runtime: horsies.TestRuntime, ref: horsies.AnyTaskRunRef) -> horsies.TaskRunState:
     found = await runtime.app.state(ref)
     assert isinstance(found, horsies.Found), found
     return found.value
 
 
-def _task_run_ref(step: Any, definition: Any) -> Any:
+def _task_run_ref[In, T, E](step: horsies.StepState[T, E], definition: horsies.Task[In, T, E]) -> horsies.TaskRunRef[In, T, E]:
     assert isinstance(step.facts, horsies.StepEnded | horsies.StepOpen), step.facts
     assert isinstance(step.facts.run, horsies.StepHasRun), step.facts
     assert isinstance(step.facts.run.run, horsies.TaskRunId), step.facts

@@ -5,6 +5,7 @@ two notice handlers, every list filter, and ids that no run has."""
 from __future__ import annotations
 
 import dataclasses
+import pathlib
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from enum import Enum
@@ -18,7 +19,7 @@ from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import open_app, wait_for_workers, wait_until, when_range_open
 from tests.e2e.scenarios.programs.common import Mode
-from tests.e2e.scenarios.programs.console import NOTICES_VARIABLE, RAISED_TEXT
+from tests.e2e.scenarios.programs.console import NOTICES_VARIABLE
 from tests.e2e.scenarios.programs.fulfilment import (
     PACK_GATE,
     ItemDamaged,
@@ -44,9 +45,11 @@ PAGES_BEFORE_STOP: Final = 3
 ENDED_EVENTS: Final = ('TaskRunEndedEvent', 'WorkflowRunEndedEvent')
 
 
-async def read_all(app: horsies.AsyncHorsies, name: str, after: horsies.FeedPosition) -> list[Any]:
+async def read_all(
+    app: horsies.AsyncHorsies, name: str, after: horsies.FeedPosition
+) -> list[horsies.EventAtPosition[horsies.FeedEvent]]:
     """Every event after `after`, window by window, until the feed answers empty."""
-    events: list[Any] = []
+    events: list[horsies.EventAtPosition[horsies.FeedEvent]] = []
     while True:
         window = await app.feed.read(name, after=after, max_wait=FEED_WAIT)
         if isinstance(window, horsies.FeedEmpty):
@@ -83,7 +86,7 @@ def carries_text(value: object, texts: tuple[str, ...], depth: int) -> bool:  # 
         case dict():
             return any(carries_text(item, texts, depth - 1) for item in value.values())
         case _ if dataclasses.is_dataclass(value):
-            return any(carries_text(getattr(value, f.name), texts, depth - 1) for f in dataclasses.fields(value))
+            return any(carries_text(getattr(value, f.name), texts, depth - 1) for f in dataclasses.fields(value))  # kein-slop: ignore[no-dynamic-getattr] -- the walker reads each dataclass field by the name that dataclasses.fields gives
         case _:
             raise AssertionError(f'an event value of a type that the walk does not read: {type(value).__name__}')
 
@@ -147,7 +150,11 @@ async def test_obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_fil
 
         # Notices: the handler that raises did not stop the handler that records, and the worker went on. Each run that
         # the worker ended has its ended event in the notices, and no notice is an event that the feed lacks.
-        feed_events = Counter((type(e.event).__name__, e.event.run.to_text()) for e in whole if hasattr(e.event, 'run'))
+        feed_events: Counter[tuple[str, str]] = Counter()
+        for e in whole:
+            run = getattr(e.event, 'run', None)  # kein-slop: ignore[no-dynamic-getattr] -- the feed event union mixes events with and without a run field; the notice keys read only the events that carry one
+            if run is not None:
+                feed_events[(type(e.event).__name__, run.to_text())] += 1
         ended_in_feed = {key for key in feed_events if key[0] in ENDED_EVENTS}
 
         async def notices_complete() -> bool | None:
@@ -168,16 +175,22 @@ async def test_obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_fil
         top_order = started.run
         assert await app.wait(top_task, max_wait=END_BOUND) == ItemDamaged(item='z')
         assert await app.wait(top_order, max_wait=END_BOUND) == PackFailed(order_id=EXTRA_ORDER.order_id)
-        top_graph = prog.pack_order.ref(await inv.step_run_id(app, top_order, 2, prog.pack_order))
+        top_graph_id = await inv.step_run_id(app, top_order, 2, prog.pack_order)
+        assert top_graph_id is not None, 'top_order made no child graph'
+        top_graph = prog.pack_order.ref(top_graph_id)
 
         # list_runs: every filter, from the scenario's own runs.
-        graphs = {o: await inv.step_run_id(app, orders[o], 2, prog.pack_order) for o in orders}
-        pack_graphs = {o: prog.pack_order.ref(graphs[o]) for o in orders}
+        graphs: dict[str, horsies.WorkflowRunId] = {}
+        for order_id, order_run in orders.items():
+            graph_id = await inv.step_run_id(app, order_run, 2, prog.pack_order)
+            assert graph_id is not None, f'{order_id}: no child graph'
+            graphs[order_id] = graph_id
+        pack_graphs = {o: prog.pack_order.ref(graph_id) for o, graph_id in graphs.items()}
         workflow_ids = {root.id, *(r.id for r in orders.values()), *(r.id for r in pack_graphs.values()), top_order.id, top_graph.id}
         damaged = packs['o3:g']
 
-        async def listed(filter: horsies.RunFilter, *, page_size: int = inv.PAGE_SIZE) -> list[Any]:
-            rows: list[Any] = []
+        async def listed(filter: horsies.RunFilter, *, page_size: int = inv.PAGE_SIZE) -> list[horsies.RunSummary]:
+            rows: list[horsies.RunSummary] = []
             after: horsies.PageCursor | None = None
             for _ in range(inv.PAGE_BOUND):
                 found = await app.ops.list_runs(filter, page_size=page_size, after=after)
@@ -268,10 +281,12 @@ async def test_obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_fil
         await inv.check_no_stuck_run(app)
 
 
-async def read_in_pages(app: horsies.AsyncHorsies, name: str, start: horsies.FeedPosition) -> list[Any]:
+async def read_in_pages(
+    app: horsies.AsyncHorsies, name: str, start: horsies.FeedPosition
+) -> list[horsies.EventAtPosition[horsies.FeedEvent]]:
     """The events of the feed that reader `name` reads in pages of `PAGE` events. The reader stops after `PAGES_BEFORE_STOP`
     pages, keeps the text of its last position, and resumes from the parsed text."""
-    events: list[Any] = []
+    events: list[horsies.EventAtPosition[horsies.FeedEvent]] = []
     position = start
     pages = 0
     while True:
@@ -291,13 +306,13 @@ async def read_in_pages(app: horsies.AsyncHorsies, name: str, start: horsies.Fee
             assert position.to_text() == saved
 
 
-def check_positions_dense(events: list[Any]) -> None:
+def check_positions_dense(events: list[horsies.EventAtPosition[horsies.FeedEvent]]) -> None:
     """The groups of the positions count 1, 2, 3 and so on; the events of a group have the places 0, 1, 2 and so on,
     and the last event of a group is at the end of its group. (The group and the place have no public reader: the
     check reads them from the position itself.)"""
     groups: dict[int, list[Any]] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     for e in events:
-        groups.setdefault(e.position._group, []).append(e.position)
+        groups.setdefault(e.position._group, []).append(e.position)  # pyright: ignore[reportPrivateUsage]  # SAFETY: the dense-position check reads the private group of FeedPosition because the position has no public reader for it
     assert sorted(groups) == list(range(1, len(groups) + 1)), f'groups of the feed: {sorted(groups)}'
     for group, positions in groups.items():
         kinds = [p._kind for p in positions]
@@ -305,18 +320,18 @@ def check_positions_dense(events: list[Any]) -> None:
         assert [p._index for p in positions[:-1]] == list(range(len(positions) - 1)), (group, positions)
 
 
-def check_one_start_and_one_end_per_run(events: list[Any]) -> set[Any]:
+def check_one_start_and_one_end_per_run(
+    events: list[horsies.EventAtPosition[horsies.FeedEvent]]
+) -> set[horsies.TaskRunId | horsies.WorkflowRunId]:
     """Each run has one sent or started event and one ended event, the start before the end in feed order."""
-    starts: dict[Any, int] = {}
-    ends: dict[Any, int] = {}
+    starts: dict[horsies.TaskRunId | horsies.WorkflowRunId, int] = {}
+    ends: dict[horsies.TaskRunId | horsies.WorkflowRunId, int] = {}
     for index, e in enumerate(events):
         match e.event:
-            case horsies.TaskRunSentEvent() | horsies.WorkflowRunStartedEvent():
-                key = getattr(e.event, 'run', None) or e.event.task_run
+            case horsies.TaskRunSentEvent(run=key) | horsies.WorkflowRunStartedEvent(run=key):
                 assert key not in starts, f'{key} started twice'
                 starts[key] = index
-            case horsies.TaskRunEndedEvent() | horsies.WorkflowRunEndedEvent():
-                key = getattr(e.event, 'run', None) or e.event.task_run
+            case horsies.TaskRunEndedEvent(run=key) | horsies.WorkflowRunEndedEvent(run=key):
                 assert key not in ends, f'{key} ended twice'
                 ends[key] = index
             case _:
@@ -327,7 +342,7 @@ def check_one_start_and_one_end_per_run(events: list[Any]) -> set[Any]:
     return set(starts)
 
 
-def notice_counts(notices: Any) -> Counter[tuple[str, str]]:
+def notice_counts(notices: pathlib.Path) -> Counter[tuple[str, str]]:
     """The notices that the recording handler wrote, as (event type, run id) with a count."""
     counted: Counter[tuple[str, str]] = Counter()
     for line in notices.read_text().splitlines():

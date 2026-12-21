@@ -5,7 +5,6 @@ absolute deadline of a node, and the retention of a run."""
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -15,8 +14,20 @@ import pydantic
 import pytest
 
 import horsies
-from tests.flow_support import FlowError, Num, end_of, node_of, open_runtime, run_idle, start_graph, table_count
+from tests.flow_support import (
+    FlowError,
+    Num,
+    end_of,
+    node_of,
+    open_runtime,
+    run_idle,
+    start_graph,
+    table_count,
+    task_run_id_of_step,
+)
+from tests.json_support import JsonValue, parse_json
 from tests.ss_support import uuid_of
+from tests.task_support import WEEK, shared_graph, shared_task
 
 
 @dataclass(frozen=True)
@@ -46,42 +57,31 @@ class Plan(pydantic.BaseModel):
 FAR_DEADLINE = datetime(2099, 1, 1, tzinfo=timezone.utc)
 
 
-def _task(name: str, retention: horsies.Retention | None = None) -> Any:
-    return horsies.task(
-        name,
-        execution=horsies.Execution.SHARED,
-        timeout=timedelta(seconds=10),
-        cancel_grace=timedelta(seconds=1),
-        retry=horsies.Retry.none(),
-        retention=retention if retention is not None else horsies.Retention.days(7),
-    )
-
-
-@_task('ss4_kw')
+@shared_task('ss4_kw', retention=WEEK)
 async def _kw(attempt: horsies.AsyncAttempt, value: Kw) -> horsies.TaskResult[Kw]:
     _ = attempt
     return horsies.Ok(value)
 
 
-@_task('ss4_const')
+@shared_task('ss4_const', retention=WEEK)
 async def _const(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult[int, FlowError]:
     _ = attempt
     return horsies.Ok(value.n)
 
 
-@_task('ss4_pair')
+@shared_task('ss4_pair', retention=WEEK)
 async def _pair(attempt: horsies.AsyncAttempt, value: Pair) -> horsies.TaskResult[Pair]:
     _ = attempt
     return horsies.Ok(value)
 
 
-@_task('ss4_plan')
+@shared_task('ss4_plan', retention=WEEK)
 async def _plan(attempt: horsies.AsyncAttempt, value: Plan) -> horsies.TaskResult[Plan]:
     _ = attempt
     return horsies.Ok(value)
 
 
-@_task('ss4_plus_five')
+@shared_task('ss4_plus_five', retention=WEEK)
 async def _plus_five(attempt: horsies.AsyncAttempt, value: OutcomeOf) -> horsies.TaskResult[int, FlowError]:
     _ = attempt
     match value.first:
@@ -91,43 +91,32 @@ async def _plus_five(attempt: horsies.AsyncAttempt, value: OutcomeOf) -> horsies
             return horsies.Ok(-1)
 
 
-@_task('ss4_retention_3', horsies.Retention.days(3))
+@shared_task('ss4_retention_3', retention=horsies.Retention.days(3))
 async def _retention_3(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult[int, FlowError]:
     _ = attempt
     return horsies.Ok(value.n)
 
 
-@_task('ss4_retention_forever', horsies.Retention.forever())
+@shared_task('ss4_retention_forever', retention=horsies.Retention.forever())
 async def _retention_forever(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult[int, FlowError]:
     _ = attempt
     return horsies.Ok(value.n)
 
 
-def _graph(name: str, check: Any = Num(n=1)) -> Any:
-    return horsies.graph(
-        name,
-        version=1,
-        execution=horsies.Execution.SHARED,
-        deadline=timedelta(hours=3),
-        retention=horsies.Retention.days(7),
-        check_inputs=(check,),
-    )
-
-
-@_graph('ss4_same_source_twice')
+@shared_graph('ss4_same_source_twice', check_input=Num(n=1), deadline=timedelta(hours=3), retention=WEEK)
 def _same_source_twice(g: horsies.GraphBuilder, data: Num) -> horsies.GraphEnd[Pair]:
     first = g.task('first', _const, data)
     both = g.task('both', _pair, Pair(left=first.value(), right=first.value()), waits_for=horsies.AllOf(first))
     return g.end(output=both, completes_when=horsies.AllOf(both))
 
 
-@_graph('ss4_static_input_only')
+@shared_graph('ss4_static_input_only', check_input=Num(n=1), deadline=timedelta(hours=3), retention=WEEK)
 def _static_input_only(g: horsies.GraphBuilder, data: Num) -> horsies.GraphEnd[int]:
     only = g.task('only', _const, Num(n=data.n + 1))
     return g.end(output=only, completes_when=horsies.AllOf(only))
 
 
-@_graph('ss4_one_of_two_bound')
+@shared_graph('ss4_one_of_two_bound', check_input=Num(n=1), deadline=timedelta(hours=3), retention=WEEK)
 def _one_of_two_bound(g: horsies.GraphBuilder, data: Num) -> horsies.GraphEnd[int]:
     bound = g.task('bound', _const, Num(n=data.n * 10))
     unbound = g.task('unbound', _const, Num(n=data.n * 100))
@@ -135,7 +124,7 @@ def _one_of_two_bound(g: horsies.GraphBuilder, data: Num) -> horsies.GraphEnd[in
     return g.end(output=reader, completes_when=horsies.AllOf(reader))
 
 
-@_graph('ss4_quorum_of_one')
+@shared_graph('ss4_quorum_of_one', check_input=Num(n=1), deadline=timedelta(hours=3), retention=WEEK)
 def _quorum_of_one(g: horsies.GraphBuilder, data: Num) -> horsies.GraphEnd[int]:
     early = g.task('early', _const, data)
     pause = g.sleep('pause', timedelta(hours=1))
@@ -146,13 +135,13 @@ def _quorum_of_one(g: horsies.GraphBuilder, data: Num) -> horsies.GraphEnd[int]:
     return g.end(output=gate, completes_when=horsies.AllOf(gate, late))
 
 
-@_graph('ss4_child_with_nodes', check=Plan(title='t', steps=[1], meta={'a': 1}))
+@shared_graph('ss4_child_with_nodes', check_input=Plan(title='t', steps=[1], meta={'a': 1}), deadline=timedelta(hours=3), retention=WEEK)
 def _child_with_nodes(g: horsies.GraphBuilder, data: Plan) -> horsies.GraphEnd[Plan]:
     node = g.task('echo', _plan, data)
     return g.end(output=node, completes_when=horsies.AllOf(node))
 
 
-@_graph('ss4_parent_with_static_inputs')
+@shared_graph('ss4_parent_with_static_inputs', check_input=Num(n=1), deadline=timedelta(hours=3), retention=WEEK)
 def _parent_with_static_inputs(g: horsies.GraphBuilder, data: Num) -> horsies.GraphEnd[Plan]:
     root = g.task('root', _const, Num(n=data.n + 7))
     plan = Plan(title='release', steps=[data.n, 2, 3], meta={'n': data.n, 'k': 5})
@@ -160,7 +149,7 @@ def _parent_with_static_inputs(g: horsies.GraphBuilder, data: Num) -> horsies.Gr
     return g.end(output=child, completes_when=horsies.AllOf(root, child))
 
 
-@_graph('ss4_deadline_on_a_node')
+@shared_graph('ss4_deadline_on_a_node', check_input=Num(n=1), deadline=timedelta(hours=3), retention=WEEK)
 def _deadline_on_a_node(g: horsies.GraphBuilder, data: Num) -> horsies.GraphEnd[int]:
     only = g.task('only', _const, data, deadline=horsies.Deadline.first_attempt(FAR_DEADLINE))
     return g.end(output=only, completes_when=horsies.AllOf(only))
@@ -184,22 +173,22 @@ async def _open(db_url: str) -> horsies.TestRuntime:
     return await open_runtime(DEFINITIONS, db_url)
 
 
-def _task_ref_of(step: Any, definition: Any) -> Any:
+def _task_ref_of[In, T, E](step: horsies.StepState[T, E], definition: horsies.Task[In, T, E]) -> horsies.TaskRunRef[In, T, E]:
     assert isinstance(step.facts, horsies.StepEnded | horsies.StepOpen), step.facts
     assert isinstance(step.facts.run, horsies.StepHasRun), step.facts
     assert isinstance(step.facts.run.run, horsies.TaskRunId), step.facts
     return definition.ref(step.facts.run.run)
 
 
-async def _stored_input_text(runtime: horsies.TestRuntime, ref: Any) -> Any:
+async def _stored_input_text(runtime: horsies.TestRuntime, ref: horsies.AnyRunRef) -> JsonValue:
     """The stored input of a run, as the JSON that it holds (the ref is made from an id: values stay encoded)."""
     found = await runtime.app.input(ref)
     assert isinstance(found, horsies.Found), found
     assert isinstance(found.value, horsies.EncodedValue), found
-    return json.loads(found.value.text)
+    return parse_json(found.value.text)
 
 
-async def _set_stored_input(db_url: str, run: Any, input_json: str) -> None:
+async def _set_stored_input(db_url: str, run: horsies.AnyTaskRunRef, input_json: str) -> None:
     """Replaces the stored input of one task run in the test database (the stored form is `\\x00` and the JSON)."""
     async with await psycopg.AsyncConnection.connect(db_url, autocommit=True) as conn:
         await conn.execute(
@@ -243,7 +232,7 @@ async def test_two_input_fields_bound_to_the_value_of_one_node_both_hold_that_va
         await run_idle(runtime)
         end = await end_of(runtime, run)
         both = await node_of(runtime, run, 'both', _pair)
-        stored = await _stored_input_text(runtime, horsies.TaskRunRef.of_id(both.facts.run.run))
+        stored = await _stored_input_text(runtime, horsies.TaskRunRef.of_id(task_run_id_of_step(both.facts)))
     assert end == horsies.Completed(Pair(left=21, right=21))
     assert stored == {'left': 21, 'right': 21}
 
@@ -271,7 +260,7 @@ async def test_a_node_that_waits_for_two_nodes_and_binds_the_value_of_one_stores
         await run_idle(runtime)
         end = await end_of(runtime, run)
         reader = await node_of(runtime, run, 'reader', _const)
-        stored = await _stored_input_text(runtime, horsies.TaskRunRef.of_id(reader.facts.run.run))
+        stored = await _stored_input_text(runtime, horsies.TaskRunRef.of_id(task_run_id_of_step(reader.facts)))
     assert end == horsies.Completed(20)
     assert stored == {'n': 20}
 
@@ -337,7 +326,7 @@ async def test_a_node_with_a_deadline_at_a_future_time_stores_that_time_on_its_t
         run = await start_graph(runtime, _deadline_on_a_node, Num(n=1))
         await run_idle(runtime)
         step = await node_of(runtime, run, 'only', _const)
-        state = await runtime.app.state(horsies.TaskRunRef.of_id(step.facts.run.run))
+        state = await runtime.app.state(horsies.TaskRunRef.of_id(task_run_id_of_step(step.facts)))
         end = await end_of(runtime, run)
     assert isinstance(state, horsies.Found), state
     assert state.value.deadline == FAR_DEADLINE
@@ -372,7 +361,9 @@ async def test_a_send_that_names_no_retention_stores_the_retention_of_its_task_f
 # --- a stored result that cannot be read ----------------------------------------------------------------------
 
 
-async def _complete_and_replace_the_stored_result(runtime: horsies.TestRuntime, db_url: str, stored: bytes) -> Any:
+async def _complete_and_replace_the_stored_result(
+    runtime: horsies.TestRuntime, db_url: str, stored: bytes
+) -> horsies.TaskRunRef[Num, int, FlowError]:
     sent = await runtime.app.send(_const, Num(n=5))
     assert isinstance(sent, horsies.Sent), sent
     await run_idle(runtime)
@@ -420,7 +411,7 @@ async def test_a_stored_result_whose_json_text_is_empty_or_cut_is_answered_as_no
 # --- the retention of a send -----------------------------------------------------------------------------------
 
 
-async def _retention_of(db_url: str, run: Any) -> tuple[int, int | None]:
+async def _retention_of(db_url: str, run: horsies.AnyTaskRunRef) -> tuple[int, int | None]:
     async with await psycopg.AsyncConnection.connect(db_url) as conn:
         cursor = await conn.execute(
             'SELECT c.kind, c.period_days FROM horsies.horsies_task_runs r '

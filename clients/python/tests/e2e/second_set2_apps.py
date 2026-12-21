@@ -9,10 +9,11 @@ import threading
 import time
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Any
+from typing import Any, Literal, Never
 
 import horsies
 from tests import environment
+from tests.task_support import WEEK, isolated_task, shared_task, thread_task
 
 
 class Marked(horsies.Error, code='SS2_MARKED'):
@@ -33,35 +34,29 @@ def append_line(path: str, text: str) -> None:
         handle.write(text + '\n')
 
 
-def _thread_task(name: str, timeout_s: float, **kwargs: Any) -> Any:
-    return horsies.task(
+_GRACE = timedelta(milliseconds=500)
+
+
+def _thread_task(name: str, timeout_s: float) -> horsies.TaskDecorator:
+    return thread_task(name, timeout=timedelta(seconds=timeout_s), retention=WEEK)
+
+
+def _async_task(name: str, timeout_s: float, cancel_grace: timedelta = _GRACE) -> horsies.TaskDecorator:
+    return shared_task(name, timeout=timedelta(seconds=timeout_s), cancel_grace=cancel_grace, retention=WEEK)
+
+
+def _isolated_task(
+    name: str,
+    timeout_s: float,
+    cancel_grace: timedelta = _GRACE,
+    on_stop_request: horsies.OnStopRequest | None = None,
+) -> horsies.TaskDecorator:
+    return isolated_task(
         name,
-        execution=horsies.Execution.SHARED,
         timeout=timedelta(seconds=timeout_s),
-        retention=horsies.Retention.days(7),
-        **kwargs,
-    )
-
-
-def _async_task(name: str, timeout_s: float, **kwargs: Any) -> Any:
-    options: dict[str, Any] = {'cancel_grace': timedelta(milliseconds=500), **kwargs}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
-    return horsies.task(
-        name,
-        execution=horsies.Execution.SHARED,
-        timeout=timedelta(seconds=timeout_s),
-        retention=horsies.Retention.days(7),
-        **options,
-    )
-
-
-def _isolated_task(name: str, timeout_s: float, **kwargs: Any) -> Any:
-    options: dict[str, Any] = {'cancel_grace': timedelta(milliseconds=500), **kwargs}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
-    return horsies.task(
-        name,
-        execution=horsies.Execution.ISOLATED,
-        timeout=timedelta(seconds=timeout_s),
-        retention=horsies.Retention.days(7),
-        **options,
+        cancel_grace=cancel_grace,
+        on_stop_request=on_stop_request,
+        retention=WEEK,
     )
 
 
@@ -155,7 +150,11 @@ class Left:
     label: str
 
 
-def _left_task(name: str, kind: str, timeout_s: float, grace_s: float) -> Any:
+type LeftKind = Literal['shared', 'isolated']
+type LeftTask = horsies.Task[Left, str, Never]
+
+
+def _left_task(name: str, kind: LeftKind, timeout_s: float, grace_s: float) -> horsies.TaskDecorator:
     """A task of `kind` (`shared` or `isolated`) with an `async def` body: the decorator for the left-work tasks."""
     grace = timedelta(seconds=grace_s)
     match kind:
@@ -163,11 +162,9 @@ def _left_task(name: str, kind: str, timeout_s: float, grace_s: float) -> Any:
             return _async_task(name, timeout_s, cancel_grace=grace)
         case 'isolated':
             return _isolated_task(name, timeout_s, cancel_grace=grace)
-        case _:
-            raise AssertionError(kind)
 
 
-def _left_tasks(kind: str) -> tuple[Any, Any, Any, Any, Any]:
+def _left_tasks(kind: LeftKind) -> tuple[LeftTask, LeftTask, LeftTask, LeftTask, LeftTask]:
     @_left_task(f's2_left_ends_within_grace_{kind}', kind, 10, 2)
     async def ends_within_grace(attempt: horsies.AsyncAttempt, value: Left) -> horsies.TaskResult[str]:
         _ = attempt

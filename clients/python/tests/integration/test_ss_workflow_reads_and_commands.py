@@ -16,62 +16,40 @@ import pytest
 import horsies
 from tests.flow_support import Num, node_of, open_runtime, run_idle, run_state_of, start_graph
 from tests.ss_support import unknown_task_run_ref, unknown_workflow_run_ref, uuid_of
+from tests.task_support import WEEK, shared_graph, shared_task
 
 HOLD = horsies.Queue('ss2_hold', priority=40)
 UNREACHABLE_URL = 'postgresql://postgres@127.0.0.1:1/horsies_closed?connect_timeout=1'
 
 
-def _held_task(name: str) -> Any:
-    return horsies.task(
-        name,
-        execution=horsies.Execution.SHARED,
-        timeout=timedelta(seconds=10),
-        cancel_grace=timedelta(seconds=1),
-        retry=horsies.Retry.none(),
-        retention=horsies.Retention.days(7),
-        queue=HOLD,
-    )
-
-
-@_held_task('ss2_held')
+@shared_task('ss2_held', queue=HOLD, retention=WEEK)
 async def _held(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult[int]:
     _ = attempt
     return horsies.Ok(value.n)
 
 
-def _graph(name: str, deadline: timedelta = timedelta(hours=3)) -> Any:
-    return horsies.graph(
-        name,
-        version=1,
-        execution=horsies.Execution.SHARED,
-        deadline=deadline,
-        retention=horsies.Retention.days(7),
-        check_inputs=(Num(n=1),),
-    )
-
-
-@_graph('ss2_chain')
+@shared_graph('ss2_chain', check_input=Num(n=1), deadline=timedelta(hours=3), retention=WEEK)
 def _chain(g: horsies.GraphBuilder, data: Num) -> horsies.GraphEnd[int]:
     first = g.task('first', _held, data)
     second = g.task('second', _held, Num(first.value()), waits_for=horsies.AllOf(first))
     return g.end(output=second, completes_when=horsies.AllOf(second))
 
 
-@_graph('ss2_slow')
+@shared_graph('ss2_slow', check_input=Num(n=1), deadline=timedelta(hours=3), retention=WEEK)
 def _slow(g: horsies.GraphBuilder, data: Num) -> horsies.GraphEnd[int]:
     pause = g.sleep('pause', timedelta(hours=1))
     only = g.task('only', _held, data, waits_for=horsies.AllOf(pause))
     return g.end(output=only, completes_when=horsies.AllOf(only))
 
 
-@_graph('ss2_short_deadline', deadline=timedelta(hours=1))
+@shared_graph('ss2_short_deadline', check_input=Num(n=1), deadline=timedelta(hours=1), retention=WEEK)
 def _short_deadline(g: horsies.GraphBuilder, data: Num) -> horsies.GraphEnd[int]:
     pause = g.sleep('pause', timedelta(minutes=50))
     only = g.task('only', _held, data, waits_for=horsies.AllOf(pause))
     return g.end(output=only, completes_when=horsies.AllOf(only))
 
 
-@_graph('ss2_parent')
+@shared_graph('ss2_parent', check_input=Num(n=1), deadline=timedelta(hours=3), retention=WEEK)
 def _parent(g: horsies.GraphBuilder, data: Num) -> horsies.GraphEnd[int]:
     child = g.child('child', _slow, data)
     after = g.task('after', _held, Num(child.value()), waits_for=horsies.AllOf(child))
@@ -85,23 +63,27 @@ async def _open(db_url: str) -> horsies.TestRuntime:
     return await open_runtime(DEFINITIONS, db_url)
 
 
-async def _idle_graph(runtime: horsies.TestRuntime, graph: Any, value: Num) -> Any:
+async def _idle_graph[T](
+    runtime: horsies.TestRuntime, graph: horsies.Graph[Num, T], value: Num
+) -> horsies.GraphRunRef[Num, T]:
     run = await start_graph(runtime, graph, value)
     await run_idle(runtime)
     return run
 
 
-async def _child_ref(runtime: horsies.TestRuntime, run: Any, definition: Any) -> Any:
+async def _child_ref[In, T](
+    runtime: horsies.TestRuntime, run: horsies.GraphRunRef[object, object], definition: horsies.Graph[In, T]
+) -> horsies.GraphRunRef[horsies.EncodedValue, horsies.EncodedValue]:
     step = await node_of(runtime, run, 'child', definition)
     assert isinstance(step.facts, horsies.StepOpen | horsies.StepEnded), step.facts
     assert isinstance(step.facts.run, horsies.StepHasRun), step.facts
     assert isinstance(step.facts.run.run, horsies.WorkflowRunId), step.facts
     found = await runtime.app.workflow_run(step.facts.run.run)
-    assert isinstance(found, horsies.Found), found
+    assert isinstance(found, horsies.Found) and isinstance(found.value, horsies.GraphRunRef), found
     return found.value
 
 
-async def _ended_at_of_wait(runtime: horsies.TestRuntime, run: Any) -> datetime:
+async def _ended_at_of_wait(runtime: horsies.TestRuntime, run: horsies.GraphRunRef[object, object]) -> datetime:
     end = await runtime.app.wait(run, max_wait=timedelta(seconds=5))
     assert isinstance(end, horsies.NotCompleted), end
     reason = end.reason
@@ -109,7 +91,7 @@ async def _ended_at_of_wait(runtime: horsies.TestRuntime, run: Any) -> datetime:
     return reason.ended_at
 
 
-async def _step_rows(db_url: str, run: Any) -> list[tuple[int, bool]]:
+async def _step_rows(db_url: str, run: horsies.AnyWorkflowRunRef | horsies.WorkflowRunId) -> list[tuple[int, bool]]:
     """`(step_seq, ended_at is set)` of every step row of one workflow run, read from the test database."""
     async with await psycopg.AsyncConnection.connect(db_url) as conn:
         cursor = await conn.execute(
@@ -463,8 +445,11 @@ async def test_the_deadline_of_a_paused_graph_skips_the_step_that_did_not_start_
 
 
 async def _cancel_that_waits_for_a_peer_that_locks_the_run_row_and_then_its_step_rows(
-    db_url: str, runtime: horsies.TestRuntime, command_target: Any, lock_target: Any
-) -> Any:
+    db_url: str,
+    runtime: horsies.TestRuntime,
+    command_target: horsies.AnyWorkflowRunRef,
+    lock_target: horsies.AnyWorkflowRunRef,
+) -> horsies.WorkflowCommandOutcome:
     """The peer locks the run row of `lock_target` and then its step rows, as a completion does. The cancel of
     `command_target` waits for that run row, and it must finish after the peer commits."""
     async with await psycopg.AsyncConnection.connect(db_url) as peer:

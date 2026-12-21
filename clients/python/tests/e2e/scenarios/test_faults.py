@@ -15,7 +15,7 @@ import horsies
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
-from tests.e2e.scenarios.programs.common import LOSS_CODES
+
 from tests.e2e.scenarios.programs.fulfilment import Approved, Batch, BatchReport, Order, PackFailed, Shipment
 from tests.e2e.scenarios.programs.sweep import DB_ROWS_SCHEMA, DB_ROWS_TABLE, Program, program
 
@@ -119,12 +119,14 @@ ORDER_STEP_SHIP: Final = 5
 approval wait (4), ship (5)."""
 
 
-async def order_ref(app: horsies.AsyncHorsies, prog: Program, root: Any, order_id: str) -> Any | None:
+async def order_ref(
+    app: horsies.AsyncHorsies, prog: Program, root: horsies.AnyWorkflowRunRef, order_id: str
+) -> horsies.AnyWorkflowRunRef | None:
     run_id = await inv.step_run_id(app, root, f'order_{order_id}', prog.fulfil_order)
     return None if run_id is None else prog.fulfil_order.ref(run_id)
 
 
-async def drive(rt: horsies.TestRuntime, prog: Program, root: Any) -> Any:
+async def drive(rt: horsies.TestRuntime, prog: Program, root: horsies.AnyWorkflowRunRef) -> inv.WorkflowWaitOutcome:
     """Run the engine until idle, send each sound order its approval once its run exists, and advance the clock past
     the death span, until the batch ends. Gives the end of the batch."""
     signaled: set[str] = set()
@@ -148,13 +150,15 @@ async def drive(rt: horsies.TestRuntime, prog: Program, root: Any) -> Any:
     raise AssertionError(f'the batch is not ended after {DRIVE_ROUNDS} rounds')
 
 
-async def task_runs_of(app: horsies.AsyncHorsies, prog: Program, root: Any) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
+async def task_runs_of(app: horsies.AsyncHorsies, prog: Program, root: horsies.AnyWorkflowRunRef) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     """The task run of every body of the program, by `<body>:<key>`."""
     runs: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
 
-    async def add(label: str, run_id: Any, definition: Any) -> None:
+    async def add(
+        label: str, run_id: horsies.TaskRunId | horsies.WorkflowRunId | None, definition: inv.AnyDefinition
+    ) -> None:
         assert run_id is not None, f'{label}: no run'
-        runs[label] = definition.ref(run_id)
+        runs[label] = inv.ref_of_definition(definition, run_id)
 
     await add('price:b1', await inv.step_run_id(app, root, 'price', prog.price_batch), prog.price_batch)
     await add('summary:b1', await inv.step_run_id(app, root, 'report', prog.summarize), prog.summarize)
@@ -209,20 +213,22 @@ def db_rows(url: str) -> dict[str, int]:
     return {key: count for key, count in rows}
 
 
-def point_params() -> list[Any]:
+def point_params() -> list[pytest.ParameterSet]:
     """One test per crash point."""
     return [pytest.param(point, id=point.name) for point in horsies.CrashPoint]
 
 
-async def live_worker_ids(app: horsies.AsyncHorsies) -> set[Any]:
+async def live_worker_ids(app: horsies.AsyncHorsies) -> set[horsies.WorkerId]:
     health = await app.ops.health()
     assert isinstance(health, horsies.Found), health
     return {w.id for w in health.value.workers if w.state is horsies.WorkerStateCode.LIVE}
 
 
-async def workflow_runs_of(app: horsies.AsyncHorsies, prog: Program, root: Any) -> list[Any]:
+async def workflow_runs_of(
+    app: horsies.AsyncHorsies, prog: Program, root: horsies.AnyWorkflowRunRef
+) -> list[horsies.AnyWorkflowRunRef]:
     """The batch, each order, and each order's child graph."""
-    runs: list[Any] = [root]
+    runs: list[horsies.AnyWorkflowRunRef] = [root]
     for order in BATCH.orders:
         ref = await order_ref(app, prog, root, order.order_id)
         assert ref is not None
@@ -271,10 +277,12 @@ async def test_flt_07_the_engine_dies_at_each_commit_point_and_the_batch_ends_th
         await inv.check_workflow_end(rt.app, root, horsies.RunEndKind.COMPLETED, end)
         for order_id in ('o1', 'o2'):
             ref = await order_ref(rt.app, prog, root, order_id)
+            assert ref is not None, f'{order_id}: no run'
             await inv.check_workflow_end(
                 rt.app, ref, horsies.RunEndKind.COMPLETED, horsies.Completed(Shipment(order_id=order_id, approver=APPROVER))
             )
         o3 = await order_ref(rt.app, prog, root, 'o3')
+        assert o3 is not None, 'o3: no run'
         await inv.check_workflow_end(rt.app, o3, horsies.RunEndKind.FAILED, PackFailed(order_id='o3'))
 
         # The crash fired where the point says: a fresh worker took over (or the child process died).
@@ -383,6 +391,7 @@ async def test_flt_07_the_engine_dies_at_each_commit_point_and_the_batch_ends_th
         # signals_once: each sound order accepted and consumed its one signal; the damaged order got none.
         for order_id in ('o1', 'o2', 'o3'):
             ref = await order_ref(rt.app, prog, root, order_id)
+            assert ref is not None, f'{order_id}: no run'
             events = await inv.history(rt.app, ref)
             accepted = inv.events_of(events, horsies.SignalAcceptedEvent)
             consumed = inv.events_of(events, horsies.SignalConsumedEvent)

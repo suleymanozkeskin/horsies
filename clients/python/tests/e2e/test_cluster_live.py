@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import pathlib
+import subprocess
 import time
 from collections.abc import AsyncGenerator
 from typing import Any
@@ -15,7 +16,7 @@ import pytest
 
 import horsies
 from tests.e2e import integration_behaviour_apps as apps
-from tests.e2e.test_six_programs_live_worker import _producer, _running_worker
+from tests.e2e.test_six_programs_live_worker import _id_range_not_open, _producer, _running_worker
 from tests.e2e.test_task_processes_live import _end, _until
 
 
@@ -23,16 +24,16 @@ ID_RANGE_WAIT_SECONDS = 60.0
 """How long a send may meet `ID_RANGE_NOT_OPEN`: a worker on a loaded machine opens the id range of a fresh database late."""
 
 
-async def _sent(app: horsies.AsyncHorsies, task: Any, value: object, **kwargs: Any) -> Any:  # SAFETY: `value` is the input of the task, of any type; the send call checks it against the input type of the task
+async def _sent[In, T, E](
+    app: horsies.AsyncHorsies, task: horsies.Task[In, T, E], value: In, **kwargs: Any
+) -> horsies.TaskRunRef[In, T, E]:
     """The run of a send; a send that meets `ID_RANGE_NOT_OPEN` is made again for up to `ID_RANGE_WAIT_SECONDS`."""
     deadline = time.monotonic() + ID_RANGE_WAIT_SECONDS
     while True:
         sent = await app.send(task, value, **kwargs)
         if isinstance(sent, horsies.Sent):
             return sent.run
-        reason = getattr(sent, 'reason', None)
-        opening = isinstance(reason, horsies.TransientError) and reason.code is horsies.TransientCode.ID_RANGE_NOT_OPEN
-        assert opening and time.monotonic() < deadline, sent
+        assert _id_range_not_open(sent) and time.monotonic() < deadline, sent
         await asyncio.sleep(0.2)
 
 
@@ -41,7 +42,7 @@ def _locator(name: str) -> str:
 
 
 @contextlib.asynccontextmanager
-async def _workers(db_url: str, *names: str) -> AsyncGenerator[list[Any]]:
+async def _workers(db_url: str, *names: str) -> AsyncGenerator[list[subprocess.Popen[str]]]:
     """Several worker processes on one database, one per app name."""
     async with contextlib.AsyncExitStack() as stack:
         processes = [await stack.enter_async_context(_running_worker(_locator(name), db_url)) for name in names]
@@ -59,7 +60,7 @@ async def _wait_for_workers(app: horsies.AsyncHorsies, count: int, *, seconds: f
     raise AssertionError(f'fewer than {count} workers became visible in {seconds}s')
 
 
-def _kill_tree(process: Any) -> None:
+def _kill_tree(process: subprocess.Popen[str]) -> None:
     """SIGKILL a worker and all its descendants: no graceful stop, no release of any claim."""
     members = psutil.Process(process.pid).children(recursive=True)
     process.kill()
@@ -88,13 +89,15 @@ def _max_overlap(spans: list[tuple[float, float]]) -> int:
     return peak
 
 
-async def _worker_ids(app: horsies.AsyncHorsies, run: Any) -> list[str]:
+async def _worker_ids(app: horsies.AsyncHorsies, run: horsies.AnyTaskRunRef) -> list[str]:
     found = await app.attempts(run)
     assert isinstance(found, horsies.Found), found
     return [attempt.worker.to_text() for attempt in found.value]
 
 
-async def _wait_all(app: horsies.AsyncHorsies, runs: list[Any], *, seconds: float = 60) -> list[Any]:
+async def _wait_all[In, T, E](
+    app: horsies.AsyncHorsies, runs: list[horsies.TaskRunRef[In, T, E]], *, seconds: float = 60
+) -> list[horsies.TaskWaitOutcome[T, E]]:
     return [await _end(app, run, seconds=seconds) for run in runs]
 
 

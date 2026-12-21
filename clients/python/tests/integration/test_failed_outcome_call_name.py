@@ -4,8 +4,9 @@ body ignored the outcome or returned it."""
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from datetime import timedelta
-from typing import Any
+from typing import Never, cast
 
 import pytest
 
@@ -28,7 +29,7 @@ async def _boom(attempt: horsies.AsyncAttempt, x: int) -> horsies.TaskResult[int
     raise RuntimeError('boom')
 
 
-def _durable(name: str) -> Any:
+def _durable(name: str) -> horsies.DurableFunctionDecorator:
     return horsies.durable_function(
         name,
         version=1,
@@ -46,15 +47,22 @@ async def _ignores(ctx: horsies.AsyncWorkflowContext, x: int) -> horsies.Workflo
     return horsies.Ok(x)
 
 
-@_durable('cn_returns')
-async def _returns(ctx: horsies.AsyncWorkflowContext, x: int) -> Any:
+async def _returned_step_outcome(ctx: horsies.AsyncWorkflowContext, x: int) -> horsies.StepOutcome[int, Never]:
     return await ctx.run_step(_boom, x)
+
+
+_returns = _durable('cn_returns')(
+    # SAFETY: the body returns a step outcome, not a `WorkflowResult`, on purpose: the end of the run must name `ctx.run_step`
+    cast(
+        'Callable[[horsies.AsyncWorkflowContext, int], Awaitable[horsies.WorkflowResult[int]]]', _returned_step_outcome
+    )
+)
 
 
 _DEFS = horsies.Definitions(tasks=(_boom,), workflows=(_ignores, _returns))
 
 
-async def _end_of(db_url: str, workflow: Any) -> Any:
+async def _end_of(db_url: str, workflow: horsies.DurableFunction[int, int, Never]) -> horsies.DurableWaitOutcome[int, Never]:
     created = await horsies.TestRuntime.create(_DEFS, url=db_url)
     assert isinstance(created, horsies.Ok), created
     async with created.value as rt:
@@ -75,7 +83,7 @@ async def _end_of(db_url: str, workflow: Any) -> Any:
     ],
 )
 async def test_the_end_of_a_body_that_left_a_failed_step_outcome_names_the_call_run_step(
-    db_url: str, workflow: Any, code: horsies.BuiltInCode
+    db_url: str, workflow: horsies.DurableFunction[int, int, Never], code: horsies.BuiltInCode
 ) -> None:
     ended = await _end_of(db_url, workflow)
     assert isinstance(ended, horsies.NotCompleted), ended

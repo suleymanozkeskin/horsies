@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
-from typing import Any, Final
+from typing import Final, cast
 
 import psycopg
 import pytest
@@ -59,13 +59,13 @@ def is_refused_call(outcome: object) -> bool:  # SAFETY: `outcome` is a value of
     )
 
 
-async def places_held(app: horsies.AsyncHorsies) -> tuple[Any, ...]:
+async def places_held(app: horsies.AsyncHorsies) -> tuple[horsies.RunSummary, ...]:
     found = await app.limits.list_runs(LIMIT_NAME, role=horsies.LimitPlace.HOLDS_PLACE, page_size=inv.PAGE_SIZE)
     assert isinstance(found, horsies.Found), found
     return found.value.items
 
 
-async def wait_suspended_waiting(app: horsies.AsyncHorsies, run: Any) -> None:
+async def wait_suspended_waiting(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef) -> None:
     """The run waits for its Resume signal: a WAIT_FOR_FIRST step is open and its last wake-up ended SUSPENDED."""
 
     async def read() -> bool | None:
@@ -78,9 +78,15 @@ async def wait_suspended_waiting(app: horsies.AsyncHorsies, run: Any) -> None:
     await wait_until(read, bound=STEP_BOUND, what='the orchestrating run suspended at its Resume wait')
 
 
-async def check_refused_step(app: horsies.AsyncHorsies, run: Any, number: int, definition: Any, kind: horsies.StepKind) -> None:
+async def check_refused_step(
+    app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, number: int, definition: inv.AnyDefinition, kind: horsies.StepKind
+) -> None:
     """The call of step `number` ended FAILED with no run, and its outcome is the refusal."""
-    found = await app.step(run, number, definition)
+    # SAFETY: the definition is a task, durable function or graph; each overload of app.step returns the step state of that definition kind, and all step states carry facts and an outcome
+    found = cast(
+        'horsies.StepReadOutcome[horsies.StepState[object, object, object]]',
+        await app.step(run, number, definition),  # pyright: ignore[reportCallIssue, reportArgumentType]  # SAFETY: the definition is a task, durable function or graph; each overload of app.step returns the step state of that definition kind, and all step states carry facts and an outcome
+    )
     assert isinstance(found, horsies.Found), found
     facts = found.value.facts
     assert facts.kind is kind, facts
@@ -88,7 +94,9 @@ async def check_refused_step(app: horsies.AsyncHorsies, run: Any, number: int, d
     assert facts.run == horsies.StepHasNoRun(), facts
     assert facts.end is horsies.RunEndKind.FAILED, facts
     assert is_refused_call(found.value.outcome), found.value.outcome
-    assert LIMIT_NAME in found.value.outcome.reason.detail, found.value.outcome
+    assert isinstance(found.value.outcome, horsies.NotCompleted) and isinstance(found.value.outcome.reason, horsies.SystemFailure)
+    detail = found.value.outcome.reason.detail
+    assert detail is not None and LIMIT_NAME in detail, found.value.outcome
 
 
 @pytest.mark.e2e
@@ -181,6 +189,7 @@ async def test_lim_01_a_full_refuse_limit_refuses_every_way_of_making_a_run_and_
         node = await app.step(graphed.run, 'session', prog.vendor_session)
         assert isinstance(node, horsies.Found) and is_refused_call(node.value.outcome), node
         assert isinstance(node.value.facts, horsies.StepEnded) and node.value.facts.run == horsies.StepHasNoRun(), node
+        assert isinstance(node.value.outcome, horsies.NotCompleted) and isinstance(node.value.outcome.reason, horsies.SystemFailure), node.value.outcome
         assert node.value.outcome.reason.detail == 'child workflow run limit is full (REFUSE)', node.value.outcome
 
         # effects_once, bodies_bounded: only the holder ever ran a body.

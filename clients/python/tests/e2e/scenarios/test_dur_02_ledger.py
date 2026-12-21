@@ -17,7 +17,6 @@ from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import WorkerProcess, open_app, wait_until, when_range_open
 from tests.e2e.scenarios.helpers_a import (
     RECOVERY_BOUND,
-    STEP_BOUND,
     check_attempts_match_ledger,
     check_fresh_app_reads,
     describe_run,
@@ -61,7 +60,7 @@ bad_entry rolled back; the killed transaction of post_entry left none."""
 
 
 async def wait_for_body(
-    app: horsies.AsyncHorsies, run: Any, url: str, body: str, *, count: int, what: str
+    app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, url: str, body: str, *, count: int, what: str
 ) -> list[ledger.BodyStart]:
     async def read() -> list[ledger.BodyStart] | None:
         starts = ledger.body_starts(url, body)
@@ -85,7 +84,7 @@ async def kill_and_replace(
     return replacement, pids
 
 
-def check_attempt_end(attempt: Any, expected_code: str | None, subject: str) -> None:
+def check_attempt_end(attempt: horsies.AttemptFacts, expected_code: str | None, subject: str) -> None:
     """One attempt that the body ended with a declared error (`expected_code` is its code) or completed (None)."""
     assert isinstance(attempt, horsies.AttemptEnded), f'{subject}: {attempt}'
     if expected_code is None:
@@ -283,7 +282,7 @@ async def test_dur_02_database_steps_survive_a_worker_kill_in_the_open_transacti
         assert seen == 'open', seen
         open_starts = ledger.body_starts(scenario.url, lp.POST_ENTRY_OPEN)
         assert len(open_starts) == 1, open_starts
-        w2, pids_w1 = await kill_and_replace(scenario, app, w1, locator, 'w2')
+        _w2, pids_w1 = await kill_and_replace(scenario, app, w1, locator, 'w2')
         assert open_starts[0].pid in pids_w1
         assert lp.ledger_rows(scenario.url) == [], 'the killed transaction left a row'
         ledger.open_gate(scenario.url, lp.GATE_POST_ENTRY)
@@ -350,7 +349,9 @@ async def test_dur_02_database_steps_survive_a_worker_kill_in_the_open_transacti
         )
         assert isinstance(reconcile_runs, horsies.Found), reconcile_runs
         assert len(reconcile_runs.value.items) == 1, reconcile_runs.value.items
-        reconcile = prog.reconcile.ref(reconcile_runs.value.items[0].run)
+        reconcile_run = reconcile_runs.value.items[0].run
+        assert isinstance(reconcile_run, horsies.WorkflowRunId), reconcile_runs
+        reconcile = prog.reconcile.ref(reconcile_run)
         reconciled = horsies.Completed(lp.Reconciled(entry_id=ENTRY))
         await inv.check_workflow_end(app, reconcile, horsies.RunEndKind.COMPLETED, reconciled)
         await inv.check_origin(app, reconcile, horsies.SentByRun(run=run.id, step=db_numbers[0]))

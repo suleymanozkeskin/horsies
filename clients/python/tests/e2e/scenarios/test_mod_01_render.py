@@ -82,7 +82,7 @@ async def body_runs(app: horsies.AsyncHorsies, prog: Program, job: Any, sheet: A
         runs[('page', page_key(JOB, page))] = await task_step_run(app, job, page, prog.render_page)
     for node in range(1, NODES_PER_SHEET + 1):
 
-        async def read(node: int = node) -> Any | None:
+        async def read(node: int = node) -> horsies.TaskRunId | None:
             return await inv.step_run_id(app, sheet, f'node_{node}', prog.render_node)
 
         run_id = await wait_until(read, bound=STEP_BOUND, what=f'node_{node} of the sheet')

@@ -5,7 +5,7 @@ completes, and a chain of end hooks that stops at the same limit."""
 from __future__ import annotations
 
 from datetime import timedelta
-from typing import Any, Final
+from typing import Final, cast
 
 import pytest
 
@@ -67,10 +67,12 @@ async def test_cmp_07_a_recursive_family_unwinds_typed_at_the_depth_limit_and_an
             assert isinstance(waited.reason, horsies.FailedOutcomeReturned), (level, waited)
             assert waited.reason.code is horsies.BuiltInCode.FAILED_OUTCOME_RETURNED, (level, waited)
             await inv.check_workflow_end(app, run, horsies.RunEndKind.FAILED, waited)
+            detail = waited.reason.detail
+            assert detail is not None, (level, waited.reason)
             if level == TREE_DEPTH_LIMIT:
-                assert horsies.BuiltInCode.CHILD_DEPTH_LIMIT_REACHED.value in waited.reason.detail, waited.reason.detail
+                assert horsies.BuiltInCode.CHILD_DEPTH_LIMIT_REACHED.value in detail, detail
             else:
-                assert horsies.BuiltInCode.FAILED_OUTCOME_RETURNED.value in waited.reason.detail, (level, waited.reason.detail)
+                assert horsies.BuiltInCode.FAILED_OUTCOME_RETURNED.value in detail, (level, detail)
             if level > 0:
                 await inv.check_origin(app, run, horsies.SentByRun(run=walk_runs[level - 1].id, step=2))
 
@@ -84,7 +86,9 @@ async def test_cmp_07_a_recursive_family_unwinds_typed_at_the_depth_limit_and_an
 
         # The chain of end hooks: chain_<k> runs at depth k, its hook chain_<k + 1> at depth k + 1. The run at depth 32
         # ends, and its hook (depth 33) is not started.
-        started = await when_range_open(lambda: app.start(prog.chains[0], Level(level=0)))
+        # SAFETY: `prog.chains[0]` is the durable function chain_0; the tuple loses its type, and every chain takes Level
+        first_chain = cast('horsies.DurableFunction[Level, Done, object]', prog.chains[0])
+        started = await when_range_open(lambda: app.start(first_chain, Level(level=0)))
         assert isinstance(started, horsies.Started), started
         chain_runs = [started.run]
         for level in range(1, TREE_DEPTH_LIMIT + 1):
@@ -115,10 +119,12 @@ async def test_cmp_07_a_recursive_family_unwinds_typed_at_the_depth_limit_and_an
         await inv.check_no_stuck_run(app)
 
 
-async def wait_hook_runs(app: horsies.AsyncHorsies, run: Any, *, count: int, what: str) -> tuple[Any, ...]:
+async def wait_hook_runs(
+    app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, *, count: int, what: str
+) -> tuple[horsies.TaskRunId | horsies.WorkflowRunId, ...]:
     """The runs that the end hooks of `run` started, once there are `count` of them."""
 
-    async def read() -> tuple[Any, ...] | None:
+    async def read() -> tuple[horsies.TaskRunId | horsies.WorkflowRunId, ...] | None:
         found = await app.end_hooks(run)
         if not isinstance(found, horsies.Found):
             return None
@@ -137,7 +143,7 @@ async def no_open_workflow_run(app: horsies.AsyncHorsies) -> bool | None:
     return True
 
 
-async def wait_ended(app: horsies.AsyncHorsies, run: Any) -> Any:
+async def wait_ended(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef) -> inv.WorkflowWaitOutcome:
     """The end of `run`, once it has one."""
     end = await app.wait(run, max_wait=END_BOUND)
     assert not isinstance(end, horsies.StillOpen), end

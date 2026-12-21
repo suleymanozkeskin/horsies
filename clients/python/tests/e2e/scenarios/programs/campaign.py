@@ -81,7 +81,9 @@ def program(mode: Mode) -> Program:
     wave_node = gated_task('cmp06_wave_node', 'wave', mode)
     announce_step = gated_task('cmp06_announce', 'announce', mode)
 
-    def record_core(facts: Any, value: Any) -> Any:
+    def record_core(
+        facts: ledger.AttemptFacts, value: horsies.StepEndHookInput[Label, Done, Any]
+    ) -> horsies.TaskResult[HookDone]:
         end = value.end
         assert isinstance(end, horsies.NotCompleted) and isinstance(end.reason, horsies.ChildStepReleased), end
         key = hook_key(value.step, end.reason.child.to_text())

@@ -9,19 +9,18 @@ from typing import Any
 
 import horsies
 from tests import environment
+from tests.task_support import WEEK, isolated_task
 
 Q_LOWEST = horsies.Queue('cck_lowest', priority=1)
 Q_HIGHEST = horsies.Queue('cck_highest', priority=100)
 
 
-def _isolated(name: str, queue: horsies.Queue) -> Any:
-    return horsies.task(
+def _isolated(name: str, queue: horsies.Queue) -> horsies.TaskDecorator:
+    return isolated_task(
         name,
-        execution=horsies.Execution.ISOLATED,
         timeout=timedelta(seconds=60),
         cancel_grace=timedelta(milliseconds=500),
-        retention=horsies.Retention.days(7),
-        retry=horsies.Retry.none(),
+        retention=WEEK,
         queue=queue,
     )
 

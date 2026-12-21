@@ -197,20 +197,18 @@ def child_end_of(end: Mapping[str, Any]) -> str | None:  # SAFETY: an observatio
             raise AssertionError(f'an end of kind {other!r} has no child_end value')
 
 
+_CHILD_END_OF_VIEW: Final[Mapping[str, str]] = {
+    'declared_error': 'declared_error',
+    'system_failure': 'system_failure',
+    'outcome_returned': 'system_failure',
+    'end_join_not_met': 'end_join_not_met',
+    'cancelled': 'cancelled',
+    'skipped': 'skipped',
+}
+
+
 def _child_end_of_view(view_class: str) -> str | None:
-    match view_class:
-        case 'declared_error':
-            return 'declared_error'
-        case 'system_failure' | 'outcome_returned':
-            return 'system_failure'
-        case 'end_join_not_met':
-            return 'end_join_not_met'
-        case 'cancelled':
-            return 'cancelled'
-        case 'skipped':
-            return 'skipped'
-        case _:
-            return None
+    return _CHILD_END_OF_VIEW.get(view_class)
 
 
 def retry_values(palette_task: PaletteTask, attempts: Sequence[Mapping[str, Any]]) -> frozenset[str]:  # SAFETY: an observation or a coverage record: a JSON object with text keys and values of any JSON type that the functions read by key

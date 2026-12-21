@@ -197,6 +197,42 @@ def _first_path(value: object) -> str | None:  # SAFETY: the value is the input 
     return None
 
 
+@dataclass(frozen=True)
+class _HookReadRefused:
+    """`app.end_hooks` refused the step probe."""
+
+    cause: str
+
+
+@dataclass(frozen=True)
+class _HookInputNotJson:
+    """The stored input text of a hook task run is not JSON."""
+
+    cause: str
+
+
+async def _read_end_hooks(
+    app: horsies.AsyncHorsies,
+    ref: horsies.DurableRunRef[object, object, object] | horsies.GraphRunRef[object, object],
+    probe: int | str,
+) -> horsies.StepEndHooksReadOutcome | horsies.NodeEndHooksReadOutcome | _HookReadRefused:
+    try:
+        if isinstance(ref, horsies.DurableRunRef) and isinstance(probe, int):
+            return await app.end_hooks(ref, step=probe)
+        if isinstance(ref, horsies.GraphRunRef) and isinstance(probe, str):
+            return await app.end_hooks(ref, step=probe)
+        return _HookReadRefused(cause=f'step probe {probe!r} does not match {type(ref).__name__}')
+    except (horsies.HorsiesDefect, TypeError, ValueError) as refused:
+        return _HookReadRefused(cause=str(refused))
+
+
+def _decode_hook_input(text: str) -> object | _HookInputNotJson:  # SAFETY: the decoded value is a JSON object of any shape; `_first_path` checks its shape
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as refused:
+        return _HookInputNotJson(cause=str(refused))
+
+
 async def _discover_hook_runs(
     app: horsies.AsyncHorsies,
     pal: Palette,
@@ -210,9 +246,8 @@ async def _discover_hook_runs(
         return steps
     for number, node in steps:
         probe: int | str = node if isinstance(node, str) else number
-        try:
-            answer = await app.end_hooks(ref, step=probe)
-        except (horsies.HorsiesDefect, TypeError, ValueError):
+        answer = await _read_end_hooks(app, ref, probe)
+        if isinstance(answer, _HookReadRefused):
             continue
         if not isinstance(answer, horsies.Found):
             continue
@@ -226,9 +261,8 @@ async def _discover_hook_runs(
             encoded = read.value
             if not isinstance(encoded, horsies.EncodedValue):
                 continue
-            try:
-                data = json.loads(encoded.text)
-            except json.JSONDecodeError:
+            data = _decode_hook_input(encoded.text)
+            if isinstance(data, _HookInputNotJson):
                 continue
             subject = _first_path(data)
             if subject is None:

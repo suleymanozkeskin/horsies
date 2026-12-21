@@ -4,12 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
+import inspect
 import os
 import sys
-from collections.abc import Callable, Coroutine
 from pathlib import Path
 from types import ModuleType
-from typing import Any
 
 import pytest
 
@@ -60,8 +59,10 @@ def test_every_skill_module_imports_and_its_run_blocks_pass(module: SkillModule,
     os.environ['DATABASE_URL'] = db_url
     try:
         loaded = _load(module, tmp_path)
+        members = dict(inspect.getmembers(loaded))
         for name in module.run_names:
-            run: Callable[[str], Coroutine[Any, Any, None]] = getattr(loaded, name)
+            run = members[name]
+            assert inspect.iscoroutinefunction(run), f'{module.name}.{name} is not an async function'
             asyncio.run(run(db_url))
     finally:
         if previous is None:

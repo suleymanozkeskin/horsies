@@ -587,15 +587,12 @@ def _signal_order_problems(events: list[JsonObject]) -> list[tuple[str, object, 
     accepted: Counter[str] = Counter()
     problems: list[tuple[str, object, object]] = []
     for event in events:
-        match event['event']:
-            case 'SignalAccepted' if event['delivery'] != 'DUPLICATE':
-                accepted[event['signal']] += 1
-            case 'SignalConsumed':
-                if accepted[event['signal']] <= 0:
-                    problems.append(('signal consumed', 'accepted before', event['signal']))
-                accepted[event['signal']] -= 1
-            case _:
-                pass
+        if event['event'] == 'SignalAccepted' and event['delivery'] != 'DUPLICATE':
+            accepted[event['signal']] += 1
+        elif event['event'] == 'SignalConsumed':
+            if accepted[event['signal']] <= 0:
+                problems.append(('signal consumed', 'accepted before', event['signal']))
+            accepted[event['signal']] -= 1
     return problems
 
 

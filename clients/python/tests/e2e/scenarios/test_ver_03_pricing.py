@@ -14,7 +14,7 @@ import horsies
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
-from tests.e2e.scenarios.harness import open_app, wait_until, when_range_open
+from tests.e2e.scenarios.harness import WorkerProcess, open_app, wait_until, when_range_open
 from tests.e2e.scenarios.helpers_a import check_attempts_match_ledger, check_fresh_app_reads, live_worker_id
 from tests.e2e.scenarios.helpers_g import task_run_refs
 from tests.e2e.scenarios.helpers_e import child_run
@@ -43,7 +43,7 @@ async def test_ver_03_workers_serve_the_versions_they_register_a_move_replays_fi
     locator = f'tests.e2e.scenarios.programs.pricing:app_{MODE.value}'
     url = scenario.url
 
-    def worker(name: str, versions: tuple[int, ...]) -> Any:
+    def worker(name: str, versions: tuple[int, ...]) -> WorkerProcess:
         return scenario.workers.start(locator, name=name, env={VERSIONS_VARIABLE: ','.join(str(v) for v in versions)})
 
     async with open_app(everything.definitions, url) as app:
@@ -215,10 +215,10 @@ async def test_ver_03_workers_serve_the_versions_they_register_a_move_replays_fi
         await inv.check_no_stuck_run(app)
 
 
-async def wait_for_child_step(app: horsies.AsyncHorsies, run: Any) -> Any:
+async def wait_for_child_step(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef) -> horsies.StepFacts:
     """The CHILD step of `run`, once it has one."""
 
-    async def read() -> Any | None:
+    async def read() -> horsies.StepFacts | None:
         return next((s for s in await inv.steps(app, run) if s.kind is horsies.StepKind.CHILD), None)
 
     return await wait_until(read, bound=STEP_BOUND, what='the child step of the family')

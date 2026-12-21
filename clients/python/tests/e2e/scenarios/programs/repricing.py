@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Final
@@ -101,7 +102,7 @@ def _price(facts: ledger.AttemptFacts, value: PriceIn) -> horsies.TaskResult[Pri
 
 
 def _probe(
-    facts: ledger.AttemptFacts, value: ProbeIn, stop_requested: Any
+    facts: ledger.AttemptFacts, value: ProbeIn, stop_requested: Callable[[], bool]
 ) -> horsies.TaskResult[Probe]:
     ledger.record_start('probe', str(value.region), facts)
     if value.hold:

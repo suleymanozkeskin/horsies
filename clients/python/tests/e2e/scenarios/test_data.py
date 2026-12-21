@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import uuid
-from dataclasses import fields, is_dataclass, replace
+from dataclasses import is_dataclass, replace
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from typing import Any, Final
@@ -189,24 +189,37 @@ def types_equal(read: object, expected: object) -> bool:  # SAFETY: `read` is a 
             return False
         return all(types_equal(a, b) for a, b in zip(sorted(read, key=repr), sorted(expected, key=repr), strict=True))
     if is_dataclass(expected) and not isinstance(expected, type):
-        return all(types_equal(getattr(read, field.name), getattr(expected, field.name)) for field in fields(expected))
+        expected_fields = vars(expected)
+        read_fields = vars(read)
+        return all(types_equal(read_fields[name], value) for name, value in expected_fields.items())
     if isinstance(expected, BaseModel):
-        return all(
-            types_equal(getattr(read, name), getattr(expected, name))
-            for name in type(expected).model_fields
-        )
+        expected_fields = vars(expected)
+        read_fields = vars(read)
+        return all(types_equal(read_fields[name], expected_fields[name]) for name in type(expected).model_fields)
     return read == expected
 
 
 def check_echo_types(echo: EchoOut) -> None:
     """The decoded value has the types of the specification, field by field (equality alone accepts 7 for 7.0)."""
-    for name in ('number', 'ratio', 'text', 'flag', 'numbers', 'table', 'pair', 'unique', 'contact'):
-        read, expected = getattr(echo, name), getattr(EXPECTED_ECHO, name)
+    for name, read, expected in (
+        ('number', echo.number, EXPECTED_ECHO.number),
+        ('ratio', echo.ratio, EXPECTED_ECHO.ratio),
+        ('text', echo.text, EXPECTED_ECHO.text),
+        ('flag', echo.flag, EXPECTED_ECHO.flag),
+        ('numbers', echo.numbers, EXPECTED_ECHO.numbers),
+        ('table', echo.table, EXPECTED_ECHO.table),
+        ('pair', echo.pair, EXPECTED_ECHO.pair),
+        ('unique', echo.unique, EXPECTED_ECHO.unique),
+        ('contact', echo.contact, EXPECTED_ECHO.contact),
+    ):
         assert types_equal(read, expected), f'{name}: read {read!r} ({type(read).__name__}), expected {expected!r}'
-    for name in ('customer_full', 'customer_sparse'):
-        read, expected = getattr(echo, name), getattr(EXPECTED_ECHO, name)
-        for field, expected_value in expected.__dict__.items():
-            read_value = getattr(read, field)
+    for name, read, expected in (
+        ('customer_full', echo.customer_full, EXPECTED_ECHO.customer_full),
+        ('customer_sparse', echo.customer_sparse, EXPECTED_ECHO.customer_sparse),
+    ):
+        read_fields = vars(read)
+        for field, expected_value in vars(expected).items():
+            read_value = read_fields[field]
             assert types_equal(read_value, expected_value), f'{name}.{field}: {read_value!r}, expected {expected_value!r}'
 
 

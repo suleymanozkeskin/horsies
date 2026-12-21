@@ -87,16 +87,13 @@ def _event_of(event: bytes) -> CollectedEvent:
     time_unix_nano = 0
     attributes: dict[str, str | int] = {}
     for number, wire, content in _fields(event):
-        match number:
-            case 1:
-                time_unix_nano = int.from_bytes(content, 'little') if wire == 1 else int(content)
-            case 2:
-                name = content.decode()
-            case 3:
-                key, value = _attribute(content)
-                attributes[key] = value
-            case _:
-                pass
+        if number == 1:
+            time_unix_nano = int.from_bytes(content, 'little') if wire == 1 else int(content)
+        elif number == 2:
+            name = content.decode()
+        elif number == 3:
+            key, value = _attribute(content)
+            attributes[key] = value
     return CollectedEvent(name=name, time_unix_nano=time_unix_nano, attributes=attributes)
 
 
@@ -105,22 +102,19 @@ def _span_of(span: bytes) -> CollectedSpan:
     attributes: dict[str, str | int] = {}
     events: list[CollectedEvent] = []
     for number, _, content in _fields(span):
-        match number:
-            case 1:
-                trace_id = content.hex()
-            case 2:
-                span_id = content.hex()
-            case 4:
-                parent_span_id = content.hex()
-            case 5:
-                name = content.decode()
-            case 9:
-                key, value = _attribute(content)
-                attributes[key] = value
-            case 11:
-                events.append(_event_of(content))
-            case _:
-                pass
+        if number == 1:
+            trace_id = content.hex()
+        elif number == 2:
+            span_id = content.hex()
+        elif number == 4:
+            parent_span_id = content.hex()
+        elif number == 5:
+            name = content.decode()
+        elif number == 9:
+            key, value = _attribute(content)
+            attributes[key] = value
+        elif number == 11:
+            events.append(_event_of(content))
     return CollectedSpan(
         trace_id=trace_id,
         span_id=span_id,

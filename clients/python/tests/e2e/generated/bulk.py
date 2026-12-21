@@ -15,7 +15,6 @@ import asyncio
 import json
 import statistics
 import sys
-from typing import Any
 
 from tests.e2e.generated.case_runner import CaseNotObserved, CaseObserved, run_case
 from tests.e2e.generated.checks import CheckReport, judge
@@ -23,7 +22,8 @@ from tests.e2e.generated.generate import generate
 from tests.e2e.generated.model import OrderChoice, PickChoice, EndedSetChoice
 
 
-def first_difference(first: Any, second: Any, where: str = '') -> str | None:
+# SAFETY: `first` and `second` are decoded observation JSON values of any shape; the function checks dict and list before reading them.
+def first_difference(first: object, second: object, where: str = '') -> str | None:
     """The path of the first place where two JSON values differ, or `None`."""
     if isinstance(first, dict) and isinstance(second, dict):
         for key in sorted(set(first) | set(second)):

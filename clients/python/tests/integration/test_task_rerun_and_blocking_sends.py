@@ -6,14 +6,17 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Any
+from typing import Never
 
 import psycopg
 import pytest
 
 import horsies
+from tests.task_support import WEEK, shared_task
 
 Q_RERUN = horsies.Queue('rr_queue', priority=7)
+
+type _IntSendOutcome = horsies.SendOutcome[horsies.TaskRunRef[int, int, Never]]
 
 
 class Failed(horsies.Error, code='RR_FAILED'):
@@ -26,34 +29,24 @@ class Payload:
     numbers: list[int]
 
 
-def _task(name: str, **kwargs: Any) -> Any:
-    return horsies.task(
-        name,
-        execution=horsies.Execution.SHARED,
-        timeout=timedelta(seconds=10),
-        cancel_grace=timedelta(seconds=1),
-        retention=horsies.Retention.days(7),
-        **kwargs,
-    )
-
-
-@_task('rr_fails_and_names_its_origin', queue=Q_RERUN)
+@shared_task('rr_fails_and_names_its_origin', queue=Q_RERUN, retention=WEEK)
 async def _fails(attempt: horsies.AsyncAttempt, value: Payload) -> horsies.TaskResult[int, Failed]:
     root = attempt.root_origin
     root_text = f'{type(root).__name__}:{getattr(root, "source", None)}'
     return horsies.Err(Failed(seen=f'{type(attempt.origin).__name__}|{root_text}|{value.label}'))
 
 
-@_task(
+@shared_task(
     'rr_retries_three_times',
     retry=horsies.Retry.fixed(max_attempts=3, delay=timedelta(seconds=2), on=(Failed,)),
+    retention=WEEK,
 )
 async def _retries(attempt: horsies.AsyncAttempt, value: int) -> horsies.TaskResult[int, Failed]:
     _ = value
     return horsies.Err(Failed(seen=f'attempt {attempt.number}'))
 
 
-@_task('rr_doubles')
+@shared_task('rr_doubles', retention=WEEK)
 async def _double(attempt: horsies.AsyncAttempt, value: int) -> horsies.TaskResult[int]:
     _ = attempt
     return horsies.Ok(value * 2)
@@ -276,7 +269,7 @@ async def test_a_blocking_send_stores_the_retention_class_of_its_task_for_seven_
 ) -> None:
     async with await _open(db_url):
 
-        def blocking() -> list[Any]:
+        def blocking() -> list[_IntSendOutcome]:
             with _blocking_app(db_url) as sync_app:
                 return [
                     sync_app.send(_double, 1),
@@ -302,12 +295,12 @@ async def test_threads_that_send_through_one_blocking_client_each_write_their_ow
     threads, per_thread = 6, 5
     async with await _open(db_url):
 
-        def send_from_threads() -> list[Any]:
+        def send_from_threads() -> list[_IntSendOutcome]:
             from concurrent.futures import ThreadPoolExecutor
 
             with _blocking_app(db_url) as sync_app:
 
-                def one(index: int) -> list[Any]:
+                def one(index: int) -> list[_IntSendOutcome]:
                     return [sync_app.send(_double, index * 100 + n) for n in range(per_thread)]
 
                 with ThreadPoolExecutor(max_workers=threads) as pool:
@@ -317,7 +310,7 @@ async def test_threads_that_send_through_one_blocking_client_each_write_their_ow
         with psycopg.connect(db_url) as connection:
             ((rows,),) = connection.execute('SELECT count(*) FROM horsies.horsies_task_runs').fetchall()
     assert all(isinstance(o, horsies.Sent) for o in outcomes), outcomes
-    ids = {o.run.id.to_text() for o in outcomes}
+    ids = {o.run.id.to_text() for o in outcomes if isinstance(o, horsies.Sent)}
     assert len(ids) == threads * per_thread and rows == threads * per_thread
 
 
@@ -328,17 +321,23 @@ async def test_a_blocking_read_of_a_run_that_does_not_exist_is_not_read_and_late
 ) -> None:
     async with await _open(db_url):
 
-        def blocking() -> tuple[Any, Any, Any]:
+        def blocking() -> tuple[
+            horsies.StateReadOutcome[horsies.TaskRunState],
+            horsies.StateReadOutcome[horsies.TaskRunState],
+            horsies.DatabaseTimeOutcome,
+        ]:
             with _blocking_app(db_url) as sync_app:
-                ghost: Any = None
+                ghost_run: horsies.TaskRunRef[int, int, Never] | None = None
                 with psycopg.connect(db_url) as connection:
                     with pytest.raises(RuntimeError):
                         with connection.transaction():
                             ghost = sync_app.transaction(connection).send(_double, 1)  # type: ignore[arg-type]  # pyright: ignore[reportArgumentType]  # SAFETY: the test calls the send of a transaction the way an application does; the checker cannot match the driver connection or the task to the declared parameter types
                             assert isinstance(ghost, horsies.SentOnCommit), ghost
+                            ghost_run = ghost.run
                             raise RuntimeError('roll back: the run never exists')
-                kept: Any = sync_app.send(_double, 2)
-                return sync_app.state(ghost.run), sync_app.state(kept.run), sync_app.ops.database_time()
+                kept = sync_app.send(_double, 2)
+                assert isinstance(ghost_run, horsies.TaskRunRef) and isinstance(kept, horsies.Sent), (ghost_run, kept)
+                return sync_app.state(ghost_run), sync_app.state(kept.run), sync_app.ops.database_time()
 
         missing, state, database_time = await asyncio.to_thread(blocking)
     assert isinstance(missing, horsies.NotRead), missing

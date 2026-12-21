@@ -5,12 +5,11 @@ two hops, and a nested record. Each task computes on what it receives, so a wron
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import timedelta
-from typing import Any
 
 import pytest
 
 import horsies
+from tests.task_support import WEEK, shared_graph, shared_task
 from tests.flow_support import (
     FlowError,
     Num,
@@ -75,48 +74,37 @@ class Seen:
     nested_is_inner: bool
 
 
-def _shared(name: str) -> Any:
-    return horsies.task(
-        name,
-        execution=horsies.Execution.SHARED,
-        timeout=timedelta(seconds=10),
-        cancel_grace=timedelta(seconds=1),
-        retry=horsies.Retry.none(),
-        retention=horsies.Retention.days(7),
-    )
-
-
-@_shared('ss1_df_const')
+@shared_task('ss1_df_const', retention=WEEK)
 async def _const(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult[int]:
     _ = attempt
     return horsies.Ok(value.n)
 
 
-@_shared('ss1_df_double')
+@shared_task('ss1_df_double', retention=WEEK)
 async def _double(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult[int]:
     _ = attempt
     return horsies.Ok(value.n * 2)
 
 
-@_shared('ss1_df_sum_two')
+@shared_task('ss1_df_sum_two', retention=WEEK)
 async def _sum_two(attempt: horsies.AsyncAttempt, value: Pair) -> horsies.TaskResult[int]:
     _ = attempt
     return horsies.Ok(value.left + value.right)
 
 
-@_shared('ss1_df_sources')
+@shared_task('ss1_df_sources', retention=WEEK)
 async def _sources(attempt: horsies.AsyncAttempt, value: Sources) -> horsies.TaskResult[Sources]:
     _ = attempt
     return horsies.Ok(value)
 
 
-@_shared('ss1_df_make_record')
+@shared_task('ss1_df_make_record', retention=WEEK)
 async def _make_record(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult[Record]:
     _ = attempt
     return horsies.Ok(Record(key='test_value', count=value.n, nested=Inner(flag=True, depth=2), items=(1, 2, 3)))
 
 
-@_shared('ss1_df_receive_record')
+@shared_task('ss1_df_receive_record', retention=WEEK)
 async def _receive_record(attempt: horsies.AsyncAttempt, value: Carried) -> horsies.TaskResult[Seen]:
     _ = attempt
     record = value.record
@@ -132,25 +120,14 @@ async def _receive_record(attempt: horsies.AsyncAttempt, value: Carried) -> hors
     )
 
 
-def _graph(name: str, checks: tuple[Any, ...]) -> Any:
-    return horsies.graph(
-        name,
-        version=1,
-        execution=horsies.Execution.SHARED,
-        deadline=timedelta(minutes=30),
-        retention=horsies.Retention.days(7),
-        check_inputs=checks,
-    )
-
-
-@_graph('ss1_df_one_source', (Num(n=5),))
+@shared_graph('ss1_df_one_source', check_input=Num(n=5), retention=WEEK)
 def _one_source(g: horsies.GraphBuilder, data: Num) -> horsies.GraphEnd[int]:
     first = g.task('first', _const, data)
     doubled = g.task('doubled', _double, Num(n=first.value()), waits_for=horsies.AllOf(first))
     return g.end(output=doubled, completes_when=horsies.AllOf(doubled))
 
 
-@_graph('ss1_df_two_sources', (Num(n=1),))
+@shared_graph('ss1_df_two_sources', check_input=Num(n=1), retention=WEEK)
 def _two_sources(g: horsies.GraphBuilder, data: Num) -> horsies.GraphEnd[int]:
     left = g.task('left', _const, Num(n=data.n * 10))
     right = g.task('right', _const, Num(n=data.n * 20))
@@ -160,7 +137,7 @@ def _two_sources(g: horsies.GraphBuilder, data: Num) -> horsies.GraphEnd[int]:
     return g.end(output=total, completes_when=horsies.AllOf(total))
 
 
-@_graph('ss1_df_node_other_node_and_input', (Seed(first=1, other=1, offset=1),))
+@shared_graph('ss1_df_node_other_node_and_input', check_input=Seed(first=1, other=1, offset=1), retention=WEEK)
 def _node_other_node_and_input(g: horsies.GraphBuilder, data: Seed) -> horsies.GraphEnd[Sources]:
     first = g.task('first', _const, Num(n=data.first))
     doubled = g.task('doubled', _double, Num(n=first.value()), waits_for=horsies.AllOf(first))
@@ -174,7 +151,7 @@ def _node_other_node_and_input(g: horsies.GraphBuilder, data: Seed) -> horsies.G
     return g.end(output=reader, completes_when=horsies.AllOf(reader))
 
 
-@_graph('ss1_df_two_hops', (Num(n=3),))
+@shared_graph('ss1_df_two_hops', check_input=Num(n=3), retention=WEEK)
 def _two_hops(g: horsies.GraphBuilder, data: Num) -> horsies.GraphEnd[int]:
     first = g.task('first', _const, data)
     second = g.task('second', _double, Num(n=first.value()), waits_for=horsies.AllOf(first))
@@ -182,14 +159,14 @@ def _two_hops(g: horsies.GraphBuilder, data: Num) -> horsies.GraphEnd[int]:
     return g.end(output=third, completes_when=horsies.AllOf(third))
 
 
-@_graph('ss1_df_nested_record', (Num(n=42),))
+@shared_graph('ss1_df_nested_record', check_input=Num(n=42), retention=WEEK)
 def _nested_record(g: horsies.GraphBuilder, data: Num) -> horsies.GraphEnd[Seen]:
     made = g.task('made', _make_record, data)
     seen = g.task('seen', _receive_record, Carried(record=made.value()), waits_for=horsies.AllOf(made))
     return g.end(output=seen, completes_when=horsies.AllOf(seen))
 
 
-@_graph('ss1_df_failed_source', (Num(n=4),))
+@shared_graph('ss1_df_failed_source', check_input=Num(n=4), retention=WEEK)
 def _failed_source(g: horsies.GraphBuilder, data: Num) -> horsies.GraphEnd[int]:
     source = g.task('source', fail_task, data)
     later = g.task('later', _double, Num(n=source.value()), waits_for=horsies.AllOf(source))
@@ -202,7 +179,9 @@ DEFINITIONS = horsies.Definitions(
 )
 
 
-async def _run(db_url: str, graph: Any, value: Any) -> tuple[horsies.TestRuntime, Any]:
+async def _run[In, T](
+    db_url: str, graph: horsies.Graph[In, T], value: In
+) -> tuple[horsies.TestRuntime, horsies.GraphRunRef[In, T]]:
     runtime = await open_runtime(DEFINITIONS, db_url)
     run = await start_graph(runtime, graph, value)
     await run_idle(runtime)

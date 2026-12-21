@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import timedelta
 from typing import Any, Final
 
@@ -25,9 +26,9 @@ LIST_PAGE: Final = 1_000
 """The largest page of a run listing (the API bound); the scenario makes about ten runs."""
 
 
-async def drive_until_ended(rt: horsies.TestRuntime, runs: list[Any]) -> None:
+async def drive_until_ended(rt: horsies.TestRuntime, runs: Sequence[horsies.AnyWorkflowRunRef]) -> None:
     """Run the engine until idle and advance the clock, until every run of `runs` has ended."""
-    open_runs: list[Any] = list(runs)
+    open_runs: list[horsies.AnyWorkflowRunRef] = list(runs)
     for _ in range(DRIVE_ROUNDS):
         idle = await rt.run_until_idle(max_steps=IDLE_STEPS)
         assert isinstance(idle, horsies.Ok), idle
@@ -39,16 +40,16 @@ async def drive_until_ended(rt: horsies.TestRuntime, runs: list[Any]) -> None:
     raise AssertionError(f'runs not ended after {DRIVE_ROUNDS} rounds: {[r.id for r in open_runs]}')
 
 
-async def listed_task_runs(app: horsies.AsyncHorsies) -> set[Any]:
+async def listed_task_runs(app: horsies.AsyncHorsies) -> set[horsies.TaskRunId]:
     found = await app.ops.list_runs(horsies.RunFilter.task_runs(), page_size=LIST_PAGE)
     assert isinstance(found, horsies.Found), found
-    return {row.run for row in found.value.items}
+    return {row.run for row in found.value.items if isinstance(row.run, horsies.TaskRunId)}
 
 
-async def listed_workflow_runs(app: horsies.AsyncHorsies) -> set[Any]:
+async def listed_workflow_runs(app: horsies.AsyncHorsies) -> set[horsies.WorkflowRunId]:
     found = await app.ops.list_runs(horsies.RunFilter.workflow_runs(), page_size=LIST_PAGE)
     assert isinstance(found, horsies.Found), found
-    return {row.run for row in found.value.items}
+    return {row.run for row in found.value.items if isinstance(row.run, horsies.WorkflowRunId)}
 
 
 @pytest.mark.e2e

@@ -11,7 +11,6 @@ import subprocess
 import sys
 import time
 from datetime import timedelta
-from typing import Any
 
 import pytest
 
@@ -37,13 +36,15 @@ async def _until_visible(app: horsies.AsyncHorsies, *, seconds: float = 30) -> N
     raise AssertionError(f'no worker became visible in {seconds}s')
 
 
-async def _sent(app: horsies.AsyncHorsies, task: Any, value: object) -> Any:  # SAFETY: `value` is the input of the task, of any type; the send call checks it against the input type of the task
+async def _sent[In, T, E](
+    app: horsies.AsyncHorsies, task: horsies.Task[In, T, E], value: In
+) -> horsies.TaskRunRef[In, T, E]:
     deadline = time.monotonic() + 20
     while True:
         sent = await app.send(task, value)
         if isinstance(sent, horsies.Sent):
             return sent.run
-        reason = getattr(sent, 'reason', None)
+        reason = sent.reason
         opening = isinstance(reason, horsies.TransientError) and reason.code is horsies.TransientCode.ID_RANGE_NOT_OPEN
         assert opening and time.monotonic() < deadline, sent
         await asyncio.sleep(0.2)
@@ -127,11 +128,11 @@ async def test_on_a_live_worker_a_cancelled_wait_is_dropped_and_a_cancelled_keye
     assert 'in flight' not in proc.stderr, proc.stderr
 
 
-def _target_of(outcome: Any) -> Any:
+def _subject_of(outcome: object) -> horsies.ReasonSubject:  # SAFETY: the outcome of any call of the app, each call with its own outcome type
     reason = getattr(outcome, 'reason', None)
     assert isinstance(reason, horsies.TransientError), outcome
     assert reason.code is horsies.TransientCode.DATABASE_UNREACHABLE, outcome
-    return reason.subject.target
+    return reason.subject
 
 
 @pytest.mark.e2e
@@ -160,11 +161,11 @@ async def test_on_a_live_worker_the_calls_of_an_app_whose_database_does_not_answ
                 }
             after = await live.state(run)
     for name in ('state', 'attempts', 'wait', 'cancel', 'rerun'):
-        assert _target_of(answers[name]) == run.id, (name, answers[name])
-    named = _target_of(answers['send'])
+        assert _subject_of(answers[name]).target == run.id, (name, answers[name])
+    named = _subject_of(answers['send']).target
     assert named == horsies.NamedTarget(horsies.NameKind.TASK, 'cck_quick_highest'), named
     for name in ('queue_state', 'queue_pause'):
-        target = _target_of(answers[name])
+        target = _subject_of(answers[name]).target
         assert target == horsies.NamedTarget(horsies.NameKind.QUEUE, 'cck_lowest'), (name, target)
     assert isinstance(after, horsies.Found), after
 

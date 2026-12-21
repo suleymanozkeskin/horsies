@@ -34,7 +34,7 @@ E2: Final = 'E2'
 EB: Final = 'EB'
 
 
-async def node_facts(app: horsies.AsyncHorsies, run: Any, node: str) -> Any:
+async def node_facts(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, node: str) -> horsies.StepFacts:
     facts = [s for s in await inv.steps(app, run) if getattr(s, 'node', None) == node]
     assert len(facts) == 1, f'{node}: {facts}'
     return facts[0]
@@ -146,10 +146,14 @@ async def test_sig_03_signal_wait_nodes_take_buffered_signals_by_match_key_and_t
         ):
             node_step = await app.step(target, node_id, task)
             assert isinstance(node_step, horsies.Found), (label, node_id, node_step)
-            assert isinstance(node_step.value.facts.run, horsies.StepHasRun), (label, node_id, node_step.value.facts)
-            ref = task.ref(node_step.value.facts.run.run)
+            facts = node_step.value.facts
+            assert isinstance(facts, (horsies.StepOpen, horsies.StepEnded)), (label, node_id, facts)
+            run_facts = facts.run
+            assert isinstance(run_facts, horsies.StepHasRun), (label, node_id, facts)
+            assert isinstance(run_facts.run, horsies.TaskRunId), (label, node_id, facts)
+            ref = task.ref(run_facts.run)
             task_runs[(node_id, key)] = ref
-            task_origins[(node_id, key)] = horsies.SentByRun(run=target.id, step=node_step.value.facts.number)
+            task_origins[(node_id, key)] = horsies.SentByRun(run=target.id, step=facts.number)
         for key, ref in task_runs.items():
             await inv.check_origin(app, ref, task_origins[key])
         task_ends[('submit', E1)] = horsies.Completed(Done(stage='submit', label=E1))

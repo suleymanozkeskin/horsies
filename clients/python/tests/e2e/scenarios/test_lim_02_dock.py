@@ -5,7 +5,7 @@ per-key limits and a quarantined holder."""
 from __future__ import annotations
 
 from datetime import timedelta
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 import pytest
 
@@ -32,7 +32,6 @@ from tests.e2e.scenarios.programs.dock import (
     UnloadIn,
     Unloaded,
     Cooled,
-    DoorOut,
     dock_gate,
     door_gate,
     program,
@@ -43,19 +42,25 @@ START_BY: Final = timedelta(seconds=1)
 """The start-by time of the unload and the deadline of the session that wait for a place."""
 
 
-async def holders(app: horsies.AsyncHorsies, name: str, role: horsies.LimitPlace, key: Any = None) -> list[Any]:
+type LimitKey = str | int | horsies.TaskRunId | horsies.WorkflowRunId | horsies.CreatedByNoRun | None
+type AnyRunOrId = horsies.AnyRunRef | horsies.TaskRunId | horsies.WorkflowRunId
+
+
+async def holders(
+    app: horsies.AsyncHorsies, name: str, role: Literal[horsies.LimitPlace.HOLDS_PLACE, horsies.LimitPlace.WAITS_FOR_PLACE], key: LimitKey = None
+) -> list[horsies.TaskRunId | horsies.WorkflowRunId]:
     found = await app.limits.list_runs(name, role=role, key=key, page_size=inv.PAGE_SIZE)
     assert isinstance(found, horsies.Found), found
     return [item.run for item in found.value.items]
 
 
 async def wait_places(
-    app: horsies.AsyncHorsies, name: str, *, holding: list[Any], waiting: list[Any], key: Any = None, what: str
+    app: horsies.AsyncHorsies, name: str, *, holding: list[AnyRunOrId], waiting: list[AnyRunOrId], key: LimitKey = None, what: str
 ) -> None:
     """Wait until the holders and the waiting runs of a limit are exactly the given runs, in the given order."""
 
-    holding_ids = [getattr(run, 'id', run) for run in holding]
-    waiting_ids = [getattr(run, 'id', run) for run in waiting]
+    holding_ids = [run if isinstance(run, (horsies.TaskRunId, horsies.WorkflowRunId)) else run.id for run in holding]
+    waiting_ids = [run if isinstance(run, (horsies.TaskRunId, horsies.WorkflowRunId)) else run.id for run in waiting]
 
     async def read() -> bool | None:
         held = await holders(app, name, horsies.LimitPlace.HOLDS_PLACE, key)
@@ -78,7 +83,7 @@ def deadline_code(outcome: object) -> str:  # SAFETY: `outcome` is a value of an
     return str(outcome.reason.code.value)
 
 
-async def place_of(app: horsies.AsyncHorsies, run: Any) -> horsies.LimitPlace:
+async def place_of(app: horsies.AsyncHorsies, run: horsies.AnyRunRef) -> horsies.LimitPlace:
     state = await app.state(run)
     assert isinstance(state, horsies.Found), state
     return state.value.limit_place
@@ -141,7 +146,7 @@ async def test_lim_02_wait_limits_keep_arrival_order_and_honour_deadlines_bounds
         assert deadline_code(late_session_end) == 'WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', late_session_end
         await inv.check_end_reads(
             app, late_session.run, horsies.RunEndKind.DEADLINE_PASSED,
-            lambda o: isinstance(o, horsies.NotCompleted) and o.reason.code.value == 'WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE',
+            lambda o: isinstance(o, horsies.NotCompleted) and deadline_code(o) == 'WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE',
             subject='late session',
         )
         assert await place_of(app, late_unload.run) is horsies.LimitPlace.PLACE_RELEASED
@@ -301,7 +306,7 @@ async def test_lim_02_wait_limits_keep_arrival_order_and_honour_deadlines_bounds
         for child_run, parent_ref, parent_step_number in (
             (pd_ref, parent.run, 1), (pg_ref, graph.run, 'session'),
         ):
-            parent_step = await app.step(parent_ref, parent_step_number, prog.dock_session)
+            parent_step = await app.step(parent_ref, parent_step_number, prog.dock_session)  # pyright: ignore[reportCallIssue, reportArgumentType]  # SAFETY: the parent runs are a durable and a graph run and the parent step is an int or str; each overload returns the step state for that pair, and both carry facts and an outcome
             assert isinstance(parent_step, horsies.Found) and isinstance(parent_step.value.facts, horsies.StepEnded), parent_step
             await inv.check_origin(app, child_run, horsies.SentByRun(run=parent_ref.id, step=parent_step.value.facts.number))
 
@@ -320,8 +325,8 @@ async def test_lim_02_wait_limits_keep_arrival_order_and_honour_deadlines_bounds
         for label, run in doors.items():
             door, number = label.split(':')
             step = await app.step(run, 1, prog.door_hold)
-            assert isinstance(step, horsies.Found) and isinstance(step.value.facts.run, horsies.StepHasRun), (label, step)
-            task_run = prog.door_hold.ref(step.value.facts.run.run)
+            assert isinstance(step, horsies.Found), (label, step)
+            task_run = prog.door_hold.ref(inv.task_run_id_of_step(step.value.facts))
             attempts = await inv.attempts(app, task_run)
             assert len(attempts) == 1 and isinstance(attempts[0].end, horsies.AttemptCompleted), (label, attempts)
             task_runs[('door', label)] = task_run
@@ -329,8 +334,8 @@ async def test_lim_02_wait_limits_keep_arrival_order_and_honour_deadlines_bounds
             task_reads.append((task_run, door_ends[label]))
         for ref, key, outcome in ((pd_ref, 'pd', pd_end), (pg_ref, 'pg', pg_end)):
             step = await app.step(ref, 1, prog.log_session)
-            assert isinstance(step, horsies.Found) and isinstance(step.value.facts.run, horsies.StepHasRun), (key, step)
-            task_run = prog.log_session.ref(step.value.facts.run.run)
+            assert isinstance(step, horsies.Found), (key, step)
+            task_run = prog.log_session.ref(inv.task_run_id_of_step(step.value.facts))
             attempts = await inv.attempts(app, task_run)
             assert len(attempts) == 1 and isinstance(attempts[0].end, horsies.AttemptCompleted), (key, attempts)
             assert await app.wait(task_run, max_wait=timedelta(0)) == horsies.Completed(Logged(ref=key))
@@ -372,5 +377,5 @@ async def test_lim_02_wait_limits_keep_arrival_order_and_honour_deadlines_bounds
         await inv.check_no_stuck_run(app)
 
 
-def prog_cooled(ref: str) -> Any:
+def prog_cooled(ref: str) -> Cooled:
     return Cooled(ref=ref)

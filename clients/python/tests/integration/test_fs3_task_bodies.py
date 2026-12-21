@@ -11,68 +11,46 @@ import pathlib
 import subprocess
 import sys
 from datetime import timedelta
-from typing import Any
+from typing import Never
 
 import pytest
 
 import horsies
 from tests.flow_support import open_runtime, run_idle
+from tests.task_support import WEEK, shared_task, thread_task
 
 
-def _task(name: str, **kwargs: Any) -> Any:
-    return horsies.task(
-        name,
-        execution=horsies.Execution.SHARED,
-        timeout=timedelta(seconds=10),
-        cancel_grace=timedelta(seconds=1),
-        retry=horsies.Retry.none(),
-        retention=horsies.Retention.days(7),
-        **kwargs,
-    )
-
-
-def _thread_task(name: str) -> Any:
-    """A task with a `def` body: it runs on a thread seat, which cannot be cancelled, so it has no `cancel_grace`."""
-    return horsies.task(
-        name,
-        execution=horsies.Execution.SHARED,
-        timeout=timedelta(seconds=10),
-        retry=horsies.Retry.none(),
-        retention=horsies.Retention.days(7),
-    )
-
-
-@_thread_task('fs3_def_raises')
+@thread_task('fs3_def_raises', retention=WEEK)
 def _def_raises(attempt: horsies.Attempt, value: str) -> horsies.TaskResult[str]:
     _ = attempt
     raise ValueError(f'oops {value}')
 
 
-@_task('fs3_async_raises')
+@shared_task('fs3_async_raises', retention=WEEK)
 async def _async_raises(attempt: horsies.AsyncAttempt, value: str) -> horsies.TaskResult[str]:
     _ = attempt
     raise ValueError(f'oops {value}')
 
 
-@_thread_task('fs3_def_unicode')
+@thread_task('fs3_def_unicode', retention=WEEK)
 def _def_unicode(attempt: horsies.Attempt, value: str) -> horsies.TaskResult[str]:
     _ = attempt
     return horsies.Ok(value.encode('ascii').decode('ascii'))
 
 
-@_task('fs3_async_unicode')
+@shared_task('fs3_async_unicode', retention=WEEK)
 async def _async_unicode(attempt: horsies.AsyncAttempt, value: str) -> horsies.TaskResult[str]:
     _ = attempt
     return horsies.Ok(value.encode('ascii').decode('ascii'))
 
 
-@_thread_task('fs3_def_interrupt')
+@thread_task('fs3_def_interrupt', retention=WEEK)
 def _def_interrupt(attempt: horsies.Attempt, value: str) -> horsies.TaskResult[str]:
     _ = (attempt, value)
     raise KeyboardInterrupt
 
 
-@_task('fs3_async_cancelled_inner')
+@shared_task('fs3_async_cancelled_inner', retention=WEEK)
 async def _async_cancelled_inner(attempt: horsies.AsyncAttempt, value: str) -> horsies.TaskResult[str]:
     """Awaits an inner task that was cancelled: no cancel request reached this body, so the `CancelledError` is its own."""
     _ = attempt
@@ -87,7 +65,7 @@ DEFINITIONS = horsies.Definitions(
 )
 
 
-async def _end_of(db_url: str, task: Any, value: str) -> Any:
+async def _end_of(db_url: str, task: horsies.Task[str, str, Never], value: str) -> horsies.TaskWaitOutcome[str, Never]:
     runtime = await open_runtime(DEFINITIONS, db_url)
     async with runtime:
         sent = await runtime.app.send(task, value)
@@ -100,7 +78,7 @@ async def _end_of(db_url: str, task: Any, value: str) -> Any:
 @pytest.mark.asyncio
 @pytest.mark.parametrize('task', [_def_raises, _async_raises], ids=['def', 'async'])
 async def test_an_exception_of_a_body_ends_the_attempt_as_unhandled_exception_and_the_detail_names_the_class_and_the_text(
-    db_url: str, task: Any
+    db_url: str, task: horsies.Task[str, str, Never]
 ) -> None:
     ended = await _end_of(db_url, task, 'x')
     assert isinstance(ended, horsies.NotCompleted) and isinstance(ended.reason, horsies.SystemFailure), ended
@@ -112,12 +90,12 @@ async def test_an_exception_of_a_body_ends_the_attempt_as_unhandled_exception_an
 @pytest.mark.asyncio
 @pytest.mark.parametrize('task', [_def_unicode, _async_unicode], ids=['def', 'async'])
 async def test_a_unicode_encode_error_of_a_body_is_an_unhandled_exception_and_not_a_refusal_of_the_return(
-    db_url: str, task: Any
+    db_url: str, task: horsies.Task[str, str, Never]
 ) -> None:
     ended = await _end_of(db_url, task, 'é')
     assert isinstance(ended, horsies.NotCompleted) and isinstance(ended.reason, horsies.SystemFailure), ended
     assert ended.reason.code is horsies.BuiltInCode.UNHANDLED_EXCEPTION
-    assert ended.reason.detail.startswith('UnicodeEncodeError: '), ended.reason.detail
+    assert ended.reason.detail is not None and ended.reason.detail.startswith('UnicodeEncodeError: '), ended.reason.detail
 
 
 @pytest.mark.integration
@@ -128,7 +106,7 @@ async def test_an_async_body_that_awaits_a_cancelled_inner_task_ends_as_unhandle
     ended = await _end_of(db_url, _async_cancelled_inner, 'x')
     assert isinstance(ended, horsies.NotCompleted) and isinstance(ended.reason, horsies.SystemFailure), ended
     assert ended.reason.code is horsies.BuiltInCode.UNHANDLED_EXCEPTION
-    assert ended.reason.detail.startswith('CancelledError'), ended.reason.detail
+    assert ended.reason.detail is not None and ended.reason.detail.startswith('CancelledError'), ended.reason.detail
 
 
 _PY_CLIENT_DIR = pathlib.Path(__file__).resolve().parents[2]

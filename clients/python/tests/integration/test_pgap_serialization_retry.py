@@ -5,12 +5,13 @@ is refused with the retry condition `AFTER_CALLER_TRANSACTION_RESTART`, and the 
 from __future__ import annotations
 
 from datetime import timedelta
-from typing import Any
 
 import psycopg
 import pytest
+from psycopg.rows import TupleRow
 
 import horsies
+from tests.transaction_support import ConnectionCanOnlyRollBack, connection_state
 
 RETRY_AFTER_RESTART = horsies.RetryCondition.AFTER_CALLER_TRANSACTION_RESTART
 
@@ -36,7 +37,7 @@ async def _open(db_url: str) -> horsies.TestRuntime:
     return created.value
 
 
-async def _serializable(db_url: str) -> psycopg.AsyncConnection[Any]:
+async def _serializable(db_url: str) -> psycopg.AsyncConnection[TupleRow]:
     connection = await psycopg.AsyncConnection.connect(db_url)
     await connection.execute('SET TRANSACTION ISOLATION LEVEL SERIALIZABLE')
     return connection
@@ -58,18 +59,14 @@ async def test_a_send_that_meets_a_serialization_failure_is_refused_with_the_res
     async with await _open(db_url) as rt:
         winner = await _serializable(db_url)
         loser = await _serializable(db_url)
-        retry: psycopg.AsyncConnection[Any] | None = None
+        retry: psycopg.AsyncConnection[TupleRow] | None = None
         try:
             await winner.execute('SELECT count(*) FROM horsies.horsies_task_runs')
             await loser.execute('SELECT count(*) FROM horsies.horsies_task_runs')
             sent_winner = await rt.app.transaction(winner).send(_double, 1)
             await winner.commit()
             sent_loser = await rt.app.transaction(loser).send(_double, 2)
-            try:
-                await loser.execute('SELECT 1')
-                loser_can_only_roll_back = False
-            except psycopg.errors.InFailedSqlTransaction:
-                loser_can_only_roll_back = True
+            loser_state = await connection_state(loser)
             await loser.rollback()
             runs_after_conflict = await _run_count(db_url)
             retry = await _serializable(db_url)
@@ -86,7 +83,7 @@ async def test_a_send_that_meets_a_serialization_failure_is_refused_with_the_res
     assert sent_loser.reason.cause is horsies.TransientCode.DATABASE_TRANSACTION_CONFLICT, sent_loser
     assert sent_loser.reason.retry is RETRY_AFTER_RESTART
     assert 'could not serialize access' in sent_loser.reason.detail, sent_loser.reason.detail
-    assert loser_can_only_roll_back
+    assert isinstance(loser_state, ConnectionCanOnlyRollBack), loser_state
     assert runs_after_conflict == 1, 'the refused send wrote nothing'
     assert isinstance(sent_retry, horsies.SentOnCommit), sent_retry
     assert runs_after_retry == 2
