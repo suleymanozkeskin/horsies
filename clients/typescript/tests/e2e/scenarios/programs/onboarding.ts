@@ -11,7 +11,6 @@ import { Client } from "pg";
 
 import {
   AllOf,
-  Definitions,
   Duration,
   Retry,
   defineDatabaseStepTask,
@@ -43,6 +42,7 @@ import {
   membersOf,
   type Mode,
   type WorkerProfileOptions,
+  scenarioDefinitions,
 } from "./common.ts";
 
 export const SERVICE_GATE = "svc";
@@ -462,7 +462,7 @@ export function program(mode: Mode): Program {
     return ok({ tenantId: value.tenantId, services: value.services });
   });
 
-  const definitions = Definitions({
+  const definitions = scenarioDefinitions({
     tasks: [
       validateBody,
       createTenantRowBody,

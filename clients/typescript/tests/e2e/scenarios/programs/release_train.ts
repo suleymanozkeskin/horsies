@@ -16,7 +16,6 @@
 import {
   AllOf,
   AnyOf,
-  Definitions,
   Duration,
   QuorumOf,
   Retry,
@@ -49,6 +48,7 @@ import {
   factsOf,
   type Mode,
   type WorkerProfileOptions,
+  scenarioDefinitions,
 } from "./common.ts";
 
 export const TRAIN_GATE = "train";
@@ -819,7 +819,7 @@ export function program(mode: Mode): Program {
     },
   });
 
-  const definitions = Definitions({
+  const definitions = scenarioDefinitions({
     tasks: [
       buildBody,
       breakBody,

@@ -13,7 +13,6 @@
 
 import {
   AllOf,
-  Definitions,
   Duration,
   EndHook,
   Retry,
@@ -43,6 +42,7 @@ import {
   factsOf,
   type Mode,
   type WorkerProfileOptions,
+  scenarioDefinitions,
 } from "./common.ts";
 
 export const EVERY = Duration.seconds(2);
@@ -323,7 +323,7 @@ export function program(mode: Mode): Program {
     }),
   ];
 
-  const definitions = Definitions({
+  const definitions = scenarioDefinitions({
     tasks: [rollupBody, syncBody, quotaBody, reportBody],
     workflows: [dailyRollupBody, syncAccountsBody, quotaCheckBody, quotaReportBody],
     schedules,

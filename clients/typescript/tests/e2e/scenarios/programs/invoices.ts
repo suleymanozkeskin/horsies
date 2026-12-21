@@ -13,7 +13,6 @@
 
 import {
   AllOf,
-  Definitions,
   Duration,
   Retry,
   defineError,
@@ -42,6 +41,7 @@ import {
   factsOf,
   type Mode,
   type WorkerProfileOptions,
+  scenarioDefinitions,
 } from "./common.ts";
 
 export const INVOICE_GATE = "invoice";
@@ -491,7 +491,7 @@ export function program(mode: Mode): Program {
     },
   });
 
-  const definitions = Definitions({
+  const definitions = scenarioDefinitions({
     tasks: [chainBody, pairBody, manyBody, taxBody, rateBody, reviewBody],
     workflows: [invoiceDagBody, soloGraphBody, failingChainBody],
   });

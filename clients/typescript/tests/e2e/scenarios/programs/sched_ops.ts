@@ -7,7 +7,6 @@
 
 import {
   AllOf,
-  Definitions,
   Duration,
   Retry,
   Schedule,
@@ -34,6 +33,7 @@ import {
   factsOf,
   type Mode,
   type WorkerProfileOptions,
+  scenarioDefinitions,
 } from "./common.ts";
 
 export const TICK_EVERY = Duration.seconds(1);
@@ -174,7 +174,7 @@ export function program(mode: Mode): Program {
     }),
   ];
 
-  const definitions = Definitions({
+  const definitions = scenarioDefinitions({
     tasks: [tick.body, rollNode.body, auditStep.body],
     workflows: [nightlyGraphBody, auditBody],
     schedules,

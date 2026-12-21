@@ -1,12 +1,29 @@
-// The wait targets of a durable function (`horsies/src/v9/wait_targets.ts`): one test per rule of the list.
+// The wait targets of a durable function (`horsies/src/v9/wait_targets.ts`) and the `WAIT_TARGETS_NOT_DECLARED` rule:
+// named sites plus `waitsOn` only, never expanding unnameable calls to every definition in the build.
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
+import {
+  check,
+  defineDurableFunction,
+  defineTask,
+  Definitions,
+  Duration,
+  h,
+  implement,
+  ok,
+  Queue,
+  Retention,
+  Retry,
+} from "../../horsies/src/index.ts";
 import type { ContextTargetCall } from "../../horsies/src/check/body_scan.ts";
+import { parseWithAcorn } from "../../horsies/src/check/acorn_parser.ts";
+import { serializeDefinitions } from "../../horsies/src/v9/serialize.ts";
 import {
   durableStepTargets,
   identifierForm,
+  unresolvedTargetReason,
   type SeenCallSites,
   type TargetCandidates,
   type WaitTargetDto,
@@ -42,43 +59,137 @@ describe("the step targets of a durable function", () => {
   it("a call site whose target is named like a definition lists that definition only", () => {
     assert.deepEqual(targetsOf(scanned([call("runStep", "sendEmail")])), ["TASK:send_email"]);
     assert.deepEqual(targetsOf(scanned([call("runChild", "deps.refundFlow")])), ["WORKFLOW:refund_flow"]);
+    assert.equal(unresolvedTargetReason(scanned([call("runStep", "sendEmail")]), CANDIDATES), undefined);
   });
 
-  it("a task call site whose target is not named like a definition lists every task and no workflow", () => {
-    assert.deepEqual(targetsOf(scanned([call("startStep", "taskFromElsewhere")])), ["TASK:send_email", "TASK:charge_card"]);
-    assert.deepEqual(targetsOf(scanned([call("runDatabaseStep", undefined)])), ["TASK:send_email", "TASK:charge_card"]);
-  });
+  it("an unnameable task or child call does not expand to every definition", () => {
+    const stepSites = scanned([call("startStep", "taskFromElsewhere")]);
+    assert.deepEqual(targetsOf(stepSites), []);
+    assert.deepEqual(targetsOf(stepSites, [{ kind: "TASK", name: "send_email" }]), ["TASK:send_email"]);
+    assert.notEqual(unresolvedTargetReason(stepSites, CANDIDATES), undefined);
 
-  it("a child call site whose target is not named like a definition lists every workflow except the function itself", () => {
-    assert.deepEqual(targetsOf(scanned([call("runChild", "child")])), ["WORKFLOW:refund_flow", "WORKFLOW:shipping"]);
+    const childSites = scanned([call("runChild", "child")]);
+    assert.deepEqual(targetsOf(childSites), []);
+    assert.notEqual(unresolvedTargetReason(childSites, CANDIDATES), undefined);
   });
 
   it("a child call site that names the function itself lists it", () => {
     assert.deepEqual(targetsOf(scanned([call("startChild", "orderFlow")])), ["WORKFLOW:order_flow"]);
   });
 
-  it("a body that passes its context on lists every definition except the function itself, and what its calls name", () => {
-    assert.deepEqual(targetsOf(scanned([call("runChild", "orderFlow")], "PASSED_ON")), [
-      "WORKFLOW:order_flow",
-      "TASK:send_email",
-      "TASK:charge_card",
-      "WORKFLOW:refund_flow",
-      "WORKFLOW:shipping",
-    ]);
-  });
+  it("a body that passes its context on or was not scanned lists only declared and named targets", () => {
+    const passedOn = scanned([call("runChild", "orderFlow")], "PASSED_ON");
+    assert.deepEqual(targetsOf(passedOn), ["WORKFLOW:order_flow"]);
+    assert.deepEqual(targetsOf(passedOn, [{ kind: "TASK", name: "charge_card" }]), ["TASK:charge_card", "WORKFLOW:order_flow"]);
+    assert.notEqual(unresolvedTargetReason(passedOn, CANDIDATES), undefined);
 
-  it("a body that the scan did not read lists every definition except the function itself", () => {
-    assert.deepEqual(targetsOf({ kind: "NOT_SCANNED" }), [
-      "TASK:send_email",
-      "TASK:charge_card",
-      "WORKFLOW:refund_flow",
-      "WORKFLOW:shipping",
-    ]);
+    assert.deepEqual(targetsOf({ kind: "NOT_SCANNED" }), []);
+    assert.deepEqual(targetsOf({ kind: "NOT_SCANNED" }, [{ kind: "TASK", name: "send_email" }]), ["TASK:send_email"]);
+    assert.notEqual(unresolvedTargetReason({ kind: "NOT_SCANNED" }, CANDIDATES), undefined);
   });
 
   it("a target is listed once", () => {
     assert.deepEqual(targetsOf(scanned([call("runStep", "sendEmail"), call("startStep", "sendEmail")]), [{ kind: "TASK", name: "send_email" }]), [
       "TASK:send_email",
     ]);
+  });
+});
+
+describe("WAIT_TARGETS_NOT_DECLARED in check", () => {
+  const queue = Queue("wt_q", { priority: 1 });
+  const targetTask = defineTask({
+    name: "wt_target_task",
+    input: h.int(),
+    output: h.int(),
+    execution: "SHARED_ASYNC",
+    cancelGrace: Duration.seconds(5),
+    queue,
+    timeout: Duration.seconds(30),
+    retry: Retry.none(),
+    retention: Retention.days(1),
+  });
+  const unrelatedTask = defineTask({
+    name: "wt_unrelated_task",
+    input: h.int(),
+    output: h.int(),
+    execution: "SHARED_ASYNC",
+    cancelGrace: Duration.seconds(5),
+    queue,
+    timeout: Duration.seconds(30),
+    retry: Retry.none(),
+    retention: Retention.days(1),
+  });
+  const pickTask = () => targetTask;
+
+  const undeclaredFlow = defineDurableFunction({
+    name: "wt_undeclared",
+    version: 1,
+    input: h.int(),
+    output: h.int(),
+    execution: "SHARED_ASYNC",
+    queue,
+    deadline: Duration.minutes(5),
+    retention: Retention.days(1),
+  });
+  const declaredFlow = defineDurableFunction({
+    name: "wt_declared",
+    version: 1,
+    input: h.int(),
+    output: h.int(),
+    execution: "SHARED_ASYNC",
+    queue,
+    deadline: Duration.minutes(5),
+    retention: Retention.days(1),
+    waitsOn: [targetTask],
+  });
+
+  it("refuses an unnameable call without waitsOn with WAIT_TARGETS_NOT_DECLARED", () => {
+    const defs = Definitions({
+      tasks: [implement(targetTask, async (_attempt, x) => ok(x))],
+      workflows: [
+        implement(undeclaredFlow, async (ctx, x) => {
+          const picked = pickTask();
+          const res = await ctx.runStep(picked, x);
+          return res.kind === "COMPLETED" ? ok(res.value) : ok(-1);
+        }),
+      ],
+    });
+    const checked = check(defs);
+    assert.equal(checked.kind, "ERR");
+    assert.ok(checked.error.problems.some((p) => p.code === "WAIT_TARGETS_NOT_DECLARED"));
+  });
+
+  it("accepts an unnameable call with waitsOn and keeps its edges stable when an unrelated task is added", () => {
+    const body = async (ctx: Parameters<Parameters<typeof implement<typeof declaredFlow>>[1]>[0], x: number) => {
+      const picked = pickTask();
+      const res = await ctx.runStep(picked, x);
+      return res.kind === "COMPLETED" ? ok(res.value) : ok(-1);
+    };
+    const base = Definitions({
+      tasks: [implement(targetTask, async (_attempt, x) => ok(x))],
+      workflows: [implement(declaredFlow, body)],
+    });
+    const withUnrelated = Definitions({
+      tasks: [
+        implement(targetTask, async (_attempt, x) => ok(x)),
+        implement(unrelatedTask, async (_attempt, x) => ok(x)),
+      ],
+      workflows: [implement(declaredFlow, body)],
+    });
+    assert.equal(check(base).kind, "OK");
+    assert.equal(check(withUnrelated).kind, "OK");
+    const edgesOf = (definitions: Definitions): readonly unknown[] | undefined => {
+      // SAFETY: the bundle is the JSON object that the serializer writes.
+      const bundle = JSON.parse(serializeDefinitions(definitions, { parseProgram: parseWithAcorn }).bundleJson) as {
+        readonly definitions: {
+          readonly workflow_versions: readonly { readonly step_definitions: readonly unknown[] }[];
+        };
+      };
+      return bundle.definitions.workflow_versions[0]?.step_definitions;
+    };
+    const baseEdges = edgesOf(base);
+    const extraEdges = edgesOf(withUnrelated);
+    assert.deepEqual(baseEdges, [{ kind: "TASK", name: "wt_target_task" }]);
+    assert.deepEqual(extraEdges, [{ kind: "TASK", name: "wt_target_task" }]);
   });
 });

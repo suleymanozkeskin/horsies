@@ -1,7 +1,6 @@
 // Smallest program for the WRK-01 finding: a task reports the runtime flags of its child process.
 
 import {
-  Definitions,
   defineTask,
   h,
   implement,
@@ -17,6 +16,7 @@ import {
   RETENTION,
   type Mode,
   type WorkerProfileOptions,
+  scenarioDefinitions,
 } from "./common.ts";
 
 export interface ProbeIn {
@@ -60,7 +60,7 @@ export function program(): Program {
   });
 
   cached = {
-    definitions: Definitions({ tasks: [body] }),
+    definitions: scenarioDefinitions({ tasks: [body] }),
     optionsProbe,
     body,
   };

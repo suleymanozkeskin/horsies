@@ -16,7 +16,6 @@
 
 import {
   Cap,
-  Definitions,
   Duration,
   Queue,
   Retry,
@@ -42,6 +41,7 @@ import {
   factsOf,
   type Mode,
   type WorkerProfileOptions,
+  scenarioDefinitions,
 } from "./common.ts";
 
 export const RETRY_ATTEMPTS = 4;
@@ -284,7 +284,7 @@ export function program(mode: Mode): Program {
     return ok({ ref: value.ref });
   });
 
-  const definitions = Definitions({
+  const definitions = scenarioDefinitions({
     tasks: [capture.body, captureWide.body, holdBody, slowHoldBody, lateCaptureBody],
   });
 

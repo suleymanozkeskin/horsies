@@ -185,6 +185,7 @@ impl CheckProblemCode {
             CheckProblemCode::WorkflowNameRepeated => CheckOrigin::CoreStatic,
             CheckProblemCode::WorkflowFormMismatch => CheckOrigin::CoreStatic,
             CheckProblemCode::RecordUnionMembersOverlap => CheckOrigin::Client,
+            CheckProblemCode::WaitTargetsNotDeclared => CheckOrigin::Client,
         }
     }
 }

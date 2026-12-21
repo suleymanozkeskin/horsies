@@ -2,7 +2,6 @@
 
 import {
   AllOf,
-  Definitions,
   Duration,
   Retry,
   defineDurableFunction,
@@ -20,7 +19,9 @@ import {
 } from "../../../../horsies/src/index.ts";
 
 import * as ledger from "../ledger.ts";
-import { BODY_TIMEOUT, RETENTION, factsOf } from "./common.ts";
+import { BODY_TIMEOUT, RETENTION, factsOf,
+  scenarioDefinitions,
+} from "./common.ts";
 
 export const WORKFLOW_DEADLINE = Duration.hours(3);
 export const NUDGE_WINDOW = Duration.hours(1);
@@ -132,7 +133,7 @@ export function program(): Program {
   });
 
   cached = {
-    definitions: Definitions({
+    definitions: scenarioDefinitions({
       tasks: [echoBody],
       workflows: [quickBody, collectorBody, oneNodeBody],
     }),

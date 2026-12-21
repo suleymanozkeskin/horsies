@@ -42,7 +42,8 @@ export type ClientCheckCode =
   | "PATCH_NOT_DECLARED"
   | "NEW_SEGMENT_OF_ANOTHER_WORKFLOW"
   | "APP_IMPORT_RAISED"
-  | "TEXT_NOT_UTF8";
+  | "TEXT_NOT_UTF8"
+  | "WAIT_TARGETS_NOT_DECLARED";
 
 /** The wire object of a host problem. */
 export interface HostProblemDto {

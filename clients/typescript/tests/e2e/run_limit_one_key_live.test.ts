@@ -29,7 +29,7 @@ const PAGE_SIZE = 10;
 const DEFINITIONS_SOURCE = [
   `const TENANT = RunLimit(${JSON.stringify(LIMIT_NAME)}, { initialMaxOpen: 1, whenFull: "WAIT" });`,
   `const work = defineTask({ name: "ts_one_key_work", input: h.object({ tenant: h.string(), ref: h.string(), hold: h.bool() }), output: h.none(), execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), timeout: Duration.seconds(60), retry: Retry.none(), retention: Retention.days(1), runLimit: TENANT.perKey((input) => input.tenant, { field: "tenant" }) });`,
-  `const flow = defineDurableFunction({ name: "ts_one_key_flow", version: 1, input: h.object({ tenant: h.string(), ref: h.string(), hold: h.bool() }), output: h.none(), execution: "SHARED_ASYNC", deadline: Duration.minutes(5), retention: Retention.days(1) });`,
+  `const flow = defineDurableFunction({ name: "ts_one_key_flow", version: 1, input: h.object({ tenant: h.string(), ref: h.string(), hold: h.bool() }), output: h.none(), execution: "SHARED_ASYNC", deadline: Duration.minutes(5), retention: Retention.days(1), waitsOn: [work] });`,
 ].join("\n");
 
 function moduleSource(): string {

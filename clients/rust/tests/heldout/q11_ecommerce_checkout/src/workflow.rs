@@ -77,6 +77,10 @@ impl DurableFunction for CheckoutWorkflow {
             .retention(Retention::days(365))
             .signal(PAYMENT_RESULT)
             .publish(CHECKOUT_STAGE)
+            .waits_on(ReserveStock::definition())
+            .waits_on(RequestPayment::definition())
+            .waits_on(ReleaseStock::definition())
+            .waits_on(ShipOrder::definition())
     }
 
     async fn run(

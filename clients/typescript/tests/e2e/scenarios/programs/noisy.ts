@@ -10,7 +10,6 @@
 // as a neighbour must not be counted.
 
 import {
-  Definitions,
   Duration,
   Retry,
   defineDurableFunction,
@@ -44,6 +43,7 @@ import {
   factsOf,
   type Mode,
   type WorkerProfileOptions,
+  scenarioDefinitions,
 } from "./common.ts";
 
 export const HOLD_GATE = "noisy-hold";
@@ -267,7 +267,7 @@ export function program(mode: Mode): Program {
 
   const result: Program = {
     mode,
-    definitions: Definitions({ tasks: taskBodies, workflows: workflowBodies }),
+    definitions: scenarioDefinitions({ tasks: taskBodies, workflows: workflowBodies }),
     watch,
     heldStep,
     heldInline,

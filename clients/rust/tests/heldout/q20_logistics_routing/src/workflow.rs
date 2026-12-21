@@ -111,6 +111,9 @@ impl DurableFunction for RouteShipmentV1 {
             .queue(LOGISTICS_WORKFLOW_QUEUE)
             .retention(Retention::days(180))
             .patch(CUSTOMS_BEFORE_CARRIER_PATCH)
+            .waits_on(ClearCustoms::definition())
+            .waits_on(BookCarrier::definition())
+            .waits_on(DispatchToHub::definition())
     }
 
     async fn run(
@@ -157,6 +160,9 @@ impl DurableFunction for RouteShipmentV2 {
         DurableFunctionSpec::new(Execution::Shared, ROUTE_DEADLINE)
             .queue(LOGISTICS_WORKFLOW_QUEUE)
             .retention(Retention::days(180))
+            .waits_on(ClearCustoms::definition())
+            .waits_on(BookCarrier::definition())
+            .waits_on(DispatchToHub::definition())
     }
 
     async fn run(

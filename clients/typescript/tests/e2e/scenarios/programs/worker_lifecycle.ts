@@ -6,7 +6,6 @@
 // program.
 
 import {
-  Definitions,
   Duration,
   Retry,
   defineDurableFunction,
@@ -31,6 +30,7 @@ import {
   factsOf,
   type Mode,
   type WorkerProfileOptions,
+  scenarioDefinitions,
 } from "./common.ts";
 
 export const SHUTDOWN_WAIT_LIMIT = Duration.seconds(2);
@@ -151,7 +151,7 @@ export function program(mode: Mode): Program {
 
   const result: Program = {
     mode,
-    definitions: Definitions({ tasks: [holdBody, stepBody], workflows: [runBody] }),
+    definitions: scenarioDefinitions({ tasks: [holdBody, stepBody], workflows: [runBody] }),
     run,
     hold,
     step,

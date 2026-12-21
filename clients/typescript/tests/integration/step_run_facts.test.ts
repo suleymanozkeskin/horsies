@@ -72,6 +72,7 @@ const parentFlow = defineDurableFunction({
   queue: WF_QUEUE,
   deadline: Duration.hours(1),
   retention: Retention.days(7),
+  waitsOn: [doubleTask, slowChild],
 });
 
 const parentBody = implement(parentFlow, async (ctx, input) => {
@@ -166,6 +167,7 @@ const refusedParent = defineDurableFunction({
   queue: WF_QUEUE,
   deadline: Duration.hours(1),
   retention: Retention.days(7),
+  waitsOn: [limitedTask, limitedChild],
 });
 
 const refusedParentBody = implement(refusedParent, async (ctx, input) => {
@@ -270,7 +272,7 @@ describe("the run of a step read, on real runs", () => {
 
   test("a paused run starts no new task step after its sleep and resumes at that call", async () => {
     await withTempDatabase("step_paused_call", async (dbUrl) => {
-      const defs = Definitions({ tasks: [doubleBody], workflows: [parentBody] });
+      const defs = Definitions({ tasks: [doubleBody], workflows: [parentBody, slowChildBody] });
       const rt = assertOk(await TestRuntime.create(defs, { url: dbUrl }));
 
       try {

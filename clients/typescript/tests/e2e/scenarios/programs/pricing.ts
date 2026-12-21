@@ -1,7 +1,6 @@
 // Scenario VER-03: a pricing engine in three versions, and a family that starts it as a child.
 
 import {
-  Definitions,
   Duration,
   Retry,
   defineDurableFunction,
@@ -28,6 +27,7 @@ import {
   factsOf,
   type Mode,
   type WorkerProfileOptions,
+  scenarioDefinitions,
 } from "./common.ts";
 
 export const VERSIONS_VARIABLE = "HORSIES_E2E_VER03_VERSIONS";
@@ -246,7 +246,7 @@ export function program(mode: Mode, versions: readonly number[]): Program {
     throw new Error(`${value.label}: family child ended ${JSON.stringify(child)}`);
   });
 
-  const definitions = Definitions({
+  const definitions = scenarioDefinitions({
     tasks: [quote.body, finalize.body, audit.body, screen.body],
     workflows: [...workflowBodies, familyBody],
   });

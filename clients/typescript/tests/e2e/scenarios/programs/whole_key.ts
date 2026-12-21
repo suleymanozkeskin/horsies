@@ -11,7 +11,6 @@
 
 import {
   AllOf,
-  Definitions,
   Duration,
   RunLimit,
   defineGraph,
@@ -34,6 +33,7 @@ import {
   factsOf,
   type Mode,
   type WorkerProfileOptions,
+  scenarioDefinitions,
 } from "./common.ts";
 
 export const LIMIT_NAME = "lim05_tenant";
@@ -154,7 +154,7 @@ export function program(mode: Mode): Program {
   });
 
   cached = {
-    definitions: Definitions({ tasks: [resolveBody, workBody], workflows: [accountFlowBody] }),
+    definitions: scenarioDefinitions({ tasks: [resolveBody, workBody], workflows: [accountFlowBody] }),
     resolve,
     work,
     accountFlow,

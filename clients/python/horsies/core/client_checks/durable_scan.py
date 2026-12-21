@@ -127,6 +127,16 @@ def scan_durable_body(
             unresolved_calls=unresolved_calls,
             function_tree=fn_ast,
         ).scan(fn_ast)
+    if unresolved_calls and not wf._waits_on:
+        kinds = ', '.join(sorted(set(unresolved_calls)))
+        problems.append(
+            host_problem(
+                CheckProblemCode.WAIT_TARGETS_NOT_DECLARED,
+                subject,
+                f'the body has unresolved step or child targets ({kinds}) and declares no waits_on; '
+                'name every target directly at its call site or list the possible targets in waits_on',
+            )
+        )
     scan_dict: DurableBodyScan = {
         'workflow_name': wf.name,
         'version': wf.version,
@@ -141,14 +151,14 @@ def scan_durable_body(
 
 
 UNRESOLVED_STEP: Final[str] = 'TASK'
-"""An entry of `unresolved_calls`: a step call whose task the scan cannot name. It lists every task."""
+"""An entry of `unresolved_calls`: a step call whose task the scan cannot name."""
 
 UNRESOLVED_CHILD: Final[str] = 'WORKFLOW'
-"""An entry of `unresolved_calls`: a child call whose workflow the scan cannot name. It lists every other workflow."""
+"""An entry of `unresolved_calls`: a child call whose workflow the scan cannot name."""
 
 UNREADABLE_BODY: Final[str] = 'ALL'
 """An entry of `unresolved_calls`: a body that the scan cannot read, or a context that goes to code that the scan cannot
-follow. It lists every definition."""
+follow."""
 
 _STEP_METHODS: Final[frozenset[str]] = frozenset({'run_step', 'start_step', 'run_inline_step', 'run_database_step'})
 _CHILD_METHODS: Final[frozenset[str]] = frozenset({'run_child', 'start_child'})

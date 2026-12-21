@@ -1,12 +1,13 @@
 // Scenario FLT-09: one task that stands at the gate `bound:<label>` and has no retry.
 
 import {
-  Definitions,
   type Definitions as DefinitionsType,
   type TaskDefinition,
 } from "../../../../horsies/src/index.ts";
 
-import { type Mode, type WorkerProfileOptions } from "./common.ts";
+import { type Mode, type WorkerProfileOptions,
+  scenarioDefinitions,
+} from "./common.ts";
 import { gatedTask, type Done, type Label } from "./gated.ts";
 
 export const BOUND_STAGE = "bound";
@@ -28,7 +29,7 @@ export function program(): Program {
   const hold = gatedTask("flt09_hold", BOUND_STAGE, "isolated", { cooperative: false });
 
   cached = {
-    definitions: Definitions({ tasks: [hold.body] }),
+    definitions: scenarioDefinitions({ tasks: [hold.body] }),
     hold: hold.definition,
   };
 

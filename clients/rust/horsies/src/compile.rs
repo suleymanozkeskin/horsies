@@ -519,10 +519,9 @@ fn push_unique_wait_target(targets: &mut Vec<WaitTarget>, target: WaitTarget) {
 }
 
 /// The step targets of a durable function: the tasks and children that its body names at a call site
-/// (`#[horsies::workflow]` writes them), its `waits_on`, and, for a kind of call that the body makes without naming
-/// its target, every definition of that kind. A step to any other definition is refused at run time.
-fn durable_step_targets(registry: &Registry, entry: &WorkflowEntry) -> Vec<WaitTarget> {
-    use crate::definitions::UnnamedTargets;
+/// (`#[horsies::workflow]` writes them) and its `waits_on`. An unnameable call never expands to every definition in
+/// the build; `wait_targets_not_declared_problem` refuses it when `waits_on` is empty.
+fn durable_step_targets(entry: &WorkflowEntry) -> Vec<WaitTarget> {
     let mut targets: Vec<WaitTarget> = Vec::new();
     for target in entry
         .body_targets()
@@ -533,21 +532,39 @@ fn durable_step_targets(registry: &Registry, entry: &WorkflowEntry) -> Vec<WaitT
     {
         push_unique_wait_target(&mut targets, target);
     }
-    let (unnamed_tasks, unnamed_children) = entry.body_unnamed();
-    if unnamed_tasks == UnnamedTargets::Some {
-        for task in &registry.tasks {
-            push_unique_wait_target(&mut targets, WaitTarget::Task(task.name.to_owned()));
-        }
-        for db_step in &registry.database_steps {
-            push_unique_wait_target(&mut targets, WaitTarget::Task(db_step.name.to_owned()));
-        }
-    }
-    if unnamed_children == UnnamedTargets::Some {
-        for workflow in registry.workflows.iter().filter(|wf| wf.name != entry.name) {
-            push_unique_wait_target(&mut targets, WaitTarget::Workflow(workflow.name.to_owned()));
-        }
-    }
     targets
+}
+
+/// `WAIT_TARGETS_NOT_DECLARED` for a durable function whose body has an unnameable step or child call, a cut-short
+/// scan, or passes its context on, without declaring any target in `waits_on`.
+fn wait_targets_not_declared_problem(entry: &WorkflowEntry) -> Option<ClientCheckProblem> {
+    use crate::definitions::UnnamedTargets;
+    let (unnamed_tasks, unnamed_children) = entry.body_unnamed();
+    let has_unnamed =
+        unnamed_tasks == UnnamedTargets::Some || unnamed_children == UnnamedTargets::Some;
+    if !has_unnamed || !entry.waits_on().is_empty() {
+        return None;
+    }
+    let kind = match (
+        unnamed_tasks == UnnamedTargets::Some,
+        unnamed_children == UnnamedTargets::Some,
+    ) {
+        (true, true) => "task or child",
+        (true, false) => "task",
+        (false, true) => "child",
+        (false, false) => unreachable!("checked has_unnamed above"),
+    };
+    Some(ClientCheckProblem::new(
+        ClientCheckCode::WaitTargetsNotDeclared,
+        CheckSubject::WorkflowVersion {
+            name: entry.name.to_owned(),
+            version: declared_version(entry.version),
+        },
+        &format!(
+            "the body has unresolved {kind} targets and declares no waits_on; \
+             name every target directly at its call site or declare the possible targets in waits_on"
+        ),
+    ))
 }
 
 /// The version number of a workflow definition that the code keys hold; none for a version outside 1 to 32,767.
@@ -797,7 +814,6 @@ fn body_scan_bound_problem(entry: &WorkflowEntry) -> Option<ClientCheckProblem> 
 ///
 /// The step limit of a durable body's segments is the checked declaration of the version; the code holds no copy.
 fn version_body(
-    registry: &Registry,
     entry: &WorkflowEntry,
     out: &mut WorkflowOutputs<'_>,
 ) -> (DeclaredVersionBody, Vec<WaitTarget>) {
@@ -830,7 +846,9 @@ fn version_body(
                     .collect(),
                 sent_definitions: Vec::new(),
             };
-            (declared, durable_step_targets(registry, entry))
+            out.client_problems
+                .extend(wait_targets_not_declared_problem(entry));
+            (declared, durable_step_targets(entry))
         }
         WorkflowKindEntry::Graph {
             spec,
@@ -900,7 +918,7 @@ fn compile_workflows(
             collect_run_limit(limit, out.run_limits);
         }
         merge_workflow(&mut workflows, entry, form);
-        let (body, step_definitions) = version_body(registry, entry, out);
+        let (body, step_definitions) = version_body(entry, out);
         workflow_versions.push(declared_workflow_version(entry, body, step_definitions));
     }
     (workflows, workflow_versions)

@@ -10,7 +10,6 @@
 
 import {
   ChangeOf,
-  Definitions,
   Duration,
   Instant,
   Retry,
@@ -37,6 +36,7 @@ import {
   sharedExecutionOf,
   type Mode,
   type WorkerProfileOptions,
+  scenarioDefinitions,
 } from "./common.ts";
 
 export const BAND_BASE = 100;
@@ -341,7 +341,7 @@ export function program(mode: Mode): Program {
     throw new Error(`persist ended ${JSON.stringify(outcome)}`);
   });
 
-  const definitions = Definitions({
+  const definitions = scenarioDefinitions({
     tasks: [quoteFeedBody, persistBody],
     workflows: [priceWatchBody, peerBody],
   });

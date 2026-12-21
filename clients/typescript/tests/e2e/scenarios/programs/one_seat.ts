@@ -6,7 +6,6 @@
 // the lingering wake-up gives its seat to it (linger preemption). Two runs of `chain3` compete for the one seat.
 
 import {
-  Definitions,
   Duration,
   Retry,
   defineDurableFunction,
@@ -37,6 +36,7 @@ import {
   factsOf,
   type Mode,
   type WorkerProfileOptions,
+  scenarioDefinitions,
 } from "./common.ts";
 
 export const STEPS_PER_RUN = 3;
@@ -151,7 +151,7 @@ export function program(mode: Mode): Program {
 
   const result: Program = {
     mode,
-    definitions: Definitions({ tasks: taskBodies, workflows: workflowBodies }),
+    definitions: scenarioDefinitions({ tasks: taskBodies, workflows: workflowBodies }),
     chain3,
     work,
   };

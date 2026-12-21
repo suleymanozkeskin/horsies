@@ -9,7 +9,6 @@
 
 import {
   AllOf,
-  Definitions,
   Duration,
   Retry,
   defineDurableFunction,
@@ -43,6 +42,7 @@ import {
   membersOf,
   type Mode,
   type WorkerProfileOptions,
+  scenarioDefinitions,
 } from "./common.ts";
 
 export const QUOTE_GATE = "quote";
@@ -458,7 +458,7 @@ export function program(): Program {
   });
 
   cached = {
-    definitions: Definitions({
+    definitions: scenarioDefinitions({
       tasks: [quoteBody, packBody, sealBody, shipBody, summaryBody, blockerBody],
       workflows: [dispatchBody, fulfilBody, packOrderBody],
     }),

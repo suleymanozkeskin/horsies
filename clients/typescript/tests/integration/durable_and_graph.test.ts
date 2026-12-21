@@ -646,6 +646,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
         retention: Retention.days(7),
         patches: [FeaturePatch],
         maxStepsPerSegment: 20,
+        waitsOn: [tinyTask],
       });
 
       const segmentBody = implement(segmentFlow, async (ctx, input) => {
@@ -1874,6 +1875,7 @@ process.exit(0);
         execution: "SHARED_ASYNC", queue: WF_QUEUE,
         deadline: Duration.minutes(5),
         retention: Retention.days(7),
+        waitsOn: [workTask, dbStepTask],
       });
 
       const workBody = implement(workTask, async (_attempt, input) => {

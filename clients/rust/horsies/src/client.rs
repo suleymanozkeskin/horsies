@@ -858,6 +858,8 @@ pub enum CheckProblemCode {
     RecordUnionMembersOverlap,
     /// A code schedule whose input lacks its target's `InputField` run limit key field, or holds a value that is not a canonical key text.
     ScheduleLimitKeyInvalid,
+    /// A durable body has an unnameable step or child call, an unreadable body, or passes its context on, without declaring its possible targets in `waits_on`.
+    WaitTargetsNotDeclared,
 }
 
 impl CheckProblemCode {

@@ -43,6 +43,7 @@ export const STEPS_WORKFLOW = defineDurableFunction({
   execution: "SHARED_ASYNC",
   deadline: Duration.minutes(5),
   retention: Retention.days(1),
+  waitsOn: [INLINE_TASK, DATABASE_STEP],
 });
 
 export const STEP_QUEUE_DEFINITIONS = Definitions({

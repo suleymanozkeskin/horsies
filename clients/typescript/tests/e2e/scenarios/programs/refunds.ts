@@ -9,7 +9,6 @@
 
 import {
   AllOf,
-  Definitions,
   Retry,
   defineDurableFunction,
   defineError,
@@ -35,6 +34,7 @@ import {
   factsOf,
   type Mode,
   type WorkerProfileOptions,
+  scenarioDefinitions,
 } from "./common.ts";
 import { originText } from "./digest.ts";
 import { gatedTask, type Done, type Label } from "./gated.ts";
@@ -190,7 +190,7 @@ export function program(): Program {
   });
 
   const result: Program = {
-    definitions: Definitions({
+    definitions: scenarioDefinitions({
       tasks: [refundTaskBody, refundNodeBody, flowStep.body],
       workflows: [refundBatchBody, refundFlowBody],
     }),

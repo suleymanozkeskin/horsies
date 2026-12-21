@@ -32,7 +32,6 @@ from horsies.core.client_checks import HOST_FINDING_CODES, HostProblem, HostSubj
 from horsies.core.client_checks.bounds import config_bound_problems, definition_bounds
 from horsies.core.client_checks.durable_scan import DurableBodyScan
 from horsies.core.client_checks.graph_check import GraphBlueprint
-from horsies.core.client_checks.durable_scan import UNREADABLE_BODY, UNRESOLVED_CHILD, UNRESOLVED_STEP
 from horsies.core.codec_failures import DecodeFailure
 from horsies.core.exception_text import exception_end_text
 from horsies.core.codec import (
@@ -925,22 +924,6 @@ def _merge_listed_targets(
             dest.append({'kind': kind, 'name': name})
 
 
-def _targets_of_unresolved_calls(
-    unresolved: list[str], definitions: Definitions, own: tuple[str, int]
-) -> list[tuple[str, str]]:
-    """The step targets of the call sites that a scan cannot resolve: every task for a step call, every other workflow
-    for a child call, everything for a body or a context that the scan cannot read (rule of the wait edges: a missed
-    edge stops a run at run time; an extra edge can only refuse a valid program)."""
-    wants_tasks = any(kind in (UNRESOLVED_STEP, UNREADABLE_BODY) for kind in unresolved)
-    wants_workflows = any(kind in (UNRESOLVED_CHILD, UNREADABLE_BODY) for kind in unresolved)
-    targets: list[tuple[str, str]] = []
-    if wants_tasks:
-        targets.extend(('TASK', t.name) for t in definitions._tasks)
-    if wants_workflows:
-        targets.extend(('WORKFLOW', wf.name) for wf in definitions._workflows if wf.name != own[0])
-    return targets
-
-
 def _version_entries(app_defs: BridgeDict) -> list[BridgeDict]:
     """The `workflow_versions` list that `compile_app_definitions` put in `app_defs`."""
     # SAFETY: `compile_app_definitions` builds `workflow_versions` as the list of the version entries (`BridgeDict`).
@@ -1040,7 +1023,6 @@ def _enrich_workflow_version_targets(
             continue
         step_cands = _calls_of(scan, 'step_calls')
         step_cands.extend(('TASK', inline_name) for inline_name in scan['inline_step_tasks'])
-        step_cands.extend(_targets_of_unresolved_calls(scan['unresolved_calls'], definitions, key))
         _merge_listed_targets(_wait_targets_of(ver, 'step_definitions'), step_cands, listed_tasks, listed_workflows)
         if 'observed_definitions' in ver:
             _merge_listed_targets(

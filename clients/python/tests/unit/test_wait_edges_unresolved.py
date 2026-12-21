@@ -1,9 +1,10 @@
-"""A call site that the body scan cannot resolve lists every definition of the kind of the call.
+"""A call site that the body scan cannot resolve lists no target: `check` refuses it unless `waits_on` declares
+the possible targets.
 
-A missed edge stops the run at run time; an extra edge can only refuse a valid program. So the client lists what the
-body can call. A call site that names its target (`ctx.run_step(_task_one, ...)`) lists that target only. A call site
-that the scan cannot resolve (`ctx.run_step(picked[n], ...)`) lists every task (a step call) or every other workflow
-(a child call). A body that passes its context to code that the scan cannot follow lists every definition.
+A call site that names its target (`ctx.run_step(_task_one, ...)`) lists that target only. A call site that the scan
+cannot resolve (`ctx.run_step(_PICKED[number % 2], ...)`), a body that passes its context to code that the scan
+cannot follow, and a body that the scan cannot read list nothing beyond `waits_on` and are refused with
+`WAIT_TARGETS_NOT_DECLARED` when `waits_on` is empty.
 """
 
 from __future__ import annotations
@@ -89,8 +90,19 @@ async def _passes_context_to_unreadable_code(ctx: horsies.AsyncWorkflowContext, 
     return horsies.Ok(number)
 
 
+def _definitions(workflow: horsies.AnyWorkflow, *others: horsies.AnyWorkflow) -> horsies.Definitions:
+    return horsies.Definitions(tasks=(_TASK_ONE, _TASK_TWO), workflows=(workflow, *others))
+
+
+def _problem_codes(definitions: horsies.Definitions) -> list[str]:
+    checked = horsies.check(definitions)
+    if isinstance(checked, horsies.Ok):
+        return []
+    return [problem.code.value for problem in checked.error.problems]
+
+
 def _step_edges(workflow: horsies.AnyWorkflow, *others: horsies.AnyWorkflow) -> list[tuple[str, str]]:
-    definitions = horsies.Definitions(tasks=(_TASK_ONE, _TASK_TWO), workflows=(workflow, *others))
+    definitions = _definitions(workflow, *others)
     # SAFETY: `compile_check_inputs` returns a bridge dict whose `definitions` entry is the dict of the app definitions
     app_definitions = cast('dict[str, Any]', compile_check_inputs(definitions)['definitions'])
     # SAFETY: the `workflow_versions` entry of the app definitions is the list of workflow version dicts
@@ -100,20 +112,24 @@ def _step_edges(workflow: horsies.AnyWorkflow, *others: horsies.AnyWorkflow) -> 
 
 
 def test_a_call_site_that_names_its_target_lists_that_target_only() -> None:
-    assert _step_edges(_durable('ue_named', _named_step)) == [('TASK', 'ue_task_one')]
+    named = _durable('ue_named', _named_step)
+    assert _step_edges(named) == [('TASK', 'ue_task_one')]
+    assert _problem_codes(_definitions(named)) == []
 
 
-def test_a_step_call_site_that_cannot_be_resolved_lists_every_task() -> None:
-    assert _step_edges(_durable('ue_picked', _picked_step)) == [('TASK', 'ue_task_one'), ('TASK', 'ue_task_two')]
+def test_a_step_call_site_that_cannot_be_resolved_lists_no_target_and_is_refused() -> None:
+    picked = _durable('ue_picked', _picked_step)
+    assert _step_edges(picked) == []
+    assert _problem_codes(_definitions(picked)) == ['WAIT_TARGETS_NOT_DECLARED']
 
 
-def test_a_child_call_site_that_cannot_be_resolved_lists_every_other_workflow_and_not_itself() -> None:
-    assert _step_edges(_durable('ue_picked_child', _picked_child), _LEAF) == [('WORKFLOW', 'ue_leaf')]
+def test_a_child_call_site_that_cannot_be_resolved_lists_no_target_and_is_refused() -> None:
+    picked = _durable('ue_picked_child', _picked_child)
+    assert _step_edges(picked, _LEAF) == []
+    assert _problem_codes(_definitions(picked, _LEAF)) == ['WAIT_TARGETS_NOT_DECLARED']
 
 
-def test_a_body_that_passes_its_context_to_code_that_the_scan_cannot_follow_lists_every_definition() -> None:
-    assert _step_edges(_durable('ue_opaque', _passes_context_to_unreadable_code), _LEAF) == [
-        ('TASK', 'ue_task_one'),
-        ('TASK', 'ue_task_two'),
-        ('WORKFLOW', 'ue_leaf'),
-    ]
+def test_a_body_that_passes_its_context_to_code_that_the_scan_cannot_follow_lists_no_target_and_is_refused() -> None:
+    opaque = _durable('ue_opaque', _passes_context_to_unreadable_code)
+    assert _step_edges(opaque, _LEAF) == []
+    assert _problem_codes(_definitions(opaque, _LEAF)) == ['WAIT_TARGETS_NOT_DECLARED']

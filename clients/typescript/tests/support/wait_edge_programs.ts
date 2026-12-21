@@ -42,7 +42,7 @@ function durable(name: string, runLimit?: typeof LIMIT_A) {
   });
 }
 
-const task = defineTask({
+const we_task = defineTask({
   name: "we_task",
   input: NUMBER,
   output: NUMBER,
@@ -54,20 +54,20 @@ const task = defineTask({
   retention: Retention.days(7),
 });
 
-const taskBody = implement(task, async (_attempt, input) => ok({ n: input.n }));
+const taskBody = implement(we_task, async (_attempt, input) => ok({ n: input.n }));
 
-const limitedChild = durable("we_limited_child", LIMIT_A);
+const we_limited_child = durable("we_limited_child", LIMIT_A);
 
-const limitedChildBody = implement(limitedChild, async (ctx, input) => {
-  ignore(await ctx.runStep(task, { n: input.n }));
+const limitedChildBody = implement(we_limited_child, async (ctx, input) => {
+  ignore(await ctx.runStep(we_task, { n: input.n }));
 
   return ok({ n: input.n });
 });
 
-const durableParent = durable("we_parent");
+const we_parent = durable("we_parent");
 
-const durableParentBody = implement(durableParent, async (ctx, input) => {
-  ignore(await ctx.runChild(limitedChild, { n: input.n }));
+const durableParentBody = implement(we_parent, async (ctx, input) => {
+  ignore(await ctx.runChild(we_limited_child, { n: input.n }));
 
   return ok({ n: input.n });
 });
@@ -86,38 +86,38 @@ const graphParent = defineGraph({
 const graphParentBody = implement(graphParent, {
   checkInputs: [{ n: 1 }],
   build(g, input) {
-    const child = g.child("child", limitedChild, { n: input.n });
+    const child = g.child("child", we_limited_child, { n: input.n });
 
     return g.end({ output: child, completesWhen: AllOf([child]) });
   },
 });
 
-const cycleA = durable("we_cycle_a", LIMIT_A);
-const cycleB = durable("we_cycle_b", LIMIT_B);
+const we_cycle_a = durable("we_cycle_a", LIMIT_A);
+const we_cycle_b = durable("we_cycle_b", LIMIT_B);
 
-const cycleABody = implement(cycleA, async (ctx, input) => {
-  ignore(await ctx.runChild(cycleB, { n: input.n }));
-
-  return ok({ n: input.n });
-});
-
-const cycleBBody = implement(cycleB, async (ctx, input) => {
-  ignore(await ctx.runChild(cycleA, { n: input.n }));
+const cycleABody = implement(we_cycle_a, async (ctx, input) => {
+  ignore(await ctx.runChild(we_cycle_b, { n: input.n }));
 
   return ok({ n: input.n });
 });
 
-const throughA = durable("we_through_a", LIMIT_A);
-const throughUnlimited = durable("we_through_unlimited");
-
-const throughABody = implement(throughA, async (ctx, input) => {
-  ignore(await ctx.runChild(throughUnlimited, { n: input.n }));
+const cycleBBody = implement(we_cycle_b, async (ctx, input) => {
+  ignore(await ctx.runChild(we_cycle_a, { n: input.n }));
 
   return ok({ n: input.n });
 });
 
-const throughUnlimitedBody = implement(throughUnlimited, async (ctx, input) => {
-  ignore(await ctx.runChild(throughA, { n: input.n }));
+const we_through_a = durable("we_through_a", LIMIT_A);
+const we_through_unlimited = durable("we_through_unlimited");
+
+const throughABody = implement(we_through_a, async (ctx, input) => {
+  ignore(await ctx.runChild(we_through_unlimited, { n: input.n }));
+
+  return ok({ n: input.n });
+});
+
+const throughUnlimitedBody = implement(we_through_unlimited, async (ctx, input) => {
+  ignore(await ctx.runChild(we_through_a, { n: input.n }));
 
   return ok({ n: input.n });
 });

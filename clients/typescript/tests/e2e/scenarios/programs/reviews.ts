@@ -7,7 +7,6 @@
 // which the scenario pauses, so that no worker claims the hook run.
 
 import {
-  Definitions,
   Duration,
   EndHook,
   Queue,
@@ -35,6 +34,7 @@ import {
   factsOf,
   type Mode,
   type WorkerProfileOptions,
+  scenarioDefinitions,
 } from "./common.ts";
 import { gatedTask, type Done, type Label } from "./gated.ts";
 
@@ -298,7 +298,7 @@ export function program(mode: Mode): Program {
 
   const result: Program = {
     mode,
-    definitions: Definitions({ tasks, workflows: [reviewCaseBody] }),
+    definitions: scenarioDefinitions({ tasks, workflows: [reviewCaseBody] }),
     reviewCase,
     score: score.definition,
     notifyAnalyst,

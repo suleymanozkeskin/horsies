@@ -7,7 +7,6 @@
 // that never comes releases the stock and returns PaymentExpired.
 
 import {
-  Definitions,
   Duration,
   Retry,
   defineDurableFunction,
@@ -36,6 +35,7 @@ import {
   factsOf,
   type Mode,
   type WorkerProfileOptions,
+  scenarioDefinitions,
 } from "./common.ts";
 
 export const PAYMENT_WINDOW_SECONDS = 20;
@@ -294,7 +294,7 @@ export function program(mode: Mode): Program {
     return outcome;
   });
 
-  const definitions = Definitions({
+  const definitions = scenarioDefinitions({
     tasks: [reserveBody, releaseBody, refundBody, shipBody],
     workflows: [processBody],
   });

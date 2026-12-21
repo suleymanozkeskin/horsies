@@ -92,6 +92,7 @@ export const KINDS_DURABLE_ERROR = defineDurableFunction({
   output: h.object({ big: h.int64(), at: h.instant(), tally: h.map(h.int64()), blob: h.bytes() }),
   execution: "SHARED_ASYNC",
   ...WORKFLOW_OPTIONS,
+  waitsOn: [FAIL_TASK],
 });
 
 /** The task that a graph runs on a bound member: a graph binds a member of an input, never a whole input. */
@@ -122,6 +123,7 @@ export const KINDS_DURABLE = defineDurableFunction({
   output: ALL_KINDS,
   execution: "SHARED_ASYNC",
   ...WORKFLOW_OPTIONS,
+  waitsOn: [ECHO_ASYNC, ECHO_ISOLATED],
 });
 
 export const KINDS_GRAPH = defineGraph({

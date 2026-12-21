@@ -1,7 +1,6 @@
 // Scenario VER-01: a loan application and a deploy that patches it.
 
 import {
-  Definitions,
   Duration,
   Patch,
   Retry,
@@ -26,6 +25,7 @@ import {
   factsOf,
   type Mode,
   type WorkerProfileOptions,
+  scenarioDefinitions,
 } from "./common.ts";
 
 export const BUILD_VARIABLE = "HORSIES_E2E_VER01_BUILD";
@@ -194,7 +194,7 @@ export function program(mode: Mode, build: number): Program {
     return await approvalThenDisburse(ctx, value);
   });
 
-  const definitions = Definitions({
+  const definitions = scenarioDefinitions({
     tasks: [checkBody, disburseBody],
     workflows: [loanBody],
   });

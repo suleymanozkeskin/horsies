@@ -1,7 +1,6 @@
 // Scenario OBS-02: two builds of a permit program, and the app that a deploy check loads.
 
 import {
-  Definitions,
   Duration,
   Retry,
   defineDurableFunction,
@@ -35,6 +34,7 @@ import {
   factsOf,
   mixedWorker,
   type WorkerProfileOptions,
+  scenarioDefinitions,
 } from "./common.ts";
 
 export const BUILD_VARIABLE = "HORSIES_E2E_OBS02_BUILD";
@@ -170,7 +170,7 @@ export function program(build: number): Program {
 
     const result: Program = {
       build,
-      definitions: Definitions({ tasks: [note.body], workflows: [noticeBody] }),
+      definitions: scenarioDefinitions({ tasks: [note.body], workflows: [noticeBody] }),
       permitReview: undefined,
       isolatedReport: undefined,
       lookup: undefined,
@@ -221,8 +221,8 @@ export function program(build: number): Program {
   });
 
   // The body scan names a step target by the name of the variable in the call (`obs02Lookup` is `obs02_lookup`). A call
-  // that the scan cannot name (`lookup.definition`) lists every task of the build as a step target, and then a task that
-  // one build adds changes the stored wait edges of a version whose body is the same. These bindings name the targets.
+  // that the scan cannot name (`lookup.definition`) is refused with WAIT_TARGETS_NOT_DECLARED unless `waitsOn`
+  // declares its possible targets. These bindings name the targets.
   const obs02Lookup = lookup.definition;
   const obs02FilePermit = filePermit.definition;
 
@@ -272,7 +272,7 @@ export function program(build: number): Program {
 
   const result: Program = {
     build,
-    definitions: Definitions({ tasks: taskBodies, workflows: workflowBodies }),
+    definitions: scenarioDefinitions({ tasks: taskBodies, workflows: workflowBodies }),
     permitReview,
     isolatedReport: build === PERMIT_BUILD ? isolatedReport.definition : undefined,
     lookup: lookup.definition,
