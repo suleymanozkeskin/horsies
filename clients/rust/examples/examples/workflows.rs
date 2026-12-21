@@ -1,145 +1,196 @@
 //! A workflow: a graph of task nodes whose results feed later nodes.
 //! `load_prices` runs first; `sum_prices` and `count_items` take its result
-//! and run side by side; `summarize` takes both. The definition is built
-//! and checked at registration: a field that does not exist, or a source of
-//! another type, is refused there, not at run time.
+//! and run side by side; `summarize` takes both.
 //!
 //! ```text
-//! cargo run -p horsies-examples --example workflows -- worker --profile default
+//! cargo run -p horsies-examples --example workflows -- worker
 //! cargo run -p horsies-examples --example workflows -- demo
 //! ```
 
-use std::collections::BTreeMap;
-use std::convert::Infallible;
 use std::process::ExitCode;
 use std::time::Duration;
 
 use horsies::{
-    task, AppConfig, CustomErrorCode, Horsies, HorsiesError, TaskError, TaskOutcome, WaitLimit,
-    WorkflowDefinition, WorkflowDefinitionConfig, WorkflowSpecBuilder,
+    AllOf, Attempt, AttemptStop, Client, Definitions, Execution, Graph, GraphBuilder, GraphEnd,
+    GraphSpec, NoError, NodeValue, RunDeadline, StartOutcome, Task, TaskSpec, WaitAnswer,
 };
-use horsies_examples::{
-    app_refused, database_url, isolated_profile, main_of, DemoResult, DEFAULT_PROFILE,
-};
-
-/// The codes of the pipeline's own errors.
-#[derive(Debug, Clone, PartialEq, CustomErrorCode)]
-enum PipelineCode {
-    /// A dependency did not succeed.
-    UpstreamFailed,
-}
+use horsies_examples::{config_with, isolated_worker, main_of, DemoFuture};
+use serde::{Deserialize, Serialize};
 
 /// The order that the demo prices.
 const ORDER_ID: u32 = 42;
 
-#[task("load_prices")]
-async fn load_prices(order_id: u32) -> Result<Vec<u64>, TaskError<Infallible>> {
-    Ok(vec![u64::from(order_id), 250, 1_200])
-}
+pub struct LoadPrices;
 
-/// A node's dependency result arrives as a `TaskOutcome`, bound by the
-/// parameter's name.
-#[task("sum_prices")]
-async fn sum_prices(
-    prices: TaskOutcome<Vec<u64>, Infallible>,
-) -> Result<u64, TaskError<PipelineCode>> {
-    match prices {
-        TaskOutcome::Succeeded(prices) => Ok(prices.iter().sum()),
-        TaskOutcome::Failed(error) => Err(upstream_failed(&error)),
+#[horsies::task]
+impl Task for LoadPrices {
+    const NAME: &'static str = "load_prices";
+    type Input = u32;
+    type Output = Vec<u64>;
+    type Error = NoError;
+
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+    }
+
+    async fn run(_attempt: Attempt, order_id: u32) -> Result<Vec<u64>, AttemptStop<NoError>> {
+        Ok(vec![u64::from(order_id), 250, 1_200])
     }
 }
 
-#[task("count_items")]
-async fn count_items(
-    prices: TaskOutcome<Vec<u64>, Infallible>,
-) -> Result<usize, TaskError<PipelineCode>> {
-    match prices {
-        TaskOutcome::Succeeded(prices) => Ok(prices.len()),
-        TaskOutcome::Failed(error) => Err(upstream_failed(&error)),
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PricesInput {
+    pub prices: NodeValue<Vec<u64>>,
+}
+
+pub struct SumPrices;
+
+#[horsies::task]
+impl Task for SumPrices {
+    const NAME: &'static str = "sum_prices";
+    type Input = PricesInput;
+    type Output = u64;
+    type Error = NoError;
+
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+    }
+
+    async fn run(_attempt: Attempt, input: PricesInput) -> Result<u64, AttemptStop<NoError>> {
+        Ok(input.prices.into_inner().iter().sum())
     }
 }
 
-#[task("summarize")]
-async fn summarize(
-    total: TaskOutcome<u64, PipelineCode>,
-    count: TaskOutcome<usize, PipelineCode>,
-) -> Result<String, TaskError<PipelineCode>> {
-    match (total, count) {
-        (TaskOutcome::Succeeded(total), TaskOutcome::Succeeded(count)) => {
-            Ok(format!("{count} items, {total} cents"))
-        }
-        (TaskOutcome::Failed(error), _) | (_, TaskOutcome::Failed(error)) => {
-            Err(upstream_failed(&error))
-        }
+pub struct CountItems;
+
+#[horsies::task]
+impl Task for CountItems {
+    const NAME: &'static str = "count_items";
+    type Input = PricesInput;
+    type Output = usize;
+    type Error = NoError;
+
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+    }
+
+    async fn run(_attempt: Attempt, input: PricesInput) -> Result<usize, AttemptStop<NoError>> {
+        Ok(input.prices.into_inner().len())
     }
 }
 
-fn upstream_failed<E: CustomErrorCode>(error: &TaskError<E>) -> TaskError<PipelineCode> {
-    TaskError::custom(PipelineCode::UpstreamFailed, error.to_string())
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SummaryInput {
+    pub total: NodeValue<u64>,
+    pub count: NodeValue<usize>,
 }
 
-/// The definition: its nodes, and the node whose result is the workflow's.
-struct OrderSummary;
+pub struct Summarize;
 
-impl WorkflowDefinition for OrderSummary {
+#[horsies::task]
+impl Task for Summarize {
+    const NAME: &'static str = "summarize";
+    type Input = SummaryInput;
     type Output = String;
-    type Parameters = ();
+    type Error = NoError;
 
-    fn name() -> &'static str {
-        "order_summary"
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
     }
 
-    fn definition_key() -> &'static str {
-        "examples.order_summary.v1"
-    }
-
-    fn define(builder: &mut WorkflowSpecBuilder) -> Result<WorkflowDefinitionConfig, HorsiesError> {
-        let load =
-            builder.task(load_prices::node().set(load_prices::fields::order_id(), ORDER_ID)?)?;
-        let total =
-            builder.task(sum_prices::node().arg_from(sum_prices::fields::prices(), load))?;
-        let count =
-            builder.task(count_items::node().arg_from(count_items::fields::prices(), load))?;
-        let summary = builder.task(
-            summarize::node()
-                .arg_from(summarize::fields::total(), total)
-                .arg_from(summarize::fields::count(), count),
-        )?;
-        Ok(WorkflowDefinitionConfig::new().output(summary))
+    async fn run(_attempt: Attempt, input: SummaryInput) -> Result<String, AttemptStop<NoError>> {
+        let total = input.total.into_inner();
+        let count = input.count.into_inner();
+        Ok(format!("{count} items, {total} cents"))
     }
 }
 
-fn build_app() -> Result<Horsies, HorsiesError> {
-    let mut config = AppConfig::from_database_url(
-        database_url(),
-        horsies::OutageTolerance::none(),
-        horsies::KeyHorizon::from_days(1)?,
-    );
-    config.worker_profiles = BTreeMap::from([(DEFAULT_PROFILE.to_owned(), isolated_profile())]);
-    let mut app = Horsies::new(config)?;
-    let _load_prices = load_prices::register(&mut app)?;
-    let _sum_prices = sum_prices::register(&mut app)?;
-    let _count_items = count_items::register(&mut app)?;
-    let _summarize = summarize::register(&mut app)?;
-    // The tasks first: the definition builds its nodes from them.
-    let _order_summary = app.register_workflow_definition::<OrderSummary>()?;
-    Ok(app)
-}
+pub struct OrderSummary;
 
-async fn demo(app: Horsies) -> DemoResult {
-    let handle = app.start_workflow::<OrderSummary>().await?;
-    println!("started workflow {}", handle.workflow_id());
-    let limit = WaitLimit::Within(Duration::from_secs(60));
-    match handle.get(limit).await? {
-        TaskOutcome::Succeeded(summary) => println!("summary: {summary}"),
-        TaskOutcome::Failed(error) => println!("the workflow failed: {error}"),
+#[horsies::workflow]
+impl Graph for OrderSummary {
+    const NAME: &'static str = "order_summary";
+    const VERSION: u16 = 1;
+    type Input = ();
+    type Output = String;
+
+    fn spec() -> GraphSpec<Self> {
+        GraphSpec::new(
+            Execution::Isolated,
+            RunDeadline::After(Duration::from_secs(3_600)),
+            (),
+        )
     }
-    Ok(())
+
+    fn build(g: &mut GraphBuilder, _input: ()) -> GraphEnd<String> {
+        let load = g.task("load_prices", LoadPrices::call(ORDER_ID));
+        let total = g.task_after(
+            "sum_prices",
+            SumPrices::call(PricesInput {
+                prices: load.value(),
+            }),
+            AllOf::new().completed(&load),
+        );
+        let count = g.task_after(
+            "count_items",
+            CountItems::call(PricesInput {
+                prices: load.value(),
+            }),
+            AllOf::new().completed(&load),
+        );
+        let summary = g.task_after(
+            "summarize",
+            Summarize::call(SummaryInput {
+                total: total.value(),
+                count: count.value(),
+            }),
+            AllOf::new().completed(&total).completed(&count),
+        );
+        g.end(&summary, AllOf::new().completed(&summary))
+    }
 }
 
-fn main() -> ExitCode {
+fn definitions() -> Definitions {
+    Definitions::new()
+        .task::<LoadPrices>()
+        .task::<SumPrices>()
+        .task::<CountItems>()
+        .task::<Summarize>()
+        .graph::<OrderSummary>()
+}
+
+fn build_app() -> Result<Client, String> {
+    Client::create(definitions(), config_with(isolated_worker())).map_err(|error| error.to_string())
+}
+
+fn demo(app: &Client) -> DemoFuture<'_> {
+    Box::pin(async move {
+        let run = match app.start(OrderSummary::call(())).await {
+            StartOutcome::Started(started) => started.run,
+            StartOutcome::NotStarted(reason) => {
+                return Err(format!("not started: {reason:?}").into())
+            }
+            StartOutcome::MaybeStarted(maybe) => {
+                return Err(format!("maybe started: {maybe:?}").into())
+            }
+        };
+        println!("started workflow {}", run.id());
+        match app.wait(&run, Duration::from_secs(60)).await {
+            Ok(WaitAnswer::Completed(summary)) => println!("summary: {summary}"),
+            Ok(WaitAnswer::StillOpen(_)) => println!("the workflow is still open"),
+            Err(error) => println!("the workflow failed: {error}"),
+        }
+        Ok(())
+    })
+}
+
+#[tokio::main]
+async fn main() -> ExitCode {
     match build_app() {
-        Ok(app) => main_of(app, demo),
-        Err(error) => app_refused(&error),
+        Ok(app) => main_of(app, demo).await,
+        Err(error) => {
+            eprintln!("the app config is refused: {error}");
+            ExitCode::FAILURE
+        }
     }
 }
