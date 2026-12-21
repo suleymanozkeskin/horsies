@@ -98,6 +98,7 @@ async def check_bounds(app: horsies.AsyncHorsies, url: str, roots: dict[str, Any
         horsies.RunFilter.task_runs(state=horsies.TaskRunStateCode.RUNNING), page_size=inv.PAGE_SIZE
     )
     assert isinstance(running, horsies.Found), running
+    # guarantee: C5
     assert len(running.value.items) <= fc.STEP_QUEUE_CAP, (
         f'{len(running.value.items)} step task runs RUNNING, the queue cap is {fc.STEP_QUEUE_CAP}'
     )
@@ -106,6 +107,7 @@ async def check_bounds(app: horsies.AsyncHorsies, url: str, roots: dict[str, Any
             fc.STEP_LIMIT_NAME, role=horsies.LimitPlace.HOLDS_PLACE, key=root.id, page_size=inv.PAGE_SIZE,
         )
         assert isinstance(held, horsies.Found), (label, held)
+        # guarantee: C4
         assert len(held.value.items) <= fc.STEP_LIMIT_MAX_OPEN, (
             f'{label}: {len(held.value.items)} steps hold a place, the per-creating-run limit is {fc.STEP_LIMIT_MAX_OPEN}'
         )
@@ -195,6 +197,8 @@ async def test_flt_10_a_four_worker_fleet_loses_three_workers_while_ten_runs_fan
         ends: list[tuple[Any, object]] = []
         for label in LABELS:
             end = await wait_for_end(app, roots[label], bound=END_BOUND)
+            # guarantee: D17p
+            # guarantee: L2
             assert end == horsies.Completed(
                 fc.ChurnOut(label=label, steps=EXPECTED_STEPS_SUM, signals=EXPECTED_SIGNALS_SUM)
             ), (label, end)
@@ -205,6 +209,7 @@ async def test_flt_10_a_four_worker_fleet_loses_three_workers_while_ten_runs_fan
         # outcome_everywhere, signals_once, lineage and no quarantine for every run.
         for label in LABELS:
             events = await inv.history(app, roots[label])
+            # guarantee: D60p
             assert not any(isinstance(event, horsies.WorkflowRunQuarantinedEvent) for _, event in events), (
                 f'{label}: a run of the fleet was quarantined'
             )
@@ -231,6 +236,9 @@ async def test_flt_10_a_four_worker_fleet_loses_three_workers_while_ten_runs_fan
                 key = f'{label}:{step.number}'
                 all_refs[('step', key)] = ref
                 attempts = await inv.attempts(app, ref)
+                # guarantee: C1
+                assert len({attempt.number for attempt in attempts}) == len(attempts), (key, attempts)
+                # guarantee: R7
                 assert attempts and isinstance(attempts[-1], horsies.AttemptEnded), (key, attempts)
                 assert isinstance(attempts[-1].end, horsies.AttemptCompleted), (key, attempts[-1])
                 loss_here = 0
@@ -252,9 +260,10 @@ async def test_flt_10_a_four_worker_fleet_loses_three_workers_while_ten_runs_fan
         inv.check_body_starts(url, expected_starts)
         inv.check_tokens_grow(url, 'step', attempts_by_key=attempts_by_key)
         await check_attempts_match_ledger(app, url, all_refs, {})
+        # guarantee: RR5
         assert ledger.refusals(url) == [], ledger.refusals(url)
         assert ledger.repeats(url) == [], ledger.repeats(url)
-        # guarantee: RR5
+        # guarantee: L2
         assert loss_count >= 1, 'the three killed workers lost no step attempt'
 
         # The queue cap and the per-creating-run limit hold at every sample and leave no place behind.

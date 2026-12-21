@@ -247,7 +247,8 @@ async def test_ver_02_a_body_that_returns_over_recorded_steps_quarantines_with_j
         sent = await app.signal(run, Decision(adjuster='early'), match_key='R6')
         assert isinstance(sent, horsies.Signaled), sent
         held = await wait_quarantined(app, run, what='R6 quarantined by the body that returns early')
-        assert held.reason is horsies.QuarantineReason.JOURNAL_MISMATCH, held  # guarantee: D37p
+        # guarantee: D37p
+        assert held.reason is horsies.QuarantineReason.JOURNAL_MISMATCH, held
         assert 'returned' in held.detail.lower(), held.detail
         cancelled = await app.cancel(run, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='scenario end')
         assert isinstance(cancelled, horsies.Applied), cancelled
