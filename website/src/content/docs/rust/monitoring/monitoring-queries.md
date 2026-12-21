@@ -15,6 +15,7 @@ never an answer. A command gives `CommandOutcome::Applied { applied_at }`, `Alre
 ## Read One Run
 
 ```rust
+use horsies::Reason;
 use horsies::{Client, TaskRunQueue, TaskRunRef};
 
 pub async fn describe(app: &Client, run: &TaskRunRef<String, (), horsies::NoError>) -> String {
@@ -58,6 +59,7 @@ Waits that read changes are on [Retrieving Results](/horsies/rust/tasks/retrievi
 ## List Runs
 
 ```rust
+use horsies::Reason;
 use horsies::{Client, PageRequest, RunFilter, RunSummary};
 
 const PAGE_SIZE: u32 = 100;
@@ -96,6 +98,7 @@ unread events for `max_lag` (at least 1 minute). The position passed as `after` 
 ```rust
 use std::time::Duration;
 
+use horsies::Reason;
 use horsies::{Client, FeedEvent, FeedPosition, FeedReadOutcome, FeedStart, RegisterOutcome, TaskRunEvent};
 
 pub async fn drain_feed(app: &Client, after: Option<FeedPosition>) -> Result<FeedPosition, String> {
@@ -136,6 +139,7 @@ pub async fn drain_feed(app: &Client, after: Option<FeedPosition>) -> Result<Fee
 ## Commands, Cancel and Rerun
 
 ```rust
+use horsies::Reason;
 use horsies::{CancelScope, Client, CommandOutcome, RerunOutcome};
 
 pub async fn cancel_then_rerun(
@@ -166,6 +170,7 @@ a wake-up crashed too many times. A quarantined run is not failed. It waits for 
 cause, then command the run.
 
 ```rust
+use horsies::Reason;
 use horsies::{CommandOutcome, DurableRunRef, QuarantineReason, WorkflowRunStatus};
 use serde::{Deserialize, Serialize};
 

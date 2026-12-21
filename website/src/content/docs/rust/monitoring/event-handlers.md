@@ -38,6 +38,7 @@ pub fn install_notice_handler(app: &Client) {
 ## Durable Feed
 
 ```rust
+use horsies::Reason;
 use std::time::Duration;
 
 use horsies::{Client, FeedEvent, FeedPosition, FeedReadOutcome, FeedStart, RegisterOutcome, TaskRunEvent};

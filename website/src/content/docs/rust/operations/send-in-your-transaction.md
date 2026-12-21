@@ -16,6 +16,7 @@ The driver adapters are Cargo features: `tokio-postgres` for a `tokio_postgres::
 
 ## Send in the Caller's Transaction
 
+<!-- rust-check: skip partial -- ChargeCard and ChargeInput are defined in the defining tasks page -->
 ```rust
 use horsies::{Client, Reason};
 

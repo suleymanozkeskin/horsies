@@ -17,7 +17,52 @@ fires the schedules.
 use std::time::Duration;
 
 use chrono_tz::Tz;
-use horsies::{Definitions, Schedule, SchedulePattern, Scheduler, Timestamp, Weekday};
+use horsies::{
+    Attempt, AttemptStop, Definitions, Execution, NoError, Schedule, SchedulePattern, Scheduler,
+    Task, TaskSpec, Timestamp, Weekday,
+};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReportInput {
+    pub region: String,
+}
+
+pub struct BuildReport;
+
+#[horsies::task]
+impl Task for BuildReport {
+    const NAME: &'static str = "build_report";
+    type Input = ReportInput;
+    type Output = String;
+    type Error = NoError;
+
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, Duration::from_secs(300))
+    }
+
+    async fn run(_attempt: Attempt, input: ReportInput) -> Result<String, AttemptStop<NoError>> {
+        Ok(format!("report of {}", input.region))
+    }
+}
+
+pub struct CleanCache;
+
+#[horsies::task]
+impl Task for CleanCache {
+    const NAME: &'static str = "clean_cache";
+    type Input = ();
+    type Output = ();
+    type Error = NoError;
+
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, Duration::from_secs(30))
+    }
+
+    async fn run(_attempt: Attempt, _input: ()) -> Result<(), AttemptStop<NoError>> {
+        Ok(())
+    }
+}
 
 pub fn nightly_report() -> Schedule {
     let call = BuildReport::call(ReportInput { region: "eu".to_owned() });

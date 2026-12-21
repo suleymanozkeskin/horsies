@@ -64,6 +64,7 @@ in `main` prepares the child as every child does. See [Child-Process Hooks](/hor
 
 ## Run the Worker
 
+<!-- rust-check: skip partial -- build_app is defined on the configuring page -->
 ```rust
 use std::process::ExitCode;
 
