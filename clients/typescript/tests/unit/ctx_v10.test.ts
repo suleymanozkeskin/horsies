@@ -8,7 +8,7 @@ import { describe, it } from "node:test";
 import { OutcomeLedger } from "../../horsies/src/api/outcomes.ts";
 import { createWorkflowContext, decodeStepOutcome } from "../../horsies/src/v9/context.ts";
 import type { WorkflowContextWithLedger } from "../../horsies/src/v9/context.ts";
-import { defineDurableFunction, defineError, defineTask, EndRequest, Once, Queue } from "../../horsies/src/v9/definitions.ts";
+import { defineDurableFunction, defineError, defineTask, EndRequest, Once, Queue, Retention } from "../../horsies/src/v9/definitions.ts";
 import { makeTaskRunIdFromUuid } from "../../horsies/src/v9/ids.ts";
 import { HorsiesDefect } from "../../horsies/src/v9/results.ts";
 import { h } from "../../horsies/src/v9/schema.ts";
@@ -121,7 +121,7 @@ function contextAnswering(...replies: readonly Reply[]): WorkflowContextWithLedg
     newSegment: nextEnvelope,
   } as never;
 
-  return createWorkflowContext(fakeCore, { workflowName: "checkout" });
+  return createWorkflowContext(fakeCore, { workflowName: "checkout", defaultRetention: Retention.days(7) });
 }
 
 const invalidCall = (code: string, field: string): Reply => ({
