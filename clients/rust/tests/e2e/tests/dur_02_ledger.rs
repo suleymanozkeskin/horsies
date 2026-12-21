@@ -374,7 +374,7 @@ async fn scenario(mode: Mode) {
         }
         other => panic!("sign attempt: {other}"),
     }
-    let lost_stamps = invariants::check_lost_then_retried(&attempts["stamp"], &id_w2, "stamp");
+    let lost_stamps = invariants::check_lost_then_retried(&attempts["stamp"], &id_w2, "stamp", true);
     assert_eq!(lost_stamps, 1, "stamp: {:?}", attempts["stamp"]);
     let post = &attempts["post_entry"];
     assert_eq!(

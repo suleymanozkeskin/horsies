@@ -209,14 +209,14 @@ async fn mix_02_the_ledger_graph_with_nodes_on_three_seat_kinds_survives_a_worke
         ),
         ("load", invariants::attempts(&app, &runs.load).await),
     ] {
-        let lost = invariants::check_lost_then_retried(&attempts, &killed, node);
+        let lost = invariants::check_lost_then_retried(&attempts, &killed, node, true);
         assert_eq!(
             lost, 1,
             "{node} stood at its gate at the kill and lost {lost} attempts"
         );
         invariants::check_tokens_grow(&url, node, &[]).await;
     }
-    let _lost = invariants::check_lost_wake_ups(&app, &root, &killed).await;
+    let _lost = invariants::check_lost_wake_ups_with(&app, &root, &killed, invariants::LostWakeUpExpectation::allowing_no_loss()).await;
     invariants::check_no_stuck_run(&app).await;
     app.close().await;
     scenario.finish().expect("the scenario finishes clean");

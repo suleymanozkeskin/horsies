@@ -10,6 +10,7 @@ import * as H from "../../../horsies/src/index.ts";
 import * as helpers from "./helpers.ts";
 import * as harness from "./harness.ts";
 import * as invariants from "./invariants.ts";
+import { microsOf } from "./time.ts";
 import * as ledger from "./ledger.ts";
 import { MODES } from "./programs/common.ts";
 import {
@@ -417,12 +418,12 @@ describe("DUR-01 orders pay, cool off and ship through a kill with compensation"
           assert.equal(startedAt.length, 1, JSON.stringify(records));
           assert.equal(succeededAt.length, 1, JSON.stringify(records));
           assert.ok(
-            (succeededAt[0]?.getTime() ?? 0) - (startedAt[0]?.getTime() ?? 0) >= harness.durationMs(COOL_OFF),
-            `A slept ${String(succeededAt[0]?.getTime())} - ${String(startedAt[0]?.getTime())}, the cool-off is ${String(harness.durationMs(COOL_OFF))}`,
+            (succeededAt[0] ?? 0) - (startedAt[0] ?? 0) >= harness.durationMs(COOL_OFF) * 1000,
+            `A slept ${String(succeededAt[0])} - ${String(startedAt[0])}, the cool-off is ${String(harness.durationMs(COOL_OFF))} ms`,
           );
-          assert.ok((succeededAt[0]?.getTime() ?? 0) >= killTime.getTime(), JSON.stringify([succeededAt[0], killTime]));
+          assert.ok((succeededAt[0] ?? 0) >= microsOf(killTime), JSON.stringify([succeededAt[0], killTime]));
           assert.ok(
-            (succeededAt[0]?.getTime() ?? 0) >= replacementStartedAt.getTime(),
+            (succeededAt[0] ?? 0) >= microsOf(replacementStartedAt),
             JSON.stringify([succeededAt[0], replacementStartedAt]),
           );
           assert.equal(await helpers.openStepOfKind(app, runs.get("A")!, "SLEEP"), false);

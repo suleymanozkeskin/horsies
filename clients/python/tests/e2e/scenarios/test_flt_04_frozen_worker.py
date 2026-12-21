@@ -5,6 +5,7 @@ worker, and it writes nothing when it continues."""
 from __future__ import annotations
 
 import asyncio
+import os
 import signal
 import time
 import uuid
@@ -219,6 +220,15 @@ async def task_snapshot(app: horsies.AsyncHorsies, step_runs: dict[str, Any]) ->
     return {key: await inv.attempts(app, run) for key, run in step_runs.items()}
 
 
+async def replay_late_writes_of_frozen_attempts(starts: list[ledger.BodyStart], url: str) -> None:
+    """Make the late write of each frozen attempt with the exact attempt facts it recorded. The retry on W2 holds
+    the fence of the operation key already; the effect ledger refuses each stale write and keeps it as a refusal."""
+    for start in starts:
+        await ledger.apply_effect_at(
+            url, 'import', start.key, ledger.AttemptFacts(start.operation_key, start.attempt, start.fencing_token)
+        )
+
+
 @pytest.mark.e2e
 @pytest.mark.asyncio
 @pytest.mark.parametrize('mode', MODE_PARAMS)
@@ -265,6 +275,8 @@ async def test_flt_04_frozen_worker_declared_dead_recovers_and_writes_nothing_on
         inv.check_body_starts(scenario.url, {('import', key): 2 for key in KEYS})
         inv.check_tokens_grow(scenario.url, 'import')
         await check_attempts_match_ledger(app, scenario.url, {('import', key): run for key, run in step_runs.items()})
+        await replay_late_writes_of_frozen_attempts(starts_w1, scenario.url)
+        inv.check_refusals(scenario.url, {('import', key, 1) for key in KEYS})
         # The loss of W1 counts its six import attempts too: the root run may hold no wake-up when W1 freezes.
         attempts_before = await task_snapshot(app, step_runs)
         await inv.check_lost_wake_ups(app, root, w1_id, attempts=attempts_before.values())
@@ -356,6 +368,8 @@ async def test_flt_04_frozen_worker_inside_release_wake_up_recovers_after_server
         inv.check_body_starts(scenario.url, {('import', key): 2 for key in KEYS})
         inv.check_tokens_grow(scenario.url, 'import')
         await check_attempts_match_ledger(app, scenario.url, {('import', key): run for key, run in step_runs.items()})
+        await replay_late_writes_of_frozen_attempts(all_starts[: len(KEYS)], scenario.url)
+        inv.check_refusals(scenario.url, {('import', key, 1) for key in KEYS})
 
         attempts_before = await task_snapshot(app, step_runs)
         await inv.check_lost_wake_ups(app, root, w1_id, attempts=attempts_before.values())

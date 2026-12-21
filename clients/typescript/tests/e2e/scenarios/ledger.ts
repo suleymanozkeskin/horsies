@@ -7,13 +7,17 @@
 //
 // Tables (in the scenario database, beside the horsies schema):
 // - `e2e_body_starts`: one row per body start.
+// - `e2e_effect_fences`: the highest fencing token that took the fence of each operation key.
 // - `e2e_effects`: one row per business key; the first apply wins.
 // - `e2e_effect_repeats`: every later apply of a key that already exists, with the operation key that made it.
+// - `e2e_effect_refusals`: every write of a stale attempt that the fence refused, with its facts.
 // - `e2e_gates`: one row per opened gate.
 
 import { performance } from "node:perf_hooks";
 
 import { Client } from "pg";
+
+import type { Micros } from "./time.ts";
 
 export const DATABASE_URL_VARIABLE = "DATABASE_URL";
 /** The variable that names the scenario database in a worker process (set by the harness). */
@@ -37,6 +41,10 @@ CREATE TABLE IF NOT EXISTS e2e_body_starts (
     started_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     task_run_id text
 );
+CREATE TABLE IF NOT EXISTS e2e_effect_fences (
+    operation_key text PRIMARY KEY,
+    fence bigint NOT NULL
+);
 CREATE TABLE IF NOT EXISTS e2e_effects (
     effect text NOT NULL,
     key text NOT NULL,
@@ -55,6 +63,15 @@ CREATE TABLE IF NOT EXISTS e2e_effect_repeats (
     fencing_token bigint NOT NULL,
     applied_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
+CREATE TABLE IF NOT EXISTS e2e_effect_refusals (
+    id bigserial PRIMARY KEY,
+    effect text NOT NULL,
+    key text NOT NULL,
+    operation_key text NOT NULL,
+    attempt integer NOT NULL,
+    fencing_token bigint NOT NULL,
+    refused_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
 CREATE TABLE IF NOT EXISTS e2e_gates (
     gate text PRIMARY KEY,
     opened_at timestamptz NOT NULL DEFAULT clock_timestamp()
@@ -68,7 +85,7 @@ export interface BodyStart {
   readonly attempt: number;
   readonly fencingToken: number;
   readonly pid: number;
-  readonly startedAt: Date;
+  readonly startedAt: Micros;
   readonly taskRunId: string | null;
 }
 
@@ -85,6 +102,15 @@ export interface Repeat {
   readonly key: string;
   readonly operationKey: string;
   readonly attempt: number;
+}
+
+/** A stale attempt whose write the fence refused: its token was not above the fence of its operation key. */
+export interface Refusal {
+  readonly effect: string;
+  readonly key: string;
+  readonly operationKey: string;
+  readonly attempt: number;
+  readonly fencingToken: number;
 }
 
 export interface GateTimedOut {
@@ -139,11 +165,23 @@ export async function openGate(url: string, gate: string): Promise<void> {
   });
 }
 
+const MICROS_SELECT = "((EXTRACT(EPOCH FROM {column}) * 1000000)::bigint)::text";
+
+function microsOfRow(value: unknown, subject: string): Micros {
+  const parsed = Number(String(value));
+
+  if (!Number.isSafeInteger(parsed)) {
+    throw new Error(`${subject}: the database gave ${JSON.stringify(value)}, not whole microseconds`);
+  }
+
+  return parsed;
+}
+
 export async function bodyStarts(url: string, body?: string): Promise<BodyStart[]> {
   return await withClient(url, async (client) => {
     const picked = await client.query(
-      "SELECT body, key, operation_key, attempt, fencing_token, pid, started_at, task_run_id FROM e2e_body_starts"
-      + " WHERE $1::text IS NULL OR body = $1 ORDER BY id",
+      `SELECT body, key, operation_key, attempt, fencing_token, pid, ${MICROS_SELECT.replace("{column}", "started_at")} AS started_micros, task_run_id`
+      + " FROM e2e_body_starts WHERE $1::text IS NULL OR body = $1 ORDER BY id",
       [body ?? null],
     );
 
@@ -154,7 +192,7 @@ export async function bodyStarts(url: string, body?: string): Promise<BodyStart[
       attempt: Number(row.attempt),
       fencingToken: Number(row.fencing_token),
       pid: Number(row.pid),
-      startedAt: row.started_at instanceof Date ? row.started_at : new Date(String(row.started_at)),
+      startedAt: microsOfRow(row.started_micros, "a body start of the ledger"),
       taskRunId: row.task_run_id === null || row.task_run_id === undefined ? null : String(row.task_run_id),
     }));
   });
@@ -191,18 +229,34 @@ export async function repeats(url: string): Promise<Repeat[]> {
   });
 }
 
-export async function startTimes(url: string, body: string): Promise<Map<string, Date[]>> {
+export async function refusals(url: string): Promise<Refusal[]> {
   return await withClient(url, async (client) => {
     const picked = await client.query(
-      "SELECT key, started_at FROM e2e_body_starts WHERE body = $1 ORDER BY id",
+      "SELECT effect, key, operation_key, attempt, fencing_token FROM e2e_effect_refusals ORDER BY id",
+    );
+
+    return picked.rows.map((row) => ({
+      effect: String(row.effect),
+      key: String(row.key),
+      operationKey: String(row.operation_key),
+      attempt: Number(row.attempt),
+      fencingToken: Number(row.fencing_token),
+    }));
+  });
+}
+
+export async function startTimes(url: string, body: string): Promise<Map<string, Micros[]>> {
+  return await withClient(url, async (client) => {
+    const picked = await client.query(
+      `SELECT key, ${MICROS_SELECT.replace("{column}", "started_at")} AS started_micros FROM e2e_body_starts WHERE body = $1 ORDER BY id`,
       [body],
     );
 
-    const times = new Map<string, Date[]>();
+    const times = new Map<string, Micros[]>();
 
     for (const row of picked.rows) {
       const key = String(row.key);
-      const at = row.started_at instanceof Date ? row.started_at : new Date(String(row.started_at));
+      const at = microsOfRow(row.started_micros, "a body start time of the ledger");
       const list = times.get(key) ?? [];
 
       list.push(at);
@@ -213,20 +267,17 @@ export async function startTimes(url: string, body: string): Promise<Map<string,
   });
 }
 
-export async function effectTimes(url: string, effect: string): Promise<Map<string, Date>> {
+export async function effectTimes(url: string, effect: string): Promise<Map<string, Micros>> {
   return await withClient(url, async (client) => {
     const picked = await client.query(
-      "SELECT key, applied_at FROM e2e_effects WHERE effect = $1",
+      `SELECT key, ${MICROS_SELECT.replace("{column}", "applied_at")} AS applied_micros FROM e2e_effects WHERE effect = $1`,
       [effect],
     );
 
-    const times = new Map<string, Date>();
+    const times = new Map<string, Micros>();
 
     for (const row of picked.rows) {
-      times.set(
-        String(row.key),
-        row.applied_at instanceof Date ? row.applied_at : new Date(String(row.applied_at)),
-      );
+      times.set(String(row.key), microsOfRow(row.applied_micros, "an effect time of the ledger"));
     }
 
     return times;
@@ -236,8 +287,10 @@ export async function effectTimes(url: string, effect: string): Promise<Map<stri
 // --- Body side
 
 const START_SQL = "INSERT INTO e2e_body_starts (body, key, operation_key, attempt, fencing_token, pid, task_run_id) VALUES ($1, $2, $3, $4, $5, $6, $7)";
+const TAKE_FENCE_SQL = "INSERT INTO e2e_effect_fences (operation_key, fence) VALUES ($1, $2) ON CONFLICT (operation_key) DO UPDATE SET fence = EXCLUDED.fence WHERE e2e_effect_fences.fence <= EXCLUDED.fence RETURNING fence";
 const EFFECT_SQL = "INSERT INTO e2e_effects (effect, key, operation_key, attempt, fencing_token) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (effect, key) DO NOTHING RETURNING effect";
 const REPEAT_SQL = "INSERT INTO e2e_effect_repeats (effect, key, operation_key, attempt, fencing_token) VALUES ($1, $2, $3, $4, $5)";
+const REFUSAL_SQL = "INSERT INTO e2e_effect_refusals (effect, key, operation_key, attempt, fencing_token) VALUES ($1, $2, $3, $4, $5)";
 
 export async function recordStart(
   body: string,
@@ -259,23 +312,49 @@ export async function recordStart(
 }
 
 export async function applyEffect(effect: string, key: string, facts: AttemptFacts): Promise<void> {
-  await withClient(databaseUrl(), async (client) => {
-    const first = await client.query(EFFECT_SQL, [
-      effect,
-      key,
-      facts.operationKey,
-      facts.attempt,
-      facts.fencingToken,
-    ]);
+  await applyEffectAt(databaseUrl(), effect, key, facts);
+}
 
-    if (first.rows.length === 0) {
-      await client.query(REPEAT_SQL, [
-        effect,
-        key,
-        facts.operationKey,
-        facts.attempt,
-        facts.fencingToken,
-      ]);
+/** `applyEffect` on the database at `url` (the harness side, with the attempt facts of a stale writer). */
+export async function applyEffectAt(url: string, effect: string, key: string, facts: AttemptFacts): Promise<void> {
+  await withClient(url, async (client) => {
+    await client.query("BEGIN");
+
+    try {
+      const fence = await client.query(TAKE_FENCE_SQL, [facts.operationKey, facts.fencingToken]);
+
+      if (fence.rows.length === 0) {
+        await client.query(REFUSAL_SQL, [
+          effect,
+          key,
+          facts.operationKey,
+          facts.attempt,
+          facts.fencingToken,
+        ]);
+      } else {
+        const first = await client.query(EFFECT_SQL, [
+          effect,
+          key,
+          facts.operationKey,
+          facts.attempt,
+          facts.fencingToken,
+        ]);
+
+        if (first.rows.length === 0) {
+          await client.query(REPEAT_SQL, [
+            effect,
+            key,
+            facts.operationKey,
+            facts.attempt,
+            facts.fencingToken,
+          ]);
+        }
+      }
+
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
     }
   });
 }

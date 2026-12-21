@@ -43,6 +43,10 @@ CREATE TABLE IF NOT EXISTS e2e_body_starts (
     pid integer NOT NULL,
     started_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
+CREATE TABLE IF NOT EXISTS e2e_effect_fences (
+    operation_key text PRIMARY KEY,
+    fence bigint NOT NULL
+);
 CREATE TABLE IF NOT EXISTS e2e_effects (
     effect text NOT NULL,
     key text NOT NULL,
@@ -60,6 +64,15 @@ CREATE TABLE IF NOT EXISTS e2e_effect_repeats (
     attempt integer NOT NULL,
     fencing_token bigint NOT NULL,
     applied_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+CREATE TABLE IF NOT EXISTS e2e_effect_refusals (
+    id bigserial PRIMARY KEY,
+    effect text NOT NULL,
+    key text NOT NULL,
+    operation_key text NOT NULL,
+    attempt integer NOT NULL,
+    fencing_token bigint NOT NULL,
+    refused_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
 CREATE TABLE IF NOT EXISTS e2e_gates (
     gate text PRIMARY KEY,
@@ -129,6 +142,16 @@ pub struct BodyStart {
     pub fencing_token: u64,
     pub pid: u32,
     pub started_at: DateTime<Utc>,
+}
+
+/// A stale attempt whose write the fence refused: its token was not above the fence of its operation key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+    pub effect: String,
+    pub key: String,
+    pub operation_key: String,
+    pub attempt: u32,
+    pub fencing_token: u64,
 }
 
 /// The first apply of a business key.
@@ -330,6 +353,30 @@ pub async fn repeats(url: &str) -> Result<Vec<Repeat>, LedgerError> {
         .collect()
 }
 
+/// Every write of a stale attempt that the fence refused, oldest first.
+pub async fn refusals(url: &str) -> Result<Vec<Refusal>, LedgerError> {
+    let client = connect(url).await?;
+    let rows = client
+        .query(
+            "SELECT effect, key, operation_key, attempt, fencing_token FROM e2e_effect_refusals ORDER BY id",
+            &[],
+        )
+        .await
+        .map_err(|cause| statement_error("read the refusals", cause))?;
+    let subject = "a refusal of the ledger";
+    rows.iter()
+        .map(|row| {
+            Ok(Refusal {
+                effect: row.get(0),
+                key: row.get(1),
+                operation_key: row.get(2),
+                attempt: unsigned(row.get(3), subject)?,
+                fencing_token: unsigned_token(row.get(4), subject)?,
+            })
+        })
+        .collect()
+}
+
 /// The database time of each start of `body`, by business key, oldest first (for order checks).
 pub async fn start_times(
     url: &str,
@@ -397,7 +444,9 @@ pub async fn record_start_at(
     Ok(())
 }
 
-/// Apply the effect `effect` of the business key `key` once; a later apply is kept as a repeat.
+/// Apply the effect `effect` of the business key `key` once. Take the fence of the operation key with the attempt's
+/// token first: a token below the fence is a stale write, refused and kept as a refusal. A later apply by an attempt
+/// that holds the fence is kept as a repeat.
 pub async fn apply_effect(effect: &str, key: &str, facts: &BodyAttempt) -> Result<(), LedgerError> {
     apply_effect_at(&url_of_process()?, effect, key, facts).await
 }
@@ -411,24 +460,51 @@ pub async fn apply_effect_at(
 ) -> Result<(), LedgerError> {
     let subject = "apply an effect";
     let (attempt, token) = (facts.attempt_column(subject)?, facts.token_column(subject)?);
-    let client = connect(url).await?;
-    let first = client
+    let mut client = connect(url).await?;
+    let transaction = client
+        .transaction()
+        .await
+        .map_err(|cause| statement_error("begin the effect transaction", cause))?;
+    let fence = transaction
         .query_opt(
-            "INSERT INTO e2e_effects (effect, key, operation_key, attempt, fencing_token) VALUES ($1, $2, $3, $4, $5) \
-             ON CONFLICT (effect, key) DO NOTHING RETURNING effect",
-            &[&effect, &key, &facts.operation_key, &attempt, &token],
+            "INSERT INTO e2e_effect_fences (operation_key, fence) VALUES ($1, $2) \
+             ON CONFLICT (operation_key) DO UPDATE SET fence = EXCLUDED.fence \
+             WHERE e2e_effect_fences.fence <= EXCLUDED.fence RETURNING fence",
+            &[&facts.operation_key, &token],
         )
         .await
-        .map_err(|cause| statement_error(subject, cause))?;
-    if first.is_none() {
-        let _rows = client
+        .map_err(|cause| statement_error("take the effect fence", cause))?;
+    if fence.is_none() {
+        let _rows = transaction
             .execute(
-                "INSERT INTO e2e_effect_repeats (effect, key, operation_key, attempt, fencing_token) VALUES ($1, $2, $3, $4, $5)",
+                "INSERT INTO e2e_effect_refusals (effect, key, operation_key, attempt, fencing_token) VALUES ($1, $2, $3, $4, $5)",
                 &[&effect, &key, &facts.operation_key, &attempt, &token],
             )
             .await
-            .map_err(|cause| statement_error("keep a repeated effect", cause))?;
+            .map_err(|cause| statement_error("keep a refused effect", cause))?;
+    } else {
+        let first = transaction
+            .query_opt(
+                "INSERT INTO e2e_effects (effect, key, operation_key, attempt, fencing_token) VALUES ($1, $2, $3, $4, $5) \
+                 ON CONFLICT (effect, key) DO NOTHING RETURNING effect",
+                &[&effect, &key, &facts.operation_key, &attempt, &token],
+            )
+            .await
+            .map_err(|cause| statement_error(subject, cause))?;
+        if first.is_none() {
+            let _rows = transaction
+                .execute(
+                    "INSERT INTO e2e_effect_repeats (effect, key, operation_key, attempt, fencing_token) VALUES ($1, $2, $3, $4, $5)",
+                    &[&effect, &key, &facts.operation_key, &attempt, &token],
+                )
+                .await
+                .map_err(|cause| statement_error("keep a repeated effect", cause))?;
+        }
     }
+    transaction
+        .commit()
+        .await
+        .map_err(|cause| statement_error("commit the effect transaction", cause))?;
     Ok(())
 }
 

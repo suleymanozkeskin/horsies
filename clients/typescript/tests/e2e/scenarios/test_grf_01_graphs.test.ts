@@ -9,6 +9,7 @@ import * as helpers from "./helpers.ts";
 import * as helpersH from "./helpers_h.ts";
 import * as harness from "./harness.ts";
 import * as invariants from "./invariants.ts";
+import { microsOf } from "./time.ts";
 import * as ledger from "./ledger.ts";
 import { MODES, RETRY_DELAY } from "./programs/common.ts";
 import {
@@ -307,15 +308,15 @@ async function checkDagNodes(
   return runs;
 }
 
-async function checkJoinOrder(app: H.Horsies, starts: Map<string, Date[]>, applied: Map<string, Date>, run: invariants.AnyWorkflowRunRef): Promise<void> {
+async function checkJoinOrder(app: H.Horsies, starts: Map<string, number[]>, applied: Map<string, number>, run: invariants.AnyWorkflowRunRef): Promise<void> {
   // A node began only after every parent that it waits for ended: after the parent step's end time, and after the
   // effect of a completed parent; for the review, after the step ends of the failed parents too; rate_lookup started
   // three times, one retry delay apart.
-  const endedSteps = new Map<string, Date>();
+  const endedSteps = new Map<string, number>();
 
   for (const step of await invariants.steps(app, run)) {
     if (step.state === "ENDED" && step.node !== undefined) {
-      endedSteps.set(step.node, step.recordedAt);
+      endedSteps.set(step.node, microsOf(step.recordedAt));
     }
   }
 
@@ -327,13 +328,13 @@ async function checkJoinOrder(app: H.Horsies, starts: Map<string, Date[]>, appli
       const parentDone = helpersH.must(applied.get(keyOf(DAG, parent)), `no effect of ${parent}`);
 
       assert.ok(
-        firstStart.getTime() >= parentDone.getTime(),
+        firstStart >= parentDone,
         `${node} began before its parent ${parent} completed`,
       );
       const parentStepEnd = helpersH.must(endedSteps.get(parent), `no end time of step ${parent}`);
 
       assert.ok(
-        firstStart.getTime() >= parentStepEnd.getTime(),
+        firstStart >= parentStepEnd,
         `${node} began before its parent ${parent} step ended`,
       );
     }
@@ -342,19 +343,19 @@ async function checkJoinOrder(app: H.Horsies, starts: Map<string, Date[]>, appli
   const reviewStart = helpersH.must(starts.get(keyOf(DAG, "review"))?.[0], "no start of review");
   const mergeDone = helpersH.must(applied.get(keyOf(DAG, "merge")), "no effect of merge");
 
-  assert.ok(reviewStart.getTime() >= mergeDone.getTime(), "review began before merge completed");
+  assert.ok(reviewStart >= mergeDone, "review began before merge completed");
   const mergeStepEnd = helpersH.must(endedSteps.get("merge"), "no end time of step merge");
 
-  assert.ok(reviewStart.getTime() >= mergeStepEnd.getTime(), "review began before merge step ended");
+  assert.ok(reviewStart >= mergeStepEnd, "review began before merge step ended");
 
   for (const failed of FAILED_NODES) {
     const failedStepEnd = helpersH.must(endedSteps.get(failed), `no end time of step ${failed}`);
 
-    assert.ok(reviewStart.getTime() >= failedStepEnd.getTime(), `review began before ${failed} step ended`);
+    assert.ok(reviewStart >= failedStepEnd, `review began before ${failed} step ended`);
     const times = helpersH.must(starts.get(keyOf(DAG, failed)), `no start of ${failed}`);
     const last = helpersH.must(times[times.length - 1], `no start time of ${failed}`);
 
-    assert.ok(reviewStart.getTime() >= last.getTime(), `review began before ${failed} started its last body`);
+    assert.ok(reviewStart >= last, `review began before ${failed} started its last body`);
   }
 
   const rateStarts = helpersH.must(starts.get(keyOf(DAG, "rate_lookup")), "no starts of rate_lookup");
@@ -364,11 +365,11 @@ async function checkJoinOrder(app: H.Horsies, starts: Map<string, Date[]>, appli
   for (let index = 1; index < rateStarts.length; index += 1) {
     const earlier = helpersH.must(rateStarts[index - 1], "missing earlier rate_lookup start");
     const later = helpersH.must(rateStarts[index], "missing later rate_lookup start");
-    const gapMs = later.getTime() - earlier.getTime();
+    const gapMicros = later - earlier;
 
     assert.ok(
-      gapMs >= harness.durationMs(RETRY_DELAY),
-      `rate_lookup retried after ${String(gapMs)} ms, the delay is ${String(harness.durationMs(RETRY_DELAY))} ms`,
+      gapMicros >= harness.durationMs(RETRY_DELAY) * 1000,
+      `rate_lookup retried after ${String(gapMicros / 1000)} ms, the delay is ${String(harness.durationMs(RETRY_DELAY))} ms`,
     );
   }
 

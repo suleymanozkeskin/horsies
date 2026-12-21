@@ -493,7 +493,7 @@ async fn scenario(mode: Mode) {
 
     // no_stuck_run, and the kill left no lost wake-up.
     invariants::check_no_stuck_run(&app).await;
-    let _lost = invariants::check_lost_wake_ups(&app, &orchestrated_run, &killed_worker).await;
+    let _lost = invariants::check_lost_wake_ups_with(&app, &orchestrated_run, &killed_worker, invariants::LostWakeUpExpectation::allowing_no_loss()).await;
 
     app.close().await;
     scenario.finish().expect("the scenario finishes clean");

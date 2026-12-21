@@ -345,7 +345,12 @@ async def record_counted_start_async(body: str, key: str, facts: AttemptFacts) -
 
 async def apply_effect_async(effect: str, key: str, facts: AttemptFacts) -> None:
     """The async form of `apply_effect`."""
-    async with await psycopg.AsyncConnection.connect(_url()) as connection:
+    await apply_effect_at(_url(), effect, key, facts)
+
+
+async def apply_effect_at(url: str, effect: str, key: str, facts: AttemptFacts) -> None:
+    """`apply_effect` on the database at `url` (the harness side, with the attempt facts of a stale writer)."""
+    async with await psycopg.AsyncConnection.connect(url) as connection:
         cursor = await connection.execute(_TAKE_FENCE_SQL, (facts.operation_key, facts.fencing_token))
         if await cursor.fetchone() is None:
             await connection.execute(

@@ -9,6 +9,7 @@ import * as H from "../../../horsies/src/index.ts";
 import * as helpers from "./helpers.ts";
 import * as harness from "./harness.ts";
 import * as invariants from "./invariants.ts";
+import { microsOf } from "./time.ts";
 import * as ledger from "./ledger.ts";
 import { MODES } from "./programs/common.ts";
 import { gateName } from "./programs/gated.ts";
@@ -215,7 +216,7 @@ describe("SIG-05 end requests reach durable parents with every kind of open chil
               assert.ok(
                 flushEffectAt !== undefined
                   && ledgerEnd !== undefined
-                  && ledgerEnd.getTime() <= flushEffectAt.getTime(),
+                  && ledgerEnd <= microsOf(flushEffectAt),
                 JSON.stringify([ledgerEnd, flushEffectAt]),
               );
 

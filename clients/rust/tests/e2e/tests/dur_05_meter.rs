@@ -245,7 +245,7 @@ async fn scenario(mode: Mode) {
     assert_eq!(operation_keys.len(), TOTAL_USAGES as usize);
 
     // signals_once: the 20 accepted usages, in order, each consumed once; the repeats are not accepted.
-    invariants::check_signals_once(&app, &run, &deliveries).await;
+    invariants::check_signals_once(&app, &run, &deliveries.iter().map(|delivery| (*delivery, invariants::SignalResolution::Consumed)).collect::<Vec<_>>()).await;
     invariants::check_origin(&app, &run, &horsies::Origin::SentByCaller).await;
 
     // The greedy run ignores its segment size: it is quarantined SEGMENT_FULL after its fifth step, then cancelled.

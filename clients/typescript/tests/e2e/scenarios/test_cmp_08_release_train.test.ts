@@ -10,6 +10,7 @@ import * as H from "../../../horsies/src/index.ts";
 import * as helpers from "./helpers.ts";
 import * as harness from "./harness.ts";
 import * as invariants from "./invariants.ts";
+import { microsOf } from "./time.ts";
 import * as ledger from "./ledger.ts";
 import * as mix from "./mix.ts";
 import { MODES } from "./programs/common.ts";
@@ -322,7 +323,7 @@ describe("CMP-08 release train joins skips and nested failures through a worker 
           const bEvents = await invariants.history(app, childOf(children, "build_b"));
 
           assert.ok(
-            (await mix.effectTime(url, "note", TRAIN_ID)).getTime() < mix.endEventTime(bEvents).getTime(),
+            await mix.effectTime(url, "note", TRAIN_ID) < microsOf(mix.endEventTime(bEvents)),
             "the note effect was not applied before build_b ended",
           );
           const audit = await app.step(root, "audit", prog.auditTask);
