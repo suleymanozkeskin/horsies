@@ -715,16 +715,19 @@ async fn release_unbeginnable_ahead(
 ) {
     for attempt in attempts {
         let id = attempt.read.claimed.task_run_id;
+        let attempt_number = attempt.read.claimed.attempt;
         coordinator.release_held_claim(id);
         match coordinator.release_claimed_ahead(&attempt).await {
             Ok(released) => tracing::warn!(
                 task_run_id = %id,
+                attempt = i64::from(attempt_number),
                 execution_mode = %attempt.read.claimed.execution_mode,
                 released = ?released,
                 "released a claimed-ahead attempt that could not begin within the hold bound"
             ),
             Err(error) => tracing::warn!(
                 task_run_id = %id,
+                attempt = i64::from(attempt_number),
                 %error,
                 "failed to release an unbeginnable claimed-ahead attempt ({error}); it waits for \
                  its claim lease"
@@ -1085,6 +1088,7 @@ fn dispatch(serving: &Serving, dispatchable: DispatchableAttempt) {
                 if let Err(error) = coordinator.settle_input_not_text(&attempt).await {
                     tracing::error!(
                         task_run_id = %attempt.task_run_id,
+                        attempt = i64::from(attempt.attempt),
                         %error,
                         "the end of an attempt whose input is not text was not written: {error}"
                     );
@@ -1215,7 +1219,7 @@ pub(super) fn offer_killed_span(
     };
     let Some(error_code) = BuiltInCode::from_str_code(error_code) else {
         tracing::error!(
-            task_id = %task.task_id,
+            task_run_id = %task.task_id,
             attempt = task.retry.attempt().get(),
             trace_id = task.trace_id.log_field(),
             "the code {error_code} of an attempt that the worker ended is no built-in code; its \
@@ -1278,7 +1282,7 @@ pub(super) fn log_settlement(task: &ClaimedTask, settlement: Settlement) {
         | Settlement::EndBatcherClosed(_)
         | Settlement::HeldEndsAtBound
         | Settlement::WriteFailed => tracing::warn!(
-            task_id = %task.task_id,
+            task_run_id = %task.task_id,
             attempt = task.retry.attempt().get(),
             trace_id = task.trace_id.log_field(),
             settlement = ?settlement,
@@ -1532,15 +1536,18 @@ async fn stop_serving(
 async fn release_claimed_ahead(coordinator: &WorkerCoordinator, ahead: &ClaimedAhead) {
     for attempt in ahead.take_all() {
         let id = attempt.read.claimed.task_run_id;
+        let attempt_number = attempt.read.claimed.attempt;
         coordinator.release_held_claim(id);
         match coordinator.release_claimed_ahead(&attempt).await {
             Ok(released) => tracing::info!(
                 task_run_id = %id,
+                attempt = i64::from(attempt_number),
                 released = ?released,
                 "the worker stopped while it held a claim-ahead attempt; its claim is released"
             ),
             Err(error) => tracing::warn!(
                 task_run_id = %id,
+                attempt = i64::from(attempt_number),
                 %error,
                 "the claim of a claim-ahead attempt was not released at the stop ({error}); it \
                  waits for its claim lease"
@@ -1654,7 +1661,7 @@ mod settlement_log_tests {
         assert_eq!(logged.len(), 5, "{logged:?}");
         let id_text = task_id.to_string();
         for event in &logged {
-            assert_eq!(event.field("task_id"), Some(id_text.as_str()));
+            assert_eq!(event.field("task_run_id"), Some(id_text.as_str()));
         }
     }
 }

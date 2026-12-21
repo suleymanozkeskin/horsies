@@ -1211,7 +1211,7 @@ pub async fn run_death_watch_pass(
 pub(crate) fn log_stale_running_task_failed(task_id: Uuid, attempt: i16, trace_id: Option<Uuid>) {
     tracing::info!(
         target: STALE_RUNNING_PASS,
-        %task_id,
+        task_run_id = %task_id,
         attempt,
         trace_id = trace_id.map(tracing::field::display),
         "stale RUNNING task marked FAILED",
