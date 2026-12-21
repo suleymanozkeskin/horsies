@@ -124,6 +124,7 @@ def _walk_fields(value: object, hints: Mapping[str, object], *, depth: int, name
     if isinstance(value, type) or not (dataclasses.is_dataclass(value) or hasattr(type(value), 'model_fields')):
         return None
     for name in names:
+        # kein-slop: ignore[no-dynamic-getattr] -- each field is read by the name that the dataclass or the model declares
         found = _walk(getattr(value, name, None), _declared_hint(hints.get(name, object)), depth=depth + 1)
         if found is not None:
             return found.under(name)
