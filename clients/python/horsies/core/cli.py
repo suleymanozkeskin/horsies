@@ -18,6 +18,7 @@ from horsies._definitions import Definitions
 from horsies._outcomes import Err, LiveCheckFoundProblems, LiveCheckOutcome, LiveCheckPassed, NotChecked, Ok
 from horsies._reasons import DeployError, HorsiesDefect, InvalidCall, TransientError
 from horsies._runs import WORKER_EXIT_CODE_NUMBERS, WorkerExitCode
+from horsies.core.bridge_dict import BridgeDict
 from horsies.core.compile import compile_database_config
 from horsies.core.settings import publish_app_locator
 from horsies.core.wire_fields import required_field
@@ -65,7 +66,7 @@ def _problem_dicts(problems: tuple[ConfigProblem, ...]) -> list[dict[str, str]]:
     ]
 
 
-def _default_dicts(passed: CheckPassed) -> list[dict[str, object]]:
+def _default_dicts(passed: CheckPassed) -> list[BridgeDict]:
     return [
         {
             'subject': definition.subject.text,
@@ -75,7 +76,7 @@ def _default_dicts(passed: CheckPassed) -> list[dict[str, object]]:
     ]
 
 
-def _write_check_report(report: dict[str, object]) -> int:
+def _write_check_report(report: BridgeDict) -> int:
     """Writes a core-rendered check report verbatim and returns its exit code."""
     assert isinstance(report['lines'], list)
     # SAFETY: the core renders each line as a `[stream, text]` pair of strings; `isinstance` leaves the list items unknown.
