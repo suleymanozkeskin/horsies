@@ -45,8 +45,8 @@ import {
 } from "../support/cli_worker.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
-const CHILD_HOST_URL = pathToFileURL(path.join(TS_ROOT, "horsies/src/v9/child_host.ts")).href;
-const BRIDGE_URL = pathToFileURL(path.join(TS_ROOT, "horsies/src/v9/bridge.ts")).href;
+const CHILD_HOST_URL = pathToFileURL(path.join(TS_ROOT, "horsies/src/engine/child_host.ts")).href;
+const BRIDGE_URL = pathToFileURL(path.join(TS_ROOT, "horsies/src/engine/bridge.ts")).href;
 
 /** The task whose `attempt.metadata()` the worker script makes fail in the child, before its seat dispatch reads it. */
 const METADATA_FAULT_TASK = "seat_metadata_fault";

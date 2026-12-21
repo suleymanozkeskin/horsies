@@ -41,7 +41,7 @@ pub struct OutputWriter {
 
 impl OutputWriter {
     pub async fn write(&self, chunk: &[u8]) {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -58,52 +58,52 @@ impl NoWaitApp {
         &self,
         call: TaskCall<In, T, E>,
     ) -> SendOutcome<TaskRunRef<In, T, E>> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub async fn send_keyed<In: Value, T: Value, E: HorsiesError>(
         &self,
         call: TaskCall<In, T, E>,
         key: Once,
     ) -> KeyedSendOutcome<TaskRunRef<In, T, E>> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// 1 to 1,000 unkeyed sends in one transaction.
     pub async fn send_batch<In: Value, T: Value, E: HorsiesError>(
         &self,
         calls: Vec<TaskCall<In, T, E>>,
     ) -> BatchSendOutcome<TaskRunRef<In, T, E>> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// 1 to 1,000 keyed sends in one transaction.
     pub async fn send_batch_keyed<In: Value, T: Value, E: HorsiesError>(
         &self,
         items: Vec<(TaskCall<In, T, E>, Once)>,
     ) -> BatchSendOutcome<TaskRunRef<In, T, E>, KeyedBatchSendReason, LostReply<RepairBySameCall>> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub async fn start<S: StartCall>(&self, call: S) -> StartOutcome<S::Run> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub async fn start_keyed<S: StartCall>(
         &self,
         call: S,
         key: Once,
     ) -> KeyedStartOutcome<S::Run> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// 1 to 1,000 unkeyed starts of one workflow in one transaction.
     pub async fn start_batch<S: StartCall>(
         &self,
         calls: Vec<S>,
     ) -> BatchStartOutcome<S::Run> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// 1 to 1,000 keyed starts of one workflow in one transaction.
     pub async fn start_batch_keyed<S: StartCall>(
         &self,
         items: Vec<(S, Once)>,
     ) -> BatchStartOutcome<S::Run, KeyedBatchStartReason, LostReply<RepairBySameCall>> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Sends a signal to an open workflow run. A signal with a reply type goes to a durable-function run only.
     pub async fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: LostReplyRepair>(
@@ -111,7 +111,7 @@ impl NoWaitApp {
         run: &W,
         signal: SignalCall<P, R, K>,
     ) -> SignalOutcome<R, SignalReason, LostReply<K>> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Signals the key's open run, or starts a run with the key and the signal, in one transaction.
     pub async fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: LostReplyRepair>(
@@ -120,28 +120,28 @@ impl NoWaitApp {
         key: Once,
         signal: SignalCall<P, R, K>,
     ) -> SignalOrStartOutcome<S::Run, R, SignalOrStartReason, LostReply<K>> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub async fn state<R: RunRef>(&self, run: &R) -> Result<R::State, ReadReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// The ref of the form that a workflow run has, from its id alone (values left encoded).
     pub async fn workflow_run(
         &self,
         id: &WorkflowRunId,
     ) -> Result<crate::outcomes::EncodedWorkflowRunRef, WorkflowRunReadReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub async fn published<R: RunRef, V: Value>(
         &self,
         run: &R,
         value: PublishedValue<V>,
     ) -> Result<PublishedAnswer<V>, PublishedReadReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Repairs a lost reply: finds the first call, or makes the same request now with the same run id.
     pub async fn repeat<M: Repeatable>(&self, maybe: M) -> M::Outcome {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub async fn cancel<R: RunRef>(
         &self,
@@ -149,21 +149,21 @@ impl NoWaitApp {
         how: R::CancelHow,
         reason: &str,
     ) -> CommandOutcome<R::NoWaitCancelReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub async fn pause<W: WorkflowRef>(
         &self,
         run: &W,
         reason: &str,
     ) -> CommandOutcome<NoWaitWorkflowCommandReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub async fn resume<W: WorkflowRef>(
         &self,
         run: &W,
         reason: &str,
     ) -> CommandOutcome<NoWaitWorkflowCommandReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub async fn unblock<W: WorkflowRef>(
         &self,
@@ -171,7 +171,7 @@ impl NoWaitApp {
         quarantine: &QuarantineId,
         reason: &str,
     ) -> CommandOutcome<NoWaitUnblockReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Ends the workflow run as failed (`FailedByRun`) and cancels its open steps.
     pub async fn fail<W: WorkflowRef>(
@@ -180,7 +180,7 @@ impl NoWaitApp {
         running_steps: RunningSteps,
         reason: &str,
     ) -> CommandOutcome<NoWaitWorkflowCommandReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Asks a durable-function run to end (`window` above 0).
     pub async fn request_end<In, T, E>(
@@ -189,7 +189,7 @@ impl NoWaitApp {
         window: Duration,
         reason: &str,
     ) -> EndRequestOutcome<NoWaitRequestEndReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub async fn move_to_version<In, T, E>(
         &self,
@@ -197,7 +197,7 @@ impl NoWaitApp {
         version: u16,
         reason: &str,
     ) -> VersionMoveOutcome<NoWaitVersionMoveReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -215,49 +215,49 @@ impl Attempt {
     /// The same text in every attempt of this task run: the idempotency key of an outside system that compares keys
     /// for equality.
     pub fn operation_key(&self) -> &str {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// A number that grows with every attempt. Give it only to a store that compares tokens and refuses an older one.
     pub fn fencing_token(&self) -> u64 {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn app(&self) -> &NoWaitApp {
         &self.app
     }
     pub fn run(&self) -> &TaskRunId {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// 1-based attempt number.
     pub fn number(&self) -> u32 {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// The worker that claimed this attempt, or `AttemptWorker::RanOnTestRuntime` when the test runtime ran it.
     pub fn worker(&self) -> &AttemptWorker {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// What made this run.
     pub fn origin(&self) -> &Origin {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// The top-level origin of this run's lineage (through steps, children, reruns and end hooks).
     pub fn root_origin(&self) -> &Origin {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// The stop request that reached the attempt, or none.
     pub fn stop_request(&self) -> StopRequestAnswer {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Publishes the latest value of a declared name. No outcome: horsies records a failed publish, and the attempt
     /// goes on.
     pub async fn publish<V: Value>(&self, value: PublishedValue<V>, current: V) {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// The latest value that this task run published under this name (an earlier attempt, or this one).
     pub async fn read_published<V: Value>(
         &self,
         value: PublishedValue<V>,
     ) -> Result<PublishedAnswer<V>, AttemptReadReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -329,7 +329,7 @@ pub struct EndRequested {
 impl EndRequested {
     /// The stop of a body that accepts the end request: the run ends cancelled (`EndRequestAcceptedByCode`).
     pub fn end_run_cancelled<E>(&self) -> RunStop<E> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -385,26 +385,26 @@ pub struct ChangeOf;
 impl ChangeOf {
     /// Waits for `run` to end.
     pub fn end<R: RunRef>(run: &R) -> WaitMember<Result<RunEndAnswer<R>, R::ChangeOfEndReason>> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Answers a workflow run's state at once, with its change token. A task run has no state wait: wait for its end
     /// or a published value.
     pub fn state<W: WorkflowRef>(run: &W) -> WaitMember<Result<Seen<WorkflowRunState>, RecordedReadReason>> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Waits for a workflow run's next state change after `after`.
     pub fn state_after<W: WorkflowRef>(
         run: &W,
         after: ChangeToken,
     ) -> WaitMember<Result<Seen<WorkflowRunState>, ChangeOfStateAfterReason>> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Answers the latest published value at once if one exists, else waits for the first one.
     pub fn published<R: RunRef, V: Value>(
         run: &R,
         value: PublishedValue<V>,
     ) -> WaitMember<Result<Seen<V>, ChangeOfPublishedReason>> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Waits for the next published value after `after`.
     pub fn published_after<R: RunRef, V: Value>(
@@ -412,11 +412,11 @@ impl ChangeOf {
         value: PublishedValue<V>,
         after: ChangeToken,
     ) -> WaitMember<Result<Seen<V>, ChangeOfPublishedAfterReason>> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Waits for the reply to a signal whose reply type crosses the wire.
     pub fn reply<R: Value>(signaled: &Signaled<R>) -> WaitMember<Result<ReplyAnswer<R>, ChangeOfReplyReason>> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -713,7 +713,7 @@ macro_rules! attempt_not_failure_from {
         $(
             impl<E> From<$reason> for AttemptStop<E> {
                 fn from(reason: $reason) -> AttemptStop<E> {
-                    unimplemented!("API v10 design crate")
+                    unimplemented!("API design crate")
                 }
             }
         )*
@@ -743,7 +743,7 @@ macro_rules! attempt_keyed_maybe_from {
         $(
             impl<E, $($param),*> From<$maybe<$($param,)* LostReply<RepairBySameCall>>> for AttemptStop<E> {
                 fn from(maybe: $maybe<$($param,)* LostReply<RepairBySameCall>>) -> AttemptStop<E> {
-                    unimplemented!("API v10 design crate")
+                    unimplemented!("API design crate")
                 }
             }
         )*
@@ -764,7 +764,7 @@ macro_rules! attempt_read_failure_from {
         $(
             impl<E> From<$reason> for AttemptStop<E> {
                 fn from(reason: $reason) -> AttemptStop<E> {
-                    unimplemented!("API v10 design crate")
+                    unimplemented!("API design crate")
                 }
             }
         )*
@@ -858,7 +858,7 @@ pub struct WorkflowContext {
 impl WorkflowContext {
     /// Runs a task as a queued step (its call carries the deadline and the priority) and waits for its end.
     pub async fn run_step<In: Value, T: Value, E: HorsiesError>(&self, call: TaskCall<In, T, E>) -> StepOutcome<T, E> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// As `run_step`, with 1 to 8 end hooks that start when the step ends.
     pub async fn run_step_with_end_hooks<In: Value, T: Value, E: HorsiesError>(
@@ -866,14 +866,14 @@ impl WorkflowContext {
         call: TaskCall<In, T, E>,
         hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>,
     ) -> StepOutcome<T, E> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Starts a queued step and does not wait; wait on the [`Pending`].
     pub async fn start_step<In: Value, T: Value, E: HorsiesError>(
         &self,
         call: TaskCall<In, T, E>,
     ) -> Pending<StepOutcome<T, E>> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// As `start_step`, with 1 to 8 end hooks.
     pub async fn start_step_with_end_hooks<In: Value, T: Value, E: HorsiesError>(
@@ -881,7 +881,7 @@ impl WorkflowContext {
         call: TaskCall<In, T, E>,
         hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>,
     ) -> Pending<StepOutcome<T, E>> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Runs a short task in the wake-up's own seat, with no queue round trip (an isolated or limited task is a check
     /// problem). Its call (`Task::inline_call`) has no deadline and no priority.
@@ -889,7 +889,7 @@ impl WorkflowContext {
         &self,
         call: InlineStepCall<In, T, E>,
     ) -> StepOutcome<T, E> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// As `run_inline_step`, with 1 to 8 end hooks.
     pub async fn run_inline_step_with_end_hooks<In: Value, T: Value, E: HorsiesError>(
@@ -897,14 +897,14 @@ impl WorkflowContext {
         call: InlineStepCall<In, T, E>,
         hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>,
     ) -> StepOutcome<T, E> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Reads and writes tables in the horsies database and records the step in one transaction, exactly once.
     pub async fn run_database_step<In: Value, T: Value, E: HorsiesError>(
         &self,
         call: DatabaseStepCall<In, T, E>,
     ) -> StepOutcome<T, E> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// As `run_database_step`, with 1 to 8 end hooks.
     pub async fn run_database_step_with_end_hooks<In: Value, T: Value, E: HorsiesError>(
@@ -912,12 +912,12 @@ impl WorkflowContext {
         call: DatabaseStepCall<In, T, E>,
         hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>,
     ) -> StepOutcome<T, E> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Runs a child workflow (cancelled if this run ends) and waits for its end. A graph child can end
     /// `EndJoinNotMet`.
     pub async fn run_child<S: StartCall>(&self, call: S) -> ChildOutcome<S::Run> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// As `run_child`, with 1 to 8 end hooks.
     pub async fn run_child_with_end_hooks<S: StartCall>(
@@ -925,7 +925,7 @@ impl WorkflowContext {
         call: S,
         hooks: impl IntoIterator<Item = EndHook<ChildStepEndHookInput<S>>>,
     ) -> ChildOutcome<S::Run> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Starts a child workflow and does not wait; `when_parent_ends` says whether it is cancelled or keeps running
     /// when this run ends.
@@ -934,7 +934,7 @@ impl WorkflowContext {
         call: S,
         when_parent_ends: ChildAtParentEnd,
     ) -> Pending<ChildOutcome<S::Run>> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// As `start_child`, with 1 to 8 end hooks.
     pub async fn start_child_with_end_hooks<S: StartCall>(
@@ -943,7 +943,7 @@ impl WorkflowContext {
         when_parent_ends: ChildAtParentEnd,
         hooks: impl IntoIterator<Item = EndHook<ChildStepEndHookInput<S>>>,
     ) -> Pending<ChildOutcome<S::Run>> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Sends a task run that lives outside this run; the run does not wait for it. Recorded, so no lost reply: one
     /// failed fact, `Err(reason)`.
@@ -951,31 +951,31 @@ impl WorkflowContext {
         &self,
         call: TaskCall<In, T, E>,
     ) -> Result<Sent<TaskRunRef<In, T, E>>, RecordedNewRunReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub async fn send_keyed<In: Value, T: Value, E: HorsiesError>(
         &self,
         call: TaskCall<In, T, E>,
         key: Once,
     ) -> Result<KeyedSent<TaskRunRef<In, T, E>>, RecordedKeyedNewRunReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub async fn start<S: StartCall>(&self, call: S) -> Result<Started<S::Run>, RecordedNewRunReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub async fn start_keyed<S: StartCall>(
         &self,
         call: S,
         key: Once,
     ) -> Result<KeyedStarted<S::Run>, RecordedKeyedNewRunReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub async fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: LostReplyRepair>(
         &self,
         run: &W,
         signal: SignalCall<P, R, K>,
     ) -> Result<Signaled<R>, RecordedSignalReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Signals the key's open run, or starts a run with the key and the signal, in one transaction. Recorded.
     pub async fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: LostReplyRepair>(
@@ -984,32 +984,32 @@ impl WorkflowContext {
         key: Once,
         signal: SignalCall<P, R, K>,
     ) -> Result<SignaledOrStarted<S::Run, R>, RecordedSignalOrStartReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub async fn state<R: RunRef>(&self, run: &R) -> Result<R::State, RecordedReadReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub async fn published<R: RunRef, V: Value>(
         &self,
         run: &R,
         value: PublishedValue<V>,
     ) -> Result<PublishedAnswer<V>, RecordedValueReadReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Publishes the latest value of a declared name. No outcome: horsies records a failed publish (above the
     /// protocol maximum; above `Cluster::stored_value_limit_bytes`), and the run goes on.
     pub async fn publish<V: Value>(&self, value: PublishedValue<V>, current: V) {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Sends the reply to a received signal. A second reply to one signal is a defect (a panic with
     /// `HorsiesDefect`).
     pub async fn reply<P, R: Value>(&self, received: &SignalReceived<P, R>, value: R) {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Waits for the first member that comes, or for `until` (a `Duration` from now, or an instant). A wait never
     /// stops work: the other members stay as they are.
     pub async fn wait_first<M: WaitFirstMembers>(&self, members: M, until: impl TimeBound) -> M::Answer {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Waits for the first member of a runtime-length list that comes, or for `until` (a `Duration` from now, or an
     /// instant). A wait never stops work: the other members stay as they are.
@@ -1018,15 +1018,15 @@ impl WorkflowContext {
         members: Vec<M>,
         until: impl TimeBound,
     ) -> FirstOfList<M::Answer> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Waits for every pending member (1 to 8); answers their ends in order.
     pub async fn wait_all<M: WaitAllMembers>(&self, pending: M) -> M::Answers {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Waits for every member (1 to 8), or stops at `until`. Never stops the other work.
     pub async fn wait_all_until<M: WaitFirstMembers>(&self, members: M, until: impl TimeBound) -> FirstOf1<M::AllAnswers> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Waits for every member (1 to 8), or stops early when `early` (such as `EndRequest::arrival()`) comes or `until`
     /// passes.
@@ -1036,15 +1036,15 @@ impl WorkflowContext {
         early: WaitMember<S>,
         until: impl TimeBound,
     ) -> FirstOf2<M::AllAnswers, S> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Waits for every pending member of one type (1 to 10,000).
     pub async fn wait_all_list<A>(&self, pending: Vec<Pending<A>>) -> Vec<A> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// As `wait_all_list`, bounded by `until`.
     pub async fn wait_all_list_until<A>(&self, pending: Vec<Pending<A>>, until: impl TimeBound) -> FirstOf1<Vec<A>> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// As `wait_all_list`, stopping early when `early` comes or `until` passes.
     pub async fn wait_all_list_or_signal<A, S>(
@@ -1053,57 +1053,57 @@ impl WorkflowContext {
         early: WaitMember<S>,
         until: impl TimeBound,
     ) -> FirstOf2<Vec<A>, S> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Asks the open steps (`StoppedByWorkflowCode`) and child runs (`CancelledByParent`) to stop. An item that ended
     /// keeps its outcome. 1 to 8 members.
     pub async fn stop_steps<M: WaitAllMembers>(&self, pending: M) {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// As `stop_steps`, for a list (1 to 1,000).
     pub async fn stop_steps_list<A>(&self, items: Vec<Pending<A>>) {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Durable sleep until `until` (a `Duration` from now, or an instant).
     pub async fn sleep(&self, until: impl TimeBound) {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Runs `compute` once and records its value; a replay gives the recorded value. For a local computation that
     /// differs between runs (a random value). `compute` does no I/O and calls no horsies (a step does I/O). Over the
     /// recorded value maximum: `InvalidCall` (`ValueTooLarge`).
     pub async fn record<V: Value>(&self, compute: impl FnOnce() -> V + Send) -> Result<V, InvalidCall<RecordedValueInvalid>> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// The recorded current UTC time (the same in every replay).
     pub async fn now(&self) -> Timestamp {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// A recorded random UUID (the same in every replay).
     pub async fn new_id(&self) -> uuid::Uuid {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Records and answers whether `patch` applies to this run (old runs keep the old branch; new runs take the new
     /// one).
     pub async fn patch_applies(&self, patch: Patch) -> bool {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// The steps left in the current segment before the run must roll over with `new_segment`.
     pub fn segment_steps_left(&self) -> u32 {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Rolls this run over into a fresh segment of durable function `D` (the same workflow name; this or another
     /// registered version) with `input`. Wait for or stop every open step first, or this gives
     /// `NewSegmentWithOpenSteps`. Return the [`NewSegment`] as the stop of the body (`Err(segment.into())`).
     pub fn new_segment<D: DurableFunction>(&self, input: D::Input) -> Result<NewSegment, NewSegmentWithOpenSteps> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// What made this run.
     pub fn origin(&self) -> &Origin {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// The top-level origin of this run's lineage.
     pub fn root_origin(&self) -> &Origin {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub async fn cancel<R: RunRef>(
         &self,
@@ -1111,21 +1111,21 @@ impl WorkflowContext {
         how: R::CancelHow,
         reason: &str,
     ) -> Result<CommandApplied, R::RecordedCancelReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub async fn pause<W: WorkflowRef>(
         &self,
         run: &W,
         reason: &str,
     ) -> Result<CommandApplied, RecordedWorkflowCommandReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub async fn resume<W: WorkflowRef>(
         &self,
         run: &W,
         reason: &str,
     ) -> Result<CommandApplied, RecordedWorkflowCommandReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub async fn unblock<W: WorkflowRef>(
         &self,
@@ -1133,7 +1133,7 @@ impl WorkflowContext {
         quarantine: &QuarantineId,
         reason: &str,
     ) -> Result<CommandApplied, RecordedUnblockReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Ends the workflow run as failed (`FailedByRun`) and cancels its open steps.
     pub async fn fail<W: WorkflowRef>(
@@ -1142,7 +1142,7 @@ impl WorkflowContext {
         running_steps: RunningSteps,
         reason: &str,
     ) -> Result<CommandApplied, RecordedWorkflowCommandReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Asks a durable-function run to end (`window` above 0).
     pub async fn request_end<In, T, E>(
@@ -1151,7 +1151,7 @@ impl WorkflowContext {
         window: Duration,
         reason: &str,
     ) -> Result<EndRequestAnswer, RecordedRequestEndReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Moves an open durable-function run to `version` (checked by replay).
     pub async fn move_to_version<In, T, E>(
@@ -1160,7 +1160,7 @@ impl WorkflowContext {
         version: u16,
         reason: &str,
     ) -> Result<VersionMoveRecorded, RecordedVersionMoveReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -1208,19 +1208,19 @@ pub struct StepEndHookInput<In, T, E, N = StepEndReason> {
 
 impl<In, T, E> RunEndHookInput<In, T, E> {
     pub fn end_kind(&self) -> RunEndKind {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
 impl<In, T> GraphRunEndHookInput<In, T> {
     pub fn end_kind(&self) -> RunEndKind {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
 impl<In, T, E, N> StepEndHookInput<In, T, E, N> {
     pub fn end_kind(&self) -> StepEndKind {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 

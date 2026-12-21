@@ -104,7 +104,7 @@ describe("stub guard", () => {
   test("the scan reads the hand-written files and leaves out the generated ones", () => {
     const files = libraryFiles(sourceFolder);
 
-    expect(files).toContain("v9/context.ts");
+    expect(files).toContain("engine/context.ts");
     expect(files.some((file) => file.startsWith(`${generatedFolderName}/`))).toBe(false);
   });
 });

@@ -5,7 +5,7 @@
 #
 # With no argument the file is read from `spec/model/catalog.toml` at the repository root.
 # The fixture `clients/typescript/codegen/model/reason-catalogs.toml` is the one source of
-# `ANY_REASON_CODES` (`horsies/src/v9/reason_codes.ts`): `horsies-typescript-codegen` renders the module from it.
+# `ANY_REASON_CODES` (`horsies/src/engine/reason_codes.ts`): `horsies-typescript-codegen` renders the module from it.
 # The nine catalogs are the members of `AnyReasonCode`, in the order of the model. A code that the model lists in
 # `catalog_client_only` for the catalog without `typescript` is left out: the TypeScript client holds no such code.
 set -eu

@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { workerEntryOf, type ProcessCommand } from "../../horsies/src/v9/worker_entry.ts";
+import { workerEntryOf, type ProcessCommand } from "../../horsies/src/engine/worker_entry.ts";
 
 const THIS_FILE = fileURLToPath(import.meta.url);
 const THIS_FOLDER = THIS_FILE.slice(0, THIS_FILE.lastIndexOf("/"));

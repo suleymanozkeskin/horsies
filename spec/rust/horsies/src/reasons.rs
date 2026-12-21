@@ -43,7 +43,7 @@ pub enum RetryCondition {
 impl RetryCondition {
     /// The stable text (`"LATER"`).
     pub fn text(self) -> &'static str {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 

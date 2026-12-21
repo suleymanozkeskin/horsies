@@ -28,7 +28,7 @@ from tests.e2e.worker_apps import (
     repair_live_flow,
     thread_gil_task,
 )
-from tests.v10_programs_support import install_all_fake_clients
+from tests.spec_programs_support import install_all_fake_clients
 
 
 _PY_ROOT = pathlib.Path(__file__).resolve().parents[2]

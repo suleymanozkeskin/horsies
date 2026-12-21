@@ -2,7 +2,7 @@
 // through the TypeScript compiler: what `tsc` gives as the type of each exported name, never the text of a file.
 //
 // Usage: `bun facts.ts [<entry>]`. `<entry>`: the entry file of the package (a `.d.ts` or `.ts`); default
-// `api/v10/typescript/horsies.d.ts`. The program is built from that entry with the options of
+// `spec/typescript/horsies.d.ts`. The program is built from that entry with the options of
 // `typescript/tsconfig.base.json`, plus one probe file next to the entry (in memory, never written).
 // Output: one JSON object on stdout (the facts schema of the parity checker). Exit 0: facts printed. Exit 2: the
 // extractor failed (the cause on stderr); no facts are printed.
@@ -28,9 +28,9 @@ import path from "node:path";
 
 // ── input ──────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-const V10 = path.resolve(new URL("../../../", import.meta.url).pathname);
-const ENTRY = path.resolve(process.argv[2] ?? `${V10}/typescript/horsies.d.ts`);
-const BASE_CONFIG = `${V10}/typescript/tsconfig.base.json`;
+const SPEC_ROOT = path.resolve(new URL("../../../", import.meta.url).pathname);
+const ENTRY = path.resolve(process.argv[2] ?? `${SPEC_ROOT}/typescript/horsies.d.ts`);
+const BASE_CONFIG = `${SPEC_ROOT}/typescript/tsconfig.base.json`;
 const PROBE = path.join(path.dirname(ENTRY), "__horsies_facts_probe__.ts");
 const ENTRY_SPECIFIER = `./${path.basename(ENTRY).replace(/\.d\.ts$|\.ts$/, "")}`;
 
@@ -78,7 +78,7 @@ interface LanguageForm {
 }
 
 const toml = (file: string): Record<string, unknown> =>
-  Bun.TOML.parse(readFileSync(`${V10}/model/${file}`, "utf8")) as Record<string, unknown>;
+  Bun.TOML.parse(readFileSync(`${SPEC_ROOT}/model/${file}`, "utf8")) as Record<string, unknown>;
 const calls: ModelCall[] = [];
 const deferredTypeToVerb = new Map<string, string>();
 /** The end reasons inside the Found value of a read (model `found_value`): the definition kinds and the calls. */
@@ -87,7 +87,7 @@ interface ModelFoundValue {
   readonly definition: string;
 }
 const modelFoundValues = new Map<string, ModelFoundValue>();
-for (const file of readdirSync(`${V10}/model`).filter((name) => name.startsWith("calls-"))) {
+for (const file of readdirSync(`${SPEC_ROOT}/model`).filter((name) => name.startsWith("calls-"))) {
   const document = toml(file) as {
     call?: ModelCall[];
     deferred_call?: Record<string, { type: string }>;

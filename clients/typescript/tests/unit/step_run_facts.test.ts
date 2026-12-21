@@ -3,8 +3,8 @@ import { describe, it } from "node:test";
 
 import type { ReadStepsAnsItemsItem } from "../../horsies/src/_catalog/wire_ops.ts";
 import type { RunEndKind, StepKind } from "../../horsies/src/api/types.ts";
-import { HorsiesDefect } from "../../horsies/src/v9/results.ts";
-import { decodeStepFacts, stepRunRuleOf, type StepRunRule } from "../../horsies/src/v9/step_run.ts";
+import { HorsiesDefect } from "../../horsies/src/engine/results.ts";
+import { decodeStepFacts, stepRunRuleOf, type StepRunRule } from "../../horsies/src/engine/step_run.ts";
 
 const RUN_UUID = "00000000-0000-0000-0000-0000000000aa";
 

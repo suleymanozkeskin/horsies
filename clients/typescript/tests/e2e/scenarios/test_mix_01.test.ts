@@ -4,7 +4,7 @@
 // The blocked-loop tests run their worker on Node: Node's Promise hooks mark the run at each continuation, so the
 // host-loop watch names the run whose code blocks the loop after an await (TASK_BLOCKED_EVENT_LOOP) and its neighbours
 // (NEIGHBOUR_BLOCKED_LOOP). Bun has no Promise hooks; there only a block before the first await of a body is named
-// (horsies/src/v9/loop_marks.ts). Regression test: test_ts_bug_blocked_loop_culprit.test.ts.
+// (horsies/src/engine/loop_marks.ts). Regression test: test_ts_bug_blocked_loop_culprit.test.ts.
 
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";

@@ -127,7 +127,7 @@ class CallAgainWire:
 
 
 @dataclass(frozen=True)
-class NoV10ReasonWire:
+class UnmappedReasonWire:
     """A wire refusal class that the v10 API has no reason for (its failure is recorded by the core, or the type system
     forbids the call). `refusal_class` names it; the call that can meet it decides."""
 
@@ -141,7 +141,7 @@ type RepairedWrite = (
 )
 type LostDecoder = Callable[[object, bool], RepairedWrite]
 
-type WireRefusal = Reason | KeyConflictWire | ScheduleNameTakenWire | LostWriteWire | CallAgainWire | NoV10ReasonWire
+type WireRefusal = Reason | KeyConflictWire | ScheduleNameTakenWire | LostWriteWire | CallAgainWire | UnmappedReasonWire
 
 if TYPE_CHECKING:
     from horsies._codes import ApplyRefusedDeploy, ApplyRefusedInvalid
@@ -177,7 +177,7 @@ _NO_PAYLOAD_CLASSES: Final[dict[str, _NoPayloadBuilder]] = {
     'FeedReaderNotRegistered': lambda s, d: FeedReaderNotRegistered(subject=s, detail=d),
 }
 
-_NO_V10_REASON_CLASSES: Final[frozenset[str]] = frozenset(
+_UNMAPPED_REASON_CLASSES: Final[frozenset[str]] = frozenset(
     {
         'GraphRunRefusesEndRequest',
         'AttemptLostClaim',
@@ -237,8 +237,8 @@ def decode_refusal_from_record(
             return ScheduleNameTakenWire(subject=subject, detail=detail)
         case 'OutcomeUnknownCallAgain':
             return CallAgainWire(subject=subject, detail=detail)
-        case _ if cls_name in _NO_V10_REASON_CLASSES:
-            return NoV10ReasonWire(refusal_class=cls_name, subject=subject, detail=detail)
+        case _ if cls_name in _UNMAPPED_REASON_CLASSES:
+            return UnmappedReasonWire(refusal_class=cls_name, subject=subject, detail=detail)
         case _:
             simple = _NO_PAYLOAD_CLASSES.get(cls_name)
             if simple is not None:

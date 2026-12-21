@@ -1,5 +1,5 @@
 // The public types of the horsies TypeScript client, API v10. This file holds the type declarations of the frozen
-// surface `api/v10/typescript/horsies.d.ts`, one for one. A value of the surface (a function, a constant) is
+// surface `spec/typescript/horsies.d.ts`, one for one. A value of the surface (a function, a constant) is
 // implemented in a sibling module; its type is the `<Name>Api` alias here.
 
 export const brand: unique symbol = Symbol("horsies.brand");

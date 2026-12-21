@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { childMarkerAtEnd, takeChildMarker } from "../../horsies/src/v9/child_process_state.ts";
+import { childMarkerAtEnd, takeChildMarker } from "../../horsies/src/engine/child_process_state.ts";
 
 describe("takeChildMarker", () => {
   test("a marker at the end that names the parent is taken out of the arguments", () => {

@@ -256,7 +256,7 @@ Each entry lists the Python tests of one row with the result of the run that thi
 <a id="proof-durable-order-live"></a>
 
 - `tests/e2e/test_six_programs_live_worker.py::test_live_worker_durable_order_and_operator_repair`: passed
-- `tests/integration/test_v10_programs_test_runtime.py::test_program_3_durable_order_on_test_runtime`: passed
+- `tests/integration/test_spec_programs_test_runtime.py::test_program_3_durable_order_on_test_runtime`: passed
 
 ### Proof: invoice-lifecycle-live
 
@@ -389,7 +389,7 @@ These tests exist by name in this tree. They did not run for this page, so they 
 | Durable function | `durable function: waitFirst (step vs signal vs timer), signal+reply+waitReply, publish+published+waitPublished, ChangeOf.end & ChangeOf.published` | `clients/typescript/tests/integration/durable_and_graph.test.ts` |
 | Durable function | `durable function: newSegment, patchApplies, now/newId/record, EndRequest + app.requestEnd, declared workflow error` | `clients/typescript/tests/integration/durable_and_graph.test.ts` |
 | Caller transaction | `CallerTransaction: COMMIT (send, start, sendBatch, sendBatchKeyed, startBatch, signal, rerun, rerunKeyed + DeferredCall.parse) and ROLLBACK (zero rows + CALL_NOT_COMMITTED)` | `clients/typescript/tests/integration/caller_tx_and_subsurfaces.test.ts` |
-| Live worker | `durable_order: the live worker takes the order to the payment wait, takes the signal and replies (ported waitFirst form)` | `clients/typescript/tests/e2e/v10_programs_live.test.ts` |
+| Live worker | `durable_order: the live worker takes the order to the payment wait, takes the signal and replies (ported waitFirst form)` | `clients/typescript/tests/e2e/spec_programs_live.test.ts` |
 
 ## Not Proven
 

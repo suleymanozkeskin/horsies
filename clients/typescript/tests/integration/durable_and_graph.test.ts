@@ -1577,7 +1577,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
       ).href;
 
       const childHostUrl = pathToFileURL(
-        path.resolve(import.meta.dirname, "../../horsies/src/v9/child_host.ts"),
+        path.resolve(import.meta.dirname, "../../horsies/src/engine/child_host.ts"),
       ).href;
 
       const scriptSource = `

@@ -2,9 +2,9 @@
 // A record is an `object` schema; a union declaration holds its object members in declaration order. A field literal
 // carries a kind prefix (`s:` text, `i:` integer, `n:` null) so the tokens `i:1` and `s:1` differ.
 
-import { asSchemaInternal } from "../v9/schema.ts";
-import type { SchemaKind } from "../v9/schema.ts";
-import type { Schema } from "../v9/types.ts";
+import { asSchemaInternal } from "../engine/schema.ts";
+import type { SchemaKind } from "../engine/schema.ts";
+import type { Schema } from "../engine/types.ts";
 
 export interface RecordLiteralFieldWire {
   readonly name: string;

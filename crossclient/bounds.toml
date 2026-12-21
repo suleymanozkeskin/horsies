@@ -29,11 +29,11 @@ unit = "days"
 kind = "DEFAULT"
 status = "reasoned"
 reason = "The retention of a definition that names none, when `Definitions` names no other: the default of the default-experience review."
-reason_source = "roadmap api/v10/model/definitions.toml (decision: retention default 7 days on Definitions)"
+reason_source = "spec/model/definitions.toml (decision: retention default 7 days on Definitions)"
 conflict = "core core/src/core/history/periods.rs `RetentionDays::DEFAULT` is 30 days (the retention of an enqueue that names `EnqueueRetention::Default`); the Rust client sends `Retention::Forever` for a run ref that names none (clients/rust/horsies/src/calls.rs:401); Python and TypeScript sent 30 days for a ref that names none and now send this default."
 uses = [
   { language = "python", file = "clients/python/horsies/_definitions.py", name = "DEFAULT_RETENTION_DAYS", expr = "7" },
-  { language = "typescript", file = "clients/typescript/horsies/src/v9/definitions.ts", name = "DEFAULT_RETENTION_DAYS", expr = "7" },
+  { language = "typescript", file = "clients/typescript/horsies/src/engine/definitions.ts", name = "DEFAULT_RETENTION_DAYS", expr = "7" },
   { language = "rust", file = "clients/rust/horsies/src/registry.rs", name = "default_retention", expr = "Retention::days(7)" },
   { language = "core", file = "core/src/core/history/periods.rs", name = "DEFAULT", expr = "Self(30)", unit = "days" },
 ]
@@ -45,7 +45,7 @@ unit = "priority"
 kind = "DEFAULT"
 status = "reasoned"
 reason = "The priority of the `default` queue of a definition that names none: the middle of the range 1 to 100."
-reason_source = "roadmap api/v10/model/definitions.toml (decision: queue default `Queue.DEFAULT`, priority 50)"
+reason_source = "spec/model/definitions.toml (decision: queue default `Queue.DEFAULT`, priority 50)"
 uses = [
   { language = "core", file = "core/src/core/config/queue.rs", name = "DEFAULT_QUEUE_PRIORITY", expr = "50" },
   { language = "python-generated", file = "clients/python/horsies/_catalog/defaults.py", name = "QUEUE_DEFAULT_PRIORITY", expr = "50" },
@@ -60,7 +60,7 @@ unit = "seconds"
 kind = "DEFAULT"
 status = "reasoned"
 reason = "The cancel grace of a task with a seat to cancel that names none."
-reason_source = "roadmap api/v10/model/definitions.toml (decision: cancel_grace default 5 s)"
+reason_source = "spec/model/definitions.toml (decision: cancel_grace default 5 s)"
 uses = [
   { language = "python", file = "clients/python/horsies/_definitions.py", name = "DEFAULT_CANCEL_GRACE", expr = "timedelta(seconds=5)" },
   { language = "rust", file = "clients/rust/horsies/src/definitions.rs", name = "DEFAULT_CANCEL_GRACE", expr = "Duration::from_secs(5)" },
@@ -100,11 +100,11 @@ unit = "microseconds"
 kind = "RESOURCE"
 status = "reasoned"
 reason = "The shortest poll interval of the relay of a separate app database: a poll of every worker does not keep the app database busy. A poll relay names its interval (`RelayWake.poll(every)`); no client writes a default."
-reason_source = "roadmap api/v10/python/horsies/_app.pyi `RelayWake` (`poll(every)`: at least 100 ms); core/src/core/config/app_databases/separate.rs `RELAY_POLL_EVERY_MICROS_MIN`"
+reason_source = "spec/python/horsies/_app.pyi `RelayWake` (`poll(every)`: at least 100 ms); core/src/core/config/app_databases/separate.rs `RELAY_POLL_EVERY_MICROS_MIN`"
 uses = [
   { language = "core", file = "core/src/core/config/app_databases/separate.rs", name = "RELAY_POLL_EVERY_MICROS_MIN", expr = "100_000" },
   { language = "python", file = "clients/python/horsies/core/client_checks/bounds.py", name = "RELAY_POLL_EVERY_MINIMUM_MICROS", expr = "100_000" },
-  { language = "typescript", file = "clients/typescript/horsies/src/v9/app.ts", name = "RELAY_POLL_EVERY_MINIMUM_MICROS", expr = "100_000" },
+  { language = "typescript", file = "clients/typescript/horsies/src/engine/app.ts", name = "RELAY_POLL_EVERY_MINIMUM_MICROS", expr = "100_000" },
 ]
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -136,7 +136,7 @@ reason_source = "core/src/core/codec/user_value.rs (MAX_ENGINE_LEVELS and the as
 uses = [
   { language = "core", file = "core/src/core/codec/strict_read.rs", name = "MAX_JSON_DEPTH", expr = "300" },
   { language = "python", file = "clients/python/horsies/core/codec.py", name = "MAX_STORED_JSON_DEPTH", expr = "300" },
-  { language = "typescript", file = "clients/typescript/horsies/src/v9/json_text.ts", name = "MAX_STORED_JSON_DEPTH", expr = "300" },
+  { language = "typescript", file = "clients/typescript/horsies/src/engine/json_text.ts", name = "MAX_STORED_JSON_DEPTH", expr = "300" },
 ]
 
 [[bound]]
@@ -206,7 +206,7 @@ no_limit = "none: the 33rd handler is a `HorsiesDefect` (capability OPS-8)."
 question = "Limits the handlers that `app.ops.on_notice` registers. At the limit the 33rd call is a defect. The core caps the handlers of one handler child at 32 and the entries of one `handler_stats` frame; the clients copy that value. The design files give no reason for 32. Give the constraint (the frame size), or lift the cap and let the core refuse."
 uses = [
   { language = "python", file = "clients/python/horsies/_app.py", name = "_MAX_NOTICE_HANDLERS", expr = "32" },
-  { language = "typescript", file = "clients/typescript/horsies/src/v9/subsurfaces.ts", name = "MAX_NOTICE_HANDLERS", expr = "32" },
+  { language = "typescript", file = "clients/typescript/horsies/src/engine/subsurfaces.ts", name = "MAX_NOTICE_HANDLERS", expr = "32" },
   { language = "core", file = "core/src/worker/executor/protocol/bounds.rs", name = "MAX_EVENT_HANDLERS", expr = "32" },
 ]
 
@@ -219,7 +219,7 @@ status = "reasoned"
 reason = "The version of the end hook input text that the core writes (`end_hook_input`); the client reads exactly this version."
 reason_source = "core/src/workflow_engine/hooks.rs (END_HOOK_INPUT_TEXT_VERSION)"
 uses = [
-  { language = "typescript", file = "clients/typescript/horsies/src/v9/schema.ts", name = "END_HOOK_INPUT_TEXT_VERSION", expr = "2" },
+  { language = "typescript", file = "clients/typescript/horsies/src/engine/schema.ts", name = "END_HOOK_INPUT_TEXT_VERSION", expr = "2" },
   { language = "core", file = "core/src/workflow_engine/hooks/input_text.rs", name = "END_HOOK_INPUT_TEXT_VERSION", expr = "2" },
 ]
 
@@ -231,7 +231,7 @@ kind = "ENGINE_TUNING"
 status = "open"
 question = "TypeScript `parseDateOpt` reads a wire number above 1e13 as epoch microseconds and one at or below it as epoch milliseconds. The core states the unit of every timestamp, so the guess stands in for a fact; a number that is no timestamp becomes epoch 0. Decide: read the unit from the wire form and make a missing unit a defect."
 uses = [
-  { language = "typescript", file = "clients/typescript/horsies/src/v9/schema.ts", name = "MICROSECOND_TIMESTAMP_THRESHOLD", expr = "1e13" },
+  { language = "typescript", file = "clients/typescript/horsies/src/engine/schema.ts", name = "MICROSECOND_TIMESTAMP_THRESHOLD", expr = "1e13" },
 ]
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -245,9 +245,9 @@ unit = "milliseconds"
 kind = "ENGINE_TUNING"
 status = "reasoned"
 reason = "How often the main thread writes the stop request of an attempt into the shared stop cell of a busy thread-seat worker. A shorter interval delivers a stop to the body sooner and costs more writes; the cause and the requested time are the core's, so the value changes only the delay; chosen, no constraint, change freely."
-reason_source = "the poll of a busy seat in clients/typescript/horsies/src/v9/seat_pool.ts (the value changes only the delay of the stop)"
+reason_source = "the poll of a busy seat in clients/typescript/horsies/src/engine/seat_pool.ts (the value changes only the delay of the stop)"
 uses = [
-  { language = "typescript", file = "clients/typescript/horsies/src/v9/seat_pool.ts", name = "STOP_POLL_INTERVAL_MS", expr = "5" },
+  { language = "typescript", file = "clients/typescript/horsies/src/engine/seat_pool.ts", name = "STOP_POLL_INTERVAL_MS", expr = "5" },
 ]
 
 [[bound]]
@@ -257,9 +257,9 @@ unit = "exit code"
 kind = "ENGINE_TUNING"
 status = "reasoned"
 reason = "The exit code of a seat worker that ends itself after a defect of its own protocol code: a message outside the protocol, a run on a busy seat, a result post that throws. The pool reads any end of a seat worker that holds a run as the loss of the seat, so the value changes only the number shown in the cause that the pool gives; a number apart from 1 (an uncaught error) and from the code that a body picks for itself, chosen, no constraint, change freely."
-reason_source = "the seat worker defect exit of clients/typescript/horsies/src/v9/seat_protocol.ts (the pool reads every end of a seat worker that holds a run as the loss of the seat)"
+reason_source = "the seat worker defect exit of clients/typescript/horsies/src/engine/seat_protocol.ts (the pool reads every end of a seat worker that holds a run as the loss of the seat)"
 uses = [
-  { language = "typescript", file = "clients/typescript/horsies/src/v9/seat_protocol.ts", name = "SEAT_WORKER_DEFECT_EXIT_CODE", expr = "4" },
+  { language = "typescript", file = "clients/typescript/horsies/src/engine/seat_protocol.ts", name = "SEAT_WORKER_DEFECT_EXIT_CODE", expr = "4" },
 ]
 
 [[bound]]
@@ -269,9 +269,9 @@ unit = "bytes"
 kind = "RESOURCE"
 status = "reasoned"
 reason = "The shared stop cell of a TypeScript thread seat holds a 16-byte header (the Int32 state, the Int32 text length, the Float64 requested time) and 128 bytes of cause text. Every stop cause name (DEADLINE, OPERATOR, CLAIM_LOST, WAKE_UP_TIME_LIMIT, WORKER_DRAINING) fits; a longer text is refused with a named defect before the cell changes, so no text is ever cut."
-reason_source = "clients/typescript/horsies/src/v9/seat_protocol.ts `STOP_CELL_BYTES` and the stop cell writer that refuses a text above `STOP_CELL_CAUSE_MAX_BYTES`"
+reason_source = "clients/typescript/horsies/src/engine/seat_protocol.ts `STOP_CELL_BYTES` and the stop cell writer that refuses a text above `STOP_CELL_CAUSE_MAX_BYTES`"
 uses = [
-  { language = "typescript", file = "clients/typescript/horsies/src/v9/seat_protocol.ts", name = "STOP_CELL_BYTES", expr = "144" },
+  { language = "typescript", file = "clients/typescript/horsies/src/engine/seat_protocol.ts", name = "STOP_CELL_BYTES", expr = "144" },
 ]
 
 [[bound]]
@@ -283,7 +283,7 @@ status = "open"
 question = "How often the child process turns its event loop when it has no work (Python `_LOOP_TICK_SECONDS`, TypeScript `LOOP_TURNED_INTERVAL_MS`): the loop must turn so that a cancel and the parent liveness are seen. The core uses 100 ms in its own loop timing (`LOOP_TURNED_INTERVAL`). The value is a copy of the 0.8 Python worker; give the constraint (the time to see a cancel) or mark it `chosen; no constraint`."
 uses = [
   { language = "python", file = "clients/python/horsies/core/worker/child_main.py", name = "_LOOP_TICK_SECONDS", expr = "0.1", unit = "seconds" },
-  { language = "typescript", file = "clients/typescript/horsies/src/v9/child_host.ts", name = "LOOP_TURNED_INTERVAL_MS", expr = "100" },
+  { language = "typescript", file = "clients/typescript/horsies/src/engine/child_host.ts", name = "LOOP_TURNED_INTERVAL_MS", expr = "100" },
 ]
 
 [[bound]]
@@ -294,7 +294,7 @@ kind = "TIMING"
 status = "open"
 question = "The longest the TypeScript child host waits for its pending log lines and events to flush before it exits. At the bound the unflushed lines are lost. The core waits 5 s for a killed child (`CHILD_KILL_WAIT`), so the two may share a reason; none is written."
 uses = [
-  { language = "typescript", file = "clients/typescript/horsies/src/v9/child_host.ts", name = "DEFAULT_FLUSH_BOUND_MS", expr = "5_000" },
+  { language = "typescript", file = "clients/typescript/horsies/src/engine/child_host.ts", name = "DEFAULT_FLUSH_BOUND_MS", expr = "5_000" },
 ]
 
 [[bound]]
@@ -397,7 +397,7 @@ kind = "ENGINE_TUNING"
 status = "open"
 question = "How many levels of `cause` and `errors` the TypeScript caller-transaction code follows to find the SQLSTATE of a driver error. At the bound the walk stops and the code is read as missing. No reason for 4 is written; a driver that wraps its error deeper loses the code."
 uses = [
-  { language = "typescript", file = "clients/typescript/horsies/src/v9/caller_tx.ts", name = "PG_ERROR_SEARCH_DEPTH_MAXIMUM", expr = "4" },
+  { language = "typescript", file = "clients/typescript/horsies/src/engine/caller_tx.ts", name = "PG_ERROR_SEARCH_DEPTH_MAXIMUM", expr = "4" },
 ]
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -628,7 +628,7 @@ unit = "microseconds"
 kind = "STORAGE"
 status = "reasoned"
 reason = "The longest task timeout: the core stores it as an unsigned 32-bit count of milliseconds (about 49.7 days)."
-reason_source = "roadmap api/v10 model (task timeout `1 s..49.7 days`); core/src/worker/retry.rs `MAX_TASK_TIMEOUT_MICROS` (the check's parse owns the bound)"
+reason_source = "spec model (task timeout `1 s..49.7 days`); core/src/worker/retry.rs `MAX_TASK_TIMEOUT_MICROS` (the check's parse owns the bound)"
 uses = [
   { language = "core", file = "core/src/worker/retry.rs", name = "MAX_TASK_TIMEOUT_MICROS", expr = "4_294_967_295_000" },
 ]
@@ -667,7 +667,7 @@ kind = "CALLER_CAP"
 status = "reasoned"
 reason = "The last queue priority: priorities are 1 (first) to 100 (last)."
 no_limit = "none: the priority is a position in the closed range 1 to 100; a value outside it is refused as `VALUE_OUT_OF_BOUND`."
-reason_source = "roadmap api/v10 model (`Queue.priority` 1 to 100); core/src/broker/registries.rs `MAX_PRIORITY`"
+reason_source = "spec model (`Queue.priority` 1 to 100); core/src/broker/registries.rs `MAX_PRIORITY`"
 uses = [
   { language = "core", file = "core/src/broker/registries.rs", name = "MAX_PRIORITY", expr = "100" },
 ]
@@ -730,7 +730,7 @@ reason = "The largest TCP port number."
 reason_source = "RFC 793 (a TCP port is a 16-bit number)"
 uses = [
   { language = "python", file = "clients/python/horsies/core/client_checks/bounds.py", name = "METRICS_PORT_MAXIMUM", expr = "65_535" },
-  { language = "typescript", file = "clients/typescript/horsies/src/v9/app.ts", name = "METRICS_PORT_MAXIMUM", expr = "65_535" },
+  { language = "typescript", file = "clients/typescript/horsies/src/engine/app.ts", name = "METRICS_PORT_MAXIMUM", expr = "65_535" },
 ]
 
 [[bound]]
@@ -744,7 +744,7 @@ reason_source = "core/src/client/config.rs `OTLP_ENDPOINT_MAXIMUM_BYTES`"
 uses = [
   { language = "core", file = "core/src/client/config.rs", name = "OTLP_ENDPOINT_MAXIMUM_BYTES", expr = "2_048" },
   { language = "python", file = "clients/python/horsies/core/client_checks/bounds.py", name = "OTLP_ENDPOINT_MAXIMUM_BYTES", expr = "2_048" },
-  { language = "typescript", file = "clients/typescript/horsies/src/v9/app.ts", name = "OTLP_ENDPOINT_MAXIMUM_BYTES", expr = "2_048" },
+  { language = "typescript", file = "clients/typescript/horsies/src/engine/app.ts", name = "OTLP_ENDPOINT_MAXIMUM_BYTES", expr = "2_048" },
 ]
 
 [[bound]]
@@ -758,7 +758,7 @@ reason_source = "core/src/core/config/app_databases/separate.rs `OUTBOX_SCHEMA_M
 uses = [
   { language = "core", file = "core/src/core/config/app_databases/separate.rs", name = "OUTBOX_SCHEMA_MAX_BYTES", expr = "63" },
   { language = "python", file = "clients/python/horsies/core/client_checks/bounds.py", name = "OUTBOX_SCHEMA_MAXIMUM_BYTES", expr = "63" },
-  { language = "typescript", file = "clients/typescript/horsies/src/v9/app.ts", name = "OUTBOX_SCHEMA_MAXIMUM_BYTES", expr = "63" },
+  { language = "typescript", file = "clients/typescript/horsies/src/engine/app.ts", name = "OUTBOX_SCHEMA_MAXIMUM_BYTES", expr = "63" },
 ]
 
 [[bound]]
@@ -829,9 +829,9 @@ unit = "count"
 kind = "PROTOCOL"
 status = "reasoned"
 reason = "The last year of a date and an instant value: the four-digit years of the text form (ISO 8601, RFC 3339), the years of Python's `datetime`."
-reason_source = "the docstring of `LAST_YEAR` in clients/typescript/horsies/src/v9/value_kinds.ts"
+reason_source = "the docstring of `LAST_YEAR` in clients/typescript/horsies/src/engine/value_kinds.ts"
 uses = [
-  { language = "typescript", file = "clients/typescript/horsies/src/v9/value_kinds.ts", name = "LAST_YEAR", expr = "9999" },
+  { language = "typescript", file = "clients/typescript/horsies/src/engine/value_kinds.ts", name = "LAST_YEAR", expr = "9999" },
 ]
 
 [[bound]]
@@ -841,9 +841,9 @@ unit = "count"
 kind = "STORAGE"
 status = "reasoned"
 reason = "The smallest value of `h.int64()`: a signed 64-bit integer (the PostgreSQL `bigint`, the `i64` of the core)."
-reason_source = "the docstring of `INT64_MINIMUM` in clients/typescript/horsies/src/v9/schema.ts"
+reason_source = "the docstring of `INT64_MINIMUM` in clients/typescript/horsies/src/engine/schema.ts"
 uses = [
-  { language = "typescript", file = "clients/typescript/horsies/src/v9/schema.ts", name = "INT64_MINIMUM", expr = "-(2n ** 63n)" },
+  { language = "typescript", file = "clients/typescript/horsies/src/engine/schema.ts", name = "INT64_MINIMUM", expr = "-(2n ** 63n)" },
   { language = "python", file = "clients/python/horsies/core/run_limit_key.py", name = "_KEY_INTEGER_MINIMUM", expr = "-2 ** 63" },
 ]
 
@@ -854,9 +854,9 @@ unit = "count"
 kind = "STORAGE"
 status = "reasoned"
 reason = "The largest value of `h.int64()`: a signed 64-bit integer (the PostgreSQL `bigint`, the `i64` of the core)."
-reason_source = "the docstring of `INT64_MINIMUM` in clients/typescript/horsies/src/v9/schema.ts"
+reason_source = "the docstring of `INT64_MINIMUM` in clients/typescript/horsies/src/engine/schema.ts"
 uses = [
-  { language = "typescript", file = "clients/typescript/horsies/src/v9/schema.ts", name = "INT64_MAXIMUM", expr = "2n ** 63n - 1n" },
+  { language = "typescript", file = "clients/typescript/horsies/src/engine/schema.ts", name = "INT64_MAXIMUM", expr = "2n ** 63n - 1n" },
   { language = "python", file = "clients/python/horsies/core/run_limit_key.py", name = "_KEY_INTEGER_MAXIMUM", expr = "2**63 - 1" },
 ]
 
@@ -866,7 +866,7 @@ uses = [
 
 [[structural]]
 language = "typescript"
-file = "clients/typescript/horsies/src/v9/body_end.ts"
+file = "clients/typescript/horsies/src/engine/body_end.ts"
 scopes = ["reasonExtraDataText", "endedAtMicros"]
 values = [1000]
 reason = "Unit factor: microseconds per millisecond."
@@ -1088,112 +1088,112 @@ reason = "The exit code 2 of the command line: refused."
 
 [[structural]]
 language = "typescript"
-file = "clients/typescript/horsies/src/v9/caller_tx.ts"
+file = "clients/typescript/horsies/src/engine/caller_tx.ts"
 scopes = ["convertNativeCallerParam", "encodeStepParam", "decodeStepCell", "parseTimestampMicros"]
 values = ["1000n"]
 reason = "Unit factor: microseconds per millisecond."
 
 [[structural]]
 language = "typescript"
-file = "clients/typescript/horsies/src/v9/caller_tx.ts"
+file = "clients/typescript/horsies/src/engine/caller_tx.ts"
 scopes = ["parseBytesCell"]
 values = [2]
 reason = "The length of the prefix `\\x` of a bytea hex text."
 
 [[structural]]
 language = "typescript"
-file = "clients/typescript/horsies/src/v9/caller_tx.ts"
+file = "clients/typescript/horsies/src/engine/caller_tx.ts"
 scopes = ["parseTimestampMicros"]
 values = [3, 6, 10]
 reason = "Digits of a fraction: milliseconds are the first 3, microseconds the first 6; 10 is the radix of the digits."
 
 [[structural]]
 language = "typescript"
-file = "clients/typescript/horsies/src/v9/child_host.ts"
+file = "clients/typescript/horsies/src/engine/child_host.ts"
 scopes = ["extractWorkerPidFromArgv"]
 values = [10]
 reason = "The radix of a decimal pid text."
 
 [[structural]]
 language = "typescript"
-file = "clients/typescript/horsies/src/v9/context.ts"
+file = "clients/typescript/horsies/src/engine/context.ts"
 scopes = ["unwrapOrErased"]
 values = [2]
 reason = "A position in a type-level tuple (`Parameters<...>[2]`), the role parameter."
 
 [[structural]]
 language = "typescript"
-file = "clients/typescript/horsies/src/v9/context.ts"
+file = "clients/typescript/horsies/src/engine/context.ts"
 scopes = ["parseChangeTokenSeq"]
 values = [10]
 reason = "The radix of a decimal sequence text."
 
 [[structural]]
 language = "typescript"
-file = "clients/typescript/horsies/src/v9/definitions.ts"
+file = "clients/typescript/horsies/src/engine/definitions.ts"
 scopes = ["formatTwoDigits"]
 values = [2]
 reason = "A date part is written with two digits."
 
 [[structural]]
 language = "typescript"
-file = "clients/typescript/horsies/src/v9/definitions.ts"
+file = "clients/typescript/horsies/src/engine/definitions.ts"
 scopes = ["formatIso8601Seconds"]
 values = [60, 3600, 86400]
 reason = "Unit factors: seconds per minute, hour and day."
 
 [[structural]]
 language = "typescript"
-file = "clients/typescript/horsies/src/v9/definitions.ts"
+file = "clients/typescript/horsies/src/engine/definitions.ts"
 scopes = ["makeSchedulePattern.fireTimes"]
 values = ["1000n"]
 reason = "Unit factor: microseconds per millisecond."
 
 [[structural]]
 language = "typescript"
-file = "clients/typescript/horsies/src/v9/results.ts"
+file = "clients/typescript/horsies/src/engine/results.ts"
 scopes = ["instantOf"]
 values = [1000]
 reason = "Unit factor: microseconds per millisecond."
 
 [[structural]]
 language = "typescript"
-file = "clients/typescript/horsies/src/v9/wire_convert.ts"
+file = "clients/typescript/horsies/src/engine/wire_convert.ts"
 scopes = ["microsToDate", "dateToMicros"]
 values = [1000]
 reason = "Unit factor: microseconds per millisecond."
 
 [[structural]]
 language = "typescript"
-file = "clients/typescript/horsies/src/v9/wire_convert.ts"
+file = "clients/typescript/horsies/src/engine/wire_convert.ts"
 scopes = ["nanosToDate"]
 values = ["1000000n"]
 reason = "Unit factor: nanoseconds per millisecond."
 
 [[structural]]
 language = "typescript"
-file = "clients/typescript/horsies/src/v9/schema.ts"
+file = "clients/typescript/horsies/src/engine/schema.ts"
 scopes = ["parseDateOpt"]
 values = [1000]
 reason = "Unit factor: microseconds per millisecond."
 
 [[structural]]
 language = "typescript"
-file = "clients/typescript/horsies/src/v9/subsurfaces.ts"
+file = "clients/typescript/horsies/src/engine/subsurfaces.ts"
 scopes = ["createWebUi.handle"]
 values = [413]
 reason = "The HTTP status `413 Content Too Large`."
 
 [[structural]]
 language = "typescript"
-file = "clients/typescript/horsies/src/v9/units.ts"
+file = "clients/typescript/horsies/src/engine/units.ts"
 scopes = ["MICROS_PER_MILLISECOND", "MICROS_PER_SECOND", "MICROS_PER_MINUTE", "MICROS_PER_HOUR", "MICROS_PER_DAY"]
 values = [1000, 1000000, 60000000, 3600000000, 86400000000]
 reason = "The unit factors of `Duration`: microseconds per millisecond, second, minute, hour and day."
 
 [[structural]]
 language = "typescript"
-file = "clients/typescript/horsies/src/v9/units.ts"
+file = "clients/typescript/horsies/src/engine/units.ts"
 scopes = ["WHOLE_MICROS_TOLERANCE"]
 values = [0.000001]
 reason = "The part below one microsecond that a floating-point product may carry (`0.1 * 1000` is `100.00000000000001`): the rounding error of a double at these magnitudes, not a choice."
@@ -1221,56 +1221,56 @@ reason = "Unit factor: milliseconds per second."
 
 [[structural]]
 language = "typescript"
-file = "clients/typescript/horsies/src/v9/value_kinds.ts"
+file = "clients/typescript/horsies/src/engine/value_kinds.ts"
 scopes = ["isLeapYear", "daysInMonth", "daysFromCivil", "civilFromDays"]
 values = [2, 3, 4, 5, 6, 9, 10, 11, 28, 29, 30, 31, 100, 153, 365, 400, 1460, 36524, 146096, 146097, 719468]
 reason = "The Gregorian calendar: the leap years (every 4th year, not every 100th, every 400th), the days of each month, and the day count of Howard Hinnant's `days_from_civil` and `civil_from_days` (an era of 400 years is 146,097 days; the year starts in March for the month formula 153 m + 2 over 5; 719,468 days from 0000-03-01 to 1970-01-01)."
 
 [[structural]]
 language = "typescript"
-file = "clients/typescript/horsies/src/v9/value_kinds.ts"
+file = "clients/typescript/horsies/src/engine/value_kinds.ts"
 scopes = ["isPlainDate", "isPlainTime", "LAST_INSTANT_MICROS"]
 values = [12, 23, 31, 59, 999999]
 reason = "The fields of a date and a time of day: months 1 to 12, the last day of December (31), hours 0 to 23, minutes and seconds 0 to 59, microseconds 0 to 999,999."
 
 [[structural]]
 language = "typescript"
-file = "clients/typescript/horsies/src/v9/value_kinds.ts"
+file = "clients/typescript/horsies/src/engine/value_kinds.ts"
 scopes = ["plainDateText", "plainTimeText", "readPlainDate", "readPlainTime", "readPlainDateTime", "readInstant", "offsetMicrosOf"]
 values = [2, 3, 4, 6, 23, 59, 60, 3600]
 reason = "The ISO 8601 text form: field widths (a 4-digit year, 2-digit fields, a 6-digit fraction), the groups of the text pattern, the offset range (hours 0 to 23, minutes 0 to 59) and unit factors (60 seconds per minute, 3,600 per hour)."
 
 [[structural]]
 language = "typescript"
-file = "clients/typescript/horsies/src/v9/value_kinds.ts"
+file = "clients/typescript/horsies/src/engine/value_kinds.ts"
 scopes = ["MICROS_PER_SECOND", "MICROS_PER_DAY", "InstantValue.toDate", "fromDate", "instantText"]
 values = ["1000000n", "86400000000n", "1000n", "60n", "3600n"]
 reason = "Unit factors as bigints: microseconds per second, per day and per millisecond; seconds per minute and per hour."
 
 [[structural]]
 language = "typescript"
-file = "clients/typescript/horsies/src/v9/producer_metrics.ts"
+file = "clients/typescript/horsies/src/engine/producer_metrics.ts"
 scopes = ["recordTaskSend", "recordWorkflowStart"]
 values = [1000]
 reason = "Unit factor: milliseconds per second."
 
 [[structural]]
 language = "typescript"
-file = "clients/typescript/horsies/src/v9/json_text.ts"
+file = "clients/typescript/horsies/src/engine/json_text.ts"
 scopes = ["isHighSurrogate", "isLowSurrogate"]
 values = [55296, 56319, 56320, 57343]
 reason = "UTF-16 surrogate ranges: a high surrogate is U+D800 to U+DBFF, a low surrogate U+DC00 to U+DFFF."
 
 [[structural]]
 language = "typescript"
-file = "clients/typescript/horsies/src/v9/json_text.ts"
+file = "clients/typescript/horsies/src/engine/json_text.ts"
 scopes = ["Reader.hex4", "Reader.escape", "Reader.string"]
 values = [2, 4, 16, 32]
 reason = "JSON text (RFC 8259): a `\\u` escape is 2 characters and 4 hex digits (base 16); a character below U+0020 (32) is a control character that a string cannot hold unescaped."
 
 [[structural]]
 language = "typescript"
-file = "clients/typescript/horsies/src/v9/json_text.ts"
+file = "clients/typescript/horsies/src/engine/json_text.ts"
 scopes = ["movesInObjectKeys"]
 values = [4294967295]
 reason = "ECMAScript object key order: an integer key below 2^32 - 1 is an array index, which `Object.keys` lists first."
@@ -1284,21 +1284,21 @@ reason = "The process exit codes of the worker command, one number per code of t
 
 [[structural]]
 language = "typescript"
-file = "clients/typescript/horsies/src/v9/child_process_state.ts"
+file = "clients/typescript/horsies/src/engine/child_process_state.ts"
 scopes = ["MARKER_ARGUMENT_COUNT", "childMarkerAtEnd"]
 values = [2]
 reason = "The child marker is followed by two arguments: the socket descriptor and the worker pid."
 
 [[structural]]
 language = "typescript"
-file = "clients/typescript/horsies/src/v9/definitions.ts"
+file = "clients/typescript/horsies/src/engine/definitions.ts"
 scopes = ["fractionalIsoSeconds"]
 values = [6, 1000000]
 reason = "Unit factor: microseconds per second; the fraction of a second has 6 digits (microseconds)."
 
 [[structural]]
 language = "typescript"
-file = "clients/typescript/horsies/src/v9/send_option_checks.ts"
+file = "clients/typescript/horsies/src/engine/send_option_checks.ts"
 scopes = ["firstSendOptionRefusal"]
 values = [1000]
 reason = "Unit factor: microseconds per millisecond."
@@ -1312,49 +1312,49 @@ reason = "The smallest count of record variants that makes a union of records: t
 
 [[structural]]
 language = "typescript"
-file = "clients/typescript/horsies/src/v9/run_limit_key.ts"
+file = "clients/typescript/horsies/src/engine/run_limit_key.ts"
 scopes = ["isWellFormedText"]
 values = [55296, 56319, 56320, 57343]
 reason = "The UTF-16 surrogate ranges (Unicode standard, section 3.8): high surrogates 0xD800 to 0xDBFF, low surrogates 0xDC00 to 0xDFFF."
 
 [[structural]]
 language = "typescript"
-file = "clients/typescript/horsies/src/v9/serialize.ts"
+file = "clients/typescript/horsies/src/engine/serialize.ts"
 scopes = ["hasLoneSurrogateEscape"]
 values = [2, 6, 7, 8, 12, 16, 55296, 56320, 57343]
 reason = "The layout of a JSON `\\uXXXX` escape (a backslash and `u` take 2 characters, 4 hexadecimal digits end at offset 6; a second escape starts at offset 6 and its digits end at offset 12; radix 16) and the UTF-16 surrogate ranges (Unicode standard, section 3.8): 0xD800 to 0xDFFF, low surrogates from 0xDC00."
 
 [[structural]]
 language = "typescript"
-file = "clients/typescript/horsies/src/v9/trace_context.ts"
+file = "clients/typescript/horsies/src/engine/trace_context.ts"
 scopes = ["validTraceId"]
 values = [8, 12, 16, 20]
 reason = "The 8-4-4-4-12 layout of the text of a UUID (RFC 9562 section 4): the groups of a 32-digit trace id end at digit 8, 12, 16 and 20."
 
 [[structural]]
 language = "typescript"
-file = "clients/typescript/horsies/src/v9/seat_protocol.ts"
+file = "clients/typescript/horsies/src/engine/seat_protocol.ts"
 scopes = ["STOP_CELL_LENGTH_OFFSET_BYTES", "STOP_CELL_TIME_OFFSET_BYTES", "STOP_CELL_CAUSE_OFFSET_BYTES"]
 values = [4, 8, 16]
 reason = "The byte offsets of the shared stop cell: the Int32 state at 0, the Int32 text length at 4, the Float64 requested time at 8 (a Float64 view needs 8-byte alignment), the text from 16."
 
 [[structural]]
 language = "typescript"
-file = "clients/typescript/horsies/src/v9/seat_protocol.ts"
+file = "clients/typescript/horsies/src/engine/seat_protocol.ts"
 scopes = ["STOP_STATE_DEFECT"]
 values = [2]
 reason = "A code of the closed set of stop cell states: none 0, requested 1, defect 2."
 
 [[structural]]
 language = "typescript"
-file = "clients/typescript/horsies/src/v9/ids.ts"
+file = "clients/typescript/horsies/src/engine/ids.ts"
 scopes = ["firstInvalidUtf8Byte"]
 values = [2, 3, 127, 128, 143, 144, 159, 160, 191, 194, 223, 224, 237, 239, 240, 244]
 reason = "The byte ranges of well-formed UTF-8 (RFC 3629 section 4): 0x00 to 0x7F alone; continuation bytes 0x80 to 0xBF; lead bytes 0xC2 to 0xDF with 1 continuation, 0xE0 to 0xEF with 2 (after 0xE0 the next byte is 0xA0 to 0xBF, after 0xED 0x80 to 0x9F), 0xF0 to 0xF4 with 3 (after 0xF0 the next byte is 0x90 to 0xBF, after 0xF4 0x80 to 0x8F)."
 
 [[structural]]
 language = "typescript"
-file = "clients/typescript/horsies/src/v9/ids.ts"
+file = "clients/typescript/horsies/src/engine/ids.ts"
 scopes = ["encodedValueDefect"]
 values = [16, 2]
 reason = "The hexadecimal text of one byte in the defect message: radix 16, two digits."

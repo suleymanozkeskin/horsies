@@ -6,8 +6,8 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { getAddon, unwrapSync } from "../../horsies/src/v9/bridge.ts";
-import { checkChildMode } from "../../horsies/src/v9/child_host.ts";
+import { getAddon, unwrapSync } from "../../horsies/src/engine/bridge.ts";
+import { checkChildMode } from "../../horsies/src/engine/child_host.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const TS_ROOT = path.resolve(HERE, "../..");

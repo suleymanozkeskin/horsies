@@ -13,9 +13,9 @@ import { defineConfig } from "oxlint";
 // first in `ignorePatterns`.
 export default defineConfig({
   categories: { correctness: "error" },
-  // `horsies/src/api/types.ts` and the lint fixture hold the declarations of `api/v10/typescript/horsies.d.ts` one for one;
+  // `horsies/src/api/types.ts` and the lint fixture hold the declarations of `spec/typescript/horsies.d.ts` one for one;
   // they are not reformatted, so that a diff against the d.ts stays readable.
-  ignorePatterns: ["lint/anti-slop/**", "horsies/src/api/types.ts", "eslint-plugin/tests/fixtures/horsies-v10.d.ts"],
+  ignorePatterns: ["lint/anti-slop/**", "horsies/src/api/types.ts", "eslint-plugin/tests/fixtures/horsies.d.ts"],
   jsPlugins: [{ name: "anti-slop", specifier: "./lint/anti-slop/index.ts" }],
   rules: {
     "anti-slop/no-module-mocking": "error",
@@ -46,33 +46,33 @@ export default defineConfig({
       // splitters, and N-API bridge converters validate unknown user/wire/driver
       // values at the I/O boundary and narrow them with `typeof`.
       files: [
-        "horsies/src/v9/schema.ts",
-        "horsies/src/v9/json_text.ts",
-        "horsies/src/v9/value_kinds.ts",
-        "horsies/src/v9/wire_convert.ts",
-        "horsies/src/v9/results.ts",
-        "horsies/src/v9/run_limit_key.ts",
-        "horsies/src/v9/caller_tx.ts",
-        "horsies/src/v9/graph.ts",
-        "horsies/src/v9/serialize.ts",
-        "horsies/src/v9/definitions.ts",
-        "horsies/src/v9/bridge.ts",
-        "horsies/src/v9/ids.ts",
-        "horsies/src/v9/units.ts",
-        "horsies/src/v9/seat_marker.ts",
-        "horsies/src/v9/seat_protocol.ts",
-        "horsies/src/v9/seat_pool.ts",
-        "horsies/src/v9/seat_thread_entry.ts",
-        "horsies/src/v9/seat_worker.ts",
-        "horsies/src/v9/app.ts",
-        "horsies/src/v9/attempt.ts",
-        "horsies/src/v9/context.ts",
-        "horsies/src/v9/subsurfaces.ts",
+        "horsies/src/engine/schema.ts",
+        "horsies/src/engine/json_text.ts",
+        "horsies/src/engine/value_kinds.ts",
+        "horsies/src/engine/wire_convert.ts",
+        "horsies/src/engine/results.ts",
+        "horsies/src/engine/run_limit_key.ts",
+        "horsies/src/engine/caller_tx.ts",
+        "horsies/src/engine/graph.ts",
+        "horsies/src/engine/serialize.ts",
+        "horsies/src/engine/definitions.ts",
+        "horsies/src/engine/bridge.ts",
+        "horsies/src/engine/ids.ts",
+        "horsies/src/engine/units.ts",
+        "horsies/src/engine/seat_marker.ts",
+        "horsies/src/engine/seat_protocol.ts",
+        "horsies/src/engine/seat_pool.ts",
+        "horsies/src/engine/seat_thread_entry.ts",
+        "horsies/src/engine/seat_worker.ts",
+        "horsies/src/engine/app.ts",
+        "horsies/src/engine/attempt.ts",
+        "horsies/src/engine/context.ts",
+        "horsies/src/engine/subsurfaces.ts",
         "horsies/src/tools/bin.ts",
         "horsies/src/tools/result.ts",
         // The end-of-body judge reads the unparsed return value of a user body; the body scan reads the nodes of an
         // injected parser; the write outcomes read the plan of a repaired call. Each narrows at its own boundary.
-        "horsies/src/v9/body_end.ts",
+        "horsies/src/engine/body_end.ts",
         "horsies/src/check/body_scan.ts",
         "horsies/src/api/write_outcomes.ts",
         // Tests narrow the outcomes and the caught values that the code under test gives.

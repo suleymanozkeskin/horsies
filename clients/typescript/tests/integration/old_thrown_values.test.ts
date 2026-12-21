@@ -8,9 +8,9 @@ import { describe, test } from "bun:test";
 
 import { requireDevAddon } from "../../horsies/src/native/dev-addon.ts";
 import { Definitions, defineTask, implement, Retention } from "../../horsies/src/index.ts";
-import { h } from "../../horsies/src/v9/schema.ts";
-import { TestRuntime } from "../../horsies/src/v9/test_runtime.ts";
-import { Duration } from "../../horsies/src/v9/units.ts";
+import { h } from "../../horsies/src/engine/schema.ts";
+import { TestRuntime } from "../../horsies/src/engine/test_runtime.ts";
+import { Duration } from "../../horsies/src/engine/units.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 requireDevAddon();

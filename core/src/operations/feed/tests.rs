@@ -312,7 +312,7 @@ fn a_gap_names_the_position_to_resume_after_and_a_position_past_a_group_end_is_m
 }
 
 #[test]
-fn the_refusals_of_the_feed_operations_are_the_v9_sets() {
+fn the_refusals_of_the_feed_operations_are_the_expected_sets() {
     assert!(ReadFeed::REFUSALS.contains(&RefusalCode::FeedGap));
     assert!(ReadFeed::REFUSALS.contains(&RefusalCode::FeedReaderNotRegistered));
     assert!(ReadFeed::REFUSALS.contains(&RefusalCode::FeedPositionAheadOfReader));

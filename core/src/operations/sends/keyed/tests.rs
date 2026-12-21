@@ -391,7 +391,7 @@ async fn a_stored_refusal_that_no_class_holds_is_a_defect() {
 }
 
 #[test]
-fn call_answer_answers_the_codes_of_its_v9_union() {
+fn call_answer_answers_the_codes_of_its_expected_union() {
     let codes = <CallAnswer as CoreOperation>::REFUSALS;
     assert!(codes.contains(&RefusalCode::ApplyRefused));
     assert!(codes.contains(&RefusalCode::OutcomeUnknowable));

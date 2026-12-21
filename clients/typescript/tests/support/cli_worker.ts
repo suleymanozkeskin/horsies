@@ -101,7 +101,7 @@ export async function endedWithin(
  * worker. `tasksSource` defines `implementations`; the script exports nothing.
  */
 export function workerScriptSource(tasksSource: string): string {
-  const childHostUrl = pathToFileURL(path.join(TS_ROOT, "horsies/src/v9/child_host.ts")).href;
+  const childHostUrl = pathToFileURL(path.join(TS_ROOT, "horsies/src/engine/child_host.ts")).href;
 
   return [
     `import { Definitions, defineTask, Duration, h, Horsies, implement, ok, Retention } from ${JSON.stringify(HORSIES_INDEX_URL)};`,

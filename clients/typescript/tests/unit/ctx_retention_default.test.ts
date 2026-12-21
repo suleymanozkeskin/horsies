@@ -6,18 +6,18 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { createWorkflowContext, encodeCtxRetention } from "../../horsies/src/v9/context.ts";
+import { createWorkflowContext, encodeCtxRetention } from "../../horsies/src/engine/context.ts";
 import {
   defineDurableFunction,
   defineSignal,
   defineTask,
   Once,
   Retention,
-} from "../../horsies/src/v9/definitions.ts";
-import { h } from "../../horsies/src/v9/schema.ts";
-import { Duration } from "../../horsies/src/v9/units.ts";
+} from "../../horsies/src/engine/definitions.ts";
+import { h } from "../../horsies/src/engine/schema.ts";
+import { Duration } from "../../horsies/src/engine/units.ts";
 
-// `Definitions.default_retention` of the spec: roadmap api/v10/model/definitions.toml.
+// `Definitions.default_retention` of the spec: spec/model/definitions.toml.
 const SPEC_DEFAULT_RETENTION_DAYS = 7;
 
 describe("the retention of a run ref on the wire", () => {

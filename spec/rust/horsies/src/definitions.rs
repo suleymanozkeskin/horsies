@@ -293,29 +293,29 @@ impl<E: HorsiesError> Retry<E> {
     /// `max_attempts` 2 to 32,767 counts every attempt; the delay before attempt n is `base` x 2^(n-2), capped at
     /// `max_delay` (at least 1 s).
     pub fn exponential(max_attempts: u32, base: Duration, max_delay: Duration) -> Retry<E> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// `max_attempts` 2 to 32,767; the same `delay` (at least 1 s) before every retry.
     pub fn fixed(max_attempts: u32, delay: Duration) -> Retry<E> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// No retry: the first failed attempt ends the task run. The default of a spec with no `retry(..)`.
     pub fn none() -> Retry<E> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Symmetric jitter (`±pct%`, 0 to 100) on the delays. No call: no jitter.
     pub fn jitter_pct(self, pct: u32) -> Retry<E> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// A declared code that retries. Each call adds one code to the list.
     pub fn on(self, code: ErrorCode<E>) -> Retry<E> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Built-in codes that retry (`UnhandledFailedOutcome` and `FailedOutcomeReturned` only when listed here;
     /// `UnhandledMaybeOutcome` never: `create` refuses a policy that names it, `RetryOnUnhandledMaybeOutcome`). Each
     /// call adds its codes to the list (`.on_built_in(PROCESS_LOSS_CODES).on_built_in(&[BuiltInCode::FailedOutcomeReturned])`).
     pub fn on_built_in(self, codes: &[BuiltInCode]) -> Retry<E> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -336,11 +336,11 @@ pub struct Deadline {
 impl Deadline {
     /// Only the first attempt must begin by `start_by`.
     pub fn first_attempt_start_by(start_by: impl TimeBound) -> Deadline {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Every attempt, retries too, must begin by `start_by`.
     pub fn every_attempt_start_by(start_by: impl TimeBound) -> Deadline {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -355,11 +355,11 @@ pub struct Once {
 impl Once {
     /// Keeps the key for `length` (0 or more) after its run ends.
     pub fn keep(key: impl Into<String>, length: Duration) -> Once {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Keeps the key with no end after its run ends.
     pub fn forever(key: impl Into<String>) -> Once {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -426,7 +426,7 @@ impl RunLimit {
         field: &'static str,
         key: impl Fn(&In) -> String + Send + Sync + 'static,
     ) -> KeyedRunLimit<In> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// The limit applies per integer key computed from the run's input. `field` as for `per_key`.
     pub fn per_key_int<In>(
@@ -434,11 +434,11 @@ impl RunLimit {
         field: &'static str,
         key: impl Fn(&In) -> i64 + Send + Sync + 'static,
     ) -> KeyedRunLimit<In> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// The limit applies per creating run (top-level, scheduled and rerun runs share `LimitKey::CreatedByNoRun`).
     pub fn per_creating_run<In>(self) -> KeyedRunLimit<In> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -480,15 +480,15 @@ impl<P, R> Signal<P, R> {
     }
     /// A send of this signal with `payload`.
     pub fn with(&self, payload: P) -> SignalCall<P, R> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// A wait member: the next signal of this name sent without a `match_key`.
     pub fn arrival(&self) -> WaitMember<SignalReceived<P, R>> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// A wait member: the next signal of this name with this match key.
     pub fn arrival_matching(&self, match_key: &str) -> WaitMember<SignalReceived<P, R>> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -520,20 +520,20 @@ where
     P: Clone,
 {
     fn clone(&self) -> SignalCall<P, R, K> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
 impl<P, R, K: LostReplyRepair> SignalCall<P, R, K> {
     pub fn match_key(self, key: impl Into<String>) -> SignalCall<P, R, K> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
 impl<P, R> SignalCall<P, R, RepairByRepeat> {
     /// The same signal with a dedup key: a lost reply is repaired by the same call again.
     pub fn dedup_key(self, key: impl Into<String>) -> SignalCall<P, R, RepairBySameCall> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -544,7 +544,7 @@ pub struct EndRequest;
 
 impl EndRequest {
     pub fn arrival() -> WaitMember<EndRequested> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -617,21 +617,21 @@ pub trait Task: Sized + Send + Sync + 'static {
     ) -> impl Future<Output = Result<Self::Output, AttemptStop<Self::Error>>> + Send;
     /// A call of this task with `input`, for a send, a step, a graph node or a schedule.
     fn call(input: Self::Input) -> TaskCall<Self::Input, Self::Output, Self::Error> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// A call of this task for `run_inline_step`. It has no `deadline` and no `priority`.
     fn inline_call(input: Self::Input) -> InlineStepCall<Self::Input, Self::Output, Self::Error> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     fn ref_of(id: TaskRunId) -> TaskRunRef<Self::Input, Self::Output, Self::Error> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     fn definition() -> DefinitionRef<TaskRunRef<Self::Input, Self::Output, Self::Error>> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Reads a stored `MaybeSent` of a send of this task (`maybe.to_text()`), typed for `repeat`.
     fn parse_lost_send(text: &str) -> Result<MaybeSent<TaskRunRef<Self::Input, Self::Output, Self::Error>>, InvalidCall<ParseLostInvalid>> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -648,19 +648,19 @@ pub trait BlockingTask: Sized + Send + Sync + 'static {
     fn spec() -> BlockingTaskSpec<Self>;
     fn run(attempt: blocking_forms::Attempt, input: Self::Input) -> Result<Self::Output, AttemptStop<Self::Error>>;
     fn call(input: Self::Input) -> TaskCall<Self::Input, Self::Output, Self::Error> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     fn inline_call(input: Self::Input) -> InlineStepCall<Self::Input, Self::Output, Self::Error> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     fn ref_of(id: TaskRunId) -> TaskRunRef<Self::Input, Self::Output, Self::Error> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     fn definition() -> DefinitionRef<TaskRunRef<Self::Input, Self::Output, Self::Error>> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     fn parse_lost_send(text: &str) -> Result<MaybeSent<TaskRunRef<Self::Input, Self::Output, Self::Error>>, InvalidCall<ParseLostInvalid>> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -678,32 +678,32 @@ where
     In: Clone,
 {
     fn clone(&self) -> TaskCall<In, T, E> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
 impl<In, T, E> TaskCall<In, T, E> {
     /// The deadline of the task run (no call: no deadline). Refused on schedules (use `Schedule::deadline_after`).
     pub fn deadline(self, deadline: Deadline) -> TaskCall<In, T, E> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// The run is due after this delay or at this time (no call: due now). Standalone sends only.
     pub fn delay(self, until: impl TimeBound) -> TaskCall<In, T, E> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// The priority of the run, 1 (highest) to 100 (no call: the queue's priority).
     pub fn priority(self, priority: u8) -> TaskCall<In, T, E> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// The queue of this send (no call: the task's queue). Standalone sends only; a queue that no registered task
     /// declares gives `DeployError` `QueueNotRegistered`.
     pub fn queue(self, queue: Queue) -> TaskCall<In, T, E> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// The retention of the run (no call: the task's retention). Standalone sends only; a class that no registered
     /// task declares gives `DeployError` `RetentionClassNotRegistered`.
     pub fn retention(self, retention: Retention) -> TaskCall<In, T, E> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -725,34 +725,34 @@ pub struct TaskSpec<D> {
 impl<D: Task> TaskSpec<D> {
     /// `timeout`: 1 s to 49.7 days, the longest one attempt may run.
     pub fn new(execution: Execution, timeout: Duration) -> TaskSpec<D> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// No call: the default queue.
     pub fn queue(self, queue: Queue) -> TaskSpec<D> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// No call: no retry, at most one attempt.
     pub fn retry(self, retry: Retry<D::Error>) -> TaskSpec<D> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// No call: the default retention of the app (`Definitions::default_retention`).
     pub fn retention(self, retention: Retention) -> TaskSpec<D> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// After a stop request, how long the body has to reach a cancel point before its child process drains (above
     /// 0, no maximum). No call: 5 seconds.
     pub fn cancel_grace(self, grace: Duration) -> TaskSpec<D> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// What an isolated body does at a stop request. No call: `OnStopRequest::KillAfterGrace`.
     pub fn on_stop_request(self, on_stop_request: OnStopRequest) -> TaskSpec<D> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn publish<V: Value>(self, value: PublishedValue<V>) -> TaskSpec<D> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn run_limit(self, limit: impl RunLimitScope<D::Input>) -> TaskSpec<D> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -767,29 +767,29 @@ pub struct BlockingTaskSpec<D> {
 
 impl<D: BlockingTask> BlockingTaskSpec<D> {
     pub fn new(execution: Execution, timeout: Duration) -> BlockingTaskSpec<D> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn queue(self, queue: Queue) -> BlockingTaskSpec<D> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn retry(self, retry: Retry<D::Error>) -> BlockingTaskSpec<D> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn retention(self, retention: Retention) -> BlockingTaskSpec<D> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Isolated execution only (a thread seat cannot be cancelled). No call: 5 seconds.
     pub fn cancel_grace(self, grace: Duration) -> BlockingTaskSpec<D> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn on_stop_request(self, on_stop_request: OnStopRequest) -> BlockingTaskSpec<D> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn publish<V: Value>(self, value: PublishedValue<V>) -> BlockingTaskSpec<D> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn run_limit(self, limit: impl RunLimitScope<D::Input>) -> BlockingTaskSpec<D> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -806,10 +806,10 @@ pub trait DatabaseStepTask: Sized + Send + Sync + 'static {
         input: Self::Input,
     ) -> impl Future<Output = Result<Self::Output, Self::Error>> + Send;
     fn call(input: Self::Input) -> DatabaseStepCall<Self::Input, Self::Output, Self::Error> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     fn definition() -> DefinitionRef<TaskRunRef<Self::Input, Self::Output, Self::Error>> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -825,10 +825,10 @@ pub trait BlockingDatabaseStepTask: Sized + Send + Sync + 'static {
         input: Self::Input,
     ) -> Result<Self::Output, Self::Error>;
     fn call(input: Self::Input) -> DatabaseStepCall<Self::Input, Self::Output, Self::Error> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     fn definition() -> DefinitionRef<TaskRunRef<Self::Input, Self::Output, Self::Error>> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -849,11 +849,11 @@ pub struct DatabaseStepSpec<D> {
 
 impl<D: DatabaseStepTask> DatabaseStepSpec<D> {
     pub fn new(timeout: Duration) -> DatabaseStepSpec<D> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// A retry rolls back to a savepoint on a declared error or a timeout. No call: no retry.
     pub fn retry(self, retry: Retry<D::Error>) -> DatabaseStepSpec<D> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -865,10 +865,10 @@ pub struct BlockingDatabaseStepSpec<D> {
 
 impl<D: BlockingDatabaseStepTask> BlockingDatabaseStepSpec<D> {
     pub fn new(timeout: Duration) -> BlockingDatabaseStepSpec<D> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn retry(self, retry: Retry<D::Error>) -> BlockingDatabaseStepSpec<D> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -893,19 +893,19 @@ pub trait DurableFunction: Sized + Send + Sync + 'static {
         input: Self::Input,
     ) -> impl Future<Output = Result<Self::Output, RunStop<Self::Error>>> + Send;
     fn call(input: Self::Input) -> DurableFunctionCall<Self::Input, Self::Output, Self::Error> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     fn ref_of(id: WorkflowRunId) -> DurableRunRef<Self::Input, Self::Output, Self::Error> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     fn definition() -> DefinitionRef<DurableRunRef<Self::Input, Self::Output, Self::Error>> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Reads a stored `MaybeStarted` of a start of this function, typed for `repeat`.
     fn parse_lost_start(
         text: &str,
     ) -> Result<MaybeStarted<DurableRunRef<Self::Input, Self::Output, Self::Error>>, InvalidCall<ParseLostInvalid>> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -922,18 +922,18 @@ pub trait BlockingDurableFunction: Sized + Send + Sync + 'static {
     fn spec() -> BlockingDurableFunctionSpec<Self>;
     fn run(ctx: blocking_forms::WorkflowContext, input: Self::Input) -> Result<Self::Output, RunStop<Self::Error>>;
     fn call(input: Self::Input) -> DurableFunctionCall<Self::Input, Self::Output, Self::Error> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     fn ref_of(id: WorkflowRunId) -> DurableRunRef<Self::Input, Self::Output, Self::Error> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     fn definition() -> DefinitionRef<DurableRunRef<Self::Input, Self::Output, Self::Error>> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     fn parse_lost_start(
         text: &str,
     ) -> Result<MaybeStarted<DurableRunRef<Self::Input, Self::Output, Self::Error>>, InvalidCall<ParseLostInvalid>> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -952,7 +952,7 @@ where
     In: Clone,
 {
     fn clone(&self) -> DurableFunctionCall<In, T, E> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -971,7 +971,7 @@ where
     In: Clone,
 {
     fn clone(&self) -> GraphCall<In, T> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -980,19 +980,19 @@ macro_rules! workflow_call_options {
         impl<$($param),*> $name<$($param),*> {
             /// The run deadline of this run (no call: the version's deadline). Refused on schedules.
             pub fn deadline(self, deadline: RunDeadline) -> $name<$($param),*> {
-                unimplemented!("API v10 design crate")
+                unimplemented!("API design crate")
             }
             /// The run begins after this delay or at this time (no call: now). Standalone starts only.
             pub fn delay(self, until: impl TimeBound) -> $name<$($param),*> {
-                unimplemented!("API v10 design crate")
+                unimplemented!("API design crate")
             }
             /// The priority of the run's wake-ups (no call: the queue's priority). Refused on schedules.
             pub fn priority(self, priority: u8) -> $name<$($param),*> {
-                unimplemented!("API v10 design crate")
+                unimplemented!("API design crate")
             }
             /// The retention of the run (no call: the version's retention). Standalone starts only.
             pub fn retention(self, retention: Retention) -> $name<$($param),*> {
-                unimplemented!("API v10 design crate")
+                unimplemented!("API design crate")
             }
         }
     };
@@ -1027,11 +1027,11 @@ pub struct EndHook<I> {
 impl<I> EndHook<I> {
     /// A task end hook. `deadline`: `Some(d)` (above 0, no maximum) or `None` (no deadline).
     pub fn task<T, E>(target: DefinitionRef<TaskRunRef<I, T, E>>, deadline: Option<Duration>) -> EndHook<I> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// A workflow end hook: a durable function or a graph (bounded by its own run deadline; no hook deadline).
     pub fn workflow<R: WorkflowRef<Input = I>>(target: DefinitionRef<R>) -> EndHook<I> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -1053,38 +1053,38 @@ macro_rules! durable_function_spec {
         impl<D: $definition> $spec<D> {
             /// `deadline`: the run ends `DeadlinePassed` after it, or `RunDeadline::NoDeadline`.
             pub fn new(execution: Execution, deadline: impl Into<RunDeadline>) -> $spec<D> {
-                unimplemented!("API v10 design crate")
+                unimplemented!("API design crate")
             }
             /// No call: the default queue.
             pub fn queue(self, queue: Queue) -> $spec<D> {
-                unimplemented!("API v10 design crate")
+                unimplemented!("API design crate")
             }
             /// No call: the default retention of the app.
             pub fn retention(self, retention: Retention) -> $spec<D> {
-                unimplemented!("API v10 design crate")
+                unimplemented!("API design crate")
             }
             pub fn signal<P: Value, R: Send + 'static>(self, signal: Signal<P, R>) -> $spec<D> {
-                unimplemented!("API v10 design crate")
+                unimplemented!("API design crate")
             }
             pub fn publish<V: Value>(self, value: PublishedValue<V>) -> $spec<D> {
-                unimplemented!("API v10 design crate")
+                unimplemented!("API design crate")
             }
             pub fn end_hook(self, hook: EndHook<RunEndHookInput<D::Input, D::Output, D::Error>>) -> $spec<D> {
-                unimplemented!("API v10 design crate")
+                unimplemented!("API design crate")
             }
             pub fn run_limit(self, limit: impl RunLimitScope<D::Input>) -> $spec<D> {
-                unimplemented!("API v10 design crate")
+                unimplemented!("API design crate")
             }
             pub fn patch(self, patch: Patch) -> $spec<D> {
-                unimplemented!("API v10 design crate")
+                unimplemented!("API design crate")
             }
             /// Steps per segment before the run rolls over with `new_segment` (1 to 10,000). No call: 1,000.
             pub fn max_steps_per_segment(self, steps: u32) -> $spec<D> {
-                unimplemented!("API v10 design crate")
+                unimplemented!("API design crate")
             }
             /// Declares a definition that the body waits on through dynamic dispatch, for the run-limit cycle check.
             pub fn waits_on<R>(self, definition: DefinitionRef<R>) -> $spec<D> {
-                unimplemented!("API v10 design crate")
+                unimplemented!("API design crate")
             }
         }
     };
@@ -1111,17 +1111,17 @@ pub trait Graph: Sized + Send + Sync + 'static {
     fn spec() -> GraphSpec<Self>;
     fn build(g: &mut GraphBuilder, input: Self::Input) -> GraphEnd<Self::Output>;
     fn call(input: Self::Input) -> GraphCall<Self::Input, Self::Output> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     fn ref_of(id: WorkflowRunId) -> GraphRunRef<Self::Input, Self::Output> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     fn definition() -> DefinitionRef<GraphRunRef<Self::Input, Self::Output>> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Reads a stored `MaybeStarted` of a start of this graph, typed for `repeat`.
     fn parse_lost_start(text: &str) -> Result<MaybeStarted<GraphRunRef<Self::Input, Self::Output>>, InvalidCall<ParseLostInvalid>> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -1134,34 +1134,34 @@ pub struct GraphSpec<D> {
 
 impl<D: Graph> GraphSpec<D> {
     pub fn new(execution: Execution, deadline: impl Into<RunDeadline>, check_input: D::Input) -> GraphSpec<D> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn queue(self, queue: Queue) -> GraphSpec<D> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn retention(self, retention: Retention) -> GraphSpec<D> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// One more input that `horsies::check` builds the graph from.
     pub fn check_input(self, input: D::Input) -> GraphSpec<D> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// A graph signal takes no reply (`Infallible`).
     pub fn signal<P: Value>(self, signal: Signal<P, std::convert::Infallible>) -> GraphSpec<D> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn publish<V: Value>(self, value: PublishedValue<V>) -> GraphSpec<D> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn end_hook(self, hook: EndHook<GraphRunEndHookInput<D::Input, D::Output>>) -> GraphSpec<D> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn run_limit(self, limit: impl RunLimitScope<D::Input>) -> GraphSpec<D> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Declares a definition that nodes wait on and `horsies::check` cannot see, for the run-limit cycle check.
     pub fn waits_on<R>(self, definition: DefinitionRef<R>) -> GraphSpec<D> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -1189,28 +1189,28 @@ pub struct SchedulePattern {
 impl SchedulePattern {
     /// Every day at `hour` (0..=23) and `minute` (0..=59).
     pub fn daily(hour: u8, minute: u8) -> SchedulePattern {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Every `every` (1 second or more), counted from the schedule's first registration or from the last change of
     /// its pattern or time zone.
     pub fn interval(every: Duration) -> SchedulePattern {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Every hour at `minute` (0..=59) and `second` (0..=59).
     pub fn hourly(minute: u8, second: u8) -> SchedulePattern {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// On each weekday in `days` (not empty) at `hour` and `minute`.
     pub fn weekly(days: &[Weekday], hour: u8, minute: u8) -> SchedulePattern {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Monthly on `day` (1..=31; a shorter month skips the days it does not have) at `hour` and `minute`.
     pub fn monthly(day: u8, hour: u8, minute: u8) -> SchedulePattern {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// A cron expression, at most 255 bytes; `horsies::check` and the call refuse a malformed or longer one.
     pub fn cron(expression: &str) -> SchedulePattern {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// The fire times in `[start, end)` in `timezone`, at most `limit` (1 to 10,000).
     pub fn fire_times(
@@ -1220,7 +1220,7 @@ impl SchedulePattern {
         end: Timestamp,
         limit: u32,
     ) -> Result<Vec<Timestamp>, InvalidCall<FireTimesInvalid>> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -1249,22 +1249,22 @@ impl Schedule {
         timezone: Tz,
         catch_up: u32,
     ) -> Schedule {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn name(&self) -> &str {
         &self.name
     }
     /// The retention of the fired runs (no call: the target's retention).
     pub fn retention(self, retention: Retention) -> Schedule {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Task targets only: the attempt deadline after each fire (above 0, no maximum).
     pub fn deadline_after(self, deadline_after: Duration) -> Schedule {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Task targets only: priority 1 (highest) to 100.
     pub fn priority(self, priority: u8) -> Schedule {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -1277,34 +1277,34 @@ pub struct Definitions {
 
 impl Definitions {
     pub fn new() -> Definitions {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn task<D: Task>(self) -> Definitions {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn blocking_task<D: BlockingTask>(self) -> Definitions {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn database_step_task<D: DatabaseStepTask>(self) -> Definitions {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn blocking_database_step_task<D: BlockingDatabaseStepTask>(self) -> Definitions {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn durable_function<D: DurableFunction>(self) -> Definitions {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn blocking_durable_function<D: BlockingDurableFunction>(self) -> Definitions {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn graph<D: Graph>(self) -> Definitions {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn schedule(self, schedule: Schedule) -> Definitions {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// The retention of a definition that names none. No call: `Retention::days(7)`. `horsies::check` prints it.
     pub fn default_retention(self, retention: Retention) -> Definitions {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }

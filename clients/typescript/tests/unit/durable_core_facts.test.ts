@@ -7,7 +7,7 @@ import {
   decodeStepOutcome,
   failureMessageText,
   requireEndedFailure,
-} from "../../horsies/src/v9/context.ts";
+} from "../../horsies/src/engine/context.ts";
 
 const RELEASED_AT_MICROS = 1_765_800_000_000_001;
 const CHILD_RUN = "01990000-0000-7000-8000-000000000001";

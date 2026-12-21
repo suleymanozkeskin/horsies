@@ -10,7 +10,7 @@ import path from "node:path";
 import { test } from "bun:test";
 
 import * as H from "../../../horsies/src/index.ts";
-import { getAddon, unwrapSync } from "../../../horsies/src/v9/bridge.ts";
+import { getAddon, unwrapSync } from "../../../horsies/src/engine/bridge.ts";
 
 import * as helpersH from "./helpers_h.ts";
 import * as harness from "./harness.ts";

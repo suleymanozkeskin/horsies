@@ -1,7 +1,7 @@
 """horsies Python client public API (0.9.0).
 
 Importing `horsies` starts no runtime, no thread, and no database connection.
-Written by tools/gen_init.py from the public names of the v10 stubs. Do not edit.
+Written by tools/gen_init.py from the public names of the spec stubs. Do not edit.
 """
 
 from __future__ import annotations

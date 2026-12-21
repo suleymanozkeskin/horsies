@@ -11,14 +11,14 @@ import {
   encodeOnceOption,
   encodeRetentionOption,
   encodeTaskDeadlineOption,
-} from "../../horsies/src/v9/app.ts";
-import { createAttempt } from "../../horsies/src/v9/attempt.ts";
-import type { NativeCoreAttempt, NativeCallerParam } from "../../horsies/src/v9/bridge.ts";
+} from "../../horsies/src/engine/app.ts";
+import { createAttempt } from "../../horsies/src/engine/attempt.ts";
+import type { NativeCoreAttempt, NativeCallerParam } from "../../horsies/src/engine/bridge.ts";
 import {
   convertDriverResultToNative,
   convertNativeCallerParam,
-} from "../../horsies/src/v9/caller_tx.ts";
-import { parseChildMode } from "../../horsies/src/v9/child_host.ts";
+} from "../../horsies/src/engine/caller_tx.ts";
+import { parseChildMode } from "../../horsies/src/engine/child_host.ts";
 import {
   encodeCtxLocationRetention,
   encodeCtxOnce,
@@ -29,7 +29,7 @@ import {
   getWorkflowRefVersion,
   mapWfWireStateCode,
   mapWfWireStateToEndKind,
-} from "../../horsies/src/v9/context.ts";
+} from "../../horsies/src/engine/context.ts";
 import {
   Deadline,
   Definitions,
@@ -41,26 +41,26 @@ import {
   defineDurableFunction,
   defineTask,
 } from "../../horsies/src/index.ts";
-import { encodeEndHooks } from "../../horsies/src/v9/graph.ts";
+import { encodeEndHooks } from "../../horsies/src/engine/graph.ts";
 import {
   DurableRunRef,
   TaskRunRef,
   makeTaskRunIdFromUuid,
   makeWorkflowRunIdFromUuid,
   makeWorkflowRunRef,
-} from "../../horsies/src/v9/ids.ts";
-import { HorsiesDefect } from "../../horsies/src/v9/results.ts";
-import { fromWireJsonValue, h } from "../../horsies/src/v9/schema.ts";
-import { serializeWaitTarget } from "../../horsies/src/v9/serialize.ts";
-import { decodeRepeatCommandApplied } from "../../horsies/src/v9/subsurfaces.ts";
-import { problemsOfRefusedCheck } from "../../horsies/src/v9/native_problems.ts";
+} from "../../horsies/src/engine/ids.ts";
+import { HorsiesDefect } from "../../horsies/src/engine/results.ts";
+import { fromWireJsonValue, h } from "../../horsies/src/engine/schema.ts";
+import { serializeWaitTarget } from "../../horsies/src/engine/serialize.ts";
+import { decodeRepeatCommandApplied } from "../../horsies/src/engine/subsurfaces.ts";
+import { problemsOfRefusedCheck } from "../../horsies/src/engine/native_problems.ts";
 import {
   convertTaskRunNotice,
   convertTaskEndFacts,
   convertWorkflowEndFacts,
   convertWorkflowRunNotice,
   parseOriginJson,
-} from "../../horsies/src/v9/wire_convert.ts";
+} from "../../horsies/src/engine/wire_convert.ts";
 
 const UUID = "01990000-0000-7000-8000-000000000001";
 

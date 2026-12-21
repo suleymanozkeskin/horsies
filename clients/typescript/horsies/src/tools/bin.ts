@@ -5,10 +5,10 @@
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { processToolDeps, runTool } from "./run.ts";
-import type { serveChildProcess } from "../v9/child_host.ts";
+import type { serveChildProcess } from "../engine/child_host.ts";
 import type { CheckExits, RenderedCheckReport, ReportDefault, ReportProblem } from "./check-exit.ts";
 import type { DefinitionDefaults } from "../api/types.ts";
-import type { Definitions, FeedEvent, Horsies, LogFormat, ValueCodec } from "../v9/types.ts";
+import type { Definitions, FeedEvent, Horsies, LogFormat, ValueCodec } from "../engine/types.ts";
 
 type ChildPartsOfApp = Pick<Parameters<typeof serveChildProcess>[0], "noticeHandlers" | "valueCodec" | "childProcessStart" | "logs">;
 
@@ -248,7 +248,7 @@ async function run(): Promise<number> {
     return 0;
   }
 
-  const { checkChildMode, serveChildProcess } = await import("../v9/child_host.ts");
+  const { checkChildMode, serveChildProcess } = await import("../engine/child_host.ts");
   const { loadCheckExits, renderLiveCheckReport, renderStaticCheckReport } = await import("./check-exit.ts");
   const exits = loadCheckExits();
   const childMode = checkChildMode();
@@ -320,7 +320,7 @@ async function run(): Promise<number> {
   }
 
   if (command === "check") {
-    const { check } = await import("../v9/app.ts");
+    const { check } = await import("../engine/app.ts");
     const definitions = findExport<Definitions>(mod, ["definitions", "default"]);
 
     if (definitions === undefined) {

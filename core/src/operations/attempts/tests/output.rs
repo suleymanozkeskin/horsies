@@ -104,7 +104,7 @@ async fn a_chunk_of_exactly_65536_bytes_that_are_not_json_passes() {
 }
 
 #[test]
-fn a_chunk_of_65537_bytes_is_refused_with_its_v9_code_before_any_call() {
+fn a_chunk_of_65537_bytes_is_refused_with_its_expected_code_before_any_call() {
     use crate::operations::{CallSite, LostReplyRepair, StatementAccess};
     use crate::refusal::RefusalOf;
     let refused = OutputChunk::new(vec![0x80; 65_537]).expect_err("one byte too many");

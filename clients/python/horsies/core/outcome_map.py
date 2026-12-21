@@ -58,7 +58,7 @@ from horsies.core.refusals import (
     KeyConflictWire,
     LostDecoder,
     LostWriteWire,
-    NoV10ReasonWire,
+    UnmappedReasonWire,
     ScheduleNameTakenWire,
     WireRefusal,
 )
@@ -260,7 +260,7 @@ def failed_write[R: Reason](
             return KeyConflict(conflict_ref_of(conflict.existing))
         case ScheduleNameTakenWire():
             raise HorsiesDefect('failed_write', f'{verb.value} met a schedule name conflict')
-        case NoV10ReasonWire() as unmapped:
+        case UnmappedReasonWire() as unmapped:
             raise HorsiesDefect(
                 'failed_write', f'{verb.value} met {unmapped.refusal_class}, which has no reason in the v10 API'
             )

@@ -16,7 +16,7 @@ import {
 } from "../../../horsies/src/index.ts";
 import type { ExecutionKind, RetryableBuiltInCode } from "../../../horsies/src/index.ts";
 import type { ErrorOf, GraphNodeEndReason, NodeOutcome as ProductNodeOutcome, Schema } from "../../../horsies/src/api/types.ts";
-import { unionSchema } from "../../../horsies/src/v9/schema.ts";
+import { unionSchema } from "../../../horsies/src/engine/schema.ts";
 
 import * as ledger from "./ledger.ts";
 import { digestOfBound } from "./views.ts";

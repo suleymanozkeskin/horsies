@@ -1,4 +1,4 @@
-// The run marks of the host-loop watch (`horsies/src/v9/loop_marks.ts`): a task body call holds its run for its
+// The run marks of the host-loop watch (`horsies/src/engine/loop_marks.ts`): a task body call holds its run for its
 // synchronous part, the culprit method marks the run at each continuation of the Promises that its code made, and a
 // refused mark is a defect of the package.
 
@@ -6,8 +6,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { HorsiesDefect } from "../../horsies/src/defect.ts";
-import { loopMarksOn, runtimeCulpritMethod } from "../../horsies/src/v9/loop_marks.ts";
-import type { CulpritMethod, LoopMarkNative, PromiseHookCallbacks } from "../../horsies/src/v9/loop_marks.ts";
+import { loopMarksOn, runtimeCulpritMethod } from "../../horsies/src/engine/loop_marks.ts";
+import type { CulpritMethod, LoopMarkNative, PromiseHookCallbacks } from "../../horsies/src/engine/loop_marks.ts";
 
 const RUN_A = "0192f3b4-5c6d-7e8f-9a0b-1c2d3e4f5a6b";
 const RUN_B = "0192f3b4-5c6d-7e8f-9a0b-1c2d3e4f5a6c";
