@@ -269,7 +269,8 @@ pub(super) fn applied_within_verb(
 ) -> Result<AppliedCommandOutcome, Failure> {
     let replays = match &applied {
         AppliedCommandOutcome::TaskKeyReplayed { .. }
-        | AppliedCommandOutcome::WorkflowKeyReplayed { .. } => true,
+        | AppliedCommandOutcome::WorkflowKeyReplayed { .. }
+        | AppliedCommandOutcome::WorkflowRerunKeyReplayed { .. } => true,
         AppliedCommandOutcome::TaskBatchApplied { replayed_count, .. }
         | AppliedCommandOutcome::WorkflowBatchApplied { replayed_count, .. } => *replayed_count > 0,
         AppliedCommandOutcome::TaskSent { .. }

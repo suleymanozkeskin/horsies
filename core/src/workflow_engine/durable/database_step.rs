@@ -1324,6 +1324,7 @@ fn classify_outbox_failure(error: OutboxError, backend_cancelled: bool) -> BodyE
         | OutboxError::CallOfAnotherDatabase { .. }
         | OutboxError::CallStorageMismatch { .. }
         | OutboxError::MalformedPayload { .. }
+        | OutboxError::UnsupportedPayloadVersion { .. }
         | OutboxError::CorruptCommandRecord { .. }) => {
             BodyEnd::Failed(unhandled(refused.to_string(), backend_cancelled))
         }

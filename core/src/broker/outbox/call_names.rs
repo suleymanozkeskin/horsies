@@ -1,9 +1,14 @@
-//! The names form of a separate app database outbox row (payload version 3):
+//! The names form of a separate app database outbox row (payload version 4):
 //! names, the encoded input and the pre-assigned run id. The relay resolves the
 //! names on the horsies database when it applies the row.
 //!
 //! Same-database held rows keep the prepared form (`COMMAND_PAYLOAD_VERSION`,
 //! version 2). The relay tells the two forms apart by the first byte alone.
+//!
+//! The payload version changes when the layout changes. Pre-1.0 app outboxes
+//! have no migration: drain the outbox rows before you upgrade the workers and
+//! producers that write and relay them. A row of an unknown version is refused
+//! with [`OutboxError::UnsupportedPayloadVersion`].
 
 #![deny(
     clippy::too_many_lines,
@@ -43,7 +48,7 @@ use crate::workflow_engine::start::{WorkflowStartDeadline, WorkflowStartDue, Wor
 /// The first byte of a names-form outbox payload. The relay reads the first
 /// byte to choose the decoder, so it differs from the prepared form's
 /// `COMMAND_PAYLOAD_VERSION`.
-pub(crate) const OUTBOX_PAYLOAD_VERSION: u8 = 3;
+pub(crate) const OUTBOX_PAYLOAD_VERSION: u8 = 4;
 const _: () = assert!(
     OUTBOX_PAYLOAD_VERSION != super::COMMAND_PAYLOAD_VERSION,
     "the names form and the prepared form of a held call need different first bytes",
@@ -707,6 +712,12 @@ pub(crate) fn encode_outbox_signal_or_start(
 }
 
 fn body_of<'a>(kind: CallerCommandKind, bytes: &'a [u8]) -> Result<BinaryReader<'a>, OutboxError> {
+    let Some(&version) = bytes.first() else {
+        return Err(malformed("truncated outbox payload version"));
+    };
+    if version != OUTBOX_PAYLOAD_VERSION {
+        return Err(OutboxError::UnsupportedPayloadVersion { found: version });
+    }
     let body = bytes
         .strip_prefix(header(kind).as_slice())
         .ok_or_else(|| malformed("outbox payload header does not match its kind"))?;

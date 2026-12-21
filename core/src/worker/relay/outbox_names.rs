@@ -1,4 +1,4 @@
-//! Resolves the names of an outbox row (payload version 3) on the horsies
+//! Resolves the names of an outbox row (payload version 4) on the horsies
 //! database when the relay applies it. An unknown name is an apply refusal;
 //! the row stays until its answer is committed.
 
@@ -27,7 +27,7 @@ use crate::broker::outbox::{
     decode_outbox_signal_payload, CallRefusedAtApply, CallerCommandKind, HeldCallOrigin,
     HeldSignalCommand, HeldSignalValues, TaskRerunCommandPayload, WorkflowRerunCommand,
 };
-use crate::broker::registries::RetentionFamily;
+use crate::broker::registries::{RetentionFamily, WorkflowForm};
 use crate::catalog::DeployCode;
 use crate::core::history::enqueue::{
     encode_send_options_fingerprint, PrepareSendConfig, PreparedOnceKey, PreparedTaskSend,
@@ -59,7 +59,7 @@ static READ_STORED_LIMIT: TypedStatement = TypedStatement::new(
     &[],
 );
 
-/// Why a version 3 outbox payload did not resolve to a prepared call.
+/// Why a version 4 outbox payload did not resolve to a prepared call.
 pub(super) enum ResolveError {
     Refused(CallRefusedAtApply),
     Database(BrokerError),
@@ -71,14 +71,14 @@ impl From<BrokerError> for ResolveError {
     }
 }
 
-/// The prepared call that a version 3 outbox payload resolves to.
+/// The prepared call that a version 4 outbox payload resolves to.
 pub(super) enum ResolvedOutbox {
     TaskSend(Box<PreparedTaskSend>),
     TaskSendBatch(PreparedTaskSendBatch),
     TaskRerun(TaskRerunCommandPayload),
     Start(Box<PreparedWorkflowStart>),
     StartBatch(PreparedWorkflowStartBatch),
-    WorkflowRerun(WorkflowRerunCommand),
+    WorkflowRerun(WorkflowRerunCommand, WorkflowForm),
     Signal(HeldSignalCommand),
     SignalOrStart {
         start: Box<PreparedWorkflowStart>,
@@ -508,7 +508,7 @@ async fn resolve_workflow_rerun(
     log: StatementLog,
     codec: Option<&dyn ValueCodec>,
     command: &OutboxWorkflowRerun,
-) -> Result<WorkflowRerunCommand, ResolveError> {
+) -> Result<(WorkflowRerunCommand, WorkflowForm), ResolveError> {
     let key = match &command.key {
         None => crate::core::history::rerun::RerunKey::Unkeyed,
         Some(once) => {
@@ -516,7 +516,7 @@ async fn resolve_workflow_rerun(
             crate::core::history::rerun::RerunKey::Keyed(once_from_plain(plain, once.keep_micros)?)
         }
     };
-    let (rerun, _definition) = prepare_workflow_rerun_for_relay(
+    let (rerun, form) = prepare_workflow_rerun_for_relay(
         pool,
         log,
         codec,
@@ -528,7 +528,7 @@ async fn resolve_workflow_rerun(
     )
     .await
     .map_err(|error| map_workflow_rerun_error(error, command.source_workflow_run_id))?;
-    Ok(rerun)
+    Ok((rerun, form))
 }
 
 fn map_workflow_rerun_error(
@@ -611,7 +611,7 @@ fn map_workflow_rerun_refusal(
     }
 }
 
-/// Resolves a version 3 outbox payload of `kind` into its prepared call.
+/// Resolves a version 4 outbox payload of `kind` into its prepared call.
 pub(super) async fn resolve_outbox_call(
     tx: &mut Transaction<'_>,
     pool: &CorePool,
@@ -669,7 +669,7 @@ pub(super) async fn resolve_outbox_call(
         CallerCommandKind::WorkflowRerun => {
             let command = decode_outbox_workflow_rerun(payload).map_err(|_| malformed())?;
             let resolved = resolve_workflow_rerun(pool, log, codec, &command).await?;
-            Ok(ResolvedOutbox::WorkflowRerun(resolved))
+            Ok(ResolvedOutbox::WorkflowRerun(resolved.0, resolved.1))
         }
         CallerCommandKind::Signal => {
             let (command, origin) =

@@ -239,6 +239,12 @@ pub(crate) fn decode_held_workflow_payload(
     kind: HeldWorkflowKind,
     bytes: &[u8],
 ) -> Result<(HeldWorkflowCommand, HeldCallOrigin), OutboxError> {
+    let Some(&version) = bytes.first() else {
+        return Err(malformed("truncated held workflow payload version"));
+    };
+    if version != COMMAND_PAYLOAD_VERSION {
+        return Err(OutboxError::UnsupportedPayloadVersion { found: version });
+    }
     let header = payload_header(kind);
     let body = bytes
         .strip_prefix(header.as_slice())

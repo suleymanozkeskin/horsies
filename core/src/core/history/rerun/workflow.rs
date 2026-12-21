@@ -250,14 +250,18 @@ impl RerunSource {
     /// What a rerun of this source is: a run of the source's workflow and
     /// version, in the form of the source (a graph run has no segment, a
     /// durable function run has one). Pure.
+    fn form(&self) -> WorkflowForm {
+        match self.segment {
+            None => WorkflowForm::Graph,
+            Some(_) => WorkflowForm::DurableFunction,
+        }
+    }
+
     fn definition(&self) -> RunDefinition {
         RunDefinition::Workflow {
             workflow_name: self.workflow_name.clone(),
             version: self.version,
-            form: match self.segment {
-                None => WorkflowForm::Graph,
-                Some(_) => WorkflowForm::DurableFunction,
-            },
+            form: self.form(),
         }
     }
 }

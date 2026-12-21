@@ -1,4 +1,4 @@
-//! The relay's resolution of version 3 outbox rows: names on the horsies
+//! The relay's resolution of version 4 outbox rows: names on the horsies
 //! database, an unknown name as an apply refusal read with `call_answer`, and
 //! the source or target of a rerun or signal read at the relay.
 
@@ -597,6 +597,7 @@ async fn a_names_form_outbox_workflow_rerun_resolves_its_source_and_applies() {
             workflow_run_id: record.command_id,
             rerun_of_workflow_run_id: source,
             rerun_root_workflow_run_id: source,
+            form: WorkflowForm::DurableFunction,
         })
     );
     app.close().await;
@@ -1160,7 +1161,7 @@ async fn an_id_only_outbox_workflow_rerun_applies_and_an_absent_one_refuses_may_
             json!({
                 "source": source.to_string(),
                 "reason": "id-only-wf-ok",
-                "form": { "kind": "durable_function" },
+                "form": { "kind": "graph" },
             }),
             &[],
         )
@@ -1205,6 +1206,7 @@ async fn an_id_only_outbox_workflow_rerun_applies_and_an_absent_one_refuses_may_
             workflow_run_id: ok_record.command_id,
             rerun_of_workflow_run_id: source,
             rerun_root_workflow_run_id: source,
+            form: WorkflowForm::DurableFunction,
         })
     );
     assert_eq!(

@@ -162,7 +162,7 @@ pub const CALLER_COMMAND_PAYLOAD_MAXIMUM: usize =
 /// `horsies_sweep_marks.record_kind` for applied `horsies_caller_commands`.
 pub const SWEEP_MARK_CALLER_COMMANDS: i16 = 1;
 
-const COMMAND_PAYLOAD_VERSION: u8 = 2;
+pub(crate) const COMMAND_PAYLOAD_VERSION: u8 = 2;
 const ANSWER_DETAIL_VERSION: u8 = 1;
 const DEFERRED_CALL_VERSION: u8 = 5;
 
@@ -747,11 +747,21 @@ pub enum AppliedCommandOutcome {
         kept_until: Option<DateTime<Utc>>,
     },
     /// Workflow rerun of a caller's transaction (kind 8, or its inline form):
-    /// the new root run, with its source and the first run of its rerun chain.
+    /// the new root run, with its source, the first run of its rerun chain and
+    /// the form of the located source run.
     WorkflowRerunApplied {
         workflow_run_id: Uuid,
         rerun_of_workflow_run_id: Uuid,
         rerun_root_workflow_run_id: Uuid,
+        form: WorkflowForm,
+    },
+    /// Held keyed workflow rerun whose key replayed an existing run: the run
+    /// of the key and the form of the located source run.
+    WorkflowRerunKeyReplayed {
+        workflow_run_id: Uuid,
+        end_kind: ReplayedRunEnd,
+        kept_until: Option<DateTime<Utc>>,
+        form: WorkflowForm,
     },
     /// Held workflow start batch (kind 6) committed atomically; `items` holds
     /// one outcome for each item of the batch, in the order of the batch.
@@ -1258,7 +1268,8 @@ impl RunDefinition {
 /// then the definition of the runs ([`RunDefinition`]): a tag byte, tag `1`
 /// (task) holds the task name (`u32` length and bytes), tag `2` (workflow)
 /// holds the workflow name, the version (`i16`) and the form (one byte), tag
-/// `3` (signal target) holds nothing.
+/// `3` (signal target) holds nothing, tag `4` (task by id) holds nothing, and
+/// tag `5` (workflow by id) holds the form (one byte).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeferredCallRecord {
     pub app_database: AppDatabaseName,
@@ -1588,6 +1599,10 @@ pub enum OutboxError {
     },
     #[error("malformed caller command payload: {reason}")]
     MalformedPayload { reason: &'static str },
+    #[error(
+        "outbox payload version {found} is not a version this build reads; drain the app outbox before the upgrade"
+    )]
+    UnsupportedPayloadVersion { found: u8 },
     #[error("corrupt stored command record: {reason}")]
     CorruptCommandRecord { reason: String },
 }
@@ -1915,9 +1930,7 @@ pub(crate) fn decode_caller_command_payload(
             reason: "truncated payload version",
         })?;
     if version != COMMAND_PAYLOAD_VERSION {
-        return Err(OutboxError::MalformedPayload {
-            reason: "unsupported payload version",
-        });
+        return Err(OutboxError::UnsupportedPayloadVersion { found: version });
     }
     let inner_kind = reader
         .read_u8()
@@ -2391,6 +2404,10 @@ pub(crate) fn decode_command_answer(
             CallerCommandAnswerCode::Applied,
             held_workflow_reruns::ANSWER_TAG_WORKFLOW_RERUN_STARTED,
         ) => held_workflow_reruns::read_workflow_rerun_started(&mut reader)?,
+        (
+            CallerCommandAnswerCode::KeyReplayed,
+            held_workflow_reruns::ANSWER_TAG_WORKFLOW_RERUN_KEY_REPLAYED,
+        ) => held_workflow_reruns::read_workflow_rerun_key_replayed(&mut reader)?,
         (CallerCommandAnswerCode::Applied, held_signal_answers::ANSWER_TAG_SIGNAL_SENT) => {
             held_signal_answers::read_signal_sent(&mut reader)?
         }

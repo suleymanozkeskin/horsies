@@ -1,6 +1,6 @@
 //! One test for each outbox call of a caller transaction with the horsies pool
 //! unreachable: the call checks only the app's definitions and writes one
-//! version 3 row (the names form) to the app database outbox.
+//! version 4 row (the names form) to the app database outbox.
 
 #![deny(
     clippy::too_many_lines,
@@ -106,7 +106,7 @@ impl OutboxFixture {
         assert_eq!(
             payload.first().copied(),
             Some(3),
-            "payload version 3: the names form"
+            "payload version 4: the names form"
         );
         answer
     }
