@@ -1,188 +1,160 @@
 ---
 title: Sending Tasks
-summary: Send a task now or after a delay, with per-send options, and handle the closed catalog of TaskSendError.
+summary: Send a task with Client::send, send once per key with Once, send batches, handle the Sent, NotSent and MaybeSent outcomes, and repair a lost reply.
 related: [defining-tasks, retrieving-results, ../configuration/app-config, ../../tasks/errors]
-tags: [rust, send, delay, TaskFunction, TaskSendError, idempotency, retention]
+tags: [rust, send, delay, SendOutcome, KeyedSendOutcome, Once, idempotency, retention]
 ---
 
 # Sending Tasks
 
-`register` returns the `TaskFunction<A, T, E>` of a task: input `A`, output `T`, code type `E`. Its sends return `Result<TaskHandle<T, E>, TaskSendError>`. For a task of `#[horsies::task]`, `A` is the generated `Input` struct, one field per parameter (`send_receipt::Input { order_id }`, stored as `{"order_id": "..."}`). The generated `send_receipt::send(&app, ...)` takes the app and the parameters themselves.
+A task type makes a call with `Task::call(input)` or `BlockingTask::call(input)`. That gives a `TaskCall<Input, Output, Error>`. `Client::send` writes one run for the call. Its answer is a closed outcome, never a `Result`:
+
+| Outcome | Meaning |
+|---|---|
+| `SendOutcome::Sent(sent)` | The run is committed. `sent.run` is a typed `TaskRunRef<Input, Output, Error>`. |
+| `SendOutcome::NotSent(reason)` | Nothing was written and nothing will be. `reason.code()` names the cause; `reason.retry()` says what must change before a second try works. |
+| `SendOutcome::MaybeSent(maybe)` | The reply was lost and the write may have committed. Never call `send` again. Repair with `app.repeat(maybe)`. |
+
+`SendOutcome` is `#[must_use]`. `?` does not compile on it on purpose: `?` would turn a lost reply into a failure.
 
 ## Send a Task
 
 ```rust
-use horsies::{task, Horsies, TaskError, TaskSendError, TaskSendOptions, WholeSeconds};
+use std::time::Duration;
 
-#[task("send_receipt")]
-async fn send_receipt(order_id: String) -> Result<(), TaskError<std::convert::Infallible>> {
-    let _ = order_id;
-    Ok(())
+use horsies::{Attempt, AttemptStop, Client, NoError, Reason, SendOutcome, Task, TaskSpec};
+
+pub struct SendReceipt;
+
+#[horsies::task]
+impl Task for SendReceipt {
+    const NAME: &'static str = "send_receipt";
+    type Input = String;
+    type Output = ();
+    type Error = NoError;
+
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(horsies::Execution::Shared, Duration::from_secs(30))
+    }
+
+    async fn run(_attempt: Attempt, input: String) -> Result<(), AttemptStop<NoError>> {
+        let _ = input;
+        Ok(())
+    }
 }
 
-async fn send_receipts(app: &mut Horsies) -> Result<(), Box<dyn std::error::Error>> {
-    let receipt = send_receipt::register(app)?;
-
-    let now = receipt
-        .send(send_receipt::Input { order_id: "order-1042".to_owned() })
-        .await?;
-    let later = receipt
-        .send_with_options(
-            TaskSendOptions::new().delay(WholeSeconds::from_secs(300)),
-            send_receipt::Input { order_id: "order-1043".to_owned() },
-        )
-        .await?;
-
-    // The generated module sends through the app that it names.
-    let also_now: Result<_, TaskSendError> = send_receipt::send(app, "order-1044".to_owned()).await;
-
-    println!("{} {} {}", now.task_id(), later.task_id(), also_now.is_ok());
-    Ok(())
-}
-```
-
-| Method | Sends |
-|--------|-------|
-| `send(input)` | Now |
-| `send_with_options(options, input)` | With `TaskSendOptions`: now, or after the delay of `TaskSendOptions::delay` |
-| `with_options(options)` | A `TaskFunctionWithOptions` with `send(input)` |
-
-`task_name()`, `queue()`, `priority()` and `task_options()` read the task's registration.
-
-The generated module of a task has two sends, and two sends in a transaction that the caller owns:
-
-| Generated send | Sends |
-|----------------|-------|
-| `send_receipt::send(&app, order_id)` | Now, through `app` |
-| `send_receipt::with_options(options).send(&app, order_id)` | With `TaskSendOptions`, through `app` |
-| `send_receipt::send_in(&app, &mut transaction, order_id)` | Now, in the caller's `AppTransaction`: see [Send in Your Transaction](/horsies/rust/operations/send-in-your-transaction/) |
-| `send_receipt::with_options(options).send_in(&app, &mut transaction, order_id)` | With `TaskSendOptions`, in the caller's `AppTransaction` |
-
-The module holds no state. Each send finds the task's typed function in the app that it names, so two apps in one process share no registration. A send through an app that does not register the task returns `ValidationFailed` with the cause `BrokerRefusalCause::Check`. Nothing is written.
-
-## What a Send Does
-
-A send runs these steps in order, and stops at the first refusal:
-
-1. A generated send finds the task in the app that it names: an app that does not register the task refuses with `ValidationFailed`.
-2. The suppression check: a suppressed send returns `Suppressed`.
-3. The retention of the send.
-4. The read-back of the input: encode it, decode the text with `A`, encode that value again. Two different texts refuse the send with `ValidationFailed` before any statement.
-5. The payload size: an input over `payload.reject_bytes` is `PayloadTooLarge`.
-6. A new task id and the sent instant.
-7. One enqueue through the core.
-
-In a worker child, a send goes through the child's own producer handle, whose pool the worker sizes. Anywhere else it goes through the app's handle.
-
-## Send Options
-
-```rust
-use chrono::{Duration, Utc};
-use horsies::{
-    IdempotencyKey, IdempotencyKeyInvalid, KeyHorizon, SendRetention, TaskSendOptions, WholeSeconds,
-};
-
-fn invoice_options(invoice_id: u64) -> Result<TaskSendOptions, IdempotencyKeyInvalid> {
-    Ok(TaskSendOptions::new()
-        .delay(WholeSeconds::from_secs(60))
-        .good_until(Utc::now() + Duration::hours(1))
-        .idempotency_key(IdempotencyKey::new(format!("invoice-{invoice_id}"))?)
-        .retention(SendRetention::Forever))
-}
-
-/// A key with its own horizon: it holds the task for 3 days after the task
-/// ends, in place of the task's and the app's horizon.
-fn receipt_options(order_id: u64) -> Result<TaskSendOptions, IdempotencyKeyInvalid> {
-    let three_days = KeyHorizon::from_days(3).expect("three days is a key horizon");
-    let key = IdempotencyKey::new(format!("receipt:{order_id}"))?.with_horizon(three_days);
-    Ok(TaskSendOptions::new().idempotency_key(key))
-}
-```
-
-| Option | Does |
-|--------|------|
-| `delay(WholeSeconds)` | The task starts no earlier than the delay after the send. The stored row has `enqueue_delay_seconds`. Without it, the task starts when a worker claims it |
-| `good_until(deadline)` | The task expires when no worker started it by `deadline` |
-| `idempotency_key(IdempotencyKey)` | Stores the task once per key until the key horizon after the end of the task: a second send of the same command answers with the task that holds the key; another command with the key is `IdempotencyKeyConflict`. The horizon is the key's (`IdempotencyKey::with_horizon`), else the task's (`idempotency_key_horizon` attribute), else `AppConfig::idempotency_key_horizon`. A horizon above the retention period of the send's class is `ValidationFailed`, and nothing is written |
-| `retention(SendRetention)` | The retention of the task's history record |
-| `retain_forever()` | `retention(SendRetention::Forever)` |
-
-`SendRetention`:
-
-| Variant | History record kept |
-|---------|---------------------|
-| `FromQueueOrDefault` (default) | For the period that `RetentionConfig.queue_retention` maps the task's queue to, else 30 days |
-| `Forever` | Forever |
-| `Period(RetentionDays)` | For a period of whole days that this deployment registers: the 30-day default, a period of `queue_retention`, or one of `retention_periods`. Build it with `RetentionDays::parse_period(chrono::Duration::days(n))`. Another period is refused with the allowed periods |
-
-The meaning of the key horizon and of retention is on [The Key Horizon](/horsies/tasks/sending-tasks/#keys) and [Retention Config](/horsies/configuration/retention-config/).
-
-## TaskSendError
-
-`TaskSendError` is the closed catalog of the send codes. Each variant has only the facts of its state.
-
-| Variant | Code | Fields | `resend` |
-|---------|------|--------|---------------|
-| `Suppressed` | `SEND_SUPPRESSED` | `message` | Refused |
-| `AsyncContext` | `ASYNC_CONTEXT` | `task_id`, `payload`, `message` | Accepted |
-| `ValidationFailed` | `VALIDATION_FAILED` | `message` | Refused |
-| `EnqueueFailed` | `ENQUEUE_FAILED` | `task_id`, `payload`, `message`, `retryable` | Accepted |
-| `PayloadMismatch` | `PAYLOAD_MISMATCH` | `task_id`, `payload`, `message` | Refused |
-| `PayloadTooLarge` | `PAYLOAD_TOO_LARGE` | `message`, `size_bytes`, `limit_bytes` | Refused |
-| `IdempotencyKeyConflict` | `IDEMPOTENCY_KEY_CONFLICT` | `task_id`, `payload`, `message`, `owner_task_id` | Refused |
-| `ReleaseLineNewer` | `RELEASE_LINE_NEWER` | `task_id`, `payload`, `message`, `stored`, `own_line` | Refused |
-| `ReleaseLineSuperseded` | `RELEASE_LINE_SUPERSEDED` | `task_id`, `payload`, `message`, `own_line`, `to_line` | Refused |
-| `ReleaseLineNotYetAdvanced` | `RELEASE_LINE_NOT_YET_ADVANCED` | `task_id`, `payload`, `message`, `stored`, `own_line` | Accepted |
-| `ReleaseLineMigrationFailed` | `RELEASE_LINE_MIGRATION_FAILED` | `task_id`, `payload`, `message`, `from_line`, `to_line`, `own_line`, `version`, `sqlstate`, `failure`, `failed_at` | Refused |
-
-- `ValidationFailed` with the cause `BrokerRefusalCause::Check` is also the answer of a generated send through an app that does not register the task. The `cause` of `ValidationFailed` is a `BrokerRefusalCause`: `Check` (Python `NoCause()`), `ValueRule(text)` (a `ValueError` of a rule) or `JsonUnreadable(text)` (a `SerializationError`). The `cause` of `EnqueueFailed` is an `EnqueueFailureCause`: `Error { text, retryable, failure }` (the core's class of the failure) or `Check` (Python `NoCause()`). `error.failure_cause()` gives the `FailureCause` of either.
-- `EnqueueFailed`: the row may or may not exist. `retryable` is the classification of the cause.
-- `AsyncContext` is the error of a blocking send on a thread that runs a runtime. The async sends do not return it. See [Blocking API](/horsies/rust/tasks/blocking-api/#on-a-runtime-thread).
-- `PayloadMismatch`: the task id exists with another command or idempotency key; nothing was written.
-- `IdempotencyKeyConflict`: another task (`owner_task_id`) holds the key with another command; nothing was written. A repeat of the same send does not complete it: send the same command as the owner task, or use another key. A send with the key after the reservation ends starts a new task.
-- A send in a process that was forked without `exec` after the core's process runtime started panics, as every call that runs on the core: see [Process-State Refusals](/horsies/tasks/errors/#reasons-of-calls).
-
-The meaning of each code is on the [Errors Reference](/horsies/tasks/errors/#reasons-of-calls).
-
-### Resend a Failed Send
-
-<!-- rust-check: alone -->
-```rust
-use horsies::{task, TaskError, TaskFunction, TaskHandle, TaskSendError};
-
-#[task("send_receipt")]
-async fn send_receipt(order_id: String) -> Result<(), TaskError<std::convert::Infallible>> {
-    let _ = order_id;
-    Ok(())
-}
-
-async fn send_with_one_resend(
-    receipt: &TaskFunction<send_receipt::Input, (), std::convert::Infallible>,
-    order_id: String,
-) -> Result<TaskHandle<(), std::convert::Infallible>, TaskSendError> {
-    match receipt.send(send_receipt::Input { order_id }).await {
-        Err(error @ TaskSendError::EnqueueFailed { retryable: true, .. }) => receipt.resend(&error).await,
-        other => other,
+pub async fn send_receipt(app: &Client, order_id: String) -> String {
+    match app.send(SendReceipt::call(order_id)).await {
+        SendOutcome::Sent(sent) => sent.run.id().to_string(),
+        SendOutcome::NotSent(reason) => format!("not sent: {} (retry: {})", reason.code(), reason.retry()),
+        SendOutcome::MaybeSent(maybe) => format!("reply lost: repair with app.repeat ({})", maybe.reason),
     }
 }
 ```
 
-`resend(&error)` sends again the task of a failed send: the same task id and the same payload, as a repeat. The payload of a send with a delay keeps its delay. A task that an earlier call wrote answers with its task id, also after it finished, and does not run again. It refuses with `ValidationFailed`:
+The library repeats a lost write inside the call, within `give_up_after` (5 s by default), always with the same run id. Only after that does a call give `NotSent` or `MaybeSent`.
 
-- an error that carries no payload (only `AsyncContext` and `EnqueueFailed` are sent again; `IdempotencyKeyConflict` is refused);
-- the error of another task.
+## Send Options
 
-### Resend on Transient Errors
+The options are builder calls on the call:
 
-With `AppConfig.resend_on_transient_error`, a send that fails with a retryable `EnqueueFailed` is sent again with the same task id and payload, as a repeat. The number of resends, the waits and the answer of a repeat are on [Atomic Enqueue and Topology](/horsies/tasks/sending-tasks/#when-the-reply-is-lost).
+| Call | Meaning |
+|---|---|
+| `.delay(until)` | The task starts no earlier than this delay or instant after the send. `until` is a `Duration` or an instant. Without it, the task starts when a worker claims it. |
+| `.deadline(deadline)` | The latest time at which an attempt may begin: `Deadline::first_attempt_start_by(until)` or `Deadline::every_attempt_start_by(until)`. |
+| `.priority(n)` | The priority of the run, 1 (highest) to 100. No call: the queue's priority. |
+| `.queue(queue)` | The queue of this send. No call: the task's queue. |
+| `.retention(retention)` | The retention of the run: `Retention::days(n)` or `Retention::forever()`. No call: the task's retention. |
 
-## Payload Size
+```rust
+use std::time::Duration;
 
-`AppConfig.payload` is a `PayloadPolicy`:
+use horsies::{Deadline, Retention, TaskCall};
 
-| Field | Type | Does |
-|-------|------|------|
-| `warn_bytes` | `Option<u64>` | Logs a warning when a serialized payload exceeds this many bytes, once per task name and payload kind per process; `None` turns it off |
-| `reject_bytes` | `Option<u64>` | Refuses a send whose serialized input exceeds this many bytes with `PayloadTooLarge`, before any row is written; `None` (default) turns it off. Results are never refused |
+pub fn receipt_call(order_id: String) -> TaskCall<String, (), horsies::NoError> {
+    SendReceipt::call(order_id)
+        .delay(Duration::from_secs(300))
+        .deadline(Deadline::first_attempt_start_by(Duration::from_secs(3_600)))
+        .priority(10)
+        .retention(Retention::days(30))
+}
+```
 
-The size is counted in bytes of the UTF-8 text.
+## Keyed Send: One Run per Key
+
+While a keyed run is open, and for `keep` after it ends, the same request gives the existing run with `already_sent: true`. Another request with the same key gives `KeyConflict`. `Once::forever(key)` keeps the key with no end. A lost reply of a keyed send is repaired by the same call again; `app.repeat` does not take a keyed maybe: it does not compile.
+
+```rust
+use std::time::Duration;
+
+use horsies::{Client, KeyedSendOutcome, Once};
+
+pub async fn send_once(app: &Client, order_id: &str) -> String {
+    let key = Once::keep(format!("receipt-{order_id}"), Duration::from_secs(24 * 3_600));
+    match app.send_keyed(SendReceipt::call(order_id.to_owned()), key).await {
+        KeyedSendOutcome::Sent(sent) => format!("{} already_sent={}", sent.run.id(), sent.already_sent),
+        KeyedSendOutcome::KeyConflict(conflict) => format!("key names another request: {}", conflict.run.id()),
+        KeyedSendOutcome::NotSent(reason) => format!("not sent: {}", reason.code()),
+        KeyedSendOutcome::MaybeSent(maybe) => format!("call send_keyed again with the same call: {}", maybe.reason),
+    }
+}
+```
+
+A call is identified by its pre-assigned run id: two calls with the same run id are the same call. A repaired same call answers `Sent` with `already_sent: false`. `app.run_for_key(SendReceipt::definition(), "key-text")` reads the run that a key names.
+
+## Batches
+
+`app.send_batch(calls)` writes 1 to 1,000 runs of one task in one transaction. `send_batch_keyed` takes `Vec<(TaskCall, Once)>`. The outcome is `BatchSent` with one `Sent` per item in input order, or one `NotSent` for the whole batch.
+
+```rust
+use horsies::{BatchSendOutcome, Client};
+
+pub async fn send_batch_example(app: &Client, order_ids: Vec<String>) -> String {
+    let calls: Vec<_> = order_ids.into_iter().map(SendReceipt::call).collect();
+    match app.send_batch(calls).await {
+        BatchSendOutcome::BatchSent(batch) => format!("{} runs sent", batch.answers.len()),
+        BatchSendOutcome::NotSent(reason) => format!("nothing sent: {}", reason.code()),
+        BatchSendOutcome::MaybeBatchSent(maybe) => format!("batch not confirmed: {}", maybe.reason),
+    }
+}
+```
+
+## Lost Replies
+
+A reply can be lost after the commit. The outcome is then `MaybeSent`, `MaybeStarted`, `MaybeSignaled` or `MaybeRerun`; a command gives `MaybeApplied`. `maybe.reason.retry()` says the repair:
+
+| `reason.retry()` | Repair |
+|---|---|
+| `RetryCondition::SameCallAgain` | The call had a key. Call the same call again. |
+| `RetryCondition::OnlyAsRepeat` | The call had no key. Call `app.repeat(maybe)`. Never call `send` again: it writes a second run. |
+
+```rust
+use horsies::{Client, SendOutcome};
+
+pub async fn send_and_repair(app: &Client, order_id: String) -> String {
+    match app.send(SendReceipt::call(order_id)).await {
+        SendOutcome::Sent(sent) => sent.run.id().to_string(),
+        SendOutcome::NotSent(reason) => format!("not sent: {}", reason.code()),
+        SendOutcome::MaybeSent(maybe) => match app.repeat(maybe).await {
+            SendOutcome::Sent(sent) => sent.run.id().to_string(),
+            other => format!("repair did not commit: {other:?}"),
+        },
+    }
+}
+
+pub async fn repair_stored(app: &Client, stored: &str) -> Result<String, String> {
+    let maybe = SendReceipt::parse_lost_send(stored).map_err(|reason| reason.to_string())?;
+    match app.repeat(maybe).await {
+        SendOutcome::Sent(sent) => Ok(sent.run.id().to_string()),
+        other => Err(format!("repair did not commit: {other:?}")),
+    }
+}
+```
+
+`maybe.to_text()` stores the maybe. It holds the request input: store it as private data. `SendReceipt::parse_lost_send(text)` reads it back, typed for `app.repeat`.
+
+The library does not resend a send on its own after a `MaybeSent`. A retry policy of the task applies to attempts of the task body, not to the send.
+
+## Sending from a Transaction
+
+`app.transaction(&mut connection)` wraps a driver connection that holds an open transaction on the horsies database. An unkeyed send is written in that transaction: the run exists if and only if the caller commits. Horsies never commits or rolls back for the caller. See [Send in Your Transaction](/horsies/rust/operations/send-in-your-transaction/).

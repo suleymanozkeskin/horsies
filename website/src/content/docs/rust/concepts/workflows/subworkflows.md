@@ -1,308 +1,91 @@
 ---
 title: Subworkflows
-summary: Run a child workflow as a node, with parameters from build_with, field tokens from #[derive(WorkflowInput)], and a child built at run time from a dependency's result.
-related: [workflow-api, typed-node-builder, ../../../concepts/workflows/workflow-semantics]
-tags: [rust, workflow, subworkflow, SubWorkflowNode, build_with, WorkflowInput]
+summary: Run a graph or durable function as a child workflow from a durable function with WorkflowContext::run_child or from a graph node with GraphBuilder::child, and compose workflows in both directions.
+related: [workflow-api, typed-node-builder, ../../tasks/defining-tasks, ../../guides/crash-safe-multi-step-work]
+tags: [rust, workflow, child workflow, GraphBuilder, WorkflowContext, ChildAtParentEnd, ChildOutcome]
 ---
 
 # Subworkflows
 
-A sub-workflow node runs a child workflow. The node names the child by its `WorkflowDefinition`. When the child's definition takes parameters, the engine builds the child spec from the parameters of the node, so a child can have one node per element of a dependency's result. The status rules of a child and its node are on [Workflow Semantics](/horsies/concepts/workflows/graphs/#the-end-of-the-run).
+A workflow can run another workflow as a child. The child is a graph or a durable function. A durable function starts
+a child with `WorkflowContext::run_child` or `ctx.start_child`; a graph makes a node with `GraphBuilder::child` or
+`g.child_after`. Nesting goes in both directions to depth 32.
+
+## Define a Child
+
+A child is an ordinary definition with its own `NAME`, `VERSION` and associated types. List it in `Definitions`
+along with its parent. A parent whose child is not listed fails the check (`DEFINITION_NOT_LISTED`).
+
+```rust
+use std::time::Duration;
+
+use horsies::{
+    AllOf, Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, NoError, RunDeadline,
+};
+
+pub struct ProcessBatch;
+
+#[horsies::workflow]
+impl Graph for ProcessBatch {
+    const NAME: &'static str = "process_batch";
+    const VERSION: u16 = 1;
+    type Input = Vec<String>;
+    type Output = usize;
+
+    fn spec() -> GraphSpec<Self> {
+        GraphSpec::new(
+            Execution::Shared,
+            RunDeadline::After(Duration::from_secs(3_600)),
+            vec!["one".to_owned()],
+        )
+    }
+
+    fn build(g: &mut GraphBuilder, input: Vec<String>) -> GraphEnd<usize> {
+        let count = input.len();
+        let first = g.task("count", CountItems::call(CountInput { count }));
+        g.end(&first, AllOf::new().completed(&first))
+    }
+}
+```
+
+## Run a Child from a Durable Function
+
+- `ctx.run_child(ProcessBatch::call(input)).await` starts the child and waits for its end. It gives `ChildOutcome<R>`: `Ok(value)` or an error that names why the child did not complete. Nesting depth is at most 32; deeper nesting is refused at the start (`CHILD_GRAPH_DEPTH_LIMIT_REACHED`).
+- `ctx.start_child(call, ChildAtParentEnd::Cancel).await` starts the child with no wait and gives a `Pending` that `wait_first`, `wait_all` and `stop_steps` accept. `ChildAtParentEnd::KeepRunning` lets a running child outlive the parent.
+- `ctx.stop_steps((pending,)).await` asks an open child or step to stop.
+- A child can be a graph or a durable function. A graph child adds `EndJoinNotMet` to its `NotCompleted` reasons when its end join did not hold (`GraphChildEndReason`).
+
+## Run a Child from a Graph Node
+
+- `g.child(id, call)` adds a node that runs a child workflow with the input of the call. `g.child_after(id, call, join)` adds a `waits_for` join to that node. `g.child_with_end_hooks(id, call, hooks)` adds end hooks.
+- A child node has the output type of the child; it takes no deadline of a task call. Its join uses the same `.completed(&node)`, `.ended(&node)`, `.all_completed(&nodes)` and `.all_ended(&nodes)` calls as a task node.
+- `g.task_after` and `g.child_after` let a later node read the output or outcome of a child with `node.value()` and `node.outcome()`. See [Typed Node Builder](/horsies/rust/concepts/workflows/typed-node-builder/#take-a-dependencys-result).
+- A child that is a durable function can run a graph of its own; composition goes both ways to depth 32.
+- A run that waits for a run of the same definition in a cycle is refused at `check` (`GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR`, `RUN_LIMIT_WAIT_CYCLE`). Declare `.waits_on(Definition::definition())` in a spec to state what it waits for when the engine cannot see it.
+
+## End Hooks of a Child
+
+A workflow spec and a step call can carry end hooks with `.end_hook(..)` and `ctx.run_step_with_end_hooks(call, [hook])`
+or `g.task_with_end_hooks(id, call, [hook])`. A task hook input is `RunEndHookInput<In, T, E>` (a graph:
+`GraphRunEndHookInput<In, T>`), with `.run`, `.input`, `.end` and `.end_kind()`.
+See [Workflow API](/horsies/rust/concepts/workflows/workflow-api/#end-hooks).
 
 ## A Definition with Parameters
 
-A definition with parameters implements `build_with` in place of `define`.
-
-```rust
-use std::convert::Infallible;
-
-use horsies::{
-    task, HorsiesError, NoWorkflowOutput, TaskError, WorkflowDefinition, WorkflowInput,
-    WorkflowSpec, WorkflowSpecBuilder,
-};
-use serde::{Deserialize, Serialize};
-
-#[task("fetch_report")]
-async fn fetch_report(region: String) -> Result<String, TaskError<Infallible>> {
-    Ok(format!("report of {region}"))
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, WorkflowInput)]
-struct RegionParams {
-    region: String,
-}
-
-struct RegionReport;
-
-impl WorkflowDefinition for RegionReport {
-    type Output = NoWorkflowOutput;
-    type Parameters = RegionParams;
-
-    fn name() -> &'static str {
-        "region_report"
-    }
-
-    fn definition_key() -> &'static str {
-        "reports.region_report.v1"
-    }
-
-    fn build_with(
-        mut builder: WorkflowSpecBuilder,
-        params: RegionParams,
-    ) -> Result<WorkflowSpec, HorsiesError> {
-        builder.definition_key(Self::definition_key());
-        let _fetched = builder.task(
-            fetch_report::node().set(fetch_report::fields::region(), params.region)?,
-        )?;
-        builder.build()
-    }
-}
-```
-
-- `build_with` gets a builder of the app that registered the definition, named after the definition. Its task nodes resolve against that app. Set the definition key, and `on_error` when it is not FAIL, on it.
-- The engine calls `build_with` for each sub-workflow node that gives parameters, and can call it more than once for one node. Give it no side effects.
-- When the engine or the check builds a child, a panic of `build_with` is a refusal of the build, with the panic text.
-- Register the definition with `app.register_workflow_definition_with::<D>()`, which returns a `WorkflowTemplate<D::Parameters, D::Output>`. A template also starts the definition as a workflow of its own: see [Workflow API](/horsies/rust/concepts/workflows/workflow-api/#register-and-start).
-
-## Add a Sub-Workflow Node
-
-```rust
-use horsies::{
-    HorsiesError, NoWorkflowOutput, SubWorkflowParameters, WorkflowDefinitionConfig, WorkflowDefinition,
-    WorkflowSpecBuilder,
-};
-
-struct AllRegions;
-
-impl WorkflowDefinition for AllRegions {
-    type Output = NoWorkflowOutput;
-    type Parameters = ();
-
-    fn name() -> &'static str {
-        "all_regions"
-    }
-
-    fn definition_key() -> &'static str {
-        "reports.all_regions.v1"
-    }
-
-    fn define(builder: &mut WorkflowSpecBuilder) -> Result<WorkflowDefinitionConfig, HorsiesError> {
-        let _eu = builder.sub_workflow(
-            RegionReport::node(SubWorkflowParameters::Given(RegionParams { region: "eu".to_owned() }))?
-                .node_id("eu"),
-        );
-        let _us = builder.sub_workflow(
-            RegionReport::node(SubWorkflowParameters::NotGiven)?
-                .set(RegionParams::field_region(), "us".to_owned())?
-                .node_id("us"),
-        );
-        Ok(WorkflowDefinitionConfig::new())
-    }
-}
-```
-
-`RegionReport` and `RegionParams` are the definition and the parameters of [A Definition with Parameters](#a-definition-with-parameters).
-
-A node of the child definition `D` comes from:
-
-| Call | Returns |
-|------|---------|
-| `D::node(parameters)` | `Result<SubWorkflowNode<D::Parameters, D::Output>, HorsiesError>` |
-| `SubWorkflowNode::of::<D>(parameters)` | The same |
-| `template.node(parameters)` | The same, from a registered `WorkflowTemplate` |
-
-`builder.sub_workflow(node)` adds it and returns its `TypedNodeRef<T>`, with `T` the child's output type.
-
-`SubWorkflowParameters<P>`:
-
-| Variant | The node |
-|---------|----------|
-| `NotGiven` | Gives no params: the child builds as defined, and the node stores the input `{}` |
-| `Given(parameters)` | Gives `parameters` to the child's `build_with` |
-
-Parameters given to a definition without parameters are refused with `HRS-022`. Parameters that do not encode or read back as `P` are `HRS-031`; parameters that do not encode as a JSON object are `HRS-026`.
-
-## Field Tokens of the Parameters
-
-`#[derive(WorkflowInput)]` on a struct with named fields generates one token per field that serde reads: `RegionParams::field_region()` returns `InputField<RegionParams, String>`.
-
-- The token has the key that serde reads: `rename`, `rename_all` and raw identifiers (`r#type` is `type`) apply.
-- A field with `#[serde(skip)]` or `#[serde(skip_deserializing)]` gets no token.
-- A `#[serde(flatten)]` field is a compile error.
-
-The parameters of a task have their tokens in the task's own module: `task_name::fields::<name>()`. See [Typed Node Builder](/horsies/rust/concepts/workflows/typed-node-builder/).
-
-## SubWorkflowNode
-
-| Method | Does |
-|--------|------|
-| `.set(field, value)` | Gives the child one parameter, encoded and read back as a send does. The node then gives parameters. `Result<Self, HorsiesError>` |
-| `.set_parameters(SubWorkflowParameters)` | `Given(parameters)` replaces every parameter set before; `NotGiven` also drops the `arg_from` members. `Result<Self, HorsiesError>` |
-| `.arg_from(field, source)` | Gives the child the outcome of `source` as the parameter `field` of type `TaskOutcome<S, E>`. The node then gives parameters and waits for `source` |
-| `.waits_for(node)`, `.waits_for_all(nodes)` | Waits for the nodes, with no data |
-| `.node_id(id)` | Sets the node id, as `TaskNode::node_id` |
-| `.allow_failed_dependencies(true)` | Starts the child when a dependency failed or was skipped |
-| `.join_all()` (default), `.join_any()`, `.join_quorum(min_success)` | When the node becomes ready |
-| `.key()` | `Option<NodeKey<T>>`: the key of the node's result when the node has a given node id |
-| `.workflow_name()`, `.definition_key()` | The child's workflow name and definition key |
-
-A sub-workflow node has no queue, priority, deadline or workflow context: the nodes of the child have their own.
-
-## Build the Child from a Dependency's Result
-
-A child whose parameters take a dependency's result with `arg_from` is built when the node becomes ready. Its `build_with` can add one node per element of the result.
-
-```rust
-use std::convert::Infallible;
-
-use horsies::{
-    task, HorsiesError, NoWorkflowOutput, SubWorkflowParameters, TaskError, TaskOutcome,
-    WorkflowDefinitionConfig, WorkflowDefinition, WorkflowInput, WorkflowSpec, WorkflowSpecBuilder,
-};
-use serde::{Deserialize, Serialize};
-
-#[task("list_regions")]
-async fn list_regions() -> Result<Vec<String>, TaskError<Infallible>> {
-    Ok(vec!["eu".to_owned(), "us".to_owned()])
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, WorkflowInput)]
-struct RegionListParams {
-    regions: TaskOutcome<Vec<String>, Infallible>,
-}
-
-struct RegionFanOut;
-
-impl WorkflowDefinition for RegionFanOut {
-    type Output = NoWorkflowOutput;
-    type Parameters = RegionListParams;
-
-    fn name() -> &'static str {
-        "region_fan_out"
-    }
-
-    fn definition_key() -> &'static str {
-        "reports.region_fan_out.v1"
-    }
-
-    fn build_with(
-        mut builder: WorkflowSpecBuilder,
-        params: RegionListParams,
-    ) -> Result<WorkflowSpec, HorsiesError> {
-        let regions = match params.regions {
-            TaskOutcome::Succeeded(regions) => regions,
-            TaskOutcome::Failed(error) => {
-                return Err(HorsiesError::new(format!("no region list: {error}")));
-            }
-        };
-        builder.definition_key(Self::definition_key());
-        for region in regions {
-            let _fetched = builder.task(
-                fetch_report::node()
-                    .node_id(format!("fetch_{region}"))
-                    .set(fetch_report::fields::region(), region)?,
-            )?;
-        }
-        builder.build()
-    }
-}
-
-struct DailyRegions;
-
-impl WorkflowDefinition for DailyRegions {
-    type Output = NoWorkflowOutput;
-    type Parameters = ();
-
-    fn name() -> &'static str {
-        "daily_regions"
-    }
-
-    fn definition_key() -> &'static str {
-        "reports.daily_regions.v1"
-    }
-
-    fn define(builder: &mut WorkflowSpecBuilder) -> Result<WorkflowDefinitionConfig, HorsiesError> {
-        let listed = builder.task(list_regions::node())?;
-        let _reports = builder.sub_workflow(
-            RegionFanOut::node(SubWorkflowParameters::NotGiven)?
-                .arg_from(RegionListParams::field_regions(), listed)
-                .node_id("reports"),
-        );
-        Ok(WorkflowDefinitionConfig::new())
-    }
-}
-```
-
-`fetch_report` is the task of [A Definition with Parameters](#a-definition-with-parameters).
-
-- A FAILED or SKIPPED source skips the node, unless the node has `allow_failed_dependencies(true)`; then `build_with` gets `TaskOutcome::Failed`.
-- A `build_with` that refuses or panics at run time fails its node with `RUN_ENQUEUE_FAILED`. A list with no element builds a spec with no node, which `build` refuses (`HRS-002`).
-- The check does not build a child whose node has an `arg_from`: its parameters exist only at run time.
-
-## Register the Children
-
-Register each child definition when `main` builds the app, so that every process has it, the worker children included. The engine builds a child from the definitions registered in the process that advances the workflow.
-
-```rust
-use horsies::{Horsies, HorsiesError};
-
-fn register_reports(app: &mut Horsies) -> Result<(), HorsiesError> {
-    let _fetch = fetch_report::register(app)?;
-    let _list = list_regions::register(app)?;
-    let _region_report = app.register_workflow_definition_with::<RegionReport>()?;
-    let _fan_out = app.register_workflow_definition_with::<RegionFanOut>()?;
-    let _all_regions = app.register_workflow_definition::<AllRegions>()?;
-    let _daily_regions = app.register_workflow_definition::<DailyRegions>()?;
-    Ok(())
-}
-```
-
-- A start refuses a spec with a sub-workflow node of a definition that is not registered: `ValidationFailed` with `HRS-020`.
-- At run time, a child whose definition is not registered fails its node with `CHILD_GRAPH_LOAD_FAILED`.
-- A resume of a PAUSED workflow builds the children it owes from the definitions registered on the app of the handle.
-
-## Read a Child's Result
-
-The result of a sub-workflow node is the result of its child: the child's output, or its error. A downstream node reads it as it reads a task node:
-
-| Read | Gives |
-|------|-------|
-| `arg_from(field, child_node)` | `TaskOutcome<T, E>` with `T` the child's output type |
-| `workflow_context.summary_for(&key)` | The `SubWorkflowSummary` of the ended child |
-| `workflow_context.output_for::<T>(&key)` | `Option<T>`: the child's output, `None` when the child stored none |
-| `handle.nodes()` | `WorkflowNodeInfo` with `sub_workflow_id` and `sub_workflow_summary` |
-
-`SubWorkflowSummary`:
-
-| Field | Type |
-|-------|------|
-| `status` | `WorkflowStatus`: `Completed`, `Failed`, `Cancelled` or `Expired` |
-| `output` | `Option<JsonText>`: the child's output as its stored text, set only when the child is COMPLETED and stored an ok value. `get()` gives the text, `decode::<T>()` the value |
-| `total_nodes`, `completed_nodes`, `failed_nodes`, `skipped_nodes` | `i32` |
-| `error_summary` | `Option<String>`: the message of the child's stored error |
-
-A failed child gives its node a `TaskError` whose `sub_workflow()` returns the `SubWorkflowFailure`: `sub_workflow_id` and `sub_workflow_summary`.
-
-### A child with no output node
-
-A COMPLETED child with no output node stores `Ok(null)` as the result of its node. The node reads as the one value `NoWorkflowOutput`, not as `()`: a child whose output node returns `()` is a different state. A definition with no output node declares `type Output = NoWorkflowOutput`, whether its sub-workflow node or its own handle is read. A stored value other than `null` does not read as `NoWorkflowOutput`.
-
-## Nesting Limit
-
-A child is at most 32 levels deep. At run time the engine does not start a deeper child, and the node fails with `CHILD_GRAPH_DEPTH_LIMIT_REACHED`. `app.check()` reports a nesting with no wait on its path:
-
-| Code | Refusal |
-|------|---------|
-| `HRS-036` | The nesting starts a child deeper than 32 for certain |
-| `HRS-037` | A definition includes itself with the same parameters, with no node between the two that waits for other nodes |
-| `HRS-039` | The walk of one root workflow built 320,000 child workflows and stopped; part of its nesting is not checked |
-
-The codes are on the [Errors Reference](/horsies/tasks/errors/#configuration-problems).
-
-## Things to Avoid
-
-**Do not give `build_with` side effects.** The engine can call it more than once for one node.
-
-**Do not omit the definition key in `build_with`.** The builder is new, and a start refuses a spec without a key.
-
-**Do not register a child only in the producer.** The process that advances the workflow can be a worker child, and it builds the child from its own registrations.
+A definition is a type. To start a child with different parameters, give the call input a value that carries them: a
+struct or a map as the `Input` type of the child. The parent builds the input value from its own input or from the
+output of a step and calls `Child::call(input)`. There is no separate parameters type; the input type of the child is
+the value that the child definition receives. A node that starts a child from a dependency's result computes the
+child call's input in the builder from `node.value()` or from a typed field of its input, and waits for that node with
+its join.
+
+## A Child with No Output Node
+
+A workflow that has no value to return uses `type Output = ()` or a small marker output type of its own. Its `wait`
+gives `WaitAnswer::Completed(())` when it completes. A node that runs that child gives `()` as the value of the node
+when the child completes; its outcome is still `NodeOutcome<(), Error>` so the parent can wait for it and continue on
+its end. For a durable function, return `Ok(())` from the body; a caller that only waits for the end discards the
+`WaitAnswer::Completed(())` value.
+
+List every child and parent in `Definitions` with `.graph::<Child>()` or `.durable_function::<Child>()`, and give a
+worker that serves workflows a `.workflows(WorkflowPolicy::new(..))`. See [Workflow API](/horsies/rust/concepts/workflows/workflow-api/).

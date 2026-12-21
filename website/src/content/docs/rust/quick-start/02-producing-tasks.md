@@ -1,212 +1,111 @@
 ---
 title: Producing Tasks
-summary: Define the Acme order tasks with a code enum, send them, read each outcome, and delay a send.
-related: [01-configuring-horsies, 03-defining-workflows, ../tasks/defining-tasks, ../tasks/sending-tasks, ../tasks/retrieving-results]
-tags: [rust, quickstart, tasks, send, TaskOutcome]
+summary: Send a task with Client::send, send once per key with Once, add send options, and wait for the outcome with WaitAnswer and WaitError.
+related: [getting-started, 01-configuring-horsies, 03-defining-workflows, ../tasks/sending-tasks, ../tasks/retrieving-results]
+tags: [rust, quickstart, send, Once, SendOutcome, WaitAnswer, retrieval]
 ---
 
 # Producing Tasks
 
-This page adds two tasks of Acme Clothing: `validate_order` and `send_shipping_sms`. It sends them and reads what each one returns.
+A task type makes a call with `Task::call(input)` or `BlockingTask::call(input)`. `Client::send` writes one run for
+the call; `Client::wait` waits for its end. Both are `async` methods of the client.
 
-## Add the Crate for Serde
+## Send and Wait
 
-The result of a task is stored as JSON, so it derives `Serialize` and `Deserialize`:
-
-```bash
-cargo add serde --features derive
-```
-
-## The Domain File
-
-In `src/domain.rs`:
-
-```rust
-use horsies::CustomErrorCode;
-use serde::{Deserialize, Serialize};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, CustomErrorCode)]
-pub enum AcmeCode {
-    OrderNotFound, // ORDER_NOT_FOUND
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct OrderValidation {
-    pub order_id: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct ShippingNotice {
-    pub order_id: String,
-    pub tracking_code: String,
-}
-```
-
-`AcmeCode` is the code enum of every Acme task. Each variant is a code in `UPPER_SNAKE_CASE`. The next pages add variants to it. Add `pub mod domain;` to `src/lib.rs`.
-
-## Define a Task
-
-In `src/tasks/orders.rs`:
-
-<!-- rust-check: skip partial -- uses the domain module of the example package -->
-```rust
-use horsies::{task, Horsies, HorsiesError, TaskError};
-
-use crate::domain::{AcmeCode, OrderValidation};
-
-#[task("validate_order", queue = "fulfillment")]
-pub async fn validate_order(order_id: String) -> Result<OrderValidation, TaskError<AcmeCode>> {
-    if order_id.is_empty() {
-        return Err(TaskError::custom(AcmeCode::OrderNotFound, "the order id is empty"));
-    }
-    Ok(OrderValidation { order_id })
-}
-
-pub fn register(app: &mut Horsies) -> Result<(), HorsiesError> {
-    let _validate_order = validate_order::register(app)?;
-    Ok(())
-}
-```
-
-- A task returns `Result<T, TaskError<E>>`. `Ok(value)` is success. `Err(TaskError::custom(code, message))` is a failure with a code that the task declares.
-- `E` is the code enum. A code that the enum does not name does not compile.
-- The task names its queue. The queue is one of the queues of the app.
-
-In `src/tasks/mod.rs`, add `pub mod orders;`.
-
-A second task goes into `src/tasks/notify.rs`, next to `send_welcome_email`:
-
-<!-- rust-check: skip partial -- uses the domain module of the example package -->
-```rust
-use horsies::{task, TaskError};
-
-use crate::domain::{AcmeCode, ShippingNotice};
-
-#[task("send_shipping_sms", queue = "notifications")]
-pub async fn send_shipping_sms(
-    order_id: String,
-    tracking_code: String,
-) -> Result<ShippingNotice, TaskError<AcmeCode>> {
-    Ok(ShippingNotice { order_id, tracking_code })
-}
-```
-
-Register it in the `register` function of the same file:
-
-<!-- rust-check: skip partial -- replaces the register function of notify.rs -->
-```rust
-pub fn register(app: &mut Horsies) -> Result<(), HorsiesError> {
-    let _send_welcome_email = send_welcome_email::register(app)?;
-    let _send_shipping_sms = send_shipping_sms::register(app)?;
-    Ok(())
-}
-```
-
-`build_app` already lists `tasks::orders::register` (page 1), so the app now has three tasks.
-
-## Send a Task and Read the Outcome
-
-In `src/bin/place_order.rs`:
-
-<!-- rust-check: skip partial -- names the library crate of the example package -->
 ```rust
 use std::time::Duration;
 
-use getting_started::app::build_app;
-use getting_started::domain::AcmeCode;
-use getting_started::tasks::orders::validate_order;
-use horsies::{TaskErrorCode, TaskOutcome, WaitLimit};
+use horsies::{
+    Attempt, AttemptStop, Client, Execution, HorsiesError, Once, SendOutcome, Task, TaskSpec,
+    KeyedSendOutcome, WaitAnswer, WaitError,
+};
+use serde::{Deserialize, Serialize};
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let app = build_app()?;
-    let wait = WaitLimit::Within(Duration::from_secs(5));
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Order {
+    pub order_id: String,
+    pub cents: i64,
+}
 
-    for order_id in ["ACME-1001", ""] {
-        let handle = match validate_order::send(&app, order_id.to_owned()).await {
-            Ok(handle) => handle,
-            Err(send_error) => {
-                println!("not sent: {send_error}");
-                continue;
-            }
-        };
-        match handle.get(wait).await {
-            Ok(TaskOutcome::Succeeded(validation)) => println!("validated {}", validation.order_id),
-            Ok(TaskOutcome::Failed(error)) => match error.code() {
-                TaskErrorCode::Custom(AcmeCode::OrderNotFound) => println!("order not found"),
-                TaskErrorCode::BuiltIn(_) => println!("library code {}", error.code()),
-            },
-            Err(read_error) => println!("not read: {read_error}"),
-        }
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Receipt {
+    pub receipt_id: String,
+}
+
+#[derive(Debug, Clone, HorsiesError, Serialize, Deserialize)]
+pub enum OrderError {
+    #[horsies(code = "DECLINED")]
+    Declined { reason: String },
+}
+
+pub struct ValidateOrder;
+
+#[horsies::task]
+impl Task for ValidateOrder {
+    const NAME: &'static str = "validate_order";
+    type Input = Order;
+    type Output = Receipt;
+    type Error = OrderError;
+
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, Duration::from_secs(30))
     }
-    Ok(())
+
+    async fn run(_attempt: Attempt, input: Order) -> Result<Receipt, AttemptStop<OrderError>> {
+        if input.cents <= 0 {
+            return Err(OrderError::Declined { reason: "amount must be positive".to_owned() }.into());
+        }
+        Ok(Receipt { receipt_id: input.order_id })
+    }
+}
+
+pub async fn place_order(app: &Client, order: Order) -> String {
+    let key = Once::keep(format!("order-{}", order.order_id), Duration::from_secs(24 * 3_600));
+    let run = match app.send_keyed(ValidateOrder::call(order.clone()), key).await {
+        KeyedSendOutcome::Sent(sent) => sent.run,
+        KeyedSendOutcome::KeyConflict(conflict) => {
+            return format!("key names another request: {}", conflict.run.id());
+        }
+        KeyedSendOutcome::NotSent(reason) => return format!("not sent: {}", reason.code()),
+        KeyedSendOutcome::MaybeSent(maybe) => {
+            return format!("call send_keyed again with the same call: {}", maybe.reason);
+        }
+    };
+    match app.wait(&run, Duration::from_secs(30)).await {
+        Ok(WaitAnswer::Completed(receipt)) => receipt.receipt_id,
+        Ok(WaitAnswer::StillOpen(open)) => format!("still open: {}", open.state),
+        Err(WaitError::Failed(OrderError::Declined { reason })) => format!("declined: {reason}"),
+        Err(WaitError::NotCompleted(failure)) => format!("ended without a value: {}", failure.reason),
+        Err(WaitError::NotRead(reason)) => format!("wait failed: {}", reason.code()),
+    }
 }
 ```
 
-Start the worker in one terminal and run the sender in another:
+- `SendOutcome::Sent(sent)` holds the typed `TaskRunRef` in `sent.run`. `SendOutcome::NotSent(reason)` writes nothing; `reason.code()` names the cause and `reason.retry()` says when a second call can work. `SendOutcome::MaybeSent(maybe)` means the reply was lost: call `app.repeat(maybe)`, never `send` again.
+- A keyed send gives `KeyedSendOutcome`: `Sent(sent)` with `sent.already_sent`, `KeyConflict(conflict)`, `NotSent(reason)` or `MaybeSent(maybe)`. `Once::keep(key, keep)` keeps the key for `keep` after the run ends; `Once::forever(key)` keeps it with no end.
+- A write outcome is `#[must_use]`. `?` does not compile on it on purpose.
+- `WaitAnswer::Completed(value)` is the result. `WaitAnswer::StillOpen(open)` means the maximum wait passed and the run is open. `WaitError::Failed(error)` holds the declared error as itself; `WaitError::NotCompleted(failure)` holds a `TaskRunEndReason`; `WaitError::NotRead(reason)` is a failed read.
 
-```bash
-cargo run --bin getting-started -- worker --profile default
-cargo run --bin place_order
-```
+## Send Options
 
-```text
-validated ACME-1001
-order not found
-```
+Options are builder calls on the call:
 
-`validate_order::send(&app, order_id)` takes the app, then the parameters of the task with their types. It returns `Result<TaskHandle<..>, TaskSendError>`.
-
-- `Ok(handle)` means the task is stored.
-- `Err(send_error)` means the task is not stored, or it may not be. `send_error.code()` is the catalog code, and `send_error.retryable()` tells whether the same send can work later.
-
-## Read the Outcome
-
-`handle.get(wait)` returns `Result<TaskOutcome<T, E>, ReadError>`:
-
-| Result | Meaning |
-|--------|---------|
-| `Ok(TaskOutcome::Succeeded(value))` | The task returned `Ok(value)` |
-| `Ok(TaskOutcome::Failed(error))` | The task ended with an error: a code of `AcmeCode`, or a code that the library records |
-| `Err(read_error)` | The read gave no outcome, for example `ReadError::WaitTimeout` |
-
-`WaitLimit` sets the longest wait:
-
-- `WaitLimit::Within(duration)` waits up to `duration`. A `duration` of zero reads once.
-- `WaitLimit::NoLimit` waits until the task ends.
-
-A `WaitTimeout` does not stop the task. The task can still run, and a later `get` can find its outcome.
-
-The match on `AcmeCode` is exhaustive. A new variant of the enum does not compile here until it has an arm. See [Retrieving Results](/horsies/rust/tasks/retrieving-results/).
-
-## Delayed Execution
-
-A send option delays the start of the task:
-
-<!-- rust-check: skip partial -- a fragment of main in place_order.rs, above -->
 ```rust
-use getting_started::tasks::notify::send_shipping_sms;
-use horsies::{TaskSendOptions, WholeSeconds};
+use std::time::Duration;
 
-let delayed = send_shipping_sms::with_options(TaskSendOptions::new().delay(WholeSeconds::from_secs(60)))
-    .send(&app, "ACME-1001".to_owned(), "TRK-0042".to_owned())
-    .await;
-match delayed {
-    Ok(handle) => println!("queued {}", handle.task_id()),
-    Err(send_error) => println!("not sent: {send_error}"),
-}
+use horsies::{Deadline, Retention};
+
+let call = ValidateOrder::call(order)
+    .delay(Duration::from_secs(60))
+    .deadline(Deadline::every_attempt_start_by(Duration::from_secs(3_600)))
+    .priority(10)
+    .retention(Retention::days(30));
 ```
 
-- The task starts no earlier than 60 seconds after the send.
-- The code does not read the result. The text message needs no answer.
-- `TaskSendOptions` also sets a deadline (`good_until`), an idempotency key and the retention of the task record. See [Sending Tasks](/horsies/rust/tasks/sending-tasks/).
+`Client::send_batch(calls)` sends 1 to 1,000 calls of one task in one transaction; `send_batch_keyed` takes
+`Vec<(TaskCall, Once)>`. The batch outcome is `BatchSendOutcome::BatchSent`, `NotSent` or `MaybeBatchSent`. See
+[Sending Tasks](/horsies/rust/tasks/sending-tasks/) for the outcomes, lost replies and transactions.
 
-## Send Again After a Failed Send
+## The Next Step
 
-A send that fails with `retryable() == true` can be sent again with the same task id. Use `resend(&send_error)` on the `TaskFunction` that `register` returns. The task is stored once, also when the first send did reach the database.
-
-With `AppConfig.resend_on_transient_error`, the library sends again by itself. See [Sending Tasks](/horsies/rust/tasks/sending-tasks/#resend-on-transient-errors).
-
-## Blocking Code
-
-The sends and reads on this page are `async`. A program with no async runtime uses the blocking forms of `horsies::blocking`. See [Blocking API](/horsies/rust/tasks/blocking-api/).
+Continue with [Defining Workflows](/horsies/rust/quick-start/03-defining-workflows/).

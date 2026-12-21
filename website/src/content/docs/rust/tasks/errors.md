@@ -1,101 +1,77 @@
 ---
 title: Task Errors
-summary: TaskError<E> with the built-in codes and the task's own code enum, the CustomErrorCode derive, and the data and exception of a stored error.
-related: [defining-tasks, retrieving-results, ../../tasks/errors]
-tags: [rust, errors, TaskError, CustomErrorCode, BuiltInTaskCode]
+summary: Declare a closed error enum with HorsiesError and NoError, return AttemptStop from a task body, and read the built-in codes and reasons of failures.
+related: [defining-tasks, retrieving-results, ../configuration/app-config, ../../tasks/errors]
+tags: [rust, errors, HorsiesError, AttemptStop, RunStop, NoError, BuiltInCode, Reason]
 ---
 
 # Task Errors
 
-A task body returns `Result<T, TaskError<E>>`. `E` is the code type of the task's own errors. The library records its own codes, for example `TASK_TIMEOUT` or `WORKER_CRASHED`, with the same `TaskError<E>`. The codes and their meaning are on the shared [Errors Reference](/horsies/tasks/errors/).
+A task body returns `Result<Output, AttemptStop<E>>`. `E` is the closed error enum of the task, or `NoError` when the task declares no error. The library records its own failures with the built-in codes, for example `TASK_TIMEOUT` or `WORKER_CRASHED`. The meaning of each code is on the shared [Errors Reference](/horsies/tasks/errors/).
 
 ## The Code Type
 
-Derive `horsies::CustomErrorCode` on an enum of unit variants. Each variant's code is its name in UPPER_SNAKE_CASE.
+Derive `HorsiesError` on an enum that also derives `Serialize` and `Deserialize`. Each variant has `#[horsies(code = "CODE")]`. The code uses `A-Z`, `0-9` and `_`, starts with a letter, and has 1 to 64 bytes. The derive writes `CODES`, `code(&self)` and one associated constant per variant typed `ErrorCode<Self>`: `ChargeError::CARD_DECLINED`.
 
 ```rust
-use horsies::CustomErrorCode;
+use horsies::HorsiesError;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, PartialEq, CustomErrorCode)]
-enum ChargeCode {
-    CardDeclined,   // CARD_DECLINED
-    RateLimited,    // RATE_LIMITED
+#[derive(Debug, Clone, HorsiesError, Serialize, Deserialize)]
+pub enum ChargeError {
+    #[horsies(code = "CARD_DECLINED")]
+    CardDeclined { decline_code: String },
+    #[horsies(code = "RATE_LIMITED")]
+    RateLimited,
 }
 ```
 
 These are compile errors:
 
-- a variant with fields;
+- a variant without `#[horsies(code = "CODE")]`;
+- a code that is not `A-Z` first, then `A-Z`, `0-9` or `_`, or a code longer than 64 bytes;
 - two variants with one code;
-- a code with the name of a built-in code or of a reserved code (`WORKFLOW_STOPPED`).
+- a code with the name of an outcome or a reason of horsies.
 
-`std::convert::Infallible` is the code type of a task with no codes of its own. A hand-written `CustomErrorCode` impl keeps the same contract.
+For a task with no codes of its own, use `NoError`: `Result<T, NoError>` is always `Ok`. A hand-written `HorsiesError` impl keeps the same contract: `CODES` lists every code in variant order and `code()` returns the code text of the value.
 
-`CODES` are the task's [declared error codes](/horsies/tasks/error-handling/#declared-errors). The task macros (`#[task]`, `#[blocking_task]`, `async_task_fn!`, `blocking_task_fn!`) fill them from the code type, with no other user work. `register` checks them:
+The `HorsiesError` derive and the required `#[horsies::task]` attribute are separate rules. `#[horsies::task]` must go on `impl Task` or `impl BlockingTask`. Without it rustc fails with E0046 and names the missing hidden item `TASK_ATTRIBUTE`; that error means the attribute is missing.
 
-| Refusal | Code |
-|---------|------|
-| A built-in or reserved name | `HRS-212` |
-| An empty code, a code that is not `UPPER_SNAKE_CASE`, or an exception class name | `HRS-112` |
-| A code given twice | `HRS-113` |
+## AttemptStop and RunStop
 
-The derive refuses a built-in or reserved name and a repeated code at compile time. A variant name whose code is not `UPPER_SNAKE_CASE` (a leading `_`, a letter outside ASCII) and a hand-written impl reach the check of `register`.
+- `Ok(value)` completes the attempt with `value`.
+- `Err(error.into())` ends the attempt with the declared error. `Err(AttemptStop::Failed(error))` is the same.
+- `AttemptStop::CallFailed(failure)` is the failed outcome of a call in the body. `AttemptStop::Stopped(requested)` records the stop request that the body answered.
+- A write that can end in a lost reply gives a flat `#[must_use]` outcome enum, not a `Result`. `?` does not compile on it. The reason of a `NotSent` and the maybe of a keyed call convert into `AttemptStop` with `Err(value.into())`; the maybe of an unkeyed call does not compile.
+- `#[horsies::task]` puts `#[deny(unused_must_use)]` on `run`, so a dropped outcome fails to compile. `let _ = outcome;` is the documented deliberate discard. Do not discard a `Maybe...`.
+- A declared error converts into `AttemptStop<E>`, not into a `Maybe...` reason. The compiler checks the error type of each call against the body's error type.
 
-## TaskError
+A durable function body returns `Result<T, RunStop<E>>`. `RunStop` converts from the reason of a failed `ctx` call and from a declared error; a step with a declared error must be handled explicitly before `?`. See [Workflow API](/horsies/rust/concepts/workflows/workflow-api/).
 
-```rust
-use horsies::{task, CustomErrorCode, TaskError, OperationalCode};
+## Reading Failures and Reasons
 
-#[derive(Debug, Clone, PartialEq, CustomErrorCode)]
-enum ChargeCode {
-    CardDeclined,
-}
+`reason.code()` returns the closed code of a reason; `reason.retry()` returns a `RetryCondition` that says what must change before a second try works; `reason.subject()` and `reason.detail()` give the subject and optional detail. Import the `Reason` trait to call them.
 
-#[task("charge_card")]
-async fn charge_card(amount_cents: u64) -> Result<String, TaskError<ChargeCode>> {
-    if amount_cents == 0 {
-        return Err(TaskError::built_in(OperationalCode::TaskException, "nothing to charge"));
-    }
-    Err(TaskError::custom(ChargeCode::CardDeclined, "the issuer declined the card")
-        .with_data(serde_json::json!({ "amount_cents": amount_cents })))
-}
-```
+- `RetryCondition::SameCallAgain`: the call had a key or a dedup key; call it again.
+- `RetryCondition::OnlyAsRepeat`: the call had no key; call `app.repeat(maybe)`.
+- `RetryCondition::Later`: the condition may clear; a retry may work.
+- `RetryCondition::Never`: a retry of the same call does not work.
 
-| Item | Returns |
-|------|---------|
-| `TaskError::custom(code, message)` | An error with a custom code: a code of `E` |
-| `TaskError::built_in(code, message)` | An error with a built-in code (`BuiltInTaskCode` or one of its four families) |
-| `.with_data(value)` | This error with `data`. Never fails; see [Data](#data) |
-| `.code()` | `&TaskErrorCode<E>`: `BuiltIn(BuiltInTaskCode)` or `Custom(E)` |
-| `.message()` | `Option<&str>` |
-| `.data()` | `Option<&JsonText>`: the stored text; `decode::<T>()` reads it, an integer of any width with all its digits |
-| `.exception()` | `Option<&ExceptionRecord>`: set by the library for a panic of the task body |
-| `.sub_workflow()` | `Option<&SubWorkflowFailure>`: the failed child workflow, when the error is a sub-workflow failure |
+Built-in codes are the variants of `BuiltInCode`; the full code catalog is `ReasonCode`. Examples of built-in codes are `TASK_TIMEOUT`, `WORKER_CRASHED`, `TASK_CANCELLED`, `TASK_EXPIRED`, `TASK_NOT_FOUND` and `RUN_LIMIT_FULL`. A policy retries a built-in code only when it lists that code with `Retry::on_built_in`. `PROCESS_LOSS_CODES` lists the codes of a lost process that the attempt did not cause.
 
-`TaskErrorCode::text()` returns the stored code text. The fields of `TaskError` are private. The exception record and the sub-workflow failure are set only by the library.
+A read or a wait gives `Result<answer, reason>` or a reason set:
 
-The built-in code catalogs are `BuiltInTaskCode` and its four families, `OperationalCode`, `ContractCode`, `RetrievalCode` and `OutcomeCode`, with the names and the wire values of the shared catalog.
+- `WaitError::Failed(error)` holds the declared error of the task.
+- `WaitError::NotCompleted(failure)` holds a `TaskRunEndReason`: `SystemFailure(failed)`, `FailedOutcomeReturned(returned)`, `Cancelled(cancelled)` or `DeadlinePassed(passed)`.
+- `WaitError::NotRead(reason)` holds the read failure.
+- Other reads return their reason type, such as `ReadReason` or `ValueReadReason`. A reason set is a closed enum; a `match` on it has no wildcard, so a new variant fails the build.
 
-## Data
+`TaskRunEndReason::FailedOutcomeReturned` is returned when a body returns the failed outcome of a call. `UnhandledFailedOutcome` and `UnhandledMaybeOutcome` describe Python and TypeScript bodies; a Rust body cannot end that way because the compiler refuses a dropped outcome.
 
-`with_data(value)` takes any `serde::Serialize` value and never fails. A value that cannot be stored is replaced with `{"data_refused": "<cause>"}`; the code and the message are kept, so retry matching and outcome routing still work. The replacement is logged at ERROR with the code and the cause.
+## Programmer Defects
 
-A value cannot be stored when:
-
-- it is not JSON-native: a non-finite float, a map key that is not a string, or a `Serialize` impl that fails;
-- it holds a key that only the engine writes (`__h_...`, `__horsies_...`, `__builtin_task_code__`);
-- it is nested deeper than the error bound.
-
-## What the Library Records
-
-| Event | Stored error |
-|-------|--------------|
-| The input does not decode with the task's input type | `WORKER_SERIALIZATION_ERROR`. The stored error names the type, the field path and the kind of failure; a part of the message that comes from the input is written as `<input>` |
-| The returned value does not read back with the output type | `WORKER_SERIALIZATION_ERROR`. The child encodes the value, decodes the text with `T`, encodes it again, and stores the result only when the two texts are equal. A plain output type (`bool`, the integers up to 64 bits, `f32`, `f64`, `String`, `()`, `serde_json::Value`, and `Option`, `Vec`, `Box` and `BTreeMap<String, _>` of these) is encoded once and not read back; its rules are checked while it is written |
-| The text of the returned value is above `MAX_RESULT_VALUE_BYTES` (`MAX_BODY_BYTES` less the 43 bytes of the ok result envelope) | `WORKER_SERIALIZATION_ERROR`, with the message `the result is above the 1073741780 byte bound` and the data `task_name` and `result_bytes_above` (the bound, a lower bound of the size of the text). The encode stops at the bound. The core writes this error; the data has no `expected_type` |
-
-The other built-in codes (timeouts, crashes, cancels, expiry) are on the [Errors Reference](/horsies/tasks/errors/).
+No horsies call panics. Only a defect of the program panics, with a `HorsiesDefect` payload that names the subject and the cause. A panic in a task body is stored as a run failure (`TaskException` or a worker failure code according to where it happened). Return `Err(error.into())` for an expected failure; do not use a panic for it.
 
 ## Reading a Stored Error
 
-A read returns the task's error inside `TaskOutcome::Failed`; see [Retrieving Results](/horsies/rust/tasks/retrieving-results/). A stored error whose custom code `E` does not name is the read error `ReadError::UnknownCustomCode` (`UNKNOWN_CUSTOM_CODE`), with the stored code text (`stored_code`) and the code type that the read asked for: the task that stored it has another code type, or a version of the enum without that code.
+A read returns the task's error inside `WaitError::Failed`; see [Retrieving Results](/horsies/rust/tasks/retrieving-results/). A stored error whose custom code `E` does not name cannot be read as the task's error type; the read fails with a reason whose code is `UNKNOWN_CUSTOM_CODE`, and the reason carries the stored code text.

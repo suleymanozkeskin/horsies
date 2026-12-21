@@ -1,327 +1,292 @@
 ---
 title: Defining Tasks
-summary: Define a task with #[horsies::task] or #[horsies::blocking_task], choose its execution class and retry codes, and read the app's state, the cancel and the fencing token of its run with TaskRuntime.
+summary: Define a task with impl Task or impl BlockingTask and #[horsies::task], choose its execution mode, timeout, cancel grace and retry policy, and read the facts of its attempt.
 related: [errors, sending-tasks, ../configuration/app-config, ../../workers/execution-modes, ../../tasks/retry-policy, ../../concepts/fencing-token]
-tags: [rust, task, macro, execution, retry, TaskRuntime, cancel, RunCancelState, FencingToken, fencing token]
+tags: [rust, task, attribute, execution, retry, Attempt, StopRequestAnswer, fencing token]
 ---
 
 # Defining Tasks
 
-A task is an `async fn` with `#[horsies::task]` or a `fn` with `#[horsies::blocking_task]`. The function returns `Result<T, TaskError<E>>`: `T` is the output type and `E` is the code type of the task's own errors.
+A task is a type that implements `Task` (an `async fn` body) or `BlockingTask` (a `fn` body). The impl must carry
+`#[horsies::task]`.
+
+The attribute takes no arguments. It writes the hidden trait item `TASK_ATTRIBUTE` and puts
+`#[deny(unused_must_use)]` on the body function `run`. A task body that drops an outcome therefore does not compile,
+whatever lints the crate sets. An `impl Task` or `impl BlockingTask` without the attribute fails with rustc's E0046
+error that names the missing item `TASK_ATTRIBUTE`. That error means the attribute is missing.
 
 ## Define a Task
 
 ```rust
-use horsies::{task, CustomErrorCode, TaskError};
+use std::time::Duration;
+
+use horsies::{Attempt, AttemptStop, Execution, HorsiesError, Queue, Retention, Retry, Task, TaskSpec};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct Order {
-    order_id: String,
-    total_cents: u64,
+pub struct ChargeInput {
+    pub account: String,
+    pub cents: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, CustomErrorCode)]
-enum OrderCode {
-    LimitExceeded, // LIMIT_EXCEEDED
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Receipt {
+    pub receipt_id: String,
 }
 
-#[task("validate_order")]
-async fn validate_order(order: Order) -> Result<String, TaskError<OrderCode>> {
-    if order.total_cents > 1_000_000 {
-        return Err(TaskError::custom(OrderCode::LimitExceeded, "order over the limit"));
+#[derive(Debug, Clone, HorsiesError, Serialize, Deserialize)]
+pub enum ChargeError {
+    #[horsies(code = "CARD_DECLINED")]
+    CardDeclined { decline_code: String },
+}
+
+pub const PAYMENTS: Queue = Queue::new("payments", 10);
+
+pub struct ChargeCard;
+
+#[horsies::task]
+impl Task for ChargeCard {
+    const NAME: &'static str = "charge_card";
+    type Input = ChargeInput;
+    type Output = Receipt;
+    type Error = ChargeError;
+
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, Duration::from_secs(30))
+            .queue(PAYMENTS)
+            .retry(Retry::none())
+            .retention(Retention::days(30))
     }
-    Ok(order.order_id)
-}
-```
 
-- The parameters form the input, stored as Python stores keyword arguments: a generated `Input` struct with one field per parameter, keyed by the parameter's name, a single parameter of any type included. `validate_order` stores `{"order": {"order_id": "...", "total_cents": ...}}`; `fn double(x: i64)` stores `{"x": 2}`. No parameter, or one parameter written `()`, is the input `()`: a send and a workflow node store `{}`, as Python stores no keyword arguments.
-- A parameter whose value is stored needs a name: `_` is a compile error for it.
-- A date-time of type `horsies::StoredDateTime<T>` (`T` is a chrono `DateTime<Tz>` or `NaiveDateTime`) is stored in Python's text: `2026-08-12T09:10:12.500000Z`. chrono's own serde form writes a whole millisecond with 3 digits (`…12.500Z`). Both clients read either text to the same value; use `StoredDateTime` in a parameter, the output type or a field of either when the stored bytes must equal Python's.
-- A time of day of type `horsies::StoredTime` (it wraps a chrono `NaiveTime`) is stored in Python's text by the same rule: `09:10:12` for a whole second, `09:10:12.500000` for a fraction. chrono's own serde form writes a whole millisecond with 3 digits (`09:10:12.500`). Both clients read either text to the same value.
-- A first parameter of type `horsies::TaskRuntime` is not input: the body gets the runtime of the app. See [Task Runtime](#task-runtime).
-- A task with no codes of its own uses `TaskError<std::convert::Infallible>`. `TaskError` without its code type is a compile error.
-
-See [Task Errors](/horsies/rust/tasks/errors/) for `TaskError<E>` and the `CustomErrorCode` derive.
-
-## Attributes
-
-The task name comes first. The attributes after it:
-
-| Attribute | Value | Rule |
-|-----------|-------|------|
-| `queue` | `"name"` | A queue of `Custom` queue mode; see [App Config](/horsies/rust/configuration/app-config/#queues) |
-| `execution` | `isolated` (default), `shared_async`, `shared_thread` | An `async fn` takes `isolated` or `shared_async`; a `fn` takes `isolated` or `shared_thread`. Another class is a compile error |
-| `timeout_ms` | `1000..=4294967295` | The deadline of a run. A shared class without `timeout_ms` is a compile error |
-| `cancel_grace_ms` | `100..=10000` | `shared_async`: the time from the cancel signal (the deadline, or an operator cancel) to the drop of the body; default 5,000. `isolated`: the time from an operator cancel to the kill of the child, when the body has not ended; default 5,000 unless `on_stop_request` is `LeaveToBody` (no grace, so no kill). On `shared_thread` it is a compile error |
-| `retry_policy` | a `RetryPolicy` expression | Goes with `retry_for` |
-| `retry_for` | `["CODE", ...]` | Goes with `retry_policy`, with at least one code |
-| `idempotency_key_horizon` | a const `Result<KeyHorizon, KeyHorizonInvalid>`, such as `KeyHorizon::from_days(7)` | The key horizon of the task's keyed sends, in place of `AppConfig::idempotency_key_horizon`; a key can replace it (`IdempotencyKey::with_horizon`). The compiler evaluates it: a value outside 1 µs to 1825 days is a compile error. `register` refuses a horizon above the retention period of the task's queue (`KEY_HORIZON_ABOVE_RETENTION`) |
-| `workflow_context` | no value | The input gets the workflow context |
-
-`good_until` is not a task attribute: set a deadline per send with `TaskSendOptions::good_until`. An unknown attribute is a compile error that lists the known ones. The class and the options are stored with every send. The behaviour of each class is on [Choosing an Execution Mode](/horsies/workers/execution-modes/).
-
-```rust
-use horsies::{blocking_task, task, TaskError};
-
-#[task("import_feed", execution = shared_async, timeout_ms = 30_000, cancel_grace_ms = 2_000)]
-async fn import_feed(feed_url: String) -> Result<u32, TaskError<std::convert::Infallible>> {
-    Ok(feed_url.len() as u32)
-}
-
-#[blocking_task("resize", execution = shared_thread, timeout_ms = 60_000)]
-fn resize(path: String) -> Result<String, TaskError<std::convert::Infallible>> {
-    Ok(path)
-}
-```
-
-### Retry Policy
-
-`retry_policy` and `retry_for` go together: one without the other is a compile error. A `retry_for` entry is a built-in code (`TASK_TIMEOUT`, `WORKER_CRASHED`, ...), stored as that code, or a code of the task's code type `E`; any other entry is a compile error.
-
-```rust
-use horsies::{task, CustomErrorCode, RetryPolicy, TaskError};
-
-#[derive(Debug, Clone, PartialEq, CustomErrorCode)]
-enum FetchCode {
-    RateLimited,
-    UpstreamDown,
-}
-
-#[task(
-    "fetch_prices",
-    retry_policy = RetryPolicy::fixed(vec![30, 60, 120], true).expect("a valid policy"),
-    retry_for = ["RATE_LIMITED", "TASK_TIMEOUT", "WORKER_CRASHED"],
-    timeout_ms = 5_000
-)]
-async fn fetch_prices(symbol: String) -> Result<String, TaskError<FetchCode>> {
-    Err(TaskError::custom(FetchCode::RateLimited, format!("rate limited for {symbol}")))
-}
-```
-
-| Constructor | Policy |
-|-------------|--------|
-| `RetryPolicy::fixed(intervals_seconds, jitter)` | One delay per retry, in seconds; the number of intervals is the number of retries |
-| `RetryPolicy::exponential(base_seconds, max_retries, jitter)` | Delay `base_seconds * 2^(attempt - 1)` |
-| `.with_max_delay_seconds(seconds)` | A cap on the delay, applied after backoff and jitter |
-
-Each interval is 1 to 86,400 s and a policy has 1 to 20 retries; a value outside is `RetryPolicyError`. When a retry starts and how the delay is computed is on [Retry Policy](/horsies/tasks/retry-policy/).
-
-## The Generated Module
-
-The attribute generates a module with the name of the function. The module holds no state: each send names its app, and a workflow builder resolves a node against its own app.
-
-| Item | Does |
-|------|------|
-| `validate_order::register(&mut app)` | Registers the task and returns its `TaskFunction<validate_order::Input, String, OrderCode>`. The task declares the codes of `OrderCode` (`CustomErrorCode::CODES`); a code that breaks a rule is refused (`HRS-212`, `HRS-112`, `HRS-113`; see [Task Errors](/horsies/rust/tasks/errors/#the-code-type)) |
-| `validate_order::send(&app, order)` | Sends the task now through `app` |
-| `validate_order::with_options(options).send(&app, order)` | Sends the task through `app` with `TaskSendOptions`: a delay (`TaskSendOptions::delay`), a deadline, an idempotency key, a retention |
-| `validate_order::node()` | A workflow node of the task (`TaskNode<String, validate_order::Input>`). The builder of an app resolves it when the node is added |
-| `validate_order::function(&runtime)` | The `TaskFunction` from a `TaskRuntime`; `Err(TaskFunctionNotFound)` when the app did not register the task with these types |
-| `validate_order::fields::order()` | The field token of the parameter `order` (`InputField<validate_order::Input, Order>`), for a workflow node's `set` and `arg_from` |
-
-A send through an app that does not register the task returns `TaskSendError::ValidationFailed` with the cause `BrokerRefusalCause::Check`. The message names the task. Nothing is written. See [Sending Tasks](/horsies/rust/tasks/sending-tasks/).
-
-## Task Runtime
-
-A body whose first parameter is `horsies::TaskRuntime` reads the app's state, the cancel, the fencing token and the attempt facts of its run, and starts work that belongs to its run.
-
-```rust
-use horsies::{task, CustomErrorCode, TaskError, TaskRuntime};
-
-struct HttpClient;
-
-impl HttpClient {
-    async fn sync(&self, feed_url: &str) -> u32 {
-        feed_url.len() as u32
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, CustomErrorCode)]
-enum FeedCode {
-    NotConfigured,
-    Interrupted,
-}
-
-#[task("sync_feed", execution = shared_async, timeout_ms = 30_000)]
-async fn sync_feed(rt: TaskRuntime, feed_url: String) -> Result<u32, TaskError<FeedCode>> {
-    let client = rt
-        .state::<HttpClient>()
-        .map_err(|missing| TaskError::custom(FeedCode::NotConfigured, missing.to_string()))?;
-    tokio::select! {
-        count = client.sync(&feed_url) => Ok(count),
-        () = rt.cancelled() => Err(TaskError::custom(FeedCode::Interrupted, "cancelled")),
-    }
-}
-```
-
-| Method | Returns |
-|--------|---------|
-| `state::<T>()` | `Result<Arc<T>, StateNotProvided>`: the value that `Horsies::provide` gave. The first read freezes the app's state |
-| `cancelled()` | A future that completes when the run is cancelled: an operator cancel, the deadline of a `shared_async` run, or a lost claim |
-| `is_cancelled()` | Whether the run is cancelled. It works in the async body, in work started with `spawn`, and in a blocking body; `false` outside a run |
-| `cancel_state()` | `RunCancelState`: `NotRequested`, `Requested { cause }` with a `CancelCause` (`Operator`, `Deadline` or `ClaimLost`), or `NotInARun` |
-| `spawn(name, future)` | `Result<JoinHandle<_>, RunSpawnRefused>`: starts `future` as work of the run |
-| `fencing_token()` | `Result<FencingToken, FencingTokenRefused>`: the task id and the value of the run. See [Fencing Token](#fencing-token) |
-| `task_id()` | `Result<Uuid, TaskAttemptRefused>`: the id of the task, the same on every attempt: a stable idempotency key for a side effect |
-| `attempt()` | `Result<AttemptNumber, TaskAttemptRefused>`: 1 is the first run, 2 the first retry (`.get()`) |
-| `max_retries()` | `Result<MaxRetries, TaskAttemptRefused>`: the retry budget of the task, 0 to 20 (`.get()`) |
-| `retries_left()` | `Result<RetriesLeft, TaskAttemptRefused>`: `max_retries - (attempt - 1)`, and 0 past the budget. A non-retryable error code or `good_until` can end the retries before it reaches 0, so the last attempt is not known in advance |
-| `task_function::<A, T, E>(task_name)` | `Result<TaskFunction<A, T, E>, TaskFunctionNotFound>` (`NotRegistered`, `OtherTypes`) |
-| `workflow_builder(name)` | A `WorkflowSpecBuilder` of the app of the runtime: its task nodes resolve against that app. See [Workflow API](/horsies/rust/concepts/workflows/workflow-api/) |
-
-The cancel signal fires in three cases. The first cause stays: a later cause does not change it.
-
-- **An operator cancel** of the task (`cancel_task` with `CancelPolicy::IncludeRunning`, or the web UI), in every execution class: the cause is `CancelCause::Operator`. The task is `CANCELLED` at once, and what the body returns after the cancel is dropped. A cancel that comes before the body starts: the body does not run.
-- **The deadline** of a `shared_async` or a `shared_thread` run, at its `timeout_ms`: the cause is `CancelCause::Deadline`. The run then ends as `TASK_TIMEOUT` whatever the body returns. At its deadline an `isolated` run is killed with no signal. The deadline of an `isolated` run covers the body up to its return: see [the end path of an `isolated` run](#the-deadline-and-the-end-path-of-an-isolated-run).
-- **A lost claim**, in every execution class: recovery or another worker took the task while the run held it, and the cause is `CancelCause::ClaimLost`. What the body returns is dropped, and its writes are refused by the fence. An `isolated` run is killed `cancel_grace_ms` after the cancel when the task declares a grace, else at once. Until the run stops, an effect that no [fencing token](#fencing-token) guards can overlap the new attempt, for up to `cancel_grace_ms`; a write fenced with the token is refused.
-
-When the body does not stop:
-
-- `shared_async`: the body and the work it started with `spawn` have `cancel_grace_ms` to end before the child drops them.
-- `isolated`: the body runs until it returns, or until its `timeout_ms` kill. With `cancel_grace_ms` on the task, the worker kills the child `cancel_grace_ms` after an operator cancel. After a lost claim the worker kills the child `cancel_grace_ms` after the cancel, or at once when the task declares no grace.
-- `shared_thread`: the body runs until it returns. After a lost claim the child takes no new task, and the worker kills it when no task in it has time left: at the latest at the `timeout_ms` of the tasks it holds.
-
-The encode of the value that an async body returns runs after the body returned. It is not task code: in a `shared_async` run it runs off the runtime worker thread, and the block limit of the child does not count it. In a `shared_async` run and in an `isolated` run the deadline stops at the return of the body, so the encode does not count toward `timeout_ms` (see [the end path of an `isolated` run](#the-deadline-and-the-end-path-of-an-isolated-run)).
-
-### The deadline and the end path of an `isolated` run
-
-When the body of an `isolated` run returns before its `timeout_ms`, the child tells the worker at once, before the encode of the returned value starts. The deadline then no longer applies: the encode does not count toward `timeout_ms`, and a result that the body returned in time is kept. While the end path works, the child reports its work count at most once per second. The worker kills the child, and the run ends `TASK_TIMEOUT`, when the end path reports no new work for 10 seconds: counted from the report of the return, or from the deadline when that is later. An operator cancel or a lost claim stops the end path at its next block, and what the body returned is dropped. The stored result is the same as without the report.
-
-A blocking body reads `is_cancelled()` or `cancel_state()` between the steps of its work; `cancelled()` is a future, so it has no use there. Outside a run (a direct call in a test) `cancelled()` never completes, `is_cancelled()` is `false` and `cancel_state()` is `NotInARun`. The rules of each task status are on [Action Semantics](/horsies/monitoring/action-semantics/#what-each-command-does), and the timeout behaviour is on [Shared Async Tasks](/horsies/workers/shared-async-tasks/#the-timeout).
-
-```rust
-use horsies::{blocking_task, RunCancelState, TaskError, TaskRuntime};
-
-fn import_batch(batch_id: &str) {
-    let _ = batch_id; // stands in for one step of the work
-}
-
-#[blocking_task("import_batches", timeout_ms = 600_000, cancel_grace_ms = 5_000)]
-fn import_batches(
-    rt: TaskRuntime,
-    batch_ids: Vec<String>,
-) -> Result<usize, TaskError<std::convert::Infallible>> {
-    let mut done = 0;
-    for batch_id in &batch_ids {
-        match rt.cancel_state() {
-            // What the task returns after an operator cancel is dropped.
-            RunCancelState::Requested { .. } => break,
-            RunCancelState::NotRequested | RunCancelState::NotInARun => {
-                import_batch(batch_id);
-                done += 1;
-            }
+    async fn run(attempt: Attempt, input: ChargeInput) -> Result<Receipt, AttemptStop<ChargeError>> {
+        if input.cents <= 0 {
+            let declined = ChargeError::CardDeclined { decline_code: "AMOUNT_NOT_POSITIVE".to_owned() };
+            return Err(declined.into());
         }
-    }
-    Ok(done)
-}
-```
-
-Work started with `spawn` belongs to the run: the child waits for it when the body returns, cancels it after the grace, and reports work that does not stop. Work started with plain `tokio::spawn` is not tracked. `spawn` refuses with `RunSpawnRefused` outside the async body of a run in a worker child, after the run ended, and past `MAX_RUN_WORK` pieces of live work; nothing starts then.
-
-### Fencing Token
-
-A stalled attempt can run on after the worker retries its task. horsies refuses the late writes of that attempt to its own tables. It cannot refuse its writes to your systems. Write the fencing token of the run with each such write, and make the store refuse a write whose token is lower than the token that it holds for the task id. The pattern and its limits are on [Fencing Token](/horsies/concepts/fencing-token/).
-
-`rt.fencing_token()` returns a `FencingToken`:
-
-| Method | Returns |
-|--------|---------|
-| `task_id()` | `Uuid`: the id of the task. The token orders the attempts of this task only |
-| `value()` | `AttemptNumber` (`horsies::events::AttemptNumber`); `value().get()` gives a `u32` |
-
-- Two reads in one attempt give the same token.
-- An attempt that runs after another attempt of the same task gives a greater value.
-- The value depends on no clock.
-- Today the value is the attempt number, 1 to 21. Compare the values of one task id; do not depend on the number itself.
-
-<!-- rust-check: alone -->
-```rust
-use horsies::{task, CustomErrorCode, TaskError, TaskRuntime};
-use sqlx::PgPool;
-
-#[derive(Debug, Clone, PartialEq, CustomErrorCode)]
-enum PaymentCode {
-    NotConfigured,
-    NotInARun,
-    LaterAttempt,
-    StoreFailed,
-}
-
-// CREATE TABLE payments (task_id uuid PRIMARY KEY, fence bigint NOT NULL,
-//                        order_id text NOT NULL, cents bigint NOT NULL);
-#[task("record_payment")]
-async fn record_payment(
-    rt: TaskRuntime,
-    order_id: String,
-    cents: i64,
-) -> Result<String, TaskError<PaymentCode>> {
-    let pool = rt
-        .state::<PgPool>()
-        .map_err(|missing| TaskError::custom(PaymentCode::NotConfigured, missing.to_string()))?;
-    let token = rt
-        .fencing_token()
-        .map_err(|refused| TaskError::custom(PaymentCode::NotInARun, refused.to_string()))?;
-    // One conditional write: the row changes only when no later attempt of
-    // this task wrote it.
-    let written = sqlx::query(
-        "INSERT INTO payments (task_id, fence, order_id, cents) VALUES ($1, $2, $3, $4) \
-         ON CONFLICT (task_id) DO UPDATE \
-         SET fence = EXCLUDED.fence, order_id = EXCLUDED.order_id, cents = EXCLUDED.cents \
-         WHERE payments.fence <= EXCLUDED.fence",
-    )
-    .bind(token.task_id())
-    .bind(i64::from(token.value().get()))
-    .bind(&order_id)
-    .bind(cents)
-    .execute(&*pool)
-    .await
-    .map_err(|error| TaskError::custom(PaymentCode::StoreFailed, error.to_string()))?;
-    match written.rows_affected() {
-        0 => Err(TaskError::custom(
-            PaymentCode::LaterAttempt,
-            "a later attempt of this task holds the fence",
-        )),
-        _ => Ok(order_id),
+        Ok(Receipt { receipt_id: format!("rcpt-{}", attempt.operation_key()) })
     }
 }
 ```
 
-`fencing_token()` returns `Err(FencingTokenRefused::NotInARun)` outside a run:
+Rules of a definition:
 
-- a direct call of the function in a test;
-- work started with plain `tokio::spawn`, or with `spawn_blocking` from an async body;
-- a thread that a blocking body starts.
+- `#[horsies::task]` goes above `impl Task for ...` or `impl BlockingTask for ...`. `NAME` is the task name. `Input`, `Output` and `Error` are associated types.
+- A task body is `async fn run(attempt: Attempt, input: Self::Input) -> Result<Self::Output, AttemptStop<Self::Error>>` for `Task`, and `fn run(attempt: horsies::blocking::Attempt, input: Self::Input) -> Result<Self::Output, AttemptStop<Self::Error>>` for `BlockingTask`.
+- A task returns `Ok(value)` or `Err(error.into())`. The body does not panic for an expected failure.
+- A declared error is an enum with `#[derive(HorsiesError, Serialize, Deserialize)]`. Each variant has `#[horsies(code = "CODE")]`, and the code is unique in the enum. The code uses `A-Z`, `0-9` and `_`, starts with a letter, and has 1 to 64 bytes. A code that is the name of an outcome or a reason of horsies is a compile error. The derive also makes one constant per variant: `ChargeError::CARD_DECLINED`. A task with no declared error has `type Error = NoError`.
+- `Err(AttemptStop::Failed(error))` and `Err(error.into())` are the same. `AttemptStop` also holds the failed outcome of a call (`CallFailed`) and a stop (`Stopped`).
+- Required: `NAME`, the execution word and the timeout (`TaskSpec::new(execution, timeout)`, 1 s to 49.7 days). Defaults: `Queue::DEFAULT`, `Retry::none()` (at most one attempt), retention from `Definitions` (7 days), `cancel_grace` 5 s. A length is whole microseconds.
+- A name is unique in the app. Never change the name or the code of a stored declared error: stored runs keep them.
+- Wire types: the input, output, payload and reply types need `Serialize + DeserializeOwned + Send + Sync + 'static` (the `Value` bound). Values are stored as JSON. A type that does not meet the bound does not compile. A value that serde cannot encode is refused at the call with `InvalidCall`.
+- Change a stored type with care: add a field with a default. Stored data is read strictly.
 
-The body of a run, work that an async body started with `rt.spawn`, and the thread of a blocking body read the token of the run. In other places, read the token in the body and pass it on.
+List every task in `Definitions` with `.task::<T>()` or `.blocking_task::<T>()`. A task that is not listed is refused at `create`.
 
-Limits:
+## Execution modes, timeout and cancel grace
 
-- A rerun, and a workflow node that a resume starts again, get a new task id. Their value starts again at 1.
-- A stale attempt with no later attempt (the task failed, was cancelled or expired) is not refused.
-- A stale attempt that writes before the later attempt took the fence is not refused. Take the fence at the start of the body.
+`Execution` is a required word. The trait says whether the body is async or blocking.
 
-## Register by Hand
+| `Execution` | Trait | Where it runs |
+|---|---|---|
+| `Execution::Shared` | `Task` | An async seat of a shared child process. Many runs share one async runtime. |
+| `Execution::Shared` | `BlockingTask` | A thread seat of a shared child process. Many runs share one process. |
+| `Execution::Isolated` | `Task` or `BlockingTask` | A child process of its own for each attempt. |
 
-`async_task_fn!` and `blocking_task_fn!` build a `RegisteredTask` from a function that takes one input value and returns `Result<T, TaskError<E>>`. Attach the options with `RegisteredTask::with_task_options`, then register it with `Horsies::register`.
+The timeout is the second argument of `TaskSpec::new` or `BlockingTaskSpec::new`: 1 s to 49.7 days. The worker profile must have a seat group for each mode that its tasks use (`WORKER_HAS_NO_SEAT_FOR_TASK_MODE`).
+
+`TaskSpec::cancel_grace(Duration)` sets how long the run has after a stop request. The default is 5 s. A shared async body and the work that it started have the grace to stop before the child drops them. An isolated task with `OnStopRequest::KillAfterGrace` (the default) is killed after the grace; with `OnStopRequest::LeaveToBody` the body reads `attempt.stop_request()` and stops itself. A `BlockingTaskSpec` with `Execution::Shared` takes no `cancel_grace`: `check` refuses it (`CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`).
 
 ```rust
-use horsies::{async_task_fn, Horsies, HorsiesError, TaskError};
-use serde::{Deserialize, Serialize};
+use std::time::Duration;
 
-#[derive(Serialize, Deserialize)]
-struct AddInput {
-    a: i64,
-    b: i64,
+use horsies::{AttemptStop, BlockingTask, BlockingTaskSpec, Execution, NoError, OnStopRequest, Task, TaskSpec};
+
+pub struct ResizeImage;
+
+#[horsies::task]
+impl BlockingTask for ResizeImage {
+    const NAME: &'static str = "resize_image";
+    type Input = ChargeInput;
+    type Output = i64;
+    type Error = NoError;
+
+    fn spec() -> BlockingTaskSpec<Self> {
+        BlockingTaskSpec::new(Execution::Shared, Duration::from_secs(60))
+    }
+
+    fn run(_attempt: horsies::blocking::Attempt, input: ChargeInput) -> Result<i64, AttemptStop<NoError>> {
+        Ok(input.cents * 2)
+    }
 }
 
-async fn add(input: AddInput) -> Result<i64, TaskError<std::convert::Infallible>> {
-    Ok(input.a + input.b)
-}
+pub struct RenderReport;
 
-fn register_add(app: &mut Horsies) -> Result<(), HorsiesError> {
-    app.register("add", async_task_fn!(add, AddInput))
+#[horsies::task]
+impl Task for RenderReport {
+    const NAME: &'static str = "render_report";
+    type Input = ChargeInput;
+    type Output = i64;
+    type Error = NoError;
+
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(600))
+            .cancel_grace(Duration::from_secs(20))
+            .on_stop_request(OnStopRequest::KillAfterGrace)
+    }
+
+    async fn run(_attempt: horsies::Attempt, input: ChargeInput) -> Result<i64, AttemptStop<NoError>> {
+        Ok(input.cents)
+    }
 }
 ```
 
-The registered task decodes the input with the input type, runs the function, and stores what it returned, as the attribute does. It records the module of the call site, which a panic's exception record names.
+- Shared async: do not block the runtime thread. A body that blocks it ends with `TASK_BLOCKED_EVENT_LOOP`, and its neighbours may be lost (`NEIGHBOUR_BLOCKED_LOOP`). Put blocking work in a `BlockingTask`.
+- Shared thread: a blocking body cannot be cancelled in place.
+- Isolated: the process is the boundary. An operator cancel kills the child after the cancel grace; a lost claim kills it after the grace, or at once when no grace is set.
+- A task body runs in a child process. A child process is the same binary, started again with child arguments. See [Worker Setup](/horsies/rust/workers/worker-setup/).
+
+## Retry
+
+`Retry::none()` is the default: at most one attempt. A retry policy names the failures that start a new attempt. A policy that names no code is a check problem (`RETRY_POLICY_HAS_NO_CODES`).
+
+```rust
+use std::time::Duration;
+
+use horsies::{PROCESS_LOSS_CODES, Retry};
+
+pub struct SyncLedger;
+
+#[horsies::task]
+impl Task for SyncLedger {
+    const NAME: &'static str = "sync_ledger";
+    type Input = ChargeInput;
+    type Output = Receipt;
+    type Error = ChargeError;
+
+    fn spec() -> TaskSpec<Self> {
+        let flaky_network = Retry::exponential(4, Duration::from_secs(2), Duration::from_secs(60))
+            .jitter_pct(20)
+            .on(ChargeError::CARD_DECLINED)
+            .on_built_in(PROCESS_LOSS_CODES);
+        TaskSpec::new(Execution::Shared, Duration::from_secs(30)).retry(flaky_network)
+    }
+
+    async fn run(attempt: Attempt, input: ChargeInput) -> Result<Receipt, AttemptStop<ChargeError>> {
+        ChargeCard::run(attempt, input).await
+    }
+}
+
+pub fn steady_policy() -> Retry<ChargeError> {
+    Retry::fixed(3, Duration::from_secs(5)).on(ChargeError::CARD_DECLINED)
+}
+```
+
+- `Retry::exponential(max_attempts, base, max_delay)` and `Retry::fixed(max_attempts, delay)`: `max_attempts` counts every attempt (2 to 32,767). The delay before attempt n is `min(base * 2^(n-2), max_delay)`, moved by up to `jitter_pct` percent (0 to 100). A delay and a max delay are at least 1 s.
+- `Retry::none()`: no retry. `.jitter_pct(pct)` adds symmetric jitter.
+- `.on(Error::CODE)` lists a declared error of this task. `.on_built_in(codes)` lists built-in codes. Each call adds to the list. `on` takes only a code of the task's own error type, so a foreign code does not compile. `PROCESS_LOSS_CODES` are the codes of a lost process that the attempt did not cause.
+- A policy that retries `AttemptCrashedItsChildProcess` must also name `PROCESS_LOSS_CODES` (`CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES`).
+- `UnhandledFailedOutcome` and `UnhandledMaybeOutcome` are written for Python and TypeScript bodies. A Rust body cannot end that way: the compiler refuses a body that does not look at an outcome.
+- `attempt.operation_key()` is the same in every attempt of a run and is the idempotency key for an outside system. `attempt.fencing_token()` grows with every attempt; pass it only to a store that refuses a lower token.
+
+## Queues, priority, retention, run limits
+
+```rust
+use std::time::Duration;
+
+use horsies::{Cap, Execution, NoError, Queue, RunLimit, Task, TaskSpec, WhenFull};
+
+pub const BULK: Queue = Queue::new("bulk", 80).cap(Cap::AtMost(20));
+
+pub const PER_ACCOUNT: RunLimit = RunLimit::new("per_account", 2, WhenFull::Wait);
+
+pub fn account_of(input: &ChargeInput) -> String {
+    input.account.clone()
+}
+
+pub struct SyncAccount;
+
+#[horsies::task]
+impl Task for SyncAccount {
+    const NAME: &'static str = "sync_account";
+    type Input = ChargeInput;
+    type Output = ();
+    type Error = NoError;
+
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, Duration::from_secs(120))
+            .queue(BULK)
+            .run_limit(PER_ACCOUNT.per_key("account", account_of))
+    }
+
+    async fn run(_attempt: Attempt, _input: ChargeInput) -> Result<(), AttemptStop<NoError>> {
+        Ok(())
+    }
+}
+```
+
+- `Queue::new(name, priority)`: priority 1 to 100, 1 is the highest. `.cap(Cap::AtMost(n))` bounds the work claimed or running at once on the queue. `Cap::Unlimited` is the default.
+- `Retention::days(n)` (1 to 18,250) or `Retention::forever()` sets how long an ended run is kept. `Definitions::default_retention(...)` sets the default.
+- A `RunLimit` bounds the open runs under one name. `WhenFull::Wait` queues the run in arrival order, bounded by its deadline. `WhenFull::Refuse` gives `NotSent(RunLimitFull)` and writes nothing. `per_key(field, key)` limits per text key of the input (`per_key_int` for an integer key); `field` names the input field that the function reads. `per_creating_run()` limits per creating run. `.place_reuse_delay(duration)` sets when a place is free again.
+- Change the live bound with `app.limits().set_max_open(name, n, reason)`.
+
+## The attempt
+
+The first argument of a body is the attempt: `horsies::Attempt` for `async fn`, `horsies::blocking::Attempt` for `fn`.
+
+| Member | Meaning |
+|---|---|
+| `attempt.operation_key()` | The same in every attempt of the run. The equality key for outside systems. |
+| `attempt.fencing_token()` | Strictly grows per attempt. |
+| `attempt.number()`, `attempt.run()`, `attempt.worker()` | The 1-based attempt number, the run id and the worker id. |
+| `attempt.origin()`, `attempt.root_origin()` | What made this run (`Origin::SentByCaller`, `ScheduledFire`, `SentByRun`, `RerunOf`, `EndHookOf`). |
+| `attempt.app()` | The calls that a body may make (`NoWaitApp`). They never wait for another run. |
+| `attempt.output().write(chunk).await` | Live output chunks. A chunk is 1 to 65,536 bytes. It gives no outcome. |
+| `attempt.publish(VALUE, value).await` | Publish a named value that readers see. It gives no outcome. |
+| `attempt.read_published(VALUE).await` | Read the latest value that this run published. |
+| `attempt.stop_request()` | `StopRequestAnswer::StopRequested(requested)` or `StopRequestAnswer::NoStopRequest`. |
+
+A body that sees a stop request returns the `StopRequested` that it got: `Err(requested.into())`. A cancel ends the run `Cancelled`. A drain releases the attempt with no failure and no retry.
+
+```rust
+use std::time::Duration;
+
+use horsies::{Attempt, AttemptStop, Execution, NoError, OnStopRequest, PublishedValue, StopRequestAnswer, Task, TaskSpec};
+
+pub const PROGRESS: PublishedValue<u32> = PublishedValue::new("progress");
+
+pub struct ImportRows;
+
+#[horsies::task]
+impl Task for ImportRows {
+    const NAME: &'static str = "import_rows";
+    type Input = ChargeInput;
+    type Output = i64;
+    type Error = NoError;
+
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(1_800))
+            .on_stop_request(OnStopRequest::LeaveToBody)
+            .publish(PROGRESS)
+    }
+
+    async fn run(attempt: Attempt, input: ChargeInput) -> Result<i64, AttemptStop<NoError>> {
+        for row in 0..input.cents {
+            match attempt.stop_request() {
+                StopRequestAnswer::NoStopRequest => {}
+                StopRequestAnswer::StopRequested(requested) => return Err(requested.into()),
+            }
+            attempt.publish(PROGRESS, row as u32).await;
+            attempt.output().write(format!("row {row}\n").as_bytes()).await;
+        }
+        Ok(input.cents)
+    }
+}
+```
+
+A task that uses a published value lists it in `.publish(VALUE)` of its spec. Read the latest value with `app.published(&run, PROGRESS)` or wait for a newer one with `app.wait_published(&run, PROGRESS, max_wait)`.
+
+## Checks and the test runtime
+
+`horsies::check(&definitions)` is a pure function. It checks the definitions, retry policies, run-limit keys and the bodies that `#[horsies::workflow]` scanned. It gives `Result<CheckPassed, InvalidConfig>`.
+
+`TestRuntime::run(definitions, TestSettings::new(url), async |rt| { .. }).await` runs the engine in the test process on a real PostgreSQL test database, with a clock that the test moves. `rt.run_until_idle(max_steps)` runs every due item; `rt.clock().advance(by)` makes retries and delays due. See [Testing](/horsies/rust/operations/testing/).

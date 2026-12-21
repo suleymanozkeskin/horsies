@@ -1,105 +1,76 @@
 ---
 title: Async Frameworks
-summary: Send tasks and read results from a tokio web service such as axum, and keep the service apart from the worker's child mode.
-related: [../tasks/blocking-api, ../tasks/sending-tasks, ../monitoring/web-ui-mount, ../cli]
-tags: [rust, tokio, axum, async, ASYNC_CONTEXT, web service]
+summary: Use the async Client from an axum or tokio service, share one client across handlers, match SendOutcome, and keep blocking calls off runtime threads.
+related: [../tasks/sending-tasks, ../tasks/blocking-api, ../tasks/retrieving-results, ../configuration/app-config]
+tags: [rust, guide, async, axum, tokio, Client, SendOutcome]
 ---
 
 # Async Frameworks
 
-A web service on tokio (axum, actix-web, a gRPC server) sends tasks and reads results with the async API. The app connects at its first operation and needs no start or stop step.
+Every call of `horsies::Client` is `async`. A service that already runs on tokio, such as an axum router, holds one
+`Client` in its shared state and awaits its calls in handlers. `Client::create` does no I/O, so the startup of the
+service builds the client without a database connection.
 
-## Why and When
-
-- `Horsies::new` does no I/O. Build the app once when the service starts, register the tasks, then serve.
-- The async methods run on the service's own runtime. The blocking views refuse to run there with `ASYNC_CONTEXT`.
-- A worker starts its binary again for each child, and every line of `main` before child mode runs in each child. Keep the service out of that path.
-
-## Send from a Handler
+## Share One Client
 
 ```rust
-use std::convert::Infallible;
+use std::sync::Arc;
+use std::time::Duration;
 
-use axum::extract::{Path, State};
-use axum::http::StatusCode;
-use axum::routing::post;
-use axum::Router;
-use horsies::{task, AppConfig, KeyHorizon, OutageTolerance, Horsies, HorsiesError, TaskError, TaskFunction, TaskSendError};
+use axum::{extract::State, routing::post, Json, Router};
+use horsies::{Client, Reason, SendOutcome};
+use serde::Deserialize;
 
-#[task("send_receipt")]
-async fn send_receipt(order_id: String) -> Result<(), TaskError<Infallible>> {
-    let _sent = order_id;
-    Ok(())
+#[derive(Deserialize)]
+struct SendBody {
+    order_id: String,
 }
 
-/// The typed function of `send_receipt` on the app of the service.
-type Receipt = TaskFunction<send_receipt::Input, (), Infallible>;
-
-fn build_app() -> Result<(Horsies, Receipt), HorsiesError> {
-    let mut app = Horsies::new(AppConfig::from_database_url(
-        "postgresql://app:secret@db.example.com:5432/horsies",
-     OutageTolerance::none(),
-     KeyHorizon::from_days(1).expect("one day is a key horizon"),))?;
-    let receipt = send_receipt::register(&mut app)?;
-    Ok((app, receipt))
-}
-
-async fn receipt_route(
-    State(receipt): State<Receipt>,
-    Path(order_id): Path<String>,
-) -> Result<String, StatusCode> {
-    match receipt.send(send_receipt::Input { order_id }).await {
-        Ok(handle) => Ok(handle.task_id().to_string()),
-        Err(TaskSendError::EnqueueFailed { retryable: true, .. }) => {
-            Err(StatusCode::SERVICE_UNAVAILABLE)
+async fn send_receipt(
+    State(app): State<Arc<Client>>,
+    Json(body): Json<SendBody>,
+) -> (axum::http::StatusCode, String) {
+    let call = SendReceipt::call(body.order_id);
+    match app.send(call).await {
+        SendOutcome::Sent(sent) => (axum::http::StatusCode::ACCEPTED, sent.run.id().to_string()),
+        SendOutcome::NotSent(reason) => {
+            (axum::http::StatusCode::SERVICE_UNAVAILABLE, format!("not sent: {}", reason.code()))
         }
-        Err(_refused) => Err(StatusCode::INTERNAL_SERVER_ERROR),
+        SendOutcome::MaybeSent(maybe) => {
+            (axum::http::StatusCode::ACCEPTED, format!("not confirmed: {}", maybe.reason))
+        }
     }
 }
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let (_app, receipt) = build_app()?;
-    let router = Router::new()
-        .route("/orders/{order_id}/receipt", post(receipt_route))
-        .with_state(receipt);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:8080").await?;
-    axum::serve(listener, router).await?;
-    Ok(())
+pub fn router(app: Arc<Client>) -> Router {
+    Router::new().route("/orders", post(send_receipt)).with_state(app)
+}
+
+pub async fn wait_for_order(app: &Client, run: &horsies::TaskRunRef<String, (), horsies::NoError>) -> String {
+    match app.wait(run, Duration::from_secs(30)).await {
+        Ok(answer) => format!("{answer:?}"),
+        Err(error) => error.to_string(),
+    }
 }
 ```
 
-- The handler sends through the `TaskFunction` that `register` returned. A `TaskFunction` is `Clone`, `Send` and `Sync`: put it in the router state. It sends through the app that registered it.
-- The generated `task_name::send(&app, ...)` takes the app that it sends through. No send reads a process-wide app. A send through an app that does not register the task is `ValidationFailed`.
-- Each handler awaits the async form. A send, a read and a workflow start run their statements on the app's pool.
-- The error of a send is a closed catalog: see [Sending Tasks](/horsies/rust/tasks/sending-tasks/#tasksenderror).
+- `SendOutcome` is a flat `#[must_use]` outcome enum: `Sent(sent)`, `NotSent(reason)` or `MaybeSent(maybe)`. Match all three arms. `?` does not compile on it on purpose; a lost reply must not become a retry that writes a second run.
+- A keyed send with `app.send_keyed(call, Once::keep(key, keep))` gives `KeyedSendOutcome`: `Sent(sent)`, `KeyConflict(conflict)`, `NotSent(reason)` or `MaybeSent(maybe)`. A `KeyConflict` is an answer about another request that holds the key, not a failure to retry blindly.
+- A `MaybeSent` of an unkeyed send is repaired with `app.repeat(maybe)`; a keyed send is repaired by the same call again. See [Sending Tasks](/horsies/rust/tasks/sending-tasks/).
+- `app.start(call)` for a workflow gives `StartOutcome` with the same shape: `Started(started)`, `NotStarted(reason)` or `MaybeStarted(maybe)`. See [Workflow API](/horsies/rust/concepts/workflows/workflow-api/).
 
-## Keep the Service Apart from the Worker
+## State Over the Service
 
-The worker starts its binary again for each child. Run the service from a binary or a command that is not the worker's:
+- Build the client once in `main` with `Client::create(definitions, config)` and clone the `Client` handle into the router state. A running worker in the same process uses `app.serve().await` in its own task or binary.
+- `app.serve().await` requires a config with a `Worker`; a sender-only client has no worker and calls only `send`, `start`, reads and commands.
+- Close the client when the service stops with `app.close().await`. There is no close on drop.
+- A handler may wait for a run with `app.wait(&run, max_wait)`; `Duration::ZERO` reads the current answer once. Do not wait for another run inside a task body: `attempt.app()` has no waits; compose tasks with a workflow instead.
 
-| Binary | `main` |
-|--------|--------|
-| The worker binary | Builds the app and calls `horsies::cli::run(app)` from a plain `fn main`. See [CLI Reference](/horsies/rust/cli/#run-the-app) |
-| The service binary | Builds the same app, with the same task registrations, then starts its runtime and serves. It never runs the `worker` command |
+## Do Not Use Blocking Calls on a Runtime Thread
 
-A binary that serves both calls `horsies::child_mode()` first and serves the child, then runs the service or the worker by its own arguments. See [A Binary That Owns Its `main`](/horsies/rust/cli/#a-binary-that-owns-its-main).
+The blocking forms of `horsies::blocking` block the calling thread until their answer is ready. On a thread where a
+tokio runtime is current they refuse the call with the `ASYNC_CONTEXT` reason instead of stalling the runtime. Use the
+async `Client` in a tokio or axum service. See [Blocking API](/horsies/rust/tasks/blocking-api/).
 
-## Things to Avoid
-
-**Do not call the blocking views in a handler.** On a thread where a tokio runtime is current they run nothing and return `ASYNC_CONTEXT`. See [Blocking API](/horsies/rust/tasks/blocking-api/#on-a-runtime-thread).
-
-<!-- rust-check: skip elided -- a Wrong / Correct pair of statements -->
-```rust
-// Wrong: returns TaskSendError::AsyncContext and writes nothing
-let handle = receipt.blocking().send(input);
-
-// Correct
-let handle = receipt.send(input).await;
-```
-
-**Do not call `horsies::cli::run` inside `#[tokio::main]`.** It blocks its thread, and inside a runtime it prints why and returns exit code 1.
-
-**Do not start the service in `main` before child mode.** Each worker child runs `main` again and would start the service again.
-
-**Do not wait for a task result in a task body.** A wait in a worker child is `WaitInsideTask`. Compose the tasks with a workflow: see [Typed Node Builder](/horsies/rust/concepts/workflows/typed-node-builder/#take-a-dependencys-result).
+The send outcomes and their reasons are on [Sending Tasks](/horsies/rust/tasks/sending-tasks/) and the shared
+[Errors Reference](/horsies/tasks/errors/). The client settings are on [App Config](/horsies/rust/configuration/app-config/).
