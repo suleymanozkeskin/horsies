@@ -1,14 +1,17 @@
 //! A recorded call of a durable function that commands another run against
-//! an operator cancel of that target run. Session `boss` claims and begins
+//! an operator command on that target run. Session `boss` claims and begins
 //! the wake-up of the commanding run and runs its turn, whose code makes one
-//! recorded call on the target: a recorded cancel, a recorded end request, or
-//! a recorded signal ([`RecordedCall`]). Session `operator` cancels the target as an operator
-//! command. Each takes the target's run row and its lock X: in every order
-//! the two must serialize, never wait for each other in a cycle.
+//! recorded call on the target: a recorded cancel, a recorded end request,
+//! or a recorded signal ([`RecordedCall`]). Session `operator` sends one
+//! operator command on the target: a cancel, a pause, or an end request
+//! ([`OperatorCall`]). Each takes the target's run row and its lock X: in
+//! every order the two must serialize, never wait for each other in a cycle.
 //!
-//! Checks after each order: both answered with no failed statement, the
-//! target is ending, and for two cancels one applied the cancel, the other
-//! found the run ending, and one command row exists for the target.
+//! Checks after each order: both answered or were refused by the target,
+//! with no failed statement; the target ends in the state that the two
+//! commands leave in either order ([`expected_state`]); for two cancels, one
+//! applied the cancel, the other found the run ending, and one command row
+//! exists for the target.
 
 #![deny(
     clippy::too_many_lines,
@@ -53,7 +56,10 @@ use crate::workflow_engine::lifecycle::{
     WorkflowRunCommandAction,
 };
 use crate::workflow_engine::port_tests::support::DurableBodyFuture;
-use crate::workflow_engine::signals::{SignalDedup, SignalMatchKey, SignalSendRequest};
+use crate::workflow_engine::signals::{
+    request_end, EndRequestAnswer, EndRequestCommand, EndRequestError, EndRequestIssuer,
+    SignalDedup, SignalMatchKey, SignalSendRequest,
+};
 use crate::workflow_engine::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
 
 /// The sessions of the pair.
@@ -80,6 +86,47 @@ enum RecordedCall {
     Signal,
 }
 
+/// The operator command on the target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OperatorCall {
+    /// `run_workflow_run_command` with a cancel of [`POLICY`].
+    Cancel,
+    /// `run_workflow_run_command` with a pause.
+    Pause,
+    /// `request_end` with [`END_WINDOW`].
+    EndRequest,
+}
+
+/// The state that the target ends in after the two commands, in either
+/// order. With a cancel among them it ends ENDING: a cancel applies to an
+/// active or a paused run, and a later pause or end request does not leave
+/// ENDING. With a pause and no cancel it ends PAUSED. End requests and
+/// signals change no state. Pure.
+const fn expected_state(call: RecordedCall, operator: OperatorCall) -> WorkflowRunState {
+    match (call, operator) {
+        (
+            RecordedCall::Cancel,
+            OperatorCall::Cancel | OperatorCall::Pause | OperatorCall::EndRequest,
+        )
+        | (RecordedCall::EndRequest | RecordedCall::Signal, OperatorCall::Cancel) => {
+            WorkflowRunState::Ending
+        }
+        (RecordedCall::EndRequest | RecordedCall::Signal, OperatorCall::Pause) => {
+            WorkflowRunState::Paused
+        }
+        (RecordedCall::EndRequest | RecordedCall::Signal, OperatorCall::EndRequest) => {
+            WorkflowRunState::Active
+        }
+    }
+}
+
+/// What the operator's command answered.
+#[derive(Debug)]
+enum OperatorAnswer {
+    Workflow(Result<CommandAnswer, CommandError>),
+    EndRequest(Result<EndRequestAnswer, EndRequestError>),
+}
+
 /// The answer that the commanding run's code read from its recorded call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum RecordedAnswer {
@@ -97,7 +144,7 @@ const ORDER_LIMIT: u64 = 3_000;
 #[derive(Debug)]
 enum Outcome {
     Boss(BossOutcome),
-    Operator(Result<CommandAnswer, CommandError>),
+    Operator(OperatorAnswer),
 }
 
 /// What the boss session's wake-up did.
@@ -120,12 +167,14 @@ enum BossOutcome {
 /// The facts of the setup that the sessions and the checks use.
 struct CommandLockOrder {
     call: RecordedCall,
+    operator: OperatorCall,
     /// The request id of the recorded signal: one value for every order.
     signal_request_id: Uuid,
+    /// The command id of the operator's command: one value for every order.
+    operator_command_id: Uuid,
     worker_id: i32,
     boss_routes: Vec<WakeUpClaimRouteInput>,
     target: WorkflowRunLocation,
-    operator_cancel: WorkflowRunCommand,
 }
 
 impl Pair for CommandLockOrder {
@@ -146,13 +195,8 @@ impl Pair for CommandLockOrder {
                 )
             }
             OPERATOR_SESSION => {
-                let command = self.operator_cancel.clone();
-                Box::pin(async move {
-                    let pool = core_pool_for_test_url(&url);
-                    let answer =
-                        run_workflow_run_command(&pool, StatementLog::Off, None, &command).await;
-                    Outcome::Operator(answer)
-                })
+                let command = (self.operator, self.operator_command_id, self.target);
+                Box::pin(async move { Outcome::Operator(operator_command(&url, command).await) })
             }
             SessionIndex(other) => panic!("the pair has two sessions, not session {other}"),
         }
@@ -164,13 +208,60 @@ impl Pair for CommandLockOrder {
         ends: &'a [SessionEnd<Outcome>],
     ) -> BoxFuture<'a, Vec<String>> {
         Box::pin(async move {
-            let mut failed = match self.call {
-                RecordedCall::Cancel => answer_failures(ends),
-                RecordedCall::EndRequest | RecordedCall::Signal => other_call_failures(ends),
+            let two_cancels = matches!(
+                (self.call, self.operator),
+                (RecordedCall::Cancel, OperatorCall::Cancel)
+            );
+            let mut failed = match two_cancels {
+                true => two_cancel_failures(ends),
+                false => answer_failures(ends),
             };
-            failed.extend(target_failures(observer, self.target.workflow_run_id, self.call).await);
+            let expected = expected_state(self.call, self.operator);
+            let target = self.target.workflow_run_id;
+            failed.extend(target_failures(observer, target, expected, two_cancels).await);
             failed
         })
+    }
+}
+
+/// Sends the operator's command on `target` with its command id.
+async fn operator_command(
+    url: &str,
+    (operator, command_id, target): (OperatorCall, Uuid, WorkflowRunLocation),
+) -> OperatorAnswer {
+    let pool = core_pool_for_test_url(url);
+    let operator_reason = "an operator command of the explorer".to_owned();
+    let workflow = |action| WorkflowRunCommand {
+        target,
+        command_id,
+        operator_reason: operator_reason.clone(),
+        issuer: CommandIssuer::Operator,
+        action,
+    };
+    match operator {
+        OperatorCall::Cancel => {
+            let cancel = workflow(WorkflowRunCommandAction::Cancel {
+                running_steps: POLICY,
+            });
+            let answer = run_workflow_run_command(&pool, StatementLog::Off, None, &cancel).await;
+            OperatorAnswer::Workflow(answer)
+        }
+        OperatorCall::Pause => {
+            let pause = workflow(WorkflowRunCommandAction::Pause);
+            let answer = run_workflow_run_command(&pool, StatementLog::Off, None, &pause).await;
+            OperatorAnswer::Workflow(answer)
+        }
+        OperatorCall::EndRequest => {
+            let end = EndRequestCommand {
+                target,
+                window: END_WINDOW,
+                command_id,
+                operator_reason,
+                issuer: EndRequestIssuer::Operator,
+            };
+            let answer = request_end(&pool, StatementLog::Off, None, None, &end).await;
+            OperatorAnswer::EndRequest(answer)
+        }
     }
 }
 
@@ -286,8 +377,8 @@ fn applied(answer: &CommandAnswer) -> Option<bool> {
     }
 }
 
-/// The answers of both sessions: each is legal, and exactly one applied.
-fn answer_failures(ends: &[SessionEnd<Outcome>]) -> Vec<String> {
+/// The answers of two cancels: each is legal, and exactly one applied.
+fn two_cancel_failures(ends: &[SessionEnd<Outcome>]) -> Vec<String> {
     let boss = match &ends[BOSS_SESSION.0] {
         SessionEnd::Returned(Outcome::Boss(BossOutcome::Turned {
             outcome: DurableTurnOutcome::Yield { .. },
@@ -305,8 +396,12 @@ fn answer_failures(ends: &[SessionEnd<Outcome>]) -> Vec<String> {
         | SessionEnd::NotRun) => return vec![format!("boss: the wake-up ended as {other:?}")],
     };
     let operator = match &ends[OPERATOR_SESSION.0] {
-        SessionEnd::Returned(Outcome::Operator(Ok(answer))) => applied(answer),
-        SessionEnd::Returned(Outcome::Operator(Err(CommandError::Broker(error)))) => {
+        SessionEnd::Returned(Outcome::Operator(OperatorAnswer::Workflow(Ok(answer)))) => {
+            applied(answer)
+        }
+        SessionEnd::Returned(Outcome::Operator(OperatorAnswer::Workflow(Err(
+            CommandError::Broker(error),
+        )))) => {
             return vec![format!(
                 "operator: the cancel failed: {}",
                 error_summary(error)
@@ -325,17 +420,20 @@ fn answer_failures(ends: &[SessionEnd<Outcome>]) -> Vec<String> {
     }
 }
 
-/// The answers of a recorded end request or signal and a cancel: the
-/// recorded call is answered or refused by the target (never a failed
-/// statement), and the operator's cancel applies (no other cancel exists).
-fn other_call_failures(ends: &[SessionEnd<Outcome>]) -> Vec<String> {
+/// The answers of any other two commands: the recorded call is answered or
+/// refused by the target, and the operator's command is answered or refused,
+/// never a failed statement.
+fn answer_failures(ends: &[SessionEnd<Outcome>]) -> Vec<String> {
     let mut failed = Vec::new();
     match &ends[BOSS_SESSION.0] {
         SessionEnd::Returned(Outcome::Boss(BossOutcome::Turned {
             outcome: DurableTurnOutcome::Yield { .. },
             answers,
         })) => match answers.as_slice() {
-            [RecordedAnswer::EndRequest(
+            [RecordedAnswer::Cancel(
+                RecordedWorkflowCommand::Answered(_) | RecordedWorkflowCommand::Refused(_),
+            )
+            | RecordedAnswer::EndRequest(
                 RecordedEndRequest::Answered(_) | RecordedEndRequest::Refused(_),
             )
             | RecordedAnswer::Signal(
@@ -352,24 +450,35 @@ fn other_call_failures(ends: &[SessionEnd<Outcome>]) -> Vec<String> {
         | SessionEnd::NotRun) => failed.push(format!("boss: the wake-up ended as {other:?}")),
     }
     match &ends[OPERATOR_SESSION.0] {
-        SessionEnd::Returned(Outcome::Operator(Ok(CommandAnswer::Applied { .. }))) => {}
-        SessionEnd::Returned(Outcome::Operator(Err(CommandError::Broker(error)))) => {
+        SessionEnd::Returned(Outcome::Operator(
+            OperatorAnswer::Workflow(Ok(_) | Err(CommandError::Refused(_)))
+            | OperatorAnswer::EndRequest(Ok(_) | Err(EndRequestError::Refused(_))),
+        )) => {}
+        SessionEnd::Returned(Outcome::Operator(
+            OperatorAnswer::Workflow(Err(CommandError::Broker(error)))
+            | OperatorAnswer::EndRequest(Err(EndRequestError::Broker(error))),
+        )) => {
             failed.push(format!(
-                "operator: the cancel failed: {}",
+                "operator: the command failed: {}",
                 error_summary(error)
             ));
         }
         other @ (SessionEnd::Returned(_)
         | SessionEnd::Panicked(_)
         | SessionEnd::Stopped(_)
-        | SessionEnd::NotRun) => failed.push(format!("operator: the cancel ended as {other:?}")),
+        | SessionEnd::NotRun) => failed.push(format!("operator: the command ended as {other:?}")),
     }
     failed
 }
 
-/// The target's facts: it is ending, and after two cancels one command row
-/// names it.
-async fn target_failures(observer: &Client, target: Uuid, call: RecordedCall) -> Vec<String> {
+/// The target's facts: it is in `expected`, and after two cancels one
+/// command row names it.
+async fn target_failures(
+    observer: &Client,
+    target: Uuid,
+    expected: WorkflowRunState,
+    two_cancels: bool,
+) -> Vec<String> {
     let mut failed = Vec::new();
     let state: i16 = observer
         .query_one(
@@ -379,8 +488,10 @@ async fn target_failures(observer: &Client, target: Uuid, call: RecordedCall) ->
         .await
         .expect("read the target's state")
         .get(0);
-    if WorkflowRunState::from_db_code(state) != Some(WorkflowRunState::Ending) {
-        failed.push(format!("target {target}: state code {state}, not ENDING"));
+    if WorkflowRunState::from_db_code(state) != Some(expected) {
+        failed.push(format!(
+            "target {target}: state code {state}, not {expected:?}"
+        ));
     }
     let commands: i64 = observer
         .query_one(
@@ -390,18 +501,19 @@ async fn target_failures(observer: &Client, target: Uuid, call: RecordedCall) ->
         .await
         .expect("read the command rows of the target")
         .get(0);
-    match (call, commands) {
-        (RecordedCall::Cancel, 1) | (RecordedCall::EndRequest | RecordedCall::Signal, _) => {}
-        (RecordedCall::Cancel, other) => {
-            failed.push(format!("target {target}: {other} command rows, not 1"));
-        }
+    if two_cancels && commands != 1 {
+        failed.push(format!("target {target}: {commands} command rows, not 1"));
     }
     failed
 }
 
-/// Walks `call` against an operator cancel from a fresh template, in every
-/// order with at most two preemptions.
-async fn walk_recorded_call(call: RecordedCall, name: &'static str) -> PairReport {
+/// Walks `call` against `operator` from a fresh template, in every order
+/// with at most two preemptions.
+async fn walk_recorded_call(
+    call: RecordedCall,
+    operator: OperatorCall,
+    name: &'static str,
+) -> PairReport {
     let h = fixture().await;
     let target = h.start_graph(PEER, 1, b"{}").await;
     let _boss = h.start_graph(BOSS, 1, b"{}").await;
@@ -418,7 +530,9 @@ async fn walk_recorded_call(call: RecordedCall, name: &'static str) -> PairRepor
     };
     let pair = CommandLockOrder {
         call,
+        operator,
         signal_request_id: mint_workflow_id().expect("a signal request id"),
+        operator_command_id: mint_workflow_id().expect("an operator command id"),
         worker_id: h.ids.worker_id,
         boss_routes: h
             .all_wake_up_routes()
@@ -426,15 +540,6 @@ async fn walk_recorded_call(call: RecordedCall, name: &'static str) -> PairRepor
             .filter(|route| boss_versions.contains(&route.workflow_version_id))
             .collect(),
         target,
-        operator_cancel: WorkflowRunCommand {
-            target,
-            command_id: mint_workflow_id().expect("a command id"),
-            operator_reason: "an operator cancel of the explorer".to_owned(),
-            issuer: CommandIssuer::Operator,
-            action: WorkflowRunCommandAction::Cancel {
-                running_steps: POLICY,
-            },
-        },
     };
     let bounds = WalkBounds {
         preemptions: 2,
@@ -462,10 +567,8 @@ async fn walk_recorded_call(call: RecordedCall, name: &'static str) -> PairRepor
 /// each other in a cycle, and the cancel applies once.
 #[tokio::test]
 async fn a_recorded_cancel_and_an_operator_cancel_of_one_run_serialize_in_every_order() {
-    let report =
-        walk_recorded_call(RecordedCall::Cancel, "recorded cancel x operator cancel").await;
-    assert!(report.orders > 1, "{}", report.text());
-    assert!(report.findings.is_empty(), "{}", report.text());
+    let name = "recorded cancel x operator cancel";
+    walks_clean(RecordedCall::Cancel, OperatorCall::Cancel, name).await;
 }
 
 /// A recorded end request of a durable function and an operator cancel of
@@ -473,13 +576,8 @@ async fn a_recorded_cancel_and_an_operator_cancel_of_one_run_serialize_in_every_
 /// each other in a cycle.
 #[tokio::test]
 async fn a_recorded_end_request_and_an_operator_cancel_of_one_run_serialize_in_every_order() {
-    let report = walk_recorded_call(
-        RecordedCall::EndRequest,
-        "recorded end request x operator cancel",
-    )
-    .await;
-    assert!(report.orders > 1, "{}", report.text());
-    assert!(report.findings.is_empty(), "{}", report.text());
+    let name = "recorded end request x operator cancel";
+    walks_clean(RecordedCall::EndRequest, OperatorCall::Cancel, name).await;
 }
 
 /// A recorded signal of a durable function and an operator cancel of the
@@ -487,8 +585,45 @@ async fn a_recorded_end_request_and_an_operator_cancel_of_one_run_serialize_in_e
 /// each other in a cycle.
 #[tokio::test]
 async fn a_recorded_signal_and_an_operator_cancel_of_one_run_serialize_in_every_order() {
-    let report =
-        walk_recorded_call(RecordedCall::Signal, "recorded signal x operator cancel").await;
+    let name = "recorded signal x operator cancel";
+    walks_clean(RecordedCall::Signal, OperatorCall::Cancel, name).await;
+}
+
+/// Walks one pair and asserts that it found nothing.
+async fn walks_clean(call: RecordedCall, operator: OperatorCall, name: &'static str) {
+    let report = walk_recorded_call(call, operator, name).await;
     assert!(report.orders > 1, "{}", report.text());
     assert!(report.findings.is_empty(), "{}", report.text());
+}
+
+/// A recorded cancel and an operator pause of the same run serialize in
+/// every order with at most two preemptions.
+#[tokio::test]
+async fn a_recorded_cancel_and_an_operator_pause_of_one_run_serialize_in_every_order() {
+    let name = "recorded cancel x operator pause";
+    walks_clean(RecordedCall::Cancel, OperatorCall::Pause, name).await;
+}
+
+/// A recorded cancel and an operator end request of the same run serialize
+/// in every order with at most two preemptions.
+#[tokio::test]
+async fn a_recorded_cancel_and_an_operator_end_request_of_one_run_serialize_in_every_order() {
+    let name = "recorded cancel x operator end request";
+    walks_clean(RecordedCall::Cancel, OperatorCall::EndRequest, name).await;
+}
+
+/// A recorded end request and an operator pause of the same run serialize
+/// in every order with at most two preemptions.
+#[tokio::test]
+async fn a_recorded_end_request_and_an_operator_pause_of_one_run_serialize_in_every_order() {
+    let name = "recorded end request x operator pause";
+    walks_clean(RecordedCall::EndRequest, OperatorCall::Pause, name).await;
+}
+
+/// A recorded end request and an operator end request of the same run
+/// serialize in every order with at most two preemptions.
+#[tokio::test]
+async fn a_recorded_end_request_and_an_operator_end_request_of_one_run_serialize_in_every_order() {
+    let name = "recorded end request x operator end request";
+    walks_clean(RecordedCall::EndRequest, OperatorCall::EndRequest, name).await;
 }
