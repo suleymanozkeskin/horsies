@@ -4,9 +4,11 @@ sends and starts, and none of them waits; a worker kill replays the durable run 
 
 from __future__ import annotations
 
+import uuid
 from datetime import timedelta
 from typing import Any, Final
 
+import psycopg
 import pytest
 
 import horsies
@@ -40,6 +42,19 @@ ROLLUP_STEP: Final = EMAILS + 1
 MARK_STEP: Final = EMAILS + 2
 
 
+def root_wake_up_open_at_kill(url: str, run_id: uuid.UUID) -> bool:
+    """Whether the root's wake-up was running (open) in the database when the worker was killed."""
+    with psycopg.connect(url, autocommit=True) as connection:
+        row = connection.execute(
+            'SELECT wake_up_state FROM horsies.horsies_workflow_runs WHERE id = %s', (run_id,)
+        ).fetchone()
+    assert row is not None, f'no workflow run row for {run_id}'
+    state = row[0]
+    assert isinstance(state, int), f'wake_up_state of {run_id} is {state!r}, expected 1 (idle) or 2 (running)'
+    assert state in (1, 2), f'wake_up_state of {run_id} is {state}, expected 1 (idle) or 2 (running)'
+    return state == 2
+
+
 @pytest.mark.e2e
 @pytest.mark.asyncio
 @pytest.mark.parametrize('mode', MODES)
@@ -70,6 +85,7 @@ async def test_cmp_09_runs_that_runs_make_and_never_wait_for_survive_a_kill_and_
         rollup_end = await wait_until(rollup_ended, bound=STEP_BOUND, what='the rollup ended')
         assert isinstance(await app.wait(root, max_wait=timedelta(0)), horsies.StillOpen)
         first.kill_tree()
+        root_wake_up_open = root_wake_up_open_at_kill(scenario.url, root.id._uuid)  # pyright: ignore[reportPrivateUsage]
 
         second = scenario.workers.start(locator, name='w2')
         await live_worker_id(app, second.pid)
@@ -189,17 +205,15 @@ async def test_cmp_09_runs_that_runs_make_and_never_wait_for_survive_a_kill_and_
         mark_run = child_run_ref(await inv.step_run_id(app, root, MARK_STEP, prog.mark_sent), prog.mark_sent)
         lost = inv.check_lost_then_retried(await inv.attempts(app, mark_run), worker=killed_worker, subject='mark_sent')
         assert lost == 1, f'mark_sent lost {lost} attempts'
-        # At the kill the mark_sent body stands at gate digest. On a shared seat the root's wake-up shares the killed
-        # child process, so the kill ends it WORKER_LOST; on isolated the body has its own child process and the
-        # root's wake-up has already suspended, so the kill ends only the attempt.
-        lost_wake_ups = await inv.check_lost_wake_ups(
-            app, root, killed_worker, require_loss=mode is not Mode.ISOLATED
+        # At the kill the mark_sent body stands at gate digest. The root's wake-up is still open when it lingers on the
+        # step, or has suspended when the linger ended or a seat was needed: the database read right after the kill
+        # names which, and the kill loses that wake-up (WORKER_LOST) only when it was open.
+        lost_wake_ups = await inv.check_lost_wake_ups(app, root, killed_worker, require_loss=False)
+        expected_lost_wake_ups = 1 if root_wake_up_open else 0
+        assert lost_wake_ups == expected_lost_wake_ups, (
+            f'{mode.value}: the root wake-up was {"open" if root_wake_up_open else "suspended"} at the kill; '
+            f'expected {expected_lost_wake_ups} lost wake-up(s) of the root, got {lost_wake_ups}'
         )
-        match mode:
-            case Mode.ISOLATED:
-                assert lost_wake_ups == 0, f'isolated: the kill lost {lost_wake_ups} wake-ups of the root, expected 0'
-            case Mode.SHARED_ASYNC | Mode.SHARED_THREAD:
-                assert lost_wake_ups >= 1, f'{mode.value}: the kill lost {lost_wake_ups} wake-ups of the root, expected at least 1'
         await inv.check_no_stuck_run(app)
 
 

@@ -2,15 +2,17 @@
 // sends and starts, and none of them waits; a worker kill replays the durable run and makes no second run of any of them.
 // The kept-app wait inside the aggregate task body is refused, its attempt ends UNHANDLED_EXCEPTION, and the detail
 // names HorsiesDefect (regression test: test_ts_bug_digest_findings.test.ts).
-// The lost wake-up check is mode-dependent, as the Python oracle is: both Python and TypeScript have no lost root
-// wake-up on isolated and one lost root wake-up on shared_async. At the kill the mark_sent body stands at the gate
-// digest; on shared_async the root wake-up shares the killed shared child process and ends WORKER_LOST, while on
-// isolated the root wake-up has suspended and the kill ends only the attempt of the isolated body.
+// At the kill the mark_sent body stands at the gate digest. The root's wake-up is still open when it lingers on the
+// step, or has suspended when its linger ended or a seat was needed: the test reads its running state right after
+// the kill and expects one lost root wake-up (WORKER_LOST) only when it was open.
 
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
+import { Client } from "pg";
+
 import * as H from "../../../horsies/src/index.ts";
+import { workflowRunIdToUuid } from "../../../horsies/src/v9/ids.ts";
 
 import * as helpers from "./helpers.ts";
 import * as harness from "./harness.ts";
@@ -34,6 +36,32 @@ const EMAIL_KEYS = new Set(Array.from({ length: EMAILS }, (_, index) => `${DAY}:
 const SEND_STEPS = Array.from({ length: EMAILS }, (_, index) => index + 1);
 const ROLLUP_STEP = EMAILS + 1;
 const MARK_STEP = EMAILS + 2;
+
+/** Whether the root's wake-up was running (open) in the database when the worker was killed. */
+async function rootWakeUpOpenAtKill(url: string, runId: H.WorkflowRunId): Promise<boolean> {
+  const client = new Client({ connectionString: url });
+
+  await client.connect();
+
+  try {
+    const result = await client.query<{ readonly wake_up_state: number }>(
+      "SELECT wake_up_state FROM horsies.horsies_workflow_runs WHERE id = $1",
+      [workflowRunIdToUuid(runId)],
+    );
+
+    assert.equal(result.rows.length, 1, `no workflow run row for ${runId.toText()}`);
+    const state = result.rows[0]?.wake_up_state;
+
+    assert.ok(
+      state === 1 || state === 2,
+      `wake_up_state of ${runId.toText()} is ${String(state)}, expected 1 (idle) or 2 (running)`,
+    );
+
+    return state === 2;
+  } finally {
+    await client.end();
+  }
+}
 
 describe("CMP-09 runs that runs make and never wait for survive a kill and a replay", () => {
   for (const mode of MODES) {
@@ -79,6 +107,7 @@ describe("CMP-09 runs that runs make and never wait for survive a kill and a rep
 
           assert.equal(rootStillOpen.kind, "STILL_OPEN", JSON.stringify(rootStillOpen));
           await first.killTree();
+          const rootWakeUpOpen = await rootWakeUpOpenAtKill(url, root.id);
 
           const second = workers.start(locator, { name: "w2" });
 
@@ -373,18 +402,14 @@ describe("CMP-09 runs that runs make and never wait for survive a kill and a rep
 
           assert.equal(lost, 1, `mark_sent lost ${String(lost)} attempts`);
 
-          const lostWakeUps = await invariants.checkLostWakeUps(
-            app,
-            root,
-            killedWorker,
-            { requireLoss: mode !== "isolated" },
-          );
+          const lostWakeUps = await invariants.checkLostWakeUps(app, root, killedWorker, { requireLoss: false });
+          const expectedLostWakeUps = rootWakeUpOpen ? 1 : 0;
 
-          if (mode === "shared_async") {
-            assert.ok(lostWakeUps >= 1, `shared_async: the kill lost ${String(lostWakeUps)} wake-ups of the root, expected at least 1`);
-          } else {
-            assert.equal(lostWakeUps, 0, `isolated: the mark_sent body stands at gate digest in its isolated child process; the root wake-up suspended, so the kill lost ${String(lostWakeUps)} wake-ups`);
-          }
+          assert.equal(
+            lostWakeUps,
+            expectedLostWakeUps,
+            `${mode}: the root wake-up was ${rootWakeUpOpen ? "open" : "suspended"} at the kill; expected ${String(expectedLostWakeUps)} lost wake-up(s) of the root, got ${String(lostWakeUps)}`,
+          );
 
           await invariants.checkNoStuckRun(app);
         });

@@ -3,10 +3,12 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Final
 
+import psycopg
 import pytest
 
 import horsies
@@ -749,12 +751,25 @@ async def test_mix_03_the_kill_of_an_isolated_pack_child_leaves_the_thread_durab
             assert lost_wake_up_codes(await inv.history(app, run)) == [], f'a wake-up of {run.id} was lost'
 
 
+def cascade_cancel_accepted(url: str, workflow_run_id: Any) -> bool:
+    """Whether the cancel command of a parent's ending cascade is in the run's inbox now."""
+    with psycopg.connect(url, autocommit=True) as connection:
+        row = connection.execute(
+            'SELECT EXISTS (SELECT 1 FROM horsies.horsies_workflow_run_inbox '
+            'WHERE workflow_run_id = %s AND kind = 4 AND command = 3)',
+            (workflow_run_id,),
+        ).fetchone()
+    assert row is not None, f'no inbox read for workflow run {workflow_run_id}'
+    return bool(row[0])
+
+
 async def stop_dispatch_while_thread_wake_up_runs(
     scenario: Scenario, app: horsies.AsyncHorsies, root: Any, order: Any, dispatch_id: str, *, by_cancel: bool
 ) -> tuple[datetime, Any, Any]:
     """The cancel event and the deadline event: the root is stopped while the thread wake-up of `fulfil` runs its
-    inline step. The root is then ending; neither run has ended (the wake-up is not interrupted); then the quote gate
-    opens. Gives the time of the ENDING state change of the root and the end that the root and `fulfil` read."""
+    inline step. The root is then ending; neither run has ended (the wake-up is not interrupted); the root's ending
+    drain delivers its cancel cascade into `fulfil`'s inbox; then the quote gate opens. Gives the time of the ENDING
+    state change of the root and the end that the root and `fulfil` read."""
     if by_cancel:
         cancelled = await app.cancel(
             root, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='operator stops the dispatch'
@@ -767,6 +782,16 @@ async def stop_dispatch_while_thread_wake_up_runs(
     await wait_not_ended(app, root)
     await wait_not_ended(app, order)
     assert 'quote' not in {e.effect for e in ledger.effects(scenario.url)}, 'the inline step ended before its gate opened'
+
+    # A parent's cancel cascade runs in the root's ending drain after the root is ENDING: it is not atomic with the
+    # root's cancel (an accepted window-end race). Wait for the cascade cancel to be in fulfil's inbox - the stop
+    # of fulfil accepted - before opening its gate, so the next recorded call of fulfil is checked against an
+    # accepted stop, not against when the root happened to enter ENDING.
+    async def stop_accepted() -> bool | None:
+        accepted = await asyncio.to_thread(cascade_cancel_accepted, scenario.url, order.id._uuid)
+        return True if accepted else None
+
+    await wait_until(stop_accepted, bound=STEP_BOUND, what='the cascade cancel accepted in fulfil inbox')
     ledger.open_gate(scenario.url, stops.QUOTE_GATE)
     root_end = await app.wait(root, max_wait=STEP_BOUND)
     order_end = await app.wait(order, max_wait=STEP_BOUND)
