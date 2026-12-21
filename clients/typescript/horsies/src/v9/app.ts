@@ -15,6 +15,7 @@ import { workerEntryOf, type ProcessCommand } from "./worker_entry.ts";
 import { firstSendOptionRefusal } from "./send_option_checks.ts";
 import { runLimitWireOf } from "./run_limit_key.ts";
 import { whileRunning } from "./detached_failures.ts";
+import { withLeftWork } from "./left_work.ts";
 import { definitionTextProblems } from "./definition_texts.ts";
 import { configProblemOf, definitionDefaultsOf, problemsOfRefusedCheck } from "./native_problems.ts";
 import { deadlineFact, onceFact, retentionFact } from "./definitions.ts";
@@ -1017,8 +1018,9 @@ export async function runTaskBodyAttempt(options: {
   readonly nativeAttempt: NativeCoreAttempt;
   readonly input: Uint8Array;
   readonly loopMarks: LoopMarks;
+  readonly runWorkToken?: bigint | null | undefined;
 }): Promise<NativeTaskAnswer> {
-  const { impl, definitions, valueCodec, nativeAttempt, input, loopMarks } = options;
+  const { impl, definitions, valueCodec, nativeAttempt, input, loopMarks, runWorkToken } = options;
   // SAFETY: public branded handle was constructed by this package with its internal metadata.
   const def = impl._definition as TaskDefinitionInternal<unknown, unknown, unknown>;
   const ledger = new OutcomeLedger();
@@ -1035,7 +1037,9 @@ export async function runTaskBodyAttempt(options: {
     const sharedAsync = def._execution._mode === "SHARED_ASYNC";
 
     const result = await whileRunning(taskRunId, () =>
-      heldBodyCall(loopMarks, taskRunId, sharedAsync, () => impl._body(attempt, decodedInput.value)),
+      heldBodyCall(loopMarks, taskRunId, sharedAsync, () =>
+        withLeftWork(runWorkToken, () => impl._body(attempt, decodedInput.value)),
+      ),
     );
 
     return encodeTaskResultToNativeAnswer(
@@ -1127,6 +1131,7 @@ export function createHostCallbacks(
             nativeAttempt: inv.attempt,
             input: inv.input,
             loopMarks,
+            runWorkToken: inv.runWorkToken,
           });
         })
       : null;

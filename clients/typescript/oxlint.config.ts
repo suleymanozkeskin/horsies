@@ -65,6 +65,7 @@ export default defineConfig({
         "horsies/src/v9/seat_thread_entry.ts",
         "horsies/src/v9/seat_worker.ts",
         "horsies/src/v9/app.ts",
+        "horsies/src/v9/left_work.ts",
         "horsies/src/v9/attempt.ts",
         "horsies/src/v9/context.ts",
         "horsies/src/v9/subsurfaces.ts",
