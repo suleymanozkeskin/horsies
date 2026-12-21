@@ -874,7 +874,7 @@ def _rerun_workflow_form_ref_maker(
                 if form == 'GRAPH'
                 else DurableRunRef.of_id(WorkflowRunId._from_uuid(made))
             )
-        case _:
+        case TaskRunsOf() | SignalTargetRunsOf() | TaskByIdRunsOf():
             return None
 
 
