@@ -324,7 +324,7 @@ impl Stepper<'_> {
             .map(|_outcome| ())
             .map_err(|error| broker_error("graph wake-up", &error))
             .inspect_err(
-                |_| tracing::debug!(run = %wake_up.workflow_run_id, "graph wake-up failed"),
+                |_| tracing::debug!(workflow_run_id = %wake_up.workflow_run_id, "graph wake-up failed"),
             )
     }
 

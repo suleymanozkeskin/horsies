@@ -770,6 +770,7 @@ impl WorkerCoordinator {
     fn note_dropped_claim(&self, claim: &DroppedClaim) {
         tracing::warn!(
             task_run_id = %claim.task_run_id,
+            attempt = i64::from(claim.attempt),
             cause = claim.cause.reason().as_str(),
             "the claim of the task run is dropped at its begin: the end statement answered {}",
             claim.cause.reason().as_str()

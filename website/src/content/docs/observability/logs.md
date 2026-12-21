@@ -49,19 +49,20 @@ The core names these fields to find a record again:
 | `wake_up_generation` | The wake-up of that run |
 | `task_run_id` | The task run |
 | `attempt` | The attempt of the task run |
+| `worker_id` | The worker that the record is about |
 | `trace_id`, `span_id` | The trace of the task row, when the row has one |
 
 - A record sets only the fields that it is about. Read a field that may be absent with `getattr(record, "name", None)`.
-- No log call of the core that the Python worker runs sets `step_seq`, `wake_up_generation` or `span_id` in this release. A record has `workflow_run_id`, `task_run_id`, `attempt` and `trace_id` when its call sets them.
+- No log call of the core that the Python worker runs sets `step_seq`, `wake_up_generation` or `span_id` in this release. A record has `workflow_run_id`, `task_run_id`, `attempt`, `worker_id` and `trace_id` when its call sets them.
 - A log call of the core names ids, counts and codes.
-- Some records of the worker name the task run `task_id`, not `task_run_id`. Search a log for both names.
+- Every core log call that names a task run uses `task_run_id`.
 
 ## The Context of a Task Body
 
 The Python client adds no run id to the records that your task body writes. A record of the body has the fields that you give in `extra`. `attempt.run` is the id of the task run and `attempt.number` is the attempt number:
 
 ```text
-{"ts": "2026-12-18 15:26:05,529", "level": "INFO", "logger": "billing", "message": "charging invoice 7", "process": 54567, "workflow_run_id": null, "step_seq": null, "wake_up_generation": null, "task_run_id": "tr_AQEBoomLujVwAJySBpDMJO7hmq4M-A", "attempt": 1, "trace_id": null, "span_id": null}
+{"ts": "2026-12-18 15:26:05,529", "level": "INFO", "logger": "billing", "message": "charging invoice 7", "process": 54567, "workflow_run_id": null, "step_seq": null, "wake_up_generation": null, "task_run_id": "tr_AQEBoomLujVwAJySBpDMJO7hmq4M-A", "attempt": 1, "worker_id": null, "trace_id": null, "span_id": null}
 ```
 
 The program is on [Log Setup](/horsies/observability/log-setup/).

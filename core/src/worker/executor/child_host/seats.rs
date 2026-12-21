@@ -296,7 +296,7 @@ pub(super) async fn serve_isolated(
                 ..
             }) => {
                 tracing::debug!(
-                    task_id = %task_id,
+                    task_run_id = %task_id,
                     "a cancel_run came with no run in flight; the run ended first, and the cancel \
                      is ignored",
                 );
@@ -404,7 +404,7 @@ async fn serve_isolated_run(
                     ..
                 }) => {
                     tracing::debug!(
-                        task_id = %other,
+                        task_run_id = %other,
                         running = %task_id,
                         "a cancel_run names a task that this child does not run; it is ignored",
                     );
@@ -1003,7 +1003,7 @@ impl<C: Clone> InFlightRuns<C> {
 fn log_ignored_cancel(run: RunRef) {
     tracing::debug!(
         dispatch = run.dispatch.get(),
-        task_id = %run.task_id,
+        task_run_id = %run.task_id,
         "a cancel_run names a run that this child does not run; the run ended first, and the \
          cancel is ignored",
     );
@@ -2352,7 +2352,7 @@ fn wait_for_cancel_report(
         Ok(Ok(())) => {}
         Ok(Err(_)) | Err(_) => tracing::warn!(
             dispatch = run_ref.dispatch.get(),
-            task_id = %run_ref.task_id,
+            task_run_id = %run_ref.task_id,
             "the cancel_fired frame of a cancelled thread run was not queued within {} ms; the \
              end of the run goes out now",
             CANCEL_REPORT_WAIT.as_millis(),

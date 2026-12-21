@@ -919,7 +919,7 @@ async fn send_run(pool: &SharedPoolShared, generation: &mut Generation, queued: 
         Ok(held) => held,
         Err(RegistryClosed) => {
             tracing::error!(
-                task_id = %frame.task_id,
+                task_run_id = %frame.task_id,
                 attempt = log.attempt.get(),
                 trace_id = log.trace_id.log_field(),
                 pid = channel.pid().get(),
@@ -977,7 +977,7 @@ async fn send_run(pool: &SharedPoolShared, generation: &mut Generation, queued: 
             // Nothing reached the child: the frame failed in the slot's own
             // path, which is a defect (Python `_serve_slot`).
             tracing::error!(
-                task_id = %run.task_id,
+                task_run_id = %run.task_id,
                 attempt = log.attempt.get(),
                 trace_id = log.trace_id.log_field(),
                 error = %error,
@@ -988,7 +988,7 @@ async fn send_run(pool: &SharedPoolShared, generation: &mut Generation, queued: 
         }
         Err(failure @ (SendFailure::Write(_) | SendFailure::TimedOut)) => {
             tracing::warn!(
-                task_id = %run.task_id,
+                task_run_id = %run.task_id,
                 attempt = log.attempt.get(),
                 trace_id = log.trace_id.log_field(),
                 failure = %failure,
@@ -1151,7 +1151,7 @@ async fn send_cancels(kind: SharedChildKind, generation: &mut Generation) {
             }
             CancelSend::Skip => {
                 tracing::debug!(
-                    task_id = %requested_run.task_id,
+                    task_run_id = %requested_run.task_id,
                     attempt = log.attempt.get(),
                     trace_id = log.trace_id.log_field(),
                     pid = generation.channel.pid().get(),
@@ -1177,7 +1177,7 @@ async fn send_cancels(kind: SharedChildKind, generation: &mut Generation) {
             Ok(()) => {}
             Err(SendFailure::Encode(error)) => {
                 tracing::error!(
-                    task_id = %run.task_id,
+                    task_run_id = %run.task_id,
                     attempt = log.attempt.get(),
                     trace_id = log.trace_id.log_field(),
                     error = %error,
@@ -1189,7 +1189,7 @@ async fn send_cancels(kind: SharedChildKind, generation: &mut Generation) {
             }
             Err(failure @ (SendFailure::Write(_) | SendFailure::TimedOut)) => {
                 tracing::warn!(
-                    task_id = %run.task_id,
+                    task_run_id = %run.task_id,
                     attempt = log.attempt.get(),
                     trace_id = log.trace_id.log_field(),
                     failure = %failure,
@@ -1224,7 +1224,7 @@ fn close_at_lost_claim(
     generation.service.close_at_lost_claim(kind, run);
     if before == ChildService::Open && generation.service != before {
         tracing::warn!(
-            task_id = %run.task_id,
+            task_run_id = %run.task_id,
             attempt = log.attempt.get(),
             trace_id = log.trace_id.log_field(),
             pid = generation.channel.pid().get(),
@@ -1241,7 +1241,7 @@ fn log_stop_sent(run: RunRef, log: AttemptLog, cause: StopCause, pid: ProcessId)
         | StopCause::WorkflowEnding
         | StopCause::WorkflowStopSteps
         | StopCause::RunCancel => tracing::info!(
-            task_id = %run.task_id,
+            task_run_id = %run.task_id,
             attempt = log.attempt.get(),
             trace_id = log.trace_id.log_field(),
             pid = pid.get(),
@@ -1249,7 +1249,7 @@ fn log_stop_sent(run: RunRef, log: AttemptLog, cause: StopCause, pid: ProcessId)
             "a stop was requested for the task; sending the cancel to its child",
         ),
         StopCause::ClaimLost => tracing::warn!(
-            task_id = %run.task_id,
+            task_run_id = %run.task_id,
             attempt = log.attempt.get(),
             trace_id = log.trace_id.log_field(),
             pid = pid.get(),
@@ -1353,7 +1353,7 @@ async fn on_frame(
                 .get(run.dispatch)
                 .map(|seat| seat.attached.log);
             tracing::info!(
-                task_id = %run.task_id,
+                task_run_id = %run.task_id,
                 attempt = log.map(|log| log.attempt.get()),
                 trace_id = log.and_then(|log| log.trace_id.log_field()),
                 timeout_micros = timeout.get(),
@@ -1364,7 +1364,7 @@ async fn on_frame(
             generation.service.close_at_deadline(pool.kind, run);
             if before == ChildService::Open && generation.service != before {
                 tracing::warn!(
-                    task_id = %run.task_id,
+                    task_run_id = %run.task_id,
                     attempt = log.map(|log| log.attempt.get()),
                     trace_id = log.and_then(|log| log.trace_id.log_field()),
                     pid,
@@ -1389,7 +1389,7 @@ async fn on_frame(
                 .get(run.dispatch)
                 .map(|seat| seat.attached.log);
             tracing::debug!(
-                task_id = %run.task_id,
+                task_run_id = %run.task_id,
                 attempt = log.map(|log| log.attempt.get()),
                 trace_id = log.and_then(|log| log.trace_id.log_field()),
                 pid,
@@ -1534,7 +1534,7 @@ fn on_end_progress(
         .get(progress.run.dispatch)
         .map(|seat| seat.attached.log);
     tracing::debug!(
-        task_id = %progress.run.task_id,
+        task_run_id = %progress.run.task_id,
         attempt = log.map(|log| log.attempt.get()),
         trace_id = log.and_then(|log| log.trace_id.log_field()),
         pid = generation.channel.pid().get(),
@@ -1597,7 +1597,7 @@ async fn kill_at_reported_failure(
         .get(run.dispatch)
         .map(|seat| seat.attached.log);
     tracing::error!(
-        task_id = %run.task_id,
+        task_run_id = %run.task_id,
         attempt = log.map(|log| log.attempt.get()),
         trace_id = log.and_then(|log| log.trace_id.log_field()),
         pid = generation.channel.pid().get(),
@@ -1698,7 +1698,7 @@ async fn run_backstops(generation: &mut Generation) {
 fn log_backstop_kill(generation: &Generation, run: RunRef, log: AttemptLog, end_path: &EndPathLog) {
     match end_path {
         EndPathLog::Reported { work } => tracing::warn!(
-            task_id = %run.task_id,
+            task_run_id = %run.task_id,
             attempt = log.attempt.get(),
             trace_id = log.trace_id.log_field(),
             pid = generation.channel.pid().get(),
@@ -1707,7 +1707,7 @@ fn log_backstop_kill(generation: &Generation, run: RunRef, log: AttemptLog, end_
              backstop of the task; killing its shared child with every task of it",
         ),
         EndPathLog::NotReported => tracing::warn!(
-            task_id = %run.task_id,
+            task_run_id = %run.task_id,
             attempt = log.attempt.get(),
             trace_id = log.trace_id.log_field(),
             pid = generation.channel.pid().get(),

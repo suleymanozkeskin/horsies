@@ -17,7 +17,7 @@
 //!
 //! A second rule holds for the files of the worker parent that act on an
 //! attempt of a task ([`is_attempt_scoped`]), the outcome writer and the
-//! reaper included: an event with a `task_id` field also has an `attempt`
+//! reaper included: an event with a `task_run_id` field also has an `attempt`
 //! field, so each log record of an attempt names it.
 
 use std::fs;
@@ -592,12 +592,12 @@ fn has_field(event: &Event, name: &str) -> bool {
     event.fields.iter().any(|field| field.name == name)
 }
 
-/// The lines of the events of `events` with a `task_id` field and no
+/// The lines of the events of `events` with a `task_run_id` field and no
 /// `attempt` field.
 fn missing_attempts(events: &[Event]) -> Vec<usize> {
     events
         .iter()
-        .filter(|event| has_field(event, "task_id") && !has_field(event, "attempt"))
+        .filter(|event| has_field(event, "task_run_id") && !has_field(event, "attempt"))
         .map(|event| event.line)
         .collect()
 }
@@ -629,15 +629,15 @@ fn every_event_of_an_attempt_of_the_worker_names_its_attempt() {
             events_of(&source).unwrap_or_else(|error| panic!("lex {}: {error}", path.display()));
         task_events += events
             .iter()
-            .filter(|event| has_field(event, "task_id"))
+            .filter(|event| has_field(event, "task_run_id"))
             .count();
         known_site_found |= *path == known_site
             && events
                 .iter()
-                .any(|event| has_field(event, "task_id") && has_field(event, "attempt"));
+                .any(|event| has_field(event, "task_run_id") && has_field(event, "attempt"));
         known_reaper_site_found |= *path == known_reaper_site
             && events.iter().any(|event| {
-                has_field(event, "task_id")
+                has_field(event, "task_run_id")
                     && has_field(event, "attempt")
                     && matches!(
                         &event.message,
@@ -657,7 +657,7 @@ fn every_event_of_an_attempt_of_the_worker_names_its_attempt() {
     // which name the attempt of their task.
     assert!(
         known_site_found,
-        "the scan of {} files found no event with task_id and attempt in {}",
+        "the scan of {} files found no event with task_run_id and attempt in {}",
         files.len(),
         known_site.display()
     );
@@ -665,13 +665,13 @@ fn every_event_of_an_attempt_of_the_worker_names_its_attempt() {
     // that it failed names the attempt that it ended.
     assert!(
         known_reaper_site_found,
-        "the scan of {} files found no reaper event with task_id and attempt in {}",
+        "the scan of {} files found no reaper event with task_run_id and attempt in {}",
         files.len(),
         known_reaper_site.display()
     );
     assert!(
         report.is_empty(),
-        "{} of {task_events} events with a task_id field have no attempt field; add \
+        "{} of {task_events} events with a task_run_id field have no attempt field; add \
          `attempt = task.retry.attempt().get()` and `trace_id = task.trace_id.log_field()`:\n{}",
         report.len(),
         report.join("\n")
@@ -681,11 +681,11 @@ fn every_event_of_an_attempt_of_the_worker_names_its_attempt() {
 /// One event per line from line 3 to line 6: the first and the third name
 /// their task and not its attempt.
 const EVENTS_OF_AN_ATTEMPT: &str = r#"
-fn sites(task: &Task, task_id: Uuid) {
-    tracing::warn!(task_id = %task.task_id, "a write failed");
-    tracing::warn!(%task_id, attempt = task.attempt, "a write failed");
-    tracing::debug!(task_id, "a run ended");
-    tracing::warn!(task_id = %task_id, attempt = 2, trace_id = task.trace_id, "a write failed");
+fn sites(task: &Task, task_run_id: Uuid) {
+    tracing::warn!(task_run_id = %task.task_id, "a write failed");
+    tracing::warn!(%task_run_id, attempt = task.attempt, "a write failed");
+    tracing::debug!(task_run_id, "a run ended");
+    tracing::warn!(task_run_id = %task_run_id, attempt = 2, trace_id = task.trace_id, "a write failed");
     tracing::info!(attempt = 2, "no task is named");
 }
 "#;

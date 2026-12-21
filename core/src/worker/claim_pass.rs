@@ -340,6 +340,7 @@ impl DroppedClaimCause {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DroppedClaim {
     pub task_run_id: Uuid,
+    pub attempt: i16,
     pub cause: DroppedClaimCause,
 }
 
@@ -493,6 +494,7 @@ pub(crate) async fn run_claim_and_begin_pass(
             ClaimedInput::NotDecoded(err) => {
                 tracing::warn!(
                     task_run_id = %entry.task_run_id,
+                    attempt = i64::from(entry.attempt),
                     error = %err,
                     "ValueCodec refused input before begin ({err}); releasing claim unstarted"
                 );
@@ -533,6 +535,7 @@ pub(crate) async fn run_claim_and_begin_pass(
                 (_, PlaceTaken::NotServed) => {
                     tracing::warn!(
                         task_run_id = %read.claimed.task_run_id,
+                        attempt = i64::from(read.claimed.attempt),
                         execution_mode = %read.claimed.execution_mode,
                         "claimed attempt mode has no serving budget on this worker; releasing claim unstarted"
                     );
@@ -707,6 +710,7 @@ fn route_begin_answer(
         BeginAnswer::Answered(BeginAttemptOutcome::SourceStateConflict) => {
             outcome.dropped_claims.push(DroppedClaim {
                 task_run_id: id,
+                attempt: item.read.claimed.attempt,
                 cause: DroppedClaimCause::SourceStateConflict,
             });
             outcome.reconciled_without_dispatch += 1;
@@ -714,6 +718,7 @@ fn route_begin_answer(
         BeginAnswer::Answered(BeginAttemptOutcome::TaskAbsent) => {
             outcome.dropped_claims.push(DroppedClaim {
                 task_run_id: id,
+                attempt: item.read.claimed.attempt,
                 cause: DroppedClaimCause::TaskAbsent,
             });
             outcome.reconciled_without_dispatch += 1;

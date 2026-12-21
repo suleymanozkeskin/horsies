@@ -62,6 +62,7 @@ impl WorkerCoordinator {
                 if let Some(cause) = DroppedClaimCause::of(&outcome) {
                     self.note_dropped_claim(&DroppedClaim {
                         task_run_id: confirmation.read.claimed.task_run_id,
+                        attempt: confirmation.read.claimed.attempt,
                         cause,
                     });
                 }
