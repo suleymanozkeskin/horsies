@@ -1634,6 +1634,8 @@ def _fire_refusal_code(
     DeployCode.QUEUE_NOT_SERVED_FOR_TASK_MODE,
     DeployCode.VALUE_OVER_REGISTERED_LIMIT,
     ReasonCode.FIRE_TIME_TAKEN_BY_ANOTHER_RUN,
+    BuiltInCode.STORED_INPUT_UNREADABLE,
+    'LIMIT_KEY_INVALID',
 ]:
     match text:
         case 'ID_RANGE_CLOSED':
@@ -1646,6 +1648,10 @@ def _fire_refusal_code(
             return DeployCode.VALUE_OVER_REGISTERED_LIMIT
         case 'FIRE_TIME_TAKEN_BY_ANOTHER_RUN':
             return ReasonCode.FIRE_TIME_TAKEN_BY_ANOTHER_RUN
+        case 'LIMIT_KEY_INVALID':
+            return 'LIMIT_KEY_INVALID'
+        case 'STORED_INPUT_UNREADABLE':
+            return BuiltInCode.STORED_INPUT_UNREADABLE
         case _:
             raise HorsiesDefect('wire.schedule_fires', f'core gave the unknown fire refusal {text!r}')
 
