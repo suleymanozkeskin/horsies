@@ -14,6 +14,7 @@ mod log_capture;
 pub(crate) mod notices;
 pub(crate) mod owed_notices;
 pub(crate) mod own_process;
+mod panic_hook;
 pub(crate) mod partitions;
 pub(crate) mod sql;
 pub(crate) mod stack;
@@ -26,6 +27,7 @@ pub(crate) use database::{
     TestDatabase, DATABASE_PREFIX_VARIABLE, DEFAULT_DATABASE_PREFIX, SERVER_URL_VARIABLE,
 };
 pub(crate) use log_capture::{CapturedEvent, LogCapture};
+pub(crate) use panic_hook::install_defect_panic_hook;
 
 /// The shell of the scripted children. A script reads and writes the socket
 /// descriptor that the spawner appends (`>&"$0"`), and that descriptor can

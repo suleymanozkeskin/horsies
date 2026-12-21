@@ -511,6 +511,8 @@ impl HorsiesDefect {
     /// Raises the defect as a panic payload. A binding converts the payload
     /// with [`defect_of_panic`]; the Rust client lets it unwind.
     pub fn raise(self) -> ! {
+        #[cfg(test)]
+        crate::test_support::install_defect_panic_hook();
         std::panic::panic_any(self)
     }
 }
