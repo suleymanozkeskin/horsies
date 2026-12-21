@@ -492,7 +492,15 @@ async fn scenario(mode: Mode) {
             1,
             "{claim}: {causes:?}"
         );
-        invariants::check_signals_once(&app, run, &[(SignalDelivery::Delivered, invariants::SignalResolution::Consumed)]).await;
+        invariants::check_signals_once(
+            &app,
+            run,
+            &[(
+                SignalDelivery::Delivered,
+                invariants::SignalResolution::Consumed,
+            )],
+        )
+        .await;
     }
     let r3_events = invariants::history(&app, runs.get(R3).expect("R3 run")).await;
     assert!(

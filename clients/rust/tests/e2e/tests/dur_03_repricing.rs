@@ -429,8 +429,9 @@ async fn scenario(mode: Mode) {
             lost_count += invariants::check_lost_then_retried(
                 &facts,
                 &killed_worker,
-                &format!("price {sku}"), true,
-        );
+                &format!("price {sku}"),
+                true,
+            );
         } else {
             assert_eq!(facts.len(), 1, "price {sku}: {facts:?}");
             assert!(
@@ -441,7 +442,13 @@ async fn scenario(mode: Mode) {
         }
     }
     assert_eq!(lost_count, lost_skus.len(), "{lost_skus:?}");
-    let _lost_wake_ups = invariants::check_lost_wake_ups_with(&app, &run, &killed_worker, invariants::LostWakeUpExpectation::allowing_no_loss()).await;
+    let _lost_wake_ups = invariants::check_lost_wake_ups_with(
+        &app,
+        &run,
+        &killed_worker,
+        invariants::LostWakeUpExpectation::allowing_no_loss(),
+    )
+    .await;
 
     // The wait_all_list step ended once, after the last price effect; the wake-ups ran on the three workers only.
     let last_effect = applied.values().max().cloned().expect("the price effects");

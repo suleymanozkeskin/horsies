@@ -234,7 +234,9 @@ pub async fn wait_gate_through_outages(gate: &str) -> Option<ledger::GateTimedOu
                     connection = Some(client);
                 }
                 Err(error) if is_outage_error(&error) => {}
-                Err(error) => panic!("wait at gate {gate}: connect failed with a fault that is not an outage: {error}"),
+                Err(error) => panic!(
+                    "wait at gate {gate}: connect failed with a fault that is not an outage: {error}"
+                ),
             }
         }
         if let Some(client) = &connection {
@@ -245,7 +247,9 @@ pub async fn wait_gate_through_outages(gate: &str) -> Option<ledger::GateTimedOu
                 Ok(Some(_)) => return None,
                 Ok(None) => {}
                 Err(error) if is_outage_error(&error) => connection = None,
-                Err(error) => panic!("wait at gate {gate}: read failed with a fault that is not an outage: {error}"),
+                Err(error) => panic!(
+                    "wait at gate {gate}: read failed with a fault that is not an outage: {error}"
+                ),
             }
         }
         if std::time::Instant::now() >= deadline {

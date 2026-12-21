@@ -546,8 +546,24 @@ async fn scenario(mode: Mode, cooperative: bool) {
     }
 
     // signals_once, effects_once, bodies_bounded, history_matches_effects, lineage, no_stuck_run.
-    check_signals_once(&app, &c1, &[(SignalDelivery::Buffered, invariants::SignalResolution::Consumed)]).await;
-    check_signals_once(&app, &c2, &[(SignalDelivery::Delivered, invariants::SignalResolution::Consumed)]).await;
+    check_signals_once(
+        &app,
+        &c1,
+        &[(
+            SignalDelivery::Buffered,
+            invariants::SignalResolution::Consumed,
+        )],
+    )
+    .await;
+    check_signals_once(
+        &app,
+        &c2,
+        &[(
+            SignalDelivery::Delivered,
+            invariants::SignalResolution::Consumed,
+        )],
+    )
+    .await;
     check_signals_once(&app, &c3, &[]).await;
     let all_keys = ["C1", "C2", "C3"];
     let c1_keys = ["C1"];

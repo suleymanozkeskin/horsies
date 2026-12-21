@@ -437,7 +437,8 @@ async fn scenario(mode: Mode) {
     }
     // The kill of slow_hook: attempt 1 lost with the killed worker, attempt 2 completed.
     let slow_attempts = invariants::attempts(&app, &slow).await;
-    let lost = invariants::check_lost_then_retried(&slow_attempts, &killed_worker, "slow_hook o1", true);
+    let lost =
+        invariants::check_lost_then_retried(&slow_attempts, &killed_worker, "slow_hook o1", true);
     assert_eq!(lost, 1, "{slow_attempts:?}");
 
     // lineage: each hook run names its subject and its step.

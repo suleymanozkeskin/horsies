@@ -188,7 +188,15 @@ async fn check_completed_dispatch(
     };
     invariants::check_workflow_end(app, &graph, RunEndKind::Completed, &completed_text(&packed))
         .await;
-    invariants::check_signals_once(app, order, &[(SignalDelivery::Delivered, invariants::SignalResolution::Consumed)]).await;
+    invariants::check_signals_once(
+        app,
+        order,
+        &[(
+            SignalDelivery::Delivered,
+            invariants::SignalResolution::Consumed,
+        )],
+    )
+    .await;
     invariants::check_origin(
         app,
         order,

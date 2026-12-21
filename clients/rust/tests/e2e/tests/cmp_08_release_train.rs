@@ -6,10 +6,10 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use horsies::{
-    AttemptFacts, ChildStepEndReason, Client, DefinitionRef, DurableRunEndReason, GraphChildStepEndReason,
-    GraphRunEndReason, NodeEndReason, Origin, RunEndKind, RunId, SignalDelivery, SignalOutcome,
-    StartOutcome, StepError, StepFacts, WaitAnswer, WaitError, WorkflowRef, WorkflowRunId,
-    WorkflowRunStatus,
+    AttemptFacts, ChildStepEndReason, Client, DefinitionRef, DurableRunEndReason,
+    GraphChildStepEndReason, GraphRunEndReason, NodeEndReason, Origin, RunEndKind, RunId,
+    SignalDelivery, SignalOutcome, StartOutcome, StepError, StepFacts, WaitAnswer, WaitError,
+    WorkflowRef, WorkflowRunId, WorkflowRunStatus,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
 use horsies_e2e::helpers::{
@@ -134,8 +134,24 @@ impl Child {
 
     async fn check_lost_wake_ups(&self, app: &Client, worker: &horsies::WorkerId) -> usize {
         match self {
-            Child::Graph(run) => invariants::check_lost_wake_ups_with(app, run, worker, invariants::LostWakeUpExpectation::allowing_no_loss()).await,
-            Child::Durable(run) => invariants::check_lost_wake_ups_with(app, run, worker, invariants::LostWakeUpExpectation::allowing_no_loss()).await,
+            Child::Graph(run) => {
+                invariants::check_lost_wake_ups_with(
+                    app,
+                    run,
+                    worker,
+                    invariants::LostWakeUpExpectation::allowing_no_loss(),
+                )
+                .await
+            }
+            Child::Durable(run) => {
+                invariants::check_lost_wake_ups_with(
+                    app,
+                    run,
+                    worker,
+                    invariants::LostWakeUpExpectation::allowing_no_loss(),
+                )
+                .await
+            }
         }
     }
 
@@ -752,13 +768,27 @@ async fn scenario(mode: Mode) {
     invariants::check_tokens_grow_with_keys(&url, "test", &[], &test_attempts).await;
     let lost = invariants::check_lost_then_retried(&facts, &killed_worker, "test_x step", true);
     assert_eq!(lost, 1, "test_x step lost {lost} attempts");
-    let _ = invariants::check_lost_wake_ups_with(&app, &root, &killed_worker, invariants::LostWakeUpExpectation::allowing_no_loss()).await;
+    let _ = invariants::check_lost_wake_ups_with(
+        &app,
+        &root,
+        &killed_worker,
+        invariants::LostWakeUpExpectation::allowing_no_loss(),
+    )
+    .await;
     for child in children.values() {
         let _ = child.check_lost_wake_ups(&app, &killed_worker).await;
     }
 
     // signals_once, lineage, no_stuck_run.
-    invariants::check_signals_once(&app, &build_b, &[(SignalDelivery::Delivered, invariants::SignalResolution::Consumed)]).await;
+    invariants::check_signals_once(
+        &app,
+        &build_b,
+        &[(
+            SignalDelivery::Delivered,
+            invariants::SignalResolution::Consumed,
+        )],
+    )
+    .await;
     invariants::check_origin(&app, &root, &Origin::SentByCaller).await;
     for (node, child) in &children {
         let number = node_step_number(&app, &root, node).await;

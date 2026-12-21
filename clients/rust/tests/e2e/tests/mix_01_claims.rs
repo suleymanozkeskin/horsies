@@ -132,7 +132,13 @@ async fn mix_01_intake_waiting_on_isolated_and_thread_steps_survives_a_worker_ki
             "{name} stood at its gate at the kill and lost {lost} attempts"
         );
     }
-    let _lost = invariants::check_lost_wake_ups_with(&app, &root, &killed, invariants::LostWakeUpExpectation::allowing_no_loss()).await;
+    let _lost = invariants::check_lost_wake_ups_with(
+        &app,
+        &root,
+        &killed,
+        invariants::LostWakeUpExpectation::allowing_no_loss(),
+    )
+    .await;
     invariants::check_no_stuck_run(&app).await;
     app.close().await;
     scenario.finish().expect("the scenario finishes clean");

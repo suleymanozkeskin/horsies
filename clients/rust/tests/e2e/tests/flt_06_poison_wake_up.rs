@@ -129,7 +129,10 @@ async fn scenario(mode: Mode) {
     let ends: Vec<WakeUpEndCode> = poison_wake_ups.iter().map(|wake| wake.ended_how).collect();
     let counted = ends.iter().filter(|code| **code == CERTAIN_CULPRIT).count();
     // guarantee: G19
-    assert_eq!(counted, WAKE_UP_CRASH_LIMIT as usize, "wake-up ends {ends:?}");
+    assert_eq!(
+        counted, WAKE_UP_CRASH_LIMIT as usize,
+        "wake-up ends {ends:?}"
+    );
     // guarantee: R14
     assert!(
         ends.iter()

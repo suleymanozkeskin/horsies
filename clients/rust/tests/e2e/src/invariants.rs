@@ -14,9 +14,9 @@ use horsies::{
     FeedEvent, FeedPosition, FeedReadOutcome, FeedStart, HistoryRow, HorsiesError, Origin,
     PageRequest, Reason, ReasonCode, RegisterOutcome, RunEndKind, RunFilter, RunId, RunRef,
     SignalDelivery, StepFacts, StepKind, StepRun, StepStateCode, TaskRunRef, TaskRunStateCode,
-    UnregisterOutcome, WaitAnswer, WaitError, WakeUpEndCode, WorkerEntry, WorkerId, WorkerStateCode,
-    WorkflowForm, WorkflowRef, WorkflowRunEndCause, WorkflowRunEvent, WorkflowRunStateCode,
-    WorkflowRunStatus,
+    UnregisterOutcome, WaitAnswer, WaitError, WakeUpEndCode, WorkerEntry, WorkerId,
+    WorkerStateCode, WorkflowForm, WorkflowRef, WorkflowRunEndCause, WorkflowRunEvent,
+    WorkflowRunStateCode, WorkflowRunStatus,
 };
 use serde::Serialize;
 
@@ -353,12 +353,19 @@ pub async fn check_refusals(url: &str, expected: &[(&str, &str, u32)]) -> Vec<le
         assert!(
             refusal.fencing_token < applied.fencing_token,
             "{} {}: refused attempt {} with token {}, but the fence token is {}",
-            refusal.effect, refusal.key, refusal.attempt, refusal.fencing_token, applied.fencing_token
+            refusal.effect,
+            refusal.key,
+            refusal.attempt,
+            refusal.fencing_token,
+            applied.fencing_token
         );
         assert!(
             refusal.attempt < applied.attempt,
             "{} {}: refused attempt {}, applied attempt {}",
-            refusal.effect, refusal.key, refusal.attempt, applied.attempt
+            refusal.effect,
+            refusal.key,
+            refusal.attempt,
+            applied.attempt
         );
     }
     refusals
@@ -453,11 +460,7 @@ fn is_loss_attempt_code(code: &horsies::AttemptEndCode) -> bool {
 /// no_overlap, from the ledger's starts and the attempt facts: every body start names an attempt of the task run; no
 /// body of a later attempt began before the attempt before it ended; and when a loss ended an attempt (by recovery or
 /// by its child process's death), the retry's body began in another process after that end.
-pub fn check_attempt_starts(
-    starts: &[ledger::BodyStart],
-    facts: &[AttemptRead],
-    subject: &str,
-) {
+pub fn check_attempt_starts(starts: &[ledger::BodyStart], facts: &[AttemptRead], subject: &str) {
     let mut ordered = starts.to_vec();
     ordered.sort_by_key(|start| start.attempt);
     let numbers: BTreeSet<u32> = facts.iter().map(AttemptRead::number).collect();
@@ -468,10 +471,8 @@ pub fn check_attempt_starts(
             start.attempt
         );
     }
-    let by_attempt: BTreeMap<u32, &ledger::BodyStart> = ordered
-        .iter()
-        .map(|start| (start.attempt, start))
-        .collect();
+    let by_attempt: BTreeMap<u32, &ledger::BodyStart> =
+        ordered.iter().map(|start| (start.attempt, start)).collect();
     for pair in facts.windows(2) {
         let (previous, current) = (&pair[0], &pair[1]);
         let previous_number = previous.number();
@@ -488,9 +489,10 @@ pub fn check_attempt_starts(
             "{subject}: attempt {current_number} was claimed at {}, before attempt {previous_number} ended at {previous_end}",
             current.claimed_at()
         );
-        let (Some(previous_start), Some(current_start)) =
-            (by_attempt.get(&previous_number), by_attempt.get(&current_number))
-        else {
+        let (Some(previous_start), Some(current_start)) = (
+            by_attempt.get(&previous_number),
+            by_attempt.get(&current_number),
+        ) else {
             continue;
         };
         assert!(
@@ -520,7 +522,11 @@ pub fn check_attempt_starts(
 /// no_stuck_run: no task run is claimed or running, no task run waits for a workflow run, no workflow run is open or
 /// quarantined in any open state, and no wake-up is open on a live worker.
 pub async fn check_no_stuck_run(app: &Client) {
-    async fn every_page(app: &Client, filter: RunFilter, subject: &str) -> Vec<horsies::RunSummary> {
+    async fn every_page(
+        app: &Client,
+        filter: RunFilter,
+        subject: &str,
+    ) -> Vec<horsies::RunSummary> {
         let mut items = Vec::new();
         let mut page = PageRequest::first(PAGE_SIZE);
         for _ in 0..PAGE_BOUND {
@@ -555,10 +561,7 @@ pub async fn check_no_stuck_run(app: &Client) {
             &format!("the workflow runs in state {code:?}"),
         )
         .await;
-        assert!(
-            found.is_empty(),
-            "workflow runs still {code:?}: {found:?}"
-        );
+        assert!(found.is_empty(), "workflow runs still {code:?}: {found:?}");
     }
     for task_code in [
         TaskRunStateCode::Waiting,
@@ -623,7 +626,8 @@ pub async fn check_signals_once<W: WorkflowRef>(
         .iter()
         .map(|(_, delivery)| *delivery)
         .collect();
-    let expected_deliveries: Vec<SignalDelivery> = expected.iter().map(|(delivery, _)| *delivery).collect();
+    let expected_deliveries: Vec<SignalDelivery> =
+        expected.iter().map(|(delivery, _)| *delivery).collect();
     assert_eq!(
         accepted,
         expected_deliveries,
@@ -690,12 +694,14 @@ pub async fn check_signals_once<W: WorkflowRef>(
         }
     }
     assert_eq!(
-        consumed_by_name, expected_consumed,
+        consumed_by_name,
+        expected_consumed,
         "{}: consumed {consumed_by_name:?}, expected {expected_consumed:?}",
         run.id()
     );
     assert_eq!(
-        left_by_name, expected_left,
+        left_by_name,
+        expected_left,
         "{}: left at end {left_by_name:?}, expected {expected_left:?}",
         run.id()
     );
@@ -1352,7 +1358,12 @@ pub fn check_lost_then_retried(
     subject: &str,
     last_completed: bool,
 ) -> usize {
-    check_lost_spans(&spans_of(facts), &worker.to_string(), subject, last_completed)
+    check_lost_spans(
+        &spans_of(facts),
+        &worker.to_string(),
+        subject,
+        last_completed,
+    )
 }
 
 /// [`check_lost_then_retried`] on plain values.

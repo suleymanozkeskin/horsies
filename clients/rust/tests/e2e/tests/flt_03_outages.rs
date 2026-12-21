@@ -387,11 +387,41 @@ async fn scenario(mode: Mode) {
     });
     invariants::check_tokens_grow(&url, "sync", &[]).await;
     check_attempts_match_ledger(&url, &ledger_runs, &[]).await;
-    let _ = invariants::check_lost_wake_ups_with(&app, &runs.g_child, &killed, invariants::LostWakeUpExpectation::allowing_no_loss()).await;
-    let _ = invariants::check_lost_wake_ups_with(&app, &runs.d_child, &killed, invariants::LostWakeUpExpectation::allowing_no_loss()).await;
-    let _ = invariants::check_lost_wake_ups_with(&app, &runs.d_leaf, &killed, invariants::LostWakeUpExpectation::allowing_no_loss()).await;
-    let _ = invariants::check_lost_wake_ups_with(&app, &runs.g_in_d, &killed, invariants::LostWakeUpExpectation::allowing_no_loss()).await;
-    let _root_lost = invariants::check_lost_wake_ups_with(&app, &root, &killed, invariants::LostWakeUpExpectation::allowing_no_loss()).await;
+    let _ = invariants::check_lost_wake_ups_with(
+        &app,
+        &runs.g_child,
+        &killed,
+        invariants::LostWakeUpExpectation::allowing_no_loss(),
+    )
+    .await;
+    let _ = invariants::check_lost_wake_ups_with(
+        &app,
+        &runs.d_child,
+        &killed,
+        invariants::LostWakeUpExpectation::allowing_no_loss(),
+    )
+    .await;
+    let _ = invariants::check_lost_wake_ups_with(
+        &app,
+        &runs.d_leaf,
+        &killed,
+        invariants::LostWakeUpExpectation::allowing_no_loss(),
+    )
+    .await;
+    let _ = invariants::check_lost_wake_ups_with(
+        &app,
+        &runs.g_in_d,
+        &killed,
+        invariants::LostWakeUpExpectation::allowing_no_loss(),
+    )
+    .await;
+    let _root_lost = invariants::check_lost_wake_ups_with(
+        &app,
+        &root,
+        &killed,
+        invariants::LostWakeUpExpectation::allowing_no_loss(),
+    )
+    .await;
     invariants::check_no_stuck_run(&app).await;
     check_fresh_read(program::definitions(mode), &url, &root, &expected_text).await;
     check_fresh_read(

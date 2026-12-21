@@ -431,7 +431,10 @@ fn retry_on_other_worker() -> AttemptSpan {
 
 #[test]
 fn a_lost_attempt_then_a_retry_gives_one_loss() {
-    let spans = [span(1, 0, 1, 5, lost(EndedBy::Recovery)), retry_on_other_worker()];
+    let spans = [
+        span(1, 0, 1, 5, lost(EndedBy::Recovery)),
+        retry_on_other_worker(),
+    ];
     assert_eq!(check_lost_spans(&spans, "worker-1", "planted", true), 1);
 }
 
@@ -456,18 +459,23 @@ fn a_loss_that_the_worker_wrote_fails() {
             span(2, 6, 7, 9, SpanEnd::Completed),
         ],
         "worker-1",
-        "planted", true,
-        );
+        "planted",
+        true,
+    );
 }
 
 #[test]
 #[should_panic(expected = "the killed worker is worker-2")]
 fn a_loss_on_another_worker_fails() {
     check_lost_spans(
-        &[span(1, 0, 1, 5, lost(EndedBy::Recovery)), retry_on_other_worker()],
+        &[
+            span(1, 0, 1, 5, lost(EndedBy::Recovery)),
+            retry_on_other_worker(),
+        ],
         "worker-2",
-        "planted", true,
-        );
+        "planted",
+        true,
+    );
 }
 
 #[test]
@@ -476,8 +484,9 @@ fn a_last_attempt_that_is_a_loss_fails() {
     check_lost_spans(
         &[span(1, 0, 1, 5, lost(EndedBy::Recovery))],
         "worker-1",
-        "planted", true,
-        );
+        "planted",
+        true,
+    );
 }
 
 #[test]
@@ -489,8 +498,9 @@ fn an_earlier_attempt_that_was_released_at_a_drain_fails() {
             span(2, 6, 7, 9, SpanEnd::Completed),
         ],
         "worker-1",
-        "planted", true,
-        );
+        "planted",
+        true,
+    );
 }
 
 #[test]

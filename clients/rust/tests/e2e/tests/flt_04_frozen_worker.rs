@@ -11,7 +11,9 @@ use horsies::{
 use horsies_e2e::flt_helpers::{DEATH_SPAN_OF_PROFILE, check_fresh_read, start_run};
 use horsies_e2e::harness::{Scenario, Signal, WorkerExit, live_worker_id, producer, wait_until};
 use horsies_e2e::helpers::{AttemptsOfBody, check_attempts_match_ledger, wait_for_end};
-use horsies_e2e::invariants::{self, LostWakeUpExpectation, StepAddress, body_key, completed_text, effect_set, task_id};
+use horsies_e2e::invariants::{
+    self, LostWakeUpExpectation, StepAddress, body_key, completed_text, effect_set, task_id,
+};
 use horsies_e2e::ledger;
 use horsies_e2e::liveness::{RECOVERY_BOUND, STEP_BOUND};
 use horsies_e2e::programs::batch_import::{
@@ -273,7 +275,10 @@ async fn scenario(mode: Mode) {
         .map(|key| ("import", key.as_str(), 1))
         .collect();
     let _refused = invariants::check_refusals(&url, &expected_refusals).await;
-    let attempt_slices: Vec<&[AttemptFacts]> = ledger_runs.iter().map(|run| run.attempts.as_slice()).collect();
+    let attempt_slices: Vec<&[AttemptFacts]> = ledger_runs
+        .iter()
+        .map(|run| run.attempts.as_slice())
+        .collect();
     let _lost = invariants::check_lost_wake_ups_with(
         &app,
         &root,

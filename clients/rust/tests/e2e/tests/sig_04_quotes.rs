@@ -311,11 +311,18 @@ async fn scenario(mode: Mode) {
     let lost = invariants::check_lost_then_retried(
         &invariants::attempts(&app, &price_run).await,
         &killed_worker,
-        "price", true,
-        );
+        "price",
+        true,
+    );
     assert_eq!(lost, 1, "price lost {lost} attempts");
     invariants::check_tokens_grow(&url, "price", &[]).await;
-    let _lost_wake = invariants::check_lost_wake_ups_with(&app, &crash_seller, &killed_worker, invariants::LostWakeUpExpectation::allowing_no_loss()).await;
+    let _lost_wake = invariants::check_lost_wake_ups_with(
+        &app,
+        &crash_seller,
+        &killed_worker,
+        invariants::LostWakeUpExpectation::allowing_no_loss(),
+    )
+    .await;
     invariants::check_effects_once(
         &url,
         &effect_set(&[("price", &[CRASH, TWO]), ("hold", &[UNASKED])]),

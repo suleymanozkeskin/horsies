@@ -232,7 +232,13 @@ async fn scenario(mode: Mode) {
     ];
     check_attempts_match_ledger(&url, &ledger_runs, &[]).await;
     for run in [&retried, &default] {
-        let _lost = invariants::check_lost_wake_ups_with(&app, run, &killed, invariants::LostWakeUpExpectation::allowing_no_loss()).await;
+        let _lost = invariants::check_lost_wake_ups_with(
+            &app,
+            run,
+            &killed,
+            invariants::LostWakeUpExpectation::allowing_no_loss(),
+        )
+        .await;
     }
     invariants::check_no_stuck_run(&app).await;
     let retried_text = invariants::read_text(&app, &retried).await;

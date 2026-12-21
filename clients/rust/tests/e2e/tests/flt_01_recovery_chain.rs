@@ -244,7 +244,13 @@ async fn scenario(mode: Mode) {
         },
     ];
     check_attempts_match_ledger(&url, &ledger_runs, &[]).await;
-    let _lost_wake_ups = invariants::check_lost_wake_ups_with(&app, &root, &killed, invariants::LostWakeUpExpectation::allowing_no_loss()).await;
+    let _lost_wake_ups = invariants::check_lost_wake_ups_with(
+        &app,
+        &root,
+        &killed,
+        invariants::LostWakeUpExpectation::allowing_no_loss(),
+    )
+    .await;
 
     for (name, state) in [
         (

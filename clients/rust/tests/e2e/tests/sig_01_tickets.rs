@@ -485,7 +485,13 @@ async fn scenario(mode: Mode) {
 
     // crash_traceable: both tickets waited with no seat at the kill, so no wake-up and no attempt was lost.
     for run in runs.values() {
-        let _lost = invariants::check_lost_wake_ups_with(&app, run, &killed_worker, invariants::LostWakeUpExpectation::allowing_no_loss()).await;
+        let _lost = invariants::check_lost_wake_ups_with(
+            &app,
+            run,
+            &killed_worker,
+            invariants::LostWakeUpExpectation::allowing_no_loss(),
+        )
+        .await;
         for row in invariants::history(&app, run).await {
             if let WorkflowRunEvent::WakeUpEnded { ended_how, .. } = row.event {
                 assert_ne!(

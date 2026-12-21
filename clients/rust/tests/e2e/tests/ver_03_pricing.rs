@@ -596,7 +596,15 @@ async fn scenario() {
 
     // signals_once and lineage.
     for run in [&p_run, &v2_run, &q_run, &r_run, &child_ref, &f_run] {
-        invariants::check_signals_once(&app, run, &[(SignalDelivery::Delivered, invariants::SignalResolution::Consumed)]).await;
+        invariants::check_signals_once(
+            &app,
+            run,
+            &[(
+                SignalDelivery::Delivered,
+                invariants::SignalResolution::Consumed,
+            )],
+        )
+        .await;
     }
     for run in [&p_run, &v2_run, &q_run, &r_run, &f_run] {
         invariants::check_origin(&app, run, &Origin::SentByCaller).await;

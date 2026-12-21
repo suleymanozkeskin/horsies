@@ -132,8 +132,12 @@ pub async fn check_attempts_match_ledger(
             .attempts
             .iter()
             .filter_map(|attempt| match attempt {
-                AttemptRead::Ended(ended) if matches!(ended.end, AttemptEnd::Completed { .. }) => Some(ended.number),
-                AttemptRead::Ended(_) | AttemptRead::Open(_) | AttemptRead::ReleasedAtDrain(_) => None,
+                AttemptRead::Ended(ended) if matches!(ended.end, AttemptEnd::Completed { .. }) => {
+                    Some(ended.number)
+                }
+                AttemptRead::Ended(_) | AttemptRead::Open(_) | AttemptRead::ReleasedAtDrain(_) => {
+                    None
+                }
             })
             .collect();
         let effect = effect_of_body

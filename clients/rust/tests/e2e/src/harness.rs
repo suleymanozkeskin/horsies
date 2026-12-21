@@ -701,9 +701,7 @@ pub async fn wait_child_modes(
                     .iter()
                     .map(|child| (child.pid, child.mode))
                     .collect();
-                let all_match = pids
-                    .iter()
-                    .all(|pid| known.get(pid).copied() == Some(mode));
+                let all_match = pids.iter().all(|pid| known.get(pid).copied() == Some(mode));
                 return all_match.then_some(());
             }
         }

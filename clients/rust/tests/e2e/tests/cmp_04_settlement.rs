@@ -273,10 +273,22 @@ impl Child {
     async fn check_lost_wake_ups(&self, app: &Client, worker: &horsies::WorkerId) {
         match self {
             Child::Durable(run) => {
-                let _lost = invariants::check_lost_wake_ups_with(app, run, worker, invariants::LostWakeUpExpectation::allowing_no_loss()).await;
+                let _lost = invariants::check_lost_wake_ups_with(
+                    app,
+                    run,
+                    worker,
+                    invariants::LostWakeUpExpectation::allowing_no_loss(),
+                )
+                .await;
             }
             Child::Graph(run) => {
-                let _lost = invariants::check_lost_wake_ups_with(app, run, worker, invariants::LostWakeUpExpectation::allowing_no_loss()).await;
+                let _lost = invariants::check_lost_wake_ups_with(
+                    app,
+                    run,
+                    worker,
+                    invariants::LostWakeUpExpectation::allowing_no_loss(),
+                )
+                .await;
             }
         }
     }
@@ -578,8 +590,9 @@ async fn scenario(mode: Mode) {
     let lost = invariants::check_lost_then_retried(
         &invariants::attempts(&app, &settle_task).await,
         &killed_worker,
-        "a1 step", true,
-        );
+        "a1 step",
+        true,
+    );
     assert_eq!(lost, 1, "the step of a1 lost {lost} attempts");
 
     let flaky_attempts = invariants::attempts(&app, &flaky_task).await;
@@ -625,7 +638,13 @@ async fn scenario(mode: Mode) {
             }
         }
     }
-    let _lost_root = invariants::check_lost_wake_ups_with(&app, &root, &killed_worker, invariants::LostWakeUpExpectation::allowing_no_loss()).await;
+    let _lost_root = invariants::check_lost_wake_ups_with(
+        &app,
+        &root,
+        &killed_worker,
+        invariants::LostWakeUpExpectation::allowing_no_loss(),
+    )
+    .await;
     for child in children.values() {
         child.check_lost_wake_ups(&app, &killed_worker).await;
     }
