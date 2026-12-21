@@ -61,7 +61,7 @@ class Program:
     child_step: horsies.Task[Label, Done, Any]
     flush: horsies.Task[Label, Done, Any]
 
-    def child_definition(self, form: ChildForm) -> Any:
+    def child_definition(self, form: ChildForm) -> horsies.DurableFunction[Label, Done, object] | horsies.Graph[Label, Done]:
         match form:
             case ChildForm.DURABLE:
                 return self.child_durable
@@ -95,6 +95,8 @@ def program(mode: Mode) -> Program:
                 return horsies.Ok(done)
             case horsies.NotCompleted() as failure:
                 return failure
+            case _:
+                raise AssertionError(f'child durable {value.label}: the child step gave an unexpected outcome')
 
     @horsies.durable_function('sig05_import_job', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
     async def import_job(ctx: horsies.AsyncWorkflowContext, value: ImportIn) -> horsies.WorkflowResult[Imported, Any]:
@@ -122,12 +124,16 @@ def program(mode: Mode) -> Program:
                             return failure
                         case horsies.TimeReached():
                             raise RuntimeError(f'{value.label}: neither an end request nor the child came')
+                        case _:
+                            raise AssertionError(f'{value.label}: wait_first gave an unexpected outcome')
                 else:
                     match await ctx.run_child(child_durable, waited_input):
                         case horsies.Completed():
                             return horsies.Ok(Imported(label=value.label))
                         case horsies.NotCompleted() as failure:
                             return failure
+                        case _:
+                            raise AssertionError(f'{value.label}: the waited durable child gave an unexpected outcome')
             case ChildForm.GRAPH:
                 await ctx.start_child(child_graph, cancel_input, when_parent_ends=horsies.ChildAtParentEnd.CANCEL)
                 await ctx.start_child(child_graph, keep_input, when_parent_ends=horsies.ChildAtParentEnd.KEEP_RUNNING)
@@ -136,6 +142,8 @@ def program(mode: Mode) -> Program:
                         return horsies.Ok(Imported(label=value.label))
                     case horsies.NotCompleted() as failure:
                         return failure
+                    case _:
+                        raise AssertionError(f'{value.label}: the waited graph child gave an unexpected outcome')
         return horsies.Ok(Imported(label=value.label))
 
     definitions = horsies.Definitions(tasks=(child_step, flush), workflows=(import_job, child_durable, child_graph))

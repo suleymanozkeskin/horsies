@@ -8,8 +8,9 @@ the scenario groups that other agents write do not meet in one file.
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Sequence
 from datetime import datetime, timedelta
-from typing import Any, Final
+from typing import Any, Final, overload
 
 import horsies
 from tests.e2e.scenarios import invariants as inv
@@ -103,7 +104,7 @@ async def check_attempts_match_ledger(
         assert completed == applied, f'{body} {key}: {completed} completed attempts, {applied} effects applied'
 
 
-async def check_fresh_app_reads(definitions: horsies.Definitions, url: str, outcomes: list[tuple[Any, object]]) -> None:
+async def check_fresh_app_reads(definitions: horsies.Definitions, url: str, outcomes: Sequence[tuple[Any, object]]) -> None:
     """outcome_everywhere, last surface: an app made after the end reads the same outcome of every run."""
     async with open_app(definitions, url) as fresh:
         for run, outcome in outcomes:
@@ -111,18 +112,42 @@ async def check_fresh_app_reads(definitions: horsies.Definitions, url: str, outc
             assert read == outcome, f'{run.id}: a fresh app read {read}, expected {outcome}'
 
 
-async def wait_for_end(app: horsies.AsyncHorsies, run: horsies.AnyRunRef, *, bound: timedelta) -> Any:
+@overload
+async def wait_for_end[In, T, E](
+    app: horsies.AsyncHorsies, run: horsies.TaskRunRef[In, T, E], *, bound: timedelta
+) -> horsies.TaskWaitOutcome[T, E]: ...
+
+
+@overload
+async def wait_for_end[In, T, E](
+    app: horsies.AsyncHorsies, run: horsies.DurableRunRef[In, T, E], *, bound: timedelta
+) -> horsies.DurableWaitOutcome[T, E]: ...
+
+
+@overload
+async def wait_for_end[In, T](
+    app: horsies.AsyncHorsies, run: horsies.GraphRunRef[In, T], *, bound: timedelta
+) -> horsies.GraphWaitOutcome[T]: ...
+
+
+async def wait_for_end(
+    app: horsies.AsyncHorsies, run: horsies.AnyRunRef, *, bound: timedelta
+) -> horsies.TaskWaitOutcome[object, object] | horsies.DurableWaitOutcome[object, object] | horsies.GraphWaitOutcome[object]:
     """`app.wait` of a run that must end within `bound`; a run that stays open fails with its state, its quarantine
     (reason and detail) and the kinds of its history events, so a failed scenario names its cause."""
     outcome = await app.wait(run, max_wait=bound)
     if not isinstance(outcome, horsies.StillOpen):
         return outcome
     state = await app.state(run)
-    kinds = [type(event).__name__ for _, event in await inv.history(app, run)]
+    kinds = (
+        [type(event).__name__ for _, event in await inv.history(app, run)]
+        if isinstance(run, (horsies.DurableRunRef, horsies.GraphRunRef))
+        else []
+    )
     raise AssertionError(f'run {run.id} did not end within {bound}: {outcome}; state {state}; history {kinds}')
 
 
-async def describe_run(app: horsies.AsyncHorsies, run: horsies.AnyRunRef) -> str:
+async def describe_run(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef) -> str:
     """The state, the steps and the history event kinds of a workflow run, for the message of a failed wait."""
     state = await app.state(run)
     steps = [str(s) + f' #{s.number} {s.kind.value}' for s in await inv.steps(app, run)]

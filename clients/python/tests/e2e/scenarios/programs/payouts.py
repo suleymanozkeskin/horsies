@@ -65,7 +65,7 @@ class Program:
     payout: horsies.Task[Label, Done, Any]
     close: horsies.Task[Label, Done, Any]
 
-    def child_definition(self, form: ChildForm) -> Any:
+    def child_definition(self, form: ChildForm) -> horsies.DurableFunction[Label, Done, object] | horsies.Graph[Label, Done]:
         match form:
             case ChildForm.DURABLE:
                 return self.child_durable
@@ -136,9 +136,16 @@ def program(mode: Mode) -> Program:
                             pass
                         case horsies.NotCompleted() as failure:
                             return failure
-                    for outcome in ctx.wait_all(started_cancel, started_keep):
-                        if isinstance(outcome, horsies.NotCompleted):
-                            return outcome
+                        case _:
+                            raise AssertionError(f'{value.label}: the waited durable child gave an unexpected outcome')
+                    outcomes = ctx.wait_all(started_cancel, started_keep)
+                    match outcomes:
+                        case (first, second):
+                            for outcome in (first, second):
+                                if isinstance(outcome, horsies.NotCompleted):
+                                    return outcome
+                        case _:
+                            raise AssertionError(f'{value.label}: wait_all of two pending members reached {outcomes!r}')
                 case ChildForm.GRAPH:
                     started_cancel_graph = ctx.start_child(
                         child_graph, cancel_input, when_parent_ends=horsies.ChildAtParentEnd.CANCEL
@@ -151,9 +158,16 @@ def program(mode: Mode) -> Program:
                             pass
                         case horsies.NotCompleted() as failure:
                             return failure
-                    for graph_outcome in ctx.wait_all(started_cancel_graph, started_keep_graph):
-                        if isinstance(graph_outcome, horsies.NotCompleted):
-                            return graph_outcome
+                        case _:
+                            raise AssertionError(f'{value.label}: the waited graph child gave an unexpected outcome')
+                    graph_outcomes = ctx.wait_all(started_cancel_graph, started_keep_graph)
+                    match graph_outcomes:
+                        case (first, second):
+                            for graph_outcome in (first, second):
+                                if isinstance(graph_outcome, horsies.NotCompleted):
+                                    return graph_outcome
+                        case _:
+                            raise AssertionError(f'{value.label}: wait_all of two pending members reached {graph_outcomes!r}')
             return horsies.Ok(Paid(label=value.label))
 
     else:
@@ -189,9 +203,16 @@ def program(mode: Mode) -> Program:
                             pass
                         case horsies.NotCompleted() as failure:
                             return failure
-                    for outcome in await ctx.wait_all(started_cancel, started_keep):
-                        if isinstance(outcome, horsies.NotCompleted):
-                            return outcome
+                        case _:
+                            raise AssertionError(f'{value.label}: the waited durable child gave an unexpected outcome')
+                    outcomes = await ctx.wait_all(started_cancel, started_keep)
+                    match outcomes:
+                        case (first, second):
+                            for outcome in (first, second):
+                                if isinstance(outcome, horsies.NotCompleted):
+                                    return outcome
+                        case _:
+                            raise AssertionError(f'{value.label}: wait_all of two pending members reached {outcomes!r}')
                 case ChildForm.GRAPH:
                     started_cancel_graph = await ctx.start_child(
                         child_graph, cancel_input, when_parent_ends=horsies.ChildAtParentEnd.CANCEL
@@ -204,9 +225,16 @@ def program(mode: Mode) -> Program:
                             pass
                         case horsies.NotCompleted() as failure:
                             return failure
-                    for graph_outcome in await ctx.wait_all(started_cancel_graph, started_keep_graph):
-                        if isinstance(graph_outcome, horsies.NotCompleted):
-                            return graph_outcome
+                        case _:
+                            raise AssertionError(f'{value.label}: the waited graph child gave an unexpected outcome')
+                    graph_outcomes = await ctx.wait_all(started_cancel_graph, started_keep_graph)
+                    match graph_outcomes:
+                        case (first, second):
+                            for graph_outcome in (first, second):
+                                if isinstance(graph_outcome, horsies.NotCompleted):
+                                    return graph_outcome
+                        case _:
+                            raise AssertionError(f'{value.label}: wait_all of two pending members reached {graph_outcomes!r}')
             return horsies.Ok(Paid(label=value.label))
 
     definitions = horsies.Definitions(tasks=(payout, close), workflows=(batch, child_durable, child_graph))

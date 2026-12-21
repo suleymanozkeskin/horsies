@@ -7,7 +7,7 @@ from __future__ import annotations
 import os
 import signal
 from datetime import datetime, timedelta
-from typing import Any, Final
+from typing import Any, Final, cast, overload
 
 import horsies
 from tests.e2e.scenarios import invariants as inv
@@ -28,15 +28,47 @@ LOOP_BLOCK_BOUND: Final = timedelta(seconds=120)
 shared child, the retry."""
 
 
-async def start_run(app: horsies.AsyncHorsies, workflow: Any, value: object, **options: Any) -> Any:  # SAFETY: `value` is the input of the workflow, of any type; the start call checks it against the input type of the workflow
+@overload
+async def start_run[In, T, E](
+    app: horsies.AsyncHorsies, workflow: horsies.DurableFunction[In, T, E], value: In, **options: Any
+) -> horsies.DurableRunRef[In, T, E]: ...
+
+
+@overload
+async def start_run[In, T](
+    app: horsies.AsyncHorsies, workflow: horsies.Graph[In, T], value: In, **options: Any
+) -> horsies.GraphRunRef[In, T]: ...
+
+
+async def start_run(
+    app: horsies.AsyncHorsies,
+    workflow: horsies.DurableFunction[object, object, object] | horsies.Graph[object, object],
+    value: object,  # SAFETY: the overloads of start_run tie the workflow kind and the input type to the returned ref; the implementation starts whichever kind and input the caller gives
+    **options: Any,
+) -> horsies.AnyWorkflowRunRef:
     """Start a workflow run (the ID_RANGE_NOT_OPEN of a fresh database is retried); gives its ref."""
-    started = await when_range_open(lambda: app.start(workflow, value, **options))
+
+    async def start_once() -> horsies.StartOutcome[horsies.AnyWorkflowRunRef]:
+        # SAFETY: the overloads of start_run tie the workflow kind and its input to the returned ref; app.start starts whichever kind the caller gives
+        return cast(
+            'horsies.StartOutcome[horsies.AnyWorkflowRunRef]',
+            await app.start(workflow, value, **options),  # pyright: ignore[reportCallIssue]  # SAFETY: the overloads of start_run tie the workflow kind and its input to the returned ref; app.start starts whichever kind the caller gives
+        )
+
+    started = await when_range_open(start_once)
     assert isinstance(started, horsies.Started), started
     return started.run
 
 
-async def send_task(app: horsies.AsyncHorsies, task: Any, value: object) -> Any:  # SAFETY: `value` is the input of the task, of any type; the send call checks it against the input type of the task
-    sent = await when_range_open(lambda: app.send(task, value))
+async def send_task[In, T, E](
+    app: horsies.AsyncHorsies, task: horsies.Task[In, T, E], value: In
+) -> horsies.TaskRunRef[In, T, E]:
+    """Send `value` to `task`; gives the ref of the run that the send made."""
+
+    async def send_once() -> horsies.SendOutcome[horsies.TaskRunRef[In, T, E]]:
+        return await app.send(task, value)
+
+    sent = await when_range_open(send_once)
     assert isinstance(sent, horsies.Sent), sent
     return sent.run
 
@@ -67,23 +99,25 @@ def kill_child(worker: WorkerProcess, pid: int) -> None:
     os.kill(pid, signal.SIGKILL)
 
 
-async def task_step_run(app: horsies.AsyncHorsies, root: horsies.AnyWorkflowRunRef, number: int, task: Any) -> Any:
+async def task_step_run[In, T, E](
+    app: horsies.AsyncHorsies, root: horsies.AnyWorkflowRunRef, number: int, task: horsies.Task[In, T, E]
+) -> horsies.TaskRunRef[In, T, E]:
     """The task run of the step `number` of `root`, once the step made it."""
 
-    async def read() -> Any | None:
+    async def read() -> horsies.TaskRunId | None:
         return await inv.step_run_id(app, root, number, task)
 
     return task.ref(await wait_until(read, bound=STEP_BOUND, what=f'the run of step {number} of {root.id}'))
 
 
-def attempt_end_time(attempt: Any) -> datetime:
+def attempt_end_time(attempt: horsies.AttemptFacts) -> datetime:
     """The time at which an ended attempt ended (every end variant carries it)."""
     assert isinstance(attempt, horsies.AttemptEnded), attempt
     return attempt.end.ended_at
 
 
 async def wait_state_change(
-    app: horsies.AsyncHorsies, run: Any, state: horsies.WorkflowRunStateCode, cause: horsies.StateChangeCause
+    app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, state: horsies.WorkflowRunStateCode, cause: horsies.StateChangeCause
 ) -> datetime:
     """Wait until the history of `run` holds the state change to `state` for `cause`; gives its time."""
 
@@ -94,7 +128,7 @@ async def wait_state_change(
 
 
 def state_change_time(
-    events: list[tuple[datetime, Any]], state: horsies.WorkflowRunStateCode, cause: horsies.StateChangeCause
+    events: inv.HistoryEvents, state: horsies.WorkflowRunStateCode, cause: horsies.StateChangeCause
 ) -> datetime | None:
     for at, event in events:
         if isinstance(event, horsies.WorkflowRunStateChangedEvent) and event.state is state and event.cause is cause:
@@ -102,7 +136,7 @@ def state_change_time(
     return None
 
 
-def end_event_time(events: list[tuple[datetime, Any]]) -> datetime:
+def end_event_time(events: inv.HistoryEvents) -> datetime:
     ends = [at for at, event in events if isinstance(event, horsies.WorkflowRunEndedEvent)]
     assert len(ends) == 1, f'{len(ends)} end events'
     return ends[0]
@@ -114,13 +148,13 @@ def effect_time(url: str, effect: str, key: str) -> datetime:
     return times[key]
 
 
-async def wait_not_ended(app: horsies.AsyncHorsies, run: Any) -> None:
+async def wait_not_ended(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef) -> None:
     """The run has not ended now: its outcome is not yet readable."""
     waited = await app.wait(run, max_wait=timedelta(0))
     assert isinstance(waited, horsies.StillOpen), f'{run.id} ended while a thread body still runs: {waited}'
 
 
-def lost_wake_up_codes(events: list[tuple[datetime, Any]]) -> list[horsies.WakeUpEndCode]:
+def lost_wake_up_codes(events: inv.HistoryEvents) -> list[horsies.WakeUpEndCode]:
     """The codes of the wake-ups of a run that ended in a loss (not SUSPENDED, RE_ARMED, YIELDED or ended runs)."""
     kept = {
         horsies.WakeUpEndCode.WORKER_LOST, horsies.WakeUpEndCode.LOST_WITH_SHARED_CHILD_PROCESS,

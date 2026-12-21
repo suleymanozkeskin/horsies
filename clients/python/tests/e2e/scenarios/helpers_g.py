@@ -7,7 +7,7 @@ These helpers add to `harness.py`, `invariants.py` and `helpers_a.py` without ch
 from __future__ import annotations
 
 from datetime import datetime, timedelta
-from typing import Any, Final
+from typing import Final
 from zoneinfo import ZoneInfo
 
 import horsies
@@ -39,9 +39,11 @@ def pids_of(worker: WorkerProcess) -> set[int]:
     return {worker.pid} | {p.pid for p in worker.descendants()}
 
 
-async def task_run_refs(app: horsies.AsyncHorsies, run: Any, definition: Any, numbers: list[int]) -> list[Any]:
+async def task_run_refs[In, T, E](
+    app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, definition: horsies.Task[In, T, E], numbers: list[int]
+) -> list[horsies.TaskRunRef[In, T, E]]:
     """The task run refs that the steps `numbers` of a durable run made, as `definition` refs, in the given order."""
-    refs: list[Any] = []
+    refs: list[horsies.TaskRunRef[In, T, E]] = []
     for number in numbers:
         made = await inv.step_run_id(app, run, number, definition)
         assert made is not None, f'{run.id} step {number} made no run'
@@ -49,12 +51,12 @@ async def task_run_refs(app: horsies.AsyncHorsies, run: Any, definition: Any, nu
     return refs
 
 
-async def ended_steps_of_kind(app: horsies.AsyncHorsies, run: Any, kind: horsies.StepKind) -> int:
+async def ended_steps_of_kind(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, kind: horsies.StepKind) -> int:
     """How many steps of `kind` of a workflow run have ended."""
     return sum(1 for step in await inv.steps(app, run) if isinstance(step, horsies.StepEnded) and step.kind is kind)
 
 
-async def kinds_of_steps(app: horsies.AsyncHorsies, run: Any) -> dict[horsies.StepKind, int]:
+async def kinds_of_steps(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef) -> dict[horsies.StepKind, int]:
     """The number of steps of each kind that a workflow run recorded."""
     counted: dict[horsies.StepKind, int] = {}
     for step in await inv.steps(app, run):

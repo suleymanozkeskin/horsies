@@ -13,10 +13,15 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime, timedelta
 from enum import Enum
-from typing import Any, Final
+from typing import Any, Final, cast, overload
 
 import horsies
 from tests.e2e.scenarios import ledger
+
+type HistoryEvents = list[tuple[datetime, horsies.WorkflowRunEvent]]
+type AttemptTuple = tuple[horsies.AttemptFacts, ...]
+type AnyDefinition = horsies.AnyTask | horsies.AnyWorkflow
+type WorkflowWaitOutcome = horsies.DurableWaitOutcome[object, object] | horsies.GraphWaitOutcome[object]
 
 PAGE_SIZE: Final = 1_000
 """The largest page of a read (the API bound); a scenario's runs have far fewer events or steps."""
@@ -32,9 +37,9 @@ FEED_READ_WAIT: Final = timedelta(seconds=1)
 """One read of the feed waits this long for events: the end event is already committed when this check runs."""
 
 
-async def history(app: horsies.AsyncHorsies, run: Any) -> list[tuple[datetime, Any]]:
+async def history(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef) -> HistoryEvents:
     """Every event of a workflow run, in order."""
-    events: list[tuple[datetime, Any]] = []
+    events: HistoryEvents = []
     after: horsies.PageCursor | None = None
     for _ in range(PAGE_BOUND):
         found = await app.history(run, page_size=PAGE_SIZE, after=after)
@@ -46,7 +51,7 @@ async def history(app: horsies.AsyncHorsies, run: Any) -> list[tuple[datetime, A
     raise AssertionError(f'history of {run.id}: more than {PAGE_BOUND} pages')
 
 
-async def steps(app: horsies.AsyncHorsies, run: Any) -> list[Any]:
+async def steps(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef) -> list[Any]:  # kein-slop: ignore[no-any-returns] -- the step facts carry different run/outcome fields by variant; scenario readers narrow them with isinstance and check the variant
     """Every step of a workflow run, in order (empty while a graph is not built)."""
     facts: list[Any] = []
     after: horsies.PageCursor | None = None
@@ -62,26 +67,104 @@ async def steps(app: horsies.AsyncHorsies, run: Any) -> list[Any]:
     raise AssertionError(f'steps of {run.id}: more than {PAGE_BOUND} pages')
 
 
-async def attempts(app: horsies.AsyncHorsies, run: Any) -> tuple[Any, ...]:
+async def attempts(app: horsies.AsyncHorsies, run: horsies.AnyTaskRunRef) -> Any:  # kein-slop: ignore[no-any-returns] -- the attempt facts are a closed union whose retained end fields differ by variant; scenario readers narrow them with isinstance and check the variant
     found = await app.attempts(run)
     assert isinstance(found, horsies.Found), f'attempts of {run.id}: {found}'
     return found.value
 
 
-def events_of[E](events: list[tuple[datetime, Any]], kind: type[E]) -> list[E]:
+def events_of[E: horsies.WorkflowRunEvent](events: HistoryEvents, kind: type[E]) -> list[E]:
     return [event for _, event in events if isinstance(event, kind)]
 
 
-async def step_run_id(app: horsies.AsyncHorsies, run: Any, step: int | str, definition: Any) -> Any | None:
+def step_has_run(facts: horsies.StepFacts) -> horsies.StepHasRun:
+    """The run that a step made; raises AssertionError when the step made none or has no run."""
+    match facts:
+        case horsies.StepOpen(run=run) | horsies.StepEnded(run=run):
+            assert isinstance(run, horsies.StepHasRun), f'step {facts} made no run'
+            return run
+        case horsies.StepSkipped() | horsies.StepReleased():
+            raise AssertionError(f'step {facts} has no run')
+
+
+def task_run_id_of_step(facts: horsies.StepFacts) -> horsies.TaskRunId:
+    """The task run id of a step that made a task run."""
+    run = step_has_run(facts).run
+    assert isinstance(run, horsies.TaskRunId), f'step run {run} is not a task run'
+    return run
+
+
+def workflow_run_id_of_step(facts: horsies.StepFacts) -> horsies.WorkflowRunId:
+    """The workflow run id of a step that made a child workflow run."""
+    run = step_has_run(facts).run
+    assert isinstance(run, horsies.WorkflowRunId), f'step run {run} is not a workflow run'
+    return run
+
+
+@overload
+async def step_run_id[In, T, E](
+    app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, step: int | str, definition: horsies.Task[In, T, E]
+) -> horsies.TaskRunId | None: ...
+
+
+@overload
+async def step_run_id[In, T, E](
+    app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, step: int | str, definition: horsies.DurableFunction[In, T, E]
+) -> horsies.WorkflowRunId | None: ...
+
+
+@overload
+async def step_run_id[In, T](
+    app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, step: int | str, definition: horsies.Graph[In, T]
+) -> horsies.WorkflowRunId | None: ...
+
+
+@overload
+async def step_run_id(
+    app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, step: int | str, definition: AnyDefinition
+) -> Any: ...  # kein-slop: ignore[no-any-returns] -- the broad overload serves definitions whose kind is chosen at run time; the concrete overloads give the exact run id
+
+
+def ref_of_definition(
+    definition: Any,  # SAFETY: the definition is a task, durable function or graph of the scenario; the caller's ref_of call and the runtime match choose its form
+    made: horsies.TaskRunId | horsies.WorkflowRunId,
+) -> Any:  # kein-slop: ignore[no-any-returns] -- the ref form follows the definition kind chosen at run time; the concrete scenario definitions keep their own typed refs
+    """The ref of `definition` for the run id `made`, once the step made it."""
+    match definition:
+        case horsies.Task():
+            assert isinstance(made, horsies.TaskRunId), made
+            return definition.ref(made)
+        case horsies.DurableFunction():
+            assert isinstance(made, horsies.WorkflowRunId), made
+            return definition.ref(made)
+        case horsies.Graph():
+            assert isinstance(made, horsies.WorkflowRunId), made
+            return definition.ref(made)
+        case _:
+            raise AssertionError(f'not a workflow or task definition: {definition!r}')
+
+
+async def step_run_id(
+    app: horsies.AsyncHorsies,
+    run: horsies.AnyWorkflowRunRef,
+    step: int | str,
+    definition: Any,  # SAFETY: the overloads of step_run_id tie the definition kind to the run form; app.step has one overload per pair and each returns the state whose facts carry the run
+) -> horsies.TaskRunId | horsies.WorkflowRunId | None:
     """The run that a step or a node made, or None while it has made none."""
-    found = await app.step(run, step, definition)
-    if not isinstance(found, horsies.Found):
+    # SAFETY: the overloads of step_run_id tie the definition kind to the run form; app.step has one overload per pair and each returns the state whose facts carry the run
+    read = cast(
+        'horsies.StepReadOutcome[horsies.StepState[object, object, object]]',
+        await app.step(run, step, definition),  # pyright: ignore[reportCallIssue, reportArgumentType]  # SAFETY: the overloads of step_run_id tie the definition kind to the run form; app.step has one overload per pair and each returns the state whose facts carry the run
+    )
+    if not isinstance(read, horsies.Found):
         return None
-    facts = found.value.facts
-    made = getattr(facts, 'run', None)
-    if isinstance(made, horsies.StepHasRun):
-        return made.run
-    return None
+    match read.value.facts:
+        case horsies.StepOpen(run=run_facts) | horsies.StepEnded(run=run_facts):
+            return run_facts.run if isinstance(run_facts, horsies.StepHasRun) else None
+        case horsies.StepSkipped() | horsies.StepReleased():
+            return None
+        case _:
+            raise AssertionError(f'step read for {run.id} step {step} gave unexpected facts {read.value.facts!r}')
 
 
 # --- Invariants
@@ -156,29 +239,28 @@ LOSS_ATTEMPT_CODES: Final = frozenset({
 
 
 def check_attempt_starts(
-    starts: Iterable[ledger.BodyStart], facts: tuple[Any, ...], *, subject: str
+    starts: Iterable[ledger.BodyStart], facts: AttemptTuple, *, subject: str
 ) -> None:
     """no_overlap, from the ledger's starts and the attempt facts: every body start names an attempt of the task run;
     no body of a later attempt began before the attempt before it ended; and when a loss ended an attempt (by recovery
     or by its child process's death), the retry's body began in another process after that end (the process of the
     previous attempt was gone)."""
     ordered = sorted(starts, key=lambda s: s.attempt)
-    numbers = {getattr(attempt, 'number', None) for attempt in facts}
+    numbers = {attempt.number for attempt in facts}
     for start in ordered:
         assert start.attempt in numbers, f'{subject}: body start attempt {start.attempt} is not an attempt of the run: {facts}'
     by_attempt = {start.attempt: start for start in ordered}
     for previous, current in zip(facts, facts[1:], strict=False):
-        previous_number = getattr(previous, 'number', None)
-        current_number = getattr(current, 'number', None)
+        previous_number = previous.number
+        current_number = current.number
         if not isinstance(previous, horsies.AttemptEnded) or previous_number == current_number:
             continue
         previous_end = previous.end.ended_at
-        current_claimed = getattr(current, 'claimed_at', None)
-        if isinstance(current_claimed, datetime):
-            assert current_claimed >= previous_end, (
-                f'{subject}: attempt {current_number} was claimed at {current_claimed}, '
-                f'before attempt {previous_number} ended at {previous_end}'
-            )
+        current_claimed = current.claimed_at
+        assert current_claimed >= previous_end, (
+            f'{subject}: attempt {current_number} was claimed at {current_claimed}, '
+            f'before attempt {previous_number} ended at {previous_end}'
+        )
         if previous_number not in by_attempt or current_number not in by_attempt:
             continue
         previous_start = by_attempt[previous_number]
@@ -239,7 +321,7 @@ class SignalResolution(Enum):
 
 
 async def check_signals_once(
-    app: horsies.AsyncHorsies, run: Any, expected: list[tuple[horsies.SignalDelivery, SignalResolution]]
+    app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, expected: list[tuple[horsies.SignalDelivery, SignalResolution]]
 ) -> None:
     """signals_once: the accepted signals of a run, in order, each with its delivery and its expected resolution,
     resolved exactly once after its acceptance, in event order and per signal name."""
@@ -276,6 +358,8 @@ async def check_signals_once(
                     f'{event}'
                 )
                 left_by_name[event.signal] += 1
+            case _:  # kein-slop: ignore[no-silent-wildcard-case] -- the other workflow events are not signal events
+                pass
     assert consumed_by_name == expected_consumed, (
         f'{run.id}: consumed {dict(consumed_by_name)}, expected {dict(expected_consumed)}'
     )
@@ -290,13 +374,13 @@ async def check_signals_once(
     assert len({e.step for e in consumed}) == len(consumed), f'{run.id}: one step consumed two signals: {consumed}'
 
 
-async def end_event(app: horsies.AsyncHorsies, run: Any) -> Any:
+async def end_event(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef) -> horsies.WorkflowRunEndedEvent:
     ends = events_of(await history(app, run), horsies.WorkflowRunEndedEvent)
     assert len(ends) == 1, f'{run.id}: {len(ends)} end events'
     return ends[0]
 
 
-async def feed_end_event(app: horsies.AsyncHorsies, run: Any) -> Any:
+async def feed_end_event(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef) -> horsies.WorkflowRunEndedEvent:
     """The one end event of `run` in the sequenced feed; read by a fresh reader from the oldest event and compared
     with the history end event. Raises if the feed does not hold the end event within `FEED_END_BOUND`."""
     reader = f'oc1-feed-{uuid.uuid4().hex}'
@@ -334,7 +418,9 @@ async def feed_end_event(app: horsies.AsyncHorsies, run: Any) -> Any:
         assert isinstance(removed, (horsies.ReaderRemoved, horsies.ReaderAlreadyAbsent)), removed
 
 
-async def _check_feed_end(app: horsies.AsyncHorsies, run: Any, history_end: Any) -> None:
+async def _check_feed_end(
+    app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, history_end: horsies.WorkflowRunEndedEvent
+) -> None:
     feed_end = await feed_end_event(app, run)
     assert feed_end.end is history_end.end, (
         f'{run.id}: feed end {feed_end.end}, history end {history_end.end}'
@@ -354,7 +440,7 @@ GRAPH_STEP_END_STATES: Final = frozenset({
 """StepRecorded states that end a graph node step."""
 
 
-async def check_graph_end_order(app: horsies.AsyncHorsies, run: Any) -> None:
+async def check_graph_end_order(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef) -> None:
     """graph_ends_after_nodes (promise G4): a graph run ends only after every node is terminal. The run end event
     time is at or after each node's step end in the history and each node task run's last attempt end. No node
     attempt begins after the run end."""
@@ -388,7 +474,7 @@ async def check_graph_end_order(app: horsies.AsyncHorsies, run: Any) -> None:
             case horsies.StepEnded():
                 match step.kind:
                     case horsies.StepKind.TASK:
-                        if isinstance(step.run, horsies.StepHasRun):
+                        if isinstance(step.run, horsies.StepHasRun) and isinstance(step.run.run, horsies.TaskRunId):
                             facts = await attempts(app, horsies.TaskRunRef.of_id(step.run.run))
                             for attempt in facts:
                                 began = getattr(attempt, 'began_at', None)
@@ -413,7 +499,7 @@ async def check_graph_end_order(app: horsies.AsyncHorsies, run: Any) -> None:
                 raise AssertionError(f'{subject}: unexpected step facts {step}')
 
 
-async def check_workflow_end(app: horsies.AsyncHorsies, run: Any, end: horsies.RunEndKind, outcome: object) -> None:  # SAFETY: `outcome` is the outcome that the run must have ended with, of any class; the function compares its class and members
+async def check_workflow_end(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, end: horsies.RunEndKind, outcome: object) -> None:  # SAFETY: `outcome` is the outcome that the run must have ended with, of any class; the function compares its class and members
     """outcome_everywhere, for one workflow run: app.wait, app.state, the history end event and the feed end event
     agree. A graph run also checks its end order against its nodes."""
     waited = await app.wait(run, max_wait=timedelta(0))
@@ -428,7 +514,7 @@ async def check_workflow_end(app: horsies.AsyncHorsies, run: Any, end: horsies.R
         await check_graph_end_order(app, run)
 
 
-def check_attempt_sequence(facts: tuple[Any, ...], *, subject: str) -> None:
+def check_attempt_sequence(facts: AttemptTuple, *, subject: str) -> None:
     """no_overlap, from the attempt facts the read gives: attempts are in increasing number order; every attempt
     began at or after it was claimed and ended at or after it began; every attempt after the first began at or
     after the attempt before it ended (README rule 5: a retry never starts while the earlier attempt runs).
@@ -440,17 +526,15 @@ def check_attempt_sequence(facts: tuple[Any, ...], *, subject: str) -> None:
         return
     previous_end: datetime | None = None
     previous_number: int | None = None
-    previous_worker: Any = None
+    previous_worker: horsies.WorkerId | None = None
     previous_recovery_loss = False
     for attempt in facts:
-        number = getattr(attempt, 'number', None)
-        assert isinstance(number, int), f'{subject}: attempt without a number: {attempt}'
+        number = attempt.number
         if previous_number is not None:
             assert number >= previous_number, f'{subject}: attempt {number} follows attempt {previous_number}'
         previous_number = number
-        claimed = getattr(attempt, 'claimed_at', None)
-        assert isinstance(claimed, datetime), f'{subject}: attempt {number} has no claimed time: {attempt}'
-        began = getattr(attempt, 'began_at', None)
+        claimed = attempt.claimed_at
+        began = attempt.began_at
         match attempt:
             case horsies.AttemptEnded():
                 ended = attempt.end.ended_at
@@ -476,7 +560,7 @@ def check_attempt_sequence(facts: tuple[Any, ...], *, subject: str) -> None:
                     f'the worker of the lost attempt {number - 1} was not gone'
                 )
         previous_end = ended
-        previous_worker = getattr(attempt, 'worker', None)
+        previous_worker = attempt.worker
         previous_recovery_loss = (
             isinstance(attempt, horsies.AttemptEnded)
             and isinstance(attempt.end, horsies.AttemptEndedByHorsies)
@@ -485,7 +569,7 @@ def check_attempt_sequence(facts: tuple[Any, ...], *, subject: str) -> None:
 
 
 def check_lost_then_retried(
-    facts: tuple[Any, ...], *, worker: horsies.WorkerId, subject: str, last_completed: bool = True
+    facts: AttemptTuple, *, worker: horsies.WorkerId, subject: str, last_completed: bool = True
 ) -> int:
     """crash_traceable: every attempt that the kill ended reads ATTEMPT_LOST_WITH_WORKER, ended by recovery, on the
     killed worker; the last attempt is not a loss. It is AttemptCompleted when `last_completed` is true (the
@@ -534,11 +618,11 @@ WAKE_UP_LOSS_CODES: Final = frozenset(
 
 async def check_lost_wake_ups(
     app: horsies.AsyncHorsies,
-    run: Any,
+    run: horsies.AnyWorkflowRunRef,
     worker: horsies.WorkerId,
     *,
     expected_code: horsies.WakeUpEndCode = horsies.WakeUpEndCode.WORKER_LOST,
-    attempts: Iterable[tuple[Any, ...]] = (),
+    attempts: Iterable[AttemptTuple] = (),
     require_loss: bool = True,
 ) -> int:
     """crash_traceable, for wake-ups: every wake-up end that is a loss code equals `expected_code`, names the killed
@@ -614,16 +698,16 @@ def _attempt_code_for_wake_up(code: horsies.WakeUpEndCode) -> horsies.BuiltInCod
             return None
 
 
-async def check_origin(app: horsies.AsyncHorsies, run: Any, origin: object) -> None:  # SAFETY: `origin` is the origin that the run must have, of any origin class; the function compares it with the read
-    """lineage: the origin of a workflow run (its state; the root origin is read inside the run's own code)."""
+async def check_origin(app: horsies.AsyncHorsies, run: horsies.AnyRunRef, origin: object) -> None:  # SAFETY: `origin` is the origin that the run must have, of any origin class; the function compares it with the read
+    """lineage: the origin of a task or workflow run (its state; the root origin is read inside the run's own code)."""
     state = await app.state(run)
     assert isinstance(state, horsies.Found), state
     assert state.value.origin == origin, f'{run.id}: origin {state.value.origin}, expected {origin}'
 
 
 async def check_end_reads(
-    app: horsies.AsyncHorsies, run: Any, end: horsies.RunEndKind, matches: Callable[[object], bool], *, subject: str
-) -> Any:
+    app: horsies.AsyncHorsies, run: horsies.AnyRunRef, end: horsies.RunEndKind, matches: Callable[[object], bool], *, subject: str
+) -> WorkflowWaitOutcome | horsies.TaskWaitOutcome[object, object]:
     """outcome_everywhere, for a run whose outcome carries a reason that has no equality (a refusal, an end join, a
     cancel cause): `app.wait` gives an outcome that `matches` accepts, `app.state` reads the end, and a workflow run's
     history end event reads the same end. Gives the waited outcome. A graph run also checks its end order against its
@@ -727,7 +811,7 @@ def check_body_starts_after_crash(
 
 
 async def check_workflow_not_completed(
-    app: horsies.AsyncHorsies, run: Any, end: horsies.RunEndKind, reason_kind: type, code: object  # SAFETY: `code` is the end code that the reason must carry, a code of any catalog
+    app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, end: horsies.RunEndKind, reason_kind: type[horsies.Reason], code: object  # SAFETY: `code` is the end code that the reason must carry, a code of any catalog
 ) -> None:
     """outcome_everywhere, for a workflow run that ended with no output: `app.wait` reads `NotCompleted(reason)` with a
     reason of type `reason_kind` and the code `code`, `app.state` reads `RunEnded(end)`, and the one end event agrees.
@@ -747,20 +831,26 @@ async def check_workflow_not_completed(
         await check_graph_end_order(app, run)
 
 
-async def state_causes(app: horsies.AsyncHorsies, run: Any) -> list[horsies.StateChangeCause]:
+async def state_causes(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef) -> list[horsies.StateChangeCause]:
     """The cause of every state change of a workflow run, in order."""
     return [e.cause for e in events_of(await history(app, run), horsies.WorkflowRunStateChangedEvent) if e.run == run.id]
 
 
-async def step_was_completed(app: horsies.AsyncHorsies, run: Any, step: int | str, definition: Any) -> bool:
+async def step_was_completed(
+    app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, step: int | str, definition: AnyDefinition
+) -> bool:
     """True when the step or node ended with a `Completed` outcome; False when it has another outcome or none."""
-    found = await app.step(run, step, definition)
-    assert isinstance(found, horsies.Found), f'{run.id} step {step}: {found}'
-    return isinstance(found.value.outcome, horsies.Completed)
+    # SAFETY: the definition is a task, durable function or graph; each overload of app.step returns the step state of that definition kind, and all step states carry outcomes
+    read = cast(
+        'horsies.StepReadOutcome[horsies.StepState[object, object, object]]',
+        await app.step(run, step, definition),  # pyright: ignore[reportCallIssue, reportArgumentType]  # SAFETY: the definition is a task, durable function or graph; each overload of app.step returns the step state of that definition kind, and all step states carry outcomes
+    )
+    assert isinstance(read, horsies.Found), f'{run.id} step {step}: {read}'
+    return isinstance(read.value.outcome, horsies.Completed)
 
 
 async def check_completed_iff_effect(
-    app: horsies.AsyncHorsies, url: str, run: Any, step: int | str, definition: Any, *, effect: str, key: str
+    app: horsies.AsyncHorsies, url: str, run: horsies.AnyWorkflowRunRef, step: int | str, definition: AnyDefinition, *, effect: str, key: str
 ) -> None:
     """history_matches_effects, for one task step: the step read `Completed` exactly when its effect is in the ledger.
     A completed step without its effect, or an effect of a step that did not complete, is a mismatch."""

@@ -10,7 +10,7 @@ import asyncio
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any, Final
+from typing import Final
 from urllib.parse import urlsplit
 
 import psycopg
@@ -51,21 +51,23 @@ def is_lost_with_worker(outcome: object) -> bool:  # SAFETY: `outcome` is a valu
     )
 
 
-async def node_read(app: horsies.AsyncHorsies, run: horsies.GraphRunRef[object, object], node_id: str, definition: Any) -> Any:
+async def node_read[In, T, E](
+    app: horsies.AsyncHorsies, run: horsies.GraphRunRef[object, object], node_id: str, definition: horsies.Task[In, T, E]
+) -> horsies.StepState[T, E]:
     """The read of one node of a graph run (its outcome and its facts)."""
     found = await app.step(run, node_id, definition)
     assert isinstance(found, horsies.Found), f'node {node_id} of {run.id}: {found}'
     return found.value
 
 
-def attempt_interval(attempt: Any) -> tuple[datetime, datetime]:
+def attempt_interval(attempt: horsies.AttemptFacts) -> tuple[datetime, datetime]:
     """The time from which an ended attempt ran to its end (it must have begun)."""
     assert isinstance(attempt, horsies.AttemptEnded), attempt
     assert attempt.began_at is not None, f'attempt {attempt.number} never began'
     return attempt.began_at, attempt.end.ended_at
 
 
-async def check_lost_once(app: horsies.AsyncHorsies, run: Any, *, worker: horsies.WorkerId, subject: str) -> None:
+async def check_lost_once(app: horsies.AsyncHorsies, run: horsies.AnyTaskRunRef, *, worker: horsies.WorkerId, subject: str) -> None:
     """crash_traceable: the task run has exactly one attempt; it ended `ATTEMPT_LOST_WITH_WORKER`, ended by recovery, on
     the killed worker."""
     facts = await inv.attempts(app, run)
@@ -79,7 +81,7 @@ async def check_lost_once(app: horsies.AsyncHorsies, run: Any, *, worker: horsie
     assert attempt.worker == worker, f'{subject}: lost on {attempt.worker}, the killed worker is {worker}'
 
 
-async def check_queue(app: horsies.AsyncHorsies, run: Any, queue_name: str, *, subject: str) -> None:
+async def check_queue(app: horsies.AsyncHorsies, run: horsies.AnyTaskRunRef, queue_name: str, *, subject: str) -> None:
     """The task run waited on the queue `queue_name`."""
     state = await app.state(run)
     assert isinstance(state, horsies.Found), f'{subject}: {state}'

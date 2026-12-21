@@ -161,13 +161,44 @@ def database_step_worker(name: str, *, isolated: int, shared_seats: int, linger:
 # --- Test side
 
 
-async def child_run(app: horsies.AsyncHorsies, parent: Any, step: int | str, definition: Any, *, what: str) -> Any:
+@overload
+async def child_run[In, T, E](
+    app: horsies.AsyncHorsies, parent: horsies.AnyWorkflowRunRef, step: int | str, definition: horsies.Task[In, T, E], *, what: str
+) -> horsies.TaskRunRef[In, T, E]: ...
+
+
+@overload
+async def child_run[In, T, E](
+    app: horsies.AsyncHorsies, parent: horsies.AnyWorkflowRunRef, step: int | str, definition: horsies.DurableFunction[In, T, E], *, what: str
+) -> horsies.DurableRunRef[In, T, E]: ...
+
+
+@overload
+async def child_run[In, T](
+    app: horsies.AsyncHorsies, parent: horsies.AnyWorkflowRunRef, step: int | str, definition: horsies.Graph[In, T], *, what: str
+) -> horsies.GraphRunRef[In, T]: ...
+
+
+@overload
+async def child_run(
+    app: horsies.AsyncHorsies, parent: horsies.AnyWorkflowRunRef, step: int | str, definition: horsies.AnyWorkflow, *, what: str
+) -> horsies.AnyWorkflowRunRef: ...
+
+
+async def child_run(
+    app: horsies.AsyncHorsies,
+    parent: horsies.AnyWorkflowRunRef,
+    step: int | str,
+    definition: Any,  # SAFETY: the overloads of child_run tie the definition kind to the returned ref; this implementation runs the step read for whichever definition kind the caller gives
+    *,
+    what: str,
+) -> horsies.AnyTaskRunRef | horsies.AnyWorkflowRunRef:
     """The ref of the run that step or node `step` of `parent` made, once it made it."""
 
-    async def read() -> Any | None:
+    async def read() -> horsies.TaskRunId | horsies.WorkflowRunId | None:
         return await inv.step_run_id(app, parent, step, definition)
 
-    return definition.ref(await wait_until(read, bound=STEP_BOUND, what=what))
+    return inv.ref_of_definition(definition, await wait_until(read, bound=STEP_BOUND, what=what))
 
 
 async def wait_body_keys(url: str, body: str, keys: set[str], *, count: int = 1) -> None:

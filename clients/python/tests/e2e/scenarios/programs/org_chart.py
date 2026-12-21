@@ -113,11 +113,11 @@ def program(mode: Mode) -> Program:
             case horsies.NotCompleted() as failure:
                 return failure
 
-    input_types: list[Any] = [Level]
+    input_types: list[object] = [Level]
     for _ in range(1, CHAIN_DEFINITIONS):
-        input_types.append(horsies.RunEndHookInput[input_types[-1], Done, Any])
-    chains: list[Any] = []
-    hook_target: Any | None = None
+        input_types.append(horsies.RunEndHookInput[input_types[-1], Done, object])
+    chains: list[horsies.DurableFunction[object, Done, object]] = []
+    hook_target: horsies.DurableFunction[object, Done, object] | None = None
     for level in range(CHAIN_DEFINITIONS - 1, -1, -1):
         chains.append(_chain_definition(level, input_types[level], hook_target, stamp, execution))
         hook_target = chains[-1]
@@ -126,13 +126,22 @@ def program(mode: Mode) -> Program:
     return Program(mode=mode, definitions=definitions, walk=walk, chains=tuple(chains), visit=visit, stamp=stamp)
 
 
-def _chain_definition(level: int, input_type: Any, hook_target: Any | None, stamp: Any, execution: horsies.Execution) -> Any:
-    async def body(ctx: horsies.AsyncWorkflowContext, value: Any) -> horsies.WorkflowResult[Done]:
+def _chain_definition(
+    level: int,
+    input_type: object,  # SAFETY: the chain input type is built at run time as a nested RunEndHookInput expression; it is assigned to the body annotation of the dynamically built durable function
+    hook_target: horsies.DurableFunction[object, Done, object] | None,
+    stamp: horsies.Task[Stamp, Stamped, Never],
+    execution: horsies.Execution,
+) -> horsies.DurableFunction[object, Done, object]:
+    async def body(ctx: horsies.AsyncWorkflowContext, value: object) -> horsies.WorkflowResult[Done]:  # SAFETY: the chain body reads no input value; the body annotation is replaced at run time by input_type, of the chain's level
+        _ = value
         match await ctx.run_step(stamp, Stamp(key=str(level))):
             case horsies.Completed():
                 return horsies.Ok(Done(level=level))
             case horsies.NotCompleted() as failure:
                 return failure
+            case _:
+                raise AssertionError(f'cmp07 chain {level}: unexpected step outcome')
 
     body.__annotations__ = {'ctx': horsies.AsyncWorkflowContext, 'value': input_type, 'return': horsies.WorkflowResult[Done]}
     hooks = () if hook_target is None else (horsies.EndHook.workflow(hook_target),)
