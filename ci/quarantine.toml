@@ -1,0 +1,20 @@
+# Tests left out of the fast verification check while their fix is open.
+# A test in this list is not counted as passing there; the complete confidence
+# run still runs it, with repetitions, and reports it. An entry leaves this
+# list only with its fix.
+#
+# Each entry is a table with four required string keys:
+#   test      the test id as its runner names it:
+#               pytest:  clients/python/tests/unit/test_file.py::test_name
+#               cargo:   module::path::test_name
+#               bun:     clients/typescript/tests/unit/file.test.ts::test title
+#               node:    clients/typescript/tests/loader/file.test.ts::test title
+#   owner     the work item that owns the fix (its title or ledger key)
+#   date      the day the entry was added, YYYY-MM-DD
+#   evidence  the failing run references (report path, run id, or log name)
+#
+# Example entry:
+#   entries = [{ test = "clients/python/tests/unit/test_file.py::test_name", owner = "the work item that fixes the test", date = "2026-12-21", evidence = "confidence run report at path" }]
+
+version = 1
+entries = []
