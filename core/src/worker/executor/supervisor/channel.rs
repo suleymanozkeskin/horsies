@@ -40,8 +40,37 @@ use crate::worker::executor::protocol::{
 
 /// After an EOF, the wait for the child's exit before it is killed.
 pub const CHANNEL_LOST_GRACE: Duration = Duration::from_millis(200);
-/// After a death, the longest read of what the child wrote.
+/// After a death, the longest read of what the child wrote. Engine tuning:
+/// a longer value tolerates a longer host delay of the reader and can save a
+/// frame the child wrote, at the cost of a later loss verdict; a shorter value
+/// reports a dead child whose socket a helper holds sooner. Every complete
+/// frame the child wrote is in the socket buffer, but a reader that stalls
+/// past this deadline still reports the attempt lost although it ended; the
+/// attempt then follows its crash rule. The fault harness mirrors it as
+/// `CHILD_DRAIN_DEADLINE_MS` (`faults/tier1/app/config.py`).
 pub const DRAIN_DEADLINE: Duration = Duration::from_secs(5);
+/// The end of the drain after the observed exit of a child: `DRAIN_DEADLINE`
+/// from the first observation of the exit, fixed there. Reading the buffered
+/// frames does not move it.
+#[derive(Debug, Default)]
+pub(super) struct DrainDeadline {
+    at: Option<Instant>,
+}
+
+impl DrainDeadline {
+    /// Notes the observation of the exit; later calls do nothing.
+    pub(super) fn observed(&mut self) {
+        let _ = self.until();
+    }
+
+    /// The instant at which the drain ends. The first call fixes it from
+    /// `Instant::now()`; every later call returns the same instant.
+    pub(super) fn until(&mut self) -> Instant {
+        *self
+            .at
+            .get_or_insert_with(|| Instant::now() + DRAIN_DEADLINE)
+    }
+}
 /// The longest wait for an exit after a `SIGKILL`.
 pub const CHILD_KILL_WAIT: Duration = crate::worker::liveness::CHILD_KILL_WAIT;
 /// The longest wait for a child to exit after a stop frame.
@@ -672,6 +701,7 @@ pub struct ChildChannel {
     shared: Arc<InboxShared>,
     reader_task: JoinHandle<()>,
     exit: watch::Receiver<ExitState>,
+    drain_deadline: DrainDeadline,
     spawner: SpawnerHandle,
     kill_mark: WorkerKillMark,
     drop_kill: KillOnDrop,
@@ -827,6 +857,7 @@ impl ChildChannel {
             shared,
             reader_task,
             exit: spawned.exit,
+            drain_deadline: DrainDeadline::default(),
             spawner,
             kill_mark: WorkerKillMark::default(),
             drop_kill,
@@ -922,10 +953,13 @@ impl ChildChannel {
             .map_err(|error| SendFailure::Write(error.kind()))
     }
 
-    fn observe(&self) -> Observed {
+    fn observe(&mut self) -> Observed {
         let mut inbox = self.shared.lock();
         let frame = inbox.frames.pop_front();
         let exited = *self.exit.borrow() != ExitState::Running;
+        if exited {
+            self.drain_deadline.observed();
+        }
         match (frame, exited, &inbox.phase) {
             (Some(frame), _, _) => Observed::Frame(frame),
             (None, true, _) => Observed::Exited,
@@ -971,7 +1005,7 @@ impl ChildChannel {
     /// ends on a quiet socket: the reader task can be delayed while a
     /// complete frame waits in the socket buffer.
     async fn verdict_after_exit(&mut self) -> FrameWait {
-        let until = Instant::now() + DRAIN_DEADLINE;
+        let until = self.drain_deadline.until();
         loop {
             let shared = Arc::clone(&self.shared);
             let notified = shared.notify.notified();
@@ -1013,6 +1047,7 @@ impl ChildChannel {
             ReaderEnd::Eof | ReaderEnd::ReadFailed(_) => {
                 let _ = self.wait_exit(CHANNEL_LOST_GRACE).await;
                 if self.has_exited() {
+                    self.drain_deadline.observed();
                     return self.verdict_after_exit().await;
                 }
                 #[cfg(test)]

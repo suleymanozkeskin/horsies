@@ -728,12 +728,12 @@ core/src/worker/executor/supervisor/boot.rs	30	SLOT_DOWN_FIRST_DELAY	Duration	Du
 core/src/worker/executor/supervisor/boot.rs	31	SLOT_DOWN_MAX_DELAY	Duration	Duration::from_secs(60)	no
 core/src/worker/executor/supervisor/boot.rs	33	SLOT_DOWN_DELAY_DOUBLINGS	u32	6	no
 core/src/worker/executor/supervisor/channel.rs	42	CHANNEL_LOST_GRACE	Duration	Duration::from_millis(200)	no
-core/src/worker/executor/supervisor/channel.rs	44	DRAIN_DEADLINE	Duration	Duration::from_secs(5)	no
-core/src/worker/executor/supervisor/channel.rs	48	CHILD_STOP_TIMEOUT	Duration	Duration::from_secs(10)	no
-core/src/worker/executor/supervisor/channel.rs	50	JOINED_WRITE_BODY_BYTES	usize	1 << 16	no
-core/src/worker/executor/supervisor/channel.rs	53	FRAME_WRITE_BOUND	Duration	Duration::from_secs(30)	no
-core/src/worker/executor/supervisor/channel.rs	147	MAILBOX_FRAMES_PER_SEAT	usize	5	no
-core/src/worker/executor/supervisor/channel.rs	150	MAILBOX_FRAMES_PER_CHILD	usize	2	no
+core/src/worker/executor/supervisor/channel.rs	51	DRAIN_DEADLINE	Duration	Duration::from_secs(5)	no
+core/src/worker/executor/supervisor/channel.rs	77	CHILD_STOP_TIMEOUT	Duration	Duration::from_secs(10)	no
+core/src/worker/executor/supervisor/channel.rs	79	JOINED_WRITE_BODY_BYTES	usize	1 << 16	no
+core/src/worker/executor/supervisor/channel.rs	82	FRAME_WRITE_BOUND	Duration	Duration::from_secs(30)	no
+core/src/worker/executor/supervisor/channel.rs	176	MAILBOX_FRAMES_PER_SEAT	usize	5	no
+core/src/worker/executor/supervisor/channel.rs	179	MAILBOX_FRAMES_PER_CHILD	usize	2	no
 core/src/worker/executor/supervisor/exit_watch.rs	27	POLLED_EXIT_INTERVAL	Duration	Duration::from_millis(50)	no
 core/src/worker/executor/supervisor/exit_watch.rs	160	KQUEUE_EVENTS	usize	64	no
 core/src/worker/executor/supervisor/socket.rs	12	SOCKET_BUFFER_BYTES	libc::c_int	4 << 20	no

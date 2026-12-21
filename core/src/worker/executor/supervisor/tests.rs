@@ -1441,3 +1441,16 @@ async fn a_death_after_a_closed_channel_and_the_grace_reports_the_child_died() {
     let _ = child.dispose().await;
     stop(spawner);
 }
+
+/// The drain deadline is counted once from the observed exit: returning a
+/// frame after the exit does not move the bound.
+#[tokio::test(start_paused = true)]
+async fn the_drain_deadline_is_counted_once_from_the_observed_exit() {
+    let mut drain = super::channel::DrainDeadline::default();
+    drain.observed();
+    let first = drain.until();
+    tokio::time::advance(super::channel::DRAIN_DEADLINE / 2).await;
+    assert_eq!(drain.until(), first);
+    tokio::time::advance(super::channel::DRAIN_DEADLINE / 2 + Duration::from_millis(1)).await;
+    assert_eq!(drain.until(), first);
+}
