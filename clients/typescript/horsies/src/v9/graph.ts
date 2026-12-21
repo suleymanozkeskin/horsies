@@ -553,7 +553,13 @@ function extractRunLimitKeyField(def: unknown): string | null {
  * no static input, and exactly one binding which is a `NODE_VALUE` binding with an empty field.
  */
 export function isWholeValueInput(staticInputJson: string | null, bindings: readonly BindingDataJson[]): boolean {
-  return staticInputJson === null && bindings.length === 1 && bindings[0]!.NODE_VALUE?.field === "";
+  const [onlyBinding, ...otherBindings] = bindings;
+  return (
+    staticInputJson === null &&
+    onlyBinding !== undefined &&
+    otherBindings.length === 0 &&
+    onlyBinding.NODE_VALUE?.field === ""
+  );
 }
 
 function boundFieldsOf(bindings: readonly BindingDataJson[]): ReadonlySet<string> {

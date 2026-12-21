@@ -217,7 +217,11 @@ export function buildWorkflows(options: BuildOptions): WorkflowSet {
         return await (c.runStep as (t: unknown, i: unknown, o: unknown) => Promise<unknown>)(tasks.gen_task_slow, stepIn, options);
       case "gen_task_fanout":
         return await (c.runStep as (t: unknown, i: unknown, o: unknown) => Promise<unknown>)(tasks.gen_task_fanout, stepIn, options);
-      default:
+      case "gen_task_refuse":
+      case "gen_task_wait":
+      case "gen_db_step":
+      case "gen_db_step_retry":
+      case "gen_hook_task":
         throw new Error(`${work.path}: ${work.palette_task} is no queued task`);
     }
   }
@@ -241,7 +245,12 @@ export function buildWorkflows(options: BuildOptions): WorkflowSet {
         return await (c.runInlineStep as (t: unknown, i: unknown, o: unknown) => Promise<unknown>)(tasks.gen_task_exponential, stepIn, options);
       case "gen_task_slow":
         return await (c.runInlineStep as (t: unknown, i: unknown, o: unknown) => Promise<unknown>)(tasks.gen_task_slow, stepIn, options);
-      default:
+      case "gen_task_fanout":
+      case "gen_task_refuse":
+      case "gen_task_wait":
+      case "gen_db_step":
+      case "gen_db_step_retry":
+      case "gen_hook_task":
         throw new Error(`${work.path}: ${work.palette_task} is no inline task`);
     }
   }
@@ -255,7 +264,15 @@ export function buildWorkflows(options: BuildOptions): WorkflowSet {
         return await (c.runDatabaseStep as (t: unknown, i: unknown, o: unknown) => Promise<unknown>)(tasks.gen_db_step, stepIn, options);
       case "gen_db_step_retry":
         return await (c.runDatabaseStep as (t: unknown, i: unknown, o: unknown) => Promise<unknown>)(tasks.gen_db_step_retry, stepIn, options);
-      default:
+      case "gen_task_none":
+      case "gen_task_declared":
+      case "gen_task_loss":
+      case "gen_task_exponential":
+      case "gen_task_slow":
+      case "gen_task_fanout":
+      case "gen_task_refuse":
+      case "gen_task_wait":
+      case "gen_hook_task":
         throw new Error(`${work.path}: ${work.palette_task} is no database step`);
     }
   }
@@ -278,7 +295,11 @@ export function buildWorkflows(options: BuildOptions): WorkflowSet {
         return await (c.startStep as (t: unknown, i: unknown, o: unknown) => Promise<unknown>)(tasks.gen_task_slow, stepIn, options);
       case "gen_task_fanout":
         return await (c.startStep as (t: unknown, i: unknown, o: unknown) => Promise<unknown>)(tasks.gen_task_fanout, stepIn, options);
-      default:
+      case "gen_task_refuse":
+      case "gen_task_wait":
+      case "gen_db_step":
+      case "gen_db_step_retry":
+      case "gen_hook_task":
         throw new Error(`${work.path}: ${work.palette_task} is no queued task`);
     }
   }
@@ -301,7 +322,10 @@ export function buildWorkflows(options: BuildOptions): WorkflowSet {
         return await (c.send as (t: unknown, i: unknown) => Promise<unknown>)(tasks.gen_task_refuse, stepIn);
       case "gen_task_wait":
         return await (c.send as (t: unknown, i: unknown) => Promise<unknown>)(tasks.gen_task_wait, stepIn);
-      default:
+      case "gen_task_fanout":
+      case "gen_db_step":
+      case "gen_db_step_retry":
+      case "gen_hook_task":
         throw new Error(`${work.path}: ${work.palette_task} cannot be sent`);
     }
   }
@@ -324,7 +348,10 @@ export function buildWorkflows(options: BuildOptions): WorkflowSet {
         return await (c.sendKeyed as (t: unknown, i: unknown, o: unknown) => Promise<unknown>)(tasks.gen_task_refuse, stepIn, { key: once });
       case "gen_task_wait":
         return await (c.sendKeyed as (t: unknown, i: unknown, o: unknown) => Promise<unknown>)(tasks.gen_task_wait, stepIn, { key: once });
-      default:
+      case "gen_task_fanout":
+      case "gen_db_step":
+      case "gen_db_step_retry":
+      case "gen_hook_task":
         throw new Error(`${work.path}: ${work.palette_task} cannot be sent`);
     }
   }
@@ -799,7 +826,11 @@ export function buildWorkflows(options: BuildOptions): WorkflowSet {
         return taskOptions(tasks.gen_task_slow);
       case "gen_task_fanout":
         return taskOptions(tasks.gen_task_fanout);
-      default:
+      case "gen_task_refuse":
+      case "gen_task_wait":
+      case "gen_db_step":
+      case "gen_db_step_retry":
+      case "gen_hook_task":
         throw new Error(`${node.id}: ${node.work.palette_task} is no queued task`);
     }
   }

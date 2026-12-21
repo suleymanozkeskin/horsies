@@ -10,6 +10,7 @@ import {
   Duration,
   GraphRunRef,
   h,
+  ignore,
   implement,
   NOT_KNOWN,
   ok,
@@ -159,9 +160,9 @@ describe("a run ref made from an id alone carries no made-up name or version", (
         const wfById = DurableRunRef.ofId(startedWf.run.id);
         const taskById = TaskRunRef.ofId(startedTask.run.id);
 
-        await rt.app.cancel(wfById, { runningSteps: "STOP_RUNNING_STEPS", reason: "end-for-rerun" });
-        await rt.app.cancel(taskById, { scope: "STOP_IF_RUNNING", reason: "end-for-rerun" });
-        await rt.runUntilIdle({ maxSteps: 1000 });
+        ignore(await rt.app.cancel(wfById, { runningSteps: "STOP_RUNNING_STEPS", reason: "end-for-rerun" }));
+        ignore(await rt.app.cancel(taskById, { scope: "STOP_IF_RUNNING", reason: "end-for-rerun" }));
+        ignore(await rt.runUntilIdle({ maxSteps: 1000 }));
 
         // Outside caller transaction: both locate by id.
         const wfRerun = await rt.app.rerun(wfById, { reason: "outside-wf" });

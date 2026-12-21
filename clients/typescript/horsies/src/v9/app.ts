@@ -3154,12 +3154,9 @@ export function createHorsiesApp(
     const defaultQueueName = isDatabaseStep ? "(unknown)" : def._execution._queue.name;
     const queueNames = new Set(items.map((item) => item.queue?.name ?? defaultQueueName));
 
+    const [firstQueueName, secondQueueName] = queueNames;
     const queueName =
-      queueNames.size === 0
-        ? defaultQueueName
-        : queueNames.size === 1
-          ? [...queueNames][0]!
-          : "(unknown)";
+      firstQueueName === undefined ? defaultQueueName : secondQueueName === undefined ? firstQueueName : "(unknown)";
 
     const record = (outcome: object): object => {
       recordTaskSend(task.name, queueName, outcome, startedAt);
