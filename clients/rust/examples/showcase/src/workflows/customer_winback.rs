@@ -1,46 +1,52 @@
 //! The win-back workflow: sweep the abandoned carts, then send the
 //! win-back segment to them.
 
-use horsies::{HorsiesError, WorkflowDefinition, WorkflowDefinitionConfig, WorkflowSpecBuilder};
+use std::time::Duration;
+
+use horsies::Task;
+use horsies::{AllOf, Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, RunDeadline};
 
 use crate::domain::MarketingBlast;
-use crate::tasks::analytics::abandoned_cart_sweep;
-use crate::tasks::notify::winback_blast;
+use crate::tasks::analytics::{AbandonedCartSweepInput, AbandonedCartSweepTask};
+use crate::tasks::notify::{WinbackBlast, WinbackBlastInput};
 use crate::tuning;
 
-/// The segment that the definition sends to.
+/// The segment that the graph sends to.
 pub const SEGMENT: &str = "CHECK-SEGMENT";
 
-/// The win-back workflow. Its result is the send.
+/// The win-back workflow. Its output is the send.
 pub struct CustomerWinback;
 
-impl WorkflowDefinition for CustomerWinback {
+#[horsies::workflow]
+impl Graph for CustomerWinback {
+    const NAME: &'static str = "customer_winback";
+    const VERSION: u16 = 1;
+    type Input = ();
     type Output = MarketingBlast;
-    type Parameters = ();
 
-    fn name() -> &'static str {
-        "customer_winback"
+    fn spec() -> GraphSpec<Self> {
+        GraphSpec::new(
+            Execution::Shared,
+            RunDeadline::After(Duration::from_secs(3_600)),
+            (),
+        )
     }
 
-    fn definition_key() -> &'static str {
-        "acme.customer_winback.v1"
-    }
-
-    fn define(builder: &mut WorkflowSpecBuilder) -> Result<WorkflowDefinitionConfig, HorsiesError> {
-        let sweep = builder.task(
-            abandoned_cart_sweep::node()
-                .node_id("abandoned_cart_sweep")
-                .set(
-                    abandoned_cart_sweep::fields::older_than_minutes(),
-                    tuning::ABANDONED_CART_AGE_MINUTES,
-                )?,
-        )?;
-        let blast = builder.task(
-            winback_blast::node()
-                .node_id("winback_blast")
-                .set(winback_blast::fields::segment(), SEGMENT.to_owned())?
-                .arg_from(winback_blast::fields::sweep(), sweep),
-        )?;
-        Ok(WorkflowDefinitionConfig::new().output(blast))
+    fn build(g: &mut GraphBuilder, _input: ()) -> GraphEnd<MarketingBlast> {
+        let sweep = g.task(
+            "abandoned_cart_sweep",
+            AbandonedCartSweepTask::call(AbandonedCartSweepInput {
+                older_than_minutes: tuning::ABANDONED_CART_AGE_MINUTES,
+            }),
+        );
+        let blast = g.task_after(
+            "winback_blast",
+            WinbackBlast::call(WinbackBlastInput {
+                segment: SEGMENT.to_owned(),
+                sweep: sweep.outcome(),
+            }),
+            AllOf::new().completed(&sweep),
+        );
+        g.end(&blast, AllOf::new().completed(&blast))
     }
 }

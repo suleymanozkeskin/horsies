@@ -1,23 +1,23 @@
 //! Failure and recovery scenario.
 
-use crate::tasks::analytics::flaky_export;
+use crate::tasks::analytics::{FlakyExport, FlakyExportInput};
 use crate::tuning;
 
-use super::{bullet, heading, prepare_database, register_runtime, say, ScenarioResult};
+use super::{bullet, heading, prepare_database, register_runtime, say, send_task, ScenarioResult};
+use horsies::Task;
 
 pub async fn run() -> ScenarioResult<()> {
     heading("Acme Clothing — chaos");
     let (settings, store) = prepare_database().await?;
-    let showcase = register_runtime(settings.sqlx_url())?;
+    let app = register_runtime(settings.sqlx_url())?;
     for index in 0..tuning::CHAOS_EXPORT_COUNT {
-        let _export = showcase
-            .tasks
-            .flaky_export
-            .send(flaky_export::Input {
+        let _export = send_task(
+            &app,
+            FlakyExport::call(FlakyExportInput {
                 export_id: format!("chaos-export-{index}"),
-            })
-            .await
-            .map_err(|error| error.to_string())?;
+            }),
+        )
+        .await?;
     }
     bullet(format!(
         "submitted {} deterministic export drills",
@@ -25,5 +25,6 @@ pub async fn run() -> ScenarioResult<()> {
     ));
     say("restart the worker during this bounded run to exercise recovery");
     store.close().await;
+    app.close().await;
     Ok(())
 }

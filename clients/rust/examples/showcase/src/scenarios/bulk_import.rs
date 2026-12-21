@@ -1,18 +1,20 @@
 //! Catalog import workflow scenario.
 
-use super::{bullet, heading, prepare_database, register_runtime, say, ScenarioResult};
+use crate::workflows::catalog_import::CatalogImport;
+
+use super::{
+    bullet, heading, load_catalog, prepare_database, register_runtime, say, start_workflow,
+    ScenarioResult,
+};
+use horsies::Graph;
 
 pub async fn run() -> ScenarioResult<()> {
     heading("Acme Clothing — bulk import");
     let (settings, store) = prepare_database().await?;
-    let showcase = register_runtime(settings.sqlx_url())?;
-    let handle = showcase
-        .workflows
-        .catalog_import
-        .start()
-        .await
-        .map_err(|error| error.to_string())?;
-    bullet(format!("catalog import workflow: {}", handle.workflow_id()));
+    let _catalog = load_catalog(&store).await?;
+    let app = register_runtime(settings.sqlx_url())?;
+    let workflow_id = start_workflow(&app, CatalogImport::call(())).await?;
+    bullet(format!("catalog import workflow: {workflow_id}"));
     say(format!(
         "catalog rows available: {}",
         store
@@ -22,5 +24,6 @@ pub async fn run() -> ScenarioResult<()> {
             .len()
     ));
     store.close().await;
+    app.close().await;
     Ok(())
 }

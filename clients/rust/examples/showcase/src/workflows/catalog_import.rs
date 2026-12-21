@@ -1,47 +1,55 @@
-//! The catalog import: one node per chunk and no output node. It declares
-//! `NoWorkflowOutput`; `results()` of its handle gives the outcome of every
-//! chunk by node id.
+//! The catalog import: one node per chunk. The graph ends with the last
+//! chunk when every chunk completed; the step read of each chunk node gives
+//! its own outcome.
 
-use horsies::{
-    HorsiesError, NoWorkflowOutput, WorkflowDefinition, WorkflowDefinitionConfig,
-    WorkflowSpecBuilder,
-};
+use std::time::Duration;
 
-use crate::tasks::analytics::catalog_import_chunk;
+use horsies::Task;
+use horsies::{AllOf, Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, RunDeadline};
+
+use crate::domain::CatalogChunk;
+use crate::tasks::analytics::{CatalogImportChunk, CatalogImportChunkInput};
 use crate::tuning;
 
-/// The import that the definition imports.
+/// The import that the graph imports.
 pub const IMPORT_ID: &str = "CHECK-IMPORT";
 
 /// The catalog import workflow.
 pub struct CatalogImport;
 
-impl WorkflowDefinition for CatalogImport {
-    type Output = NoWorkflowOutput;
-    type Parameters = ();
+#[horsies::workflow]
+impl Graph for CatalogImport {
+    const NAME: &'static str = "catalog_import";
+    const VERSION: u16 = 1;
+    type Input = ();
+    type Output = CatalogChunk;
 
-    fn name() -> &'static str {
-        "catalog_import"
+    fn spec() -> GraphSpec<Self> {
+        GraphSpec::new(
+            Execution::Shared,
+            RunDeadline::After(Duration::from_secs(3_600)),
+            (),
+        )
     }
 
-    fn definition_key() -> &'static str {
-        "acme.catalog_import.v1"
-    }
-
-    fn define(builder: &mut WorkflowSpecBuilder) -> Result<WorkflowDefinitionConfig, HorsiesError> {
+    fn build(g: &mut GraphBuilder, _input: ()) -> GraphEnd<CatalogChunk> {
         let chunks = i32::try_from(tuning::CATALOG_IMPORT_CHUNKS)
-            .map_err(|_| HorsiesError::new("CATALOG_IMPORT_CHUNKS is above i32::MAX"))?;
+            .unwrap_or(i32::MAX)
+            .max(1);
+        let mut nodes = Vec::new();
         for chunk_index in 0..chunks {
-            let _chunk = builder.task(
-                catalog_import_chunk::node()
-                    .node_id(format!("chunk_{chunk_index:02}"))
-                    .set(
-                        catalog_import_chunk::fields::import_id(),
-                        IMPORT_ID.to_owned(),
-                    )?
-                    .set(catalog_import_chunk::fields::chunk_index(), chunk_index)?,
-            )?;
+            nodes.push(g.task(
+                format!("chunk_{chunk_index:02}"),
+                CatalogImportChunk::call(CatalogImportChunkInput {
+                    import_id: IMPORT_ID.to_owned(),
+                    chunk_index,
+                }),
+            ));
         }
-        Ok(WorkflowDefinitionConfig::new())
+        let end = AllOf::new().all_completed(&nodes);
+        let Some(last) = nodes.last() else {
+            unreachable!("the catalog import always has at least one chunk");
+        };
+        g.end(last, end)
     }
 }

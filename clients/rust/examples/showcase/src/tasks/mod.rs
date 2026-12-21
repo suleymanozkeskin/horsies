@@ -1,15 +1,16 @@
 //! The Acme tasks.
 //!
-//! Every task returns `TaskError<AcmeCode>`. The tasks that read or write
-//! the Acme tables run in isolated children and reach the store through the
-//! `TaskStore` that the app provides; the others run on the seats of a
-//! shared async child and need a `timeout_ms`. The queue of a task is a
-//! literal in its attribute; `QUEUES` lists the same names.
+//! Every task declares `AcmeCode` as its error type. The tasks that read or
+//! write the Acme tables run in isolated children and reach the store through
+//! the process-local `TaskStore`; the other tasks run on the seats of a
+//! shared async child.
 
-use horsies::{Horsies, HorsiesError, RetryPolicy, TaskError, TaskFunction, TaskRuntime};
+use std::time::Duration;
 
-use crate::domain::{AcmeCode, LoyaltyPoints, PromotionOutcome};
-use crate::store::{Store, TaskStore};
+use horsies::{Cap, Queue, Retry, PROCESS_LOSS_CODES};
+
+use crate::domain::AcmeCode;
+use crate::store::{current_task_store, Store};
 use crate::tuning;
 
 pub mod analytics;
@@ -22,10 +23,19 @@ pub mod returns;
 pub mod runtime;
 pub mod shipping;
 
-pub const QUEUE_PAYMENTS: &str = "payments";
-pub const QUEUE_FULFILLMENT: &str = "fulfillment";
-pub const QUEUE_NOTIFICATIONS: &str = "notifications";
-pub const QUEUE_ANALYTICS: &str = "analytics";
+/// The maximum run time of a shared async Acme task.
+pub(crate) const SHARED_TASK_TIMEOUT: Duration = Duration::from_secs(30);
+/// The maximum run time of an isolated Acme task that touches the store.
+pub(crate) const ISOLATED_TASK_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The payments queue: priority 1, at most 4 runs at once.
+pub const QUEUE_PAYMENTS: Queue = Queue::new("payments", 1).cap(Cap::AtMost(4));
+/// The fulfillment queue: priority 10, at most 8 runs at once.
+pub const QUEUE_FULFILLMENT: Queue = Queue::new("fulfillment", 10).cap(Cap::AtMost(8));
+/// The notifications queue: priority 50, at most 6 runs at once.
+pub const QUEUE_NOTIFICATIONS: Queue = Queue::new("notifications", 50).cap(Cap::AtMost(6));
+/// The analytics queue: priority 90, at most 4 runs at once.
+pub const QUEUE_ANALYTICS: Queue = Queue::new("analytics", 90).cap(Cap::AtMost(4));
 
 /// The complete task surface of the showcase.
 pub const ALL_TASK_NAMES: &[&str] = &[
@@ -67,112 +77,84 @@ pub const ALL_TASK_NAMES: &[&str] = &[
     "tracking_seed",
 ];
 
-/// The typed functions that the scenarios and the tests send through. The
-/// other tasks are sent by workflows and schedules only.
-#[derive(Clone)]
-pub struct AcmeTasks {
-    pub apply_promotions:
-        TaskFunction<promotions::apply_promotions::Input, PromotionOutcome, AcmeCode>,
-    pub compute_loyalty_points:
-        TaskFunction<promotions::compute_loyalty_points::Input, LoyaltyPoints, AcmeCode>,
-    pub flaky_export:
-        TaskFunction<analytics::flaky_export::Input, crate::domain::ExportManifest, AcmeCode>,
-    pub update_price:
-        TaskFunction<promotions::update_price::Input, crate::domain::PriceUpdate, AcmeCode>,
-    pub book_courier:
-        TaskFunction<shipping::book_courier::Input, crate::domain::CourierBooking, AcmeCode>,
+/// A retry policy from tuned base and maximum intervals. A sequence of tuned
+/// intervals becomes an exponential policy with the first interval as its
+/// base and the last as its maximum delay.
+fn tuned_retry(intervals: &[u32]) -> Retry<AcmeCode> {
+    let base = intervals.first().copied().unwrap_or(1);
+    let last = intervals.last().copied().unwrap_or(base);
+    let attempts = u32::try_from(intervals.len())
+        .unwrap_or(u32::MAX)
+        .saturating_add(1);
+    Retry::exponential(
+        attempts.max(2),
+        Duration::from_secs(u64::from(base)),
+        Duration::from_secs(u64::from(last.max(base))),
+    )
+}
+
+fn on_process_loss(retry: Retry<AcmeCode>) -> Retry<AcmeCode> {
+    retry.on_built_in(PROCESS_LOSS_CODES)
 }
 
 /// The retry of a task that a worker crash ended: `WORKER_CRASHED` only.
-pub fn crash_retry() -> RetryPolicy {
-    fixed_retry(tuning::CRASH_RETRY_INTERVALS_SECONDS)
+pub fn crash_retry() -> Retry<AcmeCode> {
+    on_process_loss(tuned_retry(tuning::CRASH_RETRY_INTERVALS_SECONDS))
 }
 
 /// The retry of `flaky_export`: wider intervals, so a restarted worker is
 /// back before the retry.
-pub fn export_retry() -> RetryPolicy {
-    fixed_retry(tuning::CHAOS_EXPORT_RETRY_INTERVALS_SECONDS)
+pub fn export_retry() -> Retry<AcmeCode> {
+    on_process_loss(tuned_retry(tuning::CHAOS_EXPORT_RETRY_INTERVALS_SECONDS))
 }
 
 /// The retry of `sync_supplier_feed` on `SUPPLIER_TIMEOUT` and a crash.
-pub fn supplier_retry() -> RetryPolicy {
-    fixed_retry(tuning::SUPPLIER_RETRY_INTERVALS_SECONDS)
+pub fn supplier_retry() -> Retry<AcmeCode> {
+    on_process_loss(tuned_retry(tuning::SUPPLIER_RETRY_INTERVALS_SECONDS))
+        .on(AcmeCode::SUPPLIER_TIMEOUT)
+}
+
+fn exponential_retry(base_seconds: u32, max_retries: u32) -> Retry<AcmeCode> {
+    let attempts = max_retries.saturating_add(1);
+    let base = Duration::from_secs(u64::from(base_seconds));
+    let factor = 1_u32
+        .checked_shl(max_retries.saturating_sub(1))
+        .unwrap_or(u32::MAX);
+    let max_delay = base.saturating_mul(factor);
+    Retry::exponential(attempts.max(2), base, max_delay)
 }
 
 /// The retry of `authorize_payment` on `PSP_UNAVAILABLE` and a crash.
-pub fn psp_retry() -> RetryPolicy {
-    exponential_retry(tuning::PSP_RETRY_BASE_SECONDS, tuning::PSP_MAX_RETRIES)
+pub fn psp_retry() -> Retry<AcmeCode> {
+    on_process_loss(exponential_retry(
+        tuning::PSP_RETRY_BASE_SECONDS,
+        tuning::PSP_MAX_RETRIES,
+    ))
+    .on(AcmeCode::PSP_UNAVAILABLE)
 }
 
 /// The retry of `book_courier` on `COURIER_UNAVAILABLE` and a crash.
-pub fn courier_retry() -> RetryPolicy {
-    exponential_retry(
+pub fn courier_retry() -> Retry<AcmeCode> {
+    on_process_loss(exponential_retry(
         tuning::COURIER_RETRY_BASE_SECONDS,
         tuning::COURIER_MAX_RETRIES,
-    )
-}
-
-/// A fixed policy of the tuned `intervals`. The intervals are constants of
-/// `tuning`, inside the policy's bounds, so a refusal is a defect.
-fn fixed_retry(intervals: &[u32]) -> RetryPolicy {
-    RetryPolicy::fixed(intervals.to_vec(), false)
-        .unwrap_or_else(|refused| panic!("a tuned fixed retry policy is refused: {refused}"))
-}
-
-/// An exponential policy of the tuned base and count; a refusal is a
-/// defect, as for [`fixed_retry`].
-fn exponential_retry(base_seconds: u32, max_retries: u32) -> RetryPolicy {
-    RetryPolicy::exponential(base_seconds, max_retries, false)
-        .unwrap_or_else(|refused| panic!("a tuned exponential retry policy is refused: {refused}"))
-}
-
-/// Register every Acme task on `app` and return the functions that the
-/// scenarios send through.
-///
-/// Errors: the first registration refusal.
-pub fn register_all(app: &mut Horsies) -> Result<AcmeTasks, HorsiesError> {
-    let flaky_export = analytics::register(app)?;
-    inventory::register(app)?;
-    notify::register(app)?;
-    orders::register(app)?;
-    payments::register(app)?;
-    returns::register(app)?;
-    let promotions::PromotionTasks {
-        apply_promotions,
-        compute_loyalty_points,
-        update_price,
-    } = promotions::register(app)?;
-    let book_courier = shipping::register(app)?;
-    Ok(AcmeTasks {
-        apply_promotions,
-        compute_loyalty_points,
-        flaky_export,
-        update_price,
-        book_courier,
-    })
+    ))
+    .on(AcmeCode::COURIER_UNAVAILABLE)
 }
 
 /// The Acme store of the process that runs the task.
 ///
-/// Errors: `STORE_UNAVAILABLE` when the app provides no `TaskStore`, or the
+/// Errors: `STORE_UNAVAILABLE` when the app installed no `TaskStore`, or the
 /// store does not connect.
-pub async fn task_store(runtime: &TaskRuntime) -> Result<Store, TaskError<AcmeCode>> {
-    let store = runtime
-        .state::<TaskStore>()
-        .map_err(|missing| store_failure("state", missing))?;
-    store
-        .get()
+pub async fn task_store() -> Result<Store, AcmeCode> {
+    current_task_store()
         .await
-        .map_err(|error| store_failure("connect", error))
+        .map_err(|_| AcmeCode::StoreUnavailable)
 }
 
 /// The task error of a failed store `operation`.
-pub fn store_failure(operation: &str, message: impl std::fmt::Display) -> TaskError<AcmeCode> {
-    TaskError::custom(
-        AcmeCode::StoreUnavailable,
-        format!("{operation} failed: {message}"),
-    )
-    .with_data(serde_json::json!({ "operation": operation }))
+pub fn store_failure(_operation: &str, _message: impl std::fmt::Display) -> AcmeCode {
+    AcmeCode::StoreUnavailable
 }
 
 /// A count of the store as the `i32` of a payload. A count above `i32::MAX`

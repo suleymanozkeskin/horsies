@@ -3,10 +3,16 @@
 
 mod support;
 
+use std::time::Duration;
+
 use acme_showcase::app::build_app_for_url;
-use acme_showcase::tasks::promotions::{apply_promotions, compute_loyalty_points};
+use acme_showcase::tasks::promotions::{
+    ApplyPromotions, ApplyPromotionsInput, ComputeLoyaltyPoints, ComputeLoyaltyPointsInput,
+};
 use acme_showcase::{simulate, tuning};
-use horsies::{CustomErrorCode, ReadError, SchemaMode, TaskOutcome, WaitLimit};
+use horsies::{
+    HorsiesError, SendOutcome, Task, TaskRunEndReason, TaskRunStateCode, WaitAnswer, WaitError,
+};
 use serial_test::serial;
 
 fn id_for(rate: f64, label: &str, avoid: Option<(&str, f64)>) -> String {
@@ -21,14 +27,21 @@ fn id_for(rate: f64, label: &str, avoid: Option<(&str, f64)>) -> String {
         .expect("seeded population contains the requested draw")
 }
 
-/// The code of a read that must give a failed task.
-fn failed_code<T, E>(read: Result<TaskOutcome<T, E>, ReadError>) -> String
+/// The code of a read that must give a failed task: a declared code or the
+/// system-failure code of a panic.
+fn failed_code<T, E>(
+    read: Result<WaitAnswer<T, TaskRunStateCode>, WaitError<E, TaskRunEndReason>>,
+) -> String
 where
     T: std::fmt::Debug,
-    E: CustomErrorCode,
+    E: HorsiesError + std::fmt::Debug,
 {
     match read {
-        Ok(TaskOutcome::Failed(error)) => error.code().as_str().to_owned(),
+        Err(WaitError::Failed(error)) => error.code().to_owned(),
+        Err(WaitError::NotCompleted(not_completed)) => match not_completed.reason {
+            TaskRunEndReason::SystemFailure(failure) => failure.code.to_string(),
+            other => panic!("expected a system failure, got {other:?}"),
+        },
         other => panic!("expected a task error, got {other:?}"),
     }
 }
@@ -39,8 +52,7 @@ async fn three_error_codes_cross_the_worker() {
     let Some((settings, _store)) = support::database().await else {
         return;
     };
-    let showcase = build_app_for_url(settings.sqlx_url(), SchemaMode::MigrateAndValidate)
-        .expect("the showcase app");
+    let showcase = build_app_for_url(settings.sqlx_url()).expect("the showcase app");
     let _worker = support::WorkerProcess::start(&showcase).await;
 
     let bundle_id = id_for(tuning::PROMOTION_BUNDLE_BUG_RATE, "bundle-bug", None);
@@ -51,32 +63,49 @@ async fn three_error_codes_cross_the_worker() {
     );
     let loyalty_id = id_for(tuning::LOYALTY_ENGINE_BUG_RATE, "lifetime-bug", None);
 
-    let bundle = showcase
-        .tasks
-        .apply_promotions
-        .send(apply_promotions::Input {
+    let bundle = match showcase
+        .app
+        .send(ApplyPromotions::call(ApplyPromotionsInput {
             order_id: bundle_id,
-        })
+        }))
         .await
-        .expect("send the bundle task");
-    let size = showcase
-        .tasks
-        .apply_promotions
-        .send(apply_promotions::Input { order_id: size_id })
+    {
+        SendOutcome::Sent(sent) => sent.run,
+        other => panic!("expected Sent, got {other:?}"),
+    };
+    let size = match showcase
+        .app
+        .send(ApplyPromotions::call(ApplyPromotionsInput {
+            order_id: size_id,
+        }))
         .await
-        .expect("send the size task");
-    let loyalty = showcase
-        .tasks
-        .compute_loyalty_points
-        .send(compute_loyalty_points::Input {
+    {
+        SendOutcome::Sent(sent) => sent.run,
+        other => panic!("expected Sent, got {other:?}"),
+    };
+    let loyalty = match showcase
+        .app
+        .send(ComputeLoyaltyPoints::call(ComputeLoyaltyPointsInput {
             customer_id: loyalty_id,
             order_id: "story-order".to_owned(),
-        })
+        }))
         .await
-        .expect("send the loyalty task");
+    {
+        SendOutcome::Sent(sent) => sent.run,
+        other => panic!("expected Sent, got {other:?}"),
+    };
 
-    let limit = WaitLimit::Within(support::RESULT_WAIT);
-    assert_eq!(failed_code(bundle.get(limit).await), "UNHANDLED_EXCEPTION");
-    assert_eq!(failed_code(size.get(limit).await), "DATA_CORRUPTION");
-    assert_eq!(failed_code(loyalty.get(limit).await), "LOYALTY_ENGINE_BUG");
+    let limit = Duration::from_secs(90);
+    assert_eq!(
+        failed_code(showcase.app.wait(&bundle, limit).await),
+        "UNHANDLED_EXCEPTION"
+    );
+    assert_eq!(
+        failed_code(showcase.app.wait(&size, limit).await),
+        "DATA_CORRUPTION"
+    );
+    assert_eq!(
+        failed_code(showcase.app.wait(&loyalty, limit).await),
+        "LOYALTY_ENGINE_BUG"
+    );
 }

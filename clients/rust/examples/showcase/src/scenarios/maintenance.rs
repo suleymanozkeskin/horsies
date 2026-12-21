@@ -1,31 +1,32 @@
 //! Maintenance workflow scenario.
 
-use horsies::WorkflowFunction;
-use serde::de::DeserializeOwned;
+use crate::workflows::customer_winback::CustomerWinback;
+use crate::workflows::fraud_review::FraudReview;
+use crate::workflows::price_sync::PriceSync;
+use crate::workflows::seasonal_markdown::SeasonalMarkdown;
+use crate::workflows::warehouse_transfer::WarehouseTransfer;
 
-use super::{bullet, heading, prepare_database, register_runtime, say, ScenarioResult};
-
-/// Start `workflow` and print its id.
-async fn start<T>(workflow: &WorkflowFunction<T>) -> ScenarioResult<()>
-where
-    T: DeserializeOwned + 'static,
-{
-    let handle = workflow.start().await.map_err(|error| error.to_string())?;
-    bullet(format!("{}: {}", workflow.name(), handle.workflow_id()));
-    Ok(())
-}
+use super::{
+    bullet, heading, prepare_database, register_runtime, say, start_workflow, ScenarioResult,
+};
+use horsies::Graph;
 
 pub async fn run() -> ScenarioResult<()> {
     heading("Acme Clothing — maintenance");
     let (settings, store) = prepare_database().await?;
-    let showcase = register_runtime(settings.sqlx_url())?;
-    let workflows = &showcase.workflows;
-    start(&workflows.price_sync).await?;
-    start(&workflows.customer_winback).await?;
-    start(&workflows.warehouse_transfer).await?;
-    start(&workflows.seasonal_markdown).await?;
-    start(&workflows.fraud_review).await?;
+    let app = register_runtime(settings.sqlx_url())?;
+    let price_sync = start_workflow(&app, PriceSync::call(())).await?;
+    bullet(format!("price_sync: {price_sync}"));
+    let customer_winback = start_workflow(&app, CustomerWinback::call(())).await?;
+    bullet(format!("customer_winback: {customer_winback}"));
+    let warehouse_transfer = start_workflow(&app, WarehouseTransfer::call(())).await?;
+    bullet(format!("warehouse_transfer: {warehouse_transfer}"));
+    let seasonal_markdown = start_workflow(&app, SeasonalMarkdown::call(())).await?;
+    bullet(format!("seasonal_markdown: {seasonal_markdown}"));
+    let fraud_review = start_workflow(&app, FraudReview::call(())).await?;
+    bullet(format!("fraud_review: {fraud_review}"));
     say("maintenance workflows submitted");
     store.close().await;
+    app.close().await;
     Ok(())
 }
