@@ -15,13 +15,24 @@
 
 use crate::db::{ParameterType, TypedStatement};
 
+/// The predicate that skips the task runs whose earlier attempt the claiming
+/// worker still holds. One source for the attempt claim statements and the
+/// due-attempt check (`super::take::HAS_DUE_UNCLAIMED_ATTEMPT`).
+macro_rules! not_held_by_worker {
+    ($param:literal) => {
+        concat!("AND e.task_run_id <> ALL($", $param, "::uuid[])")
+    };
+}
+pub(super) use not_held_by_worker;
+
 /// Fast-path attempt claim when no individual queue cap is tighter than `effective_limit`.
 ///
 /// `CROSS JOIN LATERAL ... LIMIT $5` halts scanning lower-priority routes as soon as
 /// `$5` rows have been locked from higher-priority routes.
 pub(super) static CLAIM_ATTEMPTS_SIMPLE: TypedStatement = TypedStatement::new(
     "claims_claim_attempts_simple",
-    "WITH w AS MATERIALIZED ( \
+    concat!(
+        "WITH w AS MATERIALIZED ( \
          SELECT worker_id FROM horsies.horsies_workers \
          WHERE worker_id = $6 AND dead_at IS NULL AND stopped_at IS NULL \
          FOR SHARE \
@@ -78,7 +89,9 @@ pub(super) static CLAIM_ATTEMPTS_SIMPLE: TypedStatement = TypedStatement::new(
                AND e.due_at <= horsies.horsies_now() \
                AND (e.deadline IS NULL OR e.deadline > horsies.horsies_now()) \
                AND NOT coalesce(e.task_name_id = ANY($4::int4[]), false) \
-               AND e.task_run_id <> ALL($17::uuid[]) \
+             ",
+        not_held_by_worker!("17"),
+        " \
              ORDER BY e.due_at, e.task_run_id \
              LIMIT $5 \
              FOR UPDATE OF e SKIP LOCKED \
@@ -212,6 +225,7 @@ pub(super) static CLAIM_ATTEMPTS_SIMPLE: TypedStatement = TypedStatement::new(
      JOIN horsies.horsies_task_names tn ON tn.task_name_id = u.task_name_id \
      ) c ON true \
      ORDER BY c.g_rn",
+    ),
     &[
         ParameterType::Int4Array, // $1 route_ids
         ParameterType::Int2Array, // $2 queue_ids
@@ -236,7 +250,8 @@ pub(super) static CLAIM_ATTEMPTS_SIMPLE: TypedStatement = TypedStatement::new(
 /// General-path attempt claim enforcing distinct per-queue caps alongside the global limit.
 pub(super) static CLAIM_ATTEMPTS_CAPPED: TypedStatement = TypedStatement::new(
     "claims_claim_attempts_capped",
-    "WITH w AS MATERIALIZED ( \
+    concat!(
+        "WITH w AS MATERIALIZED ( \
          SELECT worker_id FROM horsies.horsies_workers \
          WHERE worker_id = $7 AND dead_at IS NULL AND stopped_at IS NULL \
          FOR SHARE \
@@ -295,7 +310,9 @@ pub(super) static CLAIM_ATTEMPTS_CAPPED: TypedStatement = TypedStatement::new(
                AND e.due_at <= horsies.horsies_now() \
                AND (e.deadline IS NULL OR e.deadline > horsies.horsies_now()) \
                AND NOT coalesce(e.task_name_id = ANY($5::int4[]), false) \
-               AND e.task_run_id <> ALL($18::uuid[]) \
+             ",
+        not_held_by_worker!("18"),
+        " \
              ORDER BY e.due_at, e.task_run_id \
              LIMIT least($6, p.queue_limit) \
              FOR UPDATE OF e SKIP LOCKED \
@@ -442,6 +459,7 @@ pub(super) static CLAIM_ATTEMPTS_CAPPED: TypedStatement = TypedStatement::new(
      JOIN horsies.horsies_task_names tn ON tn.task_name_id = u.task_name_id \
      ) c ON true \
      ORDER BY c.g_rn",
+    ),
     &[
         ParameterType::Int4Array, // $1 route_ids
         ParameterType::Int2Array, // $2 queue_ids

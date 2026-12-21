@@ -1,6 +1,6 @@
 file	line	name	type	initializer	registered
 core/src/broker/claims/fresh_rule_walk.rs	33	FRESH_RULE_PROBE_DEPTH	i16	8	no
-core/src/broker/claims/take.rs	52	MORE_STRIPES_PER_STATEMENT	usize	64	no
+core/src/broker/claims/take.rs	53	MORE_STRIPES_PER_STATEMENT	usize	64	no
 core/src/broker/class_coverage_reads.rs	24	LIVE_SNAPSHOT_ROW_LIMIT	usize	20_000	no
 core/src/broker/class_coverage_reads.rs	27	PENDING_STREAM_LIMIT	usize	3_000	no
 core/src/broker/class_coverage_reads.rs	29	LIVE_WINDOW_SECONDS	f64	WORKER_STATE_LIVE_WINDOW_SECONDS as f64	no
