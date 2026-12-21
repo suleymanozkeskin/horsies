@@ -28,6 +28,8 @@ A thread of the worker process, independent of its async runtime, watches the ti
 
 Each child process also holds a lease that each confirmed beat renews. A child that holds work and whose lease passes ends itself with exit code 83. Its runs end `ATTEMPT_LOST_SEAT_LEASE_EXPIRED`. They are never blamed. A worker that is frozen (for example by a debugger) holds its children frozen with it. When the worker resumes after the reaper declared it dead, its children resume too. They can run body code for a short window until the child's lease watch or the worker's kill ends them. An isolated-child scenario measured 7 to 9 ms in that window. horsies refuses their writes to its own tables. A user store refuses them with the fencing token (see [Fencing Token](/horsies/concepts/fencing-token/)).
 
+A frozen client also holds its open transaction and its locks. Set `idle_in_transaction_session_timeout` on the server below the worker's `wake_up_time_limit`, so the server ends the frozen session and frees its locks. `horsies check --live` reports a value of 0 as `IDLE_TRANSACTION_TIMEOUT_OFF` and a value at or above the wake-up time limit as `IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT`. See [Remote PostgreSQL](/horsies/configuration/remote-postgres/).
+
 ## The Reaper
 
 Every worker runs the reaper in a background pass once every 30 s. The pass is not configurable in the Python `Worker`. A reaper declares a worker dead when it reads the beat counter of the worker twice, at least the death span apart on its own monotonic clock, and the counter did not change.
