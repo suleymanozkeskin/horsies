@@ -1437,7 +1437,6 @@ pub enum QuarantineReason {
     ObservedRunNotInDefinitions,
     SegmentFull,
     RecordUnreadable,
-    GraphBuilderNotOnWorker,
     GraphBuildRefused,
     /// The worker process ended before it recorded the wake-up's end.
     WakeUpEndNotRecorded,

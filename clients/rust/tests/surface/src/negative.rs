@@ -600,7 +600,10 @@ pub mod t42 {
 }
 
 #[cfg(feature = "task_body_drops_an_outcome_with_the_lint_allowed")]
-#[allow(unused_must_use, reason = "the case allows the lint: the attribute of the body must deny it again")]
+#[allow(
+    unused_must_use,
+    reason = "the case allows the lint: the attribute of the body must deny it again"
+)]
 pub mod task_body_drops_an_outcome {
     use crate::fixtures::*;
     use horsies::{Attempt, AttemptStop, Execution, NoError, Task, TaskSpec};
@@ -626,7 +629,10 @@ pub mod task_body_drops_an_outcome {
 }
 
 #[cfg(feature = "blocking_task_body_drops_an_outcome_with_the_lint_allowed")]
-#[allow(unused_must_use, reason = "the case allows the lint: the attribute of the body must deny it again")]
+#[allow(
+    unused_must_use,
+    reason = "the case allows the lint: the attribute of the body must deny it again"
+)]
 pub mod blocking_task_body_drops_an_outcome {
     use crate::fixtures::*;
     use horsies::{
@@ -691,7 +697,10 @@ pub mod blocking_task_without_attribute {
         fn spec() -> BlockingTaskSpec<Self> {
             BlockingTaskSpec::new(Execution::Shared, Duration::from_secs(30))
         }
-        fn run(_attempt: blocking::Attempt, _input: Order) -> Result<Receipt, AttemptStop<NoError>> {
+        fn run(
+            _attempt: blocking::Attempt,
+            _input: Order,
+        ) -> Result<Receipt, AttemptStop<NoError>> {
             Ok(Receipt { id: String::new() })
         }
     }
@@ -1836,5 +1845,27 @@ pub mod held_send_read_as_the_sent_answer {
         >,
     ) -> Sent<TaskRunRef<Order, Receipt, ChargeError>> {
         held
+    }
+}
+
+#[cfg(feature = "task_body_returns_another_output_type")]
+pub mod task_body_returns_another_output_type {
+    use crate::fixtures::*;
+    use horsies::{Attempt, AttemptStop, Execution, NoError, Task, TaskSpec};
+    use std::time::Duration;
+    pub struct WrongOutput;
+    /// An `Ok` value of another type than the declared output does not compile (E0308).
+    #[horsies::task]
+    impl Task for WrongOutput {
+        const NAME: &'static str = "wrong_output";
+        type Input = Order;
+        type Output = Receipt;
+        type Error = NoError;
+        fn spec() -> TaskSpec<Self> {
+            TaskSpec::new(Execution::Isolated, Duration::from_secs(5))
+        }
+        async fn run(_attempt: Attempt, _input: Order) -> Result<Receipt, AttemptStop<NoError>> {
+            Ok(42_u64)
+        }
     }
 }

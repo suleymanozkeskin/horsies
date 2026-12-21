@@ -225,11 +225,11 @@ Rules of a durable function:
 | `ctx.run_inline_step(Task::inline_call(input)).await` | Run a short task in the seat of the wake-up. No queue, no deadline, no priority. |
 | `ctx.run_database_step(DbTask::call(input)).await` | Run a `DatabaseStepTask` inside the step transaction, exactly once. |
 | `ctx.run_child(call).await` | Start a child workflow (graph or durable) and wait. Nesting depth is at most 32. |
-| `ctx.start_child(call, ChildAtParentEnd::Cancel).await` | Start a child with no wait. `ChildAtParentEnd::KeepRunning` lets it outlive the parent. |
+| `ctx.start_child(call, ChildAtParentEnd::Cancel).await` | Start a child with no wait. Gives a `ChildPending` with `run` as the child's typed run ref. `ChildAtParentEnd::KeepRunning` lets it outlive the parent. A signal to the parent is never routed to the child; forward with `ctx.signal(&pending.run, SIGNAL.with(payload)).await`. |
 | `ctx.wait_first((m1, m2, ...), until).await` | The first of 1 to 8 members, or `until`. The answer is `FirstOfN::First(x)`, `Second(x)`, ..., or `TimeReached`. |
 | `ctx.wait_all((p1, p2, ...)).await` | Every pending member (1 to 8). Gives a tuple of their outcomes. |
 | `ctx.wait_all_until((p1, p2), until).await`, `wait_all_or_signal` | The same with a time bound, or with an early member (`EndRequest::arrival()`). |
-| `ctx.wait_all_list(vec).await` | A vector of 1 to 10,000 `Pending` of one type. `_until` and `_or_signal` forms exist. |
+| `ctx.wait_all_list(vec).await` | A vector of 1 to 10,000 pending steps or children of one type. `_until` and `_or_signal` forms exist. |
 | `ctx.sleep(until).await` | Suspend with no worker seat. `until` is a `Duration` or an instant. |
 | `ctx.stop_steps((p1, ..)).await`, `stop_steps_list(vec)` | Ask open steps and children to stop. |
 | `ctx.now().await`, `ctx.new_id().await`, `ctx.record(closure).await` | Recorded time, UUID and value. The closure does no I/O and calls no horsies. |
@@ -237,7 +237,7 @@ Rules of a durable function:
 | `ctx.new_segment::<D>(input)` | Continue in a fresh record with the same run id (long-lived loops). Return `Err(segment.into())`. |
 
 Wait members: `Signal::arrival()`, `Signal::arrival_matching(key)`, `EndRequest::arrival()`, `ChangeOf::end(&run)`, `ChangeOf::state(&run)`,
-`ChangeOf::published(&run, VALUE)`, `ChangeOf::reply(&signaled)`, and a `Pending` of a started step or child.
+`ChangeOf::published(&run, VALUE)`, `ChangeOf::reply(&signaled)`, and a `Pending` of a started step or a `ChildPending` of a child.
 Every `ctx` call that makes a run or sends a signal (`ctx.send`, `ctx.start`, `ctx.signal`, ...) is recorded. It gives `Result<answer, reason>`: a recorded call has no `Maybe`.
 
 ```rust

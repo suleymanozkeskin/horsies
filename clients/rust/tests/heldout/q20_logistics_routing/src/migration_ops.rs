@@ -31,7 +31,6 @@ fn quarantine_reason_label(reason: QuarantineReason) -> &'static str {
         QuarantineReason::ObservedRunNotInDefinitions => "OBSERVED_RUN_NOT_IN_DEFINITIONS",
         QuarantineReason::SegmentFull => "SEGMENT_FULL",
         QuarantineReason::RecordUnreadable => "RECORD_UNREADABLE",
-        QuarantineReason::GraphBuilderNotOnWorker => "GRAPH_BUILDER_NOT_ON_WORKER",
         QuarantineReason::GraphBuildRefused => "GRAPH_BUILD_REFUSED",
         QuarantineReason::WakeUpEndNotRecorded => "WAKE_UP_END_NOT_RECORDED",
         QuarantineReason::EndHookTargetNotInDefinitions => "END_HOOK_TARGET_NOT_IN_DEFINITIONS",

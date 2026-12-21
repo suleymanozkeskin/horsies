@@ -6,9 +6,9 @@ use std::time::Duration;
 
 use horsies::blocking;
 use horsies::{
-    AllOf, AnyOf, EndHook, FirstOf1, FirstOf2, FirstOf3, FirstOf4, GraphBuilder, Join, JoinNode,
-    Pending, QuorumOf, RunStop, SignalReceived, SleepNode, StepEndHookInput, StepError,
-    StepNotCompleted, WorkflowContext,
+    AllOf, AnyOf, ChildPending, EndHook, FirstOf1, FirstOf2, FirstOf3, FirstOf4, GraphBuilder,
+    Join, JoinNode, Pending, QuorumOf, RunStop, SignalReceived, SleepNode, StepEndHookInput,
+    StepError, StepNotCompleted, WorkflowContext,
 };
 use serde_json::{Value, json};
 
@@ -31,8 +31,10 @@ pub type DurableChildResult =
     Result<PaletteNodeValue, StepError<GenError, horsies::DurableChildEndReason>>;
 pub type GraphChildResult =
     Result<PaletteNodeValue, StepError<horsies::NoError, horsies::GraphChildEndReason>>;
-pub type DurablePending = Pending<DurableChildResult>;
-pub type GraphPending = Pending<GraphChildResult>;
+pub type DurablePending =
+    ChildPending<DurableChildResult, horsies::DurableRunRef<RunIn, PaletteNodeValue, GenError>>;
+pub type GraphPending =
+    ChildPending<GraphChildResult, horsies::GraphRunRef<RunIn, PaletteNodeValue>>;
 pub type StepPending = Pending<StepResult>;
 
 #[derive(Clone)]

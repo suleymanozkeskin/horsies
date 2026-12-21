@@ -1256,9 +1256,6 @@ pub(crate) fn quarantine_reason_to_core(
         QuarantineReason::RecordUnreadable => {
             horsies_core::catalog::QuarantineReason::RecordUnreadable
         }
-        QuarantineReason::GraphBuilderNotOnWorker => {
-            horsies_core::catalog::QuarantineReason::GraphBuilderNotOnWorker
-        }
         QuarantineReason::GraphBuildRefused => {
             horsies_core::catalog::QuarantineReason::GraphBuildRefused
         }
@@ -1308,9 +1305,6 @@ pub(crate) fn quarantine_reason_of_core(
         horsies_core::catalog::QuarantineReason::SegmentFull => QuarantineReason::SegmentFull,
         horsies_core::catalog::QuarantineReason::RecordUnreadable => {
             QuarantineReason::RecordUnreadable
-        }
-        horsies_core::catalog::QuarantineReason::GraphBuilderNotOnWorker => {
-            QuarantineReason::GraphBuilderNotOnWorker
         }
         horsies_core::catalog::QuarantineReason::GraphBuildRefused => {
             QuarantineReason::GraphBuildRefused
