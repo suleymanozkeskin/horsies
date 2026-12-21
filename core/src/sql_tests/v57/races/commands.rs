@@ -40,19 +40,21 @@ use crate::workflow_engine::wake_up::{
 };
 
 /// The durable function that commands [`PEER`] runs.
-const BOSS: &str = "dur.boss";
+pub(super) const BOSS: &str = "dur.boss";
 /// The durable function that is commanded.
-const PEER: &str = "dur.peer";
+pub(super) const PEER: &str = "dur.peer";
+/// The signal of [`PEER`].
+pub(super) const ASK: &str = "ask";
 /// A durable function with versions 1, 2 and 3.
 const MOVED: &str = "dur.mv";
 
-async fn fixture() -> GraphTestHarness {
+pub(super) async fn fixture() -> GraphTestHarness {
     let boss = durable(BOSS)
         .with_step_definitions(vec![WaitTarget::Workflow(PEER.to_owned())])
         .with_observed(WaitTarget::Workflow(PEER.to_owned()));
     let mut cfg = HarnessConfig::default()
         .with_workflow(boss)
-        .with_workflow(durable(PEER).with_signal("ask", 4));
+        .with_workflow(durable(PEER).with_signal(ASK, 4));
     for version in 1..=3 {
         let mut moved = durable(MOVED);
         moved.version = version;
