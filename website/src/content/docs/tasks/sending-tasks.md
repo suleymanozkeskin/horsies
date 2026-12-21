@@ -228,7 +228,7 @@ Each call takes these arguments, and each item of a batch takes them too:
 | `delay` | A `timedelta` from now, or a `datetime`. The run is not claimable before then. |
 | `deadline` | `Deadline.first_attempt(start_by)`: only the first attempt must begin by then. `Deadline.every_attempt(start_by)`: every attempt, retries included, must begin by then. `start_by` is a `timedelta` from the due time or a `datetime`. A run that cannot begin in time ends with a `DEADLINE_PASSED_*` code. |
 | `priority` | 1 to 100. 1 is the highest. The default is the priority of the queue. |
-| `retention` | A `Retention` that replaces the task's retention for this run. A registered task must declare the same retention class. |
+| `retention` | A `Retention` for this run. With no `retention`, the call carries none and the core uses the retention class of the registered task definition (`RETENTION_CLASS_NOT_REGISTERED` if the class is not registered). |
 | `queue` | A `Queue` that replaces the queue of the task for this run. The queue must be registered by a definition. |
 
 The app's `give_up_after` setting (5 seconds by default) is the bound: a call repeats a lost or failed database call, always with the same run id, before it gives `NotSent` or `MaybeSent`.

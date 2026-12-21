@@ -125,10 +125,41 @@ impl DurableFunction for OrderFlow {
 ```
 
 - Required on a durable function: `NAME`, `VERSION` (1 to 32,767), the execution word and the deadline (`DurableFunctionSpec::new(execution, deadline)`; `RunDeadline::NoDeadline` is a written choice). Spec options: `.queue`, `.retention`, `.signal`, `.publish`, `.end_hook`, `.run_limit`, `.patch`, `.max_steps_per_segment` (1,000) and `.waits_on`.
+- `.waits_on(Definition::definition())` declares a possible step or child target that the compile-time body scan cannot name: a call through a helper or a variable, an unreadable body, or a context passed on. `GraphSpec` also takes `.waits_on(..)`. `horsies::check` and `Client::create` refuse a durable body with an unnameable step or child call, an unreadable body, or a context passed on, when it declares no `.waits_on`, with `WAIT_TARGETS_NOT_DECLARED`. The wait edges are the named call sites plus `waits_on`; they stay the same when an unrelated definition is added, so the next deploy does not refuse the version with `VERSION_DEFINITION_CONFLICT`.
 - A body returns `Result<T, RunStop<E>>`. `Ok(value)` completes the run. `Err(error.into())` ends it with a declared error. `Err(failure.into())` ends it failed with a step or a child that did not complete as the cause. `?` does the same for a step with no declared error; it does not compile for a step with a declared error: say what that error means for the run.
 - The failed outcome of a `ctx` call converts with `?` into `RunStop::CallFailed`. The run ends failed with `FailedOutcomeReturned`.
 - A durable function has no cancel grace. Cleanup time belongs on the tasks that do the work.
 - `BlockingDurableFunction` is the blocking twin: an `fn run(ctx: blocking::WorkflowContext, ..)` body. It suspends by unwinding (`BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND`). A build with `panic = "abort"` is a check problem (`PANIC_STRATEGY_IS_ABORT`).
+
+<!-- rust-check: skip partial -- shows waits_on with a step chosen by a helper -->
+```rust
+use std::time::Duration;
+
+use horsies::{DurableFunction, DurableFunctionSpec, Execution, NoError, RunDeadline, RunStop, WorkflowContext};
+
+pub struct SettleOrder;
+
+#[horsies::workflow]
+impl DurableFunction for SettleOrder {
+    const NAME: &'static str = "settle_order";
+    const VERSION: u16 = 1;
+    type Input = Order;
+    type Output = Receipt;
+    type Error = OrderError;
+
+    fn spec() -> DurableFunctionSpec<Self> {
+        DurableFunctionSpec::new(Execution::Shared, RunDeadline::After(Duration::from_secs(3_600)))
+            .waits_on(ChargeCard::definition())
+            .waits_on(RefundCard::definition())
+    }
+
+    async fn run(ctx: WorkflowContext, order: Order) -> Result<Receipt, RunStop<OrderError>> {
+        let picked = pick_card_task(&order);
+        let _outcome = ctx.run_step(picked).await?;
+        Ok(Receipt { order_id: order.order_id })
+    }
+}
+```
 
 ### Steps, Children and Waits
 
@@ -205,7 +236,7 @@ pub async fn start_order(app: &Client) -> Result<Receipt, String> {
 }
 ```
 
-- `app.start(call)`, `start_keyed(call, key)`, `start_batch(calls)` and `start_batch_keyed(items)` give the same outcomes as `send`: `Started`, `NotStarted`, `MaybeStarted` and, for a keyed start, `KeyConflict`. Options are builder calls on the call: `.deadline(RunDeadline::After(..))`, `.delay(..)`, `.priority(n)` and `.retention(..)`.
+- `app.start(call)`, `start_keyed(call, key)`, `start_batch(calls)` and `start_batch_keyed(items)` give the same outcomes as `send`: `Started`, `NotStarted`, `MaybeStarted` and, for a keyed start, `KeyConflict`. Options are builder calls on the call: `.deadline(RunDeadline::After(..))`, `.delay(..)`, `.priority(n)` and `.retention(..)`. No `.retention(..)` carries none; the core uses the class of the registered workflow version.
 - A lost `MaybeStarted` of a keyed start is repaired by the same call again; an unkeyed `MaybeStarted` is repaired with `app.repeat(maybe)`.
 - `app.wait(&run, max_wait)` gives `Ok(WaitAnswer::Completed(value))`, `Ok(WaitAnswer::StillOpen(..))`, `Err(WaitError::Failed(error))`, `Err(WaitError::NotCompleted(..))` or `Err(WaitError::NotRead(..))`. `Duration::ZERO` reads the current answer once.
 

@@ -16,6 +16,8 @@ Each worker writes one row in the database with a beat counter and a time. A ded
 
 A beat that finds no live row for the worker means that a reaper already declared the worker dead. The worker then kills its child processes and stops itself.
 
+An end write takes its deadline from one `beat_interval`, or the end-write span that is left when that is shorter; there is no fixed end-write deadline. A shorter `beat_interval` therefore also cancels a stalled end write sooner.
+
 ## The Watchdog
 
 A thread of the worker process, independent of its async runtime, watches the time since the last confirmed beat on the monotonic clock of the machine. When that time reaches `self_stop_after` (default 120 s):

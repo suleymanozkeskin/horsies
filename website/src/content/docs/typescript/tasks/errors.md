@@ -11,6 +11,8 @@ horsies has two kinds of code. A **run end code** says why a task run or a workf
 
 A declared error of the author is a third kind: a value of `defineError(code, data)` with its own code. A declared code never equals a code of this page: `Horsies.create` refuses it with `ERROR_CODE_RESERVED`. A declared error is the answer of `app.wait` itself: its `kind` is its code.
 
+An expected failure is a value: a declared error or a reason code. A defect of the program throws a `HorsiesDefect` with its `subject` and `cause`; it is not an outcome to match. A library defect that ends the process prints its subject and cause.
+
 ## Run End Codes
 
 A run ends in one of four kinds: `COMPLETED`, `FAILED`, `CANCELLED` and `DEADLINE_PASSED`. The three that carry no value are `SYSTEM_FAILURE`, `CANCELLED` and `DEADLINE_PASSED`: each is a reason with `kind` and `code`. `NOT_COMPLETED` holds one of them in `reason`. A graph adds `END_JOIN_NOT_MET` and `NODE_SKIPPED`. A child workflow step adds `CHILD_STEP_RELEASED`.

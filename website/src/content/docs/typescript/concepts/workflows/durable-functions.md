@@ -225,6 +225,25 @@ declared error OUT_OF_STOCK for xylophone
 - `implement(definition, body)` gives the body. The `Definitions` of a process lists the implementations.
 - `app.wait(run, ...)` answers `COMPLETED`, a declared error of the function, `NOT_COMPLETED`, `STILL_OPEN` or `NOT_READ`. See [Retrieving Results](/horsies/typescript/tasks/retrieving-results/).
 
+## Declare Wait Targets
+
+The wait edges of a durable function version are the tasks and child workflows that its body names at step and child call sites, plus the targets declared in `waitsOn`. `waitsOn: [taskOrWorkflow, ...]` on `defineDurableFunction` (and `defineGraph`) declares possible step or child targets that the body scan cannot name: a call through a helper or a variable, a body the scan cannot read, or a context passed to another function.
+
+`horsies check` and `Horsies.create` refuse a durable body with an unnameable step or child call, an unreadable body, or a context passed on, when it declares no `waitsOn`, with the problem `WAIT_TARGETS_NOT_DECLARED`. Name every possible target in `waitsOn`, or name each target directly at its call site. The wait edges stay the same when the build adds an unrelated task or workflow, so the next deploy does not refuse the version with `VERSION_DEFINITION_CONFLICT`.
+
+<!-- ts-check: skip partial -- shows waitsOn with a step chosen by a helper -->
+```ts
+export const settleOrder = defineDurableFunction({
+  name: "settle_order",
+  version: 1,
+  input: orderInput,
+  output: receipt,
+  execution: "SHARED_ASYNC",
+  deadline: Duration.hours(1),
+  waitsOn: [chargeCard, refundCard],
+});
+```
+
 ## How a Run Executes
 
 A run of a durable function is a record of calls. The worker runs the body in a **wake-up**:

@@ -57,7 +57,9 @@ A task names its queue in its spec with `.queue(PAYMENTS)`. A queue has a name a
 `default`, priority 50, no cap.
 
 Retention is set per definition with `Retention::days(n)` (1 to 18,250) or `Retention::forever()`. A task spec can
-also set `.publish(PROGRESS)` for a named published value and `.run_limit(limit)` for an open-run bound. See
+also set `.publish(PROGRESS)` for a named published value and `.run_limit(limit)` for an open-run bound. A send or
+start with no `.retention(..)` carries none; the core takes the registered definition's class. Registration refuses a
+retention class that no worker registered (`RETENTION_CLASS_NOT_REGISTERED`). See
 [Defining Tasks](/horsies/rust/tasks/defining-tasks/).
 
 ## Workers

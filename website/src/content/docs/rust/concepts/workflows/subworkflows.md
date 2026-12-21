@@ -61,7 +61,7 @@ impl Graph for ProcessBatch {
 - A child node has the output type of the child; it takes no deadline of a task call. Its join uses the same `.completed(&node)`, `.ended(&node)`, `.all_completed(&nodes)` and `.all_ended(&nodes)` calls as a task node.
 - `g.task_after` and `g.child_after` let a later node read the output or outcome of a child with `node.value()` and `node.outcome()`. See [Typed Node Builder](/horsies/rust/concepts/workflows/typed-node-builder/#take-a-dependencys-result).
 - A child that is a durable function can run a graph of its own; composition goes both ways to depth 32.
-- A run that waits for a run of the same definition in a cycle is refused at `check` (`GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR`, `RUN_LIMIT_WAIT_CYCLE`). Declare `.waits_on(Definition::definition())` in a spec to state what it waits for when the engine cannot see it.
+- A run that waits for a run of the same definition in a cycle is refused at `check` (`GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR`, `RUN_LIMIT_WAIT_CYCLE`). Declare `.waits_on(Definition::definition())` in a spec to name a possible step or child target that the body scan cannot see; a durable body with an unnameable step or child call and no `.waits_on` is refused with `WAIT_TARGETS_NOT_DECLARED`.
 
 ## End Hooks of a Child
 

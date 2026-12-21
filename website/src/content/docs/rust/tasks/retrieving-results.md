@@ -108,9 +108,9 @@ When you only have a run id, build an id-only ref with `TaskRunRef::of_id`, `Dur
 
 Id-only refs are accepted by the calls that act on an existing run, and the core locates the run by id on the database:
 
-- **Read and wait:** `state`, `wait` (and `ctx.state`, wait helpers in durable bodies)
+- **Reads and waits:** `state`, `input`, `attempts`, `steps`, `history`, `published`, `wait`, `wait_change`, `wait_published`, `wait_output` (and `ctx.state`, `ctx.published`, wait helpers in durable bodies)
 - **Signal and end request:** `signal`, `request_end` (on the client and on `ctx`)
-- **Commands and cancel:** `pause`, `resume`, `unblock`, `fail`, `cancel` (on the client and on `ctx`)
+- **Commands and cancel:** `pause`, `resume`, `unblock`, `fail`, `cancel`, `move_to_version` (on the client and on `ctx`)
 - **Rerun:** `rerun`, `rerun_keyed` (on the client, on the horsies database in `transaction`, and in an app outbox via `transaction_in`, where the relay locates the run by id and keeps the workflow form from the ref's type)
 
 Inside a durable body, location-bearing calls send `not_known` retention so the core resolves the run's real retention class. Replays of recorded reads check the journal before locating the target.

@@ -395,9 +395,9 @@ failing ('unit', 'lint'): END_JOIN_NOT_MET
 | `deadline` | A `timedelta`, or `None` as a written choice for no deadline. A run that is open at its deadline ends `DeadlinePassed`. |
 | `check_inputs` | 1 to 100 example inputs. `horsies check` runs the builder on each one and validates the graph that it makes. Include the edge cases: an empty list, one item, the failing item. |
 | `signals` | The signals that the graph receives. A graph takes only signals with no reply. |
-| `queue`, `retention`, `published`, `end_hooks`, `run_limit`, `waits_on` | As for a durable function. |
+| `queue`, `retention`, `published`, `end_hooks`, `run_limit`, `waits_on` | As for a durable function. `waits_on` names possible step and child targets that the body scan cannot see, beside the call sites that the scan names. |
 
-The builder takes a `GraphBuilder` and the input and returns `GraphEnd[T]`: `T` is the output type of the run.
+The builder takes a `GraphBuilder` and the input and returns `GraphEnd[T]`: `T` is the output type of the run. A durable function whose scan cannot name a step or child target must declare its possible targets in `waits_on`, or `check` refuses it with `WAIT_TARGETS_NOT_DECLARED`; see [Durable Functions](/horsies/concepts/workflows/durable-functions/#declare-wait-targets).
 
 ## Nodes
 

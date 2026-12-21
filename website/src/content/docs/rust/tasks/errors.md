@@ -70,7 +70,7 @@ A read or a wait gives `Result<answer, reason>` or a reason set:
 
 ## Programmer Defects
 
-No horsies call panics. Only a defect of the program panics, with a `HorsiesDefect` payload that names the subject and the cause. A panic in a task body is stored as a run failure (`TaskException` or a worker failure code according to where it happened). Return `Err(error.into())` for an expected failure; do not use a panic for it.
+No horsies call panics. Only a defect of the program panics, with a `HorsiesDefect` payload that names the subject and the cause. A `HorsiesDefect` that unwinds prints its subject and cause as `horsies defect at <subject>: <cause>` with the panic location, not `Box<dyn Any>`. `Client::create` installs the panic hook once per process; every other panic goes to the hook that was there before. A panic in a task body is stored as a run failure (`TaskException` or a worker failure code according to where it happened). Return `Err(error.into())` for an expected failure; do not use a panic for it.
 
 ## Reading a Stored Error
 
