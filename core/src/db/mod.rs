@@ -53,6 +53,8 @@ mod schema;
 mod server_writes;
 mod session_lock;
 mod statement;
+#[cfg(test)]
+pub(crate) mod step_gate;
 mod tls;
 mod transaction;
 mod url;
@@ -123,6 +125,8 @@ pub use transaction::{
     DiscardReason, FailedTransactionOutcome, IsolationLevel, RollbackOutcome, Transaction,
     COMMIT_STATEMENT_NAME,
 };
+#[cfg(test)]
+pub(crate) use transaction::{BEGIN_STATEMENT_NAME, ROLLBACK_STATEMENT_NAME};
 pub use url::{
     parse_connection_url, ChannelBindingPolicy, ConnectionSettings, DatabaseName, DatabasePassword,
     Endpoint, HostAddress, HostOrder, MaskedUrl, TargetSession, TargetSessionParameter,

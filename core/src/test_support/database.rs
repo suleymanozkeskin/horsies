@@ -311,6 +311,70 @@ fn drop_sql(name: &str) -> String {
     format!("DROP DATABASE IF EXISTS \"{name}\" WITH (FORCE)")
 }
 
+/// The longest wait for the sessions of a database to end after
+/// `pg_terminate_backend`, in milliseconds (the function's own wait
+/// argument). A backend ends at its next check for interrupts, within
+/// milliseconds on an idle local server; 10 s also covers a loaded one.
+const TERMINATE_WAIT_MS: i64 = 10_000;
+
+/// A new database that copies the database `template` (`CREATE DATABASE ...
+/// TEMPLATE`), with a new test database name of this process's prefix: a
+/// later sweep of the prefix drops it when its process died. The template
+/// must have no session ([`close_sessions_of`]). Returns the new name; the
+/// caller drops it with [`drop_database_now`].
+///
+/// # Panics
+///
+/// When the server refuses the copy (for example a session on the
+/// template): the test cannot run.
+pub(crate) async fn copy_database(template: &str) -> String {
+    sweep_once().await;
+    let name = new_test_database_name();
+    let admin = admin_connection().await;
+    run(&admin, SETUP_LOCK_SQL).await;
+    run(
+        &admin,
+        &format!("CREATE DATABASE \"{name}\" TEMPLATE \"{template}\""),
+    )
+    .await;
+    run(&admin, SETUP_UNLOCK_SQL).await;
+    name
+}
+
+/// Ends every session of the database `name` and waits until each one has
+/// ended, so the database can be a template.
+///
+/// # Panics
+///
+/// When a session does not end within [`TERMINATE_WAIT_MS`], or the server
+/// refuses the read: the test cannot run.
+pub(crate) async fn close_sessions_of(name: &str) {
+    let admin = admin_connection().await;
+    let left: i64 = admin
+        .query_one(
+            "SELECT count(*) FILTER (WHERE NOT pg_terminate_backend(pid, $2)) \
+             FROM pg_stat_activity WHERE datname = $1",
+            &[&name, &TERMINATE_WAIT_MS],
+        )
+        .await
+        .unwrap_or_else(|error| panic!("end the sessions of {name}: {error}"))
+        .get(0);
+    assert_eq!(
+        left, 0,
+        "{left} sessions of {name} did not end within {TERMINATE_WAIT_MS} ms"
+    );
+}
+
+/// Drops the database `name` now, ending its sessions (`WITH (FORCE)`).
+///
+/// # Panics
+///
+/// When the server refuses the drop: the test cannot run.
+pub(crate) async fn drop_database_now(name: &str) {
+    let admin = admin_connection().await;
+    run(&admin, &drop_sql(name)).await;
+}
+
 /// What a new test database starts from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Source {
