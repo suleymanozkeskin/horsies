@@ -176,7 +176,7 @@ def _shared_async_worker(*, children: int, step_connections: int) -> horsies.Wor
     )
 
 
-async def _connection_problems(db_url: str, worker: horsies.Worker, *, pool_size: int = 5) -> list[Any]:
+async def _connection_problems(db_url: str, worker: horsies.Worker, *, pool_size: int = 5) -> list[horsies.ConfigProblem]:
     created = horsies.AsyncHorsies.create(DEFS, database=horsies.Database(url=db_url, pool_size=pool_size), worker=worker)
     assert isinstance(created, horsies.Ok), created
     async with created.value as app:
