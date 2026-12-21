@@ -791,11 +791,7 @@ async def _verify_and_record_l15(
             )
         finally:
             env.docker.ensure_stopped(spec.client_ctl_service)
-    await env.verify_and_record(
-        record,
-        expected_task_ids=[],
-        extra_violations=extra_violations,
-    )
+    await env.record_client_with_invariants(record, violations=extra_violations)
 
 
 async def _run_l15_cold_row(env: FaultEnv, client_key: str) -> None:

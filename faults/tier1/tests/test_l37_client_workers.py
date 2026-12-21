@@ -561,11 +561,7 @@ async def _finalize_client_row(
         expected_task_ids=expected_task_ids,
         public_details_by_id=public_details,
     )
-    await env.verify_and_record(
-        record,
-        expected_task_ids=[],
-        extra_violations=violations,
-    )
+    await env.record_client_with_invariants(record, violations=violations)
 
 
 def _verify_reset_toxic_active(env: FaultEnv, *, toxic_name: str) -> bool:

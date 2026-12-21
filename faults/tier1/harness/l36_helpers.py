@@ -618,7 +618,7 @@ async def run_task_end_burst(
     # For 4-task bursts, run the surge warmup AFTER the 4 test tasks are parked at ready
     # (using the 68 free worker seats) so zero start_attempt calls can push cold connections
     # onto the LIFO pool above the freshly warmed complete_plain_successes connections.
-    # For batch64 (occupying all 64 SHARED_ASYNC seats), run the surge warmup before sending
+    # For batch64 (occupying 64 SHARED_ASYNC seats), run the surge warmup before sending
     # and then re-push freshly warmed top-LIFO connections on the 8 free ISOLATED/THREAD seats.
     warmup_task_ids: list[str] = []
     warmup_max_batch = 0
@@ -652,8 +652,9 @@ async def run_task_end_burst(
         warmup_task_ids.extend(topwarm_ids)
     else:
         # 4-task burst: warm all 3 top LIFO connections while the 4 test tasks stay parked.
-        # When spec.execution_mode is SHARED_ASYNC, 60 SHARED_ASYNC + 4 ISOLATED + 4 SHARED_THREAD
-        # seats are free (68 total); otherwise 64 SHARED_ASYNC + 4 companion seats are free.
+        # When spec.execution_mode is SHARED_ASYNC, the other SHARED_ASYNC seats plus the
+        # 4 ISOLATED + 4 SHARED_THREAD seats are free; otherwise the SHARED_ASYNC seats and
+        # the companion seats of the other mode are free.
         warmup_task_ids, warmup_max_batch = await _warmup_finalize_pool(
             env,
             run_id=run_id,
