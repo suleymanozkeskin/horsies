@@ -332,17 +332,26 @@ Id-only refs are accepted by the calls that act on an existing run, and the core
 Inside a durable function, location-bearing calls send `not_known` as the target retention so the core resolves the run's real retention class. Replays of recorded reads check the journal before locating the target.
 
 ```ts
-import { DurableRunRef, NOT_KNOWN, TaskRunRef } from "horsies";
+import {
+  DurableRunRef,
+  NOT_KNOWN,
+  TaskRunRef,
+  type Horsies,
+  type TaskRunId,
+  type WorkflowRunId,
+} from "horsies";
 
-const taskRef = TaskRunRef.ofId(taskId);
-// taskRef.taskName === NOT_KNOWN ({ kind: "NOT_KNOWN" })
+async function readRunsById(app: Horsies, taskId: TaskRunId, workflowId: WorkflowRunId): Promise<void> {
+  const taskRef = TaskRunRef.ofId(taskId);
+  // taskRef.taskName === NOT_KNOWN ({ kind: "NOT_KNOWN" })
 
-const workflowRef = DurableRunRef.ofId(workflowId);
-// workflowRef.workflowName === NOT_KNOWN
-// workflowRef.workflowVersion === NOT_KNOWN
+  const workflowRef = DurableRunRef.ofId(workflowId);
+  // workflowRef.workflowName === NOT_KNOWN
+  // workflowRef.workflowVersion === NOT_KNOWN
 
-const state = await app.state(workflowRef);
-const rerun = await app.rerun(workflowRef, { reason: "retry after fix" });
+  const state = await app.state(workflowRef);
+  const rerun = await app.rerun(workflowRef, { reason: "retry after fix" });
+}
 ```
 
 ## Next Steps

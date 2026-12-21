@@ -268,17 +268,19 @@ Id-only refs are accepted by the calls that act on an existing run, and the core
 Inside a durable function, location-bearing calls send `not_known` as the target retention so the core resolves the run's real retention class. Replays of recorded reads check the journal before locating the target, so a replay stays valid even after the target's partition is purged.
 
 ```python
-from horsies import DurableRunRef, NOT_KNOWN, TaskRunRef
+from horsies import AsyncHorsies, DurableRunRef, NOT_KNOWN, TaskRunId, TaskRunRef, WorkflowRunId
 
-task_ref = TaskRunRef.of_id(task_id)
-assert task_ref.task_name is NOT_KNOWN
 
-workflow_ref = DurableRunRef.of_id(workflow_id)
-assert workflow_ref.workflow_name is NOT_KNOWN
-assert workflow_ref.workflow_version is NOT_KNOWN
+async def read_runs_by_id(app: AsyncHorsies, task_id: TaskRunId, workflow_id: WorkflowRunId) -> None:
+    task_ref = TaskRunRef.of_id(task_id)
+    assert task_ref.task_name is NOT_KNOWN
 
-state = await app.state(workflow_ref)
-rerun = await app.rerun(workflow_ref, reason="retry after fix")
+    workflow_ref = DurableRunRef.of_id(workflow_id)
+    assert workflow_ref.workflow_name is NOT_KNOWN
+    assert workflow_ref.workflow_version is NOT_KNOWN
+
+    state = await app.state(workflow_ref)
+    rerun = await app.rerun(workflow_ref, reason="retry after fix")
 ```
 
 ## Next Steps
