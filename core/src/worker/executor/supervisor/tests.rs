@@ -7,6 +7,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
 use std::time::Duration;
 
+use super::channel::KillMark;
 use super::*;
 use crate::worker::executor::protocol::{
     encode_child_frame, BootDetail, BootErrorName, BootFailedFrame, ChildExitCode, ChildFrame,
@@ -1269,5 +1270,174 @@ async fn a_dropped_channel_kills_its_child() {
     drop(child);
 
     assert_eq!(wait_for_exit(&mut exit, TEST_WAIT).await, killed());
+    stop(spawner);
+}
+
+/// Spawns a child whose socket reader waits on `gate`, waits until the child
+/// is already reaped, starts `await_frame`, holds the reader past the old
+/// `3 × 20 ms = 60 ms` quiet-pass cut, then releases the reader and asserts
+/// that `expected` wins over the exit.
+async fn assert_frame_wins_with_delayed_reader(expected: ChildFrame, exit_code: i32) {
+    let spawner = Spawner::start().unwrap();
+    let bytes = encode_child_frame(&expected).unwrap().to_bytes();
+    let script = format!(
+        r#"dd bs=1 count={} <&"$0" 2>/dev/null >&"$0"; exit {exit_code}"#,
+        bytes.len()
+    );
+    let spawned = spawner.handle().spawn(shell(&script)).await.unwrap();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+    let mut child = ChildChannel::attach_with_reader_gate_for_test(
+        spawned,
+        spawner.handle(),
+        MailboxBound::for_seats(NonZeroUsize::MIN),
+        CHILD_KILL_WAIT,
+        release_rx,
+    )
+    .unwrap();
+    let mut exit_watch = child.exit_watch();
+    child.send_raw(&bytes).await.unwrap();
+    assert_eq!(
+        wait_for_exit(&mut exit_watch, TEST_WAIT).await,
+        exited(exit_code)
+    );
+    let waiting = tokio::spawn(async move {
+        let got = child.await_frame(Some(TEST_WAIT)).await;
+        (got, child)
+    });
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let _released = release_tx.send(());
+    let (got, child) = waiting.await.unwrap();
+    assert_eq!(got, FrameWait::Frame(expected));
+    let _ = child.dispose().await;
+    stop(spawner);
+}
+
+#[tokio::test]
+async fn a_boot_failed_frame_wins_over_exit_when_the_reader_is_delayed_past_60_ms() {
+    let boot_failed = ChildFrame::BootFailed(BootFailedFrame {
+        cause: ReportedBootCause::ChildPoolSetupFailed,
+        error_name: BootErrorName::cut("OperationalError"),
+        detail: BootDetail::cut("connection refused"),
+    });
+    assert_frame_wins_with_delayed_reader(boot_failed, 75).await;
+}
+
+#[tokio::test]
+async fn a_result_frame_wins_over_exit_when_the_reader_is_delayed_past_60_ms() {
+    let started = chrono::DateTime::from_timestamp(0, 0).expect("epoch");
+    let result = ChildFrame::Result(crate::worker::executor::protocol::ResultFrame {
+        task_id: uuid::Uuid::from_u128(1),
+        end: crate::worker::executor::protocol::RunEnd::Result(
+            crate::worker::executor::protocol::ResultEnvelopeText::new(
+                r#"{"__h_task_result__":true,"ok":1,"err":null}"#.to_owned(),
+            ),
+        ),
+        started_at: crate::events::AttemptStart::Reported {
+            started_at: started,
+        },
+        rss: RssReading::Unreadable,
+        task_loop: crate::worker::executor::protocol::NoLeftWork::NoTaskLoop,
+        child: crate::worker::executor::protocol::ChildAfterFrame::ServesOn,
+    });
+    assert_frame_wins_with_delayed_reader(result, 0).await;
+}
+
+/// A closed channel whose child dies by itself while the kill runs is a
+/// death of the child: a reaped child at the kill, an exit code, or a
+/// signal death found after the kill. The parent's kill mark still names a
+/// kill by the parent.
+#[test]
+fn a_closed_channel_reports_how_the_child_died() {
+    use super::channel::channel_lost_cause;
+
+    let cases = [
+        (
+            KillMark::KilledByParent,
+            KillOutcome::Sent,
+            killed(),
+            LossCause::KilledByParent,
+        ),
+        (
+            KillMark::NotKilled,
+            KillOutcome::SentToReapedSession,
+            exited(1),
+            LossCause::ChildDied,
+        ),
+        (
+            KillMark::NotKilled,
+            KillOutcome::SessionGone,
+            ChildExit::Reaped(ReapedExit::KilledBySignal(libc::SIGSEGV)),
+            LossCause::ChildDied,
+        ),
+        (
+            KillMark::NotKilled,
+            KillOutcome::PidReused,
+            ChildExit::Reaped(ReapedExit::KilledBySignal(libc::SIGKILL)),
+            LossCause::ChildDied,
+        ),
+        (
+            KillMark::NotKilled,
+            KillOutcome::Sent,
+            exited(1),
+            LossCause::ChildDied,
+        ),
+        (
+            KillMark::NotKilled,
+            KillOutcome::Sent,
+            killed(),
+            LossCause::ChannelLost,
+        ),
+        (
+            KillMark::NotKilled,
+            KillOutcome::NotPermitted,
+            ChildExit::ExitUnknown,
+            LossCause::ChannelLost,
+        ),
+    ];
+    for (mark, kill, exit, expected) in cases {
+        assert_eq!(
+            channel_lost_cause(mark, kill, exit),
+            expected,
+            "{mark:?} {kill:?} {exit:?}"
+        );
+    }
+}
+
+/// A child that closes its socket and then dies by itself while the kill
+/// of its closed channel waits: the loss is the death of a child, with its
+/// reaped exit. A test gate holds the kill after the grace passed until the
+/// spawner has published the exit, so host load decides nothing.
+#[tokio::test]
+async fn a_death_after_a_closed_channel_and_the_grace_reports_the_child_died() {
+    let spawner = Spawner::start().unwrap();
+    let script = r#"eval "exec $0>&-"; sleep 0.6; exit 1"#;
+    let spawned = spawner.handle().spawn(shell(script)).await.unwrap();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+    let mut child = ChildChannel::attach_with_past_grace_gate_for_test(
+        spawned,
+        spawner.handle(),
+        MailboxBound::for_seats(NonZeroUsize::MIN),
+        CHILD_KILL_WAIT,
+        release_rx,
+    )
+    .unwrap();
+    let mut exit_watch = child.exit_watch();
+    let waiting = tokio::spawn(async move {
+        let got = child.await_frame(Some(TEST_WAIT)).await;
+        (got, child)
+    });
+    assert_eq!(wait_for_exit(&mut exit_watch, TEST_WAIT).await, exited(1));
+    let _released = release_tx.send(());
+    let (got, child) = waiting.await.unwrap();
+    assert_eq!(
+        got,
+        FrameWait::Lost(ChildLost {
+            cause: LossCause::ChildDied,
+            exit: exited(1),
+            partial: PartialFrame::NoneAtHand,
+            pid: child.pid(),
+        })
+    );
+    let _ = child.dispose().await;
     stop(spawner);
 }
