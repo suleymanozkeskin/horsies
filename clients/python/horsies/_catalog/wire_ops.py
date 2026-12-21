@@ -461,7 +461,14 @@ __all__ = [
     'CallAnswerAnsAppliedOutcomeTaskBatchApplied',
     'CallAnswerAnsAppliedOutcomeWorkflowStarted',
     'CallAnswerAnsAppliedOutcomeWorkflowKeyReplayed',
+    'CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedFormGraph',
+    'CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedFormDurableFunction',
+    'CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedForm',
     'CallAnswerAnsAppliedOutcomeWorkflowRerunApplied',
+    'CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedFormGraph',
+    'CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedFormDurableFunction',
+    'CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedForm',
+    'CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayed',
     'CallAnswerAnsAppliedOutcomeWorkflowBatchAppliedItemsItem',
     'CallAnswerAnsAppliedOutcomeWorkflowBatchApplied',
     'CallAnswerAnsAppliedOutcomeSignalSentReceiver',
@@ -4616,10 +4623,45 @@ class CallAnswerAnsAppliedOutcomeWorkflowKeyReplayed:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedFormGraph:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedFormDurableFunction:
+    pass
+
+
+type CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedForm = CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedFormGraph | CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedFormDurableFunction
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class CallAnswerAnsAppliedOutcomeWorkflowRerunApplied:
     run: uuid.UUID
     source: uuid.UUID
     rerun_root: uuid.UUID
+    form: CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedForm
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedFormGraph:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedFormDurableFunction:
+    pass
+
+
+type CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedForm = CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedFormGraph | CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedFormDurableFunction
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayed:
+    run: uuid.UUID
+    end: Literal['COMPLETED', 'FAILED', 'CANCELLED', 'DEADLINE_PASSED'] | None = None
+    kept_until: datetime | None = None
+    form: CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedForm
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -4874,7 +4916,7 @@ class CallAnswerAnsAppliedOutcomeSignaledOpenRun:
     answer: CallAnswerAnsAppliedOutcomeSignaledOpenRunAnswer
 
 
-type CallAnswerAnsAppliedOutcome = CallAnswerAnsAppliedOutcomeTaskSent | CallAnswerAnsAppliedOutcomeTaskRerunApplied | CallAnswerAnsAppliedOutcomeTaskKeyReplayed | CallAnswerAnsAppliedOutcomeTaskBatchApplied | CallAnswerAnsAppliedOutcomeWorkflowStarted | CallAnswerAnsAppliedOutcomeWorkflowKeyReplayed | CallAnswerAnsAppliedOutcomeWorkflowRerunApplied | CallAnswerAnsAppliedOutcomeWorkflowBatchApplied | CallAnswerAnsAppliedOutcomeSignalSent | CallAnswerAnsAppliedOutcomeRunStartedWithSignal | CallAnswerAnsAppliedOutcomeSignaledOpenRun
+type CallAnswerAnsAppliedOutcome = CallAnswerAnsAppliedOutcomeTaskSent | CallAnswerAnsAppliedOutcomeTaskRerunApplied | CallAnswerAnsAppliedOutcomeTaskKeyReplayed | CallAnswerAnsAppliedOutcomeTaskBatchApplied | CallAnswerAnsAppliedOutcomeWorkflowStarted | CallAnswerAnsAppliedOutcomeWorkflowKeyReplayed | CallAnswerAnsAppliedOutcomeWorkflowRerunApplied | CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayed | CallAnswerAnsAppliedOutcomeWorkflowBatchApplied | CallAnswerAnsAppliedOutcomeSignalSent | CallAnswerAnsAppliedOutcomeRunStartedWithSignal | CallAnswerAnsAppliedOutcomeSignaledOpenRun
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -18298,6 +18340,26 @@ def _dec_CallAnswerAnsAppliedOutcomeWorkflowKeyReplayed(raw: object, dec: WireDe
     )
 
 
+def _dec_CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedFormGraph(raw: object, dec: WireDecoder) -> CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedFormGraph:
+    _ = dec.expect_dict(raw, 'CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedFormGraph')
+    return CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedFormGraph()
+
+
+def _dec_CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedFormDurableFunction(raw: object, dec: WireDecoder) -> CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedFormDurableFunction:
+    _ = dec.expect_dict(raw, 'CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedFormDurableFunction')
+    return CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedFormDurableFunction()
+
+
+def _dec_CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedForm(raw: object, dec: WireDecoder) -> CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedForm:
+    obj = dec.expect_dict(raw, 'CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedForm')
+    tag_val = dec.expect_str(obj.get('kind'), 'CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedForm.kind')
+    if tag_val == 'graph':
+        return _dec_CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedFormGraph(obj, dec)
+    elif tag_val == 'durable_function':
+        return _dec_CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedFormDurableFunction(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedForm')
+
+
 def _dec_CallAnswerAnsAppliedOutcomeWorkflowRerunApplied(raw: object, dec: WireDecoder) -> CallAnswerAnsAppliedOutcomeWorkflowRerunApplied:
     obj = dec.expect_dict(raw, 'CallAnswerAnsAppliedOutcomeWorkflowRerunApplied')
     if 'run' not in obj:
@@ -18312,10 +18374,57 @@ def _dec_CallAnswerAnsAppliedOutcomeWorkflowRerunApplied(raw: object, dec: WireD
         raise WireDecodeError(f'missing member CallAnswerAnsAppliedOutcomeWorkflowRerunApplied.rerun_root')
     raw_v = obj['rerun_root']
     f_rerun_root = dec.expect_uuid(raw_v, 'CallAnswerAnsAppliedOutcomeWorkflowRerunApplied.rerun_root')
+    if 'form' not in obj:
+        raise WireDecodeError(f'missing member CallAnswerAnsAppliedOutcomeWorkflowRerunApplied.form')
+    raw_v = obj['form']
+    f_form = _dec_CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedForm(raw_v, dec)
     return CallAnswerAnsAppliedOutcomeWorkflowRerunApplied(
         run=f_run,
         source=f_source,
         rerun_root=f_rerun_root,
+        form=f_form,
+    )
+
+
+def _dec_CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedFormGraph(raw: object, dec: WireDecoder) -> CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedFormGraph:
+    _ = dec.expect_dict(raw, 'CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedFormGraph')
+    return CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedFormGraph()
+
+
+def _dec_CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedFormDurableFunction(raw: object, dec: WireDecoder) -> CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedFormDurableFunction:
+    _ = dec.expect_dict(raw, 'CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedFormDurableFunction')
+    return CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedFormDurableFunction()
+
+
+def _dec_CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedForm(raw: object, dec: WireDecoder) -> CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedForm:
+    obj = dec.expect_dict(raw, 'CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedForm')
+    tag_val = dec.expect_str(obj.get('kind'), 'CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedForm.kind')
+    if tag_val == 'graph':
+        return _dec_CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedFormGraph(obj, dec)
+    elif tag_val == 'durable_function':
+        return _dec_CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedFormDurableFunction(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedForm')
+
+
+def _dec_CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayed(raw: object, dec: WireDecoder) -> CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayed:
+    obj = dec.expect_dict(raw, 'CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayed')
+    if 'run' not in obj:
+        raise WireDecodeError(f'missing member CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayed.run')
+    raw_v = obj['run']
+    f_run = dec.expect_uuid(raw_v, 'CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayed.run')
+    raw_v = obj.get('end')
+    f_end = None if raw_v is None else cast('Literal[\'COMPLETED\', \'FAILED\', \'CANCELLED\', \'DEADLINE_PASSED\']', dec.expect_choice(raw_v, ('COMPLETED', 'FAILED', 'CANCELLED', 'DEADLINE_PASSED',), 'CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayed.end'))
+    raw_v = obj.get('kept_until')
+    f_kept_until = None if raw_v is None else dec.expect_epoch_micros(raw_v, 'CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayed.kept_until')
+    if 'form' not in obj:
+        raise WireDecodeError(f'missing member CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayed.form')
+    raw_v = obj['form']
+    f_form = _dec_CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedForm(raw_v, dec)
+    return CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayed(
+        run=f_run,
+        end=f_end,
+        kept_until=f_kept_until,
+        form=f_form,
     )
 
 
@@ -18969,6 +19078,8 @@ def _dec_CallAnswerAnsAppliedOutcome(raw: object, dec: WireDecoder) -> CallAnswe
         return _dec_CallAnswerAnsAppliedOutcomeWorkflowKeyReplayed(obj, dec)
     elif tag_val == 'workflow_rerun_applied':
         return _dec_CallAnswerAnsAppliedOutcomeWorkflowRerunApplied(obj, dec)
+    elif tag_val == 'workflow_rerun_key_replayed':
+        return _dec_CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayed(obj, dec)
     elif tag_val == 'workflow_batch_applied':
         return _dec_CallAnswerAnsAppliedOutcomeWorkflowBatchApplied(obj, dec)
     elif tag_val == 'signal_sent':
