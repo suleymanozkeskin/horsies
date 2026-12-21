@@ -101,6 +101,15 @@ export class OutcomeLedger {
 /** The ledger of the body of a call, or `undefined` for a call outside a body. */
 export type LedgerSlot = OutcomeLedger | undefined;
 
+const madeOutcomeKinds = new WeakMap<object, string>();
+
+/** The kind of an outcome that `makeOutcome` made, read without marking the outcome as looked at; `undefined` for any
+ * other object. Library code that only describes an outcome (a metric label) reads the kind here, because reading
+ * `kind` of the outcome itself is what a body does to look at it. */
+export function kindOfMadeOutcome(outcome: object): string | undefined {
+  return madeOutcomeKinds.get(outcome);
+}
+
 const MARK_KEYS = new Set<string>(["kind"]);
 
 /**
@@ -131,6 +140,7 @@ export function makeOutcome<K extends string, F extends object>(
       return kind;
     },
   });
+  madeOutcomeKinds.set(outcome, kind);
   ledger?.register(outcome, kind, subject);
 
   // SAFETY: the object holds `fields` and the `kind` accessor that the return type names.

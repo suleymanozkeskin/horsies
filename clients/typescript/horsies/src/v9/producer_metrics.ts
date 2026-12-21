@@ -27,6 +27,7 @@ import {
   WORKFLOW_STARTED_UNIT,
   type CallResultValue,
 } from "../_catalog/producer_metrics.ts";
+import { kindOfMadeOutcome } from "../api/outcomes.ts";
 import { HorsiesDefect } from "./results.ts";
 
 interface OtelCounter {
@@ -132,6 +133,20 @@ type RecordedWriteOutcome =
   | { readonly kind: "SENT" | "STARTED" | "BATCH_SENT" | "BATCH_STARTED" | "KEY_CONFLICT" | "MAYBE_SENT" | "MAYBE_STARTED" | "MAYBE_BATCH_SENT" | "MAYBE_BATCH_STARTED" }
   | { readonly kind: "NOT_SENT" | "NOT_STARTED"; readonly reason: { readonly kind: string } };
 
+/** The send or start outcome as data: its kind is read without marking it as looked at, so the metric of a call never
+ * hides an unlooked failed outcome from the body that made the call. */
+function recordedWriteOutcomeOf(outcome: object): RecordedWriteOutcome {
+  const kind = kindOfMadeOutcome(outcome);
+
+  if (kind === undefined) {
+    throw new HorsiesDefect("producer_metrics.recordedWriteOutcomeOf", "the outcome of a send or start was not made by makeOutcome");
+  }
+
+  // SAFETY: callers pass outcomes constructed by `writeTask`, `writeWorkflow` or their batch forms; the kind comes from
+  // `makeOutcome` and `reason` is a plain field of a refused outcome.
+  return { kind, reason: (outcome as { readonly reason?: unknown }).reason } as unknown as RecordedWriteOutcome;
+}
+
 function resultLabel(outcome: RecordedWriteOutcome): CallResultValue {
   switch (outcome.kind) {
     case "SENT":
@@ -188,8 +203,7 @@ export function recordTaskSend(taskName: string, queueName: string, outcome: obj
     return;
   }
 
-  // SAFETY: callers pass outcomes constructed by `writeTask` or `writeTaskBatch`.
-  const result = resultLabel(outcome as RecordedWriteOutcome);
+  const result = resultLabel(recordedWriteOutcomeOf(outcome));
   const elapsedSeconds = Math.max(0, (performance.now() - startedAtMs) / 1000);
 
   try {
@@ -213,8 +227,7 @@ export function recordWorkflowStart(workflowName: string, outcome: object, start
     return;
   }
 
-  // SAFETY: callers pass outcomes constructed by `writeWorkflow` or `writeWorkflowBatch`.
-  const result = resultLabel(outcome as RecordedWriteOutcome);
+  const result = resultLabel(recordedWriteOutcomeOf(outcome));
   const elapsedSeconds = Math.max(0, (performance.now() - startedAtMs) / 1000);
 
   try {
