@@ -12,7 +12,7 @@ tags: [monitoring, workers, health, drain, seats]
 
 ## Worker Facts
 
-Each worker writes a snapshot of itself at each beat. `report.workers` lists the workers that no reaper finished: the live workers, the workers that were asked to drain, and the workers that were declared dead. A read that meets more than 10,000 workers fails closed.
+A worker writes its first snapshot only after its first partition coverage pass; after that it writes one snapshot per `worker_state_snapshot_interval` (30 seconds by default), not at each beat. Its heartbeat beats continue while the coverage pass runs. `report.workers` lists the workers that no reaper finished: the live workers, the workers that were asked to drain, and the workers that were declared dead. A read that meets more than 10,000 workers fails closed.
 
 `workers.py`:
 
@@ -63,7 +63,7 @@ monitored-worker LIVE pid 75902: seats 0/8, attempts running 0, queues default, 
   child SHARED_ASYNC SERVING: 0 occupants, 0 stuck
 ```
 
-A worker is a `WorkerFacts` or a `WorkerWithoutSnapshot`. A worker that has registered and has not written a snapshot yet is a `WorkerWithoutSnapshot` with `id`, `state`, `started_at` and `last_beat_at`. No field of it is filled with a made-up value.
+A worker is a `WorkerFacts` or a `WorkerWithoutSnapshot`. A worker that has registered and has not written a snapshot yet is a `WorkerWithoutSnapshot` with `id`, `state`, `started_at` and `last_beat_at`. No field of it is filled with a made-up value. A worker in its first boot stays a `WorkerWithoutSnapshot` until its partition coverage pass returns. `FUTURE_ID_RANGES` is the readiness check for sends: a send during that first boot is refused with `ID_RANGE_NOT_OPEN` (a `TransientError` with retry `LATER`), and a fire by hand with `ID_RANGE_CLOSED`. Both clear when the coverage pass ends; repeat the call after the check passes.
 
 | `WorkerFacts` field | Meaning |
 |---------------------|---------|

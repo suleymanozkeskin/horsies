@@ -953,6 +953,236 @@ async fn a_worker_start_uses_the_self_stop_hook_of_its_caller() {
     database.drop().await;
 }
 
+/// A child that records its pid, then sleeps without sending a ready frame:
+/// the worker stays in the child start step of its boot.
+fn child_that_never_gets_ready(pid_file: &Path) -> ChildCommand {
+    ChildCommand {
+        program: "/bin/sh".into(),
+        args: vec![
+            "-c".into(),
+            format!(
+                "echo $$ > '{pid}.tmp' && mv '{pid}.tmp' '{pid}'; exec sleep 60",
+                pid = pid_file.display()
+            )
+            .into(),
+        ],
+    }
+}
+
+/// The leaf of the first task fact table of the 14 day class for today's
+/// coverage window, on a fresh database where the class has id 1.
+async fn first_task_leaf_of_the_registered_class(database: &TestDatabase) -> String {
+    let today_text: String = database
+        .client()
+        .query_one(
+            "SELECT to_char((horsies.horsies_now() AT TIME ZONE 'UTC')::date, 'YYYY-MM-DD')",
+            &[],
+        )
+        .await
+        .expect("read the database date")
+        .get(0);
+    let today = chrono::NaiveDate::parse_from_str(&today_text, "%Y-%m-%d")
+        .expect("parse the database date");
+    let (lower_date, _) = *crate::core::history::periods::aligned_ranges_ahead(today, 1, 2)
+        .last()
+        .expect("a coverage window");
+    crate::core::history::ddl::runtime_names::period_leaf_name(
+        crate::core::history::names::TASK_FACT_TABLES[0].table_name,
+        1,
+        lower_date,
+    )
+    .expect("a leaf name")
+    .as_str()
+    .to_owned()
+}
+
+/// A session that holds the DDL lock of `relation`.
+async fn hold_ddl_lock(url: &str, relation: &str) -> tokio_postgres::Client {
+    let holder = crate::test_support::connect(url).await;
+    let got: bool = holder
+        .query_one(
+            "SELECT pg_try_advisory_lock($1::integer, hashtext($2::text))",
+            &[&crate::core::defaults::LOCK_NS_PARTITION_DDL, &relation],
+        )
+        .await
+        .expect("take the DDL lock")
+        .get(0);
+    assert!(got, "the DDL lock of {relation} was free");
+    holder
+}
+
+/// Waits until the booting worker's coverage pass waits on the DDL lock and
+/// at least one heartbeat beat committed while it waits.
+async fn wait_for_worker_held_at_coverage(database: &TestDatabase) {
+    let db = database;
+    until(
+        "the boot coverage pass waits on the DDL lock",
+        BOOT_WAIT,
+        || async move {
+            db.client()
+                .query_one(
+                    "SELECT count(*) FROM pg_locks \
+                 WHERE locktype = 'advisory' AND NOT granted AND classid = $1::integer::oid",
+                    &[&crate::core::defaults::LOCK_NS_PARTITION_DDL],
+                )
+                .await
+                .map(|row| row.get::<_, i64>(0) >= 1)
+                .unwrap_or(false)
+        },
+    )
+    .await;
+    until(
+        "a heartbeat beat while coverage waits",
+        BOOT_WAIT,
+        || async move {
+            db.client()
+                .query_one("SELECT beat_count FROM horsies.horsies_workers", &[])
+                .await
+                .map(|row| row.get::<_, i64>(0) >= 1)
+                .unwrap_or(false)
+        },
+    )
+    .await;
+}
+
+/// Waits until `ops.health()` reports the worker's facts.
+async fn wait_for_reported_worker(pool: &CorePool) {
+    use crate::broker::ops::health::{read_health, HealthReadSettings};
+    use crate::broker::ops::health_facts::FeedSequencerWatch;
+
+    let watch = FeedSequencerWatch::new();
+    let watch_ref = &watch;
+    until(
+        "the worker facts in health after the coverage pass",
+        BOOT_WAIT,
+        || async move {
+            read_health(
+                pool,
+                StatementLog::Off,
+                HealthReadSettings {
+                    sequencer_watch: watch_ref,
+                    ranges_required: 2,
+                },
+            )
+            .await
+            .map(|report| report.workers.reported().next().is_some())
+            .unwrap_or(false)
+        },
+    )
+    .await;
+}
+
+/// Checks the first reported facts of the worker and the passing range check.
+fn assert_first_reported_worker(report: &crate::broker::ops::health::HealthReport) {
+    use crate::broker::ops::health::{HealthCheckName, HealthStatus};
+
+    let reported = report
+        .workers
+        .reported()
+        .next()
+        .expect("the reported worker");
+    assert_eq!(reported.snapshot.profile.as_deref(), Some(PROFILE_NAME));
+    assert_eq!(reported.snapshot.queues, vec!["default".to_owned()]);
+    assert_eq!(reported.snapshot.seats.total(), 1);
+    assert_eq!(report.workers.not_yet_reported().count(), 0);
+    let future = report
+        .checks
+        .iter()
+        .find(|check| check.name == HealthCheckName::FutureIdRanges)
+        .expect("the future id range check");
+    assert_eq!(future.status, HealthStatus::Passing, "{}", future.detail);
+}
+
+/// Stops the worker that waits in the child start of its boot and closes its
+/// test pool.
+async fn stop_booting_worker(
+    worker: tokio::task::JoinHandle<Result<WorkerRunEnd, WorkerStartRefused>>,
+    stop: CancellationToken,
+    pool: CorePool,
+) {
+    stop.cancel();
+    let ended = tokio::time::timeout(STOP_WAIT, worker)
+        .await
+        .expect("the worker stops within its bound")
+        .expect("the worker task ends")
+        .expect("the worker started");
+    assert!(
+        matches!(
+            ended,
+            WorkerRunEnd::StoppedDuringBoot(ref boot)
+                if matches!(boot, StoppedDuringBoot::Children(_))
+        ),
+        "expected StoppedDuringBoot::Children, got {ended:?}"
+    );
+    pool.close();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worker_reports_its_first_state_only_after_its_coverage_pass() {
+    use crate::broker::ops::health::{read_health, HealthReadSettings};
+    use crate::broker::ops::health_facts::FeedSequencerWatch;
+
+    let database = TestDatabase::create().await;
+    let dir = TestDir::new();
+    let pid_file = dir.file("child.pid");
+    database
+        .client()
+        .execute(
+            "INSERT INTO horsies.horsies_retention_classes \
+                 (retention_class_id, family, kind, period_days, leaf_days) \
+             VALUES (1, 1, 1, 14, 1)",
+            &[],
+        )
+        .await
+        .expect("insert the task retention class");
+    let leaf = first_task_leaf_of_the_registered_class(&database).await;
+    let holder = hold_ddl_lock(database.url(), &leaf).await;
+    let self_stopped = Arc::new(AtomicBool::new(false));
+    let start = start_of(
+        worker_manifest_on(
+            database.url(),
+            &child_that_never_gets_ready(Path::new(&pid_file)),
+        ),
+        &self_stopped,
+    );
+    let stop = CancellationToken::new();
+    let worker = tokio::spawn(run_worker(start, stop.clone()));
+    let pool = session_core_pool_for_test_url(database.url(), 4);
+    wait_for_worker_held_at_coverage(&database).await;
+    let watch = FeedSequencerWatch::new();
+    let settings = HealthReadSettings {
+        sequencer_watch: &watch,
+        ranges_required: 2,
+    };
+    let held = read_health(&pool, StatementLog::Off, settings)
+        .await
+        .expect("read health while coverage waits");
+    assert_eq!(held.workers.not_yet_reported().count(), 1);
+    assert_eq!(held.workers.reported().count(), 0);
+
+    let released: bool = holder
+        .query_one(
+            "SELECT pg_advisory_unlock($1::integer, hashtext($2::text))",
+            &[
+                &crate::core::defaults::LOCK_NS_PARTITION_DDL,
+                &leaf.as_str(),
+            ],
+        )
+        .await
+        .expect("release the DDL lock")
+        .get(0);
+    assert!(released);
+    drop(holder);
+    wait_for_reported_worker(&pool).await;
+    let report = read_health(&pool, StatementLog::Off, settings)
+        .await
+        .expect("read health after coverage");
+    assert_first_reported_worker(&report);
+
+    stop_booting_worker(worker, stop, pool).await;
+    database.drop().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_start_stopped_while_children_boot_stops_its_spawned_children() {
     let database = TestDatabase::create_empty().await;

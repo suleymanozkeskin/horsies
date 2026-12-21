@@ -96,6 +96,7 @@ use crate::worker::runner_beats::{
 };
 use crate::worker::scheduler::service::SchedulerConfig;
 use crate::worker::worker::{WorkerCoordinator, WorkerCoordinatorConfig};
+use crate::worker::worker_state::HandlerChildSnapshotState;
 use crate::worker_manifest::{
     ChildCommandManifest, ChildProgram as ManifestChildProgram, ChildStartHookManifest, ClaimLease,
     EventHandlers, PreloadLaunch, SchedulerChoice, WorkerLogLevel, WorkerManifest,
@@ -890,7 +891,8 @@ async fn boot_connected(
     }
 }
 
-/// The steps after the beat runtime: the early partition coverage pass,
+/// The steps after the beat runtime: the early partition coverage pass and
+/// the first worker state snapshot (written only after the pass returned),
 /// the scheduler, the claim setup, the relays, the subscriptions of the
 /// listener, the child pools and their first generation with the stop
 /// notice router, then the serving parts ([`serving_parts_of`]).
@@ -901,7 +903,11 @@ async fn boot_connected(
 /// [`WorkerStartRefused::Placement`], [`WorkerStartRefused::ChildrenStart`];
 /// started relays, pools and the spawner are closed and stopped, and the
 /// subscriptions are dropped.
-async fn ensure_boot_partition_coverage(context: &BootContext<'_>) -> Result<(), WorkerStartRefused> {
+async fn cover_and_report_first_state(
+    context: &BootContext<'_>,
+    ids: &RegisteredIds,
+    handler_need: &HandlerChildNeed,
+) -> Result<super::snapshots::StaticFacts, WorkerStartRefused> {
     let covered = ensure_partition_coverage_at_boot(
         context.pools.pools().session_work(),
         context.log,
@@ -917,7 +923,26 @@ async fn ensure_boot_partition_coverage(context: &BootContext<'_>) -> Result<(),
             "worker boot: partition coverage deferred units held past the boot work deadline"
         );
     }
-    Ok(())
+    let facts = super::snapshots::StaticFacts::of_process(
+        &context.plan.selected.name,
+        QueueNames::of_registered(&ids.queues).ids(),
+        chrono::Utc::now(),
+    );
+    let handler_child_state = match handler_need {
+        HandlerChildNeed::NotNeeded => HandlerChildSnapshotState::Off,
+        HandlerChildNeed::Needed(_) => HandlerChildSnapshotState::Starting,
+    };
+    super::snapshots::write_first_snapshot(
+        context.pools.pools().main_shared().as_ref(),
+        context.log,
+        ids.worker_id,
+        &facts,
+        &context.plan.selected.profile,
+        context.telemetry.endpoint.telemetry_state(),
+        handler_child_state,
+    )
+    .await;
+    Ok(facts)
 }
 
 async fn boot_serving(
@@ -928,7 +953,7 @@ async fn boot_serving(
     handler_need: HandlerChildNeed,
 ) -> Result<ServingStart, WorkerStartRefused> {
     log_boot_step(BootStep::PartitionCoverage);
-    ensure_boot_partition_coverage(context).await?;
+    let snapshot_facts = cover_and_report_first_state(context, ids, &handler_need).await?;
     let scheduler = SchedulerRun::of_plan(
         context.plan.scheduler,
         context.pools,
@@ -984,7 +1009,7 @@ async fn boot_serving(
             child: handler_child,
         },
     };
-    let serving = serving_parts_of(context, ids, beats, running, setup);
+    let serving = serving_parts_of(context, ids, beats, running, setup, snapshot_facts);
     Ok(match started {
         FirstGeneration::Started => ServingStart::Serving(serving),
         FirstGeneration::Stopped => ServingStart::StoppedDuringStart(serving),
@@ -1077,6 +1102,7 @@ fn serving_parts_of(
     beats: &StartedBeats,
     running: RunningParts,
     setup: ClaimSetup,
+    snapshot_facts: super::snapshots::StaticFacts,
 ) -> ServingParts {
     let profile = &context.plan.selected.profile;
     let held_ends = held_ends_of(context.plan, beats, context.telemetry.telemetry.clone());
@@ -1097,7 +1123,6 @@ fn serving_parts_of(
         held_ends.clone(),
     )
     .with_batcher(coordinator.batcher().clone(), setup.isolated_routes_by_name);
-    let queue_ids = setup.queue_names.ids();
     ServingParts {
         coordinator,
         writer,
@@ -1126,11 +1151,7 @@ fn serving_parts_of(
         snapshot_every: Duration::from_micros(
             context.plan.recovery.worker_state_snapshot_interval_micros,
         ),
-        snapshot_facts: super::snapshots::StaticFacts::of_process(
-            &context.plan.selected.name,
-            queue_ids,
-            chrono::Utc::now(),
-        ),
+        snapshot_facts,
         registry_refresh: RegistryRefresh {
             main: context.pools.pools().main_shared(),
             worker_id: ids.worker_id,
