@@ -9,8 +9,10 @@ Tables (in the scenario database, beside the horsies schema):
 - `e2e_body_starts`: one row per body start. `task_run_id` (the run the attempt belongs to) and `input_digest` (the bound
   inputs of a graph node, as canonical JSON) are NULL for a start that gives none (database steps, bodies of the
   hand-written scenarios).
+- `e2e_effect_fences`: the highest fencing token that took the fence of each operation key.
 - `e2e_effects`: one row per business key; the first apply wins.
 - `e2e_effect_repeats`: every later apply of a key that already exists, with the operation key that made it.
+- `e2e_effect_refusals`: every write of a stale attempt that the fence refused, with its facts.
 - `e2e_gates`: one row per opened gate.
 """
 
@@ -50,6 +52,10 @@ CREATE TABLE IF NOT EXISTS e2e_body_starts (
     task_run_id text,
     input_digest text
 );
+CREATE TABLE IF NOT EXISTS e2e_effect_fences (
+    operation_key text PRIMARY KEY,
+    fence bigint NOT NULL
+);
 CREATE TABLE IF NOT EXISTS e2e_effects (
     effect text NOT NULL,
     key text NOT NULL,
@@ -67,6 +73,15 @@ CREATE TABLE IF NOT EXISTS e2e_effect_repeats (
     attempt integer NOT NULL,
     fencing_token bigint NOT NULL,
     applied_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+CREATE TABLE IF NOT EXISTS e2e_effect_refusals (
+    id bigserial PRIMARY KEY,
+    effect text NOT NULL,
+    key text NOT NULL,
+    operation_key text NOT NULL,
+    attempt integer NOT NULL,
+    fencing_token bigint NOT NULL,
+    refused_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
 CREATE TABLE IF NOT EXISTS e2e_gates (
     gate text PRIMARY KEY,
@@ -107,6 +122,17 @@ class Repeat:
     key: str
     operation_key: str
     attempt: int
+
+
+@dataclass(frozen=True)
+class Refusal:
+    """A stale attempt whose write the fence refused: its token was not above the fence of its operation key."""
+
+    effect: str
+    key: str
+    operation_key: str
+    attempt: int
+    fencing_token: int
 
 
 @dataclass(frozen=True)
@@ -180,6 +206,14 @@ def repeats(url: str) -> list[Repeat]:
     return [Repeat(r[0], r[1], r[2], r[3]) for r in rows]
 
 
+def refusals(url: str) -> list[Refusal]:
+    with psycopg.connect(url, autocommit=True) as connection:
+        rows = connection.execute(
+            'SELECT effect, key, operation_key, attempt, fencing_token FROM e2e_effect_refusals ORDER BY id'
+        ).fetchall()
+    return [Refusal(r[0], r[1], r[2], r[3], r[4]) for r in rows]
+
+
 def start_times(url: str, body: str) -> dict[str, list[datetime]]:
     """The database time of each start of `body`, by business key, oldest first (new: for order checks)."""
     times: dict[str, list[datetime]] = {}
@@ -204,12 +238,20 @@ _START_SQL: Final = (
     ' VALUES (%s, %s, %s, %s, %s, %s, %s, %s)'
 )
 _START_NUMBER_SQL: Final = 'SELECT count(*) FROM e2e_body_starts WHERE body = %s AND key = %s'
+_TAKE_FENCE_SQL: Final = (
+    'INSERT INTO e2e_effect_fences (operation_key, fence) VALUES (%s, %s)'
+    ' ON CONFLICT (operation_key) DO UPDATE SET fence = EXCLUDED.fence'
+    ' WHERE e2e_effect_fences.fence <= EXCLUDED.fence RETURNING fence'
+)
 _EFFECT_SQL: Final = (
     'INSERT INTO e2e_effects (effect, key, operation_key, attempt, fencing_token) VALUES (%s, %s, %s, %s, %s)'
     ' ON CONFLICT (effect, key) DO NOTHING RETURNING effect'
 )
 _REPEAT_SQL: Final = (
     'INSERT INTO e2e_effect_repeats (effect, key, operation_key, attempt, fencing_token) VALUES (%s, %s, %s, %s, %s)'
+)
+_REFUSAL_SQL: Final = (
+    'INSERT INTO e2e_effect_refusals (effect, key, operation_key, attempt, fencing_token) VALUES (%s, %s, %s, %s, %s)'
 )
 
 
@@ -245,11 +287,24 @@ def record_counted_start(body: str, key: str, facts: AttemptFacts) -> int:
 
 
 def apply_effect(effect: str, key: str, facts: AttemptFacts) -> None:
-    """Apply the effect `effect` of the business key `key` once; a later apply is kept as a repeat."""
-    with psycopg.connect(_url(), autocommit=True) as connection:
-        first = connection.execute(_EFFECT_SQL, (effect, key, facts.operation_key, facts.attempt, facts.fencing_token)).fetchone()
-        if first is None:
-            connection.execute(_REPEAT_SQL, (effect, key, facts.operation_key, facts.attempt, facts.fencing_token))
+    """Take the fence of the operation key with the attempt's token, then apply the effect `effect` of the business
+    key `key` once. A token below the fence is a stale write: it is refused and kept as a refusal. A later apply by an
+    attempt that holds the fence is kept as a repeat."""
+    with psycopg.connect(_url()) as connection:
+        row = connection.execute(_TAKE_FENCE_SQL, (facts.operation_key, facts.fencing_token)).fetchone()
+        if row is None:
+            connection.execute(
+                _REFUSAL_SQL, (effect, key, facts.operation_key, facts.attempt, facts.fencing_token)
+            )
+        else:
+            first = connection.execute(
+                _EFFECT_SQL, (effect, key, facts.operation_key, facts.attempt, facts.fencing_token)
+            ).fetchone()
+            if first is None:
+                connection.execute(
+                    _REPEAT_SQL, (effect, key, facts.operation_key, facts.attempt, facts.fencing_token)
+                )
+        connection.commit()
 
 
 def wait_gate(gate: str) -> GateTimedOut | None:
@@ -289,10 +344,22 @@ async def record_counted_start_async(body: str, key: str, facts: AttemptFacts) -
 
 
 async def apply_effect_async(effect: str, key: str, facts: AttemptFacts) -> None:
-    async with await psycopg.AsyncConnection.connect(_url(), autocommit=True) as connection:
-        cursor = await connection.execute(_EFFECT_SQL, (effect, key, facts.operation_key, facts.attempt, facts.fencing_token))
+    """The async form of `apply_effect`."""
+    async with await psycopg.AsyncConnection.connect(_url()) as connection:
+        cursor = await connection.execute(_TAKE_FENCE_SQL, (facts.operation_key, facts.fencing_token))
         if await cursor.fetchone() is None:
-            await connection.execute(_REPEAT_SQL, (effect, key, facts.operation_key, facts.attempt, facts.fencing_token))
+            await connection.execute(
+                _REFUSAL_SQL, (effect, key, facts.operation_key, facts.attempt, facts.fencing_token)
+            )
+        else:
+            cursor = await connection.execute(
+                _EFFECT_SQL, (effect, key, facts.operation_key, facts.attempt, facts.fencing_token)
+            )
+            if await cursor.fetchone() is None:
+                await connection.execute(
+                    _REPEAT_SQL, (effect, key, facts.operation_key, facts.attempt, facts.fencing_token)
+                )
+        await connection.commit()
 
 
 async def wait_gate_async(gate: str) -> GateTimedOut | None:
