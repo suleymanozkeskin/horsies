@@ -47,10 +47,14 @@ async def wait_cancelled(app: horsies.AsyncHorsies, run: horsies.AnyRunRef, *, s
 async def check_one_cancelled_attempt(app: horsies.AsyncHorsies, run: horsies.AnyTaskRunRef, *, subject: str) -> None:
     """history_matches_effects: one attempt, ended by the operator's cancel."""
     facts = await inv.attempts(app, run)
+    # guarantee: C15
     assert len(facts) == 1, f'{subject}: {len(facts)} attempts: {facts}'
     attempt = facts[0]
+    # guarantee: C16
     assert isinstance(attempt, horsies.AttemptEnded), f'{subject}: {attempt}'
+    # guarantee: C18
     assert isinstance(attempt.end, horsies.AttemptCancelled), f'{subject}: {attempt.end}'
+    # guarantee: E8
     assert attempt.end.cause is OPERATOR_CANCEL, f'{subject}: {attempt.end}'
 
 
@@ -88,6 +92,7 @@ async def test_ctl_04_task_cancel_scopes_on_runs_that_a_durable_function_made(sc
         await wait_for_workers(app, 1)
         url = scenario.url
         paused = await app.queues.pause(ARCHIVE_QUEUE_NAME, reason='the hook run stays unclaimed')
+        # guarantee: X12
         assert isinstance(paused, horsies.Applied), paused
         root = await start_workflow(app, prog.review_case, Label(label=CASE))
         stages = ['score', 'notify', *(['hold_killed', 'hold_left'] if isolated else [])]
@@ -98,6 +103,7 @@ async def test_ctl_04_task_cancel_scopes_on_runs_that_a_durable_function_made(sc
 
         # 1. A step of a run cannot be cancelled as a task run; nothing changes.
         refused_step = await app.cancel(score_ref, scope=horsies.CancelScope.STOP_IF_RUNNING, reason='step')
+        # guarantee: P9
         assert isinstance(refused_step, horsies.NotApplied), refused_step
         assert isinstance(refused_step.reason, horsies.TaskRunIsStepOfWorkflowRun), refused_step
         assert refused_step.reason.workflow_run == root.id, refused_step

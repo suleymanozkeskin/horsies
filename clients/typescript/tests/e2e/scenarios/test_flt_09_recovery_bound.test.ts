@@ -20,6 +20,7 @@ const END_AFTER_KILL_BOUND_MS = helpersI.DEATH_WATCH_BOUND_MS + MACHINE_SLACK_MS
 async function beatOf(app: H.Horsies, worker: H.WorkerId): Promise<Date> {
   const health = await app.ops.health();
 
+  // guarantee: B23
   assert.equal(health.kind, "FOUND", JSON.stringify(health));
 
   if (health.kind !== "FOUND") {
@@ -32,6 +33,7 @@ async function beatOf(app: H.Horsies, worker: H.WorkerId): Promise<Date> {
     }
   }
 
+  // guarantee: L2
   assert.fail(`worker ${worker.toText()} is not in the health read`);
 }
 

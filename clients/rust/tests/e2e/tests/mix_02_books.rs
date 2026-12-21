@@ -118,13 +118,16 @@ async fn check_unstarted_reconcile(app: &Client, url: &str, root: &CloseBooksRef
         .into_iter()
         .filter(|step| step.node() == Some("reconcile"))
         .collect();
+    // guarantee: X1
     assert_eq!(skipped.len(), 1, "{skipped:?}");
+    // guarantee: X5
     assert!(matches!(skipped[0], StepFacts::Skipped(_)), "{skipped:?}");
     let ran: Vec<ledger::BodyStart> = invariants::ledger_starts(url, Some("reconcile"))
         .await
         .into_iter()
         .filter(|start| start.key == period)
         .collect();
+    // guarantee: X7
     assert!(ran.is_empty(), "reconcile ran: {ran:?}");
 }
 
@@ -179,6 +182,7 @@ async fn mix_02_the_ledger_graph_with_nodes_on_three_seat_kinds_survives_a_worke
             invariants::wait_text::<CloseBooksRef>(&other)
         ),
     };
+    // guarantee: G4
     assert_eq!(end, expected_closed(period));
     invariants::check_workflow_end(
         &app,
@@ -210,6 +214,7 @@ async fn mix_02_the_ledger_graph_with_nodes_on_three_seat_kinds_survives_a_worke
         ("load", invariants::attempts(&app, &runs.load).await),
     ] {
         let lost = invariants::check_lost_then_retried(&attempts, &killed, node);
+        // guarantee: G9
         assert_eq!(
             lost, 1,
             "{node} stood at its gate at the kill and lost {lost} attempts"
@@ -239,6 +244,7 @@ async fn mix_02_the_kill_of_the_shared_async_child_costs_only_its_node() {
         let _previous = pids.insert(node, start_pid(&url, node, period, 1).await);
     }
     let distinct: std::collections::BTreeSet<u32> = pids.values().copied().collect();
+    // guarantee: C16
     assert_eq!(
         distinct.len(),
         pids.len(),
@@ -256,6 +262,7 @@ async fn mix_02_the_kill_of_the_shared_async_child_costs_only_its_node() {
             invariants::wait_text::<CloseBooksRef>(&other)
         ),
     };
+    // guarantee: R14
     assert_eq!(end, expected_closed(period));
     invariants::check_workflow_end(
         &app,
@@ -280,6 +287,7 @@ async fn mix_02_the_kill_of_the_shared_async_child_costs_only_its_node() {
     .await;
     invariants::check_tokens_grow(&url, "transform", &[]).await;
     let attempts = invariants::attempts(&app, &runs.transform).await;
+    // guarantee: RR4
     assert_eq!(attempts.len(), 2, "{attempts:?}");
     let lost = ended_attempt(&attempts[0], "transform");
     assert!(

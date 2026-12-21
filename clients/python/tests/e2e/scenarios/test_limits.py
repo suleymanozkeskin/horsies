@@ -61,6 +61,7 @@ def is_refused_call(outcome: object) -> bool:  # SAFETY: `outcome` is a value of
 
 async def places_held(app: horsies.AsyncHorsies) -> tuple[horsies.RunSummary, ...]:
     found = await app.limits.list_runs(LIMIT_NAME, role=horsies.LimitPlace.HOLDS_PLACE, page_size=inv.PAGE_SIZE)
+    # guarantee: R08p
     assert isinstance(found, horsies.Found), found
     return found.value.items
 
@@ -87,11 +88,16 @@ async def check_refused_step(
         'horsies.StepReadOutcome[horsies.StepState[object, object, object]]',
         await app.step(run, number, definition),  # pyright: ignore[reportCallIssue, reportArgumentType]  # SAFETY: the definition is a task, durable function or graph; each overload of app.step returns the step state of that definition kind, and all step states carry facts and an outcome
     )
+    # guarantee: D20p
     assert isinstance(found, horsies.Found), found
     facts = found.value.facts
+    # guarantee: G08p
     assert facts.kind is kind, facts
+    # guarantee: S1
     assert isinstance(facts, horsies.StepEnded), facts
+    # guarantee: W10
     assert facts.run == horsies.StepHasNoRun(), facts
+    # guarantee: S14
     assert facts.end is horsies.RunEndKind.FAILED, facts
     assert is_refused_call(found.value.outcome), found.value.outcome
     assert isinstance(found.value.outcome, horsies.NotCompleted) and isinstance(found.value.outcome.reason, horsies.SystemFailure)

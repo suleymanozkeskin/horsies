@@ -128,6 +128,7 @@ async function runBlockedBooksEvent(
     await ledger.openGate(url, LOAD_GATE);
     const end = await helpersH.waitForEnd(app, root, { bound: mix.LOOP_BLOCK_BOUND });
 
+    // guarantee: X1
     assert.deepEqual(end, { kind: "COMPLETED", value: expectedClosed(period) }, JSON.stringify(end));
     await invariants.checkWorkflowEnd(app, root, "COMPLETED", end);
     await invariants.checkEffectsOnce(url, allBooksEffects(period));
@@ -140,24 +141,30 @@ async function runBlockedBooksEvent(
     await invariants.checkTokensGrow(url, "transform");
     const transformRun = runs["transform"];
 
+    // guarantee: X5
     assert.ok(transformRun !== undefined, "missing transform run");
     const attempts = await invariants.attempts(app, transformRun);
 
+    // guarantee: X7
     assert.equal(attempts.length, 2, JSON.stringify(attempts));
     helpersM.endedAttempt(attempts, 0, "transform first");
     const second = helpersM.endedAttempt(attempts, 1, "transform second");
 
+    // guarantee: G4
     assert.equal(second.end.kind, "ATTEMPT_COMPLETED", JSON.stringify(second));
 
     for (const node of ["extract", "load"] as const) {
       const run = runs[node];
 
+      // guarantee: G9
       assert.ok(run !== undefined, `missing ${node} run`);
+      // guarantee: C16
       assert.equal((await invariants.attempts(app, run)).length, 1, `${node} of another mode lost an attempt`);
     }
 
     const transformStarts = (await ledger.bodyStarts(url, "transform")).filter((start) => start.key === period);
 
+    // guarantee: R14
     assert.equal(transformStarts.length, 2, JSON.stringify(transformStarts));
     await helpersJ.waitChildModes(
       app,
@@ -166,6 +173,7 @@ async function runBlockedBooksEvent(
       "ISOLATED",
       { what: "MIX-02: the transform retry runs on an isolated seat" },
     );
+    // guarantee: RR4
     assert.deepEqual(
       mix.lostWakeUpCodes(await invariants.history(app, root)),
       [],

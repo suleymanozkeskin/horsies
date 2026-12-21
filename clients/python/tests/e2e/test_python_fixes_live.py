@@ -76,10 +76,12 @@ async def _wait_for_id_ranges_ahead(app: horsies.AsyncHorsies, *, timeout_s: flo
 
 
 async def _pause(app: horsies.AsyncHorsies) -> None:
+    # guarantee: S2
     assert isinstance(await app.queues.pause(apps.HOLD_QUEUE.name, reason='hold'), horsies.Applied)
 
 
 async def _resume(app: horsies.AsyncHorsies) -> None:
+    # guarantee: S15
     assert isinstance(await app.queues.resume(apps.HOLD_QUEUE.name, reason='go'), horsies.Applied)
 
 
@@ -101,9 +103,12 @@ async def test_a_record_with_a_class_var_is_sent_and_read_on_each_execution_mode
         async with _producer(apps.DEFINITIONS, db_url) as app:
             await _wait_for_live_worker(app)
             sent = await _send_ready(app, task, apps.order_of(3))
+            # guarantee: H10
             assert isinstance(sent, horsies.Sent), sent
             ended = await app.wait(sent.run, max_wait=WAIT)
+    # guarantee: X4
     assert isinstance(ended, horsies.Completed), ended
+    # guarantee: K5
     assert ended.value.startswith('order:2:')
 
 

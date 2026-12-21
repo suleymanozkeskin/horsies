@@ -38,6 +38,7 @@ async def read_feed(
         window = await app.feed.read(name, after=after, max_wait=FEED_WAIT)
         if isinstance(window, horsies.FeedEmpty):
             return items
+        # guarantee: S4
         assert isinstance(window, horsies.FeedWindow), window
         items.extend(window.events)
         after = window.last_position
@@ -72,6 +73,7 @@ def made_of(outcome: object) -> Answer:  # SAFETY: the outcome is the result of 
 
 
 def made(answer: Answer) -> Made:
+    # guarantee: S5
     assert isinstance(answer, Made), answer
     return answer
 
@@ -99,30 +101,40 @@ async def exercise(app: horsies.AsyncHorsies, form: Form, url: str) -> tuple[set
 
     # key_where replay and conflict: the same request gives the first run; another input names the first run.
     first = made(await form.call(order('main'), timed('main')))
+    # guarantee: S6
     assert first.already is False, first
     again = made(await form.call(order('main'), timed('main')))
+    # guarantee: R03p
     assert again.already is True and again.run == first.run, (first, again)
     conflict = await form.call(order('other'), timed('main'))
+    # guarantee: R05p
     assert conflict == Conflict(run=first.run), conflict
     runs.append(('main', first.run))
 
     # key_where concurrent: ten callers of one key make one run.
     concurrent = [made(a) for a in await asyncio.gather(*(form.call(order('conc'), timed('conc')) for _ in range(CONCURRENT_CALLERS)))]
+    # guarantee: P8-9
     assert len({m.run for m in concurrent}) == 1, concurrent
+    # guarantee: S8
     assert sum(1 for m in concurrent if not m.already) == 1, concurrent
     runs.append(('conc', concurrent[0].run))
 
     # key_where forever: after the end, the key still names the first run.
     forever = made(await form.call(order('forever'), horsies.Once.forever(f'{name}-forever')))
+    # guarantee: S20
     assert forever.already is False
     runs.append(('forever', forever.run))
+    # guarantee: S22
     assert isinstance(await app.wait(forever.run, max_wait=STEP_BOUND), horsies.Completed)
     after = made(await form.call(order('forever'), horsies.Once.forever(f'{name}-forever')))
+    # guarantee: H8
     assert after.already is True and after.run == forever.run, (forever, after)
     found = await app.run_for_key(form.definition, f'{name}-forever')
+    # guarantee: R04p
     assert isinstance(found, horsies.Found) and found.value == horsies.KeyedRunEnded(run=forever.run, end=horsies.RunEndKind.COMPLETED), found
 
     # key_where after_end: inside the keep window the key names the ended run; after it, a request makes a new run.
+    # guarantee: R06p
     assert isinstance(await app.wait(first.run, max_wait=STEP_BOUND), horsies.Completed)
     inside = made(await form.call(order('main'), timed('main')))
     assert inside.already is True and inside.run == first.run, (first, inside)

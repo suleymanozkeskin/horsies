@@ -56,19 +56,25 @@ async def test_ver_03_workers_serve_the_versions_they_register_a_move_replays_fi
         worker_a = worker('worker-a', (1,))
         a_id = await live_worker_id(app, worker_a.pid)
         started = await when_range_open(lambda: app.start(everything.price_runs[2], Label(label='V2')))
+        # guarantee: P8-10
         assert isinstance(started, horsies.Started), started
         v2_run = started.run
         started = await app.start(everything.price_runs[1], Label(label='P'))
+        # guarantee: D40p
         assert isinstance(started, horsies.Started), started
         p_run = started.run
         await wait_suspended_in(app, p_run, horsies.StepKind.WAIT_FOR_FIRST, what='P waiting for Go on worker A')
+        # guarantee: D41p
         assert [type(e) for _, e in await inv.history(app, v2_run)] == [horsies.WorkflowRunStartedEvent], 'worker A claimed the run of version 2'
+        # guarantee: D42p
         assert ledger.body_starts(url, 'quote') == [s for s in ledger.body_starts(url, 'quote') if s.key == 'P']
         worker_b = worker('worker-b', (1, 2))
         b_id = await live_worker_id(app, worker_b.pid)
         await wait_suspended_in(app, v2_run, horsies.StepKind.WAIT_FOR_FIRST, what='V2 waiting for Go on worker B')
+        # guarantee: R50p
         assert {e.worker for e in inv.events_of(await inv.history(app, v2_run), horsies.WakeUpEndedEvent)} == {b_id}
         p_workers = [e.worker for e in inv.events_of(await inv.history(app, p_run), horsies.WakeUpEndedEvent)]
+        # guarantee: E08p
         assert set(p_workers) <= {a_id, b_id} and p_workers[0] == a_id, p_workers
 
         # move: recorded now; the version of the run changes when the next wake-up replays on version 2.

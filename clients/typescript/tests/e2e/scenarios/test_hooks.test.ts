@@ -67,6 +67,7 @@ async function nodeStepNumber(
 ): Promise<number> {
   const found = await app.step(run, node, definition);
 
+  // guarantee: D36p
   assert.equal(found.kind, "FOUND", JSON.stringify(found));
 
   if (found.kind !== "FOUND") {
@@ -79,6 +80,7 @@ async function nodeStepNumber(
 function hookRunAt(runs: readonly HookRunId[], index: number, subject: string): HookRunId {
   const run = runs[index];
 
+  // guarantee: D66p
   assert.ok(run !== undefined, `${subject}: no hook run at ${String(index)}`);
 
   return run;
@@ -100,6 +102,7 @@ describe("HOK-01 end hooks on every trigger with typed inputs, a failing hook, a
             app.start(prog.shipment, { orderId: "g1", labelFails: false })
           );
 
+          // guarantee: R56p
           assert.equal(startedG1.kind, "STARTED", JSON.stringify(startedG1));
 
           if (startedG1.kind !== "STARTED") {

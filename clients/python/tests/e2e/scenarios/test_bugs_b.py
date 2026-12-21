@@ -35,6 +35,7 @@ async def test_ctl_05_bug_history_of_a_run_that_ended_with_an_unconsumed_signal(
         run = await drive_claim_three(app, prog, scenario.url, unmatched_evidence=True)
         await wait_end(app, run)
         events = await inv.history(app, run)
+        # guarantee: R34p
         assert inv.events_of(events, horsies.SignalNotConsumedAtEndEvent), 'the unconsumed Evidence is reported at the end'
 
 
@@ -46,9 +47,11 @@ async def test_hok_01_bug_the_refused_end_hook_event_names_its_position_in_the_l
     async with open_app(prog.definitions, scenario.url) as app:
         await wait_for_workers(app, 1)
         first = await when_range_open(lambda: app.start(prog.order_flow, OrderIn(order_id='o1')))
+        # guarantee: R18p
         assert isinstance(first, horsies.Started), first
         await wait_wait_open(app, first.run, 'o1: the Release wait open')
         released = await app.signal(first.run, Release(reason='paid'), match_key='o1')
+        # guarantee: R19p
         assert isinstance(released, horsies.Signaled), released
         await app.wait(first.run, max_wait=STEP_BOUND)
 
@@ -57,11 +60,14 @@ async def test_hok_01_bug_the_refused_end_hook_event_names_its_position_in_the_l
 
         await wait_until(standing, bound=STEP_BOUND, what='o1: slow_hook holds the one place')
         second = await app.start(prog.order_flow, OrderIn(order_id='o2'))
+        # guarantee: R24p
         assert isinstance(second, horsies.Started), second
         await wait_wait_open(app, second.run, 'o2: the Release wait open')
         cancelled = await app.cancel(second.run, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='cancel')
+        # guarantee: R27p
         assert isinstance(cancelled, horsies.Applied), cancelled
         await app.wait(second.run, max_wait=STEP_BOUND)
         refused = inv.events_of(await inv.history(app, second.run), horsies.EndHookNotStartedEvent)
+        # guarantee: R28p
         assert [(e.step, e.hook, e.code) for e in refused] == [(None, 2, 'RUN_LIMIT_FULL')], refused
         ledger.open_gate(scenario.url, notifications.HOOK_GATE)

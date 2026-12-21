@@ -152,6 +152,7 @@ async fn scenario(mode: Mode) {
     wait_body_keys(&url, "wave", &WAVE_LABELS, 1).await;
     wait_body_keys(&url, "announce", &[CAMPAIGN_ID], 1).await;
     for label in KEPT {
+        // guarantee: D16p
         assert!(
             children[label].wait_still_open(&app).await,
             "{label}: a kept child ended before the parent returned"
@@ -165,6 +166,7 @@ async fn scenario(mode: Mode) {
         campaign_id: CAMPAIGN_ID.to_owned(),
     };
     match end {
+        // guarantee: D18p
         Ok(actual) => assert_eq!(actual, expected_launch),
         Err(failure) => panic!("launch_campaign end: {failure}"),
     }
@@ -188,6 +190,7 @@ async fn scenario(mode: Mode) {
                 let waited = app.wait(run, Duration::ZERO).await;
                 match waited {
                     Err(WaitError::NotCompleted(not_completed)) => match not_completed.reason {
+                        // guarantee: R32p
                         DurableRunEndReason::Cancelled(cancelled) => assert_eq!(
                             cancelled.code,
                             WorkflowRunEndCancel::CancelledByParent,
@@ -221,6 +224,7 @@ async fn scenario(mode: Mode) {
                     Ok(state) => state,
                     Err(reason) => panic!("{label}: step read: {reason}"),
                 };
+                // guarantee: R18p
                 assert!(
                     matches!(state.facts, StepFacts::Ended(ref ended) if ended.end == RunEndKind::Cancelled),
                     "{label}: step facts {:?}",
@@ -231,6 +235,7 @@ async fn scenario(mode: Mode) {
                 let waited = app.wait(run, Duration::ZERO).await;
                 match waited {
                     Err(WaitError::NotCompleted(not_completed)) => match not_completed.reason {
+                        // guarantee: R28p
                         horsies::GraphRunEndReason::Cancelled(cancelled) => assert_eq!(
                             cancelled.code,
                             WorkflowRunEndCancel::CancelledByParent,
@@ -268,6 +273,7 @@ async fn scenario(mode: Mode) {
                     Ok(state) => state,
                     Err(reason) => panic!("{label}: step read: {reason}"),
                 };
+                // guarantee: X05p
                 assert!(
                     matches!(state.facts, StepFacts::Ended(ref ended) if ended.end == RunEndKind::Cancelled),
                     "{label}: step facts {:?}",

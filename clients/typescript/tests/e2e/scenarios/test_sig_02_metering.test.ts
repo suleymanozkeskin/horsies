@@ -52,6 +52,7 @@ async function checkSignalEvents(
 ): Promise<void> {
   const events = await invariants.history(app, run);
 
+  // guarantee: R05p
   assert.equal(invariants.eventsOf(events, "WORKFLOW_RUN_STARTED_EVENT").length, 1, `${expected.subject}: more than one run start`);
   const acceptedSeen: Record<string, number> = {};
   const consumedSeen: Record<string, number> = {};
@@ -66,6 +67,7 @@ async function checkSignalEvents(
         acceptedSeen[event.signal] = (acceptedSeen[event.signal] ?? 0) + 1;
         break;
       case "SIGNAL_CONSUMED_EVENT":
+        // guarantee: R14p
         assert.ok(
           (acceptedSeen[event.signal] ?? 0)
             > (consumedSeen[event.signal] ?? 0) + (leftSeen[event.signal] ?? 0),
@@ -75,6 +77,7 @@ async function checkSignalEvents(
         taken.push(event);
         break;
       case "SIGNAL_NOT_CONSUMED_AT_END_EVENT":
+        // guarantee: R03p
         assert.ok(
           (acceptedSeen[event.signal] ?? 0)
             > (consumedSeen[event.signal] ?? 0) + (leftSeen[event.signal] ?? 0),
@@ -99,6 +102,7 @@ async function checkSignalEvents(
     }
   }
 
+  // guarantee: S6
   assert.deepEqual(
     acceptedSeen,
     nonzeroCounts(expected.accepted),

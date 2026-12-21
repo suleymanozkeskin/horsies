@@ -118,9 +118,11 @@ async fn check_node_skipped(
 ) {
     let state = node_ok(app, run, node, definition).await;
     match &state.outcome {
+        // guarantee: G1
         Some(outcome) => assert!(is_skipped(outcome), "{node}: {outcome:?}"),
         None => panic!("{node}: no outcome"),
     }
+    // guarantee: G2
     assert!(
         matches!(state.facts, StepFacts::Skipped(_)),
         "{node}: {:?}",
@@ -147,14 +149,17 @@ async fn scenario(mode: Mode) {
     // longer than the start-by time of `late`: its deadline passes before any attempt.
     let late_run = start_graph(&app, mode, GraphChoice::Late, LATE).await;
     let late_end = wait_for_end(&app, &late_run, STEP_BOUND).await;
+    // guarantee: G11
     assert!(is_end_join_not_met(&late_end), "{late_end:?}");
     let blocker = node_ok(&app, &late_run, "blocker", program::blocker_definition()).await;
     match blocker.outcome {
+        // guarantee: C11
         Some(Ok(NodeOut { node })) => assert_eq!(node, "blocker"),
         other => panic!("blocker: {other:?}"),
     }
     let late = node_ok(&app, &late_run, "late", program::late_definition()).await;
     match &late.outcome {
+        // guarantee: C13
         Some(Err(StepError::NotCompleted(not_completed))) => assert_eq!(
             not_completed.reason.code().text(),
             "DEADLINE_PASSED_BEFORE_ATTEMPT",
@@ -165,6 +170,7 @@ async fn scenario(mode: Mode) {
     }
     match &late.facts {
         StepFacts::Ended(ended) => {
+            // guarantee: G13p
             assert!(matches!(ended.run, StepRun::StepHasRun(_)), "{ended:?}")
         }
         other => panic!("late facts: {other}"),

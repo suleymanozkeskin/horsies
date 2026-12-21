@@ -48,9 +48,11 @@ async def hook_runs(
         if step is None:
             found = await app.end_hooks(subject)
         elif isinstance(step, int):
+            # guarantee: D36p
             assert isinstance(subject, horsies.DurableRunRef), subject
             found = await app.end_hooks(subject, step=step)
         else:
+            # guarantee: D66p
             assert isinstance(subject, horsies.GraphRunRef), subject
             found = await app.end_hooks(subject, step=step)
         if not isinstance(found, horsies.Found):
@@ -66,6 +68,7 @@ async def task_hook_runs(
     """The task hook runs that the end hooks of a run or one of its steps started."""
     run_ids: list[horsies.TaskRunId] = []
     for run_id in await hook_runs(app, subject, step=step, count=count, what=what):
+        # guarantee: R56p
         assert isinstance(run_id, horsies.TaskRunId), run_id
         run_ids.append(run_id)
     return tuple(run_ids)

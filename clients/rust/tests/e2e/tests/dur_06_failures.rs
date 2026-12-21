@@ -102,6 +102,7 @@ async fn check_steps(
         .filter(|step| step.kind() == StepKind::Task)
         .map(|step| step.number())
         .collect();
+    // guarantee: B07
     assert_eq!(task_numbers.len(), names.len(), "{task_numbers:?}");
     let mut starts: BTreeMap<BodyKey, usize> = BTreeMap::new();
     for (number, name) in task_numbers.iter().zip(names.iter()) {
@@ -111,11 +112,13 @@ async fn check_steps(
         let id = task_id(made, name);
         let reference = program::task_ref(name, id);
         let attempts = invariants::attempts(app, &reference).await;
+        // guarantee: RR2
         assert_eq!(
             attempts.len(),
             expected_attempts(name),
             "{name}: attempts {attempts:?}"
         );
+        // guarantee: E5
         assert!(
             attempts
                 .iter()
@@ -124,6 +127,7 @@ async fn check_steps(
         );
         let _previous = starts.insert(body_key(name, "step"), attempts.len());
         let text = program::step_outcome_text(mode, app, run, *number, name).await;
+        // guarantee: E6
         assert_eq!(text, expected_end(name, mode), "{name}: step outcome");
     }
     starts
@@ -147,6 +151,7 @@ async fn scenario_with(mode: Mode, names: &[&str]) {
         ends: names.iter().map(|name| expected_end(name, mode)).collect(),
     };
     match end {
+        // guarantee: K1
         Ok(actual) => assert_eq!(actual, expected, "failure_catalogue end"),
         Err(failure) => panic!("failure_catalogue end: {failure}"),
     }
@@ -158,6 +163,7 @@ async fn scenario_with(mode: Mode, names: &[&str]) {
     )
     .await;
     let fresh = producer(program::definitions(mode), &url).expect("the fresh app");
+    // guarantee: T04p
     assert_eq!(
         invariants::read_text(&fresh, &run).await,
         invariants::read_text(&app, &run).await,
@@ -228,6 +234,7 @@ async fn type_spec(mode: Mode) {
             Err(failure) => problems.push(format!("{name}: {failure}")),
         }
     }
+    // guarantee: D35p
     assert!(problems.is_empty(), "{problems:?}");
     invariants::check_no_stuck_run(&app).await;
     app.close().await;
@@ -263,6 +270,7 @@ async fn expressible_types(mode: Mode) {
             ends: vec![expected_end(name, mode)],
         };
         match end {
+            // guarantee: C13
             Ok(actual) => assert_eq!(
                 actual,
                 expected,
@@ -305,6 +313,7 @@ async fn gap_tests(mode: Mode) {
     ] {
         let (_run, end) = run_names(&app, mode, &[name]).await;
         match end {
+            // guarantee: R1
             Ok(actual) => assert_eq!(
                 actual.ends,
                 vec![expected.to_owned()],

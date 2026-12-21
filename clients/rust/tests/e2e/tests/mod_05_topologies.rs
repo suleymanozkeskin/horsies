@@ -92,6 +92,7 @@ async fn check_all_completed(app: &Client, runs: &BTreeMap<String, AnyRun>) -> V
     let mut outcomes = Vec::new();
     for (key, run) in runs {
         let end = wait_any_completed(app, run).await;
+        // guarantee: L14
         assert_eq!(end, Done { key: key.clone() }, "{key}: {end:?}");
         outcomes.push(Completed {
             key: key.clone(),
@@ -160,6 +161,7 @@ async fn scenario(mode: Mode) {
         .expect("the isolated-only worker starts");
     let worker_pid = scenario.workers.pid(worker);
     let _worker_id = live_worker_id(&app, worker_pid).await;
+    // guarantee: X2
     assert_eq!(
         children_modes(&app, worker_pid).await,
         BTreeSet::from(["Isolated".to_owned()]),
@@ -182,6 +184,7 @@ async fn scenario(mode: Mode) {
         .expect("the shared-only worker starts");
     let worker_pid = scenario.workers.pid(worker);
     let _worker_id = live_worker_id(&app, worker_pid).await;
+    // guarantee: B10
     assert_eq!(
         children_modes(&app, worker_pid).await,
         BTreeSet::from(["SharedAsync".to_owned(), "SharedThread".to_owned()]),
@@ -203,6 +206,7 @@ async fn scenario(mode: Mode) {
                 }
                 LiveCheckAnswer::LiveCheckPassed { .. } => Vec::new(),
             };
+            // guarantee: C4
             assert!(
                 !found.contains(&CheckProblemCode::WaitingWorkOnUnservedRoute),
                 "{live:?}"

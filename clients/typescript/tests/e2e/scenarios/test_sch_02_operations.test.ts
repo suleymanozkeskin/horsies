@@ -58,7 +58,9 @@ describe("SCH-02 two schedulers pause resume fire by hand and a data schedule th
         const ticks = await helpers_g.waitFires(app, "tick", FIRES_SEEN);
         const tickTimes = ticks.map((fire) => fire.fireTime.getTime());
 
+        // guarantee: SC2
         assert.equal(new Set(tickTimes).size, ticks.length, "a fire time listed twice");
+        // guarantee: SC10
         assert.equal(
           countDistinctIds(ticks.map((fire) => fire.run)),
           ticks.length,
@@ -70,17 +72,20 @@ describe("SCH-02 two schedulers pause resume fire by hand and a data schedule th
         await helpers_g.waitFires(app, "nightly", 2);
         const paused = await app.schedules.pause("nightly", { reason: "scenario" });
 
+        // guarantee: SC11
         assert.equal(paused.kind, "APPLIED", JSON.stringify(paused));
         const pausedAt = await helpers_g.passDatabaseTime(app, SETTLE, "the pause settled");
         const before = await helpers_g.firesOf(app, "nightly");
         const lastBeforeFire = before[before.length - 1];
 
+        // guarantee: SC12
         assert.ok(lastBeforeFire !== undefined, JSON.stringify(before));
         const lastBefore = lastBeforeFire.fireTime;
 
         await helpers_g.passDatabaseTime(app, PAUSE_FOR, "the pause window passed");
         const during = await helpers_g.firesOf(app, "nightly");
 
+        // guarantee: SC13
         assert.deepEqual(
           during.map((fire) => fire.fireTime.getTime()),
           before.map((fire) => fire.fireTime.getTime()),
@@ -88,7 +93,9 @@ describe("SCH-02 two schedulers pause resume fire by hand and a data schedule th
         );
         const state = await app.schedules.state("nightly");
 
+        // guarantee: SC3
         assert.equal(state.kind, "FOUND", JSON.stringify(state));
+        // guarantee: SC4
         assert.equal(
           state.kind === "FOUND" ? state.value.state : undefined,
           "PAUSED",

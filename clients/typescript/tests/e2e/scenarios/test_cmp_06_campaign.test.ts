@@ -30,6 +30,7 @@ function childOf(
 ): invariants.AnyWorkflowRunRef {
   const child = children.get(label);
 
+  // guarantee: D16p
   assert.ok(child !== undefined, `missing child ${label}`);
 
   return child;
@@ -60,6 +61,7 @@ function endedTaskRun(
     readonly value?: { readonly facts?: H.StepFacts };
   };
 
+  // guarantee: D18p
   assert.equal(value.kind, "FOUND", `${subject}: ${JSON.stringify(read)}`);
 
   if (value.kind !== "FOUND" || value.value?.facts === undefined) {
@@ -68,12 +70,14 @@ function endedTaskRun(
 
   const facts = value.value.facts;
 
+  // guarantee: R32p
   assert.equal(facts.state, "ENDED", `${subject}: ${JSON.stringify(facts)}`);
 
   if (facts.state !== "ENDED") {
     throw new Error(`${subject}: ${JSON.stringify(facts)}`);
   }
 
+  // guarantee: R18p
   assert.equal(facts.run.kind, "RUN", `${subject}: ${JSON.stringify(facts)}`);
 
   if (facts.run.kind !== "RUN") {
@@ -97,6 +101,7 @@ describe("CMP-06 a returning parent cancels its cancel children and releases its
             app.start(prog.launchCampaign, { campaignId: CAMPAIGN_ID })
           );
 
+          // guarantee: R28p
           assert.equal(started.kind, "STARTED", JSON.stringify(started));
 
           if (started.kind !== "STARTED") {
@@ -118,6 +123,7 @@ describe("CMP-06 a returning parent cancels its cancel children and releases its
           for (const label of KEPT) {
             const waited = await invariants.waitWorkflow(app, childOf(children, label), H.Duration.microseconds(0));
 
+            // guarantee: X05p
             assert.equal(waited.kind, "STILL_OPEN", `${label}: ${JSON.stringify(waited)}`);
           }
 

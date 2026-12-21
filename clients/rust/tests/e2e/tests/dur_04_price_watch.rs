@@ -116,6 +116,7 @@ async fn scenario(mode: Mode) {
         "persist standing at its gate",
     )
     .await;
+    // guarantee: D29p
     assert_eq!(first_try.len(), 1, "{first_try:?}");
     let mut first_pids = scenario
         .workers
@@ -123,6 +124,7 @@ async fn scenario(mode: Mode) {
         .descendants()
         .expect("the children of the first worker");
     let _inserted = first_pids.insert(first_pid);
+    // guarantee: D28p
     assert!(
         first_pids.contains(&first_try[0].pid),
         "persist pid {} is not in {first_pids:?}",
@@ -145,9 +147,13 @@ async fn scenario(mode: Mode) {
     let end = wait_for_end(&app, &run, RECOVERY_BOUND).await;
     let watch = match end {
         Ok(watch) => {
+            // guarantee: P8-5
             assert_eq!(watch.sku, SKU);
+            // guarantee: R17p
             assert_eq!(watch.band, EXPECTED_BAND);
+            // guarantee: T03p
             assert_eq!(watch.quotes, (1..=QUOTE_COUNT).collect::<Vec<_>>());
+            // guarantee: D30p
             assert_eq!(
                 watch.peer,
                 PeerOut {

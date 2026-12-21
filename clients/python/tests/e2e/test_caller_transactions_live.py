@@ -172,6 +172,7 @@ def _worker_process(locator: str, env_vars: dict[str, str], log_path: pathlib.Pa
                 with contextlib.suppress(psutil.NoSuchProcess):
                     if child.is_running() and child.status() != psutil.STATUS_ZOMBIE:
                         child.kill()
+            # guarantee: O7
             assert exited_by_itself is None, f'the worker exited by itself with {exited_by_itself}: see {log_path}'
 
 
@@ -183,6 +184,7 @@ def _producer(env: LiveEnv) -> horsies.AsyncHorsies:
         database=horsies.Database(url=env.db_url),
         app_databases=app_databases_of_env(),
     )
+    # guarantee: O02p
     assert isinstance(created, horsies.Ok), created
     return created.value
 
@@ -209,6 +211,7 @@ async def _wait_for_worker(env: LiveEnv) -> None:
         warm = Effect(label='warm-up', marker_dir=str(env.marker_dir))
         sent = await _until_written(lambda: app.send(tx_effect, warm))
         started = await _until_written(lambda: app.start(tx_flow, warm))
+        # guarantee: O04p
         assert isinstance(sent, horsies.Sent) and isinstance(started, horsies.Started), (sent, started)
         await _completed(app, sent.run, 'warm-up')
 

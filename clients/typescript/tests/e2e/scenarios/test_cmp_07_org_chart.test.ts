@@ -41,12 +41,14 @@ describe("CMP-07 a recursive family unwinds typed at the depth limit and an end 
           const parent = helpersH.must(walkRuns[walkRuns.length - 1], `missing walk run at level ${String(level)}`);
           const child = await invariants.stepRunId(app, parent, 2, prog.walk);
 
+          // guarantee: W5
           assert.ok(child !== undefined, `level ${String(level)} made no child`);
 
           if (child === undefined) {
             throw new Error(`level ${String(level)} made no child`);
           }
 
+          // guarantee: R28p
           assert.equal(child.kind, "WORKFLOW_RUN_ID", `level ${String(level)} child is not a workflow run`);
           walkRuns.push(prog.walk.ref(child as H.WorkflowRunId));
         }

@@ -26,14 +26,17 @@ KEY: Final = horsies.Once('refund-g1', keep=timedelta(hours=1))
 
 
 async def rerun_ok(outcome: object) -> horsies.AnyRunRef:  # SAFETY: `outcome` is the result of a rerun call; the function checks its type and returns its run ref
+    # guarantee: E11
     assert isinstance(outcome, horsies.Rerun), outcome
     # SAFETY: Rerun carries the ref of the run that the call made, which is a task or workflow run ref
     return cast('horsies.AnyRunRef', outcome.run)
 
 
 async def workflow_rerun_ok(outcome: object) -> horsies.AnyWorkflowRunRef:  # SAFETY: `outcome` is the result of a rerun call; the function checks its type and returns its workflow run ref
+    # guarantee: E12
     assert isinstance(outcome, horsies.Rerun), outcome
     run = outcome.run
+    # guarantee: T08p
     assert isinstance(run, (horsies.DurableRunRef, horsies.GraphRunRef)), run
     return run
 
@@ -47,6 +50,7 @@ async def run_sources(app: horsies.AsyncHorsies, prog: Any, url: str, *, with_ta
     runs: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     if with_task:
         sent = await when_range_open(lambda: app.send(prog.refund_task, Label(label=TASK)))
+        # guarantee: S4
         assert isinstance(sent, horsies.Sent), sent
         runs['task'] = sent.run
         assert isinstance(await wait_end(app, runs['task']), RefundDeclined)

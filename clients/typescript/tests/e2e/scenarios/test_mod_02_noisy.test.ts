@@ -33,6 +33,7 @@ const ENDINGS_THAT_ARE_NOT_LOSSES: ReadonlySet<H.WakeUpEndCode> = new Set([
 /** The wake-up ends of a run that nothing hurt. */
 
 function endCode(attempt: H.AttemptEnded): H.BuiltInCode | H.DeadlineCause {
+  // guarantee: X5
   assert.equal(attempt.end.kind, "ATTEMPT_ENDED_BY_HORSIES", JSON.stringify(attempt));
 
   if (attempt.end.kind !== "ATTEMPT_ENDED_BY_HORSIES") {
@@ -83,6 +84,7 @@ describe("MOD-02 noisy neighbours", () => {
           second.set(body, helpersH.must(starts[1], `${body}: no second start`).pid);
         }
 
+        // guarantee: X6
         assert.equal(
           new Set(first.values()).size,
           1,
@@ -93,7 +95,9 @@ describe("MOD-02 noisy neighbours", () => {
         const secondStep = helpersH.must(second.get("step"), "step: no second pid");
         const firstCulprit = helpersH.must(first.get("culprit"), "culprit: no first pid");
 
+        // guarantee: X7
         assert.notEqual(secondCulprit, secondStep, `the culprit retried in the neighbours child: ${JSON.stringify([...second])}`);
+        // guarantee: D60p
         assert.notEqual(secondCulprit, firstCulprit, "the culprit retried in the child that was killed");
         await helpersJ.waitChildModes(app, worker.pid, new Set([secondCulprit]), "ISOLATED", {
           what: "shared_async: the async culprit retries on an isolated seat",
@@ -109,6 +113,7 @@ describe("MOD-02 noisy neighbours", () => {
           inline: { code: neighbourCode },
         };
 
+        // guarantee: B08
         assert.deepEqual(end, { kind: "COMPLETED", value: expected }, JSON.stringify(end));
         assert.deepEqual(culpritEnd, { kind: "COMPLETED", value: { key: KEY } }, JSON.stringify(culpritEnd));
 

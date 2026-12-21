@@ -48,8 +48,10 @@ async def test_mod_04_a_lingering_wake_up_gives_its_only_seat_to_its_step_and_no
         ends = {run: await wait_for_end(app, root, bound=LINGER) for run, root in roots.items()}
         elapsed = time.monotonic() - began
         # Without preemption the first step of a run could start only after the wake-up's linger (30 s) ended.
+        # guarantee: D54p
         assert elapsed < LINGER.total_seconds(), f'both runs took {elapsed:.1f} s, the linger is {LINGER}'
         for run, end in ends.items():
+            # guarantee: D55p
             assert end == horsies.Completed(Chained(run=run, steps=STEPS_PER_RUN)), f'{run}: {end}'
 
         # outcome_everywhere
@@ -68,6 +70,7 @@ async def test_mod_04_a_lingering_wake_up_gives_its_only_seat_to_its_step_and_no
         await check_attempts_match_ledger(app, scenario.url, step_runs)
         for key, run_ref in step_runs.items():
             (attempt,) = await attempts_of_run(app, run_ref)
+            # guarantee: D56p
             assert isinstance(attempt.end, horsies.AttemptCompleted), f'{key}: {attempt}'
             assert attempt.began_at is not None
             worked = (attempt.end.ended_at - attempt.began_at).total_seconds()

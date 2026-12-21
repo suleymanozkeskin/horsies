@@ -81,6 +81,7 @@ describe("VER-02 a reorder quarantines the runs past it and a fixed build and an
               // R3 stops in front of intake: its step is a task run that waits on the paused intake queue.
               const paused = await app.queues.pause(INTAKE_QUEUE_NAME, { reason: "hold R3 in front of intake" });
 
+              // guarantee: D31p
               assert.equal(paused.kind, "APPLIED", JSON.stringify(paused));
               runs.set(R3, await helpersH.startWorkflow(app, first.claimFlow, { claimId: R3 }));
               await helpersH.waitSuspendedIn(app, helpersH.must(runs.get(R3), `missing ${R3}`), "TASK", {
@@ -92,18 +93,24 @@ describe("VER-02 a reorder quarantines the runs past it and a fixed build and an
               // first difference, and not R3, whose journal ends in step 1.
               const replay = await appReordered.ops.replayTest({ maxRuns: 100 });
 
+              // guarantee: D32p
               assert.equal(replay.kind, "REPLAY_FOUND_PROBLEMS", JSON.stringify(replay));
 
               if (replay.kind !== "REPLAY_FOUND_PROBLEMS") {
                 throw new Error(`replayTest found no problem: ${JSON.stringify(replay)}`);
               }
 
+              // guarantee: D44p
               assert.equal(replay.groups.length, 1, JSON.stringify(replay.groups));
               const group = helpersH.must(replay.groups[0], "missing replay group");
 
+              // guarantee: C25p
               assert.equal(group.workflowName, "ver02_claim_flow", JSON.stringify(group));
+              // guarantee: C27p
               assert.equal(group.workflowVersion, 1, JSON.stringify(group));
+              // guarantee: R45p
               assert.equal(group.total, 3, JSON.stringify(group));
+              // guarantee: R40p
               assert.ok(
                 helpersH.sameIdSet(
                   group.runs,
@@ -111,7 +118,9 @@ describe("VER-02 a reorder quarantines the runs past it and a fixed build and an
                 ),
                 JSON.stringify(group.runs.map((run) => run.toText())),
               );
+              // guarantee: R41p
               assert.ok(group.firstDifference.includes("step 2"), group.firstDifference);
+              // guarantee: X12p
               assert.ok(group.firstDifference.includes("ver02_assess"), group.firstDifference);
               assert.ok(group.firstDifference.includes("ver02_review"), group.firstDifference);
 

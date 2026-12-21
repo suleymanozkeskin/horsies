@@ -77,7 +77,9 @@ async function killAndReplace(
 function ended(facts: readonly H.AttemptFacts[], index: number, subject: string): H.AttemptEnded {
   const attempt = facts[index];
 
+  // guarantee: D06p
   assert.ok(attempt !== undefined, `${subject}: no attempt at ${String(index)}`);
+  // guarantee: D07p
   assert.equal(attempt.kind, "ENDED", `${subject}: ${JSON.stringify(attempt)}`);
 
   if (attempt.kind !== "ENDED") {
@@ -90,14 +92,17 @@ function ended(facts: readonly H.AttemptFacts[], index: number, subject: string)
 function checkAttemptEnd(attempt: H.AttemptEnded, expectedCode: string | null, subject: string): void {
   /** One attempt that the body ended with a declared error (`expectedCode` is its code) or completed (None). */
   if (expectedCode === null) {
+    // guarantee: D08p
     assert.equal(attempt.end.kind, "ATTEMPT_COMPLETED", `${subject}: ${JSON.stringify(attempt)}`);
 
     return;
   }
 
+  // guarantee: D11p
   assert.equal(attempt.end.kind, "ATTEMPT_FAILED", `${subject}: ${JSON.stringify(attempt)}`);
 
   if (attempt.end.kind === "ATTEMPT_FAILED") {
+    // guarantee: O05p
     assert.equal(attempt.end.error.code, expectedCode, `${subject}: ${JSON.stringify(attempt)}`);
   }
 }
@@ -107,16 +112,20 @@ function assertWorkerId(worker: unknown, subject: string): void {
     && typeof worker === "object"
     && typeof (worker as { readonly toText?: unknown }).toText === "function";
 
+  // guarantee: O06p
   assert.ok(hasToText, `${subject}: worker is not a WorkerId: ${JSON.stringify(worker)}`);
 }
 
 function checkAttemptTiming(attempt: H.AttemptEnded, subject: string): void {
   assertWorkerId(attempt.worker, subject);
+  // guarantee: O07p
   assert.ok(attempt.beganAt !== undefined, `${subject}: attempt ${String(attempt.number)} has no beganAt`);
+  // guarantee: O08p
   assert.ok(
     attempt.beganAt !== undefined && attempt.claimedAt.getTime() <= attempt.beganAt.getTime(),
     `${subject}: attempt ${String(attempt.number)} began before its claim: ${JSON.stringify(attempt)}`,
   );
+  // guarantee: O11p
   assert.ok(
     attempt.beganAt !== undefined && attempt.beganAt.getTime() <= attempt.end.endedAt.getTime(),
     `${subject}: attempt ${String(attempt.number)} ended before it began: ${JSON.stringify(attempt)}`,
@@ -140,6 +149,7 @@ describe("DUR-02 ledger posting through inline steps and database steps", () => 
             app.start(prog.postLedger, { entryId: ENTRY })
           );
 
+          // guarantee: B49
           assert.equal(started.kind, "STARTED", JSON.stringify(started));
 
           if (started.kind !== "STARTED") {
@@ -150,6 +160,7 @@ describe("DUR-02 ledger posting through inline steps and database steps", () => 
           const signStarts = await waitForBody(app, run, url, "sign", 1, "sign standing at its gate");
           const firstKill = await killAndReplace(workers, app, w1, locator, "w2");
 
+          // guarantee: RR4
           assert.ok(
             signStarts[0] !== undefined && firstKill.pids.has(signStarts[0].pid),
             JSON.stringify(signStarts),
@@ -178,6 +189,7 @@ describe("DUR-02 ledger posting through inline steps and database steps", () => 
 
           const lostWakeUpsW1 = await invariants.checkLostWakeUps(app, run, idW1, { requireLoss: true });
 
+          // guarantee: E16p
           assert.equal(lostWakeUpsW1, 1, `kill 1 lost ${String(lostWakeUpsW1)} wake-ups of the run, expected 1`);
 
           const stampStarts = await waitForBody(app, run, url, "stamp", 1, "stamp standing at its gate");

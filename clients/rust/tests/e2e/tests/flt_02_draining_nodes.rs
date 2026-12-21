@@ -147,6 +147,7 @@ async fn scenario(mode: Mode) {
         ("drain_retried", &retried, &ends[0]),
         ("drain_default", &default, &ends[1]),
     ] {
+        // guarantee: G9
         assert!(is_cancelled_by_operator(end), "{subject}: {end:?}");
         let _waited = invariants::check_end_reads(
             &app,
@@ -163,6 +164,7 @@ async fn scenario(mode: Mode) {
         .await
         .expect("node of drain_retried");
     match &retried_read.outcome {
+        // guarantee: G4
         Some(outcome) => assert!(
             is_cancelled_by_ending(outcome),
             "{}: {retried_read:?}",
@@ -171,6 +173,7 @@ async fn scenario(mode: Mode) {
         None => panic!("the retried node has no outcome"),
     }
     match &retried_read.facts {
+        // guarantee: R10
         StepFacts::Ended(ended) => assert_eq!(ended.end, RunEndKind::Cancelled, "{ended:?}"),
         other => panic!("{other}"),
     }
@@ -179,6 +182,7 @@ async fn scenario(mode: Mode) {
         .await
         .expect("node of drain_default");
     match &default_read.outcome {
+        // guarantee: R31p
         Some(outcome) => assert!(
             is_lost_with_worker::<Done, NoError, horsies::NodeEndReason>(outcome),
             "{default_read:?}"

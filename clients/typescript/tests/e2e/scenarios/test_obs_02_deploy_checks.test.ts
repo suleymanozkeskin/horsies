@@ -87,6 +87,7 @@ function serverProblems(checked: H.CheckLiveOutcome): Problem[] {
     return [];
   }
 
+  // guarantee: K9
   assert.equal(checked.kind, "LIVE_CHECK_FOUND_PROBLEMS", JSON.stringify(checked));
 
   if (checked.kind !== "LIVE_CHECK_FOUND_PROBLEMS") {
@@ -103,6 +104,7 @@ function programProblems(checked: H.CheckLiveOutcome): H.ConfigProblem[] {
     return [];
   }
 
+  // guarantee: C18p
   assert.equal(checked.kind, "LIVE_CHECK_FOUND_PROBLEMS", JSON.stringify(checked));
 
   if (checked.kind !== "LIVE_CHECK_FOUND_PROBLEMS") {
@@ -165,11 +167,14 @@ test("obs_02_check_live_names_what_a_deploy_would_break_and_the_command_exits_by
         // drops their version, their signal and the tasks that they wait on: one problem for each, with its subject.
         const sameBuild = await app.ops.checkLive();
 
+        // guarantee: C20p
         assert.deepEqual(serverProblems(sameBuild), baseline);
+        // guarantee: C21p
         assert.deepEqual(programProblems(sameBuild), []);
 
         const dropping = await appNotice.ops.checkLive();
 
+        // guarantee: K10
         assert.deepEqual(serverProblems(dropping), baseline);
 
         const removed = programProblems(dropping).map((problem) =>

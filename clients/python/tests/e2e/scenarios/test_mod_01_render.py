@@ -94,15 +94,20 @@ def check_first_attempt_end(
     mode: Mode, key: tuple[str, str], attempt: horsies.AttemptEnded, worker: horsies.WorkerId
 ) -> None:
     """crash_traceable: the first attempt that the death ended names the worker, the code and the exit of the child."""
+    # guarantee: R14
     assert attempt.worker == worker, f'{key}: ended on {attempt.worker}, the worker is {worker}'
+    # guarantee: R10
     assert isinstance(attempt.end, horsies.AttemptEndedByHorsies), f'{key}: {attempt}'
     match mode:
         case Mode.ISOLATED:
             code = horsies.BuiltInCode.ATTEMPT_CRASHED_ITS_CHILD_PROCESS
         case Mode.SHARED_ASYNC | Mode.SHARED_THREAD:
             code = horsies.BuiltInCode.ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS
+    # guarantee: X1
     assert attempt.end.code is code, f'{key}: ended {attempt.end.code}, expected {code}'
+    # guarantee: X2
     assert attempt.exit_kind is horsies.ChildProcessExitKind.OS_SIGNAL, f'{key}: exit kind {attempt.exit_kind}'
+    # guarantee: R15
     assert attempt.exit_value == signal.SIGKILL, f'{key}: exit value {attempt.exit_value}'
 
 

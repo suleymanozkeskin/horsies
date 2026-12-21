@@ -118,6 +118,7 @@ async fn send_reply(
         .await;
     match sent {
         SignalOutcome::Signaled(signaled) => {
+            // guarantee: R14p
             assert_eq!(
                 signaled.delivery, delivery,
                 "reply {text}: delivery {:?}, expected {delivery:?}",
@@ -149,6 +150,7 @@ async fn send_dedup_reply(
         .await;
     match sent {
         SignalOutcome::Signaled(signaled) => {
+            // guarantee: R15p
             assert_eq!(
                 signaled.delivery, delivery,
                 "reply {text}: delivery {:?}, expected {delivery:?}",
@@ -272,6 +274,7 @@ async fn scenario(mode: Mode) {
         .get(first)
         .kill_tree()
         .expect("the kill of the first worker");
+    // guarantee: D24p
     assert!(
         !scenario
             .workers
@@ -280,6 +283,7 @@ async fn scenario(mode: Mode) {
             .expect("poll the killed worker"),
         "the killed worker process is still alive"
     );
+    // guarantee: D25p
     assert_eq!(
         scenario
             .workers
@@ -368,6 +372,7 @@ async fn scenario(mode: Mode) {
         };
         match ends.get(ticket_id) {
             Some(Ok(actual)) => {
+                // guarantee: D26p
                 assert_eq!(actual, &expected, "{ticket_id}: {actual:?}");
             }
             other => panic!("{ticket_id}: {other:?}"),
@@ -378,6 +383,7 @@ async fn scenario(mode: Mode) {
     }
     let fresh = producer(program::definitions(mode), &url).expect("the fresh producer");
     for ticket_id in [T1, T2] {
+        // guarantee: D01p
         assert_eq!(
             invariants::read_text(&fresh, &runs[ticket_id]).await,
             completed_text(&transcripts[ticket_id]),

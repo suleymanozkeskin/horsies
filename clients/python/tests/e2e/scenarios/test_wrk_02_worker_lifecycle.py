@@ -38,9 +38,13 @@ def locator_for(entry: Entry, mode: Mode) -> str:
 
 def check_first_attempt_lost(attempt: horsies.AttemptFacts, *, code: horsies.BuiltInCode, worker: horsies.WorkerId, subject: str) -> None:
     """crash_traceable: the first attempt ended with `code` on the worker that was killed or drained."""
+    # guarantee: L2
     assert isinstance(attempt, horsies.AttemptEnded), f'{subject}: {attempt}'
+    # guarantee: L11
     assert attempt.worker == worker, f'{subject}: lost on {attempt.worker}, the worker is {worker}'
+    # guarantee: L12
     assert isinstance(attempt.end, horsies.AttemptEndedByHorsies), f'{subject}: {attempt}'
+    # guarantee: RR4
     assert attempt.end.code is code, f'{subject}: {attempt.end.code}, expected {code}'
 
 
@@ -65,6 +69,7 @@ async def test_wrk_02_every_entry_completes_after_a_kill_and_after_a_sigterm_dra
                 old_id = await live_worker_id(app, first.pid)
 
                 started = await when_range_open(lambda key=key: app.start(prog.run, worker_lifecycle.RunIn(key=key)))
+                # guarantee: RR5
                 assert isinstance(started, horsies.Started), started
                 root = started.run
                 await wait_body_starts(scenario.url, 'hold', key, 1)

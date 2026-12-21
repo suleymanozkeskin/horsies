@@ -35,6 +35,7 @@ def _descendants(worker: subprocess.Popen[str]) -> list[psutil.Process]:
 
 async def _state_code(app: horsies.AsyncHorsies, run: horsies.AnyTaskRunRef) -> horsies.TaskRunStatus:
     found = await app.state(run)
+    # guarantee: L10
     assert isinstance(found, horsies.Found), found
     return found.value.state
 
@@ -76,10 +77,12 @@ async def test_an_idle_child_stops_when_the_worker_parent_dies(db_url: str) -> N
             await _wait_for_live_worker(app)
             await app.wait((await _sent(app, apps.double, 1)), max_wait=timedelta(seconds=20))
             children = [child.pid for child in _descendants(worker)]
+            # guarantee: L11
             assert children, 'the worker has no child process'
             killed_at = _kill_parent(worker)
             waited = [await _seconds_until_gone(pid, killed_at) for pid in children]
             leftovers = [pid for pid in children if _alive(pid)]
+    # guarantee: L12
     assert leftovers == [] and all(seconds <= CHILD_EXIT_BOUND_S for seconds in waited), (leftovers, waited)
 
 
@@ -97,6 +100,7 @@ async def test_a_child_exits_at_once_when_its_parent_is_killed_while_the_task_ru
             (child_pid,) = _pids(pid_file)
             waited = await _kill_parent_and_time_the_exit_of(child_pid, worker)
             _ = run
+    # guarantee: R13
     assert waited <= CHILD_EXIT_BOUND_S, f'the child lived {waited:.1f}s after its parent died'
 
 
@@ -113,6 +117,7 @@ async def test_a_child_exits_when_its_parent_is_killed_while_c_code_holds_the_gi
             await _until(lambda: bool(_pids(pid_file)), seconds=15, what='the task runs')
             (child_pid,) = _pids(pid_file)
             waited = await _kill_parent_and_time_the_exit_of(child_pid, worker)
+    # guarantee: L15
     assert waited <= CHILD_EXIT_BOUND_S, f'the child lived {waited:.1f}s after its parent died'
 
 

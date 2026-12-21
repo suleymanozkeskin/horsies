@@ -22,13 +22,16 @@ def _hold(tmp_path: pathlib.Path, name: str, seconds: float) -> apps.Hold:
 
 async def _attempt_facts(app: horsies.AsyncHorsies, run: horsies.AnyTaskRunRef) -> tuple[horsies.AttemptEnded, ...]:
     found = await app.attempts(run)
+    # guarantee: X5
     assert isinstance(found, horsies.Found), found
+    # guarantee: X6
     assert all(isinstance(a, horsies.AttemptEnded) for a in found.value), found.value
     return tuple(a for a in found.value if isinstance(a, horsies.AttemptEnded))
 
 
 async def _isolated_child_pid(app: horsies.AsyncHorsies) -> int:
     out = await _end(app, await _sent(app, apps.report_pid, 0))
+    # guarantee: X7
     assert isinstance(out, horsies.Completed), out
     return out.value
 

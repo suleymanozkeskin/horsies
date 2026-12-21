@@ -35,6 +35,7 @@ async def runs_at(
 ) -> list[str]:
     """The ids of the runs that hold or wait for a place of the key `key`, in list order, as text."""
     found = await app.limits.list_runs(TENANT_NAME, role=role, key=key, page_size=inv.PAGE_SIZE)
+    # guarantee: R08p
     assert isinstance(found, horsies.Found), found
     return [str(item.run) for item in found.value.items]
 
@@ -75,12 +76,14 @@ async def test_lim_05_a_whole_value_node_takes_its_limit_key_from_the_upstream_v
 
         # limit_where per_key|graph_child_node: the first node of the tenant takes the one place of its key.
         east = await app.start(prog.account_flow, EAST)
+        # guarantee: R09p
         assert isinstance(east, horsies.Started), east
         await wait_began(scenario.url, 'east', 'the node of the first acme account at its gate')
         east_run = await node_run(app, east.run, prog.work, 'the work node of the first acme account made its run')
 
         # A second account of the same tenant: its node waits for the place of the tenant text, not of its account text.
         west = await app.start(prog.account_flow, WEST)
+        # guarantee: R10p
         assert isinstance(west, horsies.Started), west
         west_run = await node_run(app, west.run, prog.work, 'the work node of the second acme account made its run')
 

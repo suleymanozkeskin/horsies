@@ -56,11 +56,13 @@ async fn check_signal_events<W: WorkflowRef>(
         .iter()
         .filter(|row| matches!(row.event, WorkflowRunEvent::Started { .. }))
         .count();
+    // guarantee: R05p
     assert_eq!(started, 1, "{subject}: more than one run start");
     let accepted_count = rows
         .iter()
         .filter(|row| matches!(row.event, WorkflowRunEvent::SignalAccepted { .. }))
         .count();
+    // guarantee: R14p
     assert_eq!(accepted_count, accepted, "{subject}: accepted");
     let mut consumed_steps: Vec<u32> = rows
         .iter()
@@ -69,6 +71,7 @@ async fn check_signal_events<W: WorkflowRef>(
             _ => None,
         })
         .collect();
+    // guarantee: R03p
     assert_eq!(
         consumed_steps.len(),
         consumed,
@@ -77,6 +80,7 @@ async fn check_signal_events<W: WorkflowRef>(
     );
     consumed_steps.sort_unstable();
     consumed_steps.dedup();
+    // guarantee: S6
     assert_eq!(
         consumed_steps.len(),
         consumed,

@@ -61,6 +61,7 @@ async function countRows(url: string, sql: string): Promise<number> {
     const rows = await client.query(sql);
     const row = rows.rows[0] as { readonly n: number | string } | undefined;
 
+    // guarantee: O17p
     assert.ok(row !== undefined, `no row for ${sql}`);
 
     return Number(row.n);
@@ -132,6 +133,7 @@ async function commitCart(app: H.Horsies, prog: Program, appUrl: string, cartId:
       return { started, sent, session };
     });
 
+    // guarantee: O18p
     assert.equal(outcome.kind, "COMMITTED", JSON.stringify(outcome));
 
     if (outcome.kind !== "COMMITTED") {
@@ -140,8 +142,11 @@ async function commitCart(app: H.Horsies, prog: Program, appUrl: string, cartId:
 
     const { started, sent, session } = outcome.value;
 
+    // guarantee: O19p
     assert.equal(started.kind, "START_HELD", JSON.stringify(started));
+    // guarantee: O21p
     assert.equal(sent.kind, "SEND_HELD", JSON.stringify(sent));
+    // guarantee: O16p
     assert.equal(session.kind, "SIGNAL_OR_START_HELD", JSON.stringify(session));
 
     if (started.kind !== "START_HELD" || sent.kind !== "SEND_HELD" || session.kind !== "SIGNAL_OR_START_HELD") {

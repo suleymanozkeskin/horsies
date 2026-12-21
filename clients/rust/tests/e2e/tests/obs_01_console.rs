@@ -327,6 +327,7 @@ async fn scenario(_mode: Mode) {
         .await
         .unwrap_or_else(|failure| panic!("the batch did not complete: {failure:?}"));
     let expected = expected_report(&batch());
+    // guarantee: O1
     assert_eq!(end, expected, "the batch report");
     invariants::check_workflow_end(
         &app,
@@ -355,17 +356,20 @@ async fn scenario(_mode: Mode) {
         PAGES_BEFORE_STOP,
     )
     .await;
+    // guarantee: O2
     assert_eq!(
         paged.len(),
         whole.len(),
         "the paged reader differs from the whole read"
     );
     for (paged_event, whole_event) in paged.iter().zip(&whole) {
+        // guarantee: O3
         assert_eq!(
             paged_event.position.to_string(),
             whole_event.position.to_string(),
             "the position of a paged event differs from the whole read"
         );
+        // guarantee: E11p
         assert_eq!(
             format!("{:?}", paged_event.event),
             format!("{:?}", whole_event.event),
@@ -374,6 +378,7 @@ async fn scenario(_mode: Mode) {
     }
     check_positions_dense(&whole);
     let runs_in_feed = check_one_start_and_one_end_per_run(&whole);
+    // guarantee: E13
     assert_eq!(
         runs_in_feed.len(),
         7 + 17,
@@ -382,6 +387,7 @@ async fn scenario(_mode: Mode) {
     );
     for item in &whole {
         let text = format!("{:?}", item.event);
+        // guarantee: E01p
         assert!(
             !text.contains("b1:batch") && !text.contains("ops:approver"),
             "an event carries a payload: {text}"
@@ -423,6 +429,7 @@ async fn scenario(_mode: Mode) {
             .get(&(kind.clone(), run.clone()))
             .copied()
             .unwrap_or(0);
+        // guarantee: E10
         assert!(
             *count <= feed_count,
             "notices that the feed does not hold: {kind} {run} ({count} > {feed_count})"
