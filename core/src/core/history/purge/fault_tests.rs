@@ -61,7 +61,7 @@ async fn v57_f07_a_backend_terminated_in_mid_batch_leaves_the_live_tree_untouche
     let before = ended_trees_with_rows(&leaf).await;
     let blocked = BlockedPurge::start(&leaf).await;
 
-    assert_other_paths_go_on(&leaf).await;
+    assert_other_paths_go_on(&leaf, &blocked).await;
     blocked.terminate_the_batch().await;
     let end = blocked.release().await;
     assert!(end.is_err(), "the pass failed with the connection: {end:?}");

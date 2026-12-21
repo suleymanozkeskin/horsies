@@ -263,7 +263,7 @@ async fn a_delete_batch_in_flight_blocks_no_other_path_and_a_second_purge_and_a_
 {
     let leaf = PinnedLeaf::new(2).await;
     let blocked = BlockedPurge::start(&leaf).await;
-    assert_other_paths_go_on(&leaf).await;
+    assert_other_paths_go_on(&leaf, &blocked).await;
     let outcomes = blocked.release().await.expect("the purge");
     assert_eq!(purged_counts(&outcomes).trees, 2, "{outcomes:?}");
     leaf.h.teardown().await;

@@ -97,10 +97,9 @@ async fn a_wait_for_the_end_wakes_at_the_run_done_notice_before_its_repoll_slice
     let waiting = {
         let on = Arc::clone(&on);
         tokio::spawn(async move {
-            let started = Instant::now();
             (
                 run(&on, wait_for_end(run_id(id), LONG_WAIT)).await,
-                started.elapsed(),
+                Instant::now(),
             )
         })
     };
@@ -108,8 +107,13 @@ async fn a_wait_for_the_end_wakes_at_the_run_done_notice_before_its_repoll_slice
     assert!(!waiting.is_finished(), "the run is open: the wait waits");
     durable_turn(&h, completes).await;
     send_owed_notices(&h).await;
-    let (answer, elapsed) = waiting.await.expect("the wait task");
-    assert!(elapsed < NOTICE_ANSWER_BOUND, "answered after {elapsed:?}");
+    let noticed = Instant::now();
+    let (answer, finished) = waiting.await.expect("the wait task");
+    let after_notice = finished.saturating_duration_since(noticed);
+    assert!(
+        after_notice < NOTICE_ANSWER_BOUND,
+        "answered {after_notice:?} after the notice"
+    );
     match answer.expect("the wait") {
         WorkflowWaitAnswer::Ended(detail) => {
             assert_eq!(detail.run.state, WorkflowRunState::Completed);

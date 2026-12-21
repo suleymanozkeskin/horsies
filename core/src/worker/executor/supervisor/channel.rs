@@ -5,9 +5,8 @@
 //! - A death is the reaped exit, and nothing else.
 //! - EOF is a hint: a helper forked by task code can hold the socket open
 //!   after the child is gone.
-//! - After a death, read what the child already wrote, until
-//!   [`DRAIN_QUIET_PASSES`] passes see no new byte or [`DRAIN_DEADLINE`]
-//!   passes. A complete frame wins.
+//! - After a death, read what the child already wrote until the reader ends
+//!   or [`DRAIN_DEADLINE`] passes. A complete frame wins.
 //! - EOF with a live child: [`CHANNEL_LOST_GRACE`], then a kill.
 //! - A bad frame kills that child. The task is lost, the worker is not.
 
@@ -25,7 +24,7 @@ use tokio::sync::{watch, Notify};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
-use super::exit::{ChildExit, ExitState};
+use super::exit::{ChildExit, ExitState, ReapedExit};
 use super::notice_route::NoticeRoute;
 use super::reception::Reception;
 use super::relay::{
@@ -41,13 +40,37 @@ use crate::worker::executor::protocol::{
 
 /// After an EOF, the wait for the child's exit before it is killed.
 pub const CHANNEL_LOST_GRACE: Duration = Duration::from_millis(200);
-/// After a death, quiet passes that end the read of what the child wrote.
-pub const DRAIN_QUIET_PASSES: u8 = 3;
-/// After a death, the longest read of what the child wrote.
+/// After a death, the longest read of what the child wrote. Engine tuning:
+/// a longer value tolerates a longer host delay of the reader and can save a
+/// frame the child wrote, at the cost of a later loss verdict; a shorter value
+/// reports a dead child whose socket a helper holds sooner. Every complete
+/// frame the child wrote is in the socket buffer, but a reader that stalls
+/// past this deadline still reports the attempt lost although it ended; the
+/// attempt then follows its crash rule. The fault harness mirrors it as
+/// `CHILD_DRAIN_DEADLINE_MS` (`faults/tier1/app/config.py`).
 pub const DRAIN_DEADLINE: Duration = Duration::from_secs(5);
-/// One pass of that read waits this long for new bytes. A pass is a wait,
-/// not a yield, because the reader task runs on another runtime thread.
-pub const DRAIN_PASS_WAIT: Duration = Duration::from_millis(20);
+/// The end of the drain after the observed exit of a child: `DRAIN_DEADLINE`
+/// from the first observation of the exit, fixed there. Reading the buffered
+/// frames does not move it.
+#[derive(Debug, Default)]
+pub(super) struct DrainDeadline {
+    at: Option<Instant>,
+}
+
+impl DrainDeadline {
+    /// Notes the observation of the exit; later calls do nothing.
+    pub(super) fn observed(&mut self) {
+        let _ = self.until();
+    }
+
+    /// The instant at which the drain ends. The first call fixes it from
+    /// `Instant::now()`; every later call returns the same instant.
+    pub(super) fn until(&mut self) -> Instant {
+        *self
+            .at
+            .get_or_insert_with(|| Instant::now() + DRAIN_DEADLINE)
+    }
+}
 /// The longest wait for an exit after a `SIGKILL`.
 pub const CHILD_KILL_WAIT: Duration = crate::worker::liveness::CHILD_KILL_WAIT;
 /// The longest wait for a child to exit after a stop frame.
@@ -387,7 +410,12 @@ async fn read_frames(
     bound: MailboxBound,
     notices: NoticeRoute,
     relay: ChannelRelay<WriterLine>,
+    #[cfg(test)] reader_gate: Option<tokio::sync::oneshot::Receiver<()>>,
 ) {
+    #[cfg(test)]
+    if let Some(gate) = reader_gate {
+        let _released = gate.await;
+    }
     let mut reader = FrameReader::new();
     let mut last_read_at = Instant::now();
     loop {
@@ -644,6 +672,28 @@ impl WorkerKillMark {
     }
 }
 
+/// The cause of a loss at the end of a closed channel, from the parent's
+/// kill mark, what the kill found and the exit waited for after it.
+///
+/// The parent's kill mark outranks the rest. Without it, a kill outcome of
+/// an already reaped child, or an exit code with no signal, says that the
+/// child died by itself. The spawner can publish that death only after the
+/// grace wait passed; the loss is still a death, not a lost channel.
+pub(super) fn channel_lost_cause(mark: KillMark, kill: KillOutcome, exit: ChildExit) -> LossCause {
+    match (mark, kill, exit) {
+        (KillMark::KilledByParent, _, _) => LossCause::KilledByParent,
+        (
+            KillMark::NotKilled,
+            KillOutcome::SentToReapedSession | KillOutcome::SessionGone | KillOutcome::PidReused,
+            _,
+        )
+        | (KillMark::NotKilled, _, ChildExit::Reaped(ReapedExit::ExitedWith(_))) => {
+            LossCause::ChildDied
+        }
+        (KillMark::NotKilled, _, _) => LossCause::ChannelLost,
+    }
+}
+
 /// Whether a channel still kills its child when it is dropped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DropKill {
@@ -699,11 +749,16 @@ pub struct ChildChannel {
     shared: Arc<InboxShared>,
     reader_task: JoinHandle<()>,
     exit: watch::Receiver<ExitState>,
+    drain_deadline: DrainDeadline,
     spawner: SpawnerHandle,
     kill_mark: WorkerKillMark,
     drop_kill: KillOnDrop,
     /// The longest wait for the exit after a `SIGKILL`.
     kill_wait: Duration,
+    /// A test gate that holds the kill of a closed channel after the grace
+    /// for its exit passed.
+    #[cfg(test)]
+    past_grace_gate: Option<tokio::sync::oneshot::Receiver<()>>,
 }
 
 impl ChildChannel {
@@ -738,8 +793,72 @@ impl ChildChannel {
         spawner: SpawnerHandle,
         bound: MailboxBound,
         kill_wait: Duration,
-        (notices, attempts): (NoticeRoute, AttemptRoute),
+        routes: (NoticeRoute, AttemptRoute),
     ) -> io::Result<Self> {
+        Self::attach_inner(
+            spawned,
+            spawner,
+            bound,
+            kill_wait,
+            routes,
+            #[cfg(test)]
+            (None, None),
+        )
+    }
+
+    /// As [`ChildChannel::attach`], except the reader task waits on `gate`
+    /// before reading any byte from the child's socket. Test builds only.
+    #[cfg(test)]
+    pub(super) fn attach_with_reader_gate_for_test(
+        spawned: SpawnedChild,
+        spawner: SpawnerHandle,
+        bound: MailboxBound,
+        kill_wait: Duration,
+        gate: tokio::sync::oneshot::Receiver<()>,
+    ) -> io::Result<Self> {
+        Self::attach_inner(
+            spawned,
+            spawner,
+            bound,
+            kill_wait,
+            (NoticeRoute::Dropped, AttemptRoute::NotServed),
+            (Some(gate), None),
+        )
+    }
+
+    /// As [`ChildChannel::attach`], except the kill of a closed channel
+    /// waits on `gate` after the grace for the exit passed. Test builds only.
+    #[cfg(test)]
+    pub(super) fn attach_with_past_grace_gate_for_test(
+        spawned: SpawnedChild,
+        spawner: SpawnerHandle,
+        bound: MailboxBound,
+        kill_wait: Duration,
+        gate: tokio::sync::oneshot::Receiver<()>,
+    ) -> io::Result<Self> {
+        Self::attach_inner(
+            spawned,
+            spawner,
+            bound,
+            kill_wait,
+            (NoticeRoute::Dropped, AttemptRoute::NotServed),
+            (None, Some(gate)),
+        )
+    }
+
+    fn attach_inner(
+        spawned: SpawnedChild,
+        spawner: SpawnerHandle,
+        bound: MailboxBound,
+        kill_wait: Duration,
+        (notices, attempts): (NoticeRoute, AttemptRoute),
+        #[cfg(test)] gates: (
+            Option<tokio::sync::oneshot::Receiver<()>>,
+            Option<tokio::sync::oneshot::Receiver<()>>,
+        ),
+    ) -> io::Result<Self> {
+        #[cfg(test)]
+        let (reader_gate, past_grace_gate) = gates;
         spawned.socket.set_nonblocking(true)?;
         let stream = tokio::net::UnixStream::from_std(spawned.socket)?;
         let (read_half, writer) = stream.into_split();
@@ -769,6 +888,8 @@ impl ChildChannel {
             bound,
             notices,
             relay,
+            #[cfg(test)]
+            reader_gate,
         ));
         let drop_kill = KillOnDrop {
             child: spawned.id,
@@ -784,10 +905,13 @@ impl ChildChannel {
             shared,
             reader_task,
             exit: spawned.exit,
+            drain_deadline: DrainDeadline::default(),
             spawner,
             kill_mark: WorkerKillMark::default(),
             drop_kill,
             kill_wait,
+            #[cfg(test)]
+            past_grace_gate,
         })
     }
 
@@ -877,10 +1001,13 @@ impl ChildChannel {
             .map_err(|error| SendFailure::Write(error.kind()))
     }
 
-    fn observe(&self) -> Observed {
+    fn observe(&mut self) -> Observed {
         let mut inbox = self.shared.lock();
         let frame = inbox.frames.pop_front();
         let exited = *self.exit.borrow() != ExitState::Running;
+        if exited {
+            self.drain_deadline.observed();
+        }
         match (frame, exited, &inbox.phase) {
             (Some(frame), _, _) => Observed::Frame(frame),
             (None, true, _) => Observed::Exited,
@@ -921,12 +1048,19 @@ impl ChildChannel {
         }
     }
 
-    /// The child is reaped: read what it already wrote, then decide.
+    /// The child is reaped: read what it already wrote, then decide. The
+    /// read ends when the reader ends or [`DRAIN_DEADLINE`] passes. It never
+    /// ends on a quiet socket: the reader task can be delayed while a
+    /// complete frame waits in the socket buffer.
     async fn verdict_after_exit(&mut self) -> FrameWait {
-        let until = Instant::now() + DRAIN_DEADLINE;
-        let mut quiet_passes: u8 = 0;
-        let mut seen = self.shared.lock().bytes_received;
+        let until = self.drain_deadline.until();
         loop {
+            let shared = Arc::clone(&self.shared);
+            let notified = shared.notify.notified();
+            tokio::pin!(notified);
+            // Register the waiter before the inbox is read, so a frame or
+            // the reader end that arrives after the read wakes this wait.
+            let _ = notified.as_mut().enable();
             let reader_ended = {
                 let mut inbox = self.shared.lock();
                 match inbox.frames.pop_front() {
@@ -935,21 +1069,13 @@ impl ChildChannel {
                 }
             };
             // The reader ended: every byte the child wrote is in.
-            let done =
-                reader_ended || quiet_passes >= DRAIN_QUIET_PASSES || Instant::now() >= until;
-            if done {
-                return FrameWait::Lost(self.lost(self.loss_cause(), self.current_exit()));
+            if reader_ended || Instant::now() >= until {
+                let exit = self.current_exit();
+                return FrameWait::Lost(self.lost(self.loss_cause(exit), exit));
             }
-            let shared = Arc::clone(&self.shared);
-            let pass = tokio::time::timeout(DRAIN_PASS_WAIT, shared.notify.notified());
-            // A timeout of the pass is a quiet pass, not an error.
-            let _ = pass.await;
-            let received = self.shared.lock().bytes_received;
-            quiet_passes = match received == seen {
-                true => quiet_passes.saturating_add(1),
-                false => 0,
-            };
-            seen = received;
+            // A timeout ends the wait at the deadline; the next pass returns
+            // the loss.
+            let _ = tokio::time::timeout_at(until, notified).await;
         }
     }
 
@@ -969,30 +1095,36 @@ impl ChildChannel {
             ReaderEnd::Eof | ReaderEnd::ReadFailed(_) => {
                 let _ = self.wait_exit(CHANNEL_LOST_GRACE).await;
                 if self.has_exited() {
+                    self.drain_deadline.observed();
                     return self.verdict_after_exit().await;
                 }
-                let _ = self.kill_group().await;
+                #[cfg(test)]
+                if let Some(gate) = self.past_grace_gate.take() {
+                    let _released = gate.await;
+                }
+                // The kill outcome is read before the exit wait: it says
+                // whether the child was already reaped when the kill ran.
+                // Then the exit wait returns the reaped exit.
+                let kill = self.kill_group().await;
                 let exit = self.wait_exit(self.kill_wait).await;
-                let cause = match self.kill_mark.read() {
-                    KillMark::KilledByParent => LossCause::KilledByParent,
-                    KillMark::NotKilled => LossCause::ChannelLost,
-                };
+                let cause = channel_lost_cause(self.kill_mark.read(), kill, exit);
                 FrameWait::Lost(self.lost(cause, exit))
             }
         }
     }
 
     /// The loss cause, read in this order: a violation, a kill by the
-    /// parent, a channel lost with a live child, a death.
-    fn loss_cause(&self) -> LossCause {
+    /// parent, a channel lost with a live child, a death. `exit` is the
+    /// same child exit that the reported loss carries.
+    fn loss_cause(&self, exit: ChildExit) -> LossCause {
         let phase = self.shared.lock().phase.clone();
-        match (phase, self.kill_mark.read(), self.has_exited()) {
+        match (phase, self.kill_mark.read(), exit) {
             (ReaderPhase::Ended(ReaderEnd::Violation(violation)), _, _) => violation.loss_cause(),
             (_, KillMark::KilledByParent, _) => LossCause::KilledByParent,
             (
                 ReaderPhase::Ended(ReaderEnd::Eof | ReaderEnd::ReadFailed(_)),
                 KillMark::NotKilled,
-                false,
+                ChildExit::ExitUnknown,
             ) => LossCause::ChannelLost,
             (_, KillMark::NotKilled, _) => LossCause::ChildDied,
         }
