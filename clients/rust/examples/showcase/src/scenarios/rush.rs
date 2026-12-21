@@ -3,21 +3,16 @@
 use std::time::Duration;
 
 use super::{
-    bullet, heading, load_catalog, next_order, register_runtime, say, send_standalone, start_order,
-    ScenarioResult,
+    bullet, heading, load_catalog, next_order, prepare_database, register_runtime, say,
+    send_standalone, start_order, ScenarioResult,
 };
-use crate::settings::resolve_database_settings;
-use crate::store::Store;
 use crate::tuning;
 
 pub async fn run() -> ScenarioResult<()> {
     heading("Acme Clothing — rush");
-    let settings = resolve_database_settings().map_err(|error| error.to_string())?;
-    let store = Store::connect(&settings)
-        .await
-        .map_err(|error| error.to_string())?;
+    let (settings, store) = prepare_database().await?;
     let catalog = load_catalog(&store).await?;
-    let showcase = register_runtime(settings.sqlx_url())?;
+    let app = register_runtime(settings.sqlx_url())?;
     bullet(format!(
         "placing {} orders over {} seconds",
         tuning::RUSH_ORDER_COUNT,
@@ -25,8 +20,8 @@ pub async fn run() -> ScenarioResult<()> {
     ));
     for _ in 0..tuning::RUSH_ORDER_COUNT {
         let order = next_order(&store, &catalog).await?;
-        let _workflow = start_order(&showcase.workflows, order.clone()).await?;
-        send_standalone(&showcase.tasks, &order).await?;
+        let _workflow = start_order(&app, order.clone()).await?;
+        send_standalone(&app, &order).await?;
         tokio::time::sleep(Duration::from_secs_f64(
             tuning::RUSH_WINDOW_SECONDS as f64 / tuning::RUSH_ORDER_COUNT as f64,
         ))
@@ -34,5 +29,6 @@ pub async fn run() -> ScenarioResult<()> {
     }
     say("rush orders submitted");
     store.close().await;
+    app.close().await;
     Ok(())
 }

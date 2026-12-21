@@ -1,20 +1,45 @@
 //! Seed and order scenarios of the Acme showcase.
 
 use chrono::Utc;
-use horsies::{Client, Graph, StartOutcome, WaitAnswer};
+use horsies::{
+    Client, Graph, HorsiesError, RunRef, SendOutcome, StartCall, StartOutcome, Task, TaskCall,
+    TaskRunRef, Value, WaitAnswer,
+};
 
-use crate::app::OrderFulfillment;
+use crate::app::build_app_for_url;
 use crate::domain::{CatalogEntry, Order, OrderLine, Product, StockLevel};
-use crate::settings::resolve_database_settings;
+use crate::settings::{resolve_database_settings, DatabaseSettings};
 use crate::store::{ensure_database, Store};
+use crate::workflows::order_fulfillment::OrderFulfillment;
 use crate::{simulate, tuning};
+
+pub mod bulk_import;
+pub mod chaos;
+pub mod flash_sale;
+pub mod maintenance;
+pub mod problem_child;
+pub mod rush;
+pub mod seed;
+pub mod steady;
 
 pub const WEB_BASE_URL: &str = "http://127.0.0.1:8600";
 
 pub type ScenarioResult<T> = Result<T, String>;
 
+pub fn web_base_url() -> String {
+    std::env::var("ACME_WEB_URL").unwrap_or_else(|_unset| WEB_BASE_URL.to_owned())
+}
+
 pub fn say(text: impl AsRef<str>) {
     println!("{}", text.as_ref());
+}
+
+pub fn heading(text: impl AsRef<str>) {
+    println!("\n== {} ==", text.as_ref());
+}
+
+pub fn bullet(text: impl AsRef<str>) {
+    println!("  - {}", text.as_ref());
 }
 
 pub fn product(index: usize) -> Product {
@@ -54,8 +79,7 @@ pub fn catalog_seed() -> (Vec<Product>, Vec<StockLevel>) {
     (products, stock)
 }
 
-pub async fn seed() -> ScenarioResult<()> {
-    say("Acme Clothing - seed");
+pub async fn prepare_database() -> ScenarioResult<(DatabaseSettings, Store)> {
     let settings = resolve_database_settings().map_err(|error| error.to_string())?;
     ensure_database(&settings)
         .await
@@ -67,18 +91,28 @@ pub async fn seed() -> ScenarioResult<()> {
         .ensure_schema()
         .await
         .map_err(|error| error.to_string())?;
+    Ok((settings, store))
+}
+
+pub fn register_runtime(url: &str) -> ScenarioResult<Client> {
+    build_app_for_url(url)
+        .map(|showcase| showcase.app)
+        .map_err(|error| error.to_string())
+}
+
+pub async fn load_catalog(store: &Store) -> ScenarioResult<Vec<CatalogEntry>> {
+    store
+        .list_catalog()
+        .await
+        .map_err(|error| error.to_string())
+}
+
+pub async fn load_seed_catalog(store: &Store) -> ScenarioResult<usize> {
     let (products, stock) = catalog_seed();
     store
         .load_catalog(&products, &stock)
         .await
-        .map_err(|error| error.to_string())?;
-    say(format!(
-        "database {}: loaded {} products",
-        settings.database_name,
-        products.len()
-    ));
-    store.close().await;
-    Ok(())
+        .map_err(|error| error.to_string())
 }
 
 pub fn build_order(order_id: &str, catalog: &[CatalogEntry]) -> ScenarioResult<Order> {
@@ -118,6 +152,97 @@ pub fn build_order(order_id: &str, catalog: &[CatalogEntry]) -> ScenarioResult<O
     })
 }
 
+pub async fn next_order(store: &Store, catalog: &[CatalogEntry]) -> ScenarioResult<Order> {
+    let number = store
+        .next_order_number()
+        .await
+        .map_err(|error| error.to_string())?;
+    let order = build_order(&format!("ACME-{number:05}"), catalog)?;
+    store
+        .insert_order(&order)
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(order)
+}
+
+pub async fn store_order(
+    store: &Store,
+    order_id: &str,
+    catalog: &[CatalogEntry],
+) -> ScenarioResult<Order> {
+    let order = build_order(order_id, catalog)?;
+    store
+        .insert_order(&order)
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(order)
+}
+
+pub async fn reserve_order_id(
+    store: &Store,
+    predicate: impl Fn(&str) -> bool,
+) -> ScenarioResult<Option<String>> {
+    for index in 0..100_000_u64 {
+        let candidate = format!("S4-{index:05}");
+        if !predicate(&candidate) {
+            continue;
+        }
+        let existing = store
+            .get_order(&candidate)
+            .await
+            .map_err(|error| error.to_string())?;
+        if existing.is_none() {
+            return Ok(Some(candidate));
+        }
+    }
+    Ok(None)
+}
+
+pub async fn send_task<In: Value, T: Value, E: HorsiesError>(
+    app: &Client,
+    call: TaskCall<In, T, E>,
+) -> ScenarioResult<TaskRunRef<In, T, E>> {
+    match app.send(call).await {
+        SendOutcome::Sent(sent) => Ok(sent.run),
+        SendOutcome::NotSent(reason) => Err(format!("not sent: {reason:?}")),
+        SendOutcome::MaybeSent(maybe) => Err(format!("maybe sent: {maybe:?}")),
+    }
+}
+
+pub async fn start_workflow<S: StartCall>(app: &Client, call: S) -> ScenarioResult<String> {
+    match app.start(call).await {
+        StartOutcome::Started(started) => Ok(started.run.id().to_string()),
+        StartOutcome::NotStarted(reason) => Err(format!("not started: {reason:?}")),
+        StartOutcome::MaybeStarted(maybe) => Err(format!("maybe started: {maybe:?}")),
+    }
+}
+
+pub async fn start_order(app: &Client, order: Order) -> ScenarioResult<String> {
+    start_workflow(app, OrderFulfillment::call(order)).await
+}
+
+pub async fn send_standalone(app: &Client, order: &Order) -> ScenarioResult<()> {
+    use crate::tasks::promotions::{
+        ApplyPromotions, ApplyPromotionsInput, ComputeLoyaltyPoints, ComputeLoyaltyPointsInput,
+    };
+    let _promotions = send_task(
+        app,
+        ApplyPromotions::call(ApplyPromotionsInput {
+            order_id: order.order_id.clone(),
+        }),
+    )
+    .await?;
+    let _loyalty = send_task(
+        app,
+        ComputeLoyaltyPoints::call(ComputeLoyaltyPointsInput {
+            customer_id: order.customer_id.clone(),
+            order_id: order.order_id.clone(),
+        }),
+    )
+    .await?;
+    Ok(())
+}
+
 pub async fn demo_order(app: &Client) -> ScenarioResult<()> {
     let settings = resolve_database_settings().map_err(|error| error.to_string())?;
     let store = Store::connect(&settings)
@@ -148,10 +273,8 @@ pub async fn demo_order(app: &Client) -> ScenarioResult<()> {
         "order {} of {} cents",
         order.order_id, order.total_cents
     ));
-    let run = match app
-        .start(OrderFulfillment::call(order.order_id.clone()))
-        .await
-    {
+    let order_id = order.order_id.clone();
+    let run = match app.start(OrderFulfillment::call(order)).await {
         StartOutcome::Started(started) => started.run,
         StartOutcome::NotStarted(reason) => {
             return Err(format!("not started: {reason:?}"));
@@ -161,7 +284,10 @@ pub async fn demo_order(app: &Client) -> ScenarioResult<()> {
         }
     };
     match app.wait(&run, std::time::Duration::from_secs(60)).await {
-        Ok(WaitAnswer::Completed(report)) => say(report),
+        Ok(WaitAnswer::Completed(report)) => say(format!(
+            "order {order_id}: capture {} of {} cents",
+            report.capture_id, report.amount_cents
+        )),
         Ok(WaitAnswer::StillOpen(_)) => say("the workflow is still open"),
         Err(error) => say(format!("the workflow failed: {error}")),
     }

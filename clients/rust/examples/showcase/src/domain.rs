@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 
 /// The codes of the Acme tasks' own errors. Each code is the variant name in
 /// UPPER_SNAKE_CASE (`CardDeclined` is `CARD_DECLINED`). Every Acme task
-/// returns `TaskError<AcmeCode>`, so a node can read the result of any other
-/// Acme node with this code type.
+/// declares `AcmeCode` as its error type, so a node can read the result of any
+/// other Acme node with this code type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, HorsiesError, Serialize, Deserialize)]
 pub enum AcmeCode {
     #[horsies(code = "CARD_DECLINED")]
@@ -44,8 +44,11 @@ pub enum AcmeCode {
     LoyaltyEngineBug,
     #[horsies(code = "STORE_UNAVAILABLE")]
     StoreUnavailable,
+    /// A dependency of the task ended without a completed value.
+    #[horsies(code = "DEPENDENCY_NOT_COMPLETED")]
+    DependencyNotCompleted,
     /// The builder of the `restock` workflow refused the spec, so no workflow
-    /// was started. The refusal text is the error message.
+    /// was started.
     #[horsies(code = "RESTOCK_REFUSED")]
     RestockRefused,
 }

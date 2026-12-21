@@ -11,7 +11,6 @@ use acme_showcase::store::Store;
 use acme_showcase::tasks::{promotions, runtime};
 use acme_showcase::{simulate, tuning};
 use chrono::Utc;
-use horsies::TaskErrorCode;
 use serial_test::serial;
 use uuid::Uuid;
 
@@ -104,10 +103,7 @@ async fn every_failure_path_releases_or_cleans_its_reservations() {
     let card_error = runtime::authorize(&store, &card_order.order_id, card_order.total_cents)
         .await
         .expect_err("card decline");
-    assert_eq!(
-        card_error.code(),
-        &TaskErrorCode::Custom(AcmeCode::CardDeclined)
-    );
+    assert_eq!(card_error, AcmeCode::CardDeclined);
     assert_eq!(reserved(&store, &card_sku).await, 0);
 
     // A later insufficient line compensates a line that reserved earlier.
@@ -177,10 +173,7 @@ async fn every_failure_path_releases_or_cleans_its_reservations() {
     let insufficient = runtime::reserve(&store, &partial_order.order_id, 2, &missing_sku, 1)
         .await
         .expect_err("insufficient stock");
-    assert_eq!(
-        insufficient.code(),
-        &TaskErrorCode::Custom(AcmeCode::InsufficientStock)
-    );
+    assert_eq!(insufficient, AcmeCode::InsufficientStock);
     assert_eq!(reserved(&store, &partial_sku).await, 0);
 
     // Promotion panic, cancellation, abandonment, and returns use the

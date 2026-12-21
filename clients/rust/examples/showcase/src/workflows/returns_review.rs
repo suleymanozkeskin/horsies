@@ -1,13 +1,18 @@
 //! The returns workflow: receive the item, inspect it, then restock it or
-//! write it off. A damaged item fails the inspection, which pauses the
-//! workflow (`OnError::Pause`); the settle node takes failed dependencies,
-//! so a resume writes the item off.
+//! write it off. A damaged item fails the inspection; the settle node takes a
+//! failed dependency, so it writes the item off.
 
-use horsies::{HorsiesError, OnError, WorkflowDefinition, WorkflowSpec, WorkflowSpecBuilder};
+use std::time::Duration;
+
+use horsies::Task;
+use horsies::{AllOf, Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, RunDeadline};
 use serde::{Deserialize, Serialize};
 
 use crate::domain::RestockDecision;
-use crate::tasks::returns::{inspect_item, receive_return, restock_or_writeoff};
+use crate::tasks::returns::{
+    InspectItem, InspectItemInput, ReceiveReturn, ReceiveReturnInput, RestockOrWriteoff,
+    RestockOrWriteoffInput,
+};
 
 /// The params of one return.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -18,62 +23,54 @@ pub struct ReturnsParams {
     pub quantity: i32,
 }
 
-/// The returns workflow. Its result is the restock decision.
+/// The returns workflow. Its output is the restock decision.
 pub struct ReturnsReview;
 
-impl WorkflowDefinition for ReturnsReview {
+#[horsies::workflow]
+impl Graph for ReturnsReview {
+    const NAME: &'static str = "returns_review";
+    const VERSION: u16 = 1;
+    type Input = ReturnsParams;
     type Output = RestockDecision;
-    type Parameters = ReturnsParams;
 
-    fn name() -> &'static str {
-        "returns_review"
+    fn spec() -> GraphSpec<Self> {
+        GraphSpec::new(
+            Execution::Shared,
+            RunDeadline::After(Duration::from_secs(3_600)),
+            check_params(),
+        )
     }
 
-    fn definition_key() -> &'static str {
-        "acme.returns_review.v1"
-    }
-
-    fn on_error() -> OnError {
-        OnError::Pause
-    }
-
-    fn build_with(
-        mut builder: WorkflowSpecBuilder,
-        params: ReturnsParams,
-    ) -> Result<WorkflowSpec, HorsiesError> {
-        builder
-            .definition_key(Self::definition_key())
-            .on_error(Self::on_error());
-        let receive = builder.task(
-            receive_return::node()
-                .node_id("receive_return")
-                .set(
-                    receive_return::fields::return_id(),
-                    params.return_id.clone(),
-                )?
-                .set(receive_return::fields::order_id(), params.order_id)?
-                .set(receive_return::fields::sku(), params.sku)?
-                .set(receive_return::fields::quantity(), params.quantity)?,
-        )?;
-        let inspect = builder.task(
-            inspect_item::node()
-                .node_id("inspect_item")
-                .set(inspect_item::fields::return_id(), params.return_id.clone())?
-                .waits_for(receive),
-        )?;
-        let settle = builder.task(
-            restock_or_writeoff::node()
-                .node_id("restock_or_writeoff")
-                .set(restock_or_writeoff::fields::return_id(), params.return_id)?
-                .arg_from(restock_or_writeoff::fields::inspection(), inspect)
-                .allow_failed_dependencies(true),
-        )?;
-        builder.output(settle);
-        builder.build()
+    fn build(g: &mut GraphBuilder, params: ReturnsParams) -> GraphEnd<RestockDecision> {
+        let receive = g.task(
+            "receive_return",
+            ReceiveReturn::call(ReceiveReturnInput {
+                return_id: params.return_id.clone(),
+                order_id: params.order_id,
+                sku: params.sku,
+                quantity: params.quantity,
+            }),
+        );
+        let inspect = g.task_after(
+            "inspect_item",
+            InspectItem::call(InspectItemInput {
+                return_id: params.return_id.clone(),
+            }),
+            AllOf::new().completed(&receive),
+        );
+        let settle = g.task_after(
+            "restock_or_writeoff",
+            RestockOrWriteoff::call(RestockOrWriteoffInput {
+                return_id: params.return_id,
+                inspection: inspect.outcome(),
+            }),
+            AllOf::new().ended(&inspect),
+        );
+        g.end(&settle, AllOf::new().completed(&settle))
     }
 }
 
-/// The check case of the returns template.
+/// The check case of the returns graph.
 pub fn check_params() -> ReturnsParams {
     ReturnsParams {
         return_id: "RET-CHECK".to_owned(),

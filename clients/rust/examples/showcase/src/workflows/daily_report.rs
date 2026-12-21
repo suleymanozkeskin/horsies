@@ -1,55 +1,61 @@
 //! The daily report: the sales rollup, then the abandoned-cart sweep, then
 //! the win-back send to the swept carts.
 
-use horsies::{HorsiesError, WorkflowDefinition, WorkflowDefinitionConfig, WorkflowSpecBuilder};
+use std::time::Duration;
+
+use horsies::Task;
+use horsies::{AllOf, Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, RunDeadline};
 
 use crate::domain::AbandonedCartSweep;
-use crate::tasks::analytics::{abandoned_cart_sweep, sales_rollup};
-use crate::tasks::notify::winback_blast;
+use crate::tasks::analytics::{
+    AbandonedCartSweepInput, AbandonedCartSweepTask, SalesRollupInput, SalesRollupTask,
+};
+use crate::tasks::notify::{WinbackBlast, WinbackBlastInput};
 use crate::tuning;
 
-/// The window that the definition reports.
+/// The window that the graph reports.
 pub const WINDOW: &str = "CHECK";
 
-/// The daily report workflow. Its result is the sweep.
+/// The daily report workflow. Its output is the sweep.
 pub struct DailyReport;
 
-impl WorkflowDefinition for DailyReport {
+#[horsies::workflow]
+impl Graph for DailyReport {
+    const NAME: &'static str = "daily_report";
+    const VERSION: u16 = 1;
+    type Input = ();
     type Output = AbandonedCartSweep;
-    type Parameters = ();
 
-    fn name() -> &'static str {
-        "daily_report"
+    fn spec() -> GraphSpec<Self> {
+        GraphSpec::new(
+            Execution::Shared,
+            RunDeadline::After(Duration::from_secs(3_600)),
+            (),
+        )
     }
 
-    fn definition_key() -> &'static str {
-        "acme.daily_report.v1"
-    }
-
-    fn define(builder: &mut WorkflowSpecBuilder) -> Result<WorkflowDefinitionConfig, HorsiesError> {
-        let rollup = builder.task(
-            sales_rollup::node()
-                .node_id("sales_rollup")
-                .set(sales_rollup::fields::window(), WINDOW.to_owned())?,
-        )?;
-        let sweep = builder.task(
-            abandoned_cart_sweep::node()
-                .node_id("abandoned_cart_sweep")
-                .set(
-                    abandoned_cart_sweep::fields::older_than_minutes(),
-                    tuning::ABANDONED_CART_AGE_MINUTES,
-                )?
-                .waits_for(rollup),
-        )?;
-        let _blast = builder.task(
-            winback_blast::node()
-                .node_id("winback_blast")
-                .set(
-                    winback_blast::fields::segment(),
-                    format!("winback-{WINDOW}"),
-                )?
-                .arg_from(winback_blast::fields::sweep(), sweep),
-        )?;
-        Ok(WorkflowDefinitionConfig::new().output(sweep))
+    fn build(g: &mut GraphBuilder, _input: ()) -> GraphEnd<AbandonedCartSweep> {
+        let rollup = g.task(
+            "sales_rollup",
+            SalesRollupTask::call(SalesRollupInput {
+                window: WINDOW.to_owned(),
+            }),
+        );
+        let sweep = g.task_after(
+            "abandoned_cart_sweep",
+            AbandonedCartSweepTask::call(AbandonedCartSweepInput {
+                older_than_minutes: tuning::ABANDONED_CART_AGE_MINUTES,
+            }),
+            AllOf::new().completed(&rollup),
+        );
+        let blast = g.task_after(
+            "winback_blast",
+            WinbackBlast::call(WinbackBlastInput {
+                segment: format!("winback-{WINDOW}"),
+                sweep: sweep.outcome(),
+            }),
+            AllOf::new().completed(&sweep),
+        );
+        g.end(&sweep, AllOf::new().completed(&sweep).completed(&blast))
     }
 }

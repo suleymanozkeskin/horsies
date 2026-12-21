@@ -1,71 +1,69 @@
 //! The flash sale: publish the price to the CDN and the origin, warm the
 //! search index, and warm the edge cache as soon as one publish completed.
-//! The sale succeeds when either publish completed; the search warm-up may
-//! fail.
+//! The graph ends when the cache warm-up completed.
 
-use horsies::{
-    HorsiesError, SuccessCase, SuccessPolicy, WorkflowDefinition, WorkflowDefinitionConfig,
-    WorkflowSpecBuilder,
-};
+use std::time::Duration;
+
+use horsies::Task;
+use horsies::{AllOf, AnyOf, Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, RunDeadline};
 
 use crate::domain::CacheWarm;
-use crate::tasks::promotions::{prewarm_search, publish_cdn, publish_origin, warm_cache_edge};
+use crate::tasks::promotions::{
+    PrewarmSearch, PrewarmSearchInput, PublishCdn, PublishCdnInput, PublishOrigin,
+    PublishOriginInput, WarmCacheEdge, WarmCacheEdgeInput,
+};
 
-/// The campaign that the definition publishes.
+/// The campaign that the graph publishes.
 pub const CAMPAIGN_ID: &str = "FLASH-CHECK";
-/// The SKU that the definition publishes.
+/// The SKU that the graph publishes.
 pub const SKU: &str = "ACME-SKU-0001";
 
-/// The flash sale workflow. Its result is the edge cache warm-up.
+/// The flash sale workflow. Its output is the edge cache warm-up.
 pub struct FlashSale;
 
-impl WorkflowDefinition for FlashSale {
+#[horsies::workflow]
+impl Graph for FlashSale {
+    const NAME: &'static str = "flash_sale";
+    const VERSION: u16 = 1;
+    type Input = ();
     type Output = CacheWarm;
-    type Parameters = ();
 
-    fn name() -> &'static str {
-        "flash_sale"
+    fn spec() -> GraphSpec<Self> {
+        GraphSpec::new(
+            Execution::Shared,
+            RunDeadline::After(Duration::from_secs(3_600)),
+            (),
+        )
     }
 
-    fn definition_key() -> &'static str {
-        "acme.flash_sale.v1"
-    }
-
-    fn define(builder: &mut WorkflowSpecBuilder) -> Result<WorkflowDefinitionConfig, HorsiesError> {
-        let cdn = builder.task(
-            publish_cdn::node()
-                .node_id("publish_cdn")
-                .set(publish_cdn::fields::campaign_id(), CAMPAIGN_ID.to_owned())?
-                .set(publish_cdn::fields::sku(), SKU.to_owned())?,
-        )?;
-        let origin = builder.task(
-            publish_origin::node()
-                .node_id("publish_origin")
-                .set(
-                    publish_origin::fields::campaign_id(),
-                    CAMPAIGN_ID.to_owned(),
-                )?
-                .set(publish_origin::fields::sku(), SKU.to_owned())?,
-        )?;
-        let search = builder.task(prewarm_search::node().node_id("prewarm_search").set(
-            prewarm_search::fields::campaign_id(),
-            CAMPAIGN_ID.to_owned(),
-        )?)?;
-        let warm = builder.task(
-            warm_cache_edge::node()
-                .node_id("warm_cache_edge")
-                .set(
-                    warm_cache_edge::fields::campaign_id(),
-                    CAMPAIGN_ID.to_owned(),
-                )?
-                .waits_for(cdn)
-                .waits_for(origin)
-                .join_any(),
-        )?;
-        let policy = SuccessPolicy::new(vec![SuccessCase::new([cdn]), SuccessCase::new([origin])])
-            .optional([search]);
-        Ok(WorkflowDefinitionConfig::new()
-            .output(warm)
-            .success_policy(policy))
+    fn build(g: &mut GraphBuilder, _input: ()) -> GraphEnd<CacheWarm> {
+        let cdn = g.task(
+            "publish_cdn",
+            PublishCdn::call(PublishCdnInput {
+                campaign_id: CAMPAIGN_ID.to_owned(),
+                sku: SKU.to_owned(),
+            }),
+        );
+        let origin = g.task(
+            "publish_origin",
+            PublishOrigin::call(PublishOriginInput {
+                campaign_id: CAMPAIGN_ID.to_owned(),
+                sku: SKU.to_owned(),
+            }),
+        );
+        let search = g.task(
+            "prewarm_search",
+            PrewarmSearch::call(PrewarmSearchInput {
+                campaign_id: CAMPAIGN_ID.to_owned(),
+            }),
+        );
+        let warm = g.task_after(
+            "warm_cache_edge",
+            WarmCacheEdge::call(WarmCacheEdgeInput {
+                campaign_id: CAMPAIGN_ID.to_owned(),
+            }),
+            AnyOf::new().completed(&cdn).completed(&origin),
+        );
+        g.end(&warm, AllOf::new().completed(&warm).ended(&search))
     }
 }

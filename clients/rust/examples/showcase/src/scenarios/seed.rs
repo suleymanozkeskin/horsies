@@ -17,10 +17,8 @@ pub async fn run() -> ScenarioResult<()> {
         crate::tuning::CATALOG_STOCK_PER_SKU
     ));
     say("next");
-    say("  cargo run -p acme-showcase --bin acme -- worker");
-    say("  cargo run -p acme-showcase --bin acme -- scheduler");
-    say("  cargo run -p acme-showcase --features web --bin acme -- web --authorization none");
-    say("  cargo run -p acme-showcase --bin acme -- steady");
+    say("  cargo run --bin acme -- worker");
+    say("  cargo run --bin acme -- steady");
     say("  open http://127.0.0.1:8600");
     store.close().await;
     Ok(())

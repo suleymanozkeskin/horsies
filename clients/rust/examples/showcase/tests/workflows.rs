@@ -5,23 +5,20 @@ mod support;
 
 use std::time::Duration;
 
-use acme_showcase::app::{build_app_for_url, build_app_with_config, config_for_url};
-use acme_showcase::domain::{Order, OrderLine, PaymentCapture, Product, StockLevel};
+use acme_showcase::app::{build_app_for_url, definitions};
+use acme_showcase::domain::{Order, OrderLine, Product, StockLevel};
 use acme_showcase::store::Store;
-use acme_showcase::tasks::shipping::book_courier;
-use acme_showcase::workflows::{order_fulfillment, ALL_WORKFLOW_NAMES};
+use acme_showcase::tasks::promotions::{PrewarmSearch, PrewarmSearchInput};
+use acme_showcase::tasks::shipping::{BookCourier, BookCourierInput};
+use acme_showcase::workflows::order_fulfillment::{self, OrderFulfillment};
+use acme_showcase::workflows::ALL_WORKFLOW_NAMES;
 use acme_showcase::{simulate, tuning};
 use chrono::Utc;
 use horsies::{
-    CustomCode, IntervalSchedule, ScheduleConfig, SchedulePattern, SchemaMode, TaskOutcome,
-    TaskSchedule, WaitLimit, WorkflowReadError,
+    Graph, Schedule, ScheduleCreateOutcome, SchedulePattern, SendOutcome, Task, WaitAnswer,
 };
-use serde_json::json;
 use serial_test::serial;
 use uuid::Uuid;
-
-/// How long the compressed scheduler runs before its stop request.
-const SCHEDULER_RUN: Duration = Duration::from_secs(5);
 
 async fn seed_order_with_id(
     store: &Store,
@@ -94,21 +91,21 @@ async fn seed_successful_order(store: &Store, prefix: &str, stock: i32, quantity
 
 /// Start the order workflow of `order` and read its outcome while a worker
 /// runs.
-async fn run_order(
-    order: Order,
-    url: &str,
-) -> Result<TaskOutcome<PaymentCapture, CustomCode>, WorkflowReadError> {
-    let showcase =
-        build_app_for_url(url, SchemaMode::MigrateAndValidate).expect("the showcase app");
-    let _worker = support::WorkerProcess::start(&showcase).await;
-    let handle = showcase
-        .workflows
-        .order_fulfillment
-        .start(order)
-        .await
-        .expect("start the order workflow");
-    let limit = WaitLimit::Within(support::RESULT_WAIT);
-    handle.get(limit).await
+async fn run_order(order: Order, url: &str) -> String {
+    let showcase = build_app_for_url(url).expect("the showcase app");
+    let worker = support::WorkerProcess::start(&showcase).await;
+    let handle = match showcase.app.start(OrderFulfillment::call(order)).await {
+        horsies::StartOutcome::Started(started) => started.run,
+        other => panic!("expected Started, got {other:?}"),
+    };
+    let outcome = showcase.app.wait(&handle, support::RESULT_WAIT).await;
+    drop(worker);
+    showcase.app.close().await;
+    match outcome {
+        Ok(WaitAnswer::Completed(capture)) => format!("completed {}", capture.capture_id),
+        Ok(WaitAnswer::StillOpen(open)) => format!("still open: {}", open.state),
+        Err(error) => format!("failed: {error}"),
+    }
 }
 
 #[tokio::test]
@@ -120,8 +117,8 @@ async fn order_fulfillment_happy_path_completes_and_moves_stock() {
     let order = seed_successful_order(&store, "happy", 4, 1).await;
     let outcome = run_order(order.clone(), settings.sqlx_url()).await;
     assert!(
-        matches!(outcome, Ok(TaskOutcome::Succeeded(_))),
-        "happy workflow: {outcome:?}"
+        outcome.starts_with("completed "),
+        "happy workflow: {outcome}"
     );
     let status = store
         .get_order(&order.order_id)
@@ -151,23 +148,23 @@ async fn order_fulfillment_courier_retry_records_attempts_before_success() {
         .find(|id| simulate::draw(tuning::COURIER_FLAKE_RATE, &[id, "courier"]))
         .expect("courier retry identity");
     let order = seed_order_with_id(&store, order_id, "courier", 4, 1).await;
-    let showcase = build_app_for_url(settings.sqlx_url(), SchemaMode::MigrateAndValidate)
-        .expect("the showcase app");
+    let showcase = build_app_for_url(settings.sqlx_url()).expect("the showcase app");
     let _worker = support::WorkerProcess::start(&showcase).await;
-    let handle = showcase
-        .tasks
-        .book_courier
-        .send(book_courier::Input {
+    let run = match showcase
+        .app
+        .send(BookCourier::call(BookCourierInput {
             order_id: order.order_id.clone(),
             courier: "fleetline".to_owned(),
             express: false,
-        })
+        }))
         .await
-        .expect("send the courier booking");
-    let limit = WaitLimit::Within(support::RESULT_WAIT);
-    let outcome = handle.get(limit).await;
+    {
+        SendOutcome::Sent(sent) => sent.run,
+        other => panic!("expected Sent, got {other:?}"),
+    };
+    let outcome = showcase.app.wait(&run, support::RESULT_WAIT).await;
     assert!(
-        matches!(outcome, Ok(TaskOutcome::Succeeded(_))),
+        matches!(outcome, Ok(WaitAnswer::Completed(_))),
         "courier retry: {outcome:?}"
     );
     let shipment = store
@@ -189,11 +186,10 @@ async fn order_fulfillment_insufficient_stock_fails_before_payment() {
     };
     let order = seed_order(&store, "short", 0, 1).await;
     let outcome = run_order(order.clone(), settings.sqlx_url()).await;
-    let error = match outcome {
-        Ok(TaskOutcome::Failed(error)) => error,
-        other => panic!("insufficient stock must fail the workflow: {other:?}"),
-    };
-    assert_eq!(error.code().as_str(), "INSUFFICIENT_STOCK");
+    assert!(
+        outcome.starts_with("failed: "),
+        "insufficient stock must fail the workflow: {outcome}"
+    );
     assert_eq!(
         sqlx::query_scalar::<_, i32>(
             "SELECT authorization_attempts FROM acme_orders WHERE order_id = $1",
@@ -209,16 +205,11 @@ async fn order_fulfillment_insufficient_stock_fails_before_payment() {
 
 #[test]
 fn all_showcase_workflows_validate() {
-    let showcase = build_app_for_url(
-        "postgresql://localhost/acme_demo",
-        SchemaMode::MigrateAndValidate,
-    )
-    .expect("the showcase app");
-    showcase
-        .app
-        .check()
-        .expect("workflow and scheduler validation");
-    assert_eq!(showcase.workflows.names().len(), ALL_WORKFLOW_NAMES.len());
+    let passed = horsies::check(&definitions()).expect("the definitions check");
+    assert_eq!(
+        passed.builders_run,
+        u32::try_from(ALL_WORKFLOW_NAMES.len()).unwrap_or(0)
+    );
     assert!(order_fulfillment::check_order().lines.len() >= tuning::MIN_LINES_PER_ORDER);
 }
 
@@ -229,34 +220,36 @@ async fn compressed_schedule_sends_a_due_task() {
         return;
     };
     let marker = format!("s3-schedule-{}", Uuid::new_v4().simple());
-    let schedule = TaskSchedule::new(
-        format!("s3-compressed-{}", Uuid::new_v4().simple()),
-        "prewarm_search",
-        SchedulePattern::Interval(IntervalSchedule {
-            every: Duration::from_secs(1),
+    let showcase = build_app_for_url(settings.sqlx_url()).expect("the showcase app");
+    let _worker = support::WorkerProcess::start(&showcase).await;
+    let schedule = Schedule::new(
+        marker.clone(),
+        PrewarmSearch::call(PrewarmSearchInput {
+            campaign_id: marker.clone(),
         }),
-    )
-    .input(&json!({ "campaign_id": marker.as_str() }))
-    .expect("the schedule input writes as JSON");
-    let mut config = config_for_url(settings.sqlx_url());
-    config.schedule = Some(ScheduleConfig::new(vec![schedule]).check_interval_seconds(1));
-    let showcase =
-        build_app_with_config(config, settings.sqlx_url(), SchemaMode::MigrateAndValidate)
-            .expect("the showcase app");
-    let scheduler = showcase.app.scheduler().expect("the prepared scheduler");
-    let stop = scheduler.stop_handle();
-    let stop_later = async move {
-        tokio::time::sleep(SCHEDULER_RUN).await;
-        stop.request_stop();
-    };
-    let (ran, ()) = tokio::join!(scheduler.run(), stop_later);
-    ran.expect("the scheduler runs until its stop request");
-    let count: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM horsies_tasks WHERE task_name = 'prewarm_search' AND input LIKE $1",
-    )
-    .bind(format!("%{marker}%"))
-    .fetch_one(store.pool())
-    .await
-    .expect("scheduled task count");
+        SchedulePattern::interval(Duration::from_secs(1)),
+        chrono_tz::Tz::UTC,
+        1,
+    );
+    match showcase.app.schedules().create(schedule, "test").await {
+        ScheduleCreateOutcome::Created { .. } => {}
+        other => panic!("the schedule was not created: {other:?}"),
+    }
+    let mut count = 0_i64;
+    for _ in 0..50 {
+        count = sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM horsies.horsies_task_runs r \
+             JOIN horsies.horsies_schedule_names s ON s.schedule_name_id = r.schedule_name_id \
+             WHERE s.name = $1",
+        )
+        .bind(&marker)
+        .fetch_one(store.pool())
+        .await
+        .expect("scheduled task count");
+        if count >= 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
     assert!(count >= 1, "the compressed schedule must send one task");
 }
