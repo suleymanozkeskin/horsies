@@ -378,6 +378,18 @@ uses = [
 ]
 
 [[bound]]
+name = "HOST_WORK_STOP_QUEUE_MAXIMUM"
+value = 1024
+unit = "count"
+kind = "ENGINE_TUNING"
+status = "reasoned"
+reason = "The queue bound of the JavaScript stop calls of the TypeScript bridge. A full queue drops that round's stop call; the next cancel round asks again, so the value changes only how soon a stop reaches JavaScript; chosen, no constraint, change freely."
+reason_source = "clients/typescript/bridge/src/run_work.rs `STOP_QUEUE_BOUND` (the queue of `JsHostWorkStop`; each cancel round asks each live piece again)"
+uses = [
+  { language = "core", file = "clients/typescript/bridge/src/run_work.rs", name = "STOP_QUEUE_BOUND", expr = "1024" },
+]
+
+[[bound]]
 name = "THROWN_VALUES_KEPT_MAXIMUM"
 value = 65536
 unit = "count"
