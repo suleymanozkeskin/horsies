@@ -3,13 +3,16 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import timedelta
+from typing import Any
 from zoneinfo import ZoneInfo
 
+import psycopg
 import pytest
 
 import horsies
-from tests.flow_support import FLOW_TASKS, Num, ok_task, open_runtime, run_idle, task_run_count
+from tests.flow_support import FLOW_TASKS, FlowError, Num, ok_task, open_runtime, run_idle, task_run_count
 
 _SCHEDULE = horsies.Schedule(
     'tr_every_minute',
@@ -20,6 +23,104 @@ _SCHEDULE = horsies.Schedule(
     catch_up=1,
 )
 DEFINITIONS = horsies.Definitions(tasks=FLOW_TASKS, schedules=(_SCHEDULE,))
+
+
+@dataclass(frozen=True)
+class Tenant:
+    tenant: str
+
+
+_LIMIT = horsies.RunLimit('tr_refused_limit', initial_max_open=2, when_full=horsies.WhenFull.WAIT)
+
+
+@horsies.task(
+    'tr_keyed_ok',
+    execution=horsies.Execution.SHARED,
+    timeout=timedelta(seconds=10),
+    cancel_grace=timedelta(seconds=1),
+    retry=horsies.Retry.none(),
+    retention=horsies.Retention.days(7),
+    run_limit=_LIMIT.per_key(lambda value: value.tenant, field='tenant'),
+)
+async def keyed_ok_task(attempt: horsies.AsyncAttempt, value: Tenant) -> horsies.TaskResult[int, FlowError]:
+    _ = attempt
+    return horsies.Ok(1)
+
+
+def _minute_schedule(name: str, target: Any, value: Any) -> horsies.Schedule:
+    return horsies.Schedule(
+        name,
+        target,
+        value,
+        pattern=horsies.SchedulePattern.interval(timedelta(minutes=1)),
+        timezone=ZoneInfo('UTC'),
+        catch_up=1,
+    )
+
+
+KEYED_SCHEDULE_NAME = 'tr_refused_limit_key'
+UNREADABLE_SCHEDULE_NAME = 'tr_refused_unreadable'
+KEYED_SCHEDULE = _minute_schedule(KEYED_SCHEDULE_NAME, keyed_ok_task, Tenant(tenant='acme'))
+UNREADABLE_SCHEDULE = _minute_schedule(UNREADABLE_SCHEDULE_NAME, keyed_ok_task, Tenant(tenant='acme'))
+
+
+async def _replace_stored_schedule_input(db_url: str, schedule_name: str, stored: bytes) -> None:
+    async with await psycopg.AsyncConnection.connect(db_url, autocommit=True) as connection:
+        updated = await connection.execute(
+            'UPDATE horsies.horsies_schedule_definitions d SET input = %s '
+            'FROM horsies.horsies_schedule_names n '
+            'WHERE n.schedule_name_id = d.schedule_name_id AND n.name = %s',
+            (stored, schedule_name),
+        )
+        assert updated.rowcount == 1, updated.rowcount
+
+
+async def _refused_fire_reads_code_without_defect(
+    db_url: str, definitions: horsies.Definitions, schedule_name: str, stored: bytes, expected_code: str
+) -> None:
+    runtime = await open_runtime(definitions, db_url)
+    async with runtime:
+        registered = await runtime.app.feed.register('tr_refused_fire_reader', start=horsies.FeedStart.OLDEST, max_lag=timedelta(minutes=5))
+        assert isinstance(registered, horsies.ReaderRegistered), registered
+        await _replace_stored_schedule_input(db_url, schedule_name, stored)
+        assert isinstance(await runtime.clock.advance(timedelta(minutes=2)), horsies.Ok)
+        await run_idle(runtime)
+        listed = await runtime.app.schedules.fires(schedule_name, page_size=10)
+        read = await runtime.app.feed.read('tr_refused_fire_reader', after=registered.position, max_wait=timedelta(seconds=2))
+    assert isinstance(listed, horsies.Found), listed
+    refused = [item for item in listed.value.items if isinstance(item, horsies.FireRefused)]
+    assert len(refused) >= 1, listed.value.items
+    assert [item.code for item in refused] == [expected_code] * len(refused), refused
+    assert isinstance(read, horsies.FeedWindow), read
+    events = [
+        entry.event
+        for entry in read.events
+        if isinstance(entry.event, horsies.ScheduleFireRefusedEvent) and entry.event.schedule == schedule_name
+    ]
+    assert len(events) >= 1, read.events
+    assert [event.fire.code for event in events] == [expected_code] * len(events), events
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_a_refused_fire_whose_stored_input_lacks_the_limit_key_reads_limit_key_invalid_in_fires_and_feed(
+    db_url: str,
+) -> None:
+    definitions = horsies.Definitions(tasks=(keyed_ok_task,), schedules=(KEYED_SCHEDULE,))
+    await _refused_fire_reads_code_without_defect(
+        db_url, definitions, KEYED_SCHEDULE_NAME, b'\x00{}', 'LIMIT_KEY_INVALID'
+    )
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_a_refused_fire_whose_stored_input_does_not_decode_reads_stored_input_unreadable_in_fires_and_feed(
+    db_url: str,
+) -> None:
+    definitions = horsies.Definitions(tasks=(keyed_ok_task,), schedules=(UNREADABLE_SCHEDULE,))
+    await _refused_fire_reads_code_without_defect(
+        db_url, definitions, UNREADABLE_SCHEDULE_NAME, b'\x00not json', 'STORED_INPUT_UNREADABLE'
+    )
 
 
 @pytest.mark.integration
