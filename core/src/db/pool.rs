@@ -1054,6 +1054,8 @@ impl CorePool {
             feed_tap: self.feed_tap.get().cloned(),
             #[cfg(test)]
             statements_sent: Arc::clone(&self.statements_sent),
+            #[cfg(test)]
+            step_gate_backend: super::step_gate::GateBackend::NotRead,
             retention_classes: Arc::clone(&self.retention_classes),
             _permit: permit,
         };
@@ -1243,6 +1245,10 @@ pub struct PooledConnection {
     pub(super) feed_tap: Option<Arc<FeedTap>>,
     #[cfg(test)]
     statements_sent: Arc<std::sync::atomic::AtomicU64>,
+    /// The server process id that the step gate of this checkout read
+    /// ([`super::step_gate`]); tests only.
+    #[cfg(test)]
+    step_gate_backend: super::step_gate::GateBackend,
     retention_classes: Arc<RetentionClassCache>,
     /// Released after the connection went back to the pool (fields drop in
     /// order).
@@ -1263,6 +1269,8 @@ impl PooledConnection {
     ) -> Result<Vec<Row>, StatementFailure> {
         let name = statement.statement().name();
         self.ensure_usable(name)?;
+        #[cfg(test)]
+        self.wait_at_step_gate(name).await;
         let bounding = self.bounding(name, deadline)?;
         self.start_run();
         let sent = ParameterBytes::default();
@@ -1294,6 +1302,8 @@ impl PooledConnection {
     ) -> Result<u64, StatementFailure> {
         let name = statement.statement().name();
         self.ensure_usable(name)?;
+        #[cfg(test)]
+        self.wait_at_step_gate(name).await;
         let bounding = self.bounding(name, deadline)?;
         self.start_run();
         let sent = ParameterBytes::default();
@@ -1360,6 +1370,29 @@ impl PooledConnection {
         self.disposition = Disposition::Discard;
     }
 
+    /// Tests only: when the running task has a step gate
+    /// ([`super::step_gate`]), reports `statement` and the server process id
+    /// of this connection to it and waits until the explorer releases the
+    /// statement. The first gate of a checkout reads the process id; no
+    /// transaction of the checkout is open then. With no gate, it does
+    /// nothing.
+    #[cfg(test)]
+    async fn wait_at_step_gate(&mut self, statement: &'static str) {
+        use super::step_gate::{has_step_gate, read_backend_pid, wait_at_step_gate, GateBackend};
+        if !has_step_gate() {
+            return;
+        }
+        let backend_pid = match self.step_gate_backend {
+            GateBackend::Read(pid) => pid,
+            GateBackend::NotRead => {
+                let pid = read_backend_pid(&self.pooled().client).await;
+                self.step_gate_backend = GateBackend::Read(pid);
+                pid
+            }
+        };
+        wait_at_step_gate(statement, backend_pid).await;
+    }
+
     /// Prepares the connection for one run: it is discarded unless the run
     /// settles ([`Self::settle`]), and its notice slot is empty, so a mark
     /// read after the reply belongs to this run.
@@ -1400,6 +1433,8 @@ impl PooledConnection {
     ) -> Result<(), StatementFailure> {
         let name = command.name();
         self.ensure_usable(name)?;
+        #[cfg(test)]
+        self.wait_at_step_gate(name).await;
         let bounding = self.bounding(name, deadline)?;
         self.start_run();
         let outcome =
@@ -1417,6 +1452,8 @@ impl PooledConnection {
     ) -> Result<(), StatementFailure> {
         let name = script.name();
         self.ensure_usable(name)?;
+        #[cfg(test)]
+        self.wait_at_step_gate(name).await;
         let bounding = self.bounding(name, deadline)?;
         self.start_run();
         let outcome = run_bounded(run_command(&self.pooled().client, script.sql()), bounding).await;
@@ -1455,6 +1492,8 @@ impl PooledConnection {
         sql: &str,
     ) -> Result<(), StatementFailure> {
         self.ensure_usable(name)?;
+        #[cfg(test)]
+        self.wait_at_step_gate(name).await;
         self.start_run();
         let mut cancel = CancelOnDrop {
             arm: CancelArm::Armed {
@@ -1491,6 +1530,8 @@ impl PooledConnection {
         deadline: WorkDeadline,
     ) -> Result<Vec<Row>, StatementFailure> {
         self.ensure_usable(name)?;
+        #[cfg(test)]
+        self.wait_at_step_gate(name).await;
         let bounding = self.bounding(name, deadline)?;
         self.start_run();
         let sent = ParameterBytes::default();
@@ -1524,6 +1565,8 @@ impl PooledConnection {
         deadline: WorkDeadline,
     ) -> Result<u64, StatementFailure> {
         self.ensure_usable(name)?;
+        #[cfg(test)]
+        self.wait_at_step_gate(name).await;
         let bounding = self.bounding(name, deadline)?;
         self.start_run();
         let sent = ParameterBytes::default();
@@ -1553,6 +1596,8 @@ impl PooledConnection {
     ) -> Result<(), StatementFailure> {
         let name = ddl.name();
         self.ensure_usable(name)?;
+        #[cfg(test)]
+        self.wait_at_step_gate(name).await;
         let bounding = self.bounding(name, deadline)?;
         self.start_run();
         let sql = ddl.sql();
