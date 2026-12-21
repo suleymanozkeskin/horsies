@@ -983,6 +983,7 @@ describe("caller transactions on a live worker", () => {
             if (workflow) {
               return tx.rerun(DurableRunRef.ofId(source["run"].id), { reason: "id-only-outbox" });
             }
+
             return tx.rerun(TaskRunRef.ofId(source["run"].id), { reason: "id-only-outbox" });
           }),
         );

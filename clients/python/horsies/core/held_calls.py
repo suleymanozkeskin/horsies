@@ -384,7 +384,7 @@ class HeldApply:
     # SAFETY: `reply_type` is the reply type of a signal, a Python type expression that the standard library has no type for (`typing.Never` for a call with no reply); the reply decoders read it by `get_origin` and `get_args`.
     reply_type: object
     # SAFETY: `form_ref` makes a run ref of a located workflow form from the core's applied answer (`None`: the call keeps `make_ref`).
-    form_ref: Callable[[uuid.UUID, str], AnyRunRef] | None = None
+    form_ref: Callable[[uuid.UUID, Literal['GRAPH', 'DURABLE_FUNCTION']], AnyRunRef] | None = None
 
     # SAFETY: `outcome` is the generated wire outcome of the apply; the message reads only its class name.
     def _unexpected(self, outcome: object) -> HorsiesDefect:
@@ -861,7 +861,7 @@ def _rerun_task_ref_maker(source: TaskRunRef[Any, Any, Any], facts: HeldCallFact
 
 def _rerun_workflow_form_ref_maker(
     source: AnyWorkflowRunRef, facts: HeldCallFacts
-) -> Callable[[uuid.UUID, str], AnyRunRef] | None:
+) -> Callable[[uuid.UUID, Literal['GRAPH', 'DURABLE_FUNCTION']], AnyRunRef] | None:
     """The applied answer's refs of a workflow rerun: the form is the located source run's form from the answer; the name
     and version stay those of the recorded facts (id-only for a ref made from an id)."""
     definition = source._definition

@@ -2501,6 +2501,7 @@ function appliedKindsOfVerb(verb: DeferredVerb): readonly CallAnswerAnsAppliedOu
 export function decodeAppliedHeldOutcome(verb: DeferredVerb, outcome: CallAnswerAnsAppliedOutcome, refs: WriteRefs): object {
   const subject = "app.callAnswer";
   const taskRef = (uuid: string): AnyTaskRunRef => refs.task(makeTaskRunIdFromUuid(uuid));
+
   const workflowRef = (uuid: string, form?: "GRAPH" | "DURABLE_FUNCTION"): AnyWorkflowRunRef =>
     refs.workflow(makeWorkflowRunIdFromUuid(uuid), form);
 
