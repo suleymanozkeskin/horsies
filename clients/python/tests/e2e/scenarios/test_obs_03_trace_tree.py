@@ -23,7 +23,6 @@ from tests.e2e.scenarios.helpers_obs import (
     check_no_payload_attributes,
     close_collector,
     start_collector,
-    wait_for_spans,
 )
 from tests.e2e.scenarios.mix import STEP_BOUND
 from tests.e2e.scenarios.programs import observed_fulfilment
@@ -95,14 +94,14 @@ def expected_effects(batch: Batch) -> dict[str, set[str]]:
     }
 
 
-async def wait_open(app: horsies.AsyncHorsies, run: Any) -> bool:
+async def wait_open(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef) -> bool:
     return any(
         isinstance(step, horsies.StepOpen) and step.kind is horsies.StepKind.WAIT_FOR_FIRST
         for step in await inv.steps(app, run)
     )
 
 
-async def wait_order_open(app: horsies.AsyncHorsies, run: Any, order_id: str) -> None:
+async def wait_order_open(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, order_id: str) -> None:
     async def read() -> bool | None:
         return True if await wait_open(app, run) else None
 
@@ -113,7 +112,7 @@ async def order_runs(app: horsies.AsyncHorsies, prog: Program, root: horsies.Any
     found: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     for order in BATCH.orders:
 
-        async def read(order_id: str = order.order_id) -> Any | None:
+        async def read(order_id: str = order.order_id) -> horsies.WorkflowRunId | None:
             return await inv.step_run_id(app, root, f'order_{order_id}', prog.fulfil_order)
 
         run_id = await wait_until(read, bound=STEP_BOUND, what=f'the durable run of node order_{order.order_id}')
@@ -121,7 +120,7 @@ async def order_runs(app: horsies.AsyncHorsies, prog: Program, root: horsies.Any
     return found
 
 
-async def signal_order(app: horsies.AsyncHorsies, run: Any, order_id: str) -> None:
+async def signal_order(app: horsies.AsyncHorsies, run: horsies.AnyDurableRunRef, order_id: str) -> None:
     sent = await app.signal(run, Approved(approver=APPROVER), match_key=order_id)
     assert isinstance(sent, horsies.Signaled), f'signal to {order_id}: {sent}'
 

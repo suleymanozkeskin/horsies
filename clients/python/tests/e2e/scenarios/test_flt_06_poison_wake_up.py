@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from typing import Any, Final
+from typing import Final
 
 import pytest
 
@@ -38,7 +38,7 @@ REUSED_CHILD_LOSS: Final = horsies.WakeUpEndCode.LOST_IN_REUSED_CHILD_PROCESS
 UNCERTAIN_ENDS: Final = frozenset({SHARED_CHILD_LOSS, REUSED_CHILD_LOSS})
 
 
-async def quarantine_of(app: horsies.AsyncHorsies, run: Any) -> horsies.Quarantine | None:
+async def quarantine_of(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef) -> horsies.Quarantine | None:
     state = await app.state(run)
     assert isinstance(state, horsies.Found), state
     held = state.value.state

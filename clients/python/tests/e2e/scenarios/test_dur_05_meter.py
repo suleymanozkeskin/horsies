@@ -169,7 +169,7 @@ async def test_dur_05_a_meter_rolls_into_a_new_segment_on_version_2_through_a_ki
         first_outcome = first_step.value.outcome
         assert isinstance(first_outcome, horsies.NotCompleted) and isinstance(first_outcome.reason, horsies.SystemFailure), first_outcome
         assert first_outcome.reason.code is horsies.BuiltInCode.ATTEMPT_LOST_WITH_WORKER, first_outcome
-        first_inline_run = prog.checkpoint.ref(first_step.value.facts.run.run)
+        first_inline_run = prog.checkpoint.ref(inv.task_run_id_of_step(first_step.value.facts))
         first_inline_attempts = await inv.attempts(app, first_inline_run)
         assert len(first_inline_attempts) == 1 and isinstance(first_inline_attempts[0], horsies.AttemptEnded), first_inline_attempts
         lost_end = first_inline_attempts[0].end
@@ -178,7 +178,7 @@ async def test_dur_05_a_meter_rolls_into_a_new_segment_on_version_2_through_a_ki
         assert first_inline_attempts[0].worker == killed_worker, first_inline_attempts[0]
         second_step = await app.step(run, second_inline.number, prog.checkpoint)
         assert isinstance(second_step, horsies.Found) and isinstance(second_step.value.outcome, horsies.Completed), second_step
-        second_inline_run = prog.checkpoint.ref(second_step.value.facts.run.run)
+        second_inline_run = prog.checkpoint.ref(inv.task_run_id_of_step(second_step.value.facts))
         second_inline_attempts = await inv.attempts(app, second_inline_run)
         assert len(second_inline_attempts) == 1 and isinstance(second_inline_attempts[0], horsies.AttemptEnded), second_inline_attempts
         assert isinstance(second_inline_attempts[0].end, horsies.AttemptCompleted), second_inline_attempts[0]
@@ -195,7 +195,7 @@ async def test_dur_05_a_meter_rolls_into_a_new_segment_on_version_2_through_a_ki
         greedy = await when_range_open(lambda: app.start(prog.greedy, GreedyIn(name='greedy')))
         assert isinstance(greedy, horsies.Started), greedy
 
-        async def quarantined() -> Any | None:
+        async def quarantined() -> horsies.WorkflowRunQuarantined | None:
             read = await app.state(greedy.run)
             assert isinstance(read, horsies.Found), read
             status = read.value.state

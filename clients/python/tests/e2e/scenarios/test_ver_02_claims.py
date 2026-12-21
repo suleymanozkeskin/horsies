@@ -12,14 +12,12 @@ import pytest
 
 import horsies
 from tests.e2e.scenarios import invariants as inv
-from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
-from tests.e2e.scenarios.harness import open_app, when_range_open
+from tests.e2e.scenarios.harness import WorkerProcess, open_app, when_range_open
 from tests.e2e.scenarios.helpers_a import check_attempts_match_ledger, check_fresh_app_reads, live_worker_id
 from tests.e2e.scenarios.helpers_e import wait_body_keys
 from tests.e2e.scenarios.helpers_g import task_run_refs
 from tests.e2e.scenarios.helpers_h import (
-    STEP_BOUND,
     events_between_quarantine_and_unblock,
     quarantine_of,
     wait_quarantined,
@@ -59,7 +57,7 @@ async def test_ver_02_a_reorder_quarantines_the_runs_past_it_and_a_fixed_build_a
     locator = f'tests.e2e.scenarios.programs.claim_flow:app_{mode.value}'
     url = scenario.url
 
-    def worker(name: str, build: int) -> Any:
+    def worker(name: str, build: int) -> WorkerProcess:
         return scenario.workers.start(locator, name=name, env={BUILD_VARIABLE: str(build)})
 
     async with (
@@ -220,7 +218,7 @@ async def test_ver_02_a_reorder_quarantines_the_runs_past_it_and_a_fixed_build_a
         await inv.check_no_stuck_run(app)
 
 
-async def check_deadline_end(app: horsies.AsyncHorsies, run: Any) -> None:
+async def check_deadline_end(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef) -> None:
     """The quarantined run ends DEADLINE_PASSED on all three surfaces."""
     waited = await app.wait(run, max_wait=END_BOUND)
     assert isinstance(waited, horsies.NotCompleted), waited

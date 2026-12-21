@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Final
+from typing import Final
 
 import pytest
 
@@ -40,7 +40,7 @@ def is_cancelled_by_ending(outcome: object) -> bool:  # SAFETY: `outcome` is a v
     )
 
 
-async def wait_ending(app: horsies.AsyncHorsies, run: Any, *, subject: str) -> None:
+async def wait_ending(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, *, subject: str) -> None:
     async def read() -> bool | None:
         state = await app.state(run)
         assert isinstance(state, horsies.Found), state
@@ -115,7 +115,9 @@ async def test_flt_02_a_cancelled_graph_with_a_draining_node_that_loses_its_work
         )
 
 
-async def node_run_id(app: horsies.AsyncHorsies, run: Any, definition: Any) -> Any:
+async def node_run_id(
+    app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, definition: inv.AnyDefinition
+) -> horsies.TaskRunId:
     made = await inv.step_run_id(app, run, 'node', definition)
-    assert made is not None, f'{run.id}: the node made no run'
+    assert isinstance(made, horsies.TaskRunId), f'{run.id}: the node made no task run ({made})'
     return made

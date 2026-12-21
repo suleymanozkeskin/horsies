@@ -97,7 +97,7 @@ def expected_body_starts(batch: Batch) -> dict[tuple[str, str], int]:
 async def order_runs(app: horsies.AsyncHorsies, prog: worker_batch.Program, root: horsies.AnyWorkflowRunRef) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     found: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     for order in BATCH.orders:
-        async def read(node: str = f'order_{order.order_id}') -> Any | None:
+        async def read(node: str = f'order_{order.order_id}') -> horsies.WorkflowRunId | None:
             return await inv.step_run_id(app, root, node, prog.fulfil_order)
 
         run_id = await wait_until(read, bound=STEP_BOUND, what=f'the run of node order_{order.order_id}')

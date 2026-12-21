@@ -36,7 +36,7 @@ def locator_for(entry: Entry, mode: Mode) -> str:
     return f'tests.e2e.scenarios.programs.worker_lifecycle:{app_name}_{mode.value}'
 
 
-def check_first_attempt_lost(attempt: Any, *, code: horsies.BuiltInCode, worker: horsies.WorkerId, subject: str) -> None:
+def check_first_attempt_lost(attempt: horsies.AttemptFacts, *, code: horsies.BuiltInCode, worker: horsies.WorkerId, subject: str) -> None:
     """crash_traceable: the first attempt ended with `code` on the worker that was killed or drained."""
     assert isinstance(attempt, horsies.AttemptEnded), f'{subject}: {attempt}'
     assert attempt.worker == worker, f'{subject}: lost on {attempt.worker}, the worker is {worker}'

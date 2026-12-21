@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Any, Final
 
 import pytest
@@ -67,7 +67,9 @@ EXPECTED_BODY_STARTS: Final = {
 }
 
 
-async def signal_payment(app: horsies.AsyncHorsies, prog: Program, run: Any, order_id: str) -> Any:
+async def signal_payment(
+    app: horsies.AsyncHorsies, prog: Program, run: horsies.AnyDurableRunRef, order_id: str
+) -> horsies.SignalAwaitingReply[PaymentAck]:
     """Signal PaymentConfirmed once the order waits for it (so it is delivered, never buffered); give the reply handle."""
     await wait_for_open_step(app, run, horsies.StepKind.WAIT_FOR_FIRST, what=f'order {order_id} waiting for its payment')
     sent = await app.signal(run, PaymentConfirmed(payment_id=f'pay-{order_id}'), match_key=order_id)
@@ -75,14 +77,14 @@ async def signal_payment(app: horsies.AsyncHorsies, prog: Program, run: Any, ord
     return sent.sent
 
 
-async def read_ack(app: horsies.AsyncHorsies, handle: Any, order_id: str) -> PaymentAck:
+async def read_ack(app: horsies.AsyncHorsies, handle: horsies.SignalAwaitingReply[PaymentAck], order_id: str) -> PaymentAck:
     replied = await app.wait_reply(handle, max_wait=STEP_BOUND)
     assert isinstance(replied, horsies.Replied), f'order {order_id}: reply read {replied}'
     assert isinstance(replied.value, PaymentAck), replied
     return replied.value
 
 
-def lost_attempt_is_recovered(facts: tuple[Any, ...], worker: horsies.WorkerId, subject: str) -> None:
+def lost_attempt_is_recovered(facts: inv.AttemptTuple, worker: horsies.WorkerId, subject: str) -> None:
     """crash_traceable: the one attempt ended ATTEMPT_LOST_WITH_WORKER, ended by recovery, on the killed worker."""
     assert len(facts) == 1, f'{subject}: {len(facts)} attempts, expected one: {facts}'
     attempt = facts[0]

@@ -6,7 +6,7 @@ from __future__ import annotations
 import asyncio
 import time
 from datetime import UTC, datetime, timedelta
-from typing import Any, Final
+from typing import Any, Final, overload
 
 import pytest
 
@@ -80,7 +80,7 @@ async def region_runs(app: horsies.AsyncHorsies, prog: Program, root: horsies.An
     d_child_id = await wait_made(app, root, 'd_child', prog.region_durable)
     runs['d_child'] = prog.region_durable.ref(d_child_id)
 
-    async def region_steps() -> list[Any] | None:
+    async def region_steps() -> list[horsies.StepFacts] | None:
         facts = [
             s for s in await inv.steps(app, runs['d_child'])
             if s.kind in (horsies.StepKind.TASK, horsies.StepKind.CHILD)
@@ -92,16 +92,36 @@ async def region_runs(app: horsies.AsyncHorsies, prog: Program, root: horsies.An
     tasks = [s for s in facts if s.kind is horsies.StepKind.TASK]
     children = [s for s in facts if s.kind is horsies.StepKind.CHILD]
     assert len(tasks) == 1 and len(children) == 2, f'region steps: {facts}'
-    runs[REGION_A_KEY] = prog.sync.ref(tasks[0].run.run)
-    runs['d_leaf'] = prog.leaf_durable.ref(children[0].run.run)
-    runs['g_in_d'] = prog.leaf_graph.ref(children[1].run.run)
+    runs[REGION_A_KEY] = prog.sync.ref(inv.task_run_id_of_step(tasks[0]))
+    runs['d_leaf'] = prog.leaf_durable.ref(inv.workflow_run_id_of_step(children[0]))
+    runs['g_in_d'] = prog.leaf_graph.ref(inv.workflow_run_id_of_step(children[1]))
     runs[DURABLE_LEAF_KEY] = prog.sync.ref(await wait_made(app, runs['d_leaf'], 1, prog.sync))
     runs[GRAPH_IN_DURABLE_KEY] = prog.sync.ref(await wait_made(app, runs['g_in_d'], 'sync', prog.sync))
     return runs
 
 
-async def wait_made(app: horsies.AsyncHorsies, run: Any, node: str | int, definition: Any) -> Any:
-    async def read() -> Any | None:
+@overload
+async def wait_made[In, T, E](
+    app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, node: str | int, definition: horsies.Task[In, T, E]
+) -> horsies.TaskRunId: ...
+
+
+@overload
+async def wait_made[In, T, E](
+    app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, node: str | int, definition: horsies.DurableFunction[In, T, E]
+) -> horsies.WorkflowRunId: ...
+
+
+@overload
+async def wait_made[In, T](
+    app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, node: str | int, definition: horsies.Graph[In, T]
+) -> horsies.WorkflowRunId: ...
+
+
+async def wait_made(
+    app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, node: str | int, definition: inv.AnyDefinition
+) -> horsies.TaskRunId | horsies.WorkflowRunId:
+    async def read() -> horsies.TaskRunId | horsies.WorkflowRunId | None:
         return await inv.step_run_id(app, run, node, definition)
 
     return await wait_until(read, bound=STEP_BOUND, what=f'the run of node {node} of {run.id}')

@@ -5,7 +5,7 @@ rerun of a rerun, a keyed rerun, the refusals, and the lineage of every rerun.""
 from __future__ import annotations
 
 from datetime import timedelta
-from typing import Any, Final
+from typing import Any, Final, cast
 
 import pytest
 
@@ -25,12 +25,20 @@ FLOW: Final = 'D1'
 KEY: Final = horsies.Once('refund-g1', keep=timedelta(hours=1))
 
 
-async def rerun_ok(outcome: Any) -> Any:
+async def rerun_ok(outcome: object) -> horsies.AnyRunRef:  # SAFETY: `outcome` is the result of a rerun call; the function checks its type and returns its run ref
     assert isinstance(outcome, horsies.Rerun), outcome
-    return outcome.run
+    # SAFETY: Rerun carries the ref of the run that the call made, which is a task or workflow run ref
+    return cast('horsies.AnyRunRef', outcome.run)
 
 
-async def check_origin_of(app: horsies.AsyncHorsies, run: Any, source: Any) -> None:
+async def workflow_rerun_ok(outcome: object) -> horsies.AnyWorkflowRunRef:  # SAFETY: `outcome` is the result of a rerun call; the function checks its type and returns its workflow run ref
+    assert isinstance(outcome, horsies.Rerun), outcome
+    run = outcome.run
+    assert isinstance(run, (horsies.DurableRunRef, horsies.GraphRunRef)), run
+    return run
+
+
+async def check_origin_of(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, source: horsies.AnyRunRef) -> None:
     await inv.check_origin(app, run, horsies.RerunOf(source=source.id))
 
 
@@ -60,12 +68,14 @@ async def run_sources(app: horsies.AsyncHorsies, prog: Any, url: str, *, with_ta
     return runs
 
 
-async def check_ended(app: horsies.AsyncHorsies, run: Any, end: horsies.RunEndKind) -> None:
+async def check_ended(app: horsies.AsyncHorsies, run: horsies.AnyRunRef, end: horsies.RunEndKind) -> None:
     state = await app.state(run)
     assert isinstance(state, horsies.Found) and state.value.state == horsies.RunEnded(end=end), (run, state)
 
 
-async def check_listed(app: horsies.AsyncHorsies, source: Any, reruns: set[Any]) -> None:
+async def check_listed(
+    app: horsies.AsyncHorsies, source: horsies.AnyRunRef, reruns: set[horsies.TaskRunId | horsies.WorkflowRunId]
+) -> None:
     listed = await app.ops.list_runs(horsies.RunFilter.reruns_of(source), page_size=100)
     assert isinstance(listed, horsies.Found), listed
     assert {item.run for item in listed.value.items} == reruns, (source, listed.value.items)
@@ -84,14 +94,14 @@ async def test_ctl_07_reruns_of_a_failed_graph_and_a_cancelled_durable_run(scena
 
         # The graph declines twice: a keyed rerun (twice with one key: the second gives the first rerun) fails again,
         # and the rerun of that rerun completes. The flow's rerun completes.
-        graph_rerun1 = await rerun_ok(await app.rerun_keyed(graph_source, reason='refund the batch', key=KEY))
+        graph_rerun1 = await workflow_rerun_ok(await app.rerun_keyed(graph_source, reason='refund the batch', key=KEY))
         again = await app.rerun_keyed(graph_source, reason='refund the batch', key=KEY)
         assert isinstance(again, horsies.Rerun) and again.already_rerun and again.run.id == graph_rerun1.id, again
         graph_end1 = await wait_end(app, graph_rerun1)
         assert isinstance(graph_end1, horsies.NotCompleted) and isinstance(graph_end1.reason, horsies.EndJoinNotMet), graph_end1
-        graph_rerun2 = await rerun_ok(await app.rerun(graph_rerun1, reason='refund once more'))
+        graph_rerun2 = await workflow_rerun_ok(await app.rerun(graph_rerun1, reason='refund once more'))
         assert await wait_end(app, graph_rerun2) == horsies.Completed(Refunded(label=GRAPH))
-        flow_rerun = await rerun_ok(await app.rerun(flow_source, reason='refund the flow'))
+        flow_rerun = await workflow_rerun_ok(await app.rerun(flow_source, reason='refund the flow'))
         assert await wait_end(app, flow_rerun) == horsies.Completed(Done(stage='flow', label=FLOW))
 
         # A completed run cannot be rerun.
@@ -148,17 +158,16 @@ async def test_ctl_07_reruns_of_a_failed_graph_and_a_cancelled_durable_run(scena
             fresh_reads.append((run, await app.wait(run, max_wait=timedelta(0))))
 
         # history_matches_effects: the task runs of every graph and flow, their attempts and their origins.
-        for label, run, node_id, task, body, step, expected in (
-            ('graph_source', graph_source, 'pay', prog.refund_node, 'pay', 1, 'failed'),
-            ('graph_rerun1', graph_rerun1, 'pay', prog.refund_node, 'pay', 1, 'failed'),
-            ('graph_rerun2', graph_rerun2, 'pay', prog.refund_node, 'pay', 1, 'completed'),
-            ('flow_source', flow_source, 1, prog.flow_step, 'flow', 1, 'not_completed'),
-            ('flow_rerun', flow_rerun, 1, prog.flow_step, 'flow', 1, 'completed'),
+        for label, run, node_id, task, expected in (
+            ('graph_source', graph_source, 'pay', prog.refund_node, 'failed'),
+            ('graph_rerun1', graph_rerun1, 'pay', prog.refund_node, 'failed'),
+            ('graph_rerun2', graph_rerun2, 'pay', prog.refund_node, 'completed'),
+            ('flow_source', flow_source, 1, prog.flow_step, 'not_completed'),
+            ('flow_rerun', flow_rerun, 1, prog.flow_step, 'completed'),
         ):
-            read = await app.step(run, node_id, task)
+            read = await app.step(run, node_id, task)  # pyright: ignore[reportCallIssue, reportArgumentType]  # SAFETY: the run is a graph or durable run and the definition is a task step; each overload of app.step returns the step state of that pair, and all step states carry facts and outcomes
             assert isinstance(read, horsies.Found), (label, read)
-            assert isinstance(read.value.facts.run, horsies.StepHasRun), (label, read.value.facts)
-            task_run = task.ref(read.value.facts.run.run)
+            task_run = task.ref(inv.task_run_id_of_step(read.value.facts))
             await inv.check_origin(app, task_run, horsies.SentByRun(run=run.id, step=read.value.facts.number))
             attempts = await inv.attempts(app, task_run)
             assert len(attempts) == 1 and isinstance(attempts[0], horsies.AttemptEnded), (label, attempts)
@@ -172,6 +181,8 @@ async def test_ctl_07_reruns_of_a_failed_graph_and_a_cancelled_durable_run(scena
                     assert isinstance(attempts[0].end, (horsies.AttemptCompleted, horsies.AttemptCancelled)), (
                         label, attempts[0],
                     )
+                case _:
+                    raise AssertionError(f'{label}: unexpected expected outcome {expected!r}')
             fresh_reads.append((task_run, await app.wait(task_run, max_wait=timedelta(0))))
         await check_fresh_app_reads(prog.definitions, url, fresh_reads)
 

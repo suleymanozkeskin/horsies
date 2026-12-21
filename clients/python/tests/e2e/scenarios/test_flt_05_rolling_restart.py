@@ -11,7 +11,7 @@ import horsies
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
-from tests.e2e.scenarios.harness import WORKER_STOP_BOUND, live_worker_id, open_app, wait_until
+from tests.e2e.scenarios.harness import WORKER_STOP_BOUND, WorkerProcess, live_worker_id, open_app, wait_until
 from tests.e2e.scenarios.helpers_a import STEP_BOUND, check_attempts_match_ledger, check_fresh_app_reads, describe_run, wait_for_end
 from tests.e2e.scenarios.helpers_i import RECOVERED_WORK_BOUND, attempt_interval
 from tests.e2e.scenarios.mix import lost_wake_up_codes, start_run, wait_body_starts
@@ -164,5 +164,5 @@ async def test_flt_05_a_remote_drain_and_a_sigterm_drain_lose_no_step_and_no_eff
         _ = (id_b, id_a2)
 
 
-async def _exit_code(worker: Any) -> int | None:
+async def _exit_code(worker: WorkerProcess) -> int | None:
     return worker.process.poll()

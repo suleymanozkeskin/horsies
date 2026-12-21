@@ -15,7 +15,7 @@ from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import open_app, wait_until, when_range_open
 from tests.e2e.scenarios.helpers_a import STEP_BOUND, check_fresh_app_reads, describe_run, live_worker_id, wait_for_end
-from tests.e2e.scenarios.helpers_g import ended_steps_of_kind, max_overlap, pass_database_time
+from tests.e2e.scenarios.helpers_g import max_overlap, pass_database_time
 from tests.e2e.scenarios.programs.common import Mode
 from tests.e2e.scenarios.programs.queues import (
     BLOCKER_GATE,
@@ -29,8 +29,10 @@ from tests.e2e.scenarios.programs.queues import (
     SINGLE_HOLD_GATE,
     SWEEP_PRIORITIES,
     URGENT_STEPS,
+    Program,
     RunIn,
     StepIn,
+    Stepped,
     program,
 )
 
@@ -50,17 +52,21 @@ EXPECTED_BULK_ORDER: Final = [('bulk', f'p{priority}') for priority in sorted(SW
 """Inside the bulk queue the step priority decides: priority 1 first."""
 
 
-async def queued_task_steps(app: horsies.AsyncHorsies, run: Any, count: int) -> bool | None:
+async def queued_task_steps(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, count: int) -> bool | None:
     open_tasks = [s for s in await inv.steps(app, run) if s.kind is horsies.StepKind.TASK]
     return True if len(open_tasks) >= count else None
 
 
-async def queue_of(app: horsies.AsyncHorsies, run: Any, number: int, definition: Any) -> str:
+async def queue_of(
+    app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, number: int, definition: horsies.Task[object, object, object]
+) -> str:
     made = await inv.step_run_id(app, run, number, definition)
     assert made is not None, f'{run.id} step {number} made no run'
     state = await app.state(definition.ref(made))
     assert isinstance(state, horsies.Found), state
-    return str(state.value.queue.name)
+    queue = state.value.queue
+    assert isinstance(queue, horsies.OnQueue), queue
+    return str(queue.name)
 
 
 @pytest.mark.e2e
@@ -98,8 +104,10 @@ async def test_que_01_queues_claim_by_priority_pause_past_a_deadline_and_cap_wak
             assert isinstance(graphs, horsies.Found), graphs
             if len(graphs.value.items) != 1:
                 return None
+            child_run = graphs.value.items[0].run
+            assert isinstance(child_run, horsies.WorkflowRunId), graphs
             nodes = [
-                s for s in await inv.steps(app, prog.report_graph.ref(graphs.value.items[0].run))
+                s for s in await inv.steps(app, prog.report_graph.ref(child_run))
                 if s.kind is horsies.StepKind.TASK
             ]
             return True if len(nodes) >= 2 else None
@@ -135,7 +143,9 @@ async def test_que_01_queues_claim_by_priority_pause_past_a_deadline_and_cap_wak
             assert await queue_of(app, rush.run, number, prog.tasks['urgent_step']) == URGENT_QUEUE
         graphs = await app.ops.list_runs(horsies.RunFilter.workflow_runs(workflow=prog.report_graph), page_size=inv.PAGE_SIZE)
         assert isinstance(graphs, horsies.Found) and len(graphs.value.items) == 1, graphs
-        child = prog.report_graph.ref(graphs.value.items[0].run)
+        child_run = graphs.value.items[0].run
+        assert isinstance(child_run, horsies.WorkflowRunId), graphs
+        child = prog.report_graph.ref(child_run)
         for node_id in ('first', 'second'):
             made = await inv.step_run_id(app, child, node_id, prog.tasks['report_task'])
             assert made is not None
@@ -279,17 +289,20 @@ async def test_que_01_queues_claim_by_priority_pause_past_a_deadline_and_cap_wak
         await inv.check_no_stuck_run(app)
 
 
-def prog_stepped(key: str) -> Any:
-    from tests.e2e.scenarios.programs.queues import Stepped
-
+def prog_stepped(key: str) -> Stepped:
     return Stepped(key=key)
 
 
-def completion_of(key: str) -> Any:
+def completion_of(key: str) -> horsies.Completed[Stepped]:
     return horsies.Completed(prog_stepped(key))
 
 
-async def _graphs(app: horsies.AsyncHorsies, prog: Any) -> str:
+async def _graphs(app: horsies.AsyncHorsies, prog: Program) -> str:
     graphs = await app.ops.list_runs(horsies.RunFilter.workflow_runs(workflow=prog.report_graph), page_size=inv.PAGE_SIZE)
     assert isinstance(graphs, horsies.Found), graphs
-    return '; '.join([await describe_run(app, prog.report_graph.ref(item.run)) for item in graphs.value.items])[:1500]
+    descriptions: list[str] = []
+    for item in graphs.value.items:
+        child_run = item.run
+        assert isinstance(child_run, horsies.WorkflowRunId), item
+        descriptions.append(await describe_run(app, prog.report_graph.ref(child_run)))
+    return '; '.join(descriptions)[:1500]

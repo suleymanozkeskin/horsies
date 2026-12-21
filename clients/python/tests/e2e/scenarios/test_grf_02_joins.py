@@ -3,8 +3,7 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
-from typing import Any, Final
+from typing import Final, cast
 
 import pytest
 
@@ -22,7 +21,6 @@ from tests.e2e.scenarios.programs.joins import (
     NodeOut,
     Program,
     program,
-    slow_gate,
 )
 
 MODE_PARAMS: Final = [pytest.param(mode, id=mode.value) for mode in (Mode.ISOLATED, Mode.SHARED_ASYNC)]
@@ -60,19 +58,27 @@ def is_unhandled_exception(outcome: object) -> bool:  # SAFETY: `outcome` is a v
     )
 
 
-async def node(app: horsies.AsyncHorsies, run: Any, node_id: str, definition: Any) -> Any:
-    found = await app.step(run, node_id, definition)
+async def node(
+    app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, node_id: str, definition: inv.AnyDefinition
+) -> horsies.StepState[object, object, object]:
+    # SAFETY: the definition is a task, durable function or graph; each overload of app.step returns the step state of that definition kind, and all step states carry facts and an outcome
+    found = cast(
+        'horsies.NodeReadOutcome[horsies.StepState[object, object, object]] | horsies.StepReadOutcome[horsies.StepState[object, object, object]]',
+        await app.step(run, node_id, definition),  # pyright: ignore[reportCallIssue, reportArgumentType]  # SAFETY: the definition is a task, durable function or graph; each overload of app.step returns the step state of that definition kind, and all step states carry facts and an outcome
+    )
     assert isinstance(found, horsies.Found), f'node {node_id}: {found}'
     return found.value
 
 
-async def start_graph(app: horsies.AsyncHorsies, graph: Any, label: str) -> Any:
+async def start_graph(app: horsies.AsyncHorsies, graph: horsies.Graph[GraphIn, object], label: str) -> horsies.AnyGraphRunRef:
     started = await when_range_open(lambda: app.start(graph, GraphIn(label=label)))
     assert isinstance(started, horsies.Started), started
     return started.run
 
 
-async def check_node_skipped(app: horsies.AsyncHorsies, run: Any, node_id: str, definition: Any) -> None:
+async def check_node_skipped(
+    app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, node_id: str, definition: inv.AnyDefinition
+) -> None:
     read = await node(app, run, node_id, definition)
     assert is_skipped(read.outcome) and isinstance(read.facts, horsies.StepSkipped), (node_id, read)
 
@@ -154,8 +160,8 @@ async def test_grf_02_join_edge_cases_skip_fail_and_complete_as_the_joins_say(sc
         assert (await node(app, retry_run, 'flaky', prog.flaky_node)).outcome == Late(node='flaky')
         await check_node_skipped(app, retry_run, 'after', prog.ok_node)
         flaky_state = await node(app, retry_run, 'flaky', prog.flaky_node)
-        assert isinstance(flaky_state.facts, horsies.StepEnded) and isinstance(flaky_state.facts.run, horsies.StepHasRun), flaky_state
-        flaky_attempts = await inv.attempts(app, prog.flaky_node.ref(flaky_state.facts.run.run))
+        assert isinstance(flaky_state.facts, horsies.StepEnded), flaky_state
+        flaky_attempts = await inv.attempts(app, prog.flaky_node.ref(inv.task_run_id_of_step(flaky_state.facts)))
         assert len(flaky_attempts) == 1, flaky_attempts
 
         # A fan-in of fifty parents into one join step.

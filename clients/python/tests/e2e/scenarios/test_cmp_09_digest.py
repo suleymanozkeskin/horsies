@@ -125,7 +125,8 @@ async def test_cmp_09_runs_that_runs_make_and_never_wait_for_survive_a_kill_and_
         assert isinstance(node, horsies.Found), node
         failure = node.value.outcome
         assert isinstance(failure, horsies.NotCompleted) and isinstance(failure.reason, horsies.SystemFailure), failure
-        assert 'HorsiesDefect' in failure.reason.detail, failure.reason.detail
+        detail = failure.reason.detail
+        assert detail is not None and 'HorsiesDefect' in detail, detail
 
         # The archive task run that the aggregate body sent ended COMPLETED, with its origin on the aggregate run.
         archive_starts = [s for s in ledger.detailed_body_starts(scenario.url) if s.start.body == 'archive']
@@ -149,7 +150,9 @@ async def test_cmp_09_runs_that_runs_make_and_never_wait_for_survive_a_kill_and_
         # root origin is the caller that started the digest.
         cleanups = await app.ops.list_runs(horsies.RunFilter.workflow_runs(workflow=prog.cleanup), page_size=inv.PAGE_SIZE)
         assert isinstance(cleanups, horsies.Found) and len(cleanups.value.items) == 1, cleanups
-        cleanup = prog.cleanup.ref(cleanups.value.items[0].run)
+        cleanup_run = cleanups.value.items[0].run
+        assert isinstance(cleanup_run, horsies.WorkflowRunId), cleanups
+        cleanup = prog.cleanup.ref(cleanup_run)
         cleanup_end = await app.wait(cleanup, max_wait=timedelta(0))
         assert cleanup_end == horsies.Completed(CleanedUp(day=DAY)), cleanup_end
         cleanup_state = await app.state(cleanup)
@@ -203,7 +206,9 @@ async def test_cmp_09_runs_that_runs_make_and_never_wait_for_survive_a_kill_and_
         await inv.check_no_stuck_run(app)
 
 
-def child_run_ref(run_id: Any, definition: Any) -> Any:
+def child_run_ref[In, T, E](
+    run_id: horsies.TaskRunId | None, definition: horsies.Task[In, T, E]
+) -> horsies.TaskRunRef[In, T, E]:
     """The ref of the run that a step made (the step must have made it)."""
     assert run_id is not None, f'the step of {definition} made no run'
     return definition.ref(run_id)

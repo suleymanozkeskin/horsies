@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
-from typing import Any, Final
+from typing import Any, Final, cast
 
 import pytest
 
@@ -12,7 +12,7 @@ import horsies
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
-from tests.e2e.scenarios.harness import open_app, wait_for_workers, wait_until, when_range_open
+from tests.e2e.scenarios.harness import open_app, wait_until, when_range_open
 from tests.e2e.scenarios.helpers_a import check_fresh_app_reads
 from tests.e2e.scenarios.programs import notifications as hook_program
 from tests.e2e.scenarios.programs.common import Mode
@@ -39,15 +39,20 @@ HOK_01_MODES: Final = [
 EXPECTED_HOOK_RUNS: Final = 9
 
 
-async def hook_runs(app: horsies.AsyncHorsies, subject: Any, *, step: int | str | None, count: int, what: str) -> tuple[Any, ...]:
+async def hook_runs(
+    app: horsies.AsyncHorsies, subject: horsies.AnyWorkflowRunRef, *, step: int | str | None, count: int, what: str
+) -> tuple[horsies.TaskRunId | horsies.WorkflowRunId, ...]:
     """The runs that the end hooks of a run or one of its steps started, once there are `count` of them."""
 
-    async def read() -> tuple[Any, ...] | None:
-        match (subject, step):
-            case (_, None):
-                found = await app.end_hooks(subject)
-            case (_, step_value):
-                found = await app.end_hooks(subject, step=step_value)
+    async def read() -> tuple[horsies.TaskRunId | horsies.WorkflowRunId, ...] | None:
+        if step is None:
+            found = await app.end_hooks(subject)
+        elif isinstance(step, int):
+            assert isinstance(subject, horsies.DurableRunRef), subject
+            found = await app.end_hooks(subject, step=step)
+        else:
+            assert isinstance(subject, horsies.GraphRunRef), subject
+            found = await app.end_hooks(subject, step=step)
         if not isinstance(found, horsies.Found):
             return None
         return found.value.runs if len(found.value.runs) == count else None
@@ -55,7 +60,28 @@ async def hook_runs(app: horsies.AsyncHorsies, subject: Any, *, step: int | str 
     return await wait_until(read, bound=STEP_BOUND, what=what)
 
 
-async def wait_wait_open(app: horsies.AsyncHorsies, run: Any, what: str) -> None:
+async def task_hook_runs(
+    app: horsies.AsyncHorsies, subject: horsies.AnyWorkflowRunRef, *, step: int | str | None, count: int, what: str
+) -> tuple[horsies.TaskRunId, ...]:
+    """The task hook runs that the end hooks of a run or one of its steps started."""
+    run_ids: list[horsies.TaskRunId] = []
+    for run_id in await hook_runs(app, subject, step=step, count=count, what=what):
+        assert isinstance(run_id, horsies.TaskRunId), run_id
+        run_ids.append(run_id)
+    return tuple(run_ids)
+
+
+def task_hook_id(run_id: horsies.TaskRunId | horsies.WorkflowRunId) -> horsies.TaskRunId:
+    assert isinstance(run_id, horsies.TaskRunId), run_id
+    return run_id
+
+
+def workflow_hook_id(run_id: horsies.TaskRunId | horsies.WorkflowRunId) -> horsies.WorkflowRunId:
+    assert isinstance(run_id, horsies.WorkflowRunId), run_id
+    return run_id
+
+
+async def wait_wait_open(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, what: str) -> None:
     async def read() -> bool | None:
         steps = await inv.steps(app, run)
         return True if any(isinstance(s, horsies.StepOpen) and s.kind is horsies.StepKind.WAIT_FOR_FIRST for s in steps) else None
@@ -63,10 +89,16 @@ async def wait_wait_open(app: horsies.AsyncHorsies, run: Any, what: str) -> None
     await wait_until(read, bound=STEP_BOUND, what=what)
 
 
-async def node_step_number(app: horsies.AsyncHorsies, run: Any, node: str, definition: Any) -> int:
-    found = await app.step(run, node, definition)
-    assert isinstance(found, horsies.Found), found
-    return found.value.facts.number
+async def node_step_number(
+    app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, node: str, definition: inv.AnyDefinition
+) -> int:
+    # SAFETY: the definition is a task, durable function or graph; each overload of app.step returns the step state of that definition kind, and all step states carry facts
+    read = cast(
+        'horsies.NodeReadOutcome[horsies.StepState[object, object, object]] | horsies.StepReadOutcome[horsies.StepState[object, object, object]]',
+        await app.step(run, node, definition),  # pyright: ignore[reportCallIssue, reportArgumentType]  # SAFETY: the definition is a task, durable function or graph; each overload of app.step returns the step state of that definition kind, and all step states carry facts
+    )
+    assert isinstance(read, horsies.Found), read
+    return read.value.facts.number
 
 
 @pytest.mark.e2e
@@ -95,12 +127,12 @@ async def test_hok_01_end_hooks_on_every_trigger_with_typed_inputs_a_failing_hoo
         assert isinstance(end_g2, horsies.NotCompleted) and isinstance(end_g2.reason, horsies.EndJoinNotMet), end_g2
 
         graph_hooks = {
-            'g1': await hook_runs(app, g1, step=None, count=1, what='g1: the run end hook'),
-            'g2': await hook_runs(app, g2, step=None, count=1, what='g2: the run end hook'),
+            'g1': await task_hook_runs(app, g1, step=None, count=1, what='g1: the run end hook'),
+            'g2': await task_hook_runs(app, g2, step=None, count=1, what='g2: the run end hook'),
         }
         label_hooks = {
-            'g1': await hook_runs(app, g1, step='label', count=1, what='g1: the label node hook'),
-            'g2': await hook_runs(app, g2, step='label', count=1, what='g2: the label node hook'),
+            'g1': await task_hook_runs(app, g1, step='label', count=1, what='g1: the label node hook'),
+            'g2': await task_hook_runs(app, g2, step='label', count=1, what='g2: the label node hook'),
         }
         label_step = {'g1': await node_step_number(app, g1, 'label', prog.label_task),
                       'g2': await node_step_number(app, g2, 'label', prog.label_task)}
@@ -110,7 +142,7 @@ async def test_hok_01_end_hooks_on_every_trigger_with_typed_inputs_a_failing_hoo
         assert isinstance(started_o1, horsies.Started), started_o1
         o1 = started_o1.run
         await wait_wait_open(app, o1, 'o1: the Release wait open')
-        charge_hooks = {'o1': await hook_runs(app, o1, step=1, count=1, what='o1: the charge step hook')}
+        charge_hooks = {'o1': await task_hook_runs(app, o1, step=1, count=1, what='o1: the charge step hook')}
         released = await app.signal(o1, Release(reason='paid'), match_key='o1')
         assert isinstance(released, horsies.Signaled), released
         end_o1 = await app.wait(o1, max_wait=STEP_BOUND)
@@ -126,16 +158,20 @@ async def test_hok_01_end_hooks_on_every_trigger_with_typed_inputs_a_failing_hoo
         assert isinstance(started_o2, horsies.Started), started_o2
         o2 = started_o2.run
         await wait_wait_open(app, o2, 'o2: the Release wait open')
-        charge_hooks['o2'] = await hook_runs(app, o2, step=1, count=1, what='o2: the charge step hook')
+        charge_hooks['o2'] = await task_hook_runs(app, o2, step=1, count=1, what='o2: the charge step hook')
         cancelled = await app.cancel(o2, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='cancel o2')
         assert isinstance(cancelled, horsies.Applied), cancelled
         end_o2 = await app.wait(o2, max_wait=STEP_BOUND)
         assert isinstance(end_o2, horsies.NotCompleted) and isinstance(end_o2.reason, horsies.Cancelled), end_o2
         order_hooks['o2'] = await hook_runs(app, o2, step=None, count=1, what='o2: the one run end hook that started')
+        audit_hooks = {
+            'o1': workflow_hook_id(order_hooks['o1'][0]),
+            'o2': workflow_hook_id(order_hooks['o2'][0]),
+        }
 
         # Every hook run except slow_hook ends before the kill.
-        for order_id, runs in order_hooks.items():
-            audited = await app.wait(prog.audit_trail.ref(runs[0]), max_wait=STEP_BOUND)
+        for order_id, audit_run_id in audit_hooks.items():
+            audited = await app.wait(prog.audit_trail.ref(audit_run_id), max_wait=STEP_BOUND)
             assert audited == horsies.Completed(Audited(order_id=order_id)), audited
         for runs in graph_hooks.values():
             done = await app.wait(prog.notify_graph_end.ref(runs[0]), max_wait=STEP_BOUND)
@@ -153,7 +189,7 @@ async def test_hok_01_end_hooks_on_every_trigger_with_typed_inputs_a_failing_hoo
         second = scenario.workers.start(locator, name='w2')
         await worker_id_of(app, second.pid)
         ledger.open_gate(url, HOOK_GATE)
-        slow = prog.slow_hook.ref(order_hooks['o1'][1])
+        slow = prog.slow_hook.ref(task_hook_id(order_hooks['o1'][1]))
         slow_end = await app.wait(slow, max_wait=RECOVERY_BOUND)
         assert slow_end == horsies.Completed(HookDone(hook='slow')), slow_end
 
@@ -191,11 +227,11 @@ async def test_hok_01_end_hooks_on_every_trigger_with_typed_inputs_a_failing_hoo
         for order_id, runs in charge_hooks.items():
             facts = await inv.attempts(app, prog.notify_charge.ref(runs[0]))
             assert len(facts) == 1 and isinstance(facts[0].end, horsies.AttemptCompleted), (order_id, facts)
-        for order_id, runs in order_hooks.items():
-            hook_run = prog.audit_trail.ref(runs[0])
+        for order_id, audit_run_id in audit_hooks.items():
+            hook_run = prog.audit_trail.ref(audit_run_id)
             step = await app.step(hook_run, 1, prog.audit_step)
-            assert isinstance(step, horsies.Found) and isinstance(step.value.facts.run, horsies.StepHasRun), (order_id, step)
-            facts = await inv.attempts(app, prog.audit_step.ref(step.value.facts.run.run))
+            assert isinstance(step, horsies.Found), (order_id, step)
+            facts = await inv.attempts(app, prog.audit_step.ref(inv.task_run_id_of_step(step.value.facts)))
             assert len(facts) == 1 and isinstance(facts[0].end, horsies.AttemptCompleted), (order_id, facts)
         # The kill of slow_hook: attempt 1 lost with the killed worker, attempt 2 completed.
         slow_attempts = await inv.attempts(app, slow)
@@ -209,7 +245,7 @@ async def test_hok_01_end_hooks_on_every_trigger_with_typed_inputs_a_failing_hoo
             )
         for order_id, run in (('o1', o1), ('o2', o2)):
             await inv.check_origin(app, prog.notify_charge.ref(charge_hooks[order_id][0]), horsies.EndHookOf(run=run.id, step=1))
-            await inv.check_origin(app, prog.audit_trail.ref(order_hooks[order_id][0]), horsies.EndHookOf(run=run.id, step=None))
+            await inv.check_origin(app, prog.audit_trail.ref(audit_hooks[order_id]), horsies.EndHookOf(run=run.id, step=None))
         await inv.check_origin(app, slow, horsies.EndHookOf(run=o1.id, step=None))
 
         # effects_once: each hook saw the run, the input and the end of its subject (typed); a hook runs once per end.
@@ -243,16 +279,16 @@ async def test_hok_01_end_hooks_on_every_trigger_with_typed_inputs_a_failing_hoo
             (prog.notify_graph_end.ref(graph_hooks['g2'][0]), horsies.Completed(HookDone(hook='graph_end'))),
             (prog.notify_charge.ref(charge_hooks['o1'][0]), horsies.Completed(HookDone(hook='charge'))),
             (prog.notify_charge.ref(charge_hooks['o2'][0]), horsies.Completed(HookDone(hook='charge'))),
-            (prog.audit_trail.ref(order_hooks['o1'][0]), horsies.Completed(Audited(order_id='o1'))),
-            (prog.audit_trail.ref(order_hooks['o2'][0]), horsies.Completed(Audited(order_id='o2'))),
+            (prog.audit_trail.ref(audit_hooks['o1']), horsies.Completed(Audited(order_id='o1'))),
+            (prog.audit_trail.ref(audit_hooks['o2']), horsies.Completed(Audited(order_id='o2'))),
             (slow, horsies.Completed(HookDone(hook='slow'))),
         ]
         for order_id, g in (('g1', g1), ('g2', g2)):
             fresh_reads.append((prog.notify_label.ref(label_hooks[order_id][0]), await app.wait(prog.notify_label.ref(label_hooks[order_id][0]), max_wait=timedelta(0))))
             label_read = await app.step(g, 'label', prog.label_task)
-            assert isinstance(label_read, horsies.Found) and isinstance(label_read.value.facts.run, horsies.StepHasRun)
+            assert isinstance(label_read, horsies.Found)
             await inv.check_origin(
-                app, prog.label_task.ref(label_read.value.facts.run.run),
+                app, prog.label_task.ref(inv.task_run_id_of_step(label_read.value.facts)),
                 horsies.SentByRun(run=g.id, step=label_read.value.facts.number),
             )
             dispatch_read = await app.step(g, 'dispatch', prog.dispatch_task)
@@ -261,16 +297,15 @@ async def test_hok_01_end_hooks_on_every_trigger_with_typed_inputs_a_failing_hoo
                 assert order_id == 'g2', dispatch_read.value.facts
                 assert await inv.step_run_id(app, g, 'dispatch', prog.dispatch_task) is None
             else:
-                assert isinstance(dispatch_read.value.facts.run, horsies.StepHasRun), dispatch_read.value.facts
                 await inv.check_origin(
-                    app, prog.dispatch_task.ref(dispatch_read.value.facts.run.run),
+                    app, prog.dispatch_task.ref(inv.task_run_id_of_step(dispatch_read.value.facts)),
                     horsies.SentByRun(run=g.id, step=dispatch_read.value.facts.number),
                 )
         for order_id, o in (('o1', o1), ('o2', o2)):
             charge_read = await app.step(o, 1, prog.charge_task)
-            assert isinstance(charge_read, horsies.Found) and isinstance(charge_read.value.facts.run, horsies.StepHasRun)
+            assert isinstance(charge_read, horsies.Found)
             await inv.check_origin(
-                app, prog.charge_task.ref(charge_read.value.facts.run.run),
+                app, prog.charge_task.ref(inv.task_run_id_of_step(charge_read.value.facts)),
                 horsies.SentByRun(run=o.id, step=charge_read.value.facts.number),
             )
         await check_fresh_app_reads(prog.definitions, url, fresh_reads)

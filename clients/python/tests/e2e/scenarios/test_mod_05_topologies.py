@@ -18,7 +18,7 @@ from tests.e2e.scenarios.helpers_a import check_fresh_app_reads, wait_for_end
 from tests.e2e.scenarios.helpers_j import DEATH_BOUND, MODE_PARAMS, children_modes, run_states, stop_worker
 from tests.e2e.scenarios.mix import send_task, start_run, wait_body_starts
 from tests.e2e.scenarios.programs.common import Mode
-from tests.e2e.scenarios.programs.topologies import HOLD_GATE, Done, Family, Job, body_name, program
+from tests.e2e.scenarios.programs.topologies import HOLD_GATE, Done, Family, Job, Program, body_name, program
 
 LOCATOR: Final = 'tests.e2e.scenarios.programs.topologies:app_'
 UNSERVED_ISOLATED_ROUTE: Final = 'queue default ISOLATED'
@@ -137,6 +137,6 @@ async def test_mod_05_each_topology_serves_the_routes_its_children_serve_and_a_m
         await inv.check_no_stuck_run(app)
 
 
-def family_names(prog: Any, mode: Mode, others: list[Family]) -> list[str]:
+def family_names(prog: Program, mode: Mode, others: list[Family]) -> list[str]:
     """The task names of the three bodies that stand at the gate: one of `mode` and one of each other mode."""
     return [prog.families[mode].task.name, *[family.task.name for family in others]]

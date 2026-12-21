@@ -28,11 +28,11 @@ def key_of(customer: str) -> horsies.Once:
     return horsies.Once(f'cust-{customer}', keep=KEEP)
 
 
-async def consumed_count(app: horsies.AsyncHorsies, run: Any) -> int:
+async def consumed_count(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef) -> int:
     return len(inv.events_of(await inv.history(app, run), horsies.SignalConsumedEvent))
 
 
-async def wait_consumed(app: horsies.AsyncHorsies, run: Any, count: int, *, what: str) -> None:
+async def wait_consumed(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, count: int, *, what: str) -> None:
     async def read() -> bool | None:
         return True if await consumed_count(app, run) >= count else None
 
@@ -40,7 +40,7 @@ async def wait_consumed(app: horsies.AsyncHorsies, run: Any, count: int, *, what
 
 
 async def check_signal_events(
-    app: horsies.AsyncHorsies, run: Any, *, accepted: dict[str, int], consumed: dict[str, int], left: dict[str, int],
+    app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, *, accepted: dict[str, int], consumed: dict[str, int], left: dict[str, int],
     subject: str
 ) -> None:
     """signals_once: each accepted signal has one accepted event, then one consumed or not-consumed-at-end event, per
@@ -66,6 +66,8 @@ async def check_signal_events(
                     f'{subject}: left at end before accepted: {event}'
                 )
                 left_seen[event.signal] = left_seen.get(event.signal, 0) + 1
+            case _:
+                continue
     assert accepted_seen == {name: count for name, count in accepted.items() if count}, f'{subject}: accepted {accepted_seen}'
     assert consumed_seen == {name: count for name, count in consumed.items() if count}, f'{subject}: consumed {consumed_seen}'
     assert left_seen == {name: count for name, count in left.items() if count}, f'{subject}: left {left_seen}'

@@ -72,7 +72,7 @@ async def test_sch_01_a_scheduler_fires_a_graph_a_durable_and_a_limited_flow_wit
         second = scenario.workers.start(locator, name='w2')
         await live_worker_id(app, second.pid)
 
-        async def caught_up() -> list[Any] | None:
+        async def caught_up() -> list[horsies.FiredRun] | None:
             after = [f for f in await fires_of(app, 'sync') if f.fire_time > last_before]
             return after if len(after) >= SYNC_CATCH_UP else None
 
@@ -83,7 +83,7 @@ async def test_sch_01_a_scheduler_fires_a_graph_a_durable_and_a_limited_flow_wit
         # A long quota_check holds the only place: the next fire of `quota` is refused and stays refused.
         holder_start = await database_time(app)
 
-        async def take_the_place() -> Any | None:
+        async def take_the_place() -> horsies.Started[horsies.DurableRunRef[QuotaIn, Done, object]] | None:
             started = await when_range_open(lambda: app.start(prog.quota_check, QuotaIn(label='holder', hold=True)))
             match started:
                 case horsies.Started():
@@ -95,7 +95,7 @@ async def test_sch_01_a_scheduler_fires_a_graph_a_durable_and_a_limited_flow_wit
 
         held = await wait_until(take_the_place, bound=STEP_BOUND, what='the holder taking the only quota place')
 
-        async def refused() -> Any | None:
+        async def refused() -> horsies.FireRefused | None:
             for entry in await history_of(app, 'quota'):
                 if (
                     isinstance(entry, horsies.FireRefused) and entry.code is horsies.ReasonCode.RUN_LIMIT_FULL

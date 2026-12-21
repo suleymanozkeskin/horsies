@@ -5,7 +5,7 @@ published value quarantines."""
 from __future__ import annotations
 
 from datetime import timedelta
-from typing import Any, Final
+from typing import Final
 
 import pytest
 
@@ -148,9 +148,7 @@ async def test_dur_04_recorded_time_ids_values_and_change_waits_survive_a_crash_
         assert len(feed_steps) == 1
         send_step = await app.step(run, feed_steps[0].number, prog.quote_feed)
         assert isinstance(send_step, horsies.Found), send_step
-        feed_run = send_step.value.facts.run
-        assert isinstance(feed_run, horsies.StepHasRun), send_step
-        feed = prog.quote_feed.ref(feed_run.run)
+        feed = prog.quote_feed.ref(inv.task_run_id_of_step(send_step.value.facts))
         feed_end = await app.wait(feed, max_wait=timedelta(0))
         assert feed_end == horsies.Completed(QuotesDone(sku=SKU)), feed_end
         feed_state = await app.state(feed)
@@ -164,14 +162,16 @@ async def test_dur_04_recorded_time_ids_values_and_change_waits_survive_a_crash_
         assert isinstance(feed_attempts[0].end, horsies.AttemptCompleted), feed_attempts[0]
         peers = await app.ops.list_runs(horsies.RunFilter.workflow_runs(workflow=prog.peer), page_size=inv.PAGE_SIZE)
         assert isinstance(peers, horsies.Found) and len(peers.value.items) == 1, peers
-        peer = prog.peer.ref(peers.value.items[0].run)
+        peer_run = peers.value.items[0].run
+        assert isinstance(peer_run, horsies.WorkflowRunId), peers
+        peer = prog.peer.ref(peer_run)
         peer_end = await app.wait(peer, max_wait=timedelta(0))
         assert peer_end == horsies.Completed(PeerOut(sku=SKU)), peer_end
         await inv.check_workflow_end(app, peer, horsies.RunEndKind.COMPLETED, peer_end)
         await inv.check_origin(app, peer, horsies.SentByRun(run=run.id, step=9))
 
         # crash_traceable: the lost try names the killed worker; no wake-up end names another worker as lost.
-        lost_ref = prog.persist.ref(lost_step.value.facts.run.run)
+        lost_ref = prog.persist.ref(inv.task_run_id_of_step(lost_step.value.facts))
         lost_attempts = await inv.attempts(app, lost_ref)
         assert len(lost_attempts) == 1 and isinstance(lost_attempts[0], horsies.AttemptEnded), lost_attempts
         lost_end = lost_attempts[0].end
@@ -179,7 +179,7 @@ async def test_dur_04_recorded_time_ids_values_and_change_waits_survive_a_crash_
         assert lost_end.code is horsies.BuiltInCode.ATTEMPT_LOST_WITH_WORKER, lost_attempts[0]
         assert lost_end.ended_by is horsies.EndedBy.RECOVERY, lost_attempts[0]
         assert lost_attempts[0].worker == killed_worker, lost_attempts
-        done_run = prog.persist.ref(done_step.value.facts.run.run)
+        done_run = prog.persist.ref(inv.task_run_id_of_step(done_step.value.facts))
         done_attempts = await inv.attempts(app, done_run)
         assert len(done_attempts) == 1 and isinstance(done_attempts[0], horsies.AttemptEnded), done_attempts
         assert isinstance(done_attempts[0].end, horsies.AttemptCompleted), done_attempts[0]
@@ -195,7 +195,7 @@ async def test_dur_04_recorded_time_ids_values_and_change_waits_survive_a_crash_
         big = await when_range_open(lambda: app.start(prog.price_watch, WatchIn(sku=OVERSIZE_SKU, oversize=True)))
         assert isinstance(big, horsies.Started), big
 
-        async def quarantined() -> Any | None:
+        async def quarantined() -> horsies.WorkflowRunQuarantined | None:
             read = await app.state(big.run)
             assert isinstance(read, horsies.Found), read
             status = read.value.state
