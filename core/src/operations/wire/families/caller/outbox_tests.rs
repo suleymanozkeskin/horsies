@@ -108,8 +108,8 @@ impl OutboxFixture {
         let payload: Vec<u8> = row.get(1);
         assert_eq!(
             payload.first().copied(),
-            Some(3),
-            "payload version 4: the names form"
+            Some(crate::broker::outbox::call_names::OUTBOX_PAYLOAD_VERSION),
+            "the first byte of the payload is the version of the names form"
         );
         answer
     }
