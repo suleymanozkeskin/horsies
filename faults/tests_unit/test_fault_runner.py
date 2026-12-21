@@ -124,8 +124,8 @@ def test_real_manifest_loads_with_expected_guarantee_and_cell_counts() -> None:
     kind_counts = Counter(cell_kind_by_cell.values())
     assert kind_counts[CellKind.ROW] == 78
     assert kind_counts[CellKind.ROW_CALIBRATION] == 3
-    assert kind_counts[CellKind.LINK] == 103
-    assert kind_counts[CellKind.SUITE_GAP] == 1  # the Rust send-in finding
+    assert kind_counts[CellKind.LINK] == 104
+    assert kind_counts[CellKind.SUITE_GAP] == 0
     assert kind_counts[CellKind.UNMAPPED] == 0
 
     # Cells that are fully LINK stay LINK; cells with any deferred missing

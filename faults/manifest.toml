@@ -2589,11 +2589,13 @@ cargo_target = "client_surface_e2e"
 cell = "send-in/logic"
 guarantee = "send-in"
 client = "rust"
-runner = "missing"
-id = "horsies --exact a_repeatable_read_send_after_another_commit_of_its_key_retries_the_whole_transaction"
-requires = []
-kind = "SUITE-GAP"
-note = "Removed 0.8 Rust repeatable-read test; serialization retry is covered by Python test_pgap_serialization_retry.py and horsies-core."
+runner = "cargo"
+id = "horsies --exact a_serialization_failure_in_a_caller_transaction_send_is_refused_for_a_restart_and_the_restart_sends"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_features = ["sqlx"]
+cargo_target = "caller_transaction_serialization_e2e"
+note = "A send inside a SERIALIZABLE caller transaction through the sqlx adapter that meets SQLSTATE 40001 is refused with CallerTransactionFailed(DatabaseTransactionConflict) and retry AFTER_CALLER_TRANSACTION_RESTART; the refused send wrote nothing and the restarted transaction sends."
 
 [[entry]]
 cell = "send-in/logic"
