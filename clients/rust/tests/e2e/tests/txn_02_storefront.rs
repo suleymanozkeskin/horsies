@@ -191,7 +191,14 @@ async fn scenario_after_install(
     // row stays until the kill.
     let c00_found = async || match app.state(&first[0].started.run).await {
         Ok(_state) => Some(()),
-        Err(reason) if reason.code() == ReasonCode::RunNotFound => None,
+        Err(reason)
+            if matches!(
+                reason.code(),
+                ReasonCode::RunNotFound | ReasonCode::RunNotFoundMayStillCommit
+            ) =>
+        {
+            None
+        }
         Err(reason) => panic!("c00 state: {reason}"),
     };
     wait_until(
