@@ -1,34 +1,52 @@
 //! Acme domain rows, task payloads, and the error codes of the Acme tasks.
 
 use chrono::{DateTime, Utc};
-use horsies::CustomErrorCode;
+use horsies::HorsiesError;
 use serde::{Deserialize, Serialize};
 
 /// The codes of the Acme tasks' own errors. Each code is the variant name in
 /// UPPER_SNAKE_CASE (`CardDeclined` is `CARD_DECLINED`). Every Acme task
 /// returns `TaskError<AcmeCode>`, so a node can read the result of any other
 /// Acme node with this code type.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, CustomErrorCode)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, HorsiesError, Serialize, Deserialize)]
 pub enum AcmeCode {
+    #[horsies(code = "CARD_DECLINED")]
     CardDeclined,
+    #[horsies(code = "PSP_UNAVAILABLE")]
     PspUnavailable,
+    #[horsies(code = "PAYMENT_ALREADY_CAPTURED")]
     PaymentAlreadyCaptured,
+    #[horsies(code = "INSUFFICIENT_STOCK")]
     InsufficientStock,
+    #[horsies(code = "UNKNOWN_SKU")]
     UnknownSku,
+    #[horsies(code = "ORDER_NOT_FOUND")]
     OrderNotFound,
+    #[horsies(code = "ORDER_CLOSED")]
     OrderClosed,
+    #[horsies(code = "SHIPMENT_NOT_FOUND")]
     ShipmentNotFound,
+    #[horsies(code = "RETURN_NOT_FOUND")]
     ReturnNotFound,
+    #[horsies(code = "DAMAGED_ITEM")]
     DamagedItem,
+    #[horsies(code = "NO_WORKFLOW_CONTEXT")]
     NoWorkflowContext,
+    #[horsies(code = "QUORUM_NOT_MET")]
     QuorumNotMet,
+    #[horsies(code = "COURIER_UNAVAILABLE")]
     CourierUnavailable,
+    #[horsies(code = "SUPPLIER_TIMEOUT")]
     SupplierTimeout,
+    #[horsies(code = "DATA_CORRUPTION")]
     DataCorruption,
+    #[horsies(code = "LOYALTY_ENGINE_BUG")]
     LoyaltyEngineBug,
+    #[horsies(code = "STORE_UNAVAILABLE")]
     StoreUnavailable,
     /// The builder of the `restock` workflow refused the spec, so no workflow
     /// was started. The refusal text is the error message.
+    #[horsies(code = "RESTOCK_REFUSED")]
     RestockRefused,
 }
 

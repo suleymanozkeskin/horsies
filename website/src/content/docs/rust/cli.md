@@ -11,6 +11,7 @@ The Rust client has no installed command-line tool. A Rust app is its own binary
 client and hands it to `horsies::cli::run(client)`, which reads the process arguments and returns the
 `std::process::ExitCode` of the command.
 
+<!-- rust-check: skip partial -- uses the app definitions and config from the page text -->
 ```rust
 use std::process::ExitCode;
 use std::time::Duration;
@@ -64,6 +65,7 @@ See [App Config](/horsies/rust/configuration/app-config/) and [Worker Setup](/ho
 
 A test calls the pure check directly:
 
+<!-- rust-check: skip partial -- uses the app definitions from the page text -->
 ```rust
 pub fn check_definitions() -> bool {
     horsies::check(&definitions()).is_ok()

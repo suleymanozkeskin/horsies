@@ -10,7 +10,7 @@ repository = "https://github.com/suleymanozkeskin/horsies"
 [features]
 default = []
 # `acme web`: the monitoring UI through horsies::web::router.
-web = ["horsies/web", "dep:axum", "tokio/net"]
+web = ["dep:axum", "tokio/net"]
 
 [dependencies]
 axum = { version = "0.8", optional = true }

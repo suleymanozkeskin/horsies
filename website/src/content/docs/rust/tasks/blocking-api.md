@@ -16,7 +16,7 @@ connections of the client, and blocks the calling thread until the answer is rea
 ```rust
 use std::time::Duration;
 
-use horsies::{AttemptStop, BlockingTask, BlockingTaskSpec, Config, Database, Definitions, Execution, NoError, SendOutcome, Task, WaitAnswer};
+use horsies::{AttemptStop, BlockingTask, BlockingTaskSpec, Config, Database, Definitions, Execution, NoError, Reason, SendOutcome, Task, WaitAnswer};
 
 pub struct AddNumbers;
 

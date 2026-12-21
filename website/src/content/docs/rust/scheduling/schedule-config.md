@@ -46,6 +46,24 @@ impl Task for BuildReport {
     }
 }
 
+pub struct CleanCache;
+
+#[horsies::task]
+impl Task for CleanCache {
+    const NAME: &'static str = "clean_cache";
+    type Input = ();
+    type Output = ();
+    type Error = NoError;
+
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, Duration::from_secs(30))
+    }
+
+    async fn run(_attempt: Attempt, _input: ()) -> Result<(), AttemptStop<NoError>> {
+        Ok(())
+    }
+}
+
 pub fn nightly_eu_report() -> Schedule {
     let call = BuildReport::call(RegionInput { region: "eu".to_owned() });
     Schedule::new("nightly-eu-report", call, SchedulePattern::daily(3, 0), chrono_tz::Europe::Berlin, 3)

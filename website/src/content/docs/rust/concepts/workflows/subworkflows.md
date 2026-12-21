@@ -16,6 +16,7 @@ a child with `WorkflowContext::run_child` or `ctx.start_child`; a graph makes a 
 A child is an ordinary definition with its own `NAME`, `VERSION` and associated types. List it in `Definitions`
 along with its parent. A parent whose child is not listed fails the check (`DEFINITION_NOT_LISTED`).
 
+<!-- rust-check: skip partial -- CountItems and CountInput are illustrative definitions -->
 ```rust
 use std::time::Duration;
 

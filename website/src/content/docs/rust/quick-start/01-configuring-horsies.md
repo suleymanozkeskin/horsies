@@ -13,6 +13,7 @@ and gives a client.
 
 ## Definitions and Config
 
+<!-- rust-check: skip partial -- SendWelcomeEmail is defined in the defining tasks page -->
 ```rust
 use std::time::Duration;
 

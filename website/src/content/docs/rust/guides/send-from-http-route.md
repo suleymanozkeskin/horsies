@@ -11,6 +11,7 @@ A route handler sends a task with `Client::send_keyed(call, Once::keep(key, keep
 request safe: while the run is open, and for `keep` after it ends, the same request gives the existing run and
 `KeyConflict` names another request that holds the key and nothing was written.
 
+<!-- rust-check: skip partial -- SendReceipt is defined in the sending tasks page -->
 ```rust
 use std::sync::Arc;
 use std::time::Duration;
