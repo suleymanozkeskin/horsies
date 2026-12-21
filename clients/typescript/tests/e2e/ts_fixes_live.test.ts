@@ -113,7 +113,12 @@ describe("a live worker ends and refuses as the spec says", () => {
   test("the end of a body that is no result, has the wrong type or names an undeclared error; refused send options and inputs", { timeout: TIMEOUT_MS }, async () => {
     await withLiveWorker("tsfix_ends", async (client) => {
       assert.equal(codeOf(await endOf(client, NOT_A_RESULT, 1)), "RETURN_NOT_A_TASK_RESULT");
-      assert.equal(codeOf(await endOf(client, WRONG_TYPE, 1)), "RETURN_TYPE_MISMATCH");
+      const wrongType = await endOf(client, WRONG_TYPE, 1);
+      assert.equal(codeOf(wrongType), "RETURN_TYPE_MISMATCH");
+      assert.equal(
+        (wrongType["reason"] as { readonly detail?: string }).detail,
+        "the return value does not fit the declared type: $: expected safe integer, got string",
+      );
       assert.equal(codeOf(await endOf(client, UNDECLARED, 1)), "RETURN_TYPE_MISMATCH");
       assert.equal(codeOf(await endOf(client, FRACTIONAL, 1)), "RETURN_TYPE_MISMATCH");
       assert.equal(codeOf(await endOf(client, TEXT_INPUT, "not an integer")), "STORED_INPUT_UNREADABLE");

@@ -116,6 +116,7 @@ export type {
   ChildEndDeadline,
   ChildEndFailure,
   ChildEndReason,
+  ChildPending,
   ChildProcessExitKind,
   ChildProcessFacts,
   ChildProcessIncidentEvent,
