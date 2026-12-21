@@ -8,11 +8,11 @@ import { describe, test } from "bun:test";
 
 import { requireDevAddon } from "../../horsies/src/native/dev-addon.ts";
 import { Definitions, defineTask, implement, Queue, Retention } from "../../horsies/src/index.ts";
-import { taskRunIdToUuid } from "../../horsies/src/v9/ids.ts";
-import { ok } from "../../horsies/src/v9/results.ts";
-import { h } from "../../horsies/src/v9/schema.ts";
-import { TestRuntime } from "../../horsies/src/v9/test_runtime.ts";
-import { Duration } from "../../horsies/src/v9/units.ts";
+import { taskRunIdToUuid } from "../../horsies/src/engine/ids.ts";
+import { ok } from "../../horsies/src/engine/results.ts";
+import { h } from "../../horsies/src/engine/schema.ts";
+import { TestRuntime } from "../../horsies/src/engine/test_runtime.ts";
+import { Duration } from "../../horsies/src/engine/units.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 requireDevAddon();

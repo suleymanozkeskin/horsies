@@ -1,4 +1,4 @@
-"""Generate horsies/src/code_sets.rs: the exact code types and the reason sets of API v10, from the model.
+"""Generate horsies/src/code_sets.rs: the exact code types and the reason sets of the API specification, from the model.
 
 Input: the model (tools/model.py reads model/*.toml) and model/forms-rust.toml (the split forms). Output, in one file:
 - `ReasonCode`: one variant per distinct code text over the ReasonCode catalog and the coded catalogs (flat; no

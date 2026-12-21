@@ -50,7 +50,7 @@ const DAY: Duration = Duration::from_secs(86_400);
 /// s. `Scheduler`: `check_interval` 1 s. A workflow: `max_steps_per_segment`
 /// 1,000.
 #[test]
-fn the_defaults_table_equals_the_defaults_that_the_v9_files_state() {
+fn the_defaults_table_equals_the_defaults_that_the_specification_states() {
     let defaults = CLIENT_DEFAULTS;
     assert_eq!(
         defaults.database,
@@ -496,25 +496,25 @@ async fn a_typed_caller_request_that_fails_to_build_runs_the_abort_statement_onc
 }
 
 /// The database settings of v9 `Database(url)` with no other value.
-fn v9_database() -> DatabaseSettings {
+fn default_database_settings() -> DatabaseSettings {
     DatabaseSettings::with_defaults(crate::manifest::core_database_url("postgresql://u@h/d"))
 }
 
 #[test]
 fn log_statements_sets_the_statement_log_of_the_config() {
-    let off =
-        ConnectInputs::parse(&v9_database(), PoolProfile::Producer).expect("the settings parse");
+    let off = ConnectInputs::parse(&default_database_settings(), PoolProfile::Producer)
+        .expect("the settings parse");
     assert!(!off.config().echo);
     let settings = DatabaseSettings {
         log_statements: true,
-        ..v9_database()
+        ..default_database_settings()
     };
     let on = ConnectInputs::parse(&settings, PoolProfile::Producer).expect("the settings parse");
     assert!(on.config().echo);
 }
 
 #[test]
-fn the_v9_database_settings_give_the_pool_config_of_their_values() {
+fn the_default_database_settings_give_the_pool_config_of_their_values() {
     let settings = DatabaseSettings {
         session: SessionConnection::PoolerSessionUrl(crate::manifest::core_database_url(
             "postgresql://u@h:6432/d",
@@ -523,7 +523,7 @@ fn the_v9_database_settings_give_the_pool_config_of_their_values() {
         acquire_timeout: Duration::from_secs(12),
         recycle_after: Duration::from_secs(600),
         tcp_user_timeout: Duration::from_millis(15_000),
-        ..v9_database()
+        ..default_database_settings()
     };
     let inputs =
         ConnectInputs::parse(&settings, PoolProfile::Producer).expect("the settings parse");
@@ -558,7 +558,7 @@ fn database_durations_with_a_part_below_one_millisecond_keep_their_microseconds_
         acquire_timeout: Duration::from_micros(500),
         recycle_after: Duration::from_micros(1_500),
         tcp_user_timeout: Duration::from_micros(250),
-        ..v9_database()
+        ..default_database_settings()
     };
     let inputs = ConnectInputs::parse(&settings, PoolProfile::Producer).expect("500 us is valid");
     let config = inputs.config();
@@ -587,7 +587,7 @@ fn database_durations_with_a_part_below_one_millisecond_keep_their_microseconds_
 fn a_database_length_with_a_part_below_one_microsecond_is_refused_with_its_field() {
     let settings = DatabaseSettings {
         acquire_timeout: Duration::from_nanos(500),
-        ..v9_database()
+        ..default_database_settings()
     };
     let refused = ConnectInputs::parse(&settings, PoolProfile::Producer)
         .expect_err("a fraction of a microsecond is refused");
@@ -604,7 +604,7 @@ fn a_database_length_with_a_part_below_one_microsecond_is_refused_with_its_field
 fn a_database_length_above_64_bits_of_microseconds_is_refused_with_its_field() {
     let settings = DatabaseSettings {
         tcp_user_timeout: Duration::from_secs(u64::MAX),
-        ..v9_database()
+        ..default_database_settings()
     };
     let refused = ConnectInputs::parse(&settings, PoolProfile::Producer)
         .expect_err("the microseconds do not fit 64 bits");

@@ -163,7 +163,7 @@ select = ["all"]
 #     `# SAFETY:` comment naming the check that follows, or a `TypeGuard`), dicts are
 #     typed `dict[str, Any]` (a `TypedDict` per record), casts lack a SAFETY comment, and
 #     tag decoding is an `if` ladder over string literals (a `match` over the tag).
-# The files that tools/gen_context_calls.py and tools/gen_outcome_types.py write from the v10 stubs.
+# The files that tools/gen_context_calls.py and tools/gen_outcome_types.py write from the spec stubs.
 # The Any returns and Any parameters of these files are the types of the stubs (the spec in the roadmap
 # design files); they change when the stubs name a typed result per call.
 #   _context_calls.py: 25 no-any-returns, 12 no-any-parameters, 12 require-safety-comment (casts in the stub bodies of tools/context_bodies.py)

@@ -1,7 +1,7 @@
 // Regression test of the TypeScript defect that MOD-02 and MIX-01 to -03 found: the client marks the task run that holds
 // the host event loop, so a shared async task that blocks the loop ends TASK_BLOCKED_EVENT_LOOP. The blocker blocks
 // after an await, so the worker runs on Node, whose Promise hooks mark the run at each continuation (Bun has none:
-// horsies/src/v9/loop_marks.ts). A body that blocks before its first await is named on Bun too: the client holds the
+// horsies/src/engine/loop_marks.ts). A body that blocks before its first await is named on Bun too: the client holds the
 // run for the synchronous part of each body call.
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";

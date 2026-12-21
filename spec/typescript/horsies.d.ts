@@ -1,5 +1,5 @@
 // horsies public API v10, TypeScript client (async only). A projection of the language-neutral model in
-// `api/v10/model/`; `api/v10/tools/check_parity.py` compares the two.
+// `spec/model/`; `spec/tools/check_parity.py` compares the two.
 //
 // The shape:
 // - No call throws. A call gives its outcome as a value. Only a defect of the code throws `HorsiesDefect`.

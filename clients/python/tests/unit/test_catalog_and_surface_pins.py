@@ -25,15 +25,15 @@ from horsies.core import compile as compile_mod
 from horsies.core import refusals as refusal_mod
 # SAFETY: the test pins the behaviour of this private helper of the conftest: no public name exposes it
 from tests.conftest import _admin_url_and_prefix  # pyright: ignore[reportPrivateUsage]
-from tests.v10_paths import V10_ROOT
+from tests.spec_paths import SPEC_ROOT
 
 _PY_CLIENT_DIR = pathlib.Path(__file__).resolve().parents[2]
-_V10_STUB_DIR = V10_ROOT / 'python' / 'horsies'
+_SPEC_STUB_DIR = SPEC_ROOT / 'python' / 'horsies'
 
 
-def _extract_v10_exported_names() -> set[str]:
+def _extract_spec_exported_names() -> set[str]:
     names: set[str] = set()
-    for pyi in sorted(_V10_STUB_DIR.glob('*.pyi')):
+    for pyi in sorted(_SPEC_STUB_DIR.glob('*.pyi')):
         tree = ast.parse(pyi.read_text(encoding='utf-8'))
         for node in tree.body:
             if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -65,12 +65,12 @@ def _catalog_enum_classes() -> list[type[enum.Enum]]:
 
 _CATALOG_ENUMS = _catalog_enum_classes()
 
-_IN_V10_NOT_IN_CORE: dict[str, set[str]] = {
+_IN_SPEC_NOT_IN_CORE: dict[str, set[str]] = {
     # The core catalog does not name `create` and `check` as calls of a refusal yet.
     'CallName': {'CREATE', 'CHECK'},
 }
 """Names that the v10 public enum has and the generated core catalog has not yet. The test fails when the core catalog adds one."""
-_IN_CORE_NOT_IN_V10: dict[str, set[str]] = {
+_IN_CORE_NOT_IN_SPEC: dict[str, set[str]] = {
     # Codes of the Rust client only (a panic strategy; an option that a typed schedule target does not take). The
     # worker seat check is on this surface.
     'CheckProblemCode': {
@@ -82,10 +82,10 @@ _IN_CORE_NOT_IN_V10: dict[str, set[str]] = {
 """Names that the generated core catalog has and the v10 public enum has not. The test fails when the core catalog removes one."""
 
 
-def test_v10_public_surface_exact_match() -> None:
+def test_public_surface_exact_match() -> None:
     """Every public name of the v10 stubs is exported by `horsies`, with zero missing and zero extra names."""
     assert horsies.__version__ == '0.9.0'
-    expected = _extract_v10_exported_names()
+    expected = _extract_spec_exported_names()
     assert len(expected) > 800
     actual = set(horsies.__all__) - {'__version__'}
     assert expected - actual == set(), f'missing names: {sorted(expected - actual)}'
@@ -131,8 +131,8 @@ def test_catalog_enum_has_no_aliases_and_prints_code_value(enum_cls: type[enum.E
             public = {m.name: m.value for m in pub_cls}
             wire = {m.name: m.value for m in enum_cls}
             assert {k: v for k, v in public.items() if k in wire} == {k: v for k, v in wire.items() if k in public}
-            assert set(public) - set(wire) == _IN_V10_NOT_IN_CORE.get(enum_cls.__name__, set())
-            assert set(wire) - set(public) == _IN_CORE_NOT_IN_V10.get(enum_cls.__name__, set())
+            assert set(public) - set(wire) == _IN_SPEC_NOT_IN_CORE.get(enum_cls.__name__, set())
+            assert set(wire) - set(public) == _IN_CORE_NOT_IN_SPEC.get(enum_cls.__name__, set())
 
 
 def test_core_stub_names_match_built_extension() -> None:
@@ -367,13 +367,13 @@ def test_signal_refusal_alias_names_resolve() -> None:
     assert horsies.RunAlreadyEnded.__name__ == 'RunAlreadyEnded'
 
 
-def test_python_tests_have_no_absolute_v10_spec_paths() -> None:
+def test_python_tests_have_no_absolute_spec_paths() -> None:
     tests_dir = pathlib.Path(__file__).resolve().parents[1]
     targets = (
-        tests_dir / 'typing' / 'test_v10_typecheck.py',
-        tests_dir / 'integration' / 'test_v10_fixtures_check.py',
+        tests_dir / 'typing' / 'test_spec_typecheck.py',
+        tests_dir / 'integration' / 'test_spec_fixtures_check.py',
         tests_dir / 'unit' / 'test_catalog_and_surface_pins.py',
-        tests_dir / 'v10_programs_support.py',
+        tests_dir / 'spec_programs_support.py',
     )
     needle = '/' + 'Users/'
     offenders = [str(path.relative_to(tests_dir)) for path in targets if needle in path.read_text(encoding='utf-8')]

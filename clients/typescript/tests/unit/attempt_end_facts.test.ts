@@ -6,8 +6,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import type { ReadAttemptsAnsAttemptsItem } from "../../horsies/src/_catalog/wire_ops.ts";
-import { decodeAttemptEnd } from "../../horsies/src/v9/app.ts";
-import { HorsiesDefect } from "../../horsies/src/v9/results.ts";
+import { decodeAttemptEnd } from "../../horsies/src/engine/app.ts";
+import { HorsiesDefect } from "../../horsies/src/engine/results.ts";
 
 const ENDED_AT_US = 1_800_000_000_000_000;
 

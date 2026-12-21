@@ -29,7 +29,7 @@ import {
   type Shipment,
 } from "./programs/fulfilment.ts";
 import { OTLP_ENDPOINT_VARIABLE, program } from "./programs/observed_fulfilment.ts";
-import { workflowRunIdToUuid } from "../../../horsies/src/v9/ids.ts";
+import { workflowRunIdToUuid } from "../../../horsies/src/engine/ids.ts";
 
 const APPROVER = "obs03approver7f3a";
 

@@ -25,9 +25,10 @@ use crate::catalog::{
 };
 use crate::check::CheckProblemCode;
 use crate::operations::{CallName, LostCallRecord, LostCallText};
-use crate::refusal::v9_lists::{
-    V9_CALL_NAMES, V9_CHECK_PROBLEM_CODES, V9_DEPLOY_CODES, V9_DOMAIN_CLASSES,
-    V9_INVALID_CALL_CODES, V9_REFUSAL_CODES, V9_RETRY_CONDITIONS, V9_TRANSIENT_CODES,
+use crate::refusal::expected_lists::{
+    EXPECTED_CALL_NAMES, EXPECTED_CHECK_PROBLEM_CODES, EXPECTED_DEPLOY_CODES,
+    EXPECTED_DOMAIN_CLASSES, EXPECTED_INVALID_CALL_CODES, EXPECTED_REFUSAL_CODES,
+    EXPECTED_RETRY_CONDITIONS, EXPECTED_TRANSIENT_CODES,
 };
 use crate::refusal::AbortNotConfirmed;
 
@@ -347,8 +348,11 @@ pub(crate) fn one_of_each_domain_class() -> Vec<ClassSample> {
 }
 
 #[test]
-fn the_flat_refusal_catalog_equals_the_v9_list_member_by_member_and_in_order() {
-    assert_eq!(wire_values::<RefusalCode>(), V9_REFUSAL_CODES.to_vec());
+fn the_flat_refusal_catalog_equals_the_expected_list_member_by_member_and_in_order() {
+    assert_eq!(
+        wire_values::<RefusalCode>(),
+        EXPECTED_REFUSAL_CODES.to_vec()
+    );
 }
 
 #[test]
@@ -373,16 +377,15 @@ fn the_three_group_catalogs_map_into_the_flat_catalog_with_their_own_text() {
         InvalidCallCode::as_str,
         RefusalCode::from,
     );
-    for (group, v9) in [
-        (&transient, V9_TRANSIENT_CODES.to_vec()),
-        (&deploy, V9_DEPLOY_CODES.to_vec()),
-        (&invalid, V9_INVALID_CALL_CODES.to_vec()),
+    for (group, mut expected) in [
+        (&transient, EXPECTED_TRANSIENT_CODES.to_vec()),
+        (&deploy, EXPECTED_DEPLOY_CODES.to_vec()),
+        (&invalid, EXPECTED_INVALID_CALL_CODES.to_vec()),
     ] {
         for (own, flat) in group {
             assert_eq!(own, flat);
         }
         let mut texts: Vec<&str> = group.iter().map(|(own, _)| *own).collect();
-        let mut expected = v9;
         texts.sort_unstable();
         expected.sort_unstable();
         assert_eq!(texts, expected);
@@ -390,26 +393,26 @@ fn the_three_group_catalogs_map_into_the_flat_catalog_with_their_own_text() {
 }
 
 #[test]
-fn the_check_problem_catalog_equals_the_v9_list_member_by_member_and_in_order() {
+fn the_check_problem_catalog_equals_the_expected_list_member_by_member_and_in_order() {
     assert_eq!(
         wire_values::<CheckProblemCode>(),
-        V9_CHECK_PROBLEM_CODES.to_vec()
+        EXPECTED_CHECK_PROBLEM_CODES.to_vec()
     );
 }
 
 #[test]
-fn the_call_name_catalog_equals_the_v9_list_member_by_member_and_in_order() {
-    assert_eq!(wire_values::<CallName>(), V9_CALL_NAMES.to_vec());
-    assert_eq!(CallName::ALL.len(), V9_CALL_NAMES.len());
+fn the_call_name_catalog_equals_the_expected_list_member_by_member_and_in_order() {
+    assert_eq!(wire_values::<CallName>(), EXPECTED_CALL_NAMES.to_vec());
+    assert_eq!(CallName::ALL.len(), EXPECTED_CALL_NAMES.len());
 }
 
 #[test]
-fn the_retry_condition_catalog_equals_the_v9_list_member_by_member_and_in_order() {
+fn the_retry_condition_catalog_equals_the_expected_list_member_by_member_and_in_order() {
     let texts: Vec<&str> = RetryCondition::ALL
         .iter()
         .map(|condition| condition.as_str())
         .collect();
-    assert_eq!(texts, V9_RETRY_CONDITIONS.to_vec());
+    assert_eq!(texts, EXPECTED_RETRY_CONDITIONS.to_vec());
 }
 
 #[test]
@@ -435,13 +438,15 @@ fn every_database_and_call_class_has_its_code_and_the_retry_condition_of_its_gro
 }
 
 #[test]
-fn every_domain_class_has_the_code_and_the_retry_condition_of_v9() {
+fn every_domain_class_has_the_code_and_the_retry_condition_of_its_expected_row() {
     let classes = one_of_each_domain_class();
-    assert_eq!(classes.len(), V9_DOMAIN_CLASSES.len());
-    for ((code, kind), (v9_code, v9_retry)) in classes.iter().zip(V9_DOMAIN_CLASSES) {
-        assert_eq!(code, &v9_code);
-        assert_eq!(kind.code().wire_value(), v9_code, "{kind:?}");
-        assert_eq!(kind.retry().as_str(), v9_retry, "{kind:?}");
+    assert_eq!(classes.len(), EXPECTED_DOMAIN_CLASSES.len());
+    for ((code, kind), (expected_code, expected_retry)) in
+        classes.iter().zip(EXPECTED_DOMAIN_CLASSES)
+    {
+        assert_eq!(code, &expected_code);
+        assert_eq!(kind.code().wire_value(), expected_code, "{kind:?}");
+        assert_eq!(kind.retry().as_str(), expected_retry, "{kind:?}");
     }
 }
 
@@ -473,11 +478,11 @@ fn the_classes_are_the_three_groups_and_the_55_domain_classes() {
             .code()
             .wire_value(),
     );
-    let mut expected = V9_REFUSAL_CODES.to_vec();
+    let mut expected = EXPECTED_REFUSAL_CODES.to_vec();
     every_code.sort_unstable();
     expected.sort_unstable();
     assert_eq!(every_code, expected);
-    assert_eq!(V9_DOMAIN_CLASSES.len() + 3, 62);
+    assert_eq!(EXPECTED_DOMAIN_CLASSES.len() + 3, 62);
 }
 
 #[test]

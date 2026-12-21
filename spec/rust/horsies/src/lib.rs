@@ -1,7 +1,7 @@
 //! horsies API v10, the Rust client: the full public surface, as types and signatures.
 //!
 //! Every body is `unimplemented!()`: only `cargo check` runs on this crate. The language-neutral model
-//! (`api/v10/model/`) is the master; this crate is its Rust projection.
+//! (`spec/model/`) is the master; this crate is its Rust projection.
 //!
 //! The shape:
 //! - No call panics. A call gives its outcome as a value.
@@ -40,7 +40,7 @@ macro_rules! code_text {
         impl $name {
             /// The stable code text (`"DATABASE_UNREACHABLE"`).
             pub fn text(self) -> &'static str {
-                unimplemented!("API v10 design crate")
+                unimplemented!("API design crate")
             }
         }
 
@@ -64,7 +64,7 @@ macro_rules! catalog_codes {
         }
         impl From<$name> for crate::code_sets::ReasonCode {
             fn from(code: $name) -> crate::code_sets::ReasonCode {
-                unimplemented!("API v10 design crate")
+                unimplemented!("API design crate")
             }
         }
     )*};

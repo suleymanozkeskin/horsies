@@ -1,4 +1,4 @@
-"""Runs the v10 parity checker on the real client sources instead of the projection stubs.
+"""Runs the spec parity checker on the real client sources instead of the projection stubs.
 
 Usage: python tools/check_parity_real.py [spec directory] [--verbose]
 With no directory argument, reads `spec/` at the repository root.

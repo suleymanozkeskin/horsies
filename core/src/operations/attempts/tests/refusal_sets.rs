@@ -60,7 +60,7 @@ fn the_refusals_of_a_publish_are_the_invalid_call_and_deploy_classes() {
 }
 
 #[test]
-fn the_refusals_of_a_published_read_are_the_v9_union_of_attempt_read_published() {
+fn the_refusals_of_a_published_read_are_the_expected_union_of_attempt_read_published() {
     assert_eq!(
         as_set(ReadPublishedFromAttempt::REFUSALS),
         expected(&[RefusalCode::ValueErased])

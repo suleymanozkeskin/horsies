@@ -17,5 +17,5 @@ use crate::blocking::Client;
 ///
 /// The client is closed before `run` returns. Call it from a plain `fn main`, not from an async runtime.
 pub fn run(client: Client) -> std::process::ExitCode {
-    unimplemented!("API v10 design crate")
+    unimplemented!("API design crate")
 }

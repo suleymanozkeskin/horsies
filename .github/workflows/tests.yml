@@ -900,7 +900,7 @@ jobs:
   # imports `horsies` by its name, which tests/tsconfig.json maps to the source
   # entry, and loads the dev addon of typescript-addon. The packed package is
   # checked by typescript-packages.yml, which installs it from a local registry
-  # and loads its own addon. tests/e2e/v10_programs_live.test.ts reads the frozen
+  # and loads its own addon. tests/e2e/spec_programs_live.test.ts reads the frozen
   # programs of the API from a folder that is not in the repository, so no job
   # runs it.
   typescript-e2e:

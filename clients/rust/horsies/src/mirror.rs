@@ -3254,7 +3254,7 @@ pub(crate) fn reason_code_to_core(value: ReasonCode) -> Option<horsies_core::ref
     }
 }
 
-/// The reason code of a core code. `None` for a code that the API model does not list (a v9 code that has no
+/// The reason code of a core code. `None` for a code that the API model does not list (a code that has no
 /// reason of its own).
 pub(crate) fn reason_code_of_core(value: horsies_core::refusal::RefusalCode) -> Option<ReasonCode> {
     match value {

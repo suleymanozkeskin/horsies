@@ -1,4 +1,4 @@
-"""Writes horsies/__init__.py: every public name of the v10 stubs, imported from the module of the same name.
+"""Writes horsies/__init__.py: every public name of the spec stubs, imported from the module of the same name.
 
 Usage: python tools/gen_init.py <stub directory> <package directory>
 Exit 0: the file is written. Exit 2: a public name of a stub is missing in its module of the package (listed).
@@ -53,7 +53,7 @@ def main(argv: list[str]) -> int:
         f'"""horsies Python client public API ({version}).',
         '',
         'Importing `horsies` starts no runtime, no thread, and no database connection.',
-        'Written by tools/gen_init.py from the public names of the v10 stubs. Do not edit.',
+        'Written by tools/gen_init.py from the public names of the spec stubs. Do not edit.',
         '"""',
         '',
         'from __future__ import annotations',

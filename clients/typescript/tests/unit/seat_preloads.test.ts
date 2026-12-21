@@ -4,8 +4,8 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { bunPreloads, splitOptionWords } from "../../horsies/src/v9/seat_preloads.ts";
-import { HorsiesDefect } from "../../horsies/src/v9/results.ts";
+import { bunPreloads, splitOptionWords } from "../../horsies/src/engine/seat_preloads.ts";
+import { HorsiesDefect } from "../../horsies/src/engine/results.ts";
 
 describe("the words of an option text", () => {
   test("are split at blanks, with quotes and backslashes kept as a command line keeps them", () => {

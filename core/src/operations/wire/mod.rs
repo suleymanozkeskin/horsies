@@ -106,6 +106,6 @@ pub enum WireReply {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod expected_unions;
 #[cfg(test)]
-pub(crate) mod v9_unions;
+mod tests;

@@ -30,7 +30,7 @@ macro_rules! opaque_id {
             type Err = InvalidCall<ParseInvalid>;
             /// Refuses `TextFormMalformed`, `TextOfAnotherKind` or `TextFromNewerFormat`.
             fn from_str(text: &str) -> Result<$name, InvalidCall<ParseInvalid>> {
-                unimplemented!("API v10 design crate")
+                unimplemented!("API design crate")
             }
         }
         impl fmt::Display for $name {
@@ -78,7 +78,7 @@ pub struct FeedPosition {
 impl FromStr for FeedPosition {
     type Err = InvalidCall<ParseInvalid>;
     fn from_str(text: &str) -> Result<FeedPosition, InvalidCall<ParseInvalid>> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -188,10 +188,10 @@ pub enum RefFact<T> {
 
 impl<T> RefFact<T> {
     pub fn known(self) -> Option<T> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn is_known(&self) -> bool {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -227,7 +227,7 @@ macro_rules! ref_common {
         }
         impl<$($param),*> Clone for $name<$($param),*> {
             fn clone(&self) -> Self {
-                unimplemented!("API v10 design crate")
+                unimplemented!("API design crate")
             }
         }
         impl<$($param),*> fmt::Debug for $name<$($param),*> {
@@ -247,32 +247,32 @@ ref_common!(GraphRunRef<In, T>, WorkflowRunId);
 
 impl<In, T, E> TaskRunRef<In, T, E> {
     pub fn task_name(&self) -> RefFact<&str> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
 impl TaskRunRef<EncodedValue, EncodedValue, EncodedError> {
     /// A ref from the id alone: no definition check, values left encoded.
     pub fn of_id(id: TaskRunId) -> TaskRunRef<EncodedValue, EncodedValue, EncodedError> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
 impl<In, T, E> DurableRunRef<In, T, E> {
     pub fn workflow_name(&self) -> RefFact<&str> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn workflow_version(&self) -> RefFact<u16> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
 impl<In, T> GraphRunRef<In, T> {
     pub fn workflow_name(&self) -> RefFact<&str> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn workflow_version(&self) -> RefFact<u16> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -281,14 +281,14 @@ impl<In, T> GraphRunRef<In, T> {
 impl DurableRunRef<EncodedValue, EncodedValue, EncodedError> {
     /// A ref from the id alone, for a durable-function run: no definition check, values left encoded.
     pub fn of_id(id: WorkflowRunId) -> DurableRunRef<EncodedValue, EncodedValue, EncodedError> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
 impl GraphRunRef<EncodedValue, EncodedValue> {
     /// A ref from the id alone, for a graph run: no definition check, values left encoded.
     pub fn of_id(id: WorkflowRunId) -> GraphRunRef<EncodedValue, EncodedValue> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -565,7 +565,7 @@ pub enum TaskRunStatus {
 impl fmt::Display for TaskRunStatus {
     /// The text form: `OPEN <code>` or `ENDED <end>` (`OPEN RUNNING`, `ENDED COMPLETED`).
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -624,7 +624,7 @@ impl fmt::Display for WorkflowRunStatus {
     /// The text form: `OPEN <code>`, `PAUSED <reason>`, `<code> <quarantine reason>`, `QUARANTINED_WHILE_PAUSED
     /// <quarantine reason> <pause reason>` or `ENDED <end>` (`OPEN ACTIVE`, `QUARANTINED_WHILE_ENDING JOURNAL_MISMATCH`).
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -801,7 +801,7 @@ impl fmt::Display for AttemptFacts {
     /// The text form: `OPEN`, `RELEASED_AT_DRAIN`, or `ENDED` and the end: `ENDED COMPLETED`, `ENDED FAILED`, `ENDED BY_HORSIES <code>`,
     /// `ENDED CANCELLED <cause>`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -942,7 +942,7 @@ impl fmt::Display for StepFacts {
     /// The text form: `OPEN <state>`, `ENDED <state word of the end> <end>`, `SKIPPED` or `RELEASED` (`OPEN STARTED`,
     /// `ENDED SUCCEEDED COMPLETED`).
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 

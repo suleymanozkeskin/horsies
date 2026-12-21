@@ -5,8 +5,8 @@
 // (`MAYBE_SENT`). The engine gives a reply (an answer) or a wire refusal; this module turns them into the outcome
 // of the verb. A lost reply keeps the facts that `app.repeat` needs: the run ids and the text form of the lost call.
 
-import { HorsiesDefect, isWireReason, lostCallOf, lostCallText, makeLostReply } from "../v9/results.ts";
-import type { WireRefusal } from "../v9/results.ts";
+import { HorsiesDefect, isWireReason, lostCallOf, lostCallText, makeLostReply } from "../engine/results.ts";
+import type { WireRefusal } from "../engine/results.ts";
 import { makeOutcome } from "./outcomes.ts";
 import type { LedgerSlot } from "./outcomes.ts";
 import type { LostReply, OutcomeUnknowable, Reason, TaskRunId, WorkflowRunId } from "./types.ts";

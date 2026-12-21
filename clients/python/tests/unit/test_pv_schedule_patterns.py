@@ -99,7 +99,7 @@ def test_an_interval_of_zero_a_negative_interval_and_one_with_microseconds_are_r
 
 
 @pytest.mark.parametrize('every', [timedelta(seconds=1), timedelta(days=365), timedelta(days=400)])
-def test_an_interval_of_one_second_and_an_interval_above_a_year_are_accepted_because_v10_has_no_maximum(
+def test_an_interval_of_one_second_and_an_interval_above_a_year_are_accepted_with_no_maximum(
     every: timedelta,
 ) -> None:
     assert _fires(horsies.SchedulePattern.interval(every), 1) == ['2026-01-01 00:00:00']

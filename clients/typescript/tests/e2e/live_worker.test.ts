@@ -36,7 +36,7 @@ const HORSIES_INDEX_URL = pathToFileURL(
 ).href;
 
 const CHILD_HOST_URL = pathToFileURL(
-  path.resolve(import.meta.dirname, "../../horsies/src/v9/child_host.ts"),
+  path.resolve(import.meta.dirname, "../../horsies/src/engine/child_host.ts"),
 ).href;
 
 const WRITE_RETRY_LIMIT = 40;

@@ -327,7 +327,7 @@ fn the_widest_test_runtime_call_fits_the_wire_bound_and_the_names_are_distinct()
 
 /// The test runtime operations on the wire answer as v9 states.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_test_runtime_operations_answer_their_v9_forms_and_refusals() {
+async fn the_test_runtime_operations_answer_their_client_forms_and_refusals() {
     let database = TestDatabase::create_empty().await;
     let runtime = runtime_on(&database).await;
     let (now, _) = answered(test_call(&runtime, "clock_now", json!({})).await);
@@ -419,7 +419,7 @@ async fn a_malformed_test_runtime_call_is_a_defect_of_the_client_library() {
 /// `InvalidCall` on the `url`, a bad definition as `InvalidConfig` and a
 /// crash limit outside its bound as `InvalidCall`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn create_answers_its_v9_refusals() {
+async fn create_answers_its_expected_refusals() {
     let production = TestDatabase::create().await;
     let Err(error) = TestRuntime::create(definitions(), production.url()).await else {
         panic!("a production schema is refused");

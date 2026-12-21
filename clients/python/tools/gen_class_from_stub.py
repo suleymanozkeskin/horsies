@@ -1,4 +1,4 @@
-"""Writes the source of classes of the client from the v10 projection stubs and a table of bodies.
+"""Writes the source of classes of the client from the spec projection stubs and a table of bodies.
 
 The signature, the overloads and the docstring of every member come from the stub, so the client has the surface of
 the stub by construction. The behaviour comes from the table of bodies of the class (`BODIES`, a dict keyed by

@@ -46,28 +46,28 @@ pub struct Database {
 
 impl Database {
     pub fn new(url: impl Into<String>) -> Database {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn pool_size(self, size: u32) -> Database {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn acquire_timeout(self, timeout: Duration) -> Database {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn recycle_after(self, age: Duration) -> Database {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn tcp_user_timeout(self, timeout: Duration) -> Database {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// A transaction pooler is in front of the database; `url` is the pooler, and this is a session-mode URL for
     /// the statements that need a session (advisory locks, notices).
     pub fn pooler_session_url(self, url: impl Into<String>) -> Database {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Log each SQL statement of the client as one INFO record on the `horsies.sql` logger. Default: off.
     pub fn log_statements(self, enabled: bool) -> Database {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -82,11 +82,11 @@ pub struct AppDatabase {
 impl AppDatabase {
     /// The outbox table lives in schema `public` unless [`AppDatabase::schema`] names another.
     pub fn new(name: impl Into<String>, url: impl Into<String>, relay_wake: RelayWake) -> AppDatabase {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// The schema of the app database that holds the outbox table (1 to 63 bytes).
     pub fn schema(self, schema: impl Into<String>) -> AppDatabase {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -112,28 +112,28 @@ pub struct Cluster {
 
 impl Cluster {
     pub fn new() -> Cluster {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn stored_value_limit_bytes(self, bytes: u64) -> Cluster {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn repeat_records(self, keep: Duration) -> Cluster {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn worker_snapshots(self, keep: Duration) -> Cluster {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn incident_records(self, keep: Duration) -> Cluster {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn batches_at_once(self, count: u32) -> Cluster {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn lock_entries_for_other_apps(self, count: u32) -> Cluster {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn cluster_cap(self, cap: Cap) -> Cluster {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -146,16 +146,16 @@ pub struct WorkflowPolicy {
 
 impl WorkflowPolicy {
     pub fn new(wake_up_crash_limit: u32) -> WorkflowPolicy {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn wake_up_time_limit(self, limit: Duration) -> WorkflowPolicy {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn wake_up_time_slice(self, slice: Duration) -> WorkflowPolicy {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn linger(self, linger: Duration) -> WorkflowPolicy {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -177,16 +177,16 @@ pub struct SharedAsyncProcesses {
 
 impl SharedAsyncProcesses {
     pub fn new(spec: SharedProcessSpec) -> SharedAsyncProcesses {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn database_step_connections(self, per_process: u32) -> SharedAsyncProcesses {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn recycle_after_count(self, attempts: u32) -> SharedAsyncProcesses {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn recycle_above_memory_bytes(self, bytes: u64) -> SharedAsyncProcesses {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -199,16 +199,16 @@ pub struct SharedThreadProcesses {
 
 impl SharedThreadProcesses {
     pub fn new(spec: SharedProcessSpec) -> SharedThreadProcesses {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn database_step_connections(self, per_process: u32) -> SharedThreadProcesses {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn recycle_after_count(self, attempts: u32) -> SharedThreadProcesses {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn recycle_above_memory_bytes(self, bytes: u64) -> SharedThreadProcesses {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -221,13 +221,13 @@ pub struct IsolatedProcesses {
 
 impl IsolatedProcesses {
     pub fn new(count: u32) -> IsolatedProcesses {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn recycle_after_count(self, attempts: u32) -> IsolatedProcesses {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn recycle_above_memory_bytes(self, bytes: u64) -> IsolatedProcesses {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -240,7 +240,7 @@ pub struct ChildProcessStart {
 
 impl ChildProcessStart {
     pub fn new(function: impl Fn() + Send + Sync + 'static, max_duration: Duration) -> ChildProcessStart {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -255,47 +255,47 @@ pub struct Worker {
 
 impl Worker {
     pub fn new(name: impl Into<String>) -> Worker {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn shared_async(self, processes: SharedAsyncProcesses) -> Worker {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn shared_thread(self, processes: SharedThreadProcesses) -> Worker {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn isolated(self, processes: IsolatedProcesses) -> Worker {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn workflows(self, policy: WorkflowPolicy) -> Worker {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Attempts claimed ahead (never with a cluster cap).
     pub fn prefetch_buffer(self, attempts: u32) -> Worker {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn child_process_start(self, start: ChildProcessStart) -> Worker {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn cluster(self, cluster: Cluster) -> Worker {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn claim_lease(self, lease: Duration) -> Worker {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn beat_interval(self, interval: Duration) -> Worker {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn self_stop_after(self, after: Duration) -> Worker {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn liveness_margin(self, margin: Duration) -> Worker {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn shutdown_wait_limit(self, limit: Duration) -> Worker {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn parent_cpu(self, placement: ParentCpu) -> Worker {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -316,10 +316,10 @@ pub struct Scheduler {
 
 impl Scheduler {
     pub fn new() -> Scheduler {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn check_interval(self, interval: Duration) -> Scheduler {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -337,16 +337,16 @@ pub struct Telemetry {
 
 impl Telemetry {
     pub fn new() -> Telemetry {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn logs(self, format: LogFormat) -> Telemetry {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn metrics_port(self, port: u16) -> Telemetry {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn otlp_trace_endpoint(self, endpoint: impl Into<String>) -> Telemetry {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -381,7 +381,7 @@ pub enum CodecRoot {
 
 impl std::fmt::Display for CodecRoot {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -419,32 +419,32 @@ pub struct Config {
 
 impl Config {
     pub fn new(database: Database) -> Config {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// A write repeats a lost reply and retries a passing fault for at most this long (above 0), always with the same
     /// run id. No call: 5 seconds.
     pub fn give_up_after(self, bound: Duration) -> Config {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn worker(self, worker: Worker) -> Config {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn scheduler(self, scheduler: Scheduler) -> Config {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn app_database(self, database: AppDatabase) -> Config {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn telemetry(self, telemetry: Telemetry) -> Config {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn value_codec(self, codec: impl ValueCodec) -> Config {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Every send and start of this client gives `NotSent` / `NotStarted` with `DeployError`
     /// `SendsAndStartsTurnedOff`, for a rolling deploy.
     pub fn refuse_sends_and_starts(self) -> Config {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -655,7 +655,7 @@ pub enum CheckProblemCode {
 impl CheckProblemCode {
     /// The stable UPPER_SNAKE_CASE code text.
     pub fn text(self) -> &'static str {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -706,13 +706,13 @@ pub enum DefaultedOption {
 impl DefaultedOption {
     /// The text of the option as `check` prints it: `queue`, `retry`, `retention`, `cancel_grace`.
     pub fn text(self) -> &'static str {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
 impl std::fmt::Display for DefaultedOption {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -749,14 +749,14 @@ pub struct CheckPassed {
 
 impl std::fmt::Display for CheckPassed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
 /// The checks of `horsies check`, from code, with no worker and no database. A Rust registry is code, so this runs
 /// as a test of the app (`definitions_pass_the_check`).
 pub fn check(definitions: &Definitions) -> Result<CheckPassed, InvalidConfig> {
-    unimplemented!("API v10 design crate")
+    unimplemented!("API design crate")
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -789,10 +789,10 @@ pub trait CallerConnection: Send {
 #[cfg(feature = "tokio-postgres")]
 impl CallerConnection for tokio_postgres::Transaction<'_> {
     async fn execute(&mut self, statement: &str, params: &[&str]) -> Result<u64, CallerStatementError> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     async fn query(&mut self, statement: &str, params: &[&str]) -> Result<Vec<Vec<Option<String>>>, CallerStatementError> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -806,10 +806,10 @@ pub struct StepConnection {
 
 impl CallerConnection for StepConnection {
     async fn execute(&mut self, statement: &str, params: &[&str]) -> Result<u64, CallerStatementError> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     async fn query(&mut self, statement: &str, params: &[&str]) -> Result<Vec<Vec<Option<String>>>, CallerStatementError> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -832,50 +832,50 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
         &mut self,
         call: TaskCall<In, T, E>,
     ) -> Result<SentOnCommit<TaskRunRef<In, T, E>>, TransactionSendReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub async fn send_keyed<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         call: TaskCall<In, T, E>,
         key: Once,
     ) -> Result<SendHeld<TaskRunRef<In, T, E>, DeferredSendKeyed<TaskRunRef<In, T, E>>>, TransactionKeyedSendReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// 1 to 1,000 unkeyed sends, written in the transaction.
     pub async fn send_batch<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         calls: Vec<TaskCall<In, T, E>>,
     ) -> Result<BatchSentOnCommit<TaskRunRef<In, T, E>>, TransactionBatchSendReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// 1 to 1,000 keyed sends, held.
     pub async fn send_batch_keyed<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         items: Vec<(TaskCall<In, T, E>, Once)>,
     ) -> Result<SendBatchHeld<TaskRunRef<In, T, E>, DeferredSendBatchKeyed<TaskRunRef<In, T, E>>>, TransactionKeyedBatchSendReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub async fn start<S: StartCall>(&mut self, call: S) -> Result<StartHeld<S::Run>, TransactionStartReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub async fn start_keyed<S: StartCall>(
         &mut self,
         call: S,
         key: Once,
     ) -> Result<StartHeld<S::Run, DeferredStartKeyed<S::Run>>, TransactionKeyedStartReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub async fn start_batch<S: StartCall>(
         &mut self,
         calls: Vec<S>,
     ) -> Result<StartBatchHeld<S::Run>, TransactionBatchStartReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub async fn start_batch_keyed<S: StartCall>(
         &mut self,
         items: Vec<(S, Once)>,
     ) -> Result<StartBatchHeld<S::Run, DeferredStartBatchKeyed<S::Run>>, TransactionBatchStartReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Held: the signal finds its run at the apply, so a signal to a run that this transaction starts arrives after
     /// the commit.
@@ -884,7 +884,7 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
         run: &W,
         signal: SignalCall<P, R, K>,
     ) -> Result<SignalHeld<R>, TransactionSignalReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub async fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: LostReplyRepair>(
         &mut self,
@@ -892,11 +892,11 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
         key: Once,
         signal: SignalCall<P, R, K>,
     ) -> Result<SignalOrStartHeld<S::Run, R>, TransactionSignalOrStartReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// An unkeyed rerun, written in the transaction.
     pub async fn rerun<R: RunRef>(&mut self, source: &R, reason: &str) -> Result<RerunOnCommit<R>, R::TransactionRerunReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// A keyed rerun, held.
     pub async fn rerun_keyed<R: RunRef>(
@@ -905,7 +905,7 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
         key: Once,
         reason: &str,
     ) -> Result<RerunHeld<R, DeferredRerunKeyed<R>>, TransactionKeyedRerunReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -924,55 +924,55 @@ impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
         &mut self,
         call: TaskCall<In, T, E>,
     ) -> Result<SendHeld<TaskRunRef<In, T, E>>, OutboxCallReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub async fn send_keyed<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         call: TaskCall<In, T, E>,
         key: Once,
     ) -> Result<SendHeld<TaskRunRef<In, T, E>, DeferredSendKeyed<TaskRunRef<In, T, E>>>, OutboxCallReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub async fn send_batch<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         calls: Vec<TaskCall<In, T, E>>,
     ) -> Result<SendBatchHeld<TaskRunRef<In, T, E>>, OutboxBatchReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub async fn send_batch_keyed<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         items: Vec<(TaskCall<In, T, E>, Once)>,
     ) -> Result<SendBatchHeld<TaskRunRef<In, T, E>, DeferredSendBatchKeyed<TaskRunRef<In, T, E>>>, OutboxBatchReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub async fn start<S: StartCall>(&mut self, call: S) -> Result<StartHeld<S::Run>, OutboxCallReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub async fn start_keyed<S: StartCall>(
         &mut self,
         call: S,
         key: Once,
     ) -> Result<StartHeld<S::Run, DeferredStartKeyed<S::Run>>, OutboxCallReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub async fn start_batch<S: StartCall>(
         &mut self,
         calls: Vec<S>,
     ) -> Result<StartBatchHeld<S::Run>, OutboxBatchReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub async fn start_batch_keyed<S: StartCall>(
         &mut self,
         items: Vec<(S, Once)>,
     ) -> Result<StartBatchHeld<S::Run, DeferredStartBatchKeyed<S::Run>>, OutboxBatchReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub async fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: LostReplyRepair>(
         &mut self,
         run: &W,
         signal: SignalCall<P, R, K>,
     ) -> Result<SignalHeld<R>, OutboxCallReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub async fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: LostReplyRepair>(
         &mut self,
@@ -980,10 +980,10 @@ impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
         key: Once,
         signal: SignalCall<P, R, K>,
     ) -> Result<SignalOrStartHeld<S::Run, R>, OutboxCallReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub async fn rerun<R: RunRef>(&mut self, source: &R, reason: &str) -> Result<RerunHeld<R>, OutboxCallReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub async fn rerun_keyed<R: RunRef>(
         &mut self,
@@ -991,7 +991,7 @@ impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
         key: Once,
         reason: &str,
     ) -> Result<RerunHeld<R, DeferredRerunKeyed<R>>, OutboxCallReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -1008,10 +1008,10 @@ pub struct PageRequest {
 
 impl PageRequest {
     pub fn first(size: u32) -> PageRequest {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn after(cursor: PageCursor, size: u32) -> PageRequest {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -1024,63 +1024,63 @@ pub struct RunFilter {
 impl RunFilter {
     /// Open and non-completed task runs. Takes `definition`, `name`, `task_state` (open states), `end` and `before`.
     pub fn task_runs() -> RunFilter {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Workflow runs. Takes `definition`, `name`, `workflow_state`, `end` and `before`.
     pub fn workflow_runs() -> RunFilter {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Quarantined workflow runs of every version. Takes `definition`, `name`, `reasons` and `before`.
     pub fn quarantined() -> RunFilter {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Non-completed task runs that are not steps.
     pub fn not_completed_task_runs() -> RunFilter {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Non-completed workflow runs.
     pub fn not_completed_workflow_runs() -> RunFilter {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Claimed and running task runs (a bounded scan of at most 10,000 open entries per page: see
     /// `RunPage::scan_limit_reached`).
     pub fn live_task_runs() -> RunFilter {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn children_of<W: WorkflowRef>(run: &W) -> RunFilter {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn steps_of<W: WorkflowRef>(run: &W) -> RunFilter {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn reruns_of<R: RunRef>(run: &R) -> RunFilter {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Only runs of this definition (a workflow: this version only).
     pub fn definition<R>(self, definition: DefinitionRef<R>) -> RunFilter {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Only runs of this registered task or workflow name (every version of a workflow).
     pub fn name(self, name: &str) -> RunFilter {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn task_state(self, state: TaskRunStateCode) -> RunFilter {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn workflow_state(self, state: WorkflowRunStateCode) -> RunFilter {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn end(self, end: RunEndKind) -> RunFilter {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn reasons(self, reasons: &[QuarantineReason]) -> RunFilter {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Only runs whose ordered time is before `at` (a stable cutoff for a page loop). The ordered time of a list: the
     /// id time of the run (task runs, workflow runs, live task runs, reruns), the end time (the not-completed lists),
     /// or the time the quarantine began (quarantined runs).
     pub fn before(self, at: Timestamp) -> RunFilter {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -1094,7 +1094,7 @@ pub struct Schedules {
 impl Schedules {
     /// Creates a schedule that data owns. The schedule value is the same as a code schedule.
     pub async fn create(&self, schedule: Schedule, reason: &str) -> ScheduleCreateOutcome {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Changes a schedule that data owns to `schedule` (found by its name).
     // `change` takes the same `Schedule` value as `create` (not one argument per field).
@@ -1103,27 +1103,27 @@ impl Schedules {
         schedule: Schedule,
         reason: &str,
     ) -> CommandOutcome<ScheduleChangeReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub async fn remove(&self, name: &str, reason: &str) -> CommandOutcome<ScheduleRemoveReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Pauses the schedule: it fires no run until `resume`.
     pub async fn pause(&self, name: &str, reason: &str) -> CommandOutcome<SchedulePauseReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Resumes a paused schedule. The fire times that passed during the pause follow the schedule's `catch_up`: the
     /// newest `catch_up` of them fire once each, oldest first; the older ones are skipped and counted
     /// (`skipped_before` of the next fire).
     pub async fn resume(&self, name: &str, reason: &str) -> CommandOutcome<SchedulePauseReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Fires one fire time by hand; the manual fire and the scheduled fire of that time are one run.
     pub async fn fire(&self, name: &str, fire_time: Timestamp, reason: &str) -> FireOutcome {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub async fn state(&self, name: &str) -> Result<ScheduleState, ScheduleReadReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// The fire history of a schedule, bounded to `[from, to]` when given.
     pub async fn fires(
@@ -1133,7 +1133,7 @@ impl Schedules {
         to: Option<Timestamp>,
         page: PageRequest,
     ) -> Result<Page<Fire>, ScheduleFiresReadReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -1145,13 +1145,13 @@ pub struct Queues {
 
 impl Queues {
     pub async fn state(&self, name: &str) -> Result<QueueState, QueueReadReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub async fn pause(&self, name: &str, reason: &str) -> CommandOutcome<QueueCommandReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub async fn resume(&self, name: &str, reason: &str) -> CommandOutcome<QueueCommandReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -1183,10 +1183,10 @@ impl Limits {
         max_open: u32,
         reason: &str,
     ) -> SetMaxOpenOutcome {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub async fn state(&self, name: &str) -> Result<RunLimitState, LimitReadReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// The runs that hold or wait for places of `name`, by `key`, and by `role` (`None`: both roles). A key of the
     /// wrong kind for the limit gives `InvalidCall` (`RunLimitHasNoKeyField`, `RunLimitNotKeyedByCreatingRun`).
@@ -1197,7 +1197,7 @@ impl Limits {
         role: Option<LimitRole>,
         page: PageRequest,
     ) -> Result<RunPage, LimitRunsReadReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -1211,20 +1211,20 @@ impl Feed {
     /// Registers a feed reader. A `FeedStart::After` position is exclusive. Retention keeps unread events up to
     /// `max_lag` (1 minute or more, no maximum); after that `read` can answer `FeedGap`.
     pub async fn register(&self, name: &str, start: FeedStart, max_lag: Duration) -> RegisterOutcome {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub async fn unregister(&self, name: &str) -> UnregisterOutcome {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Reads at most 1,000 events after `after`, in feed order, and moves the reader's acknowledged position to
     /// `after`. Every event has its own position: a reader that saves the position of an event and crashes passes it
     /// as `after` and goes on at the next event, with no event lost or repeated.
     /// `max_wait`: above 0, no maximum.
     pub async fn read(&self, name: &str, after: &FeedPosition, max_wait: Duration) -> FeedReadOutcome {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub async fn current_position(&self) -> Result<FeedPosition, OpsReadReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -1237,7 +1237,7 @@ pub struct WebUi {
 impl WebUi {
     /// Handles one HTTP request (`method`, `path`) and answers `(status_code, body)`.
     pub async fn handle(&self, method: &str, path: &str) -> (u16, String) {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -1249,15 +1249,15 @@ pub struct Ops {
 
 impl Ops {
     pub async fn list_runs(&self, filter: RunFilter, page: PageRequest) -> Result<RunPage, ListRunsReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// The health checks of the cluster and the live worker snapshots.
     pub async fn health(&self) -> Result<HealthReport, OpsReadReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Asks a worker on any host to drain: it takes no new work and lets running work finish.
     pub async fn drain_worker(&self, worker: &WorkerId, reason: &str) -> CommandOutcome<DrainReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// The registered versions of workflow `name` (every version when `version` is `None`).
     pub async fn registered_workflow(
@@ -1265,34 +1265,34 @@ impl Ops {
         name: &str,
         version: Option<u16>,
     ) -> Result<RegisteredWorkflow, RegisteredWorkflowReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub async fn database_time(&self) -> Result<Timestamp, OpsReadReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// The checks of `horsies check --live`: this build against the live database.
     pub async fn check_live(&self) -> Result<LiveCheckAnswer, OpsReadReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Installs the outbox table and its queue index in the separate app database `database` (idempotent; one
     /// transaction). The schema must exist. The answer is `OutboxInstalled`, `OutboxAlreadyCurrent` or
     /// `OutboxNotInstalled(reason)`.
     pub async fn install_outbox(&self, database: &str) -> OutboxInstallOutcome {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Runs this build's durable-function code against the records of its open runs, with no side effect.
     /// `max_runs`: 1 to 1,000,000.
     pub async fn replay_test(&self, max_runs: u32) -> Result<ReplayAnswer, ReplayTestReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Calls `handler` in this worker process for each event that this worker writes (local telemetry; use `feed` for
     /// durable reads). At most 32 handlers; a call with no `Worker`, after `serve()` started, or past the 32nd handler
     /// is a defect (a panic with `HorsiesDefect`).
     pub fn on_notice(&self, handler: impl Fn(&FeedEvent) + Send + Sync + 'static) {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn web_ui(&self, allow_commands: bool) -> WebUi {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -1318,17 +1318,17 @@ impl Client {
     /// Checks the configuration and the definitions, with no I/O. It reads no file (`DatabaseConnectionSettingsUnreadable`
     /// shows at the first connect).
     pub fn create(definitions: Definitions, config: Config) -> Result<Client, InvalidConfig> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Closes the client: it waits for its open calls, then closes its connections. There is no close on drop (a drop
     /// cannot wait for I/O).
     pub async fn close(self) {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// The same client with another `give_up_after` bound (above 0) for its calls. It shares the connections.
     // The Rust form of the per-call `give_up_after` of the model (Rust has no keyword arguments).
     pub fn with_give_up_after(&self, bound: Duration) -> Client {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn schedules(&self) -> &Schedules {
         &self.schedules
@@ -1350,7 +1350,7 @@ impl Client {
         &self,
         call: TaskCall<In, T, E>,
     ) -> SendOutcome<TaskRunRef<In, T, E>> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Sends one task run guarded by an idempotency key.
     pub async fn send_keyed<In: Value, T: Value, E: HorsiesError>(
@@ -1358,25 +1358,25 @@ impl Client {
         call: TaskCall<In, T, E>,
         key: Once,
     ) -> KeyedSendOutcome<TaskRunRef<In, T, E>> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Sends 1 to 1,000 unkeyed task runs of one task in one transaction. A keyed item goes to `send_batch_keyed`.
     pub async fn send_batch<In: Value, T: Value, E: HorsiesError>(
         &self,
         calls: Vec<TaskCall<In, T, E>>,
     ) -> BatchSendOutcome<TaskRunRef<In, T, E>> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Sends 1 to 1,000 keyed task runs of one task in one transaction.
     pub async fn send_batch_keyed<In: Value, T: Value, E: HorsiesError>(
         &self,
         items: Vec<(TaskCall<In, T, E>, Once)>,
     ) -> BatchSendOutcome<TaskRunRef<In, T, E>, KeyedBatchSendReason, LostReply<RepairBySameCall>> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Starts one workflow run (a durable function or a graph).
     pub async fn start<S: StartCall>(&self, call: S) -> StartOutcome<S::Run> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Starts one workflow run guarded by an idempotency key.
     pub async fn start_keyed<S: StartCall>(
@@ -1384,18 +1384,18 @@ impl Client {
         call: S,
         key: Once,
     ) -> KeyedStartOutcome<S::Run> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Starts 1 to 1,000 unkeyed runs of one workflow in one transaction.
     pub async fn start_batch<S: StartCall>(&self, calls: Vec<S>) -> BatchStartOutcome<S::Run> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Starts 1 to 1,000 keyed runs of one workflow in one transaction.
     pub async fn start_batch_keyed<S: StartCall>(
         &self,
         items: Vec<(S, Once)>,
     ) -> BatchStartOutcome<S::Run, KeyedBatchStartReason, LostReply<RepairBySameCall>> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Sends a signal to an open workflow run. A signal with a reply type goes to a durable-function run only.
     pub async fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: LostReplyRepair>(
@@ -1403,7 +1403,7 @@ impl Client {
         run: &W,
         signal: SignalCall<P, R, K>,
     ) -> SignalOutcome<R, SignalReason, LostReply<K>> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Signals the key's open run, or starts a run with the key and the signal, in one transaction.
     pub async fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: LostReplyRepair>(
@@ -1412,11 +1412,11 @@ impl Client {
         key: Once,
         signal: SignalCall<P, R, K>,
     ) -> SignalOrStartOutcome<S::Run, R, SignalOrStartReason, LostReply<K>> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Starts a new run from the input of a failed, cancelled or deadline-passed run (`Origin::RerunOf`).
     pub async fn rerun<R: RunRef>(&self, source: &R, reason: &str) -> RerunOutcome<R, R::RerunReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub async fn rerun_keyed<R: RunRef>(
         &self,
@@ -1424,16 +1424,16 @@ impl Client {
         key: Once,
         reason: &str,
     ) -> KeyedRerunOutcome<R, R::KeyedRerunReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Repairs a lost write that had no key, with the same run id: it answers the first call if it committed, else it
     /// makes the same request now.
     pub async fn repeat<M: Repeatable>(&self, maybe: M) -> M::Outcome {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// The ref of the form that a workflow run has, from its id alone (values left encoded).
     pub async fn workflow_run(&self, id: &WorkflowRunId) -> Result<EncodedWorkflowRunRef, WorkflowRunReadReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// The run that an idempotency key of `definition` names now.
     pub async fn run_for_key<R>(
@@ -1441,11 +1441,11 @@ impl Client {
         definition: DefinitionRef<R>,
         key: &str,
     ) -> Result<RunForKeyAnswer<R>, RunForKeyReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Wraps the caller's connection to the horsies database, in an open transaction. No I/O.
     pub fn transaction<'c, C: CallerConnection>(&self, connection: &'c mut C) -> CallerTransaction<'c, C> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Wraps the caller's connection to the separate app database `app_database` (every call is held in its outbox).
     /// No I/O.
@@ -1454,14 +1454,14 @@ impl Client {
         connection: &'c mut C,
         app_database: &str,
     ) -> OutboxTransaction<'c, C> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Reads the answer of the apply of a held call (`held.call`).
     pub async fn call_answer<D: HeldCall>(
         &self,
         call: &D,
     ) -> Result<CallAnswer<D::ApplyOutcome>, CallAnswerReadReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Waits until the run ends, up to `max_wait`. A pause is not an end.
     pub async fn wait<R: RunRef>(
@@ -1469,7 +1469,7 @@ impl Client {
         run: &R,
         max_wait: Duration,
     ) -> Result<WaitAnswer<R::Output, R::StateCode>, WaitError<R::Error, R::EndReason>> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Answers a workflow run's state at once, with its change token (for a later `wait_change_after`). A task run
     /// has no state wait: wait for its end, a published value or its output.
@@ -1478,7 +1478,7 @@ impl Client {
         run: &W,
         max_wait: Duration,
     ) -> Result<StateWaitAnswer<WorkflowRunState>, StateWaitReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Waits up to `max_wait` for the next state change of a workflow run after `after`.
     pub async fn wait_change_after<W: WorkflowRef>(
@@ -1487,7 +1487,7 @@ impl Client {
         after: &ChangeToken,
         max_wait: Duration,
     ) -> Result<StateWaitAnswer<WorkflowRunState>, StateWaitAfterReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Answers the latest published value at once if one exists, else waits up to `max_wait` for the first one.
     pub async fn wait_published<R: RunRef, V: Value>(
@@ -1496,7 +1496,7 @@ impl Client {
         value: PublishedValue<V>,
         max_wait: Duration,
     ) -> Result<PublishedWaitAnswer<V, R::StateCode>, PublishedWaitReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Waits up to `max_wait` for the next published value after `after`.
     pub async fn wait_published_after<R: RunRef, V: Value>(
@@ -1506,7 +1506,7 @@ impl Client {
         after: &ChangeToken,
         max_wait: Duration,
     ) -> Result<PublishedWaitAnswer<V, R::StateCode>, PublishedWaitAfterReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Waits up to `max_wait` for the reply to a signal whose reply type crosses the wire.
     pub async fn wait_reply<R: Value>(
@@ -1514,7 +1514,7 @@ impl Client {
         signaled: &Signaled<R>,
         max_wait: Duration,
     ) -> Result<ReplyWaitAnswer<R>, ReplyWaitReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Waits for live output chunks after `after` (`None`: chunk 1 of the newest attempt). Chunk numbers start again
     /// at 1 in every attempt; a position of an earlier attempt starts the newest attempt at chunk 1.
@@ -1524,14 +1524,14 @@ impl Client {
         after: Option<OutputPosition>,
         max_wait: Duration,
     ) -> Result<OutputWaitAnswer, OutputWaitReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Reads the state of a run. One failed fact: `Err(reason)`.
     pub async fn state<R: RunRef>(&self, run: &R) -> Result<R::State, ReadReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub async fn input<R: RunRef>(&self, run: &R) -> Result<R::Input, ValueReadReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Reads the latest value that the run published under this name.
     pub async fn published<R: RunRef, V: Value>(
@@ -1539,14 +1539,14 @@ impl Client {
         run: &R,
         value: PublishedValue<V>,
     ) -> Result<PublishedAnswer<V>, PublishedReadReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// The attempts of a task run, in attempt order.
     pub async fn attempts<In, T, E>(&self, run: &TaskRunRef<In, T, E>) -> Result<Vec<AttemptFacts>, ReadReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub async fn steps<W: WorkflowRef>(&self, run: &W, page: PageRequest) -> Result<Page<StepFacts>, W::StepsReadReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// One step read with the definition that it ran.
     pub async fn step<W: WorkflowRef, R: RunRef>(
@@ -1555,11 +1555,11 @@ impl Client {
         step: impl Into<W::Step>,
         definition: DefinitionRef<R>,
     ) -> Result<StepState<R::StepOutcome>, W::StepReadReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// The runs that the run end hooks started.
     pub async fn end_hooks<W: WorkflowRef>(&self, run: &W) -> Result<EndHooksAnswer, ReadReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// The runs that the end hooks of one step started (`step`: a 1-based step number or a node id).
     pub async fn step_end_hooks<W: WorkflowRef>(
@@ -1567,11 +1567,11 @@ impl Client {
         run: &W,
         step: impl Into<W::Step>,
     ) -> Result<EndHooksAnswer, W::StepEndHooksReadReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// The run's events with their times, in order (the feed gives positions; a history row has none).
     pub async fn history<W: WorkflowRef>(&self, run: &W, page: PageRequest) -> Result<Page<HistoryRow>, PageReadReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Cancels a run. A workflow run cancels its open steps and child runs. A cancel of a run quarantined while
     /// ending lifts the quarantine and keeps the run's intended end.
@@ -1581,13 +1581,13 @@ impl Client {
         how: R::CancelHow,
         reason: &str,
     ) -> CommandOutcome<R::CancelReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub async fn pause<W: WorkflowRef>(&self, run: &W, reason: &str) -> CommandOutcome<WorkflowCommandReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub async fn resume<W: WorkflowRef>(&self, run: &W, reason: &str) -> CommandOutcome<WorkflowCommandReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Lets a quarantined run go on after its cause is fixed; `quarantine` names the quarantine that the fix answers.
     pub async fn unblock<W: WorkflowRef>(
@@ -1596,7 +1596,7 @@ impl Client {
         quarantine: &QuarantineId,
         reason: &str,
     ) -> CommandOutcome<UnblockReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Ends the workflow run as failed (`FailedByOperator`) and cancels its open steps.
     pub async fn fail<W: WorkflowRef>(
@@ -1605,7 +1605,7 @@ impl Client {
         running_steps: RunningSteps,
         reason: &str,
     ) -> CommandOutcome<WorkflowCommandReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Asks a durable-function run to end (`window` above 0): its code decides; after `window` it ends cancelled. It
     /// takes only a `DurableRunRef`, so a graph run here fails the build.
@@ -1615,7 +1615,7 @@ impl Client {
         window: Duration,
         reason: &str,
     ) -> EndRequestOutcome<RequestEndReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Moves an open durable-function run to `version` (checked by replay); a refused move leaves the run unchanged.
     pub async fn move_to_version<In, T, E>(
@@ -1624,14 +1624,14 @@ impl Client {
         version: u16,
         reason: &str,
     ) -> VersionMoveOutcome<VersionMoveReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Registers the definitions and runs the worker (and the scheduler, when configured) until a stop signal or a
     /// drain request. No worker configured: `InvalidCall` (`WorkerConfigMissing`). A worker that runs when a
     /// migration commits whose oldest served schema version is above this build stops at once and gives `DeployError`
     /// `DatabaseSchemaNewerThanClient` with `ReasonTarget::SchemaVersions`.
     pub async fn serve(&self) -> Result<WorkerStopped, ServeReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 

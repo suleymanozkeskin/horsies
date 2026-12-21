@@ -1,4 +1,4 @@
-//! The Rust client of horsies. The language-neutral model (`api/v10/model/`) is the master; this crate is its Rust
+//! The Rust client of horsies. The language-neutral model (`spec/model/`) is the master; this crate is its Rust
 //! projection, and the other clients (Python, TypeScript) have the same names and the same facts.
 //!
 //! The shape:

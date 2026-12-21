@@ -20,7 +20,7 @@ import {
   TestRuntime,
   WorkflowRunId,
 } from "../../horsies/src/index.ts";
-import { getAddon, unwrapSync } from "../../horsies/src/v9/bridge.ts";
+import { getAddon, unwrapSync } from "../../horsies/src/engine/bridge.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 const SIGNAL = defineSignal({ name: "ref_resume", payload: h.object({ note: h.string() }), bufferLimit: 4 });

@@ -4,7 +4,7 @@ For a row that model calls carry: the Rust type and method of each call (the for
 For a row of a definition, value or rule: the table's "v10 Rs" cell. For every row: the names in the "v10 Rs" cell
 (`Type::item`, `.method(`) that the crate does not have, so a reader sees where the table and the crate differ.
 
-Usage: python3 -I tools/capability_rows.py   (run from api/v10/rust)
+Usage: python3 -I tools/capability_rows.py   (run from spec/rust)
 """
 
 from __future__ import annotations

@@ -21,7 +21,7 @@ import {
   unresolvedTargetReason,
   type SeenCallSites,
   type TargetCandidates,
-} from "../../../../horsies/src/v9/wait_targets.ts";
+} from "../../../../horsies/src/engine/wait_targets.ts";
 
 import type { AttemptFacts } from "../ledger.ts";
 import * as ledger from "../ledger.ts";

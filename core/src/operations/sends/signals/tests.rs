@@ -491,7 +491,7 @@ fn the_lost_reply_of_a_signal_is_a_repeat_record_with_no_new_run_and_its_text_fo
 }
 
 #[test]
-fn the_refusals_of_the_call_are_the_v9_signal_union() {
+fn the_refusals_of_the_call_are_the_expected_signal_union() {
     let codes = SignalWorkflow::REFUSALS;
     for code in [
         RefusalCode::RunNotFound,

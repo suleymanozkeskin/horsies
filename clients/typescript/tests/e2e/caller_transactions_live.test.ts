@@ -36,7 +36,7 @@ import {
   TX_WAIT,
   type EffectInput,
 } from "../support/caller_tx_defs.ts";
-import { taskRunIdToUuid, workflowRunIdToUuid } from "../../horsies/src/v9/ids.ts";
+import { taskRunIdToUuid, workflowRunIdToUuid } from "../../horsies/src/engine/ids.ts";
 import { adminDatabaseUrl, testDatabasePrefix } from "../support/pg.ts";
 
 const TEST_TIMEOUT_MS = 120_000;

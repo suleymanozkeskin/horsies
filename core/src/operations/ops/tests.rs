@@ -248,7 +248,7 @@ fn the_default_decode_sample_is_a_valid_sample_of_one_hundred() {
 }
 
 #[test]
-fn the_refusals_of_the_ops_calls_are_the_v9_sets() {
+fn the_refusals_of_the_ops_calls_are_the_expected_sets() {
     assert!(DrainWorker::REFUSALS.contains(&RefusalCode::WorkerNotFound));
     assert!(DrainWorker::REFUSALS.contains(&RefusalCode::WorkerAlreadyDeclaredDead));
     assert!(DrainWorker::REFUSALS.contains(&RefusalCode::OutcomeUnknown));

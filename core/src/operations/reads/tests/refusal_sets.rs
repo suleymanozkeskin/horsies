@@ -169,7 +169,7 @@ fn the_token_codes_belong_to_the_waits_that_take_a_token() {
 }
 
 #[test]
-fn the_call_name_of_each_operation_is_the_v9_call() {
+fn the_call_name_of_each_operation_is_the_catalog_call() {
     use crate::operations::CallName;
     assert_eq!(ReadTaskState::CALL, CallName::State);
     assert_eq!(ReadWorkflowInput::CALL, CallName::Input);

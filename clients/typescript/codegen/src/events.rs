@@ -902,7 +902,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn events_module_renders_v9_contract_and_flat_decode_event() {
+    fn events_module_renders_the_event_contract_and_flat_decode_event() {
         let rendered = render_events_module(&EVENT_CONTRACT);
         assert!(rendered.contains("export const EVENT_CONTRACT_VERSION = 24;"));
         assert!(rendered.contains("export interface FeedNotice {"));

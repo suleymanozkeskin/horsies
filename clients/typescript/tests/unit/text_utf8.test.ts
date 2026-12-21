@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { firstTextNotUtf8, hasLoneSurrogate } from "../../horsies/src/v9/text_utf8.ts";
+import { firstTextNotUtf8, hasLoneSurrogate } from "../../horsies/src/engine/text_utf8.ts";
 
 describe("hasLoneSurrogate", () => {
   it("is true for a high surrogate with no pair and for a low surrogate with no pair", () => {

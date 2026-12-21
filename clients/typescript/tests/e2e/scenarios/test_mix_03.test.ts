@@ -4,7 +4,7 @@
 // The blocked-loop tests run their worker on Node: Node's Promise hooks mark the run at each continuation, so the
 // host-loop watch names the run whose code blocks the loop after an await (TASK_BLOCKED_EVENT_LOOP) and its neighbours
 // (NEIGHBOUR_BLOCKED_LOOP). Bun has no Promise hooks; there only a block before the first await of a body is named
-// (horsies/src/v9/loop_marks.ts). Regression test: test_ts_bug_blocked_loop_culprit.test.ts.
+// (horsies/src/engine/loop_marks.ts). Regression test: test_ts_bug_blocked_loop_culprit.test.ts.
 // Not ported: their point is a shared_thread wake-up that cannot be interrupted, and the TypeScript client refuses
 // SHARED_THREAD workflow wake-ups (`EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT`); this scenario stays listed, not ported.
 // - mix_03_a_cancel_of_the_root_waits_for_the_inline_step_of_the_thread_wake_up

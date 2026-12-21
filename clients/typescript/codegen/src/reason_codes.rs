@@ -1,4 +1,4 @@
-//! Renders `src/v9/reason_codes.ts`: every code text of the closed reason
+//! Renders `src/engine/reason_codes.ts`: every code text of the closed reason
 //! catalogs of API v10 (`AnyReasonCode`), so a stored returned-outcome reason
 //! is checked against the model and never taken on trust.
 //!
@@ -14,7 +14,7 @@ use crate::output::{package_file, GeneratedFile};
 use crate::ts_text::{module_text, string_literal};
 
 /// The path of the module, relative to the package folder.
-pub const REASON_CODES_PATH: &str = "src/v9/reason_codes.ts";
+pub const REASON_CODES_PATH: &str = "src/engine/reason_codes.ts";
 
 /// The fixture, in the order of the members of `AnyReasonCode`.
 const MODEL_REASON_CATALOGS: &str = include_str!("../model/reason-catalogs.toml");

@@ -13,7 +13,7 @@ from datetime import timedelta
 
 import horsies
 from tests import environment
-from tests.v10_programs_support import install_all_fake_clients
+from tests.spec_programs_support import install_all_fake_clients
 
 _CTX_TAG: contextvars.ContextVar[str] = contextvars.ContextVar('horsies_e2e_ctx_tag', default='unset')
 
@@ -180,7 +180,7 @@ def _build_repair_app() -> horsies.AsyncHorsies:
     return _unwrap_app(horsies.AsyncHorsies.create(REPAIR_DEFS, database=_db(), worker=worker))
 
 
-def _build_v10_program_app(name: str) -> horsies.AsyncHorsies:
+def _build_spec_program_app(name: str) -> horsies.AsyncHorsies:
     db_url = environment.app_database_url()
     install_all_fake_clients(database_url=db_url)
     match name:
@@ -406,6 +406,6 @@ def __getattr__(name: str) -> horsies.AsyncHorsies:
         case 'notice_app':
             return _build_extra_runtime_app(with_notice_file=True)
         case 'quick_start_app' | 'keyed_send_app' | 'durable_order_app' | 'graph_fanout_app' | 'acme_billing_app':
-            return _build_v10_program_app(name)
+            return _build_spec_program_app(name)
         case _:
             raise AttributeError(name)

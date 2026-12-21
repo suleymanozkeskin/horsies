@@ -13,7 +13,7 @@
 - A text of the definitions that UTF-8 cannot encode is one problem of its owner, and the bridge never reads it.
 - A negative deadline length is one `DURATION_NOT_ABOVE_ZERO`, not an `OverflowError` of the bridge.
 
-Expected codes: `api/v10/model/catalog.toml` (`CheckProblemCode`). Expected subjects and field names: the owners and
+Expected codes: `spec/model/catalog.toml` (`CheckProblemCode`). Expected subjects and field names: the owners and
 fields of the check of the core (`core/src/check/rules/parse.rs`, `parse_task.rs`, `names.rs`).
 """
 

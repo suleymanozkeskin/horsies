@@ -17,9 +17,9 @@ import {
   SchedulePattern,
   TestRuntime,
 } from "../../horsies/src/index.ts";
-import { ok } from "../../horsies/src/v9/results.ts";
-import { h } from "../../horsies/src/v9/schema.ts";
-import { Duration } from "../../horsies/src/v9/units.ts";
+import { ok } from "../../horsies/src/engine/results.ts";
+import { h } from "../../horsies/src/engine/schema.ts";
+import { Duration } from "../../horsies/src/engine/units.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 requireDevAddon();

@@ -91,7 +91,7 @@ def test_a_run_ref_that_names_no_retention_is_sent_with_the_default_retention_of
     class Forever:
         pass
 
-    # `Definitions.default_retention` of the spec: roadmap api/v10/model/definitions.toml (7 days).
+    # `Definitions.default_retention` of the spec: spec/model/definitions.toml (7 days).
     spec_default_retention_days = 7
     assert encode_ctx_retention(None, Days, Forever) == Days(days=spec_default_retention_days)
     assert encode_ctx_retention(Retention.days(30), Days, Forever) == Days(days=30)

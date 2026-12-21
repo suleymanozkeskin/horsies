@@ -246,7 +246,7 @@ fn bounded_u64<const MIN: u64, const MAX: u64>(value: u64) -> BoundedU64<MIN, MA
 }
 
 #[test]
-fn a_worker_setting_outside_its_bound_is_refused_with_its_v9_path() {
+fn a_worker_setting_outside_its_bound_is_refused_with_its_field_path() {
     let mut worker = settings();
     worker.isolated = IsolatedProcessesSettings::Processes {
         count: 0,

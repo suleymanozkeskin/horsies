@@ -40,7 +40,7 @@ const BOUNDARY_PARSERS: readonly string[] = [
   "horsies/src/_catalog/events.ts",
   "horsies/src/_catalog/wire_common.ts",
   "horsies/src/native/load.ts",
-  "horsies/src/v9/schema.ts",
+  "horsies/src/engine/schema.ts",
 ];
 
 /** The modules that decode answers of the core or read the dictionaries of the bridge: `horsies/no-made-up-fact` runs on
@@ -101,151 +101,151 @@ const THROW_BOUNDARIES: readonly ThrowBoundary[] = [
       "rethrows a caught value that is not an I/O error with a code; it can only be a defect.",
   },
   {
-    file: "v9/json_text.ts",
+    file: "engine/json_text.ts",
     function: "numberOfLiteral",
     reason:
       "throws the private `JsonRefused` of the JSON reader: the reader has no recursion and no callback, so the refusal leaves its loop by a throw, and `parseJsonText` is the only caller that answers it as a result.",
   },
   {
-    file: "v9/json_text.ts",
+    file: "engine/json_text.ts",
     function: "expect",
     reason:
       "throws the private `JsonRefused` of the JSON reader: the reader has no recursion and no callback, so the refusal leaves its loop by a throw, and `parseJsonText` is the only caller that answers it as a result.",
   },
   {
-    file: "v9/json_text.ts",
+    file: "engine/json_text.ts",
     function: "number",
     reason:
       "throws the private `JsonRefused` of the JSON reader: the reader has no recursion and no callback, so the refusal leaves its loop by a throw, and `parseJsonText` is the only caller that answers it as a result.",
   },
   {
-    file: "v9/json_text.ts",
+    file: "engine/json_text.ts",
     function: "hex4",
     reason:
       "throws the private `JsonRefused` of the JSON reader: the reader has no recursion and no callback, so the refusal leaves its loop by a throw, and `parseJsonText` is the only caller that answers it as a result.",
   },
   {
-    file: "v9/json_text.ts",
+    file: "engine/json_text.ts",
     function: "escape",
     reason:
       "throws the private `JsonRefused` of the JSON reader: the reader has no recursion and no callback, so the refusal leaves its loop by a throw, and `parseJsonText` is the only caller that answers it as a result.",
   },
   {
-    file: "v9/json_text.ts",
+    file: "engine/json_text.ts",
     function: "string",
     reason:
       "throws the private `JsonRefused` of the JSON reader: the reader has no recursion and no callback, so the refusal leaves its loop by a throw, and `parseJsonText` is the only caller that answers it as a result.",
   },
   {
-    file: "v9/json_text.ts",
+    file: "engine/json_text.ts",
     function: "readMemberKey",
     reason:
       "throws the private `JsonRefused` of the JSON reader: the reader has no recursion and no callback, so the refusal leaves its loop by a throw, and `parseJsonText` is the only caller that answers it as a result.",
   },
   {
-    file: "v9/json_text.ts",
+    file: "engine/json_text.ts",
     function: "addValue",
     reason:
       "throws the private `JsonRefused` of the JSON reader: the reader has no recursion and no callback, so the refusal leaves its loop by a throw, and `parseJsonText` is the only caller that answers it as a result.",
   },
   {
-    file: "v9/json_text.ts",
+    file: "engine/json_text.ts",
     function: "closesAfterValue",
     reason:
       "throws the private `JsonRefused` of the JSON reader: the reader has no recursion and no callback, so the refusal leaves its loop by a throw, and `parseJsonText` is the only caller that answers it as a result.",
   },
   {
-    file: "v9/json_text.ts",
+    file: "engine/json_text.ts",
     function: "readDocument",
     reason:
       "throws the private `JsonRefused` of the JSON reader: the reader has no recursion and no callback, so the refusal leaves its loop by a throw, and `parseJsonText` is the only caller that answers it as a result.",
   },
   {
-    file: "v9/json_text.ts",
+    file: "engine/json_text.ts",
     function: "parseJsonText",
     reason:
       "rethrows an error of the reader that is not a `JsonRefused`; it can only be a defect.",
   },
   {
-    file: "v9/caller_tx.ts",
+    file: "engine/caller_tx.ts",
     function: "encodeStepParam",
     reason:
       "refuses a database step parameter with the error class that a driver uses; the step connection works like the driver of the user.",
   },
   {
-    file: "v9/caller_tx.ts",
+    file: "engine/caller_tx.ts",
     function: "query",
     reason:
       "rethrows what the statement of the user raised, as the driver does.",
   },
   {
-    file: "v9/caller_tx.ts",
+    file: "engine/caller_tx.ts",
     function: "send",
     reason:
       "rethrows an error that is not a refusal of the call (`DurationNotWholeMicroseconds` is answered); it can only be a defect.",
   },
   {
-    file: "v9/caller_tx.ts",
+    file: "engine/caller_tx.ts",
     function: "start",
     reason:
       "rethrows an error that is not a refusal of the call (`DurationNotWholeMicroseconds` is answered); it can only be a defect.",
   },
   {
-    file: "v9/caller_tx.ts",
+    file: "engine/caller_tx.ts",
     function: "signalOrStart",
     reason:
       "rethrows an error that is not a refusal of the call (`DurationNotWholeMicroseconds` is answered); it can only be a defect.",
   },
   {
-    file: "v9/caller_tx.ts",
+    file: "engine/caller_tx.ts",
     function: "rerun",
     reason:
       "rethrows an error that is not a refusal of the call (`DurationNotWholeMicroseconds` is answered); it can only be a defect.",
   },
   {
-    file: "v9/caller_tx.ts",
+    file: "engine/caller_tx.ts",
     function: "sendBatch",
     reason:
       "rethrows an error that is not a refusal of the call (`DurationNotWholeMicroseconds` is answered); it can only be a defect.",
   },
   {
-    file: "v9/caller_tx.ts",
+    file: "engine/caller_tx.ts",
     function: "startBatch",
     reason:
       "rethrows an error that is not a refusal of the call (`DurationNotWholeMicroseconds` is answered); it can only be a defect.",
   },
   {
-    file: "v9/caller_tx.ts",
+    file: "engine/caller_tx.ts",
     function: "runInTransaction",
     reason:
       "rolls the transaction back and rethrows the error of the body of the user.",
   },
   {
-    file: "v9/context.ts",
+    file: "engine/context.ts",
     function: "handleUnanswered",
     reason:
       "throws `HorsiesSuspendSignal`: it unwinds the durable body of the user at a wait that the core has not answered yet. A value cannot return through the frames of user code.",
   },
   {
-    file: "v9/context.ts",
+    file: "engine/context.ts",
     function: "record",
     reason:
       "rethrows the error of the function `compute` of the user after the failure is recorded.",
   },
   {
-    file: "v9/units.ts",
+    file: "engine/units.ts",
     function: "durationToMicros",
     reason:
       "throws `DurationNotWholeMicroseconds` to the two chokepoints (`wholeMicrosOrRefusal`, `encodingDurations`), which answer it as `DURATION_NOT_WHOLE_MICROSECONDS`; no throw leaves a call.",
   },
   {
-    file: "v9/units.ts",
+    file: "engine/units.ts",
     function: "wholeMicrosOrRefusal",
     reason:
       "rethrows an error that is not `DurationNotWholeMicroseconds`; it can only be a defect.",
   },
   {
-    file: "v9/units.ts",
+    file: "engine/units.ts",
     function: "encodingDurations",
     reason:
       "rethrows an error that is not `DurationNotWholeMicroseconds`; it can only be a defect.",

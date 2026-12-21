@@ -23,7 +23,7 @@ import {
   ok,
 } from "../../../../clients/typescript/horsies/src/index.ts";
 import type { Attempt, Horsies as HorsiesApp, TaskResult } from "../../../../clients/typescript/horsies/src/index.ts";
-import { taskRunIdToUuid } from "../../../../clients/typescript/horsies/src/v9/ids.ts";
+import { taskRunIdToUuid } from "../../../../clients/typescript/horsies/src/engine/ids.ts";
 
 const DEFAULT_DB_URL =
   "postgresql://horsies:horsies@postgres:5432/horsies_faults_ts?application_name=fault_ts_default";

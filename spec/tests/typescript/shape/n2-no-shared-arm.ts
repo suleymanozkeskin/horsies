@@ -16,7 +16,7 @@ import type { Refusal } from "horsies"; // expect: TS2305
 import { app, replyFor, reserveStock, type Order, type Reply } from "./fixture";
 
 /** The v9 form of a general arm: one helper for every refusal. */
-export type V9GeneralArm = (refusal: Refusal) => Reply;
+export type LegacyGeneralArm = (refusal: Refusal) => Reply;
 
 declare function replyForFailure(failure: NotSent | MaybeSent): Reply;
 

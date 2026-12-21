@@ -18,7 +18,7 @@ import {
   implement,
   ok,
 } from "horsies";
-import { encodeRetentionOption } from "../../horsies/src/v9/app.ts";
+import { encodeRetentionOption } from "../../horsies/src/engine/app.ts";
 
 import { assertOk } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
