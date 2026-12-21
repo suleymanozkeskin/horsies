@@ -99,7 +99,7 @@ ROWS: Final = 1_000_000
 INTS: Final = 10_000_000
 RECEPTION_ROWS: Final = 200_000
 KILL_MESSAGE: Final = re.compile(r'killing|its child is killed')
-DEADLINE_MESSAGE: Final = 'a task reached its timeout_ms'
+DEADLINE_MESSAGE: Final = 'a task reached its timeout_micros'
 
 
 @dataclass(frozen=True)
