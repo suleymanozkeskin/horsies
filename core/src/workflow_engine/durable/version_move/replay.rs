@@ -140,7 +140,6 @@ pub(crate) const fn mismatch_in_replay(
         | QuarantineReason::StepNotInDefinitions
         | QuarantineReason::SegmentFull
         | QuarantineReason::RecordUnreadable
-        | QuarantineReason::GraphBuilderNotOnWorker
         | QuarantineReason::WakeUpEndNotRecorded
         | QuarantineReason::NewSegmentVersionNotRegistered
         | QuarantineReason::GraphBuildRefused

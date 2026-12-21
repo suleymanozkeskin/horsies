@@ -32,7 +32,11 @@ use tokio_util::sync::CancellationToken;
 
 use super::supervision::on_own_task;
 use crate::broker::core_rows::StatementLog;
-use crate::broker::pools::OpenPools;
+use crate::broker::outbox::{
+    compare_installations, AppDatabaseInstallationCheck, AppDatabaseInstallationOutcome,
+    InstallationComparison,
+};
+use crate::broker::pools::{app_outbox_relay_pool, OpenPools};
 use crate::caught_future::Panicked;
 use crate::core::config::app_databases::AppDatabases;
 use crate::core::config::worker_profile::WorkerProfile;
@@ -124,6 +128,67 @@ pub(super) struct RelayStart<'a> {
     pub(super) workload: WorkerWorkloadKind,
     pub(super) loops: LoopWork,
     pub(super) log: StatementLog,
+}
+
+/// Checks the installation id of each separate app database of `start`
+/// against the horsies database `horsies_pool`, with no URL comparison. The
+/// pool of each database is closed after its read. An unreachable database
+/// is an outcome; it does not fail the check.
+pub(super) async fn check_app_database_installations(
+    start: &RelayStart<'_>,
+    horsies_pool: &CorePool,
+) -> Vec<AppDatabaseInstallationCheck> {
+    let mut checks = Vec::new();
+    let environment = match ConnectionEnvironment::capture() {
+        Ok(environment) => environment,
+        Err(cause) => {
+            return start
+                .app_databases
+                .separate_entries()
+                .map(|(database, _)| AppDatabaseInstallationCheck {
+                    database: database.clone(),
+                    outcome: AppDatabaseInstallationOutcome::Unreachable {
+                        cause: cause.to_string(),
+                    },
+                })
+                .collect();
+        }
+    };
+    for (database, declared) in start.app_databases.separate_entries() {
+        let outcome = match app_outbox_relay_pool(
+            declared.database_url(),
+            start.process_config,
+            start.loops,
+            &environment,
+        ) {
+            Ok(pool) => {
+                let compared = compare_installations(horsies_pool, &pool).await;
+                pool.close();
+                match compared {
+                    Ok(InstallationComparison::Distinct) => {
+                        AppDatabaseInstallationOutcome::Distinct
+                    }
+                    Ok(InstallationComparison::NotRecorded) => {
+                        AppDatabaseInstallationOutcome::NotRecorded
+                    }
+                    Ok(InstallationComparison::Same { installation_id }) => {
+                        AppDatabaseInstallationOutcome::Same { installation_id }
+                    }
+                    Err(cause) => AppDatabaseInstallationOutcome::Unreachable {
+                        cause: cause.to_string(),
+                    },
+                }
+            }
+            Err(cause) => AppDatabaseInstallationOutcome::Unreachable {
+                cause: cause.to_string(),
+            },
+        };
+        checks.push(AppDatabaseInstallationCheck {
+            database: database.clone(),
+            outcome,
+        });
+    }
+    checks
 }
 
 /// Starts the relay of each separate app database of `start`: its pool,

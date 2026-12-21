@@ -411,6 +411,63 @@ async fn the_boot_runs_its_steps_in_their_order() {
     database.drop().await;
 }
 
+/// An unreachable separate app database does not refuse the worker boot:
+/// the boot report names `APP_DATABASE_UNREACHABLE` and the worker serves.
+#[tokio::test]
+async fn an_unreachable_app_database_does_not_refuse_the_boot_and_the_report_names_its_outcome() {
+    let capture = LogCapture::new();
+    let _guard = capture.set_default();
+    let database = TestDatabase::create_empty().await;
+    let dir = TestDir::new();
+    let command = idle_child_recording_pid(Path::new(&dir.file("child.pid")));
+    let unreachable = crate::test_support::with_database(
+        &crate::test_support::server_url(),
+        "horsies_apifix_no_such_app_database",
+    );
+    let mut document = worker_document_on(database.url(), &command);
+    document["app_databases"] = json!({
+        "orders": {
+            "kind": "SEPARATE",
+            "database_url": unreachable,
+            "schema": "public",
+            "relay_wake": {"kind": "POLL", "every_micros": 10_000_000_u64}
+        }
+    });
+    let self_stopped = Arc::new(AtomicBool::new(false));
+    let start = start_of(parsed(&document), &self_stopped);
+    let stop = CancellationToken::new();
+    let worker = tokio::spawn(run_worker(start, stop.clone()));
+    let served = || -> bool {
+        capture.events().into_iter().any(|event| {
+            event.target == WORKER_BOOT && event.field("step") == Some(BootStep::Serving.as_str())
+        })
+    };
+    until("the worker serves", BOOT_WAIT, || {
+        let served = served();
+        async move { served }
+    })
+    .await;
+
+    stop.cancel();
+    let run = tokio::time::timeout(STOP_WAIT, worker)
+        .await
+        .expect("the worker stops within its bound")
+        .expect("the worker task ends")
+        .expect("the worker started");
+    assert!(matches!(run, WorkerRunEnd::Stopped(_)), "{run:?}");
+    let report = capture
+        .events()
+        .into_iter()
+        .find(|event| {
+            event.target == WORKER_BOOT
+                && event.field("database") == Some("orders")
+                && event.field("outcome").is_some()
+        })
+        .expect("the boot report records the app database check");
+    assert_eq!(report.field("outcome"), Some("APP_DATABASE_UNREACHABLE"));
+    database.drop().await;
+}
+
 /// A database that refuses the connect is tried again by the start rule,
 /// and the start ends with its typed refusal once the retries are used.
 #[tokio::test]

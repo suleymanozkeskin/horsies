@@ -341,6 +341,9 @@ impl RefusalOf for WorkerStartRefused {
             }
             WorkerStartRefused::PartitionCoverage(error) => error.failure(site),
             WorkerStartRefused::AppOutboxRelays(refused) => refused.failure(site),
+            WorkerStartRefused::SeparateAppDatabaseIsHorsiesDatabase { .. } => {
+                deploy(DeployCode::AppDatabaseIsHorsiesDatabase, &self.to_string())
+            }
             WorkerStartRefused::Notices(refused) => refused.failure(site),
             WorkerStartRefused::Spawner(cause) => {
                 host_thread_defect(ContractDefect::ChildSpawnerNotStarted, &cause)

@@ -29,7 +29,8 @@ use super::notices::{
 };
 use super::registry_refresh::RegistryRefresh;
 use super::services::{
-    start_app_outbox_relays, RelayStart, RouterStart, SchedulerPlan, SchedulerRun, StopNoticeRouter,
+    check_app_database_installations, start_app_outbox_relays, RelayStart, RouterStart,
+    SchedulerPlan, SchedulerRun, StopNoticeRouter,
 };
 use super::worker_telemetry::{telemetry_parts_of, HandlerChildNeed, WorkerTelemetryParts};
 use super::workflows::{
@@ -1028,7 +1029,7 @@ async fn start_relays_and_notices(
 ) -> Result<(AppOutboxRelays, WorkerNotices), WorkerStartRefused> {
     let plan = context.plan;
     log_boot_step(BootStep::AppOutboxRelays);
-    let relays = start_app_outbox_relays(&RelayStart {
+    let relay_start = RelayStart {
         app_databases: &plan.app_databases,
         process_config: &plan.process_config,
         profile: &plan.selected.profile,
@@ -1037,9 +1038,34 @@ async fn start_relays_and_notices(
             beat_interval: plan.timing.beat_interval,
         },
         log: context.log,
-    })
-    .await
-    .map_err(WorkerStartRefused::AppOutboxRelays)?;
+    };
+    let report = super::WorkerBootReport {
+        app_databases: check_app_database_installations(
+            &relay_start,
+            context.pools.pools().main_shared().as_ref(),
+        )
+        .await,
+    };
+    super::log_boot_report(&report);
+    if let Some(check) = report.app_databases.iter().find(|check| {
+        matches!(
+            &check.outcome,
+            crate::broker::outbox::AppDatabaseInstallationOutcome::Same { .. }
+        )
+    }) {
+        let crate::broker::outbox::AppDatabaseInstallationOutcome::Same { installation_id } =
+            &check.outcome
+        else {
+            unreachable!("the filter keeps only a same installation")
+        };
+        return Err(WorkerStartRefused::SeparateAppDatabaseIsHorsiesDatabase {
+            database: check.database.clone(),
+            installation_id: *installation_id,
+        });
+    }
+    let relays = start_app_outbox_relays(&relay_start)
+        .await
+        .map_err(WorkerStartRefused::AppOutboxRelays)?;
     log_boot_step(BootStep::Notices);
     let wake_up_routes = served_wake_up_route_ids(setup);
     match subscribe_worker_notices(

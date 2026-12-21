@@ -177,7 +177,6 @@ pub const fn reach_of(reason: QuarantineReason) -> QuarantineReach {
         | QuarantineReason::SentRunNotInDefinitions
         | QuarantineReason::ObservedRunNotInDefinitions
         | QuarantineReason::SegmentFull
-        | QuarantineReason::GraphBuilderNotOnWorker
         | QuarantineReason::GraphBuildRefused
         | QuarantineReason::EndHookTargetNotInDefinitions
         | QuarantineReason::NewSegmentVersionNotRegistered
