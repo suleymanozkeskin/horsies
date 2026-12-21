@@ -238,6 +238,8 @@ export interface NativeTaskInvocation {
   readonly taskName: string;
   readonly attempt: NativeCoreAttempt;
   readonly input: Uint8Array;
+  /** The token of the host-held work of the run of this body; absent or null outside a run. */
+  readonly runWorkToken?: bigint | null | undefined;
 }
 
 export interface NativeDbStepInvocation {
@@ -614,6 +616,10 @@ export interface BridgeAddon {
   loopTurned(): NativeEnvelope<undefined>;
   loopHold(taskId: string): NativeEnvelope<undefined>;
   loopRelease(): NativeEnvelope<undefined>;
+  setHostWorkStop(stop: (runToken: bigint, pieceId: bigint) => void): NativeEnvelope<undefined>;
+  hostWorkBound(): NativeEnvelope<number>;
+  hostWorkRegister(runToken: bigint, name: string): NativeEnvelope<bigint | null>;
+  hostWorkEnd(runToken: bigint, pieceId: bigint): NativeEnvelope<undefined>;
   endPathEnter(): NativeEnvelope<undefined>;
   endPathLeave(): NativeEnvelope<undefined>;
   userCodeEnter(): NativeEnvelope<undefined>;

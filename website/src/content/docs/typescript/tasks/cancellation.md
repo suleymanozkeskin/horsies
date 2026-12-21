@@ -312,6 +312,28 @@ A body that sees `STOP_REQUESTED` cleans up and returns that value as its result
 
 `cancelGrace` is a `Duration` above zero. The `timeout` of the task and a worker drain also send a stop request.
 
+## Work Left by an Async Body
+
+An async attempt ends after its body returns and after the timers that the body left have ended. A timer is tracked when
+it is created in the `AsyncLocalStorage` context of the body.
+
+| Tracked | Not tracked |
+|---------|-------------|
+| `setTimeout`, `setInterval` and `setImmediate` created in the context of the body, including inside a promise continuation that carries the context | Promises and microtasks |
+| Timers that a tracked timer's callback creates, because the context follows the callback | Async I/O callbacks |
+| Timers still pending when the body's promise settles become pieces of host-held work of the run | A timer created outside the context |
+| A timer that a left timer's callback creates after the body settled registers before the creating timer ends its piece | A timer created after the run ended |
+| A timer cleared by `clearTimeout`, `clearInterval` or `clearImmediate` before it fires ends at once | A timer that the core refuses after the run holds its most work is cleared at once only when a left callback created it |
+
+The work of a `SHARED_THREAD` body is not tracked: its body runs on a worker-thread seat and has no run work set.
+
+While the body runs, its timers are tracked only by the client and cost no host call. A timer that the body awaits is
+never cleared by the tracker, even when the body has more timers than the run's work bound. When the body returns while
+a tracked timer is pending, the attempt keeps the value or error that the body returned. It waits up to `cancelGrace`
+for the timer to end. After `cancelGrace`, each cancel round clears the live timers; the timer callbacks no longer run.
+A deadline that passes during this wait does not change the result of the body. A body must still await the promises
+and async I/O that it starts.
+
 ## Cancel in a Workflow
 
 A task run that is a step of a workflow run takes no cancel of its own: `app.cancel` gives `NOT_APPLIED` with `TASK_RUN_IS_STEP_OF_WORKFLOW_RUN`. Cancel the workflow run with `runningSteps`: `"STOP_RUNNING_STEPS"` sends a stop request to each running step, and `"LET_RUNNING_STEPS_FINISH"` lets them end. See [Workflow API](/horsies/typescript/concepts/workflows/workflow-api/).

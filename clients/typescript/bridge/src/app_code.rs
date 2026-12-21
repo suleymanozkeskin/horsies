@@ -40,6 +40,7 @@ use crate::attempt::{CoreAttempt, StopSlot};
 use crate::call::callback::{CallbackWait, JsCallback};
 use crate::declared_number::{code_key_version, WideNumber};
 use crate::durable_context::{workflow_origin_json, CoreDurableContext, CoreStepTx, StepTxMsg};
+use crate::run_work::RunWorkBody;
 use crate::value_codec::{
     JsStoredValueTypeCheck, JsStoredValueTypeChecker, JsValueCodec, NativeCodecArg,
     NativeTypeCheckArg,
@@ -115,6 +116,8 @@ pub struct NativeTaskInvocation {
     pub task_name: String,
     pub attempt: CoreAttempt,
     pub input: Uint8Array,
+    /// The token of the host-held work session of this run, when the body runs in a run.
+    pub run_work_token: Option<BigInt>,
 }
 
 impl ToNapiValue for NativeTaskInvocation {
@@ -126,6 +129,7 @@ impl ToNapiValue for NativeTaskInvocation {
         obj.set("taskName", val.task_name)?;
         obj.set("attempt", val.attempt)?;
         obj.set("input", val.input)?;
+        obj.set("runWorkToken", val.run_work_token)?;
         Ok(raw)
     }
 }
@@ -698,6 +702,7 @@ pub fn make_async_stand_in(
                 task_name: name,
                 attempt,
                 input: Uint8Array::new(input),
+                run_work_token: None,
             };
             match cb.call(inv, CallbackWait::NoBound).await {
                 Ok(ans) => decode_stand_in_answer(ans),
@@ -740,10 +745,12 @@ impl AsyncTaskFn for JsAsyncTask {
                 cancel_signal.clone(),
                 stop_slot.clone(),
             );
+            let mut run_work = RunWorkBody::of_current_run();
             let inv = NativeTaskInvocation {
                 task_name: self.task_name.clone(),
                 attempt,
                 input: Uint8Array::new(input),
+                run_work_token: run_work.as_ref().and_then(RunWorkBody::token),
             };
             let mut body_fut = Box::pin(self.dispatcher.call(inv, CallbackWait::NoBound));
             let outcome = match cancel_signal {
@@ -760,10 +767,14 @@ impl AsyncTaskFn for JsAsyncTask {
                 }
                 None => body_fut.await,
             };
-            match outcome {
+            let result = match outcome {
                 Ok(ans) => decode_raw_task_answer(ans),
                 Err(failure) => task_unhandled(&format!("task callback failed: {failure:?}")),
+            };
+            if let Some(work) = run_work.as_mut() {
+                work.finish();
             }
+            result
         })
     }
 }
@@ -795,6 +806,7 @@ impl BlockingTaskFn for JsBlockingTask {
             task_name: self.task_name.clone(),
             attempt,
             input: Uint8Array::new(args.to_vec()),
+            run_work_token: None,
         };
         match self.dispatcher.call_sync(inv) {
             Ok(ans) => decode_raw_task_answer(ans),

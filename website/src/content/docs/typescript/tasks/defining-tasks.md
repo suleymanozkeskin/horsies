@@ -224,6 +224,7 @@ An isolated child ends the attempt at a stop request: after `cancelGrace` the ch
 - `err(error)` ends the run with a declared error. The error value comes from the error definition that the task lists in `errors`, such as `err(DivisionByZero({ numerator: 7 }))`.
 - A body that throws ends the attempt with the code `UNHANDLED_EXCEPTION`. A returned value that does not fit the output schema ends it with `RETURN_TYPE_MISMATCH`. Neither is a declared error.
 - A body can return the failed outcome of a call that it made with `attempt.app`. The attempt then ends with `FAILED_OUTCOME_RETURNED`.
+- An async body must await its promises. Timers that it leaves behind are tracked as left work; see [Cancellation](/horsies/typescript/tasks/cancellation/).
 
 The attempt gives the facts of this try:
 
