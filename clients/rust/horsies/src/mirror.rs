@@ -2127,9 +2127,6 @@ pub(crate) fn check_problem_code_to_core(
         CheckProblemCode::ServerConnectionLimitUnreadable => {
             Some(horsies_core::check::CheckProblemCode::ServerConnectionLimitUnreadable)
         }
-        CheckProblemCode::BodySourceNotAvailable => {
-            Some(horsies_core::check::CheckProblemCode::BodySourceNotAvailable)
-        }
         CheckProblemCode::BodyScanBoundReached => {
             Some(horsies_core::check::CheckProblemCode::BodyScanBoundReached)
         }
@@ -2443,9 +2440,7 @@ pub(crate) fn check_problem_code_of_core(
         horsies_core::check::CheckProblemCode::DurableBodyConcurrencyPrimitive => {
             Some(CheckProblemCode::DurableBodyConcurrencyPrimitive)
         }
-        horsies_core::check::CheckProblemCode::BodySourceNotAvailable => {
-            Some(CheckProblemCode::BodySourceNotAvailable)
-        }
+        horsies_core::check::CheckProblemCode::BodySourceNotAvailable => None,
         horsies_core::check::CheckProblemCode::BodyScanBoundReached => {
             Some(CheckProblemCode::BodyScanBoundReached)
         }

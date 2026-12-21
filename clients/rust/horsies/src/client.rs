@@ -665,7 +665,7 @@ impl Config {
 /// The closed list of configuration, static-check and live-check problem codes (the model's catalog).
 // The list follows the model: no `AppCallInsideWorkerChildProcess`,
 // `SignalPayloadIsEndRequest`, `SignalReplyOnGraph`, `InlineStepHasDeadline`, `InlineStepHasPriority`,
-// `NodeInputTypeMismatch`, `BuilderBranchNotRunByCheckInputs`; new `BodySourceNotAvailable`, `BodyScanBoundReached`
+// `NodeInputTypeMismatch`, `BuilderBranchNotRunByCheckInputs`; new `BodyScanBoundReached`
 // (findings of `horsies check`, never a refusal at `create`), `GraphCheckInputDoesNotEncode`. A client-only code of the
 // model is in the list of its clients only: Rust has `BlockingDurableBodyNeedsPanicUnwind` and
 // `ScheduleOptionNotForTarget`, and not the Python-only `OutcomeDiscardedWithoutIgnore`, `DeclaredErrorIsFinal`.
@@ -810,9 +810,6 @@ pub enum CheckProblemCode {
     AppDatabaseUnreadable,
     /// Live check: the server's connection limit cannot be read.
     ServerConnectionLimitUnreadable,
-    /// A finding of `horsies check`: the source of a body cannot be read, so its scan did not run (never a refusal
-    /// at `create`). Rust cannot give it: `#[horsies::workflow]` scans at compile time.
-    BodySourceNotAvailable,
     /// A finding of `horsies check`: a body is above the scan bound (source size or nesting depth).
     BodyScanBoundReached,
     /// A check input of a graph does not encode, so the builder could not run on it.
@@ -865,10 +862,9 @@ impl CheckProblemCode {
     pub fn text(self) -> &'static str {
         match crate::mirror::check_problem_code_to_core(self) {
             Some(core) => core.as_text(),
-            // The five codes that only the client lists. The text is the member name in SCREAMING_SNAKE_CASE.
+            // The four codes that only the client lists. The text is the member name in SCREAMING_SNAKE_CASE.
             None => match self {
                 CheckProblemCode::PanicStrategyIsAbort => "PANIC_STRATEGY_IS_ABORT",
-                CheckProblemCode::BodySourceNotAvailable => "BODY_SOURCE_NOT_AVAILABLE",
                 CheckProblemCode::BodyScanBoundReached => "BODY_SCAN_BOUND_REACHED",
                 CheckProblemCode::GraphCheckInputDoesNotEncode => {
                     "GRAPH_CHECK_INPUT_DOES_NOT_ENCODE"

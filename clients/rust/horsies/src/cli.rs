@@ -592,14 +592,14 @@ mod tests {
     fn a_check_that_finds_findings_only_lists_them_on_standard_error_and_exits_1() {
         let finding = problem(
             CheckSeverity::Finding,
-            CheckProblemCode::BodySourceNotAvailable,
+            CheckProblemCode::BodyScanBoundReached,
         );
         let (status, stdout, stderr) = ran(&app(Ok(passed(vec![finding]))), "check");
         assert_eq!(status, 1);
         assert!(stdout.starts_with("check passed: 3 definitions, 1 builders\n"));
         assert_eq!(
             stderr,
-            "[FINDING] BODY_SOURCE_NOT_AVAILABLE (task charge): the detail\n"
+            "[FINDING] BODY_SCAN_BOUND_REACHED (task charge): the detail\n"
         );
     }
 
@@ -609,7 +609,7 @@ mod tests {
             problem(CheckSeverity::Problem, CheckProblemCode::ValueOutOfBound),
             problem(
                 CheckSeverity::Finding,
-                CheckProblemCode::BodySourceNotAvailable,
+                CheckProblemCode::BodyScanBoundReached,
             ),
         ];
         let (status, stdout, stderr) = ran(&app(Err(invalid(items))), "check");
@@ -618,7 +618,7 @@ mod tests {
         assert_eq!(
             stderr,
             "[PROBLEM] VALUE_OUT_OF_BOUND (task charge): the detail\n\
-             [FINDING] BODY_SOURCE_NOT_AVAILABLE (task charge): the detail\n"
+             [FINDING] BODY_SCAN_BOUND_REACHED (task charge): the detail\n"
         );
     }
 
@@ -819,7 +819,7 @@ mod tests {
     fn a_live_check_carries_static_findings_into_its_output_and_exit_code() {
         let static_finding = problem(
             CheckSeverity::Finding,
-            CheckProblemCode::BodySourceNotAvailable,
+            CheckProblemCode::BodyScanBoundReached,
         );
         let live_finding = problem(
             CheckSeverity::Finding,
@@ -836,7 +836,7 @@ mod tests {
         assert_eq!(stdout, "installation id: inst-1\nlive check passed\n");
         assert_eq!(
             stderr,
-            "[FINDING] BODY_SOURCE_NOT_AVAILABLE (task charge): the detail\n"
+            "[FINDING] BODY_SCAN_BOUND_REACHED (task charge): the detail\n"
         );
 
         let mut live_findings_app = app(Ok(passed(vec![static_finding.clone()])));
@@ -849,7 +849,7 @@ mod tests {
         assert_eq!(stdout, "installation id: inst-1\n");
         assert_eq!(
             stderr,
-            "[FINDING] BODY_SOURCE_NOT_AVAILABLE (task charge): the detail\n\
+            "[FINDING] BODY_SCAN_BOUND_REACHED (task charge): the detail\n\
              [FINDING] SYNCHRONOUS_REPLICATION_OFF (task charge): the detail\n"
         );
 
@@ -863,7 +863,7 @@ mod tests {
         assert_eq!(stdout, "installation id: inst-1\n");
         assert_eq!(
             stderr,
-            "[FINDING] BODY_SOURCE_NOT_AVAILABLE (task charge): the detail\n\
+            "[FINDING] BODY_SCAN_BOUND_REACHED (task charge): the detail\n\
              [PROBLEM] IDLE_TRANSACTION_TIMEOUT_OFF (task charge): the detail\n"
         );
 
@@ -878,7 +878,7 @@ mod tests {
         assert_eq!(stdout, "");
         assert_eq!(
             stderr,
-            "[FINDING] BODY_SOURCE_NOT_AVAILABLE (task charge): the detail\n\
+            "[FINDING] BODY_SCAN_BOUND_REACHED (task charge): the detail\n\
              transient error (DATABASE_UNREACHABLE): no route\n"
         );
 
@@ -893,7 +893,7 @@ mod tests {
         assert_eq!(stdout, "");
         assert_eq!(
             stderr,
-            "[FINDING] BODY_SOURCE_NOT_AVAILABLE (task charge): the detail\n\
+            "[FINDING] BODY_SCAN_BOUND_REACHED (task charge): the detail\n\
              deploy error (DATABASE_SCHEMA_OBJECT_MISSING): no schema\n"
         );
     }
