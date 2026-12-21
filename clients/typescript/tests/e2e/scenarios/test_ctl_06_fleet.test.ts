@@ -33,6 +33,7 @@ const ZERO_WAIT = H.Duration.microseconds(0);
 // caller sends the signal).
 const STEP_KINDS_AFTER_THE_STARTS: readonly H.StepKind[] = [
   "RECORDED_COMMAND", // pause the sweeper
+  "RECORDED_VALUE", // ctx.newId, the request id of the signal (only when the supervisor signals)
   "SIGNAL", // signal the listener (only when the supervisor signals)
   "INLINE_TASK", // the checkpoint (a TASK step when the checkpoint is queued)
   "RECORDED_COMMAND", // resume the sweeper
@@ -42,8 +43,10 @@ const STEP_KINDS_AFTER_THE_STARTS: readonly H.StepKind[] = [
   "RECORDED_COMMAND", // cancel the listener
 ];
 
+const SIGNAL_REQUEST_ID_STEPS: ReadonlySet<H.StepKind> = new Set(["RECORDED_VALUE", "SIGNAL"]);
+
 function expectedStepKinds(options: SupervisorOptions): H.StepKind[] {
-  let after = STEP_KINDS_AFTER_THE_STARTS.filter((kind) => options.supervisorSignals || kind !== "SIGNAL");
+  let after = STEP_KINDS_AFTER_THE_STARTS.filter((kind) => options.supervisorSignals || !SIGNAL_REQUEST_ID_STEPS.has(kind));
 
   if (!options.inlineCheckpoint) {
     after = after.map((kind) => (kind === "INLINE_TASK" ? "TASK" : kind));

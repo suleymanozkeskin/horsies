@@ -2,6 +2,7 @@
 // share are defined once in `harness.ts`, `helpers.ts` and `invariants.ts` and re-exported here for the group h tests.
 
 import assert from "node:assert/strict";
+import { inspect } from "node:util";
 
 import * as H from "../../../horsies/src/index.ts";
 
@@ -48,10 +49,10 @@ export async function startWorkflow(
     ) => Promise<{ readonly kind: string; readonly run?: unknown }>).call(app, workflow, input, options)
   );
 
-  assert.equal(started.kind, "STARTED", JSON.stringify(started));
+  assert.equal(started.kind, "STARTED", inspect(started, { depth: 3 }));
 
   if (started.kind !== "STARTED" || started.run === undefined) {
-    throw new Error(`start did not give a run: ${JSON.stringify(started)}`);
+    throw new Error(`start did not give a run: ${inspect(started, { depth: 3 })}`);
   }
 
   return started.run;

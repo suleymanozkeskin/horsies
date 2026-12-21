@@ -252,7 +252,7 @@ export function scenarioDefinitions(input: Parameters<typeof Definitions>[0]): D
     const extra = [
       ...(addAllTasks ? taskTargets : []),
       ...(addAllWorkflows
-        ? workflowTargets.filter((definition) => definition !== workflow._definition)
+        ? workflowTargets.filter((definition) => definition.name !== workflow._definition.name)
         : []),
     ];
 

@@ -85,6 +85,10 @@ export function describeOutcome(outcome: { readonly kind: string; readonly [key:
       return `FAILED ${String(reason.code)}`;
     }
 
+    if (reason.kind === "FAILED_OUTCOME_RETURNED") {
+      return `FAILED ${String(reason.code)}`;
+    }
+
     if (reason.kind === "CANCELLED") {
       return `CANCELLED ${String(reason.code)}`;
     }

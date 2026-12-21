@@ -90,10 +90,18 @@ describe("TypeScript product finding: a returned failed outcome of a durable bod
         assert.equal(outcome.kind, "NOT_COMPLETED", JSON.stringify(outcome));
 
         if (outcome.kind === "NOT_COMPLETED") {
-          const reason = outcome.reason as unknown as { readonly kind: string; readonly code?: string };
+          const reason = outcome.reason;
 
-          assert.equal(reason.kind, "SYSTEM_FAILURE", JSON.stringify(outcome));
-          assert.equal(reason.code, "FAILED_OUTCOME_RETURNED", JSON.stringify(outcome));
+          assert.equal(reason.kind, "FAILED_OUTCOME_RETURNED", JSON.stringify(outcome));
+
+          if (reason.kind === "FAILED_OUTCOME_RETURNED") {
+            assert.equal(reason.code, "FAILED_OUTCOME_RETURNED", JSON.stringify(outcome));
+            assert.equal(reason.cause.kind, "FAILED_OUTCOME", JSON.stringify(outcome));
+
+            if (reason.cause.kind === "FAILED_OUTCOME") {
+              assert.equal(reason.cause.code, "UNHANDLED_EXCEPTION", JSON.stringify(outcome));
+            }
+          }
         }
       } finally {
         await rt.close();

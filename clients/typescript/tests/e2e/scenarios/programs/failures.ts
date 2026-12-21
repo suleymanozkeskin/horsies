@@ -117,6 +117,10 @@ export function describe(outcome: StepOutcomeSummary): string {
       return String(outcome.reason.code);
     }
 
+    if (outcome.reason?.kind === "FAILED_OUTCOME_RETURNED") {
+      return String(outcome.reason.code);
+    }
+
     if (outcome.reason?.kind === "CANCELLED") {
       return `CANCELLED ${String(outcome.reason.code)}`;
     }
