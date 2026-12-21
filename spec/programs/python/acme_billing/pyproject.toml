@@ -1,0 +1,13 @@
+[project]
+name = "acme-billing"
+version = "0.1.0"
+requires-python = ">=3.13"
+dependencies = [
+    "horsies>=1.0",
+    "psycopg[binary]>=3.2",
+]
+
+[tool.horsies]
+# `horsies check` reads this registry with no worker and no database.
+# It prints every default that a definition uses: queue, retry, retention and cancel grace.
+definitions = "billing.app:DEFINITIONS"

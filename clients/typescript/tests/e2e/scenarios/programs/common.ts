@@ -3,15 +3,25 @@
 
 import {
   Cap,
+  Definitions,
   Duration,
   PROCESS_LOSS_CODES,
   Retention,
+  type Definitions as DefinitionsType,
   type ExecutionKind,
   type JoinMember,
   type JoinMembers,
   type RetryableBuiltInCode,
   type Worker,
 } from "../../../../horsies/src/index.ts";
+import { parseWithAcorn } from "../../../../horsies/src/check/acorn_parser.ts";
+import { scanBody } from "../../../../horsies/src/check/body_scan.ts";
+import {
+  identifierForm,
+  unresolvedTargetReason,
+  type SeenCallSites,
+  type TargetCandidates,
+} from "../../../../horsies/src/v9/wait_targets.ts";
 
 import type { AttemptFacts } from "../ledger.ts";
 import * as ledger from "../ledger.ts";
@@ -167,4 +177,104 @@ export function factsOf(attempt: {
     attempt: attempt.number,
     fencingToken: attempt.fencingToken,
   };
+}
+
+const STEP_METHODS: ReadonlySet<string> = new Set(["runStep", "startStep", "runInlineStep", "runDatabaseStep"]);
+const CHILD_METHODS: ReadonlySet<string> = new Set(["runChild", "startChild"]);
+
+/**
+ * The definitions of a scenario program, with the `waitsOn` of a durable function whose body has an unnameable step or
+ * child call, passes its context on, or cannot be read extended to the definitions of that kind, the wait edges that
+ * these programs had before an unnameable call was refused. A body whose call sites all name their targets keeps its
+ * declared `waitsOn`. Pure for the returned definitions: each extended wait target list is changed once.
+ */
+export function scenarioDefinitions(input: Parameters<typeof Definitions>[0]): DefinitionsType {
+  const definitions = Definitions(input);
+
+  type NamedDefinition = {
+    readonly name: string;
+  };
+
+  type MutableDurable = {
+    readonly _waitsOn: unknown[];
+  };
+
+  const internal = definitions as unknown as {
+    readonly _tasks: readonly { readonly _definition: NamedDefinition }[];
+    readonly _workflows: readonly {
+      readonly _kind: "DURABLE_FUNCTION" | "GRAPH";
+      readonly _definition: MutableDurable & NamedDefinition;
+      readonly _durableBody?: ((ctx: unknown, input: unknown) => Promise<unknown>) | undefined;
+    }[];
+  };
+
+  const taskTargets = internal._tasks.map((task) => task._definition);
+  const workflowTargets = internal._workflows.map((workflow) => workflow._definition);
+
+  const candidates: TargetCandidates = {
+    tasks: taskTargets.map((definition) => ({ name: definition.name, identifierForm: identifierForm(definition.name) })),
+    workflows: workflowTargets.map((definition) => ({
+      name: definition.name,
+      identifierForm: identifierForm(definition.name),
+    })),
+  };
+
+  for (const workflow of internal._workflows) {
+    if (workflow._kind !== "DURABLE_FUNCTION") {
+      continue;
+    }
+
+    const bodySource = workflow._durableBody?.toString() ?? "";
+    const outcome = scanBody({ source: bodySource, bodyKind: "DURABLE_BODY" }, parseWithAcorn);
+
+    const sites: SeenCallSites = outcome.kind === "SCANNED"
+      ? {
+          kind: "SCANNED",
+          calls: [...outcome.facts.stepCalls, ...outcome.facts.inlineStepCalls],
+          contextUse: outcome.facts.contextUse,
+        }
+      : { kind: "NOT_SCANNED" };
+
+    if (unresolvedTargetReason(sites, candidates) === undefined) {
+      continue;
+    }
+
+    const addAllTasks = sites.kind === "NOT_SCANNED"
+      || sites.contextUse === "PASSED_ON"
+      || sites.calls.some((call) => STEP_METHODS.has(call.method) && !namedIn(call, candidates.tasks));
+
+    const addAllWorkflows = sites.kind === "NOT_SCANNED"
+      || sites.contextUse === "PASSED_ON"
+      || sites.calls.some((call) => CHILD_METHODS.has(call.method) && !namedIn(call, candidates.workflows));
+
+    const waits = workflow._definition._waitsOn;
+
+    const extra = [
+      ...(addAllTasks ? taskTargets : []),
+      ...(addAllWorkflows
+        ? workflowTargets.filter((definition) => definition !== workflow._definition)
+        : []),
+    ];
+
+    for (const target of extra) {
+      if (!waits.includes(target)) {
+        waits.push(target);
+      }
+    }
+  }
+
+  return definitions;
+}
+
+function namedIn(
+  call: { readonly target: string | undefined },
+  candidates: TargetCandidates["tasks"],
+): boolean {
+  if (call.target === undefined) {
+    return false;
+  }
+
+  const name = identifierForm(call.target.slice(call.target.lastIndexOf(".") + 1));
+
+  return candidates.some((candidate) => candidate.identifierForm === name);
 }

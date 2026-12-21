@@ -1,0 +1,554 @@
+# horsies API v10, Python projection: task attempts, the durable context, wait members, graphs and end-hook inputs.
+# A failed outcome that a body never looks at ends the attempt or the run as failed (`UNHANDLED_FAILED_OUTCOME`; a Maybe
+# outcome that it never looks at: `UNHANDLED_MAYBE_OUTCOME`); a body may return a failed outcome of its calls that the
+# next attempt can safely repeat (`FAILED_OUTCOME_RETURNED`): a `Not...` outcome, or the `Maybe...` of a keyed call,
+# never the `Maybe...` of an unkeyed call (a type error). `ignore(outcome)` is the one
+# deliberate discard. Progress writes (`publish`, `output.write`) and `ctx.reply` give no outcome: horsies records a
+# failure there, and the run goes on.
+
+from collections.abc import Callable, Sequence
+from datetime import datetime, timedelta
+from enum import Enum
+from typing import Never, final, overload
+from uuid import UUID
+
+from ._app import AsyncNoWaitApp
+from ._codes import RecordedValueInvalid
+from ._definitions import (
+    DatabaseStepTask, Deadline, DurableFunction, EndHook, Graph, Once, Patch, PublishedValue, Queue, Retention, Signal,
+    Task,
+)
+from ._outcomes import (
+    Eighth, Fifth, First, Fourth, Second, Seventh, Sixth, Third,
+    AttemptPublishedReadOutcome, ChildOutcome, DurableEndChange, Err, GraphChildNodeOutcome, GraphChildOutcome,
+    GraphEndChange, NoStopRequest, NodeOutcome, NotCompleted, Ok, PublishedChange, RecordedKeyedSendOutcome,
+    RecordedKeyedStartOutcome, RecordedMoveToVersionOutcome, RecordedPublishedOutcome, RecordedRequestEndOutcome,
+    RecordedSendOutcome, RecordedSignalOrStartOutcome, RecordedSignalOutcome, RecordedStartOutcome,
+    RecordedStateOutcome, RecordedTaskCancelOutcome, RecordedUnblockOutcome, RecordedWorkflowCommandOutcome,
+    ReplyChange, StateChange, StepOutcome, StopRequested, TaskEndChange,
+)
+from ._reasons import ChildStepReleased, EndJoinNotMet, InvalidCall, NewSegmentWithOpenSteps
+from ._runs import (
+    AnyDurableRunRef, AnyRunRef, AnyTaskRunRef, AnyWorkflowRunRef, CancelScope, ChangeToken, DurableRunRef,
+    GraphRunRef, Origin, QuarantineId, RunEndKind, RunningSteps, SignalAwaitingReply, SignalSent, StepEndKind,
+    RanOnTestRuntime, TaskRunId, TaskRunRef, TaskRunState, WorkerId, WorkflowRunId, WorkflowRunState,
+)
+
+# --- Task attempts
+
+@final
+class AsyncOutputWriter:
+    """Live output of one attempt: ordered byte chunks (1 to 65,536 bytes each), read with `app.wait_output`. Chunk
+    numbers start at 1 in every attempt."""
+    async def write(self, chunk: bytes) -> None:
+        """No outcome: horsies records a failure (a lost claim, a full output, an inline step), and the attempt goes
+        on. A chunk over 65,536 bytes is a defect."""
+
+@final
+class AsyncAttempt:
+    """One attempt of a task run, as an `async def` task body sees it."""
+    @property
+    def output(self) -> AsyncOutputWriter: ...
+    @property
+    def operation_key(self) -> str:
+        """The same in every attempt of this task run; pass it alone to an outside system as its equality key."""
+    @property
+    def fencing_token(self) -> int:
+        """Strictly grows per attempt; pass it only to a store that refuses a write with a lower token."""
+    @property
+    def app(self) -> AsyncNoWaitApp:
+        """The calls that a task body may make (no waits)."""
+    @property
+    def run(self) -> TaskRunId: ...
+    @property
+    def number(self) -> int:
+        """The 1-based attempt number (1 to 32,767)."""
+    @property
+    def worker(self) -> WorkerId | RanOnTestRuntime: ...
+    @property
+    def origin(self) -> Origin:
+        """What made this task run."""
+    @property
+    def root_origin(self) -> Origin:
+        """What made the top-level run of this lineage."""
+    def stop_request(self) -> StopRequested | NoStopRequest:
+        """A stop request that reached this attempt; a `LEAVE_TO_BODY` task checks it."""
+    async def publish[V](self, published: PublishedValue[V], value: V) -> None:
+        """No outcome: horsies records a failure, and the attempt goes on. Fenced by the claim of the attempt."""
+    async def read_published[V](self, published: PublishedValue[V]) -> AttemptPublishedReadOutcome[V]:
+        """The latest value that this task run published under this name (an earlier attempt, or this one)."""
+
+# --- Wait members, signals and the end request
+
+class WaitMember[A]:
+    """One member of a durable wait (`wait_first`). `A` is the answer when this member comes first."""
+    def _answer(self) -> A: ...
+
+class WaitAllMember[A](WaitMember[A]):
+    """A member that `wait_all` also takes (`Pending` or a `ChangeOf` member)."""
+
+@final
+class SignalArrival[A](WaitMember[A]):
+    """The arrival of a signal, or of the end request."""
+
+@final
+class SignalReceived[S]:
+    """A signal that a wait took. Reply with `ctx.reply(it, value)` when the signal has a reply type."""
+    __match_args__ = ("payload", "match_key", "sent_at")
+    @property
+    def payload(self) -> S: ...
+    @property
+    def match_key(self) -> str | None: ...
+    @property
+    def sent_at(self) -> datetime: ...
+
+@final
+class EndRunCancelled:
+    """What a durable body returns to end cancelled after an end request (`END_REQUEST_ACCEPTED_BY_CODE`). Made only
+    by `EndRequested.end_run_cancelled()`."""
+
+@final
+class EndRequested:
+    """A wait took the end request of the run. Still open at `window_ends_at`, the run ends cancelled."""
+    @property
+    def requested_at(self) -> datetime: ...
+    @property
+    def window_ends_at(self) -> datetime: ...
+    @property
+    def reason(self) -> str: ...
+    def end_run_cancelled(self) -> EndRunCancelled: ...
+
+@final
+class TimeReached:
+    """The `until` bound of a durable wait came first."""
+    @property
+    def reached_at(self) -> datetime: ...
+
+@final
+class NewSegment:
+    """What a durable body returns to go on in a fresh segment with the same run id (`ctx.new_segment`)."""
+
+@final
+class Pending[A](WaitAllMember[A]):
+    """A started step or child that is not waited for yet; pass it to `wait_first`, `wait_all` or `stop_steps`."""
+
+class ChildAtParentEnd(Enum):
+    """What a started child run does when its parent ends."""
+    CANCEL = "CANCEL"
+    KEEP_RUNNING = "KEEP_RUNNING"
+
+@final
+class ChangeOf:
+    """Wait members that observe another run inside `wait_first` and `wait_all`."""
+    @overload
+    @staticmethod
+    def end[In, T, E](run: TaskRunRef[In, T, E]) -> WaitAllMember[TaskEndChange[T, E]]: ...
+    @overload
+    @staticmethod
+    def end[In, T, E](run: DurableRunRef[In, T, E]) -> WaitAllMember[DurableEndChange[T, E]]: ...
+    @overload
+    @staticmethod
+    def end[In, T](run: GraphRunRef[In, T]) -> WaitAllMember[GraphEndChange[T]]: ...
+    @staticmethod
+    def state(run: AnyWorkflowRunRef, after: ChangeToken | None = None) -> WaitAllMember[StateChange]:
+        """The state of a workflow run (no `after`: the current state at once; a token: a newer state). A task run has
+        no state wait: wait for its end or a published value."""
+    @staticmethod
+    def published[V](
+        run: AnyRunRef, published: PublishedValue[V], after: ChangeToken | None = None
+    ) -> WaitAllMember[PublishedChange[V]]: ...
+    @staticmethod
+    def reply[R](sent: SignalAwaitingReply[R]) -> WaitAllMember[ReplyChange[R]]: ...
+
+# --- The durable context
+
+@final
+class AsyncWorkflowContext:
+    """The context of an `async def` durable body. Every call is recorded and replayed; the replay handles transient
+    and deployment faults, so a call lists only what the body must decide. Read no clock, randomness, file, network or
+    database directly (`horsies check` scans for them)."""
+    async def run_step[In, T, E](
+        self, task: Task[In, T, E], input: In, *, deadline: Deadline | None = None, priority: int | None = None,
+        end_hooks: Sequence[EndHook] = (),
+    ) -> StepOutcome[T, E]:
+        """Runs a queued task step and waits for its end. The declared errors `E` come as themselves."""
+    async def start_step[In, T, E](
+        self, task: Task[In, T, E], input: In, *, deadline: Deadline | None = None, priority: int | None = None,
+        end_hooks: Sequence[EndHook] = (),
+    ) -> Pending[StepOutcome[T, E]]:
+        """Starts a queued task step with no wait (`end_hooks` 0 to 8)."""
+    async def run_inline_step[In, T, E](
+        self, task: Task[In, T, E], input: In, *, end_hooks: Sequence[EndHook] = ()
+    ) -> StepOutcome[T, E]:
+        """Runs a short task in the seat of the wake-up, with no queue (so no deadline and no priority)."""
+    async def run_database_step[In, T, E](
+        self, task: DatabaseStepTask[In, T, E], input: In, *, end_hooks: Sequence[EndHook] = ()
+    ) -> StepOutcome[T, E]:
+        """Runs a database step task inside the step transaction of the wake-up (exactly once)."""
+    @overload
+    async def run_child[In, T, E](
+        self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta | None = None,
+        end_hooks: Sequence[EndHook] = (),
+    ) -> ChildOutcome[T, E]:
+        """Starts a child run and waits for its end (nesting depth at most 32)."""
+    @overload
+    async def run_child[In, T](
+        self, workflow: Graph[In, T], input: In, *, deadline: timedelta | None = None, end_hooks: Sequence[EndHook] = ()
+    ) -> GraphChildOutcome[T]: ...
+    @overload
+    async def start_child[In, T, E](
+        self, workflow: DurableFunction[In, T, E], input: In, *, when_parent_ends: ChildAtParentEnd,
+        deadline: timedelta | None = None, end_hooks: Sequence[EndHook] = (),
+    ) -> Pending[ChildOutcome[T, E]]: ...
+    @overload
+    async def start_child[In, T](
+        self, workflow: Graph[In, T], input: In, *, when_parent_ends: ChildAtParentEnd,
+        deadline: timedelta | None = None, end_hooks: Sequence[EndHook] = (),
+    ) -> Pending[GraphChildOutcome[T]]: ...
+    async def send[In, T, E](
+        self, task: Task[In, T, E], input: In, *, deadline: Deadline | None = None,
+        delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
+        queue: Queue | None = None,
+    ) -> RecordedSendOutcome[TaskRunRef[In, T, E]]:
+        """Sends a task run that this run does not wait for."""
+    async def send_keyed[In, T, E](
+        self, task: Task[In, T, E], input: In, *, key: Once, deadline: Deadline | None = None,
+        delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
+        queue: Queue | None = None,
+    ) -> RecordedKeyedSendOutcome[TaskRunRef[In, T, E]]: ...
+    @overload
+    async def start[In, T, E](
+        self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta | None = None,
+        delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
+    ) -> RecordedStartOutcome[DurableRunRef[In, T, E]]: ...
+    @overload
+    async def start[In, T](
+        self, workflow: Graph[In, T], input: In, *, deadline: timedelta | None = None,
+        delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
+    ) -> RecordedStartOutcome[GraphRunRef[In, T]]: ...
+    @overload
+    async def start_keyed[In, T, E](
+        self, workflow: DurableFunction[In, T, E], input: In, *, key: Once, deadline: timedelta | None = None,
+        delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
+    ) -> RecordedKeyedStartOutcome[DurableRunRef[In, T, E]]: ...
+    @overload
+    async def start_keyed[In, T](
+        self, workflow: Graph[In, T], input: In, *, key: Once, deadline: timedelta | None = None,
+        delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
+    ) -> RecordedKeyedStartOutcome[GraphRunRef[In, T]]: ...
+    @overload
+    async def signal(  # pyright: ignore[reportOverlappingOverload]
+        self, run: AnyWorkflowRunRef, payload: Signal[Never], *, match_key: str | None = None,
+        dedup_key: str | None = None,
+    ) -> RecordedSignalOutcome[SignalSent]: ...
+    @overload
+    async def signal[R](
+        self, run: AnyDurableRunRef, payload: Signal[R], *, match_key: str | None = None, dedup_key: str | None = None,
+    ) -> RecordedSignalOutcome[SignalAwaitingReply[R]]: ...
+    @overload
+    async def signal_or_start[In, T, E](  # pyright: ignore[reportOverlappingOverload]
+        self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once,
+        match_key: str | None = None, dedup_key: str | None = None,
+    ) -> RecordedSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]: ...
+    @overload
+    async def signal_or_start[In, T](
+        self, workflow: Graph[In, T], input: In, payload: Signal[Never], *, key: Once, match_key: str | None = None,
+        dedup_key: str | None = None,
+    ) -> RecordedSignalOrStartOutcome[GraphRunRef[In, T], SignalSent]: ...
+    @overload
+    async def signal_or_start[In, T, E, R](
+        self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[R], *, key: Once,
+        match_key: str | None = None, dedup_key: str | None = None,
+    ) -> RecordedSignalOrStartOutcome[DurableRunRef[In, T, E], SignalAwaitingReply[R]]: ...
+    @overload
+    async def state(self, run: AnyTaskRunRef) -> RecordedStateOutcome[TaskRunState]: ...
+    @overload
+    async def state(self, run: AnyWorkflowRunRef) -> RecordedStateOutcome[WorkflowRunState]: ...
+    async def published[V](self, run: AnyRunRef, published: PublishedValue[V]) -> RecordedPublishedOutcome[V]: ...
+    async def publish[V](self, published: PublishedValue[V], value: V) -> None:
+        """No outcome: horsies records a failure, and the run goes on. A value over the protocol maximum is a defect;
+        over the registered limit it quarantines the run."""
+    async def reply[R](self, received: SignalReceived[Signal[R]], value: R) -> None:
+        """Replies to a received signal. A second reply to one signal is a defect (`HorsiesDefect`)."""
+    # Variadic waits take 1 to 8 members (one overload per arity). A wait_first answer names its member by position.
+    @overload
+    async def wait_first[A](
+        self, a: WaitMember[A], /, *, until: timedelta | datetime
+    ) -> First[A] | TimeReached:
+        """Waits for the first of 1 to 8 members, or `until` (> 0, no maximum). The answer names the member that came
+        first (`First(value)`, `Second(value)`, ...); it stops no other member."""
+    @overload
+    async def wait_first[A, B](
+        self, a: WaitMember[A], b: WaitMember[B], /, *, until: timedelta | datetime
+    ) -> First[A] | Second[B] | TimeReached: ...
+    @overload
+    async def wait_first[A, B, C](
+        self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], /, *, until: timedelta | datetime
+    ) -> First[A] | Second[B] | Third[C] | TimeReached: ...
+    @overload
+    async def wait_first[A, B, C, D](
+        self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D], /, *, until: timedelta | datetime
+    ) -> First[A] | Second[B] | Third[C] | Fourth[D] | TimeReached: ...
+    @overload
+    async def wait_first[A, B, C, D, E](
+        self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C],
+        d: WaitMember[D], e: WaitMember[E], /, *, until: timedelta | datetime,
+    ) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | TimeReached: ...
+    @overload
+    async def wait_first[A, B, C, D, E, F](
+        self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C],
+        d: WaitMember[D], e: WaitMember[E], f: WaitMember[F], /, *, until: timedelta | datetime,
+    ) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | Sixth[F] | TimeReached: ...
+    @overload
+    async def wait_first[A, B, C, D, E, F, G](
+        self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D],
+        e: WaitMember[E], f: WaitMember[F], g: WaitMember[G], /, *, until: timedelta | datetime,
+    ) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | Sixth[F] | Seventh[G] | TimeReached: ...
+    @overload
+    async def wait_first[A, B, C, D, E, F, G, H](
+        self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D],
+        e: WaitMember[E], f: WaitMember[F], g: WaitMember[G], h: WaitMember[H], /, *, until: timedelta | datetime,
+    ) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | Sixth[F] | Seventh[G] | Eighth[H] | TimeReached: ...
+    @overload
+    async def wait_all[A, S = Never](
+        self, a: WaitAllMember[A], /, *, on_signal: Sequence[SignalArrival[S]] | None = None,
+        until: timedelta | datetime | None = None,
+    ) -> tuple[A] | S | TimeReached:
+        """Waits for 1 to 8 `Pending` or `ChangeOf` members; wakes early on `on_signal` or `until` (`until` is needed
+        with `on_signal` or a `ChangeOf` member). `TimeReached` comes only with `until`."""
+    @overload
+    async def wait_all[A, B, S = Never](
+        self, a: WaitAllMember[A], b: WaitAllMember[B], /, *, on_signal: Sequence[SignalArrival[S]] | None = None,
+        until: timedelta | datetime | None = None,
+    ) -> tuple[A, B] | S | TimeReached: ...
+    @overload
+    async def wait_all[A, B, C, S = Never](
+        self, a: WaitAllMember[A], b: WaitAllMember[B], c: WaitAllMember[C], /, *,
+        on_signal: Sequence[SignalArrival[S]] | None = None, until: timedelta | datetime | None = None,
+    ) -> tuple[A, B, C] | S | TimeReached: ...
+    @overload
+    async def wait_all[A, B, C, D, S = Never](
+        self, a: WaitAllMember[A], b: WaitAllMember[B], c: WaitAllMember[C], d: WaitAllMember[D], /, *,
+        on_signal: Sequence[SignalArrival[S]] | None = None, until: timedelta | datetime | None = None,
+    ) -> tuple[A, B, C, D] | S | TimeReached: ...
+    @overload
+    async def wait_all[A, B, C, D, E, S = Never](
+        self, a: WaitAllMember[A], b: WaitAllMember[B], c: WaitAllMember[C], d: WaitAllMember[D],
+        e: WaitAllMember[E], /, *, on_signal: Sequence[SignalArrival[S]] | None = None,
+        until: timedelta | datetime | None = None,
+    ) -> tuple[A, B, C, D, E] | S | TimeReached: ...
+    @overload
+    async def wait_all[A, B, C, D, E, F, S = Never](
+        self, a: WaitAllMember[A], b: WaitAllMember[B], c: WaitAllMember[C], d: WaitAllMember[D],
+        e: WaitAllMember[E], f: WaitAllMember[F], /, *, on_signal: Sequence[SignalArrival[S]] | None = None,
+        until: timedelta | datetime | None = None,
+    ) -> tuple[A, B, C, D, E, F] | S | TimeReached: ...
+    @overload
+    async def wait_all[A, B, C, D, E, F, G, S = Never](
+        self, a: WaitAllMember[A], b: WaitAllMember[B], c: WaitAllMember[C], d: WaitAllMember[D],
+        e: WaitAllMember[E], f: WaitAllMember[F], g: WaitAllMember[G], /, *,
+        on_signal: Sequence[SignalArrival[S]] | None = None, until: timedelta | datetime | None = None,
+    ) -> tuple[A, B, C, D, E, F, G] | S | TimeReached: ...
+    @overload
+    async def wait_all[A, B, C, D, E, F, G, H, S = Never](
+        self, a: WaitAllMember[A], b: WaitAllMember[B], c: WaitAllMember[C], d: WaitAllMember[D],
+        e: WaitAllMember[E], f: WaitAllMember[F], g: WaitAllMember[G], h: WaitAllMember[H], /, *,
+        on_signal: Sequence[SignalArrival[S]] | None = None, until: timedelta | datetime | None = None,
+    ) -> tuple[A, B, C, D, E, F, G, H] | S | TimeReached: ...
+    @overload
+    async def wait_all_list[A, S = Never](
+        self, pending: Sequence[WaitAllMember[A]], *, on_signal: Sequence[SignalArrival[S]] | None = None,
+        until: None = None,
+    ) -> tuple[A, ...] | S:
+        """Waits for every member of one list (1 to 10,000), waking early on `on_signal`."""
+    @overload
+    async def wait_all_list[A, S = Never](
+        self, pending: Sequence[WaitAllMember[A]], *, on_signal: Sequence[SignalArrival[S]] | None = None,
+        until: timedelta | datetime,
+    ) -> tuple[A, ...] | S | TimeReached: ...
+    async def stop_steps(self, *pending: Pending[object]) -> None:
+        """Asks 1 to 1,000 open steps (`STOPPED_BY_WORKFLOW_CODE`) and children (`CANCELLED_BY_PARENT`) to stop; an
+        ended one keeps its outcome."""
+    async def sleep(self, until: timedelta | datetime) -> None:
+        """Suspends with no worker seat until `until` (> 0, no maximum; `SLEEP_LONGER_THAN_DEADLINE`)."""
+    async def record[V](self, compute: Callable[[], V]) -> Ok[V] | Err[InvalidCall[RecordedValueInvalid]]:
+        """Runs `compute` once and records its value; a replay gives the recorded value. `compute` does no I/O and
+        calls no horsies (`RECORD_FUNCTION_*`)."""
+    async def now(self) -> datetime:
+        """The recorded UTC time of this point of the run."""
+    async def new_id(self) -> UUID:
+        """A recorded UUID."""
+    async def patch_applies(self, patch: Patch) -> bool:
+        """Recorded: true in runs that started after `patch` was declared."""
+    def segment_steps_left(self) -> int:
+        """The steps left in this segment before `SEGMENT_FULL`."""
+    def new_segment[In](
+        self, workflow: DurableFunction[In, object, object], input: In
+    ) -> Ok[NewSegment] | Err[NewSegmentWithOpenSteps]:
+        """A `NewSegment` to return: the run goes on with a fresh record and the same run id (`workflow` of the same
+        name, this or another registered version)."""
+    def origin(self) -> Origin:
+        """What made this workflow run."""
+    def root_origin(self) -> Origin:
+        """What made the top-level run of this lineage."""
+    @overload
+    async def cancel(self, run: AnyTaskRunRef, *, scope: CancelScope, reason: str) -> RecordedTaskCancelOutcome: ...
+    @overload
+    async def cancel(
+        self, run: AnyWorkflowRunRef, *, running_steps: RunningSteps, reason: str
+    ) -> RecordedWorkflowCommandOutcome: ...
+    async def pause(self, run: AnyWorkflowRunRef, *, reason: str) -> RecordedWorkflowCommandOutcome: ...
+    async def resume(self, run: AnyWorkflowRunRef, *, reason: str) -> RecordedWorkflowCommandOutcome: ...
+    async def unblock(
+        self, run: AnyWorkflowRunRef, *, quarantine: QuarantineId, reason: str
+    ) -> RecordedUnblockOutcome: ...
+    async def fail(
+        self, run: AnyWorkflowRunRef, *, running_steps: RunningSteps, reason: str
+    ) -> RecordedWorkflowCommandOutcome:
+        """Ends the target run as failed (`FAILED_BY_RUN`)."""
+    async def request_end(
+        self, run: AnyDurableRunRef, *, window: timedelta, reason: str
+    ) -> RecordedRequestEndOutcome: ...
+    async def move_to_version(
+        self, run: AnyDurableRunRef, *, version: int, reason: str
+    ) -> RecordedMoveToVersionOutcome: ...
+
+# --- Graphs
+
+class Node:
+    """A graph node; as a join member it needs this node to complete."""
+    @property
+    def id(self) -> str: ...
+    def ended(self) -> Ended:
+        """A join member that holds when this node ends with any outcome."""
+
+@final
+class Ended:
+    """A join member that holds when a node ends with any outcome (`node.ended()`)."""
+
+class Join:
+    """A rule for `waits_for` and `completes_when`."""
+
+type JoinMember = Node | Ended | Join
+
+@final
+class WorkNode[T, E](Node):
+    """A graph node that runs a task or a durable function."""
+    def value(self) -> T:
+        """Stands for the output of the node inside the input of a later node (it must complete; elsewhere a defect)."""
+    def outcome(self) -> NodeOutcome[T, E]:
+        """Stands for the outcome of the node inside the input of a later node."""
+
+@final
+class GraphChildNode[T](Node):
+    """A graph node that runs a child graph: its outcome adds `NotCompleted(EndJoinNotMet)`."""
+    def value(self) -> T: ...
+    def outcome(self) -> GraphChildNodeOutcome[T]: ...
+
+@final
+class SignalWaitNode[S](Node):
+    """A graph node that waits for a signal with no reply. If `until` passes first, the node fails
+    (`SIGNAL_WAIT_TIMED_OUT`), the nodes that read its value are skipped, and `.ended()` joins go on."""
+    def value(self) -> S: ...
+
+@final
+class SleepNode(Node):
+    """A graph node that waits for a length (from the time it is ready) or a time."""
+
+@final
+class JoinNode(Node):
+    """A graph node that holds a join."""
+
+@final
+class AllOf(Join):
+    """At least one member: the type refuses an empty join (`GRAPH_JOIN_WITHOUT_MEMBERS` when one is built anyway)."""
+    def __init__(self, *members: *tuple[JoinMember, *tuple[JoinMember, ...]]) -> None: ...
+
+@final
+class AnyOf(Join):
+    """At least one member, as `AllOf`."""
+    def __init__(self, *members: *tuple[JoinMember, *tuple[JoinMember, ...]]) -> None: ...
+
+@final
+class QuorumOf(Join):
+    """Holds when at least `min_completed` members hold (`QUORUM_ABOVE_DEPENDENCY_COUNT`). At least one member, as
+    `AllOf`."""
+    def __init__(self, min_completed: int, *members: *tuple[JoinMember, *tuple[JoinMember, ...]]) -> None: ...
+
+@overload
+def outcomes_of[T, E](nodes: Sequence[WorkNode[T, E]]) -> tuple[NodeOutcome[T, E], ...]:
+    """Stands for the outcomes of `nodes`, in order, inside the input of a later node."""
+@overload
+def outcomes_of[T](nodes: Sequence[GraphChildNode[T]]) -> tuple[GraphChildNodeOutcome[T], ...]: ...
+
+@overload
+def values_of[T](nodes: Sequence[WorkNode[T, object]]) -> tuple[T, ...]:
+    """Stands for the values of `nodes`, in order, inside the input of a later node."""
+@overload
+def values_of[T](nodes: Sequence[GraphChildNode[T]]) -> tuple[T, ...]: ...
+
+@final
+class GraphEnd[T]:
+    """The end rule of a graph: its output node and its completion join."""
+    def _value(self) -> T: ...
+
+@final
+class GraphBuilder:
+    """Builds the nodes of one graph run from its input (up to 10,000 nodes; unique ids of 1 to 255 bytes)."""
+    def task[In, T, E](
+        self, node_id: str, task: Task[In, T, E], input: In, *, waits_for: Join | None = None,
+        deadline: Deadline | None = None, publish_as: PublishedValue[T] | None = None,
+        end_hooks: Sequence[EndHook] = (),
+    ) -> WorkNode[T, E]:
+        """A task node (no `waits_for`: it runs at once; a join that can no longer hold skips it)."""
+    @overload
+    def child[In, T, E](
+        self, node_id: str, workflow: DurableFunction[In, T, E], input: In, *, waits_for: Join | None = None,
+        deadline: timedelta | None = None, end_hooks: Sequence[EndHook] = (),
+    ) -> WorkNode[T, E]: ...
+    @overload
+    def child[In, T](
+        self, node_id: str, workflow: Graph[In, T], input: In, *, waits_for: Join | None = None,
+        deadline: timedelta | None = None, end_hooks: Sequence[EndHook] = (),
+    ) -> GraphChildNode[T]: ...
+    def signal_wait[S: Signal[Never]](
+        self, node_id: str, signal: type[S], *, until: timedelta | datetime, match_key: str | None = None,
+        waits_for: Join | None = None,
+    ) -> SignalWaitNode[S]: ...
+    def sleep(self, node_id: str, until: timedelta | datetime, *, waits_for: Join | None = None) -> SleepNode: ...
+    def join(self, node_id: str, join: Join) -> JoinNode:
+        """Names a join as a node, so several later nodes can wait for it."""
+    def end[T](self, *, output: WorkNode[T, object] | GraphChildNode[T], completes_when: Join) -> GraphEnd[T]:
+        """Completes with the value of `output` when `completes_when` holds; else the run ends `NotCompleted
+        (EndJoinNotMet)`. Every sink node is in `completes_when`."""
+    def origin(self) -> Origin: ...
+    def root_origin(self) -> Origin: ...
+
+# --- End-hook inputs
+
+@final
+class RunEndHookInput[In, T, E]:
+    """The input of a workflow-run end hook: the run, its input, and how it ended."""
+    @property
+    def run(self) -> DurableRunRef[In, T, E] | GraphRunRef[In, T]: ...
+    @property
+    def input(self) -> In: ...
+    @property
+    def end(self) -> ChildOutcome[T, E] | NotCompleted[EndJoinNotMet]: ...
+    @property
+    def end_kind(self) -> RunEndKind: ...
+
+@final
+class StepEndHookInput[In, T, E]:
+    """The input of a step end hook: the workflow run, the 1-based `step`, its input, and how it ended
+    (`NotCompleted(ChildStepReleased)` when the parent ended and released the child run of the step)."""
+    @property
+    def run(self) -> WorkflowRunId: ...
+    @property
+    def step(self) -> int: ...
+    @property
+    def input(self) -> In: ...
+    @property
+    def end(self) -> StepOutcome[T, E] | NotCompleted[EndJoinNotMet] | NotCompleted[ChildStepReleased]: ...
+    @property
+    def end_kind(self) -> StepEndKind: ...

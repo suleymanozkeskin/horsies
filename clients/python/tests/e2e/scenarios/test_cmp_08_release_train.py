@@ -199,7 +199,10 @@ async def test_cmp_08_release_train_joins_skips_and_nested_failures_through_a_wo
         # history_matches_effects: every task run of the train has its attempts, its origin and its effect.
         task_runs: dict[tuple[str, str], Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         task_origins: dict[tuple[str, str], Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
-        def _task_ref(key: tuple[str, str], definition: Any, run_id: Any, origin: object) -> Any:  # SAFETY: `origin` is the origin of a run, of any origin class; the function stores it with the ref of the run
+        def _task_ref[In, T, E](
+            key: tuple[str, str], definition: horsies.Task[In, T, E], run_id: horsies.TaskRunId | horsies.WorkflowRunId, origin: object
+        ) -> horsies.TaskRunRef[In, T, E]:  # SAFETY: `origin` is the origin of a run, of any origin class; the function stores it with the ref of the run
+            assert isinstance(run_id, horsies.TaskRunId), run_id
             ref = definition.ref(run_id)
             task_runs[key] = ref
             task_origins[key] = origin

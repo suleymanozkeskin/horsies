@@ -775,18 +775,18 @@ mod tests {
     }
 
     #[test]
-    fn a_check_of_a_body_that_the_scan_could_not_read_to_its_end_lists_the_finding_and_exits_1() {
+    fn an_unreadable_body_without_waits_on_lists_its_finding_and_is_refused() {
         let definitions = crate::Definitions::new()
             .durable_function::<crate::workflow_attribute_tests::DeepBody>();
-        let (status, stdout, stderr) = ran(&app(crate::check(&definitions)), "check");
-        assert_eq!(status, 1);
+        let (status, _, stderr) = ran(&app(crate::check(&definitions)), "check");
+        assert_eq!(status, 2, "{stderr}");
         assert!(
-            stdout.starts_with("check passed: 1 definitions, 0 builders\n"),
-            "{stdout}"
+            stderr.contains("BODY_SCAN_BOUND_REACHED (workflow deep_body version 1): the scan stopped at a group nested deeper than 128; the rest of the body is not scanned\n"),
+            "{stderr}"
         );
-        assert_eq!(
-            stderr,
-            "[FINDING] BODY_SCAN_BOUND_REACHED (workflow deep_body version 1): the scan stopped at a group nested deeper than 128; the rest of the body is not scanned\n"
+        assert!(
+            stderr.contains("WAIT_TARGETS_NOT_DECLARED (workflow deep_body version 1)"),
+            "{stderr}"
         );
     }
 

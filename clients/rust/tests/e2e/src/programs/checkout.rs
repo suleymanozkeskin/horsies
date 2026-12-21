@@ -34,6 +34,7 @@ pub fn effect_key(reference: &str, task_run: &horsies::TaskRunId) -> String {
 }
 
 pub struct Charge;
+#[horsies::task]
 impl Task for Charge {
     const NAME: &'static str = "lim03_charge";
     type Input = OrderIn;
@@ -53,6 +54,7 @@ impl Task for Charge {
 }
 
 pub struct FulfilNode;
+#[horsies::task]
 impl Task for FulfilNode {
     const NAME: &'static str = "lim03_fulfil_node";
     type Input = OrderIn;
@@ -72,6 +74,7 @@ impl Task for FulfilNode {
 }
 
 pub struct CheckoutStep;
+#[horsies::task]
 impl Task for CheckoutStep {
     const NAME: &'static str = "lim03_checkout_step";
     type Input = OrderIn;

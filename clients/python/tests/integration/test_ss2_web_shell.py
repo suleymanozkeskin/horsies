@@ -8,10 +8,12 @@ import os
 import pathlib
 import subprocess
 import sys
+from collections.abc import MutableMapping
 from typing import Any
 
 import pytest
 
+import horsies
 from tests.integration.test_web_ui_routes import (
     CANCEL_TASK_BODY,
     CANCEL_WORKFLOW_BODY,
@@ -20,6 +22,7 @@ from tests.integration.test_web_ui_routes import (
     _open,
     _web,
 )
+from tests.json_support import json_object
 
 RUN_ID = '01a28860-ba97-7cf8-bc9c-dbad441ed778'
 FOUR_COMMANDS = [
@@ -31,7 +34,7 @@ FOUR_COMMANDS = [
 """A task cancel, a workflow cancel, a pause and a resume."""
 
 
-async def _raw(asgi: Any, method: str, path: str, *, body: bytes = b'', headers: list[tuple[bytes, bytes]] | None = None) -> tuple[int, dict[str, str], bytes]:
+async def _raw(asgi: horsies.AsgiApp, method: str, path: str, *, body: bytes = b'', headers: list[tuple[bytes, bytes]] | None = None) -> tuple[int, dict[str, str], bytes]:
     status = 0
     response_headers: dict[str, str] = {}
     chunks: list[bytes] = []
@@ -42,7 +45,7 @@ async def _raw(asgi: Any, method: str, path: str, *, body: bytes = b'', headers:
         first, sent = not sent, True
         return {'type': 'http.request', 'body': body if first else b'', 'more_body': False}
 
-    async def send(message: dict[str, Any]) -> None:  # SAFETY: the ASGI protocol types the message and the scope as dicts of any value
+    async def send(message: MutableMapping[str, Any]) -> None:  # SAFETY: the ASGI protocol types the message and the scope as dicts of any value
         nonlocal status
         if message['type'] == 'http.response.start':
             status = int(message['status'])
@@ -80,7 +83,7 @@ async def test_a_command_with_no_intent_header_answers_403_intent_header_missing
             answers = [await web.call('POST', path, body=body) for path, body in FOUR_COMMANDS]
             with_header = [await web.call('POST', path, body=body, headers=INTENT) for path, body in FOUR_COMMANDS]
     assert [status for status, _ in answers] == [403] * 4, answers
-    assert all(answer['code'] == 'INTENT_HEADER_MISSING' for _, answer in answers), answers
+    assert all(json_object(answer)['code'] == 'INTENT_HEADER_MISSING' for _, answer in answers), answers
     assert all(status != 403 for status, _ in with_header), 'with the header the same four commands reach their run'
 
 

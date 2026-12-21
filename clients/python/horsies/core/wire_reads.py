@@ -242,7 +242,6 @@ from horsies.core.outcome_map import WriteVerb, failed_write, not_read, reason_o
 from horsies.core.refusals import CallAgainWire, LostWriteWire, ScheduleNameTakenWire, decode_refusal
 from horsies.core.wire_kinds import wire_run_form, wire_run_id
 
-from horsies._definitions import retention_of
 from horsies._outcome_support import is_instance_of_class_without_marking
 
 if TYPE_CHECKING:
@@ -1357,7 +1356,7 @@ def build_schedule_create_or_change_call(
     priority: int | None,
     deadline_after: timedelta | None,
 ) -> tuple[bytes, bytes] | InvalidCall:
-    from horsies._definitions import Task
+    from horsies._definitions import Task, explicit_retention
 
     call = CallName.CHANGE_SCHEDULE if is_change else CallName.CREATE_SCHEDULE
     zone_key = zone_key_of(timezone_val)
@@ -1377,17 +1376,21 @@ def build_schedule_create_or_change_call(
             detail=encoded_input.error.message,
         )
     plain_input = encoded_input.value
-    ret = retention if retention is not None else retention_of(target)
+    ret = retention if retention is not None else explicit_retention(target._retention)
     if not is_change:
         t_wire: wo.CreateScheduleReqTarget = (
             wo.CreateScheduleReqTargetTask(name=target.name, priority=priority, deadline_after=deadline_after)
             if isinstance(target, Task)
             else wo.CreateScheduleReqTargetWorkflow(name=target.name, version=target.version)
         )
-        r_wire: wo.CreateScheduleReqRetention = (
-            wo.CreateScheduleReqRetentionForever()
-            if ret._days is None
-            else wo.CreateScheduleReqRetentionDays(count=ret._days)
+        r_wire: wo.CreateScheduleReqRetention | None = (
+            None
+            if ret is None
+            else (
+                wo.CreateScheduleReqRetentionForever()
+                if ret._days is None
+                else wo.CreateScheduleReqRetentionDays(count=ret._days)
+            )
         )
         return wo.encode_create_schedule(
             wo.CreateScheduleReq(
@@ -1406,10 +1409,14 @@ def build_schedule_create_or_change_call(
         if isinstance(target, Task)
         else wo.ChangeScheduleReqTargetWorkflow(name=target.name, version=target.version)
     )
-    cr_wire: wo.ChangeScheduleReqRetention = (
-        wo.ChangeScheduleReqRetentionForever()
-        if ret._days is None
-        else wo.ChangeScheduleReqRetentionDays(count=ret._days)
+    cr_wire: wo.ChangeScheduleReqRetention | None = (
+        None
+        if ret is None
+        else (
+            wo.ChangeScheduleReqRetentionForever()
+            if ret._days is None
+            else wo.ChangeScheduleReqRetentionDays(count=ret._days)
+        )
     )
     return wo.encode_change_schedule(
         wo.ChangeScheduleReq(
@@ -1634,6 +1641,8 @@ def _fire_refusal_code(
     DeployCode.QUEUE_NOT_SERVED_FOR_TASK_MODE,
     DeployCode.VALUE_OVER_REGISTERED_LIMIT,
     ReasonCode.FIRE_TIME_TAKEN_BY_ANOTHER_RUN,
+    BuiltInCode.STORED_INPUT_UNREADABLE,
+    'LIMIT_KEY_INVALID',
 ]:
     match text:
         case 'ID_RANGE_CLOSED':
@@ -1646,6 +1655,10 @@ def _fire_refusal_code(
             return DeployCode.VALUE_OVER_REGISTERED_LIMIT
         case 'FIRE_TIME_TAKEN_BY_ANOTHER_RUN':
             return ReasonCode.FIRE_TIME_TAKEN_BY_ANOTHER_RUN
+        case 'LIMIT_KEY_INVALID':
+            return 'LIMIT_KEY_INVALID'
+        case 'STORED_INPUT_UNREADABLE':
+            return BuiltInCode.STORED_INPUT_UNREADABLE
         case _:
             raise HorsiesDefect('wire.schedule_fires', f'core gave the unknown fire refusal {text!r}')
 

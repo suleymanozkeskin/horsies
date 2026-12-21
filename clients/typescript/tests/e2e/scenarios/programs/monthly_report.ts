@@ -2,7 +2,6 @@
 
 import {
   AllOf,
-  Definitions,
   Duration,
   Retry,
   defineGraph,
@@ -28,6 +27,7 @@ import {
   membersOf,
   type Mode,
   type WorkerProfileOptions,
+  scenarioDefinitions,
 } from "./common.ts";
 
 export const BUILD_VARIABLE = "HORSIES_E2E_VER04_BUILD";
@@ -173,7 +173,7 @@ export function program(mode: Mode, build: number): Program {
   });
 
   if (build === NO_REPORT_BUILD) {
-    const definitions = Definitions({ tasks: [pingBody] });
+    const definitions = scenarioDefinitions({ tasks: [pingBody] });
 
     const result: Program = {
       mode,
@@ -237,7 +237,7 @@ export function program(mode: Mode, build: number): Program {
     },
   });
 
-  const definitions = Definitions({
+  const definitions = scenarioDefinitions({
     tasks: [sectionBody, assembleBody, pingBody],
     workflows: [reportBody],
   });

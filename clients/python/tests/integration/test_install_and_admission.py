@@ -11,7 +11,7 @@ import sys
 import uuid
 from collections.abc import Callable
 from datetime import timedelta
-from typing import Any
+from typing import Any, Never
 
 import psycopg
 import pytest
@@ -78,7 +78,7 @@ def _rows(db_url: str, query: str) -> list[tuple[Any, ...]]:
         return connection.execute(query).fetchall()  # pyright: ignore[reportArgumentType, reportCallIssue]  # SAFETY: psycopg types the query as a literal string; the query here is built by the test (a constant or a formatted text)
 
 
-async def _send_through_a_second_handle(db_url: str) -> Any:
+async def _send_through_a_second_handle(db_url: str) -> horsies.SendOutcome[horsies.TaskRunRef[int, int, Never]]:
     """The answer of a send from a handle that did not install the schema: it admits the database before it writes."""
     created = horsies.AsyncHorsies.create(DEFS, database=horsies.Database(url=db_url))
     assert isinstance(created, horsies.Ok), created
@@ -86,7 +86,7 @@ async def _send_through_a_second_handle(db_url: str) -> Any:
         return await app.send(_double, 1)
 
 
-def _deploy_code_of(answer: Any) -> horsies.DeployCode:
+def _deploy_code_of(answer: horsies.SendOutcome[horsies.TaskRunRef[int, int, Never]]) -> horsies.DeployCode:
     assert isinstance(answer, horsies.NotSent) and isinstance(answer.reason, horsies.DeployError), answer
     return answer.reason.code
 

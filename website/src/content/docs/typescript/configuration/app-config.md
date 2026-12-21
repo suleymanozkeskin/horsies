@@ -232,7 +232,7 @@ initech: sent
 
 ## Telemetry
 
-`telemetry: { logs, metricsPort, otlpTraceEndpoint }`. `logs` is `"TEXT"` (the default) or `"JSON"`. `metricsPort` starts the Prometheus-format metrics server on that TCP port. Absent: no metrics server. `otlpTraceEndpoint` turns on trace export. See [Tracing Setup](/horsies/typescript/observability/tracing-setup/).
+`telemetry: { logs, metricsPort, otlpTraceEndpoint }`. `logs` is `"TEXT"` (the default) or `"JSON"`, and it applies to the TypeScript worker process and its child processes. `metricsPort` starts the Prometheus-format metrics server on that TCP port. Absent: no metrics server. `otlpTraceEndpoint` turns on trace export. See [Tracing Setup](/horsies/typescript/observability/tracing-setup/).
 
 ## Value Codec
 

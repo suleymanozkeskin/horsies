@@ -10,7 +10,6 @@
 // - `fleet_idler` sleeps for far longer than the scenario.
 
 import {
-  Definitions,
   Duration,
   Retry,
   defineDurableFunction,
@@ -42,6 +41,7 @@ import {
   sharedExecutionOf,
   type Mode,
   type WorkerProfileOptions,
+  scenarioDefinitions,
 } from "./common.ts";
 import { gatedTask, type Done, type Label } from "./gated.ts";
 
@@ -600,7 +600,7 @@ export function program(mode: Mode, options: SupervisorOptions): Program {
     });
   }
 
-  const definitions = Definitions({
+  const definitions = scenarioDefinitions({
     tasks: [tidyBody, hold.body, checkpointBody],
     workflows: [supervisorBody, sweeperBody, listenerBody, idlerBody],
   });

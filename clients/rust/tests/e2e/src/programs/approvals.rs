@@ -87,6 +87,7 @@ macro_rules! async_program {
 
             pub struct Submit;
 
+            #[horsies::task]
             impl Task for Submit {
                 const NAME: &'static str = "sig03_submit";
                 type Input = Label;

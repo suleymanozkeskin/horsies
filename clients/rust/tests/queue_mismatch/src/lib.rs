@@ -28,6 +28,7 @@ pub struct ComputeInput {
 }
 
 pub struct Ping;
+#[horsies::task]
 impl Task for Ping {
     const NAME: &'static str = "ping";
     type Input = ();
@@ -44,6 +45,7 @@ impl Task for Ping {
 }
 
 pub struct FastCompute;
+#[horsies::task]
 impl Task for FastCompute {
     const NAME: &'static str = "fast_compute";
     type Input = ComputeInput;
@@ -60,6 +62,7 @@ impl Task for FastCompute {
 }
 
 pub struct SlowCompute;
+#[horsies::task]
 impl Task for SlowCompute {
     const NAME: &'static str = "slow_compute";
     type Input = ComputeInput;
@@ -76,6 +79,7 @@ impl Task for SlowCompute {
 }
 
 pub struct ConflictingFastCompute;
+#[horsies::task]
 impl Task for ConflictingFastCompute {
     const NAME: &'static str = "conflicting_fast_compute";
     type Input = ComputeInput;
@@ -92,6 +96,7 @@ impl Task for ConflictingFastCompute {
 }
 
 pub struct OutOfRangeQueueTask;
+#[horsies::task]
 impl Task for OutOfRangeQueueTask {
     const NAME: &'static str = "out_of_range_queue_task";
     type Input = ();

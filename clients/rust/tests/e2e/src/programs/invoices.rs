@@ -117,6 +117,7 @@ macro_rules! async_program {
 
             pub struct ChainStep;
 
+            #[horsies::task]
             impl Task for ChainStep {
                 const NAME: &'static str = "grf01_chain_step";
                 type Input = ScalarIn;
@@ -153,6 +154,7 @@ macro_rules! async_program {
 
             pub struct PairStep;
 
+            #[horsies::task]
             impl Task for PairStep {
                 const NAME: &'static str = "grf01_pair_step";
                 type Input = PairIn;
@@ -176,6 +178,7 @@ macro_rules! async_program {
 
             pub struct ManyStep;
 
+            #[horsies::task]
             impl Task for ManyStep {
                 const NAME: &'static str = "grf01_many_step";
                 type Input = ManyIn;
@@ -204,6 +207,7 @@ macro_rules! async_program {
 
             pub struct TaxRaiser;
 
+            #[horsies::task]
             impl Task for TaxRaiser {
                 const NAME: &'static str = "grf01_tax_raiser";
                 type Input = ScalarIn;
@@ -226,6 +230,7 @@ macro_rules! async_program {
 
             pub struct RateLookup;
 
+            #[horsies::task]
             impl Task for RateLookup {
                 const NAME: &'static str = "grf01_rate_lookup";
                 type Input = ScalarIn;
@@ -251,6 +256,7 @@ macro_rules! async_program {
 
             pub struct ReviewTask;
 
+            #[horsies::task]
             impl Task for ReviewTask {
                 const NAME: &'static str = "grf01_review";
                 type Input = ReviewIn;

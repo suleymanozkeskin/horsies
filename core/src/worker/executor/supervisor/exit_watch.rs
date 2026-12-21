@@ -132,6 +132,10 @@ impl ExitWatch {
         match ready {
             -1 => {
                 let error = io::Error::last_os_error();
+                #[allow(
+                    clippy::wildcard_enum_match_arm,
+                    reason = "io::ErrorKind is non-exhaustive; every other poll error returns to the caller"
+                )]
                 match error.kind() {
                     io::ErrorKind::Interrupted => Ok(Wake::default()),
                     _ => Err(error),
@@ -263,6 +267,10 @@ impl ExitWatch {
         };
         let Ok(count) = usize::try_from(count) else {
             let error = io::Error::last_os_error();
+            #[allow(
+                clippy::wildcard_enum_match_arm,
+                reason = "io::ErrorKind is non-exhaustive; every other kevent error returns to the caller"
+            )]
             return match error.kind() {
                 io::ErrorKind::Interrupted => Ok(Wake::default()),
                 _ => Err(error),
@@ -333,6 +341,10 @@ impl ExitWatch {
         match ready {
             -1 => {
                 let error = io::Error::last_os_error();
+                #[allow(
+                    clippy::wildcard_enum_match_arm,
+                    reason = "io::ErrorKind is non-exhaustive; every other poll error returns to the caller"
+                )]
                 match error.kind() {
                     io::ErrorKind::Interrupted => Ok(Wake::default()),
                     _ => Err(error),

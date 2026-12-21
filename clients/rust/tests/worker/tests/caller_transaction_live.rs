@@ -105,3 +105,85 @@ async fn a_held_signal_or_start_is_applied_at_the_relay_notice_that_its_commit_s
         }
     }
 }
+
+#[tokio::test]
+#[serial]
+async fn two_concurrent_starts_with_one_id_and_two_commands_write_one_workflow() {
+    let suite = Suite::start(BIN, Instance::Default).await;
+    let _worker = suite.worker(Profile::Isolated2).await;
+
+    let same_key = format!("rust-wf-race-{}", Uuid::new_v4().simple());
+    let (a, b) = tokio::join!(
+        suite.app.start_keyed(
+            DurableApprovalWf::call(DurableApprovalInput {
+                token: format!("t1-{same_key}"),
+                value: 1,
+            }),
+            Once::forever(same_key.clone()),
+        ),
+        suite.app.start_keyed(
+            DurableApprovalWf::call(DurableApprovalInput {
+                token: format!("t1-{same_key}"),
+                value: 1,
+            }),
+            Once::forever(same_key.clone()),
+        ),
+    );
+    let horsies::KeyedStartOutcome::Started(sa) = a else {
+        panic!("expected Started for first concurrent call, got {a:?}");
+    };
+    let horsies::KeyedStartOutcome::Started(sb) = b else {
+        panic!("expected Started for second concurrent call, got {b:?}");
+    };
+    assert_eq!(sa.run.id(), sb.run.id());
+    assert_eq!(
+        usize::from(!sa.already_started) + usize::from(!sb.already_started),
+        1,
+        "exactly one concurrent start must create the row"
+    );
+
+    let conflict_key = format!("rust-wf-conflict-{}", Uuid::new_v4().simple());
+    let (c1, c2) = tokio::join!(
+        suite.app.start_keyed(
+            DurableApprovalWf::call(DurableApprovalInput {
+                token: format!("a-{conflict_key}"),
+                value: 1,
+            }),
+            Once::forever(conflict_key.clone()),
+        ),
+        suite.app.start_keyed(
+            DurableApprovalWf::call(DurableApprovalInput {
+                token: format!("b-{conflict_key}"),
+                value: 2,
+            }),
+            Once::forever(conflict_key.clone()),
+        ),
+    );
+    let outcomes = [
+        matches!(c1, horsies::KeyedStartOutcome::Started(_)),
+        matches!(c2, horsies::KeyedStartOutcome::Started(_)),
+    ];
+    let conflicts = [
+        matches!(c1, horsies::KeyedStartOutcome::KeyConflict(_)),
+        matches!(c2, horsies::KeyedStartOutcome::KeyConflict(_)),
+    ];
+    assert_eq!(
+        outcomes.into_iter().filter(|x| *x).count(),
+        1,
+        "c1={c1:?} c2={c2:?}"
+    );
+    assert_eq!(
+        conflicts.into_iter().filter(|x| *x).count(),
+        1,
+        "c1={c1:?} c2={c2:?}"
+    );
+
+    let rows: i64 = suite
+        .client()
+        .await
+        .query_one("SELECT count(*) FROM horsies.horsies_workflow_runs", &[])
+        .await
+        .expect("count workflow runs")
+        .get(0);
+    assert_eq!(rows, 2);
+}

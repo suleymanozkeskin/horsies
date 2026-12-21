@@ -89,7 +89,6 @@ import type {
   SchedulePatternInternal,
   TaskDefinitionInternal,
 } from "./definitions.ts";
-import { DEFAULT_RETENTION_DAYS } from "./definitions.ts";
 import {
   FeedPosition as FeedPositionValue,
   WorkerId as WorkerIdValue,
@@ -752,9 +751,9 @@ type ScheduleTargetDef =
 
 function encodeScheduleRetention(
   ret: RetentionInternal | undefined,
-): CreateScheduleReqRetention & ChangeScheduleReqRetention {
+): (CreateScheduleReqRetention & ChangeScheduleReqRetention) | null {
   if (ret === undefined) {
-    return { kind: "days", count: DEFAULT_RETENTION_DAYS };
+    return null;
   }
 
   if (ret._kind === "FOREVER") {
@@ -838,7 +837,7 @@ export function createSchedules(
       }
 
       const ret =
-        (/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ declaration.retention as unknown as RetentionInternal | undefined) ?? target._retention;
+        /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ declaration.retention as unknown as RetentionInternal | undefined;
 
       const wireTarget: CreateScheduleReqTarget =
         target.kind === "TASK"
@@ -936,7 +935,7 @@ export function createSchedules(
       }
 
       const ret =
-        (/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ declaration.retention as unknown as RetentionInternal | undefined) ?? target._retention;
+        /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ declaration.retention as unknown as RetentionInternal | undefined;
 
       const wireTarget: ChangeScheduleReqTarget =
         target.kind === "TASK"

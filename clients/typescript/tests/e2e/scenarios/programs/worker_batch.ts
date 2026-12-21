@@ -7,7 +7,6 @@
 
 import {
   AllOf,
-  Definitions,
   Retry,
   defineDurableFunction,
   defineGraph,
@@ -37,6 +36,7 @@ import {
   membersOf,
   type Mode,
   type WorkerProfileOptions,
+  scenarioDefinitions,
 } from "./common.ts";
 import {
   APPROVAL_WINDOW,
@@ -419,7 +419,7 @@ export function program(mode: Mode): Program {
 
   const result: Program = {
     mode,
-    definitions: Definitions({
+    definitions: scenarioDefinitions({
       tasks: [priceBody, reserveBody, packBody, sealBody, shipBody, summarizeBody],
       workflows: [batchBody, fulfilOrderBody, packOrderBody],
     }),

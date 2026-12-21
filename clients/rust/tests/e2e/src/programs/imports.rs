@@ -79,6 +79,7 @@ macro_rules! async_program {
 
             pub struct ChildStep;
 
+            #[horsies::task]
             impl Task for ChildStep {
                 const NAME: &'static str = "sig05_child_step";
                 type Input = Label;

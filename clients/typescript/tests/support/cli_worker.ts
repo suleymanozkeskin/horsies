@@ -80,11 +80,15 @@ export async function untilLive(client: Horsies, stderr: () => string): Promise<
   throw new Error(`no live worker; stderr=${stderr()}`);
 }
 
-export async function endedWithin(ended: Promise<{ code: number | null; signal: string | null }>): Promise<{ code: number | null; signal: string | null }> {
+export async function endedWithin(
+  ended: Promise<{ code: number | null; signal: string | null }>,
+  boundMs: number = WAIT_BOUND_MS,
+  what: string = "the worker process",
+): Promise<{ code: number | null; signal: string | null }> {
   const bound = new Promise<never>((_resolve, reject) => {
     setTimeout(() => {
-      reject(new Error(`the worker process did not end within ${String(WAIT_BOUND_MS)} ms`));
-    }, WAIT_BOUND_MS);
+      reject(new Error(`${what} did not end within ${String(boundMs)} ms`));
+    }, boundMs);
   });
 
   return Promise.race([ended, bound]);

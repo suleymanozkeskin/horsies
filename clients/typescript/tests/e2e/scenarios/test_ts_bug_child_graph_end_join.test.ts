@@ -64,6 +64,7 @@ const parent = defineDurableFunction({
   execution: "SHARED_ASYNC",
   deadline: Duration.minutes(5),
   retention: Retention.days(1),
+  waitsOn: [childGraph],
 });
 
 const DEFINITIONS = Definitions({

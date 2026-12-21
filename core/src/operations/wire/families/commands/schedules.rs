@@ -344,7 +344,7 @@ pub struct DefinitionArgs {
     pub pattern: PatternDocument,
     pub timezone: TimezoneName,
     pub catch_up: CatchUp,
-    pub retention: RetentionArgs,
+    pub retention: Option<RetentionArgs>,
     pub reason: OperatorReason,
 }
 
@@ -355,7 +355,7 @@ wire_request!(DefinitionArgs {
     pattern: PatternDocument => CallField::Pattern,
     timezone: TimezoneName => CallField::Timezone,
     catch_up: CatchUp => CallField::CatchUp,
-    retention: RetentionArgs => CallField::Retention,
+    retention: Option<RetentionArgs> => CallField::Retention,
     reason: OperatorReason => CallField::Reason,
 });
 
@@ -490,6 +490,115 @@ struct BuiltDefinition {
     reason: OperatorReason,
 }
 
+static TASK_TARGET_RETENTION: TypedStatement = TypedStatement::new(
+    "wire_schedule_task_retention",
+    "SELECT kind, retention_class_id FROM horsies.horsies_task_names WHERE name = $1",
+    &[ParameterType::Text],
+);
+
+static WORKFLOW_TARGET_RETENTION: TypedStatement = TypedStatement::new(
+    "wire_schedule_workflow_retention",
+    "SELECT v.retention_class_id \
+     FROM horsies.horsies_workflow_versions v \
+     JOIN horsies.horsies_workflows wf ON wf.workflow_id = v.workflow_id \
+     WHERE wf.name = $1 AND v.version = $2",
+    &[ParameterType::Text, ParameterType::Int2],
+);
+
+async fn task_target_retention_class_id<O: CoreOperation>(
+    connected: &Connected,
+    task_name: &str,
+) -> Result<i16, Failure> {
+    let site = read_site(O::CALL);
+    let pools = open_pools(connected, &site)?;
+    let pool = pools.main();
+    let deadline = pool.caller_work_deadline();
+    let name_text = task_name.to_owned();
+    let bound = TASK_TARGET_RETENTION.bind().value(&name_text).finish();
+    let rows = async {
+        let mut connection = checkout_batch(pool, &TASK_TARGET_RETENTION, deadline).await?;
+        Ok::<_, BrokerError>(
+            query_on(&mut connection, connected.statement_log(), &bound, deadline).await?,
+        )
+    }
+    .await
+    .map_err(|error| error.failure(&site))?;
+    let Some(row) = first_row(rows) else {
+        return Err(Failure::refused(
+            RefusalKind::Deploy(DeployCode::TaskNotRegistered),
+            &format!("task {task_name} is not registered"),
+        ));
+    };
+    let kind: i16 = column(&row, &TASK_TARGET_RETENTION, "kind")
+        .map_err(|error| BrokerError::from(error).failure(&site))?;
+    if kind != 1 {
+        return Err(Failure::refused(
+            RefusalKind::Deploy(DeployCode::TaskNotQueued),
+            &format!("task {task_name} is not a queued task"),
+        ));
+    }
+    let class_id: Option<i16> = column(&row, &TASK_TARGET_RETENTION, "retention_class_id")
+        .map_err(|error| BrokerError::from(error).failure(&site))?;
+    assert!(
+        class_id.is_some(),
+        "queued task {task_name} has no retention_class_id"
+    );
+    class_id.ok_or_else(|| {
+        BrokerError::HistoryReadContract(format!(
+            "queued task {task_name} has no retention_class_id"
+        ))
+        .failure(&site)
+    })
+}
+
+async fn workflow_target_retention_class_id<O: CoreOperation>(
+    connected: &Connected,
+    workflow_name: &str,
+    version: i16,
+) -> Result<i16, Failure> {
+    let site = read_site(O::CALL);
+    let pools = open_pools(connected, &site)?;
+    let pool = pools.main();
+    let deadline = pool.caller_work_deadline();
+    let name_text = workflow_name.to_owned();
+    let bound = WORKFLOW_TARGET_RETENTION
+        .bind()
+        .value(&name_text)
+        .value(&version)
+        .finish();
+    let rows = async {
+        let mut connection = checkout_batch(pool, &WORKFLOW_TARGET_RETENTION, deadline).await?;
+        Ok::<_, BrokerError>(
+            query_on(&mut connection, connected.statement_log(), &bound, deadline).await?,
+        )
+    }
+    .await
+    .map_err(|error| error.failure(&site))?;
+    let Some(row) = first_row(rows) else {
+        return Err(Failure::refused(
+            RefusalKind::Deploy(DeployCode::WorkflowVersionNotRegistered),
+            &format!("workflow {workflow_name} version {version} is not registered"),
+        ));
+    };
+    column(&row, &WORKFLOW_TARGET_RETENTION, "retention_class_id")
+        .map_err(|error| BrokerError::from(error).failure(&site))
+}
+
+async fn target_default_retention_class_id<O: CoreOperation>(
+    connected: &Connected,
+    target: &ScheduleTarget,
+) -> Result<i16, Failure> {
+    match target {
+        ScheduleTarget::Task { task_name, .. } => {
+            task_target_retention_class_id::<O>(connected, task_name).await
+        }
+        ScheduleTarget::Workflow {
+            workflow_name,
+            version,
+        } => workflow_target_retention_class_id::<O>(connected, workflow_name, *version).await,
+    }
+}
+
 /// The definition of `args` for the call of `O`, with its retention class id
 /// and a new command id.
 ///
@@ -500,13 +609,17 @@ async fn definition_of<O: CoreOperation>(
     context: &BuildContext<'_>,
 ) -> Result<BuiltDefinition, BuildFailure> {
     let subject = named(NameKind::Schedule, &args.name);
-    let family = match &args.target.0 {
-        ScheduleTarget::Task { .. } => RetentionFamily::Task,
-        ScheduleTarget::Workflow { .. } => RetentionFamily::Workflow,
-    };
-    let retention_class_id = retention_class_id::<O>(context.connected, family, args.retention.0)
-        .await
-        .map_err(|failure| build_refused::<O>(subject.clone(), failure))?;
+    let retention_class_id = match args.retention {
+        Some(retention) => {
+            let family = match &args.target.0 {
+                ScheduleTarget::Task { .. } => RetentionFamily::Task,
+                ScheduleTarget::Workflow { .. } => RetentionFamily::Workflow,
+            };
+            retention_class_id::<O>(context.connected, family, retention.0).await
+        }
+        None => target_default_retention_class_id::<O>(context.connected, &args.target.0).await,
+    }
+    .map_err(|failure| build_refused::<O>(subject.clone(), failure))?;
     let command_id = new_command_id::<O>(&subject, context).await?;
     Ok(BuiltDefinition {
         name: args.name,

@@ -1,0 +1,525 @@
+# horsies API v10: the Rust projection's own forms of the model (tools/check_parity.py --language rust reads it).
+# [surface]: model surface -> the Rust types that carry its calls (space-separated). A call on `module` is a free
+#   function of the crate.
+# [[form]]: a call that Rust spells another way than `Owner::name(inputs)`. Keys:
+#   call    the model call id
+#   kind    rename        the member has another name (`names` = [name])
+#           split         the call is two members, without and with the input `input` (`names` = [without, with]);
+#                         the reasons of the two together equal the model's
+#           input_method  an optional input of the call is its own member (`input`, `names`); the member gives the
+#                         call's outcomes
+#           feature       no member: Rust spells the call with a language feature (`text`)
+#           scope         the call is a scope form (`names`, `text`)
+#           owner         the call's members live on other types than the surface's (`owners`)
+#   names, owners, input, text, source (the decision that records it)
+#   owner_type (owner) the owner type with its arguments when the call is one instance of it
+#   input_reasons (split) the reasons that only the input brings; the member without the input lacks them
+#   answers (input_method) language answer name -> model outcome name, where the member spells a model outcome
+#           positionally (Rust FirstOfN: First is the members' answers, Second the signal)
+# Every form is a recorded projection of the model call: how Rust spells it.
+
+[surface]
+app = "Client"
+no_wait_app = "NoWaitApp"
+caller_transaction = "CallerTransaction"
+outbox_transaction = "OutboxTransaction"
+schedules = "Schedules"
+queues = "Queues"
+limits = "Limits"
+feed = "Feed"
+ops = "Ops"
+attempt = "Attempt"
+output_writer = "OutputWriter"
+workflow_context = "WorkflowContext"
+change_of = "ChangeOf"
+graph_builder = "GraphBuilder"
+test_runtime = "TestRuntime"
+test_clock = "TestClock"
+module = "<module>"
+cli = "cli::<module>"
+deferred_call = "DeferredCall"
+task = "Task BlockingTask"
+durable_function = "DurableFunction BlockingDurableFunction"
+graph = "Graph"
+schedule_pattern = "SchedulePattern"
+work_node = "WorkNode"
+graph_child_node = "WorkNode"
+task_run_ref = "TaskRunRef"
+durable_run_ref = "DurableRunRef"
+graph_run_ref = "GraphRunRef"
+
+[[form]]
+call = "test_runtime.create"
+kind = "scope"
+names = ["run"]
+text = "TestRuntime::run(definitions, settings, async |rt| ...): the runtime exists only inside the scope; no create, no close on drop"
+source = "the Rust projection form of this call, as its kind and text state"
+
+[[form]]
+call = "module.ignore"
+kind = "feature"
+text = "`let _ = outcome;` is the explicit discard"
+source = "the Rust projection form of this call, as its kind and text state"
+
+[[form]]
+call = "task_run_id.parse"
+kind = "feature"
+text = "FromStr on every opaque id: `text.parse::<TaskRunId>()`"
+source = "the Rust projection form of this call, as its kind and text state"
+
+[[form]]
+call = "text_form.to_text"
+kind = "feature"
+text = "Display on each text form: `to_string()`"
+source = "the Rust projection form of this call, as its kind and text state"
+
+[[form]]
+call = "definition.name"
+kind = "feature"
+text = "the associated const NAME"
+source = "the Rust projection form of this call, as its kind and text state"
+
+[[form]]
+call = "workflow.version"
+kind = "feature"
+text = "the associated const VERSION"
+source = "the Rust projection form of this call, as its kind and text state"
+
+[[form]]
+call = "definition.ref"
+kind = "rename"
+names = ["ref_of"]
+text = "`ref` is a Rust keyword"
+source = "the Rust projection form of this call, as its kind and text state"
+
+[[form]]
+call = "app.end_hooks.durable_step"
+kind = "rename"
+names = ["step_end_hooks"]
+text = "Rust has no overloads: the step form has its own name; it takes impl Into<W::Step> (u32 for a durable run)"
+source = "Rust has no overloads: each form has its own name"
+
+[[form]]
+call = "app.end_hooks.graph_node"
+kind = "rename"
+names = ["step_end_hooks"]
+text = "as app.end_hooks.durable_step (String for a graph run)"
+source = "Rust has no overloads: each form has its own name"
+
+[[form]]
+call = "app.wait_change.after_token"
+kind = "rename"
+names = ["wait_change_after"]
+text = "the token form is its own method (split token calls)"
+source = "the Rust projection form of this call, as its kind and names state"
+
+[[form]]
+call = "app.wait_published.after_token"
+kind = "rename"
+names = ["wait_published_after"]
+text = "the token form is its own method (split token calls)"
+source = "the Rust projection form of this call, as its kind and names state"
+
+[[form]]
+call = "change_of.state"
+kind = "split"
+input = "after"
+input_reasons = ["TokenOfAnotherRun"]
+names = ["state", "state_after"]
+source = "the Rust projection form of this call, as its kind and names state"
+
+[[form]]
+call = "change_of.published"
+kind = "split"
+input = "after"
+input_reasons = ["TokenOfAnotherRun"]
+names = ["published", "published_after"]
+source = "the Rust projection form of this call, as its kind and names state"
+
+[[form]]
+call = "app.transaction"
+kind = "input_method"
+input = "database"
+names = ["transaction_in"]
+source = "the Rust projection form of this call, as its kind and names state"
+
+[[form]]
+call = "app.send"
+kind = "input_method"
+input = "give_up_after"
+owners = ["Client"]
+names = ["with_give_up_after"]
+text = "Client::with_give_up_after(d): the same client with another bound (the client setting form of give_up_after)"
+source = "the Rust projection form of this call, as its kind and names state"
+
+[[form]]
+call = "graph_builder.task"
+kind = "input_method"
+input = "publish_as"
+names = ["publish_as"]
+text = "GraphBuilder::publish_as(&node, value), for graph_builder.task and graph_builder.child"
+source = "the Rust projection form of this call, as its kind and names state"
+
+[[form]]
+call = "test_runtime.with_body"
+kind = "input_method"
+input = "body"
+names = ["with_blocking_body", "with_database_step_body", "with_blocking_database_step_body"]
+text = "one member per body form (Rust has no overloads)"
+source = "the Rust projection form of this call, as its kind and names state"
+
+[[form]]
+call = "run_ref.of_id"
+kind = "owner"
+owners = ["TaskRunRef", "DurableRunRef", "GraphRunRef"]
+source = "the ref types carry `of_id` (`TaskRunRef`, `DurableRunRef`, `GraphRunRef`)"
+
+[[form]]
+call = "run_ref.id"
+kind = "owner"
+owners = ["RunRef"]
+text = "the trait RunRef of every ref"
+source = "the Rust owner type carries this member"
+
+[[form]]
+call = "run_ref.task_name"
+kind = "owner"
+owners = ["TaskRunRef"]
+source = "the Rust owner type carries this member"
+
+[[form]]
+call = "run_ref.workflow_name"
+kind = "owner"
+owners = ["DurableRunRef", "GraphRunRef"]
+source = "the Rust owner type carries this member"
+
+[[form]]
+call = "run_ref.workflow_version"
+kind = "owner"
+owners = ["DurableRunRef", "GraphRunRef"]
+source = "the Rust owner type carries this member"
+
+[[form]]
+call = "node.id"
+kind = "owner"
+owners = ["Node"]
+text = "the trait Node of every graph node"
+source = "the Rust owner type carries this member"
+
+[[form]]
+call = "node.value"
+kind = "owner"
+owners = ["WorkNode", "SignalWaitNode"]
+source = "Rust node values are `NodeValue<T>`"
+
+[[form]]
+call = "node.ended"
+kind = "owner"
+owners = ["AllOf", "AnyOf", "QuorumOf"]
+text = "AllOf::new().ended(&node): a join takes its members by the node (a heterogeneous list has no Rust literal form)"
+source = "the Rust projection form of this call, as its kind and text state"
+
+[[form]]
+call = "graph_child_node.outcome"
+kind = "owner"
+owners = ["WorkNode"]
+owner_type = "WorkNode<T, NoError, GraphNodeEndReason>"
+text = "a graph child node is WorkNode<T, NoError, GraphNodeEndReason>"
+source = "the Rust projection form of this call, as its kind and text state"
+
+# Optional inputs that are their own members (Rust has no keyword arguments; a member per input that changes the
+# answer type or the members of the call). Each gives the call's outcomes with that input.
+[[form]]
+call = "workflow_context.run_step"
+kind = "input_method"
+input = "end_hooks"
+names = ["run_step_with_end_hooks"]
+source = "the Rust projection form of this call, as its kind and names state"
+
+[[form]]
+call = "workflow_context.start_step"
+kind = "input_method"
+input = "end_hooks"
+names = ["start_step_with_end_hooks"]
+source = "the Rust projection form of this call, as its kind and names state"
+
+[[form]]
+call = "workflow_context.run_inline_step"
+kind = "input_method"
+input = "end_hooks"
+names = ["run_inline_step_with_end_hooks"]
+source = "the Rust projection form of this call, as its kind and names state"
+
+[[form]]
+call = "workflow_context.run_database_step"
+kind = "input_method"
+input = "end_hooks"
+names = ["run_database_step_with_end_hooks"]
+source = "the Rust projection form of this call, as its kind and names state"
+
+[[form]]
+call = "workflow_context.run_child.durable"
+kind = "input_method"
+input = "end_hooks"
+names = ["run_child_with_end_hooks"]
+text = "one member for a durable and a graph child (the call value says which)"
+source = "the Rust projection form of this call, as its kind and names state"
+
+[[form]]
+call = "workflow_context.start_child"
+kind = "input_method"
+input = "end_hooks"
+names = ["start_child_with_end_hooks"]
+source = "the Rust projection form of this call, as its kind and names state"
+
+[[form]]
+call = "workflow_context.wait_all"
+kind = "input_method"
+input = "until"
+names = ["wait_all_until"]
+answers = { First = "@member_answers" }
+text = "answers FirstOf1<answers> (First, or TimeReached)"
+source = "the Rust projection form of this call, as its kind and names state"
+
+[[form]]
+call = "workflow_context.wait_all"
+kind = "input_method"
+input = "on_signal"
+names = ["wait_all_or_signal"]
+answers = { First = "@member_answers", Second = "@signal_answers" }
+text = "answers FirstOf2<answers, signal> (First, Second, or TimeReached)"
+source = "the Rust projection form of this call, as its kind and names state"
+
+[[form]]
+call = "workflow_context.wait_all_list"
+kind = "input_method"
+input = "until"
+names = ["wait_all_list_until"]
+answers = { First = "@member_answers" }
+source = "the Rust projection form of this call, as its kind and names state"
+
+[[form]]
+call = "workflow_context.wait_all_list"
+kind = "input_method"
+input = "on_signal"
+names = ["wait_all_list_or_signal"]
+answers = { First = "@member_answers", Second = "@signal_answers" }
+source = "the Rust projection form of this call, as its kind and names state"
+
+[[form]]
+call = "workflow_context.stop_steps"
+kind = "input_method"
+input = "pending"
+names = ["stop_steps_list"]
+text = "the list form of the pending input (1 to 1,000), as wait_all_list is of wait_all"
+source = "the Rust projection form of this call, as its kind and names state"
+
+[[form]]
+call = "graph_builder.task"
+kind = "input_method"
+input = "waits_for, end_hooks"
+names = ["task_after", "task_with_end_hooks", "task_after_with_end_hooks"]
+source = "the Rust projection form of this call, as its kind and names state"
+
+[[form]]
+call = "graph_builder.child"
+kind = "input_method"
+input = "waits_for, end_hooks"
+names = ["child_after", "child_with_end_hooks", "child_after_with_end_hooks"]
+source = "the Rust projection form of this call, as its kind and names state"
+
+[[form]]
+call = "graph_builder.signal_wait"
+kind = "input_method"
+input = "waits_for"
+names = ["signal_wait_after"]
+source = "the Rust projection form of this call, as its kind and names state"
+
+[[form]]
+call = "graph_builder.sleep"
+kind = "input_method"
+input = "waits_for"
+names = ["sleep_after"]
+source = "the Rust projection form of this call, as its kind and names state"
+
+# Public members that are not calls: the values Rust needs to name a definition (optional inputs are builders
+# on a call value).
+[[member]]
+owners = ["Task", "BlockingTask", "DurableFunction", "BlockingDurableFunction", "Graph"]
+names = ["call"]
+text = "Definition::call(input): the call value of a definition and its input, which every write, start and step takes; its optional inputs are builder methods"
+source = "a Rust language member, not a model call (Python and TypeScript pass the definition and the input as two arguments)"
+
+[[member]]
+owners = ["Task", "BlockingTask"]
+names = ["inline_call"]
+text = "Task::inline_call(input): the call value of an inline step (ctx.run_inline_step), which takes no queue, deadline or priority"
+source = "a Rust language member, not a model call"
+
+[[member]]
+owners = ["Task", "BlockingTask", "DurableFunction", "BlockingDurableFunction", "Graph"]
+names = ["definition"]
+text = "Definition::definition(): the definition as a value, for Definitions and EndHook::task / EndHook::workflow"
+source = "a Rust language member, not a model call"
+
+# A record field that Rust carries as the variant of a union.
+[[field]]
+record = "TaskRunSummary"
+field = "form"
+text = "the variant RunSummary::Task is the form TASK (a field with one value is not written)"
+source = "TaskRunSummary.form (one value TASK) is the variant for a task row, not a field"
+
+[[field]]
+record = "StepSkipped"
+field = "state"
+text = "the variant StepFacts::Skipped is the state SKIPPED (a field with one value is not written); StepFacts::state() gives it"
+source = "StepFacts splits by state"
+
+[[field]]
+record = "StepReleased"
+field = "state"
+text = "the variant StepFacts::Released is the state RELEASED (a field with one value is not written); StepFacts::state() gives it"
+source = "StepFacts splits by state"
+
+# [[accessor]]: a closed union of Rust is an enum, and a field that every variant carries is read through a plain
+# `&self` method of the enum (Python and TypeScript read it as an attribute of the union). `fields`: the methods, named
+# as the fields. `left_out`: a shared field with no method, with the reason (the variants carry different types, so no
+# one return type holds them). A method returns the field's own type (`&T` for a type that is not `Copy`, the value for
+# a `Copy` type); a method that has to make its value says so in its doc. A field that only some variants carry has no
+# accessor: a program matches. The shared fields of a union are the fields that every variant record of the model has;
+# tools/model.py checks that `fields` and `left_out` together are exactly those fields.
+[[accessor]]
+union = "KeyedRun"
+fields = ["run"]
+source = "the shared field of KeyedRun is read through a method on the union"
+
+[[accessor]]
+union = "StepFacts"
+fields = ["number", "node", "kind", "recorded_at"]
+derived = { state = "the state word of every variant: the field of an open step, the one code of a skipped or released step, and for an ended step the word of its end (COMPLETED gives SUCCEEDED, CANCELLED gives CANCELLED, every other end gives FAILED)", ended_at = "when the step ended: the `ended_at` of an ended step, and None for a step that has not ended (open, skipped or released)" }
+source = "`run` is in three of the four variants (a skipped step has none), so it has no accessor; `state` is no field of StepEnded, so `state()` is derived"
+
+[[accessor]]
+union = "AttemptFacts"
+fields = ["number", "worker", "claims", "claimed_at", "began_at"]
+source = "a field that every variant carries is read through a method on the union"
+
+[[accessor]]
+union = "RunSummary"
+fields = ["run", "name", "sent_at"]
+left_out = { form = "the task row has no `form` field in Rust (the variant is the form)", state = "TaskRunStatus and WorkflowRunStatus are two types; Rust has no type that holds both" }
+source = "`run()` returns a RunId made from the row's id (the doc of the method says it)"
+
+# [[outcome_enum]]: the flat `#[must_use]` outcome enum of each write that can end in a Maybe. The enum has one
+# variant per outcome of its calls (`Sent`, `NotSent`,
+# `MaybeSent`, and the other answers of the verb), is never `#[non_exhaustive]`, and the call gives it directly: no
+# `Result` (tools/check_parity.py reports a Result there as a `shape` difference). `N` and `M` of a generic enum follow
+# the call (a repeat: `SendOutcome<R, RepeatSendReason, MaybeReason>`; the apply of a held send: `HeldCall::ApplyOutcome`
+# is `SendOutcome<R, HeldNewRunReason, OutcomeUnknowable>`). A call with a certain answer (a read, a wait, a caller
+# transaction, a durable step) keeps `Result<Answer, Reason>`. tools/model.py checks that each call listed has a Maybe
+# outcome and that every call with a Maybe outcome is listed once.
+# `std::error::Error` is on a certain failure only: not on an outcome enum, a `Maybe...` type, `LostReply` or
+# `OutcomeUnknowable`. `AttemptStop<E>` converts from the reason of a `Not...` fact and from the Maybe of a keyed call
+# (`LostReply<RepairBySameCall>`), never from the Maybe of an unkeyed call (model definitions.toml, `result_rule`).
+[[outcome_enum]]
+enum = "SendOutcome"
+calls = ["app.send", "app.repeat.send"]
+source = "a write that can end in a Maybe gives one flat outcome enum"
+
+[[outcome_enum]]
+enum = "KeyedSendOutcome"
+calls = ["app.send_keyed"]
+source = "a write that can end in a Maybe gives one flat outcome enum"
+
+[[outcome_enum]]
+enum = "BatchSendOutcome"
+calls = ["app.send_batch", "app.send_batch_keyed", "app.repeat.send_batch"]
+source = "a write that can end in a Maybe gives one flat outcome enum; one enum for the unkeyed and the keyed batch (`N` and `M` differ)"
+
+[[outcome_enum]]
+enum = "StartOutcome"
+calls = ["app.start", "app.repeat.start"]
+source = "a write that can end in a Maybe gives one flat outcome enum"
+
+[[outcome_enum]]
+enum = "KeyedStartOutcome"
+calls = ["app.start_keyed"]
+source = "a write that can end in a Maybe gives one flat outcome enum"
+
+[[outcome_enum]]
+enum = "BatchStartOutcome"
+calls = ["app.start_batch", "app.start_batch_keyed", "app.repeat.start_batch"]
+source = "a write that can end in a Maybe gives one flat outcome enum"
+
+[[outcome_enum]]
+enum = "SignalOutcome"
+calls = ["app.signal", "app.repeat.signal"]
+source = "a write that can end in a Maybe gives one flat outcome enum"
+
+[[outcome_enum]]
+enum = "SignalOrStartOutcome"
+calls = ["app.signal_or_start"]
+source = "a write that can end in a Maybe gives one flat outcome enum"
+
+[[outcome_enum]]
+enum = "RerunOutcome"
+calls = ["app.rerun.task", "app.rerun.workflow", "app.repeat.rerun_task", "app.repeat.rerun_workflow"]
+source = "a write that can end in a Maybe gives one flat outcome enum"
+
+[[outcome_enum]]
+enum = "KeyedRerunOutcome"
+calls = ["app.rerun_keyed.task", "app.rerun_keyed.workflow"]
+source = "a write that can end in a Maybe gives one flat outcome enum"
+
+[[outcome_enum]]
+enum = "CommandOutcome"
+calls = [
+  "app.cancel.task", "app.cancel.workflow", "no_wait_app.cancel.task", "no_wait_app.cancel.workflow", "app.pause",
+  "no_wait_app.pause", "app.resume", "no_wait_app.resume", "app.unblock", "no_wait_app.unblock", "app.fail",
+  "no_wait_app.fail", "schedules.change", "schedules.remove", "schedules.pause", "schedules.resume", "queues.pause",
+  "queues.resume", "ops.drain_worker",
+]
+source = "a write that can end in a Maybe gives one flat outcome enum; `CommandOutcome<N>`: `N` is the reason set of the command"
+
+[[outcome_enum]]
+enum = "EndRequestOutcome"
+calls = ["app.request_end", "no_wait_app.request_end"]
+source = "a write that can end in a Maybe gives one flat outcome enum"
+
+[[outcome_enum]]
+enum = "VersionMoveOutcome"
+calls = ["app.move_to_version", "no_wait_app.move_to_version"]
+source = "a write that can end in a Maybe gives one flat outcome enum"
+
+[[outcome_enum]]
+enum = "SetMaxOpenOutcome"
+calls = ["limits.set_max_open"]
+source = "a write that can end in a Maybe gives one flat outcome enum"
+
+[[outcome_enum]]
+enum = "ScheduleCreateOutcome"
+calls = ["schedules.create"]
+source = "a write that can end in a Maybe gives one flat outcome enum"
+
+[[outcome_enum]]
+enum = "FireOutcome"
+calls = ["schedules.fire"]
+source = "a write that can end in a Maybe gives one flat outcome enum"
+
+[[outcome_enum]]
+enum = "RegisterOutcome"
+calls = ["feed.register"]
+source = "a write that can end in a Maybe gives one flat outcome enum"
+
+[[outcome_enum]]
+enum = "UnregisterOutcome"
+calls = ["feed.unregister"]
+source = "a write that can end in a Maybe gives one flat outcome enum"
+
+[[outcome_enum]]
+enum = "FeedReadOutcome"
+calls = ["feed.read"]
+source = "a write that can end in a Maybe gives one flat outcome enum; `FeedReadOutcome` lives in outcomes.rs"
+
+[types]
+ReasonCode = "flat: one variant per distinct code text over the ReasonCode catalog and the coded catalogs (TransientCode, DeployCode, InvalidCallCode, BuiltInCode, WorkflowFailureCause, CancelCause, DeadlineCause); every exact code set converts into it by From"

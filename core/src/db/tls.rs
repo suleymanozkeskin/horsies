@@ -882,15 +882,21 @@ fn read_certificates(
 fn read_private_key(path: &Path) -> Result<PrivateKeyDer<'static>, TlsLoadError> {
     check_key_permissions(path)?;
     let bytes = read_bounded(path, TlsFile::ClientKey)?;
-    PrivateKeyDer::from_pem_slice(&bytes).map_err(|cause| match cause {
-        rustls::pki_types::pem::Error::NoItemsFound => TlsLoadError::NoPrivateKey {
-            path: path.to_path_buf(),
-        },
-        other => TlsLoadError::PemInvalid {
-            file: TlsFile::ClientKey,
-            path: path.to_path_buf(),
-            cause: other,
-        },
+    PrivateKeyDer::from_pem_slice(&bytes).map_err(|cause| {
+        #[allow(
+            clippy::wildcard_enum_match_arm,
+            reason = "rustls pem::Error is non-exhaustive; every other parse failure is reported as PemInvalid"
+        )]
+        match cause {
+            rustls::pki_types::pem::Error::NoItemsFound => TlsLoadError::NoPrivateKey {
+                path: path.to_path_buf(),
+            },
+            other => TlsLoadError::PemInvalid {
+                file: TlsFile::ClientKey,
+                path: path.to_path_buf(),
+                cause: other,
+            },
+        }
     })
 }
 

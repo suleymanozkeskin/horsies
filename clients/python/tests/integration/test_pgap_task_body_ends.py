@@ -15,26 +15,20 @@ import pytest
 
 import horsies
 from tests.flow_support import Num, open_runtime, run_idle
+from tests.outcome_support import SystemFailureText, system_failure_text
 from tests.ss_support import uuid_of
+from tests.task_support import WEEK, shared_task
 
 
 class AnyDataError(horsies.Error, code='PGAP_ANY_DATA'):
     data: Any
 
 
-def _task(name: str) -> Any:
-    return horsies.task(
-        name,
-        execution=horsies.Execution.SHARED,
-        timeout=timedelta(seconds=10),
-        cancel_grace=timedelta(seconds=1),
-        retry=horsies.Retry.none(),
-        retention=horsies.Retention.days(7),
-    )
+type _Nested = list[_Nested]
 
 
-def _deep(levels: int) -> Any:
-    value: list[Any] = []
+def _deep(levels: int) -> _Nested:
+    value: _Nested = []
     for _ in range(levels - 1):
         value = [value]
     return value
@@ -67,7 +61,7 @@ class Nothing:
     """An input with no field."""
 
 
-@_task('pgap_data_error')
+@shared_task('pgap_data_error', retention=WEEK)
 async def _data_error(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult[int, AnyDataError]:
     _ = attempt
     match value.n:
@@ -87,7 +81,7 @@ async def _data_error(attempt: horsies.AsyncAttempt, value: Num) -> horsies.Task
             return horsies.Ok(value.n)
 
 
-@_task('pgap_value_result')
+@shared_task('pgap_value_result', retention=WEEK)
 async def _value_result(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult[Any, AnyDataError]:
     _ = attempt
     match value.n:
@@ -107,7 +101,7 @@ async def _value_result(attempt: horsies.AsyncAttempt, value: Num) -> horsies.Ta
             return horsies.Ok(value.n)
 
 
-@_task('pgap_raises')
+@shared_task('pgap_raises', retention=WEEK)
 async def _raises(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult[int, AnyDataError]:
     _ = attempt
     match value.n:
@@ -123,19 +117,19 @@ async def _raises(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResu
             return horsies.Ok(value.n)
 
 
-@_task('pgap_strict_input')
+@shared_task('pgap_strict_input', retention=WEEK)
 async def _strict_input(attempt: horsies.AsyncAttempt, value: Strict) -> horsies.TaskResult[int, AnyDataError]:
     _ = attempt
     return horsies.Ok(value.count)
 
 
-@_task('pgap_no_input')
+@shared_task('pgap_no_input', retention=WEEK)
 async def _no_input(attempt: horsies.AsyncAttempt, value: Nothing) -> horsies.TaskResult[int, AnyDataError]:
     _ = (attempt, value)
     return horsies.Ok(42)
 
 
-@_task('pgap_num_echo')
+@shared_task('pgap_num_echo', retention=WEEK)
 async def _num_echo(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult[int, AnyDataError]:
     _ = attempt
     return horsies.Ok(value.n)
@@ -146,20 +140,19 @@ DEFINITIONS = horsies.Definitions(
 )
 
 
-async def _end_of(runtime: horsies.TestRuntime, task: Any, value: Any) -> Any:
+async def _end_of[In, T, E: horsies.Error](
+    runtime: horsies.TestRuntime, task: horsies.Task[In, T, E], value: In
+) -> horsies.TaskWaitOutcome[T, E]:
     sent = await runtime.app.send(task, value)
     assert isinstance(sent, horsies.Sent), sent
     await run_idle(runtime)
     return await runtime.app.wait(sent.run, max_wait=timedelta(seconds=10))
 
 
-def _system_failure(ended: Any) -> horsies.SystemFailure:
-    assert isinstance(ended, horsies.NotCompleted) and isinstance(ended.reason, horsies.SystemFailure), ended
-    return ended.reason
-
-
-async def _end_then_a_later_run_completes(runtime: horsies.TestRuntime, task: Any, value: Any) -> horsies.SystemFailure:
-    failure = _system_failure(await _end_of(runtime, task, value))
+async def _end_then_a_later_run_completes[In, T, E: horsies.Error](
+    runtime: horsies.TestRuntime, task: horsies.Task[In, T, E], value: In
+) -> SystemFailureText:
+    failure = system_failure_text(await _end_of(runtime, task, value))
     later = await _end_of(runtime, _num_echo, Num(n=9))
     assert later == horsies.Completed(9), 'the worker goes on after the refused value'
     return failure
@@ -244,13 +237,15 @@ async def test_a_validation_error_raised_in_a_body_stores_no_part_of_the_value_t
 ) -> None:
     runtime = await open_runtime(DEFINITIONS, db_url)
     async with runtime:
-        failure = _system_failure(await _end_of(runtime, _raises, Num(n=3)))
+        failure = system_failure_text(await _end_of(runtime, _raises, Num(n=3)))
     assert failure.code is horsies.BuiltInCode.UNHANDLED_EXCEPTION
     assert 'secret-marker-77' not in failure.detail, failure.detail
     assert 'count' in failure.detail, failure.detail
 
 
-async def _end_with_stored_input(db_url: str, task: Any, sent_value: Any, stored_json: str) -> Any:
+async def _end_with_stored_input[In, T, E: horsies.Error](
+    db_url: str, task: horsies.Task[In, T, E], sent_value: In, stored_json: str
+) -> horsies.TaskWaitOutcome[T, E]:
     runtime = await open_runtime(horsies.Definitions(tasks=(task,)), db_url)
     async with runtime:
         assert isinstance(await runtime.app.queues.pause('default', reason='hold'), horsies.Applied)
@@ -280,7 +275,7 @@ async def test_a_stored_input_that_the_codec_cannot_read_ends_the_run_as_stored_
     db_url: str, stored_json: str, phrase: str
 ) -> None:
     ended = await _end_with_stored_input(db_url, _strict_input, Strict(count=1), stored_json)
-    failure = _system_failure(ended)
+    failure = system_failure_text(ended)
     assert failure.code is horsies.BuiltInCode.STORED_INPUT_UNREADABLE, failure
     assert failure.detail.startswith('the stored input does not read as the input type: '), failure.detail
     assert phrase in failure.detail, failure.detail
@@ -292,7 +287,7 @@ async def test_a_validator_text_with_a_lone_surrogate_ends_the_run_as_stored_inp
     db_url: str,
 ) -> None:
     ended = await _end_with_stored_input(db_url, _strict_input, Strict(count=1), '{"count":11}')
-    failure = _system_failure(ended)
+    failure = system_failure_text(ended)
     assert failure.code is horsies.BuiltInCode.STORED_INPUT_UNREADABLE, failure
 
 

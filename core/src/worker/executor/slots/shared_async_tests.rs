@@ -415,10 +415,19 @@ async fn a_closing_child_finishes_its_runs_beside_its_replacement_before_it_reti
         let value = u32::try_from(index + 1).unwrap();
         shared_result(run_ref(&tasks[index], u64::from(value)), value)
     };
+    let release_first = dir.path().join("release_task_0");
     let actions = vec![
         (
             &tasks[0],
-            logged(&dir, &tasks[0], &send_later("1.5", &[result(0)])),
+            logged(
+                &dir,
+                &tasks[0],
+                &format!(
+                    r#"( while [ ! -e "{}" ]; do sleep 0.02; done; {} ) & "#,
+                    release_first.display(),
+                    send(&[result(0)])
+                ),
+            ),
         ),
         (&tasks[1], logged(&dir, &tasks[1], &send(&[result(1)]))),
         (&tasks[2], logged(&dir, &tasks[2], &send(&[result(2)]))),
@@ -455,6 +464,7 @@ async fn a_closing_child_finishes_its_runs_beside_its_replacement_before_it_reti
     let last = receivers.pop().expect("four receivers");
     assert_eq!(answer_of(last).await, reported(4));
     assert!(not_answered(&mut receivers[0]));
+    std::fs::write(&release_first, b"").expect("release task 0");
     for (receiver, value) in receivers.into_iter().zip(1_u32..) {
         assert_eq!(answer_of(receiver).await, reported(value));
     }

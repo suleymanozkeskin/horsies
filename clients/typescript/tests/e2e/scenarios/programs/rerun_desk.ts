@@ -8,7 +8,6 @@
 // every 200 ms.
 
 import {
-  Definitions,
   Duration,
   Retry,
   defineError,
@@ -31,6 +30,7 @@ import {
   factsOf,
   type Mode,
   type WorkerProfileOptions,
+  scenarioDefinitions,
 } from "./common.ts";
 import { originText } from "./digest.ts";
 
@@ -107,7 +107,7 @@ export function program(): Program {
     return ok({ ref: value.ref });
   });
 
-  cached = { definitions: Definitions({ tasks: [body] }), payOut };
+  cached = { definitions: scenarioDefinitions({ tasks: [body] }), payOut };
 
   return cached;
 }

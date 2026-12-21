@@ -1,278 +1,246 @@
 ---
 title: App Config
-summary: Build the app from an AppConfig, choose its schema mode, and register tasks, queues and state.
-related: [../tasks/defining-tasks, ../../configuration/broker-config, ../../configuration/recovery-config, ../../configuration/retention-config]
-tags: [rust, configuration, AppConfig, Horsies, SchemaMode]
+summary: Build the client from Definitions and Config, choose the worker process groups, queues, retention, schedules, telemetry, app databases and value codec, and install the schema.
+related: [../tasks/defining-tasks, ../workers/worker-setup, ../scheduling/schedule-config, ../../configuration/broker-config, ../../configuration/retention-config]
+tags: [rust, configuration, Config, Database, Definitions, Worker, Telemetry, AppDatabase, ValueCodec]
 ---
 
 # App Config
 
-`Horsies` is the app of a Rust process: its configuration, its task registrations, its state, and the core handle that connects at the first operation. Every process of a deployment builds the same app in `main`.
+`Client::create(definitions, config)` builds the client of a Rust process from two values. `Definitions` is the
+plain-data registry of the tasks, workflows and code schedules. `Config` holds the database, the worker and the other
+settings. Every process of a deployment builds the same pair in `main`, and the children that the worker starts do
+too. See [Definitions](#definitions) and [The Worker](#the-worker).
 
-## Build the App
-
-```rust
-use horsies::{AppConfig, KeyHorizon, OutageTolerance, Horsies, ValidationReport};
-
-fn build_app() -> Result<Horsies, ValidationReport> {
-    let config = AppConfig::from_database_url("postgresql://app:secret@db.example.com:5432/horsies", OutageTolerance::none(), KeyHorizon::from_days(1).expect("one day is a key horizon"));
-    Horsies::new(config)
-}
-```
-
-`Horsies::new` does no I/O. It validates the config, builds the core's producer manifest, and returns an app whose handle connects at the first operation (a send, a read). A config that does not validate is refused with a `ValidationReport` of the phase `config`: `refusals()` holds every refusal of the validation. `ValidationReport` converts into one `HorsiesError`, so `?` works in a function that returns `HorsiesError`.
-
-## Schema Modes
-
-| Constructor | Schema mode | The handle |
-|-------------|-------------|------------|
-| `Horsies::new(config)` | `SchemaMode::MigrateAndValidate` | Installs the schema at `install_schema()` or at the first operation, or checks it |
-| `Horsies::with_schema_mode(config, SchemaMode::ObserveOnly)` | `ObserveOnly` | Runs no schema DDL. For monitoring tools |
-| `Horsies::with_schema_mode(config, SchemaMode::AssumeInitialized)` | `AssumeInitialized` | Runs no schema DDL and uses no listener |
-| `Horsies::with_core_connection(config, connection)` | the mode of `connection` | Uses an `Arc<CoreConnection>` that another app or the caller shares. The connection settings are those of `connection` |
-
-See [Database Config](/horsies/configuration/broker-config/#schema-installation) for the install.
-
-### Install at Startup
-
-`app.install_schema().await` (blocking form: `app.blocking().install_schema()`) runs the schema step of the app's handle now, the step that the first send runs otherwise. Call it once when the process starts, before the first send: a refusal then shows at start, and the first send in your transaction does not install the schema while your transaction is open.
-
-```rust
-use horsies::{DatabaseOperationError, Horsies, SchemaInstall};
-
-async fn install_at_startup(app: &Horsies) -> Result<SchemaInstall, String> {
-    app.install_schema().await.map_err(|error| {
-        let advice = match &error {
-            DatabaseOperationError::ReleaseLineNotYetAdvanced { .. } => {
-                "run `upgrade` with this build"
-            }
-            DatabaseOperationError::ReleaseLineMigrationFailed { .. } => {
-                "fix the failed migration, then run `upgrade` with a build of `to_line`"
-            }
-            DatabaseOperationError::ReleaseLineNewer { .. }
-            | DatabaseOperationError::ReleaseLineSuperseded { .. } => {
-                "run a build of the database's release line"
-            }
-            _ => "read the code and the cause",
-        };
-        format!("{advice}: {error}")
-    })
-}
-```
-
-| Answer | When | After it |
-|--------|------|----------|
-| `Ok(SchemaInstall::Installed { version })` | `MigrateAndValidate`: the stored release line admits this build; the pending migrations of this build are applied, the client family is recorded or checked, and the coverage pass ran. An empty database gets the whole chain and this build's release line | The database is at `version`, the schema version of this build |
-| `Ok(SchemaInstall::NotRun)` | `ObserveOnly`, `AssumeInitialized`: the stored release line admits this build. No schema statement ran | Nothing was written |
-| `Err(ReleaseLineNotYetAdvanced { stored, own_line, .. })` | The database does not admit this build's line yet: an older line, an advance to it that has not settled, or a schema from before the release line. In `ObserveOnly` and `AssumeInitialized`, also a database with no horsies schema. Retryable | Nothing was written. Run `upgrade` with this build |
-| `Err(ReleaseLineNewer { stored, own_line, .. })` | The database is at a newer release line. Not retryable | Nothing was written. Run a build of the database's line |
-| `Err(ReleaseLineSuperseded { own_line, to_line, .. })` | An advance away from this build's line runs. Not retryable | Nothing was written. Run a build of `to_line` |
-| `Err(ReleaseLineMigrationFailed { from_line, to_line, own_line, version, sqlstate, failure, failed_at, .. })` | `upgrade` recorded an advance migration that the server refused with a permanent SQLSTATE. Not retryable | Nothing was written. Fix the cause that `version`, `sqlstate` and `failure` name, then run `upgrade` with a build of `to_line`. |
-| `Err(OperationFailed { .. })` with `SCHEMA_INIT_FAILED` | Every other failure: the database cannot be reached, the fleet schema lock did not come within its wait, the schema or the client family is refused. The retry rule is the cause's | Migrations that committed before the failure stay committed |
-| `Err(AsyncContext { .. })` | The blocking form on a thread that runs a tokio runtime | Nothing ran |
-
-- The call never advances the release line. Only `upgrade` does.
-- A success is kept for the app's handle: a later call runs nothing and gives the same answer. A failure is not kept: the next call, or the next send, runs the step again.
-- In a worker child the call runs on the child's producer handle, as a send does.
-- `app.ping_database()` is a probe: it connects the app's handle and runs one `SELECT 1`, with no schema statement.
-- `ReleaseLineNewer`, `ReleaseLineSuperseded` and `ReleaseLineNotYetAdvanced` are the same on every call: a send, a workflow start, a send or a rerun in your transaction, and the install. `ReleaseLineMigrationFailed` is given by a send, a workflow start and the install; a send or a rerun in your transaction gives `ReleaseLineNotYetAdvanced` while a failed migration is recorded. The table is on [Error Types](/horsies/tasks/errors/).
-
-## AppConfig
-
-`AppConfig` is the core's one config schema, which the Python client reads too. `AppConfig::from_database_url(url, database_outage_tolerance, idempotency_key_horizon)` builds it with every default but the outage tolerance and the key horizon, which have none. The meaning, the default and the range of each field are on the shared pages.
-
-| Field | Type | Meaning |
-|-------|------|---------|
-| `queue_mode` | `QueueMode` (`Default`, `Custom`) | [Queue Modes](/horsies/concepts/queue-modes/) |
-| `custom_queues` | `Option<Vec<CustomQueueConfig>>` (`name`, `priority`, `max_concurrency`) | [Queue Modes](/horsies/concepts/queue-modes/) |
-| `database` | `PostgresConfig` | [Database Config](/horsies/configuration/broker-config/) |
-| `database_outage_tolerance` | `OutageTolerance` (`OutageTolerance::none()` or `OutageTolerance::tolerate(duration, held_results_budget)?`), required | [Database Outage Tolerance](#database-outage-tolerance) |
-| `idempotency_key_horizon` | `KeyHorizon` (`KeyHorizon::from_days(n)?` and the other `from_*` constructors), 1 µs to 1825 days, required. A `?` on a refused horizon in a function that returns `HorsiesError` gives `KEY_HORIZON_INVALID`. In JSON and TOML the key is `idempotency_key_horizon_micros`, a number of microseconds; a refused value names `KEY_HORIZON_INVALID` | [Send Options](/horsies/rust/tasks/sending-tasks/#send-options) |
-| `cluster_wide_cap` | `ClusterCapSetting::ClusterCap { tasks }` or `ClusterCapSetting::NoClusterCap` (default) | [Concurrency](/horsies/workers/concurrency/) |
-| `prefetch_buffer` | `u32` | [Concurrency](/horsies/workers/concurrency/) |
-| `claim_lease_ms` | `Option<u32>` | [Concurrency](/horsies/workers/concurrency/) |
-| `max_claim_renew_age_ms` | `u32` | [Heartbeats & Recovery](/horsies/workers/heartbeats-recovery/) |
-| `payload` | `PayloadPolicy` | [Sending Tasks](/horsies/rust/tasks/sending-tasks/#payload-size) |
-| `recovery` | `RecoveryConfig` | [Recovery Config](/horsies/workers/heartbeats-recovery/#settings) |
-| `retention` | `RetentionConfig` | [Retention Config](/horsies/configuration/retention-config/) |
-| `resilience` | `WorkerResilienceConfig` | [Worker Architecture](/horsies/workers/worker-architecture/) |
-| `worker_profiles` | `BTreeMap<String, WorkerProfile>` | [Concurrency](/horsies/workers/concurrency/) |
-| `schedule` | `Option<ScheduleConfig>` | [Scheduler Overview](/horsies/scheduling/scheduler-overview/) |
-| `resend_on_transient_error` | `bool` | [Sending Tasks](/horsies/rust/tasks/sending-tasks/#resend-on-transient-errors) |
-| `app_databases` | `AppDatabases` (`AppDatabases::new([("core", AppDatabase::same_as_horsies_database())])?`), default none. A name is 1 to 63 bytes of `[a-z][a-z0-9_]*`, at most 64 entries. In JSON and TOML: `{"core": {"kind": "SAME_AS_HORSIES_DATABASE"}}` | [Send in Your Transaction](/horsies/rust/operations/send-in-your-transaction/) |
-
-```rust
-use horsies::{AppConfig, KeyHorizon, OutageTolerance, CustomQueueConfig, Horsies, QueueMode, ValidationReport};
-
-fn build_app(database_url: &str) -> Result<Horsies, ValidationReport> {
-    let config = AppConfig {
-        queue_mode: QueueMode::Custom,
-        custom_queues: Some(vec![
-            CustomQueueConfig { name: "critical".to_owned(), priority: 1, max_concurrency: None },
-            CustomQueueConfig { name: "standard".to_owned(), priority: 50, max_concurrency: Some(10) },
-        ]),
-        ..AppConfig::from_database_url(database_url, OutageTolerance::none(), KeyHorizon::from_days(1).expect("one day is a key horizon"))
-    };
-    Horsies::new(config)
-}
-```
-
-### PostgresConfig
-
-`PostgresConfig::from_database_url(url)` builds the database config with every default. Four fields are enums, as the Python classes:
-
-| Field | Type | Python classes |
-|-------|------|----------------|
-| `session_database` | `SessionDatabase::SameAsDatabaseUrl` (default) or `SessionDatabase::Separate { url }` | `SessionDatabaseSameAsDatabaseUrl`, `SessionDatabaseSeparate` |
-| `pool_recycle` | `PoolRecycle::Never` or `PoolRecycle::AfterSeconds { seconds: WholeSeconds }` | `PoolRecycleNever`, `PoolRecycleAfterSeconds` |
-| `tcp_keepalives` | `TcpKeepalivesConfig::Off` or `TcpKeepalivesConfig::On { idle_seconds, interval_seconds, probes }` | `TcpKeepalivesOff`, `TcpKeepalivesOn` |
-| `tcp_user_timeout` | `TcpUserTimeoutConfig::SystemDefault` or `TcpUserTimeoutConfig::After { milliseconds }` | `TcpUserTimeoutSystemDefault`, `TcpUserTimeoutAfter` |
-
-The keepalive and user timeout values are plain `u32` numbers. `Horsies::new` refuses a value outside its bound with `HRS-215` (`CONFIG_INVALID_KEEPALIVE`), and the message names the field, for example `tcp_keepalives.probes`. In a TOML file, a separate session database is `session_database = { kind = "SEPARATE", url = "postgresql://..." }`.
-
-The other fields have the names and the meanings of the [Database Config](/horsies/configuration/broker-config/) table.
-
-#### Pool Size
-
-`pool_size` (default 5) and `max_overflow` (default 10) size the general broker pool: `pool_size` persistent connections, and up to `max_overflow` more under load. The Python client has the same defaults.
-
-- The general broker serves producers, web processes, schedulers and app-level APIs.
-- It does not size the pools of a worker. The worker process opens the `pool` of its worker profile, and task code in a worker child opens the `task_send_pool` of its child kind. See [Worker Setup](/horsies/rust/workers/worker-setup/#pools).
-
-| Deployment | pool_size | max_overflow |
-|------------|-----------|--------------|
-| Development | 2-5 | 5 |
-| Small production | 5-10 | 10-20 |
-| High traffic | 10-20 | 20-40 |
-
-Raise both values for a producer that sends at a high rate:
-
-```rust
-use horsies::{AppConfig, KeyHorizon, OutageTolerance, Horsies, PostgresConfig, ValidationReport};
-
-fn build_high_traffic_app(database_url: &str) -> Result<Horsies, ValidationReport> {
-    let config = AppConfig {
-        database: PostgresConfig {
-            pool_size: 20,
-            max_overflow: 40,
-            ..PostgresConfig::from_database_url(database_url)
-        },
-        ..AppConfig::from_database_url(database_url, OutageTolerance::none(), KeyHorizon::from_days(1).expect("one day is a key horizon"))
-    };
-    Horsies::new(config)
-}
-```
-
-## Database Outage Tolerance
-
-`database_outage_tolerance` is required and has no default. The right value is a choice of the workload.
+## Build the Client
 
 ```rust
 use std::time::Duration;
 
-use horsies::{AppConfig, ByteSize, KeyHorizon, OutageTolerance, OutageToleranceInvalid, WorkerProfile};
+use horsies::{
+    Client, Config, Database, Definitions, Execution, InvalidConfig, Retention, SharedAsyncProcesses,
+    SharedProcessSpec, Task, Worker, WorkflowPolicy,
+};
 
-fn tolerant(url: &str) -> Result<AppConfig, OutageToleranceInvalid> {
-    // The worker rides through an outage of up to 60 s and holds up to 256 MiB
-    // of finished results.
-    let tolerance =
-        OutageTolerance::tolerate(Duration::from_secs(60), ByteSize::from_mebibytes(256))?;
-    Ok(AppConfig::from_database_url(url, tolerance, KeyHorizon::from_days(1).expect("one day is a key horizon")))
+pub fn build_app(database_url: &str) -> Result<Client, InvalidConfig> {
+    let processes = SharedAsyncProcesses::new(SharedProcessSpec {
+        count: 2,
+        seats_per_process: 64,
+        max_drain_time: Duration::from_secs(30),
+    });
+    let worker = Worker::new("main-worker")
+        .shared_async(processes)
+        .workflows(WorkflowPolicy::new(3));
+    let config = Config::new(Database::new(database_url)).worker(worker);
+    Client::create(Definitions::new().task::<ChargeCard>(), config)
+}
+```
+
+- `Client::create` does no I/O. It checks the settings and the definitions, and gives `Ok(client)` or `Err(InvalidConfig)` with every problem at once in `invalid.problems`.
+- `Database::new(url)` takes builder calls `.pool_size(n)`, `.acquire_timeout(duration)`, `.recycle_after(duration)`, `.tcp_user_timeout(duration)` and `.pooler_session_url(url)`. A transaction pooler cannot serve a listener; give `pooler_session_url` a direct session URL.
+- Other `Config` calls are `.scheduler(..)`, `.app_database(..)`, `.telemetry(..)`, `.value_codec(..)`, `.refuse_sends_and_starts()` and `.give_up_after(5 s)`.
+- `app.close().await` closes the connections. There is no close on drop. A call on a closed client, or on a client made from it, is a defect.
+- `app.with_give_up_after(bound)` is the same client with another `give_up_after` for its calls. It shares the connections.
+- `horsies::blocking::Client::create(definitions, config)` is the blocking twin with the same arguments; it has `client.close()` and `client.serve()`.
+
+## Definitions
+
+```rust
+use horsies::{
+    Attempt, AttemptStop, Definitions, Execution, NoError, Retention, Task, TaskSpec,
+};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChargeInput {
+    pub account: String,
+    pub cents: i64,
 }
 
-fn strict(url: &str) -> AppConfig {
-    // The worker holds no result through an outage.
-    AppConfig::from_database_url(url, OutageTolerance::none(), KeyHorizon::from_days(1).expect("one day is a key horizon"))
+pub struct ChargeCard;
+
+#[horsies::task]
+impl Task for ChargeCard {
+    const NAME: &'static str = "charge_card";
+    type Input = ChargeInput;
+    type Output = i64;
+    type Error = NoError;
+
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, std::time::Duration::from_secs(30))
+    }
+
+    async fn run(_attempt: Attempt, input: ChargeInput) -> Result<i64, AttemptStop<NoError>> {
+        Ok(input.cents)
+    }
 }
 
-fn small_budget() -> WorkerProfile {
-    WorkerProfile {
-        held_results_budget: Some(ByteSize::from_mebibytes(64)),
-        ..WorkerProfile::default()
+pub fn definitions() -> Definitions {
+    Definitions::new().task::<ChargeCard>().default_retention(Retention::days(7))
+}
+```
+
+- Add each definition with `.task::<T>()`, `.blocking_task::<T>()`, `.database_step_task::<T>()`, `.durable_function::<T>()`, `.graph::<T>()` and `.schedule(schedule)`. A list holds up to 10,000 definitions. Queues, run limits, signals and published values come from the definitions that name them.
+- A definition that another definition uses (a step, a child, an end hook, a schedule target) must be listed (`DEFINITION_NOT_LISTED`).
+- Two versions of one workflow are two types with the same `NAME` and different `VERSION`, both listed.
+- `default_retention` is 7 days when no call sets it. It reaches every definition that chose no retention.
+
+## The Worker
+
+A worker has up to three groups of child processes. A task needs the group of its execution mode:
+
+| Group | Runs | Settings |
+|---|---|---|
+| `SharedAsyncProcesses` | `Execution::Shared` with `impl Task` | `SharedProcessSpec { count 1 to 1,024, seats_per_process 1 to 1,000, max_drain_time }` |
+| `SharedThreadProcesses` | `Execution::Shared` with `impl BlockingTask` | `SharedProcessSpec { count, seats_per_process 1 to 256, max_drain_time }` |
+| `IsolatedProcesses` | `Execution::Isolated` | `IsolatedProcesses::new(count)`, count 1 to 1,024 |
+
+```rust
+use std::time::Duration;
+
+use horsies::{
+    ChildProcessStart, Cluster, IsolatedProcesses, ParentCpu, SharedAsyncProcesses,
+    SharedProcessSpec, SharedThreadProcesses, Worker, WorkflowPolicy,
+};
+
+pub fn warm_up() {}
+
+pub fn full_worker() -> Worker {
+    let async_seats = SharedProcessSpec { count: 1, seats_per_process: 32, max_drain_time: Duration::from_secs(30) };
+    let thread_seats = SharedProcessSpec { count: 1, seats_per_process: 8, max_drain_time: Duration::from_secs(30) };
+    Worker::new("full-worker")
+        .shared_async(SharedAsyncProcesses::new(async_seats).recycle_after_count(10_000))
+        .shared_thread(SharedThreadProcesses::new(thread_seats))
+        .isolated(IsolatedProcesses::new(2).recycle_after_count(1_000))
+        .workflows(WorkflowPolicy::new(3).wake_up_time_limit(Duration::from_secs(60)))
+        .child_process_start(ChildProcessStart::new(warm_up, Duration::from_secs(10)))
+        .cluster(Cluster::new().stored_value_limit_bytes(8_388_608))
+        .parent_cpu(ParentCpu::Shared)
+}
+```
+
+- A worker needs at least one group (`WORKER_HAS_NO_CHILD_PROCESSES`) and a group for each mode that a served task uses (`WORKER_HAS_NO_SEAT_FOR_TASK_MODE`). It needs `.workflows(WorkflowPolicy::new(..))` when `Definitions` holds a workflow (`WORKFLOW_POLICY_MISSING`).
+- Each group has `.recycle_after_count(attempts)` and `.recycle_above_memory_bytes(bytes)`. A shared group has `.database_step_connections(per_process)`.
+- Worker timing, all with defaults: `claim_lease` 60 s, `beat_interval` 30 s, `self_stop_after` 120 s, `liveness_margin` 30 s, `shutdown_wait_limit` 300 s, `prefetch_buffer` 0 (none). `prefetch_buffer` is not compatible with `Cluster::cluster_cap` (`CLUSTER_CAP_WITH_PREFETCH`).
+- `WorkflowPolicy::new(wake_up_crash_limit)` (required, 1 to 1,000) has `.wake_up_time_limit(..)` 60 s, `.wake_up_time_slice(..)` 10 s and `.linger(..)` 2 s. The slice plus the linger must be below the time limit.
+- `Cluster` holds the settings that all workers must agree on: `stored_value_limit_bytes` (8 MiB), `repeat_records` 1 day, `worker_snapshots` 7 days, `incident_records` 30 days, `batches_at_once` 4, `lock_entries_for_other_apps` 1,000 and `cluster_cap` (`Cap::Unlimited`). Workers that disagree are a finding of the live check.
+- `app.serve().await` runs the worker until a stop signal or a drain. It gives `Ok(WorkerStopped { cause, stopped_at })` or `Err(ServeReason)`. A client with no `worker` only sends, reads and commands.
+- Run the deployed worker and the sender from the same `Definitions`. A worker serves every queue of its definitions.
+
+### Registration and State
+
+`Definitions` is passed to `Client::create`; there is no second registration step in the client. Each send and start
+names its task or workflow by type (`ChargeCard::call(input)`, `FulfilOrder::call(input)`). An app that does not list
+the definition gives `InvalidConfig` at `create` (`DEFINITION_NOT_LISTED`); a call whose type is not listed does not
+compile or is refused at the check. Each process builds its own client, and every worker child runs `main` again to
+build it.
+
+`app.ops().on_notice(handler)` registers a local handler for the events of this worker process. Register it before
+`serve`; a call with no worker, after `serve` started, or as the 33rd handler is a defect. The durable event stream
+is `app.feed()`. See [Event Handlers](/horsies/rust/monitoring/event-handlers/) and [Monitoring and Operations](/horsies/rust/monitoring/monitoring-queries/).
+
+### Rules That Only a Rust App Has
+
+- Build with `panic = "unwind"` (the default). `panic = "abort"` is a check problem (`PANIC_STRATEGY_IS_ABORT`).
+- The impl of every task, durable function and graph carries `#[horsies::task]` or `#[horsies::workflow]`. `#[horsies::task]` is required on `impl Task` and `impl BlockingTask`; its missing item error is E0046 with `TASK_ATTRIBUTE`, which means the attribute is missing.
+- The crate has no command-line tool. The worker is your own binary and calls `app.serve().await`, or `horsies::cli::run(client)` for its commands. See [CLI Reference](/horsies/rust/cli/).
+
+## Queues
+
+A queue is a `Queue::new(name, priority)`: priority 1 to 100, 1 is the highest. `.cap(Cap::AtMost(n))` bounds the
+work claimed or running at once on the queue. `Cap::Unlimited` is the default. `Queue::DEFAULT` is the default queue:
+name `default`, priority 50, no cap.
+
+A task names its queue in its spec with `.queue(PAYMENTS)`. `.queue(queue)` on a task call overrides the queue for that
+send; the queue must be declared by a registered task (`QueueNotRegistered` deploy problem). A schedule target names
+its queue through the call. A worker serves every queue of its definitions; a paused queue stops new claims while
+running attempts go on. See [Queues](/horsies/concepts/queue-modes/) and [Queues, Limits and Feed](/horsies/rust/monitoring/monitoring-queries/).
+
+## Install at Startup
+
+`Client::create` does no I/O. The first operation of a client on the horsies database connects the handle and installs
+the schema of the core, or validates the schema that is there. The live check (`app.ops().check_live().await`) runs
+against the installed schema; a database with no schema refuses the live reads until a worker or another operation has
+installed it.
+
+## Schema Modes
+
+The Rust client has no separate schema-mode switch: the core installs or validates the schema at the first operation
+and runs DDL only when the schema is missing or needs an update. A monitoring client that must not write connects to a
+database whose schema already does not need an install. The databases of the app are declared with `Config::app_database(..)`,
+and their outbox is installed with `app.ops().install_outbox(name).await`. See [Send in Your Transaction](/horsies/rust/operations/send-in-your-transaction/).
+
+## Schedules
+
+```rust
+use std::time::Duration;
+
+use chrono_tz::Tz;
+use horsies::{Definitions, Schedule, SchedulePattern};
+
+pub fn nightly_ping() -> Schedule {
+    let call = ChargeCard::call(ChargeInput { account: "db-1".to_owned(), cents: 0 });
+    Schedule::new("nightly_ping", call, SchedulePattern::daily(3, 0), chrono_tz::Europe::Berlin, 3)
+}
+
+pub fn schedule_definitions() -> Definitions {
+    Definitions::new().task::<ChargeCard>().schedule(nightly_ping())
+}
+```
+
+- A pattern is `SchedulePattern::interval(every)`, `hourly(minute, second)`, `daily(hour, minute)`, `weekly(&[Weekday::Monday], hour, minute)`, `monthly(day, hour, minute)` or `cron("5-field expression")`. It fires in the IANA zone (`chrono_tz::Tz`) that you give.
+- `catch_up` (the last argument of `Schedule::new`, 1 to 2,147,483,647): after downtime, the newest `catch_up` missed fires run once each, oldest first. Older ones are skipped and counted.
+- A schedule fires a task, a durable function or a graph (`Schedule::new(name, Target::call(input), pattern, zone, catch_up)`). A task target may take `.priority(n)` and `.deadline_after(duration)`. A `delay` on the call is refused.
+- Run schedules by giving the config a `.scheduler(Scheduler::new())` (or `.check_interval(..)`, 1 to 60 s). Several schedulers never fire one slot twice.
+- Code schedules come from `Definitions::schedule`. Data schedules come from `app.schedules().create(schedule, reason)`. `change`, `remove`, `pause`, `resume`, `fire`, `state` and `fires` work through `app.schedules()`. See [Schedule Config](/horsies/rust/scheduling/schedule-config/).
+
+## Other Config Settings
+
+| Call | Purpose |
+|---|---|
+| `.telemetry(Telemetry::new().logs(LogFormat::Json).metrics_port(9464).otlp_trace_endpoint("http://collector:4318"))` | Logs, a Prometheus port (bound on localhost), OTLP traces. Off by default. |
+| `.value_codec(codec)` | A type that implements `ValueCodec`: `encode(&self, data, context)` and `decode(&self, data, context)`. It encrypts or compresses stored values. Every process must use the same codec. `decode` gives `Decoded::KeyDestroyed` when the key was destroyed: the value reads as erased. |
+| `.app_database(AppDatabase::new("billing", url, RelayWake::ListenOnDatabaseUrl))` | A separate application database. A caller transaction on it (`app.transaction_in`) writes an outbox row, and a worker relays it after the commit. `RelayWake` is required: `ListenOnDatabaseUrl`, `ListenOnSessionUrl(url)` or `Poll(every)` (at least 100 ms). `.schema(name)` names the outbox schema. |
+| `.give_up_after(Duration::from_secs(5))` | How long a call repeats a lost write or retries a passing fault before it gives `NotSent` or `MaybeSent`. `Duration::ZERO` is one try. |
+
+```rust
+use horsies::{CodecContext, Decoded, ValueCodec};
+
+pub struct PassThroughCodec;
+
+impl ValueCodec for PassThroughCodec {
+    fn encode(&self, data: &[u8], _context: &CodecContext) -> Vec<u8> {
+        data.to_vec()
+    }
+
+    fn decode(&self, data: &[u8], _context: &CodecContext) -> Decoded {
+        Decoded::Bytes(data.to_vec())
     }
 }
 ```
 
-| Value | Meaning |
-|-------|---------|
-| `OutageTolerance::none()` | The worker holds no result through an outage. No budget exists. `T` = 0 in every derivation below. |
-| `OutageTolerance::tolerate(duration, held_results_budget)` | The worker rides through an outage of `duration` and holds finished results up to `held_results_budget`. Both values are required. |
+## Checks
 
-- `duration`: whole milliseconds, from 1 ms to 3,600,000 ms. Use `none()` for no tolerance.
-- `held_results_budget`: `ByteSize::from_bytes`, `from_kibibytes`, `from_mebibytes` or `from_gibibytes`, from 1 byte to 16 GiB. The bound refuses a value in the wrong unit.
-- `tolerate` returns `Err(OutageToleranceInvalid)` for a value outside its bound: `DurationNotPositive`, `DurationNotWholeMilliseconds`, `DurationAboveMaximum`, `BudgetNotPositive` or `BudgetAboveMaximum`. A JSON or TOML config refuses the same values with the same code, `OUTAGE_TOLERANCE_INVALID` (`HRS-230`).
-- `WorkerProfile::held_results_budget` replaces the budget for the workers of one profile. With `OutageTolerance::none()` the override is refused with `HELD_RESULTS_BUDGET_WITHOUT_TOLERANCE` (`HRS-231`).
+```rust
+pub fn definitions_pass_the_check() -> Result<(), String> {
+    match horsies::check(&definitions()) {
+        Ok(passed) => {
+            assert_eq!(passed.definitions, 1);
+            assert!(passed.findings.is_empty());
+            Ok(())
+        }
+        Err(invalid) => Err(invalid.problems.iter().map(|problem| problem.code.text().to_owned()).collect::<Vec<_>>().join(", ")),
+    }
+}
+```
 
-### Regain bound
+`horsies::check(&definitions)` is pure and checks definitions, retry policies, end hooks, run-limit keys, graphs of
+check inputs and the facts that `#[horsies::workflow]` wrote. It gives `Result<CheckPassed, InvalidConfig>`. Static
+problem codes include `RETRY_CODE_NOT_DECLARED_BY_TASK`, `CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES`,
+`RETRY_POLICY_HAS_NO_CODES`, `DURABLE_BODY_READS_CLOCK`, `GRAPH_BUILDER_RAISED_ON_CHECK_INPUT`,
+`DEFINITION_NOT_LISTED`, `EXECUTION_MODE_BODY_KIND_MISMATCH` and `PANIC_STRATEGY_IS_ABORT`.
 
-Each worker holds a liveness lock on its session connection. The longest it runs a task without a confirmed hold of that lock is its regain bound `RB`.
-
-| Term | Meaning |
-|------|---------|
-| `T` | The declared `duration`; 0 for `none()`. |
-| `I` | `recovery.runner_heartbeat_interval_ms`. |
-| `W` | The fail-closed window: half of `recovery.running_stale_threshold_ms`. |
-| `E` | The worst end of a statement after its deadline: 10 s. |
-| `R` | The heartbeat retry wait: the smaller of 5 s and `I`. |
-| `O` | The regain overhead: 5 s probe interval + 2 x the connect bound of the session URL + 5 s reconnect wait + 5 s lock statement. The connect bound is `connect_timeout` (10 s by default) times the number of hosts. |
-| `RB` | `T + O`. |
-
-With `recovery.fail_stale_running` on, `RB` never exceeds `W`. A worker checks this when it starts:
-
-- `W < O`: no duration is valid, `none()` included. The worker refuses to start with `WINDOW_BELOW_REGAIN_FLOOR` (`HRS-229`). The message gives the smallest `running_stale_threshold_ms`, which is `2 x O`.
-- `T` above `min(max(0, W - I - E - R), W - O)`: the worker refuses to start with `OUTAGE_TOLERANCE_ABOVE_MAXIMUM` (`HRS-228`). The message gives the maximum.
-- With `fail_stale_running` off, no reaper acts on `RB`: the duration is not capped. The budget still applies.
-
-A peer judges a worker gone only after `RB` + 15 s. With the defaults (`I` = 30 s, `W` = 150 s) and one host in the session URL, `O` = 35 s and the largest `T` is 105 s; `T` = 60 s gives `RB` = 95 s. With two hosts, `O` = 55 s and the largest `T` is 95 s.
-
-## Rules That Only a Rust App Has
-
-`Horsies::new` refuses these configs:
-
-| Config | Refusal |
-|--------|---------|
-| `database.pool_size` outside 1 to 10,000, or `database.max_overflow` above 10,000 | `HorsiesError` `HRS-213` (`ConfigInvalidDatabasePool`) "invalid database config: database.<field>: ...", one refusal for each value |
-| A worker profile whose `preload` is `ChildPreload::Library` or `ChildPreload::App` | `HRS-218` (`ConfigInvalidWorkerProfile`) with the path `worker_profiles.<name>.preload`. A Rust worker starts each child with `exec` of its own binary, so there is nothing to preload. A profile that does not set `preload` (`..WorkerProfile::default()`, or a config file without the key) has `ChildPreload::NoPreload` |
-
-## Queues
-
-| Method | Returns |
-|--------|---------|
-| `get_valid_queue_names()` | `Vec<String>`: `default` in `Default` mode, the configured queues in `Custom` mode |
-| `validate_queue(queue)` | `Result<(), HorsiesError>`: refuses with `HRS-103` (`TaskInvalidQueue`) and the valid names |
-| `effective_priority(queue_name, task_priority)` | `u32`: `task_priority` when given, else the queue's configured priority, else 100 |
-
-A task registration follows the queue rules of the Python client:
-
-- In `Default` mode, a task that names a queue is refused, `default` included (`HRS-200`).
-- In `Custom` mode, a task that names no queue is refused (`HRS-200`), and an unknown queue is refused with `HRS-103`.
-
-## Registration and State
-
-| Method | Does |
-|--------|------|
-| `register(name, task)` | Registers a task built with `async_task_fn!` or `blocking_task_fn!`, on the queue that its options name. The `#[horsies::task]` attribute generates a `register` function that calls it. Refuses an empty or repeated name, a definition-time `good_until`, a `cancel_grace_ms` outside 100 to 10,000 ms (`HRS-111`), and a queue that the queue mode does not admit; after a refusal nothing is registered |
-| `register_with_queue(name, task, queue)` | Registers on `queue` in place of the queue of the options |
-| `provide(value)` | Provides a value of type `T` to task bodies, which read it with `TaskRuntime::state::<T>()`. Refuses a second value of one type (wrap it in a newtype) and a value provided after a body read the state |
-| `discover(registrars)` | Runs each registrar function on the app in order and stops at the first refusal |
-| `task_runtime()` | The `TaskRuntime` that task bodies take as their first parameter |
-| `workflow_builder(name)` | A `WorkflowSpecBuilder` whose task nodes resolve against the tasks of this app. See [Workflow API](/horsies/rust/concepts/workflows/workflow-api/) |
-| `start_workflow::<D>()`, `start_workflow_with::<D>(params)` | Starts the definition `D` through its registration on this app. `VALIDATION_FAILED` when this app does not register `D`. See [Workflow API](/horsies/rust/concepts/workflows/workflow-api/) |
-
-Each process builds its own state: every worker child runs `main` again. See [Defining Tasks](/horsies/rust/tasks/defining-tasks/).
-
-The registrations belong to the app. The generated sends (`name::send(&app, ...)`) and the workflow builders of an app find a task only in that app, so two apps in one process share no registration.
-
-## Role and Send Suppression
-
-| Item | Does |
-|------|------|
-| `role()`, `set_role(AppRole)` | The role of the process: `AppRole::Producer` (a new app), `Worker` or `Scheduler`. A worker skips the schedule checks |
-| `suppress_sends(bool)` | Suppresses the sends of this process (`true`) or stops suppressing them (`false`) |
-| `are_sends_suppressed()` | `true` when `suppress_sends(true)` was called, or when the environment variable `HORSIES_SUPPRESS_SENDS` (`SUPPRESS_SENDS_ENV`) is `1`. The variable is read at each call |
-
-A suppressed send returns `TaskSendError::Suppressed` and writes nothing.
-
-## Refusals
-
-A refusal of the config, of a registration or of `provide` is a `HorsiesError`: an `HorsiesErrorCode` (`HRS-xxx`) and its `HorsiesErrorCategory` where the refusal has one, the message, notes and help text. A `ValidationReport` collects the refusals of one phase. Both clients print the same codes; the codes are in the [Errors Reference](/horsies/tasks/errors/#configuration-problems).
+`app.ops().check_live().await` reads the database for the live checks and gives `LiveCheckAnswer::LiveCheckPassed` or
+`LiveCheckFoundProblems { problems }`. `app.ops().replay_test(max_runs).await` replays the open durable-function runs
+with no side effects and gives `ReplayClean`, `ReplayFoundProblems` or `ReplayIncomplete`. The test runtime is on
+[Testing](/horsies/rust/operations/testing/).

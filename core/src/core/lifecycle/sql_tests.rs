@@ -62,11 +62,11 @@ async fn seed_task_fixtures(database: &TestDatabase) -> CoveredTaskRange {
 
             INSERT INTO horsies.horsies_task_names (
                 task_name_id, options_id, registered_by, run_limit_id, queue_id,
-                kind, execution_mode, run_limit_scope, name
+                kind, execution_mode, run_limit_scope, name, retention_class_id
             )
-            VALUES (1, 1, 1, NULL, 1, 1, 2, NULL, 'app.plain'),
-                   (2, 1, 1, 1, 1, 1, 2, 1, 'app.limited_wait'),
-                   (3, 1, 1, 2, 1, 1, 2, 1, 'app.limited_refuse');
+            VALUES (1, 1, 1, NULL, 1, 1, 2, NULL, 'app.plain', 1),
+                   (2, 1, 1, 1, 1, 1, 2, 1, 'app.limited_wait', 1),
+                   (3, 1, 1, 2, 1, 1, 2, 1, 'app.limited_refuse', 1);
 
             INSERT INTO horsies.horsies_error_codes (error_code_id, code)
             VALUES (1, 'TASK_CANCELLED'),

@@ -447,6 +447,7 @@ impl WorkflowDefinitionDecl {
                 .iter()
                 .map(|signal| signal.name.clone())
                 .collect(),
+            retention: Some(self.retention.kind),
         })
     }
 }

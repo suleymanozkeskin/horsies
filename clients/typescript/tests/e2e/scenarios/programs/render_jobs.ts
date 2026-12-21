@@ -16,7 +16,6 @@ import path from "node:path";
 
 import {
   AllOf,
-  Definitions,
   Retry,
   defineDurableFunction,
   defineGraph,
@@ -47,6 +46,7 @@ import {
   membersOf,
   type Mode,
   type WorkerProfileOptions,
+  scenarioDefinitions,
 } from "./common.ts";
 
 export const KILL_GATE = "render-kill";
@@ -277,7 +277,7 @@ export function program(mode: Mode): Program {
 
   const result: Program = {
     mode,
-    definitions: Definitions({ tasks: taskBodies, workflows: workflowBodies }),
+    definitions: scenarioDefinitions({ tasks: taskBodies, workflows: workflowBodies }),
     renderJob,
     renderSheet,
     renderPage,

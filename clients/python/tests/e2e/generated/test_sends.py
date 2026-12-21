@@ -35,6 +35,7 @@ from tests.e2e.generated.checks import CheckReport, format_report, judge
 from tests.e2e.generated.model import (
     Choices,
     EndCompleted,
+    Expectation,
     PickChoice,
     ViewCompleted,
 )
@@ -47,7 +48,7 @@ KEY: typing.Final = SendKey('r#k1', 'forever')
 SENT = {'i': 0, 's': 'send', 'answer': 'sent'}
 
 
-def answers(found: typing.Any) -> list[str]:
+def answers(found: Expectation) -> list[str]:
     return [str(e['answer']) for e in entries(found) if e['s'] == 'send']
 
 

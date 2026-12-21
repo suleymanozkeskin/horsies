@@ -53,6 +53,7 @@ macro_rules! async_program {
             use super::*;
 
             pub struct ImportItem;
+            #[horsies::task]
             impl Task for ImportItem {
                 const NAME: &'static str = "flt04_import_item";
                 type Input = ImportIn;

@@ -75,7 +75,7 @@ def end_text(outcome: object) -> str:  # SAFETY: `outcome` is a value of any typ
             raise AssertionError(f'an outcome that no child of the settlement has: {outcome!r}')
 
 
-def definition_of(prog: Program, child: str) -> Any:
+def definition_of(prog: Program, child: str) -> horsies.AnyWorkflow:
     return prog.settle_account if child in ACCOUNTS else prog.ledger_check
 
 
@@ -147,7 +147,7 @@ async def run_settlement(scenario: Scenario, mode: Mode) -> None:
             assert isinstance(state, horsies.Found) and state.value.state == horsies.RunEnded(end=kind), f'{name}: {state}'
             event = await inv.end_event(app, child)
             assert event.end is kind, f'{name}: end event {event}'
-            step = await app.step(root, CHILD_STEP[name], definition_of(prog, name))
+            step = await app.step(root, CHILD_STEP[name], definition_of(prog, name))  # pyright: ignore[reportCallIssue, reportArgumentType]  # SAFETY: the definition is a task, durable function or graph; each overload of app.step returns the step state of that definition kind, and all step states carry facts and an outcome
             assert isinstance(step, horsies.Found), step
             assert end_text(step.value.outcome) == text, f'{name}: step outcome {step.value.outcome}'
             assert isinstance(step.value.facts, horsies.StepEnded) and step.value.facts.end is kind, f'{name}: {step.value.facts}'

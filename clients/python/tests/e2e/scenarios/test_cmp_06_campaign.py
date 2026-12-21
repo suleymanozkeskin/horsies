@@ -36,7 +36,7 @@ STEP_OF: Final = {label: number for number, label in enumerate(WAVE_LABELS, star
 """The step number of each child in the parent: the four children start in this order."""
 
 
-def definition_of(prog: Program, label: str) -> Any:
+def definition_of(prog: Program, label: str) -> horsies.AnyWorkflow:
     return {
         'send': prog.send_wave, 'report': prog.wave_report, 'audit': prog.audit_wave, 'audit_report': prog.audit_report,
     }[label]
@@ -89,14 +89,14 @@ async def test_cmp_06_a_returning_parent_cancels_its_cancel_children_and_release
                 app, children[label], horsies.RunEndKind.CANCELLED,
                 lambda o: isinstance(o, horsies.NotCompleted) and isinstance(o.reason, horsies.Cancelled), subject=label,
             )
-            step = await app.step(root, STEP_OF[label], definition_of(prog, label))
+            step = await app.step(root, STEP_OF[label], definition_of(prog, label))  # pyright: ignore[reportCallIssue, reportArgumentType]  # SAFETY: the definition is a task, durable function or graph; each overload of app.step returns the step state of that definition kind, and all step states carry facts and an outcome
             assert isinstance(step, horsies.Found), step
             assert isinstance(step.value.facts, horsies.StepEnded) and step.value.facts.end is horsies.RunEndKind.CANCELLED
         for label in KEPT:
             state = await app.state(children[label])
             assert isinstance(state, horsies.Found) and isinstance(state.value.state, horsies.WorkflowRunOpen), state
             assert isinstance(await app.wait(children[label], max_wait=timedelta(0)), horsies.StillOpen)
-            released = await app.step(root, STEP_OF[label], definition_of(prog, label))
+            released = await app.step(root, STEP_OF[label], definition_of(prog, label))  # pyright: ignore[reportCallIssue, reportArgumentType]  # SAFETY: the definition is a task, durable function or graph; each overload of app.step returns the step state of that definition kind, and all step states carry facts and an outcome
             assert isinstance(released, horsies.Found), released
             assert isinstance(released.value.facts, horsies.StepReleased), released.value.facts
             assert released.value.facts.child == children[label].id
@@ -135,27 +135,26 @@ async def test_cmp_06_a_returning_parent_cancels_its_cancel_children_and_release
         # history_matches_effects: every wave task run and the announce step made one ended attempt and its origin.
         for label, child in children.items():
             if label in ('report', 'audit_report'):
-                step = await app.step(child, 'wave', prog.wave_node)
+                step = await app.step(child, 'wave', prog.wave_node)  # pyright: ignore[reportCallIssue, reportArgumentType]  # SAFETY: `child` for report and audit_report is a graph run and `wave` is its node
             else:
-                step = await app.step(child, 1, prog.wave_step)
+                step = await app.step(child, 1, prog.wave_step)  # pyright: ignore[reportCallIssue, reportArgumentType]  # SAFETY: `child` for send and audit is a durable run and 1 is its step
             assert isinstance(step, horsies.Found) and isinstance(step.value.facts, horsies.StepEnded), (label, step)
-            assert isinstance(step.value.facts.run, horsies.StepHasRun), (label, step.value.facts)
             task_def = prog.wave_node if (label == 'report' or label == 'audit_report') else prog.wave_step
-            task_ref = task_def.ref(step.value.facts.run.run)
+            task_ref = task_def.ref(inv.task_run_id_of_step(step.value.facts))
             attempts = await inv.attempts(app, task_ref)
             assert len(attempts) == 1 and isinstance(attempts[0], horsies.AttemptEnded), (label, attempts)
             await inv.check_origin(app, task_ref, horsies.SentByRun(run=child.id, step=step.value.facts.number))
         announce_steps = [s for s in await inv.steps(app, root) if s.kind is horsies.StepKind.TASK]
         assert len(announce_steps) == 1, announce_steps
         announce_step = await app.step(root, announce_steps[0].number, prog.announce_step)
-        assert isinstance(announce_step, horsies.Found) and isinstance(announce_step.value.facts.run, horsies.StepHasRun)
-        announce_ref = prog.announce_step.ref(announce_step.value.facts.run.run)
+        assert isinstance(announce_step, horsies.Found)
+        announce_ref = prog.announce_step.ref(inv.task_run_id_of_step(announce_step.value.facts))
         announce_attempts = await inv.attempts(app, announce_ref)
         assert len(announce_attempts) == 1 and isinstance(announce_attempts[0].end, horsies.AttemptCompleted), announce_attempts
         await inv.check_origin(app, announce_ref, horsies.SentByRun(run=root.id, step=announce_steps[0].number))
         # The released steps of the parent stay RELEASED after their children complete.
         for label in KEPT:
-            released_after = await app.step(root, STEP_OF[label], definition_of(prog, label))
+            released_after = await app.step(root, STEP_OF[label], definition_of(prog, label))  # pyright: ignore[reportCallIssue, reportArgumentType]  # SAFETY: the definition is a task, durable function or graph; each overload of app.step returns the step state of that definition kind, and all step states carry facts and outcomes
             assert isinstance(released_after, horsies.Found), released_after
             assert isinstance(released_after.value.facts, horsies.StepReleased), released_after.value.facts
             assert released_after.value.facts.child == children[label].id

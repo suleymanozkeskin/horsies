@@ -6,7 +6,6 @@
 
 import {
   Deadline,
-  Definitions,
   Duration,
   Retry,
   defineDurableFunction,
@@ -33,6 +32,7 @@ import {
   factsOf,
   type Mode,
   type WorkerProfileOptions,
+  scenarioDefinitions,
 } from "./common.ts";
 
 export const STEPS = [
@@ -430,7 +430,7 @@ export function program(mode: Mode): Program {
     return ok({ ends });
   });
 
-  const definitions = Definitions({
+  const definitions = scenarioDefinitions({
     tasks: [
       noopBody,
       raisesBody,

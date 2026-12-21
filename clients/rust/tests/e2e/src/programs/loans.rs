@@ -68,6 +68,7 @@ macro_rules! async_program {
 
             pub struct Check;
 
+            #[horsies::task]
             impl Task for Check {
                 const NAME: &'static str = "ver01_check";
                 type Input = CheckIn;

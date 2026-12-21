@@ -799,9 +799,10 @@ async fn preempt_lingering_wake_ups(serving: &Serving, free: FreeCapacity, rung:
         let unclaimed_due = match (waiting_past_free, open_seats, doorbell) {
             (0, 0, Doorbell::Rang) if serving.live_wake_ups.has_of(budget) => {
                 let modes = serving.claim_plan.served_by(budget);
+                let held_runs = serving.dispatched.attempts.held_runs();
                 match serving
                     .coordinator
-                    .has_due_unclaimed_attempt(ClaimedModes::Only(&modes))
+                    .has_due_unclaimed_attempt(ClaimedModes::Only(&modes), &held_runs)
                     .await
                 {
                     Ok(true) => UnclaimedDue::Some,

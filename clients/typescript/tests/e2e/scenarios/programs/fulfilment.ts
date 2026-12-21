@@ -2,7 +2,6 @@
 
 import {
   AllOf,
-  Definitions,
   Duration,
   Retry,
   defineDurableFunction,
@@ -36,6 +35,7 @@ import {
   membersOf,
   type Mode,
   type WorkerProfileOptions,
+  scenarioDefinitions,
 } from "./common.ts";
 
 export const PACK_GATE = "pack";
@@ -563,7 +563,7 @@ export function program(plan: Plan): Program {
 
   const result: Program = {
     plan,
-    definitions: Definitions({
+    definitions: scenarioDefinitions({
       tasks: [priceBody, reserveBody, packBody, sealBody, shipBody, summarizeBody],
       workflows: [batchBody, orderBody, packOrderBody],
     }),

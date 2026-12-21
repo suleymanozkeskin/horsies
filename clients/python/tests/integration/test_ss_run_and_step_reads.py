@@ -6,40 +6,30 @@ a node that ran two attempts."""
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
-from typing import Any
 
 import psycopg
 import pytest
 
 import horsies
 from tests.flow_support import FlowError, Num, end_of, node_of, open_runtime, run_idle, start_graph
+from tests.outcome_support import system_failure_text
 from tests.ss_support import unknown_task_run_ref, uuid_of
+from tests.task_support import WEEK, shared_graph, shared_task
 
 
-def _task(name: str, retry: horsies.Retry | None = None) -> Any:
-    return horsies.task(
-        name,
-        execution=horsies.Execution.SHARED,
-        timeout=timedelta(seconds=10),
-        cancel_grace=timedelta(seconds=1),
-        retention=horsies.Retention.days(7),
-        retry=retry if retry is not None else horsies.Retry.none(),
-    )
-
-
-@_task('ss3_ok')
+@shared_task('ss3_ok', retention=WEEK)
 async def _ok(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult[int, FlowError]:
     _ = attempt
     return horsies.Ok(value.n)
 
 
-@_task('ss3_fail')
+@shared_task('ss3_fail', retention=WEEK)
 async def _fail(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult[int, FlowError]:
     _ = attempt
     return horsies.Err(FlowError(why=f'failed:{value.n}'))
 
 
-@_task('ss3_fails_when_negative')
+@shared_task('ss3_fails_when_negative', retention=WEEK)
 async def _fails_when_negative(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult[int, FlowError]:
     _ = attempt
     if value.n < 0:
@@ -47,12 +37,16 @@ async def _fails_when_negative(attempt: horsies.AsyncAttempt, value: Num) -> hor
     return horsies.Ok(value.n)
 
 
-@_task('ss3_fails_twice', horsies.Retry.fixed(max_attempts=2, delay=timedelta(seconds=2), on=(FlowError,)))
+@shared_task(
+    'ss3_fails_twice',
+    retry=horsies.Retry.fixed(max_attempts=2, delay=timedelta(seconds=2), on=(FlowError,)),
+    retention=WEEK,
+)
 async def _fails_twice(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult[int, FlowError]:
     return horsies.Err(FlowError(why=f'attempt:{attempt.number}:{value.n}'))
 
 
-@_task('ss3_async_raises')
+@shared_task('ss3_async_raises', retention=WEEK)
 async def _async_raises(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult[int, FlowError]:
     _ = attempt
     raise ValueError(f'boom {value.n}')
@@ -70,42 +64,31 @@ def _blocking_raises(attempt: horsies.Attempt, value: Num) -> horsies.TaskResult
     raise ValueError(f'boom {value.n}')
 
 
-def _graph(name: str, deadline: timedelta = timedelta(hours=3)) -> Any:
-    return horsies.graph(
-        name,
-        version=1,
-        execution=horsies.Execution.SHARED,
-        deadline=deadline,
-        retention=horsies.Retention.days(7),
-        check_inputs=(Num(n=1),),
-    )
-
-
-@_graph('ss3_by_sign')
+@shared_graph('ss3_by_sign', check_input=Num(n=1), deadline=timedelta(hours=3), retention=WEEK)
 def _by_sign(g: horsies.GraphBuilder, data: Num) -> horsies.GraphEnd[int]:
     only = g.task('only', _fails_when_negative, data)
     return g.end(output=only, completes_when=horsies.AllOf(only))
 
 
-@_graph('ss3_other_name')
+@shared_graph('ss3_other_name', check_input=Num(n=1), deadline=timedelta(hours=3), retention=WEEK)
 def _other_name(g: horsies.GraphBuilder, data: Num) -> horsies.GraphEnd[int]:
     only = g.task('only', _fail, data)
     return g.end(output=only, completes_when=horsies.AllOf(only))
 
 
-@_graph('ss3_one_node_child')
+@shared_graph('ss3_one_node_child', check_input=Num(n=1), deadline=timedelta(hours=3), retention=WEEK)
 def _one_node_child(g: horsies.GraphBuilder, data: Num) -> horsies.GraphEnd[int]:
     only = g.task('only', _ok, data)
     return g.end(output=only, completes_when=horsies.AllOf(only))
 
 
-@_graph('ss3_parent_of_one_node_child')
+@shared_graph('ss3_parent_of_one_node_child', check_input=Num(n=1), deadline=timedelta(hours=3), retention=WEEK)
 def _parent_of_one_node_child(g: horsies.GraphBuilder, data: Num) -> horsies.GraphEnd[int]:
     child = g.child('child', _one_node_child, data)
     return g.end(output=child, completes_when=horsies.AllOf(child))
 
 
-@_graph('ss3_retried_node')
+@shared_graph('ss3_retried_node', check_input=Num(n=1), deadline=timedelta(hours=3), retention=WEEK)
 def _retried_node(g: horsies.GraphBuilder, data: Num) -> horsies.GraphEnd[int]:
     only = g.task('only', _fails_twice, data)
     return g.end(output=only, completes_when=horsies.AllOf(only))
@@ -121,13 +104,13 @@ async def _open(db_url: str) -> horsies.TestRuntime:
     return await open_runtime(DEFINITIONS, db_url)
 
 
-async def _task_state(runtime: horsies.TestRuntime, ref: Any) -> horsies.TaskRunState:
+async def _task_state(runtime: horsies.TestRuntime, ref: horsies.AnyTaskRunRef) -> horsies.TaskRunState:
     found = await runtime.app.state(ref)
     assert isinstance(found, horsies.Found), found
     return found.value
 
 
-async def _attempts(runtime: horsies.TestRuntime, ref: Any) -> tuple[Any, ...]:
+async def _attempts(runtime: horsies.TestRuntime, ref: horsies.AnyTaskRunRef) -> tuple[horsies.AttemptFacts, ...]:
     found = await runtime.app.attempts(ref)
     assert isinstance(found, horsies.Found), found
     return found.value
@@ -308,7 +291,7 @@ async def test_a_child_run_read_by_its_own_id_lists_its_one_node_and_the_parent_
 # --- the filters of the run list -------------------------------------------------------------------------------
 
 
-async def _run_list(runtime: horsies.TestRuntime, run_filter: Any) -> tuple[Any, ...]:
+async def _run_list(runtime: horsies.TestRuntime, run_filter: horsies.RunFilter) -> tuple[horsies.RunSummary, ...]:
     listed = await runtime.app.ops.list_runs(run_filter, page_size=50)
     assert isinstance(listed, horsies.Found), listed
     assert listed.value.next_page is None
@@ -367,9 +350,9 @@ async def test_an_async_task_and_a_blocking_task_that_raise_the_same_exception_f
         ended_async = await runtime.app.wait(sent_async.run, max_wait=timedelta(seconds=5))
         ended_blocking = await runtime.app.wait(sent_blocking.run, max_wait=timedelta(seconds=5))
     for ended in (ended_async, ended_blocking):
-        assert isinstance(ended, horsies.NotCompleted) and isinstance(ended.reason, horsies.SystemFailure), ended
-        assert ended.reason.code is horsies.BuiltInCode.UNHANDLED_EXCEPTION
-        assert 'ValueError' in ended.reason.detail and 'boom 1' in ended.reason.detail
+        failure = system_failure_text(ended)
+        assert failure.code is horsies.BuiltInCode.UNHANDLED_EXCEPTION
+        assert 'ValueError' in failure.detail and 'boom 1' in failure.detail
     assert isinstance(ended_async, horsies.NotCompleted) and isinstance(ended_blocking, horsies.NotCompleted)
     assert ended_async.reason.code == ended_blocking.reason.code
     assert ended_async.reason.detail == ended_blocking.reason.detail

@@ -27,6 +27,7 @@ use crate::broker::outbox::{
     CallAnswerOutcome, HeldCallOrigin, HeldWorkflowKind,
 };
 use crate::broker::pools::{open_pools_for_test_url, session_core_pool_for_test_url};
+use crate::broker::registries::WorkflowForm;
 use crate::catalog::TransientCode;
 use crate::client::{Connected, ConnectedScope, FaultSeam};
 use crate::core::config::app_databases::AppDatabaseName;
@@ -211,6 +212,7 @@ async fn an_unkeyed_rerun_writes_its_run_inline_and_commits_or_rolls_back_with_t
             workflow_run_id: run,
             rerun_of_workflow_run_id: source,
             rerun_root_workflow_run_id: source,
+            form: WorkflowForm::DurableFunction,
         })
     );
     assert_eq!(row_count(&h, "horsies_caller_commands").await, 0);
@@ -273,8 +275,11 @@ async fn a_keyed_rerun_is_held_and_the_relay_applies_it_once_under_its_key() {
     .expect("answer");
     assert!(matches!(
         second_answer,
-        CallAnswerOutcome::Applied(AppliedCommandOutcome::WorkflowKeyReplayed { workflow_run_id, .. })
-            if workflow_run_id == run
+        CallAnswerOutcome::Applied(AppliedCommandOutcome::WorkflowRerunKeyReplayed {
+            workflow_run_id,
+            form: WorkflowForm::DurableFunction,
+            ..
+        }) if workflow_run_id == run
     ));
     h.teardown().await;
 }

@@ -1,0 +1,15 @@
+[package]
+name = "standard-programs"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+publish = false
+description = "The standard programs quick_start, keyed_send, durable_order, graph_fanout and operator_repair on the horsies API v10 Rust crate. Type-checked only."
+
+[dependencies]
+horsies.workspace = true
+serde.workspace = true
+chrono.workspace = true
+
+[lints]
+workspace = true

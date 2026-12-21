@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-import json
+from collections.abc import MutableMapping
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
@@ -12,6 +12,8 @@ import psycopg
 import pytest
 
 import horsies
+from tests.json_support import JsonObject, JsonValue, json_list, json_object, json_text, parse_json
+from tests.task_support import WEEK, shared_task
 
 INTENT = [(b'x-horsies-intent', b'action')]
 """Every command carries this header; a request without it is refused before any command runs."""
@@ -30,23 +32,13 @@ class Num:
     n: int
 
 
-def _task(name: str) -> Any:
-    return horsies.task(
-        name,
-        execution=horsies.Execution.SHARED,
-        timeout=timedelta(seconds=10),
-        cancel_grace=timedelta(seconds=1),
-        retention=horsies.Retention.days(7),
-    )
-
-
-@_task('web_double')
+@shared_task('web_double', retention=WEEK)
 async def _double(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult[int]:
     _ = attempt
     return horsies.Ok(value.n * 2)
 
 
-@_task('web_fails')
+@shared_task('web_fails', retention=WEEK)
 async def _fails(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult[int, Failed]:
     _ = attempt
     return horsies.Err(Failed(why=f'no {value.n}'))
@@ -71,7 +63,7 @@ DEFS = horsies.Definitions(tasks=(_double, _fails), workflows=(_graph,))
 class Web:
     """One ASGI app of `ops.web_ui` and the calls on it."""
 
-    def __init__(self, asgi: Any) -> None:
+    def __init__(self, asgi: horsies.AsgiApp) -> None:
         self._asgi = asgi
 
     async def call(
@@ -83,7 +75,7 @@ class Web:
         query: str = '',
         headers: list[tuple[bytes, bytes]] | None = None,
         root: str = '',
-    ) -> tuple[int, Any]:
+    ) -> tuple[int, JsonValue]:
         status = 0
         chunks: list[bytes] = []
         sent = False
@@ -93,7 +85,7 @@ class Web:
             first, sent = not sent, True
             return {'type': 'http.request', 'body': body if first else b'', 'more_body': False}
 
-        async def send(message: dict[str, Any]) -> None:  # SAFETY: the ASGI protocol types the message and the scope as dicts of any value
+        async def send(message: MutableMapping[str, Any]) -> None:  # SAFETY: the ASGI protocol types the message and the scope as dicts of any value
             nonlocal status
             if message['type'] == 'http.response.start':
                 status = int(message['status'])
@@ -111,13 +103,32 @@ class Web:
         }
         await self._asgi(scope, receive, send)
         raw = b''.join(chunks)
-        return status, json.loads(raw) if raw else None
+        return status, parse_json(raw.decode('utf-8')) if raw else None
 
-    async def get(self, path: str, **kwargs: Any) -> tuple[int, Any]:
-        return await self.call('GET', path, **kwargs)
+    async def get(
+        self,
+        path: str,
+        *,
+        query: str = '',
+        headers: list[tuple[bytes, bytes]] | None = None,
+        root: str = '',
+    ) -> tuple[int, JsonValue]:
+        return await self.call('GET', path, query=query, headers=headers, root=root)
 
-    async def command(self, path: str, body: bytes) -> tuple[int, Any]:
-        return await self.call('POST', path, body=body, headers=INTENT)
+    async def get_object(
+        self,
+        path: str,
+        *,
+        query: str = '',
+        headers: list[tuple[bytes, bytes]] | None = None,
+        root: str = '',
+    ) -> tuple[int, JsonObject]:
+        status, body = await self.get(path, query=query, headers=headers, root=root)
+        return status, json_object(body)
+
+    async def command(self, path: str, body: bytes) -> tuple[int, JsonObject]:
+        status, answer = await self.call('POST', path, body=body, headers=INTENT)
+        return status, json_object(answer)
 
 
 async def _web(db_url: str, *, allow_commands: bool) -> tuple[horsies.AsyncHorsies, Web]:
@@ -152,8 +163,8 @@ async def test_a_database_with_no_schema_reports_it_absent_refuses_reads_and_com
 ) -> None:
     app, web = await _web(db_url, allow_commands=True)
     async with app:
-        meta_status, meta = await web.get('/api/meta')
-        read_status, read = await web.get('/api/tasks')
+        meta_status, meta = await web.get_object('/api/meta')
+        read_status, read = await web.get_object('/api/tasks')
         command_status, command = await web.command(
             '/api/workflows/01a28860-8888-70d4-974a-0493dde7e410/commands/pause', PAUSE_BODY
         )
@@ -177,9 +188,10 @@ async def test_tables_of_the_0x_layout_do_not_make_a_schema_the_web_app_reports_
         connection.execute('CREATE TABLE public.horsies_tasks (id uuid)')
     app, web = await _web(db_url, allow_commands=True)
     async with app:
-        _, meta = await web.get('/api/meta')
+        _, meta = await web.get_object('/api/meta')
         status, refusal = await web.command('/api/tasks/01a28860-ba97-7cf8-bc9c-dbad441ed778/cancel', CANCEL_TASK_BODY)
-    assert meta['schema']['state'] == 'ABSENT' and meta['actions'] == 'DISABLED', meta
+    schema = json_object(meta['schema'])
+    assert schema['state'] == 'ABSENT' and meta['actions'] == 'DISABLED', meta
     assert status == 409 and refusal['code'] == 'DATABASE_SCHEMA_OBJECT_MISSING', refusal
     with psycopg.connect(db_url) as connection:
         assert connection.execute('SELECT version FROM public.horsies_schema_version').fetchall() == [(61,)]
@@ -195,13 +207,14 @@ async def test_a_matching_schema_reports_its_version_enables_commands_and_a_read
         enabled_app, enabled = await _web(db_url, allow_commands=True)
         read_only_app, read_only = await _web(db_url, allow_commands=False)
         async with enabled_app, read_only_app:
-            _, meta = await enabled.get('/api/meta')
-            _, meta_read_only = await read_only.get('/api/meta')
+            _, meta = await enabled.get_object('/api/meta')
+            _, meta_read_only = await read_only.get_object('/api/meta')
             denied_status, denied = await read_only.command('/api/queues/default/pause', PAUSE_BODY)
-            read_status, _ = await read_only.get('/api/tasks')
+            read_status, _ = await read_only.get_object('/api/tasks')
     assert meta['schema'] == {'state': 'MATCH', 'version': 1, 'expected_version': 1}, meta
     assert (meta['actions'], meta['actions_disabled_reason'], meta['can_act']) == ('ENABLED', None, True), meta
-    assert 'task_cancel' in meta['commands'] and 'workflow_pause' in meta['commands'], meta
+    commands = json_list(meta['commands'])
+    assert 'task_cancel' in commands and 'workflow_pause' in commands, meta
     assert (meta_read_only['actions'], meta_read_only['actions_disabled_reason']) == ('DISABLED', 'DEPLOYMENT_SWITCH')
     assert meta_read_only['commands'] == [] and meta_read_only['can_act'] is False
     assert denied_status == 403 and denied['code'] == 'NOT_AUTHORIZED', denied
@@ -224,16 +237,16 @@ async def test_a_later_migration_that_stays_compatible_is_a_match_and_a_later_on
         async with app:
             with psycopg.connect(db_url, autocommit=True) as connection:
                 connection.execute(insert.format(minimum=1))  # pyright: ignore[reportArgumentType, reportCallIssue]  # SAFETY: psycopg types the query as a literal string; the query here is built by the test (a constant or a formatted text)
-            _, compatible = await web.get('/api/meta')
+            _, compatible = await web.get_object('/api/meta')
             compatible_cancel, _ = await web.command(f'/api/tasks/{_ids(db_url, "horsies_task_runs")[0]}/cancel', CANCEL_TASK_BODY)
             with psycopg.connect(db_url, autocommit=True) as connection:
                 connection.execute('UPDATE horsies.horsies_migrations SET min_compatible_version = 2 WHERE version = 2')  # pyright: ignore[reportCallIssue]  # SAFETY: psycopg types the query as a literal string; the query here is built by the test (a constant or a formatted text)
         later_app, later_web = await _web(db_url, allow_commands=True)  # a new handle reads the schema again
         async with later_app:
-            _, newer = await later_web.get('/api/meta')
-            read_status, read = await later_web.get('/api/tasks')
+            _, newer = await later_web.get_object('/api/meta')
+            read_status, read = await later_web.get_object('/api/tasks')
             command_status, command = await later_web.command('/api/queues/default/pause', PAUSE_BODY)
-    assert compatible['schema']['state'] == 'MATCH' and compatible['actions'] == 'ENABLED', compatible
+    assert json_object(compatible['schema'])['state'] == 'MATCH' and compatible['actions'] == 'ENABLED', compatible
     assert compatible_cancel == 200
     assert newer['schema'] == {'state': 'NEWER', 'version': 2, 'expected_version': 1}, newer
     assert (newer['actions'], newer['actions_disabled_reason']) == ('DISABLED', 'SCHEMA_INCOMPATIBLE'), newer
@@ -250,8 +263,8 @@ async def test_a_database_of_another_client_family_is_refused_for_every_route_wi
         app, web = await _web(db_url, allow_commands=True)
         async with app:
             answers = [
-                await web.get('/api/meta'),
-                await web.get('/api/tasks'),
+                await web.get_object('/api/meta'),
+                await web.get_object('/api/tasks'),
                 await web.command('/api/queues/default/pause', PAUSE_BODY),
             ]
     assert [status for status, _ in answers] == [409, 409, 409], answers
@@ -273,16 +286,19 @@ async def test_the_task_list_pages_by_size_and_filters_by_name_and_refuses_a_par
         await _idle(rt)
         app, web = await _web(db_url, allow_commands=False)
         async with app:
-            _, page = await web.get('/api/tasks', query='size=2')
-            _, rest = await web.get('/api/tasks', query=f'size=10&after={page["next_cursor"]}')
-            _, named = await web.get('/api/tasks', query='task_name=web_fails')
-            unknown_status, unknown = await web.get('/api/tasks', query='limit=1')
-    assert len(page['entries']) == 2 and page['has_more'] is True and page['next_cursor'], page
-    assert len(rest['entries']) == 2 and rest['has_more'] is False, rest
-    ids = [e['task_run_id'] for e in page['entries'] + rest['entries']]
+            _, page = await web.get_object('/api/tasks', query='size=2')
+            _, rest = await web.get_object('/api/tasks', query=f'size=10&after={page["next_cursor"]}')
+            _, named = await web.get_object('/api/tasks', query='task_name=web_fails')
+            unknown_status, unknown = await web.get_object('/api/tasks', query='limit=1')
+    page_entries = [json_object(e) for e in json_list(page['entries'])]
+    rest_entries = [json_object(e) for e in json_list(rest['entries'])]
+    named_entries = [json_object(e) for e in json_list(named['entries'])]
+    assert len(page_entries) == 2 and page['has_more'] is True and page['next_cursor'], page
+    assert len(rest_entries) == 2 and rest['has_more'] is False, rest
+    ids = [e['task_run_id'] for e in page_entries + rest_entries]
     assert len(set(ids)) == 4, 'the second page repeats no row of the first'
-    assert [e['task_name'] for e in named['entries']] == ['web_fails'] and named['entries'][0]['state'] == 'ENDED'
-    assert unknown_status == 400 and unknown['code'] == 'INVALID_INPUT' and 'size' in unknown['detail'], unknown
+    assert [e['task_name'] for e in named_entries] == ['web_fails'] and named_entries[0]['state'] == 'ENDED'
+    assert unknown_status == 400 and unknown['code'] == 'INVALID_INPUT' and 'size' in json_text(unknown['detail']), unknown
 
 
 @pytest.mark.integration
@@ -297,18 +313,22 @@ async def test_the_task_detail_of_a_failed_task_names_its_queue_end_and_attempt_
         await _idle(rt)
         app, web = await _web(db_url, allow_commands=False)
         async with app:
-            task_id = next(e['task_run_id'] for e in (await web.get('/api/tasks'))[1]['entries'] if e['task_name'] == 'web_fails')
-            _, task = await web.get(f'/api/tasks/{task_id}')
-            _, workflows = await web.get('/api/workflows')
-            workflow_id = workflows['entries'][0]['workflow_run_id']
-            _, workflow = await web.get(f'/api/workflows/{workflow_id}')
-            absent_status, absent = await web.get('/api/tasks/01a28860-ba97-7cf8-bc9c-dbad441ed778')
-            malformed_status, malformed = await web.get('/api/tasks/not-an-id')
-    assert task['run']['task_name'] == 'web_fails' and task['run']['queue_name'] == 'default', task['run']
-    assert task['run']['lifecycle']['kind'] == 'ended' and task['run']['lifecycle']['outcome'] == 'FAILED', task['run']
-    assert workflow['run']['workflow_name'] == 'web_graph' and workflow['run']['state'] == 'COMPLETED', workflow['run']
-    assert workflow['run']['form'] == 'GRAPH' and workflow['run']['allowed_commands'] == [], workflow['run']
-    assert absent_status == 404 and absent['code'].startswith('RUN_NOT_FOUND'), absent
+            task_entries = [json_object(e) for e in json_list((await web.get_object('/api/tasks'))[1]['entries'])]
+            task_id = next(e['task_run_id'] for e in task_entries if e['task_name'] == 'web_fails')
+            _, task = await web.get_object(f'/api/tasks/{task_id}')
+            _, workflows = await web.get_object('/api/workflows')
+            workflow_id = json_object(json_list(workflows['entries'])[0])['workflow_run_id']
+            _, workflow = await web.get_object(f'/api/workflows/{workflow_id}')
+            absent_status, absent = await web.get_object('/api/tasks/01a28860-ba97-7cf8-bc9c-dbad441ed778')
+            malformed_status, malformed = await web.get_object('/api/tasks/not-an-id')
+    task_run = json_object(task['run'])
+    lifecycle = json_object(task_run['lifecycle'])
+    workflow_run = json_object(workflow['run'])
+    assert task_run['task_name'] == 'web_fails' and task_run['queue_name'] == 'default', task_run
+    assert lifecycle['kind'] == 'ended' and lifecycle['outcome'] == 'FAILED', task_run
+    assert workflow_run['workflow_name'] == 'web_graph' and workflow_run['state'] == 'COMPLETED', workflow_run
+    assert workflow_run['form'] == 'GRAPH' and workflow_run['allowed_commands'] == [], workflow_run
+    assert absent_status == 404 and json_text(absent['code']).startswith('RUN_NOT_FOUND'), absent
     assert malformed_status == 400 and malformed['code'] == 'INVALID_INPUT', malformed
 
 
@@ -323,12 +343,12 @@ async def test_the_empty_lists_of_schedules_queues_and_quarantines_answer_with_t
             schedules = await web.get('/api/schedules')
             queues = await web.get('/api/queues')
             quarantines = await web.get('/api/quarantines')
-            mounted_status, mounted = await web.get('/api/meta', root='/monitoring')
-            health_status, health = await web.get('/api/health')
+            mounted_status, mounted = await web.get_object('/api/meta', root='/monitoring')
+            health_status, health = await web.get_object('/api/health')
     assert schedules == (200, {'entries': [], 'next_cursor': None, 'has_more': False})
     assert queues == (200, []) and quarantines == (200, {'entries': [], 'next_cursor': None, 'has_more': False})
     assert mounted_status == 200 and mounted['base_path'] == '/monitoring', mounted
-    assert health_status == 200 and {c['name'] for c in health['checks']} >= {'SCHEMA', 'TASK_BODY_MISSING'}
+    assert health_status == 200 and {json_text(json_object(c)['name']) for c in json_list(health['checks'])} >= {'SCHEMA', 'TASK_BODY_MISSING'}
 
 
 # --- commands
@@ -345,7 +365,7 @@ async def test_a_command_without_the_intent_header_is_refused_and_changes_nothin
             task_id = _ids(db_url, 'horsies_task_runs')[0]
             status, answer = await web.call('POST', f'/api/tasks/{task_id}/cancel', body=CANCEL_TASK_BODY)
             state = await rt.app.state(sent.run)
-    assert status == 403 and answer['code'] == 'INTENT_HEADER_MISSING', answer
+    assert status == 403 and json_object(answer)['code'] == 'INTENT_HEADER_MISSING', answer
     assert isinstance(state, horsies.Found) and isinstance(state.value.state, horsies.TaskRunOpen), state
 
 
@@ -360,9 +380,8 @@ async def test_a_task_cancel_ends_a_waiting_task_as_cancelled_and_is_a_conflict_
         assert isinstance(waiting, horsies.Sent), waiting
         app, web = await _web(db_url, allow_commands=True)
         async with app:
-            by_name = {
-                e['task_name']: e['task_run_id'] for e in (await web.get('/api/tasks', query='size=10'))[1]['entries']
-            }
+            task_entries = [json_object(e) for e in json_list((await web.get_object('/api/tasks', query='size=10'))[1]['entries'])]
+            by_name = {json_text(e['task_name']): json_text(e['task_run_id']) for e in task_entries}
             cancelled_status, cancelled = await web.command(f'/api/tasks/{by_name["web_double"]}/cancel', CANCEL_TASK_BODY)
             again_status, again = await web.command(f'/api/tasks/{by_name["web_double"]}/cancel', CANCEL_TASK_BODY)
             ended_status, ended = await web.command(f'/api/tasks/{by_name["web_fails"]}/cancel', CANCEL_TASK_BODY)
@@ -371,7 +390,7 @@ async def test_a_task_cancel_ends_a_waiting_task_as_cancelled_and_is_a_conflict_
     assert cancelled_status == 200 and cancelled['outcome'] == 'APPLIED', cancelled
     assert again_status == 409 and again['code'] == 'RUN_ALREADY_ENDED', again
     assert ended_status == 409 and ended['code'] == 'RUN_ALREADY_ENDED', ended
-    assert bad_status == 400 and bad['code'] == 'INVALID_INPUT' and 'scope' in bad['detail'], bad
+    assert bad_status == 400 and bad['code'] == 'INVALID_INPUT' and 'scope' in json_text(bad['detail']), bad
     assert isinstance(end, horsies.NotCompleted) and isinstance(end.reason, horsies.Cancelled), end
 
 
@@ -388,8 +407,8 @@ async def test_workflow_pause_resume_and_cancel_apply_to_a_live_run_and_conflict
         assert isinstance(live, horsies.Started), live
         app, web = await _web(db_url, allow_commands=True)
         async with app:
-            listing = (await web.get('/api/workflows', query='size=10'))[1]['entries']
-            state_of = {e['workflow_run_id']: e['state'] for e in listing}
+            listing = [json_object(e) for e in json_list((await web.get_object('/api/workflows', query='size=10'))[1]['entries'])]
+            state_of = {json_text(e['workflow_run_id']): json_text(e['state']) for e in listing}
             done_id = next(i for i, s in state_of.items() if s == 'COMPLETED')
             live_id = next(i for i, s in state_of.items() if s != 'COMPLETED')
             base = '/api/workflows/{}/commands/{}'
@@ -411,7 +430,7 @@ async def test_workflow_pause_resume_and_cancel_apply_to_a_live_run_and_conflict
     assert all(a['outcome'] == 'APPLIED' for _, a in (paused, resumed, cancelled))
     assert resume_again[0] == 200 and resume_again[1]['outcome'] == 'ALREADY_IN_TARGET_STATE', resume_again
     assert after_cancel[0] == 409 and after_cancel[1]['code'] == 'COMMAND_NOT_ALLOWED_IN_STATE', after_cancel
-    assert missing_field[0] == 400 and 'running_steps' in missing_field[1]['detail'], missing_field
+    assert missing_field[0] == 400 and 'running_steps' in json_text(missing_field[1]['detail']), missing_field
     assert isinstance(end, horsies.NotCompleted), end
 
 
@@ -421,7 +440,7 @@ async def test_the_meta_route_reports_the_version_of_the_installed_package(db_ur
     async with await _open(db_url):
         app, web = await _web(db_url, allow_commands=False)
         async with app:
-            _, meta = await web.get('/api/meta')
+            _, meta = await web.get_object('/api/meta')
     assert meta['horsies_version'] == horsies.__version__, meta
 
 
@@ -445,7 +464,7 @@ async def test_the_event_stream_answers_the_current_position_and_then_the_events
                     first, done = not done, True
                     return {'type': 'http.request', 'body': b'', 'more_body': False} if first else {'type': 'http.disconnect'}
 
-                async def send(message: dict[str, Any]) -> None:  # SAFETY: the ASGI protocol types the message and the scope as dicts of any value
+                async def send(message: MutableMapping[str, Any]) -> None:  # SAFETY: the ASGI protocol types the message and the scope as dicts of any value
                     nonlocal status
                     if message['type'] == 'http.response.start':
                         status = int(message['status'])
@@ -468,7 +487,7 @@ async def test_the_event_stream_answers_the_current_position_and_then_the_events
             later = await stream(f'after={position}')
     assert 'event: position' in start and f'"position":"{position}"' in start, start
     assert 'event: group' in later and '"kind":"TASK_RUN_SENT"' in later and '"kind":"TASK_RUN_ENDED"' in later, later
-    frames = [json.loads(line.removeprefix('data: ')) for line in later.split('\n') if line.startswith('data: ')]
-    event_keys = {key for frame in frames for event in frame['events'] for key in event}
+    frames = [json_object(parse_json(line.removeprefix('data: '))) for line in later.split('\n') if line.startswith('data: ')]
+    event_keys = {key for frame in frames for event in json_list(frame['events']) for key in json_object(event)}
     assert event_keys == {'kind', 'subject', 'other', 'code', 'detail', 'number', 'at'}, event_keys
     assert 'user_value' not in later and '"41"' not in later, 'the stream carries ids, codes and positions, never a user value'

@@ -66,7 +66,7 @@ See [Heartbeats & Recovery](/horsies/workers/heartbeats-recovery/) for what thes
 
 ## Read the State of a Worker
 
-`app.ops.health()` returns `Found(HealthReport)`. The report lists each worker with its facts, and the checks of the cluster. A worker writes one snapshot per 30 seconds.
+`app.ops.health()` returns `Found(HealthReport)`. The report lists each worker with its facts, and the checks of the cluster. A worker writes its first snapshot only after its first partition coverage pass; after that it writes one snapshot per 30 seconds by default. Its heartbeat beats continue while the coverage pass runs.
 
 `app.py`, `tasks.py`:
 
@@ -208,7 +208,7 @@ check PINNED_RANGES: PASSING
 check ENDING_RUNS: PASSING
 ```
 
-A `WorkerFacts` also holds the memory and CPU of the worker and its children, the queues that it serves, the `tasks_without_body` that it claimed and released, and the state of its telemetry. A worker that has registered and not yet written a snapshot appears as `WorkerWithoutSnapshot`.
+A `WorkerFacts` also holds the memory and CPU of the worker and its children, the queues that it serves, the `tasks_without_body` that it claimed and released, and the state of its telemetry. A worker that has registered and not yet written a snapshot appears as `WorkerWithoutSnapshot`; this covers its first boot until its partition coverage pass returns. `FUTURE_ID_RANGES` is the readiness check for sends: a send during that first boot is refused with `ID_RANGE_NOT_OPEN` (a `TransientError` with retry `LATER`), and a fire by hand with `ID_RANGE_CLOSED`. Both clear when the worker's coverage pass ends; repeat the call after the check passes.
 
 ## Next Steps
 

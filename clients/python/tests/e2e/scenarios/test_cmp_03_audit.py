@@ -50,7 +50,7 @@ SPEC: Final = {
 SPEC_TALLY: Final = Tally(audit_id=AUDIT_ID, ends=tuple((name, SPEC[name][1]) for name in (*GRAPH_CHILDREN, *DURABLE_CHILDREN)))
 
 
-def definition_of(prog: Program, child: str) -> Any:
+def definition_of(prog: Program, child: str) -> inv.AnyDefinition:
     """The definition that the node `child` of the audit runs."""
     return {
         'g_ok': prog.ok_graph, 'g_join': prog.join_graph, 'g_failed': prog.hold_graph, 'g_cancel': prog.hold_graph,
@@ -119,11 +119,11 @@ async def test_cmp_03_audit_graph_reads_every_end_of_child_graphs_and_child_dura
         for name in (*GRAPH_CHILDREN, *DURABLE_CHILDREN):
             definition = definition_of(prog, name)
 
-            async def read(node: str = name, definition: Any = definition) -> Any | None:
+            async def read(node: str = name, definition: inv.AnyDefinition = definition) -> horsies.TaskRunId | horsies.WorkflowRunId | None:
                 return await inv.step_run_id(app, root, node, definition)
 
             made = await wait_until(read, bound=STEP_BOUND, what=f'the run of node {name}')
-            children[name] = definition.ref(made)
+            children[name] = inv.ref_of_definition(definition, made)
 
         # The three children that hold for a signal are waiting in it before the operator acts.
         for name in ('g_failed', 'g_cancel'):
@@ -160,7 +160,7 @@ async def test_cmp_03_audit_graph_reads_every_end_of_child_graphs_and_child_dura
             event = await inv.end_event(app, child)
             assert event.end is kind, f'{name}: end event {event}'
             assert event.cause == end_event_cause(waited), f'{name}: end event cause {event.cause!r}, wait {waited}'
-            node = await app.step(root, name, definition_of(prog, name))
+            node = await app.step(root, name, definition_of(prog, name))  # pyright: ignore[reportCallIssue, reportArgumentType]  # SAFETY: the definition is a task, durable function or graph; each overload of app.step returns the step state of that definition kind, and all step states carry facts and an outcome
             assert isinstance(node, horsies.Found), node
             assert end_text(node.value.outcome) == text, f'{name}: node outcome {node.value.outcome}'
             assert outcome_signature(node.value.outcome) == outcome_signature(waited), (
@@ -191,20 +191,17 @@ async def test_cmp_03_audit_graph_reads_every_end_of_child_graphs_and_child_dura
         ):
             step = await app.step(graph, node_id, task)
             assert isinstance(step, horsies.Found) and isinstance(step.value.facts, horsies.StepEnded), step
-            assert isinstance(step.value.facts.run, horsies.StepHasRun), step.value.facts
-            task_runs[child_name] = task.ref(step.value.facts.run.run)
+            task_runs[child_name] = task.ref(inv.task_run_id_of_step(step.value.facts))
             task_ends[child_name] = horsies.RunEndKind.COMPLETED if child_name == 'g_ok' else horsies.RunEndKind.FAILED
             task_origins[child_name] = horsies.SentByRun(run=graph.id, step=step.value.facts.number)
         d_failed_node = await app.step(children['d_failed'], 1, prog.explode)
         assert isinstance(d_failed_node, horsies.Found) and isinstance(d_failed_node.value.facts, horsies.StepEnded), d_failed_node
-        assert isinstance(d_failed_node.value.facts.run, horsies.StepHasRun), d_failed_node.value.facts
-        task_runs['d_failed'] = prog.explode.ref(d_failed_node.value.facts.run.run)
+        task_runs['d_failed'] = prog.explode.ref(inv.task_run_id_of_step(d_failed_node.value.facts))
         task_ends['d_failed'] = horsies.RunEndKind.FAILED
         task_origins['d_failed'] = horsies.SentByRun(run=children['d_failed'].id, step=1)
         tally_node = await app.step(root, 'tally', prog.tally_task)
         assert isinstance(tally_node, horsies.Found) and isinstance(tally_node.value.facts, horsies.StepEnded), tally_node
-        assert isinstance(tally_node.value.facts.run, horsies.StepHasRun), tally_node.value.facts
-        task_runs['tally'] = prog.tally_task.ref(tally_node.value.facts.run.run)
+        task_runs['tally'] = prog.tally_task.ref(inv.task_run_id_of_step(tally_node.value.facts))
         task_ends['tally'] = horsies.RunEndKind.COMPLETED
         task_origins['tally'] = horsies.SentByRun(run=root.id, step=tally_node.value.facts.number)
         task_expected: dict[str, tuple[int, str | None]] = {
@@ -235,7 +232,7 @@ async def test_cmp_03_audit_graph_reads_every_end_of_child_graphs_and_child_dura
 
         # lineage and no_stuck_run: every child names its node as its origin.
         for position, (name, child) in enumerate(children.items(), start=1):
-            node = await app.step(root, name, definition_of(prog, name))
+            node = await app.step(root, name, definition_of(prog, name))  # pyright: ignore[reportCallIssue, reportArgumentType]  # SAFETY: the definition is a task, durable function or graph; each overload of app.step returns the step state of that definition kind, and all step states carry facts and outcomes
             assert isinstance(node, horsies.Found), node
             assert node.value.facts.number == position, f'{name}: step number {node.value.facts.number}, declared {position}th'
             await inv.check_origin(app, child, horsies.SentByRun(run=root.id, step=position))

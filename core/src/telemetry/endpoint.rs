@@ -291,6 +291,10 @@ fn refuse_connection(
 /// [`ACCEPT_FAILURE_PAUSE`], since the next accept would fail the same way
 /// at once.
 async fn pause_after_failed_accept(local: SocketAddr, cause: &io::Error) {
+    #[allow(
+        clippy::wildcard_enum_match_arm,
+        reason = "io::ErrorKind is non-exhaustive; every other accept failure logs and pauses"
+    )]
     match cause.kind() {
         io::ErrorKind::ConnectionAborted
         | io::ErrorKind::ConnectionReset

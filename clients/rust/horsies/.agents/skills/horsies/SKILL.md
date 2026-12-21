@@ -1,6 +1,6 @@
 ---
 name: horsies
-description: Guidance for the horsies Rust client, a typed PostgreSQL task queue and durable workflow engine. Use when code has `use horsies::...`, `impl Task for`, `impl DurableFunction for`, `impl Graph for`, `#[horsies::workflow]`, `#[derive(HorsiesError)]`, `Definitions`, `Client`, `TestRuntime`, `SendOutcome`, `WaitAnswer` or `AttemptStop`, or when the user works on horsies tasks, graphs, durable functions, workers, schedules, checks, tests or monitoring in Rust.
+description: Guidance for the horsies Rust client, a typed PostgreSQL task queue and durable workflow engine. Use when code has `use horsies::...`, `impl Task for`, `impl DurableFunction for`, `impl Graph for`, `#[horsies::task]`, `#[horsies::workflow]`, `#[derive(HorsiesError)]`, `Definitions`, `Client`, `TestRuntime`, `SendOutcome`, `WaitAnswer` or `AttemptStop`, or when the user works on horsies tasks, graphs, durable functions, workers, schedules, checks, tests or monitoring in Rust.
 ---
 
 # horsies (Rust): quick reference
@@ -33,7 +33,7 @@ All names import from the crate root: `use horsies::...`. The blocking forms are
 3. A task body returns `Result<T, AttemptStop<E>>` and a durable body returns `Result<T, RunStop<E>>`. A declared error is an enum with `#[derive(HorsiesError)]`, and `.into()` makes the stop.
    A task with no declared error has `type Error = NoError`.
 4. A reason says what to do next. `reason.code()` is a closed enum (`ReasonCode`). `reason.retry()` is a `RetryCondition` that says what must change before a second try works. Import the `Reason` trait.
-5. The compiler checks that a body looks at every outcome: the outcome enums are `#[must_use]`. Set `unused_must_use = "deny"` and `unused_variables = "deny"` in `[lints.rust]`.
+5. The compiler checks that a body looks at every outcome: the outcome enums are `#[must_use]`. `#[horsies::task]` and `#[horsies::workflow]` deny `unused_must_use` on the body functions that they own. Set `unused_must_use = "deny"` and `unused_variables = "deny"` in `[lints.rust]`.
    `let _ = outcome;` is the one deliberate discard.
 6. The same `Definitions` value builds the sender and the worker. `horsies::check(&definitions)` validates it with no database.
 
@@ -52,6 +52,7 @@ pub struct Greeting {
 
 pub struct Greet;
 
+#[horsies::task]
 impl Task for Greet {
     const NAME: &'static str = "greet";
     type Input = Greeting;
@@ -185,7 +186,8 @@ A reason set is one closed enum for each call. A `match` on it has no wildcard, 
 
 - Crate `horsies`, minimum Rust 1.95. Cargo features: `tokio-postgres` and `sqlx` give the `CallerConnection` adapters of caller transactions. No feature is on by default.
 - A definition is a type with a trait impl: `Task` (an `async fn` body), `BlockingTask` (an `fn` body), `DatabaseStepTask`, `DurableFunction`, `BlockingDurableFunction` and `Graph`.
-  `#[horsies::workflow]` is required on `impl DurableFunction`, `impl BlockingDurableFunction` and `impl Graph`. It scans the body at compile time.
+  `#[horsies::task]` is required on `impl Task` and `impl BlockingTask`; it denies `unused_must_use` on the body `run`.
+  `#[horsies::workflow]` is required on `impl DurableFunction`, `impl BlockingDurableFunction` and `impl Graph`; it denies `unused_must_use` on the body and scans it at compile time.
 - Input, output, payload and reply types need `Serialize + DeserializeOwned + Send + Sync + 'static`. They are stored as JSON.
 - Units: `std::time::Duration`, `chrono::DateTime<Utc>` (`horsies::Timestamp`) and `chrono_tz::Tz`.
 - No outcome or reason enum is `#[non_exhaustive]`. `Box<dyn Error>` and `anyhow` take a reason, but not a `Maybe...`.

@@ -1,0 +1,356 @@
+# horsies API v10: the reason types. A reason says why a call did not happen, or why it may have happened.
+# An outcome is not a reason: no type is a base of both.
+# Every reason has `code`, `retry`, `subject` and `detail`. A reason with one code names it in `code`; a coded reason
+# class names its catalog in `catalog` (its exact codes per call come from the call's profile).
+# `retry` is fixed per reason, except LostReply, whose value follows the key of its call (`retry = "BY_CALL"`).
+# `fields` lists the data of the reason beyond the four common facts.
+
+[reason.TransientError]
+catalog = "TransientCode"
+retry = "LATER"
+meaning = "The database could not serve the call within give_up_after, and no try can have written."
+
+[reason.DeployError]
+catalog = "DeployCode"
+retry = "AFTER_DEPLOYMENT_CHANGE"
+meaning = "The call is valid and the deployment is not ready. Nothing was written."
+
+[reason.InvalidCall]
+catalog = "InvalidCallCode"
+retry = "AFTER_CALL_CHANGE"
+fields = { field = "text" }
+meaning = "An argument failed the check at the boundary. Nothing was written. `field` names the argument."
+
+[reason.InvalidConfig]
+code = "INVALID_CONFIG"
+retry = "AFTER_CALL_CHANGE"
+fields = { problems = "non-empty list of ConfigProblem" }
+meaning = "create or check found problems in the configuration or the definitions."
+
+[reason.LostReply]
+code = "LOST_REPLY"
+retry = "BY_CALL"
+retry_values = ["SAME_CALL_AGAIN", "ONLY_AS_REPEAT"]
+meaning = "The reply of a write was lost after every repeat inside give_up_after; the write may have happened. SAME_CALL_AGAIN when the call had a key (a key, a dedup key, a schedule name, a command); ONLY_AS_REPEAT when it had none."
+
+[reason.OutcomeUnknowable]
+code = "OUTCOME_UNKNOWABLE"
+retry = "RECONCILE_BY_IDS"
+fields = { run_ids = "list of TaskRunId or WorkflowRunId" }
+meaning = "Only from app.repeat and app.call_answer: retention removed the record of the first call, so no call can tell whether it committed."
+
+[reason.CallerTransactionFailed]
+code = "CALLER_TRANSACTION_FAILED"
+retry = "AFTER_CALLER_TRANSACTION_RESTART"
+fields = { cause = "TransientCode or DeployCode or CallerTransactionCode (TRANSACTION_ALREADY_ABORTED)" }
+cause_profile_key = "CallerTransactionFailed"
+meaning = "A statement failed on the caller connection; the caller transaction can only roll back."
+
+[reason.ApplyRefused]
+code = "APPLY_REFUSED"
+retry = "AFTER_DEPLOYMENT_CHANGE"
+fields = { cause = "DeployError or InvalidCall" }
+meaning = "The caller transaction committed a held call, and its apply was refused. The call never applies."
+
+[reason.RunLimitFull]
+code = "RUN_LIMIT_FULL"
+retry = "AFTER_TARGET_STATE_CHANGE"
+fields = { limit = "text", max_open = "count" }
+meaning = "The limit key of the run has no free place, and the limit uses WhenFull.REFUSE. Nothing was written."
+
+[reason.RunNotFound]
+code = "RUN_NOT_FOUND"
+retry = "NEVER"
+meaning = "No run has this id, and its id window is closed: the run never committed and never will."
+
+[reason.RunDroppedByRetention]
+code = "RUN_DROPPED_BY_RETENTION"
+retry = "NEVER"
+meaning = "Retention dropped the id window; if the run existed, its record is gone."
+
+[reason.RunNotFoundMayStillCommit]
+code = "RUN_NOT_FOUND_MAY_STILL_COMMIT"
+retry = "AFTER_TARGET_STATE_CHANGE"
+meaning = "No run has this id yet, and its id window is still open."
+
+[reason.RunOfAnotherDefinition]
+code = "RUN_OF_ANOTHER_DEFINITION"
+retry = "AFTER_CALL_CHANGE"
+fields = { found = "NamedTarget" }
+meaning = "The typed ref names a run of another definition."
+
+[reason.RunAlreadyEnded]
+code = "RUN_ALREADY_ENDED"
+retry = "NEVER"
+fields = { end = "RunEndKind", ended_at = "time" }
+meaning = "The run has ended. The one name for an ended run, for commands and signals alike."
+
+[reason.SignalRefusedWorkflowRunEnding]
+code = "SIGNAL_REFUSED_WORKFLOW_RUN_ENDING"
+retry = "NEVER"
+meaning = "The workflow run is ending and will never read this signal."
+
+[reason.SignalBufferFull]
+code = "SIGNAL_BUFFER_FULL"
+retry = "AFTER_TARGET_STATE_CHANGE"
+fields = { buffer_limit = "count" }
+meaning = "The buffer of the run for this signal name is full. Nothing was written."
+
+[reason.SignalDedupKeyConflict]
+code = "SIGNAL_DEDUP_KEY_CONFLICT"
+retry = "AFTER_CALL_CHANGE"
+fields = { first_sent_at = "time" }
+meaning = "The run holds a signal with this dedup key and another payload."
+
+[reason.CommandNotAllowedInState]
+code = "COMMAND_NOT_ALLOWED_IN_STATE"
+retry = "AFTER_TARGET_STATE_CHANGE"
+fields = { state = "TaskRunStateCode or WorkflowRunStateCode" }
+meaning = "The current state of the run does not allow the command. Nothing was written."
+
+[reason.CancelRefusedTaskRunning]
+code = "CANCEL_REFUSED_TASK_RUNNING"
+retry = "AFTER_TARGET_STATE_CHANGE"
+meaning = "The task body runs and the scope is ONLY_IF_NOT_RUNNING. Nothing changed."
+
+[reason.TaskRunIsStepOfWorkflowRun]
+code = "TASK_RUN_IS_STEP_OF_WORKFLOW_RUN"
+retry = "AFTER_CALL_CHANGE"
+fields = { workflow_run = "WorkflowRunId" }
+meaning = "The task run is a step of a workflow run; command the workflow run."
+
+[reason.CommandOnOwnRun]
+code = "COMMAND_ON_OWN_RUN"
+retry = "AFTER_CALL_CHANGE"
+meaning = "A run cannot command itself; return or end from its body."
+
+[reason.NotQuarantined]
+code = "NOT_QUARANTINED"
+retry = "NEVER"
+meaning = "The run is not quarantined now."
+
+[reason.QuarantineNotCurrent]
+code = "QUARANTINE_NOT_CURRENT"
+retry = "NEVER"
+fields = { current = "QuarantineId or none" }
+meaning = "The quarantine id is no longer current."
+
+[reason.VersionMoveChangesRunLimit]
+code = "VERSION_MOVE_CHANGES_RUN_LIMIT"
+retry = "AFTER_CALL_CHANGE"
+meaning = "The target version declares another run limit."
+
+[reason.VersionMoveDropsBufferedSignal]
+code = "VERSION_MOVE_DROPS_BUFFERED_SIGNAL"
+retry = "AFTER_CALL_CHANGE"
+fields = { signal = "text" }
+meaning = "The run buffers a signal that the target version does not declare."
+
+[reason.ValueErased]
+code = "VALUE_ERASED"
+retry = "NEVER"
+meaning = "The stored value was erased (its codec key was destroyed)."
+
+[reason.IdRangeClosed]
+code = "ID_RANGE_CLOSED"
+retry = "NEVER"
+meaning = "The id window of this call is closed for new writes."
+
+[reason.BatchItemRefused]
+code = "BATCH_ITEM_REFUSED"
+retry = "AFTER_CALL_CHANGE"
+fields = { item = "index from 0", cause = "InvalidCall" }
+meaning = "One item failed its check, so the batch wrote nothing."
+
+[reason.BatchItemKeyConflict]
+code = "BATCH_ITEM_KEY_CONFLICT"
+retry = "AFTER_CALL_CHANGE"
+fields = { item = "index from 0", existing = "TaskRunId or WorkflowRunId" }
+meaning = "The key of one item names a run of another request, so the batch wrote nothing. A sibling of BatchItemRefused; KeyConflict is an outcome, not a reason inside BatchItemRefused.cause."
+
+[reason.BatchItemRunLimitFull]
+code = "BATCH_ITEM_RUN_LIMIT_FULL"
+retry = "AFTER_TARGET_STATE_CHANGE"
+fields = { item = "index from 0", limit = "text" }
+meaning = "One item met a full REFUSE run limit, so the batch wrote nothing."
+
+[reason.RepeatRefusedFirstCallNotCommitted]
+code = "REPEAT_REFUSED_FIRST_CALL_NOT_COMMITTED"
+retry = "NEVER"
+meaning = "app.repeat: the first call did not commit and its id window is closed. Make a new call."
+
+[reason.RerunSourceIsChild]
+code = "RERUN_SOURCE_IS_CHILD"
+retry = "AFTER_CALL_CHANGE"
+fields = { root = "WorkflowRunId" }
+meaning = "The source is a child workflow run; rerun its root."
+
+[reason.RerunRefusedSourceCompleted]
+code = "RERUN_REFUSED_SOURCE_COMPLETED"
+retry = "NEVER"
+meaning = "The source run completed; only a failed, cancelled or deadline-passed run can be rerun."
+
+[reason.RerunRefusedSourceNotEnded]
+code = "RERUN_REFUSED_SOURCE_NOT_ENDED"
+retry = "AFTER_TARGET_STATE_CHANGE"
+meaning = "The source run has not ended yet."
+
+[reason.KeyRunEnding]
+code = "KEY_RUN_ENDING"
+retry = "AFTER_TARGET_STATE_CHANGE"
+fields = { run = "WorkflowRunId" }
+meaning = "signal_or_start: the run of the key is ending."
+
+[reason.KeyRunEndedInsideWindow]
+code = "KEY_RUN_ENDED_INSIDE_WINDOW"
+retry = "AFTER_TARGET_STATE_CHANGE"
+fields = { ended_run = "WorkflowRunId", window_ends_at = "time" }
+meaning = "signal_or_start: the key names an ended run; a new run can start after the window."
+
+[reason.KeyRunEndedKeyKeptForever]
+code = "KEY_RUN_ENDED_KEY_KEPT_FOREVER"
+retry = "AFTER_CALL_CHANGE"
+fields = { ended_run = "WorkflowRunId" }
+meaning = "signal_or_start: Once.forever keeps the key, and the key names an ended run. Only another key can start a run."
+
+[reason.TokenOfAnotherRun]
+code = "TOKEN_OF_ANOTHER_RUN"
+retry = "AFTER_CALL_CHANGE"
+meaning = "The ChangeToken belongs to another run."
+
+[reason.WaitTargetRunsInsideWakeUp]
+code = "WAIT_TARGET_RUNS_INSIDE_WAKE_UP"
+retry = "AFTER_CALL_CHANGE"
+meaning = "ChangeOf: the target task run is an inline or database step that runs inside a wake-up."
+
+[reason.NewSegmentWithOpenSteps]
+code = "NEW_SEGMENT_WITH_OPEN_STEPS"
+retry = "AFTER_CALL_CHANGE"
+fields = { open_steps = "count" }
+meaning = "new_segment: steps or children are still open."
+
+[reason.FireTimeTakenByAnotherRun]
+code = "FIRE_TIME_TAKEN_BY_ANOTHER_RUN"
+retry = "AFTER_CALL_CHANGE"
+fields = { run = "TaskRunId or WorkflowRunId" }
+meaning = "schedules.fire: another run holds this fire time."
+
+[reason.ScheduleOwnedByCode]
+code = "SCHEDULE_OWNED_BY_CODE"
+retry = "AFTER_CALL_CHANGE"
+meaning = "schedules.change, remove: the schedule is owned by code; change it in code."
+
+[reason.ScheduleWasRemoved]
+code = "SCHEDULE_WAS_REMOVED"
+retry = "NEVER"
+meaning = "The schedule was removed and will never fire again."
+
+[reason.StepNotInGraph]
+code = "STEP_NOT_IN_GRAPH"
+retry = "NEVER"
+meaning = "The built graph of the run has no node with this id."
+
+[reason.StepNotRecordedYet]
+code = "STEP_NOT_RECORDED_YET"
+retry = "AFTER_TARGET_STATE_CHANGE"
+meaning = "The durable function has not recorded a step with this number yet."
+
+[reason.GraphNotBuiltYet]
+code = "GRAPH_NOT_BUILT_YET"
+retry = "AFTER_TARGET_STATE_CHANGE"
+meaning = "The graph waits for its first wake-up to build its nodes."
+
+[reason.FeedGap]
+code = "FEED_GAP"
+retry = "NEVER"
+fields = { lowest_position = "FeedPosition" }
+meaning = "feed.read: retention dropped unread events; resume from lowest_position."
+
+[reason.FeedReaderNotRegistered]
+code = "FEED_READER_NOT_REGISTERED"
+retry = "AFTER_TARGET_STATE_CHANGE"
+meaning = "No feed reader has this name."
+
+[reason.FeedPositionAheadOfReader]
+code = "FEED_POSITION_AHEAD_OF_READER"
+retry = "AFTER_CALL_CHANGE"
+meaning = "feed.read: after is ahead of the highest acknowledged position of the reader."
+
+[reason.WorkerNotFound]
+code = "WORKER_NOT_FOUND"
+retry = "NEVER"
+meaning = "No worker has this id."
+
+[reason.WorkerAlreadyDeclaredDead]
+code = "WORKER_ALREADY_DECLARED_DEAD"
+retry = "NEVER"
+fields = { dead_at = "time" }
+meaning = "The worker was declared dead; recovery took over its work."
+
+[reason.StepLimitReached]
+code = "STEP_LIMIT_REACHED"
+retry = "AFTER_CALL_CHANGE"
+fields = { steps = "count" }
+meaning = "Test runtime: run_until_idle ran max_steps steps and work is still due."
+
+# The reasons of NotCompleted: a step, a node or a run ended with no output and with no declared error.
+
+[reason.SystemFailure]
+catalog = "BuiltInCode | WorkflowFailureCause"
+retry = "NEVER"
+fields = { ended_at = "time" }
+meaning = "The run failed with a horsies cause. Its code is never FAILED_OUTCOME_RETURNED: that code is the separate reason FailedOutcomeReturned."
+
+[reason.FailedOutcomeReturned]
+retry = "NEVER"
+fields = { ended_at = "time", cause = "ReturnedOutcome" }
+meaning = "The body returned the failed outcome of one of its calls. Its fixed code is FAILED_OUTCOME_RETURNED and `cause` is the typed returned outcome. No other reason has this field."
+
+[reason.Cancelled]
+catalog = "CancelCause"
+retry = "NEVER"
+fields = { ended_at = "time" }
+meaning = "The run ended cancelled. Work done before stays done."
+
+[reason.DeadlinePassed]
+catalog = "DeadlineCause"
+retry = "NEVER"
+fields = { ended_at = "time" }
+meaning = "The deadline of the run passed before it ended."
+
+[reason.EndJoinNotMet]
+code = "END_JOIN_NOT_MET"
+retry = "NEVER"
+fields = { not_completed = "list of node ids (at most 100)", total = "count", ended_at = "time" }
+meaning = "Graph run: every node ended and completes_when did not hold."
+
+[reason.NodeSkipped]
+code = "NODE_SKIPPED"
+retry = "NEVER"
+fields = { node = "text" }
+meaning = "Graph node: the node never ran because its waits_for join could no longer hold."
+
+[reason.ChildStepReleased]
+code = "CHILD_STEP_RELEASED"
+retry = "NEVER"
+fields = { child = "WorkflowRunId", released_at = "time" }
+meaning = "Child workflow step: the parent run ended and released the child run (ChildAtParentEnd.KEEP_RUNNING), which keeps running."
+
+[reason.CommandIdReused]
+code = "COMMAND_ID_REUSED"
+retry = "AFTER_CALL_CHANGE"
+meaning = "The command id was used for another command. A command id belongs to one command."
+
+[removed]
+# v9 refusal classes that v10 does not keep as reasons, with the decision.
+OutcomeUnknown = "replaced by the Maybe outcomes with the reason LostReply: a write has three facts"
+OutcomeUnknownCallAgain = "replaced by LostReply with retry SAME_CALL_AGAIN; for publish and output.write the call gives no outcome"
+KeyConflict = "an outcome (the other fact of a keyed call), not a reason"
+ScheduleNameTaken = "an outcome (the other fact of schedules.create; the name acts as its key)"
+SignalRefusedWorkflowRunEnded = "RunAlreadyEnded is the one name for an ended run"
+GraphRunRefusesEndRequest = "request_end takes a DurableRunRef; a graph run there is a type error"
+VersionMoveOfGraphRun = "move_to_version takes a DurableRunRef; a graph run there is a type error, the same rule as GraphRunRefusesEndRequest"
+AttemptLostClaim = "publish and output.write give no outcome; horsies records the failure and the worker stops a lost attempt"
+OutputAfterLimit = "output.write gives no outcome; horsies records the failure"
+InlineStepHasNoOutput = "output.write gives no outcome; horsies records the failure"
+SignalAlreadyReplied = "ctx.reply returns nothing; a second reply to one signal is a defect that stops the run"

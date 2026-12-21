@@ -111,6 +111,9 @@ impl RefusalOf for RegistrationError {
             RegistrationError::QueueNotRegistered { .. } => {
                 deploy(DeployCode::QueueNotRegistered, &detail)
             }
+            RegistrationError::RetentionClassNotRegistered { .. } => {
+                deploy(DeployCode::RetentionClassNotRegistered, &detail)
+            }
             RegistrationError::SchemaIncompatible {
                 found,
                 client,

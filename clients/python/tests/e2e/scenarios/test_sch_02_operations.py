@@ -13,7 +13,7 @@ import horsies
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
-from tests.e2e.scenarios.harness import open_app, wait_until, when_range_open
+from tests.e2e.scenarios.harness import open_app, wait_until
 from tests.e2e.scenarios.helpers_a import STEP_BOUND, check_fresh_app_reads, live_worker_id
 from tests.e2e.scenarios.helpers_g import (
     UTC,
@@ -76,7 +76,7 @@ async def test_sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedu
         resumed = await app.schedules.resume('nightly', reason='scenario')
         assert isinstance(resumed, horsies.Applied), resumed
 
-        async def caught_up() -> list[Any] | None:
+        async def caught_up() -> list[horsies.FiredRun] | None:
             after = [f for f in await fires_of(app, 'nightly') if f.fire_time > last_before]
             return after if len(after) >= NIGHTLY_CATCH_UP else None
 
@@ -168,18 +168,24 @@ async def test_sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedu
             assert len({f.fire_time for f in fires}) == len(fires), f'{name}: a fire time listed twice'
             assert len({f.run for f in fires}) == len(fires), f'{name}: one run for two fire times: {fires}'
             for fire in fires:
-                ref = target.ref(fire.run)
-                await inv.check_origin(app, ref, horsies.ScheduledFire(schedule=name, fire_time=fire.fire_time))
-                expected = horsies.Completed(Done(label=name))
-                if name == 'tick':
-                    assert await app.wait(ref, max_wait=timedelta(0)) == expected, (fire, expected)
-                    state = await app.state(ref)
+                origin = horsies.ScheduledFire(schedule=name, fire_time=fire.fire_time)
+                expected_end = horsies.Completed(Done(label=name))
+                if isinstance(target, horsies.Task):
+                    assert isinstance(fire.run, horsies.TaskRunId), fire
+                    task_ref = target.ref(fire.run)
+                    await inv.check_origin(app, task_ref, origin)
+                    assert await app.wait(task_ref, max_wait=timedelta(0)) == expected_end, (fire, expected_end)
+                    state = await app.state(task_ref)
                     assert isinstance(state, horsies.Found) and state.value.state == horsies.RunEnded(
                         end=horsies.RunEndKind.COMPLETED
                     ), (fire, state)
+                    fresh_reads.append((task_ref, expected_end))
                 else:
-                    await inv.check_workflow_end(app, ref, horsies.RunEndKind.COMPLETED, expected)
-                fresh_reads.append((ref, expected))
+                    assert isinstance(fire.run, horsies.WorkflowRunId), fire
+                    workflow_ref = target.ref(fire.run)
+                    await inv.check_origin(app, workflow_ref, origin)
+                    await inv.check_workflow_end(app, workflow_ref, horsies.RunEndKind.COMPLETED, expected_end)
+                    fresh_reads.append((workflow_ref, expected_end))
         await check_fresh_app_reads(prog.definitions, scenario.url, fresh_reads)
         audit_effects = {e.key for e in ledger.effects(scenario.url) if e.effect == 'audit'}
         assert len(audit_effects) == audit_fires_after_change, (audit_effects, audit_fires_after_change)

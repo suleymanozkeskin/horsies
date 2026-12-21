@@ -1,0 +1,230 @@
+# horsies API v10: the definition kinds and the configuration kinds. A definition asks only for decisions: the
+# name, the types, the timeout (a task), the version and the deadline (a workflow), and the execution word. Every
+# other part has a stated default; `horsies check` prints every default that a definition uses.
+# Every length of time is whole microseconds; a length with a part below one microsecond is refused
+# (DURATION_NOT_WHOLE_MICROSECONDS).
+
+[definition.task]
+capability = ["DEF-1", "DEF-3", "DEF-4", "DEF-5", "DEF-6", "DEF-9", "DEF-11", "DEF-15", "DEF-16"]
+required = ["name", "execution", "timeout"]
+inputs = [
+  { name = "name", type = "text", bound = "a registered name, 1..255 bytes" },
+  { name = "execution", type = "Execution", bound = "SHARED or ISOLATED" },
+  { name = "timeout", type = "duration", bound = "1 s..49.7 days" },
+  { name = "queue", type = "Queue", default = "Queue.DEFAULT (name `default`, priority 50)" },
+  { name = "retry", type = "Retry", default = "Retry.none(): at most one attempt" },
+  { name = "retention", type = "Retention", default = "the default_retention of Definitions" },
+  { name = "cancel_grace", type = "duration", default = "5 s", bound = "> 0, no maximum; an async body or ISOLATED only (CANCEL_GRACE_ON_BLOCKING_SHARED_TASK)" },
+  { name = "on_stop_request", type = "OnStopRequest", default = "KILL_AFTER_GRACE", bound = "ISOLATED only" },
+  { name = "published", type = "list of PublishedValue", default = "none" },
+  { name = "run_limit", type = "RunLimit or KeyedRunLimit", default = "none" },
+]
+body = "async or blocking (the body says which; Execution.SHARED with a blocking body runs on a thread seat); declared errors: the E of TaskResult[T, E] (Python), errors (TypeScript), type Error (Rust). It returns Ok, Err of a declared error, or a failed outcome of one of its attempt.app calls that the next attempt can safely repeat, which ends the attempt failed with FAILED_OUTCOME_RETURNED, or the StopRequested that attempt.stop_request gave it (the clean end after a stop request, below)"
+result_rule = "A task body may return only a failed outcome that its next attempt can safely repeat: a Not... outcome (nothing was written: NotSent, NotStarted, NotSignaled, ...) or the Maybe of a KEYED call (a LostReply whose retry value is SAME_CALL_AGAIN: the same call again is safe). It may not return the Maybe of an unkeyed call (a LostReply whose retry value is ONLY_AS_REPEAT, and a MaybeBatchSent or a repeat's Maybe of that kind): the next attempt would write twice. The task result type of each language leaves that Maybe out, so returning it is a type error (Python and TypeScript: the result type excludes it; Rust: there is no conversion of it into the attempt's stop type, and no conversion of an error type that holds it). No code and no check: a compile-time rule. An unkeyed Maybe that a body never looks at (and does not return) ends the attempt failed with UNHANDLED_MAYBE_OUTCOME."
+result_rule_decision = "Only safe repeats: a task body may return only a failed outcome that its next attempt can safely repeat."
+stop_end = "A body that saw a stop request (attempt.stop_request answered StopRequested) ends cleanly by returning that StopRequested. The end follows its cause: TASK_RUN_CANCEL, TASK_RUN_CANCEL_BY_RUN, WORKFLOW_RUN_ENDING, STOPPED_BY_WORKFLOW_CODE end the run Cancelled with the cancel cause of the request (TASK_RUN_CANCELLED_BY_OPERATOR, CANCELLED_BY_RUN, CANCELLED_BY_WORKFLOW_ENDING, STOPPED_BY_WORKFLOW_CODE); WORKER_DRAINING releases the attempt (the run waits for the next claim; the attempt is not a failure and takes no retry); TIMEOUT_PASSED, WAKE_UP_TIME_LIMIT and CLAIM_LOST keep the end that the core writes for them (TASK_TIMEOUT, INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT, no write)."
+stop_end_decision = "A task body has a clean end for a stop request: it returns the StopRequested of attempt.stop_request. The core differs for WORKER_DRAINING (it records the returned value, or ends ATTEMPT_LOST_AT_WORKER_SHUTDOWN when the drain bound kills the child) and has no stop-request return form: the core needs this change."
+decision = "Queue.DEFAULT (`default`, priority 50) is the queue default, cancel_grace defaults to 5 s, and retention defaults to 7 days on Definitions, as the default-experience review recommends; these are not required arguments."
+
+[definition.database_step_task]
+capability = ["DEF-17"]
+required = ["name", "timeout"]
+inputs = [
+  { name = "name", type = "text" }, { name = "timeout", type = "duration" },
+  { name = "retry", type = "Retry", default = "Retry.none()" },
+]
+body = "takes the caller transaction of the step (its connection, send, start, signal); uses the retention of its workflow run"
+
+[definition.durable_function]
+capability = ["DEF-18", "DEF-19", "DEF-20", "DEF-21", "DEF-22", "DEF-26", "DEF-41"]
+required = ["name", "version", "execution", "deadline"]
+inputs = [
+  { name = "name", type = "text" }, { name = "version", type = "version number", bound = "1..32,767" },
+  { name = "execution", type = "Execution", bound = "SHARED or ISOLATED; no cancel grace (cleanup time belongs on the tasks)" },
+  { name = "deadline", type = "duration or none", bound = "none is a written choice; finite with a WAIT run limit" },
+  { name = "queue", type = "Queue", default = "Queue.DEFAULT" },
+  { name = "retention", type = "Retention", default = "the default_retention of Definitions" },
+  { name = "signals", type = "list of Signal classes", default = "none" },
+  { name = "published", type = "list of PublishedValue", default = "none" },
+  { name = "end_hooks", type = "list of EndHook", default = "none", bound = "0..8" },
+  { name = "run_limit", type = "RunLimit or KeyedRunLimit", default = "none" },
+  { name = "patches", type = "list of Patch", default = "none" },
+  { name = "max_steps_per_segment", type = "count", default = "1,000", bound = "1..10,000" },
+  { name = "waits_on", type = "list of definitions", default = "none" },
+]
+body = "returns WorkflowResult[T, E]: Ok, Err of a declared error, the failed outcome of one of its calls, EndRunCancelled, or NewSegment"
+
+[definition.graph]
+capability = ["DEF-31", "GRA-10"]
+required = ["name", "version", "execution", "deadline", "check_inputs"]
+inputs = [
+  { name = "name", type = "text" }, { name = "version", type = "version number", bound = "1..32,767" },
+  { name = "execution", type = "Execution" }, { name = "deadline", type = "duration or none" },
+  { name = "check_inputs", type = "non-empty list of In", bound = "1..100; horsies check validates the graphs of the check inputs" },
+  { name = "queue", type = "Queue", default = "Queue.DEFAULT" },
+  { name = "retention", type = "Retention", default = "the default_retention of Definitions" },
+  { name = "signals", type = "list of Signal classes with no reply type", default = "none" },
+  { name = "published", type = "list of PublishedValue", default = "none" },
+  { name = "end_hooks", type = "list of EndHook", default = "none" },
+  { name = "run_limit", type = "RunLimit or KeyedRunLimit", default = "none" },
+  { name = "waits_on", type = "list of definitions", default = "none" },
+]
+body = "a builder from the input of the run to GraphEnd[T]"
+
+[definition.error]
+capability = ["DEF-2"]
+required = ["code"]
+form = "Python: a subclass of horsies.Error with the class keyword `code` (a frozen dataclass); TypeScript: defineError; Rust: #[derive(HorsiesError)]"
+inputs = [{ name = "code", type = "text", bound = "A-Z, 0-9, _; 1..64 bytes; not a built-in code, an outcome kind (OutcomeKind) or a reason code (ReasonCode): ERROR_CODE_RESERVED, refused at the definition" }]
+decision = "A Python declared error is a subclass of horsies.Error (replacing @horsies.error); TaskResult[T, E] bounds E to horsies.Error; Retry.on takes only declared errors and built-in codes. The code is the class keyword `code=` (explicit, so a rename of the class never changes a stored code)"
+
+[definition.signal]
+capability = ["DEF-23", "DEF-24"]
+required = ["name", "buffer_limit"]
+inputs = [{ name = "name", type = "text" }, { name = "buffer_limit", type = "count", bound = "1..10,000; one limit per workflow and signal name" }]
+form = "a payload class with a reply type R (Signal[R]); no reply: Signal[Never]"
+
+[definition.end_request]
+capability = ["DEF-25", "DUR-21"]
+form = "EndRequest.arrival(): the built-in end request of a durable-function run; not a Signal"
+
+[definition.published_value]
+capability = ["DEF-12"]
+inputs = [{ name = "name", type = "text" }, { name = "value_type", type = "a type" }]
+
+[definition.run_limit]
+capability = ["DEF-13", "DEF-14", "DEF-15", "CTX-12"]
+inputs = [
+  { name = "name", type = "text" }, { name = "initial_max_open", type = "count", bound = "1..10,000" },
+  { name = "when_full", type = "WhenFull", bound = "WAIT or REFUSE" },
+  { name = "place_reuse_delay", type = "duration", default = "none", bound = "> 0" },
+]
+scopes = ["whole limit", "per_key(function, field)", "per_creating_run()"]
+
+[definition.queue]
+capability = ["DEF-16"]
+inputs = [{ name = "name", type = "text" }, { name = "priority", type = "count", bound = "1..100 (1 is the highest)" }, { name = "cap", type = "Cap", default = "Cap.UNLIMITED", bound = "Cap.at_most(1..2,147,483,647)" }]
+default = "Queue.DEFAULT: name `default`, priority 50, Cap.UNLIMITED"
+
+[definition.retention]
+capability = ["DEF-10"]
+forms = ["Retention.days(1..18,250)", "Retention.forever()"]
+
+[definition.retry]
+capability = ["DEF-7", "DEF-8"]
+forms = [
+  "Retry.exponential(max_attempts 2..32,767, base, max_delay, jitter_pct 0..100, on)",
+  "Retry.fixed(max_attempts, delay, on, jitter_pct)",
+  "Retry.none()",
+]
+rule = "`on` names declared errors of the task and built-in codes (UNHANDLED_FAILED_OUTCOME and FAILED_OUTCOME_RETURNED only when listed); PROCESS_LOSS_CODES is the list of process-loss codes. `on` never names UNHANDLED_MAYBE_OUTCOME: create refuses a policy that does (RETRY_ON_UNHANDLED_MAYBE_OUTCOME), because the forgotten Maybe may be the Maybe of an unkeyed call and a retry could write twice. A language whose type cannot refuse it (all three: `on` takes any built-in code) reports it at create."
+
+[definition.deadline]
+capability = ["SND-3"]
+forms = ["Deadline.first_attempt(start_by)", "Deadline.every_attempt(start_by)"]
+rule = "start_by is a duration from the due time or a time"
+
+[definition.once]
+capability = ["SND-4"]
+forms = ["Once(key, keep=duration >= 0)", "Once.forever(key)"]
+rule = "key text 1..255 bytes"
+
+[definition.patch]
+capability = ["DEF-26"]
+inputs = [{ name = "name", type = "text" }]
+
+[definition.end_hook]
+capability = ["DEF-27", "DEF-28", "DEF-29", "DEF-30"]
+forms = ["EndHook.task(task, deadline=none)", "EndHook.workflow(durable function or graph)"]
+inputs_of_target = ["RunEndHookInput[In, T, E]", "StepEndHookInput[In, T, E]"]
+
+[definition.schedule]
+capability = ["DEF-33", "DEF-34", "DEF-35"]
+inputs = [
+  { name = "name", type = "text" }, { name = "target", type = "Task, DurableFunction or Graph" }, { name = "input", type = "In" },
+  { name = "pattern", type = "SchedulePattern" }, { name = "timezone", type = "IANA time zone" },
+  { name = "catch_up", type = "count", bound = "1..2,147,483,647" },
+  { name = "retention", type = "Retention", default = "the target's" },
+  { name = "priority", type = "count", default = "the queue's", bound = "a task target only" },
+  { name = "deadline_after", type = "duration", default = "none", bound = "a task target only" },
+]
+patterns = ["interval(every >= 1 s)", "hourly(minute, second)", "daily(hour, minute)", "weekly(days, hour, minute)", "monthly(day, hour, minute)", "cron(text <= 255 bytes)"]
+
+[definition.definitions]
+capability = ["DEF-36", "DEF-37"]
+inputs = [
+  { name = "tasks", type = "list of tasks", bound = "0..10,000" },
+  { name = "workflows", type = "list of workflows", bound = "0..10,000" },
+  { name = "schedules", type = "list of Schedule", bound = "0..10,000" },
+  { name = "default_retention", type = "Retention", default = "Retention.days(7)" },
+]
+rule = "queues, run limits, signals and published values come from the definitions that name them"
+
+[definition.execution]
+capability = ["DEF-3", "DEF-4", "DEF-5", "DEF-6", "DEF-41"]
+members = ["SHARED", "ISOLATED"]
+typescript = ["SHARED_ASYNC", "SHARED_THREAD", "ISOLATED"]
+rule = "one required word; the body says async or blocking (Python, Rust); TypeScript spells SHARED as SHARED_ASYNC or SHARED_THREAD, because a TypeScript body cannot show blocking; SUPPORTED_EXECUTION_KINDS lists the kinds of a client"
+
+[config.database]
+capability = ["CFG-2", "CFG-3"]
+inputs = [
+  { name = "url", type = "text (never logged)" }, { name = "pool_size", type = "count", default = "5" },
+  { name = "acquire_timeout", type = "duration", default = "30 s" }, { name = "recycle_after", type = "duration", default = "30 min" },
+  { name = "tcp_user_timeout", type = "duration", default = "30 s" }, { name = "pooler_session_url", type = "text", default = "none" },
+  { name = "log_statements", type = "bool", default = "false" },
+]
+
+[config.app_database]
+capability = ["CTX-10"]
+inputs = [{ name = "name", type = "text", bound = "[a-z][a-z0-9_]{0,62}" }, { name = "url", type = "text" }, { name = "relay_wake", type = "RelayWake" }, { name = "schema", type = "text", default = "public" }]
+
+[config.cluster]
+capability = ["CFG-4"]
+inputs = [
+  { name = "stored_value_limit_bytes", type = "count", default = "8 MiB", bound = "1 KiB..256 MiB" },
+  { name = "repeat_records", type = "duration", default = "1 day", bound = "whole days 1..1,825" },
+  { name = "worker_snapshots", type = "duration", default = "7 days" }, { name = "incident_records", type = "duration", default = "30 days" },
+  { name = "batches_at_once", type = "count", default = "4", bound = "0..10,000" },
+  { name = "lock_entries_for_other_apps", type = "count", default = "1,000" }, { name = "cluster_cap", type = "Cap", default = "Cap.UNLIMITED" },
+]
+
+[config.workflow_policy]
+capability = ["CFG-5"]
+inputs = [
+  { name = "wake_up_crash_limit", type = "count", bound = "1..1,000" },
+  { name = "wake_up_time_limit", type = "duration", default = "60 s" }, { name = "wake_up_time_slice", type = "duration", default = "10 s" },
+  { name = "linger", type = "duration", default = "2 s" },
+]
+
+[config.worker]
+capability = ["CFG-6", "CFG-7", "CFG-8", "CFG-9", "CFG-10", "CFG-11", "CFG-12"]
+inputs = [
+  { name = "name", type = "text" }, { name = "shared_async", type = "SharedAsyncProcesses", default = "none" },
+  { name = "shared_thread", type = "SharedThreadProcesses", default = "none" }, { name = "isolated", type = "IsolatedProcesses", default = "none" },
+  { name = "workflows", type = "WorkflowPolicy", default = "none" }, { name = "prefetch_buffer", type = "count", default = "none" },
+  { name = "child_process_start", type = "ChildProcessStart", default = "none" }, { name = "cluster", type = "Cluster", default = "Cluster()" },
+  { name = "claim_lease", type = "duration", default = "60 s" }, { name = "beat_interval", type = "duration", default = "30 s" },
+  { name = "self_stop_after", type = "duration", default = "120 s" }, { name = "liveness_margin", type = "duration", default = "30 s" },
+  { name = "shutdown_wait_limit", type = "duration", default = "300 s" }, { name = "parent_cpu", type = "ParentCpu", default = "SHARED" },
+]
+
+[config.scheduler]
+capability = ["CFG-13", "SCH-10"]
+inputs = [{ name = "check_interval", type = "duration", default = "1 s", bound = "whole seconds 1..60" }]
+
+[config.telemetry]
+capability = ["CFG-15", "CFG-16"]
+inputs = [{ name = "logs", type = "LogFormat", default = "TEXT" }, { name = "metrics_port", type = "count", default = "none" }, { name = "otlp_trace_endpoint", type = "text", default = "none" }]
+
+[config.value_codec]
+capability = ["CFG-17"]
+form = "encode(data, context) and decode(data, context) with CodecContext(role, root); decode gives none when the key was destroyed"
+
+[removed]
+# v9 definition forms that v10 replaces, with the decision.
+"Execution.shared_async/shared_thread/isolated(queue, ...)" = "one required word Execution.SHARED or ISOLATED; the body says async or blocking; queue, cancel_grace and on_stop_request are their own optional arguments"
+"WorkflowExecution" = "a workflow takes the same Execution word; it never had a cancel grace (DEF-41 stays)"
+"@horsies.error(code)" = "class X(horsies.Error, code=...)"
+"retention (required)" = "a default on Definitions"
+"retry (required)" = "Retry.none() by default: at most one attempt"

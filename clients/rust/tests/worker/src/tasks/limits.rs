@@ -29,6 +29,7 @@ fn tenant_of(input: &KeyedInput) -> String {
 
 /// A task under [`TENANT_LIMIT`]; it answers its reference.
 pub struct KeyedWork;
+#[horsies::task]
 impl Task for KeyedWork {
     const NAME: &'static str = "e2e_one_key_work";
     type Input = KeyedInput;

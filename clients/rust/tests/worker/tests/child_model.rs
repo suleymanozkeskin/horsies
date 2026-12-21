@@ -14,7 +14,8 @@ use horsies_test_worker::tasks::basic::{
     Slow, TokenInput,
 };
 use horsies_test_worker::tasks::classes::{
-    MillisInput, SharedCooperative, SharedHang, SharedSleep, ThreadHang, ThreadSleep,
+    MillisInput, SharedCooperative, SharedHang, SharedSleep, ThreadHang, ThreadNeighbour,
+    ThreadSleep, ThreadTimeoutRetry,
 };
 use serial_test::serial;
 use uuid::Uuid;
@@ -291,4 +292,128 @@ async fn the_children_of_a_worker_whose_parent_is_killed_while_a_task_runs_stop_
         "the children lived {:?} after their parent died",
         killed_at.elapsed()
     );
+}
+
+#[tokio::test]
+#[serial]
+async fn a_drain_past_its_timeout_ends_the_task_and_the_worker() {
+    let suite = Suite::start(BIN, Instance::Default).await;
+    let mut worker = suite.worker(Profile::Isolated1).await;
+    let sent = suite
+        .app
+        .send(Slow::call(DurationInput {
+            duration_ms: 45_000,
+        }))
+        .await
+        .must("send e2e_slow");
+    wait_running(&suite.app, &sent.run, RESULT_WAIT).await;
+
+    let stopped_at = std::time::Instant::now();
+    let stop_end = worker.stop().await;
+    let waited = stopped_at.elapsed();
+
+    let end = system_failure(&failed(&suite.app, &sent.run, RESULT_WAIT).await);
+    assert!(
+        matches!(
+            end,
+            TaskRunEndFailure::AttemptLostAtWorkerShutdown
+                | TaskRunEndFailure::AttemptCrashedItsChildProcess
+        ),
+        "expected shutdown/crash code when drain deadline expires, got {end:?}"
+    );
+    assert!(
+        matches!(
+            stop_end,
+            horsies_test_support::process::StopEnd::Exited(_)
+                | horsies_test_support::process::StopEnd::AlreadyExited(_)
+        ),
+        "expected worker to exit after drain timeout, got {stop_end:?}"
+    );
+    // `Profile::Isolated1` sets `shutdown_wait_limit = 15s`; allow 5s for kill/exit handling.
+    assert!(
+        waited <= Duration::from_secs(20),
+        "worker drain past its 15s shutdown_wait_limit took {waited:?}"
+    );
+}
+
+#[tokio::test]
+#[serial]
+async fn a_timed_out_thread_does_not_overlap_its_retry() {
+    let suite = Suite::start(BIN, Instance::Default).await;
+    let _worker = suite.worker(Profile::SplitThread1x4).await;
+    let token = format!("thread-overlap-{}", Uuid::new_v4().simple());
+
+    // Keep a healthy neighbour in the same child so attempt 1 ends TASK_TIMEOUT
+    // cleanly when its body returns instead of triggering immediate SIGKILL.
+    let neighbour = suite
+        .app
+        .send(ThreadNeighbour::call(TokenInput {
+            token: token.clone(),
+        }))
+        .await
+        .must("send e2e_thread_neighbour");
+    poll::poll_until(RESULT_WAIT, "neighbour thread task starts", async || {
+        suite
+            .markers
+            .read(&format!("{token}-neighbour"))
+            .is_some_and(|t| !t.trim().is_empty())
+            .then_some(())
+    })
+    .await;
+
+    let retry_run = suite
+        .app
+        .send(ThreadTimeoutRetry::call(TokenInput {
+            token: token.clone(),
+        }))
+        .await
+        .must("send e2e_thread_timeout_retry");
+
+    let retry_pid = succeeded(&suite.app, &retry_run.run, Duration::from_secs(40)).await;
+    let _neighbour_pid = succeeded(&suite.app, &neighbour.run, Duration::from_secs(40)).await;
+
+    let log = suite
+        .markers
+        .read(&format!("{token}-retry"))
+        .unwrap_or_default();
+    let mut a1_start = None;
+    let mut a1_end = None;
+    let mut a2_start = None;
+    let mut a2_end = None;
+    let mut a1_pid = None;
+    for line in log.lines().filter(|l| !l.is_empty()) {
+        let parts: Vec<&str> = line.split(':').collect();
+        if let [num, phase, ts, pid] = parts.as_slice() {
+            let ts: u128 = ts.parse().must("timestamp ms");
+            let pid: u32 = pid.parse().must("pid");
+            match (*num, *phase) {
+                ("1", "start") => {
+                    a1_start = Some(ts);
+                    a1_pid = Some(pid);
+                }
+                ("1", "end") => a1_end = Some(ts),
+                ("2", "start") => a2_start = Some(ts),
+                ("2", "end") => a2_end = Some(ts),
+                _ => {}
+            }
+        }
+    }
+    let (a1_start, a1_end, a2_start, a2_end, a1_pid) = (
+        a1_start.expect("attempt 1 start"),
+        a1_end.expect("attempt 1 end"),
+        a2_start.expect("attempt 2 start"),
+        a2_end.expect("attempt 2 end"),
+        a1_pid.expect("attempt 1 pid"),
+    );
+    assert!(a1_start <= a1_end && a2_start <= a2_end, "log={log}");
+    assert!(
+        a2_start >= a1_end,
+        "attempt 2 overlapped attempt 1: a1_end={a1_end}, a2_start={a2_start}, log={log}"
+    );
+    assert_ne!(
+        retry_pid, a1_pid,
+        "retry should run on a new shared-thread child"
+    );
+    let attempts = suite.app.attempts(&retry_run.run).await.must("attempts");
+    assert_eq!(attempts.len(), 2, "expected 2 attempts");
 }

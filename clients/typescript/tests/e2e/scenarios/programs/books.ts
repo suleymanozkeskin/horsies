@@ -7,7 +7,6 @@
 
 import {
   AllOf,
-  Definitions,
   Retry,
   defineGraph,
   defineTask,
@@ -32,6 +31,7 @@ import {
   factsOf,
   type Mode,
   type WorkerProfileOptions,
+  scenarioDefinitions,
 } from "./common.ts";
 
 export const EXTRACT_GATE = "extract";
@@ -266,7 +266,7 @@ export function program(): Program {
   });
 
   cached = {
-    definitions: Definitions({
+    definitions: scenarioDefinitions({
       tasks: [extractBody, transformBody, loadBody, reconcileBody],
       workflows: [closeBooksBody],
     }),

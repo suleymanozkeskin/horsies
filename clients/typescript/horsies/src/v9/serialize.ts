@@ -15,7 +15,7 @@ import { buildGraphBlueprintJson, GraphBuildMistake } from "./graph.ts";
 import { scanBody } from "../check/body_scan.ts";
 import type { ParseProgram } from "../check/body_scan.ts";
 import { problemsOfScan, toHostProblemDtos } from "../check/host_problems.ts";
-import { durableStepTargets } from "./wait_targets.ts";
+import { durableStepTargets, unresolvedTargetReason } from "./wait_targets.ts";
 import { collectRecordUnions } from "../check/record_unions.ts";
 import type { RecordUnionWire } from "../check/record_unions.ts";
 import type { BodyCheckProblem } from "../check/host_problems.ts";
@@ -745,20 +745,38 @@ export function serializeDefinitions(
       const bodyIds = extractNormalizedIdentifiers(bodySource);
       const explicitWaits = durDef._waitsOn.map((t) => /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ serializeWaitTarget(t) as WaitTargetDto);
 
+      const sites =
+        bodyScan?.kind === "SCANNED"
+          ? {
+              kind: "SCANNED" as const,
+              calls: [...bodyScan.facts.stepCalls, ...bodyScan.facts.inlineStepCalls],
+              contextUse: bodyScan.facts.contextUse,
+            }
+          : { kind: "NOT_SCANNED" as const };
+
+      const candidates = {
+        tasks: allTaskTargets.map((t) => ({ name: t.name, identifierForm: t.norm })),
+        workflows: allWorkflowTargets.map((w) => ({ name: w.name, identifierForm: w.norm })),
+      };
+
+      const unresolvedReason = bodyScan !== undefined ? unresolvedTargetReason(sites, candidates) : undefined;
+
+      if (unresolvedReason !== undefined && explicitWaits.length === 0) {
+        hostProblemsDto.push(
+          ...toHostProblemDtos([
+            {
+              code: "WAIT_TARGETS_NOT_DECLARED",
+              subject: { kind: "WORKFLOW_VERSION", name: durDef.name, version: durDef.version },
+              detail: unresolvedReason,
+            },
+          ]),
+        );
+      }
+
       const stepDefs = durableStepTargets({
         declared: explicitWaits,
-        sites:
-          bodyScan?.kind === "SCANNED"
-            ? {
-                kind: "SCANNED",
-                calls: [...bodyScan.facts.stepCalls, ...bodyScan.facts.inlineStepCalls],
-                contextUse: bodyScan.facts.contextUse,
-              }
-            : { kind: "NOT_SCANNED" },
-        candidates: {
-          tasks: allTaskTargets.map((t) => ({ name: t.name, identifierForm: t.norm })),
-          workflows: allWorkflowTargets.map((w) => ({ name: w.name, identifierForm: w.norm })),
-        },
+        sites,
+        candidates,
         self: durDef.name,
       });
 

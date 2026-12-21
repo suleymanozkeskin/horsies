@@ -338,6 +338,7 @@ pub fn hook_body_blocking(
 macro_rules! palette_task {
     ($ty:ident, $name:literal, async, $exec:expr) => {
         pub struct $ty;
+        #[horsies::task]
         impl Task for $ty {
             const NAME: &'static str = $name;
             type Input = WorkIn;
@@ -356,6 +357,7 @@ macro_rules! palette_task {
     };
     ($ty:ident, $name:literal, blocking, $exec:expr) => {
         pub struct $ty;
+        #[horsies::task]
         impl BlockingTask for $ty {
             const NAME: &'static str = $name;
             type Input = WorkIn;
@@ -416,6 +418,7 @@ macro_rules! palette_db_task {
 macro_rules! palette_hook_task {
     ($ty:ident, async, $exec:expr) => {
         pub struct $ty;
+        #[horsies::task]
         impl Task for $ty {
             const NAME: &'static str = "gen_hook_task";
             type Input = StepEndHookInput<WorkIn, TaskOutput, GenError>;
@@ -434,6 +437,7 @@ macro_rules! palette_hook_task {
     };
     ($ty:ident, blocking, $exec:expr) => {
         pub struct $ty;
+        #[horsies::task]
         impl BlockingTask for $ty {
             const NAME: &'static str = "gen_hook_task";
             type Input = StepEndHookInput<WorkIn, TaskOutput, GenError>;

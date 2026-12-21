@@ -6,7 +6,6 @@
 // task whose first attempt blocks the shared event loop (the blocked-loop event).
 
 import {
-  Definitions,
   Retry,
   defineDurableFunction,
   defineTask,
@@ -30,6 +29,7 @@ import {
   factsOf,
   type Mode,
   type WorkerProfileOptions,
+  scenarioDefinitions,
 } from "./common.ts";
 
 export const SCAN_GATE = "scan";
@@ -281,7 +281,7 @@ export function program(): Program {
   });
 
   cached = {
-    definitions: Definitions({
+    definitions: scenarioDefinitions({
       tasks: [scanBody, scoreBody, recordBody, blockerBody],
       workflows: [intakeBody],
     }),

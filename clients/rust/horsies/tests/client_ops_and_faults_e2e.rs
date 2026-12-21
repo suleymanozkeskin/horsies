@@ -23,6 +23,7 @@ const LIM: RunLimit = RunLimit::new("ops_limit", 2, WhenFull::Refuse);
 
 struct DoubleTask;
 
+#[horsies::task]
 impl Task for DoubleTask {
     const NAME: &'static str = "ops_double";
     type Input = i64;

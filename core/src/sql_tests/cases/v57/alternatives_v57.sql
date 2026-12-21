@@ -176,7 +176,7 @@ ALTER TABLE horsies_workflow_versions DROP CONSTRAINT horsies_workflow_versions_
     ADD CONSTRAINT horsies_workflow_versions_run_limit_shape CHECK (
         (run_limit_id IS NULL) = (run_limit_scope IS NULL) AND (run_limit_scope IS NULL OR run_limit_scope IN (1, 2)));
 SELECT alt_case('no creating-run scope', 'REFUSE horsies_task_names_run_limit_shape',
-    $q$INSERT INTO horsies_task_names VALUES (901, 1, 1, 1, 1, 1, 1, 3, 'alt.scope3')$q$);
+    $q$INSERT INTO horsies_task_names VALUES (901, 1, 1, 1, 1, 1, 1, 3, 'alt.scope3', 1)$q$);
 SELECT alt_case('no wait edges', 'REFUSE undefined:horsies_workflow_version_waits',
     $q$INSERT INTO horsies_workflow_version_waits VALUES (1, 1, 1, 1)$q$);
 ROLLBACK;

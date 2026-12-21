@@ -32,10 +32,11 @@ use crate::operations::wire::context::calls::{
 use crate::operations::wire::context::failures::{BodyResultWire, UnansweredReply};
 use crate::operations::wire::context::members::NameText;
 use crate::operations::wire::context::resolve::{
-    prepare_answer, resolve_wire_call, PreparedAnswer,
+    prepare_answer, resolve_retention_wire, resolve_wire_call, PreparedAnswer,
 };
 use crate::operations::wire::context::scalars::{SlotNumber, Small, Unsigned32};
 use crate::operations::wire::context::CONTEXT_WIRE_META_MAXIMUM;
+use crate::operations::wire::families::sends::values::RetentionWire;
 use crate::operations::wire::operation::WireAnswer;
 use crate::operations::wire::read::{ReadWire, Reader, ShapeCause, ShapeRefused, ValueArea};
 use crate::operations::wire::run::encode_answer;
@@ -46,6 +47,7 @@ use crate::operations::wire::{WireCall, WireReply};
 use crate::refusal::{
     ContractDefect, CoreComponent, DefectCause, DefectSubject, HorsiesDefect, WirePath,
 };
+use crate::workflow_engine::durable::recorded_calls::RecordedSignalOrStart;
 use crate::workflow_engine::durable::{DurableBodyError, InvalidDurableCall, RecordBegun};
 
 /// The path of the whole metadata in a shape failure.
@@ -100,6 +102,42 @@ impl DurableContextHandle {
         {
             Ok(answer) => ContextReply::Answer(answer),
             Err(error) => reply_of_call_error(error),
+        }
+    }
+
+    /// Runs `signal_or_start` whose retention classes are given by name (or
+    /// omitted to use the registered version's class), returning both the
+    /// recorded answer and the receiver's resolved [`RetentionWire`] when a run
+    /// was started or signalled.
+    pub async fn dispatch_signal_or_start_named(
+        &self,
+        call: super::requests::SignalOrStartCall,
+    ) -> Result<(RecordedSignalOrStart, Option<RetentionWire>), ContextReply> {
+        let services = self.services();
+        match self
+            .run_call(move |context| {
+                Box::pin(async move {
+                    let typed =
+                        resolve_wire_call(context, WireContextCall::SignalOrStart(call)).await?;
+                    let answer = execute(context, typed, services).await?;
+                    let ContextAnswer::SignalOrStarted(recorded) = answer else {
+                        unreachable!("signal_or_start answered {answer:?}");
+                    };
+                    let receiver_retention = match &recorded {
+                        RecordedSignalOrStart::StartedWithSignal { sent, .. }
+                        | RecordedSignalOrStart::SignaledOpenRun { sent, .. } => Some(
+                            resolve_retention_wire(context, sent.receiver.retention_class_id)
+                                .await?,
+                        ),
+                        RecordedSignalOrStart::Refused(_) => None,
+                    };
+                    Ok((recorded, receiver_retention))
+                })
+            })
+            .await
+        {
+            Ok(pair) => Ok(pair),
+            Err(error) => Err(reply_of_call_error(error)),
         }
     }
 

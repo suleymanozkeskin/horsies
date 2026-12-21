@@ -771,7 +771,7 @@ mod widened_for_tests {
     }
 
     fn task_of(
-        retention: &DeclaredRetention,
+        default_retention: &DeclaredRetention,
         task: &crate::broker::registries::TaskDeclaration,
     ) -> DeclaredTask {
         let placement = match &task.placement {
@@ -779,13 +779,18 @@ mod widened_for_tests {
                 queue_name,
                 execution_mode,
                 run_limit,
+                retention,
             } => DeclaredTaskPlacement::Queued {
                 queue_name: Some(queue_name.clone()),
                 execution_mode: *execution_mode,
                 run_limit: run_limit.clone(),
                 cancel_grace: DeclaredCancelGrace::NotSet,
                 on_stop_request: DeclaredOnStopRequest::NotSet,
-                retention: Some(retention.clone()),
+                retention: Some(
+                    (*retention)
+                        .map(retention_of)
+                        .unwrap_or_else(|| default_retention.clone()),
+                ),
             },
             TaskPlacement::DatabaseStep => DeclaredTaskPlacement::DatabaseStep,
         };
@@ -800,7 +805,7 @@ mod widened_for_tests {
     }
 
     fn version_of(
-        retention: &DeclaredRetention,
+        default_retention: &DeclaredRetention,
         version: &crate::broker::registries::WorkflowVersionDeclaration,
     ) -> DeclaredWorkflowVersion {
         let body = match &version.body {
@@ -822,7 +827,12 @@ mod widened_for_tests {
             wake_up_priority: Some(version.wake_up_priority.into()),
             execution_mode: version.execution_mode,
             run_limit: version.run_limit.clone(),
-            retention: Some(retention.clone()),
+            retention: Some(
+                version
+                    .retention
+                    .map(retention_of)
+                    .unwrap_or_else(|| default_retention.clone()),
+            ),
             run_deadline: match version.run_deadline {
                 crate::broker::registries::WorkflowRunDeadline::AfterDue(length) => {
                     DeclaredRunDeadline::AfterDueMicros(DeclaredNumber::microseconds_of(length))

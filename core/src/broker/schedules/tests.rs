@@ -1150,13 +1150,14 @@ async fn all_five_refused_fire_causes_feed_events_and_list_fires_pagination() {
     sql::query(
         "INSERT INTO horsies.horsies_task_names ( \
              task_name_id, options_id, registered_by, queue_id, kind, execution_mode, \
-             name, run_limit_id, run_limit_scope \
-         ) VALUES ($1, $2, $3, $4, 1, 2, 'unserved_mode_task', NULL, NULL)",
+             name, run_limit_id, run_limit_scope, retention_class_id \
+         ) VALUES ($1, $2, $3, $4, 1, 2, 'unserved_mode_task', NULL, NULL, $5)",
     )
     .bind(unserved_task_id)
     .bind(options_id)
     .bind(worker_id)
     .bind(secondary_queue_id)
+    .bind(fx.period_14d_class)
     .execute(&fx.pool)
     .await
     .unwrap();

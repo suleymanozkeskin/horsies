@@ -20,6 +20,8 @@
 //!   preload parents speak the preload frame protocol (`frames`).
 
 #![cfg_attr(not(test), deny(clippy::large_futures))]
+// The futures of `serve` nest deeply: the trait solver needs the same limit as the core to prove `Send` for them.
+#![recursion_limit = "256"]
 
 mod app_code;
 mod attempt;

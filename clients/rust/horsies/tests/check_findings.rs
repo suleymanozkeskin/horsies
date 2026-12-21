@@ -9,7 +9,8 @@ use horsies::*;
 const UNUSED_DB: &str = "postgresql://postgres@127.0.0.1:55433/unused_offline_check";
 const Q_DEFAULT: Queue = Queue::new("default", 10);
 
-/// A durable function whose body facts say that the scan stopped at its depth bound.
+/// A durable function whose body facts say that the scan stopped at its depth bound. It declares its possible
+/// target in `waits_on`, as a body that the check cannot read must.
 struct CutShortDurable;
 impl DurableFunction for CutShortDurable {
     const NAME: &'static str = "cut_short_durable";
@@ -26,6 +27,7 @@ impl DurableFunction for CutShortDurable {
         )
         .queue(Q_DEFAULT)
         .retention(Retention::days(7))
+        .waits_on(WorkTask::definition())
     }
     async fn run(_ctx: WorkflowContext, _input: ()) -> Result<(), RunStop<NoError>> {
         Ok(())
@@ -33,6 +35,7 @@ impl DurableFunction for CutShortDurable {
 }
 
 struct WorkTask;
+#[horsies::task]
 impl Task for WorkTask {
     const NAME: &'static str = "work_task";
     type Input = ();
@@ -85,8 +88,12 @@ fn finding_of(passed: &CheckPassed) -> Vec<(CheckProblemCode, CheckSeverity, &st
 
 #[test]
 fn a_durable_body_that_the_scan_could_not_read_to_its_end_is_a_finding_and_not_a_failure() {
-    let passed = horsies::check(&Definitions::new().durable_function::<CutShortDurable>())
-        .expect("a finding does not fail the check");
+    let passed = horsies::check(
+        &Definitions::new()
+            .task::<WorkTask>()
+            .durable_function::<CutShortDurable>(),
+    )
+    .expect("a finding does not fail the check");
     assert_eq!(
         finding_of(&passed),
         [(
@@ -153,7 +160,9 @@ fn a_refusal_lists_the_findings_beside_its_problems() {
 
 #[test]
 fn a_body_that_the_scan_could_not_read_to_its_end_does_not_stop_create() {
-    let definitions = Definitions::new().durable_function::<CutShortDurable>();
+    let definitions = Definitions::new()
+        .task::<WorkTask>()
+        .durable_function::<CutShortDurable>();
     let created = Client::create(definitions, Config::new(Database::new(UNUSED_DB)));
     assert!(created.is_ok(), "{:?}", created.err());
 }

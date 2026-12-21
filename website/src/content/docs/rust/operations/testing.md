@@ -1,248 +1,115 @@
 ---
 title: Testing
-summary: Test task bodies by calling them, give them a TaskRuntime, the facts of a run (TestRun), a dependency's outcome or a workflow context, check the app without a database, and suppress sends.
-related: [../tasks/defining-tasks, ../concepts/workflows/typed-node-builder, ../configuration/app-config, ../cli]
-tags: [rust, testing, unit test, TaskRuntime, TestRun, WorkflowContext, suppress_sends, check]
+summary: Run tasks, workflows and schedules in the test process with TestRuntime, move its clock, inject crashes and lost replies, and check the definitions without a database.
+related: [../tasks/defining-tasks, ../tasks/sending-tasks, ../concepts/workflows/workflow-api, ../configuration/app-config, ../tasks/blocking-api]
+tags: [rust, testing, TestRuntime, TestSettings, CrashPoint, CallName, check]
 ---
 
 # Testing
 
-`#[horsies::task]` keeps the function as written, next to its generated module. A test calls the function with its parameters and reads the `Result<T, TaskError<E>>` it returns. No worker and no database take part.
+`TestRuntime::run(definitions, settings, async |rt| { .. }).await` runs the engine in the test process on a real
+PostgreSQL test database. It has a clock that the test moves and fault switches. The task bodies run in the test
+process, with no child process.
 
-## Why and When
-
-- Test the logic of a task body with a direct call.
-- Test the input that a send or a workflow node stores with the generated `Input` type.
-- Test the registrations, the workflows and the schedules of the app with `app.check()`, which needs no database.
-- Test the stored outcome, the retries and the worker with a database: start a worker of the app against a test database.
-
-## Call a Task Directly
+## A Test of a Task
 
 ```rust
-use horsies::{task, CustomErrorCode, TaskError, TaskErrorCode};
+use std::time::Duration;
 
-#[derive(Debug, Clone, PartialEq, CustomErrorCode)]
-enum OrderCode {
-    LimitExceeded,
-}
-
-#[task("validate_order")]
-async fn validate_order(total_cents: u64) -> Result<u64, TaskError<OrderCode>> {
-    match total_cents > 1_000_000 {
-        true => Err(TaskError::custom(OrderCode::LimitExceeded, "order over the limit")),
-        false => Ok(total_cents),
-    }
-}
-
-#[tokio::test]
-async fn an_order_over_the_limit_is_refused() {
-    let refused = validate_order(2_000_000).await.unwrap_err();
-    assert_eq!(refused.code(), &TaskErrorCode::Custom(OrderCode::LimitExceeded));
-}
-```
-
-A `#[horsies::blocking_task]` function is a plain `fn`: call it with no `.await`.
-
-## Give a Body Its Runtime
-
-A body whose first parameter is `TaskRuntime` takes the runtime of an app built in the test: `app.task_runtime()`.
-
-```rust
-use horsies::{task, AppConfig, KeyHorizon, OutageTolerance, CustomErrorCode, Horsies, TaskError, TaskRuntime};
-
-struct Greeter {
-    greeting: String,
-}
-
-#[derive(Debug, Clone, PartialEq, CustomErrorCode)]
-enum WelcomeCode {
-    NotConfigured,
-}
-
-#[task("welcome")]
-async fn welcome(rt: TaskRuntime, user: String) -> Result<String, TaskError<WelcomeCode>> {
-    let greeter = rt
-        .state::<Greeter>()
-        .map_err(|missing| TaskError::custom(WelcomeCode::NotConfigured, missing.to_string()))?;
-    Ok(format!("{}, {user}", greeter.greeting))
-}
-
-#[tokio::test]
-async fn welcome_reads_the_greeter() {
-    let mut app = Horsies::new(AppConfig::from_database_url("postgresql://localhost/horsies_test", OutageTolerance::none(), KeyHorizon::from_days(1).expect("one day is a key horizon")))
-        .unwrap();
-    app.provide(Greeter { greeting: "welcome".to_owned() }).unwrap();
-    let message = welcome(app.task_runtime(), "ada".to_owned()).await.unwrap();
-    assert_eq!(message, "welcome, ada");
-}
-```
-
-- `Horsies::new` does no I/O, so the test needs no database.
-- In a direct call there is no run: `cancelled()` never completes, `is_cancelled()` is `false`, `cancel_state()` is `RunCancelState::NotInARun`, and `spawn` refuses with `RunSpawnRefused`.
-
-## Give a Body the Facts of a Run
-
-In a direct call each attempt fact is refused with `TaskAttemptRefused::NotInARun`. `TestRun` installs the facts of a run for the duration of a future or a closure. The reads of `TaskRuntime` give them there, as in a worker child.
-
-```rust
-use horsies::events::AttemptNumber;
 use horsies::{
-    task, AppConfig, KeyHorizon, OutageTolerance, CustomErrorCode, Horsies, MaxRetries, TaskError, TaskRuntime, TestRun,
+    Attempt, AttemptStop, Definitions, Execution, NoError, SendOutcome, Task, TaskSpec, TestRuntime,
+    TestSettings, WaitAnswer,
 };
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, PartialEq, CustomErrorCode)]
-enum ChargeCode {
-    NoRun,
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Greeting {
+    pub name: String,
 }
 
-#[task("charge_once")]
-async fn charge_once(rt: TaskRuntime, order_id: String) -> Result<String, TaskError<ChargeCode>> {
-    let task_id = rt
-        .task_id()
-        .map_err(|refused| TaskError::custom(ChargeCode::NoRun, refused.to_string()))?;
-    Ok(format!("{order_id}:{task_id}"))
-}
+pub struct Greet;
 
-#[tokio::test]
-async fn the_charge_is_keyed_by_the_task_id() {
-    let app = Horsies::new(AppConfig::from_database_url("postgresql://localhost/horsies_test", OutageTolerance::none(), KeyHorizon::from_days(1).expect("one day is a key horizon")))
-        .unwrap();
-    let task_id = uuid::Uuid::from_u128(7);
-    let run = TestRun::new(
-        task_id,
-        AttemptNumber::try_from(2).unwrap(),
-        MaxRetries::try_from(3).unwrap(),
-    );
-    let key = run
-        .run(charge_once(app.task_runtime(), "order-1".to_owned()))
-        .await
-        .unwrap();
-    assert_eq!(key, format!("order-1:{task_id}"));
-}
-```
+#[horsies::task]
+impl Task for Greet {
+    const NAME: &'static str = "greet";
+    type Input = Greeting;
+    type Output = String;
+    type Error = NoError;
 
-| Item | Does |
-|------|------|
-| `TestRun::new(task_id, attempt, max_retries)` | The facts of attempt `attempt` of the task `task_id`. The cancel state is `NotRequested` |
-| `.with_cancel_state(TestRunCancel::Requested { cause })` | A cancel is requested with `cause` (`CancelCause::Operator`, `CancelCause::Deadline` or `CancelCause::ClaimLost`). `cancelled()` completes at once, `is_cancelled()` is `true` and `cancel_state()` is `Requested { cause }` |
-| `.run(future).await` | Drives the async body `future` with the facts, and gives its output |
-| `.run_blocking(\|\| ...)` | Calls the blocking body on this thread with the facts, and gives its output |
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, Duration::from_secs(10))
+    }
 
-- `task_id()`, `attempt()`, `max_retries()`, `retries_left()` and `fencing_token()` give the facts of the `TestRun`. `retries_left()` is `max_retries - (attempt - 1)`, and 0 past the budget.
-- The facts are gone when the future or the closure ends: the reads give `NotInARun` again.
-- `rt.spawn` works inside `run`. The work it started is aborted when the future ends.
-- Build the future inside the call, as above: the facts are installed only while `run` drives it.
-- The attempt number is an `AttemptNumber`, from 1; `horsies::events::AttemptNumber::try_from(2)` gives it.
-
-## Pass a Dependency's Outcome
-
-A parameter that takes a dependency's result with `arg_from` is a `TaskOutcome<S, E>`. Pass the outcome to test each case:
-
-```rust
-use std::convert::Infallible;
-
-use horsies::{task, OutcomeCode, TaskError, TaskOutcome};
-
-#[task("send_receipt")]
-async fn send_receipt(
-    order_id: String,
-    charged: TaskOutcome<u64, Infallible>,
-) -> Result<String, TaskError<Infallible>> {
-    match charged {
-        TaskOutcome::Succeeded(cents) => Ok(format!("{order_id}: charged {cents}")),
-        TaskOutcome::Failed(error) => Ok(format!("{order_id}: {}", error.code().as_str())),
+    async fn run(_attempt: Attempt, input: Greeting) -> Result<String, AttemptStop<NoError>> {
+        Ok(format!("hello {}", input.name))
     }
 }
 
 #[tokio::test]
-async fn a_skipped_charge_is_reported() {
-    let skipped = TaskOutcome::Failed(TaskError::built_in(OutcomeCode::UpstreamSkipped, "skipped"));
-    let receipt = send_receipt("order-1".to_owned(), skipped).await.unwrap();
-    assert_eq!(receipt, "order-1: UPSTREAM_SKIPPED");
+async fn greet_returns_a_greeting() -> Result<(), Box<dyn std::error::Error>> {
+    let database_url = std::env::var("HORSIES_TEST_DATABASE_URL")?;
+    let definitions = Definitions::new().task::<Greet>();
+    TestRuntime::run(definitions, TestSettings::new(database_url), async |rt| {
+        let run = match rt.app().send(Greet::call(Greeting { name: "Ada".to_owned() })).await {
+            SendOutcome::Sent(sent) => sent.run,
+            other => return Err(format!("expected Sent, got {other:?}").into()),
+        };
+        rt.run_until_idle(50).await?;
+        match rt.app().wait(&run, Duration::ZERO).await? {
+            WaitAnswer::Completed(text) => assert_eq!(text, "hello Ada"),
+            other => return Err(format!("expected Completed, got {other:?}").into()),
+        }
+        Ok(())
+    })
+    .await
 }
 ```
 
-## Build a Workflow Context
+- `TestRuntime::run` makes a fresh schema and drops it after the body ends, also after an early `?`. It refuses a production schema (`TEST_DATABASE_IS_PRODUCTION`) and a database that another live runtime holds (`TEST_DATABASE_IN_USE`). Use a database that holds nothing else.
+- `TestSettings::new(url)` sets the database. `.wake_up_crash_limit(n)` and `.give_up_after(duration)` change the settings of the runtime.
+- `rt.app()` is a `&Client`. Send, start, signal, wait and read on it as in production; each call has a `give_up_after` bound from the settings.
+- `rt.run_until_idle(max_steps)` runs every due item, 1 to 1,000,000 steps. `rt.step().await` runs one due item and answers `TestStep::StepRan` or `TestStep::NothingDue`.
+- `rt.clock().advance(by).await` moves the database clock; due timers fire at the next step. `rt.clock().now()` reads it.
 
-A task with the `workflow_context` attribute takes a `WorkflowContext`. A test builds one from the form of the `workflow_context` member: `workflow_id`, `task_index`, `task_name`, and `results_by_id`, the stored result of each node by node id. `serde_json::to_value` of a `TaskOutcome` writes a stored result.
+## Faults and Stand-Ins
 
-```rust
-use std::convert::Infallible;
+- `rt.crash_at(CrashPoint::ChildProcessDiesInBody)` makes the next pass that reaches the point die as a process crash would; a fresh worker recovers. Other points include `AfterSendCommit`, `AfterClaimCommit`, `AfterBeginCommit`, `BeforeEndCommit`, `AfterEndCommit`, the wake-up commits and `AfterQuarantineCommit`. See `CrashPoint`.
+- `rt.lose_worker().await` loses the worker with its claims. The next step recovers as a new worker.
+- `rt.lose_next_reply(CallName::Send)` commits the next call and loses its reply. The library repairs it inside the call. `rt.lose_reply_until_give_up(CallName::Send)` loses every reply until `give_up_after` passes; the app sees the `Maybe` outcome.
+- `rt.with_body::<Task, _, _>(stand_in)` replaces a task body in this runtime with a stand-in closure. `with_blocking_body`, `with_database_step_body` and `with_blocking_database_step_body` are the other forms.
+- A body that panics inside the scope does not close the runtime: its schema stays in the test database. A client that the body keeps past its end is a defect.
 
-use horsies::{task, NodeKey, TaskError, TaskOutcome, WorkflowContext};
-use serde_json::json;
+## Check Without a Database
 
-#[task("audit_checkout", workflow_context)]
-async fn audit_checkout(workflow_context: WorkflowContext) -> Result<bool, TaskError<Infallible>> {
-    let charged = workflow_context.result_for::<u64, Infallible>(&NodeKey::new("charge"));
-    Ok(matches!(charged, Ok(TaskOutcome::Succeeded(_))))
-}
-
-#[tokio::test]
-async fn a_completed_charge_passes_the_audit() {
-    let charged = serde_json::to_value(TaskOutcome::<u64, Infallible>::Succeeded(900)).unwrap();
-    let context: WorkflowContext = serde_json::from_value(json!({
-        "workflow_id": "00000000-0000-0000-0000-000000000007",
-        "task_index": 2,
-        "task_name": "audit_checkout",
-        "results_by_id": { "charge": charged },
-    }))
-    .unwrap();
-    assert!(audit_checkout(context).await.unwrap());
-}
-```
-
-`summaries_by_id` holds the `SubWorkflowSummary` of each sub-workflow node by node id; both maps default to empty.
-
-## Test the Stored Input
-
-The generated `Input` struct is the stored input of the task: one public field per parameter, keyed by the parameter's name.
+`horsies::check(&definitions)` is a pure function. It runs every static rule and gives `Result<CheckPassed, InvalidConfig>`:
 
 ```rust
-#[test]
-fn the_stored_input_names_each_parameter() {
-    let input = send_receipt::Input {
-        order_id: "order-1".to_owned(),
-        charged: TaskOutcome::Succeeded(900),
-    };
-    let stored = serde_json::to_value(&input).unwrap();
-    assert!(stored.get("order_id").is_some());
-}
-```
-
-A schedule's `input` and a node's `input_json` use this form. A rename of a parameter changes the stored key: see [Defining Tasks](/horsies/rust/tasks/defining-tasks/#define-a-task).
-
-## Check the App
-
-`app.check()` builds and checks each workflow definition, each check case of a workflow builder, the task options of each task registered by hand, and each enabled schedule. It needs no database.
-
-<!-- rust-check: skip partial -- build_app is the app builder of the user's binary -->
-```rust
-#[test]
-fn the_app_passes_its_check() {
-    let app = build_app().unwrap();
-    if let Err(report) = app.check() {
-        panic!("{report}");
+pub fn definitions_pass_the_check() -> Result<(), String> {
+    match horsies::check(&Definitions::new().task::<Greet>()) {
+        Ok(passed) => {
+            assert_eq!(passed.definitions, 1);
+            assert!(passed.findings.is_empty());
+            Ok(())
+        }
+        Err(invalid) => {
+            let lines: Vec<String> = invalid
+                .problems
+                .iter()
+                .map(|problem| format!("{} [{}]: {}", problem.code.text(), problem.subject, problem.detail))
+                .collect();
+            Err(lines.join("\n"))
+        }
     }
 }
 ```
 
-`build_app` is the function that `main` calls to build the app. `ValidationReport` holds the refusals of the first phase that refused; `refusals()` returns them with their `HRS-xxx` codes. See [CLI Reference](/horsies/rust/cli/#check).
+`Ok(CheckPassed)` holds `definitions`, `builders_run`, `findings` and `defaults`. `Err(InvalidConfig)` lists every problem in `problems`; a `ConfigProblem` has `code` (`CheckProblemCode`), `severity`, `subject` and `detail`. A finding never refuses `create`.
 
-## Suppress Sends
+`app.ops().check_live().await` reads the database for the live checks and gives `LiveCheckAnswer::LiveCheckPassed` or `LiveCheckFoundProblems { problems }`. `app.ops().replay_test(max_runs).await` replays the open durable-function runs with no side effects and gives `ReplayClean`, `ReplayFoundProblems` or `ReplayIncomplete`. Run the replay test before a deploy.
 
-A test that runs code which sends can suppress the sends of the process:
+Outcomes that a body does not look at are not a check problem in Rust: the compiler refuses them. `#[horsies::task]` and `#[horsies::workflow]` deny `unused_must_use` on the body functions that they own; the body scan of `#[horsies::workflow]` runs at compile time. A missing `#[horsies::task]` fails with E0046 naming `TASK_ATTRIBUTE`; that error means the attribute is missing. See [Defining Tasks](/horsies/rust/tasks/defining-tasks/#define-a-task).
 
-| Item | Does |
-|------|------|
-| `app.suppress_sends(true)` | Suppresses the sends of this process; `suppress_sends(false)` stops it |
-| `HORSIES_SUPPRESS_SENDS=1` (`horsies::SUPPRESS_SENDS_ENV`) | Suppresses the sends of every app in the process. The variable is read at each send |
-| `app.are_sends_suppressed()` | `true` when either is set |
+## Call Directly
 
-A suppressed send returns `TaskSendError::Suppressed` and writes nothing. The check runs before any I/O of the send, so the test needs no database. A generated send (`task_name::send(&app, ...)`) is suppressed by the app that it names.
-
-## Things to Avoid
-
-**Do not test the worker's behaviour with direct calls.** A direct call has no deadline, no retry, no cancel and no stored outcome. Start a worker against a test database for those.
-
-**Do not run a test that sends against the database of a deployment.** Build the app of the test with the URL of a test database, or suppress the sends.
+A task body is a plain `async fn run`. A test can call `Greet::run(attempt, input).await` directly for a pure body;
+a body that uses `attempt.app()` or `attempt.publish` needs the test runtime.

@@ -3,7 +3,6 @@
 import {
   AllOf,
   Cap,
-  Definitions,
   Duration,
   Queue,
   Retry,
@@ -29,6 +28,7 @@ import {
   factsOf,
   type Mode,
   type WorkerProfileOptions,
+  scenarioDefinitions,
 } from "./common.ts";
 import { gatedTask, type Done as GatedDone, type Label as GatedLabel } from "./gated.ts";
 
@@ -265,7 +265,7 @@ export function program(mode: Mode): Program {
 
   const result: Program = {
     mode,
-    definitions: Definitions({ tasks: taskBodies, workflows: workflowBodies }),
+    definitions: scenarioDefinitions({ tasks: taskBodies, workflows: workflowBodies }),
     recoveryChain,
     first,
     second,

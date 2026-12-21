@@ -51,6 +51,7 @@ fn fence_from_blocking(attempt: &blocking::Attempt) -> Fence {
 }
 
 pub struct FenceIsolatedAsync;
+#[horsies::task]
 impl Task for FenceIsolatedAsync {
     const NAME: &'static str = "e2e_fence_isolated_async";
     type Input = ();
@@ -68,6 +69,7 @@ impl Task for FenceIsolatedAsync {
 }
 
 pub struct FenceIsolatedBlocking;
+#[horsies::task]
 impl BlockingTask for FenceIsolatedBlocking {
     const NAME: &'static str = "e2e_fence_isolated_blocking";
     type Input = ();
@@ -85,6 +87,7 @@ impl BlockingTask for FenceIsolatedBlocking {
 }
 
 pub struct FenceSharedAsync;
+#[horsies::task]
 impl Task for FenceSharedAsync {
     const NAME: &'static str = "e2e_fence_shared_async";
     type Input = ();
@@ -102,6 +105,7 @@ impl Task for FenceSharedAsync {
 }
 
 pub struct FenceSharedThread;
+#[horsies::task]
 impl BlockingTask for FenceSharedThread {
     const NAME: &'static str = "e2e_fence_shared_thread";
     type Input = ();
@@ -118,6 +122,7 @@ impl BlockingTask for FenceSharedThread {
 }
 
 pub struct FenceRetry;
+#[horsies::task]
 impl Task for FenceRetry {
     const NAME: &'static str = "e2e_fence_retry";
     type Input = TokenInput;

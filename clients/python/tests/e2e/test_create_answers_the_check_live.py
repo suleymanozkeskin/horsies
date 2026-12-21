@@ -55,7 +55,7 @@ async def _durable_body(ctx: AsyncWorkflowContext, data: _StepIn) -> WorkflowRes
     return horsies.Ok(data.value)
 
 
-def _definitions(*workflows: Any, tasks: tuple[Any, ...] = ()) -> horsies.Definitions:
+def _definitions(*workflows: horsies.AnyWorkflow, tasks: tuple[horsies.AnyTask, ...] = ()) -> horsies.Definitions:
     return horsies.Definitions(tasks=(_g_step, _g_sum, *tasks), workflows=(_g_child, *workflows))
 
 

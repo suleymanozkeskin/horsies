@@ -163,6 +163,7 @@ fn block_retry() -> Retry<NoError> {
 }
 
 pub struct HoldQuote;
+#[horsies::task]
 impl BlockingTask for HoldQuote {
     const NAME: &'static str = "mix03_hold_quote";
     type Input = QuoteIn;
@@ -200,6 +201,7 @@ async_effect_task!(
 );
 
 pub struct SealBox;
+#[horsies::task]
 impl Task for SealBox {
     const NAME: &'static str = "mix03_seal_box";
     type Input = SealIn;
@@ -244,6 +246,7 @@ async_effect_task!(
 );
 
 pub struct Summarize;
+#[horsies::task]
 impl Task for Summarize {
     const NAME: &'static str = "mix03_summarize";
     type Input = SummaryIn;
@@ -266,6 +269,7 @@ impl Task for Summarize {
 }
 
 pub struct Blocker;
+#[horsies::task]
 impl Task for Blocker {
     const NAME: &'static str = "mix03_blocker";
     type Input = BlockIn;

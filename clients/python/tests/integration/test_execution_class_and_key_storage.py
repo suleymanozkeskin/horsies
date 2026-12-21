@@ -5,12 +5,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Any
+from typing import Any, Never
 
 import psycopg
 import pytest
 
 import horsies
+from tests.task_support import WEEK, isolated_task, shared_task, thread_task
 
 ISOLATED_MODE, SHARED_ASYNC_MODE, SHARED_THREAD_MODE = 1, 2, 3
 
@@ -20,31 +21,25 @@ class Num:
     n: int
 
 
-def _task(name: str, execution: horsies.Execution, **kwargs: Any) -> Any:
-    return horsies.task(
-        name, execution=execution, timeout=timedelta(seconds=10), retention=horsies.Retention.days(7), **kwargs
-    )
-
-
-@_task('ecs_isolated', horsies.Execution.ISOLATED, cancel_grace=timedelta(seconds=1))
+@isolated_task('ecs_isolated', retention=WEEK)
 async def _isolated(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult[int]:
     _ = attempt
     return horsies.Ok(value.n)
 
 
-@_task('ecs_async', horsies.Execution.SHARED, cancel_grace=timedelta(seconds=2))
+@shared_task('ecs_async', cancel_grace=timedelta(seconds=2), retention=WEEK)
 async def _shared_async(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult[int]:
     _ = attempt
     return horsies.Ok(value.n)
 
 
-@_task('ecs_thread', horsies.Execution.SHARED)
+@thread_task('ecs_thread', retention=WEEK)
 def _shared_thread(attempt: horsies.Attempt, value: Num) -> horsies.TaskResult[int]:
     _ = attempt
     return horsies.Ok(value.n)
 
 
-def _graph_of(name: str, execution: horsies.Execution, task: Any) -> Any:
+def _graph_of(name: str, execution: horsies.Execution, task: horsies.Task[Num, int, Never]) -> horsies.Graph[Num, int]:
     @horsies.graph(
         name,
         version=1,

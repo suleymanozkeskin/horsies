@@ -76,6 +76,7 @@ macro_rules! async_program {
             use super::*;
 
             pub struct Sync;
+            #[horsies::task]
             impl Task for Sync {
                 const NAME: &'static str = "flt03_sync";
                 type Input = SyncIn;

@@ -32,7 +32,6 @@ from horsies.core.client_checks import HOST_FINDING_CODES, HostProblem, HostSubj
 from horsies.core.client_checks.bounds import config_bound_problems, definition_bounds
 from horsies.core.client_checks.durable_scan import DurableBodyScan
 from horsies.core.client_checks.graph_check import GraphBlueprint
-from horsies.core.client_checks.durable_scan import UNREADABLE_BODY, UNRESOLVED_CHILD, UNRESOLVED_STEP
 from horsies.core.codec_failures import DecodeFailure
 from horsies.core.exception_text import exception_end_text
 from horsies.core.codec import (
@@ -222,7 +221,15 @@ def compile_app_definitions(
 ) -> BridgeDict:
     """The definitions as the client declares them, for the check of the core: every number and every task option as
     given (the check owns each bound), the retry codes and the declared error codes with each task. Pure."""
-    from horsies._definitions import DatabaseStepTask, DurableFunction, RunLimit, Task, retention_of
+    from horsies._definitions import (
+        DatabaseStepTask,
+        DurableFunction,
+        Retention,
+        RunLimit,
+        Task,
+        resolved_retention,
+        retention_of,
+    )
 
     ret_seen: set[tuple[str, str, int | None]] = set()
     retention_classes: list[BridgeDict] = []
@@ -298,7 +305,7 @@ def compile_app_definitions(
                         t._execution._on_stop_request, t._execution._on_stop_request_is_set
                     ),
                     'retention': (
-                        _retention_dict(retention_of(cast('Task[Any, Any, Any]', t))) if t._retention_is_set else None
+                        _retention_dict(t._retention) if isinstance(t._retention, Retention) else None
                     ),
                     'retry': _declared_retry(t._retry, t._retry_is_set),
                     'declared_error_codes': decl_codes,
@@ -340,7 +347,7 @@ def compile_app_definitions(
             'wake_up_priority': wf_impl._execution.queue._priority if wf_impl._execution._queue_is_set else None,
             'execution_mode': wf_impl._execution.kind.value,
             'run_limit': _run_limit_binding(wf_impl._run_limit),
-            'retention': _retention_dict(retention_of(wf_impl)) if wf_impl._retention_is_set else None,
+            'retention': _retention_dict(wf_impl._retention) if isinstance(wf_impl._retention, Retention) else None,
             'run_deadline_us': None if wf_impl._deadline is None else td_us(wf_impl._deadline),
             'form': form,
             'run_hooks': [_hook_target_dict(h) for h in wf_impl._end_hooks],
@@ -354,7 +361,7 @@ def compile_app_definitions(
         workflow_versions.append(ver_entry)
 
     for sched in definitions._schedules:
-        code_schedule = _compile_code_schedule(sched, _add_ret, definitions._default_retention)
+        code_schedule = _compile_code_schedule(sched, _add_ret, resolved_retention(definitions._default_retention))
         if code_schedule is not None:
             code_schedules.append(code_schedule)
 
@@ -362,7 +369,9 @@ def compile_app_definitions(
         'queues': _queue_declarations(definitions),
         'retention_classes': retention_classes,
         'default_retention': (
-            _retention_dict(definitions._default_retention) if definitions._default_retention_is_set else None
+            _retention_dict(definitions._default_retention)
+            if isinstance(definitions._default_retention, Retention)
+            else None
         ),
         'error_codes': sorted(error_codes),
         'run_limits': run_limits,
@@ -925,22 +934,6 @@ def _merge_listed_targets(
             dest.append({'kind': kind, 'name': name})
 
 
-def _targets_of_unresolved_calls(
-    unresolved: list[str], definitions: Definitions, own: tuple[str, int]
-) -> list[tuple[str, str]]:
-    """The step targets of the call sites that a scan cannot resolve: every task for a step call, every other workflow
-    for a child call, everything for a body or a context that the scan cannot read (rule of the wait edges: a missed
-    edge stops a run at run time; an extra edge can only refuse a valid program)."""
-    wants_tasks = any(kind in (UNRESOLVED_STEP, UNREADABLE_BODY) for kind in unresolved)
-    wants_workflows = any(kind in (UNRESOLVED_CHILD, UNREADABLE_BODY) for kind in unresolved)
-    targets: list[tuple[str, str]] = []
-    if wants_tasks:
-        targets.extend(('TASK', t.name) for t in definitions._tasks)
-    if wants_workflows:
-        targets.extend(('WORKFLOW', wf.name) for wf in definitions._workflows if wf.name != own[0])
-    return targets
-
-
 def _version_entries(app_defs: BridgeDict) -> list[BridgeDict]:
     """The `workflow_versions` list that `compile_app_definitions` put in `app_defs`."""
     # SAFETY: `compile_app_definitions` builds `workflow_versions` as the list of the version entries (`BridgeDict`).
@@ -1040,7 +1033,6 @@ def _enrich_workflow_version_targets(
             continue
         step_cands = _calls_of(scan, 'step_calls')
         step_cands.extend(('TASK', inline_name) for inline_name in scan['inline_step_tasks'])
-        step_cands.extend(_targets_of_unresolved_calls(scan['unresolved_calls'], definitions, key))
         _merge_listed_targets(_wait_targets_of(ver, 'step_definitions'), step_cands, listed_tasks, listed_workflows)
         if 'observed_definitions' in ver:
             _merge_listed_targets(

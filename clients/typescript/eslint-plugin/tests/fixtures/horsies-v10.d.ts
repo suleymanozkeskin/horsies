@@ -3603,7 +3603,7 @@ export declare function defineDurableFunction<I, O, X extends AnyErrorDefinition
   readonly runLimit?: RunLimit | KeyedRunLimit<NoInfer<I>> | undefined;
   readonly patches?: readonly Patch[] | undefined;
   readonly maxStepsPerSegment?: number | undefined;
-  readonly waitsOn?: readonly (AnyTaskDefinition | AnyWorkflowDefinition)[] | undefined;
+  readonly waitsOn?: readonly (AnyTaskDefinition | DatabaseStepTaskDefinition<unknown, unknown, unknown> | AnyWorkflowDefinition)[] | undefined;
 }): DurableFunctionDefinition<I, O, ErrorOf<X>>;
 
 /** Declares a graph. Required: `name`, `version`, `input`, `output`, `execution`, `deadline`. A graph takes no end
@@ -4897,7 +4897,8 @@ export type CheckProblemCode =
   | "DURATION_NOT_WHOLE_DAYS"
   | "TEXT_NOT_UTF8"
   | "APP_DATABASE_NAME_REPEATED"
-  | "RECORD_UNION_MEMBERS_OVERLAP";
+  | "RECORD_UNION_MEMBERS_OVERLAP"
+  | "WAIT_TARGETS_NOT_DECLARED";
 
 /** What a problem or a finding of `Horsies.create`, `check` or `ops.checkLive` is about (a task, a workflow version, a
  * schedule, a queue, a run limit, a setting), as the core writes it: `task charge`, `workflow order version 2`,

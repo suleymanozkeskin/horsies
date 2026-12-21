@@ -11,6 +11,7 @@ pub const EMAILS: Queue = Queue::new("emails", 1);
 
 pub struct SendWelcomeEmail;
 
+#[horsies::task]
 impl Task for SendWelcomeEmail {
     const NAME: &'static str = "send_welcome_email";
     type Input = WelcomeEmailInput;

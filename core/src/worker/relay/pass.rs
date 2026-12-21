@@ -194,6 +194,7 @@ impl RelayError {
                 | OutboxError::CallOfAnotherDatabase { .. }
                 | OutboxError::CallStorageMismatch { .. }
                 | OutboxError::MalformedPayload { .. }
+                | OutboxError::UnsupportedPayloadVersion { .. }
                 | OutboxError::CorruptCommandRecord { .. },
             ) => false,
         }

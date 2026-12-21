@@ -1,0 +1,277 @@
+"""Generate the exact code sets of API v10 from the core catalog and the model.
+
+1. Reads the closed code lists of the core (core/src/catalog/closed_codes.rs and core/src/check/problem_code.rs in
+   the repository core crate) and compares them with model/catalog.toml. Every difference must be a listed v10
+   change ([catalog_changes]); any other difference is a problem.
+2. Checks that every code of TransientCode, DeployCode, InvalidCallCode, BuiltInCode, WorkflowFailureCause,
+   CancelCause and DeadlineCause is in at least one family, and reports the codes that no call can give.
+3. Writes model/generated/code-sets.toml (the exact set of each call per coded reason class) and
+   python/horsies/_codes.pyi (one Literal alias per profile and class).
+
+Usage: python3 -I tools/gen_code_sets.py [--core <path to the core crate, by default the repository core>] [--check]
+`--check` writes nothing and fails when a generated file differs from what it would write. Exit 0: no problem.
+"""
+
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import model as model_module  # noqa: E402  (the loader sits next to this file)
+
+API_DIR = Path(__file__).resolve().parent.parent
+DEFAULT_CORE = API_DIR.parent / "core"
+CORE_ENUMS = {
+    "TransientCode": "src/catalog/closed_codes.rs",
+    "DeployCode": "src/catalog/closed_codes.rs",
+    "InvalidCallCode": "src/catalog/closed_codes.rs",
+    "BuiltInCode": "src/catalog/closed_codes.rs",
+    "WorkflowFailureCause": "src/catalog/closed_codes.rs",
+    "CancelCause": "src/catalog/closed_codes.rs",
+    "DeadlineCause": "src/catalog/closed_codes.rs",
+    "QuarantineReason": "src/catalog/closed_codes.rs",
+    "CheckProblemCode": "src/check/problem_code.rs",
+}
+COVERED_CATALOGS = (
+    "TransientCode", "DeployCode", "InvalidCallCode", "BuiltInCode", "WorkflowFailureCause", "CancelCause",
+    "DeadlineCause",
+)
+# The Python alias suffix of each profile key.
+ALIAS_KIND = {
+    "TransientError": ("Transient", "TransientCode"),
+    "DeployError": ("Deploy", "DeployCode"),
+    "InvalidCall": ("Invalid", "InvalidCallCode"),
+    "CallerTransactionFailed": ("CallerCause", None),
+    "SystemFailure": ("Failure", None),
+    "Cancelled": ("Cancel", "CancelCause"),
+    "DeadlinePassed": ("Deadline", "DeadlineCause"),
+}
+
+
+def enum_in_file(path: Path, name: str) -> tuple[str, ...] | None:
+    if not path.is_file():
+        return None
+    match = re.search(r"pub enum " + name + r" \{(.*?)\n\}", path.read_text(), re.S)
+    if match is None:
+        return None
+    variants = re.findall(r"^\s+([A-Z][A-Za-z0-9]*),", match.group(1), re.M)
+    return tuple(re.sub(r"(?<!^)(?=[A-Z])", "_", variant).upper() for variant in variants)
+
+
+def core_builtin_end_members(core: Path) -> tuple[str, ...] | None:
+    """Every code that an end record can carry as a built-in failure: the BuiltInCode catalog,
+    the four built-in task code families, the durable step limit codes and TASK_CANCELLED."""
+    catalog = core / "src/catalog/closed_codes.rs"
+    task = core / "src/core/task/error.rs"
+    durable = core / "src/workflow_engine/durable/mod.rs"
+    built_in = enum_in_file(catalog, "BuiltInCode")
+    if built_in is None:
+        return None
+    out: list[str] = list(built_in)
+    for family in ("OperationalCode", "ContractCode", "RetrievalCode", "OutcomeCode"):
+        members = enum_in_file(task, family)
+        if members is None:
+            return None
+        out.extend(members)
+    if durable.is_file():
+        text = durable.read_text()
+        for constant in ("ERROR_CODE_VALUE_TOO_LARGE_TO_RECORD", "ERROR_CODE_VALUE_TOO_LARGE_TO_PUBLISH"):
+            found = re.search(r"pub const " + constant + r': &str = "([A-Z0-9_]+)";', text)
+            if found is None:
+                return None
+            out.append(found.group(1))
+    cancelled = re.search(r'pub const TASK_CANCELLED_CODE: &str = "([A-Z0-9_]+)";', catalog.read_text())
+    if cancelled is None:
+        return None
+    out.append(cancelled.group(1))
+    return tuple(dict.fromkeys(out))
+
+
+def core_enum(core: Path, name: str) -> tuple[str, ...] | None:
+    if name == "BuiltInCode":
+        return core_builtin_end_members(core)
+    path = core / CORE_ENUMS[name]
+    return enum_in_file(path, name)
+
+
+def compare_core(model: model_module.Model, core: Path) -> tuple[list[str], list[str]]:
+    """The planned differences (listed v10 changes) and the problems (unlisted differences)."""
+    planned: list[str] = []
+    problems: list[str] = []
+    for name in CORE_ENUMS:
+        core_members = core_enum(core, name)
+        if core_members is None:
+            problems.append(f"{name}: not found in the core at {core}")
+            continue
+        model_members = model.catalogs[name]
+        changes = model.catalog_changes.get(name, [])
+        added = {change["add"] for change in changes if "add" in change}
+        removed = {change["remove"] for change in changes if "remove" in change}
+        for code in model_members:
+            if code not in core_members:
+                if code in added:
+                    planned.append(f"{name}: the core gains {code}")
+                else:
+                    problems.append(f"{name}: {code} is in the model, not in the core, and no change lists it")
+        for code in core_members:
+            if code not in model_members:
+                if code in removed:
+                    planned.append(f"{name}: the core drops {code}")
+                else:
+                    problems.append(f"{name}: {code} is in the core, not in the model, and no change lists it")
+        for code in added:
+            if code in core_members:
+                planned.append(f"{name}: {code} is listed as added and the core has it already")
+    return planned, problems
+
+
+def coverage(model: model_module.Model) -> tuple[list[str], list[str]]:
+    """Codes in no family (problems) and codes that no call gives (findings)."""
+    problems: list[str] = []
+    findings: list[str] = []
+    given: dict[str, set[str]] = {name: set() for name in COVERED_CATALOGS}
+    for call in model.calls:
+        for key, codes in call.codes.items():
+            for code in codes:
+                for catalog in COVERED_CATALOGS:
+                    if code in model.catalogs[catalog] and _key_takes(key, catalog):
+                        given[catalog].add(code)
+    for name in COVERED_CATALOGS:
+        in_family = {code for family in model.families.values() if family["catalog"] == name for code in family["codes"]}
+        for code in model.catalogs[name]:
+            if code not in in_family:
+                problems.append(f"{name}: {code} is in no family")
+            elif code not in given[name]:
+                findings.append(f"{name}: no call gives {code}")
+    return problems, findings
+
+
+def _key_takes(key: str, catalog: str) -> bool:
+    return {
+        "TransientError": catalog == "TransientCode",
+        "DeployError": catalog == "DeployCode",
+        "InvalidCall": catalog == "InvalidCallCode",
+        "CallerTransactionFailed": catalog in ("TransientCode", "DeployCode", "CallerTransactionCode"),
+        "SystemFailure": catalog in ("BuiltInCode", "WorkflowFailureCause"),
+        "Cancelled": catalog == "CancelCause",
+        "DeadlinePassed": catalog == "DeadlineCause",
+    }[key]
+
+
+def ordered(model: model_module.Model, key: str, codes: tuple[str, ...]) -> list[tuple[str, str]]:
+    """(catalog, code) pairs of a code set, in catalog order."""
+    out: list[tuple[str, str]] = []
+    for catalog in ("TransientCode", "DeployCode", "CallerTransactionCode", "InvalidCallCode", "BuiltInCode",
+                    "WorkflowFailureCause", "CancelCause", "DeadlineCause"):
+        if not _key_takes(key, catalog):
+            continue
+        members = model.catalogs[catalog]
+        out.extend((catalog, code) for code in members if code in codes)
+    return out
+
+
+def camel(name: str) -> str:
+    return "".join(part.capitalize() for part in name.split("_"))
+
+
+def render_code_sets(model: model_module.Model) -> str:
+    lines = [
+        "# Generated by tools/gen_code_sets.py from model/catalog.toml and the calls. Do not edit.",
+        "# The exact code set of each call, and of each found value of a read, per coded reason class (catalog order).",
+        "",
+    ]
+    for call in sorted(model.calls, key=lambda c: c.id):
+        if not call.codes:
+            continue
+        lines.append(f'[call."{call.id}"]')
+        for key in model_module.PROFILE_KEYS:
+            codes = call.codes.get(key)
+            if not codes:
+                continue
+            items = ", ".join(f'"{code}"' for _, code in ordered(model, key, codes))
+            lines.append(f"{key} = [{items}]")
+        lines.append("")
+    for key in sorted(model.found_values):
+        value = model.found_values[key]
+        lines.append(f'[found_value."{key}"]')
+        for coded in model_module.PROFILE_KEYS:
+            codes = value.codes.get(coded)
+            if not codes:
+                continue
+            items = ", ".join(f'"{code}"' for _, code in ordered(model, coded, codes))
+            lines.append(f"{coded} = [{items}]")
+        lines.append("")
+    return "\n".join(lines)
+
+
+def render_python(model: model_module.Model) -> str:
+    lines = [
+        "# Generated by tools/gen_code_sets.py from model/catalog.toml. Do not edit.",
+        "# One Literal alias per code profile and coded reason class: the exact codes that the calls of the profile",
+        "# can give. A coded reason class takes one of them as its type argument (`TransientError[SendTransient]`).",
+        "",
+        "from enum import StrEnum",
+        "from typing import Literal",
+        "",
+        "from ._reasons import (",
+        "    BuiltInCode, CallerTransactionCode, CancelCause, DeadlineCause, DeployCode, InvalidCallCode, TransientCode,",
+        "    WorkflowFailureCause,",
+        ")",
+        "",
+    ]
+    lines.append("class OutcomeKind(StrEnum):")
+    lines.append('    """The kind of every outcome: a declared error code may not take one of them (`ERROR_CODE_RESERVED`)."""')
+    for kind in model.outcome_kinds():
+        lines.append(f'    {kind} = "{kind}"')
+    lines.append("")
+    for profile_name in sorted(model.profiles):
+        profile = model.profiles[profile_name]
+        for key in model_module.PROFILE_KEYS:
+            codes = profile.get(key)
+            if not codes:
+                continue
+            kind, _ = ALIAS_KIND[key]
+            members = ", ".join(f"{catalog}.{code}" for catalog, code in ordered(model, key, codes))
+            lines.append(f"type {camel(profile_name)}{kind} = Literal[{members}]")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    _ = parser.add_argument("--core", type=Path, default=DEFAULT_CORE)
+    _ = parser.add_argument("--check", action="store_true")
+    args = parser.parse_args()
+    model = model_module.load()
+    problems = list(model.problems)
+    planned, core_problems = compare_core(model, args.core)
+    problems.extend(core_problems)
+    coverage_problems, findings = coverage(model)
+    problems.extend(coverage_problems)
+    outputs = {
+        API_DIR / "model" / "generated" / "code-sets.toml": render_code_sets(model),
+        API_DIR / "python" / "horsies" / "_codes.pyi": render_python(model),
+    }
+    for path, text in outputs.items():
+        if args.check:
+            if not path.is_file() or path.read_text() != text:
+                problems.append(f"{path.relative_to(API_DIR)}: differs from the generated text")
+        else:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            _ = path.write_text(text)
+    for line in planned:
+        print(f"planned core change: {line}")
+    for line in findings:
+        print(f"finding: {line}")
+    for line in problems:
+        print(f"problem: {line}")
+    print(f"core {args.core}: {len(planned)} planned changes, {len(findings)} codes no call gives, "
+          f"{len(problems)} problems")
+    return 1 if problems else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

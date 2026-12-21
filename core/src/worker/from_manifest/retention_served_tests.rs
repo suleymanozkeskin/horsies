@@ -77,7 +77,24 @@ async fn advance_clock_days(database: &TestDatabase, days: i64) {
         .expect("advance the test clock");
 }
 
-async fn first_leaf_detach_pending(database: &TestDatabase, class: i16) -> bool {
+async fn oldest_leaf_name(database: &TestDatabase, class: i16) -> Option<String> {
+    database
+        .client()
+        .query_opt(
+            "SELECT c.relname \
+             FROM pg_inherits i \
+             JOIN pg_class c ON c.oid = i.inhrelid \
+             JOIN pg_namespace n ON n.oid = c.relnamespace \
+             WHERE n.nspname = 'horsies' AND c.relname LIKE $1 \
+             ORDER BY c.relname LIMIT 1",
+            &[&format!("horsies\\_task\\_runs\\_c{class}\\_%")],
+        )
+        .await
+        .expect("read the oldest leaf name")
+        .map(|row| row.get(0))
+}
+
+async fn leaf_detach_pending(database: &TestDatabase, leaf_name: &str) -> bool {
     database
         .client()
         .query_one(
@@ -85,8 +102,8 @@ async fn first_leaf_detach_pending(database: &TestDatabase, class: i16) -> bool 
              FROM pg_inherits i \
              JOIN pg_class c ON c.oid = i.inhrelid \
              JOIN pg_namespace n ON n.oid = c.relnamespace \
-             WHERE n.nspname = 'horsies' AND c.relname LIKE $1",
-            &[&format!("horsies\\_task\\_runs\\_c{class}\\_%")],
+             WHERE n.nspname = 'horsies' AND c.relname = $1",
+            &[&leaf_name],
         )
         .await
         .expect("read the detach pending flag")
@@ -129,6 +146,9 @@ async fn a_served_worker_closes_detaches_and_drops_a_range_as_the_test_clock_pas
     })
     .await;
 
+    let first_leaf = oldest_leaf_name(&database, class)
+        .await
+        .expect("the oldest leaf exists");
     let reader = database.connect().await;
     reader.batch_execute("BEGIN").await.expect("begin");
     reader
@@ -141,7 +161,7 @@ async fn a_served_worker_closes_detaches_and_drops_a_range_as_the_test_clock_pas
         STEP_WAIT,
         || async {
             oldest_range(&database, class).await.map(|range| range.0) == Some(3)
-                && first_leaf_detach_pending(&database, class).await
+                && leaf_detach_pending(&database, &first_leaf).await
         },
     )
     .await;
@@ -152,7 +172,7 @@ async fn a_served_worker_closes_detaches_and_drops_a_range_as_the_test_clock_pas
         oldest_range(&database, class).await.map(|range| range.0) == Some(4)
     })
     .await;
-    assert!(!first_leaf_detach_pending(&database, class).await);
+    assert!(!leaf_detach_pending(&database, &first_leaf).await);
 
     let stopped = worker.stop().await;
     assert_stopped_clean(&stopped);

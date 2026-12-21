@@ -1,0 +1,83 @@
+# horsies API v10: the TypeScript projection's own forms of the model (tools/check_parity.py --language typescript
+# reads it). The keys are those of forms-rust.toml. Member names are the model names in camelCase; outcome and reason
+# kinds are the model names in SCREAMING_SNAKE_CASE (`MaybeSent` -> "MAYBE_SENT").
+# [surface]: model surface -> the TypeScript types that carry its calls (space-separated). An exported name can be a type
+#   and a value at once (`TaskRunId` the interface and `TaskRunId.parse`): its members are the members of both.
+# Every form records how TypeScript spells the model call.
+
+[surface]
+app = "Horsies"
+no_wait_app = "NoWaitApp"
+caller_transaction = "CallerTransaction"
+outbox_transaction = "OutboxTransaction"
+schedules = "Schedules"
+queues = "Queues"
+limits = "Limits"
+feed = "Feed"
+ops = "Ops"
+attempt = "Attempt"
+workflow_context = "WorkflowContext"
+graph_builder = "GraphBuilder"
+test_runtime = "TestRuntime"
+test_clock = "TestClock"
+module = "<module>"
+output_writer = "OutputWriter"
+change_of = "ChangeOf"
+deferred_call = "DeferredCall"
+task = "TaskDefinition"
+durable_function = "DurableFunctionDefinition"
+graph = "GraphDefinition"
+schedule_pattern = "SchedulePattern"
+work_node = "WorkNode"
+graph_child_node = "GraphChildNode"
+task_run_ref = "TaskRunRef"
+durable_run_ref = "DurableRunRef"
+graph_run_ref = "GraphRunRef"
+task_run_id = "TaskRunId"
+workflow_run_id = "WorkflowRunId"
+quarantine_id = "QuarantineId"
+worker_id = "WorkerId"
+feed_position = "FeedPosition"
+change_token = "ChangeToken"
+page_cursor = "PageCursor"
+
+[[form]]
+call = "app.create"
+kind = "namespace"
+names = ["create"]
+text = "a static member of the namespace value Horsies: `Horsies.create(...)`"
+source = "a static member of the namespace value Horsies: `Horsies.create(...)`"
+
+[[form]]
+call = "test_runtime.create"
+kind = "namespace"
+names = ["create"]
+text = "a static member of the namespace value TestRuntime: `TestRuntime.create(...)`"
+source = "a static member of the namespace value TestRuntime: `TestRuntime.create(...)`"
+
+[[form]]
+call = "app.close"
+kind = "scope"
+names = ["close", "[Symbol.asyncDispose]"]
+text = "close() and `await using app` (Symbol.asyncDispose)"
+source = "close() and `await using app` (Symbol.asyncDispose)"
+
+[[form]]
+call = "test_runtime.close"
+kind = "scope"
+names = ["close", "[Symbol.asyncDispose]"]
+text = "close() and `await using runtime`"
+source = "close() and `await using runtime`"
+
+# A record member that TypeScript has and the model does not: the one value of a member that tells the variants of a
+# union apart (`StepFacts` is discriminated by `state`, and `kind` is the kind of the step). Rust and Python have no
+# such member: they tell variants apart by type.
+[[discriminant]]
+record = "StepEnded"
+field = "state"
+value = "ENDED"
+text = "StepEnded.state is the one value \"ENDED\": the state word of an ended step is derived from its `end`, so no state is stored"
+source = "StepEnded.state is the one value \"ENDED\": the state word of an ended step is derived from its `end`, so no state is stored"
+
+[types]
+RunRefOf = "RunRefOf<typeof definition>: the ref type of a task, durable-function or graph definition, a type name and not a call; definition.ref(id) is the call"

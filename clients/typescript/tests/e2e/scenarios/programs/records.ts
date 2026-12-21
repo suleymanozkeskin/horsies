@@ -22,7 +22,6 @@
 
 import {
   AllOf,
-  Definitions,
   Duration,
   Instant,
   Retry,
@@ -52,6 +51,7 @@ import {
   factsOf,
   type Mode,
   type WorkerProfileOptions,
+  scenarioDefinitions,
 } from "./common.ts";
 
 export const STORED_VALUE_LIMIT_BYTES = 64 * 1024;
@@ -898,7 +898,7 @@ export function program(): Program {
     },
   });
 
-  const definitions = Definitions({
+  const definitions = scenarioDefinitions({
     tasks: [
       doubleIntBody,
       halveFloatBody,

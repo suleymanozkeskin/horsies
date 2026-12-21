@@ -160,8 +160,8 @@ INSERT INTO horsies_queues (queue_id, priority, permit_cap_kind, name)
 VALUES (3, 50, 1, 'q.new');
 INSERT INTO horsies_task_options (options_id, options_digest, options)
 VALUES (2, '00000000-0000-0000-0000-000000000002', '\x0b');
-INSERT INTO horsies_task_names (task_name_id, options_id, registered_by, queue_id, kind, execution_mode, name, run_limit_id, run_limit_scope)
-VALUES (9, 1, 2, NULL, 2, NULL, 'bench.dbstep', NULL, NULL);
+INSERT INTO horsies_task_names (task_name_id, options_id, registered_by, queue_id, kind, execution_mode, name, run_limit_id, run_limit_scope, retention_class_id)
+VALUES (9, 1, 2, NULL, 2, NULL, 'bench.dbstep', NULL, NULL, NULL);
 -- the send statement's registry part (2.1.1 step 2a): the route by the row's queue or the per-send queue, and the mode
 CREATE FUNCTION am_send_reg(p_task int, p_queue smallint) RETURNS TABLE (route_id int, options_id int) LANGUAGE sql AS $f$
 SELECT r.route_id, t.options_id FROM horsies_task_names t

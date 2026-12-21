@@ -7,7 +7,7 @@ recorded step of every call."""
 from __future__ import annotations
 
 from datetime import timedelta
-from typing import Any, Final
+from typing import Final
 
 import pytest
 
@@ -57,7 +57,7 @@ def expected_step_kinds(*, supervisor_signals: bool, inline_checkpoint: bool) ->
     return [horsies.StepKind.START] * 3 + after
 
 
-async def check_cancelled_by_reads(app: horsies.AsyncHorsies, listener: Any, cause: horsies.CancelCause) -> None:
+async def check_cancelled_by_reads(app: horsies.AsyncHorsies, listener: horsies.AnyWorkflowRunRef, cause: horsies.CancelCause) -> None:
     """outcome_everywhere for a run that the supervisor commanded, by the reads that do not need its history: `app.wait`
     and `app.state`."""
     waited = await app.wait(listener, max_wait=timedelta(0))
@@ -68,11 +68,11 @@ async def check_cancelled_by_reads(app: horsies.AsyncHorsies, listener: Any, cau
     assert state.value.state == horsies.RunEnded(end=horsies.RunEndKind.CANCELLED), state
 
 
-async def count_events(app: horsies.AsyncHorsies, run: Any, kind: type) -> int:
+async def count_events(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, kind: type[horsies.WorkflowRunEvent]) -> int:
     return len(inv.events_of(await inv.history(app, run), kind))
 
 
-async def wait_for_checkpoint(app: horsies.AsyncHorsies, url: str, root: Any) -> None:
+async def wait_for_checkpoint(app: horsies.AsyncHorsies, url: str, root: horsies.AnyWorkflowRunRef) -> None:
     """Wait until the inline step stands at its gate; a supervisor that ends first fails the wait at once."""
 
     async def read() -> bool | None:
@@ -175,16 +175,16 @@ async def run_fleet(scenario: Scenario, mode: Mode, *, supervisor_signals: bool,
         ) == 1
         tidy_step = next(s for s in await inv.steps(app, sweeper) if s.kind is horsies.StepKind.TASK)
         tidy_read = await app.step(sweeper, tidy_step.number, prog.tidy)
-        assert isinstance(tidy_read, horsies.Found) and isinstance(tidy_read.value.facts.run, horsies.StepHasRun)
-        tidy_run = prog.tidy.ref(tidy_read.value.facts.run.run)
+        assert isinstance(tidy_read, horsies.Found)
+        tidy_run = prog.tidy.ref(inv.task_run_id_of_step(tidy_read.value.facts))
         checkpoint_steps = [
             s for s in await inv.steps(app, root)
             if s.kind in (horsies.StepKind.INLINE_TASK, horsies.StepKind.TASK)
         ]
         assert len(checkpoint_steps) == 1, checkpoint_steps
         checkpoint_read = await app.step(root, checkpoint_steps[0].number, prog.checkpoint)
-        assert isinstance(checkpoint_read, horsies.Found) and isinstance(checkpoint_read.value.facts.run, horsies.StepHasRun)
-        checkpoint_run = prog.checkpoint.ref(checkpoint_read.value.facts.run.run)
+        assert isinstance(checkpoint_read, horsies.Found)
+        checkpoint_run = prog.checkpoint.ref(inv.task_run_id_of_step(checkpoint_read.value.facts))
         task_origins = {
             ('tidy', SWEEPER): (tidy_run, horsies.SentByRun(run=sweeper.id, step=tidy_step.number)),
             ('checkpoint', LABEL): (
@@ -196,7 +196,7 @@ async def run_fleet(scenario: Scenario, mode: Mode, *, supervisor_signals: bool,
                 horsies.SentByRun(run=listener.id, step=hold_step.number),
             ),
         }
-        for (body, key), (run, origin) in task_origins.items():
+        for run, origin in task_origins.values():
             await inv.check_origin(app, run, origin)
 
         # effects_once, bodies_bounded, no_overlap, lineage, outcome_everywhere on a fresh app, no_stuck_run.
@@ -247,7 +247,7 @@ async def test_ctl_06_bug_the_worker_dies_while_the_checkpoint_is_an_inline_step
     await run_fleet(scenario, mode, supervisor_signals=False, inline_checkpoint=True)
 
 
-async def wait_for_starts(app: horsies.AsyncHorsies, root: Any, url: str, body: str, key: str, count: int) -> None:
+async def wait_for_starts(app: horsies.AsyncHorsies, root: horsies.AnyWorkflowRunRef, url: str, body: str, key: str, count: int) -> None:
     """Wait until `body` started `count` times for `key`; a supervisor that ends first fails the wait at once."""
 
     async def read() -> bool | None:

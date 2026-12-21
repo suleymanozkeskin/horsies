@@ -1,7 +1,6 @@
 // Scenario CMP-07: an org-chart walk that reaches the depth limit, and a chain of end hooks that reaches it.
 
 import {
-  Definitions,
   Duration,
   EndHook,
   Retry,
@@ -29,6 +28,7 @@ import {
   factsOf,
   type Mode,
   type WorkerProfileOptions,
+  scenarioDefinitions,
 } from "./common.ts";
 
 export const TREE_DEPTH_LIMIT = 32;
@@ -224,7 +224,7 @@ export function program(mode: Mode): Program {
   chains.reverse();
   chainBodies.reverse();
 
-  const definitions = Definitions({
+  const definitions = scenarioDefinitions({
     tasks: [visit.body, stamp.body],
     workflows: [walkBody, ...chainBodies],
   });

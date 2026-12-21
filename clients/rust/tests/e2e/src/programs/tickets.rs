@@ -96,6 +96,7 @@ macro_rules! async_program {
 
             pub struct OpenTicket;
 
+            #[horsies::task]
             impl Task for OpenTicket {
                 const NAME: &'static str = "sig01_open_ticket";
                 type Input = TicketIn;
@@ -120,6 +121,7 @@ macro_rules! async_program {
 
             pub struct LogReply;
 
+            #[horsies::task]
             impl Task for LogReply {
                 const NAME: &'static str = "sig01_log_reply";
                 type Input = LogIn;
@@ -224,6 +226,7 @@ pub mod shared_thread {
 
     pub struct OpenTicket;
 
+    #[horsies::task]
     impl BlockingTask for OpenTicket {
         const NAME: &'static str = "sig01_open_ticket";
         type Input = TicketIn;
@@ -248,6 +251,7 @@ pub mod shared_thread {
 
     pub struct LogReply;
 
+    #[horsies::task]
     impl BlockingTask for LogReply {
         const NAME: &'static str = "sig01_log_reply";
         type Input = LogIn;

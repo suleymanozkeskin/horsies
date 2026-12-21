@@ -61,6 +61,7 @@ impl Drop for ScratchDatabase {
 
 struct EchoTask;
 
+#[horsies::task]
 impl Task for EchoTask {
     const NAME: &'static str = "caller_echo";
     type Input = String;

@@ -333,6 +333,7 @@ fn l2_l5_retry() -> Retry<FaultError> {
 
 pub struct FaultHealthcheck;
 
+#[horsies::task]
 impl Task for FaultHealthcheck {
     const NAME: &'static str = "fault_healthcheck";
     type Input = EmptyInput;
@@ -350,6 +351,7 @@ impl Task for FaultHealthcheck {
 
 pub struct FaultEcho;
 
+#[horsies::task]
 impl Task for FaultEcho {
     const NAME: &'static str = "fault_echo";
     type Input = LabelInput;
@@ -367,6 +369,7 @@ impl Task for FaultEcho {
 
 pub struct FaultL3StartProbe;
 
+#[horsies::task]
 impl horsies::BlockingTask for FaultL3StartProbe {
     const NAME: &'static str = "fault_l3_start_probe";
     type Input = L3StartProbeInput;
@@ -480,6 +483,7 @@ fn run_l2_body_sync(
 
 pub struct FaultL2FinalizeOnce;
 
+#[horsies::task]
 impl horsies::BlockingTask for FaultL2FinalizeOnce {
     const NAME: &'static str = "fault_l2_finalize_once";
     type Input = L2L5Input;
@@ -501,6 +505,7 @@ impl horsies::BlockingTask for FaultL2FinalizeOnce {
 
 pub struct FaultL2FinalizeRetryable;
 
+#[horsies::task]
 impl horsies::BlockingTask for FaultL2FinalizeRetryable {
     const NAME: &'static str = "fault_l2_finalize_retryable";
     type Input = L2L5Input;
@@ -627,6 +632,7 @@ fn run_l5_sync_body(
 
 pub struct FaultL5Zombie;
 
+#[horsies::task]
 impl horsies::BlockingTask for FaultL5Zombie {
     const NAME: &'static str = "fault_l5_zombie";
     type Input = L2L5Input;
@@ -655,6 +661,7 @@ impl horsies::BlockingTask for FaultL5Zombie {
 
 pub struct FaultL5ZombieDefaultPolicy;
 
+#[horsies::task]
 impl horsies::BlockingTask for FaultL5ZombieDefaultPolicy {
     const NAME: &'static str = "fault_l5_zombie_default_policy";
     type Input = L2L5Input;
@@ -778,6 +785,7 @@ async fn run_l5_async_body(
 
 pub struct FaultL5ZombieSharedAsync;
 
+#[horsies::task]
 impl Task for FaultL5ZombieSharedAsync {
     const NAME: &'static str = "fault_l5_zombie_shared_async";
     type Input = L2L5Input;
@@ -804,6 +812,7 @@ impl Task for FaultL5ZombieSharedAsync {
 
 pub struct FaultL5ZombieSharedThread;
 
+#[horsies::task]
 impl horsies::BlockingTask for FaultL5ZombieSharedThread {
     const NAME: &'static str = "fault_l5_zombie_shared_thread";
     type Input = L2L5Input;
@@ -835,6 +844,7 @@ impl horsies::BlockingTask for FaultL5ZombieSharedThread {
 
 pub struct FaultL47SendInEcho;
 
+#[horsies::task]
 impl Task for FaultL47SendInEcho {
     const NAME: &'static str = "fault_l47_send_in_echo";
     type Input = LabelInput;
@@ -852,6 +862,7 @@ impl Task for FaultL47SendInEcho {
 
 pub struct FaultL48SendInEcho;
 
+#[horsies::task]
 impl Task for FaultL48SendInEcho {
     const NAME: &'static str = "fault_l48_send_in_echo";
     type Input = LabelInput;
@@ -869,6 +880,7 @@ impl Task for FaultL48SendInEcho {
 
 pub struct FaultL48RerunSource;
 
+#[horsies::task]
 impl Task for FaultL48RerunSource {
     const NAME: &'static str = "fault_l48_rerun_source";
     type Input = RerunSourceInput;

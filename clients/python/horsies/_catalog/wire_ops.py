@@ -352,6 +352,9 @@ __all__ = [
     'RerunWorkflowRunReqWorkflowFormDurableFunction',
     'RerunWorkflowRunReqWorkflowForm',
     'RerunWorkflowRunReqWorkflow',
+    'RerunWorkflowRunReqFormGraph',
+    'RerunWorkflowRunReqFormDurableFunction',
+    'RerunWorkflowRunReqForm',
     'RerunWorkflowRunReq',
     'RerunWorkflowRunAnsAnswerStartedLimitUnlimited',
     'RerunWorkflowRunAnsAnswerStartedLimitHoldsPlace',
@@ -458,7 +461,14 @@ __all__ = [
     'CallAnswerAnsAppliedOutcomeTaskBatchApplied',
     'CallAnswerAnsAppliedOutcomeWorkflowStarted',
     'CallAnswerAnsAppliedOutcomeWorkflowKeyReplayed',
+    'CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedFormGraph',
+    'CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedFormDurableFunction',
+    'CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedForm',
     'CallAnswerAnsAppliedOutcomeWorkflowRerunApplied',
+    'CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedFormGraph',
+    'CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedFormDurableFunction',
+    'CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedForm',
+    'CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayed',
     'CallAnswerAnsAppliedOutcomeWorkflowBatchAppliedItemsItem',
     'CallAnswerAnsAppliedOutcomeWorkflowBatchApplied',
     'CallAnswerAnsAppliedOutcomeSignalSentReceiver',
@@ -572,6 +582,11 @@ __all__ = [
     'SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowForm',
     'SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflow',
     'SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionSignalTarget',
+    'SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionTaskById',
+    'SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormGraph',
+    'SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormDurableFunction',
+    'SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdForm',
+    'SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowById',
     'SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinition',
     'SendTaskInCallerAnsHorsiesOutcomeWrittenCall',
     'SendTaskInCallerAnsHorsiesOutcomeWritten',
@@ -603,6 +618,11 @@ __all__ = [
     'SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowForm',
     'SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflow',
     'SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionSignalTarget',
+    'SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionTaskById',
+    'SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormGraph',
+    'SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormDurableFunction',
+    'SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdForm',
+    'SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowById',
     'SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinition',
     'SendTaskInCallerAnsHorsiesOutcomeDeferredCall',
     'SendTaskInCallerAnsHorsiesOutcomeDeferred',
@@ -636,6 +656,11 @@ __all__ = [
     'SendTaskInCallerAnsQueuedCallDefinitionWorkflowForm',
     'SendTaskInCallerAnsQueuedCallDefinitionWorkflow',
     'SendTaskInCallerAnsQueuedCallDefinitionSignalTarget',
+    'SendTaskInCallerAnsQueuedCallDefinitionTaskById',
+    'SendTaskInCallerAnsQueuedCallDefinitionWorkflowByIdFormGraph',
+    'SendTaskInCallerAnsQueuedCallDefinitionWorkflowByIdFormDurableFunction',
+    'SendTaskInCallerAnsQueuedCallDefinitionWorkflowByIdForm',
+    'SendTaskInCallerAnsQueuedCallDefinitionWorkflowById',
     'SendTaskInCallerAnsQueuedCallDefinition',
     'SendTaskInCallerAnsQueuedCall',
     'SendTaskInCallerAnsQueued',
@@ -703,6 +728,11 @@ __all__ = [
     'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowForm',
     'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflow',
     'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionSignalTarget',
+    'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionTaskById',
+    'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormGraph',
+    'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormDurableFunction',
+    'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdForm',
+    'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowById',
     'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinition',
     'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCall',
     'SendTaskBatchInCallerAnsHorsiesOutcomeWritten',
@@ -734,6 +764,11 @@ __all__ = [
     'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowForm',
     'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflow',
     'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionSignalTarget',
+    'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionTaskById',
+    'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormGraph',
+    'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormDurableFunction',
+    'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdForm',
+    'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowById',
     'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinition',
     'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCall',
     'SendTaskBatchInCallerAnsHorsiesOutcomeDeferred',
@@ -767,6 +802,11 @@ __all__ = [
     'SendTaskBatchInCallerAnsQueuedCallDefinitionWorkflowForm',
     'SendTaskBatchInCallerAnsQueuedCallDefinitionWorkflow',
     'SendTaskBatchInCallerAnsQueuedCallDefinitionSignalTarget',
+    'SendTaskBatchInCallerAnsQueuedCallDefinitionTaskById',
+    'SendTaskBatchInCallerAnsQueuedCallDefinitionWorkflowByIdFormGraph',
+    'SendTaskBatchInCallerAnsQueuedCallDefinitionWorkflowByIdFormDurableFunction',
+    'SendTaskBatchInCallerAnsQueuedCallDefinitionWorkflowByIdForm',
+    'SendTaskBatchInCallerAnsQueuedCallDefinitionWorkflowById',
     'SendTaskBatchInCallerAnsQueuedCallDefinition',
     'SendTaskBatchInCallerAnsQueuedCall',
     'SendTaskBatchInCallerAnsQueued',
@@ -818,6 +858,11 @@ __all__ = [
     'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowForm',
     'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflow',
     'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionSignalTarget',
+    'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionTaskById',
+    'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormGraph',
+    'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormDurableFunction',
+    'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdForm',
+    'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowById',
     'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinition',
     'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCall',
     'RerunTaskRunInCallerAnsHorsiesOutcomeWritten',
@@ -850,6 +895,11 @@ __all__ = [
     'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowForm',
     'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflow',
     'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionSignalTarget',
+    'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionTaskById',
+    'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormGraph',
+    'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormDurableFunction',
+    'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdForm',
+    'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowById',
     'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinition',
     'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCall',
     'RerunTaskRunInCallerAnsHorsiesOutcomeDeferred',
@@ -884,6 +934,11 @@ __all__ = [
     'RerunTaskRunInCallerAnsQueuedCallDefinitionWorkflowForm',
     'RerunTaskRunInCallerAnsQueuedCallDefinitionWorkflow',
     'RerunTaskRunInCallerAnsQueuedCallDefinitionSignalTarget',
+    'RerunTaskRunInCallerAnsQueuedCallDefinitionTaskById',
+    'RerunTaskRunInCallerAnsQueuedCallDefinitionWorkflowByIdFormGraph',
+    'RerunTaskRunInCallerAnsQueuedCallDefinitionWorkflowByIdFormDurableFunction',
+    'RerunTaskRunInCallerAnsQueuedCallDefinitionWorkflowByIdForm',
+    'RerunTaskRunInCallerAnsQueuedCallDefinitionWorkflowById',
     'RerunTaskRunInCallerAnsQueuedCallDefinition',
     'RerunTaskRunInCallerAnsQueuedCall',
     'RerunTaskRunInCallerAnsQueued',
@@ -947,6 +1002,11 @@ __all__ = [
     'StartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowForm',
     'StartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflow',
     'StartWorkflowInCallerAnsSameDatabaseCallDefinitionSignalTarget',
+    'StartWorkflowInCallerAnsSameDatabaseCallDefinitionTaskById',
+    'StartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormGraph',
+    'StartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormDurableFunction',
+    'StartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdForm',
+    'StartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowById',
     'StartWorkflowInCallerAnsSameDatabaseCallDefinition',
     'StartWorkflowInCallerAnsSameDatabaseCall',
     'StartWorkflowInCallerAnsSameDatabase',
@@ -978,6 +1038,11 @@ __all__ = [
     'StartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowForm',
     'StartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflow',
     'StartWorkflowInCallerAnsAppOutboxCallDefinitionSignalTarget',
+    'StartWorkflowInCallerAnsAppOutboxCallDefinitionTaskById',
+    'StartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormGraph',
+    'StartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormDurableFunction',
+    'StartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdForm',
+    'StartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowById',
     'StartWorkflowInCallerAnsAppOutboxCallDefinition',
     'StartWorkflowInCallerAnsAppOutboxCall',
     'StartWorkflowInCallerAnsAppOutbox',
@@ -1041,6 +1106,11 @@ __all__ = [
     'StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionWorkflowForm',
     'StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionWorkflow',
     'StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionSignalTarget',
+    'StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionTaskById',
+    'StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormGraph',
+    'StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormDurableFunction',
+    'StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionWorkflowByIdForm',
+    'StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionWorkflowById',
     'StartWorkflowBatchInCallerAnsSameDatabaseCallDefinition',
     'StartWorkflowBatchInCallerAnsSameDatabaseCall',
     'StartWorkflowBatchInCallerAnsSameDatabase',
@@ -1072,6 +1142,11 @@ __all__ = [
     'StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionWorkflowForm',
     'StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionWorkflow',
     'StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionSignalTarget',
+    'StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionTaskById',
+    'StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormGraph',
+    'StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormDurableFunction',
+    'StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionWorkflowByIdForm',
+    'StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionWorkflowById',
     'StartWorkflowBatchInCallerAnsAppOutboxCallDefinition',
     'StartWorkflowBatchInCallerAnsAppOutboxCall',
     'StartWorkflowBatchInCallerAnsAppOutbox',
@@ -1088,6 +1163,9 @@ __all__ = [
     'RerunWorkflowRunInCallerReqCallWorkflowFormDurableFunction',
     'RerunWorkflowRunInCallerReqCallWorkflowForm',
     'RerunWorkflowRunInCallerReqCallWorkflow',
+    'RerunWorkflowRunInCallerReqCallFormGraph',
+    'RerunWorkflowRunInCallerReqCallFormDurableFunction',
+    'RerunWorkflowRunInCallerReqCallForm',
     'RerunWorkflowRunInCallerReqCall',
     'RerunWorkflowRunInCallerReq',
     'RerunWorkflowRunInCallerAnsWrittenLimitUnlimited',
@@ -1123,6 +1201,11 @@ __all__ = [
     'RerunWorkflowRunInCallerAnsWrittenCallDefinitionWorkflowForm',
     'RerunWorkflowRunInCallerAnsWrittenCallDefinitionWorkflow',
     'RerunWorkflowRunInCallerAnsWrittenCallDefinitionSignalTarget',
+    'RerunWorkflowRunInCallerAnsWrittenCallDefinitionTaskById',
+    'RerunWorkflowRunInCallerAnsWrittenCallDefinitionWorkflowByIdFormGraph',
+    'RerunWorkflowRunInCallerAnsWrittenCallDefinitionWorkflowByIdFormDurableFunction',
+    'RerunWorkflowRunInCallerAnsWrittenCallDefinitionWorkflowByIdForm',
+    'RerunWorkflowRunInCallerAnsWrittenCallDefinitionWorkflowById',
     'RerunWorkflowRunInCallerAnsWrittenCallDefinition',
     'RerunWorkflowRunInCallerAnsWrittenCall',
     'RerunWorkflowRunInCallerAnsWritten',
@@ -1154,6 +1237,11 @@ __all__ = [
     'RerunWorkflowRunInCallerAnsHeldCallDefinitionWorkflowForm',
     'RerunWorkflowRunInCallerAnsHeldCallDefinitionWorkflow',
     'RerunWorkflowRunInCallerAnsHeldCallDefinitionSignalTarget',
+    'RerunWorkflowRunInCallerAnsHeldCallDefinitionTaskById',
+    'RerunWorkflowRunInCallerAnsHeldCallDefinitionWorkflowByIdFormGraph',
+    'RerunWorkflowRunInCallerAnsHeldCallDefinitionWorkflowByIdFormDurableFunction',
+    'RerunWorkflowRunInCallerAnsHeldCallDefinitionWorkflowByIdForm',
+    'RerunWorkflowRunInCallerAnsHeldCallDefinitionWorkflowById',
     'RerunWorkflowRunInCallerAnsHeldCallDefinition',
     'RerunWorkflowRunInCallerAnsHeldCall',
     'RerunWorkflowRunInCallerAnsHeld',
@@ -1185,6 +1273,11 @@ __all__ = [
     'RerunWorkflowRunInCallerAnsDeferredCallDefinitionWorkflowForm',
     'RerunWorkflowRunInCallerAnsDeferredCallDefinitionWorkflow',
     'RerunWorkflowRunInCallerAnsDeferredCallDefinitionSignalTarget',
+    'RerunWorkflowRunInCallerAnsDeferredCallDefinitionTaskById',
+    'RerunWorkflowRunInCallerAnsDeferredCallDefinitionWorkflowByIdFormGraph',
+    'RerunWorkflowRunInCallerAnsDeferredCallDefinitionWorkflowByIdFormDurableFunction',
+    'RerunWorkflowRunInCallerAnsDeferredCallDefinitionWorkflowByIdForm',
+    'RerunWorkflowRunInCallerAnsDeferredCallDefinitionWorkflowById',
     'RerunWorkflowRunInCallerAnsDeferredCallDefinition',
     'RerunWorkflowRunInCallerAnsDeferredCall',
     'RerunWorkflowRunInCallerAnsDeferred',
@@ -1223,6 +1316,11 @@ __all__ = [
     'SignalWorkflowInCallerAnsHeldCallDefinitionWorkflowForm',
     'SignalWorkflowInCallerAnsHeldCallDefinitionWorkflow',
     'SignalWorkflowInCallerAnsHeldCallDefinitionSignalTarget',
+    'SignalWorkflowInCallerAnsHeldCallDefinitionTaskById',
+    'SignalWorkflowInCallerAnsHeldCallDefinitionWorkflowByIdFormGraph',
+    'SignalWorkflowInCallerAnsHeldCallDefinitionWorkflowByIdFormDurableFunction',
+    'SignalWorkflowInCallerAnsHeldCallDefinitionWorkflowByIdForm',
+    'SignalWorkflowInCallerAnsHeldCallDefinitionWorkflowById',
     'SignalWorkflowInCallerAnsHeldCallDefinition',
     'SignalWorkflowInCallerAnsHeldCall',
     'SignalWorkflowInCallerAnsHeld',
@@ -1254,6 +1352,11 @@ __all__ = [
     'SignalWorkflowInCallerAnsOutboxedCallDefinitionWorkflowForm',
     'SignalWorkflowInCallerAnsOutboxedCallDefinitionWorkflow',
     'SignalWorkflowInCallerAnsOutboxedCallDefinitionSignalTarget',
+    'SignalWorkflowInCallerAnsOutboxedCallDefinitionTaskById',
+    'SignalWorkflowInCallerAnsOutboxedCallDefinitionWorkflowByIdFormGraph',
+    'SignalWorkflowInCallerAnsOutboxedCallDefinitionWorkflowByIdFormDurableFunction',
+    'SignalWorkflowInCallerAnsOutboxedCallDefinitionWorkflowByIdForm',
+    'SignalWorkflowInCallerAnsOutboxedCallDefinitionWorkflowById',
     'SignalWorkflowInCallerAnsOutboxedCallDefinition',
     'SignalWorkflowInCallerAnsOutboxedCall',
     'SignalWorkflowInCallerAnsOutboxed',
@@ -1318,6 +1421,11 @@ __all__ = [
     'SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowForm',
     'SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflow',
     'SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionSignalTarget',
+    'SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionTaskById',
+    'SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormGraph',
+    'SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormDurableFunction',
+    'SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdForm',
+    'SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowById',
     'SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinition',
     'SignalOrStartWorkflowInCallerAnsSameDatabaseCall',
     'SignalOrStartWorkflowInCallerAnsSameDatabase',
@@ -1349,6 +1457,11 @@ __all__ = [
     'SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowForm',
     'SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflow',
     'SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionSignalTarget',
+    'SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionTaskById',
+    'SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormGraph',
+    'SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormDurableFunction',
+    'SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdForm',
+    'SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowById',
     'SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinition',
     'SignalOrStartWorkflowInCallerAnsAppOutboxCall',
     'SignalOrStartWorkflowInCallerAnsAppOutbox',
@@ -3529,7 +3642,7 @@ type StartWorkflowReqItemRunLimit = StartWorkflowReqItemRunLimitWhole | StartWor
 class StartWorkflowReqItem:
     input: bytes
     priority: int | None = None
-    retention: StartWorkflowReqItemRetention
+    retention: StartWorkflowReqItemRetention | None = None
     due: StartWorkflowReqItemDue
     deadline: StartWorkflowReqItemDeadline
     key: StartWorkflowReqItemKey | None = None
@@ -3758,7 +3871,7 @@ type StartWorkflowBatchReqItemsItemRunLimit = StartWorkflowBatchReqItemsItemRunL
 class StartWorkflowBatchReqItemsItem:
     input: bytes
     priority: int | None = None
-    retention: StartWorkflowBatchReqItemsItemRetention
+    retention: StartWorkflowBatchReqItemsItemRetention | None = None
     due: StartWorkflowBatchReqItemsItemDue
     deadline: StartWorkflowBatchReqItemsItemDeadline
     key: StartWorkflowBatchReqItemsItemKey | None = None
@@ -3910,6 +4023,19 @@ class RerunWorkflowRunReqWorkflow:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class RerunWorkflowRunReqFormGraph:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RerunWorkflowRunReqFormDurableFunction:
+    pass
+
+
+type RerunWorkflowRunReqForm = RerunWorkflowRunReqFormGraph | RerunWorkflowRunReqFormDurableFunction
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class RerunWorkflowRunReq:
     source: uuid.UUID
     reason: str
@@ -3917,6 +4043,7 @@ class RerunWorkflowRunReq:
     trace: RerunWorkflowRunReqTrace | None = None
     run: uuid.UUID | None = None
     workflow: RerunWorkflowRunReqWorkflow | None = None
+    form: RerunWorkflowRunReqForm | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -4219,7 +4346,7 @@ type SignalOrStartWorkflowReqItemRunLimit = SignalOrStartWorkflowReqItemRunLimit
 class SignalOrStartWorkflowReqItem:
     input: bytes
     priority: int | None = None
-    retention: SignalOrStartWorkflowReqItemRetention
+    retention: SignalOrStartWorkflowReqItemRetention | None = None
     due: SignalOrStartWorkflowReqItemDue
     deadline: SignalOrStartWorkflowReqItemDeadline
     key: SignalOrStartWorkflowReqItemKey | None = None
@@ -4496,10 +4623,45 @@ class CallAnswerAnsAppliedOutcomeWorkflowKeyReplayed:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedFormGraph:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedFormDurableFunction:
+    pass
+
+
+type CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedForm = CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedFormGraph | CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedFormDurableFunction
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class CallAnswerAnsAppliedOutcomeWorkflowRerunApplied:
     run: uuid.UUID
     source: uuid.UUID
     rerun_root: uuid.UUID
+    form: CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedForm
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedFormGraph:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedFormDurableFunction:
+    pass
+
+
+type CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedForm = CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedFormGraph | CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedFormDurableFunction
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayed:
+    run: uuid.UUID
+    end: Literal['COMPLETED', 'FAILED', 'CANCELLED', 'DEADLINE_PASSED'] | None = None
+    kept_until: datetime | None = None
+    form: CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedForm
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -4754,7 +4916,7 @@ class CallAnswerAnsAppliedOutcomeSignaledOpenRun:
     answer: CallAnswerAnsAppliedOutcomeSignaledOpenRunAnswer
 
 
-type CallAnswerAnsAppliedOutcome = CallAnswerAnsAppliedOutcomeTaskSent | CallAnswerAnsAppliedOutcomeTaskRerunApplied | CallAnswerAnsAppliedOutcomeTaskKeyReplayed | CallAnswerAnsAppliedOutcomeTaskBatchApplied | CallAnswerAnsAppliedOutcomeWorkflowStarted | CallAnswerAnsAppliedOutcomeWorkflowKeyReplayed | CallAnswerAnsAppliedOutcomeWorkflowRerunApplied | CallAnswerAnsAppliedOutcomeWorkflowBatchApplied | CallAnswerAnsAppliedOutcomeSignalSent | CallAnswerAnsAppliedOutcomeRunStartedWithSignal | CallAnswerAnsAppliedOutcomeSignaledOpenRun
+type CallAnswerAnsAppliedOutcome = CallAnswerAnsAppliedOutcomeTaskSent | CallAnswerAnsAppliedOutcomeTaskRerunApplied | CallAnswerAnsAppliedOutcomeTaskKeyReplayed | CallAnswerAnsAppliedOutcomeTaskBatchApplied | CallAnswerAnsAppliedOutcomeWorkflowStarted | CallAnswerAnsAppliedOutcomeWorkflowKeyReplayed | CallAnswerAnsAppliedOutcomeWorkflowRerunApplied | CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayed | CallAnswerAnsAppliedOutcomeWorkflowBatchApplied | CallAnswerAnsAppliedOutcomeSignalSent | CallAnswerAnsAppliedOutcomeRunStartedWithSignal | CallAnswerAnsAppliedOutcomeSignaledOpenRun
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -5096,7 +5258,30 @@ class SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionSignalTarget:
     pass
 
 
-type SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinition = SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionTask | SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflow | SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionSignalTarget
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionTaskById:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormGraph:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormDurableFunction:
+    pass
+
+
+type SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdForm = SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormGraph | SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormDurableFunction
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowById:
+    form: SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdForm
+
+
+type SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinition = SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionTask | SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflow | SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionSignalTarget | SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionTaskById | SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowById
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -5252,7 +5437,30 @@ class SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionSignalTarget:
     pass
 
 
-type SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinition = SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionTask | SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflow | SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionSignalTarget
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionTaskById:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormGraph:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormDurableFunction:
+    pass
+
+
+type SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdForm = SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormGraph | SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormDurableFunction
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowById:
+    form: SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdForm
+
+
+type SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinition = SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionTask | SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflow | SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionSignalTarget | SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionTaskById | SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowById
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -5416,7 +5624,30 @@ class SendTaskInCallerAnsQueuedCallDefinitionSignalTarget:
     pass
 
 
-type SendTaskInCallerAnsQueuedCallDefinition = SendTaskInCallerAnsQueuedCallDefinitionTask | SendTaskInCallerAnsQueuedCallDefinitionWorkflow | SendTaskInCallerAnsQueuedCallDefinitionSignalTarget
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SendTaskInCallerAnsQueuedCallDefinitionTaskById:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SendTaskInCallerAnsQueuedCallDefinitionWorkflowByIdFormGraph:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SendTaskInCallerAnsQueuedCallDefinitionWorkflowByIdFormDurableFunction:
+    pass
+
+
+type SendTaskInCallerAnsQueuedCallDefinitionWorkflowByIdForm = SendTaskInCallerAnsQueuedCallDefinitionWorkflowByIdFormGraph | SendTaskInCallerAnsQueuedCallDefinitionWorkflowByIdFormDurableFunction
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SendTaskInCallerAnsQueuedCallDefinitionWorkflowById:
+    form: SendTaskInCallerAnsQueuedCallDefinitionWorkflowByIdForm
+
+
+type SendTaskInCallerAnsQueuedCallDefinition = SendTaskInCallerAnsQueuedCallDefinitionTask | SendTaskInCallerAnsQueuedCallDefinitionWorkflow | SendTaskInCallerAnsQueuedCallDefinitionSignalTarget | SendTaskInCallerAnsQueuedCallDefinitionTaskById | SendTaskInCallerAnsQueuedCallDefinitionWorkflowById
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -5760,7 +5991,30 @@ class SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionSignalTarget:
     pass
 
 
-type SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinition = SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionTask | SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflow | SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionSignalTarget
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionTaskById:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormGraph:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormDurableFunction:
+    pass
+
+
+type SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdForm = SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormGraph | SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormDurableFunction
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowById:
+    form: SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdForm
+
+
+type SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinition = SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionTask | SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflow | SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionSignalTarget | SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionTaskById | SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowById
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -5916,7 +6170,30 @@ class SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionSignalTarget:
     pass
 
 
-type SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinition = SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionTask | SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflow | SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionSignalTarget
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionTaskById:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormGraph:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormDurableFunction:
+    pass
+
+
+type SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdForm = SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormGraph | SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormDurableFunction
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowById:
+    form: SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdForm
+
+
+type SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinition = SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionTask | SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflow | SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionSignalTarget | SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionTaskById | SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowById
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -6080,7 +6357,30 @@ class SendTaskBatchInCallerAnsQueuedCallDefinitionSignalTarget:
     pass
 
 
-type SendTaskBatchInCallerAnsQueuedCallDefinition = SendTaskBatchInCallerAnsQueuedCallDefinitionTask | SendTaskBatchInCallerAnsQueuedCallDefinitionWorkflow | SendTaskBatchInCallerAnsQueuedCallDefinitionSignalTarget
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SendTaskBatchInCallerAnsQueuedCallDefinitionTaskById:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SendTaskBatchInCallerAnsQueuedCallDefinitionWorkflowByIdFormGraph:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SendTaskBatchInCallerAnsQueuedCallDefinitionWorkflowByIdFormDurableFunction:
+    pass
+
+
+type SendTaskBatchInCallerAnsQueuedCallDefinitionWorkflowByIdForm = SendTaskBatchInCallerAnsQueuedCallDefinitionWorkflowByIdFormGraph | SendTaskBatchInCallerAnsQueuedCallDefinitionWorkflowByIdFormDurableFunction
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SendTaskBatchInCallerAnsQueuedCallDefinitionWorkflowById:
+    form: SendTaskBatchInCallerAnsQueuedCallDefinitionWorkflowByIdForm
+
+
+type SendTaskBatchInCallerAnsQueuedCallDefinition = SendTaskBatchInCallerAnsQueuedCallDefinitionTask | SendTaskBatchInCallerAnsQueuedCallDefinitionWorkflow | SendTaskBatchInCallerAnsQueuedCallDefinitionSignalTarget | SendTaskBatchInCallerAnsQueuedCallDefinitionTaskById | SendTaskBatchInCallerAnsQueuedCallDefinitionWorkflowById
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -6343,7 +6643,30 @@ class RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionSignalTarget:
     pass
 
 
-type RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinition = RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionTask | RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflow | RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionSignalTarget
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionTaskById:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormGraph:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormDurableFunction:
+    pass
+
+
+type RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdForm = RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormGraph | RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormDurableFunction
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowById:
+    form: RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdForm
+
+
+type RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinition = RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionTask | RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflow | RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionSignalTarget | RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionTaskById | RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowById
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -6506,7 +6829,30 @@ class RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionSignalTarget:
     pass
 
 
-type RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinition = RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionTask | RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflow | RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionSignalTarget
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionTaskById:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormGraph:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormDurableFunction:
+    pass
+
+
+type RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdForm = RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormGraph | RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormDurableFunction
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowById:
+    form: RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdForm
+
+
+type RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinition = RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionTask | RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflow | RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionSignalTarget | RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionTaskById | RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowById
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -6677,7 +7023,30 @@ class RerunTaskRunInCallerAnsQueuedCallDefinitionSignalTarget:
     pass
 
 
-type RerunTaskRunInCallerAnsQueuedCallDefinition = RerunTaskRunInCallerAnsQueuedCallDefinitionTask | RerunTaskRunInCallerAnsQueuedCallDefinitionWorkflow | RerunTaskRunInCallerAnsQueuedCallDefinitionSignalTarget
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RerunTaskRunInCallerAnsQueuedCallDefinitionTaskById:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RerunTaskRunInCallerAnsQueuedCallDefinitionWorkflowByIdFormGraph:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RerunTaskRunInCallerAnsQueuedCallDefinitionWorkflowByIdFormDurableFunction:
+    pass
+
+
+type RerunTaskRunInCallerAnsQueuedCallDefinitionWorkflowByIdForm = RerunTaskRunInCallerAnsQueuedCallDefinitionWorkflowByIdFormGraph | RerunTaskRunInCallerAnsQueuedCallDefinitionWorkflowByIdFormDurableFunction
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RerunTaskRunInCallerAnsQueuedCallDefinitionWorkflowById:
+    form: RerunTaskRunInCallerAnsQueuedCallDefinitionWorkflowByIdForm
+
+
+type RerunTaskRunInCallerAnsQueuedCallDefinition = RerunTaskRunInCallerAnsQueuedCallDefinitionTask | RerunTaskRunInCallerAnsQueuedCallDefinitionWorkflow | RerunTaskRunInCallerAnsQueuedCallDefinitionSignalTarget | RerunTaskRunInCallerAnsQueuedCallDefinitionTaskById | RerunTaskRunInCallerAnsQueuedCallDefinitionWorkflowById
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -6837,7 +7206,7 @@ type StartWorkflowInCallerReqCallItemRunLimit = StartWorkflowInCallerReqCallItem
 class StartWorkflowInCallerReqCallItem:
     input: bytes
     priority: int | None = None
-    retention: StartWorkflowInCallerReqCallItemRetention
+    retention: StartWorkflowInCallerReqCallItemRetention | None = None
     due: StartWorkflowInCallerReqCallItemDue
     deadline: StartWorkflowInCallerReqCallItemDeadline
     key: StartWorkflowInCallerReqCallItemKey | None = None
@@ -6994,7 +7363,30 @@ class StartWorkflowInCallerAnsSameDatabaseCallDefinitionSignalTarget:
     pass
 
 
-type StartWorkflowInCallerAnsSameDatabaseCallDefinition = StartWorkflowInCallerAnsSameDatabaseCallDefinitionTask | StartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflow | StartWorkflowInCallerAnsSameDatabaseCallDefinitionSignalTarget
+@dataclass(frozen=True, slots=True, kw_only=True)
+class StartWorkflowInCallerAnsSameDatabaseCallDefinitionTaskById:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class StartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormGraph:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class StartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormDurableFunction:
+    pass
+
+
+type StartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdForm = StartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormGraph | StartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormDurableFunction
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class StartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowById:
+    form: StartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdForm
+
+
+type StartWorkflowInCallerAnsSameDatabaseCallDefinition = StartWorkflowInCallerAnsSameDatabaseCallDefinitionTask | StartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflow | StartWorkflowInCallerAnsSameDatabaseCallDefinitionSignalTarget | StartWorkflowInCallerAnsSameDatabaseCallDefinitionTaskById | StartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowById
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -7150,7 +7542,30 @@ class StartWorkflowInCallerAnsAppOutboxCallDefinitionSignalTarget:
     pass
 
 
-type StartWorkflowInCallerAnsAppOutboxCallDefinition = StartWorkflowInCallerAnsAppOutboxCallDefinitionTask | StartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflow | StartWorkflowInCallerAnsAppOutboxCallDefinitionSignalTarget
+@dataclass(frozen=True, slots=True, kw_only=True)
+class StartWorkflowInCallerAnsAppOutboxCallDefinitionTaskById:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class StartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormGraph:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class StartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormDurableFunction:
+    pass
+
+
+type StartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdForm = StartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormGraph | StartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormDurableFunction
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class StartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowById:
+    form: StartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdForm
+
+
+type StartWorkflowInCallerAnsAppOutboxCallDefinition = StartWorkflowInCallerAnsAppOutboxCallDefinitionTask | StartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflow | StartWorkflowInCallerAnsAppOutboxCallDefinitionSignalTarget | StartWorkflowInCallerAnsAppOutboxCallDefinitionTaskById | StartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowById
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -7309,7 +7724,7 @@ type StartWorkflowBatchInCallerReqCallItemsItemRunLimit = StartWorkflowBatchInCa
 class StartWorkflowBatchInCallerReqCallItemsItem:
     input: bytes
     priority: int | None = None
-    retention: StartWorkflowBatchInCallerReqCallItemsItemRetention
+    retention: StartWorkflowBatchInCallerReqCallItemsItemRetention | None = None
     due: StartWorkflowBatchInCallerReqCallItemsItemDue
     deadline: StartWorkflowBatchInCallerReqCallItemsItemDeadline
     key: StartWorkflowBatchInCallerReqCallItemsItemKey | None = None
@@ -7466,7 +7881,30 @@ class StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionSignalTarget:
     pass
 
 
-type StartWorkflowBatchInCallerAnsSameDatabaseCallDefinition = StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionTask | StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionWorkflow | StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionSignalTarget
+@dataclass(frozen=True, slots=True, kw_only=True)
+class StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionTaskById:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormGraph:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormDurableFunction:
+    pass
+
+
+type StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionWorkflowByIdForm = StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormGraph | StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormDurableFunction
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionWorkflowById:
+    form: StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionWorkflowByIdForm
+
+
+type StartWorkflowBatchInCallerAnsSameDatabaseCallDefinition = StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionTask | StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionWorkflow | StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionSignalTarget | StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionTaskById | StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionWorkflowById
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -7622,7 +8060,30 @@ class StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionSignalTarget:
     pass
 
 
-type StartWorkflowBatchInCallerAnsAppOutboxCallDefinition = StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionTask | StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionWorkflow | StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionSignalTarget
+@dataclass(frozen=True, slots=True, kw_only=True)
+class StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionTaskById:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormGraph:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormDurableFunction:
+    pass
+
+
+type StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionWorkflowByIdForm = StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormGraph | StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormDurableFunction
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionWorkflowById:
+    form: StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionWorkflowByIdForm
+
+
+type StartWorkflowBatchInCallerAnsAppOutboxCallDefinition = StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionTask | StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionWorkflow | StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionSignalTarget | StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionTaskById | StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionWorkflowById
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -7704,6 +8165,19 @@ class RerunWorkflowRunInCallerReqCallWorkflow:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class RerunWorkflowRunInCallerReqCallFormGraph:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RerunWorkflowRunInCallerReqCallFormDurableFunction:
+    pass
+
+
+type RerunWorkflowRunInCallerReqCallForm = RerunWorkflowRunInCallerReqCallFormGraph | RerunWorkflowRunInCallerReqCallFormDurableFunction
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class RerunWorkflowRunInCallerReqCall:
     source: uuid.UUID
     reason: str
@@ -7711,6 +8185,7 @@ class RerunWorkflowRunInCallerReqCall:
     trace: RerunWorkflowRunInCallerReqCallTrace | None = None
     run: uuid.UUID | None = None
     workflow: RerunWorkflowRunInCallerReqCallWorkflow | None = None
+    form: RerunWorkflowRunInCallerReqCallForm | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -7880,7 +8355,30 @@ class RerunWorkflowRunInCallerAnsWrittenCallDefinitionSignalTarget:
     pass
 
 
-type RerunWorkflowRunInCallerAnsWrittenCallDefinition = RerunWorkflowRunInCallerAnsWrittenCallDefinitionTask | RerunWorkflowRunInCallerAnsWrittenCallDefinitionWorkflow | RerunWorkflowRunInCallerAnsWrittenCallDefinitionSignalTarget
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RerunWorkflowRunInCallerAnsWrittenCallDefinitionTaskById:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RerunWorkflowRunInCallerAnsWrittenCallDefinitionWorkflowByIdFormGraph:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RerunWorkflowRunInCallerAnsWrittenCallDefinitionWorkflowByIdFormDurableFunction:
+    pass
+
+
+type RerunWorkflowRunInCallerAnsWrittenCallDefinitionWorkflowByIdForm = RerunWorkflowRunInCallerAnsWrittenCallDefinitionWorkflowByIdFormGraph | RerunWorkflowRunInCallerAnsWrittenCallDefinitionWorkflowByIdFormDurableFunction
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RerunWorkflowRunInCallerAnsWrittenCallDefinitionWorkflowById:
+    form: RerunWorkflowRunInCallerAnsWrittenCallDefinitionWorkflowByIdForm
+
+
+type RerunWorkflowRunInCallerAnsWrittenCallDefinition = RerunWorkflowRunInCallerAnsWrittenCallDefinitionTask | RerunWorkflowRunInCallerAnsWrittenCallDefinitionWorkflow | RerunWorkflowRunInCallerAnsWrittenCallDefinitionSignalTarget | RerunWorkflowRunInCallerAnsWrittenCallDefinitionTaskById | RerunWorkflowRunInCallerAnsWrittenCallDefinitionWorkflowById
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -8039,7 +8537,30 @@ class RerunWorkflowRunInCallerAnsHeldCallDefinitionSignalTarget:
     pass
 
 
-type RerunWorkflowRunInCallerAnsHeldCallDefinition = RerunWorkflowRunInCallerAnsHeldCallDefinitionTask | RerunWorkflowRunInCallerAnsHeldCallDefinitionWorkflow | RerunWorkflowRunInCallerAnsHeldCallDefinitionSignalTarget
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RerunWorkflowRunInCallerAnsHeldCallDefinitionTaskById:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RerunWorkflowRunInCallerAnsHeldCallDefinitionWorkflowByIdFormGraph:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RerunWorkflowRunInCallerAnsHeldCallDefinitionWorkflowByIdFormDurableFunction:
+    pass
+
+
+type RerunWorkflowRunInCallerAnsHeldCallDefinitionWorkflowByIdForm = RerunWorkflowRunInCallerAnsHeldCallDefinitionWorkflowByIdFormGraph | RerunWorkflowRunInCallerAnsHeldCallDefinitionWorkflowByIdFormDurableFunction
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RerunWorkflowRunInCallerAnsHeldCallDefinitionWorkflowById:
+    form: RerunWorkflowRunInCallerAnsHeldCallDefinitionWorkflowByIdForm
+
+
+type RerunWorkflowRunInCallerAnsHeldCallDefinition = RerunWorkflowRunInCallerAnsHeldCallDefinitionTask | RerunWorkflowRunInCallerAnsHeldCallDefinitionWorkflow | RerunWorkflowRunInCallerAnsHeldCallDefinitionSignalTarget | RerunWorkflowRunInCallerAnsHeldCallDefinitionTaskById | RerunWorkflowRunInCallerAnsHeldCallDefinitionWorkflowById
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -8195,7 +8716,30 @@ class RerunWorkflowRunInCallerAnsDeferredCallDefinitionSignalTarget:
     pass
 
 
-type RerunWorkflowRunInCallerAnsDeferredCallDefinition = RerunWorkflowRunInCallerAnsDeferredCallDefinitionTask | RerunWorkflowRunInCallerAnsDeferredCallDefinitionWorkflow | RerunWorkflowRunInCallerAnsDeferredCallDefinitionSignalTarget
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RerunWorkflowRunInCallerAnsDeferredCallDefinitionTaskById:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RerunWorkflowRunInCallerAnsDeferredCallDefinitionWorkflowByIdFormGraph:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RerunWorkflowRunInCallerAnsDeferredCallDefinitionWorkflowByIdFormDurableFunction:
+    pass
+
+
+type RerunWorkflowRunInCallerAnsDeferredCallDefinitionWorkflowByIdForm = RerunWorkflowRunInCallerAnsDeferredCallDefinitionWorkflowByIdFormGraph | RerunWorkflowRunInCallerAnsDeferredCallDefinitionWorkflowByIdFormDurableFunction
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RerunWorkflowRunInCallerAnsDeferredCallDefinitionWorkflowById:
+    form: RerunWorkflowRunInCallerAnsDeferredCallDefinitionWorkflowByIdForm
+
+
+type RerunWorkflowRunInCallerAnsDeferredCallDefinition = RerunWorkflowRunInCallerAnsDeferredCallDefinitionTask | RerunWorkflowRunInCallerAnsDeferredCallDefinitionWorkflow | RerunWorkflowRunInCallerAnsDeferredCallDefinitionSignalTarget | RerunWorkflowRunInCallerAnsDeferredCallDefinitionTaskById | RerunWorkflowRunInCallerAnsDeferredCallDefinitionWorkflowById
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -8388,7 +8932,30 @@ class SignalWorkflowInCallerAnsHeldCallDefinitionSignalTarget:
     pass
 
 
-type SignalWorkflowInCallerAnsHeldCallDefinition = SignalWorkflowInCallerAnsHeldCallDefinitionTask | SignalWorkflowInCallerAnsHeldCallDefinitionWorkflow | SignalWorkflowInCallerAnsHeldCallDefinitionSignalTarget
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SignalWorkflowInCallerAnsHeldCallDefinitionTaskById:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SignalWorkflowInCallerAnsHeldCallDefinitionWorkflowByIdFormGraph:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SignalWorkflowInCallerAnsHeldCallDefinitionWorkflowByIdFormDurableFunction:
+    pass
+
+
+type SignalWorkflowInCallerAnsHeldCallDefinitionWorkflowByIdForm = SignalWorkflowInCallerAnsHeldCallDefinitionWorkflowByIdFormGraph | SignalWorkflowInCallerAnsHeldCallDefinitionWorkflowByIdFormDurableFunction
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SignalWorkflowInCallerAnsHeldCallDefinitionWorkflowById:
+    form: SignalWorkflowInCallerAnsHeldCallDefinitionWorkflowByIdForm
+
+
+type SignalWorkflowInCallerAnsHeldCallDefinition = SignalWorkflowInCallerAnsHeldCallDefinitionTask | SignalWorkflowInCallerAnsHeldCallDefinitionWorkflow | SignalWorkflowInCallerAnsHeldCallDefinitionSignalTarget | SignalWorkflowInCallerAnsHeldCallDefinitionTaskById | SignalWorkflowInCallerAnsHeldCallDefinitionWorkflowById
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -8543,7 +9110,30 @@ class SignalWorkflowInCallerAnsOutboxedCallDefinitionSignalTarget:
     pass
 
 
-type SignalWorkflowInCallerAnsOutboxedCallDefinition = SignalWorkflowInCallerAnsOutboxedCallDefinitionTask | SignalWorkflowInCallerAnsOutboxedCallDefinitionWorkflow | SignalWorkflowInCallerAnsOutboxedCallDefinitionSignalTarget
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SignalWorkflowInCallerAnsOutboxedCallDefinitionTaskById:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SignalWorkflowInCallerAnsOutboxedCallDefinitionWorkflowByIdFormGraph:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SignalWorkflowInCallerAnsOutboxedCallDefinitionWorkflowByIdFormDurableFunction:
+    pass
+
+
+type SignalWorkflowInCallerAnsOutboxedCallDefinitionWorkflowByIdForm = SignalWorkflowInCallerAnsOutboxedCallDefinitionWorkflowByIdFormGraph | SignalWorkflowInCallerAnsOutboxedCallDefinitionWorkflowByIdFormDurableFunction
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SignalWorkflowInCallerAnsOutboxedCallDefinitionWorkflowById:
+    form: SignalWorkflowInCallerAnsOutboxedCallDefinitionWorkflowByIdForm
+
+
+type SignalWorkflowInCallerAnsOutboxedCallDefinition = SignalWorkflowInCallerAnsOutboxedCallDefinitionTask | SignalWorkflowInCallerAnsOutboxedCallDefinitionWorkflow | SignalWorkflowInCallerAnsOutboxedCallDefinitionSignalTarget | SignalWorkflowInCallerAnsOutboxedCallDefinitionTaskById | SignalWorkflowInCallerAnsOutboxedCallDefinitionWorkflowById
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -8701,7 +9291,7 @@ type SignalOrStartWorkflowInCallerReqCallItemRunLimit = SignalOrStartWorkflowInC
 class SignalOrStartWorkflowInCallerReqCallItem:
     input: bytes
     priority: int | None = None
-    retention: SignalOrStartWorkflowInCallerReqCallItemRetention
+    retention: SignalOrStartWorkflowInCallerReqCallItemRetention | None = None
     due: SignalOrStartWorkflowInCallerReqCallItemDue
     deadline: SignalOrStartWorkflowInCallerReqCallItemDeadline
     key: SignalOrStartWorkflowInCallerReqCallItemKey | None = None
@@ -8867,7 +9457,30 @@ class SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionSignalTarget:
     pass
 
 
-type SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinition = SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionTask | SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflow | SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionSignalTarget
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionTaskById:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormGraph:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormDurableFunction:
+    pass
+
+
+type SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdForm = SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormGraph | SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormDurableFunction
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowById:
+    form: SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdForm
+
+
+type SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinition = SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionTask | SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflow | SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionSignalTarget | SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionTaskById | SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowById
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -9023,7 +9636,30 @@ class SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionSignalTarget:
     pass
 
 
-type SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinition = SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionTask | SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflow | SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionSignalTarget
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionTaskById:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormGraph:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormDurableFunction:
+    pass
+
+
+type SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdForm = SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormGraph | SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormDurableFunction
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowById:
+    form: SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdForm
+
+
+type SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinition = SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionTask | SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflow | SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionSignalTarget | SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionTaskById | SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowById
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -12284,7 +12920,7 @@ class CreateScheduleReq:
     pattern: object
     timezone: str
     catch_up: int
-    retention: CreateScheduleReqRetention
+    retention: CreateScheduleReqRetention | None = None
     reason: str
 
 
@@ -12331,7 +12967,7 @@ class ChangeScheduleReq:
     pattern: object
     timezone: str
     catch_up: int
-    retention: ChangeScheduleReqRetention
+    retention: ChangeScheduleReqRetention | None = None
     reason: str
 
 
@@ -13355,7 +13991,7 @@ class CheckLiveAnsPassed:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CheckLiveAnsProblemsProblemsItem:
-    code: Literal['NODE_ID_REPEATED', 'NODE_ID_INVALID', 'NODE_VALUE_USED_OUTSIDE_INPUT', 'NODE_INPUT_NOT_A_DEPENDENCY', 'NODE_VALUE_NOT_REQUIRED_BY_WAITS_FOR', 'NODE_OF_ANOTHER_BUILDER', 'QUORUM_ABOVE_DEPENDENCY_COUNT', 'QUORUM_NOT_ABOVE_ZERO', 'GRAPH_TOO_MANY_NODES', 'GRAPH_TOO_LARGE', 'GRAPH_JOIN_TREE_TOO_DEEP', 'GRAPH_JOIN_TREE_TOO_LARGE', 'GRAPH_BUILDER_READS_CLOCK', 'GRAPH_BUILDER_RAISED_ON_CHECK_INPUT', 'GRAPH_CHECK_INPUT_DOES_NOT_ENCODE', 'SINK_NODE_NOT_IN_END_JOIN', 'OUTPUT_NODE_NOT_REQUIRED_BY_END_JOIN', 'RUN_LIMIT_KEY_OF_ANOTHER_INPUT', 'RUN_LIMIT_WAIT_CYCLE', 'LIMITED_WORKFLOW_WITHOUT_DEADLINE', 'SIGNAL_NAME_RESERVED', 'GRAPH_SIGNAL_WAIT_OF_END_REQUEST', 'ERROR_CODE_TEXT_INVALID', 'ERROR_CODE_REPEATED', 'ERROR_CODE_RESERVED', 'TYPE_CANNOT_CROSS_WIRE', 'RETRY_CODE_NOT_DECLARED_BY_TASK', 'RETRY_CODE_NAMED_TWICE', 'RETRY_ON_UNHANDLED_MAYBE_OUTCOME', 'VALUE_OUT_OF_BOUND', 'DURATION_NOT_WHOLE_MICROSECONDS', 'NAME_INVALID', 'DEFINITION_REFERENCED_NOT_LISTED', 'END_HOOK_TARGET_NOT_QUEUED_TASK', 'SCHEDULE_TARGET_NOT_QUEUED_TASK', 'DEFINITION_LIST_ABOVE_MAXIMUM', 'DATABASE_URL_MALFORMED', 'POOLER_SESSION_URL_EQUALS_DATABASE_URL', 'WORKFLOW_POLICY_MISSING', 'WORKER_HAS_NO_CHILD_PROCESSES', 'WORKER_SERVES_NO_QUEUE', 'WAKE_UP_SLICE_AND_LINGER_NOT_BELOW_TIME_LIMIT', 'SELF_STOP_NOT_ABOVE_BEAT_INTERVAL', 'CLUSTER_CAP_WITH_PREFETCH', 'TASK_NAME_REPEATED', 'WORKFLOW_VERSION_LISTED_TWICE', 'QUEUE_NAME_REPEATED', 'SIGNAL_NAME_REPEATED', 'SIGNAL_BUFFER_LIMIT_CONFLICT', 'PUBLISHED_VALUE_NAME_REPEATED', 'RUN_LIMIT_NAME_REPEATED', 'SCHEDULE_NAME_REPEATED', 'WORKFLOW_NAME_REPEATED', 'WORKFLOW_FORM_MISMATCH', 'SCHEDULE_INPUT_DOES_NOT_FIT', 'DURABLE_BODY_READS_CLOCK', 'DURABLE_BODY_READS_RANDOMNESS', 'DURABLE_BODY_CALLS_NETWORK', 'DURABLE_BODY_CALLS_DATABASE', 'END_HOOK_INPUT_TYPE_MISMATCH', 'END_HOOK_COUNT_ABOVE_MAXIMUM', 'SIGNAL_NOT_DECLARED', 'PUBLISHED_VALUE_NOT_DECLARED', 'SLEEP_LONGER_THAN_DEADLINE', 'EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT', 'NODE_DEFINITION_NOT_IN_DEFINITIONS', 'GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR', 'CHILD_NESTING_CANNOT_END', 'RUN_LIMIT_SCOPE_INVALID', 'RUN_LIMIT_KEY_IS_NODE_REFERENCE', 'NODE_INPUT_TOO_LARGE', 'DURATION_NOT_ABOVE_ZERO', 'EXECUTION_MODE_BODY_KIND_MISMATCH', 'CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES', 'RETRY_POLICY_HAS_NO_CODES', 'DEFINITION_NOT_LISTED', 'IMPLEMENTATION_NOT_LISTED', 'BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND', 'PANIC_STRATEGY_IS_ABORT', 'INLINE_STEP_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT', 'INLINE_STEP_OF_LIMITED_TASK', 'DURABLE_BODY_READS_ENVIRONMENT', 'DURABLE_BODY_READS_FILE', 'DURABLE_BODY_UNORDERED_ITERATION', 'DURABLE_BODY_CONCURRENCY_PRIMITIVE', 'BODY_SOURCE_NOT_AVAILABLE', 'BODY_SCAN_BOUND_REACHED', 'DURABLE_BODY_SWALLOWS_SUSPEND', 'STEP_CALL_NOT_IN_DEFINITIONS', 'INLINE_STEP_ISOLATION_REFUSED', 'OBSERVED_RUN_NOT_IN_DEFINITIONS', 'SENT_RUN_NOT_IN_DEFINITIONS', 'END_HOOK_CYCLE', 'END_HOOK_TARGET_MAXIMUM_REACHED', 'RUN_LIMIT_KEY_ON_END_HOOK_TARGET', 'RECORD_FUNCTION_CALLS_HORSIES', 'RECORD_FUNCTION_DOES_IO', 'PATCH_NOT_DECLARED', 'NEW_SEGMENT_OF_ANOTHER_WORKFLOW', 'INLINE_STEP_TASK_PUBLISHES_VALUE', 'APP_IMPORT_RAISED', 'SCHEDULE_INPUT_TOO_LARGE', 'VERSION_DEFINITION_CONFLICT', 'VERSION_WITH_OPEN_RUNS_REMOVED', 'IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT', 'STORED_OUTCOME_TYPE_CHANGED', 'AWAITED_SIGNAL_REMOVED', 'REFERENCED_TASK_REMOVED', 'BUILDER_WITH_PENDING_CHILD_CHANGED', 'APP_DATABASE_OUTBOX_MISSING', 'APP_DATABASE_OUTBOX_SCHEMA_OLD', 'CONNECTIONS_ABOVE_SERVER_LIMIT', 'WORKERS_DISAGREE_ON_TASK_MODE', 'WORKERS_DISAGREE_ON_TASK_QUEUE_OR_OPTIONS', 'WAITING_WORK_ON_UNSERVED_ROUTE', 'WORKERS_DISAGREE_ON_CLUSTER_SETTINGS', 'RUN_LIMIT_DEFINITION_CONFLICT', 'RUN_LIMIT_LIVE_MAX_OPEN_DIFFERS_FROM_INITIAL', 'TASK_RUN_LIMIT_CONFLICT', 'SCHEDULE_NAME_OWNED_BY_DATA', 'CHILD_PROCESS_EXIT_NOT_SEEN', 'SYNCHRONOUS_REPLICATION_OFF', 'IDLE_TRANSACTION_TIMEOUT_OFF', 'SHARED_LOCK_TABLE_SMALL_FOR_BATCHES', 'VALUE_CODEC_CANNOT_DECODE', 'TASK_RUNS_WITHOUT_LIVE_WORKER', 'AUTOVACUUM_NAPTIME_ABOVE_ONE_SECOND', 'SCHEDULE_STORED_INPUT_DOES_NOT_FIT', 'GRAPH_BUILDER_REMOVED_WITH_UNBUILT_RUNS', 'APP_DATABASE_IS_HORSIES_DATABASE', 'APP_DATABASE_UNREADABLE', 'SERVER_CONNECTION_LIMIT_UNREADABLE', 'OUTCOME_DISCARDED_WITHOUT_IGNORE', 'DECLARED_ERROR_IS_FINAL', 'CANCEL_GRACE_ON_BLOCKING_SHARED_TASK', 'WORKER_HAS_NO_SEAT_FOR_TASK_MODE', 'TIME_ZONE_UNKNOWN', 'CRON_EXPRESSION_MALFORMED', 'DURATION_NOT_WHOLE_SECONDS', 'GRAPH_JOIN_WITHOUT_MEMBERS', 'GRAPH_JOIN_MEMBER_REPEATED', 'OUTPUT_NODE_HAS_NO_VALUE', 'NODE_VALUE_OF_NODE_WITHOUT_VALUE', 'RETRY_WAIT_COUNT_MISMATCH', 'DURATION_NOT_WHOLE_DAYS', 'SCHEDULE_OPTION_NOT_FOR_TARGET', 'TEXT_NOT_UTF8', 'APP_DATABASE_NAME_REPEATED', 'RECORD_UNION_MEMBERS_OVERLAP', 'SCHEDULE_LIMIT_KEY_INVALID']
+    code: Literal['NODE_ID_REPEATED', 'NODE_ID_INVALID', 'NODE_VALUE_USED_OUTSIDE_INPUT', 'NODE_INPUT_NOT_A_DEPENDENCY', 'NODE_VALUE_NOT_REQUIRED_BY_WAITS_FOR', 'NODE_OF_ANOTHER_BUILDER', 'QUORUM_ABOVE_DEPENDENCY_COUNT', 'QUORUM_NOT_ABOVE_ZERO', 'GRAPH_TOO_MANY_NODES', 'GRAPH_TOO_LARGE', 'GRAPH_JOIN_TREE_TOO_DEEP', 'GRAPH_JOIN_TREE_TOO_LARGE', 'GRAPH_BUILDER_READS_CLOCK', 'GRAPH_BUILDER_RAISED_ON_CHECK_INPUT', 'GRAPH_CHECK_INPUT_DOES_NOT_ENCODE', 'SINK_NODE_NOT_IN_END_JOIN', 'OUTPUT_NODE_NOT_REQUIRED_BY_END_JOIN', 'RUN_LIMIT_KEY_OF_ANOTHER_INPUT', 'RUN_LIMIT_WAIT_CYCLE', 'LIMITED_WORKFLOW_WITHOUT_DEADLINE', 'SIGNAL_NAME_RESERVED', 'GRAPH_SIGNAL_WAIT_OF_END_REQUEST', 'ERROR_CODE_TEXT_INVALID', 'ERROR_CODE_REPEATED', 'ERROR_CODE_RESERVED', 'TYPE_CANNOT_CROSS_WIRE', 'RETRY_CODE_NOT_DECLARED_BY_TASK', 'RETRY_CODE_NAMED_TWICE', 'RETRY_ON_UNHANDLED_MAYBE_OUTCOME', 'VALUE_OUT_OF_BOUND', 'DURATION_NOT_WHOLE_MICROSECONDS', 'NAME_INVALID', 'DEFINITION_REFERENCED_NOT_LISTED', 'END_HOOK_TARGET_NOT_QUEUED_TASK', 'SCHEDULE_TARGET_NOT_QUEUED_TASK', 'DEFINITION_LIST_ABOVE_MAXIMUM', 'DATABASE_URL_MALFORMED', 'POOLER_SESSION_URL_EQUALS_DATABASE_URL', 'WORKFLOW_POLICY_MISSING', 'WORKER_HAS_NO_CHILD_PROCESSES', 'WORKER_SERVES_NO_QUEUE', 'WAKE_UP_SLICE_AND_LINGER_NOT_BELOW_TIME_LIMIT', 'SELF_STOP_NOT_ABOVE_BEAT_INTERVAL', 'CLUSTER_CAP_WITH_PREFETCH', 'TASK_NAME_REPEATED', 'WORKFLOW_VERSION_LISTED_TWICE', 'QUEUE_NAME_REPEATED', 'SIGNAL_NAME_REPEATED', 'SIGNAL_BUFFER_LIMIT_CONFLICT', 'PUBLISHED_VALUE_NAME_REPEATED', 'RUN_LIMIT_NAME_REPEATED', 'SCHEDULE_NAME_REPEATED', 'WORKFLOW_NAME_REPEATED', 'WORKFLOW_FORM_MISMATCH', 'SCHEDULE_INPUT_DOES_NOT_FIT', 'DURABLE_BODY_READS_CLOCK', 'DURABLE_BODY_READS_RANDOMNESS', 'DURABLE_BODY_CALLS_NETWORK', 'DURABLE_BODY_CALLS_DATABASE', 'END_HOOK_INPUT_TYPE_MISMATCH', 'END_HOOK_COUNT_ABOVE_MAXIMUM', 'SIGNAL_NOT_DECLARED', 'PUBLISHED_VALUE_NOT_DECLARED', 'SLEEP_LONGER_THAN_DEADLINE', 'EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT', 'NODE_DEFINITION_NOT_IN_DEFINITIONS', 'GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR', 'CHILD_NESTING_CANNOT_END', 'RUN_LIMIT_SCOPE_INVALID', 'RUN_LIMIT_KEY_IS_NODE_REFERENCE', 'NODE_INPUT_TOO_LARGE', 'DURATION_NOT_ABOVE_ZERO', 'EXECUTION_MODE_BODY_KIND_MISMATCH', 'CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES', 'RETRY_POLICY_HAS_NO_CODES', 'DEFINITION_NOT_LISTED', 'IMPLEMENTATION_NOT_LISTED', 'BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND', 'PANIC_STRATEGY_IS_ABORT', 'INLINE_STEP_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT', 'INLINE_STEP_OF_LIMITED_TASK', 'DURABLE_BODY_READS_ENVIRONMENT', 'DURABLE_BODY_READS_FILE', 'DURABLE_BODY_UNORDERED_ITERATION', 'DURABLE_BODY_CONCURRENCY_PRIMITIVE', 'BODY_SOURCE_NOT_AVAILABLE', 'BODY_SCAN_BOUND_REACHED', 'DURABLE_BODY_SWALLOWS_SUSPEND', 'STEP_CALL_NOT_IN_DEFINITIONS', 'INLINE_STEP_ISOLATION_REFUSED', 'OBSERVED_RUN_NOT_IN_DEFINITIONS', 'SENT_RUN_NOT_IN_DEFINITIONS', 'END_HOOK_CYCLE', 'END_HOOK_TARGET_MAXIMUM_REACHED', 'RUN_LIMIT_KEY_ON_END_HOOK_TARGET', 'RECORD_FUNCTION_CALLS_HORSIES', 'RECORD_FUNCTION_DOES_IO', 'PATCH_NOT_DECLARED', 'NEW_SEGMENT_OF_ANOTHER_WORKFLOW', 'INLINE_STEP_TASK_PUBLISHES_VALUE', 'APP_IMPORT_RAISED', 'SCHEDULE_INPUT_TOO_LARGE', 'VERSION_DEFINITION_CONFLICT', 'VERSION_WITH_OPEN_RUNS_REMOVED', 'IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT', 'STORED_OUTCOME_TYPE_CHANGED', 'AWAITED_SIGNAL_REMOVED', 'REFERENCED_TASK_REMOVED', 'BUILDER_WITH_PENDING_CHILD_CHANGED', 'APP_DATABASE_OUTBOX_MISSING', 'APP_DATABASE_OUTBOX_SCHEMA_OLD', 'CONNECTIONS_ABOVE_SERVER_LIMIT', 'WORKERS_DISAGREE_ON_TASK_MODE', 'WORKERS_DISAGREE_ON_TASK_QUEUE_OR_OPTIONS', 'WAITING_WORK_ON_UNSERVED_ROUTE', 'WORKERS_DISAGREE_ON_CLUSTER_SETTINGS', 'RUN_LIMIT_DEFINITION_CONFLICT', 'RUN_LIMIT_LIVE_MAX_OPEN_DIFFERS_FROM_INITIAL', 'TASK_RUN_LIMIT_CONFLICT', 'SCHEDULE_NAME_OWNED_BY_DATA', 'CHILD_PROCESS_EXIT_NOT_SEEN', 'SYNCHRONOUS_REPLICATION_OFF', 'IDLE_TRANSACTION_TIMEOUT_OFF', 'SHARED_LOCK_TABLE_SMALL_FOR_BATCHES', 'VALUE_CODEC_CANNOT_DECODE', 'TASK_RUNS_WITHOUT_LIVE_WORKER', 'AUTOVACUUM_NAPTIME_ABOVE_ONE_SECOND', 'SCHEDULE_STORED_INPUT_DOES_NOT_FIT', 'GRAPH_BUILDER_REMOVED_WITH_UNBUILT_RUNS', 'APP_DATABASE_IS_HORSIES_DATABASE', 'APP_DATABASE_UNREADABLE', 'SERVER_CONNECTION_LIMIT_UNREADABLE', 'OUTCOME_DISCARDED_WITHOUT_IGNORE', 'DECLARED_ERROR_IS_FINAL', 'CANCEL_GRACE_ON_BLOCKING_SHARED_TASK', 'WORKER_HAS_NO_SEAT_FOR_TASK_MODE', 'TIME_ZONE_UNKNOWN', 'CRON_EXPRESSION_MALFORMED', 'DURATION_NOT_WHOLE_SECONDS', 'GRAPH_JOIN_WITHOUT_MEMBERS', 'GRAPH_JOIN_MEMBER_REPEATED', 'OUTPUT_NODE_HAS_NO_VALUE', 'NODE_VALUE_OF_NODE_WITHOUT_VALUE', 'RETRY_WAIT_COUNT_MISMATCH', 'DURATION_NOT_WHOLE_DAYS', 'SCHEDULE_OPTION_NOT_FOR_TARGET', 'TEXT_NOT_UTF8', 'APP_DATABASE_NAME_REPEATED', 'RECORD_UNION_MEMBERS_OVERLAP', 'SCHEDULE_LIMIT_KEY_INVALID', 'WAIT_TARGETS_NOT_DECLARED']
     severity: Literal['PROBLEM', 'FINDING']
     subject: str
     detail: str
@@ -15628,7 +16264,8 @@ def _enc_StartWorkflowReqItem(val: StartWorkflowReqItem, enc: WireEncoder) -> di
     obj['input'] = enc.slot(val.input)
     if (v := val.priority) is not None:
         obj['priority'] = v
-    obj['retention'] = _enc_StartWorkflowReqItemRetention(val.retention, enc)
+    if (v := val.retention) is not None:
+        obj['retention'] = _enc_StartWorkflowReqItemRetention(v, enc)
     obj['due'] = _enc_StartWorkflowReqItemDue(val.due, enc)
     obj['deadline'] = _enc_StartWorkflowReqItemDeadline(val.deadline, enc)
     if (v := val.key) is not None:
@@ -16081,7 +16718,8 @@ def _enc_StartWorkflowBatchReqItemsItem(val: StartWorkflowBatchReqItemsItem, enc
     obj['input'] = enc.slot(val.input)
     if (v := val.priority) is not None:
         obj['priority'] = v
-    obj['retention'] = _enc_StartWorkflowBatchReqItemsItemRetention(val.retention, enc)
+    if (v := val.retention) is not None:
+        obj['retention'] = _enc_StartWorkflowBatchReqItemsItemRetention(v, enc)
     obj['due'] = _enc_StartWorkflowBatchReqItemsItemDue(val.due, enc)
     obj['deadline'] = _enc_StartWorkflowBatchReqItemsItemDeadline(val.deadline, enc)
     if (v := val.key) is not None:
@@ -16387,6 +17025,30 @@ def _enc_RerunWorkflowRunReqWorkflow(val: RerunWorkflowRunReqWorkflow, enc: Wire
     return obj
 
 
+def _enc_RerunWorkflowRunReqFormGraph(val: RerunWorkflowRunReqFormGraph, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    return obj
+
+
+def _enc_RerunWorkflowRunReqFormDurableFunction(val: RerunWorkflowRunReqFormDurableFunction, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    return obj
+
+
+def _enc_RerunWorkflowRunReqForm(val: RerunWorkflowRunReqForm, enc: WireEncoder) -> dict[str, object]:
+    match val:
+        case RerunWorkflowRunReqFormGraph():
+            obj = _enc_RerunWorkflowRunReqFormGraph(val, enc)
+            obj['kind'] = 'graph'
+            return obj
+        case RerunWorkflowRunReqFormDurableFunction():
+            obj = _enc_RerunWorkflowRunReqFormDurableFunction(val, enc)
+            obj['kind'] = 'durable_function'
+            return obj
+        case _:
+            raise WireEncodeError(f'unexpected variant for RerunWorkflowRunReqForm: {type(val).__name__}')
+
+
 def _enc_RerunWorkflowRunReq(val: RerunWorkflowRunReq, enc: WireEncoder) -> dict[str, object]:
     obj: dict[str, object] = {}
     obj['source'] = str(val.source)
@@ -16399,6 +17061,8 @@ def _enc_RerunWorkflowRunReq(val: RerunWorkflowRunReq, enc: WireEncoder) -> dict
         obj['run'] = str(v)
     if (v := val.workflow) is not None:
         obj['workflow'] = _enc_RerunWorkflowRunReqWorkflow(v, enc)
+    if (v := val.form) is not None:
+        obj['form'] = _enc_RerunWorkflowRunReqForm(v, enc)
     return obj
 
 
@@ -17037,7 +17701,8 @@ def _enc_SignalOrStartWorkflowReqItem(val: SignalOrStartWorkflowReqItem, enc: Wi
     obj['input'] = enc.slot(val.input)
     if (v := val.priority) is not None:
         obj['priority'] = v
-    obj['retention'] = _enc_SignalOrStartWorkflowReqItemRetention(val.retention, enc)
+    if (v := val.retention) is not None:
+        obj['retention'] = _enc_SignalOrStartWorkflowReqItemRetention(v, enc)
     obj['due'] = _enc_SignalOrStartWorkflowReqItemDue(val.due, enc)
     obj['deadline'] = _enc_SignalOrStartWorkflowReqItemDeadline(val.deadline, enc)
     if (v := val.key) is not None:
@@ -17680,6 +18345,26 @@ def _dec_CallAnswerAnsAppliedOutcomeWorkflowKeyReplayed(raw: object, dec: WireDe
     )
 
 
+def _dec_CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedFormGraph(raw: object, dec: WireDecoder) -> CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedFormGraph:
+    _ = dec.expect_dict(raw, 'CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedFormGraph')
+    return CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedFormGraph()
+
+
+def _dec_CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedFormDurableFunction(raw: object, dec: WireDecoder) -> CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedFormDurableFunction:
+    _ = dec.expect_dict(raw, 'CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedFormDurableFunction')
+    return CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedFormDurableFunction()
+
+
+def _dec_CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedForm(raw: object, dec: WireDecoder) -> CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedForm:
+    obj = dec.expect_dict(raw, 'CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedForm')
+    tag_val = dec.expect_str(obj.get('kind'), 'CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedForm.kind')
+    if tag_val == 'graph':
+        return _dec_CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedFormGraph(obj, dec)
+    elif tag_val == 'durable_function':
+        return _dec_CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedFormDurableFunction(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedForm')
+
+
 def _dec_CallAnswerAnsAppliedOutcomeWorkflowRerunApplied(raw: object, dec: WireDecoder) -> CallAnswerAnsAppliedOutcomeWorkflowRerunApplied:
     obj = dec.expect_dict(raw, 'CallAnswerAnsAppliedOutcomeWorkflowRerunApplied')
     if 'run' not in obj:
@@ -17694,10 +18379,57 @@ def _dec_CallAnswerAnsAppliedOutcomeWorkflowRerunApplied(raw: object, dec: WireD
         raise WireDecodeError(f'missing member CallAnswerAnsAppliedOutcomeWorkflowRerunApplied.rerun_root')
     raw_v = obj['rerun_root']
     f_rerun_root = dec.expect_uuid(raw_v, 'CallAnswerAnsAppliedOutcomeWorkflowRerunApplied.rerun_root')
+    if 'form' not in obj:
+        raise WireDecodeError(f'missing member CallAnswerAnsAppliedOutcomeWorkflowRerunApplied.form')
+    raw_v = obj['form']
+    f_form = _dec_CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedForm(raw_v, dec)
     return CallAnswerAnsAppliedOutcomeWorkflowRerunApplied(
         run=f_run,
         source=f_source,
         rerun_root=f_rerun_root,
+        form=f_form,
+    )
+
+
+def _dec_CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedFormGraph(raw: object, dec: WireDecoder) -> CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedFormGraph:
+    _ = dec.expect_dict(raw, 'CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedFormGraph')
+    return CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedFormGraph()
+
+
+def _dec_CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedFormDurableFunction(raw: object, dec: WireDecoder) -> CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedFormDurableFunction:
+    _ = dec.expect_dict(raw, 'CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedFormDurableFunction')
+    return CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedFormDurableFunction()
+
+
+def _dec_CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedForm(raw: object, dec: WireDecoder) -> CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedForm:
+    obj = dec.expect_dict(raw, 'CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedForm')
+    tag_val = dec.expect_str(obj.get('kind'), 'CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedForm.kind')
+    if tag_val == 'graph':
+        return _dec_CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedFormGraph(obj, dec)
+    elif tag_val == 'durable_function':
+        return _dec_CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedFormDurableFunction(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedForm')
+
+
+def _dec_CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayed(raw: object, dec: WireDecoder) -> CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayed:
+    obj = dec.expect_dict(raw, 'CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayed')
+    if 'run' not in obj:
+        raise WireDecodeError(f'missing member CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayed.run')
+    raw_v = obj['run']
+    f_run = dec.expect_uuid(raw_v, 'CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayed.run')
+    raw_v = obj.get('end')
+    f_end = None if raw_v is None else cast('Literal[\'COMPLETED\', \'FAILED\', \'CANCELLED\', \'DEADLINE_PASSED\']', dec.expect_choice(raw_v, ('COMPLETED', 'FAILED', 'CANCELLED', 'DEADLINE_PASSED',), 'CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayed.end'))
+    raw_v = obj.get('kept_until')
+    f_kept_until = None if raw_v is None else dec.expect_epoch_micros(raw_v, 'CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayed.kept_until')
+    if 'form' not in obj:
+        raise WireDecodeError(f'missing member CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayed.form')
+    raw_v = obj['form']
+    f_form = _dec_CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedForm(raw_v, dec)
+    return CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayed(
+        run=f_run,
+        end=f_end,
+        kept_until=f_kept_until,
+        form=f_form,
     )
 
 
@@ -18351,6 +19083,8 @@ def _dec_CallAnswerAnsAppliedOutcome(raw: object, dec: WireDecoder) -> CallAnswe
         return _dec_CallAnswerAnsAppliedOutcomeWorkflowKeyReplayed(obj, dec)
     elif tag_val == 'workflow_rerun_applied':
         return _dec_CallAnswerAnsAppliedOutcomeWorkflowRerunApplied(obj, dec)
+    elif tag_val == 'workflow_rerun_key_replayed':
+        return _dec_CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayed(obj, dec)
     elif tag_val == 'workflow_batch_applied':
         return _dec_CallAnswerAnsAppliedOutcomeWorkflowBatchApplied(obj, dec)
     elif tag_val == 'signal_sent':
@@ -18985,6 +19719,42 @@ def _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionSignalTarget(raw:
     return SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionSignalTarget()
 
 
+def _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionTaskById(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionTaskById:
+    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionTaskById')
+    return SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionTaskById()
+
+
+def _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormGraph(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormGraph:
+    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormGraph')
+    return SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormGraph()
+
+
+def _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormDurableFunction(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormDurableFunction:
+    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormDurableFunction')
+    return SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormDurableFunction()
+
+
+def _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdForm(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdForm:
+    obj = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdForm')
+    tag_val = dec.expect_str(obj.get('kind'), 'SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdForm.kind')
+    if tag_val == 'graph':
+        return _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormGraph(obj, dec)
+    elif tag_val == 'durable_function':
+        return _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormDurableFunction(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdForm')
+
+
+def _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowById(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowById:
+    obj = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowById')
+    if 'form' not in obj:
+        raise WireDecodeError(f'missing member SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowById.form')
+    raw_v = obj['form']
+    f_form = _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdForm(raw_v, dec)
+    return SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowById(
+        form=f_form,
+    )
+
+
 def _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinition(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinition:
     obj = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinition')
     tag_val = dec.expect_str(obj.get('kind'), 'SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinition.kind')
@@ -18994,6 +19764,10 @@ def _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinition(raw: object, dec
         return _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflow(obj, dec)
     elif tag_val == 'signal_target':
         return _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionSignalTarget(obj, dec)
+    elif tag_val == 'task_by_id':
+        return _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionTaskById(obj, dec)
+    elif tag_val == 'workflow_by_id':
+        return _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowById(obj, dec)
     raise WireDecodeError(f'unknown tag {tag_val!r} for SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinition')
 
 
@@ -19284,6 +20058,42 @@ def _dec_SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionSignalTarget(raw
     return SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionSignalTarget()
 
 
+def _dec_SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionTaskById(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionTaskById:
+    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionTaskById')
+    return SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionTaskById()
+
+
+def _dec_SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormGraph(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormGraph:
+    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormGraph')
+    return SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormGraph()
+
+
+def _dec_SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormDurableFunction(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormDurableFunction:
+    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormDurableFunction')
+    return SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormDurableFunction()
+
+
+def _dec_SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdForm(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdForm:
+    obj = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdForm')
+    tag_val = dec.expect_str(obj.get('kind'), 'SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdForm.kind')
+    if tag_val == 'graph':
+        return _dec_SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormGraph(obj, dec)
+    elif tag_val == 'durable_function':
+        return _dec_SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormDurableFunction(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdForm')
+
+
+def _dec_SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowById(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowById:
+    obj = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowById')
+    if 'form' not in obj:
+        raise WireDecodeError(f'missing member SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowById.form')
+    raw_v = obj['form']
+    f_form = _dec_SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdForm(raw_v, dec)
+    return SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowById(
+        form=f_form,
+    )
+
+
 def _dec_SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinition(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinition:
     obj = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinition')
     tag_val = dec.expect_str(obj.get('kind'), 'SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinition.kind')
@@ -19293,6 +20103,10 @@ def _dec_SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinition(raw: object, de
         return _dec_SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflow(obj, dec)
     elif tag_val == 'signal_target':
         return _dec_SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionSignalTarget(obj, dec)
+    elif tag_val == 'task_by_id':
+        return _dec_SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionTaskById(obj, dec)
+    elif tag_val == 'workflow_by_id':
+        return _dec_SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowById(obj, dec)
     raise WireDecodeError(f'unknown tag {tag_val!r} for SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinition')
 
 
@@ -19604,6 +20418,42 @@ def _dec_SendTaskInCallerAnsQueuedCallDefinitionSignalTarget(raw: object, dec: W
     return SendTaskInCallerAnsQueuedCallDefinitionSignalTarget()
 
 
+def _dec_SendTaskInCallerAnsQueuedCallDefinitionTaskById(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsQueuedCallDefinitionTaskById:
+    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsQueuedCallDefinitionTaskById')
+    return SendTaskInCallerAnsQueuedCallDefinitionTaskById()
+
+
+def _dec_SendTaskInCallerAnsQueuedCallDefinitionWorkflowByIdFormGraph(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsQueuedCallDefinitionWorkflowByIdFormGraph:
+    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsQueuedCallDefinitionWorkflowByIdFormGraph')
+    return SendTaskInCallerAnsQueuedCallDefinitionWorkflowByIdFormGraph()
+
+
+def _dec_SendTaskInCallerAnsQueuedCallDefinitionWorkflowByIdFormDurableFunction(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsQueuedCallDefinitionWorkflowByIdFormDurableFunction:
+    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsQueuedCallDefinitionWorkflowByIdFormDurableFunction')
+    return SendTaskInCallerAnsQueuedCallDefinitionWorkflowByIdFormDurableFunction()
+
+
+def _dec_SendTaskInCallerAnsQueuedCallDefinitionWorkflowByIdForm(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsQueuedCallDefinitionWorkflowByIdForm:
+    obj = dec.expect_dict(raw, 'SendTaskInCallerAnsQueuedCallDefinitionWorkflowByIdForm')
+    tag_val = dec.expect_str(obj.get('kind'), 'SendTaskInCallerAnsQueuedCallDefinitionWorkflowByIdForm.kind')
+    if tag_val == 'graph':
+        return _dec_SendTaskInCallerAnsQueuedCallDefinitionWorkflowByIdFormGraph(obj, dec)
+    elif tag_val == 'durable_function':
+        return _dec_SendTaskInCallerAnsQueuedCallDefinitionWorkflowByIdFormDurableFunction(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for SendTaskInCallerAnsQueuedCallDefinitionWorkflowByIdForm')
+
+
+def _dec_SendTaskInCallerAnsQueuedCallDefinitionWorkflowById(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsQueuedCallDefinitionWorkflowById:
+    obj = dec.expect_dict(raw, 'SendTaskInCallerAnsQueuedCallDefinitionWorkflowById')
+    if 'form' not in obj:
+        raise WireDecodeError(f'missing member SendTaskInCallerAnsQueuedCallDefinitionWorkflowById.form')
+    raw_v = obj['form']
+    f_form = _dec_SendTaskInCallerAnsQueuedCallDefinitionWorkflowByIdForm(raw_v, dec)
+    return SendTaskInCallerAnsQueuedCallDefinitionWorkflowById(
+        form=f_form,
+    )
+
+
 def _dec_SendTaskInCallerAnsQueuedCallDefinition(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsQueuedCallDefinition:
     obj = dec.expect_dict(raw, 'SendTaskInCallerAnsQueuedCallDefinition')
     tag_val = dec.expect_str(obj.get('kind'), 'SendTaskInCallerAnsQueuedCallDefinition.kind')
@@ -19613,6 +20463,10 @@ def _dec_SendTaskInCallerAnsQueuedCallDefinition(raw: object, dec: WireDecoder) 
         return _dec_SendTaskInCallerAnsQueuedCallDefinitionWorkflow(obj, dec)
     elif tag_val == 'signal_target':
         return _dec_SendTaskInCallerAnsQueuedCallDefinitionSignalTarget(obj, dec)
+    elif tag_val == 'task_by_id':
+        return _dec_SendTaskInCallerAnsQueuedCallDefinitionTaskById(obj, dec)
+    elif tag_val == 'workflow_by_id':
+        return _dec_SendTaskInCallerAnsQueuedCallDefinitionWorkflowById(obj, dec)
     raise WireDecodeError(f'unknown tag {tag_val!r} for SendTaskInCallerAnsQueuedCallDefinition')
 
 
@@ -20277,6 +21131,42 @@ def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionSignalTarget
     return SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionSignalTarget()
 
 
+def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionTaskById(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionTaskById:
+    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionTaskById')
+    return SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionTaskById()
+
+
+def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormGraph(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormGraph:
+    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormGraph')
+    return SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormGraph()
+
+
+def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormDurableFunction(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormDurableFunction:
+    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormDurableFunction')
+    return SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormDurableFunction()
+
+
+def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdForm(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdForm:
+    obj = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdForm')
+    tag_val = dec.expect_str(obj.get('kind'), 'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdForm.kind')
+    if tag_val == 'graph':
+        return _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormGraph(obj, dec)
+    elif tag_val == 'durable_function':
+        return _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormDurableFunction(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdForm')
+
+
+def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowById(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowById:
+    obj = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowById')
+    if 'form' not in obj:
+        raise WireDecodeError(f'missing member SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowById.form')
+    raw_v = obj['form']
+    f_form = _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdForm(raw_v, dec)
+    return SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowById(
+        form=f_form,
+    )
+
+
 def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinition(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinition:
     obj = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinition')
     tag_val = dec.expect_str(obj.get('kind'), 'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinition.kind')
@@ -20286,6 +21176,10 @@ def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinition(raw: object
         return _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflow(obj, dec)
     elif tag_val == 'signal_target':
         return _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionSignalTarget(obj, dec)
+    elif tag_val == 'task_by_id':
+        return _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionTaskById(obj, dec)
+    elif tag_val == 'workflow_by_id':
+        return _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowById(obj, dec)
     raise WireDecodeError(f'unknown tag {tag_val!r} for SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinition')
 
 
@@ -20576,6 +21470,42 @@ def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionSignalTarge
     return SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionSignalTarget()
 
 
+def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionTaskById(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionTaskById:
+    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionTaskById')
+    return SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionTaskById()
+
+
+def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormGraph(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormGraph:
+    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormGraph')
+    return SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormGraph()
+
+
+def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormDurableFunction(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormDurableFunction:
+    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormDurableFunction')
+    return SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormDurableFunction()
+
+
+def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdForm(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdForm:
+    obj = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdForm')
+    tag_val = dec.expect_str(obj.get('kind'), 'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdForm.kind')
+    if tag_val == 'graph':
+        return _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormGraph(obj, dec)
+    elif tag_val == 'durable_function':
+        return _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormDurableFunction(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdForm')
+
+
+def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowById(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowById:
+    obj = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowById')
+    if 'form' not in obj:
+        raise WireDecodeError(f'missing member SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowById.form')
+    raw_v = obj['form']
+    f_form = _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdForm(raw_v, dec)
+    return SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowById(
+        form=f_form,
+    )
+
+
 def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinition(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinition:
     obj = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinition')
     tag_val = dec.expect_str(obj.get('kind'), 'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinition.kind')
@@ -20585,6 +21515,10 @@ def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinition(raw: objec
         return _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflow(obj, dec)
     elif tag_val == 'signal_target':
         return _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionSignalTarget(obj, dec)
+    elif tag_val == 'task_by_id':
+        return _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionTaskById(obj, dec)
+    elif tag_val == 'workflow_by_id':
+        return _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowById(obj, dec)
     raise WireDecodeError(f'unknown tag {tag_val!r} for SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinition')
 
 
@@ -20896,6 +21830,42 @@ def _dec_SendTaskBatchInCallerAnsQueuedCallDefinitionSignalTarget(raw: object, d
     return SendTaskBatchInCallerAnsQueuedCallDefinitionSignalTarget()
 
 
+def _dec_SendTaskBatchInCallerAnsQueuedCallDefinitionTaskById(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsQueuedCallDefinitionTaskById:
+    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsQueuedCallDefinitionTaskById')
+    return SendTaskBatchInCallerAnsQueuedCallDefinitionTaskById()
+
+
+def _dec_SendTaskBatchInCallerAnsQueuedCallDefinitionWorkflowByIdFormGraph(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsQueuedCallDefinitionWorkflowByIdFormGraph:
+    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsQueuedCallDefinitionWorkflowByIdFormGraph')
+    return SendTaskBatchInCallerAnsQueuedCallDefinitionWorkflowByIdFormGraph()
+
+
+def _dec_SendTaskBatchInCallerAnsQueuedCallDefinitionWorkflowByIdFormDurableFunction(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsQueuedCallDefinitionWorkflowByIdFormDurableFunction:
+    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsQueuedCallDefinitionWorkflowByIdFormDurableFunction')
+    return SendTaskBatchInCallerAnsQueuedCallDefinitionWorkflowByIdFormDurableFunction()
+
+
+def _dec_SendTaskBatchInCallerAnsQueuedCallDefinitionWorkflowByIdForm(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsQueuedCallDefinitionWorkflowByIdForm:
+    obj = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsQueuedCallDefinitionWorkflowByIdForm')
+    tag_val = dec.expect_str(obj.get('kind'), 'SendTaskBatchInCallerAnsQueuedCallDefinitionWorkflowByIdForm.kind')
+    if tag_val == 'graph':
+        return _dec_SendTaskBatchInCallerAnsQueuedCallDefinitionWorkflowByIdFormGraph(obj, dec)
+    elif tag_val == 'durable_function':
+        return _dec_SendTaskBatchInCallerAnsQueuedCallDefinitionWorkflowByIdFormDurableFunction(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for SendTaskBatchInCallerAnsQueuedCallDefinitionWorkflowByIdForm')
+
+
+def _dec_SendTaskBatchInCallerAnsQueuedCallDefinitionWorkflowById(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsQueuedCallDefinitionWorkflowById:
+    obj = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsQueuedCallDefinitionWorkflowById')
+    if 'form' not in obj:
+        raise WireDecodeError(f'missing member SendTaskBatchInCallerAnsQueuedCallDefinitionWorkflowById.form')
+    raw_v = obj['form']
+    f_form = _dec_SendTaskBatchInCallerAnsQueuedCallDefinitionWorkflowByIdForm(raw_v, dec)
+    return SendTaskBatchInCallerAnsQueuedCallDefinitionWorkflowById(
+        form=f_form,
+    )
+
+
 def _dec_SendTaskBatchInCallerAnsQueuedCallDefinition(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsQueuedCallDefinition:
     obj = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsQueuedCallDefinition')
     tag_val = dec.expect_str(obj.get('kind'), 'SendTaskBatchInCallerAnsQueuedCallDefinition.kind')
@@ -20905,6 +21875,10 @@ def _dec_SendTaskBatchInCallerAnsQueuedCallDefinition(raw: object, dec: WireDeco
         return _dec_SendTaskBatchInCallerAnsQueuedCallDefinitionWorkflow(obj, dec)
     elif tag_val == 'signal_target':
         return _dec_SendTaskBatchInCallerAnsQueuedCallDefinitionSignalTarget(obj, dec)
+    elif tag_val == 'task_by_id':
+        return _dec_SendTaskBatchInCallerAnsQueuedCallDefinitionTaskById(obj, dec)
+    elif tag_val == 'workflow_by_id':
+        return _dec_SendTaskBatchInCallerAnsQueuedCallDefinitionWorkflowById(obj, dec)
     raise WireDecodeError(f'unknown tag {tag_val!r} for SendTaskBatchInCallerAnsQueuedCallDefinition')
 
 
@@ -21425,6 +22399,42 @@ def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionSignalTarget(
     return RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionSignalTarget()
 
 
+def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionTaskById(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionTaskById:
+    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionTaskById')
+    return RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionTaskById()
+
+
+def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormGraph(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormGraph:
+    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormGraph')
+    return RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormGraph()
+
+
+def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormDurableFunction(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormDurableFunction:
+    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormDurableFunction')
+    return RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormDurableFunction()
+
+
+def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdForm(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdForm:
+    obj = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdForm')
+    tag_val = dec.expect_str(obj.get('kind'), 'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdForm.kind')
+    if tag_val == 'graph':
+        return _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormGraph(obj, dec)
+    elif tag_val == 'durable_function':
+        return _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormDurableFunction(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdForm')
+
+
+def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowById(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowById:
+    obj = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowById')
+    if 'form' not in obj:
+        raise WireDecodeError(f'missing member RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowById.form')
+    raw_v = obj['form']
+    f_form = _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdForm(raw_v, dec)
+    return RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowById(
+        form=f_form,
+    )
+
+
 def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinition(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinition:
     obj = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinition')
     tag_val = dec.expect_str(obj.get('kind'), 'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinition.kind')
@@ -21434,6 +22444,10 @@ def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinition(raw: object,
         return _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflow(obj, dec)
     elif tag_val == 'signal_target':
         return _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionSignalTarget(obj, dec)
+    elif tag_val == 'task_by_id':
+        return _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionTaskById(obj, dec)
+    elif tag_val == 'workflow_by_id':
+        return _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowById(obj, dec)
     raise WireDecodeError(f'unknown tag {tag_val!r} for RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinition')
 
 
@@ -21745,6 +22759,42 @@ def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionSignalTarget
     return RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionSignalTarget()
 
 
+def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionTaskById(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionTaskById:
+    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionTaskById')
+    return RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionTaskById()
+
+
+def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormGraph(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormGraph:
+    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormGraph')
+    return RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormGraph()
+
+
+def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormDurableFunction(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormDurableFunction:
+    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormDurableFunction')
+    return RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormDurableFunction()
+
+
+def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdForm(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdForm:
+    obj = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdForm')
+    tag_val = dec.expect_str(obj.get('kind'), 'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdForm.kind')
+    if tag_val == 'graph':
+        return _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormGraph(obj, dec)
+    elif tag_val == 'durable_function':
+        return _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormDurableFunction(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdForm')
+
+
+def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowById(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowById:
+    obj = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowById')
+    if 'form' not in obj:
+        raise WireDecodeError(f'missing member RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowById.form')
+    raw_v = obj['form']
+    f_form = _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdForm(raw_v, dec)
+    return RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowById(
+        form=f_form,
+    )
+
+
 def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinition(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinition:
     obj = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinition')
     tag_val = dec.expect_str(obj.get('kind'), 'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinition.kind')
@@ -21754,6 +22804,10 @@ def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinition(raw: object
         return _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflow(obj, dec)
     elif tag_val == 'signal_target':
         return _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionSignalTarget(obj, dec)
+    elif tag_val == 'task_by_id':
+        return _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionTaskById(obj, dec)
+    elif tag_val == 'workflow_by_id':
+        return _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowById(obj, dec)
     raise WireDecodeError(f'unknown tag {tag_val!r} for RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinition')
 
 
@@ -22086,6 +23140,42 @@ def _dec_RerunTaskRunInCallerAnsQueuedCallDefinitionSignalTarget(raw: object, de
     return RerunTaskRunInCallerAnsQueuedCallDefinitionSignalTarget()
 
 
+def _dec_RerunTaskRunInCallerAnsQueuedCallDefinitionTaskById(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsQueuedCallDefinitionTaskById:
+    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsQueuedCallDefinitionTaskById')
+    return RerunTaskRunInCallerAnsQueuedCallDefinitionTaskById()
+
+
+def _dec_RerunTaskRunInCallerAnsQueuedCallDefinitionWorkflowByIdFormGraph(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsQueuedCallDefinitionWorkflowByIdFormGraph:
+    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsQueuedCallDefinitionWorkflowByIdFormGraph')
+    return RerunTaskRunInCallerAnsQueuedCallDefinitionWorkflowByIdFormGraph()
+
+
+def _dec_RerunTaskRunInCallerAnsQueuedCallDefinitionWorkflowByIdFormDurableFunction(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsQueuedCallDefinitionWorkflowByIdFormDurableFunction:
+    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsQueuedCallDefinitionWorkflowByIdFormDurableFunction')
+    return RerunTaskRunInCallerAnsQueuedCallDefinitionWorkflowByIdFormDurableFunction()
+
+
+def _dec_RerunTaskRunInCallerAnsQueuedCallDefinitionWorkflowByIdForm(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsQueuedCallDefinitionWorkflowByIdForm:
+    obj = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsQueuedCallDefinitionWorkflowByIdForm')
+    tag_val = dec.expect_str(obj.get('kind'), 'RerunTaskRunInCallerAnsQueuedCallDefinitionWorkflowByIdForm.kind')
+    if tag_val == 'graph':
+        return _dec_RerunTaskRunInCallerAnsQueuedCallDefinitionWorkflowByIdFormGraph(obj, dec)
+    elif tag_val == 'durable_function':
+        return _dec_RerunTaskRunInCallerAnsQueuedCallDefinitionWorkflowByIdFormDurableFunction(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for RerunTaskRunInCallerAnsQueuedCallDefinitionWorkflowByIdForm')
+
+
+def _dec_RerunTaskRunInCallerAnsQueuedCallDefinitionWorkflowById(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsQueuedCallDefinitionWorkflowById:
+    obj = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsQueuedCallDefinitionWorkflowById')
+    if 'form' not in obj:
+        raise WireDecodeError(f'missing member RerunTaskRunInCallerAnsQueuedCallDefinitionWorkflowById.form')
+    raw_v = obj['form']
+    f_form = _dec_RerunTaskRunInCallerAnsQueuedCallDefinitionWorkflowByIdForm(raw_v, dec)
+    return RerunTaskRunInCallerAnsQueuedCallDefinitionWorkflowById(
+        form=f_form,
+    )
+
+
 def _dec_RerunTaskRunInCallerAnsQueuedCallDefinition(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsQueuedCallDefinition:
     obj = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsQueuedCallDefinition')
     tag_val = dec.expect_str(obj.get('kind'), 'RerunTaskRunInCallerAnsQueuedCallDefinition.kind')
@@ -22095,6 +23185,10 @@ def _dec_RerunTaskRunInCallerAnsQueuedCallDefinition(raw: object, dec: WireDecod
         return _dec_RerunTaskRunInCallerAnsQueuedCallDefinitionWorkflow(obj, dec)
     elif tag_val == 'signal_target':
         return _dec_RerunTaskRunInCallerAnsQueuedCallDefinitionSignalTarget(obj, dec)
+    elif tag_val == 'task_by_id':
+        return _dec_RerunTaskRunInCallerAnsQueuedCallDefinitionTaskById(obj, dec)
+    elif tag_val == 'workflow_by_id':
+        return _dec_RerunTaskRunInCallerAnsQueuedCallDefinitionWorkflowById(obj, dec)
     raise WireDecodeError(f'unknown tag {tag_val!r} for RerunTaskRunInCallerAnsQueuedCallDefinition')
 
 
@@ -22413,7 +23507,8 @@ def _enc_StartWorkflowInCallerReqCallItem(val: StartWorkflowInCallerReqCallItem,
     obj['input'] = enc.slot(val.input)
     if (v := val.priority) is not None:
         obj['priority'] = v
-    obj['retention'] = _enc_StartWorkflowInCallerReqCallItemRetention(val.retention, enc)
+    if (v := val.retention) is not None:
+        obj['retention'] = _enc_StartWorkflowInCallerReqCallItemRetention(v, enc)
     obj['due'] = _enc_StartWorkflowInCallerReqCallItemDue(val.due, enc)
     obj['deadline'] = _enc_StartWorkflowInCallerReqCallItemDeadline(val.deadline, enc)
     if (v := val.key) is not None:
@@ -22668,6 +23763,42 @@ def _dec_StartWorkflowInCallerAnsSameDatabaseCallDefinitionSignalTarget(raw: obj
     return StartWorkflowInCallerAnsSameDatabaseCallDefinitionSignalTarget()
 
 
+def _dec_StartWorkflowInCallerAnsSameDatabaseCallDefinitionTaskById(raw: object, dec: WireDecoder) -> StartWorkflowInCallerAnsSameDatabaseCallDefinitionTaskById:
+    _ = dec.expect_dict(raw, 'StartWorkflowInCallerAnsSameDatabaseCallDefinitionTaskById')
+    return StartWorkflowInCallerAnsSameDatabaseCallDefinitionTaskById()
+
+
+def _dec_StartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormGraph(raw: object, dec: WireDecoder) -> StartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormGraph:
+    _ = dec.expect_dict(raw, 'StartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormGraph')
+    return StartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormGraph()
+
+
+def _dec_StartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormDurableFunction(raw: object, dec: WireDecoder) -> StartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormDurableFunction:
+    _ = dec.expect_dict(raw, 'StartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormDurableFunction')
+    return StartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormDurableFunction()
+
+
+def _dec_StartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdForm(raw: object, dec: WireDecoder) -> StartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdForm:
+    obj = dec.expect_dict(raw, 'StartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdForm')
+    tag_val = dec.expect_str(obj.get('kind'), 'StartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdForm.kind')
+    if tag_val == 'graph':
+        return _dec_StartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormGraph(obj, dec)
+    elif tag_val == 'durable_function':
+        return _dec_StartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormDurableFunction(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for StartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdForm')
+
+
+def _dec_StartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowById(raw: object, dec: WireDecoder) -> StartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowById:
+    obj = dec.expect_dict(raw, 'StartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowById')
+    if 'form' not in obj:
+        raise WireDecodeError(f'missing member StartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowById.form')
+    raw_v = obj['form']
+    f_form = _dec_StartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdForm(raw_v, dec)
+    return StartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowById(
+        form=f_form,
+    )
+
+
 def _dec_StartWorkflowInCallerAnsSameDatabaseCallDefinition(raw: object, dec: WireDecoder) -> StartWorkflowInCallerAnsSameDatabaseCallDefinition:
     obj = dec.expect_dict(raw, 'StartWorkflowInCallerAnsSameDatabaseCallDefinition')
     tag_val = dec.expect_str(obj.get('kind'), 'StartWorkflowInCallerAnsSameDatabaseCallDefinition.kind')
@@ -22677,6 +23808,10 @@ def _dec_StartWorkflowInCallerAnsSameDatabaseCallDefinition(raw: object, dec: Wi
         return _dec_StartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflow(obj, dec)
     elif tag_val == 'signal_target':
         return _dec_StartWorkflowInCallerAnsSameDatabaseCallDefinitionSignalTarget(obj, dec)
+    elif tag_val == 'task_by_id':
+        return _dec_StartWorkflowInCallerAnsSameDatabaseCallDefinitionTaskById(obj, dec)
+    elif tag_val == 'workflow_by_id':
+        return _dec_StartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowById(obj, dec)
     raise WireDecodeError(f'unknown tag {tag_val!r} for StartWorkflowInCallerAnsSameDatabaseCallDefinition')
 
 
@@ -22967,6 +24102,42 @@ def _dec_StartWorkflowInCallerAnsAppOutboxCallDefinitionSignalTarget(raw: object
     return StartWorkflowInCallerAnsAppOutboxCallDefinitionSignalTarget()
 
 
+def _dec_StartWorkflowInCallerAnsAppOutboxCallDefinitionTaskById(raw: object, dec: WireDecoder) -> StartWorkflowInCallerAnsAppOutboxCallDefinitionTaskById:
+    _ = dec.expect_dict(raw, 'StartWorkflowInCallerAnsAppOutboxCallDefinitionTaskById')
+    return StartWorkflowInCallerAnsAppOutboxCallDefinitionTaskById()
+
+
+def _dec_StartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormGraph(raw: object, dec: WireDecoder) -> StartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormGraph:
+    _ = dec.expect_dict(raw, 'StartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormGraph')
+    return StartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormGraph()
+
+
+def _dec_StartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormDurableFunction(raw: object, dec: WireDecoder) -> StartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormDurableFunction:
+    _ = dec.expect_dict(raw, 'StartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormDurableFunction')
+    return StartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormDurableFunction()
+
+
+def _dec_StartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdForm(raw: object, dec: WireDecoder) -> StartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdForm:
+    obj = dec.expect_dict(raw, 'StartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdForm')
+    tag_val = dec.expect_str(obj.get('kind'), 'StartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdForm.kind')
+    if tag_val == 'graph':
+        return _dec_StartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormGraph(obj, dec)
+    elif tag_val == 'durable_function':
+        return _dec_StartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormDurableFunction(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for StartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdForm')
+
+
+def _dec_StartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowById(raw: object, dec: WireDecoder) -> StartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowById:
+    obj = dec.expect_dict(raw, 'StartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowById')
+    if 'form' not in obj:
+        raise WireDecodeError(f'missing member StartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowById.form')
+    raw_v = obj['form']
+    f_form = _dec_StartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdForm(raw_v, dec)
+    return StartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowById(
+        form=f_form,
+    )
+
+
 def _dec_StartWorkflowInCallerAnsAppOutboxCallDefinition(raw: object, dec: WireDecoder) -> StartWorkflowInCallerAnsAppOutboxCallDefinition:
     obj = dec.expect_dict(raw, 'StartWorkflowInCallerAnsAppOutboxCallDefinition')
     tag_val = dec.expect_str(obj.get('kind'), 'StartWorkflowInCallerAnsAppOutboxCallDefinition.kind')
@@ -22976,6 +24147,10 @@ def _dec_StartWorkflowInCallerAnsAppOutboxCallDefinition(raw: object, dec: WireD
         return _dec_StartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflow(obj, dec)
     elif tag_val == 'signal_target':
         return _dec_StartWorkflowInCallerAnsAppOutboxCallDefinitionSignalTarget(obj, dec)
+    elif tag_val == 'task_by_id':
+        return _dec_StartWorkflowInCallerAnsAppOutboxCallDefinitionTaskById(obj, dec)
+    elif tag_val == 'workflow_by_id':
+        return _dec_StartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowById(obj, dec)
     raise WireDecodeError(f'unknown tag {tag_val!r} for StartWorkflowInCallerAnsAppOutboxCallDefinition')
 
 
@@ -23289,7 +24464,8 @@ def _enc_StartWorkflowBatchInCallerReqCallItemsItem(val: StartWorkflowBatchInCal
     obj['input'] = enc.slot(val.input)
     if (v := val.priority) is not None:
         obj['priority'] = v
-    obj['retention'] = _enc_StartWorkflowBatchInCallerReqCallItemsItemRetention(val.retention, enc)
+    if (v := val.retention) is not None:
+        obj['retention'] = _enc_StartWorkflowBatchInCallerReqCallItemsItemRetention(v, enc)
     obj['due'] = _enc_StartWorkflowBatchInCallerReqCallItemsItemDue(val.due, enc)
     obj['deadline'] = _enc_StartWorkflowBatchInCallerReqCallItemsItemDeadline(val.deadline, enc)
     if (v := val.key) is not None:
@@ -23544,6 +24720,42 @@ def _dec_StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionSignalTarget(raw
     return StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionSignalTarget()
 
 
+def _dec_StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionTaskById(raw: object, dec: WireDecoder) -> StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionTaskById:
+    _ = dec.expect_dict(raw, 'StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionTaskById')
+    return StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionTaskById()
+
+
+def _dec_StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormGraph(raw: object, dec: WireDecoder) -> StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormGraph:
+    _ = dec.expect_dict(raw, 'StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormGraph')
+    return StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormGraph()
+
+
+def _dec_StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormDurableFunction(raw: object, dec: WireDecoder) -> StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormDurableFunction:
+    _ = dec.expect_dict(raw, 'StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormDurableFunction')
+    return StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormDurableFunction()
+
+
+def _dec_StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionWorkflowByIdForm(raw: object, dec: WireDecoder) -> StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionWorkflowByIdForm:
+    obj = dec.expect_dict(raw, 'StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionWorkflowByIdForm')
+    tag_val = dec.expect_str(obj.get('kind'), 'StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionWorkflowByIdForm.kind')
+    if tag_val == 'graph':
+        return _dec_StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormGraph(obj, dec)
+    elif tag_val == 'durable_function':
+        return _dec_StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormDurableFunction(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionWorkflowByIdForm')
+
+
+def _dec_StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionWorkflowById(raw: object, dec: WireDecoder) -> StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionWorkflowById:
+    obj = dec.expect_dict(raw, 'StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionWorkflowById')
+    if 'form' not in obj:
+        raise WireDecodeError(f'missing member StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionWorkflowById.form')
+    raw_v = obj['form']
+    f_form = _dec_StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionWorkflowByIdForm(raw_v, dec)
+    return StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionWorkflowById(
+        form=f_form,
+    )
+
+
 def _dec_StartWorkflowBatchInCallerAnsSameDatabaseCallDefinition(raw: object, dec: WireDecoder) -> StartWorkflowBatchInCallerAnsSameDatabaseCallDefinition:
     obj = dec.expect_dict(raw, 'StartWorkflowBatchInCallerAnsSameDatabaseCallDefinition')
     tag_val = dec.expect_str(obj.get('kind'), 'StartWorkflowBatchInCallerAnsSameDatabaseCallDefinition.kind')
@@ -23553,6 +24765,10 @@ def _dec_StartWorkflowBatchInCallerAnsSameDatabaseCallDefinition(raw: object, de
         return _dec_StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionWorkflow(obj, dec)
     elif tag_val == 'signal_target':
         return _dec_StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionSignalTarget(obj, dec)
+    elif tag_val == 'task_by_id':
+        return _dec_StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionTaskById(obj, dec)
+    elif tag_val == 'workflow_by_id':
+        return _dec_StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionWorkflowById(obj, dec)
     raise WireDecodeError(f'unknown tag {tag_val!r} for StartWorkflowBatchInCallerAnsSameDatabaseCallDefinition')
 
 
@@ -23843,6 +25059,42 @@ def _dec_StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionSignalTarget(raw: o
     return StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionSignalTarget()
 
 
+def _dec_StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionTaskById(raw: object, dec: WireDecoder) -> StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionTaskById:
+    _ = dec.expect_dict(raw, 'StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionTaskById')
+    return StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionTaskById()
+
+
+def _dec_StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormGraph(raw: object, dec: WireDecoder) -> StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormGraph:
+    _ = dec.expect_dict(raw, 'StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormGraph')
+    return StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormGraph()
+
+
+def _dec_StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormDurableFunction(raw: object, dec: WireDecoder) -> StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormDurableFunction:
+    _ = dec.expect_dict(raw, 'StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormDurableFunction')
+    return StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormDurableFunction()
+
+
+def _dec_StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionWorkflowByIdForm(raw: object, dec: WireDecoder) -> StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionWorkflowByIdForm:
+    obj = dec.expect_dict(raw, 'StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionWorkflowByIdForm')
+    tag_val = dec.expect_str(obj.get('kind'), 'StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionWorkflowByIdForm.kind')
+    if tag_val == 'graph':
+        return _dec_StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormGraph(obj, dec)
+    elif tag_val == 'durable_function':
+        return _dec_StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormDurableFunction(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionWorkflowByIdForm')
+
+
+def _dec_StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionWorkflowById(raw: object, dec: WireDecoder) -> StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionWorkflowById:
+    obj = dec.expect_dict(raw, 'StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionWorkflowById')
+    if 'form' not in obj:
+        raise WireDecodeError(f'missing member StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionWorkflowById.form')
+    raw_v = obj['form']
+    f_form = _dec_StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionWorkflowByIdForm(raw_v, dec)
+    return StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionWorkflowById(
+        form=f_form,
+    )
+
+
 def _dec_StartWorkflowBatchInCallerAnsAppOutboxCallDefinition(raw: object, dec: WireDecoder) -> StartWorkflowBatchInCallerAnsAppOutboxCallDefinition:
     obj = dec.expect_dict(raw, 'StartWorkflowBatchInCallerAnsAppOutboxCallDefinition')
     tag_val = dec.expect_str(obj.get('kind'), 'StartWorkflowBatchInCallerAnsAppOutboxCallDefinition.kind')
@@ -23852,6 +25104,10 @@ def _dec_StartWorkflowBatchInCallerAnsAppOutboxCallDefinition(raw: object, dec: 
         return _dec_StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionWorkflow(obj, dec)
     elif tag_val == 'signal_target':
         return _dec_StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionSignalTarget(obj, dec)
+    elif tag_val == 'task_by_id':
+        return _dec_StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionTaskById(obj, dec)
+    elif tag_val == 'workflow_by_id':
+        return _dec_StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionWorkflowById(obj, dec)
     raise WireDecodeError(f'unknown tag {tag_val!r} for StartWorkflowBatchInCallerAnsAppOutboxCallDefinition')
 
 
@@ -24018,6 +25274,30 @@ def _enc_RerunWorkflowRunInCallerReqCallWorkflow(val: RerunWorkflowRunInCallerRe
     return obj
 
 
+def _enc_RerunWorkflowRunInCallerReqCallFormGraph(val: RerunWorkflowRunInCallerReqCallFormGraph, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    return obj
+
+
+def _enc_RerunWorkflowRunInCallerReqCallFormDurableFunction(val: RerunWorkflowRunInCallerReqCallFormDurableFunction, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    return obj
+
+
+def _enc_RerunWorkflowRunInCallerReqCallForm(val: RerunWorkflowRunInCallerReqCallForm, enc: WireEncoder) -> dict[str, object]:
+    match val:
+        case RerunWorkflowRunInCallerReqCallFormGraph():
+            obj = _enc_RerunWorkflowRunInCallerReqCallFormGraph(val, enc)
+            obj['kind'] = 'graph'
+            return obj
+        case RerunWorkflowRunInCallerReqCallFormDurableFunction():
+            obj = _enc_RerunWorkflowRunInCallerReqCallFormDurableFunction(val, enc)
+            obj['kind'] = 'durable_function'
+            return obj
+        case _:
+            raise WireEncodeError(f'unexpected variant for RerunWorkflowRunInCallerReqCallForm: {type(val).__name__}')
+
+
 def _enc_RerunWorkflowRunInCallerReqCall(val: RerunWorkflowRunInCallerReqCall, enc: WireEncoder) -> dict[str, object]:
     obj: dict[str, object] = {}
     obj['source'] = str(val.source)
@@ -24030,6 +25310,8 @@ def _enc_RerunWorkflowRunInCallerReqCall(val: RerunWorkflowRunInCallerReqCall, e
         obj['run'] = str(v)
     if (v := val.workflow) is not None:
         obj['workflow'] = _enc_RerunWorkflowRunInCallerReqCallWorkflow(v, enc)
+    if (v := val.form) is not None:
+        obj['form'] = _enc_RerunWorkflowRunInCallerReqCallForm(v, enc)
     return obj
 
 
@@ -24332,6 +25614,42 @@ def _dec_RerunWorkflowRunInCallerAnsWrittenCallDefinitionSignalTarget(raw: objec
     return RerunWorkflowRunInCallerAnsWrittenCallDefinitionSignalTarget()
 
 
+def _dec_RerunWorkflowRunInCallerAnsWrittenCallDefinitionTaskById(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsWrittenCallDefinitionTaskById:
+    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsWrittenCallDefinitionTaskById')
+    return RerunWorkflowRunInCallerAnsWrittenCallDefinitionTaskById()
+
+
+def _dec_RerunWorkflowRunInCallerAnsWrittenCallDefinitionWorkflowByIdFormGraph(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsWrittenCallDefinitionWorkflowByIdFormGraph:
+    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsWrittenCallDefinitionWorkflowByIdFormGraph')
+    return RerunWorkflowRunInCallerAnsWrittenCallDefinitionWorkflowByIdFormGraph()
+
+
+def _dec_RerunWorkflowRunInCallerAnsWrittenCallDefinitionWorkflowByIdFormDurableFunction(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsWrittenCallDefinitionWorkflowByIdFormDurableFunction:
+    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsWrittenCallDefinitionWorkflowByIdFormDurableFunction')
+    return RerunWorkflowRunInCallerAnsWrittenCallDefinitionWorkflowByIdFormDurableFunction()
+
+
+def _dec_RerunWorkflowRunInCallerAnsWrittenCallDefinitionWorkflowByIdForm(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsWrittenCallDefinitionWorkflowByIdForm:
+    obj = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsWrittenCallDefinitionWorkflowByIdForm')
+    tag_val = dec.expect_str(obj.get('kind'), 'RerunWorkflowRunInCallerAnsWrittenCallDefinitionWorkflowByIdForm.kind')
+    if tag_val == 'graph':
+        return _dec_RerunWorkflowRunInCallerAnsWrittenCallDefinitionWorkflowByIdFormGraph(obj, dec)
+    elif tag_val == 'durable_function':
+        return _dec_RerunWorkflowRunInCallerAnsWrittenCallDefinitionWorkflowByIdFormDurableFunction(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for RerunWorkflowRunInCallerAnsWrittenCallDefinitionWorkflowByIdForm')
+
+
+def _dec_RerunWorkflowRunInCallerAnsWrittenCallDefinitionWorkflowById(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsWrittenCallDefinitionWorkflowById:
+    obj = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsWrittenCallDefinitionWorkflowById')
+    if 'form' not in obj:
+        raise WireDecodeError(f'missing member RerunWorkflowRunInCallerAnsWrittenCallDefinitionWorkflowById.form')
+    raw_v = obj['form']
+    f_form = _dec_RerunWorkflowRunInCallerAnsWrittenCallDefinitionWorkflowByIdForm(raw_v, dec)
+    return RerunWorkflowRunInCallerAnsWrittenCallDefinitionWorkflowById(
+        form=f_form,
+    )
+
+
 def _dec_RerunWorkflowRunInCallerAnsWrittenCallDefinition(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsWrittenCallDefinition:
     obj = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsWrittenCallDefinition')
     tag_val = dec.expect_str(obj.get('kind'), 'RerunWorkflowRunInCallerAnsWrittenCallDefinition.kind')
@@ -24341,6 +25659,10 @@ def _dec_RerunWorkflowRunInCallerAnsWrittenCallDefinition(raw: object, dec: Wire
         return _dec_RerunWorkflowRunInCallerAnsWrittenCallDefinitionWorkflow(obj, dec)
     elif tag_val == 'signal_target':
         return _dec_RerunWorkflowRunInCallerAnsWrittenCallDefinitionSignalTarget(obj, dec)
+    elif tag_val == 'task_by_id':
+        return _dec_RerunWorkflowRunInCallerAnsWrittenCallDefinitionTaskById(obj, dec)
+    elif tag_val == 'workflow_by_id':
+        return _dec_RerunWorkflowRunInCallerAnsWrittenCallDefinitionWorkflowById(obj, dec)
     raise WireDecodeError(f'unknown tag {tag_val!r} for RerunWorkflowRunInCallerAnsWrittenCallDefinition')
 
 
@@ -24646,6 +25968,42 @@ def _dec_RerunWorkflowRunInCallerAnsHeldCallDefinitionSignalTarget(raw: object, 
     return RerunWorkflowRunInCallerAnsHeldCallDefinitionSignalTarget()
 
 
+def _dec_RerunWorkflowRunInCallerAnsHeldCallDefinitionTaskById(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsHeldCallDefinitionTaskById:
+    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsHeldCallDefinitionTaskById')
+    return RerunWorkflowRunInCallerAnsHeldCallDefinitionTaskById()
+
+
+def _dec_RerunWorkflowRunInCallerAnsHeldCallDefinitionWorkflowByIdFormGraph(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsHeldCallDefinitionWorkflowByIdFormGraph:
+    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsHeldCallDefinitionWorkflowByIdFormGraph')
+    return RerunWorkflowRunInCallerAnsHeldCallDefinitionWorkflowByIdFormGraph()
+
+
+def _dec_RerunWorkflowRunInCallerAnsHeldCallDefinitionWorkflowByIdFormDurableFunction(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsHeldCallDefinitionWorkflowByIdFormDurableFunction:
+    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsHeldCallDefinitionWorkflowByIdFormDurableFunction')
+    return RerunWorkflowRunInCallerAnsHeldCallDefinitionWorkflowByIdFormDurableFunction()
+
+
+def _dec_RerunWorkflowRunInCallerAnsHeldCallDefinitionWorkflowByIdForm(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsHeldCallDefinitionWorkflowByIdForm:
+    obj = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsHeldCallDefinitionWorkflowByIdForm')
+    tag_val = dec.expect_str(obj.get('kind'), 'RerunWorkflowRunInCallerAnsHeldCallDefinitionWorkflowByIdForm.kind')
+    if tag_val == 'graph':
+        return _dec_RerunWorkflowRunInCallerAnsHeldCallDefinitionWorkflowByIdFormGraph(obj, dec)
+    elif tag_val == 'durable_function':
+        return _dec_RerunWorkflowRunInCallerAnsHeldCallDefinitionWorkflowByIdFormDurableFunction(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for RerunWorkflowRunInCallerAnsHeldCallDefinitionWorkflowByIdForm')
+
+
+def _dec_RerunWorkflowRunInCallerAnsHeldCallDefinitionWorkflowById(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsHeldCallDefinitionWorkflowById:
+    obj = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsHeldCallDefinitionWorkflowById')
+    if 'form' not in obj:
+        raise WireDecodeError(f'missing member RerunWorkflowRunInCallerAnsHeldCallDefinitionWorkflowById.form')
+    raw_v = obj['form']
+    f_form = _dec_RerunWorkflowRunInCallerAnsHeldCallDefinitionWorkflowByIdForm(raw_v, dec)
+    return RerunWorkflowRunInCallerAnsHeldCallDefinitionWorkflowById(
+        form=f_form,
+    )
+
+
 def _dec_RerunWorkflowRunInCallerAnsHeldCallDefinition(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsHeldCallDefinition:
     obj = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsHeldCallDefinition')
     tag_val = dec.expect_str(obj.get('kind'), 'RerunWorkflowRunInCallerAnsHeldCallDefinition.kind')
@@ -24655,6 +26013,10 @@ def _dec_RerunWorkflowRunInCallerAnsHeldCallDefinition(raw: object, dec: WireDec
         return _dec_RerunWorkflowRunInCallerAnsHeldCallDefinitionWorkflow(obj, dec)
     elif tag_val == 'signal_target':
         return _dec_RerunWorkflowRunInCallerAnsHeldCallDefinitionSignalTarget(obj, dec)
+    elif tag_val == 'task_by_id':
+        return _dec_RerunWorkflowRunInCallerAnsHeldCallDefinitionTaskById(obj, dec)
+    elif tag_val == 'workflow_by_id':
+        return _dec_RerunWorkflowRunInCallerAnsHeldCallDefinitionWorkflowById(obj, dec)
     raise WireDecodeError(f'unknown tag {tag_val!r} for RerunWorkflowRunInCallerAnsHeldCallDefinition')
 
 
@@ -24945,6 +26307,42 @@ def _dec_RerunWorkflowRunInCallerAnsDeferredCallDefinitionSignalTarget(raw: obje
     return RerunWorkflowRunInCallerAnsDeferredCallDefinitionSignalTarget()
 
 
+def _dec_RerunWorkflowRunInCallerAnsDeferredCallDefinitionTaskById(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsDeferredCallDefinitionTaskById:
+    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsDeferredCallDefinitionTaskById')
+    return RerunWorkflowRunInCallerAnsDeferredCallDefinitionTaskById()
+
+
+def _dec_RerunWorkflowRunInCallerAnsDeferredCallDefinitionWorkflowByIdFormGraph(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsDeferredCallDefinitionWorkflowByIdFormGraph:
+    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsDeferredCallDefinitionWorkflowByIdFormGraph')
+    return RerunWorkflowRunInCallerAnsDeferredCallDefinitionWorkflowByIdFormGraph()
+
+
+def _dec_RerunWorkflowRunInCallerAnsDeferredCallDefinitionWorkflowByIdFormDurableFunction(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsDeferredCallDefinitionWorkflowByIdFormDurableFunction:
+    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsDeferredCallDefinitionWorkflowByIdFormDurableFunction')
+    return RerunWorkflowRunInCallerAnsDeferredCallDefinitionWorkflowByIdFormDurableFunction()
+
+
+def _dec_RerunWorkflowRunInCallerAnsDeferredCallDefinitionWorkflowByIdForm(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsDeferredCallDefinitionWorkflowByIdForm:
+    obj = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsDeferredCallDefinitionWorkflowByIdForm')
+    tag_val = dec.expect_str(obj.get('kind'), 'RerunWorkflowRunInCallerAnsDeferredCallDefinitionWorkflowByIdForm.kind')
+    if tag_val == 'graph':
+        return _dec_RerunWorkflowRunInCallerAnsDeferredCallDefinitionWorkflowByIdFormGraph(obj, dec)
+    elif tag_val == 'durable_function':
+        return _dec_RerunWorkflowRunInCallerAnsDeferredCallDefinitionWorkflowByIdFormDurableFunction(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for RerunWorkflowRunInCallerAnsDeferredCallDefinitionWorkflowByIdForm')
+
+
+def _dec_RerunWorkflowRunInCallerAnsDeferredCallDefinitionWorkflowById(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsDeferredCallDefinitionWorkflowById:
+    obj = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsDeferredCallDefinitionWorkflowById')
+    if 'form' not in obj:
+        raise WireDecodeError(f'missing member RerunWorkflowRunInCallerAnsDeferredCallDefinitionWorkflowById.form')
+    raw_v = obj['form']
+    f_form = _dec_RerunWorkflowRunInCallerAnsDeferredCallDefinitionWorkflowByIdForm(raw_v, dec)
+    return RerunWorkflowRunInCallerAnsDeferredCallDefinitionWorkflowById(
+        form=f_form,
+    )
+
+
 def _dec_RerunWorkflowRunInCallerAnsDeferredCallDefinition(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsDeferredCallDefinition:
     obj = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsDeferredCallDefinition')
     tag_val = dec.expect_str(obj.get('kind'), 'RerunWorkflowRunInCallerAnsDeferredCallDefinition.kind')
@@ -24954,6 +26352,10 @@ def _dec_RerunWorkflowRunInCallerAnsDeferredCallDefinition(raw: object, dec: Wir
         return _dec_RerunWorkflowRunInCallerAnsDeferredCallDefinitionWorkflow(obj, dec)
     elif tag_val == 'signal_target':
         return _dec_RerunWorkflowRunInCallerAnsDeferredCallDefinitionSignalTarget(obj, dec)
+    elif tag_val == 'task_by_id':
+        return _dec_RerunWorkflowRunInCallerAnsDeferredCallDefinitionTaskById(obj, dec)
+    elif tag_val == 'workflow_by_id':
+        return _dec_RerunWorkflowRunInCallerAnsDeferredCallDefinitionWorkflowById(obj, dec)
     raise WireDecodeError(f'unknown tag {tag_val!r} for RerunWorkflowRunInCallerAnsDeferredCallDefinition')
 
 
@@ -25305,6 +26707,42 @@ def _dec_SignalWorkflowInCallerAnsHeldCallDefinitionSignalTarget(raw: object, de
     return SignalWorkflowInCallerAnsHeldCallDefinitionSignalTarget()
 
 
+def _dec_SignalWorkflowInCallerAnsHeldCallDefinitionTaskById(raw: object, dec: WireDecoder) -> SignalWorkflowInCallerAnsHeldCallDefinitionTaskById:
+    _ = dec.expect_dict(raw, 'SignalWorkflowInCallerAnsHeldCallDefinitionTaskById')
+    return SignalWorkflowInCallerAnsHeldCallDefinitionTaskById()
+
+
+def _dec_SignalWorkflowInCallerAnsHeldCallDefinitionWorkflowByIdFormGraph(raw: object, dec: WireDecoder) -> SignalWorkflowInCallerAnsHeldCallDefinitionWorkflowByIdFormGraph:
+    _ = dec.expect_dict(raw, 'SignalWorkflowInCallerAnsHeldCallDefinitionWorkflowByIdFormGraph')
+    return SignalWorkflowInCallerAnsHeldCallDefinitionWorkflowByIdFormGraph()
+
+
+def _dec_SignalWorkflowInCallerAnsHeldCallDefinitionWorkflowByIdFormDurableFunction(raw: object, dec: WireDecoder) -> SignalWorkflowInCallerAnsHeldCallDefinitionWorkflowByIdFormDurableFunction:
+    _ = dec.expect_dict(raw, 'SignalWorkflowInCallerAnsHeldCallDefinitionWorkflowByIdFormDurableFunction')
+    return SignalWorkflowInCallerAnsHeldCallDefinitionWorkflowByIdFormDurableFunction()
+
+
+def _dec_SignalWorkflowInCallerAnsHeldCallDefinitionWorkflowByIdForm(raw: object, dec: WireDecoder) -> SignalWorkflowInCallerAnsHeldCallDefinitionWorkflowByIdForm:
+    obj = dec.expect_dict(raw, 'SignalWorkflowInCallerAnsHeldCallDefinitionWorkflowByIdForm')
+    tag_val = dec.expect_str(obj.get('kind'), 'SignalWorkflowInCallerAnsHeldCallDefinitionWorkflowByIdForm.kind')
+    if tag_val == 'graph':
+        return _dec_SignalWorkflowInCallerAnsHeldCallDefinitionWorkflowByIdFormGraph(obj, dec)
+    elif tag_val == 'durable_function':
+        return _dec_SignalWorkflowInCallerAnsHeldCallDefinitionWorkflowByIdFormDurableFunction(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for SignalWorkflowInCallerAnsHeldCallDefinitionWorkflowByIdForm')
+
+
+def _dec_SignalWorkflowInCallerAnsHeldCallDefinitionWorkflowById(raw: object, dec: WireDecoder) -> SignalWorkflowInCallerAnsHeldCallDefinitionWorkflowById:
+    obj = dec.expect_dict(raw, 'SignalWorkflowInCallerAnsHeldCallDefinitionWorkflowById')
+    if 'form' not in obj:
+        raise WireDecodeError(f'missing member SignalWorkflowInCallerAnsHeldCallDefinitionWorkflowById.form')
+    raw_v = obj['form']
+    f_form = _dec_SignalWorkflowInCallerAnsHeldCallDefinitionWorkflowByIdForm(raw_v, dec)
+    return SignalWorkflowInCallerAnsHeldCallDefinitionWorkflowById(
+        form=f_form,
+    )
+
+
 def _dec_SignalWorkflowInCallerAnsHeldCallDefinition(raw: object, dec: WireDecoder) -> SignalWorkflowInCallerAnsHeldCallDefinition:
     obj = dec.expect_dict(raw, 'SignalWorkflowInCallerAnsHeldCallDefinition')
     tag_val = dec.expect_str(obj.get('kind'), 'SignalWorkflowInCallerAnsHeldCallDefinition.kind')
@@ -25314,6 +26752,10 @@ def _dec_SignalWorkflowInCallerAnsHeldCallDefinition(raw: object, dec: WireDecod
         return _dec_SignalWorkflowInCallerAnsHeldCallDefinitionWorkflow(obj, dec)
     elif tag_val == 'signal_target':
         return _dec_SignalWorkflowInCallerAnsHeldCallDefinitionSignalTarget(obj, dec)
+    elif tag_val == 'task_by_id':
+        return _dec_SignalWorkflowInCallerAnsHeldCallDefinitionTaskById(obj, dec)
+    elif tag_val == 'workflow_by_id':
+        return _dec_SignalWorkflowInCallerAnsHeldCallDefinitionWorkflowById(obj, dec)
     raise WireDecodeError(f'unknown tag {tag_val!r} for SignalWorkflowInCallerAnsHeldCallDefinition')
 
 
@@ -25599,6 +27041,42 @@ def _dec_SignalWorkflowInCallerAnsOutboxedCallDefinitionSignalTarget(raw: object
     return SignalWorkflowInCallerAnsOutboxedCallDefinitionSignalTarget()
 
 
+def _dec_SignalWorkflowInCallerAnsOutboxedCallDefinitionTaskById(raw: object, dec: WireDecoder) -> SignalWorkflowInCallerAnsOutboxedCallDefinitionTaskById:
+    _ = dec.expect_dict(raw, 'SignalWorkflowInCallerAnsOutboxedCallDefinitionTaskById')
+    return SignalWorkflowInCallerAnsOutboxedCallDefinitionTaskById()
+
+
+def _dec_SignalWorkflowInCallerAnsOutboxedCallDefinitionWorkflowByIdFormGraph(raw: object, dec: WireDecoder) -> SignalWorkflowInCallerAnsOutboxedCallDefinitionWorkflowByIdFormGraph:
+    _ = dec.expect_dict(raw, 'SignalWorkflowInCallerAnsOutboxedCallDefinitionWorkflowByIdFormGraph')
+    return SignalWorkflowInCallerAnsOutboxedCallDefinitionWorkflowByIdFormGraph()
+
+
+def _dec_SignalWorkflowInCallerAnsOutboxedCallDefinitionWorkflowByIdFormDurableFunction(raw: object, dec: WireDecoder) -> SignalWorkflowInCallerAnsOutboxedCallDefinitionWorkflowByIdFormDurableFunction:
+    _ = dec.expect_dict(raw, 'SignalWorkflowInCallerAnsOutboxedCallDefinitionWorkflowByIdFormDurableFunction')
+    return SignalWorkflowInCallerAnsOutboxedCallDefinitionWorkflowByIdFormDurableFunction()
+
+
+def _dec_SignalWorkflowInCallerAnsOutboxedCallDefinitionWorkflowByIdForm(raw: object, dec: WireDecoder) -> SignalWorkflowInCallerAnsOutboxedCallDefinitionWorkflowByIdForm:
+    obj = dec.expect_dict(raw, 'SignalWorkflowInCallerAnsOutboxedCallDefinitionWorkflowByIdForm')
+    tag_val = dec.expect_str(obj.get('kind'), 'SignalWorkflowInCallerAnsOutboxedCallDefinitionWorkflowByIdForm.kind')
+    if tag_val == 'graph':
+        return _dec_SignalWorkflowInCallerAnsOutboxedCallDefinitionWorkflowByIdFormGraph(obj, dec)
+    elif tag_val == 'durable_function':
+        return _dec_SignalWorkflowInCallerAnsOutboxedCallDefinitionWorkflowByIdFormDurableFunction(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for SignalWorkflowInCallerAnsOutboxedCallDefinitionWorkflowByIdForm')
+
+
+def _dec_SignalWorkflowInCallerAnsOutboxedCallDefinitionWorkflowById(raw: object, dec: WireDecoder) -> SignalWorkflowInCallerAnsOutboxedCallDefinitionWorkflowById:
+    obj = dec.expect_dict(raw, 'SignalWorkflowInCallerAnsOutboxedCallDefinitionWorkflowById')
+    if 'form' not in obj:
+        raise WireDecodeError(f'missing member SignalWorkflowInCallerAnsOutboxedCallDefinitionWorkflowById.form')
+    raw_v = obj['form']
+    f_form = _dec_SignalWorkflowInCallerAnsOutboxedCallDefinitionWorkflowByIdForm(raw_v, dec)
+    return SignalWorkflowInCallerAnsOutboxedCallDefinitionWorkflowById(
+        form=f_form,
+    )
+
+
 def _dec_SignalWorkflowInCallerAnsOutboxedCallDefinition(raw: object, dec: WireDecoder) -> SignalWorkflowInCallerAnsOutboxedCallDefinition:
     obj = dec.expect_dict(raw, 'SignalWorkflowInCallerAnsOutboxedCallDefinition')
     tag_val = dec.expect_str(obj.get('kind'), 'SignalWorkflowInCallerAnsOutboxedCallDefinition.kind')
@@ -25608,6 +27086,10 @@ def _dec_SignalWorkflowInCallerAnsOutboxedCallDefinition(raw: object, dec: WireD
         return _dec_SignalWorkflowInCallerAnsOutboxedCallDefinitionWorkflow(obj, dec)
     elif tag_val == 'signal_target':
         return _dec_SignalWorkflowInCallerAnsOutboxedCallDefinitionSignalTarget(obj, dec)
+    elif tag_val == 'task_by_id':
+        return _dec_SignalWorkflowInCallerAnsOutboxedCallDefinitionTaskById(obj, dec)
+    elif tag_val == 'workflow_by_id':
+        return _dec_SignalWorkflowInCallerAnsOutboxedCallDefinitionWorkflowById(obj, dec)
     raise WireDecodeError(f'unknown tag {tag_val!r} for SignalWorkflowInCallerAnsOutboxedCallDefinition')
 
 
@@ -25916,7 +27398,8 @@ def _enc_SignalOrStartWorkflowInCallerReqCallItem(val: SignalOrStartWorkflowInCa
     obj['input'] = enc.slot(val.input)
     if (v := val.priority) is not None:
         obj['priority'] = v
-    obj['retention'] = _enc_SignalOrStartWorkflowInCallerReqCallItemRetention(val.retention, enc)
+    if (v := val.retention) is not None:
+        obj['retention'] = _enc_SignalOrStartWorkflowInCallerReqCallItemRetention(v, enc)
     obj['due'] = _enc_SignalOrStartWorkflowInCallerReqCallItemDue(val.due, enc)
     obj['deadline'] = _enc_SignalOrStartWorkflowInCallerReqCallItemDeadline(val.deadline, enc)
     if (v := val.key) is not None:
@@ -26183,6 +27666,42 @@ def _dec_SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionSignalTarget(
     return SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionSignalTarget()
 
 
+def _dec_SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionTaskById(raw: object, dec: WireDecoder) -> SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionTaskById:
+    _ = dec.expect_dict(raw, 'SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionTaskById')
+    return SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionTaskById()
+
+
+def _dec_SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormGraph(raw: object, dec: WireDecoder) -> SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormGraph:
+    _ = dec.expect_dict(raw, 'SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormGraph')
+    return SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormGraph()
+
+
+def _dec_SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormDurableFunction(raw: object, dec: WireDecoder) -> SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormDurableFunction:
+    _ = dec.expect_dict(raw, 'SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormDurableFunction')
+    return SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormDurableFunction()
+
+
+def _dec_SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdForm(raw: object, dec: WireDecoder) -> SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdForm:
+    obj = dec.expect_dict(raw, 'SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdForm')
+    tag_val = dec.expect_str(obj.get('kind'), 'SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdForm.kind')
+    if tag_val == 'graph':
+        return _dec_SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormGraph(obj, dec)
+    elif tag_val == 'durable_function':
+        return _dec_SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormDurableFunction(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdForm')
+
+
+def _dec_SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowById(raw: object, dec: WireDecoder) -> SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowById:
+    obj = dec.expect_dict(raw, 'SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowById')
+    if 'form' not in obj:
+        raise WireDecodeError(f'missing member SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowById.form')
+    raw_v = obj['form']
+    f_form = _dec_SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdForm(raw_v, dec)
+    return SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowById(
+        form=f_form,
+    )
+
+
 def _dec_SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinition(raw: object, dec: WireDecoder) -> SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinition:
     obj = dec.expect_dict(raw, 'SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinition')
     tag_val = dec.expect_str(obj.get('kind'), 'SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinition.kind')
@@ -26192,6 +27711,10 @@ def _dec_SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinition(raw: object,
         return _dec_SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflow(obj, dec)
     elif tag_val == 'signal_target':
         return _dec_SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionSignalTarget(obj, dec)
+    elif tag_val == 'task_by_id':
+        return _dec_SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionTaskById(obj, dec)
+    elif tag_val == 'workflow_by_id':
+        return _dec_SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowById(obj, dec)
     raise WireDecodeError(f'unknown tag {tag_val!r} for SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinition')
 
 
@@ -26482,6 +28005,42 @@ def _dec_SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionSignalTarget(raw
     return SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionSignalTarget()
 
 
+def _dec_SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionTaskById(raw: object, dec: WireDecoder) -> SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionTaskById:
+    _ = dec.expect_dict(raw, 'SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionTaskById')
+    return SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionTaskById()
+
+
+def _dec_SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormGraph(raw: object, dec: WireDecoder) -> SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormGraph:
+    _ = dec.expect_dict(raw, 'SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormGraph')
+    return SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormGraph()
+
+
+def _dec_SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormDurableFunction(raw: object, dec: WireDecoder) -> SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormDurableFunction:
+    _ = dec.expect_dict(raw, 'SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormDurableFunction')
+    return SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormDurableFunction()
+
+
+def _dec_SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdForm(raw: object, dec: WireDecoder) -> SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdForm:
+    obj = dec.expect_dict(raw, 'SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdForm')
+    tag_val = dec.expect_str(obj.get('kind'), 'SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdForm.kind')
+    if tag_val == 'graph':
+        return _dec_SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormGraph(obj, dec)
+    elif tag_val == 'durable_function':
+        return _dec_SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormDurableFunction(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdForm')
+
+
+def _dec_SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowById(raw: object, dec: WireDecoder) -> SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowById:
+    obj = dec.expect_dict(raw, 'SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowById')
+    if 'form' not in obj:
+        raise WireDecodeError(f'missing member SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowById.form')
+    raw_v = obj['form']
+    f_form = _dec_SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdForm(raw_v, dec)
+    return SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowById(
+        form=f_form,
+    )
+
+
 def _dec_SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinition(raw: object, dec: WireDecoder) -> SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinition:
     obj = dec.expect_dict(raw, 'SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinition')
     tag_val = dec.expect_str(obj.get('kind'), 'SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinition.kind')
@@ -26491,6 +28050,10 @@ def _dec_SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinition(raw: object, de
         return _dec_SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflow(obj, dec)
     elif tag_val == 'signal_target':
         return _dec_SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionSignalTarget(obj, dec)
+    elif tag_val == 'task_by_id':
+        return _dec_SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionTaskById(obj, dec)
+    elif tag_val == 'workflow_by_id':
+        return _dec_SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowById(obj, dec)
     raise WireDecodeError(f'unknown tag {tag_val!r} for SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinition')
 
 
@@ -34746,7 +36309,8 @@ def _enc_CreateScheduleReq(val: CreateScheduleReq, enc: WireEncoder) -> dict[str
     obj['pattern'] = val.pattern
     obj['timezone'] = val.timezone
     obj['catch_up'] = val.catch_up
-    obj['retention'] = _enc_CreateScheduleReqRetention(val.retention, enc)
+    if (v := val.retention) is not None:
+        obj['retention'] = _enc_CreateScheduleReqRetention(v, enc)
     obj['reason'] = val.reason
     return obj
 
@@ -34831,7 +36395,8 @@ def _enc_ChangeScheduleReq(val: ChangeScheduleReq, enc: WireEncoder) -> dict[str
     obj['pattern'] = val.pattern
     obj['timezone'] = val.timezone
     obj['catch_up'] = val.catch_up
-    obj['retention'] = _enc_ChangeScheduleReqRetention(val.retention, enc)
+    if (v := val.retention) is not None:
+        obj['retention'] = _enc_ChangeScheduleReqRetention(v, enc)
     obj['reason'] = val.reason
     return obj
 
@@ -37246,7 +38811,7 @@ def _dec_CheckLiveAnsProblemsProblemsItem(raw: object, dec: WireDecoder) -> Chec
     if 'code' not in obj:
         raise WireDecodeError(f'missing member CheckLiveAnsProblemsProblemsItem.code')
     raw_v = obj['code']
-    f_code = cast('Literal[\'NODE_ID_REPEATED\', \'NODE_ID_INVALID\', \'NODE_VALUE_USED_OUTSIDE_INPUT\', \'NODE_INPUT_NOT_A_DEPENDENCY\', \'NODE_VALUE_NOT_REQUIRED_BY_WAITS_FOR\', \'NODE_OF_ANOTHER_BUILDER\', \'QUORUM_ABOVE_DEPENDENCY_COUNT\', \'QUORUM_NOT_ABOVE_ZERO\', \'GRAPH_TOO_MANY_NODES\', \'GRAPH_TOO_LARGE\', \'GRAPH_JOIN_TREE_TOO_DEEP\', \'GRAPH_JOIN_TREE_TOO_LARGE\', \'GRAPH_BUILDER_READS_CLOCK\', \'GRAPH_BUILDER_RAISED_ON_CHECK_INPUT\', \'GRAPH_CHECK_INPUT_DOES_NOT_ENCODE\', \'SINK_NODE_NOT_IN_END_JOIN\', \'OUTPUT_NODE_NOT_REQUIRED_BY_END_JOIN\', \'RUN_LIMIT_KEY_OF_ANOTHER_INPUT\', \'RUN_LIMIT_WAIT_CYCLE\', \'LIMITED_WORKFLOW_WITHOUT_DEADLINE\', \'SIGNAL_NAME_RESERVED\', \'GRAPH_SIGNAL_WAIT_OF_END_REQUEST\', \'ERROR_CODE_TEXT_INVALID\', \'ERROR_CODE_REPEATED\', \'ERROR_CODE_RESERVED\', \'TYPE_CANNOT_CROSS_WIRE\', \'RETRY_CODE_NOT_DECLARED_BY_TASK\', \'RETRY_CODE_NAMED_TWICE\', \'RETRY_ON_UNHANDLED_MAYBE_OUTCOME\', \'VALUE_OUT_OF_BOUND\', \'DURATION_NOT_WHOLE_MICROSECONDS\', \'NAME_INVALID\', \'DEFINITION_REFERENCED_NOT_LISTED\', \'END_HOOK_TARGET_NOT_QUEUED_TASK\', \'SCHEDULE_TARGET_NOT_QUEUED_TASK\', \'DEFINITION_LIST_ABOVE_MAXIMUM\', \'DATABASE_URL_MALFORMED\', \'POOLER_SESSION_URL_EQUALS_DATABASE_URL\', \'WORKFLOW_POLICY_MISSING\', \'WORKER_HAS_NO_CHILD_PROCESSES\', \'WORKER_SERVES_NO_QUEUE\', \'WAKE_UP_SLICE_AND_LINGER_NOT_BELOW_TIME_LIMIT\', \'SELF_STOP_NOT_ABOVE_BEAT_INTERVAL\', \'CLUSTER_CAP_WITH_PREFETCH\', \'TASK_NAME_REPEATED\', \'WORKFLOW_VERSION_LISTED_TWICE\', \'QUEUE_NAME_REPEATED\', \'SIGNAL_NAME_REPEATED\', \'SIGNAL_BUFFER_LIMIT_CONFLICT\', \'PUBLISHED_VALUE_NAME_REPEATED\', \'RUN_LIMIT_NAME_REPEATED\', \'SCHEDULE_NAME_REPEATED\', \'WORKFLOW_NAME_REPEATED\', \'WORKFLOW_FORM_MISMATCH\', \'SCHEDULE_INPUT_DOES_NOT_FIT\', \'DURABLE_BODY_READS_CLOCK\', \'DURABLE_BODY_READS_RANDOMNESS\', \'DURABLE_BODY_CALLS_NETWORK\', \'DURABLE_BODY_CALLS_DATABASE\', \'END_HOOK_INPUT_TYPE_MISMATCH\', \'END_HOOK_COUNT_ABOVE_MAXIMUM\', \'SIGNAL_NOT_DECLARED\', \'PUBLISHED_VALUE_NOT_DECLARED\', \'SLEEP_LONGER_THAN_DEADLINE\', \'EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT\', \'NODE_DEFINITION_NOT_IN_DEFINITIONS\', \'GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR\', \'CHILD_NESTING_CANNOT_END\', \'RUN_LIMIT_SCOPE_INVALID\', \'RUN_LIMIT_KEY_IS_NODE_REFERENCE\', \'NODE_INPUT_TOO_LARGE\', \'DURATION_NOT_ABOVE_ZERO\', \'EXECUTION_MODE_BODY_KIND_MISMATCH\', \'CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES\', \'RETRY_POLICY_HAS_NO_CODES\', \'DEFINITION_NOT_LISTED\', \'IMPLEMENTATION_NOT_LISTED\', \'BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND\', \'PANIC_STRATEGY_IS_ABORT\', \'INLINE_STEP_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT\', \'INLINE_STEP_OF_LIMITED_TASK\', \'DURABLE_BODY_READS_ENVIRONMENT\', \'DURABLE_BODY_READS_FILE\', \'DURABLE_BODY_UNORDERED_ITERATION\', \'DURABLE_BODY_CONCURRENCY_PRIMITIVE\', \'BODY_SOURCE_NOT_AVAILABLE\', \'BODY_SCAN_BOUND_REACHED\', \'DURABLE_BODY_SWALLOWS_SUSPEND\', \'STEP_CALL_NOT_IN_DEFINITIONS\', \'INLINE_STEP_ISOLATION_REFUSED\', \'OBSERVED_RUN_NOT_IN_DEFINITIONS\', \'SENT_RUN_NOT_IN_DEFINITIONS\', \'END_HOOK_CYCLE\', \'END_HOOK_TARGET_MAXIMUM_REACHED\', \'RUN_LIMIT_KEY_ON_END_HOOK_TARGET\', \'RECORD_FUNCTION_CALLS_HORSIES\', \'RECORD_FUNCTION_DOES_IO\', \'PATCH_NOT_DECLARED\', \'NEW_SEGMENT_OF_ANOTHER_WORKFLOW\', \'INLINE_STEP_TASK_PUBLISHES_VALUE\', \'APP_IMPORT_RAISED\', \'SCHEDULE_INPUT_TOO_LARGE\', \'VERSION_DEFINITION_CONFLICT\', \'VERSION_WITH_OPEN_RUNS_REMOVED\', \'IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT\', \'STORED_OUTCOME_TYPE_CHANGED\', \'AWAITED_SIGNAL_REMOVED\', \'REFERENCED_TASK_REMOVED\', \'BUILDER_WITH_PENDING_CHILD_CHANGED\', \'APP_DATABASE_OUTBOX_MISSING\', \'APP_DATABASE_OUTBOX_SCHEMA_OLD\', \'CONNECTIONS_ABOVE_SERVER_LIMIT\', \'WORKERS_DISAGREE_ON_TASK_MODE\', \'WORKERS_DISAGREE_ON_TASK_QUEUE_OR_OPTIONS\', \'WAITING_WORK_ON_UNSERVED_ROUTE\', \'WORKERS_DISAGREE_ON_CLUSTER_SETTINGS\', \'RUN_LIMIT_DEFINITION_CONFLICT\', \'RUN_LIMIT_LIVE_MAX_OPEN_DIFFERS_FROM_INITIAL\', \'TASK_RUN_LIMIT_CONFLICT\', \'SCHEDULE_NAME_OWNED_BY_DATA\', \'CHILD_PROCESS_EXIT_NOT_SEEN\', \'SYNCHRONOUS_REPLICATION_OFF\', \'IDLE_TRANSACTION_TIMEOUT_OFF\', \'SHARED_LOCK_TABLE_SMALL_FOR_BATCHES\', \'VALUE_CODEC_CANNOT_DECODE\', \'TASK_RUNS_WITHOUT_LIVE_WORKER\', \'AUTOVACUUM_NAPTIME_ABOVE_ONE_SECOND\', \'SCHEDULE_STORED_INPUT_DOES_NOT_FIT\', \'GRAPH_BUILDER_REMOVED_WITH_UNBUILT_RUNS\', \'APP_DATABASE_IS_HORSIES_DATABASE\', \'APP_DATABASE_UNREADABLE\', \'SERVER_CONNECTION_LIMIT_UNREADABLE\', \'OUTCOME_DISCARDED_WITHOUT_IGNORE\', \'DECLARED_ERROR_IS_FINAL\', \'CANCEL_GRACE_ON_BLOCKING_SHARED_TASK\', \'WORKER_HAS_NO_SEAT_FOR_TASK_MODE\', \'TIME_ZONE_UNKNOWN\', \'CRON_EXPRESSION_MALFORMED\', \'DURATION_NOT_WHOLE_SECONDS\', \'GRAPH_JOIN_WITHOUT_MEMBERS\', \'GRAPH_JOIN_MEMBER_REPEATED\', \'OUTPUT_NODE_HAS_NO_VALUE\', \'NODE_VALUE_OF_NODE_WITHOUT_VALUE\', \'RETRY_WAIT_COUNT_MISMATCH\', \'DURATION_NOT_WHOLE_DAYS\', \'SCHEDULE_OPTION_NOT_FOR_TARGET\', \'TEXT_NOT_UTF8\', \'APP_DATABASE_NAME_REPEATED\', \'RECORD_UNION_MEMBERS_OVERLAP\', \'SCHEDULE_LIMIT_KEY_INVALID\']', dec.expect_choice(raw_v, ('NODE_ID_REPEATED', 'NODE_ID_INVALID', 'NODE_VALUE_USED_OUTSIDE_INPUT', 'NODE_INPUT_NOT_A_DEPENDENCY', 'NODE_VALUE_NOT_REQUIRED_BY_WAITS_FOR', 'NODE_OF_ANOTHER_BUILDER', 'QUORUM_ABOVE_DEPENDENCY_COUNT', 'QUORUM_NOT_ABOVE_ZERO', 'GRAPH_TOO_MANY_NODES', 'GRAPH_TOO_LARGE', 'GRAPH_JOIN_TREE_TOO_DEEP', 'GRAPH_JOIN_TREE_TOO_LARGE', 'GRAPH_BUILDER_READS_CLOCK', 'GRAPH_BUILDER_RAISED_ON_CHECK_INPUT', 'GRAPH_CHECK_INPUT_DOES_NOT_ENCODE', 'SINK_NODE_NOT_IN_END_JOIN', 'OUTPUT_NODE_NOT_REQUIRED_BY_END_JOIN', 'RUN_LIMIT_KEY_OF_ANOTHER_INPUT', 'RUN_LIMIT_WAIT_CYCLE', 'LIMITED_WORKFLOW_WITHOUT_DEADLINE', 'SIGNAL_NAME_RESERVED', 'GRAPH_SIGNAL_WAIT_OF_END_REQUEST', 'ERROR_CODE_TEXT_INVALID', 'ERROR_CODE_REPEATED', 'ERROR_CODE_RESERVED', 'TYPE_CANNOT_CROSS_WIRE', 'RETRY_CODE_NOT_DECLARED_BY_TASK', 'RETRY_CODE_NAMED_TWICE', 'RETRY_ON_UNHANDLED_MAYBE_OUTCOME', 'VALUE_OUT_OF_BOUND', 'DURATION_NOT_WHOLE_MICROSECONDS', 'NAME_INVALID', 'DEFINITION_REFERENCED_NOT_LISTED', 'END_HOOK_TARGET_NOT_QUEUED_TASK', 'SCHEDULE_TARGET_NOT_QUEUED_TASK', 'DEFINITION_LIST_ABOVE_MAXIMUM', 'DATABASE_URL_MALFORMED', 'POOLER_SESSION_URL_EQUALS_DATABASE_URL', 'WORKFLOW_POLICY_MISSING', 'WORKER_HAS_NO_CHILD_PROCESSES', 'WORKER_SERVES_NO_QUEUE', 'WAKE_UP_SLICE_AND_LINGER_NOT_BELOW_TIME_LIMIT', 'SELF_STOP_NOT_ABOVE_BEAT_INTERVAL', 'CLUSTER_CAP_WITH_PREFETCH', 'TASK_NAME_REPEATED', 'WORKFLOW_VERSION_LISTED_TWICE', 'QUEUE_NAME_REPEATED', 'SIGNAL_NAME_REPEATED', 'SIGNAL_BUFFER_LIMIT_CONFLICT', 'PUBLISHED_VALUE_NAME_REPEATED', 'RUN_LIMIT_NAME_REPEATED', 'SCHEDULE_NAME_REPEATED', 'WORKFLOW_NAME_REPEATED', 'WORKFLOW_FORM_MISMATCH', 'SCHEDULE_INPUT_DOES_NOT_FIT', 'DURABLE_BODY_READS_CLOCK', 'DURABLE_BODY_READS_RANDOMNESS', 'DURABLE_BODY_CALLS_NETWORK', 'DURABLE_BODY_CALLS_DATABASE', 'END_HOOK_INPUT_TYPE_MISMATCH', 'END_HOOK_COUNT_ABOVE_MAXIMUM', 'SIGNAL_NOT_DECLARED', 'PUBLISHED_VALUE_NOT_DECLARED', 'SLEEP_LONGER_THAN_DEADLINE', 'EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT', 'NODE_DEFINITION_NOT_IN_DEFINITIONS', 'GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR', 'CHILD_NESTING_CANNOT_END', 'RUN_LIMIT_SCOPE_INVALID', 'RUN_LIMIT_KEY_IS_NODE_REFERENCE', 'NODE_INPUT_TOO_LARGE', 'DURATION_NOT_ABOVE_ZERO', 'EXECUTION_MODE_BODY_KIND_MISMATCH', 'CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES', 'RETRY_POLICY_HAS_NO_CODES', 'DEFINITION_NOT_LISTED', 'IMPLEMENTATION_NOT_LISTED', 'BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND', 'PANIC_STRATEGY_IS_ABORT', 'INLINE_STEP_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT', 'INLINE_STEP_OF_LIMITED_TASK', 'DURABLE_BODY_READS_ENVIRONMENT', 'DURABLE_BODY_READS_FILE', 'DURABLE_BODY_UNORDERED_ITERATION', 'DURABLE_BODY_CONCURRENCY_PRIMITIVE', 'BODY_SOURCE_NOT_AVAILABLE', 'BODY_SCAN_BOUND_REACHED', 'DURABLE_BODY_SWALLOWS_SUSPEND', 'STEP_CALL_NOT_IN_DEFINITIONS', 'INLINE_STEP_ISOLATION_REFUSED', 'OBSERVED_RUN_NOT_IN_DEFINITIONS', 'SENT_RUN_NOT_IN_DEFINITIONS', 'END_HOOK_CYCLE', 'END_HOOK_TARGET_MAXIMUM_REACHED', 'RUN_LIMIT_KEY_ON_END_HOOK_TARGET', 'RECORD_FUNCTION_CALLS_HORSIES', 'RECORD_FUNCTION_DOES_IO', 'PATCH_NOT_DECLARED', 'NEW_SEGMENT_OF_ANOTHER_WORKFLOW', 'INLINE_STEP_TASK_PUBLISHES_VALUE', 'APP_IMPORT_RAISED', 'SCHEDULE_INPUT_TOO_LARGE', 'VERSION_DEFINITION_CONFLICT', 'VERSION_WITH_OPEN_RUNS_REMOVED', 'IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT', 'STORED_OUTCOME_TYPE_CHANGED', 'AWAITED_SIGNAL_REMOVED', 'REFERENCED_TASK_REMOVED', 'BUILDER_WITH_PENDING_CHILD_CHANGED', 'APP_DATABASE_OUTBOX_MISSING', 'APP_DATABASE_OUTBOX_SCHEMA_OLD', 'CONNECTIONS_ABOVE_SERVER_LIMIT', 'WORKERS_DISAGREE_ON_TASK_MODE', 'WORKERS_DISAGREE_ON_TASK_QUEUE_OR_OPTIONS', 'WAITING_WORK_ON_UNSERVED_ROUTE', 'WORKERS_DISAGREE_ON_CLUSTER_SETTINGS', 'RUN_LIMIT_DEFINITION_CONFLICT', 'RUN_LIMIT_LIVE_MAX_OPEN_DIFFERS_FROM_INITIAL', 'TASK_RUN_LIMIT_CONFLICT', 'SCHEDULE_NAME_OWNED_BY_DATA', 'CHILD_PROCESS_EXIT_NOT_SEEN', 'SYNCHRONOUS_REPLICATION_OFF', 'IDLE_TRANSACTION_TIMEOUT_OFF', 'SHARED_LOCK_TABLE_SMALL_FOR_BATCHES', 'VALUE_CODEC_CANNOT_DECODE', 'TASK_RUNS_WITHOUT_LIVE_WORKER', 'AUTOVACUUM_NAPTIME_ABOVE_ONE_SECOND', 'SCHEDULE_STORED_INPUT_DOES_NOT_FIT', 'GRAPH_BUILDER_REMOVED_WITH_UNBUILT_RUNS', 'APP_DATABASE_IS_HORSIES_DATABASE', 'APP_DATABASE_UNREADABLE', 'SERVER_CONNECTION_LIMIT_UNREADABLE', 'OUTCOME_DISCARDED_WITHOUT_IGNORE', 'DECLARED_ERROR_IS_FINAL', 'CANCEL_GRACE_ON_BLOCKING_SHARED_TASK', 'WORKER_HAS_NO_SEAT_FOR_TASK_MODE', 'TIME_ZONE_UNKNOWN', 'CRON_EXPRESSION_MALFORMED', 'DURATION_NOT_WHOLE_SECONDS', 'GRAPH_JOIN_WITHOUT_MEMBERS', 'GRAPH_JOIN_MEMBER_REPEATED', 'OUTPUT_NODE_HAS_NO_VALUE', 'NODE_VALUE_OF_NODE_WITHOUT_VALUE', 'RETRY_WAIT_COUNT_MISMATCH', 'DURATION_NOT_WHOLE_DAYS', 'SCHEDULE_OPTION_NOT_FOR_TARGET', 'TEXT_NOT_UTF8', 'APP_DATABASE_NAME_REPEATED', 'RECORD_UNION_MEMBERS_OVERLAP', 'SCHEDULE_LIMIT_KEY_INVALID',), 'CheckLiveAnsProblemsProblemsItem.code'))
+    f_code = cast('Literal[\'NODE_ID_REPEATED\', \'NODE_ID_INVALID\', \'NODE_VALUE_USED_OUTSIDE_INPUT\', \'NODE_INPUT_NOT_A_DEPENDENCY\', \'NODE_VALUE_NOT_REQUIRED_BY_WAITS_FOR\', \'NODE_OF_ANOTHER_BUILDER\', \'QUORUM_ABOVE_DEPENDENCY_COUNT\', \'QUORUM_NOT_ABOVE_ZERO\', \'GRAPH_TOO_MANY_NODES\', \'GRAPH_TOO_LARGE\', \'GRAPH_JOIN_TREE_TOO_DEEP\', \'GRAPH_JOIN_TREE_TOO_LARGE\', \'GRAPH_BUILDER_READS_CLOCK\', \'GRAPH_BUILDER_RAISED_ON_CHECK_INPUT\', \'GRAPH_CHECK_INPUT_DOES_NOT_ENCODE\', \'SINK_NODE_NOT_IN_END_JOIN\', \'OUTPUT_NODE_NOT_REQUIRED_BY_END_JOIN\', \'RUN_LIMIT_KEY_OF_ANOTHER_INPUT\', \'RUN_LIMIT_WAIT_CYCLE\', \'LIMITED_WORKFLOW_WITHOUT_DEADLINE\', \'SIGNAL_NAME_RESERVED\', \'GRAPH_SIGNAL_WAIT_OF_END_REQUEST\', \'ERROR_CODE_TEXT_INVALID\', \'ERROR_CODE_REPEATED\', \'ERROR_CODE_RESERVED\', \'TYPE_CANNOT_CROSS_WIRE\', \'RETRY_CODE_NOT_DECLARED_BY_TASK\', \'RETRY_CODE_NAMED_TWICE\', \'RETRY_ON_UNHANDLED_MAYBE_OUTCOME\', \'VALUE_OUT_OF_BOUND\', \'DURATION_NOT_WHOLE_MICROSECONDS\', \'NAME_INVALID\', \'DEFINITION_REFERENCED_NOT_LISTED\', \'END_HOOK_TARGET_NOT_QUEUED_TASK\', \'SCHEDULE_TARGET_NOT_QUEUED_TASK\', \'DEFINITION_LIST_ABOVE_MAXIMUM\', \'DATABASE_URL_MALFORMED\', \'POOLER_SESSION_URL_EQUALS_DATABASE_URL\', \'WORKFLOW_POLICY_MISSING\', \'WORKER_HAS_NO_CHILD_PROCESSES\', \'WORKER_SERVES_NO_QUEUE\', \'WAKE_UP_SLICE_AND_LINGER_NOT_BELOW_TIME_LIMIT\', \'SELF_STOP_NOT_ABOVE_BEAT_INTERVAL\', \'CLUSTER_CAP_WITH_PREFETCH\', \'TASK_NAME_REPEATED\', \'WORKFLOW_VERSION_LISTED_TWICE\', \'QUEUE_NAME_REPEATED\', \'SIGNAL_NAME_REPEATED\', \'SIGNAL_BUFFER_LIMIT_CONFLICT\', \'PUBLISHED_VALUE_NAME_REPEATED\', \'RUN_LIMIT_NAME_REPEATED\', \'SCHEDULE_NAME_REPEATED\', \'WORKFLOW_NAME_REPEATED\', \'WORKFLOW_FORM_MISMATCH\', \'SCHEDULE_INPUT_DOES_NOT_FIT\', \'DURABLE_BODY_READS_CLOCK\', \'DURABLE_BODY_READS_RANDOMNESS\', \'DURABLE_BODY_CALLS_NETWORK\', \'DURABLE_BODY_CALLS_DATABASE\', \'END_HOOK_INPUT_TYPE_MISMATCH\', \'END_HOOK_COUNT_ABOVE_MAXIMUM\', \'SIGNAL_NOT_DECLARED\', \'PUBLISHED_VALUE_NOT_DECLARED\', \'SLEEP_LONGER_THAN_DEADLINE\', \'EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT\', \'NODE_DEFINITION_NOT_IN_DEFINITIONS\', \'GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR\', \'CHILD_NESTING_CANNOT_END\', \'RUN_LIMIT_SCOPE_INVALID\', \'RUN_LIMIT_KEY_IS_NODE_REFERENCE\', \'NODE_INPUT_TOO_LARGE\', \'DURATION_NOT_ABOVE_ZERO\', \'EXECUTION_MODE_BODY_KIND_MISMATCH\', \'CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES\', \'RETRY_POLICY_HAS_NO_CODES\', \'DEFINITION_NOT_LISTED\', \'IMPLEMENTATION_NOT_LISTED\', \'BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND\', \'PANIC_STRATEGY_IS_ABORT\', \'INLINE_STEP_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT\', \'INLINE_STEP_OF_LIMITED_TASK\', \'DURABLE_BODY_READS_ENVIRONMENT\', \'DURABLE_BODY_READS_FILE\', \'DURABLE_BODY_UNORDERED_ITERATION\', \'DURABLE_BODY_CONCURRENCY_PRIMITIVE\', \'BODY_SOURCE_NOT_AVAILABLE\', \'BODY_SCAN_BOUND_REACHED\', \'DURABLE_BODY_SWALLOWS_SUSPEND\', \'STEP_CALL_NOT_IN_DEFINITIONS\', \'INLINE_STEP_ISOLATION_REFUSED\', \'OBSERVED_RUN_NOT_IN_DEFINITIONS\', \'SENT_RUN_NOT_IN_DEFINITIONS\', \'END_HOOK_CYCLE\', \'END_HOOK_TARGET_MAXIMUM_REACHED\', \'RUN_LIMIT_KEY_ON_END_HOOK_TARGET\', \'RECORD_FUNCTION_CALLS_HORSIES\', \'RECORD_FUNCTION_DOES_IO\', \'PATCH_NOT_DECLARED\', \'NEW_SEGMENT_OF_ANOTHER_WORKFLOW\', \'INLINE_STEP_TASK_PUBLISHES_VALUE\', \'APP_IMPORT_RAISED\', \'SCHEDULE_INPUT_TOO_LARGE\', \'VERSION_DEFINITION_CONFLICT\', \'VERSION_WITH_OPEN_RUNS_REMOVED\', \'IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT\', \'STORED_OUTCOME_TYPE_CHANGED\', \'AWAITED_SIGNAL_REMOVED\', \'REFERENCED_TASK_REMOVED\', \'BUILDER_WITH_PENDING_CHILD_CHANGED\', \'APP_DATABASE_OUTBOX_MISSING\', \'APP_DATABASE_OUTBOX_SCHEMA_OLD\', \'CONNECTIONS_ABOVE_SERVER_LIMIT\', \'WORKERS_DISAGREE_ON_TASK_MODE\', \'WORKERS_DISAGREE_ON_TASK_QUEUE_OR_OPTIONS\', \'WAITING_WORK_ON_UNSERVED_ROUTE\', \'WORKERS_DISAGREE_ON_CLUSTER_SETTINGS\', \'RUN_LIMIT_DEFINITION_CONFLICT\', \'RUN_LIMIT_LIVE_MAX_OPEN_DIFFERS_FROM_INITIAL\', \'TASK_RUN_LIMIT_CONFLICT\', \'SCHEDULE_NAME_OWNED_BY_DATA\', \'CHILD_PROCESS_EXIT_NOT_SEEN\', \'SYNCHRONOUS_REPLICATION_OFF\', \'IDLE_TRANSACTION_TIMEOUT_OFF\', \'SHARED_LOCK_TABLE_SMALL_FOR_BATCHES\', \'VALUE_CODEC_CANNOT_DECODE\', \'TASK_RUNS_WITHOUT_LIVE_WORKER\', \'AUTOVACUUM_NAPTIME_ABOVE_ONE_SECOND\', \'SCHEDULE_STORED_INPUT_DOES_NOT_FIT\', \'GRAPH_BUILDER_REMOVED_WITH_UNBUILT_RUNS\', \'APP_DATABASE_IS_HORSIES_DATABASE\', \'APP_DATABASE_UNREADABLE\', \'SERVER_CONNECTION_LIMIT_UNREADABLE\', \'OUTCOME_DISCARDED_WITHOUT_IGNORE\', \'DECLARED_ERROR_IS_FINAL\', \'CANCEL_GRACE_ON_BLOCKING_SHARED_TASK\', \'WORKER_HAS_NO_SEAT_FOR_TASK_MODE\', \'TIME_ZONE_UNKNOWN\', \'CRON_EXPRESSION_MALFORMED\', \'DURATION_NOT_WHOLE_SECONDS\', \'GRAPH_JOIN_WITHOUT_MEMBERS\', \'GRAPH_JOIN_MEMBER_REPEATED\', \'OUTPUT_NODE_HAS_NO_VALUE\', \'NODE_VALUE_OF_NODE_WITHOUT_VALUE\', \'RETRY_WAIT_COUNT_MISMATCH\', \'DURATION_NOT_WHOLE_DAYS\', \'SCHEDULE_OPTION_NOT_FOR_TARGET\', \'TEXT_NOT_UTF8\', \'APP_DATABASE_NAME_REPEATED\', \'RECORD_UNION_MEMBERS_OVERLAP\', \'SCHEDULE_LIMIT_KEY_INVALID\', \'WAIT_TARGETS_NOT_DECLARED\']', dec.expect_choice(raw_v, ('NODE_ID_REPEATED', 'NODE_ID_INVALID', 'NODE_VALUE_USED_OUTSIDE_INPUT', 'NODE_INPUT_NOT_A_DEPENDENCY', 'NODE_VALUE_NOT_REQUIRED_BY_WAITS_FOR', 'NODE_OF_ANOTHER_BUILDER', 'QUORUM_ABOVE_DEPENDENCY_COUNT', 'QUORUM_NOT_ABOVE_ZERO', 'GRAPH_TOO_MANY_NODES', 'GRAPH_TOO_LARGE', 'GRAPH_JOIN_TREE_TOO_DEEP', 'GRAPH_JOIN_TREE_TOO_LARGE', 'GRAPH_BUILDER_READS_CLOCK', 'GRAPH_BUILDER_RAISED_ON_CHECK_INPUT', 'GRAPH_CHECK_INPUT_DOES_NOT_ENCODE', 'SINK_NODE_NOT_IN_END_JOIN', 'OUTPUT_NODE_NOT_REQUIRED_BY_END_JOIN', 'RUN_LIMIT_KEY_OF_ANOTHER_INPUT', 'RUN_LIMIT_WAIT_CYCLE', 'LIMITED_WORKFLOW_WITHOUT_DEADLINE', 'SIGNAL_NAME_RESERVED', 'GRAPH_SIGNAL_WAIT_OF_END_REQUEST', 'ERROR_CODE_TEXT_INVALID', 'ERROR_CODE_REPEATED', 'ERROR_CODE_RESERVED', 'TYPE_CANNOT_CROSS_WIRE', 'RETRY_CODE_NOT_DECLARED_BY_TASK', 'RETRY_CODE_NAMED_TWICE', 'RETRY_ON_UNHANDLED_MAYBE_OUTCOME', 'VALUE_OUT_OF_BOUND', 'DURATION_NOT_WHOLE_MICROSECONDS', 'NAME_INVALID', 'DEFINITION_REFERENCED_NOT_LISTED', 'END_HOOK_TARGET_NOT_QUEUED_TASK', 'SCHEDULE_TARGET_NOT_QUEUED_TASK', 'DEFINITION_LIST_ABOVE_MAXIMUM', 'DATABASE_URL_MALFORMED', 'POOLER_SESSION_URL_EQUALS_DATABASE_URL', 'WORKFLOW_POLICY_MISSING', 'WORKER_HAS_NO_CHILD_PROCESSES', 'WORKER_SERVES_NO_QUEUE', 'WAKE_UP_SLICE_AND_LINGER_NOT_BELOW_TIME_LIMIT', 'SELF_STOP_NOT_ABOVE_BEAT_INTERVAL', 'CLUSTER_CAP_WITH_PREFETCH', 'TASK_NAME_REPEATED', 'WORKFLOW_VERSION_LISTED_TWICE', 'QUEUE_NAME_REPEATED', 'SIGNAL_NAME_REPEATED', 'SIGNAL_BUFFER_LIMIT_CONFLICT', 'PUBLISHED_VALUE_NAME_REPEATED', 'RUN_LIMIT_NAME_REPEATED', 'SCHEDULE_NAME_REPEATED', 'WORKFLOW_NAME_REPEATED', 'WORKFLOW_FORM_MISMATCH', 'SCHEDULE_INPUT_DOES_NOT_FIT', 'DURABLE_BODY_READS_CLOCK', 'DURABLE_BODY_READS_RANDOMNESS', 'DURABLE_BODY_CALLS_NETWORK', 'DURABLE_BODY_CALLS_DATABASE', 'END_HOOK_INPUT_TYPE_MISMATCH', 'END_HOOK_COUNT_ABOVE_MAXIMUM', 'SIGNAL_NOT_DECLARED', 'PUBLISHED_VALUE_NOT_DECLARED', 'SLEEP_LONGER_THAN_DEADLINE', 'EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT', 'NODE_DEFINITION_NOT_IN_DEFINITIONS', 'GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR', 'CHILD_NESTING_CANNOT_END', 'RUN_LIMIT_SCOPE_INVALID', 'RUN_LIMIT_KEY_IS_NODE_REFERENCE', 'NODE_INPUT_TOO_LARGE', 'DURATION_NOT_ABOVE_ZERO', 'EXECUTION_MODE_BODY_KIND_MISMATCH', 'CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES', 'RETRY_POLICY_HAS_NO_CODES', 'DEFINITION_NOT_LISTED', 'IMPLEMENTATION_NOT_LISTED', 'BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND', 'PANIC_STRATEGY_IS_ABORT', 'INLINE_STEP_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT', 'INLINE_STEP_OF_LIMITED_TASK', 'DURABLE_BODY_READS_ENVIRONMENT', 'DURABLE_BODY_READS_FILE', 'DURABLE_BODY_UNORDERED_ITERATION', 'DURABLE_BODY_CONCURRENCY_PRIMITIVE', 'BODY_SOURCE_NOT_AVAILABLE', 'BODY_SCAN_BOUND_REACHED', 'DURABLE_BODY_SWALLOWS_SUSPEND', 'STEP_CALL_NOT_IN_DEFINITIONS', 'INLINE_STEP_ISOLATION_REFUSED', 'OBSERVED_RUN_NOT_IN_DEFINITIONS', 'SENT_RUN_NOT_IN_DEFINITIONS', 'END_HOOK_CYCLE', 'END_HOOK_TARGET_MAXIMUM_REACHED', 'RUN_LIMIT_KEY_ON_END_HOOK_TARGET', 'RECORD_FUNCTION_CALLS_HORSIES', 'RECORD_FUNCTION_DOES_IO', 'PATCH_NOT_DECLARED', 'NEW_SEGMENT_OF_ANOTHER_WORKFLOW', 'INLINE_STEP_TASK_PUBLISHES_VALUE', 'APP_IMPORT_RAISED', 'SCHEDULE_INPUT_TOO_LARGE', 'VERSION_DEFINITION_CONFLICT', 'VERSION_WITH_OPEN_RUNS_REMOVED', 'IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT', 'STORED_OUTCOME_TYPE_CHANGED', 'AWAITED_SIGNAL_REMOVED', 'REFERENCED_TASK_REMOVED', 'BUILDER_WITH_PENDING_CHILD_CHANGED', 'APP_DATABASE_OUTBOX_MISSING', 'APP_DATABASE_OUTBOX_SCHEMA_OLD', 'CONNECTIONS_ABOVE_SERVER_LIMIT', 'WORKERS_DISAGREE_ON_TASK_MODE', 'WORKERS_DISAGREE_ON_TASK_QUEUE_OR_OPTIONS', 'WAITING_WORK_ON_UNSERVED_ROUTE', 'WORKERS_DISAGREE_ON_CLUSTER_SETTINGS', 'RUN_LIMIT_DEFINITION_CONFLICT', 'RUN_LIMIT_LIVE_MAX_OPEN_DIFFERS_FROM_INITIAL', 'TASK_RUN_LIMIT_CONFLICT', 'SCHEDULE_NAME_OWNED_BY_DATA', 'CHILD_PROCESS_EXIT_NOT_SEEN', 'SYNCHRONOUS_REPLICATION_OFF', 'IDLE_TRANSACTION_TIMEOUT_OFF', 'SHARED_LOCK_TABLE_SMALL_FOR_BATCHES', 'VALUE_CODEC_CANNOT_DECODE', 'TASK_RUNS_WITHOUT_LIVE_WORKER', 'AUTOVACUUM_NAPTIME_ABOVE_ONE_SECOND', 'SCHEDULE_STORED_INPUT_DOES_NOT_FIT', 'GRAPH_BUILDER_REMOVED_WITH_UNBUILT_RUNS', 'APP_DATABASE_IS_HORSIES_DATABASE', 'APP_DATABASE_UNREADABLE', 'SERVER_CONNECTION_LIMIT_UNREADABLE', 'OUTCOME_DISCARDED_WITHOUT_IGNORE', 'DECLARED_ERROR_IS_FINAL', 'CANCEL_GRACE_ON_BLOCKING_SHARED_TASK', 'WORKER_HAS_NO_SEAT_FOR_TASK_MODE', 'TIME_ZONE_UNKNOWN', 'CRON_EXPRESSION_MALFORMED', 'DURATION_NOT_WHOLE_SECONDS', 'GRAPH_JOIN_WITHOUT_MEMBERS', 'GRAPH_JOIN_MEMBER_REPEATED', 'OUTPUT_NODE_HAS_NO_VALUE', 'NODE_VALUE_OF_NODE_WITHOUT_VALUE', 'RETRY_WAIT_COUNT_MISMATCH', 'DURATION_NOT_WHOLE_DAYS', 'SCHEDULE_OPTION_NOT_FOR_TARGET', 'TEXT_NOT_UTF8', 'APP_DATABASE_NAME_REPEATED', 'RECORD_UNION_MEMBERS_OVERLAP', 'SCHEDULE_LIMIT_KEY_INVALID', 'WAIT_TARGETS_NOT_DECLARED',), 'CheckLiveAnsProblemsProblemsItem.code'))
     if 'severity' not in obj:
         raise WireDecodeError(f'missing member CheckLiveAnsProblemsProblemsItem.severity')
     raw_v = obj['severity']

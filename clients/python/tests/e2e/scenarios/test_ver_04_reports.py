@@ -13,7 +13,7 @@ import pytest
 import horsies
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios.conftest import Scenario
-from tests.e2e.scenarios.harness import open_app, wait_until, when_range_open
+from tests.e2e.scenarios.harness import WorkerProcess, open_app, wait_until, when_range_open
 from tests.e2e.scenarios.helpers_a import check_fresh_app_reads, live_worker_id
 from tests.e2e.scenarios.helpers_h import STEP_BOUND
 from tests.e2e.scenarios.programs.common import Mode
@@ -35,7 +35,7 @@ END_BOUND: Final = timedelta(seconds=60)
 M1, M2, M3 = '2026-11', '2026-12', '2027-01'
 
 
-async def nodes_of(app: horsies.AsyncHorsies, run: Any) -> list[str]:
+async def nodes_of(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef) -> list[str]:
     """The node ids of a built graph run, in step order; empty while the graph is not built."""
     return [s.node for s in await inv.steps(app, run)]
 
@@ -51,13 +51,15 @@ async def test_ver_04_a_built_graph_keeps_its_nodes_across_a_deploy_and_an_unbui
     locator = f'tests.e2e.scenarios.programs.monthly_report:app_{mode.value}'
     url = scenario.url
 
-    def worker(name: str, build: int) -> Any:
+    def worker(name: str, build: int) -> WorkerProcess:
         return scenario.workers.start(locator, name=name, env={BUILD_VARIABLE: str(build)})
 
+    report_graph = report.monthly_report
+    assert report_graph is not None, 'build 1 has the monthly_report graph'
     async with open_app(report.definitions, url) as app, open_app(builds[NO_REPORT_BUILD].definitions, url) as app_no_report:
         w1 = worker('build1', THREE_SECTIONS_BUILD)
         build1_id = await live_worker_id(app, w1.pid)
-        started = await when_range_open(lambda: app.start(report.monthly_report, Month(month=M1)))
+        started = await when_range_open(lambda: app.start(report_graph, Month(month=M1)))
         assert isinstance(started, horsies.Started), started
         m1 = started.run
 
@@ -73,7 +75,7 @@ async def test_ver_04_a_built_graph_keeps_its_nodes_across_a_deploy_and_an_unbui
         w1.terminate()
         w2 = worker('build2', FOUR_SECTIONS_BUILD)
         build2_id = await live_worker_id(app, w2.pid)
-        started = await when_range_open(lambda: app.start(report.monthly_report, Month(month=M3)))
+        started = await when_range_open(lambda: app.start(report_graph, Month(month=M3)))
         assert isinstance(started, horsies.Started), started
         m3 = started.run
         m3_nodes = await wait_until(
@@ -93,7 +95,7 @@ async def test_ver_04_a_built_graph_keeps_its_nodes_across_a_deploy_and_an_unbui
         # A run that nobody has built yet, and only a build without the report: the run waits unbuilt, and the build
         # that is up proves that it serves by running a task that was sent after the run.
         w2.terminate()
-        started = await when_range_open(lambda: app.start(report.monthly_report, Month(month=M2)))
+        started = await when_range_open(lambda: app.start(report_graph, Month(month=M2)))
         assert isinstance(started, horsies.Started), started
         m2 = started.run
         sent_ping = await app_no_report.send(builds[NO_REPORT_BUILD].ping, Ping(label='alive'))
@@ -165,6 +167,6 @@ async def test_ver_04_a_built_graph_keeps_its_nodes_across_a_deploy_and_an_unbui
         await inv.check_no_stuck_run(app)
 
 
-async def built_nodes(app: horsies.AsyncHorsies, run: Any) -> list[str] | None:
+async def built_nodes(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef) -> list[str] | None:
     nodes = await nodes_of(app, run)
     return nodes or None

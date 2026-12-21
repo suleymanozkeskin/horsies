@@ -1,0 +1,637 @@
+# pyright: reportUnnecessaryTypeIgnoreComment=true
+"""Negative tests of the v10 Python projection: each line marked NEG must fail the type check with the rule named in
+its ignore comment. The file turns on `reportUnnecessaryTypeIgnoreComment`, so a marked line that passes fails the
+check. Type-checked, never run. `run_negatives.py` checks each case alone and prints one line per case."""
+
+from datetime import timedelta
+from typing import assert_never
+
+import horsies
+from horsies import (
+    AttemptEnded,
+    AttemptFacts,
+    AttemptOpen,
+    AttemptReleasedAtDrain,
+    CallerTransactionCode,
+    DeferredSend,
+    LostReplyCallAgain,
+    MaybeSignaled,
+    Quarantine,
+    RunEnded,
+    RunEndKind,
+    SendHeld,
+    SignalSent,
+    StepFacts,
+    StepEnded,
+    StepHasNoRun,
+    StepHasRun,
+    StepOpen,
+    StepReleased,
+    StepRun,
+    StepRunNotMadeYet,
+    OpenStepRun,
+    StepSkipped,
+    TaskRunId,
+    TaskRunOpen,
+    TaskRunStatus,
+    WorkflowRunId,
+    WorkflowRunState,
+    AsyncAttempt,
+    AsyncDbConnection,
+    AsyncHorsies,
+    AsyncWorkflowContext,
+    BuiltInCode,
+    CallerTransactionFailed,
+    ChangeOf,
+    ChangeToken,
+    Completed,
+    CreatedByNoRun,
+    Deadline,
+    DeclaredErrorCode,
+    DeployCode,
+    DeployError,
+    DurableRunRef,
+    EndHook,
+    EndHooksReadOutcome,
+    EndJoinNotMet,
+    EndRequest,
+    Err,
+    Execution,
+    First,
+    GraphBuilder,
+    GraphEnd,
+    GraphRunRef,
+    InvalidCall,
+    InvalidCallCode,
+    KeyConflict,
+    KeyedRun,
+    KeyedRunOpen,
+    KeyedSendItem,
+    KeyRunEndedInsideWindow,
+    KeyRunEnding,
+    MaybeSent,
+    MaybeSignaledOrStarted,
+    NotCompleted,
+    NotRead,
+    NotSent,
+    NotSignaledOrStarted,
+    Ok,
+    Once,
+    PublishedValue,
+    Queue,
+    Reason,
+    Retry,
+    RunFilter,
+    RunLimitFull,
+    SendItem,
+    Sent,
+    SentOnCommit,
+    SignalReceived,
+    SignaledOpenRun,
+    StartedWithSignal,
+    StartItem,
+    StateChangeCause,
+    StillOpen,
+    TaskResult,
+    TaskRunEndedEvent,
+    TaskRunRef,
+    TaskRunStateCode,
+    TransientError,
+    WorkflowResult,
+    WorkflowRunEndedEvent,
+    WorkflowRunQuarantinedEvent,
+    ChangeWaitOutcome,
+    ignore,
+)
+
+from fixtures import KEY, PROGRESS, QUEUE, UTC, Ack, Approval, Declined, In, MailRejected, Out, PayError, Ping, Unavailable, batch, notify, notify_with_error, order, pay
+
+# --- Typing test N1 to N7 (the outcome shape)
+
+
+async def n1a_missing_key_conflict(app: AsyncHorsies, data: In) -> None:
+    match await app.send_keyed(pay, data, key=KEY):  # pyright: ignore[reportMatchNotExhaustive]  # NEG N1a: a match that leaves out KeyConflict
+        case Sent():
+            pass
+        case NotSent() | MaybeSent():
+            pass
+
+
+async def n1b_missing_reason(app: AsyncHorsies, data: In) -> None:
+    match await app.send(pay, data):  # pyright: ignore[reportMatchNotExhaustive]  # NEG N1b: a match over every reason that leaves RunLimitFull out
+        case Sent():
+            pass
+        case NotSent(InvalidCall()) | NotSent(DeployError()) | NotSent(TransientError()):
+            pass
+        case MaybeSent():
+            pass
+
+
+def reply_for_send(outcome: Sent | NotSent | MaybeSent) -> int:
+    match outcome:
+        case Sent():
+            return 202
+        case NotSent():
+            return 503
+        case MaybeSent():
+            return 202
+
+
+async def n1c_answer_in_light_reply(app: AsyncHorsies, data: In) -> int:
+    return reply_for_send(await app.send_keyed(pay, data, key=KEY))  # pyright: ignore[reportArgumentType]  # NEG N1c: KeyConflict has no answer in the unkeyed helper
+
+
+async def n2a_one_arm_answer_and_failure(app: AsyncHorsies, data: In) -> None:
+    match await app.send_keyed(pay, data, key=KEY):
+        case Sent():
+            pass
+        case other:
+            print(other.reason.retry)  # pyright: ignore[reportAttributeAccessIssue, reportUnknownArgumentType, reportUnknownMemberType]  # NEG N2a: an answer and a failure share no `reason`
+
+
+async def n2b_reason_arm_takes_no_outcome(app: AsyncHorsies, data: In) -> None:
+    match await app.send_keyed(pay, data, key=KEY):
+        case Sent():
+            pass
+        case Reason():  # pyright: ignore[reportUnnecessaryComparison]  # NEG N2b: no outcome is a Reason, so a `case Reason()` arm never matches
+            pass
+        case KeyConflict() | NotSent() | MaybeSent():
+            pass
+
+
+async def n3a_dropped_send(app: AsyncHorsies, data: In) -> None:
+    await app.send(pay, data)  # pyright: ignore[reportUnusedCallResult]  # NEG N3a: a dropped outcome
+
+
+@horsies.durable_function("n3b", version=1, execution=Execution.SHARED, deadline=timedelta(days=1), published=(PROGRESS,))
+async def n3b_dropped_step(ctx: AsyncWorkflowContext, to: str) -> WorkflowResult[str]:
+    await ctx.publish(PROGRESS, 1)
+    await ctx.run_step(notify, to)  # pyright: ignore[reportUnusedCallResult]  # NEG N3b: a dropped step outcome (the progress write beside it passes)
+    return Ok("done")
+
+
+@horsies.durable_function("n4", version=1, execution=Execution.SHARED, deadline=timedelta(days=1))
+async def n4_short_form_new_error(ctx: AsyncWorkflowContext, to: str) -> WorkflowResult[str]:
+    notice = await ctx.run_step(notify_with_error, to)
+    if not isinstance(notice, Completed):
+        return notice  # pyright: ignore[reportReturnType]  # NEG N4: the short form fails on a declared error of the step
+    return Ok("done")
+
+
+async def n5_request_end_on_graph_run(app: AsyncHorsies, run: GraphRunRef[In, Out]) -> None:
+    ignore(await app.request_end(run, window=timedelta(hours=1), reason="stop"))  # pyright: ignore[reportArgumentType]  # NEG N5: a graph run takes no end request
+
+
+async def n6a_keyed_item_in_send_batch(app: AsyncHorsies, data: In) -> None:
+    ignore(await app.send_batch(pay, [KeyedSendItem(data, key=KEY)]))  # pyright: ignore[reportArgumentType]  # NEG N6a: a keyed item goes to send_batch_keyed
+
+
+async def n6b_send_item_takes_no_key(app: AsyncHorsies, data: In) -> None:
+    ignore(await app.send_batch(pay, [SendItem(data, key=KEY)]))  # pyright: ignore[reportCallIssue, reportUnknownArgumentType]  # NEG N6b: an unkeyed item takes no key
+
+
+def nothing_was_written(outcome: NotSent) -> str:
+    return outcome.reason.retry
+
+
+async def n7_maybe_where_not_required(app: AsyncHorsies, data: In) -> None:
+    match await app.send(pay, data):
+        case MaybeSent() as maybe:
+            print(nothing_was_written(maybe))  # pyright: ignore[reportArgumentType]  # NEG N7: a Maybe is never a Not
+        case _:
+            pass
+
+
+# --- v10 rules beyond the typing test
+
+
+def v1_declared_error_is_an_error(x: In) -> TaskResult[Out, str]:  # pyright: ignore[reportInvalidTypeForm, reportUnknownParameterType]  # NEG V1: TaskResult takes only horsies.Error subclasses
+    return Ok(Out(id=x.customer))
+
+
+def v2_retry_takes_declared_errors() -> Retry:
+    return Retry.fixed(max_attempts=2, delay=timedelta(seconds=1), on=(ValueError,))  # pyright: ignore[reportArgumentType]  # NEG V2: Retry.on takes only declared errors and built-in codes
+
+
+def v3_ignore_takes_outcomes() -> None:
+    ignore(3)  # pyright: ignore[reportArgumentType]  # NEG V3: ignore() takes an outcome or a declared error
+
+
+async def v4_repeat_takes_no_keyed_maybe(app: AsyncHorsies, data: In) -> None:
+    match await app.send_keyed(pay, data, key=KEY):
+        case MaybeSent() as maybe:
+            ignore(await app.repeat(maybe))  # pyright: ignore[reportArgumentType, reportCallIssue, reportUnknownArgumentType]  # NEG V4: a keyed lost send is repaired by the same call again, never by repeat
+        case _:
+            pass
+
+
+async def v5_move_to_version_on_graph_run(app: AsyncHorsies, run: GraphRunRef[In, Out]) -> None:
+    ignore(await app.move_to_version(run, version=2, reason="move"))  # pyright: ignore[reportArgumentType]  # NEG V5: a graph run takes no version move
+
+
+@horsies.task("v6", execution=Execution.SHARED, timeout=timedelta(seconds=5), on_stop_request=horsies.OnStopRequest.LEAVE_TO_BODY)  # pyright: ignore[reportArgumentType]  # NEG V6: only an isolated task takes on_stop_request
+async def v6_stop_request_choice_on_shared(attempt: AsyncAttempt, input: In) -> TaskResult[None]:
+    return Ok(None)
+
+
+async def v7_publish_gives_no_outcome(ctx: AsyncWorkflowContext) -> None:
+    match await ctx.publish(PROGRESS, 1):
+        case Ok():  # pyright: ignore[reportUnnecessaryComparison]  # NEG V7: a progress write gives no outcome to match
+            pass
+        case _:
+            pass
+
+
+class V8NoCode(horsies.Error):  # pyright: ignore[reportCallIssue, reportGeneralTypeIssues]  # NEG V8: a declared error names its code
+    detail: str
+
+
+def v9_sent_has_already_sent(sent: Sent) -> bool:
+    return sent.replayed  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]  # NEG V9: the v9 name `replayed` is `already_sent`
+
+
+async def v10_step_never_answers_ok(ctx: AsyncWorkflowContext, data: In) -> None:
+    match await ctx.run_step(pay, data):
+        case Ok():  # pyright: ignore[reportUnnecessaryComparison]  # NEG V10: a step answers Completed, never Ok
+            pass
+        case _:
+            pass
+
+
+async def v11_caller_transaction_has_no_maybe(app: AsyncHorsies, conn: AsyncDbConnection, data: In) -> None:
+    match await app.transaction(conn).send(pay, data):
+        case SentOnCommit():
+            pass
+        case MaybeSent():  # pyright: ignore[reportUnnecessaryComparison]  # NEG V11: the commit of the caller decides, so a caller transaction has no Maybe
+            pass
+        case NotSent():
+            pass
+
+
+def v12_signal_ended_has_one_name() -> object:
+    return horsies.SignalRefusedWorkflowRunEnded  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]  # NEG V12: RunAlreadyEnded is the one name for an ended run
+
+
+async def v13_no_wait_app_has_no_wait(attempt: AsyncAttempt, run: TaskRunRef[In, Out, PayError]) -> None:
+    ignore(await attempt.app.wait(run, max_wait=timedelta(seconds=1)))  # pyright: ignore[reportAttributeAccessIssue, reportUnknownArgumentType, reportUnknownMemberType]  # NEG V13: a task body holds no seat to wait
+
+
+async def v14_reply_signal_to_graph_run(app: AsyncHorsies, run: GraphRunRef[In, Out]) -> None:
+    ignore(await app.signal(run, Approval(approved=True)))  # pyright: ignore[reportArgumentType, reportCallIssue, reportUnknownArgumentType]  # NEG V14: a signal with a reply type goes only to a durable-function run
+
+
+@horsies.durable_function("v15", version=1, execution=Execution.SHARED, deadline=timedelta(days=1))
+async def v15_step_error_is_not_a_run_error(ctx: AsyncWorkflowContext, data: In) -> WorkflowResult[Out]:
+    match await ctx.run_step(pay, data):
+        case Completed(out):
+            return Ok(out)
+        case Declined() | Unavailable() as error:
+            return Err(error)  # pyright: ignore[reportReturnType]  # NEG V15: a declared error of a step is not an error of the run; say what it means
+        case NotCompleted() as failure:
+            return failure
+
+
+async def v16_exact_deploy_codes(app: AsyncHorsies, data: In) -> None:
+    match await app.send(pay, data):
+        case NotSent(DeployError(code=DeployCode.WORKER_HOST_NAME_INVALID)):  # pyright: ignore[reportUnnecessaryComparison]  # NEG V16: a send never gives a worker-start code
+            pass
+        case _:
+            pass
+
+
+async def v17_task_wait_never_end_join(app: AsyncHorsies, run: TaskRunRef[In, Out, PayError]) -> None:
+    match await app.wait(run, max_wait=timedelta(seconds=1)):
+        case NotCompleted(EndJoinNotMet()):  # pyright: ignore[reportUnnecessaryComparison]  # NEG V17: a task run never ends EndJoinNotMet
+            pass
+        case _:
+            pass
+
+
+async def v18_command_has_no_ok(app: AsyncHorsies, run: DurableRunRef[In, Out, PayError]) -> None:
+    match await app.pause(run, reason="r"):
+        case Ok():  # pyright: ignore[reportUnnecessaryComparison]  # NEG V18: a command answers Applied, never Ok
+            pass
+        case _:
+            pass
+
+
+# --- Reconcile step: run-state unions, per-verb held calls, repeat per Maybe kind
+
+
+def v19_open_task_run_has_no_end_code() -> TaskRunOpen:
+    return TaskRunOpen(code=TaskRunStateCode.ENDED)  # pyright: ignore[reportArgumentType]  # NEG V19: an open task run never has the code ENDED
+
+
+def v20_open_task_run_has_no_end(status: TaskRunStatus) -> RunEndKind | None:
+    match status:
+        case TaskRunOpen():
+            return status.end  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]  # NEG V20: the end exists only in RunEnded
+        case RunEnded(end=end):
+            return end
+
+
+def v21_ended_state_has_no_quarantine(quarantine: Quarantine) -> RunEnded:
+    return RunEnded(end=RunEndKind.FAILED, quarantine=quarantine)  # pyright: ignore[reportCallIssue]  # NEG V21: a quarantine exists only in a quarantined state
+
+
+async def v22_held_send_never_answers_key_conflict(
+    app: AsyncHorsies, held: SendHeld[TaskRunRef[In, Out, PayError], DeferredSend[TaskRunRef[In, Out, PayError]]]
+) -> None:
+    match await app.call_answer(held.call):
+        case KeyConflict():  # pyright: ignore[reportUnnecessaryComparison]  # NEG V22: a held unkeyed send answers with its own verb's outcomes, never KeyConflict
+            pass
+        case _:
+            pass
+
+
+async def v23_dedup_keyed_signal_has_no_repeat(app: AsyncHorsies, maybe: MaybeSignaled[SignalSent, LostReplyCallAgain]) -> None:
+    ignore(await app.repeat(maybe))  # pyright: ignore[reportArgumentType, reportCallIssue, reportUnknownArgumentType]  # NEG V23: a signal with a dedup key is repaired by the same call again, never by repeat
+
+
+def v24_workflow_state_has_no_quarantine_field(state: WorkflowRunState) -> None:
+    ignore(state.quarantine)  # pyright: ignore[reportAttributeAccessIssue, reportUnknownArgumentType, reportUnknownMemberType]  # NEG V24: a quarantine is read from the quarantined state, not a field of every state
+
+
+def v25_open_keyed_run_has_no_end(keyed: KeyedRun[TaskRunRef[In, Out, PayError]]) -> RunEndKind | None:
+    match keyed:
+        case KeyedRunOpen():
+            return keyed.end  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]  # NEG V25: an end read on an open keyed run; the end exists only in KeyedRunEnded
+        case _:
+            return keyed.end
+
+
+def v26_open_step_has_no_end(step: StepFacts) -> RunEndKind | None:
+    match step:
+        case StepOpen():
+            return step.end  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]  # NEG V26: an end read on an open step
+        case StepEnded():
+            return step.end
+        case StepSkipped() | StepReleased():
+            return None
+
+
+def v28_skipped_step_has_no_end(step: StepFacts) -> RunEndKind | None:
+    match step:
+        case StepSkipped():
+            return step.end  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]  # NEG V28: an end read on a skipped step
+        case StepEnded():
+            return step.end
+        case StepOpen() | StepReleased():
+            return None
+
+
+def v31_step_with_no_run_has_no_run(run: StepRun) -> TaskRunId | WorkflowRunId:
+    match run:
+        case StepHasNoRun():
+            return run.run  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]  # NEG V31: a run read on a step kind that has no run; the run exists only in StepHasRun
+        case StepHasRun():
+            return run.run
+
+
+def v32_run_not_made_yet_has_no_run(run: OpenStepRun) -> TaskRunId | WorkflowRunId | None:
+    match run:
+        case StepRunNotMadeYet():
+            return run.run  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]  # NEG V32: a run read on a step whose run is not made yet; the run exists only in StepHasRun
+        case StepHasRun():
+            return run.run
+        case StepHasNoRun():
+            return None
+
+
+@horsies.task("v29", execution=Execution.SHARED, timeout=timedelta(seconds=5))
+async def v29_task_returns_unkeyed_maybe(attempt: AsyncAttempt, input: In) -> TaskResult[Out]:
+    match await attempt.app.send(pay, input):
+        case Sent():
+            return Ok(Out(id="sent"))
+        case NotSent() as not_sent:
+            return not_sent
+        case MaybeSent() as maybe:
+            return maybe  # pyright: ignore[reportReturnType]  # NEG V29: a task body returns no Maybe of an unkeyed call; the next attempt would send twice
+
+
+@horsies.task("v30", execution=Execution.SHARED, timeout=timedelta(seconds=5))
+async def v30_task_returns_keyed_maybe(attempt: AsyncAttempt, input: In) -> TaskResult[Out]:
+    """Positive control of V29: the Maybe of a keyed call is safe to repeat, so a task body may return it."""
+    match await attempt.app.send_keyed(pay, input, key=KEY):
+        case Sent() | KeyConflict():
+            return Ok(Out(id="sent"))
+        case NotSent() as not_sent:
+            return not_sent
+        case MaybeSent() as maybe:
+            return maybe
+
+
+def v27_open_attempt_has_no_end(attempt: AttemptFacts) -> object:
+    match attempt:
+        case AttemptOpen():
+            return attempt.end  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]  # NEG V27: an end read on an open attempt
+        case AttemptReleasedAtDrain():
+            return None
+        case AttemptEnded():
+            return attempt.end
+
+
+def v33_released_attempt_has_no_end(attempt: AttemptFacts) -> object:
+    match attempt:
+        case AttemptReleasedAtDrain():
+            return attempt.end  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]  # NEG V33: an end read on an attempt that its worker released at a drain; the attempt is not ended
+        case AttemptOpen():
+            return None
+        case AttemptEnded():
+            return attempt.end
+
+
+# --- v9 negative cases that still hold
+
+
+@horsies.task("undeclared", execution=Execution.SHARED, timeout=timedelta(seconds=1))
+async def undeclared_error(attempt: AsyncAttempt, input: In) -> TaskResult[Out]:
+    return Err(Unavailable(provider="x"))  # pyright: ignore[reportReturnType]  # NEG P1: the body returns an error that its return type does not declare
+
+
+async def wrong_values(attempt: AsyncAttempt, app: AsyncHorsies, data: In) -> None:
+    await attempt.publish(PROGRESS, "fifty")  # pyright: ignore[reportArgumentType]  # NEG P2: a published value of the wrong type
+    ignore(await app.send(pay, Out(id="x")))  # pyright: ignore[reportArgumentType]  # NEG P3: a send of the input of another task
+    ignore(await app.start(order, "x"))  # pyright: ignore[reportArgumentType, reportCallIssue, reportUnknownArgumentType]  # NEG P4: a start with the wrong input
+
+
+def task_run_has_no_state_wait(task_run: TaskRunRef[In, Out, PayError]) -> None:
+    ignore_member = ChangeOf.state(task_run)  # pyright: ignore[reportArgumentType]  # NEG P5: a task run has no state wait
+    print(ignore_member)
+
+
+async def task_run_has_no_caller_state_wait(app: AsyncHorsies, task_run: TaskRunRef[In, Out, PayError]) -> None:
+    ignore(await app.wait_change(task_run, max_wait=timedelta(seconds=1)))  # pyright: ignore[reportArgumentType]  # NEG P6: a task run has no state wait
+
+
+async def no_reply_signal(ctx: AsyncWorkflowContext, app: AsyncHorsies, run: DurableRunRef[In, Out, PayError]) -> None:
+    match await ctx.wait_first(Ping.arrival(), until=timedelta(minutes=1)):
+        case First(SignalReceived() as ping):
+            await ctx.reply(ping, None)  # pyright: ignore[reportArgumentType]  # NEG P7: a reply to a signal with no reply type
+        case _:
+            pass
+    match await app.signal(run, Ping(note="x")):
+        case horsies.Signaled(sent):
+            ignore(await app.wait_reply(sent, max_wait=timedelta(seconds=1)))  # pyright: ignore[reportArgumentType, reportUnknownArgumentType]  # NEG P8: a reply wait for a signal with no reply type
+        case _:
+            pass
+    match await ctx.wait_first(Approval.arrival(), until=timedelta(minutes=1)):
+        case First(SignalReceived() as approval):
+            await ctx.reply(approval, "ok")  # pyright: ignore[reportArgumentType]  # NEG P9: a reply of the wrong type
+        case _:
+            pass
+
+
+async def unkeyed_send_has_no_key_conflict(app: AsyncHorsies, data: In) -> None:
+    match await app.send(pay, data):
+        case KeyConflict():  # pyright: ignore[reportUnnecessaryComparison]  # NEG P10: an unkeyed send never answers KeyConflict
+            pass
+        case _:
+            pass
+
+
+def graph_end_request(g: GraphBuilder, input: In) -> GraphEnd[Out]:
+    print(g.signal_wait("end", EndRequest, until=timedelta(minutes=1)))  # pyright: ignore[reportArgumentType, reportUnknownArgumentType]  # NEG P11: a graph cannot wait for the end request
+    print(g.signal_wait("approve", Approval, until=timedelta(minutes=1)))  # pyright: ignore[reportArgumentType, reportUnknownArgumentType]  # NEG P12: a graph signal takes no reply
+    node = g.task("n", pay, input)
+    return g.end(output=node, completes_when=horsies.AllOf(node))
+
+
+async def commands_need_their_arguments(app: AsyncHorsies, run: DurableRunRef[In, Out, PayError]) -> None:
+    ignore(await app.request_end(run, window=timedelta(minutes=1)))  # pyright: ignore[reportCallIssue, reportUnknownArgumentType]  # NEG P13: `reason` is required on every command
+    ignore(await app.cancel(run, scope=horsies.CancelScope.STOP_IF_RUNNING, reason="r"))  # pyright: ignore[reportArgumentType]  # NEG P14: a workflow run cancel takes `running_steps`
+
+
+def no_wrappers() -> None:
+    print(horsies.Once("k", keep=1))  # pyright: ignore[reportArgumentType]  # NEG P15: a key window is a timedelta, never a bare number
+    print(horsies.Queue("q", priority=1, cap=10))  # pyright: ignore[reportArgumentType]  # NEG P16: `cap` is a Cap, never a bare int
+    print(horsies.Queue("q", priority=1, cap=None))  # pyright: ignore[reportArgumentType]  # NEG P17: no cap is Cap.UNLIMITED, never None
+    print(horsies.Cluster(cluster_cap=10))  # pyright: ignore[reportArgumentType]  # NEG P18: `cluster_cap` is a Cap
+    print(horsies.Cluster(cluster_cap=None))  # pyright: ignore[reportArgumentType]  # NEG P52: no cluster cap is Cap.UNLIMITED, never None
+    print(horsies.RunLimit("l", initial_max_open=1, when_full="WAIT"))  # pyright: ignore[reportArgumentType]  # NEG P19: `when_full` is the closed enum WhenFull
+    print(horsies.Deadline.every_attempt(3600))  # pyright: ignore[reportArgumentType]  # NEG P20: a deadline is a timedelta or an aware datetime
+
+
+def feed_events_carry_no_user_text(ended: TaskRunEndedEvent, quarantined: WorkflowRunQuarantinedEvent) -> None:
+    if isinstance(ended.cause, DeclaredErrorCode):
+        print(ended.cause.data)  # pyright: ignore[reportAttributeAccessIssue, reportUnknownArgumentType, reportUnknownMemberType]  # NEG P21: a declared error in an event has its code only
+    print(quarantined.detail)  # pyright: ignore[reportAttributeAccessIssue, reportUnknownArgumentType, reportUnknownMemberType]  # NEG P22: a quarantined event has no detail
+
+
+def batch_ref_takes_a_parsed_id() -> None:
+    print(batch.ref("not an id"))  # pyright: ignore[reportArgumentType]  # NEG P23: a ref is made from a parsed id, never from text
+
+
+@horsies.graph("bad_check", version=1, execution=Execution.SHARED, deadline=None, check_inputs=(Out(id="x"),))  # pyright: ignore[reportArgumentType]  # NEG P24: check inputs of another type than the builder's input
+def check_input_mismatch(g: GraphBuilder, input: In) -> GraphEnd[Out]:
+    node = g.task("n", pay, input)
+    return g.end(output=node, completes_when=horsies.AllOf(node))
+
+
+async def bounds(ctx: AsyncWorkflowContext, app: AsyncHorsies, data: In) -> None:
+    p = Ping.arrival()
+    print(await ctx.wait_first(p, p, p, p, p, p, p, p, p, until=timedelta(minutes=1)))  # pyright: ignore[reportCallIssue, reportUnknownArgumentType]  # NEG P25: a wait of 9 members (at most 8)
+    print(ctx.new_segment(order, Out(id="x")))  # pyright: ignore[reportArgumentType]  # NEG P26: a new segment with another input
+    print(ctx.new_segment(batch, data))  # pyright: ignore[reportArgumentType]  # NEG P27: a graph has no segments
+    print(horsies.Schedule("s", pay, Out(id="x"), pattern=horsies.SchedulePattern.hourly(minute=0), timezone=UTC, catch_up=1))  # pyright: ignore[reportArgumentType, reportCallIssue]  # NEG P28: a schedule input of another type
+    print(horsies.Schedule("s", order, data, pattern=horsies.SchedulePattern.hourly(minute=0), timezone=UTC, catch_up=1, priority=1))  # pyright: ignore[reportArgumentType]  # NEG P29: a workflow schedule takes no priority
+    print(EndHook.workflow(order, deadline=timedelta(hours=1)))  # pyright: ignore[reportCallIssue, reportUnknownArgumentType]  # NEG P30: a workflow end hook takes no deadline
+    ignore(await app.start_batch(order, [StartItem(data, deadline=Deadline.first_attempt(timedelta(hours=1)))]))  # pyright: ignore[reportArgumentType]  # NEG P31: a start item takes no task Deadline
+    print(StartItem(data, queue=QUEUE))  # pyright: ignore[reportCallIssue, reportUnknownArgumentType]  # NEG P32: a start item has no queue
+    ignore(await app.start_batch(order, [SendItem(data)]))  # pyright: ignore[reportArgumentType, reportCallIssue, reportUnknownArgumentType]  # NEG P33: start_batch takes StartItem
+    print(RunFilter.task_runs(state=TaskRunStateCode.ENDED))  # pyright: ignore[reportArgumentType]  # NEG P34: task_runs lists only open task runs
+    match await ctx.signal_or_start(order, data, Ping(note="x"), key=Once("k", keep=timedelta(days=1))):
+        case NotSignaledOrStarted(DeployError()):  # pyright: ignore[reportUnnecessaryComparison]  # NEG P35: a recorded call never gives DeployError
+            pass
+        case _:
+            pass
+
+
+@horsies.graph("bad_signal", version=1, execution=Execution.SHARED, deadline=None, check_inputs=(In(customer="c", amount=1),), signals=(Approval,))  # pyright: ignore[reportArgumentType]  # NEG P36: graph signals declare no reply type
+def reply_signal_on_graph(g: GraphBuilder, input: In) -> GraphEnd[Out]:
+    node = g.task("n", pay, input)
+    return g.end(output=node, completes_when=horsies.AllOf(node))
+
+
+def workflow_end_cause_has_built_in_code(ended: WorkflowRunEndedEvent) -> str:
+    match ended.cause:
+        case None:
+            return ""
+        case BuiltInCode():
+            return "built-in"
+        case DeclaredErrorCode():
+            return "declared"
+        case _:
+            assert_never(ended.cause)  # pyright: ignore[reportArgumentType]  # NEG P37: a workflow run end cause also holds the other causes
+
+
+async def limit_key_is_a_closed_choice(app: AsyncHorsies, refused: DeployError) -> None:
+    ignore(await app.limits.list_runs("l", key=horsies.FeedStart.NOW, page_size=1))  # pyright: ignore[reportArgumentType]  # NEG P38: the key is text, an int, a run id or CreatedByNoRun.NO_RUN
+    ignore(await app.limits.list_runs("l", key=CreatedByNoRun, page_size=1))  # pyright: ignore[reportArgumentType]  # NEG P39: the member CreatedByNoRun.NO_RUN, never the class
+    print(refused.code == InvalidCallCode.RUN_LIMIT_HAS_NO_KEY_FIELD)  # pyright: ignore[reportUnnecessaryComparison]  # NEG P40: a key refusal is an InvalidCall code, never a DeployError code
+
+
+def quarantine_lift_cause_is_per_source(cause: StateChangeCause) -> bool:
+    return cause == StateChangeCause.QUARANTINE_LIFTED_BY_CANCEL  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]  # NEG P41: the lift names its source
+
+
+async def caller_transaction_fault_is_a_cause(app: AsyncHorsies, conn: AsyncDbConnection, data: In) -> None:
+    match await app.transaction(conn).send(pay, data):
+        case NotSent(CallerTransactionFailed(cause=CallerTransactionCode.TRANSACTION_ALREADY_ABORTED)):
+            pass
+        case NotSent(TransientError()):  # pyright: ignore[reportUnnecessaryComparison]  # NEG P42: a fault on the caller connection is a CallerTransactionFailed cause, never a TransientError of the call
+            pass
+        case _:
+            pass
+
+
+def settings_cause_is_a_deploy_code(refused: InvalidCall) -> bool:
+    return refused.code == DeployCode.DATABASE_CONNECTION_SETTINGS_UNREADABLE  # pyright: ignore[reportUnnecessaryComparison]  # NEG P43: an unreadable setting is a DeployError code
+
+
+def settings_cause_is_not_a_check_code() -> object:
+    return horsies.CheckProblemCode.DATABASE_CONNECTION_SETTINGS_UNREADABLE  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]  # NEG P44: the live check has no such code
+
+
+async def step_form_of_end_hooks_has_step_reasons(app: AsyncHorsies, run: DurableRunRef[In, Out, PayError]) -> None:
+    run_answer: EndHooksReadOutcome = await app.end_hooks(run, step=1)  # pyright: ignore[reportAssignmentType]  # NEG P45: a step read can give a step reason
+    print(run_answer)
+
+
+async def token_form_of_wait_change(app: AsyncHorsies, run: DurableRunRef[In, Out, PayError], token: ChangeToken) -> None:
+    plain: ChangeWaitOutcome = await app.wait_change(run, after=token, max_wait=timedelta(seconds=1))  # pyright: ignore[reportAssignmentType]  # NEG P46: a wait after a token can give TokenOfAnotherRun
+    print(plain)
+
+
+async def key_kept_forever_is_an_answer(app: AsyncHorsies, data: In) -> None:
+    match await app.signal_or_start(order, data, Ping(note="n"), key=Once("k", keep=timedelta(days=1))):  # pyright: ignore[reportMatchNotExhaustive]  # NEG P47: signal_or_start can give KeyRunEndedKeyKeptForever
+        case SignaledOpenRun() | StartedWithSignal() | KeyConflict() | MaybeSignaledOrStarted():
+            pass
+        case NotSignaledOrStarted(KeyRunEnding()) | NotSignaledOrStarted(KeyRunEndedInsideWindow()):
+            pass
+        case NotSignaledOrStarted(RunLimitFull()) | NotSignaledOrStarted(horsies.SignalBufferFull()):
+            pass
+        case NotSignaledOrStarted(horsies.SignalDedupKeyConflict()) | NotSignaledOrStarted(InvalidCall()):
+            pass
+        case NotSignaledOrStarted(DeployError()) | NotSignaledOrStarted(TransientError()):
+            pass
+
+
+def key_kept_forever_has_no_window(kept: horsies.KeyRunEndedKeyKeptForever) -> object:
+    return kept.window_ends_at  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]  # NEG P48: a key kept forever has no window end
+
+
+def key_kept_forever_is_a_call_change_retry(kept: horsies.KeyRunEndedKeyKeptForever) -> bool:
+    return kept.retry == horsies.RetryCondition.AFTER_TARGET_STATE_CHANGE  # pyright: ignore[reportUnnecessaryComparison]  # NEG P49: its retry is AFTER_CALL_CHANGE
+
+
+def wait_still_open_is_a_state(outcome: StillOpen[TaskRunStateCode]) -> int:
+    return outcome.state  # pyright: ignore[reportReturnType]  # NEG P50: StillOpen carries a state code, not a number
+
+
+def read_failure_is_not_read(outcome: NotRead) -> NotSent:
+    return outcome  # pyright: ignore[reportReturnType]  # NEG P51: a failed read is NotRead, never NotSent
+
+
+def unused_names() -> tuple[object, ...]:
+    return (Ack, MailRejected, notify, Queue, PublishedValue)

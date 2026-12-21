@@ -50,15 +50,15 @@ class Pair:
     """The task run and the durable run that a phase sends before its worker starts."""
 
     tag: str
-    task: Any
-    durable: Any
+    task: horsies.AnyTaskRunRef
+    durable: horsies.AnyDurableRunRef
 
     @property
     def keys(self) -> tuple[str, str]:
         return (f'{self.tag}-task', f'{self.tag}-durable')
 
     @property
-    def runs(self) -> tuple[Any, Any]:
+    def runs(self) -> tuple[horsies.AnyTaskRunRef, horsies.AnyDurableRunRef]:
         return (self.task, self.durable)
 
 

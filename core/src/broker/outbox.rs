@@ -162,7 +162,7 @@ pub const CALLER_COMMAND_PAYLOAD_MAXIMUM: usize =
 /// `horsies_sweep_marks.record_kind` for applied `horsies_caller_commands`.
 pub const SWEEP_MARK_CALLER_COMMANDS: i16 = 1;
 
-const COMMAND_PAYLOAD_VERSION: u8 = 2;
+pub(crate) const COMMAND_PAYLOAD_VERSION: u8 = 2;
 const ANSWER_DETAIL_VERSION: u8 = 1;
 const DEFERRED_CALL_VERSION: u8 = 5;
 
@@ -172,6 +172,10 @@ const DEFINITION_TAG_TASK: u8 = 1;
 const DEFINITION_TAG_WORKFLOW: u8 = 2;
 /// The tag of a [`RunDefinition::SignalTarget`] in the text form.
 const DEFINITION_TAG_SIGNAL_TARGET: u8 = 3;
+/// The tag of a [`RunDefinition::TaskById`] in the text form.
+const DEFINITION_TAG_TASK_BY_ID: u8 = 4;
+/// The tag of a [`RunDefinition::WorkflowById`] in the text form.
+const DEFINITION_TAG_WORKFLOW_BY_ID: u8 = 5;
 
 /// The tag of a [`DeferredRunEntry::InClass`] in the text form.
 const RUN_ENTRY_TAG_IN_CLASS: u8 = 1;
@@ -743,11 +747,21 @@ pub enum AppliedCommandOutcome {
         kept_until: Option<DateTime<Utc>>,
     },
     /// Workflow rerun of a caller's transaction (kind 8, or its inline form):
-    /// the new root run, with its source and the first run of its rerun chain.
+    /// the new root run, with its source, the first run of its rerun chain and
+    /// the form of the located source run.
     WorkflowRerunApplied {
         workflow_run_id: Uuid,
         rerun_of_workflow_run_id: Uuid,
         rerun_root_workflow_run_id: Uuid,
+        form: WorkflowForm,
+    },
+    /// Held keyed workflow rerun whose key replayed an existing run: the run
+    /// of the key and the form of the located source run.
+    WorkflowRerunKeyReplayed {
+        workflow_run_id: Uuid,
+        end_kind: ReplayedRunEnd,
+        kept_until: Option<DateTime<Utc>>,
+        form: WorkflowForm,
     },
     /// Held workflow start batch (kind 6) committed atomically; `items` holds
     /// one outcome for each item of the batch, in the order of the batch.
@@ -1155,6 +1169,13 @@ pub enum RunDefinition {
     /// A run that the caller named in a signal. The call creates no run and
     /// the caller's request holds no definition of the target.
     SignalTarget,
+    /// A task run that the caller named by id alone in a rerun. The relay
+    /// locates it on the horsies database when it applies the row.
+    TaskById,
+    /// A workflow run that the caller named by id alone in a rerun. `form`
+    /// comes from the caller's ref type; the relay locates the run on the
+    /// horsies database when it applies the row.
+    WorkflowById { form: WorkflowForm },
 }
 
 impl RunDefinition {
@@ -1184,6 +1205,20 @@ impl RunDefinition {
                 buf.push(DEFINITION_TAG_SIGNAL_TARGET);
                 Ok(())
             }
+            Self::TaskById => {
+                buf.push(DEFINITION_TAG_TASK_BY_ID);
+                Ok(())
+            }
+            Self::WorkflowById { form } => {
+                buf.push(DEFINITION_TAG_WORKFLOW_BY_ID);
+                buf.push(
+                    u8::try_from(form.as_i16()).map_err(|_| TextFormError::Malformed {
+                        expected: TextFormKind::DeferredCall,
+                        reason: "workflow form code does not fit one byte",
+                    })?,
+                );
+                Ok(())
+            }
         }
     }
 
@@ -1208,6 +1243,12 @@ impl RunDefinition {
                 })
             }
             DEFINITION_TAG_SIGNAL_TARGET => Ok(Self::SignalTarget),
+            DEFINITION_TAG_TASK_BY_ID => Ok(Self::TaskById),
+            DEFINITION_TAG_WORKFLOW_BY_ID => {
+                let form = WorkflowForm::from_i16(i16::from(reader.read_u8()?))
+                    .map_err(|_| malformed("unknown deferred call workflow form"))?;
+                Ok(Self::WorkflowById { form })
+            }
             _ => Err(malformed("unknown deferred call definition tag")),
         }
     }
@@ -1227,7 +1268,8 @@ impl RunDefinition {
 /// then the definition of the runs ([`RunDefinition`]): a tag byte, tag `1`
 /// (task) holds the task name (`u32` length and bytes), tag `2` (workflow)
 /// holds the workflow name, the version (`i16`) and the form (one byte), tag
-/// `3` (signal target) holds nothing.
+/// `3` (signal target) holds nothing, tag `4` (task by id) holds nothing, and
+/// tag `5` (workflow by id) holds the form (one byte).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeferredCallRecord {
     pub app_database: AppDatabaseName,
@@ -1557,6 +1599,10 @@ pub enum OutboxError {
     },
     #[error("malformed caller command payload: {reason}")]
     MalformedPayload { reason: &'static str },
+    #[error(
+        "outbox payload version {found} is not a version this build reads; drain the app outbox before the upgrade"
+    )]
+    UnsupportedPayloadVersion { found: u8 },
     #[error("corrupt stored command record: {reason}")]
     CorruptCommandRecord { reason: String },
 }
@@ -1884,9 +1930,7 @@ pub(crate) fn decode_caller_command_payload(
             reason: "truncated payload version",
         })?;
     if version != COMMAND_PAYLOAD_VERSION {
-        return Err(OutboxError::MalformedPayload {
-            reason: "unsupported payload version",
-        });
+        return Err(OutboxError::UnsupportedPayloadVersion { found: version });
     }
     let inner_kind = reader
         .read_u8()
@@ -1995,7 +2039,11 @@ pub(crate) fn decode_caller_command_payload(
                     total_stored_bytes,
                 })
             }
-            _ => {
+            CallerCommandKind::WorkflowStart
+            | CallerCommandKind::Signal
+            | CallerCommandKind::SignalOrStart
+            | CallerCommandKind::WorkflowStartBatch
+            | CallerCommandKind::WorkflowRerun => {
                 return Err(OutboxError::MalformedPayload {
                     reason: "unsupported caller command kind for task payload decoder",
                 })
@@ -2067,7 +2115,12 @@ pub(crate) fn encode_applied_answer(
             }
             CallerCommandAnswerCode::Applied
         }
-        _ => {
+        CallerCommandKind::WorkflowStart
+        | CallerCommandKind::Signal
+        | CallerCommandKind::TaskRerun
+        | CallerCommandKind::SignalOrStart
+        | CallerCommandKind::WorkflowStartBatch
+        | CallerCommandKind::WorkflowRerun => {
             return Err(OutboxError::CorruptCommandRecord {
                 reason: format!("unsupported command kind {kind:?} for task answer encoding"),
             });
@@ -2360,6 +2413,10 @@ pub(crate) fn decode_command_answer(
             CallerCommandAnswerCode::Applied,
             held_workflow_reruns::ANSWER_TAG_WORKFLOW_RERUN_STARTED,
         ) => held_workflow_reruns::read_workflow_rerun_started(&mut reader)?,
+        (
+            CallerCommandAnswerCode::KeyReplayed,
+            held_workflow_reruns::ANSWER_TAG_WORKFLOW_RERUN_KEY_REPLAYED,
+        ) => held_workflow_reruns::read_workflow_rerun_key_replayed(&mut reader)?,
         (CallerCommandAnswerCode::Applied, held_signal_answers::ANSWER_TAG_SIGNAL_SENT) => {
             held_signal_answers::read_signal_sent(&mut reader)?
         }
@@ -2976,7 +3033,11 @@ async fn call_answer_horsies_inline(
                     items,
                 }
             }
-            other => {
+            other @ (CallerCommandKind::WorkflowStart
+            | CallerCommandKind::Signal
+            | CallerCommandKind::SignalOrStart
+            | CallerCommandKind::WorkflowStartBatch
+            | CallerCommandKind::WorkflowRerun) => {
                 return Err(OutboxError::CorruptCommandRecord {
                     reason: format!("unsupported inline command kind {other:?}"),
                 });
@@ -3776,6 +3837,13 @@ mod tests {
                 form: WorkflowForm::DurableFunction,
             },
             RunDefinition::SignalTarget,
+            RunDefinition::TaskById,
+            RunDefinition::WorkflowById {
+                form: WorkflowForm::Graph,
+            },
+            RunDefinition::WorkflowById {
+                form: WorkflowForm::DurableFunction,
+            },
         ];
         for definition in definitions {
             let mut record = record_with_entries(vec![DeferredRunEntry::in_class(

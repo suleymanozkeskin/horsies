@@ -7,7 +7,7 @@ New module: it changes no shared helper (`harness.py`, `ledger.py`, `invariants.
 from __future__ import annotations
 
 from datetime import datetime, timedelta
-from typing import Any, Final
+from typing import Any, Final, cast, overload
 
 import horsies
 from tests.e2e.scenarios import invariants as inv
@@ -18,14 +18,59 @@ STEP_BOUND: Final = timedelta(seconds=60)
 """How long a gated step, a node, a state change or a run end may take to show on a loaded machine."""
 
 
-async def start_workflow(app: horsies.AsyncHorsies, workflow: Any, value: object, **options: Any) -> Any:  # SAFETY: `value` is the input of the workflow, of any type; the start call checks it against the input type of the workflow
+@overload
+async def start_workflow[In, T, E](
+    app: horsies.AsyncHorsies,
+    workflow: horsies.DurableFunction[In, T, E],
+    value: In,
+    *,
+    deadline: timedelta | None = None,
+    delay: timedelta | datetime | None = None,
+    priority: int | None = None,
+    retention: horsies.Retention | None = None,
+) -> horsies.DurableRunRef[In, T, E]: ...
+
+
+@overload
+async def start_workflow[In, T](
+    app: horsies.AsyncHorsies,
+    workflow: horsies.Graph[In, T],
+    value: In,
+    *,
+    deadline: timedelta | None = None,
+    delay: timedelta | datetime | None = None,
+    priority: int | None = None,
+    retention: horsies.Retention | None = None,
+) -> horsies.GraphRunRef[In, T]: ...
+
+
+async def start_workflow(
+    app: horsies.AsyncHorsies,
+    workflow: horsies.DurableFunction[object, object, object] | horsies.Graph[object, object],
+    value: object,  # SAFETY: the overloads of start_workflow tie the workflow kind and the input type to the returned ref; the implementation starts whichever kind and input the caller gives
+    *,
+    deadline: timedelta | None = None,
+    delay: timedelta | datetime | None = None,
+    priority: int | None = None,
+    retention: horsies.Retention | None = None,
+) -> horsies.AnyWorkflowRunRef:
     """Start a workflow run (the transient ID_RANGE_NOT_OPEN of a fresh database is retried); gives its ref."""
-    started = await when_range_open(lambda: app.start(workflow, value, **options))
+
+    async def start_once() -> horsies.StartOutcome[horsies.AnyWorkflowRunRef]:
+        # SAFETY: the overloads of start_workflow tie the workflow kind and its input to the returned ref; app.start starts whichever kind the caller gives
+        return cast(
+            'horsies.StartOutcome[horsies.AnyWorkflowRunRef]',
+            await app.start(  # pyright: ignore[reportCallIssue]  # SAFETY: the overloads of start_workflow tie the workflow kind and its input to the returned ref; app.start starts whichever kind the caller gives
+                workflow, value, deadline=deadline, delay=delay, priority=priority, retention=retention
+            ),
+        )
+
+    started = await when_range_open(start_once)
     assert isinstance(started, horsies.Started), started
     return started.run
 
 
-async def wait_state(app: horsies.AsyncHorsies, run: Any, wanted: object, what: str) -> None:  # SAFETY: `wanted` is the state that the run must reach, a state class or a state code of any kind
+async def wait_state(app: horsies.AsyncHorsies, run: horsies.AnyRunRef, wanted: object, what: str) -> None:  # SAFETY: `wanted` is the state that the run must reach, a state class or a state code of any kind
     """Wait until the state of `run` equals `wanted`."""
 
     async def read() -> bool | None:
@@ -36,7 +81,9 @@ async def wait_state(app: horsies.AsyncHorsies, run: Any, wanted: object, what: 
     await wait_until(read, bound=STEP_BOUND, what=what)
 
 
-async def wait_end(app: horsies.AsyncHorsies, run: Any, *, bound: timedelta = STEP_BOUND) -> Any:
+async def wait_end(
+    app: horsies.AsyncHorsies, run: horsies.AnyRunRef, *, bound: timedelta = STEP_BOUND
+) -> horsies.TaskWaitOutcome[object, object] | horsies.DurableWaitOutcome[object, object] | horsies.GraphWaitOutcome[object]:
     """The outcome of a run that must end within `bound`; a run that stays open fails with its description."""
     outcome = await app.wait(run, max_wait=bound)
     if isinstance(outcome, horsies.StillOpen):
@@ -45,13 +92,37 @@ async def wait_end(app: horsies.AsyncHorsies, run: Any, *, bound: timedelta = ST
     return outcome
 
 
-async def child_ref(app: horsies.AsyncHorsies, parent: Any, number: int | str, definition: Any) -> Any:
+@overload
+async def child_ref[In, T, E](
+    app: horsies.AsyncHorsies, parent: horsies.AnyWorkflowRunRef, number: int | str, definition: horsies.Task[In, T, E]
+) -> horsies.TaskRunRef[In, T, E]: ...
+
+
+@overload
+async def child_ref[In, T, E](
+    app: horsies.AsyncHorsies, parent: horsies.AnyWorkflowRunRef, number: int | str, definition: horsies.DurableFunction[In, T, E]
+) -> horsies.DurableRunRef[In, T, E]: ...
+
+
+@overload
+async def child_ref[In, T](
+    app: horsies.AsyncHorsies, parent: horsies.AnyWorkflowRunRef, number: int | str, definition: horsies.Graph[In, T]
+) -> horsies.GraphRunRef[In, T]: ...
+
+
+async def child_ref(
+    app: horsies.AsyncHorsies,
+    parent: horsies.AnyWorkflowRunRef,
+    number: int | str,
+    definition: Any,  # SAFETY: the overloads of child_ref tie the definition kind to the returned ref; this implementation runs the step read for whichever definition kind the caller gives
+) -> horsies.AnyTaskRunRef | horsies.AnyWorkflowRunRef:
     """The ref of the child run that step `number` (or node) of `parent` made, once it made it."""
 
-    async def read() -> Any | None:
+    async def read() -> horsies.TaskRunId | horsies.WorkflowRunId | None:
         return await inv.step_run_id(app, parent, number, definition)
 
-    return definition.ref(await wait_until(read, bound=STEP_BOUND, what=f'the run of step {number} of {parent.id}'))
+    made = await wait_until(read, bound=STEP_BOUND, what=f'the run of step {number} of {parent.id}')
+    return inv.ref_of_definition(definition, made)
 
 
 async def wait_body_started(url: str, body: str, keys: set[str], *, what: str) -> None:
@@ -75,7 +146,7 @@ async def wait_effects(url: str, effect: str, keys: set[str], *, what: str) -> N
 
 
 def change_times(
-    events: list[tuple[datetime, Any]], cause: horsies.StateChangeCause
+    events: inv.HistoryEvents, cause: horsies.StateChangeCause
 ) -> list[datetime]:
     """The times of the state changes of a run with `cause`, in order."""
     return [
@@ -83,7 +154,7 @@ def change_times(
     ]
 
 
-async def check_cancelled_by_reads(app: horsies.AsyncHorsies, run: Any, cause: horsies.CancelCause) -> None:
+async def check_cancelled_by_reads(app: horsies.AsyncHorsies, run: horsies.AnyRunRef, cause: horsies.CancelCause) -> None:
     """outcome_everywhere for a workflow run that ended cancelled, by the reads that need no history: `app.wait` and
     `app.state`."""
     waited = await app.wait(run, max_wait=timedelta(0))

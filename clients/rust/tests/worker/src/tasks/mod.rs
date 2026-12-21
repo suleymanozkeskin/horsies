@@ -78,6 +78,8 @@ fn default_definitions() -> Definitions {
         .task::<classes::SharedCooperative>()
         .blocking_task::<classes::ThreadSleep>()
         .blocking_task::<classes::ThreadHang>()
+        .blocking_task::<classes::ThreadNeighbour>()
+        .blocking_task::<classes::ThreadTimeoutRetry>()
         .blocking_task::<classes::OutlivesDrain>()
         // Fencing tasks
         .task::<fencing::FenceIsolatedAsync>()

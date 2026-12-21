@@ -101,6 +101,10 @@ wire_union!(RunDefinition, "kind", {
         form: WorkflowForm = *form,
     },
     RunDefinition::SignalTarget => "signal_target" {},
+    RunDefinition::TaskById => "task_by_id" {},
+    RunDefinition::WorkflowById { form } => "workflow_by_id" {
+        form: WorkflowForm = *form,
+    },
 });
 
 /// The text form of a deferred call record. A record that an operation
@@ -173,11 +177,20 @@ wire_union!(AppliedCommandOutcome, "kind", {
         kept_until: Option<DateTime<Utc>> = *kept_until,
     },
     AppliedCommandOutcome::WorkflowRerunApplied {
-        workflow_run_id, rerun_of_workflow_run_id, rerun_root_workflow_run_id,
+        workflow_run_id, rerun_of_workflow_run_id, rerun_root_workflow_run_id, form,
     } => "workflow_rerun_applied" {
         run: WorkflowRunId = WorkflowRunId::new(*workflow_run_id),
         source: WorkflowRunId = WorkflowRunId::new(*rerun_of_workflow_run_id),
         rerun_root: WorkflowRunId = WorkflowRunId::new(*rerun_root_workflow_run_id),
+        form: WorkflowForm = *form,
+    },
+    AppliedCommandOutcome::WorkflowRerunKeyReplayed {
+        workflow_run_id, end_kind, kept_until, form,
+    } => "workflow_rerun_key_replayed" {
+        run: WorkflowRunId = WorkflowRunId::new(*workflow_run_id),
+        end: Option<RunEndKind> = wire_end_of(*end_kind),
+        kept_until: Option<DateTime<Utc>> = *kept_until,
+        form: WorkflowForm = *form,
     },
     AppliedCommandOutcome::WorkflowBatchApplied {
         item_count, started_count, replayed_count, items,

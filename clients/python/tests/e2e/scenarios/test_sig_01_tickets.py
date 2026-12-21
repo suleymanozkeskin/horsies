@@ -53,7 +53,7 @@ def wait_step_number(consumed: int) -> int:
     return WAIT_STEP_FIRST + 2 * consumed
 
 
-async def parked_in_wait(app: horsies.AsyncHorsies, run: Any, consumed: int) -> bool:
+async def parked_in_wait(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, consumed: int) -> bool:
     """The run took `consumed` replies, opened its next wait, and its wake-up then ended SUSPENDED: it holds no seat."""
     number = wait_step_number(consumed)
     events = [event for _, event in await inv.history(app, run)]
@@ -69,7 +69,7 @@ async def parked_in_wait(app: horsies.AsyncHorsies, run: Any, consumed: int) -> 
     )
 
 
-async def wait_parked(app: horsies.AsyncHorsies, run: Any, consumed: int, *, what: str) -> None:
+async def wait_parked(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, consumed: int, *, what: str) -> None:
     async def read() -> bool | None:
         return True if await parked_in_wait(app, run, consumed) else None
 
@@ -77,7 +77,7 @@ async def wait_parked(app: horsies.AsyncHorsies, run: Any, consumed: int, *, wha
 
 
 async def send_reply(
-    app: horsies.AsyncHorsies, run: Any, text: str, *, match_key: str, delivery: horsies.SignalDelivery,
+    app: horsies.AsyncHorsies, run: horsies.AnyDurableRunRef, text: str, *, match_key: str, delivery: horsies.SignalDelivery,
     dedup_key: str | None = None,
 ) -> None:
     sent = await app.signal(run, CustomerReply(text=text), match_key=match_key, dedup_key=dedup_key)

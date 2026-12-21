@@ -50,6 +50,7 @@ pub struct SizesInput {
 
 pub struct CheckStock;
 
+#[horsies::task]
 impl Task for CheckStock {
     const NAME: &'static str = "check_stock";
     type Input = Item;
@@ -70,6 +71,7 @@ impl Task for CheckStock {
 
 pub struct SumSizes;
 
+#[horsies::task]
 impl Task for SumSizes {
     const NAME: &'static str = "sum_sizes";
     type Input = SizesInput;
@@ -241,6 +243,7 @@ Every `ctx` call that makes a run or sends a signal (`ctx.send`, `ctx.start`, `c
 ```rust
 pub struct Double;
 
+#[horsies::task]
 impl Task for Double {
     const NAME: &'static str = "double";
     type Input = Item;
@@ -350,6 +353,7 @@ use horsies::{EndHook, RunEndHookInput};
 
 pub struct AuditEnd;
 
+#[horsies::task]
 impl Task for AuditEnd {
     const NAME: &'static str = "audit_end";
     type Input = RunEndHookInput<Basket, i64, Rejected>;
@@ -414,7 +418,7 @@ impl Graph for WrappedOrder {
 
 A child outcome adds `EndJoinNotMet` when the child is a graph whose end join was not met (`GraphChildEndReason`, `GraphNodeEndReason`).
 A run that waits for a run of the same definition in a cycle is refused at `check` (`GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR`, `RUN_LIMIT_WAIT_CYCLE`).
-Declare `.waits_on(Definition::definition())` in a spec to state what it waits for when the engine cannot see it.
+A body with a step or child call whose target the engine cannot name, an unreadable body, or a context passed on must declare its possible targets with `.waits_on(Definition::definition())`; `check` refuses it otherwise (`WAIT_TARGETS_NOT_DECLARED`). The wait edges are the named call sites plus `waits_on`.
 List every child, step and hook target in `Definitions` (`DEFINITION_NOT_LISTED`).
 
 ## Start, command and wait

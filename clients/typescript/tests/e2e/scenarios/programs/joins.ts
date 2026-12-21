@@ -17,7 +17,6 @@ import {
   AllOf,
   AnyOf,
   Deadline,
-  Definitions,
   Duration,
   Queue,
   QuorumOf,
@@ -46,6 +45,7 @@ import {
   membersOf,
   type Mode,
   type WorkerProfileOptions,
+  scenarioDefinitions,
 } from "./common.ts";
 
 export const FAN_WIDTH = 50;
@@ -376,7 +376,7 @@ export function program(mode: Mode): Program {
     },
   });
 
-  const definitions = Definitions({
+  const definitions = scenarioDefinitions({
     tasks: [okBody, boomBody, slowBody, blockerBody, lateBody, flakyBody],
     workflows: [quorumBody, anyBody, endAnyBody, endQuorumBody, lateGraphBody, retryBody, fanBody],
   });

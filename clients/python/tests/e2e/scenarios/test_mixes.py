@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Final
@@ -26,7 +27,6 @@ from tests.e2e.scenarios.mix import (
     lost_wake_up_codes,
     send_task,
     start_run,
-    state_change_time,
     task_step_run,
     wait_body_starts,
     wait_effect,
@@ -76,7 +76,11 @@ def expected_recorded(claim_id: str) -> Recorded:
 async def claim_at_its_gates(
     scenario: Scenario, app: horsies.AsyncHorsies, worker_pid: int, claim_id: str, *, hold_record: bool = False,
     **options: Any,
-) -> tuple[Any, Any, Any]:
+) -> tuple[
+    horsies.DurableRunRef[Claim, claims.Recorded, None],
+    horsies.TaskRunRef[claims.ScanIn, claims.Scanned, None],
+    horsies.TaskRunRef[claims.ScoreIn, claims.Scored, None],
+]:
     """Start `intake` for `claim_id`; wait until the isolated scan and the thread score stand at their gates. Gives the
     run and the two task runs of its steps."""
     prog = claims.program()
@@ -165,9 +169,9 @@ async def test_mix_01_intake_survives_the_kill_of_the_isolated_child_of_its_scan
 
 
 async def stop_run_while_thread_body_runs(
-    scenario: Scenario, app: horsies.AsyncHorsies, root: Any, key: str, *, by_cancel: bool,
+    scenario: Scenario, app: horsies.AsyncHorsies, root: horsies.AnyWorkflowRunRef, key: str, *, by_cancel: bool,
     finished: tuple[tuple[str, str], ...], thread_gate: str, thread_effect: str,
-) -> tuple[datetime, Any]:
+) -> tuple[datetime, inv.WorkflowWaitOutcome]:
     """The common path of the cancel event and the deadline event: each `(gate, effect)` of `finished` opens and its
     effect is applied, then the run is stopped (an operator cancel, or its own deadline, which the caller gave at the
     start) while the thread body stands at `thread_gate`. The run is then ending and has not ended; then the gate
@@ -193,7 +197,7 @@ async def stop_run_while_thread_body_runs(
 
 
 async def check_thread_step_ended_between(
-    app: horsies.AsyncHorsies, scenario: Scenario, root: Any, thread_run: Any, effect: str, key: str, ending_at: Any
+    app: horsies.AsyncHorsies, scenario: Scenario, root: horsies.AnyWorkflowRunRef, thread_run: horsies.AnyTaskRunRef, effect: str, key: str, ending_at: datetime
 ) -> None:
     """history_matches_effects: the thread body applied its effect `effect` of `key` after the run began to end; its
     attempt ended after that and before the run's end event; the step ended cancelled."""
@@ -227,7 +231,7 @@ async def test_mix_01_a_cancel_while_the_thread_step_runs_ends_the_run_after_the
             thread_effect='score',
         )
 
-        def cancelled_by_operator(waited: Any) -> bool:
+        def cancelled_by_operator(waited: object) -> bool:  # SAFETY: the outcome of `app.wait`, of the kind of the run; the function narrows it by `isinstance`
             return (
                 isinstance(waited, horsies.NotCompleted) and isinstance(waited.reason, horsies.Cancelled)
                 and waited.reason.code is horsies.CancelCause.CANCELLED_BY_OPERATOR
@@ -259,7 +263,7 @@ async def test_mix_01_a_deadline_while_the_thread_step_runs_ends_the_run_after_t
             thread_effect='score',
         )
 
-        def deadline_passed(waited: Any) -> bool:
+        def deadline_passed(waited: object) -> bool:  # SAFETY: the outcome of `app.wait`, of the kind of the run; the function narrows it by `isinstance`
             return (
                 isinstance(waited, horsies.NotCompleted) and isinstance(waited.reason, horsies.DeadlinePassed)
                 and waited.reason.code is horsies.DeadlineCause.WORKFLOW_RUN_DEADLINE_PASSED
@@ -394,7 +398,7 @@ async def books_node_runs(app: horsies.AsyncHorsies, root: Any) -> dict[str, Any
 # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
 async def books_at_their_gates(
     scenario: Scenario, app: horsies.AsyncHorsies, period: str, *, block_seconds: float = 0.0, **options: Any
-) -> tuple[Any, dict[str, Any]]:
+) -> tuple[horsies.AnyWorkflowRunRef, dict[str, Any]]:
     """Start `close_books`; wait until its three nodes made their runs and their bodies started. Gives the run and the
     node runs."""
     prog = books.program()
@@ -407,7 +411,7 @@ async def books_at_their_gates(
     return root, runs
 
 
-async def check_unstarted_reconcile(app: horsies.AsyncHorsies, scenario: Scenario, root: Any, period: str) -> None:
+async def check_unstarted_reconcile(app: horsies.AsyncHorsies, scenario: Scenario, root: horsies.AnyWorkflowRunRef, period: str) -> None:
     """The node `reconcile` of a run that ended before its three nodes: SKIPPED, no run, no body start."""
     skipped = [s for s in await inv.steps(app, root) if getattr(s, 'node', None) == 'reconcile']
     assert len(skipped) == 1 and isinstance(skipped[0], horsies.StepSkipped), skipped
@@ -498,7 +502,7 @@ async def test_mix_02_a_cancel_while_the_thread_node_runs_ends_the_graph_after_t
             thread_gate=books.LOAD_GATE, thread_effect='load',
         )
 
-        def cancelled_by_operator(waited: Any) -> bool:
+        def cancelled_by_operator(waited: object) -> bool:  # SAFETY: the outcome of `app.wait`, of the kind of the run; the function narrows it by `isinstance`
             return (
                 isinstance(waited, horsies.NotCompleted) and isinstance(waited.reason, horsies.Cancelled)
                 and waited.reason.code is horsies.CancelCause.CANCELLED_BY_OPERATOR
@@ -530,7 +534,7 @@ async def test_mix_02_a_deadline_while_the_thread_node_runs_ends_the_graph_after
             thread_gate=books.LOAD_GATE, thread_effect='load',
         )
 
-        def deadline_passed(waited: Any) -> bool:
+        def deadline_passed(waited: object) -> bool:  # SAFETY: the outcome of `app.wait`, of the kind of the run; the function narrows it by `isinstance`
             return (
                 isinstance(waited, horsies.NotCompleted) and isinstance(waited.reason, horsies.DeadlinePassed)
                 and waited.reason.code is horsies.DeadlineCause.WORKFLOW_RUN_DEADLINE_PASSED
@@ -635,14 +639,14 @@ def expected_stops_effects(dispatch_id: str) -> dict[str, set[str]]:
 
 async def dispatch_at_the_quote(
     scenario: Scenario, app: horsies.AsyncHorsies, dispatch_id: str, *, hold_seal: bool = False, **options: Any
-) -> tuple[Any, Any]:
+) -> tuple[horsies.AnyWorkflowRunRef, horsies.AnyDurableRunRef]:
     """Start `dispatch`; wait until `fulfil` runs its inline step (its thread wake-up stands at the quote gate). Gives
     the graph run and the durable run."""
     prog = stops.program()
     root = await start_run(app, prog.dispatch, stops.Dispatch(dispatch_id=dispatch_id, items=DISPATCH_ITEMS, hold_seal=hold_seal), **options
     )
 
-    async def read() -> Any | None:
+    async def read() -> horsies.WorkflowRunId | None:
         return await inv.step_run_id(app, root, 'order', prog.fulfil)
 
     order = prog.fulfil.ref(await wait_until(read, bound=STEP_BOUND, what='the run of node order'))
@@ -650,7 +654,7 @@ async def dispatch_at_the_quote(
     return root, order
 
 
-async def wait_for_approval(app: horsies.AsyncHorsies, order: Any) -> None:
+async def wait_for_approval(app: horsies.AsyncHorsies, order: horsies.AnyDurableRunRef) -> None:
     """Wait until `fulfil` waits for its approval (its WAIT_FOR_FIRST step is open)."""
 
     async def read() -> bool | None:
@@ -662,23 +666,25 @@ async def wait_for_approval(app: horsies.AsyncHorsies, order: Any) -> None:
     await wait_until(read, bound=STEP_BOUND, what='fulfil waiting for its approval')
 
 
-async def approve(app: horsies.AsyncHorsies, order: Any, dispatch_id: str) -> None:
+async def approve(app: horsies.AsyncHorsies, order: horsies.AnyDurableRunRef, dispatch_id: str) -> None:
     sent = await app.signal(order, stops.Approved(approver=stops.APPROVER), match_key=dispatch_id)
     assert isinstance(sent, horsies.Signaled), f'signal to {dispatch_id}: {sent}'
 
 
-async def pack_runs(app: horsies.AsyncHorsies, order: Any) -> tuple[Any, dict[str, Any]]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
+async def pack_runs(
+    app: horsies.AsyncHorsies, order: horsies.AnyDurableRunRef
+) -> tuple[horsies.AnyGraphRunRef, dict[str, horsies.TaskRunRef[stops.PackItemIn, stops.PackedItem, None]]]:
     """The child graph of `fulfil` (step 2) and the task run of each pack node, once they exist."""
     prog = stops.program()
 
-    async def read_graph() -> Any | None:
+    async def read_graph() -> horsies.WorkflowRunId | None:
         return await inv.step_run_id(app, order, 2, prog.pack_order)
 
     graph = prog.pack_order.ref(await wait_until(read_graph, bound=STEP_BOUND, what='the child graph pack_order'))
-    runs: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
+    runs: dict[str, horsies.TaskRunRef[stops.PackItemIn, stops.PackedItem, None]] = {}
     for item in DISPATCH_ITEMS:
 
-        async def read_pack(item: str = item) -> Any | None:
+        async def read_pack(item: str = item) -> horsies.TaskRunId | None:
             return await inv.step_run_id(app, graph, f'pack_{item}', prog.pack_item)
 
         runs[item] = prog.pack_item.ref(await wait_until(read_pack, bound=STEP_BOUND, what=f'node pack_{item}'))
@@ -686,15 +692,15 @@ async def pack_runs(app: horsies.AsyncHorsies, order: Any) -> tuple[Any, dict[st
 
 
 async def check_completed_dispatch(
-    app: horsies.AsyncHorsies, scenario: Scenario, root: Any, order: Any, dispatch_id: str, end: Any
-) -> Any:
+    app: horsies.AsyncHorsies, scenario: Scenario, root: horsies.AnyWorkflowRunRef, order: horsies.AnyDurableRunRef, dispatch_id: str, end: object  # SAFETY: the outcome of app.wait for the root graph run, of a workflow run outcome kind
+) -> horsies.AnyGraphRunRef:
     """outcome_everywhere, signals_once and lineage for a dispatch that completed. Gives the child graph run."""
     prog = stops.program()
     assert end == horsies.Completed(expected_report(dispatch_id)), end
     await inv.check_workflow_end(app, root, horsies.RunEndKind.COMPLETED, end)
     shipment = horsies.Completed(stops.Shipment(order_id=dispatch_id, approver=stops.APPROVER))
     await inv.check_workflow_end(app, order, horsies.RunEndKind.COMPLETED, shipment)
-    node = await app.step(root, 'order', prog.fulfil)
+    node = await app.step(root, 'order', prog.fulfil)  # pyright: ignore[reportCallIssue, reportArgumentType]  # SAFETY: `root` is the dispatch graph run and `order` is its child step of `fulfil`; the overload returns the graph node state, which carries facts and an outcome
     assert isinstance(node, horsies.Found) and node.value.outcome == shipment, node
     graph, _runs = await pack_runs(app, order)
     packed = horsies.Completed(stops.Packed(order_id=dispatch_id, items=DISPATCH_ITEMS))
@@ -764,8 +770,8 @@ def cascade_cancel_accepted(url: str, workflow_run_id: Any) -> bool:
 
 
 async def stop_dispatch_while_thread_wake_up_runs(
-    scenario: Scenario, app: horsies.AsyncHorsies, root: Any, order: Any, dispatch_id: str, *, by_cancel: bool
-) -> tuple[datetime, Any, Any]:
+    scenario: Scenario, app: horsies.AsyncHorsies, root: horsies.AnyWorkflowRunRef, order: horsies.AnyDurableRunRef, dispatch_id: str, *, by_cancel: bool
+) -> tuple[datetime, inv.WorkflowWaitOutcome, inv.WorkflowWaitOutcome]:
     """The cancel event and the deadline event: the root is stopped while the thread wake-up of `fulfil` runs its
     inline step. The root is then ending; neither run has ended (the wake-up is not interrupted); the root's ending
     drain delivers its cancel cascade into `fulfil`'s inbox; then the quote gate opens. Gives the time of the ENDING
@@ -799,15 +805,14 @@ async def stop_dispatch_while_thread_wake_up_runs(
 
 
 async def check_stopped_dispatch(
-    app: horsies.AsyncHorsies, scenario: Scenario, root: Any, order: Any, dispatch_id: str,
-    root_end_kind: horsies.RunEndKind, root_matches: Any, root_ending_at: datetime, root_end: Any, order_end: Any,
+    app: horsies.AsyncHorsies, scenario: Scenario, root: horsies.AnyWorkflowRunRef, order: horsies.AnyDurableRunRef, dispatch_id: str,
+    root_end_kind: horsies.RunEndKind, root_matches: Callable[[object], bool], root_ending_at: datetime, root_end: inv.WorkflowWaitOutcome, order_end: inv.WorkflowWaitOutcome,
 ) -> None:
     """The checks that the cancel event and the deadline event share: the inline step ran once and was not
     interrupted (its wake-up ended after it); `fulfil` went on no further than its next recorded call (no child, no signal wait,
     no seal, no ship, no report) and its last wake-up ended its run."""
-    prog = stops.program()
 
-    def cancelled_by_parent(waited: Any) -> bool:
+    def cancelled_by_parent(waited: object) -> bool:  # SAFETY: the outcome of `app.wait`, of the kind of the run; the function narrows it by `isinstance`
         return (
             isinstance(waited, horsies.NotCompleted) and isinstance(waited.reason, horsies.Cancelled)
             and waited.reason.code is horsies.CancelCause.CANCELLED_BY_PARENT
@@ -867,13 +872,13 @@ async def run_stopped_dispatch(
             scenario, app, root, order, dispatch_id, by_cancel=by_cancel
         )
 
-        def cancelled_by_operator(waited: Any) -> bool:
+        def cancelled_by_operator(waited: object) -> bool:  # SAFETY: the outcome of `app.wait`, of the kind of the run; the function narrows it by `isinstance`
             return (
                 isinstance(waited, horsies.NotCompleted) and isinstance(waited.reason, horsies.Cancelled)
                 and waited.reason.code is horsies.CancelCause.CANCELLED_BY_OPERATOR
             )
 
-        def deadline_passed(waited: Any) -> bool:
+        def deadline_passed(waited: object) -> bool:  # SAFETY: the outcome of `app.wait`, of the kind of the run; the function narrows it by `isinstance`
             return (
                 isinstance(waited, horsies.NotCompleted) and isinstance(waited.reason, horsies.DeadlinePassed)
                 and waited.reason.code is horsies.DeadlineCause.WORKFLOW_RUN_DEADLINE_PASSED

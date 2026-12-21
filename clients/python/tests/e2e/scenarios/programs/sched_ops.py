@@ -14,7 +14,7 @@ from __future__ import annotations
 import functools
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Any, Final
+from typing import Any, Final, Never
 from zoneinfo import ZoneInfo
 
 import horsies
@@ -64,7 +64,7 @@ class Program:
     audit: horsies.DurableFunction[Label, Done, Any]
 
 
-def _body(effect: str, name: str, execution: horsies.Execution) -> Any:
+def _body(effect: str, name: str, execution: horsies.Execution) -> horsies.Task[Label, Done, Never]:
     @horsies.task(name, execution=execution, timeout=BODY_TIMEOUT)
     async def body(attempt: horsies.AsyncAttempt, value: Label) -> horsies.TaskResult[Done]:
         key = fire_key(attempt.root_origin)

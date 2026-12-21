@@ -20,6 +20,7 @@ use crate::shared::{
 
 pub struct ChargeCard;
 
+#[horsies::task]
 impl Task for ChargeCard {
     const NAME: &'static str = "charge_card";
     type Input = ChargeInput;
@@ -76,6 +77,7 @@ impl Task for ChargeCard {
 
 pub struct RefundCharge;
 
+#[horsies::task]
 impl Task for RefundCharge {
     const NAME: &'static str = "refund_charge";
     type Input = RefundInput;
@@ -112,6 +114,7 @@ impl Task for RefundCharge {
 
 pub struct PostPayment;
 
+#[horsies::task]
 impl Task for PostPayment {
     const NAME: &'static str = "post_payment";
     type Input = PaymentPosting;
@@ -154,6 +157,7 @@ impl Task for PostPayment {
 
 pub struct SendInvoiceEmail;
 
+#[horsies::task]
 impl Task for SendInvoiceEmail {
     const NAME: &'static str = "send_invoice_email";
     type Input = InvoiceEmailInput;
@@ -178,6 +182,7 @@ impl Task for SendInvoiceEmail {
 
 pub struct SweepOverdueInvoices;
 
+#[horsies::task]
 impl Task for SweepOverdueInvoices {
     const NAME: &'static str = "sweep_overdue_invoices";
     type Input = DunningSweepInput;
@@ -233,6 +238,7 @@ impl Task for SweepOverdueInvoices {
 
 pub struct EmitInvoiceMetrics;
 
+#[horsies::task]
 impl Task for EmitInvoiceMetrics {
     const NAME: &'static str = "emit_invoice_metrics";
     type Input = RunEndHookInput<InvoiceInput, InvoiceReceipt, InvoiceError>;

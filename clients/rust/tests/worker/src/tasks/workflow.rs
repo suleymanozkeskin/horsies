@@ -102,6 +102,7 @@ pub struct MarkInput {
 }
 
 pub struct StepTask;
+#[horsies::task]
 impl Task for StepTask {
     const NAME: &'static str = "e2e_wf_step";
     type Input = StepInput;
@@ -119,6 +120,7 @@ impl Task for StepTask {
 }
 
 pub struct SlowStepTask;
+#[horsies::task]
 impl Task for SlowStepTask {
     const NAME: &'static str = "e2e_wf_slow_step";
     type Input = SlowStepInput;
@@ -137,6 +139,7 @@ impl Task for SlowStepTask {
 }
 
 pub struct ProduceIntTask;
+#[horsies::task]
 impl Task for ProduceIntTask {
     const NAME: &'static str = "e2e_wf_produce_int";
     type Input = MaybeFailInput;
@@ -160,6 +163,7 @@ impl Task for ProduceIntTask {
 }
 
 pub struct DoubleNodeTask;
+#[horsies::task]
 impl Task for DoubleNodeTask {
     const NAME: &'static str = "e2e_wf_double";
     type Input = DoubleNodeInput;
@@ -186,6 +190,7 @@ impl Task for DoubleNodeTask {
 }
 
 pub struct SumTwoTask;
+#[horsies::task]
 impl Task for SumTwoTask {
     const NAME: &'static str = "e2e_wf_sum_two";
     type Input = SumTwoInput;
@@ -227,6 +232,7 @@ impl Task for SumTwoTask {
 }
 
 pub struct FanInSummaryTask;
+#[horsies::task]
 impl Task for FanInSummaryTask {
     const NAME: &'static str = "e2e_wf_fan_in_summary";
     type Input = FanInSummaryInput;
@@ -262,6 +268,7 @@ impl Task for FanInSummaryTask {
 }
 
 pub struct ProduceDictTask;
+#[horsies::task]
 impl Task for ProduceDictTask {
     const NAME: &'static str = "e2e_wf_produce_dict";
     type Input = ();
@@ -281,6 +288,7 @@ impl Task for ProduceDictTask {
 }
 
 pub struct ReceiveDictTask;
+#[horsies::task]
 impl Task for ReceiveDictTask {
     const NAME: &'static str = "e2e_wf_receive_dict";
     type Input = ReceiveDictInput;
@@ -303,6 +311,7 @@ impl Task for ReceiveDictTask {
 }
 
 pub struct MarkTask;
+#[horsies::task]
 impl Task for MarkTask {
     const NAME: &'static str = "e2e_wf_mark";
     type Input = MarkInput;
@@ -321,6 +330,7 @@ impl Task for MarkTask {
 }
 
 pub struct RecordHookTask;
+#[horsies::task]
 impl Task for RecordHookTask {
     const NAME: &'static str = "e2e_wf_record_hook";
     type Input = RunEndHookInput<DurableApprovalInput, String, WfCode>;

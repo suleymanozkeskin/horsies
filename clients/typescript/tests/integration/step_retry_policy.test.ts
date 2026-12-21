@@ -60,6 +60,7 @@ describe("the retry policy of an inline step and of a database step", () => {
         execution: "SHARED_ASYNC", queue: WF_QUEUE,
         deadline: Duration.minutes(5),
         retention: Retention.days(7),
+        waitsOn: [inlineTask, databaseStep],
       });
 
       const inlineBody = implement(inlineTask, async (attempt, _input) => {

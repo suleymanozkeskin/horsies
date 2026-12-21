@@ -5,7 +5,7 @@ The product codec answers `Ok | Err`. A test that pins the text of a refusal rea
 
 from __future__ import annotations
 
-from typing import Any
+from collections.abc import Mapping
 
 from horsies import _outcomes
 from horsies.core import codec
@@ -24,8 +24,13 @@ def encode_value(value: object) -> bytes:  # SAFETY: `value` is a user value of 
     raise AssertionError('encode_value answers Ok or Err')
 
 
-def decode_bytes(raw: bytes, target_type: Any, **options: Any) -> Any:
-    match codec.decode_bytes(raw, target_type, **options):
+def decode_bytes(
+    raw: bytes,
+    target_type: object,  # SAFETY: a Python type expression (class, alias, generic, `Annotated`, union), as `decode_bytes` of the library takes it
+    *,
+    error_map: Mapping[str, type] | None = None,
+) -> object:
+    match codec.decode_bytes(raw, target_type, error_map=error_map):
         case _outcomes.Ok(decoded):
             return decoded
         case _outcomes.Err(failure):

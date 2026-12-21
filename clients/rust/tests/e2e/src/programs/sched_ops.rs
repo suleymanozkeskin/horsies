@@ -51,6 +51,7 @@ pub fn fire_key(origin: &Origin) -> String {
 macro_rules! effect_body {
     ($struct:ident, name = $name:literal, effect = $effect:literal) => {
         pub struct $struct;
+        #[horsies::task]
         impl Task for $struct {
             const NAME: &'static str = $name;
             type Input = Label;

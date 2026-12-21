@@ -1,0 +1,299 @@
+# horsies API v10: the records, enums and closed unions that the model names beyond calls, outcomes and reasons.
+# [record.X]: `fields` (the field names in snake_case; each language spells them in its own case). `codes` limits a
+#   code field of the record to some members of its enum.
+# [enum.X]: `members` (SCREAMING_SNAKE_CASE).
+# [union.X]: a closed union. `variants`: each has `name` (the record of the variant: the Python class name, and the
+#   Rust struct name where Rust gives the variant a struct) and `kind` (the state word: the TypeScript `kind` literal,
+#   and the Rust enum variant in PascalCase). `python` names the Python type alias when it differs from X.
+#
+# Run-state reads are closed unions by state: the end exists only inside
+# the ended state, a quarantine only inside a quarantined state, a pause reason only inside a paused state, and the
+# queue of a task run only where the run has one. No pair of a state and a field of another state can be written.
+#
+# The same rule holds for the facts that had an absent value for "open": `KeyedRun`, `StepFacts` and `AttemptFacts` are
+# closed unions by state: an open variant has no end, an ended variant has its end.
+#
+# State unions have one text form: a union whose variants have `text`
+# (and `text_form`, examples). The text of a state is one line: the words of `text` in order, joined by single spaces. A `{field}` is
+# the SCREAMING_SNAKE_CASE name of an enum member or code of that field; `{field.part}` is the same for a part of a
+# field value. A word without braces is the state word itself. The text is stable: a word or a fact is never
+# reworded in 1.x. Each language has one spelling and no other form: Rust `Display` on the union, Python `__str__` on
+# each variant class, TypeScript a `text` member on each variant interface. A `text` member is not a field of its record.
+
+[union.RunSummary]
+variants = [{ name = "TaskRunSummary", kind = "TASK" }, { name = "WorkflowRunSummary", kind = "WORKFLOW" }]
+meaning = "One row of a run list. A task run and a workflow run are two variants, so a task row has no version and no workflow state. `form` names the kind of the run, so a tool makes the ref of that form with of_id."
+
+[record.TaskRunSummary]
+fields = ["run", "form", "name", "state", "sent_at"]
+types = { run = "TaskRunId", form = "RunForm.TASK", state = "TaskRunStatus" }
+
+[record.WorkflowRunSummary]
+fields = ["run", "form", "name", "workflow_version", "state", "sent_at"]
+types = { run = "WorkflowRunId", form = "RunForm.DURABLE_FUNCTION or RunForm.GRAPH", state = "WorkflowRunStatus" }
+decision = "A listed workflow row carries the same WorkflowRunStatus as the state read, so a paused row names its pause reason; the core's list row has no pause reason yet (core/src/operations/ops/public_runs.rs PublicRunSummary): the core needs this change."
+
+[union.TaskRunStatus]
+variants = [{ name = "TaskRunOpen", kind = "OPEN", text = "OPEN {code}" }, { name = "RunEnded", kind = "ENDED", text = "ENDED {end}" }]
+meaning = "The state of a task run: open (with its state code), or ended (with its end)."
+text_form = "OPEN RUNNING; ENDED COMPLETED"
+
+[union.WorkflowRunStatus]
+variants = [
+  { name = "WorkflowRunOpen", kind = "OPEN", text = "OPEN {code}" },
+  { name = "WorkflowRunPaused", kind = "PAUSED", text = "PAUSED {pause_reason}" },
+  { name = "WorkflowRunQuarantined", kind = "QUARANTINED", text = "{code} {quarantine.reason}" },
+  { name = "WorkflowRunQuarantinedWhilePaused", kind = "QUARANTINED_WHILE_PAUSED", text = "QUARANTINED_WHILE_PAUSED {quarantine.reason} {pause_reason}" },
+  { name = "RunEnded", kind = "ENDED", text = "ENDED {end}" },
+]
+meaning = "The state of a workflow run, with the data that only that state has."
+text_form = "OPEN ACTIVE; PAUSED OPERATOR; QUARANTINED WAKE_UP_CRASH_LIMIT_REACHED; QUARANTINED_WHILE_ENDING JOURNAL_MISMATCH; QUARANTINED_WHILE_PAUSED JOURNAL_MISMATCH RUN; ENDED FAILED"
+
+[record.TaskRunOpen]
+fields = ["code"]
+codes = { code = ["WAITING", "WAITS_FOR_WORKFLOW_RUN", "CLAIMED", "RUNNING", "CANCELLING"] }
+meaning = "A task run that has not ended; `code` is its TaskRunStateCode (never ENDED)."
+
+[record.RunEnded]
+fields = ["end"]
+meaning = "A run that ended; `end` is its RunEndKind. The one place where an end exists in a state read."
+
+[record.WorkflowRunOpen]
+fields = ["code"]
+codes = { code = ["ACTIVE", "ENDING"] }
+meaning = "A workflow run that runs or is ending; `code` is its WorkflowRunStateCode."
+
+[record.WorkflowRunPaused]
+fields = ["pause_reason"]
+meaning = "A paused workflow run; `pause_reason` says who paused it."
+
+[record.WorkflowRunQuarantined]
+fields = ["code", "quarantine"]
+codes = { code = ["QUARANTINED", "QUARANTINED_WHILE_ENDING"] }
+meaning = "A quarantined workflow run that was running (QUARANTINED) or ending (QUARANTINED_WHILE_ENDING); unblock returns it there."
+
+[record.WorkflowRunQuarantinedWhilePaused]
+fields = ["quarantine", "pause_reason"]
+meaning = "A quarantined workflow run that was paused; unblock returns it to PAUSED with `pause_reason`."
+
+[record.TaskRunState]
+fields = ["state", "task_name", "queue", "origin", "sent_at", "due_at", "deadline", "idempotency_key", "operation_key", "priority", "limit_place", "trace_id"]
+types = { state = "TaskRunStatus", queue = "TaskRunQueue" }
+meaning = "The state read of a task run (app.state on a task run)."
+
+[record.WorkflowRunState]
+fields = ["state", "allowed_commands", "workflow_name", "workflow_version", "form", "origin", "started_at", "due_at", "deadline", "idempotency_key", "limit_place", "end_requested_at", "end_window_ends_at", "pending_version_move", "trace_id"]
+types = { state = "WorkflowRunStatus" }
+meaning = "The state read of a workflow run (app.state on a workflow run)."
+
+[union.KeyedRun]
+variants = [{ name = "KeyedRunOpen", kind = "OPEN", text = "OPEN" }, { name = "KeyedRunEnded", kind = "ENDED", text = "ENDED {end}" }]
+meaning = "The run that an idempotency key names now (`app.run_for_key`, in the Found value): open (with no end), or ended (with its end). `run` is the ref of the run; the text carries no run."
+text_form = "OPEN; ENDED COMPLETED"
+decision = "The run is a closed union by state; an open run has no `end` field."
+
+[record.KeyedRunOpen]
+fields = ["run"]
+meaning = "A keyed run that has not ended."
+
+[record.KeyedRunEnded]
+fields = ["run", "end"]
+meaning = "A keyed run that ended; `end` is its RunEndKind."
+
+[union.StepFacts]
+variants = [
+  { name = "StepOpen", kind = "OPEN", text = "OPEN {state}" },
+  { name = "StepEnded", kind = "ENDED", text = "ENDED {state word of the end} {end}" },
+  { name = "StepSkipped", kind = "SKIPPED", text = "SKIPPED" },
+  { name = "StepReleased", kind = "RELEASED", text = "RELEASED" },
+]
+meaning = "One step of a workflow run (`app.steps`, `StepState.facts`): open (no end), ended (its run ended, with its end), skipped (it ran no run) or released (a child step whose run keeps running)."
+text_form = "OPEN STARTED; ENDED SUCCEEDED COMPLETED; SKIPPED; RELEASED"
+decision = "`StepEnded` splits by state. `StepEnded` has no `state` field, because `state` and `end` stated one fact twice and allowed contradictory pairs (a child step that its parent cancelled has the end CANCELLED); the state word is derived from `end` (see `StepEnded`). TypeScript alone discriminates `StepFacts` by `state`, so its `StepEnded` has the one discriminant value \"ENDED\" (forms-typescript.toml `[[discriminant]]`). `StepOpen.state` is PENDING, READY or STARTED; `StepEnded` is the step whose run ended (its `end` is a RunEndKind); `StepSkipped` (state SKIPPED) has no run and no end, because a skipped step never ran; `StepReleased` (state RELEASED) has no end, because the run of a released child step keeps running: it holds the child run (`child`) and `released_at`, the two facts of the ChildStepReleased reason. A field that is meaningless in a state is not in that state's variant. `state` stays a field of `StepOpen`, `StepSkipped` and `StepReleased` (one code in the last two); Rust writes no field for a one-value code (forms-rust.toml `[[field]]`) and its accessor `state()` gives the state word of every variant (derived from the end for `StepEnded`)."
+
+[record.StepOpen]
+fields = ["number", "node", "kind", "state", "run", "recorded_at"]
+codes = { state = ["PENDING", "READY", "STARTED"] }
+types = { run = "OpenStepRun" }
+meaning = "A step that has not ended; `run` is the run that it made, the statement that the step has no run, or the statement that the run is not made yet."
+
+[record.StepEnded]
+fields = ["number", "node", "kind", "run", "recorded_at", "ended_at", "end"]
+types = { run = "StepRun" }
+meaning = "A step whose run ended; `ended_at` is when the step ended and `recorded_at` is when its row was first written; `end` is its RunEndKind and the only statement of how it ended: a step of this variant has no stored state. The state word of the step is derived from `end`: COMPLETED gives SUCCEEDED, CANCELLED gives CANCELLED, every other end (FAILED, DEADLINE_PASSED) gives FAILED. The text form, `StepFacts` readers and the Rust accessor `StepFacts::state()` derive it so. `run` is the run of the step, or the statement that the step has no run (for example a sleep)."
+
+[union.StepRun]
+variants = [{ name = "StepHasRun", kind = "RUN" }, { name = "StepHasNoRun", kind = "NO_RUN" }]
+meaning = "The run of an ended step: the run that the step made (`StepHasRun`), or the statement that it has none (`StepHasNoRun`: its kind never makes one, for example a sleep step, or the step ended before a run was made, for example because its run limit was full)."
+decision = "An absent value that is a real domain state has a name. `StepEnded.run` is this closed type: an ended step cannot be waiting for its run. `StepOpen.run` uses `OpenStepRun`, which adds the state that the run is not made yet."
+
+[union.OpenStepRun]
+variants = [{ name = "StepHasRun", kind = "RUN" }, { name = "StepHasNoRun", kind = "NO_RUN" }, { name = "StepRunNotMadeYet", kind = "NOT_MADE_YET" }]
+meaning = "The run of an open step: the run that it made (`StepHasRun`), the statement that it has none (`StepHasNoRun`), or the statement that the run is not made yet (`StepRunNotMadeYet`)."
+decision = "The empty `StepOpen.run` had two meanings (this step kind has no run, or the run is not made yet); each is a variant. `StepHasRun` and `StepHasNoRun` are the same records as in `StepRun`."
+
+[record.StepRunNotMadeYet]
+fields = []
+meaning = "The step has not made its run yet."
+
+[record.StepHasRun]
+fields = ["run"]
+types = { run = "TaskRunId or WorkflowRunId" }
+meaning = "The step made a run; `run` is its task run or child workflow run."
+
+[record.StepHasNoRun]
+fields = []
+meaning = "The step has no run: its kind never makes one (a sleep step), or the step ended before a run was made (its run limit was full, its deadline had passed, or its call was refused)."
+
+[record.StepSkipped]
+fields = ["number", "node", "kind", "state", "recorded_at"]
+codes = { state = ["SKIPPED"] }
+meaning = "A step that never ran: it has no run and no end."
+
+[record.StepReleased]
+fields = ["number", "node", "kind", "state", "child", "recorded_at", "released_at"]
+codes = { state = ["RELEASED"] }
+types = { child = "WorkflowRunId" }
+meaning = "A child workflow step that the parent run released when it ended (ChildAtParentEnd.KEEP_RUNNING): `child` is the child run, which keeps running, so the step has no end; `released_at` is when the parent released it."
+
+[union.AttemptFacts]
+variants = [{ name = "AttemptOpen", kind = "OPEN", text = "OPEN" }, { name = "AttemptReleasedAtDrain", kind = "RELEASED_AT_DRAIN", text = "RELEASED_AT_DRAIN" }, { name = "AttemptEnded", kind = "ENDED", text = "ENDED {end}" }]
+meaning = "One attempt of a task run (`app.attempts`): open (claimed or running, no end), released at a drain (the attempt began, its worker released it; not ended), or ended (with its end and the exit facts that exist only after the end)."
+text_form = "OPEN; RELEASED_AT_DRAIN; ENDED COMPLETED; ENDED FAILED; ENDED BY_HORSIES TASK_STUCK; ENDED CANCELLED TASK_RUN_CANCEL"
+decision = "`ended_how`, `exit_kind` and `exit_value` move into the ended variant: an attempt that has not ended has none of them. The end words in the text are COMPLETED, FAILED, BY_HORSIES <code> and CANCELLED <cause>. The exit facts are held once, in the ended variant; the end variant for a cancelled attempt (`AttemptCancelled` in Python and TypeScript, `AttemptEnd::Cancelled` in Rust) carries only `cause` and `ended_at`, the same shape in all three. A drain release writes a history row, so the run's history keeps the fact that the attempt ran: `AttemptReleasedAtDrain` is the third variant; one such variant stands in the list for each release, so the same `number` can appear several times (once per drain release), and again as open or ended when a worker claims the attempt again."
+
+[record.AttemptOpen]
+fields = ["number", "worker", "claimed_at", "began_at", "claims"]
+meaning = "An attempt that has not ended; `began_at` is absent until the body starts."
+
+[record.AttemptReleasedAtDrain]
+fields = ["number", "worker", "claimed_at", "began_at", "claims", "released_at"]
+meaning = "The attempt began, and its worker released it at a drain. The attempt is not ended: the same `number` appears again when a worker claims it again. `began_at` is always present (an attempt that had not begun leaves no release row)."
+
+[record.AttemptEnded]
+fields = ["number", "worker", "claimed_at", "began_at", "claims", "end", "ended_how", "exit_kind", "exit_value"]
+meaning = "An attempt that ended; `end` says how (completed, failed with a declared error, ended by horsies with a built-in code, or cancelled)."
+
+[union.TaskRunQueue]
+variants = [
+  { name = "OnQueue", kind = "ON_QUEUE" },
+  { name = "InlineStepRun", kind = "INLINE_STEP_RUN" },
+  { name = "DatabaseStepRun", kind = "DATABASE_STEP_RUN" },
+]
+meaning = "Where a task run waits for a worker: on a named queue, or nowhere because it is an inline or a database step of a workflow run (it runs in the wake-up of that run)."
+
+[record.OnQueue]
+fields = ["name"]
+
+[record.InlineStepRun]
+fields = []
+
+[record.DatabaseStepRun]
+fields = []
+
+[union.DeferredCall]
+python = "AnyDeferredCall"
+variants = [
+  { name = "DeferredSend", kind = "SEND" }, { name = "DeferredSendKeyed", kind = "SEND_KEYED" },
+  { name = "DeferredSendBatch", kind = "SEND_BATCH" }, { name = "DeferredSendBatchKeyed", kind = "SEND_BATCH_KEYED" },
+  { name = "DeferredStart", kind = "START" }, { name = "DeferredStartKeyed", kind = "START_KEYED" },
+  { name = "DeferredStartBatch", kind = "START_BATCH" }, { name = "DeferredStartBatchKeyed", kind = "START_BATCH_KEYED" },
+  { name = "DeferredSignal", kind = "SIGNAL" }, { name = "DeferredSignalOrStart", kind = "SIGNAL_OR_START" },
+  { name = "DeferredRerun", kind = "RERUN" }, { name = "DeferredRerunKeyed", kind = "RERUN_KEYED" },
+]
+meaning = "A stored held call read back by DeferredCall.parse, with its values left encoded: one variant per held verb. A rerun's source may be a task run or a workflow run (a language may split that variant in two, as Rust does)."
+
+[enum.PauseReason]
+members = ["OPERATOR", "RUN", "PARENT"]
+meaning = "Who paused a workflow run (core/src/catalog/closed_codes.rs PauseReason)."
+
+[enum.RunForm]
+members = ["TASK", "DURABLE_FUNCTION", "GRAPH"]
+meaning = "The kind of a run: a task run, a durable-function run or a graph run."
+
+[enum.CallName]
+members = [
+  "SEND", "SEND_BATCH", "START", "START_BATCH", "SIGNAL", "SIGNAL_OR_START", "RERUN", "REPEAT", "RUN_FOR_KEY",
+  "CALL_ANSWER", "WAIT", "WAIT_CHANGE", "WAIT_PUBLISHED", "WAIT_REPLY", "WAIT_OUTPUT", "STATE", "INPUT", "PUBLISHED",
+  "ATTEMPTS", "STEPS", "STEP", "END_HOOKS", "HISTORY", "CANCEL_RUN", "PAUSE_WORKFLOW_RUN", "RESUME_WORKFLOW_RUN",
+  "UNBLOCK_WORKFLOW_RUN", "FAIL_WORKFLOW_RUN", "REQUEST_WORKFLOW_END", "MOVE_WORKFLOW_TO_VERSION", "PUBLISH",
+  "READ_PUBLISHED", "WRITE_OUTPUT", "REPLY", "CREATE_SCHEDULE", "CHANGE_SCHEDULE", "REMOVE_SCHEDULE",
+  "PAUSE_SCHEDULE", "RESUME_SCHEDULE", "FIRE_SCHEDULE", "SCHEDULE_STATE", "SCHEDULE_FIRES", "QUEUE_STATE",
+  "PAUSE_QUEUE", "RESUME_QUEUE", "SET_MAX_OPEN", "LIMIT_STATE", "LIMIT_RUNS", "REGISTER_FEED_READER",
+  "UNREGISTER_FEED_READER", "READ_FEED", "FEED_POSITION", "LIST_RUNS", "HEALTH", "DRAIN_WORKER",
+  "REGISTERED_WORKFLOW", "DATABASE_TIME", "CHECK_LIVE", "REPLAY_TEST", "INSTALL_OUTBOX", "SERVE", "CREATE", "CHECK",
+  "PARSE", "TEST_RUNTIME",
+]
+meaning = "The call that a reason subject names, or that TestRuntime.lose_next_reply targets. A refusal of create or check names CREATE or CHECK, never PARSE."
+
+[record.CheckSubject]
+fields = ["text"]
+meaning = "What a problem or a finding of create, check or the live check is about (a task, a workflow version, a schedule, a queue, a run limit, a setting), as the core writes it: `task charge`, `workflow order version 2`, `schedule nightly`. 1..1,024 bytes; a longer text is cut and ends with the truncation mark (core/src/check/types.rs CheckText)."
+decision = "ConfigProblem carries its CheckSubject, the same subject as a check finding. A program reads the rendered text of every subject. The core's typed CheckSubject (core/src/check/client_problem.rs: Task, WorkflowVersion, CheckInput, Schedule, AppModule, Program, one rendering) is what a client sends for a client problem; the core's static and live rules write text subjects only, so a typed public subject waits for the core to type those too."
+
+[record.ConfigProblem]
+fields = ["code", "severity", "subject", "detail"]
+types = { subject = "CheckSubject" }
+meaning = "One problem or finding of create, check or ops.check_live."
+
+[enum.DefaultedOption]
+members = ["QUEUE", "RETRY", "RETENTION", "CANCEL_GRACE"]
+meaning = "An option of a definition that has a default. `check` lists a definition as using the default of an option when the value of the option is the default value: the default queue (name `default`, priority 50, no cap), no retry (at most one attempt), the default retention of the definitions, and the default cancel grace (5 s). A task has all four (a database step task only the retry, a blocking shared task or an isolated task that leaves the stop to its body no cancel grace); a workflow version has the queue of its wake-ups and the retention."
+
+[record.UsedDefault]
+fields = ["option", "value"]
+types = { option = "DefaultedOption" }
+meaning = "A default that a definition uses: the option, and its value as `check` prints it: `default (priority 50)`, `none (at most one attempt)`, `7 days`, `1 day`, `forever`, `5 s`. The core writes the value; no client rewrites it."
+
+[record.DefinitionDefaults]
+fields = ["subject", "used"]
+types = { subject = "CheckSubject", used = "non-empty list of UsedDefault" }
+meaning = "The defaults that one definition uses: at least one (a definition that uses none is not listed). `subject` is the task or the workflow version (`task charge`, `workflow order version 2`)."
+
+[record.CheckPassed]
+fields = ["definitions", "builders_run", "findings", "defaults"]
+types = { findings = "list of ConfigProblem", defaults = "list of DefinitionDefaults" }
+meaning = "`check` found no problem that blocks a start. `findings` lists what it could not check; `defaults` lists the defaults that each definition uses, tasks first and then workflow versions, each in the order of the definitions. `horsies check` prints one line for each default: `[DEFAULT] <option> (<subject>): <value>`, with the option in lower case (`queue (task charge): default (priority 50)`). The exit status of the command is the closed CheckExitCode set of the core: 0 no finding, 1 findings only, 2 a problem (or a live check that the deployment refused), 3 a live check that a transient fault stopped, 5 an app module that raised on import, 64 a command line called wrong."
+
+[record.HorsiesDefect]
+fields = ["subject", "cause"]
+meaning = "The one raise: a defect of the code."
+
+[union.ReturnedOutcome]
+variants = [
+  { name = "ReturnedDeclaredError", kind = "DECLARED_ERROR" },
+  { name = "FailedOutcome", kind = "FAILED_OUTCOME" },
+  { name = "FailedOutcomeWithCause", kind = "FAILED_OUTCOME_RETURNED" },
+]
+meaning = "The outcome that a body returned in a FAILED_OUTCOME_RETURNED end. ReturnedDeclaredError is a declared error left encoded; FailedOutcome is a failed outcome whose reason code is not FAILED_OUTCOME_RETURNED; FailedOutcomeWithCause is a failed outcome whose own code is FAILED_OUTCOME_RETURNED and that carries a nested returned outcome. No variant has a field that is empty for the codes of another variant. A cause nests at most 300 levels (the stored JSON nesting maximum, core MAX_JSON_DEPTH); a deeper cause is refused when a body returns it and when a reader decodes it. The reason code of a FailedOutcome is a code of a closed reason set: an unknown code is refused, not cast. The encoded cause is strict JSON of at most the stored value maximum."
+
+[record.ReturnedDeclaredError]
+fields = ["code", "data"]
+meaning = "A declared error that a body returned, left encoded: its code and its encoded data. A declared error that carries no data text is refused by every decoder: absent data is not the JSON value null."
+
+[record.FailedOutcome]
+fields = ["code", "detail"]
+meaning = "A failed outcome that a body returned: the reason code of the failed outcome (never FAILED_OUTCOME_RETURNED) and the text of the reason."
+
+[record.FailedOutcomeWithCause]
+fields = ["detail", "cause"]
+types = { cause = "ReturnedOutcome" }
+meaning = "A failed outcome whose own code is FAILED_OUTCOME_RETURNED: its text and the nested returned outcome that it carries."
+
+[union.DrainClock]
+variants = [{ name = "NoDrainClock", kind = "NO_DRAIN_CLOCK" }, { name = "DrainClockRunning", kind = "RUNNING" }]
+meaning = "The drain clock of a child process in a worker snapshot (`ChildProcessFacts.drain`): none, or running. It runs exactly when the state of the child process is DRAINING."
+decision = "A child process that drains has a clock with a start and a deadline; every other child process has none. The two are two variants, so a start or a deadline never stands beside a child process that does not drain."
+
+[record.NoDrainClock]
+fields = []
+meaning = "The child process has no drain clock: it serves, it closes while its occupants finish, or it was killed."
+
+[record.DrainClockRunning]
+fields = ["started_at", "deadline"]
+meaning = "The drain clock of a draining child process: it runs since `started_at`, when an occupant of the child process was first stuck; the worker kills the child process at `deadline` at the latest."
+
+[record.ChildProcessFacts]
+fields = ["pid", "mode", "state", "occupants", "stuck", "drain"]
+types = { drain = "DrainClock" }
+meaning = "One child process of a worker snapshot (`WorkerFacts.child_processes`)."

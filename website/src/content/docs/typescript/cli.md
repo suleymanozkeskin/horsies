@@ -71,7 +71,7 @@ The line has the severity, the code, the subject and the detail.
 horsies check app.ts --live
 ```
 
-After a passed check, the command calls `app.ops.checkLive()` on the exported `app`. The live check reads the database and its server settings. It then closes the app.
+After a passed static check, the command calls `app.ops.checkLive()` on the exported `app`, reads the database and its server settings, and closes the app. It prints no static `check passed` or `[DEFAULT]` line when the static check passed.
 
 ```text
 horsies live check passed

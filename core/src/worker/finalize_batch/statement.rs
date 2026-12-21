@@ -118,7 +118,36 @@ pub(crate) fn classify_terminalization_error(err: TerminalizationError) -> EndBa
         TerminalizationError::Broker(BrokerError::Statement(failure)) => {
             classify_statement_failure(&failure)
         }
-        other => EndBatchWriteError::Validation(other.to_string()),
+        other @ (TerminalizationError::Broker(
+            BrokerError::InvalidWorkflowNodeStatus
+            | BrokerError::Serialization(_)
+            | BrokerError::InvalidStatus(_)
+            | BrokerError::InvalidExecutionClass(_)
+            | BrokerError::ConnectionFailed(_)
+            | BrokerError::InvalidConnectionSettings(_)
+            | BrokerError::ClientFamilyMismatch { .. }
+            | BrokerError::SchemaRefused(_)
+            | BrokerError::InstallLock(_)
+            | BrokerError::ListenerClosed
+            | BrokerError::TerminalizationContract(_)
+            | BrokerError::HistoryReadContract(_)
+            | BrokerError::ClaimContract(_)
+            | BrokerError::EndingCauseMissing { .. }
+            | BrokerError::PoolSettings(_)
+            | BrokerError::RowDecode(_)
+            | BrokerError::ProcessRuntime(_),
+        )
+        | TerminalizationError::BatchTooLarge { .. }
+        | TerminalizationError::DuplicateTaskRunId { .. }
+        | TerminalizationError::MissingFence { .. }
+        | TerminalizationError::FenceTaskRunIdMismatch { .. }
+        | TerminalizationError::MissingSeatEnd { .. }
+        | TerminalizationError::ExitFacts { .. }
+        | TerminalizationError::InvalidErrorCode { .. }
+        | TerminalizationError::RetryDelayOverflow { .. }
+        | TerminalizationError::SuspectCountOutOfRange { .. }
+        | TerminalizationError::ValueCodec { .. }
+        | TerminalizationError::Decode { .. }) => EndBatchWriteError::Validation(other.to_string()),
     }
 }
 

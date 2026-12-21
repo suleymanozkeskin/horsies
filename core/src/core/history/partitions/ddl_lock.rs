@@ -34,10 +34,17 @@
     clippy::unused_result_ok
 )]
 
-use crate::broker::core_rows::{column, one_row, query_in, query_on, StatementLog};
+use tokio_postgres::error::SqlState;
+
+use crate::broker::core_rows::{column, execute_in, one_row, query_in, query_on, StatementLog};
+use crate::broker::migrations::SET_LOCAL_LOCK_TIMEOUT;
 use crate::core::defaults::LOCK_NS_PARTITION_DDL;
 use crate::core::history::errors::HistoryError;
-use crate::db::{ParameterType, PooledConnection, Transaction, TypedStatement, WorkDeadline};
+use crate::core::length::postgres_millis_setting;
+use crate::db::{
+    ParameterType, PartitionDdlBound, PooledConnection, StatementFailure, Transaction,
+    TypedStatement, WorkDeadline,
+};
 
 /// What a try of the partition DDL lock answered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,9 +55,25 @@ pub(crate) enum DdlLockAnswer {
     HeldByAnotherSession,
 }
 
+/// What a bounded wait for the partition DDL lock answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DdlLockWaitAnswer {
+    /// This session holds the lock.
+    Held,
+    /// The holder did not release before the deadline; this session wrote
+    /// nothing.
+    WaitTimedOut,
+}
+
 static TRY_PARTITION_DDL_TRANSACTION_LOCK: TypedStatement = TypedStatement::new(
     "partition_ddl_try_transaction_lock",
     "SELECT pg_try_advisory_xact_lock($1::integer, hashtext($2::text)) AS got",
+    &[ParameterType::Int4, ParameterType::Text],
+);
+
+static WAIT_PARTITION_DDL_TRANSACTION_LOCK: TypedStatement = TypedStatement::new(
+    "partition_ddl_wait_transaction_lock",
+    "SELECT pg_advisory_xact_lock($1::integer, hashtext($2::text))",
     &[ParameterType::Int4, ParameterType::Text],
 );
 
@@ -99,6 +122,64 @@ pub(crate) async fn try_ddl_lock_in(
         .finish();
     let rows = query_in(transaction, log, &bound, deadline).await?;
     answer_of_row(rows, &TRY_PARTITION_DDL_TRANSACTION_LOCK)
+}
+
+/// Waits for the transaction lock of the DDL on `relation` inside
+/// `transaction` until `wait_deadline`, using PostgreSQL `SET LOCAL
+/// lock_timeout` so the server ends the wait with `55P03` before the client
+/// deadline. Restores `lock_timeout` to `'0'` once the lock is held.
+///
+/// Errors: a statement failure other than `55P03` (`LOCK_NOT_AVAILABLE`); the
+/// transaction is then unusable and the caller rolls it back.
+pub(crate) async fn wait_ddl_lock_in(
+    transaction: &mut Transaction<'_>,
+    log: StatementLog,
+    relation: &str,
+    wait_deadline: WorkDeadline,
+) -> Result<DdlLockWaitAnswer, HistoryError> {
+    let Some(lock_wait) = wait_deadline.left() else {
+        return Ok(DdlLockWaitAnswer::WaitTimedOut);
+    };
+    let timeout_text = postgres_millis_setting(lock_wait);
+    let call_deadline =
+        WorkDeadline::partition_ddl(PartitionDdlBound::ServerStatementTimeout(lock_wait));
+    let _set = query_in(
+        transaction,
+        log,
+        &SET_LOCAL_LOCK_TIMEOUT.bind().value(&timeout_text).finish(),
+        call_deadline,
+    )
+    .await?;
+
+    let namespace = LOCK_NS_PARTITION_DDL;
+    let relation_text = relation.to_owned();
+    let bound = WAIT_PARTITION_DDL_TRANSACTION_LOCK
+        .bind()
+        .value(&namespace)
+        .value(&relation_text)
+        .finish();
+    match execute_in(transaction, log, &bound, call_deadline).await {
+        Ok(_rows) => {}
+        Err(StatementFailure::StatementRefused { cause, .. })
+            if *cause.server_error().code() == SqlState::LOCK_NOT_AVAILABLE =>
+        {
+            return Ok(DdlLockWaitAnswer::WaitTimedOut);
+        }
+        Err(failure) => return Err(HistoryError::Statement(failure)),
+    }
+
+    let default_timeout = "0".to_owned();
+    let _reset = query_in(
+        transaction,
+        log,
+        &SET_LOCAL_LOCK_TIMEOUT
+            .bind()
+            .value(&default_timeout)
+            .finish(),
+        call_deadline,
+    )
+    .await?;
+    Ok(DdlLockWaitAnswer::Held)
 }
 
 /// Tries the session lock of the DDL on `relation` on `connection`. Waits

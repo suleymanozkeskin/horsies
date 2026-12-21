@@ -1,0 +1,362 @@
+# horsies API v10: configuration, serve, checks, text forms and the test runtime (capability rows CFG-*, CHK-*,
+# DEF-38, FED-6). These calls can only work or fail: they give Ok(value) or Err(reason).
+
+[[call]]
+id = "app.create"
+capability = ["CFG-1", "CFG-2", "CFG-3", "CFG-4", "CFG-5", "CFG-6", "CFG-7", "CFG-8", "CFG-9", "CFG-10", "CFG-11", "CFG-12", "CFG-13", "CFG-14", "CFG-15", "CFG-16", "CFG-17", "CFG-20"]
+surfaces = ["app"]
+name = "create"
+family = "work_or_fail"
+blocking = true
+inputs = [
+  { name = "definitions", type = "Definitions" }, { name = "database", type = "Database" },
+  { name = "worker", type = "Worker", default = "none (sender only)" }, { name = "scheduler", type = "Scheduler", default = "none" },
+  { name = "app_databases", type = "list of AppDatabase", default = "none", bound = "0..64" },
+  { name = "telemetry", type = "Telemetry", default = "text logs, no metrics, no traces" },
+  { name = "value_codec", type = "ValueCodec", default = "none" },
+  { name = "refuse_sends_and_starts", type = "bool", default = "false" },
+  { name = "give_up_after", type = "duration", default = "5 s", bound = "> 0" },
+]
+outcomes = ["Ok", { name = "Err", reasons = ["InvalidConfig"] }]
+
+[[call]]
+id = "app.close"
+capability = ["CFG-1"]
+surfaces = ["app"]
+name = "close"
+family = "lifecycle"
+blocking = true
+inputs = []
+returns = "nothing: closes the connections of the app; a call made after it is a defect"
+forms = "Python: also `async with app:` (`with app:` blocking) closes at the end of the block; TypeScript: also `await using app`; Rust: `Client::close(self)` takes the client, and a drop does not close (a drop cannot wait for I/O)"
+note = "close is a model call in all three languages. Python has the method close() beside its `async with` form, as TypeScript has close() beside `await using`."
+
+[[call]]
+id = "app.serve"
+capability = ["CFG-6", "OPS-9", "SCH-10"]
+surfaces = ["app"]
+name = "serve"
+family = "work_or_fail"
+blocking = true
+inputs = []
+outcomes = ["Ok", { name = "Err", reasons = ["InvalidCall", "DeployError", "TransientError"] }]
+codes = ["serve"]
+
+[[call]]
+id = "cli.run"
+capability = ["CFG-6", "CHK-1", "CHK-2"]
+surfaces = ["cli"]
+name = "run"
+family = "value"
+languages = ["rust"]
+inputs = [{ name = "client", type = "Client" }]
+returns = "std::process::ExitCode: runs worker, check [--live], --help, --version on client and closes the client before returning"
+note = "Rust host entry: a Rust app compiles to its own binary and calls horsies::cli::run(client) from main; Python and TypeScript expose the same commands as package executables."
+
+[[call]]
+id = "module.check"
+capability = ["CHK-1", "CHK-2", "GRA-10", "DEF-6", "DEF-21"]
+surfaces = ["module"]
+name = "check"
+family = "work_or_fail"
+inputs = [{ name = "definitions", type = "Definitions" }]
+outcomes = ["Ok", { name = "Err", reasons = ["InvalidConfig"] }]
+
+[[call]]
+id = "module.ignore"
+capability = ["DEF-40"]
+surfaces = ["module"]
+name = "ignore"
+family = "value"
+inputs = [{ name = "outcome", type = "any outcome or a declared error" }]
+returns = "nothing: the one deliberate discard; the outcome counts as looked at"
+
+[[call]]
+id = "task_run_id.parse"
+capability = ["DEF-38"]
+surfaces = ["task_run_id", "workflow_run_id", "quarantine_id", "worker_id", "feed_position", "change_token", "page_cursor"]
+name = "parse"
+family = "work_or_fail"
+inputs = [{ name = "text", type = "text", bound = "a to_text() of the same kind" }]
+outcomes = ["Ok", { name = "Err", reasons = ["InvalidCall"] }]
+codes = ["parse"]
+
+[[call]]
+id = "test_runtime.create"
+capability = ["CHK-3"]
+surfaces = ["test_runtime"]
+name = "create"
+family = "work_or_fail"
+inputs = [
+  { name = "definitions", type = "Definitions" }, { name = "url", type = "text" },
+  { name = "wake_up_crash_limit", type = "count", default = "3", bound = "1..1,000" },
+  { name = "give_up_after", type = "duration", default = "5 s", bound = "> 0" },
+]
+outcomes = ["Ok", { name = "Err", reasons = ["InvalidConfig", "InvalidCall", "DeployError", "TransientError"] }]
+codes = ["test_create"]
+
+[[call]]
+id = "test_runtime.close"
+capability = ["CHK-3"]
+surfaces = ["test_runtime"]
+name = "close"
+family = "lifecycle"
+languages = ["python", "typescript"]
+inputs = []
+returns = "nothing: drops the test schema of the runtime and closes its database connections (as v9)"
+forms = "Python: also `async with runtime:`; TypeScript: also `await using runtime`. Rust has no close: its test runtime exists only inside TestRuntime::run (the decided scope form)."
+note = "the test runtime's close is a model call in the languages that create a test runtime as a value (Python, TypeScript)."
+
+[[call]]
+id = "test_clock.advance"
+capability = ["CHK-4"]
+surfaces = ["test_clock"]
+name = "advance"
+family = "work_or_fail"
+inputs = [{ name = "by", type = "duration", bound = "> 0" }]
+outcomes = ["Ok", { name = "Err", reasons = ["InvalidCall", "DeployError", "TransientError"] }]
+codes = ["test_clock_advance"]
+
+[[call]]
+id = "test_clock.now"
+capability = ["CHK-4"]
+surfaces = ["test_clock"]
+name = "now"
+family = "work_or_fail"
+inputs = []
+outcomes = ["Ok", { name = "Err", reasons = ["DeployError", "TransientError"] }]
+codes = ["test_clock_now"]
+
+[[call]]
+id = "test_runtime.crash_at"
+capability = ["CHK-5"]
+surfaces = ["test_runtime"]
+name = "crash_at"
+family = "value"
+inputs = [{ name = "point", type = "CrashPoint" }]
+returns = "nothing"
+
+[[call]]
+id = "test_runtime.lose_next_reply"
+capability = ["CHK-6"]
+surfaces = ["test_runtime"]
+name = "lose_next_reply"
+family = "value"
+inputs = [{ name = "call", type = "CallName" }]
+returns = "nothing: the next call of that name commits and loses its reply; the library repeats it inside the call"
+
+[[call]]
+id = "test_runtime.lose_reply_until_give_up"
+capability = ["CHK-6"]
+surfaces = ["test_runtime"]
+name = "lose_reply_until_give_up"
+family = "value"
+inputs = [{ name = "call", type = "CallName" }]
+returns = "nothing: the next call of that name commits, and the reply of every try is lost until the bound of `give_up_after` passes; the app sees the Maybe outcome. `lose_next_reply` loses one reply, which the in-call repair repairs, so the app sees the success."
+
+[[call]]
+id = "test_runtime.run_until_idle"
+capability = ["CHK-7"]
+surfaces = ["test_runtime"]
+name = "run_until_idle"
+family = "work_or_fail"
+inputs = [{ name = "max_steps", type = "count", bound = "1..1,000,000" }]
+outcomes = ["Ok", { name = "Err", reasons = ["StepLimitReached", "InvalidCall", "DeployError", "TransientError"] }]
+codes = ["test_run_until_idle"]
+
+[[call]]
+id = "test_runtime.step"
+capability = ["CHK-7"]
+surfaces = ["test_runtime"]
+name = "step"
+family = "work_or_fail"
+inputs = []
+outcomes = ["Ok", { name = "Err", reasons = ["DeployError", "TransientError"] }]
+codes = ["test_run"]
+
+[[call]]
+id = "test_runtime.lose_worker"
+capability = ["CHK-8"]
+surfaces = ["test_runtime"]
+name = "lose_worker"
+family = "work_or_fail"
+inputs = []
+outcomes = ["Ok", { name = "Err", reasons = ["DeployError", "TransientError"] }]
+codes = ["test_run"]
+
+[[call]]
+id = "test_runtime.with_body"
+capability = ["CHK-9"]
+surfaces = ["test_runtime"]
+name = "with_body"
+family = "value"
+inputs = [{ name = "task", type = "Task or DatabaseStepTask" }, { name = "stand_in", type = "a body of the same signature" }]
+returns = "nothing"
+
+[[call]]
+id = "test_runtime.app"
+capability = ["CHK-10"]
+surfaces = ["test_runtime"]
+name = "app"
+family = "value"
+returns = "the async app"
+
+[[call]]
+id = "test_runtime.clock"
+capability = ["CHK-4"]
+surfaces = ["test_runtime"]
+name = "clock"
+family = "value"
+returns = "TestClock"
+
+# Values: properties, constructors and text forms (no outcome).
+
+[[call]]
+id = "app.schedules"
+capability = ["SCH-1"]
+surfaces = ["app"]
+name = "schedules"
+family = "value"
+blocking = true
+returns = "Schedules"
+
+[[call]]
+id = "app.queues"
+capability = ["QUE-1"]
+surfaces = ["app"]
+name = "queues"
+family = "value"
+blocking = true
+returns = "Queues"
+
+[[call]]
+id = "app.limits"
+capability = ["LIM-1"]
+surfaces = ["app"]
+name = "limits"
+family = "value"
+blocking = true
+returns = "Limits"
+
+[[call]]
+id = "app.feed"
+capability = ["FED-1"]
+surfaces = ["app"]
+name = "feed"
+family = "value"
+blocking = true
+returns = "Feed"
+
+[[call]]
+id = "app.ops"
+capability = ["OPS-1"]
+surfaces = ["app"]
+name = "ops"
+family = "value"
+blocking = true
+returns = "Ops"
+
+[[call]]
+id = "definition.ref"
+capability = ["DEF-37"]
+surfaces = ["task", "durable_function", "graph"]
+name = "ref"
+family = "value"
+inputs = [{ name = "id", type = "TaskRunId or WorkflowRunId" }]
+returns = "a typed run ref (data only)"
+
+[[call]]
+id = "definition.name"
+capability = ["DEF-1", "DEF-18", "DEF-31"]
+surfaces = ["task", "durable_function", "graph"]
+name = "name"
+family = "value"
+returns = "text"
+
+[[call]]
+id = "workflow.version"
+capability = ["DEF-19"]
+surfaces = ["durable_function", "graph"]
+name = "version"
+family = "value"
+returns = "version number"
+
+[[call]]
+id = "text_form.to_text"
+capability = ["DEF-38", "FED-6", "CTX-9"]
+surfaces = ["task_run_id", "workflow_run_id", "quarantine_id", "worker_id", "feed_position", "change_token", "page_cursor", "deferred_call"]
+name = "to_text"
+family = "value"
+returns = "text; parse reads it back"
+
+[[call]]
+id = "schedule_pattern.interval"
+capability = ["DEF-34"]
+surfaces = ["schedule_pattern"]
+name = "interval"
+family = "value"
+inputs = [{ name = "every", type = "duration", bound = "whole seconds, >= 1 s, no maximum" }]
+
+[[call]]
+id = "schedule_pattern.hourly"
+capability = ["DEF-34"]
+surfaces = ["schedule_pattern"]
+name = "hourly"
+family = "value"
+inputs = [{ name = "minute", type = "count", bound = "0..59" }, { name = "second", type = "count", default = "0", bound = "0..59" }]
+
+[[call]]
+id = "schedule_pattern.daily"
+capability = ["DEF-34"]
+surfaces = ["schedule_pattern"]
+name = "daily"
+family = "value"
+inputs = [{ name = "hour", type = "count", bound = "0..23" }, { name = "minute", type = "count", bound = "0..59" }]
+
+[[call]]
+id = "schedule_pattern.weekly"
+capability = ["DEF-34"]
+surfaces = ["schedule_pattern"]
+name = "weekly"
+family = "value"
+inputs = [{ name = "days", type = "non-empty set of Weekday" }, { name = "hour", type = "count" }, { name = "minute", type = "count" }]
+
+[[call]]
+id = "schedule_pattern.monthly"
+capability = ["DEF-34"]
+surfaces = ["schedule_pattern"]
+name = "monthly"
+family = "value"
+inputs = [{ name = "day", type = "count", bound = "1..31" }, { name = "hour", type = "count" }, { name = "minute", type = "count" }]
+
+[[call]]
+id = "schedule_pattern.cron"
+capability = ["DEF-34"]
+surfaces = ["schedule_pattern"]
+name = "cron"
+family = "value"
+inputs = [{ name = "expression", type = "text", bound = "five fields, at most 255 bytes" }]
+
+[[call]]
+id = "node.value"
+capability = ["GRA-5"]
+surfaces = ["work_node", "graph_child_node"]
+name = "value"
+family = "value"
+returns = "a stand-in for the output of the node inside the input of a later node"
+
+[[call]]
+id = "node.id"
+capability = ["GRA-1"]
+surfaces = ["work_node", "graph_child_node"]
+name = "id"
+family = "value"
+returns = "the node id"
+
+[[call]]
+id = "node.ended"
+capability = ["GRA-4"]
+surfaces = ["work_node", "graph_child_node"]
+name = "ended"
+family = "value"
+returns = "a join member that holds when the node ends with any outcome"

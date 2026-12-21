@@ -46,7 +46,7 @@ const ALTERNATIVES_SQL: &str = include_str!("cases/v57/alternatives_v57.sql");
 const COMPACT_CHECKS_PROOF_SQL: &str = include_str!("cases/v57/compact_checks_proof.sql");
 
 /// Expected case counts for every baseline SQL suite.
-const EXPECTED_DDL_CASES: usize = 1363;
+const EXPECTED_DDL_CASES: usize = 1366;
 const EXPECTED_DDL_WIDTH_CASES: usize = 122;
 const EXPECTED_DDL_WIDTH_ROWS: usize = 94;
 const EXPECTED_CORRECTNESS_CHECKS: usize = 166;
@@ -66,7 +66,7 @@ const EXPECTED_COMPACT_UNCHANGED_CHECKS: usize = 164;
 /// counted from the catalog by `v57_baseline_object_counts`: the foreign keys,
 /// the tables with the partitioned parents, the indexes with the partitioned
 /// ones, and every relation (the tables, the indexes and the sequences).
-const EXPECTED_FOREIGN_KEYS: i64 = 30;
+const EXPECTED_FOREIGN_KEYS: i64 = 32;
 const EXPECTED_TABLES: i64 = 66;
 const EXPECTED_INDEXES: i64 = 123;
 const EXPECTED_RELATIONS: i64 = 200;

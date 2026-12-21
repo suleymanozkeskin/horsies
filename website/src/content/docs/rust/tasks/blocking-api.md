@@ -1,130 +1,111 @@
 ---
 title: Blocking API
-summary: Send tasks, read results, start and control workflows, and run the health reads and the live check from a program with no tokio runtime, through the blocking views of horsies::blocking.
-related: [sending-tasks, retrieving-results, ../concepts/workflows/workflow-api, ../monitoring/health-reads, ../guides/async-frameworks]
-tags: [rust, blocking, TaskFunctionView, TaskHandleView, HorsiesView, WorkflowFunctionView, WorkflowTemplateView, WorkflowHandleView, ASYNC_CONTEXT]
+summary: Send tasks, wait for results, start and control workflows and run the health reads from a program with no tokio runtime through the blocking client.
+related: [sending-tasks, retrieving-results, ../concepts/workflows/workflow-api, ../configuration/app-config, ../guides/async-frameworks]
+tags: [rust, blocking, Client, Attempt, BlockingTask, NoWaitApp]
 ---
 
 # Blocking API
 
-A program with no tokio runtime calls the blocking views of `horsies::blocking`. A view method has the name, the arguments and the result type of the async method. It runs the async method on the process runtime of the core, which drives the app's connections, and blocks the calling thread until the method ends.
+The module `horsies::blocking` gives the blocking forms of the client. A blocking method has the same arguments,
+outcomes and reasons as its async twin; it runs the operation on the process runtime of the core, which drives the
+connections of the client, and blocks the calling thread until the answer is ready.
 
-## Send and Read
+## Send and Wait
 
 ```rust
-use std::convert::Infallible;
+use std::time::Duration;
 
-use horsies::{task, AppConfig, KeyHorizon, OutageTolerance, Horsies, TaskError, TaskOutcome, WaitLimit};
+use horsies::{AttemptStop, BlockingTask, BlockingTaskSpec, Config, Database, Definitions, Execution, NoError, SendOutcome, Task, WaitAnswer};
 
-#[task("add_numbers")]
-async fn add_numbers(a: i64, b: i64) -> Result<i64, TaskError<Infallible>> {
-    Ok(a + b)
+pub struct AddNumbers;
+
+#[horsies::task]
+impl Task for AddNumbers {
+    const NAME: &'static str = "add_numbers";
+    type Input = (i64, i64);
+    type Output = i64;
+    type Error = NoError;
+
+    fn spec() -> horsies::TaskSpec<Self> {
+        horsies::TaskSpec::new(Execution::Shared, Duration::from_secs(30))
+    }
+
+    async fn run(_attempt: horsies::Attempt, input: (i64, i64)) -> Result<i64, AttemptStop<NoError>> {
+        Ok(input.0 + input.1)
+    }
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut app = Horsies::new(AppConfig::from_database_url(
-        "postgresql://app:secret@db.example.com:5432/horsies",
-     OutageTolerance::none(),
-     KeyHorizon::from_days(1).expect("one day is a key horizon"),))?;
-    let add = add_numbers::register(&mut app)?;
-
-    let handle = add.blocking().send(add_numbers::Input { a: 2, b: 3 })?;
-    match handle.blocking().get(WaitLimit::NoLimit)? {
-        TaskOutcome::Succeeded(sum) => println!("sum = {sum}"),
-        TaskOutcome::Failed(error) => println!("failed with {}", error.code().as_str()),
+pub fn send_and_wait(database_url: &str) -> Result<(), String> {
+    let definitions = Definitions::new().task::<AddNumbers>();
+    let client = horsies::blocking::Client::create(definitions, Config::new(Database::new(database_url)))
+        .map_err(|invalid| invalid.to_string())?;
+    let run = match client.send(AddNumbers::call((2, 3))) {
+        SendOutcome::Sent(sent) => sent.run,
+        SendOutcome::NotSent(reason) => {
+            client.close();
+            return Err(format!("not sent: {}", reason.code()));
+        }
+        SendOutcome::MaybeSent(maybe) => {
+            client.close();
+            return Err(format!("not confirmed: {}", maybe.reason));
+        }
+    };
+    match client.wait(&run, Duration::from_secs(30)) {
+        Ok(WaitAnswer::Completed(sum)) => println!("sum = {sum}"),
+        Ok(WaitAnswer::StillOpen(open)) => println!("still open: {}", open.state),
+        Err(error) => println!("wait failed: {error}"),
     }
+    client.close();
     Ok(())
 }
 ```
 
-## Start a Workflow and Read Its Result
-
-With `DailyReport` and `register_daily_report` of [Workflow API](/horsies/rust/concepts/workflows/workflow-api/#define-and-start-a-workflow):
-
-<!-- rust-check: skip partial -- register_daily_report is defined on the Workflow API page -->
-```rust
-use horsies::{AppConfig, KeyHorizon, OutageTolerance, Horsies, TaskOutcome, WaitLimit};
-
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut app = Horsies::new(AppConfig::from_database_url(
-        "postgresql://app:secret@db.example.com:5432/horsies",
-     OutageTolerance::none(),
-     KeyHorizon::from_days(1).expect("one day is a key horizon"),))?;
-    let daily_report = register_daily_report(&mut app)?;
-
-    let handle = daily_report.blocking().start()?;
-    match handle.blocking().get(WaitLimit::NoLimit)? {
-        TaskOutcome::Succeeded(length) => println!("published {length} bytes"),
-        TaskOutcome::Failed(error) => println!("the workflow ended with {}", error.code().as_str()),
-    }
-    let status = handle.blocking().status()?;
-    println!("status: {status:?}");
-    Ok(())
-}
-```
-
-## Views
-
-| View | From | Methods |
-|------|------|---------|
-| `TaskFunctionView` | `task_function.blocking()` | `send`, `send_with_options`, `with_options`, `resend` |
-| `TaskFunctionWithOptionsView` | `task_function.blocking().with_options(options)` | `send` |
-| `TaskHandleView` | `handle.blocking()` | `get`, `info` |
-| `HorsiesView` | `app.blocking()` | `get_result`, `get_raw_result`, `get_task_info`, `install_schema`, `ping_database`, `ping_workers`, `list_worker_states`, `get_worker_state`, `get_worker_state_history`, `get_execution_class_coverage`, `get_execution_class_report`, `check_live`, `start`, `start_with_id`, `start_workflow`, `start_workflow_with` |
-| `WorkflowFunctionView` | `workflow_function.blocking()` | `start`, `start_with_id`, `resend_start` |
-| `WorkflowTemplateView` | `workflow_template.blocking()` | `start`, `start_with_id` |
-| `WorkflowHandleView` | `workflow_handle.blocking()` | `get`, `result_for`, `status`, `results`, `nodes`, `cancel`, `pause`, `resume` |
-
-The starts of a definition by its type are methods of the app view: `app.blocking().start_workflow::<D>()` and `app.blocking().start_workflow_with::<D>(params)`.
-
-The sends, their options and `TaskSendError` are on [Sending Tasks](/horsies/rust/tasks/sending-tasks/); the reads and `ReadError` on [Retrieving Results](/horsies/rust/tasks/retrieving-results/); the workflow starts, `WorkflowStartError`, the handle and its errors on [Workflow API](/horsies/rust/concepts/workflows/workflow-api/); the health reads on [Health Reads](/horsies/rust/monitoring/health-reads/); the schema install on [Install at Startup](/horsies/rust/configuration/app-config/#install-at-startup).
-
-The app has no blocking form of `get_stale_tasks` and `get_expired_tasks`, and of the `horsies::monitoring` functions.
+- `horsies::blocking::Client::create(definitions, config)` takes the same arguments as `Client::create` and gives the same `Result<Client, InvalidConfig>`.
+- `client.send(call)` gives `SendOutcome`; `client.start(call)`, `client.signal(..)` and the command calls give the same outcomes as the async calls.
+- `client.wait(&run, max_wait)` gives `WaitAnswer` or `WaitError`.
+- `client.serve()` runs the worker of a blocking client; `client.close()` closes its connections. There is no close on drop.
+- A blocking task body implements `BlockingTask` and receives `horsies::blocking::Attempt`. `BlockingTaskSpec` is its spec type.
 
 ## On a Runtime Thread
 
-A blocking call on a thread where a tokio runtime is current (`tokio::runtime::Handle::try_current()` succeeds) would stall that runtime. It runs nothing and returns the `ASYNC_CONTEXT` member of its catalog:
+A blocking call on a thread where a tokio runtime is current (`tokio::runtime::Handle::try_current()` succeeds) would
+stall that runtime. The client refuses the call and returns the `ASYNC_CONTEXT` reason of the call's catalog; it runs
+nothing. Use the async client there. The thread of a `#[horsies::task]` body for a `BlockingTask` drives no async task,
+so a blocking send or a blocking workflow start works inside that body.
 
-| Call | Error |
-|------|-------|
-| A send or a resend | `TaskSendError::AsyncContext` with the prepared `task_id` and `payload`, and nothing written |
-| `get`, `info`, `get_result`, `get_raw_result`, `get_task_info` | `ReadError::AsyncContext { message }` |
-| A health read | `DatabaseOperationError::AsyncContext`, not retryable |
-| `check_live` | `ValidationReport` with `HRS-217` (`CheckLiveAsyncContext`), after the static check passed |
-| A workflow start or `resend_start` | `WorkflowStartError::AsyncContext` with the `workflow_id` of the start, not retryable, and nothing written |
-| `status`, `results`, `nodes`, `cancel`, `pause`, `resume` | `WorkflowHandleError::AsyncContext`, not retryable |
-| `WorkflowHandleView::get`, `result_for` | `WorkflowReadError::AsyncContext { message }` |
+## Blocking Tasks
 
-`resend(&error).await` with a `TaskSendError::AsyncContext` completes the same send from async code, with the same task id and payload. See [Resend a Failed Send](/horsies/rust/tasks/sending-tasks/#resend-a-failed-send).
+A `BlockingTask` has a plain `fn run(attempt: horsies::blocking::Attempt, input: Self::Input) -> Result<Self::Output, AttemptStop<Self::Error>>`.
+Its impl must carry `#[horsies::task]`. The execution mode and timeout are arguments of `BlockingTaskSpec::new`:
 
-`resend_start(&error).await` with a `WorkflowStartError::AsyncContext` error completes the same start from async code, with the error's `workflow_id`.
+```rust
+use std::time::Duration;
 
-## Order of the Checks
+use horsies::{AttemptStop, BlockingTask, BlockingTaskSpec, Execution, NoError, OnStopRequest};
 
-- A refused input is refused before the thread check: a suppressed send is `Suppressed`, and an input that does not read back is `ValidationFailed`, on any thread.
-- A read that takes a `WaitLimit` checks the limit first, on any thread: a `Within` limit above `MAX_WAIT_LIMIT_MS` (4,294,967,295 ms) is `ReadError::InvalidInput` (`get`, `get_result`, `get_raw_result`) or `WorkflowReadError::InvalidInput` (`WorkflowHandleView::get`). Nothing runs.
-- `TaskHandleView::get` then refuses a wait in a worker child with `WaitInsideTask`, then returns a kept read with no I/O, then checks the thread. An `InvalidInput` or `AsyncContext` answer is not kept.
-- A workflow start checks the thread first, as Python's `WorkflowSpec.start`: on a runtime thread the build of a template does not run, and a start by type of a definition that the app does not register is `AsyncContext` too.
-- `WorkflowFunctionView::resend_start` checks its error first: an error of another workflow name, or with a code that `resend_start` does not take, is `ValidationFailed` on any thread.
-- `WorkflowHandleView::get` refuses a wait in a worker child with `WaitInsideTask` after the limit check. `result_for` is not a wait.
-- The thread of a `#[horsies::blocking_task]` body in a worker child drives no async task, so a blocking send or a blocking workflow start works there. A result wait in a worker child is `WaitInsideTask`.
+pub struct ResizeImage;
 
-## When the Process Runtime Did Not Start
+#[horsies::task]
+impl BlockingTask for ResizeImage {
+    const NAME: &'static str = "resize_image";
+    type Input = Vec<u8>;
+    type Output = Vec<u8>;
+    type Error = NoError;
 
-When the operating system refused the threads of the core's process runtime, the call returns the database failure of its catalog with the cause, `retryable` (the next call tries the start again). Nothing was sent or started:
+    fn spec() -> BlockingTaskSpec<Self> {
+        BlockingTaskSpec::new(Execution::Isolated, Duration::from_secs(60))
+            .cancel_grace(Duration::from_secs(5))
+            .on_stop_request(OnStopRequest::KillAfterGrace)
+    }
 
-| Call | Error |
-|------|-------|
-| A send or a resend | `TaskSendError::EnqueueFailed` with the task id and payload |
-| A read | `ReadError::DatabaseError` |
-| A health read | `DatabaseOperationError::OperationFailed` with the code of the read |
-| `check_live` | `ValidationReport` with the connectivity refusal |
-| A workflow start | `WorkflowStartError::EnqueueFailed` with the `workflow_id` of the start |
-| `status`, `results`, `nodes`, `cancel`, `pause`, `resume` | `WorkflowHandleError::DatabaseOperationFailed` |
-| `WorkflowHandleView::get`, `result_for` | `WorkflowReadError::DatabaseError` with `DatabaseOperationFailed` |
+    fn run(_attempt: horsies::blocking::Attempt, input: Vec<u8>) -> Result<Vec<u8>, AttemptStop<NoError>> {
+        Ok(input)
+    }
+}
+```
 
-In a process that was forked without `exec` after the process runtime started, every call panics: see [Process-State Refusals](/horsies/tasks/errors/#reasons-of-calls).
-
-## Things to Avoid
-
-**Do not call the blocking views in async code.** They return `ASYNC_CONTEXT` and run nothing. Call the async method with `.await`. See [Async Frameworks](/horsies/rust/guides/async-frameworks/).
+A `BlockingTaskSpec` with `Execution::Shared` takes no `cancel_grace`: `check` refuses it
+(`CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`). A shared blocking body runs on a thread seat of a shared child process.
+See [Defining Tasks](/horsies/rust/tasks/defining-tasks/) for the execution modes, cancel grace and retry policy, and
+[Defining Tasks](/horsies/rust/tasks/defining-tasks/#execution-modes-timeout-and-cancel-grace) for the bounds.

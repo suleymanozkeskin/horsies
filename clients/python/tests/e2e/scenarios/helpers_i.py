@@ -8,19 +8,21 @@ from __future__ import annotations
 
 import asyncio
 import time
+from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any, Final
+from typing import Final
 from urllib.parse import urlsplit
 
 import psycopg
 from psycopg import sql
+from psycopg.rows import TupleRow
 
 import horsies
-from tests.e2e.scenarios import ledger
+from tests import environment
 from tests.e2e.scenarios import invariants as inv
+from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.helpers_a import STEP_BOUND
 from tests.e2e.scenarios.programs.common import BEAT_INTERVAL, LIVENESS_MARGIN, SELF_STOP_AFTER
-from tests import environment
 
 CHILD_KILL_WAIT: Final = timedelta(seconds=5)
 """The bound that a worker waits for killed child processes to exit: `CHILD_KILL_WAIT_MICROS` of
@@ -49,21 +51,23 @@ def is_lost_with_worker(outcome: object) -> bool:  # SAFETY: `outcome` is a valu
     )
 
 
-async def node_read(app: horsies.AsyncHorsies, run: Any, node_id: str, definition: Any) -> Any:
+async def node_read[In, T, E](
+    app: horsies.AsyncHorsies, run: horsies.GraphRunRef[object, object], node_id: str, definition: horsies.Task[In, T, E]
+) -> horsies.StepState[T, E]:
     """The read of one node of a graph run (its outcome and its facts)."""
     found = await app.step(run, node_id, definition)
     assert isinstance(found, horsies.Found), f'node {node_id} of {run.id}: {found}'
     return found.value
 
 
-def attempt_interval(attempt: Any) -> tuple[datetime, datetime]:
+def attempt_interval(attempt: horsies.AttemptFacts) -> tuple[datetime, datetime]:
     """The time from which an ended attempt ran to its end (it must have begun)."""
     assert isinstance(attempt, horsies.AttemptEnded), attempt
     assert attempt.began_at is not None, f'attempt {attempt.number} never began'
     return attempt.began_at, attempt.end.ended_at
 
 
-async def check_lost_once(app: horsies.AsyncHorsies, run: Any, *, worker: horsies.WorkerId, subject: str) -> None:
+async def check_lost_once(app: horsies.AsyncHorsies, run: horsies.AnyTaskRunRef, *, worker: horsies.WorkerId, subject: str) -> None:
     """crash_traceable: the task run has exactly one attempt; it ended `ATTEMPT_LOST_WITH_WORKER`, ended by recovery, on
     the killed worker."""
     facts = await inv.attempts(app, run)
@@ -77,7 +81,7 @@ async def check_lost_once(app: horsies.AsyncHorsies, run: Any, *, worker: horsie
     assert attempt.worker == worker, f'{subject}: lost on {attempt.worker}, the killed worker is {worker}'
 
 
-async def check_queue(app: horsies.AsyncHorsies, run: Any, queue_name: str, *, subject: str) -> None:
+async def check_queue(app: horsies.AsyncHorsies, run: horsies.AnyTaskRunRef, queue_name: str, *, subject: str) -> None:
     """The task run waited on the queue `queue_name`."""
     state = await app.state(run)
     assert isinstance(state, horsies.Found), f'{subject}: {state}'
@@ -152,22 +156,49 @@ class DatabaseOutage:
         drop_temp_database(self.admin_url, self.control_name)
 
 
+@dataclass(frozen=True)
+class _GateFound:
+    pass
+
+
+@dataclass(frozen=True)
+class _GateNotOpenYet:
+    pass
+
+
+@dataclass(frozen=True)
+class _DatabaseUnavailable:
+    cause: str
+
+
+async def _poll_gate_once(
+    connection: psycopg.AsyncConnection[TupleRow] | None,
+    url: str,
+    gate: str,
+) -> tuple[psycopg.AsyncConnection[TupleRow] | None, _GateFound | _GateNotOpenYet | _DatabaseUnavailable]:
+    try:
+        if connection is None or connection.closed:
+            connection = await psycopg.AsyncConnection.connect(url, autocommit=True)
+        cursor = await connection.execute('SELECT 1 FROM e2e_gates WHERE gate = %s', (gate,))
+        if await cursor.fetchone() is not None:
+            return connection, _GateFound()
+        return connection, _GateNotOpenYet()
+    except psycopg.OperationalError as refused:
+        return None, _DatabaseUnavailable(cause=str(refused))
+
+
 async def wait_gate_through_outages(gate: str) -> ledger.GateTimedOut | None:
     """Wait at `gate` like `ledger.wait_gate_async`, and keep waiting through a database outage: a read that fails on
     a lost or refused connection is made again on a new connection. A body that must live through an outage waits so;
     the harness opens the gate only when the database accepts connections."""
     deadline = time.monotonic() + ledger.GATE_BOUND.total_seconds()
-    connection: psycopg.AsyncConnection[Any] | None = None
+    url = environment.required_variable(ledger.DATABASE_URL_VARIABLE)
+    connection: psycopg.AsyncConnection[TupleRow] | None = None
     try:
         while time.monotonic() < deadline:
-            try:
-                if connection is None or connection.closed:
-                    connection = await psycopg.AsyncConnection.connect(environment.required_variable(ledger.DATABASE_URL_VARIABLE), autocommit=True)
-                cursor = await connection.execute('SELECT 1 FROM e2e_gates WHERE gate = %s', (gate,))
-                if await cursor.fetchone() is not None:
-                    return None
-            except psycopg.OperationalError:
-                connection = None
+            connection, polled = await _poll_gate_once(connection, url, gate)
+            if isinstance(polled, _GateFound):
+                return None
             await asyncio.sleep(ledger.GATE_POLL.total_seconds())
         return ledger.GateTimedOut(gate)
     finally:

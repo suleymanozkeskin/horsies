@@ -293,6 +293,7 @@ macro_rules! async_program {
 
             pub struct ComputeFee;
 
+            #[horsies::task]
             impl Task for ComputeFee {
                 const NAME: &'static str = "dur02_compute_fee";
                 type Input = PostingRef;
@@ -323,6 +324,7 @@ macro_rules! async_program {
 
             pub struct QuoteFx;
 
+            #[horsies::task]
             impl Task for QuoteFx {
                 const NAME: &'static str = "dur02_quote_fx";
                 type Input = PostingRef;
@@ -353,6 +355,7 @@ macro_rules! async_program {
 
             pub struct CheckLimits;
 
+            #[horsies::task]
             impl Task for CheckLimits {
                 const NAME: &'static str = "dur02_check_limits";
                 type Input = PostingRef;
@@ -377,6 +380,7 @@ macro_rules! async_program {
 
             pub struct Sign;
 
+            #[horsies::task]
             impl Task for Sign {
                 const NAME: &'static str = "dur02_sign";
                 type Input = PostingRef;
@@ -402,6 +406,7 @@ macro_rules! async_program {
 
             pub struct Stamp;
 
+            #[horsies::task]
             impl Task for Stamp {
                 const NAME: &'static str = "dur02_stamp";
                 type Input = PostingRef;
@@ -737,6 +742,7 @@ pub mod shared_thread {
 
     pub struct ComputeFee;
 
+    #[horsies::task]
     impl BlockingTask for ComputeFee {
         const NAME: &'static str = "dur02_compute_fee";
         type Input = PostingRef;
@@ -767,6 +773,7 @@ pub mod shared_thread {
 
     pub struct QuoteFx;
 
+    #[horsies::task]
     impl BlockingTask for QuoteFx {
         const NAME: &'static str = "dur02_quote_fx";
         type Input = PostingRef;
@@ -797,6 +804,7 @@ pub mod shared_thread {
 
     pub struct CheckLimits;
 
+    #[horsies::task]
     impl BlockingTask for CheckLimits {
         const NAME: &'static str = "dur02_check_limits";
         type Input = PostingRef;
@@ -821,6 +829,7 @@ pub mod shared_thread {
 
     pub struct Sign;
 
+    #[horsies::task]
     impl BlockingTask for Sign {
         const NAME: &'static str = "dur02_sign";
         type Input = PostingRef;
@@ -846,6 +855,7 @@ pub mod shared_thread {
 
     pub struct Stamp;
 
+    #[horsies::task]
     impl BlockingTask for Stamp {
         const NAME: &'static str = "dur02_stamp";
         type Input = PostingRef;

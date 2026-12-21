@@ -13,7 +13,6 @@
 import { readFileSync, writeFileSync } from "node:fs";
 
 import {
-  Definitions,
   Duration,
   Retry,
   defineDurableFunction,
@@ -47,6 +46,7 @@ import {
   factsOf,
   type Mode,
   type WorkerProfileOptions,
+  scenarioDefinitions,
 } from "./common.ts";
 
 export const FAULT_VARIABLE = "E2E_BOOT_FAULT";
@@ -188,7 +188,7 @@ export function program(mode: Mode): Program {
 
   const result: Program = {
     mode,
-    definitions: Definitions({ tasks: taskBodies, workflows: workflowBodies }),
+    definitions: scenarioDefinitions({ tasks: taskBodies, workflows: workflowBodies }),
     bootDurable,
     bootTask,
   };

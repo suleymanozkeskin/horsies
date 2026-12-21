@@ -1,0 +1,27 @@
+[package]
+name = "acme-billing"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+publish = false
+
+[lib]
+name = "billing"
+path = "src/lib.rs"
+
+[[bin]]
+name = "billing-worker"
+path = "src/main.rs"
+
+[dependencies]
+horsies.workspace = true
+serde.workspace = true
+chrono-tz.workspace = true
+tokio.workspace = true
+tokio-postgres.workspace = true
+
+# language rule: the compiler sees an outcome that the code never looks at (each outcome is a #[must_use] Result,
+# each answer enum is #[must_use]), so the build fails on it; unused_variables catches a bound outcome that the code
+# never reads. Python and TypeScript need the run-time check for the same rule.
+[lints]
+workspace = true

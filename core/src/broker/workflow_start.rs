@@ -168,6 +168,7 @@ mod tests {
                     run_hooks: vec![],
                     step_definitions: vec![],
                     signals: vec![],
+                    retention: Some(RetentionKind::Period { days: 30 }),
                 },
                 WorkflowVersionDeclaration {
                     workflow_name: "wf.durable".to_owned(),
@@ -185,6 +186,7 @@ mod tests {
                     run_hooks: vec![],
                     step_definitions: vec![],
                     signals: vec![],
+                    retention: Some(RetentionKind::Period { days: 30 }),
                 },
                 WorkflowVersionDeclaration {
                     workflow_name: "wf.durable".to_owned(),
@@ -202,6 +204,7 @@ mod tests {
                     run_hooks: vec![],
                     step_definitions: vec![],
                     signals: vec![],
+                    retention: Some(RetentionKind::Period { days: 30 }),
                 },
                 WorkflowVersionDeclaration {
                     workflow_name: "wf.wait_limited".to_owned(),
@@ -222,6 +225,7 @@ mod tests {
                     run_hooks: vec![],
                     step_definitions: vec![],
                     signals: vec![],
+                    retention: Some(RetentionKind::Period { days: 30 }),
                 },
                 WorkflowVersionDeclaration {
                     workflow_name: "wf.refuse_limited".to_owned(),
@@ -238,6 +242,7 @@ mod tests {
                     run_hooks: vec![],
                     step_definitions: vec![],
                     signals: vec![],
+                    retention: Some(RetentionKind::Period { days: 30 }),
                 },
             ],
             code_schedules: vec![],

@@ -116,6 +116,7 @@ fn queued_task(name: &str, queue_name: &str) -> TaskDeclaration {
             queue_name: queue_name.to_owned(),
             execution_mode: ExecutionMode::Isolated,
             run_limit: None,
+            retention: Some(crate::broker::registries::RetentionKind::Period { days: 14 }),
         },
         options: options(),
         published_value_names: Vec::new(),
@@ -151,6 +152,7 @@ fn version(name: &str, body: WorkflowVersionBody) -> WorkflowVersionDeclaration 
         run_hooks: Vec::new(),
         step_definitions: Vec::new(),
         signals: Vec::new(),
+        retention: Some(crate::broker::registries::RetentionKind::Period { days: 14 }),
     }
 }
 

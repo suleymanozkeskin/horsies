@@ -33,6 +33,7 @@ pub struct Done {
 }
 
 pub struct Echo;
+#[horsies::task]
 impl Task for Echo {
     const NAME: &'static str = "flt08_echo";
     type Input = Label;

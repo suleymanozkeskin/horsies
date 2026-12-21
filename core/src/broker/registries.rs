@@ -738,6 +738,9 @@ pub enum TaskPlacement {
         queue_name: String,
         execution_mode: ExecutionMode,
         run_limit: Option<RunLimitBinding>,
+        /// The task's resolved retention (its own value, or the app's
+        /// `default_retention` as checked), or `None` when not set.
+        retention: Option<RetentionKind>,
     },
     /// A task that runs inside the transaction of its workflow's wake-up
     /// (`TaskKind::DatabaseStep`).
@@ -859,6 +862,9 @@ pub struct WorkflowVersionDeclaration {
     /// version as `signal_name_ids`; a move of a run to a version that does
     /// not accept a signal that the run buffers is refused.
     pub signals: Vec<String>,
+    /// The version's resolved retention (its own value, or the app's
+    /// `default_retention` as checked), or `None` when not set.
+    pub retention: Option<RetentionKind>,
 }
 
 #[cfg(test)]
@@ -1268,6 +1274,10 @@ pub enum RegistrationError {
     /// A task or a workflow version names a queue that no worker registered.
     #[error("referenced queue `{queue_name}` is not registered")]
     QueueNotRegistered { queue_name: String },
+
+    /// A queued task or a workflow version names no registered retention class.
+    #[error("retention class for {owner} is not registered: {detail}")]
+    RetentionClassNotRegistered { owner: String, detail: String },
 
     /// The registry refused a declaration that a rule of the client check
     /// refuses first: a client that passed the check never writes it. At
@@ -3073,6 +3083,15 @@ async fn register_worker_in_tx(
         };
         let kind_code = task.kind().as_i16();
         let mode_code = task.execution_mode().map(ExecutionMode::to_db_code);
+        let retention_class_id = match &task.placement {
+            TaskPlacement::Queued { retention, .. } => Some(resolve_declared_retention_class(
+                &format!("task `{}`", task.name),
+                RetentionFamily::Task,
+                *retention,
+                &ids.retention_classes,
+            )?),
+            TaskPlacement::DatabaseStep => None,
+        };
 
         let existing = tx
             .query_opt(
@@ -3105,7 +3124,8 @@ async fn register_worker_in_tx(
                          registered_by = $3, \
                          queue_id = $4, \
                          kind = $5, \
-                         execution_mode = $6 \
+                         execution_mode = $6, \
+                         retention_class_id = $7 \
                      WHERE task_name_id = $1",
                     &[
                         &existing_id,
@@ -3114,6 +3134,7 @@ async fn register_worker_in_tx(
                         &queue_id,
                         &kind_code,
                         &mode_code,
+                        &retention_class_id,
                     ],
                 )
                 .await?;
@@ -3124,8 +3145,9 @@ async fn register_worker_in_tx(
                 tx.execute(
                     "INSERT INTO horsies.horsies_task_names ( \
                          task_name_id, options_id, registered_by, run_limit_id, \
-                         queue_id, kind, execution_mode, run_limit_scope, name \
-                     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+                         queue_id, kind, execution_mode, run_limit_scope, name, \
+                         retention_class_id \
+                     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
                     &[
                         &new_id,
                         &options_id,
@@ -3136,6 +3158,7 @@ async fn register_worker_in_tx(
                         &mode_code,
                         &run_limit_scope,
                         &task.name,
+                        &retention_class_id,
                     ],
                 )
                 .await?;
@@ -3275,6 +3298,12 @@ async fn register_worker_in_tx(
             .stored()
             .map_err(|cause| RegistrationError::InvalidDeclaration(cause.to_string()))?;
         let signal_name_ids = version_signal_name_ids(tx, wv, workflow_id, workflow_form).await?;
+        let retention_class_id = resolve_declared_retention_class(
+            &format!("workflow `{}` version {}", wv.workflow_name, wv.version),
+            RetentionFamily::Workflow,
+            wv.retention,
+            &ids.retention_classes,
+        )?;
 
         let existing = tx
             .query_opt(
@@ -3327,6 +3356,13 @@ async fn register_worker_in_tx(
                         signal_name_ids: signal_name_ids.clone(),
                     },
                 )?;
+                tx.execute(
+                    "UPDATE horsies.horsies_workflow_versions \
+                     SET retention_class_id = $2 \
+                     WHERE workflow_version_id = $1",
+                    &[&workflow_version_id, &retention_class_id],
+                )
+                .await?;
 
                 RegisteredVersionPass1 {
                     workflow_version_id,
@@ -3343,9 +3379,9 @@ async fn register_worker_in_tx(
                          workflow_version_id, workflow_id, run_deadline_length, run_limit_id, \
                          wake_up_queue_id, wake_up_priority, version, execution_mode, \
                          run_limit_scope, run_deadline_kind, hook_target_ids, signal_name_ids, \
-                         registered_at \
+                         registered_at, retention_class_id \
                      ) VALUES ($1, $2, $9::int8 * interval '1 microsecond', $3, $4, $5, $6, $7, \
-                               $8, $10, NULL, $11, horsies.horsies_now())",
+                               $8, $10, NULL, $11, horsies.horsies_now(), $12)",
                     &[
                         &new_id,
                         &workflow_id,
@@ -3358,6 +3394,7 @@ async fn register_worker_in_tx(
                         &run_deadline_micros,
                         &run_deadline_kind,
                         &signal_name_ids,
+                        &retention_class_id,
                     ],
                 )
                 .await?;
@@ -3860,6 +3897,65 @@ async fn ensure_worker_is_live(
     }
 }
 
+fn resolve_declared_retention_class(
+    owner: &str,
+    family: RetentionFamily,
+    retention: Option<RetentionKind>,
+    registered: &HashMap<RetentionClassDeclaration, i16>,
+) -> Result<i16, RegistrationError> {
+    let Some(kind) = retention else {
+        return Err(RegistrationError::RetentionClassNotRegistered {
+            owner: owner.to_owned(),
+            detail: "no retention class declared".to_owned(),
+        });
+    };
+    let declaration = RetentionClassDeclaration { family, kind };
+    registered.get(&declaration).copied().ok_or_else(|| {
+        RegistrationError::RetentionClassNotRegistered {
+            owner: owner.to_owned(),
+            detail: format!("{kind:?} is not in the worker's retention classes"),
+        }
+    })
+}
+
+async fn lookup_required_retention_class_id(
+    tx: &Transaction<'_>,
+    owner: &str,
+    family: RetentionFamily,
+    retention: Option<RetentionKind>,
+) -> Result<i16, RegistrationError> {
+    let Some(kind) = retention else {
+        return Err(RegistrationError::RetentionClassNotRegistered {
+            owner: owner.to_owned(),
+            detail: "no retention class declared".to_owned(),
+        });
+    };
+    let family_code = family.as_i16();
+    let row = match kind {
+        RetentionKind::Period { days } => {
+            tx.query_opt(
+                "SELECT retention_class_id FROM horsies.horsies_retention_classes \
+                 WHERE family = $1 AND kind = 1 AND period_days = $2",
+                &[&family_code, &days],
+            )
+            .await?
+        }
+        RetentionKind::Forever => {
+            tx.query_opt(
+                "SELECT retention_class_id FROM horsies.horsies_retention_classes \
+                 WHERE family = $1 AND kind = 2",
+                &[&family_code],
+            )
+            .await?
+        }
+    };
+    row.map(|r| r.get(0))
+        .ok_or_else(|| RegistrationError::RetentionClassNotRegistered {
+            owner: owner.to_owned(),
+            detail: format!("{kind:?} is not registered"),
+        })
+}
+
 async fn takeover_dead_task_registrations_in_tx(
     tx: &Transaction<'_>,
     worker_id: i32,
@@ -3921,6 +4017,18 @@ async fn takeover_dead_task_registrations_in_tx(
         let options_id = ensure_task_options(tx, &task.options, &mut options_cache).await?;
         let kind_code = task.kind().as_i16();
         let mode_code = task.execution_mode().map(ExecutionMode::to_db_code);
+        let retention_class_id = match &task.placement {
+            TaskPlacement::Queued { retention, .. } => Some(
+                lookup_required_retention_class_id(
+                    tx,
+                    &format!("task `{}`", task.name),
+                    RetentionFamily::Task,
+                    *retention,
+                )
+                .await?,
+            ),
+            TaskPlacement::DatabaseStep => None,
+        };
 
         if let (Some(qid), Some(mode)) = (queue_id, task.execution_mode()) {
             let _ = ensure_attempt_route(tx, qid, mode, &mut attempt_route_cache).await?;
@@ -3942,13 +4050,14 @@ async fn takeover_dead_task_registrations_in_tx(
                      registered_by = $3, \
                      queue_id = $4, \
                      kind = $5, \
-                     execution_mode = $6 \
+                     execution_mode = $6, \
+                     retention_class_id = $7 \
                  FROM horsies.horsies_workers AS w \
                  WHERE t.name = $1 \
                    AND t.registered_by = w.worker_id \
                    AND (w.dead_at IS NOT NULL OR w.stopped_at IS NOT NULL) \
-                   AND (t.options_id, t.queue_id, t.kind, t.execution_mode) \
-                       IS DISTINCT FROM ($2, $4, $5, $6) \
+                   AND (t.options_id, t.queue_id, t.kind, t.execution_mode, t.retention_class_id) \
+                       IS DISTINCT FROM ($2, $4, $5, $6, $7) \
                  RETURNING t.task_name_id",
                 &[
                     &task.name,
@@ -3957,6 +4066,7 @@ async fn takeover_dead_task_registrations_in_tx(
                     &queue_id,
                     &kind_code,
                     &mode_code,
+                    &retention_class_id,
                 ],
             )
             .await?

@@ -82,15 +82,15 @@ fn definition_request(
             ));
         }
     };
-    let resolved_retention = entry.retention.unwrap_or_else(|| match target.kind {
+    let explicit_retention = entry.retention.or_else(|| match target.kind {
         ScheduleTargetKind::Task => registry
             .task(target.name)
-            .map_or(Retention::forever(), |found| found.spec.retention),
+            .and_then(|found| found.spec.retention.explicit()),
         ScheduleTargetKind::Workflow => target
             .workflow_version
             .and_then(|version| registry.workflow(target.name, version))
             .or_else(|| registry.latest_workflow(target.name))
-            .map_or(Retention::forever(), |found| found.retention()),
+            .and_then(|found| found.declared_retention().explicit()),
     });
     let target_member = match target.kind {
         ScheduleTargetKind::Task => {
@@ -135,16 +135,18 @@ fn definition_request(
             ));
         }
     };
-    Args::new()
+    let mut args = Args::new()
         .plain("name", json!(entry.name))
         .plain("target", target_member)
         .user_value("input", &input)
         .plain("pattern", pattern_member)
         .plain("timezone", json!(entry.timezone.name()))
         .plain("catch_up", json!(entry.catch_up))
-        .plain("retention", retention_member(resolved_retention))
-        .plain("reason", json!(reason))
-        .read::<DefinitionArgs>(call)
+        .plain("reason", json!(reason));
+    if let Some(retention) = explicit_retention {
+        args = args.plain("retention", retention_member(retention));
+    }
+    args.read::<DefinitionArgs>(call)
 }
 
 /// `Schedules::create`.

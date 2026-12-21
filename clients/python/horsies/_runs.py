@@ -1449,6 +1449,8 @@ class FireRefused:
         DeployCode.QUEUE_NOT_SERVED_FOR_TASK_MODE,
         DeployCode.VALUE_OVER_REGISTERED_LIMIT,
         ReasonCode.FIRE_TIME_TAKEN_BY_ANOTHER_RUN,
+        BuiltInCode.STORED_INPUT_UNREADABLE,
+        'LIMIT_KEY_INVALID',
     ]
     skipped_before: int
 

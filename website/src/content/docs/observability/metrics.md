@@ -8,14 +8,15 @@ tags: [observability, metrics, prometheus, probes, labels]
 
 # Metrics
 
-horsies has two sources of metrics. Each metric of the [Metric Reference](/horsies/observability/metric-reference/) names its recorder.
+horsies has three sources of metrics. Each metric of the [Metric Reference](/horsies/observability/metric-reference/) names its recorder.
 
 | Source | Metrics | Served by |
 |--------|---------|-----------|
 | Each worker | Attempts, durations, retries, claims, children, seats, recovery, memory, feed, telemetry drops | The metrics endpoint of the worker: `Telemetry(metrics_port=...)` |
+| Each producer | Task sends, send durations, workflow starts, start durations | The OpenTelemetry meter of the process (Python, TypeScript, and Rust). See [Metric Reference](/horsies/observability/metric-reference/#producer-metrics) |
 | The web UI | Queue depth, oldest waiting age, live workers, seats, unserved classes, workflows, schedules | `GET <mount>/metrics`. See [Fleet Collector](/horsies/observability/fleet-collector/) |
 
-The worker records its metrics itself. No client library and no Prometheus package is needed.
+The worker records its metrics itself. No client library and no Prometheus package is needed. Producers record `horsies.task.sent`, `horsies.task.send.duration`, `horsies.workflow.started`, and `horsies.workflow.start.duration` directly through the process's OpenTelemetry meter; no endpoint of horsies serves them.
 
 ## Turn On the Endpoint
 

@@ -9,7 +9,6 @@
 
 import {
   AllOf,
-  Definitions,
   EndHook,
   Retry,
   defineDurableFunction,
@@ -34,6 +33,7 @@ import {
   factsOf,
   type Mode,
   type WorkerProfileOptions,
+  scenarioDefinitions,
 } from "./common.ts";
 import { gatedTask, type Done, type Label } from "./gated.ts";
 
@@ -238,7 +238,7 @@ export function program(mode: Mode): Program {
     throw new Error(`launch_campaign: announce ended ${JSON.stringify(announced)}`);
   });
 
-  const definitions = Definitions({
+  const definitions = scenarioDefinitions({
     tasks: [waveStep.body, waveNode.body, announceStep.body, recordChildEndBody],
     workflows: [launchCampaignBody, sendWaveBody, auditWaveBody, waveReportBody, auditReportBody],
   });

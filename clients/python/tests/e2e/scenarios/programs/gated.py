@@ -12,7 +12,7 @@ kind (a thread seat cannot be cancelled) can end.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
+from typing import Never
 
 import horsies
 from tests.e2e.scenarios import ledger
@@ -42,7 +42,7 @@ def gate_name(stage: str, label: str) -> str:
 
 def gated_task(
     name: str, stage: str, mode: Mode, *, retry: horsies.Retry | None = None, cooperative: bool = True
-) -> Any:
+) -> horsies.Task[Label, Done, Never]:
     """The task `name` of the stage `stage`, on the seat kind of `mode` (a `def` body on thread seats). A body that is
     not `cooperative` never looks at its stop request: only the engine's forced stop ends it."""
     execution = mode.execution

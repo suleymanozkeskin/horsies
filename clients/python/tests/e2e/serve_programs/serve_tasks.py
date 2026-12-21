@@ -90,11 +90,23 @@ def database() -> horsies.Database:
     return horsies.Database(url=environment.required_variable('DATABASE_URL'))
 
 
-def first_run_only(marker_path: str) -> bool:
-    """True for the first process that calls it with this path; later processes (the children) get False."""
+@dataclass(frozen=True)
+class FirstProcess:
+    """This process wrote the marker file: it is the first process of the program."""
+
+
+@dataclass(frozen=True)
+class LaterProcess:
+    """The marker file existed already: an earlier process of the program wrote it."""
+
+    marker_path: str
+
+
+def first_run_only(marker_path: str) -> FirstProcess | LaterProcess:
+    """`FirstProcess` for the first process that calls it with this path; `LaterProcess` for later ones (the children)."""
     try:
         with pathlib.Path(marker_path).open('x', encoding='utf-8') as handle:
             handle.write(str(os.getpid()))
     except FileExistsError:
-        return False
-    return True
+        return LaterProcess(marker_path=marker_path)
+    return FirstProcess()

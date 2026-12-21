@@ -1474,7 +1474,7 @@ pub(crate) async fn run_rerun(
             }
         }
         RunId::Workflow(id) => {
-            let request = wire::rerun_workflow_request(id, key, reason, None).map_err(Ok)?;
+            let request = wire::rerun_workflow_request(id, key, reason, None, None).map_err(Ok)?;
             match client.shared.link.run::<RerunWorkflowRun>(request).await {
                 Ok(answer) => Ok(RerunFacts::Workflow(answer.answer)),
                 Err(refusal) => Err(Err(refusal)),

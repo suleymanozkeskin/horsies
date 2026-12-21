@@ -702,13 +702,22 @@ async fn seed_registries(
     fx: &crate::test_support::task_send_fixture::TaskSendFixture,
 ) {
     let queue = fx.ids.queues["default"];
+    let wf_class: i16 = client
+        .query_one(
+            "INSERT INTO horsies.horsies_retention_classes (retention_class_id, family, kind, period_days, leaf_days) \
+             VALUES (90, 2, 1, 14, 1) RETURNING retention_class_id",
+            &[],
+        )
+        .await
+        .expect("seed workflow retention class")
+        .get(0);
     client
         .batch_execute(&format!(
             "INSERT INTO horsies.horsies_workflows (workflow_id, form, name) VALUES (9001, 1, 'billing'); \
              INSERT INTO horsies.horsies_workflow_versions (workflow_version_id, workflow_id, \
                  wake_up_queue_id, wake_up_priority, version, execution_mode, run_deadline_kind, \
-                 registered_at) \
-                 VALUES (9021, 9001, {queue}, 50, 3, 1, 2, horsies.horsies_now()); \
+                 registered_at, retention_class_id) \
+                 VALUES (9021, 9001, {queue}, 50, 3, 1, 2, horsies.horsies_now(), {wf_class}); \
              INSERT INTO horsies.horsies_signal_names (signal_name_id, workflow_id, buffer_limit, name) \
                  VALUES (9051, 9001, 8, 'approval'); \
              INSERT INTO horsies.horsies_schedule_names (schedule_name_id, name) VALUES (9031, 'nightly'); \

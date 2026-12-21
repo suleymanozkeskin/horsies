@@ -333,22 +333,28 @@ class _Generator:
             blocked.update({'inline', 'database'})
         if self.mode != 'shared_async':
             blocked.add('inline')
-        match self.rng.pick_text('step_kind', self._gated('step_kind', blocked)):
+        picked = self.rng.pick_text('step_kind', self._gated('step_kind', blocked))
+        match picked:
             case 'queued':
                 return 'queued'
             case 'inline':
                 return 'inline'
-            case _:
+            case 'database':
                 return 'database'
+            case _:
+                raise AssertionError(f'step_kind site gave {picked}')
 
     def _on_fail(self) -> OnFail:
-        match self.rng.pick_text('on_fail', WEIGHTS['on_fail']):
+        picked = self.rng.pick_text('on_fail', WEIGHTS['on_fail'])
+        match picked:
             case 'continue':
                 return OnFailContinue()
             case 'return_err':
                 return OnFailReturnErr(self._code())
-            case _:
+            case 'return_outcome':
                 return OnFailReturnOutcome()
+            case _:
+                raise AssertionError(f'on_fail site gave {picked}')
 
     # --- durable ---------------------------------------------------------------------------------------------
 
@@ -737,14 +743,17 @@ class _Generator:
         if join is None:
             return ()
         has_value = {n.id for n in earlier if isinstance(n, (TaskNode, ChildNode, SignalWaitNode))}
-        match self.rng.pick_text('bind_kind', WEIGHTS['bind_kind']):
+        picked = self.rng.pick_text('bind_kind', WEIGHTS['bind_kind'])
+        match picked:
             case 'value':
                 needed = [r.node for r in join.refs if isinstance(join, AllOf) and not r.ended and r.node in has_value]
                 return (ValueOf(needed[0]),) if needed else ()
             case 'outcome':
                 return (OutcomeOf(join.refs[self.rng.choose_index('bind_pick', len(join.refs))].node),)
-            case _:
+            case 'none':
                 return ()
+            case _:
+                raise AssertionError(f'bind_kind site gave {picked}')
 
     def _graph_end(self, nodes: tuple[Node, ...]) -> GraphEnd:
         valued = [n.id for n in nodes if isinstance(n, (TaskNode, ChildNode, SignalWaitNode))]

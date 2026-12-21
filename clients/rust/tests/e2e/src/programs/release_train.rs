@@ -256,6 +256,7 @@ macro_rules! async_program {
 
             pub struct BreakTask;
 
+            #[horsies::task]
             impl Task for BreakTask {
                 const NAME: &'static str = "cmp08_break";
                 type Input = BuildIn;
@@ -291,6 +292,7 @@ macro_rules! async_program {
 
             pub struct InnerBreakTask;
 
+            #[horsies::task]
             impl Task for InnerBreakTask {
                 const NAME: &'static str = "cmp08_inner_break";
                 type Input = BuildIn;
@@ -386,6 +388,7 @@ macro_rules! async_program {
 
             pub struct LintTask;
 
+            #[horsies::task]
             impl Task for LintTask {
                 const NAME: &'static str = "cmp08_lint";
                 type Input = LintIn;

@@ -414,7 +414,19 @@ impl DeadWorkerEntryReleaser for TaskEndDeadWorkerReleaser {
                 .await
                 .map_err(|err| match err {
                     TerminalizationError::Broker(broker) => broker,
-                    other => BrokerError::HistoryReadContract(other.to_string()),
+                    other @ (TerminalizationError::BatchTooLarge { .. }
+                    | TerminalizationError::DuplicateTaskRunId { .. }
+                    | TerminalizationError::MissingFence { .. }
+                    | TerminalizationError::FenceTaskRunIdMismatch { .. }
+                    | TerminalizationError::MissingSeatEnd { .. }
+                    | TerminalizationError::ExitFacts { .. }
+                    | TerminalizationError::InvalidErrorCode { .. }
+                    | TerminalizationError::RetryDelayOverflow { .. }
+                    | TerminalizationError::SuspectCountOutOfRange { .. }
+                    | TerminalizationError::ValueCodec { .. }
+                    | TerminalizationError::Decode { .. }) => {
+                        BrokerError::HistoryReadContract(other.to_string())
+                    }
                 })?;
 
                 for (task_run_id, outcome) in &batch_outcome.results {
@@ -1551,6 +1563,7 @@ mod dead_worker_releaser_tests {
                 run_hooks: vec![],
                 step_definitions: vec![],
                 signals: vec![],
+                retention: Some(RetentionKind::Period { days: 14 }),
             }],
             code_schedules: vec![],
             cluster_settings: ClusterSettingsDeclaration {

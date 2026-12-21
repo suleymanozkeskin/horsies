@@ -337,7 +337,7 @@ fn is_path_separator(tokens: &[TokenTree], at: usize) -> bool {
     is_punct(tokens.get(at), ':') && is_punct(tokens.get(at + 1), ':')
 }
 
-fn ident_text(token: Option<&TokenTree>) -> Option<String> {
+pub(crate) fn ident_text(token: Option<&TokenTree>) -> Option<String> {
     match token {
         Some(TokenTree::Ident(ident)) => Some(ident.to_string()),
         _ => None,
@@ -707,7 +707,7 @@ struct ImplParts {
     body_function: TokenStream,
 }
 
-fn compile_error(span: Span, message: &str) -> TokenStream {
+pub(crate) fn compile_error(span: Span, message: &str) -> TokenStream {
     quote::quote_spanned!(span=> ::core::compile_error!(#message);)
 }
 
@@ -790,7 +790,7 @@ fn body_item_start(items: &[TokenTree], function: &str) -> Option<usize> {
 /// The items of the impl with `#[deny(unused_must_use)]` on the body function (`run` or `build`): a body that drops an
 /// outcome does not compile, whatever lints the crate of the body sets. The Rust client has no run-time check of
 /// dropped outcomes; this attribute is the check. Pure.
-fn items_with_denied_must_use(items: &[TokenTree], function: &str) -> Vec<TokenTree> {
+pub(crate) fn items_with_denied_must_use(items: &[TokenTree], function: &str) -> Vec<TokenTree> {
     let Some(start) = body_item_start(items, function) else {
         return items.to_vec();
     };

@@ -46,13 +46,19 @@ worker stopped (STOP_SIGNAL) at 2026-12-18T13:27:15.785842+00:00
 
 The cause is `STOP_SIGNAL` or `DRAIN_REQUEST`.
 
-| Exit code | Meaning | Output |
-|-----------|---------|--------|
-| 0 | The worker stopped by a stop signal or a drain request. | The line above on stdout. |
-| 2 | The worker refused to start or serve. The cause is a closed code. | `worker refused (<CODE>): <detail>` on stderr. |
-| 3 | A transient cause stopped the start or the serve, for example an unreachable database. The same command again can succeed. | `worker transient error (<CODE>): <detail>` on stderr. |
-| 4 | The object of the locator is not an app, or the arguments are wrong. | The reason on stderr. |
-| 5 | The import of the app failed. | `APP_IMPORT_RAISED: <cause>` on stderr. |
+The worker exit status comes from `WorkerExitCode` (`WORKER_EXIT_CODE_NUMBERS`):
+
+| Exit code | `WorkerExitCode` | Meaning | Output |
+|-----------|------------------|---------|--------|
+| 0 | `STOPPED` | The worker stopped by a stop signal or a drain request. | The line above on stdout. |
+| 1 | `CONFIG_INVALID` | Invalid configuration (or an invalid call other than `WORKER_CONFIG_MISSING`). | `worker refused (<CODE>): <detail>` on stderr. |
+| 2 | `WORKER_CONFIG_MISSING` | The app has no worker configuration. | `worker refused (<CODE>): <detail>` on stderr. |
+| 3 | `DEPLOYMENT_PROBLEM` | Non-retryable deployment, schema, registration, or child-pool problem. | `worker refused (<CODE>): <detail>` on stderr. |
+| 4 | `DATABASE_UNREACHABLE` | A transient cause stopped the start or the serve, for example an unreachable database. The same command again can succeed. | `worker transient error (<CODE>): <detail>` on stderr. |
+| 5 | `SELF_STOPPED_BY_LIVENESS` | Self-stop triggered by the worker liveness watchdog. | Error line on stderr. |
+| 6 | `MODULE_IMPORT_FAILED` | The import of the app failed. | `APP_IMPORT_RAISED: <cause>` on stderr. |
+| 7 | `SELF_STOPPED_BY_SCHEMA` | Self-stop because the database schema moved past this build. | Error line on stderr. |
+| 64 | `USAGE_INVALID` | The object of the locator is not an app, or the arguments are wrong. | The reason on stderr. |
 
 An example of exit 2:
 
@@ -71,11 +77,15 @@ A child process of a worker exits with a code that the worker reads to name how 
 | 71 | The parent worker is gone. |
 | 72 | The parent sent a malformed frame, or a frame over the bounds. |
 | 73 | The child arguments cannot be used. |
+| 74 | After a stop frame, executor threads were still running when the child left. |
 | 75 | The child start failed, after a report that names the cause. |
 | 76 | A child that the preload process forked did not reparent to the worker. |
 | 78 | The worker speaks another protocol version. The worker and its children come from different builds. |
 | 80 | The core of the child stopped. |
+| 81 | A shared thread child exceeded its memory limit and exited itself. |
 | 83 | The run lease of the child ended while it held a run. |
+| 84 | The workflow engine panicked outside the body. |
+| 85 | A seat of a thread child was lost while holding runs. |
 | 173 | A child start hook failed or ran past its bound. |
 
 ## `horsies check`
@@ -106,13 +116,16 @@ check passed: 2 definitions, 0 builders
 [DEFAULT] retention (workflow order version 1): 7 days
 ```
 
-`--live` runs the static check first. If it finds a problem, the command stops with the exit code 2 and reads nothing from the database. Otherwise it reads the database and its server settings and prints `live check passed`, or the problems and findings of the database. A problem blocks. A finding is advice.
+`--live` runs the static check first. If it finds a problem, the command stops with the exit code 2 and reads nothing from the database. Otherwise it prints **no** static `check passed:` or `[DEFAULT]` lines; it prints any static `[FINDING]` lines to stderr, then `installation id: <id>` to stdout, followed by either `live check passed` on stdout or the problems and findings of the database on stderr. A problem blocks. A finding is advice.
 
 ```text
+installation id: 0193c3f2-7a3b-4c1d-8e9f-0a1b2c3d4e5f
 [FINDING] SYNCHRONOUS_REPLICATION_OFF (server): synchronous_standby_names names no standby: no commit waits for one
 [PROBLEM] IDLE_TRANSACTION_TIMEOUT_OFF (server): idle_in_transaction_session_timeout is 0: a frozen client holds its locks
 [FINDING] AUTOVACUUM_NAPTIME_ABOVE_ONE_SECOND (server): autovacuum_naptime is 60s; the limit is 1 s
 ```
+
+The exit status comes from the closed `CheckExitCode` set of the core:
 
 | Exit code | Meaning |
 |-----------|---------|
@@ -120,8 +133,8 @@ check passed: 2 definitions, 0 builders
 | 1 | Findings only. |
 | 2 | At least one problem, or the database refused the check. A database with no schema gives `DATABASE_SCHEMA_OBJECT_MISSING` until a worker has installed the schema. |
 | 3 | A transient cause stopped the live check. |
-| 4 | The arguments are wrong, or `--live` was given for a `Definitions` object. |
 | 5 | The import of the app failed. |
+| 64 | The arguments are wrong, or `--live` was given for a `Definitions` object. |
 
 The code of a problem is a name of a closed set. Examples: `DEFINITION_REFERENCED_NOT_LISTED`, `SCHEDULE_NAME_REPEATED`, `WORKER_HAS_NO_CHILD_PROCESSES`, `DURABLE_BODY_READS_CLOCK`, `GRAPH_BUILDER_RAISED_ON_CHECK_INPUT`, `SYNCHRONOUS_REPLICATION_OFF`.
 
@@ -148,7 +161,7 @@ SELECT installation_id FROM horsies.horsies_installation;
 | No installation row, or no installation table | `installation reset refused: <NOT_RECORDED or NO_INSTALLATION_TABLE>` on stderr | 2 |
 | The statement was sent and the answer is lost | `installation reset outcome unknown: <cause>` on stderr | 3 |
 | Any other failure | `installation reset failed: <cause>` on stderr | 3 |
-| `--current` is not a UUID | `invalid installation UUID` on stderr | 4 |
+| `--current` is not a UUID | `invalid installation UUID` on stderr | 64 |
 
 After an unknown outcome, read the stored id. An id other than `--current` means the reset happened. A repeat of a reset that happened gives the exit code 2, because the stored id is then not `--current`.
 
@@ -163,4 +176,4 @@ After an unknown outcome, read the stored id. An id other than `--current` means
 
 ## Module Entry
 
-`python -m horsies.core.cli` runs the same commands. Use the `horsies` command in scripts and supervisors. A wrong argument gives the exit code 4 through `horsies`.
+`python -m horsies.core.cli` runs the same commands. Use the `horsies` command in scripts and supervisors. A wrong argument gives the exit code 64 through `horsies`.

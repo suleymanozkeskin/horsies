@@ -13,12 +13,16 @@ from __future__ import annotations
 import asyncio
 import importlib
 import sys
-from typing import Any
+
+import horsies
 
 
-def load(locator: str) -> Any:
+def load(locator: str) -> horsies.AsyncHorsies | horsies.Horsies:
     module_name, _, attribute = locator.partition(':')
-    return getattr(importlib.import_module(module_name), attribute)
+    module = importlib.import_module(module_name)
+    value: object = getattr(module, attribute)  # kein-slop: ignore[no-dynamic-getattr] -- the locator names the module and the attribute of the user app to serve
+    assert isinstance(value, (horsies.AsyncHorsies, horsies.Horsies)), f'{locator} is not an app'
+    return value
 
 
 def main(argv: list[str]) -> int:
@@ -28,8 +32,10 @@ def main(argv: list[str]) -> int:
     app = load(argv[2])
     match argv[1]:
         case 'async':
+            assert isinstance(app, horsies.AsyncHorsies), app
             outcome = asyncio.run(app.serve())
         case _:
+            assert isinstance(app, horsies.Horsies), app
             outcome = app.serve()
     print(f'serve() answered {outcome}', flush=True)
     return 0 if type(outcome).__name__ == 'Ok' else 1

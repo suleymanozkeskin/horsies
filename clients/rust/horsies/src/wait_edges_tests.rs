@@ -142,14 +142,48 @@ fn a_limited_durable_function_that_runs_an_unlimited_one_that_runs_it_back_fails
 }
 
 #[test]
-fn a_durable_function_that_runs_a_child_without_naming_it_lists_every_workflow_except_itself() {
+fn a_durable_function_with_an_unnameable_child_call_and_no_waits_on_is_refused() {
     assert_eq!(
-        sent_edges(&programs::dynamic_parent()),
-        expected(&[
-            ("we_dynamic_parent", &["we_limited_child"]),
-            ("we_limited_child", &["we_task"]),
-        ])
+        problem_codes(&programs::dynamic_parent()),
+        [CheckProblemCode::WaitTargetsNotDeclared]
     );
+}
+
+#[test]
+fn a_durable_function_with_an_unnameable_child_call_and_waits_on_passes_with_stable_edges() {
+    let base = programs::dynamic_parent_with_waits_on();
+    let with_extra = programs::dynamic_parent_with_waits_on_and_unrelated_task();
+    assert_eq!(problem_codes(&base), []);
+    assert_eq!(problem_codes(&with_extra), []);
+    let expected_edges = BTreeMap::from([
+        (
+            "we_dynamic_parent_declared".to_owned(),
+            (
+                vec!["we_limited_child".to_owned()],
+                vec!["we_limited_child".to_owned()],
+            ),
+        ),
+        (
+            "we_limited_child".to_owned(),
+            (vec!["we_task".to_owned()], Vec::new()),
+        ),
+    ]);
+    assert_eq!(sent_edges(&base), expected_edges);
+    assert_eq!(sent_edges(&with_extra), expected_edges);
+}
+
+#[test]
+fn an_unnameable_task_call_with_waits_on_keeps_its_edges_when_an_unrelated_task_is_added() {
+    let base = programs::dynamic_task_parent_with_waits_on();
+    let with_extra = programs::dynamic_task_parent_with_waits_on_and_unrelated_task();
+    assert_eq!(problem_codes(&base), []);
+    assert_eq!(problem_codes(&with_extra), []);
+    let expected_edges = BTreeMap::from([(
+        "we_dynamic_task_parent".to_owned(),
+        (vec!["we_task".to_owned()], vec!["we_task".to_owned()]),
+    )]);
+    assert_eq!(sent_edges(&base), expected_edges);
+    assert_eq!(sent_edges(&with_extra), expected_edges);
 }
 
 #[test]
@@ -160,6 +194,7 @@ fn a_schedule_without_the_limit_key_field_is_refused_by_check() {
         other: String,
     }
     struct KeyedMissingTask;
+    #[crate::task]
     impl crate::Task for KeyedMissingTask {
         const NAME: &'static str = "rs_missing_key_task";
         type Input = OtherIn;
@@ -212,6 +247,7 @@ fn a_schedule_with_a_non_canonical_limit_key_value_is_refused_by_check() {
         tenant: f64,
     }
     struct KeyedFloatTask;
+    #[crate::task]
     impl crate::Task for KeyedFloatTask {
         const NAME: &'static str = "rs_float_key_task";
         type Input = FloatKeyIn;

@@ -1,136 +1,144 @@
 ---
 title: Getting Started
-summary: Add the horsies crate, define a task, build the app in one binary that is the worker and the producer, run a worker, and send the task.
-related: [../tasks/defining-tasks, ../configuration/app-config, ../workers/worker-setup, ../cli, ../tasks/sending-tasks]
+summary: Add the horsies crate, define a task with impl Task and #[horsies::task], build the client in your binary, run a worker and send the task.
+related: [../tasks/defining-tasks, ../configuration/app-config, ../workers/worker-setup, ../tasks/sending-tasks, ../tasks/retrieving-results]
 tags: [rust, quick start, install, first task, worker]
 ---
 
 # Getting Started
 
-One binary of a Rust app is the producer, the worker and each child of the worker. `main` builds the app, registers the tasks, and hands the command line to `horsies::cli::run`, which runs the worker, the scheduler or the check. This page builds an app with one task, runs a worker, and sends the task.
+A Rust app is one binary. Its `main` builds the `Client` from its `Definitions` and `Config`, and calls `serve()` to
+run the worker. The task body, the sender and the worker all use the same `Definitions`.
 
 ## Prerequisites
 
-- Rust 1.91 or later.
-- A PostgreSQL database for the app. A database belongs to one client: the core refuses a database that the Python client installed.
+- Rust 1.95 or later.
+- A PostgreSQL 16 to 18 database for the app. Older servers are refused with `DATABASE_SERVER_VERSION_UNSUPPORTED`. A database belongs to one client: the core refuses a database that the Python client installed.
 
 ## Add the Crate
 
 ```bash
 cargo add horsies
 cargo add tokio --features rt-multi-thread,macros
+cargo add serde --features derive
 ```
 
-The default feature `cli` gives `horsies::cli::run`. The other features are `web` (the monitoring UI), `tokio-postgres` and `sqlx` (rerun in the caller's transaction). See [Overview](/horsies/rust/).
+Cargo features `tokio-postgres` and `sqlx` give the `CallerConnection` adapters of caller transactions. No feature is on by default. See [Overview](/horsies/rust/).
 
 ## Write the App
 
 ```rust
-use std::collections::BTreeMap;
-use std::convert::Infallible;
-use std::process::ExitCode;
 use std::time::Duration;
 
 use horsies::{
-    task, AppConfig, KeyHorizon, OutageTolerance, Horsies, IsolatedChildren, TaskError, TaskOutcome, WaitLimit,
-    WorkerProfile,
+    Attempt, AttemptStop, Client, Config, Database, Definitions, Execution, NoError, Reason, SendOutcome,
+    SharedAsyncProcesses, SharedProcessSpec, Task, TaskSpec, WaitAnswer, WaitError, Worker,
 };
+use serde::{Deserialize, Serialize};
 
-const DATABASE_URL: &str = "postgresql://postgres:postgres@localhost:5432/horsies";
-
-#[task("greet")]
-async fn greet(name: String) -> Result<String, TaskError<Infallible>> {
-    Ok(format!("hello, {name}"))
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Greeting {
+    pub name: String,
 }
 
-/// Every process builds the same app: the producer, the worker and each child.
-fn build_app() -> Result<Horsies, Box<dyn std::error::Error>> {
-    let profile = WorkerProfile {
-        isolated: IsolatedChildren::new(2).into(),
-        ..WorkerProfile::default()
-    };
-    let config = AppConfig {
-        worker_profiles: BTreeMap::from([("default".to_owned(), profile)]),
-        ..AppConfig::from_database_url(DATABASE_URL, OutageTolerance::none(), KeyHorizon::from_days(1).expect("one day is a key horizon"))
-    };
-    let mut app = Horsies::new(config)?;
-    let _greet = greet::register(&mut app)?;
-    Ok(app)
-}
+pub struct Greet;
 
-async fn send_greeting(app: &Horsies) -> Result<(), Box<dyn std::error::Error>> {
-    let handle = greet::send(app, "world".to_owned()).await?;
-    match handle.get(WaitLimit::Within(Duration::from_secs(30))).await? {
-        TaskOutcome::Succeeded(greeting) => println!("{greeting}"),
-        TaskOutcome::Failed(error) => println!("greet failed: {}", error.code().as_str()),
+#[horsies::task]
+impl Task for Greet {
+    const NAME: &'static str = "greet";
+    type Input = Greeting;
+    type Output = String;
+    type Error = NoError;
+
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, Duration::from_secs(10))
     }
-    Ok(())
-}
 
-fn run_send(app: Horsies) -> ExitCode {
-    let runtime = match tokio::runtime::Runtime::new() {
-        Ok(runtime) => runtime,
-        Err(error) => {
-            eprintln!("the runtime did not start: {error}");
-            return ExitCode::FAILURE;
-        }
-    };
-    match runtime.block_on(send_greeting(&app)) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("{error}");
-            ExitCode::FAILURE
-        }
+    async fn run(_attempt: Attempt, input: Greeting) -> Result<String, AttemptStop<NoError>> {
+        Ok(format!("hello {}", input.name))
     }
 }
 
-fn main() -> ExitCode {
-    let app = match build_app() {
+pub fn definitions() -> Definitions {
+    Definitions::new().task::<Greet>()
+}
+
+pub fn build_app(database_url: &str) -> Result<Client, horsies::InvalidConfig> {
+    let processes = SharedAsyncProcesses::new(SharedProcessSpec {
+        count: 1,
+        seats_per_process: 16,
+        max_drain_time: Duration::from_secs(30),
+    });
+    let config = Config::new(Database::new(database_url))
+        .worker(Worker::new("main-worker").shared_async(processes));
+    Client::create(definitions(), config)
+}
+
+pub async fn send_greeting(app: &Client) -> String {
+    let run = match app.send(Greet::call(Greeting { name: "world".to_owned() })).await {
+        SendOutcome::Sent(sent) => sent.run,
+        SendOutcome::NotSent(reason) => return format!("not sent: {}", reason.code()),
+        SendOutcome::MaybeSent(maybe) => return format!("reply lost, repair with app.repeat: {}", maybe.reason),
+    };
+    match app.wait(&run, Duration::from_secs(30)).await {
+        Ok(WaitAnswer::Completed(greeting)) => greeting,
+        Ok(WaitAnswer::StillOpen(open)) => format!("still open: {}", open.state),
+        Err(WaitError::Failed(error)) => format!("greet failed: {}", error.code()),
+        Err(WaitError::NotCompleted(failure)) => format!("greet ended without a value: {}", failure.reason),
+        Err(WaitError::NotRead(reason)) => format!("wait failed: {}", reason.code()),
+    }
+}
+```
+
+## Run the Worker and Send the Task
+
+Build the binary with `main` that calls `app.serve().await`:
+
+```rust
+use std::process::ExitCode;
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    let Ok(database_url) = std::env::var("DATABASE_URL") else {
+        eprintln!("DATABASE_URL is not set");
+        return ExitCode::from(2);
+    };
+    let app = match build_app(&database_url) {
         Ok(app) => app,
-        Err(refused) => {
-            eprintln!("{refused}");
-            return ExitCode::FAILURE;
+        Err(invalid) => {
+            eprintln!("invalid config: {:?}", invalid.problems);
+            return ExitCode::from(2);
         }
     };
-    match std::env::args_os().nth(1) {
-        Some(command) if command == "send" => run_send(app),
-        Some(_) | None => horsies::cli::run(app),
+    let served = app.serve().await;
+    app.close().await;
+    match served {
+        Ok(stopped) => {
+            println!("worker stopped: {}", stopped.cause);
+            ExitCode::SUCCESS
+        }
+        Err(reason) => {
+            eprintln!("worker not served: {reason:?}");
+            ExitCode::from(1)
+        }
     }
 }
 ```
 
-- `#[task("greet")]` defines the task `greet`. Its parameter `name` is stored under its name: the input `{"name": "world"}`. See [Defining Tasks](/horsies/rust/tasks/defining-tasks/).
-- `Horsies::new` does no I/O. The app connects at its first operation and installs the schema there. See [App Config](/horsies/rust/configuration/app-config/).
-- The worker profile `default` has two isolated children. It does not set `preload`: the default, `ChildPreload::NoPreload`, is the only value that a Rust worker takes. See [Worker Setup](/horsies/rust/workers/worker-setup/).
-- `greet::send(app, ...)` sends through the app that registered `greet`. `get` waits for the outcome. See [Sending Tasks](/horsies/rust/tasks/sending-tasks/) and [Retrieving Results](/horsies/rust/tasks/retrieving-results/).
-- The worker starts this binary again for each child, with arguments of its own. `horsies::cli::run` serves them. Every line of `main` before it runs in each child too: build the app there and start nothing else.
-
-## Run It
-
-Start a worker of the profile `default`:
-
-```bash
-cargo run -- worker --profile default
-```
-
-In a second terminal, send the task:
-
-```bash
-cargo run -- send
-```
-
-```text
-hello, world
-```
-
-`cargo run -- check` checks the app without a database. The commands, their options and their exit codes are on [CLI Reference](/horsies/rust/cli/).
+- `#[horsies::task]` is required on `impl Task` and `impl BlockingTask`. It denies `unused_must_use` on the body `run`, so a dropped outcome fails to compile. An impl without it fails with E0046 and names the hidden item `TASK_ATTRIBUTE`; that error means the attribute is missing. See [Defining Tasks](/horsies/rust/tasks/defining-tasks/).
+- `Client::create` does no I/O. It checks the settings and the definitions and returns `Ok(client)` or `Err(InvalidConfig)` with every problem at once. The client connects at its first operation. See [App Config](/horsies/rust/configuration/app-config/).
+- The worker has one shared async child process with 16 seats. A task of `Execution::Shared` with `impl Task` runs in an async seat of that process. See [Worker Setup](/horsies/rust/workers/worker-setup/).
+- `app.send(Greet::call(input))` does not wait for the result; it answers `SendOutcome`. `app.wait(&run, max_wait)` waits for the end and answers `WaitAnswer` or `WaitError`. See [Sending Tasks](/horsies/rust/tasks/sending-tasks/) and [Retrieving Results](/horsies/rust/tasks/retrieving-results/).
+- A task body runs in a child process. The worker starts this binary again with child arguments. Build the client in `main` before any work with side effects. `horsies::check(&definitions())` checks the app without a database.
 
 ## Next Steps
 
 | Topic | Page |
 |-------|------|
-| Task attributes, execution classes, retries, `TaskRuntime` | [Defining Tasks](/horsies/rust/tasks/defining-tasks/) |
+| Task definitions, execution modes, timeout, cancel grace, retries | [Defining Tasks](/horsies/rust/tasks/defining-tasks/) |
 | Errors of a task and their codes | [Task Errors](/horsies/rust/tasks/errors/) |
+| Sending and waiting | [Sending Tasks](/horsies/rust/tasks/sending-tasks/) and [Retrieving Results](/horsies/rust/tasks/retrieving-results/) |
+| App config and definitions | [App Config](/horsies/rust/configuration/app-config/) |
 | Workflows | [Workflow API](/horsies/rust/concepts/workflows/workflow-api/) |
 | Schedules | [Schedule Config](/horsies/rust/scheduling/schedule-config/) |
 | A program with no tokio runtime | [Blocking API](/horsies/rust/tasks/blocking-api/) |

@@ -9,7 +9,7 @@ import os
 import subprocess
 import sys
 from datetime import timedelta
-from typing import Any, Final
+from typing import Any, Final, Never, cast
 
 import pytest
 
@@ -29,6 +29,7 @@ from tests.e2e.scenarios.programs.deploy_check import (
     VERDICT_SIGNAL,
     Filed,
     Permit,
+    Stamped,
     Verdict,
     program,
 )
@@ -78,6 +79,10 @@ async def test_obs_02_check_live_names_what_a_deploy_would_break_and_the_command
     scenario: Scenario,
 ) -> None:
     permit, notice = program(PERMIT_BUILD), program(NOTICE_BUILD)
+    permit_review = permit.permit_review
+    file_permit = permit.file_permit
+    lookup = permit.lookup
+    assert permit_review is not None and file_permit is not None and lookup is not None, 'build 1 has the review workflow and its tasks'
     url = scenario.url
     worker = scenario.workers.start(LOCATOR, name='w3', env={URL_VARIABLE: url, BUILD_VARIABLE: str(SHARED_WORKER_BUILD)})
     async with open_app(permit.definitions, url) as app, open_app(notice.definitions, url) as app_notice:
@@ -88,7 +93,7 @@ async def test_obs_02_check_live_names_what_a_deploy_would_break_and_the_command
         baseline = server_problems(await app.ops.check_live())
         runs: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         for label in (P1, P2):
-            started = await when_range_open(lambda label=label: app.start(permit.permit_review, Permit(permit_id=label)))
+            started = await when_range_open(lambda label=label: app.start(permit_review, Permit(permit_id=label)))
             assert isinstance(started, horsies.Started), started
             runs[label] = started.run
             await wait_suspended_in(app, started.run, horsies.StepKind.WAIT_FOR_FIRST, what=f'{label} waiting for its verdict')
@@ -108,8 +113,8 @@ async def test_obs_02_check_live_names_what_a_deploy_would_break_and_the_command
              '2 open runs; this build does not declare the version'),
             (horsies.CheckProblemCode.AWAITED_SIGNAL_REMOVED, 'PROBLEM', f'workflow {PERMIT_WORKFLOW} signal {VERDICT_SIGNAL}',
              '2 runs await it; this build does not declare it'),
-            (horsies.CheckProblemCode.REFERENCED_TASK_REMOVED, 'PROBLEM', permit.file_permit.name, waits_on),
-            (horsies.CheckProblemCode.REFERENCED_TASK_REMOVED, 'PROBLEM', permit.lookup.name, waits_on),
+            (horsies.CheckProblemCode.REFERENCED_TASK_REMOVED, 'PROBLEM', file_permit.name, waits_on),
+            (horsies.CheckProblemCode.REFERENCED_TASK_REMOVED, 'PROBLEM', lookup.name, waits_on),
         ], removed
 
         # The command: the exit code says the worst kind of problem (none 0, findings 1, problems 2) and the lines name
@@ -141,14 +146,20 @@ async def test_obs_02_check_live_names_what_a_deploy_would_break_and_the_command
         )
         await live_worker_id(app, registrar.pid)
         registrar.terminate()
-        isolated = await app.send(permit.isolated_report, Permit(permit_id='R1'))
+        isolated_report = permit.isolated_report
+        assert isolated_report is not None, 'build 1 has isolated_report'
+        # SAFETY: build 1 has isolated_report as a task from Permit to Stamped; the Program field is Any | None
+        isolated_report_task = cast('horsies.Task[Permit, Stamped, Never]', isolated_report)
+        isolated = await app.send(isolated_report_task, Permit(permit_id='R1'))
         assert isinstance(isolated, horsies.Sent), isolated
         with_worker = route_problems(await app.ops.check_live())
         assert list(with_worker) == ['queue default ISOLATED'], with_worker
         assert 'no live worker serves the route' in with_worker['queue default ISOLATED'].detail
         assert with_worker['queue default ISOLATED'].severity == 'FINDING'
         worker.terminate()
-        shared = await app.send(permit.lookup, Permit(permit_id='R2'))
+        # SAFETY: build 1 has lookup as a task from Permit to Stamped; the Program field is Any | None
+        lookup_task = cast('horsies.Task[Permit, Stamped, Never]', lookup)
+        shared = await app.send(lookup_task, Permit(permit_id='R2'))
         assert isinstance(shared, horsies.Sent), shared
         without_worker = route_problems(await app.ops.check_live())
         assert sorted(without_worker) == ['queue default ISOLATED', 'queue default SHARED_ASYNC'], without_worker
@@ -168,14 +179,16 @@ async def test_obs_02_check_live_names_what_a_deploy_would_break_and_the_command
             await inv.check_workflow_end(app, runs[label], horsies.RunEndKind.COMPLETED, end)
             ends.append((runs[label], end))
         await check_fresh_app_reads(permit.definitions, url, ends)
-        cancelled = await app.cancel(isolated.run, reason='no worker serves the isolated route')
+        cancelled = await app.cancel(
+            isolated.run, scope=horsies.CancelScope.STOP_IF_RUNNING, reason='no worker serves the isolated route'
+        )
         assert isinstance(cancelled, horsies.Applied), cancelled
         inv.check_effects_once(url, {'lookup': {P1, P2, 'R2'}, 'file': {P1, P2}})
         await inv.check_no_stuck_run(app)
         assert program_problems(await app.ops.check_live()) == []
 
 
-def server_problems(checked: Any) -> list[tuple[Any, str, str, str]]:
+def server_problems(checked: object) -> list[tuple[horsies.CheckProblemCode, str, str, str]]:  # SAFETY: `checked` is the result of ops.check_live; the function narrows it by isinstance
     """The problems of the live check that name the server, as (code, severity, subject, detail)."""
     if isinstance(checked, horsies.LiveCheckPassed):
         return []
@@ -183,7 +196,7 @@ def server_problems(checked: Any) -> list[tuple[Any, str, str, str]]:
     return [(p.code, p.severity, p.subject.text, p.detail) for p in checked.problems if p.subject.text == 'server']
 
 
-def program_problems(checked: Any) -> list[Any]:
+def program_problems(checked: object) -> list[horsies.ConfigProblem]:  # SAFETY: `checked` is the result of ops.check_live; the function narrows it by isinstance
     """The problems of the live check that do not name the server, in the order of the check."""
     if isinstance(checked, horsies.LiveCheckPassed):
         return []

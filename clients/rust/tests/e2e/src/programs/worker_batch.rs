@@ -212,6 +212,7 @@ macro_rules! async_program {
             use super::*;
 
             pub struct PriceBatch;
+            #[horsies::task]
             impl Task for PriceBatch {
                 const NAME: &'static str = "wrk01_price_batch";
                 type Input = PriceIn;
@@ -242,6 +243,7 @@ macro_rules! async_program {
             }
 
             pub struct ReserveStock;
+            #[horsies::task]
             impl Task for ReserveStock {
                 const NAME: &'static str = "wrk01_reserve_stock";
                 type Input = ReserveIn;
@@ -265,6 +267,7 @@ macro_rules! async_program {
             }
 
             pub struct PackItem;
+            #[horsies::task]
             impl Task for PackItem {
                 const NAME: &'static str = "wrk01_pack_item";
                 type Input = PackItemIn;
@@ -293,6 +296,7 @@ macro_rules! async_program {
             }
 
             pub struct SealBox;
+            #[horsies::task]
             impl Task for SealBox {
                 const NAME: &'static str = "wrk01_seal_box";
                 type Input = SealIn;
@@ -322,6 +326,7 @@ macro_rules! async_program {
             }
 
             pub struct ShipOrder;
+            #[horsies::task]
             impl Task for ShipOrder {
                 const NAME: &'static str = "wrk01_ship_order";
                 type Input = ShipIn;
@@ -346,6 +351,7 @@ macro_rules! async_program {
             }
 
             pub struct Summarize;
+            #[horsies::task]
             impl Task for Summarize {
                 const NAME: &'static str = "wrk01_summarize";
                 type Input = SummaryIn;
@@ -587,6 +593,7 @@ pub mod shared_thread {
     use super::*;
 
     pub struct PriceBatch;
+    #[horsies::task]
     impl BlockingTask for PriceBatch {
         const NAME: &'static str = "wrk01_price_batch";
         type Input = PriceIn;
@@ -617,6 +624,7 @@ pub mod shared_thread {
     }
 
     pub struct ReserveStock;
+    #[horsies::task]
     impl BlockingTask for ReserveStock {
         const NAME: &'static str = "wrk01_reserve_stock";
         type Input = ReserveIn;
@@ -640,6 +648,7 @@ pub mod shared_thread {
     }
 
     pub struct PackItem;
+    #[horsies::task]
     impl BlockingTask for PackItem {
         const NAME: &'static str = "wrk01_pack_item";
         type Input = PackItemIn;
@@ -668,6 +677,7 @@ pub mod shared_thread {
     }
 
     pub struct SealBox;
+    #[horsies::task]
     impl BlockingTask for SealBox {
         const NAME: &'static str = "wrk01_seal_box";
         type Input = SealIn;
@@ -694,6 +704,7 @@ pub mod shared_thread {
     }
 
     pub struct ShipOrder;
+    #[horsies::task]
     impl BlockingTask for ShipOrder {
         const NAME: &'static str = "wrk01_ship_order";
         type Input = ShipIn;
@@ -718,6 +729,7 @@ pub mod shared_thread {
     }
 
     pub struct Summarize;
+    #[horsies::task]
     impl BlockingTask for Summarize {
         const NAME: &'static str = "wrk01_summarize";
         type Input = SummaryIn;

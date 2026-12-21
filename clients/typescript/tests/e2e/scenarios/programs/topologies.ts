@@ -13,7 +13,6 @@
 
 import {
   AllOf,
-  Definitions,
   Retry,
   defineDurableFunction,
   defineGraph,
@@ -48,6 +47,7 @@ import {
   type Mode,
   type PortedMode,
   type WorkerProfileOptions,
+  scenarioDefinitions,
 } from "./common.ts";
 
 export const HOLD_GATE = "topology-hold";
@@ -273,7 +273,7 @@ export function program(): Program {
       workflows.push(...selected.workflowBodies);
     }
 
-    return Definitions({ tasks, workflows });
+    return scenarioDefinitions({ tasks, workflows });
   };
 
   cached = {

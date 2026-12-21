@@ -226,6 +226,8 @@ python producer.py
 
 ```text
 check passed: 1 definitions, 0 builders
+[DEFAULT] queue (workflow basket version 1): default (priority 50)
+[DEFAULT] retention (workflow basket version 1): 7 days
 started with the first item
 reply: position 1
 signalled the open run

@@ -214,6 +214,7 @@ async fn setup_cap_fixture(cluster_cap: Option<i32>) -> CustomCapFixture {
                         queue_name: "capped_q".to_owned(),
                         execution_mode: ExecutionMode::Isolated,
                         run_limit: None,
+                        retention: Some(RetentionKind::Period { days: 14 }),
                     },
                     options: TaskOptionsSpec::new(opts_digest, opts.clone()),
                     published_value_names: Vec::new(),
@@ -224,6 +225,7 @@ async fn setup_cap_fixture(cluster_cap: Option<i32>) -> CustomCapFixture {
                         queue_name: "unlimited_q".to_owned(),
                         execution_mode: ExecutionMode::Isolated,
                         run_limit: None,
+                        retention: Some(RetentionKind::Period { days: 14 }),
                     },
                     options: TaskOptionsSpec::new(opts_digest, opts),
                     published_value_names: Vec::new(),
@@ -491,6 +493,7 @@ async fn claim_skips_task_names_under_force_generic_plan_and_uses_claim_index() 
                         queue_name: "shared_q".to_owned(),
                         execution_mode: ExecutionMode::Isolated,
                         run_limit: None,
+                        retention: Some(RetentionKind::Period { days: 14 }),
                     },
                     options: TaskOptionsSpec::new(opts_digest, opts.clone()),
                     published_value_names: Vec::new(),
@@ -501,6 +504,7 @@ async fn claim_skips_task_names_under_force_generic_plan_and_uses_claim_index() 
                         queue_name: "shared_q".to_owned(),
                         execution_mode: ExecutionMode::Isolated,
                         run_limit: None,
+                        retention: Some(RetentionKind::Period { days: 14 }),
                     },
                     options: TaskOptionsSpec::new(opts_digest, opts),
                     published_value_names: Vec::new(),
@@ -1177,7 +1181,13 @@ async fn begin_attempt_batch_group_b_workflow_states() {
                 capabilities: vec![1],
             },
             prefetch_buffer: 0,
-            retention_classes: vec![wf_class_decl],
+            retention_classes: vec![
+                wf_class_decl,
+                RetentionClassDeclaration {
+                    family: RetentionFamily::Task,
+                    kind: RetentionKind::Period { days: 14 },
+                },
+            ],
             error_codes: vec!["CANCELLED_BY_RUN".to_owned(), "TASK_CANCELLED".to_owned()],
             queues: vec![QueueDeclaration {
                 name: "wf_q".to_owned(),
@@ -1192,6 +1202,7 @@ async fn begin_attempt_batch_group_b_workflow_states() {
                     queue_name: "wf_q".to_owned(),
                     execution_mode: ExecutionMode::Isolated,
                     run_limit: None,
+                    retention: Some(RetentionKind::Period { days: 14 }),
                 },
                 options: TaskOptionsSpec::new(opts_digest, opts),
                 published_value_names: Vec::new(),
@@ -1218,6 +1229,7 @@ async fn begin_attempt_batch_group_b_workflow_states() {
                 run_hooks: Vec::new(),
                 step_definitions: vec![WaitTarget::Task("wf_step_task".to_owned())],
                 signals: vec![],
+                retention: Some(RetentionKind::Period { days: 14 }),
             }],
             code_schedules: Vec::new(),
             cluster_settings: ClusterSettingsDeclaration {
@@ -1777,6 +1789,7 @@ fn one_queue_request(queue_name: &str, class: RetentionClassDeclaration) -> Regi
                 queue_name: queue_name.to_owned(),
                 execution_mode: ExecutionMode::Isolated,
                 run_limit: None,
+                retention: Some(class.kind),
             },
             options: TaskOptionsSpec::new(opts_digest, opts),
             published_value_names: Vec::new(),
@@ -2439,4 +2452,82 @@ fn an_unknown_write_status_and_an_applied_status_without_an_end_time_are_shape_e
             other => panic!("status {status} is a shape error, not {other:?}"),
         }
     }
+}
+
+async fn due_of(fx: &TaskSendFixture, routes: &[ClaimRouteInput], held: &[Uuid]) -> bool {
+    has_due_unclaimed_attempt(&fx.core, StatementLog::Off, routes, &[], held)
+        .await
+        .expect("due check")
+}
+
+/// A due attempt of a task run that the claiming worker still holds is not
+/// an unclaimed attempt: the due check and the claim skip the same held set
+/// (one predicate, one source). The same entry stays due for a worker that
+/// holds another run.
+#[tokio::test]
+async fn a_due_attempt_of_a_run_the_worker_holds_is_not_counted_as_unclaimed() {
+    let fx = TaskSendFixture::new().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let queue_id = fx.ids.queues["default"];
+    let route_id = route_id_for(&client, queue_id, 1).await;
+    let task_run_id = send_plain(&fx, "plain_task", br#"{"x":1}"#).await;
+    let routes = vec![ClaimRouteInput {
+        route_id,
+        queue_id,
+        queue_priority: 50,
+        execution_mode: ExecutionMode::Isolated,
+    }];
+
+    assert!(
+        !due_of(&fx, &routes, &[task_run_id]).await,
+        "the held run is skipped"
+    );
+    assert!(
+        due_of(&fx, &routes, &[Uuid::new_v4()]).await,
+        "another held run hides nothing"
+    );
+    assert!(
+        due_of(&fx, &routes, &[]).await,
+        "with no held run the attempt is due"
+    );
+
+    let held_claim = claim_attempts(
+        &fx.core,
+        StatementLog::Off,
+        &ClaimAttemptsRequest {
+            worker_id: fx.ids.worker_id,
+            routes: routes.clone(),
+            limit: ClaimLimit::from_constant(1),
+            lease: Duration::from_secs(60),
+            skipped_task_name_ids: SkippedTaskNameIds::none(),
+            runs_held_by_worker: vec![task_run_id],
+        },
+    )
+    .await
+    .expect("claim pass with a held run");
+    assert!(
+        held_claim.claimed.is_empty(),
+        "the claim skips the held run"
+    );
+    assert!(
+        !due_of(&fx, &routes, &[task_run_id]).await,
+        "the entry stayed due and skipped"
+    );
+
+    let free_claim = claim_attempts(
+        &fx.core,
+        StatementLog::Off,
+        &ClaimAttemptsRequest {
+            worker_id: fx.ids.worker_id,
+            routes,
+            limit: ClaimLimit::from_constant(1),
+            lease: Duration::from_secs(60),
+            skipped_task_name_ids: SkippedTaskNameIds::none(),
+            runs_held_by_worker: Vec::new(),
+        },
+    )
+    .await
+    .expect("claim pass with no held run");
+    assert_eq!(free_claim.claimed.len(), 1);
+    assert_eq!(free_claim.claimed[0].task_run_id, task_run_id);
 }

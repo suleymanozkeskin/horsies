@@ -53,7 +53,6 @@ import type {
   SignalDefinitionInternal,
   TaskDefinitionInternal,
 } from "./definitions.ts";
-import { DEFAULT_RETENTION_DAYS } from "./definitions.ts";
 import {
   factsDefinitionOf,
   knownTaskName,
@@ -207,9 +206,9 @@ function makeRerunWorkflowRef<I, O, E>(
   return makeWorkflowRunRef<I, O, E>(newId, internal._definition ?? factsDefinitionOf(source), internal._isUntyped, source.form);
 }
 
-function encodeRetention(ret: Retention | RetentionInternal | undefined): SendTaskInCallerReqCallItemRetention {
+function encodeRetention(ret: Retention | RetentionInternal | undefined): SendTaskInCallerReqCallItemRetention | null {
   if (ret === undefined) {
-    return { kind: "days", days: DEFAULT_RETENTION_DAYS };
+    return null;
   }
 
   const fact = retentionFact(ret);
@@ -966,8 +965,8 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
     return this.#database.kind === "app";
   }
 
-  #retentionOf(own: Retention | undefined, definition: RetentionInternal | undefined): Retention | undefined {
-    return own ?? definition ?? this.#env.defaultRetention;
+  #retentionOf(own: Retention | undefined, definition: RetentionInternal | undefined): Retention | RetentionInternal | undefined {
+    return own ?? definition;
   }
 
   #buildSendItem<I, O, E>(
@@ -1419,12 +1418,15 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
       const wfName = knownWorkflowName(source);
       const wfVersion = knownWorkflowVersion(source);
 
+      const workflowForm =
+        source.form === "GRAPH" ? ({ kind: "graph" } as const) : ({ kind: "durable_function" } as const);
+
       const workflow =
         wfName !== undefined && wfVersion !== undefined
           ? {
               name: wfName,
               version: wfVersion,
-              form: source.form === "GRAPH" ? ({ kind: "graph" } as const) : ({ kind: "durable_function" } as const),
+              form: workflowForm,
             }
           : null;
 
@@ -1438,6 +1440,7 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
             trace: sendTrace(),
             run: null,
             workflow,
+            form: workflowForm,
           },
         }),
       );

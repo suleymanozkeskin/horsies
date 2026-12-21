@@ -149,19 +149,13 @@ fn send_call_of<In: Value, T, E>(
             },
         }),
     };
-    let Some(retention) = item.retention else {
-        crate::link::defect(
-            format!("task {}", call.task_name()),
-            "a typed task send carried no retention".to_owned(),
-        )
-    };
     Ok(SendCall {
         task_run_id: None,
         task_name: wire::text(name, "task", call.task_name())?,
         queue_override: item.queue,
         priority: Small(priority),
         max_attempts: Small(max_attempts),
-        retention,
+        retention: item.retention,
         plain_input: item.input,
         due: due_of(item.due.0),
         deadline,
@@ -852,7 +846,6 @@ pub(crate) async fn signal_or_start<
     let name = CallName::SignalOrStart;
     let invalid = reason_of_invalid::<RecordedSignalOrStartReason>;
     let start = start_call_named(inner, &call, Some(&key), name).map_err(invalid)?;
-    let retention = start.retention;
     let signal = wire::signal_wire(name, signal).map_err(invalid)?;
     let wire_call = WireSignalOrStartCall {
         start,
@@ -868,19 +861,25 @@ pub(crate) async fn signal_or_start<
             None => DedupWire::ByRequestId {},
         },
     };
-    let answer = inner
-        .dispatch_named(name, WireContextCall::SignalOrStart(wire_call))
+    let (answer, receiver_retention) = inner
+        .dispatch_signal_or_start_named(name, wire_call)
         .await
         .map_err(invalid)?;
     let run_of = |id: Uuid| call.run_of(workflow_id_of_core(id));
     match answer {
-        ContextAnswer::SignalOrStarted(RecordedSignalOrStart::StartedWithSignal {
+        RecordedSignalOrStart::StartedWithSignal {
             workflow_run_id,
             delivery,
             buffered,
             sent,
             ..
-        }) => {
+        } => {
+            let retention = receiver_retention.unwrap_or_else(|| {
+                crate::link::defect(
+                    format!("{name:?}"),
+                    "core answered started_with_signal with no receiver retention".to_owned(),
+                )
+            });
             let delivery = match delivery {
                 horsies_core::host::SignalDelivery::Delivered => SignalDelivery::Delivered,
                 horsies_core::host::SignalDelivery::Buffered => SignalDelivery::Buffered,
@@ -891,15 +890,23 @@ pub(crate) async fn signal_or_start<
                 sent: Signaled::of_core(sent, delivery, buffered, retention.into()),
             }))
         }
-        ContextAnswer::SignalOrStarted(RecordedSignalOrStart::SignaledOpenRun {
+        RecordedSignalOrStart::SignaledOpenRun {
             workflow_run_id,
             answer,
             ..
-        }) => Ok(SignaledOrStarted::SignaledOpenRun(SignaledOpenRun {
-            run: run_of(workflow_run_id),
-            sent: crate::calls::signaled_with_retention(answer, retention.into()),
-        })),
-        ContextAnswer::SignalOrStarted(RecordedSignalOrStart::Refused(refusal)) => {
+        } => {
+            let retention = receiver_retention.unwrap_or_else(|| {
+                crate::link::defect(
+                    format!("{name:?}"),
+                    "core answered signaled_open_run with no receiver retention".to_owned(),
+                )
+            });
+            Ok(SignaledOrStarted::SignaledOpenRun(SignaledOpenRun {
+                run: run_of(workflow_run_id),
+                sent: crate::calls::signaled_with_retention(answer, retention.into()),
+            }))
+        }
+        RecordedSignalOrStart::Refused(refusal) => {
             match signal_or_start_refusal_any(name, call.start_parts().name, refusal) {
                 Ok(any) => Err(from_any(any)),
                 Err(existing) => Ok(SignaledOrStarted::KeyConflict(KeyConflict {
@@ -907,7 +914,6 @@ pub(crate) async fn signal_or_start<
                 })),
             }
         }
-        other => unexpected_answer(name, &other),
     }
 }
 

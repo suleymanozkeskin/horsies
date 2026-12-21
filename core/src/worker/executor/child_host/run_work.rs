@@ -1184,16 +1184,21 @@ pub(super) mod entry_counts {
 pub fn in_end_path<R>(work: impl FnOnce() -> R) -> R {
     let _mark = EndPathMark::enter();
     match tokio::runtime::Handle::try_current() {
-        Ok(handle) => match handle.runtime_flavor() {
-            tokio::runtime::RuntimeFlavor::MultiThread => {
-                #[cfg(test)]
-                entry_counts::record(handle.id());
-                tokio::task::block_in_place(work)
+        Ok(handle) =>
+        {
+            #[allow(
+                clippy::wildcard_enum_match_arm,
+                reason = "RuntimeFlavor is non-exhaustive; flavors not known to allow block_in_place run in place"
+            )]
+            match handle.runtime_flavor() {
+                tokio::runtime::RuntimeFlavor::MultiThread => {
+                    #[cfg(test)]
+                    entry_counts::record(handle.id());
+                    tokio::task::block_in_place(work)
+                }
+                _ => work(),
             }
-            // `RuntimeFlavor` is non-exhaustive: every flavor that is not
-            // known to allow `block_in_place` runs in place.
-            _ => work(),
-        },
+        }
         Err(_no_runtime) => work(),
     }
 }

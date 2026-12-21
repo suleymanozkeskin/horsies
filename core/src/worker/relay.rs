@@ -526,12 +526,13 @@ async fn apply_outbox_names_command(
             )
             .await
         }
-        outbox_names::ResolvedOutbox::WorkflowRerun(command) => {
+        outbox_names::ResolvedOutbox::WorkflowRerun(command, form) => {
             workflow_apply::apply_workflow_rerun_command(
                 tx,
                 log,
                 &command,
                 HeldCallOrigin::Caller,
+                Some(form),
                 deadline,
             )
             .await
@@ -576,7 +577,10 @@ async fn apply_command_inside_locked_tx(
     let Some(payload_bytes) = payload else {
         return refused_result(&CallRefusedAtApply::PayloadMalformed).await;
     };
-    if payload_bytes.first() == Some(&crate::broker::outbox::call_names::OUTBOX_PAYLOAD_VERSION) {
+    let Some(&version) = payload_bytes.first() else {
+        return refused_result(&CallRefusedAtApply::PayloadMalformed).await;
+    };
+    if version == crate::broker::outbox::call_names::OUTBOX_PAYLOAD_VERSION {
         return apply_outbox_names_command(
             tx,
             pool,
@@ -588,6 +592,9 @@ async fn apply_command_inside_locked_tx(
             deadline,
         )
         .await;
+    }
+    if version != crate::broker::outbox::COMMAND_PAYLOAD_VERSION {
+        return refused_result(&CallRefusedAtApply::PayloadMalformed).await;
     }
     match apply_path_of(kind) {
         ApplyPath::HeldSignal(signal_kind) => {
@@ -713,7 +720,9 @@ async fn apply_task_command_decoded(
                         first_item,
                     )?
                 }
-                _ => encode_applied_answer(kind, &applied.answer)?,
+                DecodedCallerCommand::TaskSend(_) | DecodedCallerCommand::TaskSendBatch(_) => {
+                    encode_applied_answer(kind, &applied.answer)?
+                }
             };
             let poke_notices = !applied.notice_routes.is_empty() || applied.state7_drained > 0;
             Ok(InnerTxApplyResult::Applied {

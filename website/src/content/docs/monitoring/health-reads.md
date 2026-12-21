@@ -240,12 +240,14 @@ The report has `workers` and `checks`. See [Worker & Database Health](/horsies/m
 | Check | Fails when |
 |-------|------------|
 | `SCHEMA` | The schema of the database is not the schema of this build. |
-| `FUTURE_ID_RANGES` | A retention class has fewer id ranges ahead than it needs. A run sent into a closed range is refused. |
+| `FUTURE_ID_RANGES` | A retention class has fewer id ranges ahead than it needs. A run sent into a closed range is refused. This is the readiness check for sends. |
 | `FEED_READER_LAG` | A registered feed reader is behind and its saved position is at least 80 percent of its `max_lag` old. At the end of `max_lag` its read answers `FeedGap`. |
 | `FEED_SEQUENCER_LAG` | Event groups are pending and the oldest has waited 100 sequencer ticks (10 seconds). |
 | `PINNED_RANGES` | 64 id ranges are pinned. Each pinned range adds work to every statement. |
 | `TASK_BODY_MISSING` | A live worker released tasks because it holds no body for them. |
 | `ENDING_RUNS` | A workflow run has been ending for 10 minutes. |
+
+`FUTURE_ID_RANGES` is the readiness check for sends. A worker writes its first state snapshot only after its first partition coverage pass; until then the worker appears as `WorkerWithoutSnapshot`. A send or start during that first boot is refused with `ID_RANGE_NOT_OPEN` (a `TransientError` with retry `LATER`); the refusal clears when the worker's coverage pass ends, so repeat the call after `FUTURE_ID_RANGES` passes. A fire of a schedule by hand during that window is refused with `ID_RANGE_CLOSED`, which also clears when the pass ends; the scheduler defers its own fire until then. Before any worker has registered a retention class, `FUTURE_ID_RANGES` passes with `0 classes have their ranges ahead` and a send is refused with `RETENTION_CLASS_NOT_REGISTERED`.
 
 ## `app.state(run)`
 

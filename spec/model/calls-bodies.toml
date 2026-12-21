@@ -1,0 +1,629 @@
+# horsies API v10: task attempts, durable bodies, wait members and graph builders (capability rows ATT-*, DUR-*,
+# GRA-*). A failed outcome that a body never looks at ends the attempt or the run as failed (built-in code
+# UNHANDLED_FAILED_OUTCOME; a Maybe outcome that it never looks at: UNHANDLED_MAYBE_OUTCOME); a body can return a failed
+# outcome of its calls that the next attempt can safely repeat (a Not... outcome, or the Maybe of a keyed call), which
+# ends it as failed with FAILED_OUTCOME_RETURNED. It may not return the Maybe of an unkeyed call (a type error;
+# definitions.toml, result_rule). `ignore(outcome)` is the one deliberate discard.
+# Progress writes (publish, output.write) and ctx.reply give no outcome (family "progress"): horsies records a failure
+# there and the run goes on; a second reply to one signal, or a value over its size limit, is a defect.
+# A durable body's calls are recorded: the replay handles transient and deployment faults, so its calls list neither.
+
+[reason_group]
+READ = ["RunNotFound", "RunDroppedByRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition"]
+
+[[call]]
+id = "output_writer.write"
+capability = ["ATT-1"]
+surfaces = ["output_writer"]
+name = "write"
+family = "progress"
+blocking = true
+inputs = [{ name = "chunk", type = "bytes", bound = "1..65,536 bytes; chunk numbers start at 1 in every attempt" }]
+
+[[call]]
+id = "attempt.output"
+capability = ["ATT-1"]
+surfaces = ["attempt"]
+name = "output"
+family = "value"
+blocking = true
+returns = "OutputWriter"
+
+[[call]]
+id = "attempt.publish"
+capability = ["ATT-2", "DEF-11"]
+surfaces = ["attempt"]
+name = "publish"
+family = "progress"
+blocking = true
+inputs = [{ name = "published", type = "PublishedValue[V]" }, { name = "value", type = "V" }]
+
+[[call]]
+id = "attempt.read_published"
+capability = ["ATT-3"]
+surfaces = ["attempt"]
+name = "read_published"
+family = "read"
+blocking = true
+inputs = [{ name = "published", type = "PublishedValue[V]" }]
+outcomes = ["Published", "NotPublishedYet", { name = "NotRead", reasons = ["ValueErased", "InvalidCall", "DeployError", "TransientError"] }]
+codes = ["read_published"]
+
+[[call]]
+id = "attempt.operation_key"
+capability = ["ATT-4"]
+surfaces = ["attempt"]
+name = "operation_key"
+family = "value"
+blocking = true
+returns = "text: the same in every attempt of the task run"
+
+[[call]]
+id = "attempt.fencing_token"
+capability = ["ATT-5"]
+surfaces = ["attempt"]
+name = "fencing_token"
+family = "value"
+blocking = true
+returns = "count: strictly grows per attempt"
+
+[[call]]
+id = "attempt.stop_request"
+capability = ["ATT-6"]
+surfaces = ["attempt"]
+name = "stop_request"
+family = "answer"
+blocking = true
+outcomes = ["StopRequested", "NoStopRequest"]
+
+[[call]]
+id = "attempt.run"
+capability = ["ATT-7"]
+surfaces = ["attempt"]
+name = "run"
+family = "value"
+blocking = true
+returns = "TaskRunId"
+
+[[call]]
+id = "attempt.number"
+capability = ["ATT-7"]
+surfaces = ["attempt"]
+name = "number"
+family = "value"
+blocking = true
+returns = "attempt number 1..32,767"
+
+[[call]]
+id = "attempt.worker"
+capability = ["ATT-7"]
+surfaces = ["attempt"]
+name = "worker"
+family = "value"
+blocking = true
+returns = "WorkerId"
+
+[[call]]
+id = "attempt.origin"
+capability = ["ATT-7", "SCH-11"]
+surfaces = ["attempt"]
+name = "origin"
+family = "value"
+blocking = true
+returns = "Origin"
+
+[[call]]
+id = "attempt.root_origin"
+capability = ["ATT-7", "SCH-11"]
+surfaces = ["attempt"]
+name = "root_origin"
+family = "value"
+blocking = true
+returns = "Origin"
+
+[[call]]
+id = "attempt.app"
+capability = ["ATT-8", "ATT-9", "ATT-10"]
+surfaces = ["attempt"]
+name = "app"
+family = "value"
+blocking = true
+returns = "NoWaitApp"
+
+[[call]]
+id = "workflow_context.run_step"
+capability = ["DUR-1", "DEF-29"]
+surfaces = ["workflow_context"]
+name = "run_step"
+family = "step"
+targets = ["task"]
+blocking = true
+inputs = [{ name = "task", type = "Task[In, T, E]" }, { name = "input", type = "In" }, { name = "deadline", type = "Deadline", default = "none" }, { name = "priority", type = "count", default = "the queue's" }, { name = "end_hooks", type = "list of EndHook", default = "none", bound = "0..8" }]
+outcomes = ["Completed", "@declared", { name = "NotCompleted", reasons = ["SystemFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed"] }]
+codes = ["step_end"]
+
+[[call]]
+id = "workflow_context.start_step"
+capability = ["DUR-2"]
+surfaces = ["workflow_context"]
+name = "start_step"
+family = "value"
+blocking = true
+inputs = [{ name = "task", type = "Task[In, T, E]" }, { name = "input", type = "In" }, { name = "deadline", type = "Deadline", default = "none" }, { name = "priority", type = "count", default = "the queue's" }, { name = "end_hooks", type = "list of EndHook", default = "none" }]
+returns = "Pending of the run_step outcome"
+
+[[call]]
+id = "workflow_context.run_inline_step"
+capability = ["DUR-3"]
+surfaces = ["workflow_context"]
+name = "run_inline_step"
+family = "step"
+targets = ["task"]
+blocking = true
+inputs = [{ name = "task", type = "Task[In, T, E]" }, { name = "input", type = "In" }, { name = "end_hooks", type = "list of EndHook", default = "none" }]
+outcomes = ["Completed", "@declared", { name = "NotCompleted", reasons = ["SystemFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed"] }]
+codes = ["step_end"]
+
+[[call]]
+id = "workflow_context.run_database_step"
+capability = ["DUR-4"]
+surfaces = ["workflow_context"]
+name = "run_database_step"
+family = "step"
+targets = ["task"]
+blocking = true
+inputs = [{ name = "task", type = "DatabaseStepTask[In, T, E]" }, { name = "input", type = "In" }, { name = "end_hooks", type = "list of EndHook", default = "none" }]
+outcomes = ["Completed", "@declared", { name = "NotCompleted", reasons = ["SystemFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed"] }]
+codes = ["step_end"]
+
+[[call]]
+id = "workflow_context.run_child.durable"
+capability = ["DUR-5"]
+surfaces = ["workflow_context"]
+name = "run_child"
+family = "step"
+targets = ["durable"]
+blocking = true
+inputs = [{ name = "workflow", type = "DurableFunction[In, T, E]" }, { name = "input", type = "In" }, { name = "deadline", type = "duration", default = "the version's" }, { name = "end_hooks", type = "list of EndHook", default = "none" }]
+outcomes = ["Completed", "@declared", { name = "NotCompleted", reasons = ["SystemFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed"] }]
+codes = ["child_end"]
+
+[[call]]
+id = "workflow_context.run_child.graph"
+capability = ["DUR-5"]
+surfaces = ["workflow_context"]
+name = "run_child"
+family = "step"
+targets = ["graph"]
+blocking = true
+inputs = [{ name = "workflow", type = "Graph[In, T]" }, { name = "input", type = "In" }, { name = "deadline", type = "duration", default = "the version's" }, { name = "end_hooks", type = "list of EndHook", default = "none" }]
+outcomes = ["Completed", { name = "NotCompleted", reasons = ["SystemFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed", "EndJoinNotMet"] }]
+codes = ["child_end"]
+
+[[call]]
+id = "workflow_context.start_child"
+capability = ["DUR-6"]
+surfaces = ["workflow_context"]
+name = "start_child"
+family = "value"
+targets = ["durable", "graph"]
+blocking = true
+inputs = [{ name = "workflow", type = "DurableFunction or Graph" }, { name = "input", type = "In" }, { name = "when_parent_ends", type = "ChildAtParentEnd" }, { name = "deadline", type = "duration", default = "the version's" }, { name = "end_hooks", type = "list of EndHook", default = "none" }]
+returns = "Pending of the run_child outcome"
+
+[[call]]
+id = "workflow_context.send"
+capability = ["DUR-7"]
+surfaces = ["workflow_context"]
+name = "send"
+family = "write"
+blocking = true
+inputs = [{ name = "task", type = "Task[In, T, E]" }, { name = "input", type = "In" }, { name = "deadline", type = "Deadline", default = "none" }, { name = "delay", type = "duration or time", default = "none" }, { name = "priority", type = "count", default = "the queue's" }, { name = "retention", type = "Retention", default = "the task's" }, { name = "queue", type = "Queue", default = "the task's" }]
+outcomes = ["Sent", { name = "NotSent", reasons = ["InvalidCall", "RunLimitFull"] }]
+codes = ["recorded_send"]
+
+[[call]]
+id = "workflow_context.send_keyed"
+capability = ["DUR-7"]
+surfaces = ["workflow_context"]
+name = "send_keyed"
+family = "write"
+blocking = true
+inputs = [{ name = "task", type = "Task[In, T, E]" }, { name = "input", type = "In" }, { name = "key", type = "Once" }, { name = "deadline", type = "Deadline", default = "none" }, { name = "delay", type = "duration or time", default = "none" }, { name = "priority", type = "count", default = "the queue's" }, { name = "retention", type = "Retention", default = "the task's" }, { name = "queue", type = "Queue", default = "the task's" }]
+outcomes = ["Sent", "KeyConflict", { name = "NotSent", reasons = ["InvalidCall", "RunLimitFull"] }]
+codes = ["recorded_send_keyed"]
+
+[[call]]
+id = "workflow_context.start"
+capability = ["DUR-8"]
+surfaces = ["workflow_context"]
+name = "start"
+family = "write"
+targets = ["durable", "graph"]
+blocking = true
+inputs = [{ name = "workflow", type = "DurableFunction or Graph" }, { name = "input", type = "In" }, { name = "deadline", type = "duration", default = "the version's" }, { name = "delay", type = "duration or time", default = "none" }, { name = "priority", type = "count", default = "the queue's" }, { name = "retention", type = "Retention", default = "the version's" }]
+outcomes = ["Started", { name = "NotStarted", reasons = ["InvalidCall", "RunLimitFull"] }]
+codes = ["recorded_send"]
+
+[[call]]
+id = "workflow_context.start_keyed"
+capability = ["DUR-8"]
+surfaces = ["workflow_context"]
+name = "start_keyed"
+family = "write"
+targets = ["durable", "graph"]
+blocking = true
+inputs = [{ name = "workflow", type = "DurableFunction or Graph" }, { name = "input", type = "In" }, { name = "key", type = "Once" }, { name = "deadline", type = "duration", default = "the version's" }, { name = "delay", type = "duration or time", default = "none" }, { name = "priority", type = "count", default = "the queue's" }, { name = "retention", type = "Retention", default = "the version's" }]
+outcomes = ["Started", "KeyConflict", { name = "NotStarted", reasons = ["InvalidCall", "RunLimitFull"] }]
+codes = ["recorded_send_keyed"]
+
+[[call]]
+id = "workflow_context.signal"
+capability = ["DUR-9"]
+surfaces = ["workflow_context"]
+name = "signal"
+family = "write"
+targets = ["workflow"]
+blocking = true
+inputs = [{ name = "run", type = "DurableRunRef or GraphRunRef" }, { name = "payload", type = "a payload of a declared Signal" }, { name = "match_key", type = "text", default = "none" }, { name = "dedup_key", type = "text", default = "none" }]
+outcomes = ["Signaled", { name = "NotSignaled", reasons = ["@READ", "RunAlreadyEnded", "SignalRefusedWorkflowRunEnding", "SignalBufferFull", "SignalDedupKeyConflict", "InvalidCall"] }]
+codes = ["recorded_signal"]
+
+[[call]]
+id = "workflow_context.signal_or_start"
+capability = ["DUR-9"]
+surfaces = ["workflow_context"]
+name = "signal_or_start"
+family = "write"
+targets = ["durable", "graph"]
+blocking = true
+inputs = [{ name = "workflow", type = "DurableFunction or Graph" }, { name = "input", type = "In" }, { name = "payload", type = "a payload of a declared Signal" }, { name = "key", type = "Once" }, { name = "match_key", type = "text", default = "none" }, { name = "dedup_key", type = "text", default = "none" }]
+outcomes = ["SignaledOpenRun", "StartedWithSignal", "KeyConflict", { name = "NotSignaledOrStarted", reasons = ["KeyRunEnding", "KeyRunEndedInsideWindow", "KeyRunEndedKeyKeptForever", "RunLimitFull", "SignalBufferFull", "SignalDedupKeyConflict", "InvalidCall"] }]
+codes = ["recorded_signal_or_start"]
+
+[[call]]
+id = "workflow_context.state.task"
+capability = ["DUR-23"]
+surfaces = ["workflow_context"]
+name = "state"
+family = "read"
+targets = ["task"]
+blocking = true
+inputs = [{ name = "run", type = "TaskRunRef" }]
+outcomes = ["Found", { name = "NotRead", reasons = ["@READ", "InvalidCall"] }]
+codes = ["recorded_read"]
+
+[[call]]
+id = "workflow_context.state.workflow"
+capability = ["DUR-23"]
+surfaces = ["workflow_context"]
+name = "state"
+family = "read"
+targets = ["durable", "graph"]
+blocking = true
+inputs = [{ name = "run", type = "DurableRunRef or GraphRunRef" }]
+outcomes = ["Found", { name = "NotRead", reasons = ["@READ", "InvalidCall"] }]
+codes = ["recorded_read"]
+
+[[call]]
+id = "workflow_context.published"
+capability = ["DUR-23"]
+surfaces = ["workflow_context"]
+name = "published"
+family = "read"
+targets = ["task", "durable", "graph"]
+blocking = true
+inputs = [{ name = "run", type = "a run ref" }, { name = "published", type = "PublishedValue[V]" }]
+outcomes = ["Published", "NotPublishedYet", { name = "NotRead", reasons = ["@READ", "ValueErased", "InvalidCall"] }]
+codes = ["recorded_published"]
+
+[[call]]
+id = "workflow_context.publish"
+capability = ["DUR-15"]
+surfaces = ["workflow_context"]
+name = "publish"
+family = "progress"
+blocking = true
+inputs = [{ name = "published", type = "PublishedValue[V]" }, { name = "value", type = "V" }]
+
+[[call]]
+id = "workflow_context.reply"
+capability = ["DUR-14"]
+surfaces = ["workflow_context"]
+name = "reply"
+family = "progress"
+blocking = true
+inputs = [{ name = "received", type = "SignalReceived of a Signal[R]" }, { name = "value", type = "R" }]
+
+[[call]]
+id = "workflow_context.wait_first"
+capability = ["DUR-10"]
+surfaces = ["workflow_context"]
+name = "wait_first"
+family = "durable_wait"
+blocking = true
+inputs = [{ name = "members", type = "1..8 wait members" }, { name = "until", type = "duration or time", bound = "> 0, no maximum" }]
+outcomes = ["First", "Second", "Third", "Fourth", "Fifth", "Sixth", "Seventh", "Eighth", "TimeReached"]
+note = "each answer names its member by position (one overload per arity)"
+
+[[call]]
+id = "workflow_context.wait_first_list"
+capability = ["DUR-10"]
+surfaces = ["workflow_context"]
+name = "wait_first_list"
+family = "durable_wait"
+blocking = true
+languages = ["rust"]
+inputs = [{ name = "members", type = "1..10,000 wait members" }, { name = "until", type = "duration or time", bound = "> 0, no maximum" }]
+outcomes = ["First", "TimeReached"]
+note = "the runtime-length list form of wait_first; Rust answers FirstOfList<M::Answer> (First with the member index, or TimeReached)"
+
+[[call]]
+id = "workflow_context.wait_all"
+capability = ["DUR-11"]
+surfaces = ["workflow_context"]
+name = "wait_all"
+family = "durable_wait"
+blocking = true
+inputs = [{ name = "members", type = "1..8 Pending or ChangeOf members" }, { name = "on_signal", type = "list of signal arrivals", default = "none" }, { name = "until", type = "duration or time", default = "none (required with on_signal or a ChangeOf member)" }]
+outcomes = ["@member_answers", "@signal_answers", "TimeReached"]
+
+[[call]]
+id = "workflow_context.wait_all_list"
+capability = ["DUR-11"]
+surfaces = ["workflow_context"]
+name = "wait_all_list"
+family = "durable_wait"
+blocking = true
+inputs = [{ name = "pending", type = "1..10,000 members of one answer type" }, { name = "on_signal", type = "list of signal arrivals", default = "none" }, { name = "until", type = "duration or time", default = "none" }]
+outcomes = ["@member_answers", "@signal_answers", "TimeReached"]
+
+[[call]]
+id = "workflow_context.stop_steps"
+capability = ["DUR-20"]
+surfaces = ["workflow_context"]
+name = "stop_steps"
+family = "progress"
+blocking = true
+inputs = [{ name = "pending", type = "1..1,000 Pending" }]
+
+[[call]]
+id = "workflow_context.sleep"
+capability = ["DUR-13"]
+surfaces = ["workflow_context"]
+name = "sleep"
+family = "progress"
+blocking = true
+inputs = [{ name = "until", type = "duration or time", bound = "> 0, no maximum" }]
+
+[[call]]
+id = "workflow_context.record"
+capability = ["DUR-16"]
+surfaces = ["workflow_context"]
+name = "record"
+family = "work_or_fail"
+blocking = true
+inputs = [{ name = "compute", type = "a function with no I/O" }]
+outcomes = ["Ok", { name = "Err", reasons = ["InvalidCall"] }]
+codes = ["recorded_value"]
+
+[[call]]
+id = "workflow_context.now"
+capability = ["DUR-16"]
+surfaces = ["workflow_context"]
+name = "now"
+family = "value"
+blocking = true
+returns = "the recorded UTC time"
+
+[[call]]
+id = "workflow_context.new_id"
+capability = ["DUR-16"]
+surfaces = ["workflow_context"]
+name = "new_id"
+family = "value"
+blocking = true
+returns = "a recorded UUID"
+
+[[call]]
+id = "workflow_context.patch_applies"
+capability = ["DUR-17", "DEF-26"]
+surfaces = ["workflow_context"]
+name = "patch_applies"
+family = "value"
+blocking = true
+inputs = [{ name = "patch", type = "Patch" }]
+returns = "bool, recorded"
+
+[[call]]
+id = "workflow_context.segment_steps_left"
+capability = ["DUR-18"]
+surfaces = ["workflow_context"]
+name = "segment_steps_left"
+family = "value"
+blocking = true
+returns = "count"
+
+[[call]]
+id = "workflow_context.new_segment"
+capability = ["DUR-19"]
+surfaces = ["workflow_context"]
+name = "new_segment"
+family = "work_or_fail"
+targets = ["durable"]
+blocking = true
+inputs = [{ name = "workflow", type = "DurableFunction of the same name" }, { name = "input", type = "In" }]
+outcomes = ["Ok", { name = "Err", reasons = ["NewSegmentWithOpenSteps"] }]
+
+[[call]]
+id = "workflow_context.origin"
+capability = ["DUR-25", "SCH-11"]
+surfaces = ["workflow_context"]
+name = "origin"
+family = "value"
+blocking = true
+returns = "Origin"
+
+[[call]]
+id = "workflow_context.root_origin"
+capability = ["DUR-25", "SCH-11"]
+surfaces = ["workflow_context"]
+name = "root_origin"
+family = "value"
+blocking = true
+returns = "Origin"
+
+[[call]]
+id = "change_of.end.task"
+capability = ["DUR-12"]
+surfaces = ["change_of"]
+name = "end"
+family = "member"
+targets = ["task"]
+inputs = [{ name = "run", type = "TaskRunRef[In, T, E]" }]
+outcomes = ["Completed", "@declared", { name = "NotCompleted", reasons = ["SystemFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed"] }, "RunEndedValueTooLarge", { name = "NotRead", reasons = ["WaitTargetRunsInsideWakeUp", "ValueErased", "@READ", "InvalidCall"] }]
+codes = ["recorded_read", "task_run_end"]
+
+[[call]]
+id = "change_of.end.durable"
+capability = ["DUR-12"]
+surfaces = ["change_of"]
+name = "end"
+family = "member"
+targets = ["durable"]
+inputs = [{ name = "run", type = "DurableRunRef[In, T, E]" }]
+outcomes = ["Completed", "@declared", { name = "NotCompleted", reasons = ["SystemFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed"] }, "RunEndedValueTooLarge", { name = "NotRead", reasons = ["ValueErased", "@READ", "InvalidCall"] }]
+codes = ["recorded_read", "workflow_run_end"]
+
+[[call]]
+id = "change_of.end.graph"
+capability = ["DUR-12"]
+surfaces = ["change_of"]
+name = "end"
+family = "member"
+targets = ["graph"]
+inputs = [{ name = "run", type = "GraphRunRef[In, T]" }]
+outcomes = ["Completed", { name = "NotCompleted", reasons = ["SystemFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed", "EndJoinNotMet"] }, "RunEndedValueTooLarge", { name = "NotRead", reasons = ["ValueErased", "@READ", "InvalidCall"] }]
+codes = ["recorded_read", "workflow_run_end"]
+
+[[call]]
+id = "change_of.state"
+capability = ["DUR-12"]
+surfaces = ["change_of"]
+name = "state"
+family = "member"
+targets = ["durable", "graph"]
+inputs = [{ name = "run", type = "DurableRunRef or GraphRunRef" }, { name = "after", type = "ChangeToken", default = "none (the current state at once)" }]
+outcomes = ["Seen", { name = "NotRead", reasons = ["TokenOfAnotherRun", "@READ", "InvalidCall"] }]
+codes = ["recorded_read"]
+
+[[call]]
+id = "change_of.published"
+capability = ["DUR-12"]
+surfaces = ["change_of"]
+name = "published"
+family = "member"
+targets = ["task", "durable", "graph"]
+inputs = [{ name = "run", type = "a run ref" }, { name = "published", type = "PublishedValue[V]" }, { name = "after", type = "ChangeToken", default = "none" }]
+outcomes = ["Seen", { name = "NotRead", reasons = ["TokenOfAnotherRun", "WaitTargetRunsInsideWakeUp", "ValueErased", "@READ", "InvalidCall"] }]
+codes = ["recorded_published"]
+
+[[call]]
+id = "change_of.reply"
+capability = ["DUR-12"]
+surfaces = ["change_of"]
+name = "reply"
+family = "member"
+inputs = [{ name = "sent", type = "SignalAwaitingReply[R]" }]
+outcomes = ["Replied", "ReplyNotComing", { name = "NotRead", reasons = ["RunDroppedByRetention", "ValueErased"] }]
+
+[[call]]
+id = "graph_builder.task"
+capability = ["GRA-1", "GRA-2", "DEF-29"]
+surfaces = ["graph_builder"]
+name = "task"
+family = "builder"
+inputs = [{ name = "node_id", type = "text", bound = "1..255 bytes, unique in the graph" }, { name = "task", type = "Task[In, T, E]" }, { name = "input", type = "In" }, { name = "waits_for", type = "Join", default = "none (runs at once)" }, { name = "deadline", type = "Deadline", default = "none" }, { name = "publish_as", type = "PublishedValue[T]", default = "none" }, { name = "end_hooks", type = "list of EndHook", default = "none", bound = "0..8" }]
+returns = "WorkNode[T, E]"
+
+[[call]]
+id = "graph_builder.child"
+capability = ["GRA-7"]
+surfaces = ["graph_builder"]
+name = "child"
+family = "builder"
+targets = ["durable", "graph"]
+inputs = [{ name = "node_id", type = "text" }, { name = "workflow", type = "DurableFunction or Graph" }, { name = "input", type = "In" }, { name = "waits_for", type = "Join", default = "none" }, { name = "deadline", type = "duration", default = "the version's" }, { name = "end_hooks", type = "list of EndHook", default = "none" }]
+returns = "WorkNode (a graph child adds EndJoinNotMet to the node outcome)"
+
+[[call]]
+id = "graph_builder.signal_wait"
+capability = ["GRA-8"]
+surfaces = ["graph_builder"]
+name = "signal_wait"
+family = "builder"
+inputs = [{ name = "node_id", type = "text" }, { name = "signal", type = "a Signal class with no reply type" }, { name = "until", type = "duration or time" }, { name = "match_key", type = "text", default = "none" }, { name = "waits_for", type = "Join", default = "none" }]
+returns = "SignalWaitNode[S]"
+
+[[call]]
+id = "graph_builder.sleep"
+capability = ["GRA-9"]
+surfaces = ["graph_builder"]
+name = "sleep"
+family = "builder"
+inputs = [{ name = "node_id", type = "text" }, { name = "until", type = "duration or time" }, { name = "waits_for", type = "Join", default = "none" }]
+returns = "SleepNode"
+
+[[call]]
+id = "graph_builder.join"
+capability = ["GRA-3"]
+surfaces = ["graph_builder"]
+name = "join"
+family = "builder"
+inputs = [{ name = "node_id", type = "text" }, { name = "join", type = "Join" }]
+returns = "JoinNode"
+
+[[call]]
+id = "graph_builder.end"
+capability = ["GRA-6"]
+surfaces = ["graph_builder"]
+name = "end"
+family = "builder"
+inputs = [{ name = "output", type = "WorkNode[T, E]" }, { name = "completes_when", type = "Join" }]
+returns = "GraphEnd[T]"
+
+[[call]]
+id = "graph_builder.origin"
+capability = ["GRA-12", "SCH-11"]
+surfaces = ["graph_builder"]
+name = "origin"
+family = "value"
+returns = "Origin"
+
+[[call]]
+id = "graph_builder.root_origin"
+capability = ["GRA-12", "SCH-11"]
+surfaces = ["graph_builder"]
+name = "root_origin"
+family = "value"
+returns = "Origin"
+
+[[call]]
+id = "work_node.outcome"
+capability = ["GRA-5"]
+surfaces = ["work_node"]
+name = "outcome"
+family = "member"
+targets = ["task", "durable"]
+outcomes = ["Completed", "@declared", "NodeNotEnded", { name = "NotCompleted", reasons = ["SystemFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed", "NodeSkipped"] }]
+codes = ["node_end"]
+
+[[call]]
+id = "graph_child_node.outcome"
+capability = ["GRA-5", "GRA-7"]
+surfaces = ["graph_child_node"]
+name = "outcome"
+family = "member"
+targets = ["graph"]
+outcomes = ["Completed", "NodeNotEnded", { name = "NotCompleted", reasons = ["SystemFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed", "NodeSkipped", "EndJoinNotMet"] }]
+codes = ["node_end"]

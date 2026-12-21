@@ -138,6 +138,7 @@ blocking_effect_task!(
 );
 
 pub struct Record;
+#[horsies::task]
 impl Task for Record {
     const NAME: &'static str = "mix01_record";
     type Input = RecordIn;
@@ -163,6 +164,7 @@ impl Task for Record {
 }
 
 pub struct Blocker;
+#[horsies::task]
 impl Task for Blocker {
     const NAME: &'static str = "mix01_blocker";
     type Input = BlockIn;

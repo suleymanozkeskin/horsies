@@ -44,7 +44,7 @@ END_OF: Final = {
 }
 
 
-async def children_of(app: horsies.AsyncHorsies, prog: Program, job: str, root: Any) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
+async def children_of(app: horsies.AsyncHorsies, prog: Program, job: str, root: horsies.AnyWorkflowRunRef) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     definition = prog.child_definition(JOBS[job].child_form)
     return {role: await child_ref(app, root, CHILD_STEP_NUMBER[role], definition) for role in ROLES}
 

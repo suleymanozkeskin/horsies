@@ -16,7 +16,7 @@ from __future__ import annotations
 import functools
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Any, Final
+from typing import Any, Final, Never
 
 import horsies
 from tests.e2e.scenarios import ledger
@@ -57,7 +57,7 @@ class Program:
     invoice: horsies.Graph[OrderRef, Done]
 
 
-def _effect_task(name: str, effect: str) -> Any:
+def _effect_task(name: str, effect: str) -> horsies.Task[OrderRef, Done, Never]:
     @horsies.task(name, execution=horsies.Execution.SHARED, timeout=BODY_TIMEOUT)
     async def body(attempt: horsies.AsyncAttempt, value: OrderRef) -> horsies.TaskResult[Done]:
         await ledger.record_start_async(effect, value.order_id, facts_of(attempt))

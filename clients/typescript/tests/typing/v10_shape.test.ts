@@ -11,7 +11,7 @@ const TS_ROOT = path.resolve(HERE, "../..");
 const TSC_BIN = path.join(TS_ROOT, "tests/node_modules/.bin/tsc");
 const HORSIES_ENTRY = path.join(TS_ROOT, "horsies/src/index.ts");
 const NODE_TYPES_ROOT = path.join(TS_ROOT, "node_modules/@types");
-const V10_ROOT = path.resolve(TS_ROOT, "../../../../roadmap/durable-execution/redesign/api/v10");
+const V10_ROOT = path.resolve(TS_ROOT, "../../spec");
 const NEGATIVE_CASE_DIR = path.join(V10_ROOT, "tests/typescript/shape");
 const PG_DECLARATIONS = path.join(V10_ROOT, "typescript/pg.d.ts");
 

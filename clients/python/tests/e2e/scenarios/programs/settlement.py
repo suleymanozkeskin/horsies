@@ -113,7 +113,7 @@ class Program:
     record_settlement: Any
 
 
-def _flaky_core(facts: ledger.AttemptFacts, value: Label) -> Any:
+def _flaky_core(facts: ledger.AttemptFacts, value: Label) -> horsies.TaskResult[Done]:
     ledger.record_start('flaky', value.label, facts)
     raise RuntimeError(f'flaky {value.label}: raises on every attempt, on purpose')
 

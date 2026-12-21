@@ -240,11 +240,18 @@ fn read_next_frame(socket: &UnixStream, reader: &mut FrameReader) -> Result<RawF
         match stream.read(reader.read_space()) {
             Ok(0) => return Err(ReadEnd::Eof),
             Ok(count) => reader.arrived(count),
-            Err(error) => match error.kind() {
-                io::ErrorKind::Interrupted => {}
-                io::ErrorKind::WouldBlock => wait_readable(socket)?,
-                _ => return Err(ReadEnd::Failed),
-            },
+            Err(error) =>
+            {
+                #[allow(
+                    clippy::wildcard_enum_match_arm,
+                    reason = "io::ErrorKind is non-exhaustive; every other read error ends the link"
+                )]
+                match error.kind() {
+                    io::ErrorKind::Interrupted => {}
+                    io::ErrorKind::WouldBlock => wait_readable(socket)?,
+                    _ => return Err(ReadEnd::Failed),
+                }
+            }
         }
     }
 }
@@ -261,10 +268,17 @@ fn wait_readable(socket: &UnixStream) -> Result<(), ReadEnd> {
     // the count passed is 1. A negative timeout waits with no bound.
     let ready = unsafe { libc::poll(&mut wanted, 1, -1) };
     match ready {
-        -1 => match io::Error::last_os_error().kind() {
-            io::ErrorKind::Interrupted => Ok(()),
-            _ => Err(ReadEnd::Failed),
-        },
+        -1 =>
+        {
+            #[allow(
+                clippy::wildcard_enum_match_arm,
+                reason = "io::ErrorKind is non-exhaustive; every other poll error ends the link"
+            )]
+            match io::Error::last_os_error().kind() {
+                io::ErrorKind::Interrupted => Ok(()),
+                _ => Err(ReadEnd::Failed),
+            }
+        }
         _ => Ok(()),
     }
 }

@@ -27,14 +27,15 @@
 use uuid::Uuid;
 
 use super::{
-    classify_absent_partition_ranges, read_uuid_detail, wait_for_replication_on, write_opt_i16,
-    write_opt_timestamp, AppOutbox, AppliedCommandOutcome, CallAnswerOutcome,
+    classify_absent_partition_ranges, read_u8_detail, read_uuid_detail, wait_for_replication_on,
+    write_opt_i16, write_opt_timestamp, AppOutbox, AppliedCommandOutcome, CallAnswerOutcome,
     CallerCommandAnswerCode, CallerCommandKind, DeferredCallRecord, DeferredCallStorage,
     DeferredRunEntry, HeldCallOrigin, OutboxError, ANSWER_DETAIL_VERSION,
     CALLER_COMMAND_PAYLOAD_MAXIMUM, COMMAND_PAYLOAD_VERSION,
 };
 use crate::broker::core_rows::{checkout_batch, column, query_on, StatementLog};
 use crate::broker::error::BrokerError;
+use crate::broker::registries::WorkflowForm;
 use crate::broker::repeat::{
     read_prepared_workflow_start, write_prepared_workflow_start, BinaryReader, TextFormKind,
 };
@@ -45,9 +46,8 @@ use crate::workflow_engine::start::PreparedWorkflowStart;
 use crate::workflow_engine::start_statement::StartWorkflowItemOutcome;
 
 pub(super) const ANSWER_TAG_WORKFLOW_RERUN_STARTED: u8 = 12;
-/// The answer of a keyed rerun that replayed its key's run has the tag of a
-/// held start's replay (`held_workflow_calls`).
-const ANSWER_TAG_WORKFLOW_KEY_REPLAYED: u8 = 7;
+/// The answer of a keyed rerun that replayed its key's run.
+pub(super) const ANSWER_TAG_WORKFLOW_RERUN_KEY_REPLAYED: u8 = 13;
 
 /// The inline rerun's record: its workflow run row (with its lineage), and
 /// the range state of the new run's id.
@@ -57,6 +57,7 @@ static PROBE_INLINE_WORKFLOW_RERUN: TypedStatement = TypedStatement::new(
          (w.id IS NOT NULL) AS found, \
          w.rerun_of_workflow_run_id, \
          w.rerun_root_workflow_run_id, \
+         w.form, \
          u.item_index, \
          u.retention_class_id, \
          rc.kind AS class_kind, \
@@ -138,6 +139,12 @@ pub(crate) fn encode_workflow_rerun_payload(
 pub(crate) fn decode_workflow_rerun_payload(
     bytes: &[u8],
 ) -> Result<(WorkflowRerunCommand, HeldCallOrigin), OutboxError> {
+    let Some(&version) = bytes.first() else {
+        return Err(malformed("truncated workflow rerun payload version"));
+    };
+    if version != COMMAND_PAYLOAD_VERSION {
+        return Err(OutboxError::UnsupportedPayloadVersion { found: version });
+    }
     let [_, kind_byte] = CallerCommandKind::WorkflowRerun.to_db_code().to_be_bytes();
     let body = bytes
         .strip_prefix([COMMAND_PAYLOAD_VERSION, kind_byte].as_slice())
@@ -167,11 +174,13 @@ pub(crate) fn decode_workflow_rerun_payload(
 }
 
 /// The stored answer of an applied kind 8 command: the new run with its
-/// lineage, or the run of its key. Pure.
+/// lineage and the located source form, or the run of its key and that form.
+/// `source_form` is the form of the located source run. Pure.
 pub(crate) fn encode_workflow_rerun_answer(
     command: &WorkflowRerunCommand,
     outcome: &StartWorkflowItemOutcome,
-) -> (CallerCommandAnswerCode, Vec<u8>) {
+    source_form: WorkflowForm,
+) -> Result<(CallerCommandAnswerCode, Vec<u8>), OutboxError> {
     let mut buf = vec![ANSWER_DETAIL_VERSION];
     match *outcome {
         StartWorkflowItemOutcome::Started {
@@ -181,20 +190,37 @@ pub(crate) fn encode_workflow_rerun_answer(
             buf.extend_from_slice(workflow_run_id.as_bytes());
             buf.extend_from_slice(command.source.workflow_run_id.as_bytes());
             buf.extend_from_slice(command.rerun_root_workflow_run_id.as_bytes());
-            (CallerCommandAnswerCode::Applied, buf)
+            write_workflow_form(&mut buf, source_form)?;
+            Ok((CallerCommandAnswerCode::Applied, buf))
         }
         StartWorkflowItemOutcome::Replayed {
             workflow_run_id,
             end_kind,
             kept_until,
         } => {
-            buf.push(ANSWER_TAG_WORKFLOW_KEY_REPLAYED);
+            buf.push(ANSWER_TAG_WORKFLOW_RERUN_KEY_REPLAYED);
             buf.extend_from_slice(workflow_run_id.as_bytes());
             write_opt_i16(&mut buf, end_kind.stored_code());
             write_opt_timestamp(&mut buf, kept_until);
-            (CallerCommandAnswerCode::KeyReplayed, buf)
+            write_workflow_form(&mut buf, source_form)?;
+            Ok((CallerCommandAnswerCode::KeyReplayed, buf))
         }
     }
+}
+
+fn write_workflow_form(buf: &mut Vec<u8>, form: WorkflowForm) -> Result<(), OutboxError> {
+    let code = u8::try_from(form.as_i16()).map_err(|_| OutboxError::CorruptCommandRecord {
+        reason: format!("workflow form {} does not fit one byte", form.as_i16()),
+    })?;
+    buf.push(code);
+    Ok(())
+}
+
+fn read_workflow_form(reader: &mut BinaryReader<'_>) -> Result<WorkflowForm, OutboxError> {
+    let code = read_u8_detail(reader)?;
+    WorkflowForm::from_i16(i16::from(code)).map_err(|_| OutboxError::CorruptCommandRecord {
+        reason: format!("unknown workflow form code {code}"),
+    })
 }
 
 /// Reads the answer of a rerun that started its run
@@ -202,11 +228,35 @@ pub(crate) fn encode_workflow_rerun_answer(
 pub(super) fn read_workflow_rerun_started(
     reader: &mut BinaryReader<'_>,
 ) -> Result<CallAnswerOutcome, OutboxError> {
+    let workflow_run_id = read_uuid_detail(reader)?;
+    let rerun_of_workflow_run_id = read_uuid_detail(reader)?;
+    let rerun_root_workflow_run_id = read_uuid_detail(reader)?;
+    let form = read_workflow_form(reader)?;
     Ok(CallAnswerOutcome::Applied(
         AppliedCommandOutcome::WorkflowRerunApplied {
-            workflow_run_id: read_uuid_detail(reader)?,
-            rerun_of_workflow_run_id: read_uuid_detail(reader)?,
-            rerun_root_workflow_run_id: read_uuid_detail(reader)?,
+            workflow_run_id,
+            rerun_of_workflow_run_id,
+            rerun_root_workflow_run_id,
+            form,
+        },
+    ))
+}
+
+/// Reads the answer of a keyed rerun that replayed its key's run
+/// (`ANSWER_TAG_WORKFLOW_RERUN_KEY_REPLAYED`).
+pub(super) fn read_workflow_rerun_key_replayed(
+    reader: &mut BinaryReader<'_>,
+) -> Result<CallAnswerOutcome, OutboxError> {
+    let workflow_run_id = read_uuid_detail(reader)?;
+    let end_kind = super::read_replayed_end_detail(reader)?;
+    let kept_until = super::read_opt_timestamp_detail(reader)?;
+    let form = read_workflow_form(reader)?;
+    Ok(CallAnswerOutcome::Applied(
+        AppliedCommandOutcome::WorkflowRerunKeyReplayed {
+            workflow_run_id,
+            end_kind,
+            kept_until,
+            form,
         },
     ))
 }
@@ -254,12 +304,18 @@ pub(super) async fn call_answer_inline_workflow_rerun(
              origin CHECK"
         );
     };
+    let form_code: i16 = column(row, probe, "form").map_err(BrokerError::from)?;
+    let form =
+        WorkflowForm::from_i16(form_code).map_err(|_| OutboxError::CorruptCommandRecord {
+            reason: format!("the inline workflow rerun {run_id} has unknown form code {form_code}"),
+        })?;
     wait_for_replication_on(&mut conn, log, deadline).await?;
     Ok(CallAnswerOutcome::Applied(
         AppliedCommandOutcome::WorkflowRerunApplied {
             workflow_run_id: run_id,
             rerun_of_workflow_run_id,
             rerun_root_workflow_run_id,
+            form,
         },
     ))
 }
@@ -319,7 +375,12 @@ mod pure_tests {
     fn a_started_rerun_answers_its_run_and_lineage_and_a_replayed_key_answers_its_run() {
         let original = command();
         let read_back = |outcome: &StartWorkflowItemOutcome| {
-            let (code, detail) = encode_workflow_rerun_answer(&original, outcome);
+            let (code, detail) = encode_workflow_rerun_answer(
+                &original,
+                outcome,
+                crate::broker::registries::WorkflowForm::DurableFunction,
+            )
+            .expect("encode answer");
             super::super::decode_command_answer(
                 CallerCommandKind::WorkflowRerun,
                 code.to_db_code(),
@@ -343,6 +404,7 @@ mod pure_tests {
                 workflow_run_id: Uuid::from_u128(5),
                 rerun_of_workflow_run_id: Uuid::from_u128(3),
                 rerun_root_workflow_run_id: Uuid::from_u128(4),
+                form: crate::broker::registries::WorkflowForm::DurableFunction,
             })
         );
         for end_kind in [
@@ -357,13 +419,35 @@ mod pure_tests {
             };
             assert_eq!(
                 read_back(&replayed),
-                CallAnswerOutcome::Applied(AppliedCommandOutcome::WorkflowKeyReplayed {
+                CallAnswerOutcome::Applied(AppliedCommandOutcome::WorkflowRerunKeyReplayed {
                     workflow_run_id: Uuid::from_u128(9),
                     end_kind,
                     kept_until: None,
+                    form: crate::broker::registries::WorkflowForm::DurableFunction,
                 })
             );
         }
+    }
+
+    #[test]
+    fn a_payload_of_an_unknown_version_is_refused_with_its_found_version() {
+        let mut prepared = encode_workflow_rerun_payload(&command(), HeldCallOrigin::Caller)
+            .expect("encode prepared payload");
+        prepared[0] = 3;
+        let error = decode_workflow_rerun_payload(&prepared).expect_err("an old prepared version");
+        assert!(
+            matches!(error, OutboxError::UnsupportedPayloadVersion { found: 3 }),
+            "{error}"
+        );
+
+        let mut names = vec![super::super::call_names::OUTBOX_PAYLOAD_VERSION, 4];
+        names[0] = 3;
+        let error = super::super::call_names::decode_outbox_task_rerun(&names)
+            .expect_err("an old names version");
+        assert!(
+            matches!(error, OutboxError::UnsupportedPayloadVersion { found: 3 }),
+            "{error}"
+        );
     }
 
     #[test]
@@ -374,7 +458,12 @@ mod pure_tests {
             end_kind: ReplayedRunEnd::Ended(RunEndKind::Completed),
             kept_until: None,
         };
-        let (code, mut detail) = encode_workflow_rerun_answer(&original, &replayed);
+        let (code, mut detail) = encode_workflow_rerun_answer(
+            &original,
+            &replayed,
+            crate::broker::registries::WorkflowForm::DurableFunction,
+        )
+        .expect("encode answer");
         // version, tag, 16 bytes of run id, presence byte, then the i16 code.
         assert_eq!(detail[18], 1);
         detail[19..21].copy_from_slice(&9_i16.to_be_bytes());

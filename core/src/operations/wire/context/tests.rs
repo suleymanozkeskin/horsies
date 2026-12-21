@@ -840,3 +840,62 @@ fn a_recorded_send_takes_the_key_of_a_send_with_the_recording_run_as_its_creatin
         assert_eq!(item.declared_run_limit, Some(expected));
     }
 }
+
+#[test]
+fn a_recorded_send_start_and_signal_or_start_accept_null_retention() {
+    use super::requests::StartCall;
+
+    let mut out = WireOut::new();
+    let input = out.slot(br#"{"tenant":"acme"}"#);
+    let payload = out.slot(br#"{"ok":true}"#);
+    let values = out.into_values();
+
+    let send_members = json!({
+        "task_run_id": null,
+        "task_name": "t",
+        "queue_override": null,
+        "priority": 50,
+        "max_attempts": 1,
+        "retention": null,
+        "plain_input": input,
+        "due": {"kind": "immediate"},
+        "deadline": null,
+        "once": null,
+        "run_limit": null,
+        "trace": null,
+        "sent_at": null,
+    });
+    let send = SendCall::read_arguments(&Reader::root(&send_members, ValueArea::new(&values)))
+        .expect("a send with null retention");
+    assert!(send.retention.is_none());
+
+    let start_members = json!({
+        "workflow_run_id": null,
+        "workflow_name": "wf",
+        "version": 1,
+        "priority_override": null,
+        "retention": null,
+        "plain_input": input,
+        "due": {"kind": "immediate"},
+        "deadline": {"kind": "of_version"},
+        "once": null,
+        "run_limit": null,
+        "trace": null,
+        "started_at": null,
+    });
+    let start = StartCall::read_arguments(&Reader::root(&start_members, ValueArea::new(&values)))
+        .expect("a start with null retention");
+    assert!(start.retention.is_none());
+
+    let sos_members = json!({
+        "start": start_members,
+        "signal_name": "ping",
+        "payload": payload,
+        "match_key": {"kind": "no_key"},
+        "dedup": {"kind": "by_request_id"},
+    });
+    let sos =
+        SignalOrStartCall::read_arguments(&Reader::root(&sos_members, ValueArea::new(&values)))
+            .expect("a signal_or_start with null retention");
+    assert!(sos.start.retention.is_none());
+}

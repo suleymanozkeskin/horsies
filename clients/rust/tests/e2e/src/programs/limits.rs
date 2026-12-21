@@ -78,6 +78,7 @@ macro_rules! async_program {
             use super::*;
 
             pub struct CallVendor;
+            #[horsies::task]
             impl Task for CallVendor {
                 const NAME: &'static str = "lim01_call_vendor";
                 type Input = CallIn;

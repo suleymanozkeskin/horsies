@@ -44,8 +44,10 @@ async def wait_starts(url: str, body: str, key: str, count: int, *, what: str) -
     await wait_until(read, bound=RECOVERY_BOUND, what=what)
 
 
-async def wait_reply(app: horsies.AsyncHorsies, sent: Any, *, bound: timedelta) -> Any:
-    async def read() -> Any | None:
+async def wait_reply[R](
+    app: horsies.AsyncHorsies, sent: horsies.SignalAwaitingReply[R], *, bound: timedelta
+) -> horsies.ReplyWaitOutcome[R]:
+    async def read() -> horsies.ReplyWaitOutcome[R] | None:
         outcome = await app.wait_reply(sent, max_wait=timedelta(seconds=1))
         return None if isinstance(outcome, horsies.StillOpen) else outcome
 

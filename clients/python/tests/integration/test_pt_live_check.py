@@ -10,7 +10,6 @@ import sys
 import textwrap
 from datetime import timedelta
 from pathlib import Path
-from typing import Any
 
 import psycopg
 import pytest
@@ -58,7 +57,7 @@ def _database_name(url: str) -> str:
 
 async def _check_live(
     db_url: str, worker: horsies.Worker | None = None, definitions: horsies.Definitions = DEFINITIONS
-) -> Any:
+) -> horsies.LiveCheckOutcome:
     runtime = await open_runtime(definitions, db_url)
     async with runtime:
         created = horsies.AsyncHorsies.create(definitions, database=horsies.Database(url=db_url), worker=worker)

@@ -31,6 +31,7 @@ struct ChargeIn {
 const Q: Queue = Queue::new("billing", 5);
 
 struct ChargeTask;
+#[horsies::task]
 impl Task for ChargeTask {
     const NAME: &'static str = "charge_task";
     type Input = ChargeIn;

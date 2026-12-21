@@ -140,53 +140,6 @@ services:
     networks:
       - fault_net
 
-  worker-l18-owner:
-    image: horsies-fault-tier1:local
-    init: true
-    restart: "no"
-    environment:
-      FAULT_PROFILE: ${FAULT_PROFILE:-fast}
-      FAULT_L18_ROLE: owner
-      FAULT_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults?application_name=fault_l18_owner
-      FAULT_SESSION_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults?application_name=fault_l18_owner_session
-      FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults?application_name=fault_ext_l18_owner
-      FAULT_SHARED_DIR: /fault-shared
-      FAULT_METRICS_PORT: "9101"
-      FAULT_METRICS_PROXY_PORT: "9100"
-    volumes:
-      - fault_shared:/fault-shared
-    # Uses fault-reaper (REAPER_ISOLATED_COUNT=2) so both isolated seats are
-    # occupied by the two attempt-1 tasks during the lock, ensuring worker-l18-peer
-    # claims attempt 2 on a distinct host.
-    command:
-      - sh
-      - -c
-      - "python -m faults.tier1.app.metrics_proxy & exec horsies worker faults.tier1.app.instance:reaper_app"
-    networks:
-      - fault_net
-
-  worker-l18-peer:
-    image: horsies-fault-tier1:local
-    init: true
-    restart: "no"
-    environment:
-      FAULT_PROFILE: ${FAULT_PROFILE:-fast}
-      FAULT_L18_ROLE: peer
-      FAULT_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults?application_name=fault_l18_peer
-      FAULT_SESSION_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults?application_name=fault_l18_peer_session
-      FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults?application_name=fault_ext_l18_peer
-      FAULT_SHARED_DIR: /fault-shared
-      FAULT_METRICS_PORT: "9101"
-      FAULT_METRICS_PROXY_PORT: "9100"
-    volumes:
-      - fault_shared:/fault-shared
-    command:
-      - sh
-      - -c
-      - "python -m faults.tier1.app.metrics_proxy & exec horsies worker faults.tier1.app.instance:reaper_app"
-    networks:
-      - fault_net
-
   client-direct:
     image: horsies-fault-tier1:local
     init: true

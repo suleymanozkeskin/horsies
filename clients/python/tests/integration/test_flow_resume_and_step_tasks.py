@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 from datetime import timedelta
-from typing import Any
 
 import pytest
 
@@ -29,7 +28,7 @@ def _two_steps(g: horsies.GraphBuilder, data: Num) -> horsies.GraphEnd[int]:
 DEFS = horsies.Definitions(tasks=FLOW_TASKS, workflows=(_two_steps,))
 
 
-async def _step_until_first_node_ended(rt: horsies.TestRuntime, run: Any) -> None:
+async def _step_until_first_node_ended(rt: horsies.TestRuntime, run: horsies.GraphRunRef[Num, int]) -> None:
     for _ in range(50):
         found = await rt.app.step(run, 'first', ok_task)
         if isinstance(found, horsies.Found) and isinstance(found.value.facts, horsies.StepEnded):
@@ -71,7 +70,7 @@ async def test_a_cancel_of_an_open_task_run_that_belongs_to_a_graph_is_refused_a
     rt = await open_runtime(DEFS, db_url)
     async with rt:
         run = await start_graph(rt, _two_steps, Num(n=7))
-        step_run: Any = None
+        step_run: horsies.TaskRunRef[horsies.EncodedValue, horsies.EncodedValue, horsies.EncodedError] | None = None
         for _ in range(50):
             found = await rt.app.step(run, 'first', ok_task)
             facts = found.value.facts if isinstance(found, horsies.Found) else None

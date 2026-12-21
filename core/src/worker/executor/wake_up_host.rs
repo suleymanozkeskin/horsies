@@ -320,7 +320,26 @@ fn classify_commit_broker_error(err: BrokerError) -> WakeUpCommitError {
                 detail: err.to_string(),
             }
         }
-        _ => WakeUpCommitError::Broker(err),
+        BrokerError::Statement(
+            StatementFailure::NotSent { .. } | StatementFailure::StatementRefused { .. },
+        )
+        | BrokerError::InvalidWorkflowNodeStatus
+        | BrokerError::Serialization(_)
+        | BrokerError::InvalidStatus(_)
+        | BrokerError::InvalidExecutionClass(_)
+        | BrokerError::ConnectionFailed(_)
+        | BrokerError::InvalidConnectionSettings(_)
+        | BrokerError::ClientFamilyMismatch { .. }
+        | BrokerError::SchemaRefused(_)
+        | BrokerError::InstallLock(_)
+        | BrokerError::ListenerClosed
+        | BrokerError::TerminalizationContract(_)
+        | BrokerError::HistoryReadContract(_)
+        | BrokerError::ClaimContract(_)
+        | BrokerError::EndingCauseMissing { .. }
+        | BrokerError::PoolSettings(_)
+        | BrokerError::RowDecode(_)
+        | BrokerError::ProcessRuntime(_) => WakeUpCommitError::Broker(err),
     }
 }
 
@@ -414,7 +433,10 @@ impl WakeUpCommitter for PostgresWakeUpCommitter {
                         )
                         .await
                     }
-                    code if code.is_blamed() => {
+                    code @ (SeatEndCode::CrashedAloneInFreshChildProcess
+                    | SeatEndCode::TimeLimitAloneInOwnCode
+                    | SeatEndCode::BlockedSharedEventLoop
+                    | SeatEndCode::StuckChildKilled) => {
                         record_wake_up_crash_or_quarantine(
                             &self.pool,
                             self.log,
@@ -435,7 +457,24 @@ impl WakeUpCommitter for PostgresWakeUpCommitter {
                         )
                         .await
                     }
-                    code => {
+                    code @ (SeatEndCode::WorkflowRunEnded
+                    | SeatEndCode::QuarantinedWorkflowRun
+                    | SeatEndCode::NewSegment
+                    | SeatEndCode::WorkerShutdownDrainBound
+                    | SeatEndCode::WorkerLost
+                    | SeatEndCode::LostWithSharedChildProcess
+                    | SeatEndCode::KilledAsNeighbourOfBlockedLoop
+                    | SeatEndCode::EndNotRecorded
+                    | SeatEndCode::LostInReusedChildProcess
+                    | SeatEndCode::TimeLimitOnSharedSeat
+                    | SeatEndCode::TimeLimitInDatabaseCall
+                    | SeatEndCode::BodyEnded
+                    | SeatEndCode::StoppedAtStopRequest
+                    | SeatEndCode::KilledAsNeighbourOfStuckOccupant
+                    | SeatEndCode::InlineStepStoppedByWakeUpTimeLimit
+                    | SeatEndCode::StoredInputUnreadable
+                    | SeatEndCode::SeatOccupantLeaseExpired
+                    | SeatEndCode::SeatDefect) => {
                         record_wake_up_crash_or_quarantine(
                             &self.pool,
                             self.log,
@@ -1501,6 +1540,7 @@ mod tests {
                     run_hooks: vec![],
                     step_definitions: vec![],
                     signals: vec![],
+                    retention: Some(RetentionKind::Period { days: 14 }),
                 }],
                 code_schedules: vec![],
                 cluster_settings: ClusterSettingsDeclaration {

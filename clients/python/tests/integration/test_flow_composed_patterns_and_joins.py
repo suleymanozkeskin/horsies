@@ -7,7 +7,6 @@ Timing comes from `g.sleep` nodes and the test clock: an arm that sleeps ends wh
 from __future__ import annotations
 
 from datetime import timedelta
-from typing import Any
 
 import pytest
 
@@ -34,7 +33,7 @@ from tests.flow_support import (
 MINUTE = timedelta(minutes=1)
 
 
-def _graph(name: str) -> Any:
+def _graph(name: str) -> horsies.GraphDecorator[Num]:
     return horsies.graph(
         name,
         version=1,
@@ -164,7 +163,9 @@ DEFINITIONS = horsies.Definitions(
 )
 
 
-async def _start(db_url: str, graph: Any, value: Num | None = None) -> tuple[horsies.TestRuntime, Any]:
+async def _start[T](
+    db_url: str, graph: horsies.Graph[Num, T], value: Num | None = None
+) -> tuple[horsies.TestRuntime, horsies.GraphRunRef[Num, T]]:
     runtime = await open_runtime(DEFINITIONS, db_url)
     run = await start_graph(runtime, graph, value or Num(n=2))
     await run_idle(runtime)
@@ -176,7 +177,7 @@ async def _advance(runtime: horsies.TestRuntime, by: timedelta) -> None:
     await run_idle(runtime)
 
 
-async def _open_run(runtime: horsies.TestRuntime, run: Any) -> bool:
+async def _open_run(runtime: horsies.TestRuntime, run: horsies.AnyWorkflowRunRef) -> bool:
     return isinstance(await run_state_of(runtime, run), (horsies.WorkflowRunOpen, horsies.WorkflowRunPaused))
 
 
@@ -328,7 +329,7 @@ async def test_a_diamond_where_both_arms_fail_completes_when_the_end_rule_needs_
     ids=['any_join_of_failed_parents', 'node_after_a_failed_parent'],
 )
 async def test_a_skipped_node_has_a_time_that_is_not_before_the_failure_that_skipped_it(
-    db_url: str, graph: Any, node: str, parent_names: tuple[str, ...]
+    db_url: str, graph: horsies.Graph[Num, int], node: str, parent_names: tuple[str, ...]
 ) -> None:
     runtime, run = await _start(db_url, graph)
     async with runtime:

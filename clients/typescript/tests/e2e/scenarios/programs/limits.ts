@@ -9,7 +9,6 @@
 
 import {
   AllOf,
-  Definitions,
   Duration,
   RunLimit,
   defineDurableFunction,
@@ -35,6 +34,7 @@ import {
   factsOf,
   type Mode,
   type WorkerProfileOptions,
+  scenarioDefinitions,
 } from "./common.ts";
 
 export const LIMIT_NAME = "lim01_vendor";
@@ -206,7 +206,7 @@ export function program(mode: Mode): Program {
     },
   });
 
-  const definitions = Definitions({
+  const definitions = scenarioDefinitions({
     tasks: [callVendorBody],
     workflows: [vendorSessionBody, orchestrateBody, vendorGraphBody],
   });

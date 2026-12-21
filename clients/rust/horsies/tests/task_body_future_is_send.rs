@@ -16,6 +16,7 @@ const Q: Queue = Queue::new("depth.q", 5);
 
 struct Leaf;
 
+#[horsies::task]
 impl Task for Leaf {
     const NAME: &'static str = "depth_leaf";
     type Input = String;
@@ -83,6 +84,7 @@ layers!(layer_01, layer_02);
 
 struct Deep;
 
+#[horsies::task]
 impl Task for Deep {
     const NAME: &'static str = "depth_deep";
     type Input = String;

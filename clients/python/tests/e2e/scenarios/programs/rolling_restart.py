@@ -15,7 +15,7 @@ from __future__ import annotations
 import functools
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Any, Final
+from typing import Any, Final, Never
 
 import horsies
 from tests.e2e.scenarios import ledger
@@ -79,7 +79,7 @@ class Program:
     held: horsies.Task[StepIn, StepDone, Any]
 
 
-def _tasks(mode: Mode) -> tuple[Any, Any]:
+def _tasks(mode: Mode) -> tuple[horsies.Task[StepIn, StepDone, Never], horsies.Task[StepIn, StepDone, Never]]:
     execution = mode.execution
     retry = horsies.Retry.fixed(max_attempts=STEP_ATTEMPTS, delay=RETRY_DELAY, on=LOSS_CODES)
     if mode.blocking:
@@ -127,7 +127,13 @@ def program(mode: Mode) -> Program:
 
     if mode.blocking:
 
-        @horsies.durable_function('flt05_onboarding_batch', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+        @horsies.durable_function(
+            'flt05_onboarding_batch',
+            version=1,
+            execution=execution,
+            deadline=WORKFLOW_DEADLINE,
+            waits_on=(quick, held),
+        )
         def onboarding_batch(ctx: horsies.WorkflowContext, value: BatchIn) -> horsies.WorkflowResult[BatchDone]:
             done: list[str] = []
             for key in STEP_ORDER:
@@ -136,13 +142,17 @@ def program(mode: Mode) -> Program:
                         done.append(step.key)
                     case horsies.NotCompleted() as failure:
                         return failure
-                    case other:
-                        raise RuntimeError(f'onboarding_batch: a step end that the step does not have: {other!r}')
             return horsies.Ok(BatchDone(batch_id=value.batch_id, keys=tuple(done)))
 
     else:
 
-        @horsies.durable_function('flt05_onboarding_batch', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+        @horsies.durable_function(
+            'flt05_onboarding_batch',
+            version=1,
+            execution=execution,
+            deadline=WORKFLOW_DEADLINE,
+            waits_on=(quick, held),
+        )
         async def onboarding_batch(
             ctx: horsies.AsyncWorkflowContext, value: BatchIn
         ) -> horsies.WorkflowResult[BatchDone]:
@@ -153,8 +163,6 @@ def program(mode: Mode) -> Program:
                         done.append(step.key)
                     case horsies.NotCompleted() as failure:
                         return failure
-                    case other:
-                        raise RuntimeError(f'onboarding_batch: a step end that the step does not have: {other!r}')
             return horsies.Ok(BatchDone(batch_id=value.batch_id, keys=tuple(done)))
 
     definitions = horsies.Definitions(tasks=(quick, held), workflows=(onboarding_batch,))

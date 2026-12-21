@@ -45,6 +45,7 @@ macro_rules! async_program {
             use super::*;
 
             pub struct KillSelf;
+            #[horsies::task]
             impl Task for KillSelf {
                 const NAME: &'static str = "flt06_kill_self";
                 type Input = Label;
@@ -62,6 +63,7 @@ macro_rules! async_program {
             }
 
             pub struct HoldInline;
+            #[horsies::task]
             impl Task for HoldInline {
                 const NAME: &'static str = "flt06_hold_inline";
                 type Input = Label;
@@ -180,6 +182,7 @@ pub mod shared_thread {
     use super::*;
 
     pub struct KillSelf;
+    #[horsies::task]
     impl BlockingTask for KillSelf {
         const NAME: &'static str = "flt06_kill_self";
         type Input = Label;
@@ -197,6 +200,7 @@ pub mod shared_thread {
     }
 
     pub struct HoldInline;
+    #[horsies::task]
     impl BlockingTask for HoldInline {
         const NAME: &'static str = "flt06_hold_inline";
         type Input = Label;

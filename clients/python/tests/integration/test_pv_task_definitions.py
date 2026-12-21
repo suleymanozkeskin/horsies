@@ -5,26 +5,20 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import timedelta
-from typing import Any
+from typing import Never
 
 import pytest
 
 import horsies
 from tests.flow_support import Num, open_runtime, run_idle
+from tests.task_support import WEEK, shared_task
 
 
-def _make_with_a_helper_function(name: str) -> Any:
+def _make_with_a_helper_function(name: str) -> horsies.Task[Num, int, Never]:
     def helper(value: int) -> int:
         return value + 40
 
-    @horsies.task(
-        name,
-        execution=horsies.Execution.SHARED,
-        timeout=timedelta(seconds=10),
-        cancel_grace=timedelta(seconds=1),
-        retry=horsies.Retry.none(),
-        retention=horsies.Retention.days(7),
-    )
+    @shared_task(name, retention=WEEK)
     async def body(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult[int]:
         _ = attempt
         return horsies.Ok(helper(value.n))
@@ -32,17 +26,10 @@ def _make_with_a_helper_function(name: str) -> Any:
     return body
 
 
-def _make_with_a_lambda_helper(name: str) -> Any:
+def _make_with_a_lambda_helper(name: str) -> horsies.Task[Num, int, Never]:
     helper: Callable[[int], int] = lambda value: value + 40  # noqa: E731
 
-    @horsies.task(
-        name,
-        execution=horsies.Execution.SHARED,
-        timeout=timedelta(seconds=10),
-        cancel_grace=timedelta(seconds=1),
-        retry=horsies.Retry.none(),
-        retention=horsies.Retention.days(7),
-    )
+    @shared_task(name, retention=WEEK)
     async def body(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult[int]:
         _ = attempt
         return horsies.Ok(helper(value.n))
@@ -50,18 +37,11 @@ def _make_with_a_lambda_helper(name: str) -> Any:
     return body
 
 
-def _make_with_a_body_named_wrapper(name: str) -> Any:
+def _make_with_a_body_named_wrapper(name: str) -> horsies.Task[Num, int, Never]:
     def helper(value: int) -> int:
         return value + 40
 
-    @horsies.task(
-        name,
-        execution=horsies.Execution.SHARED,
-        timeout=timedelta(seconds=10),
-        cancel_grace=timedelta(seconds=1),
-        retry=horsies.Retry.none(),
-        retention=horsies.Retention.days(7),
-    )
+    @shared_task(name, retention=WEEK)
     async def wrapper(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult[int]:
         _ = attempt
         return horsies.Ok(helper(value.n))
@@ -80,7 +60,7 @@ _MAKERS = [
 @pytest.mark.asyncio
 @pytest.mark.parametrize('make', _MAKERS)
 async def test_a_task_that_a_factory_makes_with_a_helper_is_accepted_by_create_and_runs_to_its_value(
-    db_url: str, make: Callable[[str], Any]
+    db_url: str, make: Callable[[str], horsies.Task[Num, int, Never]]
 ) -> None:
     task = make('pv_factory_task')
     runtime = await open_runtime(horsies.Definitions(tasks=(task,)), db_url)

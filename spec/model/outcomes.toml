@@ -1,0 +1,725 @@
+# horsies API v10: the outcome types. A call gives one outcome as a value; no call raises (only HorsiesDefect).
+# `fact`:
+#   happened  the write happened (one per verb)
+#   not       nothing was written, and nothing will be; carries a reason of the call's reason set
+#   maybe     the write may have happened; carries LostReply (or OutcomeUnknowable from repeat and call_answer)
+#   other     a second fact of a write that is not a failure (KeyConflict, AlreadyInTargetState, ...)
+#   held      a write in a caller transaction that horsies applies after the commit
+#   answer    an answer of a read, a wait, a test or a durable wait (not a failure)
+#   not_read  a read or a wait could not read; carries a reason
+#   ended     a step, node or run ended with no output and no declared error; carries a run-end reason
+#   ok / err  a call that can only work or fail
+# `fields` lists the data of the outcome; `params` its type parameters.
+
+[outcome.Ok]
+fact = "ok"
+params = ["T"]
+fields = { value = "T" }
+meaning = "The call worked. Also what a body returns on success."
+
+[outcome.Err]
+fact = "err"
+params = ["E"]
+fields = { error = "E" }
+meaning = "The call failed with `error` (a reason). Also what a body returns to end with a declared error."
+
+[outcome.Sent]
+verb = "send"
+fact = "happened"
+params = ["R"]
+fields = { run = "R", already_sent = "bool" }
+meaning = "The send committed. already_sent is true when the key named a run of an earlier, equal send."
+
+[outcome.NotSent]
+verb = "send"
+fact = "not"
+params = ["Reason"]
+fields = { reason = "Reason" }
+meaning = "Nothing was sent, and nothing will be."
+
+[outcome.MaybeSent]
+verb = "send"
+fact = "maybe"
+params = ["R", "Reason"]
+fields = { run = "R", reason = "LostReply or OutcomeUnknowable" }
+meaning = "The send may have committed. run is the run it has if it exists. to_text() stores it for app.repeat."
+
+[outcome.KeyConflict]
+verb = "send, start, rerun, signal_or_start"
+fact = "other"
+params = ["R"]
+fields = { run = "R" }
+meaning = "Keyed calls only: the key names a run made from another request. run is that run."
+
+[outcome.BatchSent]
+verb = "send_batch"
+fact = "happened"
+params = ["R"]
+fields = { answers = "list of Sent[R], one per item in input order" }
+meaning = "Every item of the batch committed in one transaction."
+
+[outcome.MaybeBatchSent]
+verb = "send_batch"
+fact = "maybe"
+params = ["R", "Reason"]
+fields = { runs = "list of R, in input order", reason = "LostReply or OutcomeUnknowable" }
+meaning = "The batch may have committed. runs are the runs it has if it exists. A batch has its own Maybe name, so app.repeat tells it from a single send by type."
+
+[outcome.Started]
+verb = "start"
+fact = "happened"
+params = ["R"]
+fields = { run = "R", already_started = "bool" }
+meaning = "The start committed. already_started is true when the key named a run of an earlier, equal start."
+
+[outcome.NotStarted]
+verb = "start"
+fact = "not"
+params = ["Reason"]
+fields = { reason = "Reason" }
+meaning = "Nothing was started, and nothing will be."
+
+[outcome.MaybeStarted]
+verb = "start"
+fact = "maybe"
+params = ["R", "Reason"]
+fields = { run = "R", reason = "LostReply or OutcomeUnknowable" }
+meaning = "The start may have committed. run is the run it has if it exists."
+
+[outcome.BatchStarted]
+verb = "start_batch"
+fact = "happened"
+params = ["R"]
+fields = { answers = "list of Started[R], one per item in input order" }
+meaning = "Every item of the batch committed in one transaction."
+
+[outcome.MaybeBatchStarted]
+verb = "start_batch"
+fact = "maybe"
+params = ["R", "Reason"]
+fields = { runs = "list of R, in input order", reason = "LostReply or OutcomeUnknowable" }
+meaning = "The batch may have committed."
+
+[outcome.Signaled]
+verb = "signal"
+fact = "happened"
+params = ["S"]
+fields = { sent = "SignalSent or SignalAwaitingReply[R]" }
+meaning = "The signal committed."
+
+[outcome.NotSignaled]
+verb = "signal"
+fact = "not"
+params = ["Reason"]
+fields = { reason = "Reason" }
+meaning = "The signal was not written. An ended run gives RunAlreadyEnded."
+
+[outcome.MaybeSignaled]
+verb = "signal"
+fact = "maybe"
+params = ["S", "Reason"]
+fields = { reason = "LostReply or OutcomeUnknowable" }
+meaning = "The signal may have committed."
+
+[outcome.SignaledOpenRun]
+verb = "signal_or_start"
+fact = "happened"
+params = ["R", "S"]
+fields = { run = "R", sent = "S" }
+meaning = "The key named an open run; the signal went to it. Two facts have two names: a started fact and a signaled fact are two outcomes."
+
+[outcome.StartedWithSignal]
+verb = "signal_or_start"
+fact = "happened"
+params = ["R", "S"]
+fields = { run = "R", sent = "S" }
+meaning = "No open run had the key; a new run started with the key and the signal."
+
+[outcome.NotSignaledOrStarted]
+verb = "signal_or_start"
+fact = "not"
+params = ["Reason"]
+fields = { reason = "Reason" }
+meaning = "Nothing was signaled and nothing was started."
+
+[outcome.MaybeSignaledOrStarted]
+verb = "signal_or_start"
+fact = "maybe"
+params = ["R", "S", "Reason"]
+fields = { run = "R (the run a start would make)", reason = "LostReply or OutcomeUnknowable" }
+meaning = "The call may have committed. The key makes the same call again safe."
+
+[outcome.Rerun]
+verb = "rerun"
+fact = "happened"
+params = ["R"]
+fields = { run = "R (the new run)", already_rerun = "bool" }
+meaning = "The rerun committed. already_rerun is true when the key named an earlier, equal rerun."
+
+[outcome.NotRerun]
+verb = "rerun"
+fact = "not"
+params = ["Reason"]
+fields = { reason = "Reason" }
+meaning = "No rerun was made."
+
+[outcome.MaybeRerun]
+verb = "rerun"
+fact = "maybe"
+params = ["R", "Reason"]
+fields = { run = "R", reason = "LostReply or OutcomeUnknowable" }
+meaning = "The rerun may have committed."
+
+[outcome.SentOnCommit]
+verb = "send (caller transaction)"
+fact = "held"
+params = ["R"]
+fields = { run = "R" }
+meaning = "The send is written in the caller transaction; the run exists if and only if that transaction commits."
+
+[outcome.BatchSentOnCommit]
+verb = "send_batch (caller transaction)"
+fact = "held"
+params = ["R"]
+fields = { runs = "list of R, in input order" }
+meaning = "The batch is written in the caller transaction; the runs exist if and only if it commits."
+
+[outcome.RerunOnCommit]
+verb = "rerun (caller transaction)"
+fact = "held"
+params = ["R"]
+fields = { run = "R" }
+meaning = "The rerun is written in the caller transaction; the run exists if and only if it commits."
+
+[outcome.SendHeld]
+verb = "send_keyed (caller transaction)"
+fact = "held"
+params = ["R", "D"]
+fields = { run = "R (pre-assigned)", call = "D: DeferredSend[R] or DeferredSendKeyed[R]" }
+meaning = "The send is held in the caller transaction; after the commit horsies applies it. app.call_answer(call) reads its answer. A held call names its verb and carries its pre-assigned run."
+
+[outcome.StartHeld]
+verb = "start (caller transaction)"
+fact = "held"
+params = ["R", "D"]
+fields = { run = "R (pre-assigned)", call = "D: DeferredStart[R] or DeferredStartKeyed[R]" }
+meaning = "The start is held in the caller transaction; after the commit horsies applies it."
+
+[outcome.SendBatchHeld]
+verb = "send_batch_keyed (caller transaction)"
+fact = "held"
+params = ["R", "D"]
+fields = { runs = "list of R (pre-assigned)", call = "D: DeferredSendBatch[R] or DeferredSendBatchKeyed[R]" }
+meaning = "The batch is held in the caller transaction; after the commit horsies applies it."
+
+[outcome.StartBatchHeld]
+verb = "start_batch (caller transaction)"
+fact = "held"
+params = ["R", "D"]
+fields = { runs = "list of R (pre-assigned)", call = "D: DeferredStartBatch[R] or DeferredStartBatchKeyed[R]" }
+meaning = "The batch is held in the caller transaction; after the commit horsies applies it."
+
+[outcome.SignalHeld]
+verb = "signal (caller transaction)"
+fact = "held"
+params = ["S"]
+fields = { call = "DeferredSignal[S]" }
+meaning = "The signal is held in the caller transaction; after the commit horsies applies it and finds its run then."
+
+[outcome.SignalOrStartHeld]
+verb = "signal_or_start (caller transaction)"
+fact = "held"
+params = ["R", "S"]
+fields = { run = "R (pre-assigned for a start)", call = "DeferredSignalOrStart[R, S]" }
+meaning = "The call is held in the caller transaction; after the commit horsies applies it."
+
+[outcome.RerunHeld]
+verb = "rerun_keyed (caller transaction)"
+fact = "held"
+params = ["R", "D"]
+fields = { run = "R (pre-assigned)", call = "D: DeferredRerun[R] or DeferredRerunKeyed[R]" }
+meaning = "The rerun is held in the caller transaction; after the commit horsies applies it."
+
+[outcome.CallNotCommittedYet]
+verb = "call_answer"
+fact = "answer"
+meaning = "No record yet and the id window is open: the caller transaction may still be open."
+
+[outcome.CallNotYetApplied]
+verb = "call_answer"
+fact = "answer"
+meaning = "The caller transaction committed; horsies has not applied the held call yet."
+
+[outcome.CallNotCommitted]
+verb = "call_answer"
+fact = "answer"
+meaning = "The caller transaction rolled back; the held call never applies."
+
+[outcome.Applied]
+verb = "command"
+fact = "happened"
+fields = { applied_at = "time" }
+meaning = "The command changed the state of its target."
+
+[outcome.AlreadyInTargetState]
+verb = "command"
+fact = "other"
+meaning = "The target was already in the state that the command asks for. Nothing was written."
+
+[outcome.NotApplied]
+verb = "command"
+fact = "not"
+params = ["Reason"]
+fields = { reason = "Reason" }
+meaning = "The command was not applied."
+
+[outcome.MaybeApplied]
+verb = "command"
+fact = "maybe"
+params = ["Reason"]
+fields = { reason = "LostReply (ONLY_AS_REPEAT)" }
+meaning = "The command may have been applied. The same command again is safe."
+
+[outcome.EndRequestRecorded]
+verb = "request_end"
+fact = "happened"
+fields = { window_ends_at = "time" }
+meaning = "The end request is recorded; a run still open at window_ends_at ends cancelled."
+
+[outcome.EarlierEndRequestKept]
+verb = "request_end"
+fact = "other"
+fields = { window_ends_at = "time" }
+meaning = "An earlier end request of the run stays in effect, with its window. An earlier request kept in effect has its own outcome, not a boolean field."
+
+[outcome.VersionMoveRecorded]
+verb = "move_to_version"
+fact = "happened"
+fields = { version = "version number" }
+meaning = "The version move is recorded; the next wake-up of the run replays on version."
+
+[outcome.MaxOpenChanged]
+verb = "set_max_open"
+fact = "happened"
+fields = { max_open = "count", holders_above = "count" }
+meaning = "The live bound changed; holders_above runs hold places above it until they end."
+
+[outcome.Created]
+verb = "schedules.create"
+fact = "happened"
+fields = { schedule = "ScheduleCreated" }
+meaning = "The data schedule was created."
+
+[outcome.ScheduleNameTaken]
+verb = "schedules.create"
+fact = "other"
+meaning = "A schedule with this name exists. The name acts as the key of the call."
+
+[outcome.NotCreated]
+verb = "schedules.create"
+fact = "not"
+params = ["Reason"]
+fields = { reason = "Reason" }
+meaning = "No schedule was created."
+
+[outcome.MaybeCreated]
+verb = "schedules.create"
+fact = "maybe"
+params = ["Reason"]
+fields = { reason = "LostReply (ONLY_AS_REPEAT)" }
+meaning = "The create may have committed. The name is a key, so the same call again is safe."
+
+[outcome.Fired]
+verb = "schedules.fire"
+fact = "happened"
+fields = { fire_time = "time", run = "AnyRunRef (the typed ref of the schedule's target)", skipped_before = "count" }
+meaning = "The fire time made a run. `run` is the typed ref of the schedule's target (TaskRunRef, DurableRunRef or GraphRunRef), with the target's known name and version."
+
+[outcome.AlreadyFired]
+verb = "schedules.fire"
+fact = "other"
+fields = { fire_time = "time", run = "AnyRunRef (the typed ref of the schedule's target)" }
+meaning = "The fire time had fired already; run is its typed ref. A fired run has its own outcome, not a boolean field on another outcome."
+
+[outcome.NotFired]
+verb = "schedules.fire"
+fact = "not"
+params = ["Reason"]
+fields = { reason = "Reason" }
+meaning = "The fire time made no run."
+
+[outcome.MaybeFired]
+verb = "schedules.fire"
+fact = "maybe"
+params = ["Reason"]
+fields = { reason = "LostReply (ONLY_AS_REPEAT)" }
+meaning = "The fire may have committed. The schedule name and the fire time make the same call again safe."
+
+[outcome.ReaderRegistered]
+verb = "feed.register"
+fact = "happened"
+fields = { position = "FeedPosition" }
+meaning = "The feed reader is registered at position."
+
+[outcome.ReaderAlreadyRegistered]
+verb = "feed.register"
+fact = "other"
+fields = { position = "FeedPosition" }
+meaning = "A reader had this name already; its position stays. A registered reader has its own outcome, not a boolean field."
+
+[outcome.NotRegistered]
+verb = "feed.register"
+fact = "not"
+params = ["Reason"]
+fields = { reason = "Reason" }
+meaning = "The reader was not registered."
+
+[outcome.MaybeRegistered]
+verb = "feed.register"
+fact = "maybe"
+params = ["Reason"]
+fields = { reason = "LostReply (SAME_CALL_AGAIN)" }
+meaning = "The register may have committed. The same call again is safe."
+
+[outcome.ReaderRemoved]
+verb = "feed.unregister"
+fact = "happened"
+meaning = "The feed reader was removed."
+
+[outcome.ReaderAlreadyAbsent]
+verb = "feed.unregister"
+fact = "other"
+meaning = "No reader had this name. An absent reader has its own outcome, not a boolean field."
+
+[outcome.NotRemoved]
+verb = "feed.unregister"
+fact = "not"
+params = ["Reason"]
+fields = { reason = "Reason" }
+meaning = "The reader was not removed."
+
+[outcome.MaybeRemoved]
+verb = "feed.unregister"
+fact = "maybe"
+params = ["Reason"]
+fields = { reason = "LostReply (SAME_CALL_AGAIN)" }
+meaning = "The remove may have committed. The same call again is safe."
+
+[outcome.FeedWindow]
+verb = "feed.read"
+fact = "answer"
+fields = { events = "list of EventAtPosition (at most 1,000)", last_position = "FeedPosition" }
+meaning = "Events after the position of the reader, in feed order."
+
+[outcome.FeedEmpty]
+verb = "feed.read"
+fact = "answer"
+fields = { position = "FeedPosition" }
+meaning = "No event came within max_wait."
+
+[outcome.MaybeRead]
+verb = "feed.read"
+fact = "maybe"
+params = ["Reason"]
+fields = { reason = "LostReply (SAME_CALL_AGAIN)" }
+meaning = "feed.read acknowledges `after`; its reply was lost, so the acknowledgment may have happened and no events came back. The same call again is safe."
+
+[outcome.Completed]
+verb = "step, wait"
+fact = "answer"
+params = ["T"]
+fields = { value = "T" }
+meaning = "The step or run completed with value."
+
+[outcome.NotCompleted]
+verb = "step, wait"
+fact = "ended"
+params = ["Reason"]
+fields = { reason = "a run-end reason" }
+meaning = "The step or run ended with no output and with no declared error. Returning it from a body ends the body as failed, with this call as the cause."
+
+[outcome.StillOpen]
+verb = "wait, wait_reply"
+fact = "answer"
+params = ["S"]
+fields = { state = "the state code of the run" }
+meaning = "max_wait passed and the run is still open."
+
+[outcome.NodeNotEnded]
+verb = "node.outcome"
+fact = "answer"
+fields = { node = "the id of the node" }
+meaning = "A graph node that had not ended when a task read its outcome (a member of an any-of join that the join left unended); the task runs without waiting for it."
+
+[outcome.NotRead]
+verb = "read, wait"
+fact = "not_read"
+params = ["Reason"]
+fields = { reason = "Reason" }
+meaning = "The read or the wait could not read."
+
+[outcome.Replied]
+verb = "wait_reply"
+fact = "answer"
+params = ["V"]
+fields = { value = "V" }
+meaning = "The run replied to the signal with value."
+
+[outcome.ReplyNotComing]
+verb = "wait_reply"
+fact = "answer"
+fields = { cause = "ReplyNotComingCause", receiver_end = "RunEndKind" }
+meaning = "No reply can come: the run ended."
+
+[outcome.Found]
+verb = "read"
+fact = "answer"
+params = ["V"]
+fields = { value = "V" }
+meaning = "The read found its value (a state, an input, a page, a report). One name for every read that finds a value."
+
+[outcome.Published]
+verb = "published"
+fact = "answer"
+params = ["V"]
+fields = { value = "V" }
+meaning = "The latest value published under this name."
+
+[outcome.NotPublishedYet]
+verb = "published"
+fact = "answer"
+meaning = "The run has not published a value under this name yet. A fact, not a failure."
+
+[outcome.NoRunForKey]
+verb = "run_for_key"
+fact = "answer"
+meaning = "No run holds this key (never used, or past its keep window). The name states the fact, not the storage."
+
+[outcome.SubjectNotEnded]
+verb = "end_hooks"
+fact = "answer"
+meaning = "The run or the step has not ended, so its end hooks have not started."
+
+[outcome.Seen]
+verb = "wait_change, wait_published"
+fact = "answer"
+params = ["V"]
+fields = { value = "V", token = "ChangeToken", skipped = "count" }
+meaning = "A change wait saw value at token; skipped counts the changes between after and token."
+
+[outcome.NoChangeYet]
+verb = "wait_change"
+fact = "answer"
+params = ["S"]
+fields = { state = "WorkflowRunStateCode" }
+meaning = "max_wait passed with no newer state. One name per wait."
+
+[outcome.NoNewValueYet]
+verb = "wait_published"
+fact = "answer"
+params = ["S"]
+fields = { state = "the state code of the run" }
+meaning = "No newer value within max_wait, or the run ended with none (state says which)."
+
+[outcome.OutputRead]
+verb = "wait_output"
+fact = "answer"
+fields = { attempt = "attempt number", chunks = "list of OutputChunk", end_marker = "chunk number or none" }
+meaning = "Output chunks after the position (at most 1,000 chunks and 4 MiB per read)."
+
+[outcome.OutputDone]
+verb = "wait_output"
+fact = "answer"
+fields = { end = "RunEndKind" }
+meaning = "The task run ended and every chunk after the position was read."
+
+[outcome.NoOutputYet]
+verb = "wait_output"
+fact = "answer"
+fields = { state = "TaskRunStateCode" }
+meaning = "max_wait passed with no new chunk. One name per wait."
+
+[outcome.RunEndedValueTooLarge]
+verb = "ChangeOf.end"
+fact = "answer"
+fields = { end = "RunEndKind" }
+meaning = "The run ended with a value over the recorded-value limit; read it outside with app.wait."
+
+[outcome.ReplayClean]
+verb = "replay_test"
+fact = "happened"
+fields = { report = "ReplayReport" }
+meaning = "Every open run replays on this build with no problem."
+
+[outcome.ReplayFoundProblems]
+verb = "replay_test"
+fact = "other"
+fields = { groups = "non-empty list of ReplayQuarantineGroup", report = "ReplayReport" }
+meaning = "This build would quarantine open runs. Wins over ReplayIncomplete when both hold. The report stays with the groups, so the counts are kept."
+
+[outcome.ReplayIncomplete]
+verb = "replay_test"
+fact = "other"
+fields = { report = "ReplayReport" }
+meaning = "No problem found, but some runs were not tested."
+
+[outcome.NotTested]
+verb = "replay_test"
+fact = "not"
+params = ["Reason"]
+fields = { reason = "Reason" }
+meaning = "The replay test did not run."
+
+[outcome.LiveCheckPassed]
+verb = "check_live"
+fact = "happened"
+fields = { installation = "text" }
+meaning = "The live check found no problem. `installation` is the installation id line of the database."
+
+[outcome.LiveCheckFoundProblems]
+verb = "check_live"
+fact = "other"
+fields = { problems = "non-empty list of ConfigProblem", installation = "text" }
+meaning = "The live check found problems or findings. `installation` is the installation id line of the database. The name matches ReplayFoundProblems."
+
+[outcome.NotChecked]
+verb = "check_live"
+fact = "not"
+params = ["Reason"]
+fields = { reason = "Reason" }
+meaning = "The live check did not run."
+
+[outcome.OutboxInstalled]
+verb = "install_outbox"
+fact = "happened"
+meaning = "The call created the outbox table and its queue index in the separate app database."
+
+[outcome.OutboxAlreadyCurrent]
+verb = "install_outbox"
+fact = "other"
+meaning = "The outbox table and its queue index were already those of this build; the call wrote nothing."
+
+[outcome.OutboxNotInstalled]
+verb = "install_outbox"
+fact = "not"
+params = ["Reason"]
+fields = { reason = "Reason" }
+meaning = "Nothing was installed, and the app database is unchanged."
+
+[outcome.TimeReached]
+verb = "ctx.wait_first, ctx.wait_all"
+fact = "answer"
+fields = { reached_at = "time" }
+meaning = "The until bound of a durable wait came first."
+
+[outcome.SignalReceived]
+verb = "ctx.wait_first"
+fact = "answer"
+params = ["S"]
+fields = { payload = "S", match_key = "text or none", sent_at = "time" }
+meaning = "A wait took a signal. Reply with ctx.reply when the signal has a reply type."
+
+[outcome.EndRequested]
+verb = "ctx.wait_first"
+fact = "answer"
+fields = { requested_at = "time", window_ends_at = "time", reason = "text" }
+meaning = "A wait took the end request of the run."
+
+[outcome.StopRequested]
+verb = "attempt.stop_request"
+fact = "answer"
+fields = { cause = "StopCause", requested_at = "time" }
+meaning = "A stop request reached this attempt."
+
+[outcome.NoStopRequest]
+verb = "attempt.stop_request"
+fact = "answer"
+meaning = "No stop request reached this attempt. No stop request is a named fact, not an absent value."
+
+[outcome.First]
+verb = "ctx.wait_first"
+fact = "answer"
+params = ["A"]
+fields = { value = "A (the answer of member 1)" }
+meaning = "Member 1 of the wait came first; `value` is its answer. A wait_first answer names its member (Rust FirstOfN::First; Python and TypeScript a typed answer per member position)."
+
+[outcome.Second]
+verb = "ctx.wait_first"
+fact = "answer"
+params = ["A"]
+fields = { value = "A (the answer of member 2)" }
+meaning = "Member 2 of the wait came first; `value` is its answer. A wait_first answer names its member (Rust FirstOfN::Second; Python and TypeScript a typed answer per member position)."
+
+[outcome.Third]
+verb = "ctx.wait_first"
+fact = "answer"
+params = ["A"]
+fields = { value = "A (the answer of member 3)" }
+meaning = "Member 3 of the wait came first; `value` is its answer. A wait_first answer names its member (Rust FirstOfN::Third; Python and TypeScript a typed answer per member position)."
+
+[outcome.Fourth]
+verb = "ctx.wait_first"
+fact = "answer"
+params = ["A"]
+fields = { value = "A (the answer of member 4)" }
+meaning = "Member 4 of the wait came first; `value` is its answer. A wait_first answer names its member (Rust FirstOfN::Fourth; Python and TypeScript a typed answer per member position)."
+
+[outcome.Fifth]
+verb = "ctx.wait_first"
+fact = "answer"
+params = ["A"]
+fields = { value = "A (the answer of member 5)" }
+meaning = "Member 5 of the wait came first; `value` is its answer. A wait_first answer names its member (Rust FirstOfN::Fifth; Python and TypeScript a typed answer per member position)."
+
+[outcome.Sixth]
+verb = "ctx.wait_first"
+fact = "answer"
+params = ["A"]
+fields = { value = "A (the answer of member 6)" }
+meaning = "Member 6 of the wait came first; `value` is its answer. A wait_first answer names its member (Rust FirstOfN::Sixth; Python and TypeScript a typed answer per member position)."
+
+[outcome.Seventh]
+verb = "ctx.wait_first"
+fact = "answer"
+params = ["A"]
+fields = { value = "A (the answer of member 7)" }
+meaning = "Member 7 of the wait came first; `value` is its answer. A wait_first answer names its member (Rust FirstOfN::Seventh; Python and TypeScript a typed answer per member position)."
+
+[outcome.Eighth]
+verb = "ctx.wait_first"
+fact = "answer"
+params = ["A"]
+fields = { value = "A (the answer of member 8)" }
+meaning = "Member 8 of the wait came first; `value` is its answer. A wait_first answer names its member (Rust FirstOfN::Eighth; Python and TypeScript a typed answer per member position)."
+
+[outcome.Committed]
+verb = "in_transaction (TypeScript)"
+fact = "happened"
+params = ["T"]
+fields = { value = "T (what the body returned)" }
+languages = ["typescript"]
+meaning = "The transaction committed. Every ...OnCommit and ...Held outcome of the body now holds. The TypeScript form of the caller transaction: horsies owns BEGIN and COMMIT, as node-pg has no transaction scope."
+
+[outcome.RolledBack]
+verb = "in_transaction (TypeScript)"
+fact = "other"
+params = ["T"]
+fields = { value = "T (what the body returned)" }
+languages = ["typescript"]
+meaning = "A horsies call or a statement of the body failed, so the COMMIT became a rollback. Nothing is stored."
+
+[outcome.NotCommitted]
+verb = "in_transaction (TypeScript)"
+fact = "not"
+params = ["Reason"]
+fields = { reason = "TransientError" }
+languages = ["typescript"]
+meaning = "The BEGIN or the COMMIT failed, and nothing is stored."
+
+[outcome.MaybeCommitted]
+verb = "in_transaction (TypeScript)"
+fact = "maybe"
+params = ["T", "Reason"]
+fields = { value = "T", reason = "OutcomeUnknowable" }
+languages = ["typescript"]
+meaning = "The reply of the COMMIT was lost: the transaction may have committed. Reconcile by reason.run_ids."

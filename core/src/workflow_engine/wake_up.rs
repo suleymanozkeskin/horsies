@@ -1637,6 +1637,7 @@ mod tests {
                     run_hooks: vec![],
                     step_definitions: vec![],
                     signals: vec![],
+                    retention: Some(RetentionKind::Period { days: 30 }),
                 },
                 WorkflowVersionDeclaration {
                     workflow_name: "wu.capped".to_owned(),
@@ -1654,6 +1655,7 @@ mod tests {
                     run_hooks: vec![],
                     step_definitions: vec![],
                     signals: vec![],
+                    retention: Some(RetentionKind::Period { days: 30 }),
                 },
                 WorkflowVersionDeclaration {
                     workflow_name: "wu.unlimited".to_owned(),
@@ -1667,6 +1669,7 @@ mod tests {
                     run_hooks: vec![],
                     step_definitions: vec![],
                     signals: vec![],
+                    retention: Some(RetentionKind::Period { days: 30 }),
                 },
                 WorkflowVersionDeclaration {
                     workflow_name: "wu.limited".to_owned(),
@@ -1687,6 +1690,7 @@ mod tests {
                     run_hooks: vec![],
                     step_definitions: vec![],
                     signals: vec![],
+                    retention: Some(RetentionKind::Period { days: 30 }),
                 },
             ],
             code_schedules: vec![],

@@ -2,6 +2,10 @@
 // Keep async futures on production paths under the clippy.toml threshold
 // (`future-size-threshold = 16384`) so nested futures cannot regrow stack overflows.
 #![cfg_attr(not(test), deny(clippy::large_futures))]
+// Production library code denies wildcard arms on enums; unit tests allow
+// `other => panic!(...)`. Integration tests under `core/tests/` are separate
+// crates that this attribute does not reach.
+#![cfg_attr(not(test), deny(clippy::wildcard_enum_match_arm))]
 // Temporary while task-path, workflow-engine, and observability modules are deferred.
 #![allow(dead_code, unused_imports)]
 // The futures of `serve` nest deeply: the layout of a test that awaits it passes the default limit.

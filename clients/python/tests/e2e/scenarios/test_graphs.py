@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
-from typing import Any, Final
+from typing import Any, Final, cast
 
 import pytest
 
@@ -75,7 +75,7 @@ EXPECTED_REVIEW: Final = ReviewReport(
 )
 
 
-def definition_of(prog: Program, node: str) -> Any:
+def definition_of(prog: Program, node: str) -> inv.AnyDefinition:
     """The task definition that the node runs."""
     match node:
         case 'merge' | 'l3':
@@ -104,13 +104,19 @@ def is_skipped(outcome: object) -> bool:  # SAFETY: `outcome` is a value of any 
     return isinstance(outcome, horsies.NotCompleted) and isinstance(outcome.reason, horsies.NodeSkipped)
 
 
-async def read_node(app: horsies.AsyncHorsies, run: Any, node: str, definition: Any) -> Any:
-    found = await app.step(run, node, definition)
+async def read_node(
+    app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, node: str, definition: inv.AnyDefinition
+) -> horsies.StepState[object, object, object]:
+    # SAFETY: the definition is a task, durable function or graph; each overload of app.step returns the step state of that definition kind, and all step states carry facts and an outcome
+    found = cast(
+        'horsies.NodeReadOutcome[horsies.StepState[object, object, object]] | horsies.StepReadOutcome[horsies.StepState[object, object, object]]',
+        await app.step(run, node, definition),  # pyright: ignore[reportCallIssue, reportArgumentType]  # SAFETY: the definition is a task, durable function or graph; each overload of app.step returns the step state of that definition kind, and all step states carry facts and an outcome
+    )
     assert isinstance(found, horsies.Found), f'node {node}: {found}'
     return found.value
 
 
-async def check_open_graph(app: horsies.AsyncHorsies, prog: Program, run: Any, scenario_url: str) -> None:
+async def check_open_graph(app: horsies.AsyncHorsies, prog: Program, run: horsies.AnyGraphRunRef, scenario_url: str) -> None:
     """While `fetch` stands at its gate: the graph reads open, only `fetch` has started, and every other node is
     pending without a run (a join does not begin before its parents ended)."""
     waited = await app.wait(run, max_wait=OPEN_PROBE)
@@ -133,7 +139,7 @@ async def check_open_graph(app: horsies.AsyncHorsies, prog: Program, run: Any, s
     assert isinstance(pending.value.outcome, horsies.SubjectNotEnded), pending
 
 
-async def check_dag_nodes(app: horsies.AsyncHorsies, prog: Program, run: Any) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
+async def check_dag_nodes(app: horsies.AsyncHorsies, prog: Program, run: horsies.AnyGraphRunRef) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     """Every node of invoice_dag reads its specified outcome through `app.step` and `app.steps`; gives each step's
     task run ref (None for a node that made no run)."""
     runs: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
@@ -161,11 +167,11 @@ async def check_dag_nodes(app: horsies.AsyncHorsies, prog: Program, run: Any) ->
             assert isinstance(facts, horsies.StepSkipped), f'node {node} is not skipped: {facts}'
         if isinstance(facts, horsies.StepEnded):
             assert isinstance(facts.run, horsies.StepHasRun), facts
-            runs[node] = definition_of(prog, node).ref(facts.run.run)
+            runs[node] = inv.ref_of_definition(definition_of(prog, node), facts.run.run)
     return runs
 
 
-async def check_join_order(app: horsies.AsyncHorsies, url: str, run: Any) -> None:
+async def check_join_order(app: horsies.AsyncHorsies, url: str, run: horsies.AnyWorkflowRunRef) -> None:
     """A node began only after every parent that it waits for ended: after the parent step's end time, and after the
     effect of a completed parent; for the review, after the step ends of the failed parents too; rate_lookup started
     three times, one retry delay apart."""
@@ -257,8 +263,8 @@ async def test_grf_01_invoice_graphs_run_every_shape_and_every_node_reads_back_i
         assert sorted(dag_runs) == sorted(n for n in ALL_DAG_NODES if n not in SKIPPED_NODES)
         solo = await read_node(app, solo_started.run, 'solo', prog.chain_step)
         assert solo.outcome == horsies.Completed(42), solo
-        assert isinstance(solo.facts, horsies.StepEnded) and isinstance(solo.facts.run, horsies.StepHasRun), solo.facts
-        solo_run = prog.chain_step.ref(solo.facts.run.run)
+        assert isinstance(solo.facts, horsies.StepEnded), solo.facts
+        solo_run = prog.chain_step.ref(inv.task_run_id_of_step(solo.facts))
         chain_runs: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         for node, definition in (('c1', prog.chain_step), ('c2', prog.tax_raiser), ('c3', prog.chain_step), ('c4', prog.chain_step)):
             state = await read_node(app, chain_started.run, node, definition)
@@ -269,7 +275,7 @@ async def test_grf_01_invoice_graphs_run_every_shape_and_every_node_reads_back_i
             else:
                 assert is_skipped(state.outcome) and isinstance(state.facts, horsies.StepSkipped), state
             if isinstance(state.facts, horsies.StepEnded):
-                chain_runs[node] = definition.ref(state.facts.run.run)
+                chain_runs[node] = definition.ref(inv.task_run_id_of_step(state.facts))
         assert sorted(chain_runs) == ['c1', 'c2']
 
         # effects_once, bodies_bounded: the specified effects, and one start per body except rate_lookup.

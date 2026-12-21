@@ -390,7 +390,12 @@ fn prepare_single_item(
                         actual_bytes: actual,
                     }
                 }
-                other => WorkflowStartValidationError::ValueCodecRefused {
+                other @ (ValueCodecError::StoredSizeExceeded { .. }
+                | ValueCodecError::RecordedValueTooLarge { .. }
+                | ValueCodecError::CodecPanicked { .. }
+                | ValueCodecError::CodecMissingForEncodedValue { .. }
+                | ValueCodecError::MalformedHeader { .. }
+                | ValueCodecError::Erased(_)) => WorkflowStartValidationError::ValueCodecRefused {
                     item_index,
                     source: other,
                 },
@@ -420,7 +425,12 @@ fn prepare_single_item(
                 limit_bytes: limit,
             }
         }
-        other => WorkflowStartValidationError::ValueCodecRefused {
+        other @ (ValueCodecError::KeyTextTooLong { .. }
+        | ValueCodecError::RecordedValueTooLarge { .. }
+        | ValueCodecError::CodecPanicked { .. }
+        | ValueCodecError::CodecMissingForEncodedValue { .. }
+        | ValueCodecError::MalformedHeader { .. }
+        | ValueCodecError::Erased(_)) => WorkflowStartValidationError::ValueCodecRefused {
             item_index,
             source: other,
         },

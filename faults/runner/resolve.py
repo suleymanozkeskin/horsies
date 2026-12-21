@@ -36,6 +36,7 @@ _TS_TEST_TITLE_RE: Final = re.compile(
     r'(?:"((?:[^"\\]|\\.)*)"|\'((?:[^\'\\]|\\.)*)\'|`((?:[^`\\]|\\.)*)`)',
 )
 TS_TEMPLATE_MARK: Final = '${'
+TS_TEMPLATE_TITLE_ERROR: Final = 'unexpanded template test title'
 TS_BUN_TEST_IMPORT: Final = 'from "bun:test"'
 
 
@@ -554,6 +555,17 @@ def _extract_regex_titles(path: Path, pattern: re.Pattern[str]) -> set[str]:
     return titles
 
 
+def _ts_title_matches(title: str, source_titles: set[str]) -> bool:
+    """Whether an expanded manifest ``title`` matches any extracted static title, static prefix, or template pattern."""
+    if title in source_titles:
+        return True
+    return any(
+        TS_TEMPLATE_MARK in candidate
+        and re.fullmatch(ts_title_pattern(candidate), title) is not None
+        for candidate in source_titles
+    )
+
+
 def _resolve_ts_entries(
     repo_root: Path,
     entries: Sequence[ManifestEntry],
@@ -565,12 +577,17 @@ def _resolve_ts_entries(
         rel_file, title = entry.id.split('::', 1)
         abs_file = repo_root / rel_file
         reason: str | None = None
-        if not abs_file.is_file():
+        if TS_TEMPLATE_MARK in title:
+            reason = (
+                f'{TS_TEMPLATE_TITLE_ERROR}: test title {title!r} contains '
+                f'{TS_TEMPLATE_MARK!r}; store each expanded title as its own entry'
+            )
+        elif not abs_file.is_file():
             reason = f'TypeScript test file not found: {rel_file}'
         else:
             if rel_file not in cached_titles:
                 cached_titles[rel_file] = _extract_regex_titles(abs_file, _TS_TEST_TITLE_RE)
-            if title not in cached_titles[rel_file]:
+            if not _ts_title_matches(title, cached_titles[rel_file]):
                 reason = f'test title {title!r} not found in {rel_file}'
         if reason is not None:
             failures.append(

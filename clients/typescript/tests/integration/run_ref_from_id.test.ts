@@ -48,8 +48,11 @@ const DEFINITIONS = Definitions({
   ],
 });
 
+/** The bound of a test that creates a test runtime on a fresh database and waits for its runs and their ends (the default of bun is 5 s). */
+const TEST_TIMEOUT_MS = 120_000;
+
 describe("a run ref made from an id alone carries no made-up name or version", () => {
-  test("its name and version are not readable, and are not copied by a spread", async () => {
+  test("its name and version are not readable, and are not copied by a spread", { timeout: TEST_TIMEOUT_MS }, async () => {
     await withTempDatabase("ref_from_id", async (databaseUrl) => {
       const created = await TestRuntime.create(DEFINITIONS, { url: databaseUrl });
 
@@ -76,7 +79,7 @@ describe("a run ref made from an id alone carries no made-up name or version", (
     });
   });
 
-  test("a signal by a ref from the id reaches the run, and the ref of app.workflowRun names the run", async () => {
+  test("a signal by a ref from the id reaches the run, and the ref of app.workflowRun names the run", { timeout: TEST_TIMEOUT_MS }, async () => {
     await withTempDatabase("ref_signal", async (databaseUrl) => {
       const created = await TestRuntime.create(DEFINITIONS, { url: databaseUrl });
 
@@ -113,7 +116,7 @@ describe("a run ref made from an id alone carries no made-up name or version", (
     });
   });
 
-  test("a signal by a ref from the id of a run that does not exist is NOT_SIGNALED with a closed reason", async () => {
+  test("a signal by a ref from the id of a run that does not exist is NOT_SIGNALED with a closed reason", { timeout: TEST_TIMEOUT_MS }, async () => {
     await withTempDatabase("ref_signal_missing", async (databaseUrl) => {
       const created = await TestRuntime.create(DEFINITIONS, { url: databaseUrl });
 
@@ -139,7 +142,7 @@ describe("a run ref made from an id alone carries no made-up name or version", (
     });
   });
 
-  test("rerun of an id-only ref locates the run outside and inside a caller transaction (unkeyed and keyed)", async () => {
+  test("rerun of an id-only ref locates the run outside and inside a caller transaction (unkeyed and keyed)", { timeout: TEST_TIMEOUT_MS }, async () => {
     await withTempDatabase("ref_rerun_of_id", async (databaseUrl) => {
       const created = await TestRuntime.create(DEFINITIONS, { url: databaseUrl });
 

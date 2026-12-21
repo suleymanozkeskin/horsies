@@ -44,6 +44,31 @@ static LOOKUP_FOREVER_CLASS: TypedStatement = TypedStatement::new(
     &[ParameterType::Int2, ParameterType::Int2],
 );
 
+static LOOKUP_TASK_DEFAULT_CLASS: TypedStatement = TypedStatement::new(
+    "durable_cache_lookup_task_default_class",
+    "SELECT kind, retention_class_id FROM horsies.horsies_task_names WHERE name = $1",
+    &[ParameterType::Text],
+);
+
+static LOOKUP_WORKFLOW_VERSION_CLASS: TypedStatement = TypedStatement::new(
+    "durable_cache_lookup_wf_version_class",
+    "SELECT v.retention_class_id \
+     FROM horsies.horsies_workflow_versions v \
+     JOIN horsies.horsies_workflows wf ON wf.workflow_id = v.workflow_id \
+     WHERE wf.name = $1 AND v.version = $2",
+    &[ParameterType::Text, ParameterType::Int2],
+);
+
+static LOOKUP_WORKFLOW_LATEST_CLASS: TypedStatement = TypedStatement::new(
+    "durable_cache_lookup_wf_latest_class",
+    "SELECT v.retention_class_id \
+     FROM horsies.horsies_workflow_versions v \
+     JOIN horsies.horsies_workflows wf ON wf.workflow_id = v.workflow_id \
+     WHERE wf.name = $1 \
+     ORDER BY v.version DESC LIMIT 1",
+    &[ParameterType::Text],
+);
+
 static LOOKUP_CLASS_BY_ID: TypedStatement = TypedStatement::new(
     "durable_cache_lookup_class_by_id",
     "SELECT family, kind, period_days FROM horsies.horsies_retention_classes \
@@ -186,6 +211,64 @@ impl DurableRegistryCache {
         };
         let id: i16 = column(&row, statement, "retention_class_id")?;
         self.remember_retention(family, kind, id);
+        Ok(Some(id))
+    }
+
+    /// Looks up the registered default retention class of a queued task.
+    /// Returns `Ok(Ok(class_id))`, or `Ok(Err(deploy_code))` when the task is
+    /// not registered or is not a queued task.
+    pub(crate) async fn resolve_task_default_retention_id(
+        &self,
+        pool: &CorePool,
+        log: StatementLog,
+        task_name: &str,
+    ) -> Result<Result<i16, crate::catalog::DeployCode>, BrokerError> {
+        let deadline = pool.worker_parent_work_deadline();
+        let mut conn = checkout_batch(pool, &LOOKUP_TASK_DEFAULT_CLASS, deadline).await?;
+        let name_text = task_name.to_owned();
+        let bound = LOOKUP_TASK_DEFAULT_CLASS.bind().value(&name_text).finish();
+        let rows = query_on(&mut conn, log, &bound, deadline).await?;
+        let Some(row) = first_row(rows) else {
+            return Ok(Err(crate::catalog::DeployCode::TaskNotRegistered));
+        };
+        let kind: i16 = column(&row, &LOOKUP_TASK_DEFAULT_CLASS, "kind")?;
+        if kind != 1 {
+            return Ok(Err(crate::catalog::DeployCode::TaskNotQueued));
+        }
+        let class_id: Option<i16> = column(&row, &LOOKUP_TASK_DEFAULT_CLASS, "retention_class_id")?;
+        let Some(id) = class_id else {
+            return Err(BrokerError::HistoryReadContract(format!(
+                "queued task {task_name} has no retention_class_id"
+            )));
+        };
+        Ok(Ok(id))
+    }
+
+    /// Looks up the registered default retention class of a workflow version
+    /// (latest version when `version` is `None`).
+    pub(crate) async fn resolve_workflow_default_retention_id(
+        &self,
+        pool: &CorePool,
+        log: StatementLog,
+        workflow_name: &str,
+        version: Option<i16>,
+    ) -> Result<Option<i16>, BrokerError> {
+        let deadline = pool.worker_parent_work_deadline();
+        let name_text = workflow_name.to_owned();
+        let statement = match version {
+            Some(_) => &LOOKUP_WORKFLOW_VERSION_CLASS,
+            None => &LOOKUP_WORKFLOW_LATEST_CLASS,
+        };
+        let mut conn = checkout_batch(pool, statement, deadline).await?;
+        let bound = match &version {
+            Some(ver) => statement.bind().value(&name_text).value(ver).finish(),
+            None => statement.bind().value(&name_text).finish(),
+        };
+        let rows = query_on(&mut conn, log, &bound, deadline).await?;
+        let Some(row) = first_row(rows) else {
+            return Ok(None);
+        };
+        let id: i16 = column(&row, statement, "retention_class_id")?;
         Ok(Some(id))
     }
 

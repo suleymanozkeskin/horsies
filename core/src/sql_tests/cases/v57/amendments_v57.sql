@@ -176,8 +176,8 @@ BEGIN;
 SELECT z57_register_limit(21, 1, interval '1 hour', 2::smallint, 'refuse.reuse', 'tenant', 2::smallint)
     || ' / ' || z57_register_limit(22, 1, interval '1 hour', 1::smallint, 'wait.reuse', 'tenant', 2::smallint);
 INSERT INTO horsies_task_names (task_name_id, options_id, registered_by, run_limit_id, queue_id, kind, execution_mode,
-    run_limit_scope, name)
-VALUES (21, 1, 1, 21, 1, 1, 1, 2, 'bench.refused_reuse'), (22, 1, 1, 22, 1, 1, 1, 2, 'bench.waited_reuse');
+    run_limit_scope, name, retention_class_id)
+VALUES (21, 1, 1, 21, 1, 1, 1, 2, 'bench.refused_reuse', 1), (22, 1, 1, 22, 1, 1, 1, 2, 'bench.waited_reuse', 1);
 SELECT z57_check('L11 setup: the holders take the places and end: each place is free from its reuse time (take time'
                  || 'plus 1 hour), and the key rows stay with idle_from = that time',
     z57_limited_send(z57_id('m1'), 21, md5('key R')::uuid) = 'holds 1'
@@ -537,7 +537,7 @@ SELECT z57_check('Q3b the typed lists: a child list of unequal lengths and an un
              NULL, 4001, NULL, 0, 0, 0, 1, 0, 0, 0, 0, 0, 3, 5, '{}', '{}', '{}', '{}', '{}', '{}', '{}', '{}', '{}',
              'host', NULL)$q$) = 'REFUSE horsies_worker_states_handler_child_known');
 SELECT z57_check('Q4 the registry foreign keys refuse a dangling id (a queue, a schedule name, a worker)',
-    z57_try($q$INSERT INTO horsies_task_names VALUES (90, 1, 1, NULL, 99, 1, 1, NULL, 'dangling.queue')$q$)
+    z57_try($q$INSERT INTO horsies_task_names VALUES (90, 1, 1, NULL, 99, 1, 1, NULL, 'dangling.queue', 1)$q$)
         = 'REFUSE horsies_task_names_queue_fkey'
     AND z57_try($q$INSERT INTO horsies_schedule_state VALUES (999, horsies_now(), NULL, NULL, NULL, NULL, NULL, 0, 0, 1,
              sha256('\x00'::bytea), horsies_now(), false)$q$) = 'REFUSE horsies_schedule_state_name_fkey'

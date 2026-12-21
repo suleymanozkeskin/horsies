@@ -17,7 +17,9 @@ import pytest
 
 import horsies
 from tests.flow_support import Num, open_runtime, run_idle
+from tests.outcome_support import system_failure_text
 from tests.ss_support import uuid_of
+from tests.task_support import WEEK, TaskCall, shared_task, task_call
 
 
 class Color(enum.Enum):
@@ -45,48 +47,37 @@ class Plain:
     x: int
 
 
-def _task(name: str) -> Any:
-    return horsies.task(
-        name,
-        execution=horsies.Execution.SHARED,
-        timeout=timedelta(seconds=10),
-        cancel_grace=timedelta(seconds=1),
-        retry=horsies.Retry.none(),
-        retention=horsies.Retention.days(7),
-    )
-
-
-@_task('pv_echo_everything')
+@shared_task('pv_echo_everything', retention=WEEK)
 async def _echo_everything(attempt: horsies.AsyncAttempt, value: Everything) -> horsies.TaskResult[Everything]:
     _ = attempt
     return horsies.Ok(value)
 
 
-@_task('pv_echo_int')
+@shared_task('pv_echo_int', retention=WEEK)
 async def _echo_int(attempt: horsies.AsyncAttempt, value: int) -> horsies.TaskResult[int]:
     _ = attempt
     return horsies.Ok(value)
 
 
-@_task('pv_echo_bool')
+@shared_task('pv_echo_bool', retention=WEEK)
 async def _echo_bool(attempt: horsies.AsyncAttempt, value: bool) -> horsies.TaskResult[bool]:
     _ = attempt
     return horsies.Ok(value)
 
 
-@_task('pv_echo_when')
+@shared_task('pv_echo_when', retention=WEEK)
 async def _echo_when(attempt: horsies.AsyncAttempt, value: datetime) -> horsies.TaskResult[datetime]:
     _ = attempt
     return horsies.Ok(value)
 
 
-@_task('pv_echo_float')
+@shared_task('pv_echo_float', retention=WEEK)
 async def _echo_float(attempt: horsies.AsyncAttempt, value: float) -> horsies.TaskResult[float]:
     _ = attempt
     return horsies.Ok(value)
 
 
-@_task('pv_fail_with_data')
+@shared_task('pv_fail_with_data', retention=WEEK)
 async def _fail_with_data(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult[int, OddData]:
     _ = attempt
     looped: list[Any] = []
@@ -167,11 +158,11 @@ async def test_an_int_that_a_float_type_receives_is_stored_as_the_int_and_read_b
     assert ended == horsies.Completed(1.0) and isinstance(ended, horsies.Completed) and type(ended.value) is float
 
 
-async def _run_with_stored_input(db_url: str, task: Any, sent_value: Any, stored_json: str) -> Any:
+async def _run_with_stored_input(db_url: str, call: TaskCall, stored_json: str) -> horsies.TaskWaitOutcome[object, object]:
     runtime = await _open(db_url)
     async with runtime:
         assert isinstance(await runtime.app.queues.pause('default', reason='hold'), horsies.Applied)
-        sent = await runtime.app.send(task, sent_value)
+        sent = await call.send(runtime.app)
         assert isinstance(sent, horsies.Sent), sent
         async with await psycopg.AsyncConnection.connect(db_url, autocommit=True) as conn:
             await conn.execute(
@@ -198,34 +189,34 @@ async def test_a_stored_form_reads_as_its_type_an_int_as_a_float_a_z_text_as_a_d
             'big': 2**70,
         }
     )
-    ended = await _run_with_stored_input(db_url, _echo_everything, EVERYTHING, stored)
+    ended = await _run_with_stored_input(db_url, task_call(_echo_everything, EVERYTHING), stored)
     assert ended == horsies.Completed(EVERYTHING)
 
 
 @pytest.mark.integration
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ('task', 'sent_value', 'stored_json'),
+    ('call', 'stored_json'),
     [
-        pytest.param(_echo_int, 1, '7.0', id='float-for-an-int'),
-        pytest.param(_echo_int, 1, '"7"', id='text-for-an-int'),
-        pytest.param(_echo_bool, True, '1', id='int-for-a-bool'),
-        pytest.param(_echo_when, WHEN, '"not a date"', id='text-that-is-no-date'),
+        pytest.param(task_call(_echo_int, 1), '7.0', id='float-for-an-int'),
+        pytest.param(task_call(_echo_int, 1), '"7"', id='text-for-an-int'),
+        pytest.param(task_call(_echo_bool, True), '1', id='int-for-a-bool'),
+        pytest.param(task_call(_echo_when, WHEN), '"not a date"', id='text-that-is-no-date'),
     ],
 )
 async def test_a_stored_value_that_does_not_fit_its_type_ends_the_task_and_the_read_does_not_raise(
-    db_url: str, task: Any, sent_value: Any, stored_json: str
+    db_url: str, call: TaskCall, stored_json: str
 ) -> None:
-    ended = await _run_with_stored_input(db_url, task, sent_value, stored_json)
-    assert isinstance(ended, horsies.NotCompleted) and isinstance(ended.reason, horsies.SystemFailure), ended
+    ended = await _run_with_stored_input(db_url, call, stored_json)
+    _ = system_failure_text(ended)
 
 
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_a_stored_value_that_does_not_fit_its_type_ends_as_stored_input_unreadable(db_url: str) -> None:
-    ended = await _run_with_stored_input(db_url, _echo_int, 1, '7.0')
-    assert isinstance(ended, horsies.NotCompleted) and isinstance(ended.reason, horsies.SystemFailure), ended
-    assert ended.reason.code is horsies.BuiltInCode.STORED_INPUT_UNREADABLE
+    ended = await _run_with_stored_input(db_url, task_call(_echo_int, 1), '7.0')
+    failure = system_failure_text(ended)
+    assert failure.code is horsies.BuiltInCode.STORED_INPUT_UNREADABLE
 
 
 # --- the data of a declared error ---------------------------------------------------------------------------------
@@ -246,7 +237,7 @@ async def test_a_stored_value_that_does_not_fit_its_type_ends_as_stored_input_un
     ],
 )
 async def test_the_data_of_a_declared_error_is_stored_in_its_wire_form_and_the_error_comes_back_with_its_code(
-    db_url: str, number: int, expected: Any
+    db_url: str, number: int, expected: object  # SAFETY: a pytest case value: the JSON form of the error data, of any JSON type
 ) -> None:
     runtime = await _open(db_url)
     async with runtime:
@@ -293,5 +284,5 @@ async def test_the_cause_of_a_task_that_failed_on_its_data_does_not_hold_the_val
         assert isinstance(sent, horsies.Sent), sent
         await run_idle(runtime)
         ended = await runtime.app.wait(sent.run, max_wait=timedelta(seconds=5))
-    assert isinstance(ended, horsies.NotCompleted) and isinstance(ended.reason, horsies.SystemFailure), ended
-    assert 'secret-marker' not in ended.reason.detail
+    failure = system_failure_text(ended)
+    assert 'secret-marker' not in failure.detail

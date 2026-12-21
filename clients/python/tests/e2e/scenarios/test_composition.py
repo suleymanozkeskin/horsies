@@ -93,12 +93,12 @@ async def worker_id_of(app: horsies.AsyncHorsies, pid: int) -> horsies.WorkerId:
     return await wait_until(read, bound=WORKER_BOOT_BOUND, what=f'the worker of pid {pid} live in ops.health()')
 
 
-async def order_runs(app: horsies.AsyncHorsies, prog: Program, root: Any) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
+async def order_runs(app: horsies.AsyncHorsies, prog: Program, root: horsies.AnyWorkflowRunRef) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     """The durable run of each order node, once every node has made its run."""
     found: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     for order in BATCH.orders:
 
-        async def read(node: str = f'order_{order.order_id}') -> Any | None:
+        async def read(node: str = f'order_{order.order_id}') -> horsies.WorkflowRunId | None:
             return await inv.step_run_id(app, root, node, prog.fulfil_order)
 
         run_id = await wait_until(read, bound=STEP_BOUND, what=f'the run of node order_{order.order_id}')
@@ -106,7 +106,7 @@ async def order_runs(app: horsies.AsyncHorsies, prog: Program, root: Any) -> dic
     return found
 
 
-async def suspended_in_child_step(app: horsies.AsyncHorsies, run: Any) -> bool:
+async def suspended_in_child_step(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef) -> bool:
     """The run has started its child (step 2) and its last wake-up ended SUSPENDED."""
     steps = await inv.steps(app, run)
     child_open = any(getattr(s, 'number', None) == 2 and isinstance(s, horsies.StepOpen) for s in steps)
@@ -114,14 +114,14 @@ async def suspended_in_child_step(app: horsies.AsyncHorsies, run: Any) -> bool:
     return child_open and bool(wake_ups) and wake_ups[-1].ended_how is horsies.WakeUpEndCode.SUSPENDED
 
 
-async def wait_open(app: horsies.AsyncHorsies, run: Any) -> bool:
+async def wait_open(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef) -> bool:
     """The run waits for its approval: its step 3 (WAIT_FOR_FIRST) is open."""
     return any(
         isinstance(s, horsies.StepOpen) and s.kind is horsies.StepKind.WAIT_FOR_FIRST for s in await inv.steps(app, run)
     )
 
 
-async def signal(app: horsies.AsyncHorsies, run: Any, order_id: str) -> None:
+async def signal(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, order_id: str) -> None:
     sent = await app.signal(run, Approved(approver=APPROVER), match_key=order_id)
     assert isinstance(sent, horsies.Signaled), f'signal to {order_id}: {sent}'
 
@@ -207,12 +207,10 @@ async def test_cmp_01_a_graph_of_durable_orders_packing_through_child_graphs_sur
         for order in BATCH.orders:
             if order.damaged_item is not None:
                 continue
-            packed = horsies.Completed(
-                Packed(order_id=order.order_id, items=tuple(item for item in order.items if item != order.damaged_item))
-            )
+            packed = horsies.Completed(Packed(order_id=order.order_id, items=order.items))
             await inv.check_workflow_end(app, pack_graphs[order.order_id], horsies.RunEndKind.COMPLETED, packed)
         o3_graph = pack_graphs['o3']
-        o3_end = await inv.check_end_reads(
+        await inv.check_end_reads(
             app, o3_graph, horsies.RunEndKind.FAILED,
             lambda o: isinstance(o, horsies.NotCompleted) and isinstance(o.reason, horsies.EndJoinNotMet)
             and o.reason.code is horsies.ReasonCode.END_JOIN_NOT_MET,
@@ -223,8 +221,7 @@ async def test_cmp_01_a_graph_of_durable_orders_packing_through_child_graphs_sur
         pack_g = await app.step(o3_graph, 'pack_g', prog.pack_item)
         assert isinstance(pack_g, horsies.Found) and pack_g.value.outcome == ItemDamaged(item='g'), pack_g
         assert isinstance(pack_g.value.facts, horsies.StepEnded) and pack_g.value.facts.end is horsies.RunEndKind.FAILED, pack_g
-        assert isinstance(pack_g.value.facts.run, horsies.StepHasRun), pack_g.value.facts
-        pack_g_attempts = await inv.attempts(app, prog.pack_item.ref(pack_g.value.facts.run.run))
+        pack_g_attempts = await inv.attempts(app, prog.pack_item.ref(inv.task_run_id_of_step(pack_g.value.facts)))
         assert len(pack_g_attempts) == 1, pack_g_attempts
         assert isinstance(pack_g_attempts[0], horsies.AttemptEnded) and isinstance(
             pack_g_attempts[0].end, horsies.AttemptFailed

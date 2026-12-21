@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Any, Final
+from typing import Any, Final, cast
 
 import psycopg
 import pytest
@@ -64,12 +64,15 @@ async def place_order(
     return Placed(order_id=order_id, sent=sent, started=started, signalled=signalled, invoiced=invoiced, keyed=keyed)
 
 
-async def answer_of(app: horsies.AsyncHorsies, call: Any, *, wanted: type, what: str) -> Any:
+async def answer_of[A](app: horsies.AsyncHorsies, call: horsies.AnyDeferredCall, *, wanted: type[A], what: str) -> A:
     """The answer of a held call once it is of type `wanted` (before that: not committed yet, not applied yet)."""
 
-    async def read() -> Any | None:
-        answer = await app.call_answer(call)
-        return answer if isinstance(answer, wanted) else None
+    async def read() -> A | None:
+        answer = await app.call_answer(call)  # pyright: ignore[reportCallIssue]  # SAFETY: the call is one of the deferred call forms that call_answer takes; each overload returns the held answer of that call form
+        if not isinstance(answer, wanted):  # pyright: ignore[reportUnnecessaryIsInstance]  # SAFETY: call_answer returns the held answer or a not-applied outcome; `wanted` names which held answer the caller waits for
+            return None
+        # SAFETY: isinstance narrows the answer to the type that `wanted` names
+        return cast('A', answer)
 
     return await wait_until(read, bound=STEP_BOUND, what=what)
 

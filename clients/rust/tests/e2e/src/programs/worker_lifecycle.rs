@@ -56,6 +56,7 @@ macro_rules! async_program {
             use super::*;
 
             pub struct Hold;
+            #[horsies::task]
             impl Task for Hold {
                 const NAME: &'static str = "wrk02_hold";
                 type Input = RunIn;
@@ -83,6 +84,7 @@ macro_rules! async_program {
             }
 
             pub struct Step;
+            #[horsies::task]
             impl Task for Step {
                 const NAME: &'static str = "wrk02_step";
                 type Input = RunIn;

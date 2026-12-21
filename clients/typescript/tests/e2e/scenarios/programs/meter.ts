@@ -10,7 +10,6 @@
 // Durable function `greedy` (`max_steps_per_segment` 5) records 8 values and never rolls.
 
 import {
-  Definitions,
   Duration,
   Retry,
   defineDurableFunction,
@@ -35,6 +34,7 @@ import {
   sharedExecutionOf,
   type Mode,
   type WorkerProfileOptions,
+  scenarioDefinitions,
 } from "./common.ts";
 
 export const TOTAL_USAGES = 20;
@@ -356,7 +356,7 @@ export function program(mode: Mode): Program {
     return ok({ leftAtStart: left });
   });
 
-  const definitions = Definitions({
+  const definitions = scenarioDefinitions({
     tasks: [billBody, checkpointBody],
     workflows: [meterV1Body, meterV2Body, greedyBody, probeBody],
   });

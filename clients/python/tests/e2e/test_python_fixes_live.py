@@ -13,7 +13,7 @@ import signal
 import time
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
-from typing import Any, cast
+from typing import Any, Never, cast
 
 import psycopg
 import pytest
@@ -83,7 +83,7 @@ async def _resume(app: horsies.AsyncHorsies) -> None:
     assert isinstance(await app.queues.resume(apps.HOLD_QUEUE.name, reason='go'), horsies.Applied)
 
 
-def _store_input(db_url: str, run: Any, stored: dict[str, object]) -> None:  # SAFETY: the stored input is a JSON object with members of any type that the test writes into the table
+def _store_input(db_url: str, run: horsies.AnyTaskRunRef, stored: dict[str, object]) -> None:  # SAFETY: the stored input is a JSON object with members of any type that the test writes into the table
     with psycopg.connect(db_url, autocommit=True) as connection:
         connection.execute(
             'UPDATE horsies.horsies_task_runs SET input = %s WHERE id = %s',
@@ -94,7 +94,9 @@ def _store_input(db_url: str, run: Any, stored: dict[str, object]) -> None:  # S
 @pytest.mark.e2e
 @pytest.mark.asyncio
 @pytest.mark.parametrize('task', TASKS)
-async def test_a_record_with_a_class_var_is_sent_and_read_on_each_execution_mode(db_url: str, task: Any) -> None:
+async def test_a_record_with_a_class_var_is_sent_and_read_on_each_execution_mode(
+    db_url: str, task: horsies.Task[apps.Order, str, Never]
+) -> None:
     async with _running_worker(LOCATOR, db_url):
         async with _producer(apps.DEFINITIONS, db_url) as app:
             await _wait_for_live_worker(app)
@@ -110,7 +112,7 @@ async def test_a_record_with_a_class_var_is_sent_and_read_on_each_execution_mode
 @pytest.mark.parametrize('task', TASKS)
 @pytest.mark.parametrize(('member', 'bad'), BAD_MEMBERS)
 async def test_a_stored_input_that_does_not_read_ends_the_run_on_a_live_worker_and_the_failure_names_no_part_of_it(
-    db_url: str, task: Any, member: str, bad: object  # SAFETY: `bad` is the value of the member that the stored input holds in place of a valid one, of any type
+    db_url: str, task: horsies.Task[apps.Order, str, Never], member: str, bad: object  # SAFETY: `bad` is the value of the member that the stored input holds in place of a valid one, of any type
 ) -> None:
     good = {'mode': 'a', 'count': 3, 'day': '2026-01-01', 'color': 'red', 'line': {'quantity': 2}}
     async with _running_worker(LOCATOR, db_url):
@@ -211,7 +213,7 @@ RETURNS_THAT_DO_NOT_FIT = [
 @pytest.mark.asyncio
 @pytest.mark.parametrize('task', RETURNS_THAT_DO_NOT_FIT)
 async def test_a_return_that_does_not_fit_its_declared_type_ends_as_return_type_mismatch_on_a_live_worker(
-    db_url: str, task: Any
+    db_url: str, task: horsies.Task[apps.Echo, int, Never] | horsies.Task[apps.Echo, float, Never]
 ) -> None:
     async with _running_worker(LOCATOR, db_url):
         async with _producer(apps.DEFINITIONS, db_url) as app:
@@ -276,7 +278,7 @@ TICKET_TASKS = [
 @pytest.mark.asyncio
 @pytest.mark.parametrize('task', TICKET_TASKS)
 async def test_a_send_of_a_typed_dict_with_a_key_its_type_does_not_name_is_refused_with_the_path_and_writes_nothing(
-    db_url: str, task: Any
+    db_url: str, task: horsies.Task[apps.Ticket, str, Never]
 ) -> None:
     extra = cast('Any', {'seat': 3, 'note': 'extra'})  # SAFETY: a dict with a key that the `TypedDict` of the input does not name, on purpose
     async with _running_worker(LOCATOR, db_url):
@@ -298,7 +300,7 @@ async def test_a_send_of_a_typed_dict_with_a_key_its_type_does_not_name_is_refus
 @pytest.mark.asyncio
 @pytest.mark.parametrize('task', TASKS)
 async def test_a_send_of_a_record_with_a_member_its_type_does_not_name_is_refused_with_the_path_and_writes_nothing(
-    db_url: str, task: Any
+    db_url: str, task: horsies.Task[apps.Order, str, Never]
 ) -> None:
     order = apps.order_of(3)
     object.__setattr__(order.line, 'note', 'extra')
@@ -328,7 +330,7 @@ INTERRUPT_TASKS = [
 @pytest.mark.asyncio
 @pytest.mark.parametrize('task', INTERRUPT_TASKS)
 async def test_a_body_that_raises_keyboard_interrupt_ends_unhandled_exception_naming_the_type_and_the_next_run_completes(
-    db_url: str, task: Any
+    db_url: str, task: horsies.Task[apps.Echo, str, Never]
 ) -> None:
     async with _running_worker(LOCATOR, db_url):
         async with _producer(apps.DEFINITIONS, db_url) as app:

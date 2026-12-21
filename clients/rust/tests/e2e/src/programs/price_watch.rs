@@ -105,6 +105,7 @@ macro_rules! async_program {
 
             pub struct QuoteFeed;
 
+            #[horsies::task]
             impl Task for QuoteFeed {
                 const NAME: &'static str = "dur04_quote_feed";
                 type Input = QuoteIn;
@@ -134,6 +135,7 @@ macro_rules! async_program {
 
             pub struct PersistTask;
 
+            #[horsies::task]
             impl Task for PersistTask {
                 const NAME: &'static str = "dur04_persist";
                 type Input = PersistIn;

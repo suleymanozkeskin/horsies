@@ -161,14 +161,14 @@ impl WorkflowTarget {
 }
 
 /// One workflow run to start: the v9 `input`, `key`, `deadline`, `delay`,
-/// `priority` (none: the version's wake-up priority) and `retention` (the
-/// version's retention when the call names none), the run limit that the
-/// workflow declares, the start time and the run id that the client minted.
+/// `priority` (none: the version's wake-up priority) and `retention` (none:
+/// the version's registered retention class), the run limit that the workflow
+/// declares, the start time and the run id that the client minted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkflowItem {
     pub input: UserJson,
     pub priority: Option<WakeUpPriority>,
-    pub retention: RetentionWire,
+    pub retention: Option<RetentionWire>,
     pub due: DueWire,
     pub deadline: WorkflowDeadlineWire,
     pub key: Option<OnceWire>,
@@ -180,7 +180,7 @@ pub struct WorkflowItem {
 wire_request!(WorkflowItem {
     input: UserJson => CallField::Input,
     priority: Option<WakeUpPriority> => CallField::Priority,
-    retention: RetentionWire => CallField::Retention,
+    retention: Option<RetentionWire> => CallField::Retention,
     due: DueWire => CallField::Delay,
     deadline: WorkflowDeadlineWire => CallField::Deadline,
     key: Option<OnceWire> => CallField::Key,
@@ -254,6 +254,10 @@ pub struct RerunWorkflowRunRequest {
     /// The source workflow definition from the client's ref: the app's list
     /// check and the deferred call definition of an outbox rerun.
     pub workflow: Option<WorkflowTarget>,
+    /// The workflow form from the caller's ref type when `workflow` is absent
+    /// (an id-only run ref). Carries `Graph` or `DurableFunction` so an app
+    /// outbox rerun preserves the ref's form while the relay locates by id.
+    pub form: Option<WorkflowForm>,
 }
 
 wire_request!(RerunWorkflowRunRequest {
@@ -263,6 +267,7 @@ wire_request!(RerunWorkflowRunRequest {
     trace: Option<TraceWire> => CallField::Reason,
     run: Option<WorkflowRunId> => CallField::Run,
     workflow: Option<WorkflowTarget> => CallField::Workflow,
+    form: Option<WorkflowForm> => CallField::Workflow,
 });
 
 /// The signal of a call: v9 `payload` (its declared name and its value),

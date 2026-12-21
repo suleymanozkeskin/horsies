@@ -1946,7 +1946,7 @@ class CtxSendReq:
     queue_override: str | None = None
     priority: int
     max_attempts: int
-    retention: CtxSendReqRetention
+    retention: CtxSendReqRetention | None = None
     plain_input: bytes
     due: CtxSendReqDue
     deadline: CtxSendReqDeadline | None = None
@@ -2183,7 +2183,7 @@ class CtxStartReq:
     workflow_name: str
     version: int | None = None
     priority_override: int | None = None
-    retention: CtxStartReqRetention
+    retention: CtxStartReqRetention | None = None
     plain_input: bytes
     due: CtxStartReqDue
     deadline: CtxStartReqDeadline
@@ -2595,7 +2595,7 @@ class CtxSignalOrStartReqStart:
     workflow_name: str
     version: int | None = None
     priority_override: int | None = None
-    retention: CtxSignalOrStartReqStartRetention
+    retention: CtxSignalOrStartReqStartRetention | None = None
     plain_input: bytes
     due: CtxSignalOrStartReqStartDue
     deadline: CtxSignalOrStartReqStartDeadline
@@ -7727,7 +7727,8 @@ def _enc_CtxSendReq(val: CtxSendReq, enc: WireEncoder) -> dict[str, object]:
         obj['queue_override'] = v
     obj['priority'] = val.priority
     obj['max_attempts'] = val.max_attempts
-    obj['retention'] = _enc_CtxSendReqRetention(val.retention, enc)
+    if (v := val.retention) is not None:
+        obj['retention'] = _enc_CtxSendReqRetention(v, enc)
     obj['plain_input'] = enc.slot(val.plain_input)
     obj['due'] = _enc_CtxSendReqDue(val.due, enc)
     if (v := val.deadline) is not None:
@@ -8234,7 +8235,8 @@ def _enc_CtxStartReq(val: CtxStartReq, enc: WireEncoder) -> dict[str, object]:
         obj['version'] = v
     if (v := val.priority_override) is not None:
         obj['priority_override'] = v
-    obj['retention'] = _enc_CtxStartReqRetention(val.retention, enc)
+    if (v := val.retention) is not None:
+        obj['retention'] = _enc_CtxStartReqRetention(v, enc)
     obj['plain_input'] = enc.slot(val.plain_input)
     obj['due'] = _enc_CtxStartReqDue(val.due, enc)
     obj['deadline'] = _enc_CtxStartReqDeadline(val.deadline, enc)
@@ -9129,7 +9131,8 @@ def _enc_CtxSignalOrStartReqStart(val: CtxSignalOrStartReqStart, enc: WireEncode
         obj['version'] = v
     if (v := val.priority_override) is not None:
         obj['priority_override'] = v
-    obj['retention'] = _enc_CtxSignalOrStartReqStartRetention(val.retention, enc)
+    if (v := val.retention) is not None:
+        obj['retention'] = _enc_CtxSignalOrStartReqStartRetention(v, enc)
     obj['plain_input'] = enc.slot(val.plain_input)
     obj['due'] = _enc_CtxSignalOrStartReqStartDue(val.due, enc)
     obj['deadline'] = _enc_CtxSignalOrStartReqStartDeadline(val.deadline, enc)

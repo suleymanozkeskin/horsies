@@ -13,7 +13,7 @@ import horsies
 from tests.e2e.scenarios import helpers_k
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios.conftest import Scenario
-from tests.e2e.scenarios.harness import Entry, live_worker_id, open_app, wait_until, when_range_open
+from tests.e2e.scenarios.harness import WORKER_BOOT_BOUND, Entry, live_worker_id, open_app, wait_until, when_range_open
 from tests.e2e.scenarios.helpers_a import (
     STEP_BOUND,
     check_attempts_match_ledger,
@@ -94,10 +94,10 @@ def expected_body_starts(batch: Batch) -> dict[tuple[str, str], int]:
     return starts
 
 
-async def order_runs(app: horsies.AsyncHorsies, prog: worker_batch.Program, root: Any) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
+async def order_runs(app: horsies.AsyncHorsies, prog: worker_batch.Program, root: horsies.AnyWorkflowRunRef) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     found: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     for order in BATCH.orders:
-        async def read(node: str = f'order_{order.order_id}') -> Any | None:
+        async def read(node: str = f'order_{order.order_id}') -> horsies.WorkflowRunId | None:
             return await inv.step_run_id(app, root, node, prog.fulfil_order)
 
         run_id = await wait_until(read, bound=STEP_BOUND, what=f'the run of node order_{order.order_id}')
@@ -127,13 +127,22 @@ async def test_wrk_01_every_worker_entry_serves_the_batch_with_interpreter_optio
     )
     async with open_app(prog.definitions, scenario.url) as app:
         worker_id = await live_worker_id(app, worker.pid)
-        health = await app.ops.health()
-        assert isinstance(health, horsies.Found), health
-        live = [
-            facts for facts in health.value.workers
-            if isinstance(facts, horsies.WorkerFacts) and facts.state is horsies.WorkerStateCode.LIVE
-        ]
-        assert len(live) == 1, health
+
+        async def read_live_workers_with_children() -> list[horsies.WorkerFacts] | None:
+            # The first snapshot of a worker declares its seats before any child process runs.
+            health = await app.ops.health()
+            assert isinstance(health, horsies.Found), health
+            live = [
+                facts for facts in health.value.workers
+                if isinstance(facts, horsies.WorkerFacts) and facts.state is horsies.WorkerStateCode.LIVE
+            ]
+            assert len(live) == 1, health
+            return live if live[0].child_process_count == WORKER_CHILD_PROCESSES else None
+
+        live = await wait_until(
+            read_live_workers_with_children, bound=WORKER_BOOT_BOUND,
+            what=f'the live worker of pid {worker.pid} reporting {WORKER_CHILD_PROCESSES} child processes',
+        )
         facts = live[0]
         assert facts.pid == worker.pid and facts.id == worker_id, facts
         assert facts.profile == f'wrk01-{mode.value}', facts

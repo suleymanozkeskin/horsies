@@ -15,6 +15,7 @@ macro_rules! async_effect_task {
     ) => {
         pub struct $struct;
 
+        #[horsies::task]
         impl Task for $struct {
             const NAME: &'static str = $name;
             type Input = $input;
@@ -42,6 +43,7 @@ macro_rules! blocking_effect_task {
     ) => {
         pub struct $struct;
 
+        #[horsies::task]
         impl BlockingTask for $struct {
             const NAME: &'static str = $name;
             type Input = $input;

@@ -1420,6 +1420,9 @@ class CheckProblemCode(Enum):
     SCHEDULE_LIMIT_KEY_INVALID = 'SCHEDULE_LIMIT_KEY_INVALID'
     """A code schedule whose input lacks its target's `InputField` run limit key field, or holds a value that is not a canonical key text (or is not a strict JSON object)."""
 
+    WAIT_TARGETS_NOT_DECLARED = 'WAIT_TARGETS_NOT_DECLARED'
+    """A durable body has an unnameable step or child call, an unreadable body, or passes its context on, without declaring its possible targets in `waits_on`."""
+
 
 class ClientFamily(Enum):
     """The client library that installed a database."""

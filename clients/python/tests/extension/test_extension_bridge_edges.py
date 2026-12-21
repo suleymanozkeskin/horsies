@@ -9,8 +9,8 @@ import pathlib
 import sys
 import threading
 import time
+from collections.abc import Callable, Coroutine
 from datetime import timedelta
-from typing import Any
 
 import psutil
 import psycopg
@@ -24,16 +24,19 @@ PY_ROOT = pathlib.Path(__file__).resolve().parents[2]
 CONCURRENT_AWAITS = 1_000
 
 
-def _own_loop_in_a_thread(factory: Any, body: Any) -> Any:
+def _own_loop_in_a_thread[T](
+    factory: Callable[[], asyncio.AbstractEventLoop], body: Callable[[], Coroutine[object, object, T]]
+) -> T:
     """Runs `body()` (an async function) on a new event loop of `factory` in its own thread and gives its result."""
-    box: dict[str, Any] = {}  # SAFETY: the box holds the result or the error of the body that the thread ran, of any type
+    results: list[T] = []
+    errors: list[BaseException] = []
 
     def run() -> None:
         loop = factory()
         try:
-            box['result'] = loop.run_until_complete(body())
+            results.append(loop.run_until_complete(body()))
         except BaseException as error:  # the test thread re-raises it
-            box['error'] = error
+            errors.append(error)
         finally:
             loop.close()
 
@@ -41,9 +44,9 @@ def _own_loop_in_a_thread(factory: Any, body: Any) -> Any:
     thread.start()
     thread.join(timeout=120)
     assert not thread.is_alive(), 'the loop thread did not end'
-    if 'error' in box:
-        raise box['error']
-    return box['result']
+    if errors:
+        raise errors[0]
+    return results[0]
 
 
 LOOP_FACTORIES = [
@@ -64,7 +67,7 @@ async def _installed_database(db_url: str) -> horsies.TestRuntime:
 @pytest.mark.asyncio
 @pytest.mark.parametrize('factory', LOOP_FACTORIES)
 async def test_an_async_call_returns_a_future_of_the_calling_loop_and_its_outcome_is_the_database_time(
-    db_url: str, factory: Any
+    db_url: str, factory: Callable[[], asyncio.AbstractEventLoop]
 ) -> None:
     from horsies._catalog import wire_ops as wo
 
@@ -88,11 +91,11 @@ async def test_an_async_call_returns_a_future_of_the_calling_loop_and_its_outcom
 @pytest.mark.asyncio
 @pytest.mark.parametrize('factory', LOOP_FACTORIES)
 async def test_a_thousand_concurrent_awaits_add_no_os_thread_and_every_outcome_is_the_database_time(
-    db_url: str, factory: Any
+    db_url: str, factory: Callable[[], asyncio.AbstractEventLoop]
 ) -> None:
     async with await _installed_database(db_url):
 
-        async def body() -> tuple[int, int, list[Any]]:
+        async def body() -> tuple[int, int, list[horsies.DatabaseTimeOutcome]]:
             created = horsies.AsyncHorsies.create(_EXT_DEFS, database=horsies.Database(url=db_url))
             assert isinstance(created, horsies.Ok), created
             async with created.value as app:
@@ -274,7 +277,7 @@ def _writes_waiting_for_the_lock(db_url: str) -> int:
     return int(count)
 
 
-async def _until(condition: Any, *, seconds: float) -> bool:
+async def _until(condition: Callable[[], bool], *, seconds: float) -> bool:
     """Polls `condition()` every 50 ms for at most `seconds`; true when it held."""
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
@@ -336,7 +339,7 @@ with created.value as app:
 # --- the blocking form gives the outcome of the awaitable form
 
 
-def _shape(outcome: Any) -> str:
+def _shape(outcome: object) -> str:  # SAFETY: the outcome of any call of the app, each call with its own outcome type
     """The class of an outcome, and the class and code of its reason: what the two forms must share."""
     reason = getattr(outcome, 'reason', None)
     if reason is None:
@@ -389,7 +392,8 @@ async def test_each_blocking_read_and_command_on_a_run_that_does_not_exist_gives
     async with await _installed_database(db_url) as rt:
         sent = await rt.app.start(_ext_flow, 1)
         assert isinstance(sent, horsies.Started), sent
-        parsed_ghost: Any = horsies.WorkflowRunId.parse(_unused_workflow_id())
+        parsed_ghost = horsies.WorkflowRunId.parse(_unused_workflow_id())
+        assert isinstance(parsed_ghost, horsies.Ok), parsed_ghost
         ghost = _ext_flow.ref(parsed_ghost.value)
 
         def blocking() -> dict[str, str]:

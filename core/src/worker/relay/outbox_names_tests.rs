@@ -1,4 +1,4 @@
-//! The relay's resolution of version 3 outbox rows: names on the horsies
+//! The relay's resolution of version 4 outbox rows: names on the horsies
 //! database, an unknown name as an apply refusal read with `call_answer`, and
 //! the source or target of a rerun or signal read at the relay.
 
@@ -278,6 +278,135 @@ async fn a_names_form_outbox_send_of_an_unknown_task_is_refused_at_apply_and_rea
         })
     );
     app.close().await;
+}
+
+#[tokio::test]
+async fn an_outbox_task_send_with_no_retention_takes_the_registered_task_class() {
+    if !in_own_process() {
+        return;
+    }
+    let fx = TaskSendFixture::new().await;
+    let app = AppOutboxFixture::new().await;
+    let client = client_with_definitions(
+        UNREACHABLE_HORSIES,
+        app.manifest.clone(),
+        outbox_definitions(),
+    );
+    sql::query(
+        "UPDATE horsies.horsies_task_names SET retention_class_id = $1 WHERE name = 'plain_task'",
+    )
+    .bind(fx.period_30d_class)
+    .execute(&fx.pool)
+    .await
+    .expect("set the registered task retention class");
+    let input = b"{}";
+    let mut item = task_item(whole(input));
+    item["retention"] = Value::Null;
+    let call = json!({ "task": task("plain_task"), "item": item });
+    let (record, answer) = app
+        .call_wire(&client, "send_task_in_caller", call, input)
+        .await;
+    assert_eq!(answer["kind"], "queued", "{answer}");
+    let report = relay_app_outbox(
+        &fx.core,
+        &app.pool,
+        &app.outbox,
+        StatementLog::Off,
+        None,
+        None,
+        RELAY_BATCH,
+    )
+    .await
+    .expect("the relay applies the task send");
+    assert_eq!((report.applied, report.refused), (1, 0));
+    let stored_class: i16 =
+        sql::query_scalar("SELECT retention_class_id FROM horsies.horsies_task_runs WHERE id = $1")
+            .bind(record.command_id)
+            .fetch_one(&fx.pool)
+            .await
+            .expect("read the task run retention class");
+    assert_eq!(stored_class, fx.period_30d_class);
+    app.close().await;
+}
+
+#[tokio::test]
+async fn an_outbox_workflow_start_with_no_retention_takes_the_registered_version_class() {
+    if !in_own_process() {
+        return;
+    }
+    let durable = WorkflowSpecConfig {
+        form: WorkflowForm::DurableFunction,
+        ..WorkflowSpecConfig::graph(DURABLE)
+    }
+    .with_signal("approval", 4);
+    let class_30_below = crate::broker::registries::RetentionKind::Period { days: 30 };
+    let h = GraphTestHarness::new(
+        HarnessConfig::default()
+            .with_workflow(durable)
+            .with_workflow_class_below(class_30_below),
+    )
+    .await;
+    let app = AppOutboxFixture::new().await;
+    let client = client_with_definitions(
+        UNREACHABLE_HORSIES,
+        app.manifest.clone(),
+        durable_definitions(),
+    );
+    let class_30: i16 =
+        h.db.client()
+            .query_one(
+                "SELECT retention_class_id FROM horsies.horsies_retention_classes \
+             WHERE family = 2 AND kind = 1 AND period_days = 30",
+                &[],
+            )
+            .await
+            .expect("read the 30-day workflow retention class")
+            .get(0);
+    h.db.client()
+        .execute(
+            "UPDATE horsies.horsies_workflow_versions v \
+             SET retention_class_id = $1 \
+             FROM horsies.horsies_workflows w \
+             WHERE w.workflow_id = v.workflow_id AND w.name = $2 AND v.version = 1",
+            &[&class_30, &DURABLE],
+        )
+        .await
+        .expect("set the registered version retention class");
+    let input = b"{}";
+    let mut item = workflow_item(whole(input));
+    item["retention"] = Value::Null;
+    let start = json!({
+        "workflow": durable_target(),
+        "item": item,
+    });
+    let (record, answer) = app
+        .call_wire(&client, "start_workflow_in_caller", start, input)
+        .await;
+    assert_eq!(answer["kind"], "app_outbox", "{answer}");
+    let report = relay_app_outbox(
+        &h.pool,
+        &app.pool,
+        &app.outbox,
+        StatementLog::Off,
+        None,
+        None,
+        RELAY_BATCH,
+    )
+    .await
+    .expect("the relay applies the workflow start");
+    assert_eq!((report.applied, report.refused), (1, 0));
+    let stored_class: i16 =
+        h.db.client()
+            .query_one(
+                "SELECT retention_class_id FROM horsies.horsies_workflow_runs WHERE id = $1",
+                &[&record.command_id],
+            )
+            .await
+            .expect("read the workflow run retention class")
+            .get(0);
+    assert_eq!(stored_class, class_30);
+    app.close().await;
+    h.teardown().await;
 }
 
 #[tokio::test]
@@ -597,6 +726,7 @@ async fn a_names_form_outbox_workflow_rerun_resolves_its_source_and_applies() {
             workflow_run_id: record.command_id,
             rerun_of_workflow_run_id: source,
             rerun_root_workflow_run_id: source,
+            form: WorkflowForm::DurableFunction,
         })
     );
     app.close().await;
@@ -1053,6 +1183,174 @@ async fn an_outbox_workflow_rerun_whose_prepare_refuses_the_input_answers_apply_
         refusal["cause"],
         json!({ "class": "Deploy", "code": "VALUE_OVER_REGISTERED_LIMIT" }),
         "{refusal}"
+    );
+    app.close().await;
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn an_id_only_outbox_task_rerun_applies_and_an_absent_one_refuses_may_still_commit() {
+    if !in_own_process() {
+        return;
+    }
+    let fx = TaskSendFixture::new().await;
+    let app = AppOutboxFixture::new().await;
+    let client = client_with_definitions(
+        UNREACHABLE_HORSIES,
+        app.manifest.clone(),
+        outbox_definitions(),
+    );
+    let source = failed_task_run(&fx).await;
+    let absent = crate::core::history::identity::uuid7::mint_task_id().expect("mint absent id");
+    let (ok_record, ok_answer) = app
+        .call_wire(
+            &client,
+            "rerun_task_run_in_caller",
+            json!({ "source": source.to_string(), "reason": "id-only-ok" }),
+            &[],
+        )
+        .await;
+    assert_eq!(ok_answer["kind"], "queued", "{ok_answer}");
+    let (absent_record, absent_answer) = app
+        .call_wire(
+            &client,
+            "rerun_task_run_in_caller",
+            json!({ "source": absent.to_string(), "reason": "id-only-absent" }),
+            &[],
+        )
+        .await;
+    assert_eq!(absent_answer["kind"], "queued", "{absent_answer}");
+    let report = relay_app_outbox(
+        &fx.core,
+        &app.pool,
+        &app.outbox,
+        StatementLog::Off,
+        None,
+        None,
+        RELAY_BATCH,
+    )
+    .await
+    .expect("the relay handles both id-only task reruns");
+    assert_eq!((report.applied, report.refused), (1, 1));
+    assert_eq!(
+        call_answer_outbox(
+            &fx.core,
+            &app.pool,
+            StatementLog::Off,
+            &app.outbox,
+            &ok_record
+        )
+        .await
+        .expect("call_answer ok id-only task rerun"),
+        CallAnswerOutcome::Applied(AppliedCommandOutcome::TaskRerunApplied {
+            new_task_run_id: ok_record.command_id,
+            source_task_run_id: source,
+            rerun_root_task_run_id: source,
+        })
+    );
+    assert_eq!(
+        call_answer_outbox(
+            &fx.core,
+            &app.pool,
+            StatementLog::Off,
+            &app.outbox,
+            &absent_record
+        )
+        .await
+        .expect("call_answer absent id-only task rerun"),
+        CallAnswerOutcome::RefusedAtApply(CallRefusedAtApply::RunNotFoundMayStillCommit {
+            target_id: absent,
+        })
+    );
+    app.close().await;
+}
+
+#[tokio::test]
+async fn an_id_only_outbox_workflow_rerun_applies_and_an_absent_one_refuses_may_still_commit() {
+    if !in_own_process() {
+        return;
+    }
+    let h = crate::operations::sends::workflow_start::fixture::harness().await;
+    let app = AppOutboxFixture::new().await;
+    let mut defs = durable_definitions();
+    for workflow in &mut defs.workflows {
+        workflow.signals.clear();
+    }
+    for version in &mut defs.workflow_versions {
+        version.signals.clear();
+    }
+    let client = client_with_definitions(UNREACHABLE_HORSIES, app.manifest.clone(), defs);
+    let source = failed_run(&h).await;
+    let absent =
+        crate::core::history::identity::uuid7::mint_workflow_id().expect("mint absent wf id");
+    let (ok_record, ok_answer) = app
+        .call_wire(
+            &client,
+            "rerun_workflow_run_in_caller",
+            json!({
+                "source": source.to_string(),
+                "reason": "id-only-wf-ok",
+                "form": { "kind": "graph" },
+            }),
+            &[],
+        )
+        .await;
+    assert_eq!(ok_answer["kind"], "deferred", "{ok_answer}");
+    let (absent_record, absent_answer) = app
+        .call_wire(
+            &client,
+            "rerun_workflow_run_in_caller",
+            json!({
+                "source": absent.to_string(),
+                "reason": "id-only-wf-absent",
+                "form": { "kind": "durable_function" },
+            }),
+            &[],
+        )
+        .await;
+    assert_eq!(absent_answer["kind"], "deferred", "{absent_answer}");
+    let report = relay_app_outbox(
+        &h.pool,
+        &app.pool,
+        &app.outbox,
+        StatementLog::Off,
+        None,
+        None,
+        RELAY_BATCH,
+    )
+    .await
+    .expect("the relay handles both id-only workflow reruns");
+    assert_eq!((report.applied, report.refused), (1, 1));
+    assert_eq!(
+        call_answer_outbox(
+            &h.pool,
+            &app.pool,
+            StatementLog::Off,
+            &app.outbox,
+            &ok_record
+        )
+        .await
+        .expect("call_answer ok id-only workflow rerun"),
+        CallAnswerOutcome::Applied(AppliedCommandOutcome::WorkflowRerunApplied {
+            workflow_run_id: ok_record.command_id,
+            rerun_of_workflow_run_id: source,
+            rerun_root_workflow_run_id: source,
+            form: WorkflowForm::DurableFunction,
+        })
+    );
+    assert_eq!(
+        call_answer_outbox(
+            &h.pool,
+            &app.pool,
+            StatementLog::Off,
+            &app.outbox,
+            &absent_record
+        )
+        .await
+        .expect("call_answer absent id-only workflow rerun"),
+        CallAnswerOutcome::RefusedAtApply(CallRefusedAtApply::RunNotFoundMayStillCommit {
+            target_id: absent,
+        })
     );
     app.close().await;
     h.teardown().await;

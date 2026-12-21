@@ -314,6 +314,46 @@ A task declares a value with `definePublishedValue({ name, value })`, lists it i
 - `app.input(run)` gives `FOUND` with the input. A run whose retention erased its values gives `NOT_READ` with the code `VALUE_ERASED`.
 - `app.attempts(run)` gives `FOUND` with the attempts in attempt order: one entry per attempt, up to 32,767.
 
+## Run Refs Made From an Id
+
+When you only have a run id (for example from a log line or another service), build an id-only ref with `TaskRunRef.ofId`, `DurableRunRef.ofId`, or `GraphRunRef.ofId`. The unknown metadata fields return the exported sentinel `NOT_KNOWN` (type `NotKnown`, value `{ readonly kind: "NOT_KNOWN" }`) instead of throwing or returning `""` or `0`:
+
+- `TaskRunRef.ofId(id).taskName` is `NOT_KNOWN`
+- `DurableRunRef.ofId(id).workflowName` and `workflowVersion` are `NOT_KNOWN`
+- `GraphRunRef.ofId(id).workflowName` and `workflowVersion` are `NOT_KNOWN`
+
+Id-only refs are accepted by the calls that act on an existing run, and the core locates the run by id on the database:
+
+- **Read and wait:** `app.state`, `app.wait`, `ctx.waitFirst`, `ctx.waitAll`
+- **Signal and end request:** `app.signal`, `ctx.signal`, `app.requestEnd`, `ctx.requestEnd`
+- **Commands and cancel:** `app.pause`, `app.resume`, `app.unblock`, `app.fail`, `app.cancel`, and their context forms
+- **Rerun:** `app.rerun`, `app.rerunKeyed`, and caller-transaction `tx.rerun` / `tx.rerunKeyed` (both on the horsies database and in an app outbox, where the relay locates the run by id and keeps the workflow form from the ref's type)
+
+Inside a durable function, location-bearing calls send `not_known` as the target retention so the core resolves the run's real retention class. Replays of recorded reads check the journal before locating the target.
+
+```ts
+import {
+  DurableRunRef,
+  NOT_KNOWN,
+  TaskRunRef,
+  type Horsies,
+  type TaskRunId,
+  type WorkflowRunId,
+} from "horsies";
+
+async function readRunsById(app: Horsies, taskId: TaskRunId, workflowId: WorkflowRunId): Promise<void> {
+  const taskRef = TaskRunRef.ofId(taskId);
+  // taskRef.taskName === NOT_KNOWN ({ kind: "NOT_KNOWN" })
+
+  const workflowRef = DurableRunRef.ofId(workflowId);
+  // workflowRef.workflowName === NOT_KNOWN
+  // workflowRef.workflowVersion === NOT_KNOWN
+
+  const state = await app.state(workflowRef);
+  const rerun = await app.rerun(workflowRef, { reason: "retry after fix" });
+}
+```
+
 ## Next Steps
 
 - [Retry Policy](/horsies/typescript/tasks/retry-policy/)

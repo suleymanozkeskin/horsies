@@ -97,6 +97,7 @@ impl CallerConnection for TestConnection {
 /// An async task with declared errors and a keyed run limit.
 pub struct Charge;
 
+#[horsies::task]
 impl Task for Charge {
     const NAME: &'static str = "charge";
     type Input = Order;
@@ -122,6 +123,7 @@ impl Task for Charge {
 /// An async task with no declared error, on an isolated child process.
 pub struct Notify;
 
+#[horsies::task]
 impl Task for Notify {
     const NAME: &'static str = "notify";
     type Input = Nudge;
@@ -153,6 +155,7 @@ impl Task for Notify {
 /// A blocking task on a thread seat.
 pub struct Resize;
 
+#[horsies::task]
 impl BlockingTask for Resize {
     const NAME: &'static str = "resize";
     type Input = Order;
@@ -211,6 +214,7 @@ impl BlockingDatabaseStepTask for BlockingLedger {
 /// A run end hook of `Fulfill`.
 pub struct FulfillEnded;
 
+#[horsies::task]
 impl Task for FulfillEnded {
     const NAME: &'static str = "fulfill_ended";
     type Input = RunEndHookInput<Order, Receipt, OrderError>;
@@ -227,6 +231,7 @@ impl Task for FulfillEnded {
 /// A step end hook of a `Charge` step.
 pub struct ChargeStepEnded;
 
+#[horsies::task]
 impl Task for ChargeStepEnded {
     const NAME: &'static str = "charge_step_ended";
     type Input = StepEndHookInput<Order, Receipt, ChargeError>;
@@ -243,6 +248,7 @@ impl Task for ChargeStepEnded {
 /// A run end hook of `Batch` (a graph).
 pub struct BatchEnded;
 
+#[horsies::task]
 impl Task for BatchEnded {
     const NAME: &'static str = "batch_ended";
     type Input = GraphRunEndHookInput<Vec<Order>, Receipt>;

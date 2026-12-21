@@ -194,6 +194,10 @@ python producer.py
 
 ```text
 check passed: 1 definitions, 0 builders
+[DEFAULT] queue (task copy_files): default (priority 50)
+[DEFAULT] retry (task copy_files): none (at most one attempt)
+[DEFAULT] retention (task copy_files): 7 days
+[DEFAULT] cancel_grace (task copy_files): 5 s
 open
 last published percent: 100
 output: copied 1 copied 2 copied 3 copied 4
@@ -245,6 +249,39 @@ A task declares a `PublishedValue(name, type)` in `published=` and writes it wit
 
 - `app.input(run)` gives `Found(input)`. A run whose retention erased its values gives `NotRead(ValueErased)`.
 - `app.attempts(run)` gives `Found(tuple of AttemptFacts)` in attempt order: one entry per attempt, up to 32,767.
+
+## Run Refs Made From an Id
+
+When you only have a run id (for example from a log line or another service), build an id-only ref with `TaskRunRef.of_id`, `DurableRunRef.of_id`, or `GraphRunRef.of_id`. Because the definition was not supplied locally, the unknown metadata fields return the exported sentinel `NOT_KNOWN` (an instance of `NotKnown`), never `""` or `0`:
+
+- `TaskRunRef.of_id(id).task_name` is `NOT_KNOWN`
+- `DurableRunRef.of_id(id).workflow_name` and `workflow_version` are `NOT_KNOWN`
+- `GraphRunRef.of_id(id).workflow_name` and `workflow_version` are `NOT_KNOWN`
+
+Id-only refs are accepted by the calls that act on an existing run, and the core locates the run by id on the database:
+
+- **Read and wait:** `app.state`, `app.wait`, `ctx.state`, `ctx.wait_first`, `ctx.wait_all`
+- **Signal and end request:** `app.signal`, `ctx.signal`, `app.request_end`, `ctx.request_end`
+- **Commands and cancel:** `app.pause`, `app.resume`, `app.unblock`, `app.fail`, `app.cancel`, and their context forms
+- **Rerun:** `app.rerun`, `app.rerun_keyed`, and caller-transaction `tx.rerun` / `tx.rerun_keyed` (both on the horsies database and in an app outbox, where the relay locates the run by id and keeps the workflow form from the ref's type)
+
+Inside a durable function, location-bearing calls send `not_known` as the target retention so the core resolves the run's real retention class. Replays of recorded reads check the journal before locating the target, so a replay stays valid even after the target's partition is purged.
+
+```python
+from horsies import AsyncHorsies, DurableRunRef, NOT_KNOWN, TaskRunId, TaskRunRef, WorkflowRunId
+
+
+async def read_runs_by_id(app: AsyncHorsies, task_id: TaskRunId, workflow_id: WorkflowRunId) -> None:
+    task_ref = TaskRunRef.of_id(task_id)
+    assert task_ref.task_name is NOT_KNOWN
+
+    workflow_ref = DurableRunRef.of_id(workflow_id)
+    assert workflow_ref.workflow_name is NOT_KNOWN
+    assert workflow_ref.workflow_version is NOT_KNOWN
+
+    state = await app.state(workflow_ref)
+    rerun = await app.rerun(workflow_ref, reason="retry after fix")
+```
 
 ## Next Steps
 

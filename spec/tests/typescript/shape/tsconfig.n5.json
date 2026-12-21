@@ -1,0 +1,4 @@
+{
+  "extends": "../../../typescript/tsconfig.base.json",
+  "files": ["n5-request-end-graph.ts"]
+}

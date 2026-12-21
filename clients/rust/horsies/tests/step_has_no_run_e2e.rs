@@ -62,6 +62,7 @@ impl Drop for ScratchDatabase {
 
 struct Limited;
 
+#[horsies::task]
 impl Task for Limited {
     const NAME: &'static str = "norun_limited";
     type Input = i64;

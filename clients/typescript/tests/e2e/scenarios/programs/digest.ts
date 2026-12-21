@@ -8,7 +8,6 @@
 
 import {
   AllOf,
-  Definitions,
   Duration,
   Horsies,
   Once,
@@ -40,6 +39,7 @@ import {
   factsOf,
   type Mode,
   type WorkerProfileOptions,
+  scenarioDefinitions,
 } from "./common.ts";
 
 export const DIGEST_GATE = "digest";
@@ -384,7 +384,7 @@ export function program(mode: Mode): Program {
     throw new Error(`nightly_digest: mark_sent ended ${JSON.stringify(marked)}`);
   });
 
-  definitions = Definitions({
+  definitions = scenarioDefinitions({
     tasks: [sendEmailBody, cleanupStepBody, markSentBody, archiveBody, aggregateBody],
     workflows: [nightlyDigestBody, rollupBody, cleanupBody],
   });

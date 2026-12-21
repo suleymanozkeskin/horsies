@@ -50,6 +50,7 @@ macro_rules! async_program {
             use super::*;
 
             pub struct RetriedNode;
+            #[horsies::task]
             impl Task for RetriedNode {
                 const NAME: &'static str = "flt02_retried_node";
                 type Input = Label;
@@ -71,6 +72,7 @@ macro_rules! async_program {
             }
 
             pub struct DefaultNode;
+            #[horsies::task]
             impl Task for DefaultNode {
                 const NAME: &'static str = "flt02_default_node";
                 type Input = Label;

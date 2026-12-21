@@ -20,7 +20,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import timedelta
 from enum import Enum
-from typing import Any, Final
+from typing import Final
 
 import psutil
 
@@ -243,7 +243,9 @@ def producer(definitions: horsies.Definitions, database_url: str) -> horsies.Asy
     return created.value
 
 
-def _id_range_not_open(outcome: Any) -> bool:
+def _id_range_not_open(
+    outcome: object,  # SAFETY: the outcome of any call of the app; the function narrows with `isinstance`
+) -> bool:
     if not isinstance(outcome, (horsies.NotSent, horsies.NotStarted)):
         return False
     reason = outcome.reason
@@ -265,6 +267,28 @@ async def open_app(definitions: horsies.Definitions, database_url: str) -> Async
     app = producer(definitions, database_url)
     async with app:
         yield app
+
+
+async def serving_worker_id(app: horsies.AsyncHorsies, pid: int) -> horsies.WorkerId:
+    """The id of the live worker process `pid`, once its snapshot reports child processes. The first snapshot of a
+    worker follows its first coverage pass and declares no child process; a snapshot with child processes means that
+    the worker has started its children and is claiming, so a start-by time that follows is not spent on the boot."""
+
+    async def read() -> horsies.WorkerId | None:
+        health = await app.ops.health()
+        if not isinstance(health, horsies.Found):
+            return None
+        for facts in health.value.workers:
+            if (
+                isinstance(facts, horsies.WorkerFacts)
+                and facts.pid == pid
+                and facts.state is horsies.WorkerStateCode.LIVE
+                and facts.child_process_count > 0
+            ):
+                return facts.id
+        return None
+
+    return await wait_until(read, bound=WORKER_BOOT_BOUND, what=f'the worker of pid {pid} live with child processes in ops.health()')
 
 
 async def live_worker_id(app: horsies.AsyncHorsies, pid: int) -> horsies.WorkerId:

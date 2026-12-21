@@ -14,7 +14,6 @@ import pytest
 
 import horsies
 from tests.e2e.scenarios import invariants as inv
-from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import open_app, wait_until, when_range_open
 from tests.e2e.scenarios.helpers_a import STEP_BOUND, check_fresh_app_reads, live_worker_id
@@ -30,9 +29,11 @@ READER_LAG: Final = timedelta(minutes=10)
 """The `max_lag` of the registered feed reader: far above the scenario (the API minimum is one minute)."""
 
 
-async def read_feed(app: horsies.AsyncHorsies, name: str, after: horsies.FeedPosition) -> list[Any]:
+async def read_feed(
+    app: horsies.AsyncHorsies, name: str, after: horsies.FeedPosition
+) -> list[horsies.EventAtPosition[horsies.FeedEvent]]:
     """Every feed item after `after`, window by window, until the feed answers empty."""
-    items: list[Any] = []
+    items: list[horsies.EventAtPosition[horsies.FeedEvent]] = []
     while True:
         window = await app.feed.read(name, after=after, max_wait=FEED_WAIT)
         if isinstance(window, horsies.FeedEmpty):
@@ -58,7 +59,7 @@ class Conflict:
 type Answer = Made | Conflict
 
 
-def made_of(outcome: Any) -> Answer:
+def made_of(outcome: object) -> Answer:  # SAFETY: the outcome is the result of a keyed send or start; the function narrows it by its result class
     match outcome:
         case horsies.Sent(run, already_sent):
             return Made(run=run, already=already_sent)
@@ -89,8 +90,11 @@ class Form:
 async def exercise(app: horsies.AsyncHorsies, form: Form, url: str) -> tuple[set[str], list[tuple[str, Any]]]:
     """Run the key cases of one form; gives the effect keys that its runs must have applied."""
     name = form.name
-    timed = lambda suffix: horsies.Once(f'{name}-{suffix}', keep=KEEP)  # noqa: E731
-    order = lambda suffix: OrderIn(ref=f'{name}-{suffix}')  # noqa: E731
+    def timed(suffix: str) -> horsies.Once:
+        return horsies.Once(f'{name}-{suffix}', keep=KEEP)
+
+    def order(suffix: str) -> OrderIn:
+        return OrderIn(ref=f'{name}-{suffix}')
     runs: list[tuple[str, Any]] = []
 
     # key_where replay and conflict: the same request gives the first run; another input names the first run.
@@ -167,15 +171,15 @@ async def test_lim_03_once_keys_replay_conflict_expire_and_name_the_newest_run_o
         async def call_durable(value: OrderIn, key: horsies.Once) -> Answer:
             return made_of(await when_range_open(lambda: app.start_keyed(prog.checkout, value, key=key)))
 
-        async def task_runs_of_task(run: Any) -> list[Any]:
+        async def task_runs_of_task(run: horsies.AnyRunRef) -> list[horsies.TaskRunId | horsies.WorkflowRunId]:
             return [run.id]
 
-        async def task_runs_of_graph(run: Any) -> list[Any]:
+        async def task_runs_of_graph(run: horsies.AnyWorkflowRunRef) -> list[horsies.TaskRunId | horsies.WorkflowRunId]:
             made_run = await inv.step_run_id(app, run, 'pay', prog.fulfil_node)
             assert made_run is not None
             return [made_run]
 
-        async def task_runs_of_durable(run: Any) -> list[Any]:
+        async def task_runs_of_durable(run: horsies.AnyWorkflowRunRef) -> list[horsies.TaskRunId | horsies.WorkflowRunId]:
             made_run = await inv.step_run_id(app, run, 1, prog.checkout_step)
             assert made_run is not None
             return [made_run]

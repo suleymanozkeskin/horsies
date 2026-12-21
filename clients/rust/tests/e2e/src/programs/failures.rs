@@ -165,6 +165,7 @@ macro_rules! async_catalogue_tasks {
     ($execution:expr) => {
         pub struct Noop;
 
+        #[horsies::task]
         impl Task for Noop {
             const NAME: &'static str = "dur06_noop";
             type Input = StepIn;
@@ -183,6 +184,7 @@ macro_rules! async_catalogue_tasks {
 
         pub struct Raises;
 
+        #[horsies::task]
         impl Task for Raises {
             const NAME: &'static str = "dur06_raises";
             type Input = StepIn;
@@ -201,6 +203,7 @@ macro_rules! async_catalogue_tasks {
 
         pub struct WrongType;
 
+        #[horsies::task]
         impl Task for WrongType {
             const NAME: &'static str = "dur06_wrong_type";
             type Input = StepIn;
@@ -222,6 +225,7 @@ macro_rules! async_catalogue_tasks {
 
         pub struct UnencodableTask;
 
+        #[horsies::task]
         impl Task for UnencodableTask {
             const NAME: &'static str = "dur06_unencodable";
             type Input = StepIn;
@@ -243,6 +247,7 @@ macro_rules! async_catalogue_tasks {
 
         pub struct ReturnsNone;
 
+        #[horsies::task]
         impl Task for ReturnsNone {
             const NAME: &'static str = "dur06_returns_none";
             type Input = StepIn;
@@ -261,6 +266,7 @@ macro_rules! async_catalogue_tasks {
 
         pub struct TimesOut;
 
+        #[horsies::task]
         impl Task for TimesOut {
             const NAME: &'static str = "dur06_times_out";
             type Input = StepIn;
@@ -280,6 +286,7 @@ macro_rules! async_catalogue_tasks {
 
         pub struct TooLarge;
 
+        #[horsies::task]
         impl Task for TooLarge {
             const NAME: &'static str = "dur06_too_large";
             type Input = StepIn;
@@ -298,6 +305,7 @@ macro_rules! async_catalogue_tasks {
 
         pub struct DropsRefusal;
 
+        #[horsies::task]
         impl Task for DropsRefusal {
             const NAME: &'static str = "dur06_drops_refusal";
             type Input = StepIn;
@@ -325,6 +333,7 @@ macro_rules! async_catalogue_tasks {
 
         pub struct ReturnsRefusal;
 
+        #[horsies::task]
         impl Task for ReturnsRefusal {
             const NAME: &'static str = "dur06_returns_refusal";
             type Input = StepIn;
@@ -358,6 +367,7 @@ macro_rules! async_catalogue_tasks {
 
         pub struct Exhausts;
 
+        #[horsies::task]
         impl Task for Exhausts {
             const NAME: &'static str = "dur06_exhausts";
             type Input = StepIn;
@@ -379,6 +389,7 @@ macro_rules! async_catalogue_tasks {
 
         pub struct Blocked;
 
+        #[horsies::task]
         impl Task for Blocked {
             const NAME: &'static str = "dur06_blocked";
             type Input = StepIn;
@@ -533,6 +544,7 @@ pub mod shared_thread {
 
     pub struct Noop;
 
+    #[horsies::task]
     impl BlockingTask for Noop {
         const NAME: &'static str = "dur06_noop";
         type Input = StepIn;
@@ -550,6 +562,7 @@ pub mod shared_thread {
 
     pub struct Raises;
 
+    #[horsies::task]
     impl BlockingTask for Raises {
         const NAME: &'static str = "dur06_raises";
         type Input = StepIn;
@@ -568,6 +581,7 @@ pub mod shared_thread {
 
     pub struct WrongType;
 
+    #[horsies::task]
     impl BlockingTask for WrongType {
         const NAME: &'static str = "dur06_wrong_type";
         type Input = StepIn;
@@ -589,6 +603,7 @@ pub mod shared_thread {
 
     pub struct UnencodableTask;
 
+    #[horsies::task]
     impl BlockingTask for UnencodableTask {
         const NAME: &'static str = "dur06_unencodable";
         type Input = StepIn;
@@ -610,6 +625,7 @@ pub mod shared_thread {
 
     pub struct ReturnsNone;
 
+    #[horsies::task]
     impl BlockingTask for ReturnsNone {
         const NAME: &'static str = "dur06_returns_none";
         type Input = StepIn;
@@ -628,6 +644,7 @@ pub mod shared_thread {
 
     pub struct TimesOut;
 
+    #[horsies::task]
     impl BlockingTask for TimesOut {
         const NAME: &'static str = "dur06_times_out";
         type Input = StepIn;
@@ -647,6 +664,7 @@ pub mod shared_thread {
 
     pub struct TooLarge;
 
+    #[horsies::task]
     impl BlockingTask for TooLarge {
         const NAME: &'static str = "dur06_too_large";
         type Input = StepIn;
@@ -665,6 +683,7 @@ pub mod shared_thread {
 
     pub struct DropsRefusal;
 
+    #[horsies::task]
     impl BlockingTask for DropsRefusal {
         const NAME: &'static str = "dur06_drops_refusal";
         type Input = StepIn;
@@ -689,6 +708,7 @@ pub mod shared_thread {
 
     pub struct ReturnsRefusal;
 
+    #[horsies::task]
     impl BlockingTask for ReturnsRefusal {
         const NAME: &'static str = "dur06_returns_refusal";
         type Input = StepIn;
@@ -716,6 +736,7 @@ pub mod shared_thread {
 
     pub struct Exhausts;
 
+    #[horsies::task]
     impl BlockingTask for Exhausts {
         const NAME: &'static str = "dur06_exhausts";
         type Input = StepIn;
@@ -737,6 +758,7 @@ pub mod shared_thread {
 
     pub struct Blocked;
 
+    #[horsies::task]
     impl BlockingTask for Blocked {
         const NAME: &'static str = "dur06_blocked";
         type Input = StepIn;

@@ -84,6 +84,7 @@ macro_rules! queued_task {
         spec = $spec:expr
     ) => {
         pub struct $struct;
+        #[horsies::task]
         impl Task for $struct {
             const NAME: &'static str = $name;
             type Input = StepIn;

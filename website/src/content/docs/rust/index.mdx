@@ -14,25 +14,25 @@ A database belongs to one client: the core refuses a database that the Python cl
 
 <CardGrid>
   <LinkCard title="Getting Started" href="/horsies/rust/quick-start/getting-started/" description="Add the crate, define a task, run a worker, send the task" />
-  <LinkCard title="App Config" href="/horsies/rust/configuration/app-config/" description="Horsies::new, AppConfig, schema modes, queues, state" />
-  <LinkCard title="Defining Tasks" href="/horsies/rust/tasks/defining-tasks/" description="#[horsies::task], execution classes, retry codes, TaskRuntime" />
-  <LinkCard title="Task Errors" href="/horsies/rust/tasks/errors/" description="TaskError<E>, the CustomErrorCode derive, built-in codes" />
-  <LinkCard title="Sending Tasks" href="/horsies/rust/tasks/sending-tasks/" description="send, the delay and other send options, TaskSendError, resends" />
-  <LinkCard title="Retrieving Results" href="/horsies/rust/tasks/retrieving-results/" description="TaskHandle::get, TaskOutcome, ReadError, task info" />
-  <LinkCard title="Blocking API" href="/horsies/rust/tasks/blocking-api/" description="Blocking views for a program with no tokio runtime" />
-  <LinkCard title="Workflow API" href="/horsies/rust/concepts/workflows/workflow-api/" description="WorkflowDefinition, starts, WorkflowHandle, start and read errors" />
-  <LinkCard title="Typed Node Builder" href="/horsies/rust/concepts/workflows/typed-node-builder/" description="task_name::node(), field tokens, arg_from, the workflow context" />
-  <LinkCard title="Subworkflows" href="/horsies/rust/concepts/workflows/subworkflows/" description="build_with, WorkflowInput, children built from results" />
-  <LinkCard title="Worker Setup" href="/horsies/rust/workers/worker-setup/" description="WorkerProfile, child start hooks, run_worker" />
-  <LinkCard title="Schedule Config" href="/horsies/rust/scheduling/schedule-config/" description="ScheduleConfig, TaskSchedule, patterns, typed cron, the scheduler" />
-  <LinkCard title="Health Reads" href="/horsies/rust/monitoring/health-reads/" description="Database and worker pings, worker states, stale and expired tasks" />
-  <LinkCard title="Monitoring Queries" href="/horsies/rust/monitoring/monitoring-queries/" description="horsies::monitoring reads, task cancel, workflow actions" />
-  <LinkCard title="Web UI Mount" href="/horsies/rust/monitoring/web-ui-mount/" description="horsies::web::router, access policies" />
-  <LinkCard title="Send in Your Transaction" href="/horsies/rust/operations/send-in-your-transaction/" description="app_databases, app_database, AppTransaction, send_in, command_result" />
-  <LinkCard title="Rerun in Your Transaction" href="/horsies/rust/operations/rerun-in-your-transaction/" description="rerun_task, rerun_task_in, the sqlx and tokio-postgres adapters" />
+  <LinkCard title="App Config" href="/horsies/rust/configuration/app-config/" description="Config, Database, Definitions, Worker, queues and telemetry" />
+  <LinkCard title="Defining Tasks" href="/horsies/rust/tasks/defining-tasks/" description="impl Task and #[horsies::task], execution modes, timeout, cancel grace, retry" />
+  <LinkCard title="Task Errors" href="/horsies/rust/tasks/errors/" description="HorsiesError, AttemptStop, NoError, built-in codes and reasons" />
+  <LinkCard title="Sending Tasks" href="/horsies/rust/tasks/sending-tasks/" description="Client::send, Once, options, SendOutcome, lost replies" />
+  <LinkCard title="Retrieving Results" href="/horsies/rust/tasks/retrieving-results/" description="Client::wait, WaitAnswer, WaitError, state and attempts" />
+  <LinkCard title="Blocking API" href="/horsies/rust/tasks/blocking-api/" description="horsies::blocking::Client, blocking tasks and the async context rule" />
+  <LinkCard title="Workflow API" href="/horsies/rust/concepts/workflows/workflow-api/" description="Graph, DurableFunction, starts, signals, waits and commands" />
+  <LinkCard title="Typed Node Builder" href="/horsies/rust/concepts/workflows/typed-node-builder/" description="GraphBuilder nodes, node values and outcomes, joins and end hooks" />
+  <LinkCard title="Subworkflows" href="/horsies/rust/concepts/workflows/subworkflows/" description="Child graphs and durable functions from graphs and durable flows" />
+  <LinkCard title="Worker Setup" href="/horsies/rust/workers/worker-setup/" description="Worker groups, process limits, workflow policy and serve" />
+  <LinkCard title="Schedule Config" href="/horsies/rust/scheduling/schedule-config/" description="Schedule, SchedulePattern, Scheduler and data schedules" />
+  <LinkCard title="Health Reads" href="/horsies/rust/monitoring/health-reads/" description="HealthReport, check_live, replay_test, drain_worker" />
+  <LinkCard title="Monitoring Queries" href="/horsies/rust/monitoring/monitoring-queries/" description="Run lists, feed, queues, limits, cancel, rerun and quarantine" />
+  <LinkCard title="Web UI Mount" href="/horsies/rust/monitoring/web-ui-mount/" description="WebUi, handle, allow_commands and your own HTTP route" />
+  <LinkCard title="Send in Your Transaction" href="/horsies/rust/operations/send-in-your-transaction/" description="CallerTransaction, send, SendHeld, DeferredCall and outbox" />
+  <LinkCard title="Rerun in Your Transaction" href="/horsies/rust/operations/rerun-in-your-transaction/" description="CallerTransaction::rerun, rerun_keyed, RerunOnCommit" />
   <LinkCard title="Async Frameworks" href="/horsies/rust/guides/async-frameworks/" description="Sends and reads from an axum or other tokio service" />
-  <LinkCard title="Testing" href="/horsies/rust/operations/testing/" description="Direct calls, runtime, context, check, suppressed sends" />
-  <LinkCard title="CLI Reference" href="/horsies/rust/cli/" description="horsies::cli::run: worker, scheduler and check from the app's binary" />
+  <LinkCard title="Testing" href="/horsies/rust/operations/testing/" description="TestRuntime, TestSettings, clock, faults and horsies::check" />
+  <LinkCard title="CLI Reference" href="/horsies/rust/cli/" description="horsies::cli::run(client): worker and check from the app's binary" />
   <LinkCard title="Switching to 0.8.0" href="/horsies/rust/migrations/switching-to-0-8-0/" description="From horsies-rust 0.1.0-alpha: a new database and the API changes" />
 </CardGrid>
 
@@ -41,9 +41,9 @@ A database belongs to one client: the core refuses a database that the Python cl
 | Item | Value |
 |------|-------|
 | Crate | `horsies` |
-| Minimum Rust version | 1.91 (`rust-version`) |
-| Default features | `cli`: the CLI runner and the `horsies` binary, with clap, tracing-subscriber, toml, owo-colors and tempfile |
-| Other features | `web` (the axum mount), `tokio-postgres`, `sqlx` |
+| Minimum Rust version | 1.95 (`rust-version`) |
+| Default features | None |
+| Other features | `tokio-postgres` and `sqlx`: the caller transaction adapters for those drivers |
 
 The sidebar lists every page of the Rust API.
 

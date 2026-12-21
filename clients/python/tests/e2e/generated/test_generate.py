@@ -9,6 +9,8 @@ from collections import Counter
 from collections.abc import Callable
 from typing import Final
 
+import pytest
+
 from tests.e2e.generated import bounds
 from tests.e2e.generated.case import (
     Send,
@@ -73,11 +75,8 @@ def test_below_stays_inside_its_bound_and_counts_the_site() -> None:
 
 
 def test_pick_text_refuses_weights_without_a_choice() -> None:
-    try:
+    with pytest.raises(AssertionError):
         Rng(1).pick_text('probe', {'a': 0, 'b': 0})
-    except AssertionError:
-        return
-    raise AssertionError('weights without a choice were accepted')
 
 
 def test_pick_text_never_gives_a_zero_weight_key() -> None:
@@ -319,38 +318,55 @@ def test_a_generator_defect_names_its_seed() -> None:
     assert '00000000000000ff' in str(error)
 
 
-def _parse_refusal(text: str) -> str | None:
+@dataclasses.dataclass(frozen=True)
+class _ParseAccepted:
+    pass
+
+
+@dataclasses.dataclass(frozen=True)
+class _ParseRefused:
+    reason: str
+
+
+def _parse_outcome(text: str) -> _ParseAccepted | _ParseRefused:
     try:
         parse_case(text)
     except CaseTextError as error:
-        return str(error)
-    return None
+        return _ParseRefused(reason=str(error))
+    return _ParseAccepted()
 
 
 def test_parse_refuses_floats_unknown_types_and_missing_keys() -> None:
     text = canonical_json(generate(2))
-    assert _parse_refusal(text.replace('"window":', '"window":1.5,"x":', 1)) is not None
+    assert isinstance(_parse_outcome(text.replace('"window":', '"window":1.5,"x":', 1)), _ParseRefused)
     data = json.loads(text)
     data['program']['t'] = 'Nope'
-    assert _parse_refusal(json.dumps(data)) is not None
+    assert isinstance(_parse_outcome(json.dumps(data)), _ParseRefused)
     del data['mode']
     data['program']['t'] = 'Durable'
-    assert _parse_refusal(json.dumps(data)) is not None
+    assert isinstance(_parse_outcome(json.dumps(data)), _ParseRefused)
 
 
-def _seed_refusal(seed: str) -> bool:
+@dataclasses.dataclass(frozen=True)
+class _SeedAccepted:
+    pass
+
+
+@dataclasses.dataclass(frozen=True)
+class _SeedRefused:
+    reason: str
+
+
+def _seed_outcome(seed: str) -> _SeedAccepted | _SeedRefused:
     try:
         seed_value(seed)
-    except CaseTextError:
-        return True
-    return False
+    except CaseTextError as error:
+        return _SeedRefused(reason=str(error))
+    return _SeedAccepted()
 
 
 def test_seed_text_round_trips_and_refuses_bad_text() -> None:
     assert seed_value(seed_text(2**64 - 1)) == 2**64 - 1
-    assert _seed_refusal('ABC')
-    try:
+    assert isinstance(_seed_outcome('ABC'), _SeedRefused)
+    with pytest.raises(CaseTextError):
         seed_text(2**64)
-    except CaseTextError:
-        return
-    raise AssertionError('a seed over 64 bits was accepted')

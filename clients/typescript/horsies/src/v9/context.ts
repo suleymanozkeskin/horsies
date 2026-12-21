@@ -507,6 +507,14 @@ export function encodeCtxLocationRetention(ret: Retention | RetentionInternal | 
   return fact.kind === "FOREVER" ? { kind: "forever" } : { kind: "days", days: fact.days };
 }
 
+function encodeOptCtxRetention(ret: Retention | RetentionInternal | undefined): CtxRetentionWire | null {
+  if (ret === undefined) {
+    return null;
+  }
+
+  return encodeCtxRetention(ret);
+}
+
 function decodeCtxRetention(wire: CtxRetentionWire): RetentionInternal {
   if (wire.kind === "forever") {
     return Object.freeze({ [brand]: "Retention" as const, _kind: "FOREVER" as const });
@@ -1906,18 +1914,11 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
   readonly #origin: Origin;
   readonly #rootOrigin: Origin;
   readonly #workflowName: string;
-  readonly #defaultRetention: Retention | RetentionInternal;
 
-  constructor(
-    nativeCtx: NativeCoreDurableContext,
-    valueCodec: ValueCodec | undefined,
-    workflowName: string,
-    defaultRetention: Retention | RetentionInternal,
-  ) {
+  constructor(nativeCtx: NativeCoreDurableContext, valueCodec: ValueCodec | undefined, workflowName: string) {
     this.#native = nativeCtx;
     this.#valueCodec = valueCodec;
     this.#workflowName = workflowName;
-    this.#defaultRetention = defaultRetention;
     const meta = unwrapSync("CoreDurableContext.metadata", () => nativeCtx.metadata());
     this.#origin = parseOriginJson(meta.originJson);
     this.#rootOrigin = parseOriginJson(meta.rootOriginJson);
@@ -2276,7 +2277,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
         queueOverride: options?.queue?.name ?? null,
         priority: options?.priority ?? def._execution._queue._priority,
         maxAttempts: def._maxAttempts,
-        retention: encodeCtxRetention(options?.retention ?? def._retention ?? this.#defaultRetention),
+        retention: encodeOptCtxRetention(options?.retention ?? def._retention),
         plainInput,
         due: encodeCtxDue(options?.delay),
         deadline: encodeStepDeadline(options?.deadline),
@@ -2393,7 +2394,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
         workflowName: def.name,
         version: def.version,
         priorityOverride: options?.priority ?? null,
-        retention: encodeCtxRetention(options?.retention ?? def._retention ?? this.#defaultRetention),
+        retention: encodeOptCtxRetention(options?.retention ?? def._retention),
         plainInput,
         due: encodeCtxDue(options?.delay),
         deadline:
@@ -2606,7 +2607,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
           workflowName: def.name,
           version: def.version,
           priorityOverride: options.priority ?? null,
-          retention: encodeCtxRetention(options.retention ?? def._retention ?? this.#defaultRetention),
+          retention: encodeOptCtxRetention(options.retention ?? def._retention),
           plainInput,
           due: encodeCtxDue(options.delay),
           deadline:
@@ -3627,11 +3628,7 @@ interface WaitFirstOptions {
 /** Build a `WorkflowContext` backed by a native `CoreDurableContext`. It carries the ledger of its body. */
 export function createWorkflowContext(
   nativeCtx: NativeCoreDurableContext,
-  options: {
-    readonly valueCodec?: ValueCodec | undefined;
-    readonly workflowName: string;
-    readonly defaultRetention: Retention | RetentionInternal;
-  },
+  options: { readonly valueCodec?: ValueCodec | undefined; readonly workflowName: string },
 ): WorkflowContextWithLedger {
-  return new DurableWorkflowContext(nativeCtx, options.valueCodec, options.workflowName, options.defaultRetention);
+  return new DurableWorkflowContext(nativeCtx, options.valueCodec, options.workflowName);
 }
