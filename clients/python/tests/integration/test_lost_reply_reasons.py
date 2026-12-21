@@ -163,7 +163,7 @@ async def test_every_lost_reply_outcome_reports_the_retry_the_core_sends(db_url:
         rt.lose_reply_until_give_up(horsies.CallName.FIRE_SCHEDULE)
         fired = await rt.app.schedules.fire(
             'lr_sched_fire',
-            fire_time=datetime(2026, 12, 20, 12, 0, tzinfo=UTC),
+            fire_time=datetime.now(UTC).replace(minute=0, second=0, microsecond=0),
             reason='lost fire',
         )
         assert isinstance(fired, horsies.MaybeFired), fired

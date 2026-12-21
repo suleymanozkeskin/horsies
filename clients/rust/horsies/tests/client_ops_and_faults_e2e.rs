@@ -204,7 +204,7 @@ async fn queues_limits_schedules_batches_and_list_runs_work_e2e() {
             assert_applied(app.schedules().resume("dyn_sched", "resume sched").await);
             let now = app.ops().database_time().await.expect("db time");
             let valid_fire_time = changed_pattern
-                .fire_times(Tz::UTC, now - chrono::Duration::hours(2), now, 1)
+                .fire_times(Tz::UTC, now - chrono::Duration::hours(1), now, 1)
                 .expect("fire_times")[0];
             let fired = app
                 .schedules()
