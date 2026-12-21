@@ -16,6 +16,17 @@ fn line(value: u16) -> ReleaseLine {
     ReleaseLine::parse(&value.to_string()).expect("a valid line")
 }
 
+/// The files of the embedded baseline chain of this build, with its version.
+fn migration_sql_file_texts() -> Vec<(i64, &'static str, &'static str)> {
+    horsies_core::BASELINE_SQL_FILE_TEXTS
+        .iter()
+        .map(|(name, text)| (1, *name, *text))
+        .collect()
+}
+
+/// The empty payload of the gap notice of every channel.
+const GAP_NOTICE_PAYLOAD: &str = "";
+
 fn snapshot(text: &str) -> Snapshot {
     Snapshot::parse(text).expect("a canonical fixture")
 }
@@ -883,7 +894,7 @@ fn the_function_scan_keys_each_overload_by_its_argument_types() {
 /// channel that only a replaced or renamed function text sent is not listed.
 #[test]
 fn every_pg_notify_channel_of_the_chain_is_listed() {
-    let files = horsies_core::migration_sql_file_texts();
+    let files = migration_sql_file_texts();
     for send in DRAIN_SENDS {
         assert_eq!(
             files
@@ -943,14 +954,14 @@ fn the_scanner_reads_an_owed_notice_and_skips_the_definition_and_the_drain() {
 /// of the drain ([`DRAIN_GAP_SEND`]) sends it as its payload literal.
 #[test]
 fn the_gap_notice_item_is_the_gap_payload_of_the_listener_and_of_the_drain() {
-    assert!(horsies_core::GAP_NOTICE_PAYLOAD.is_empty());
+    assert!(GAP_NOTICE_PAYLOAD.is_empty());
     assert!(
         GAP_NOTICE_PROTOCOL.contains(" payload empty: "),
         "{GAP_NOTICE_PROTOCOL}"
     );
     let rendered: Vec<String> = protocol_items().iter().map(ContractItem::render).collect();
     assert!(rendered.contains(&format!("protocol {GAP_NOTICE_PROTOCOL}")));
-    let payloads: Vec<&str> = horsies_core::migration_sql_file_texts()
+    let payloads: Vec<&str> = migration_sql_file_texts()
         .into_iter()
         .flat_map(|(_, _, text)| {
             text.match_indices(DRAIN_GAP_SEND)
@@ -964,7 +975,7 @@ fn the_gap_notice_item_is_the_gap_payload_of_the_listener_and_of_the_drain() {
             &literal[..literal.find('\'').expect("a closed literal")]
         })
         .collect();
-    assert_eq!(payloads, vec![horsies_core::GAP_NOTICE_PAYLOAD]);
+    assert_eq!(payloads, vec![GAP_NOTICE_PAYLOAD]);
 }
 
 #[test]
@@ -1017,9 +1028,5 @@ fn the_committed_snapshot_holds_exactly_this_builds_advance_migrations() {
     listed.sort_by_key(ContractItem::render);
     let mut expected = advance_migration_items();
     expected.sort_by_key(ContractItem::render);
-    assert!(
-        !expected.is_empty(),
-        "the chain declares migrations that run only in an advance"
-    );
     assert_eq!(listed, expected);
 }

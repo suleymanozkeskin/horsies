@@ -691,12 +691,19 @@ impl AttributeValue {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CollectedEvent {
+    pub name: String,
+    pub attributes: BTreeMap<String, AttributeValue>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CollectedSpan {
     pub trace_id: String,
     pub span_id: String,
     pub parent_span_id: String,
     pub name: String,
     pub attributes: BTreeMap<String, AttributeValue>,
+    pub events: Vec<CollectedEvent>,
 }
 
 #[derive(Debug, Clone)]
@@ -788,12 +795,29 @@ fn hex_of(bytes: &[u8]) -> String {
     out
 }
 
+fn event_of(event: &[u8]) -> CollectedEvent {
+    let mut name = String::new();
+    let mut attributes = BTreeMap::new();
+    for (number, _, content) in fields(event) {
+        match (number, content) {
+            (2, WireValue::Bytes(bytes)) => name = String::from_utf8_lossy(&bytes).into_owned(),
+            (3, WireValue::Bytes(bytes)) => {
+                let (key, value) = attribute_of(&bytes);
+                let _previous = attributes.insert(key, value);
+            }
+            _ => {}
+        }
+    }
+    CollectedEvent { name, attributes }
+}
+
 fn span_of(span: &[u8]) -> CollectedSpan {
     let mut trace_id = String::new();
     let mut span_id = String::new();
     let mut parent_span_id = String::new();
     let mut name = String::new();
     let mut attributes = BTreeMap::new();
+    let mut events = Vec::new();
     for (number, _, content) in fields(span) {
         match (number, content) {
             (1, WireValue::Bytes(bytes)) => trace_id = hex_of(&bytes),
@@ -804,6 +828,7 @@ fn span_of(span: &[u8]) -> CollectedSpan {
                 let (key, value) = attribute_of(&bytes);
                 let _previous = attributes.insert(key, value);
             }
+            (11, WireValue::Bytes(bytes)) => events.push(event_of(&bytes)),
             _ => {}
         }
     }
@@ -813,6 +838,7 @@ fn span_of(span: &[u8]) -> CollectedSpan {
         parent_span_id,
         name,
         attributes,
+        events,
     }
 }
 

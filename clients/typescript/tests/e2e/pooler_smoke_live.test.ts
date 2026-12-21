@@ -1,5 +1,5 @@
 // Live-worker PgBouncer transaction-mode smoke test for TypeScript (`pooler-support/smoke`).
-// Reads HORSIES_TEST_DATABASE_URL_TRANSACTION; runs a task and a graph through PgBouncer with
+// Requires HORSIES_TEST_DATABASE_URL_TRANSACTION; runs a task and a graph through PgBouncer with
 // direct `poolerSessionUrl` matching Python's `test_pgbouncer_smoke`.
 
 import assert from "node:assert/strict";
@@ -112,8 +112,8 @@ describe("TypeScript PgBouncer transaction-mode smoke", () => {
   test("a worker behind a transaction pooler with a direct session URL runs a task and a graph to their results", async () => {
     const basePoolerUrl = process.env[POOLER_VAR];
 
-    if (!basePoolerUrl) {
-      return;
+    if (basePoolerUrl === undefined || basePoolerUrl === "") {
+      assert.fail(`${POOLER_VAR} is not set`);
     }
 
     const directory = mkdtempSync(path.join(tmpdir(), "horsies-ts-pooler-"));

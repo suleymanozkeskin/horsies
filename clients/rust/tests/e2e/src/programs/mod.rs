@@ -104,6 +104,7 @@ pub mod noisy;
 pub mod notifications;
 pub mod observed_fulfilment;
 pub mod onboarding;
+pub mod one_key;
 pub mod one_seat;
 pub mod orders;
 pub mod org_chart;
@@ -459,6 +460,10 @@ pub fn worker_client(selection: Selection, database_url: &str) -> Result<Client,
         Program::RerunDesk => (
             rerun_desk::definitions(selection.mode),
             rerun_desk::worker(selection.mode),
+        ),
+        Program::OneKey => (
+            one_key::definitions(selection.mode),
+            one_key::worker(selection.mode),
         ),
         Program::WholeKey => (
             whole_key::definitions(selection.mode),

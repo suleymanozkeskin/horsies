@@ -20,7 +20,9 @@ pub mod problems;
 pub mod recovery;
 pub mod retry;
 pub mod scheduled;
+pub mod second_set;
 pub mod subworkflow;
+pub mod topology;
 pub mod workflow;
 
 /// The definitions registered by both producer and worker for `instance`.
@@ -121,6 +123,23 @@ fn default_definitions() -> Definitions {
         // A run limit keyed by an input field, on a send and on a durable step
         .task::<limits::KeyedWork>()
         .durable_function::<limits::KeyedStepFlow>()
+        // Quick tasks of each seat kind and tasks that leave work after their body returns
+        .task::<second_set::QuickIsolated>()
+        .task::<second_set::QuickShared>()
+        .blocking_task::<second_set::QuickThread>()
+        .task::<second_set::LeftEndsWithinGraceShared>()
+        .task::<second_set::LeftEndsWithinGraceIsolated>()
+        .task::<second_set::LeftStartsMoreInGraceShared>()
+        .task::<second_set::LeftStartsMoreInGraceIsolated>()
+        .task::<second_set::LeftAliveAfterGraceShared>()
+        .task::<second_set::LeftAliveAfterGraceIsolated>()
+        .task::<second_set::LeftSwallowsEveryCancelShared>()
+        .task::<second_set::LeftSwallowsEveryCancelIsolated>()
+        .task::<second_set::LeftPastTheDeadlineShared>()
+        .task::<second_set::LeftPastTheDeadlineIsolated>()
+        // The task and graph of the transaction-pooler live test
+        .task::<topology::DoubleTask>()
+        .graph::<topology::DoubleGraph>()
 }
 
 fn custom_definitions() -> Definitions {

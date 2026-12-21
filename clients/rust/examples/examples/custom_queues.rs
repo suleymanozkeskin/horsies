@@ -2,86 +2,114 @@
 //! optional cap on its running tasks. A task names its queue.
 //!
 //! ```text
-//! cargo run -p horsies-examples --example custom_queues -- worker --profile default
+//! cargo run -p horsies-examples --example custom_queues -- worker
 //! cargo run -p horsies-examples --example custom_queues -- demo
 //! ```
 
-use std::collections::BTreeMap;
-use std::convert::Infallible;
 use std::process::ExitCode;
 use std::time::Duration;
 
 use horsies::{
-    task, AppConfig, CustomQueueConfig, Horsies, HorsiesError, QueueMode, TaskError, TaskOutcome,
-    WaitLimit,
+    Attempt, AttemptStop, Cap, Client, Definitions, Execution, NoError, Queue, SendOutcome, Task,
+    TaskSpec, WaitAnswer,
 };
-use horsies_examples::{
-    app_refused, database_url, isolated_profile, main_of, DemoResult, DEFAULT_PROFILE,
-};
+use horsies_examples::{config_with, isolated_worker, main_of, DemoFuture};
 
-#[task("send_alert", queue = "critical")]
-async fn send_alert(message: String) -> Result<String, TaskError<Infallible>> {
-    Ok(format!("alert sent: {message}"))
-}
+/// The `critical` queue: priority 1, no cap.
+pub const CRITICAL: Queue = Queue::new("critical", 1);
 
-#[task("rebuild_index", queue = "bulk")]
-async fn rebuild_index(shard: u32) -> Result<u32, TaskError<Infallible>> {
-    Ok(shard)
-}
+/// The `bulk` queue: priority 50, at most one running task.
+pub const BULK: Queue = Queue::new("bulk", 50).cap(Cap::AtMost(1));
 
-fn build_app() -> Result<Horsies, HorsiesError> {
-    let config = AppConfig {
-        queue_mode: QueueMode::Custom,
-        custom_queues: Some(vec![
-            CustomQueueConfig {
-                name: "critical".to_owned(),
-                priority: 1,
-                max_concurrency: None,
-            },
-            CustomQueueConfig {
-                name: "bulk".to_owned(),
-                priority: 50,
-                max_concurrency: Some(1),
-            },
-        ]),
-        worker_profiles: BTreeMap::from([(DEFAULT_PROFILE.to_owned(), isolated_profile())]),
-        ..AppConfig::from_database_url(
-            database_url(),
-            horsies::OutageTolerance::none(),
-            horsies::KeyHorizon::from_days(1)?,
-        )
-    };
-    let mut app = Horsies::new(config)?;
-    let _send_alert = send_alert::register(&mut app)?;
-    let _rebuild_index = rebuild_index::register(&mut app)?;
-    Ok(app)
-}
+pub struct SendAlert;
 
-async fn demo(app: Horsies) -> DemoResult {
-    let limit = WaitLimit::Within(Duration::from_secs(60));
-    let mut shards = Vec::new();
-    for shard in 0..4 {
-        shards.push(rebuild_index::send(&app, shard).await?);
+#[horsies::task]
+impl Task for SendAlert {
+    const NAME: &'static str = "send_alert";
+    type Input = String;
+    type Output = String;
+    type Error = NoError;
+
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(60)).queue(CRITICAL)
     }
-    // Sent last, claimed first: `critical` has the higher priority.
-    let alert = send_alert::send(&app, "disk almost full".to_owned()).await?;
 
-    match alert.get(limit).await? {
-        TaskOutcome::Succeeded(text) => println!("{text}"),
-        TaskOutcome::Failed(error) => println!("send_alert failed: {error}"),
+    async fn run(_attempt: Attempt, message: String) -> Result<String, AttemptStop<NoError>> {
+        Ok(format!("alert sent: {message}"))
     }
-    for shard in shards {
-        match shard.get(limit).await? {
-            TaskOutcome::Succeeded(done) => println!("rebuilt shard {done}"),
-            TaskOutcome::Failed(error) => println!("rebuild_index failed: {error}"),
+}
+
+pub struct RebuildIndex;
+
+#[horsies::task]
+impl Task for RebuildIndex {
+    const NAME: &'static str = "rebuild_index";
+    type Input = u32;
+    type Output = u32;
+    type Error = NoError;
+
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(60)).queue(BULK)
+    }
+
+    async fn run(_attempt: Attempt, shard: u32) -> Result<u32, AttemptStop<NoError>> {
+        Ok(shard)
+    }
+}
+
+fn definitions() -> Definitions {
+    Definitions::new()
+        .task::<SendAlert>()
+        .task::<RebuildIndex>()
+}
+
+fn build_app() -> Result<Client, String> {
+    Client::create(definitions(), config_with(isolated_worker())).map_err(|error| error.to_string())
+}
+
+fn demo(app: &Client) -> DemoFuture<'_> {
+    Box::pin(async move {
+        let limit = Duration::from_secs(60);
+        let mut shards = Vec::new();
+        for shard in 0..4 {
+            shards.push(send(app, RebuildIndex::call(shard)).await?);
         }
-    }
-    Ok(())
+        // Sent last, claimed first: `critical` has the higher priority.
+        let alert = send(app, SendAlert::call("disk almost full".to_owned())).await?;
+        match app.wait(&alert, limit).await {
+            Ok(WaitAnswer::Completed(text)) => println!("{text}"),
+            Ok(WaitAnswer::StillOpen(_)) => println!("send_alert: still open"),
+            Err(error) => println!("send_alert failed: {error}"),
+        }
+        for (shard, run) in shards.iter().enumerate() {
+            match app.wait(run, limit).await {
+                Ok(WaitAnswer::Completed(done)) => println!("rebuilt shard {done}"),
+                Ok(WaitAnswer::StillOpen(_)) => println!("rebuild_index {shard}: still open"),
+                Err(error) => println!("rebuild_index {shard} failed: {error}"),
+            }
+        }
+        Ok(())
+    })
 }
 
-fn main() -> ExitCode {
+async fn send<In: horsies::Value, T: horsies::Value, E: horsies::HorsiesError>(
+    app: &Client,
+    call: horsies::TaskCall<In, T, E>,
+) -> Result<horsies::TaskRunRef<In, T, E>, String> {
+    match app.send(call).await {
+        SendOutcome::Sent(sent) => Ok(sent.run),
+        SendOutcome::NotSent(reason) => Err(format!("not sent: {reason:?}")),
+        SendOutcome::MaybeSent(maybe) => Err(format!("maybe sent: {maybe:?}")),
+    }
+}
+
+#[tokio::main]
+async fn main() -> ExitCode {
     match build_app() {
-        Ok(app) => main_of(app, demo),
-        Err(error) => app_refused(&error),
+        Ok(app) => main_of(app, demo).await,
+        Err(error) => {
+            eprintln!("the app config is refused: {error}");
+            ExitCode::FAILURE
+        }
     }
 }

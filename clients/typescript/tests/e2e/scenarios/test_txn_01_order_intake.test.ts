@@ -155,7 +155,7 @@ async function assertRolledBackCall(
 ): Promise<void> {
   const answer = await read();
 
-  assert.equal(answer.kind, "CALL_NOT_COMMITTED_YET", `o2: a held call of the rolled back transaction (${label}): ${JSON.stringify(answer)}`);
+  assert.equal(answer.kind, "CALL_NOT_COMMITTED", `o2: a held call of the rolled back transaction (${label}): ${JSON.stringify(answer)}`);
 }
 
 async function assertNoRun(app: H.Horsies, run: unknown, subject: string): Promise<void> {
@@ -333,9 +333,9 @@ describe("TXN-01 order intake in the application's own transaction", () => {
         assert.deepEqual(invariants.eventsOf(events, "SIGNAL_NOT_CONSUMED_AT_END_EVENT"), []);
         await invariants.checkSignalsOnce(app, fulfil, [["BUFFERED", invariants.SignalResolution.CONSUMED]]);
 
-        // The rollback: no record of the transaction exists, and the id window of today is open, so each held call
-        // reads CallNotCommittedYet ("no record yet and the id window is open"); CallNotCommitted needs the window to
-        // close. The calls of the committed twin were applied above; no run, no effect, no row of the rollback exists.
+        // The rollback: the held call text carries the aborted caller transaction, so each held call reads
+        // CallNotCommitted at once, while the id window of today is still open. The calls of the committed twin were
+        // applied above; no run, no effect, no row of the rollback exists.
         assert.equal(rolledBack.sent.kind, "SENT_ON_COMMIT", JSON.stringify(rolledBack.sent));
         assert.equal(rolledBack.started.kind, "START_HELD", JSON.stringify(rolledBack.started));
         assert.equal(rolledBack.signalled.kind, "SIGNAL_HELD", JSON.stringify(rolledBack.signalled));

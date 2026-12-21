@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use horsies::{
     Cap, Cluster, Config, Database, IsolatedProcesses, Queue, Scheduler, SharedAsyncProcesses,
-    SharedProcessSpec, SharedThreadProcesses, Worker, WorkflowPolicy,
+    SharedProcessSpec, SharedThreadProcesses, Telemetry, Worker, WorkflowPolicy,
 };
 use horsies_test_support::database::url_with_query_parameter;
 
@@ -16,6 +16,12 @@ pub const SESSION_DATABASE_URL_ENV: &str = "HORSIES_RUST_E2E_SESSION_DATABASE_UR
 
 /// The instance of the worker binary: [`Instance::name`].
 pub const INSTANCE_ENV: &str = "HORSIES_RUST_E2E_INSTANCE";
+
+/// The metrics port of the worker binary (optional).
+pub const METRICS_PORT_ENV: &str = "HORSIES_RUST_E2E_METRICS_PORT";
+
+/// The OTLP trace endpoint of the worker binary (optional).
+pub const OTLP_ENDPOINT_ENV: &str = "HORSIES_RUST_E2E_OTLP_ENDPOINT";
 
 const POOL_SIZE: u32 = 5;
 
@@ -151,7 +157,9 @@ impl Instance {
             | Self::QueuePriorityOutOfBound
             | Self::DefinitionProblems => {}
         }
-        Config::new(Self::base_database(connection)).worker(worker)
+        Config::new(Self::base_database(connection))
+            .worker(worker)
+            .telemetry(telemetry_from_env())
     }
 
     pub fn scheduler_config(self, connection: &Connection) -> Config {
@@ -160,6 +168,22 @@ impl Instance {
             .worker(worker)
             .scheduler(Scheduler::new().check_interval(Duration::from_secs(1)))
     }
+}
+
+/// The telemetry of the worker from the environment of the test process.
+fn telemetry_from_env() -> Telemetry {
+    let mut telemetry = Telemetry::new();
+    if let Ok(port) = std::env::var(METRICS_PORT_ENV) {
+        if let Ok(port) = port.parse::<u16>() {
+            telemetry = telemetry.metrics_port(port);
+        }
+    }
+    if let Ok(endpoint) = std::env::var(OTLP_ENDPOINT_ENV) {
+        if !endpoint.is_empty() {
+            telemetry = telemetry.otlp_trace_endpoint(endpoint);
+        }
+    }
+    telemetry
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -210,10 +234,11 @@ pub enum Profile {
     ThreadOnly1x4,
     SplitShared1x4,
     SplitThread1x4,
+    SplitAll1x4,
 }
 
 impl Profile {
-    pub const ALL: [Profile; 9] = [
+    pub const ALL: [Profile; 10] = [
         Profile::Isolated1,
         Profile::Isolated2,
         Profile::Isolated4,
@@ -223,6 +248,7 @@ impl Profile {
         Profile::ThreadOnly1x4,
         Profile::SplitShared1x4,
         Profile::SplitThread1x4,
+        Profile::SplitAll1x4,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -236,6 +262,7 @@ impl Profile {
             Self::ThreadOnly1x4 => "thread-only-1x4",
             Self::SplitShared1x4 => "split-isolated-1-shared-1x4",
             Self::SplitThread1x4 => "split-isolated-1-thread-1x4",
+            Self::SplitAll1x4 => "split-isolated-1-shared-1x4-thread-1x4",
         }
     }
 
@@ -256,13 +283,18 @@ impl Profile {
             | Self::Isolated8
             | Self::RecycleAfter2
             | Self::SplitShared1x4
-            | Self::SplitThread1x4 => ReadyClass::Isolated,
+            | Self::SplitThread1x4
+            | Self::SplitAll1x4 => ReadyClass::Isolated,
         }
     }
 
     pub fn build_worker(self, instance: Instance) -> Worker {
+        let shutdown_wait = match self {
+            Self::SplitAll1x4 => Duration::from_secs(10),
+            _ => Duration::from_secs(15),
+        };
         let mut worker = Worker::new(format!("e2e-{}-{}", instance.name(), self.name()))
-            .shutdown_wait_limit(Duration::from_secs(15));
+            .shutdown_wait_limit(shutdown_wait);
         let shared_spec = SharedProcessSpec {
             count: 1,
             seats_per_process: 4,
@@ -283,6 +315,10 @@ impl Profile {
                 .shared_async(SharedAsyncProcesses::new(shared_spec)),
             Self::SplitThread1x4 => worker
                 .isolated(IsolatedProcesses::new(1))
+                .shared_thread(SharedThreadProcesses::new(shared_spec)),
+            Self::SplitAll1x4 => worker
+                .isolated(IsolatedProcesses::new(1))
+                .shared_async(SharedAsyncProcesses::new(shared_spec))
                 .shared_thread(SharedThreadProcesses::new(shared_spec)),
         };
         if matches!(

@@ -18,8 +18,8 @@ attempt can run again after a crash.
 use std::time::Duration;
 
 use horsies::{
-    Attempt, AttemptStop, DurableFunction, DurableFunctionSpec, Execution, NoError, RunDeadline,
-    RunStop, Task, TaskSpec, WorkflowContext,
+    Attempt, AttemptStop, DurableFunction, DurableFunctionSpec, Execution, HorsiesError, NoError,
+    RunDeadline, RunStop, Task, TaskSpec, WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
 

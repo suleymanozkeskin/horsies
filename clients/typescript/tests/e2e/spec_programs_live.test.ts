@@ -74,7 +74,17 @@ if (rawArgs.length === 2 && /^\\d+$/.test(rawArgs[0] ?? "") && /^\\d+$/.test(raw
   });
   process.exit(code);
 }
-const app = program.buildApp();
+let app;
+if (typeof program.buildApp === "function") {
+  app = program.buildApp();
+} else {
+  const built = program.createWorkerApp(process.env.DATABASE_URL ?? "");
+  if (built.kind !== "OK") {
+    process.stderr.write(JSON.stringify(built.error) + "\\n");
+    process.exit(2);
+  }
+  app = built.value;
+}
 const stopped = await app.serve();
 await app.close();
 process.stdout.write("STOPPED:" + JSON.stringify({ ok: stopped.kind === "OK" }) + "\\n");
@@ -426,6 +436,118 @@ export function buildApp() {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  it("acme-billing: invoice_lifecycle takes a finance approval with a reply and cancels in its charge-notice sleep", { timeout: TEST_TIMEOUT_MS }, async () => {
+    const sharedMod = await loadModule<{
+      readonly FinanceApproval: SignalDefinition<
+        "finance_approval",
+        { readonly approved: boolean; readonly reviewer: string; readonly note: string },
+        { readonly accepted: boolean; readonly recordedBy: string }
+      >;
+    }>(path.join(PROGRAMS_ROOT, "acme-billing/src/shared.ts"));
+
+    const workflowMod = await loadModule<{
+      readonly invoiceLifecycle: DurableFunctionDefinition<
+        {
+          readonly invoiceId: string;
+          readonly tenantId: string;
+          readonly customerId: string;
+          readonly customerEmail: string;
+          readonly amountCents: number;
+        },
+        { readonly invoiceId: string; readonly chargeId: string },
+        never
+      >;
+    }>(path.join(PROGRAMS_ROOT, "acme-billing/src/workflows/invoice-lifecycle.ts"));
+
+    await withLiveProgram(
+      "v10_live_acme_invoice",
+      path.join(PROGRAMS_ROOT, "acme-billing/src/app.ts"),
+      identity,
+      async (client) => {
+        const started = await whileLater(() =>
+          client.start(workflowMod.invoiceLifecycle, {
+            invoiceId: "live-inv-500",
+            tenantId: "acme",
+            customerId: "cus_live",
+            customerEmail: "buyer@acme.test",
+            amountCents: 150_000,
+          }),
+        );
+
+        assert.equal(started.kind, "STARTED", JSON.stringify(started));
+
+        const signaled = await client.signal(
+          started.run,
+          sharedMod.FinanceApproval,
+          { approved: true, reviewer: "carol", note: "live ok" },
+          { matchKey: "live-inv-500" },
+        );
+
+        assert.equal(signaled.kind, "SIGNALED", JSON.stringify(signaled));
+
+        if (signaled.kind !== "SIGNALED") {
+          return;
+        }
+
+        const reply = await client.waitReply(signaled.sent, { maxWait: WAIT });
+
+        assert.equal(reply.kind, "REPLIED", JSON.stringify(reply));
+        assert.equal(reply.kind === "REPLIED" && reply.value.accepted, true, JSON.stringify(reply));
+
+        const still = await client.wait(started.run, { maxWait: Duration.seconds(3) });
+
+        assert.equal(still.kind, "STILL_OPEN", JSON.stringify(still));
+
+        const cancelled = await client.cancel(started.run, {
+          runningSteps: "STOP_RUNNING_STEPS",
+          reason: "end live charge-notice sleep",
+        });
+
+        assert.equal(cancelled.kind, "APPLIED", JSON.stringify(cancelled));
+      },
+    );
+  });
+
+  it("acme-billing: nightly_reconcile verifies every account and summarizes on a live worker", { timeout: TEST_TIMEOUT_MS }, async () => {
+    const workflowMod = await loadModule<{
+      readonly nightlyReconcile: GraphDefinition<
+        { readonly tenantId: string; readonly accountIds: readonly string[] },
+        {
+          readonly tenantId: string;
+          readonly checked: number;
+          readonly failed: number;
+          readonly totalDiscrepancyCents: number;
+        }
+      >;
+    }>(path.join(PROGRAMS_ROOT, "acme-billing/src/workflows/nightly-reconcile.ts"));
+
+    await withLiveProgram(
+      "v10_live_acme_reconcile",
+      path.join(PROGRAMS_ROOT, "acme-billing/src/app.ts"),
+      identity,
+      async (client) => {
+        const started = await whileLater(() =>
+          client.start(workflowMod.nightlyReconcile, {
+            tenantId: "acme",
+            accountIds: ["acc-1", "acc-diff", "acc-3"],
+          }),
+        );
+
+        assert.equal(started.kind, "STARTED", JSON.stringify(started));
+
+        const waited = await client.wait(started.run, { maxWait: WAIT });
+
+        assert.equal(waited.kind, "COMPLETED", JSON.stringify(waited));
+        assert.deepEqual(waited.kind === "COMPLETED" ? waited.value : undefined, {
+          tenantId: "acme",
+          checked: 3,
+          failed: 0,
+          totalDiscrepancyCents: 250,
+        });
+      },
+    );
   });
 
   it("operator_repair: the program's unblockRun and moveRunToVersion repair quarantined runs of a live worker", { timeout: TEST_TIMEOUT_MS }, async () => {

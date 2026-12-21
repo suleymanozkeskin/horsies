@@ -199,18 +199,30 @@ async function runWorkerCase(
 
   await harness.openApp(prog.definitions, url, async (app) => {
     const workerId = await helpersH.liveWorkerId(app, worker.pid);
-    const health = await app.ops.health();
+    // The first snapshot of a worker declares its seats before any child process runs.
+    const facts = await harness.waitUntil(
+      async () => {
+        const health = await app.ops.health();
 
-    assert.equal(health.kind, "FOUND", JSON.stringify(health));
+        assert.equal(health.kind, "FOUND", JSON.stringify(health));
 
-    if (health.kind !== "FOUND") {
-      throw new Error(JSON.stringify(health));
-    }
+        if (health.kind !== "FOUND") {
+          return undefined;
+        }
 
-    const live = harness.liveWorkerFacts(health.value).filter((facts) => facts.state === "LIVE");
+        const live = harness.liveWorkerFacts(health.value).filter((candidate) => candidate.state === "LIVE");
 
-    assert.equal(live.length, 1, JSON.stringify(health));
-    const facts = helpersH.must(live[0], "missing live worker facts");
+        assert.equal(live.length, 1, JSON.stringify(health));
+
+        const found = live[0];
+
+        return found !== undefined && found.childProcessCount === WORKER_CHILD_PROCESSES ? found : undefined;
+      },
+      {
+        bound: harness.WORKER_BOOT_BOUND,
+        what: `the live worker of pid ${String(worker.pid)} reporting ${String(WORKER_CHILD_PROCESSES)} child processes`,
+      },
+    );
 
     assert.equal(facts.pid, worker.pid, JSON.stringify(facts));
     assert.ok(invariants.isSameId(facts.id, workerId), JSON.stringify(facts));

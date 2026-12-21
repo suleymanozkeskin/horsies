@@ -1,83 +1,104 @@
-//! Automatic retries: `retry_policy` with `retry_for`. A retry starts
-//! when the task ends with one of the listed codes: a code of the task's own
-//! enum, or a built-in code such as `TASK_TIMEOUT`.
+//! Automatic retries: `Retry::exponential` with `.on` and `.on_built_in`. A
+//! retry starts when the task ends with one of the listed codes: a code of
+//! the task's own enum, or a built-in code such as `TASK_TIMEOUT`.
 //!
 //! ```text
-//! cargo run -p horsies-examples --example retries -- worker --profile default
+//! cargo run -p horsies-examples --example retries -- worker
 //! cargo run -p horsies-examples --example retries -- demo
 //! ```
 
-use std::collections::BTreeMap;
 use std::process::ExitCode;
 use std::time::Duration;
 
 use horsies::{
-    task, AppConfig, CustomErrorCode, Horsies, HorsiesError, RetryPolicy, TaskError, TaskInfoParts,
-    TaskOutcome, WaitLimit,
+    Attempt, AttemptStop, BuiltInCode, Client, Definitions, Execution, HorsiesError, Retry,
+    SendOutcome, Task, TaskSpec, WaitAnswer,
 };
-use horsies_examples::{
-    app_refused, database_url, isolated_profile, main_of, DemoResult, DEFAULT_PROFILE,
-};
+use horsies_examples::{config_with, isolated_worker, main_of, DemoFuture};
+use serde::{Deserialize, Serialize};
 
 /// The codes of `call_partner`'s own errors.
-#[derive(Debug, Clone, PartialEq, CustomErrorCode)]
-enum PartnerCode {
+#[derive(Debug, Clone, PartialEq, HorsiesError, Serialize, Deserialize)]
+pub enum PartnerCode {
     /// Retried: the partner asks to try later.
-    RateLimited,
+    #[horsies(code = "RATE_LIMITED")]
+    RateLimited { request: String },
     /// Not retried: the request is wrong.
-    Rejected,
+    #[horsies(code = "REJECTED")]
+    Rejected { request: String },
 }
 
 /// Fails with `RATE_LIMITED` every time, so the demo sees each retry: one
 /// run and two retries, 1 s and 2 s apart, then the final failure.
-#[task(
-    "call_partner",
-    retry_policy = RetryPolicy::fixed(vec![1, 2], false).expect("a valid policy"),
-    retry_for = ["RATE_LIMITED", "TASK_TIMEOUT"],
-    timeout_ms = 5_000
-)]
-async fn call_partner(request: String) -> Result<String, TaskError<PartnerCode>> {
-    match request.is_empty() {
-        true => Err(TaskError::custom(PartnerCode::Rejected, "an empty request")),
-        false => Err(TaskError::custom(
-            PartnerCode::RateLimited,
-            format!("the partner is busy: {request}"),
-        )),
+pub struct CallPartner;
+
+#[horsies::task]
+impl Task for CallPartner {
+    const NAME: &'static str = "call_partner";
+    type Input = String;
+    type Output = String;
+    type Error = PartnerCode;
+
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(5)).retry(
+            Retry::exponential(3, Duration::from_secs(1), Duration::from_secs(2))
+                .on(PartnerCode::RATE_LIMITED)
+                .on_built_in(&[BuiltInCode::TaskTimeout]),
+        )
     }
-}
 
-fn build_app() -> Result<Horsies, HorsiesError> {
-    let mut config = AppConfig::from_database_url(
-        database_url(),
-        horsies::OutageTolerance::none(),
-        horsies::KeyHorizon::from_days(1)?,
-    );
-    config.worker_profiles = BTreeMap::from([(DEFAULT_PROFILE.to_owned(), isolated_profile())]);
-    let mut app = Horsies::new(config)?;
-    let _call_partner = call_partner::register(&mut app)?;
-    Ok(app)
-}
-
-async fn demo(app: Horsies) -> DemoResult {
-    let limit = WaitLimit::Within(Duration::from_secs(60));
-    for request in ["sync-orders", ""] {
-        let handle = call_partner::send(&app, request.to_owned()).await?;
-        match handle.get(limit).await? {
-            TaskOutcome::Succeeded(answer) => println!("{request:?}: {answer}"),
-            TaskOutcome::Failed(error) => println!("{request:?}: failed: {error}"),
+    async fn run(_attempt: Attempt, request: String) -> Result<String, AttemptStop<PartnerCode>> {
+        match request.is_empty() {
+            true => Err(PartnerCode::Rejected { request }.into()),
+            false => Err(PartnerCode::RateLimited { request }.into()),
         }
-        let info = handle.info(TaskInfoParts::default()).await?;
-        println!(
-            "{request:?}: {} retries of {} allowed",
-            info.retry_count, info.max_retries
-        );
     }
-    Ok(())
 }
 
-fn main() -> ExitCode {
+fn definitions() -> Definitions {
+    Definitions::new().task::<CallPartner>()
+}
+
+fn build_app() -> Result<Client, String> {
+    Client::create(definitions(), config_with(isolated_worker())).map_err(|error| error.to_string())
+}
+
+fn demo(app: &Client) -> DemoFuture<'_> {
+    Box::pin(async move {
+        for request in ["sync-orders", ""] {
+            let run = match app.send(CallPartner::call(request.to_owned())).await {
+                SendOutcome::Sent(sent) => sent.run,
+                SendOutcome::NotSent(reason) => {
+                    println!("{request:?}: not sent: {reason:?}");
+                    continue;
+                }
+                SendOutcome::MaybeSent(maybe) => {
+                    println!("{request:?}: maybe sent: {maybe:?}");
+                    continue;
+                }
+            };
+            match app.wait(&run, Duration::from_secs(60)).await {
+                Ok(WaitAnswer::Completed(answer)) => println!("{request:?}: {answer}"),
+                Ok(WaitAnswer::StillOpen(_)) => println!("{request:?}: still open"),
+                Err(error) => println!("{request:?}: failed: {error}"),
+            }
+            let attempts = app
+                .attempts(&run)
+                .await
+                .map_err(|error| error.to_string())?;
+            println!("{request:?}: {} attempt(s) of 3 allowed", attempts.len());
+        }
+        Ok(())
+    })
+}
+
+#[tokio::main]
+async fn main() -> ExitCode {
     match build_app() {
-        Ok(app) => main_of(app, demo),
-        Err(error) => app_refused(&error),
+        Ok(app) => main_of(app, demo).await,
+        Err(error) => {
+            eprintln!("the app config is refused: {error}");
+            ExitCode::FAILURE
+        }
     }
 }

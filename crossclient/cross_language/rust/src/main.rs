@@ -110,8 +110,16 @@ fn runtime() -> Result<tokio::runtime::Runtime, String> {
         .map_err(|error| format!("the tokio runtime did not start: {error}"))
 }
 
+fn reason_text<R: Reason>(reason: &R) -> String {
+    let code = Reason::code(reason);
+    match Reason::detail(reason) {
+        Some(detail) => format!("{code}: {detail}"),
+        None => code.to_string(),
+    }
+}
+
 fn print_refusal<R: Reason>(reason: &R) -> ExitCode {
-    println!("REFUSAL {} {}", reason.code(), reason.detail());
+    println!("REFUSAL {}", reason_text(reason));
     ExitCode::from(3)
 }
 
@@ -181,13 +189,13 @@ async fn read(url: &str, run_text: &str) -> ExitCode {
     let run = XlangTask::ref_of(id);
     match client.state(&run).await {
         Ok(_state) => println!("STATE FOUND"),
-        Err(reason) => println!("STATE {} {}", reason.code(), reason.detail()),
+        Err(reason) => println!("STATE {}", reason_text(&reason)),
     }
     match client.wait(&run, Duration::from_secs(1)).await {
         Ok(WaitAnswer::Completed(_)) => println!("WAIT OK_COMPLETED"),
         Ok(WaitAnswer::StillOpen(_)) => println!("WAIT OK_STILL_OPEN"),
         Err(WaitError::NotRead(reason)) => {
-            println!("WAIT {} {}", reason.code(), reason.detail());
+            println!("WAIT {}", reason_text(&reason));
         }
         Err(WaitError::Failed(_)) => println!("WAIT OK_FAILED"),
         Err(WaitError::NotCompleted(not_completed)) => {

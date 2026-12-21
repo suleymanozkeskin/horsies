@@ -13,7 +13,7 @@ use horsies::{
     StartOutcome, StepError, StepKind, WaitError, WorkerEntry, WorkerStateCode,
 };
 use horsies_e2e::harness::{
-    Scenario, WorkerExit, live_worker_id, producer, wait_until, when_range_open,
+    Scenario, WORKER_BOOT_BOUND, WorkerExit, live_worker_id, producer, wait_until, when_range_open,
 };
 use horsies_e2e::helpers::{
     AttemptsOfBody, check_attempts_match_ledger, wait_for_end, wait_for_open_step,
@@ -183,16 +183,29 @@ async fn scenario(mode: Mode) {
     let worker_pid = scenario.workers.pid(worker);
     let app = producer(program::definitions(mode), &url).expect("the producer");
     let worker_id = live_worker_id(&app, worker_pid).await;
-    let health = app.ops().health().await.expect("ops().health()");
-    let live: Vec<_> = health
-        .workers
-        .into_iter()
-        .filter_map(|entry| match entry {
-            WorkerEntry::Reported(facts) if facts.state == WorkerStateCode::Live => Some(facts),
-            WorkerEntry::Reported(_) | WorkerEntry::WithoutSnapshot { .. } => None,
-        })
-        .collect();
-    assert_eq!(live.len(), 1, "live workers: {live:?}");
+    // The first snapshot of a worker declares its seats before any child process runs: wait for the
+    // snapshot that reports every configured child process.
+    let read_live_with_children = async || {
+        let health = app.ops().health().await.expect("ops().health()");
+        let live: Vec<_> = health
+            .workers
+            .into_iter()
+            .filter_map(|entry| match entry {
+                WorkerEntry::Reported(facts) if facts.state == WorkerStateCode::Live => Some(facts),
+                WorkerEntry::Reported(_) | WorkerEntry::WithoutSnapshot { .. } => None,
+            })
+            .collect();
+        assert_eq!(live.len(), 1, "live workers: {live:?}");
+        (live[0].child_process_count == WORKER_CHILD_PROCESSES).then_some(live)
+    };
+    let live = wait_until(
+        read_live_with_children,
+        WORKER_BOOT_BOUND,
+        &format!(
+            "the live worker of pid {worker_pid} reporting {WORKER_CHILD_PROCESSES} child processes"
+        ),
+    )
+    .await;
     let facts = &live[0];
     assert_eq!(facts.pid, worker_pid, "{facts:?}");
     assert_eq!(facts.id, worker_id, "{facts:?}");

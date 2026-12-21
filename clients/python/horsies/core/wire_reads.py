@@ -1777,6 +1777,7 @@ def _drain_clock(drain: object) -> DrainClock:
             raise HorsiesDefect('wire.drain_clock', f'core returned an unknown drain clock {type(drain).__name__!r}')
 
 
+# SAFETY: `st` is a worker state of one of the generated classes in `wire_ops`; the function reads the class name suffix only.
 def _worker_state_code(st: object) -> WorkerStateCode:
     name = type(st).__name__
     if name.endswith('Live'):

@@ -13,9 +13,9 @@
 //! - `bench send <plan.json>` sends the tasks of a plan and writes their ids
 //!   to `$BENCH_OUT/sent.json`.
 //! - `bench worker --profile <mode>` runs the worker (JSON logs).
+//! - `bench install` installs the schema of an empty database.
 
 use std::collections::HashMap;
-use std::convert::Infallible;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::process::ExitCode;
@@ -24,13 +24,16 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use chrono::{DateTime, TimeZone, Utc};
-use horsies::events::{AttemptEnded, ChildReplaced, HandlerError};
+use horsies::blocking::Attempt as BlockingAttempt;
 use horsies::{
-    blocking_task, task, AppConfig, Horsies, IsolatedChildren, KeyHorizon, OutageTolerance,
-    SharedAsyncChildren, SharedThreadChildren, TaskError, TaskRuntime, WorkerProfile,
+    Attempt, AttemptStop, BlockingTask, BlockingTaskSpec, ChildProcessStart, Client, Config,
+    Database, Definitions, Execution, FeedEvent, HorsiesError, IsolatedProcesses, LogFormat,
+    NoError, RunEndKind, SendOutcome, SharedAsyncProcesses, SharedProcessSpec,
+    SharedThreadProcesses, StopRequestAnswer, Task, TaskCall, TaskRunEvent, TaskRunId, TaskSpec,
+    Telemetry, Value, Worker,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{json, Value as JsonValue};
 
 const SEATS: u32 = 16;
 const TICK: Duration = Duration::from_millis(10);
@@ -40,6 +43,7 @@ const SHORT_SLEEP: Duration = Duration::from_secs(5);
 const THREAD_SHORT_SLEEP: Duration = Duration::from_millis(1_100);
 const KEEPER_POLL: Duration = Duration::from_millis(50);
 const CLOCK_TICKS_PER_SECOND: f64 = 100.0;
+const WORKER_NAME: &str = "end-path-bench";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Row {
@@ -74,6 +78,17 @@ pub struct Page {
     rows: Vec<Row>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BigInput {
+    return_at: f64,
+    slot: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SeqInput {
+    seq: i64,
+}
+
 #[derive(Debug, Deserialize)]
 struct ValueSpec {
     kind: String,
@@ -103,6 +118,7 @@ struct Pools {
 }
 
 static POOLS: OnceLock<Pools> = OnceLock::new();
+static PROBES: AtomicBool = AtomicBool::new(false);
 static GAP_US: AtomicU64 = AtomicU64::new(0);
 static RETURNED: AtomicBool = AtomicBool::new(false);
 
@@ -120,7 +136,7 @@ fn now_s() -> f64 {
         .map_or(0.0, |d| d.as_secs_f64())
 }
 
-fn append(file: &str, line: &Value) {
+fn append(file: &str, line: &JsonValue) {
     let path = format!("{}/{file}", out_dir());
     let mut out = OpenOptions::new()
         .create(true)
@@ -130,7 +146,7 @@ fn append(file: &str, line: &Value) {
     writeln!(out, "{line}").unwrap_or_else(|error| panic!("write {path}: {error}"));
 }
 
-fn write_child(line: &Value) {
+fn write_child(line: &JsonValue) {
     append(&format!("child-{}.jsonl", std::process::id()), line);
 }
 
@@ -151,7 +167,12 @@ fn cpu_s() -> f64 {
     let stat = fs::read_to_string("/proc/self/stat").expect("/proc/self/stat");
     let after = stat.rsplit_once(')').map_or("", |(_, rest)| rest);
     let fields: Vec<&str> = after.split_whitespace().collect();
-    let ticks = |index: usize| fields.get(index).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
+    let ticks = |index: usize| {
+        fields
+            .get(index)
+            .and_then(|v| v.parse::<f64>().ok())
+            .unwrap_or(0.0)
+    };
     (ticks(11) + ticks(12)) / CLOCK_TICKS_PER_SECOND
 }
 
@@ -180,7 +201,7 @@ fn fill<T>(pool: &Pool<T>, count: usize, build: impl Fn() -> T) {
 }
 
 /// The pools of `specs`, and the RSS in KiB that each kind added.
-fn build_pools(specs: &[ValueSpec]) -> (Pools, serde_json::Map<String, Value>) {
+fn build_pools(specs: &[ValueSpec]) -> (Pools, serde_json::Map<String, JsonValue>) {
     let pools = Pools::default();
     let mut v_kb_by_kind = serde_json::Map::new();
     for spec in specs {
@@ -202,11 +223,17 @@ fn build_pools(specs: &[ValueSpec]) -> (Pools, serde_json::Map<String, Value>) {
                 at: at_of(0),
                 rows: rows_of(size),
             }),
-            "tagged" => fill(&pools.tagged, spec.count, || Tagged::Rows { rows: rows_of(size) }),
-            "ints" => fill(&pools.ints, spec.count, || {
-                (0..size).map(|i| i64::try_from(i % 1000).expect("small")).collect()
+            "tagged" => fill(&pools.tagged, spec.count, || Tagged::Rows {
+                rows: rows_of(size),
             }),
-            "page" => fill(&pools.page, spec.count, || Page { rows: rows_of(size) }),
+            "ints" => fill(&pools.ints, spec.count, || {
+                (0..size)
+                    .map(|i| i64::try_from(i % 1000).expect("small"))
+                    .collect()
+            }),
+            "page" => fill(&pools.page, spec.count, || Page {
+                rows: rows_of(size),
+            }),
             other => panic!("unknown value kind {other}"),
         }
         let added = memory_kb().0.saturating_sub(kind_before);
@@ -221,7 +248,9 @@ fn take<T>(pool: fn(&Pools) -> &Pool<T>, slot: u32) -> T {
     values
         .get_mut(usize::try_from(slot).expect("a small slot"))
         .and_then(Option::take)
-        .unwrap_or_else(|| panic!("no value in slot {slot}: the plan asks for more values than BENCH_VALUES built"))
+        .unwrap_or_else(|| {
+            panic!("no value in slot {slot}: the plan asks for more values than BENCH_VALUES built")
+        })
 }
 
 fn first_child_of_container() -> bool {
@@ -232,21 +261,19 @@ fn first_child_of_container() -> bool {
         .is_ok()
 }
 
-fn note_return(rt: &TaskRuntime, kind: &str) {
+fn note_return(run: &TaskRunId, kind: &str) {
     let first = !RETURNED.swap(true, Ordering::SeqCst);
     if first {
         fs::write("/proc/self/clear_refs", "5").expect("reset the peak RSS");
     }
-    let task_id = rt.task_id().map(|id| id.to_string()).unwrap_or_default();
     write_child(&json!({
-        "ev": "return", "t": now_s(), "task_id": task_id, "kind": kind,
+        "ev": "return", "t": now_s(), "task_id": run.to_string(), "kind": kind,
         "rss_kb": memory_kb().0, "cpu_s": cpu_s(), "first": first,
     }));
 }
 
-fn note_short(rt: &TaskRuntime) {
-    let task_id = rt.task_id().map(|id| id.to_string()).unwrap_or_default();
-    write_child(&json!({"ev": "short", "t": now_s(), "task_id": task_id}));
+fn note_short(run: &TaskRunId) {
+    write_child(&json!({"ev": "short", "t": now_s(), "task_id": run.to_string()}));
 }
 
 fn until(return_at: f64) -> Duration {
@@ -279,7 +306,19 @@ fn window_writer() {
     }
 }
 
-async fn start_child() -> Result<(), Infallible> {
+/// Starts the 10 ms ticker on the child runtime and the window writer once,
+/// at the first task body that the child runs.
+fn ensure_probes() {
+    if !PROBES.swap(true, Ordering::SeqCst) {
+        tokio::spawn(ticker());
+        std::thread::Builder::new()
+            .name("bench-window".to_owned())
+            .spawn(window_writer)
+            .expect("start the window thread");
+    }
+}
+
+fn start_child() {
     let (rss_before, _) = memory_kb();
     let started = Instant::now();
     let specs: Vec<ValueSpec> =
@@ -290,159 +329,372 @@ async fn start_child() -> Result<(), Infallible> {
     } else {
         (Pools::default(), serde_json::Map::new())
     };
-    assert!(POOLS.set(pools).is_ok(), "the start hook runs once per child");
+    assert!(
+        POOLS.set(pools).is_ok(),
+        "the start hook runs once per child"
+    );
     let (rss_after, _) = memory_kb();
     write_child(&json!({
         "ev": "ready", "t": now_s(), "pid": std::process::id(), "mode": mode(),
         "build_s": started.elapsed().as_secs_f64(), "v_kb": rss_after.saturating_sub(rss_before),
         "v_kb_by_kind": v_kb_by_kind,
     }));
-    tokio::spawn(ticker());
-    std::thread::Builder::new()
-        .name("bench-window".to_owned())
-        .spawn(window_writer)
-        .expect("start the window thread");
-    Ok(())
 }
 
-macro_rules! big_tasks {
-    ($kind:tt, $ty:ty, $pool:ident, $async_name:ident $async_lit:tt, $thread_name:ident $thread_lit:tt, $isolated_name:ident $isolated_lit:tt) => {
-        #[task($async_lit, execution = shared_async, timeout_ms = 60_000)]
-        pub async fn $async_name(rt: TaskRuntime, return_at: f64, slot: u32) -> Result<$ty, TaskError<Infallible>> {
-            tokio::time::sleep(until(return_at)).await;
-            let value = take(|pools| &pools.$pool, slot);
-            note_return(&rt, $kind);
-            Ok(value)
+macro_rules! big_task_struct {
+    ($async_struct:ident, $thread_struct:ident, $isolated_struct:ident, $kind:literal, $ty:ty, $pool:ident) => {
+        pub struct $async_struct;
+
+        #[horsies::task]
+        impl Task for $async_struct {
+            const NAME: &'static str = concat!("big_", $kind, "_async");
+            type Input = BigInput;
+            type Output = $ty;
+            type Error = NoError;
+
+            fn spec() -> TaskSpec<Self> {
+                TaskSpec::new(Execution::Shared, Duration::from_secs(60))
+            }
+
+            async fn run(attempt: Attempt, input: BigInput) -> Result<$ty, AttemptStop<NoError>> {
+                ensure_probes();
+                tokio::time::sleep(until(input.return_at)).await;
+                let value = take(|pools| &pools.$pool, input.slot);
+                note_return(attempt.run(), $kind);
+                Ok(value)
+            }
         }
 
-        #[blocking_task($thread_lit, execution = shared_thread, timeout_ms = 60_000)]
-        pub fn $thread_name(rt: TaskRuntime, return_at: f64, slot: u32) -> Result<$ty, TaskError<Infallible>> {
-            std::thread::sleep(until(return_at));
-            let value = take(|pools| &pools.$pool, slot);
-            note_return(&rt, $kind);
-            Ok(value)
+        pub struct $thread_struct;
+
+        #[horsies::task]
+        impl BlockingTask for $thread_struct {
+            const NAME: &'static str = concat!("big_", $kind, "_thread");
+            type Input = BigInput;
+            type Output = $ty;
+            type Error = NoError;
+
+            fn spec() -> BlockingTaskSpec<Self> {
+                BlockingTaskSpec::new(Execution::Shared, Duration::from_secs(60))
+            }
+
+            fn run(attempt: BlockingAttempt, input: BigInput) -> Result<$ty, AttemptStop<NoError>> {
+                ensure_probes();
+                std::thread::sleep(until(input.return_at));
+                let value = take(|pools| &pools.$pool, input.slot);
+                note_return(attempt.run(), $kind);
+                Ok(value)
+            }
         }
 
-        #[blocking_task($isolated_lit, timeout_ms = 2_000)]
-        pub fn $isolated_name(rt: TaskRuntime, return_at: f64, slot: u32) -> Result<$ty, TaskError<Infallible>> {
-            let _ = return_at;
-            std::thread::sleep(ISOLATED_SLEEP);
-            let value = take(|pools| &pools.$pool, slot);
-            note_return(&rt, $kind);
-            Ok(value)
+        pub struct $isolated_struct;
+
+        #[horsies::task]
+        impl BlockingTask for $isolated_struct {
+            const NAME: &'static str = concat!("big_", $kind, "_isolated");
+            type Input = BigInput;
+            type Output = $ty;
+            type Error = NoError;
+
+            fn spec() -> BlockingTaskSpec<Self> {
+                BlockingTaskSpec::new(Execution::Isolated, Duration::from_secs(2))
+            }
+
+            fn run(attempt: BlockingAttempt, input: BigInput) -> Result<$ty, AttemptStop<NoError>> {
+                ensure_probes();
+                let _ = input.return_at;
+                std::thread::sleep(ISOLATED_SLEEP);
+                let value = take(|pools| &pools.$pool, input.slot);
+                note_return(attempt.run(), $kind);
+                Ok(value)
+            }
         }
     };
 }
 
-big_tasks!("str", String, str, big_str_async "big_str_async", big_str_thread "big_str_thread", big_str_isolated "big_str_isolated");
-big_tasks!("rows", Vec<Row>, rows, big_rows_async "big_rows_async", big_rows_thread "big_rows_thread", big_rows_isolated "big_rows_isolated");
-big_tasks!("rows_at", Vec<RowAt>, rows_at, big_rows_at_async "big_rows_at_async", big_rows_at_thread "big_rows_at_thread", big_rows_at_isolated "big_rows_at_isolated");
-big_tasks!("wrapper", Wrapper, wrapper, big_wrapper_async "big_wrapper_async", big_wrapper_thread "big_wrapper_thread", big_wrapper_isolated "big_wrapper_isolated");
-big_tasks!("tagged", Tagged, tagged, big_tagged_async "big_tagged_async", big_tagged_thread "big_tagged_thread", big_tagged_isolated "big_tagged_isolated");
-big_tasks!("ints", Vec<i64>, ints, big_ints_async "big_ints_async", big_ints_thread "big_ints_thread", big_ints_isolated "big_ints_isolated");
-big_tasks!("page", Page, page, big_page_async "big_page_async", big_page_thread "big_page_thread", big_page_isolated "big_page_isolated");
+big_task_struct!(
+    BigStrAsync,
+    BigStrThread,
+    BigStrIsolated,
+    "str",
+    String,
+    str
+);
+big_task_struct!(
+    BigRowsAsync,
+    BigRowsThread,
+    BigRowsIsolated,
+    "rows",
+    Vec<Row>,
+    rows
+);
+big_task_struct!(
+    BigRowsAtAsync,
+    BigRowsAtThread,
+    BigRowsAtIsolated,
+    "rows_at",
+    Vec<RowAt>,
+    rows_at
+);
+big_task_struct!(
+    BigWrapperAsync,
+    BigWrapperThread,
+    BigWrapperIsolated,
+    "wrapper",
+    Wrapper,
+    wrapper
+);
+big_task_struct!(
+    BigTaggedAsync,
+    BigTaggedThread,
+    BigTaggedIsolated,
+    "tagged",
+    Tagged,
+    tagged
+);
+big_task_struct!(
+    BigIntsAsync,
+    BigIntsThread,
+    BigIntsIsolated,
+    "ints",
+    Vec<i64>,
+    ints
+);
+big_task_struct!(
+    BigPageAsync,
+    BigPageThread,
+    BigPageIsolated,
+    "page",
+    Page,
+    page
+);
 
 /// The input arm: a large text input; returns its length.
-#[task("in_str_async", execution = shared_async, timeout_ms = 60_000)]
-pub async fn in_str_async(rt: TaskRuntime, text: String) -> Result<i64, TaskError<Infallible>> {
-    note_return(&rt, "in_str");
-    Ok(i64::try_from(text.len()).expect("a length fits an i64"))
+pub struct InStrAsync;
+
+#[horsies::task]
+impl Task for InStrAsync {
+    const NAME: &'static str = "in_str_async";
+    type Input = String;
+    type Output = i64;
+    type Error = NoError;
+
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, Duration::from_secs(60))
+    }
+
+    async fn run(attempt: Attempt, text: String) -> Result<i64, AttemptStop<NoError>> {
+        ensure_probes();
+        note_return(attempt.run(), "in_str");
+        Ok(i64::try_from(text.len()).expect("a length fits an i64"))
+    }
 }
 
-#[blocking_task("in_str_thread", execution = shared_thread, timeout_ms = 60_000)]
-pub fn in_str_thread(rt: TaskRuntime, text: String) -> Result<i64, TaskError<Infallible>> {
-    note_return(&rt, "in_str");
-    Ok(i64::try_from(text.len()).expect("a length fits an i64"))
+pub struct InStrThread;
+
+#[horsies::task]
+impl BlockingTask for InStrThread {
+    const NAME: &'static str = "in_str_thread";
+    type Input = String;
+    type Output = i64;
+    type Error = NoError;
+
+    fn spec() -> BlockingTaskSpec<Self> {
+        BlockingTaskSpec::new(Execution::Shared, Duration::from_secs(60))
+    }
+
+    fn run(attempt: BlockingAttempt, text: String) -> Result<i64, AttemptStop<NoError>> {
+        ensure_probes();
+        note_return(attempt.run(), "in_str");
+        Ok(i64::try_from(text.len()).expect("a length fits an i64"))
+    }
 }
 
-#[blocking_task("in_str_isolated", timeout_ms = 60_000)]
-pub fn in_str_isolated(rt: TaskRuntime, text: String) -> Result<i64, TaskError<Infallible>> {
-    note_return(&rt, "in_str");
-    Ok(i64::try_from(text.len()).expect("a length fits an i64"))
+pub struct InStrIsolated;
+
+#[horsies::task]
+impl BlockingTask for InStrIsolated {
+    const NAME: &'static str = "in_str_isolated";
+    type Input = String;
+    type Output = i64;
+    type Error = NoError;
+
+    fn spec() -> BlockingTaskSpec<Self> {
+        BlockingTaskSpec::new(Execution::Isolated, Duration::from_secs(60))
+    }
+
+    fn run(attempt: BlockingAttempt, text: String) -> Result<i64, AttemptStop<NoError>> {
+        ensure_probes();
+        note_return(attempt.run(), "in_str");
+        Ok(i64::try_from(text.len()).expect("a length fits an i64"))
+    }
 }
 
 /// Sleeps past its deadline. The deadline fires the cancel signal, and the
 /// body ends at once (a body that runs past the cancel grace needs a second
 /// cancel, which closes the child).
-#[task("short_async", execution = shared_async, timeout_ms = 1_000)]
-pub async fn short_async(rt: TaskRuntime, seq: i64) -> Result<i64, TaskError<Infallible>> {
-    note_short(&rt);
-    tokio::select! {
-        () = tokio::time::sleep(SHORT_SLEEP) => {}
-        () = rt.cancelled() => {}
+pub struct ShortAsync;
+
+#[horsies::task]
+impl Task for ShortAsync {
+    const NAME: &'static str = "short_async";
+    type Input = SeqInput;
+    type Output = i64;
+    type Error = NoError;
+
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, Duration::from_secs(1))
     }
-    Ok(seq)
+
+    async fn run(attempt: Attempt, input: SeqInput) -> Result<i64, AttemptStop<NoError>> {
+        ensure_probes();
+        note_short(attempt.run());
+        let started = Instant::now();
+        while started.elapsed() < SHORT_SLEEP {
+            match attempt.stop_request() {
+                StopRequestAnswer::StopRequested(requested) => return Err(requested.into()),
+                StopRequestAnswer::NoStopRequest => {}
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        Ok(input.seq)
+    }
 }
 
-#[blocking_task("short_thread", execution = shared_thread, timeout_ms = 1_000)]
-pub fn short_thread(rt: TaskRuntime, seq: i64) -> Result<i64, TaskError<Infallible>> {
-    note_short(&rt);
-    std::thread::sleep(THREAD_SHORT_SLEEP);
-    Ok(seq)
+pub struct ShortThread;
+
+#[horsies::task]
+impl BlockingTask for ShortThread {
+    const NAME: &'static str = "short_thread";
+    type Input = SeqInput;
+    type Output = i64;
+    type Error = NoError;
+
+    fn spec() -> BlockingTaskSpec<Self> {
+        BlockingTaskSpec::new(Execution::Shared, Duration::from_secs(1))
+    }
+
+    fn run(attempt: BlockingAttempt, input: SeqInput) -> Result<i64, AttemptStop<NoError>> {
+        ensure_probes();
+        note_short(attempt.run());
+        std::thread::sleep(THREAD_SHORT_SLEEP);
+        Ok(input.seq)
+    }
 }
 
 /// Holds a run with time left in a shared thread child until the driver
 /// writes `keeper-release`: a closed thread child whose runs are all past
 /// their deadline is killed, and the keeper keeps that kill out of the cell.
-#[blocking_task("keeper_thread", execution = shared_thread, timeout_ms = 600_000)]
-pub fn keeper_thread(seq: i64) -> Result<i64, TaskError<Infallible>> {
-    let release = format!("{}/keeper-release", out_dir());
-    while !std::path::Path::new(&release).exists() {
-        std::thread::sleep(KEEPER_POLL);
+pub struct KeeperThread;
+
+#[horsies::task]
+impl BlockingTask for KeeperThread {
+    const NAME: &'static str = "keeper_thread";
+    type Input = SeqInput;
+    type Output = i64;
+    type Error = NoError;
+
+    fn spec() -> BlockingTaskSpec<Self> {
+        BlockingTaskSpec::new(Execution::Shared, Duration::from_secs(600))
     }
-    Ok(seq)
+
+    fn run(_attempt: BlockingAttempt, input: SeqInput) -> Result<i64, AttemptStop<NoError>> {
+        ensure_probes();
+        let release = format!("{}/keeper-release", out_dir());
+        while !std::path::Path::new(&release).exists() {
+            std::thread::sleep(KEEPER_POLL);
+        }
+        Ok(input.seq)
+    }
 }
 
-macro_rules! all_big {
-    ($apply:ident) => {
-        $apply!(big_str_async, big_str_thread, big_str_isolated);
-        $apply!(big_rows_async, big_rows_thread, big_rows_isolated);
-        $apply!(big_rows_at_async, big_rows_at_thread, big_rows_at_isolated);
-        $apply!(big_wrapper_async, big_wrapper_thread, big_wrapper_isolated);
-        $apply!(big_tagged_async, big_tagged_thread, big_tagged_isolated);
-        $apply!(big_ints_async, big_ints_thread, big_ints_isolated);
-        $apply!(big_page_async, big_page_thread, big_page_isolated);
+fn definitions() -> Definitions {
+    Definitions::new()
+        .task::<BigStrAsync>()
+        .task::<BigRowsAsync>()
+        .task::<BigRowsAtAsync>()
+        .task::<BigWrapperAsync>()
+        .task::<BigTaggedAsync>()
+        .task::<BigIntsAsync>()
+        .task::<BigPageAsync>()
+        .task::<InStrAsync>()
+        .task::<ShortAsync>()
+        .blocking_task::<BigStrThread>()
+        .blocking_task::<BigRowsThread>()
+        .blocking_task::<BigRowsAtThread>()
+        .blocking_task::<BigWrapperThread>()
+        .blocking_task::<BigTaggedThread>()
+        .blocking_task::<BigIntsThread>()
+        .blocking_task::<BigPageThread>()
+        .blocking_task::<BigStrIsolated>()
+        .blocking_task::<BigRowsIsolated>()
+        .blocking_task::<BigRowsAtIsolated>()
+        .blocking_task::<BigWrapperIsolated>()
+        .blocking_task::<BigTaggedIsolated>()
+        .blocking_task::<BigIntsIsolated>()
+        .blocking_task::<BigPageIsolated>()
+        .blocking_task::<InStrThread>()
+        .blocking_task::<InStrIsolated>()
+        .blocking_task::<ShortThread>()
+        .blocking_task::<KeeperThread>()
+}
+
+fn worker_settings() -> Worker {
+    let spec = SharedProcessSpec {
+        count: 1,
+        seats_per_process: SEATS,
+        max_drain_time: Duration::from_secs(30),
     };
+    let worker = Worker::new(WORKER_NAME);
+    let worker = match mode().as_str() {
+        "thread" => worker.shared_thread(SharedThreadProcesses::new(spec)),
+        "isolated" => worker.isolated(IsolatedProcesses::new(1)),
+        _ => worker.shared_async(SharedAsyncProcesses::new(spec)),
+    };
+    worker.child_process_start(ChildProcessStart::new(start_child, Duration::from_secs(10)))
 }
 
-fn build_app() -> Result<Horsies, String> {
+fn build_app() -> Result<Client, String> {
     let url = std::env::var("BENCH_DB_URL")
         .unwrap_or_else(|_| "postgresql://postgres@end-path-bench-pg:5432/bench_rs".to_owned());
-    let horizon = KeyHorizon::from_days(1).map_err(|e| e.to_string())?;
-    let mut config = AppConfig::from_database_url(url, OutageTolerance::none(), horizon);
-    config.worker_profiles = [
-        ("async", WorkerProfile { shared_async: SharedAsyncChildren::new(1, SEATS).into(), ..WorkerProfile::default() }),
-        ("thread", WorkerProfile { shared_thread: SharedThreadChildren::new(1, SEATS).into(), ..WorkerProfile::default() }),
-        ("isolated", WorkerProfile { isolated: IsolatedChildren::new(1).into(), ..WorkerProfile::default() }),
-    ]
-    .into_iter()
-    .map(|(name, profile)| (name.to_owned(), profile))
-    .collect();
-    let mut app = Horsies::new(config).map_err(|e| e.to_string())?;
-    macro_rules! register {
-        ($($name:ident),*) => { $( $name::register(&mut app).map_err(|e| e.to_string())?; )* };
-    }
-    all_big!(register);
-    register!(short_async, short_thread, keeper_thread, in_str_async, in_str_thread, in_str_isolated);
-    app.on_child_start(start_child);
-    app.on_event::<AttemptEnded>("bench_ended", async |event: AttemptEnded| -> Result<(), HandlerError> {
-        let end = format!("{:?}", event.end);
-        append("events.jsonl", &json!({
-            "ev": "ended", "task_id": event.task_id.to_string(),
-            "at": event.at.timestamp_micros() as f64 / 1e6, "end": end.chars().take(300).collect::<String>(),
-        }));
-        Ok(())
-    })
-    .map_err(|e| e.to_string())?;
-    app.on_event::<ChildReplaced>("bench_replaced", async |event: ChildReplaced| -> Result<(), HandlerError> {
-        append("events.jsonl", &json!({
-            "ev": "replaced", "at": event.at.timestamp_micros() as f64 / 1e6,
-            "reason": format!("{:?}", event.reason), "pid": format!("{:?}", event.child_pid),
-        }));
-        Ok(())
-    })
-    .map_err(|e| e.to_string())?;
-    Ok(app)
+    let config = Config::new(Database::new(url))
+        .worker(worker_settings())
+        .telemetry(Telemetry::new().logs(LogFormat::Json));
+    Client::create(definitions(), config).map_err(|error| error.to_string())
+}
+
+fn install_notice_handler(app: &Client) {
+    app.ops().on_notice(|event: &FeedEvent| match event {
+        FeedEvent::TaskRun(TaskRunEvent::Ended { run, end, cause }) => {
+            let decided = matches!(end, RunEndKind::DeadlinePassed | RunEndKind::Cancelled);
+            let end_text = match decided {
+                true => "DecidedByWorker".to_owned(),
+                false => format!("{end:?} {cause:?}"),
+            };
+            append(
+                "events.jsonl",
+                &json!({
+                    "ev": "ended", "task_id": run.to_string(), "at": now_s(),
+                    "end": end_text,
+                }),
+            );
+        }
+        FeedEvent::ChildProcessIncident {
+            execution_mode,
+            exit_kind,
+            exit_value,
+            ..
+        } => {
+            append(
+                "events.jsonl",
+                &json!({
+                    "ev": "replaced", "at": now_s(),
+                    "reason": format!("{execution_mode:?} {exit_kind:?} {exit_value:?}"),
+                }),
+            );
+        }
+        _ => {}
+    });
 }
 
 fn arg(item: &PlanItem, name: &str) -> f64 {
@@ -454,50 +706,118 @@ fn input_text(item: &PlanItem) -> String {
     "x".repeat(arg(item, "size") as usize - 2)
 }
 
-async fn send_one(app: &Horsies, item: &PlanItem) -> Result<String, String> {
+async fn send_call<In: Value, T: Value, E: HorsiesError>(
+    app: &Client,
+    call: TaskCall<In, T, E>,
+) -> Result<String, String> {
+    match app.send(call).await {
+        SendOutcome::Sent(sent) => Ok(sent.run.id().to_string()),
+        SendOutcome::NotSent(reason) => Err(format!("not sent: {reason:?}")),
+        SendOutcome::MaybeSent(maybe) => Err(format!("maybe sent: {maybe:?}")),
+    }
+}
+
+async fn send_one(app: &Client, item: &PlanItem) -> Result<String, String> {
     let return_at = arg(item, "return_at");
     let slot = arg(item, "slot") as u32;
     let seq = arg(item, "seq") as i64;
-    macro_rules! big_arm {
-        ($($name:ident),*) => {
-            $( if item.task == stringify!($name) {
-                return $name::send(app, return_at, slot).await.map(|h| h.task_id().to_string()).map_err(|e| e.to_string());
-            } )*
-        };
-    }
-    all_big!(big_arm);
+    let big = BigInput { return_at, slot };
+    let short = SeqInput { seq };
     match item.task.as_str() {
-        "short_async" => short_async::send(app, seq).await.map(|h| h.task_id().to_string()).map_err(|e| e.to_string()),
-        "short_thread" => short_thread::send(app, seq).await.map(|h| h.task_id().to_string()).map_err(|e| e.to_string()),
-        "keeper_thread" => keeper_thread::send(app, seq).await.map(|h| h.task_id().to_string()).map_err(|e| e.to_string()),
-        "in_str_async" => in_str_async::send(app, input_text(item)).await.map(|h| h.task_id().to_string()).map_err(|e| e.to_string()),
-        "in_str_thread" => in_str_thread::send(app, input_text(item)).await.map(|h| h.task_id().to_string()).map_err(|e| e.to_string()),
-        "in_str_isolated" => in_str_isolated::send(app, input_text(item)).await.map(|h| h.task_id().to_string()).map_err(|e| e.to_string()),
+        "big_str_async" => send_call(app, BigStrAsync::call(big)).await,
+        "big_str_thread" => send_call(app, BigStrThread::call(big)).await,
+        "big_str_isolated" => send_call(app, BigStrIsolated::call(big)).await,
+        "big_rows_async" => send_call(app, BigRowsAsync::call(big)).await,
+        "big_rows_thread" => send_call(app, BigRowsThread::call(big)).await,
+        "big_rows_isolated" => send_call(app, BigRowsIsolated::call(big)).await,
+        "big_rows_at_async" => send_call(app, BigRowsAtAsync::call(big)).await,
+        "big_rows_at_thread" => send_call(app, BigRowsAtThread::call(big)).await,
+        "big_rows_at_isolated" => send_call(app, BigRowsAtIsolated::call(big)).await,
+        "big_wrapper_async" => send_call(app, BigWrapperAsync::call(big)).await,
+        "big_wrapper_thread" => send_call(app, BigWrapperThread::call(big)).await,
+        "big_wrapper_isolated" => send_call(app, BigWrapperIsolated::call(big)).await,
+        "big_tagged_async" => send_call(app, BigTaggedAsync::call(big)).await,
+        "big_tagged_thread" => send_call(app, BigTaggedThread::call(big)).await,
+        "big_tagged_isolated" => send_call(app, BigTaggedIsolated::call(big)).await,
+        "big_ints_async" => send_call(app, BigIntsAsync::call(big)).await,
+        "big_ints_thread" => send_call(app, BigIntsThread::call(big)).await,
+        "big_ints_isolated" => send_call(app, BigIntsIsolated::call(big)).await,
+        "big_page_async" => send_call(app, BigPageAsync::call(big)).await,
+        "big_page_thread" => send_call(app, BigPageThread::call(big)).await,
+        "big_page_isolated" => send_call(app, BigPageIsolated::call(big)).await,
+        "short_async" => send_call(app, ShortAsync::call(short)).await,
+        "short_thread" => send_call(app, ShortThread::call(short)).await,
+        "keeper_thread" => send_call(app, KeeperThread::call(short)).await,
+        "in_str_async" => send_call(app, InStrAsync::call(input_text(item))).await,
+        "in_str_thread" => send_call(app, InStrThread::call(input_text(item))).await,
+        "in_str_isolated" => send_call(app, InStrIsolated::call(input_text(item))).await,
         other => Err(format!("unknown task {other}")),
     }
 }
 
-async fn send_plan(app: &Horsies, plan_path: &str) -> Result<(), String> {
+async fn send_plan(app: &Client, plan_path: &str) -> Result<(), String> {
     let text = fs::read_to_string(plan_path).map_err(|e| format!("read {plan_path}: {e}"))?;
-    let plan: Vec<PlanItem> = serde_json::from_str(&text).map_err(|e| format!("parse {plan_path}: {e}"))?;
-    app.install_schema().await.map_err(|e| format!("schema install: {e}"))?;
+    let plan: Vec<PlanItem> =
+        serde_json::from_str(&text).map_err(|e| format!("parse {plan_path}: {e}"))?;
     let mut sent = Vec::new();
     for item in &plan {
         tokio::time::sleep(until(item.at)).await;
-        let task_id = send_one(app, item).await.map_err(|e| format!("send {}: {e}", item.task))?;
-        sent.push(json!({"task_id": task_id, "role": item.role, "task": item.task, "sent_at": now_s()}));
+        let task_id = send_one(app, item)
+            .await
+            .map_err(|e| format!("send {}: {e}", item.task))?;
+        sent.push(
+            json!({"task_id": task_id, "role": item.role, "task": item.task, "sent_at": now_s()}),
+        );
     }
-    fs::write(format!("{}/sent.json", out_dir()), Value::Array(sent).to_string())
-        .map_err(|e| format!("write sent.json: {e}"))
+    fs::write(
+        format!("{}/sent.json", out_dir()),
+        JsonValue::Array(sent).to_string(),
+    )
+    .map_err(|e| format!("write sent.json: {e}"))
 }
 
-/// A command of the bench itself; any other arguments go to the worker CLI.
-enum Command {
-    Send(String),
-    Install,
+/// Installs the schema of an empty database: the worker installs the migration
+/// chain when it serves; once it registered, the drain ends it.
+async fn install_schema() -> Result<(), String> {
+    let worker = build_app()?;
+    let driver = build_app()?;
+    let serving = tokio::spawn(async move {
+        let outcome = worker.serve().await;
+        let _closed = worker.close().await;
+        outcome.map_err(|reason| format!("worker serve: {reason:?}"))
+    });
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let worker_id = loop {
+        if Instant::now() > deadline {
+            return Err("the worker did not register within 60 s".to_owned());
+        }
+        match driver.ops().health().await {
+            Ok(report) => {
+                if let Some(entry) = report.workers.first() {
+                    break match entry {
+                        horsies::WorkerEntry::Reported(facts) => facts.id.clone(),
+                        horsies::WorkerEntry::WithoutSnapshot { id, .. } => id.clone(),
+                    };
+                }
+            }
+            Err(_) => {}
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    let drained = driver
+        .ops()
+        .drain_worker(&worker_id, "schema installed")
+        .await;
+    let _ = drained;
+    driver.close().await;
+    serving
+        .await
+        .map_err(|error| format!("worker task: {error}"))??;
+    Ok(())
 }
 
-fn main() -> ExitCode {
+#[tokio::main]
+async fn main() -> ExitCode {
     let app = match build_app() {
         Ok(app) => app,
         Err(error) => {
@@ -505,33 +825,36 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    install_notice_handler(&app);
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let command = match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
-        ["send", plan_path] => Some(Command::Send((*plan_path).to_owned())),
-        ["install"] => Some(Command::Install),
+    let direct = match args.as_slice() {
+        [command, plan_path] if command == "send" => Some(Ok((*plan_path).to_owned())),
+        [command] if command == "install" => Some(Err(())),
         _ => None,
     };
-    let Some(command) = command else {
-        return horsies::cli::run_with_log_format(app, horsies::cli::LogFormat::JsonLogs);
-    };
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .expect("a tokio runtime");
-    let outcome = runtime.block_on(async {
-        match command {
-            Command::Send(plan_path) => send_plan(&app, &plan_path).await,
-            Command::Install => app
-                .install_schema()
-                .await
-                .map(|_| ())
-                .map_err(|e| format!("schema install: {e}")),
+    if let Some(action) = direct {
+        let outcome = match action {
+            Ok(plan_path) => send_plan(&app, &plan_path).await,
+            Err(()) => install_schema().await,
+        };
+        app.close().await;
+        return match outcome {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("bench: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    let served = app.serve().await;
+    app.close().await;
+    match served {
+        Ok(stopped) => {
+            println!("worker stopped: {}", stopped.cause);
+            ExitCode::SUCCESS
         }
-    });
-    match outcome {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("bench: {error}");
+        Err(reason) => {
+            eprintln!("worker not served: {reason:?}");
             ExitCode::FAILURE
         }
     }
