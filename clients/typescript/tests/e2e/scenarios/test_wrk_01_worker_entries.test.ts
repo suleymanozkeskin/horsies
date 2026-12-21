@@ -199,6 +199,7 @@ async function runWorkerCase(
 
   await harness.openApp(prog.definitions, url, async (app) => {
     const workerId = await helpersH.liveWorkerId(app, worker.pid);
+
     // The first snapshot of a worker declares its seats before any child process runs.
     const facts = await harness.waitUntil(
       async () => {
