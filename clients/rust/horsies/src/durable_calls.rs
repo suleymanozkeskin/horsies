@@ -136,6 +136,34 @@ impl DurableInner {
         }
     }
 
+    /// Dispatches a named `signal_or_start` wire call, returning both the core's
+    /// recorded answer and the receiver's resolved retention class when a run was
+    /// started or signalled.
+    pub(crate) async fn dispatch_signal_or_start_named(
+        &self,
+        call: CallName,
+        wire: horsies_core::operations::wire::context::requests::SignalOrStartCall,
+    ) -> Result<
+        (
+            horsies_core::host::RecordedSignalOrStart,
+            Option<horsies_core::operations::wire::families::sends::values::RetentionWire>,
+        ),
+        InvalidCall,
+    > {
+        match self.handle.dispatch_signal_or_start_named(wire).await {
+            Ok(pair) => Ok(pair),
+            Err(ContextReply::Suspended | ContextReply::Stopped) => self.suspend_now().await,
+            Err(ContextReply::Failed(error)) => self.handle_body_error(call, error).await,
+            Err(ContextReply::Defect(defect)) => {
+                crate::link::defect(defect.subject.text(), defect.cause.text())
+            }
+            Err(ContextReply::Answer(other)) => crate::link::defect(
+                format!("{call:?}"),
+                format!("unexpected answer reply from dispatch_signal_or_start_named: {other:?}"),
+            ),
+        }
+    }
+
     /// Maps the error of a call on the handle. Every error that ends the wake-up suspends the body; a refused call
     /// is an `InvalidCall`.
     pub(crate) async fn handle_body_error<T>(

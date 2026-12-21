@@ -192,6 +192,7 @@ impl RegistryConflict {
             | RegistrationError::HostNameInvalid { .. }
             | RegistrationError::RegistryIdRangeExhausted { .. }
             | RegistrationError::QueueNotRegistered { .. }
+            | RegistrationError::RetentionClassNotRegistered { .. }
             | RegistrationError::SchemaIncompatible { .. }
             | RegistrationError::InvariantBroken(_)) => Err(NotAConflict::OtherRefusal(other)),
         }

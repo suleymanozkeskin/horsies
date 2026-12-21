@@ -122,6 +122,7 @@ pub(super) fn checked_task(task: &DeclaredTask, found: &mut Found) -> Option<Tas
                 queue_name: resolved_queue,
                 execution_mode: *execution_mode,
                 run_limit: run_limit.clone(),
+                retention: None,
             };
             (placement, TaskOptionsSpec::of_declared(declared))
         }

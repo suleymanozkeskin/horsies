@@ -107,14 +107,14 @@ INSERT INTO horsies_workers (worker_id, beat_count, booted_at, alive_at, dead_at
 SELECT w, 0, now(), now(), NULL, NULL, NULL, NULL, 4000 + w, 'bench-host', 'bench-worker', decode(repeat('04', 64), 'hex'), 1
 FROM generate_series(1, 200) w;
 INSERT INTO horsies_task_names (task_name_id, options_id, registered_by, run_limit_id, queue_id, kind,
-    execution_mode, run_limit_scope, name)
-VALUES (1, 1, 1, NULL, 1, 1, 1, NULL, 'bench.task'), (2, 1, 1, NULL, 1, 1, 2, NULL, 'bench.step'),
-    (3, 1, 1, NULL, 1, 1, 2, NULL, 'bench.join');
+    execution_mode, run_limit_scope, name, retention_class_id)
+VALUES (1, 1, 1, NULL, 1, 1, 1, NULL, 'bench.task', 1), (2, 1, 1, NULL, 1, 1, 2, NULL, 'bench.step', 1),
+    (3, 1, 1, NULL, 1, 1, 2, NULL, 'bench.join', 1);
 INSERT INTO horsies_workflows VALUES (1, 1, 'bench.graph'), (2, 2, 'bench.durable');
 INSERT INTO horsies_workflow_versions (workflow_version_id, workflow_id, run_limit_id, wake_up_queue_id,
     wake_up_priority, version, execution_mode, run_limit_scope, hook_target_ids,
-    run_deadline_kind, registered_at)
-VALUES (1, 1, NULL, 2, 50, 1, 2, NULL, NULL, 2, horsies_now()), (2, 2, NULL, 2, 50, 1, 2, NULL, NULL, 2, horsies_now());
+    run_deadline_kind, registered_at, retention_class_id)
+VALUES (1, 1, NULL, 2, 50, 1, 2, NULL, NULL, 2, horsies_now(), 3), (2, 2, NULL, 2, 50, 1, 2, NULL, NULL, 2, horsies_now(), 3);
 -- attempt routes (queue 1, isolated) and (queue 1, shared async); per workflow version a declared wake-up route
 -- (shared async) and its ISOLATED wake-up route
 INSERT INTO horsies_claim_routes VALUES (1, NULL, 1, 1, 1), (2, NULL, 1, 1, 2), (3, 1, 2, 2, 2), (4, 2, 2, 2, 2),

@@ -239,6 +239,7 @@ async fn start_fixture() -> StartFixture {
             run_hooks: vec![],
             step_definitions: vec![],
             signals: vec![],
+            retention: Some(RetentionKind::Period { days: 30 }),
         }],
         code_schedules: vec![],
         cluster_settings: ClusterSettingsDeclaration {

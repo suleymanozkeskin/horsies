@@ -1,7 +1,7 @@
 // A run ref that names no retention (a run known by its id only) is sent with the default retention of `Definitions`
 // (7 days), not with another number. The same rule holds in the Python client. A new run of a durable context
-// (`ctx.send`, `ctx.start`, `ctx.signalOrStart`) uses the retention of its definition, else the default retention
-// of its `Definitions`.
+// (`ctx.send`, `ctx.start`, `ctx.signalOrStart`) carries the retention of its definition when the definition names
+// one, and no retention otherwise: the core resolves the retention class of the registered definition.
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -95,10 +95,7 @@ describe("the retention of a new run of a durable context", () => {
       },
     } as never;
 
-    const ctx = createWorkflowContext(fakeCore, {
-      workflowName: "plain_flow",
-      defaultRetention: Retention.days(14),
-    });
+    const ctx = createWorkflowContext(fakeCore, { workflowName: "plain_flow" });
 
     return { ctx, calls };
   }
@@ -112,7 +109,7 @@ describe("the retention of a new run of a durable context", () => {
     return call["retention"];
   }
 
-  it("a send, a start and a signalOrStart of a definition without retention carry the default retention of Definitions", async () => {
+  it("a send, a start and a signalOrStart of a definition without retention carry no retention", async () => {
     const { ctx, calls } = await captureCalls();
 
     const sent = await ctx.send(plainTask, { tag: "a" });
@@ -132,7 +129,7 @@ describe("the retention of a new run of a durable context", () => {
     assert.deepEqual(calls.map((call) => call["call"]), ["send", "start", "signal_or_start"]);
 
     for (const call of calls) {
-      assert.deepEqual(retentionOf(call), { kind: "days", days: 14 });
+      assert.equal(retentionOf(call), null);
     }
   });
 

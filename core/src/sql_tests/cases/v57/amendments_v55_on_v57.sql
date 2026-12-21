@@ -53,13 +53,13 @@ INSERT INTO horsies_workflows (workflow_id, form, name) VALUES (51, 2, 'r.flow_5
 INSERT INTO horsies_run_limits (run_limit_id, max_open, place_reuse_after, name, when_full, initial_max_open) VALUES (101, 1, NULL, 'A', 1, 1), (102, 1, NULL, 'B', 1, 1);
 INSERT INTO horsies_run_limits (run_limit_id, max_open, place_reuse_after, name, when_full, key_field, scope, initial_max_open) VALUES (103, 3, NULL, 'P', 1, NULL, 3, 1);
 INSERT INTO horsies_task_names (task_name_id, options_id, registered_by, run_limit_id, queue_id, kind, execution_mode,
-    run_limit_scope, name) VALUES (501, 1, 1, 101, 1, 1, 1, 1, 'r.task_a'), (502, 1, 1, 102, 1, 1, 1, 1, 'r.task_b'),
-    (503, 1, 1, NULL, 1, 1, 1, NULL, 'r.task_free');
+    run_limit_scope, name, retention_class_id) VALUES (501, 1, 1, 101, 1, 1, 1, 1, 'r.task_a', 1), (502, 1, 1, 102, 1, 1, 1, 1, 'r.task_b', 1),
+    (503, 1, 1, NULL, 1, 1, 1, NULL, 'r.task_free', 1);
 $f$;
 CREATE FUNCTION r_version(p_id int, p_workflow int, p_limit int, p_scope int) RETURNS void LANGUAGE sql AS $f$
 INSERT INTO horsies_workflow_versions (workflow_version_id, workflow_id, run_limit_id, wake_up_queue_id, wake_up_priority,
-    version, execution_mode, run_limit_scope, hook_target_ids, run_deadline_kind, registered_at)
-    VALUES (p_id, p_workflow, p_limit, 2, 50, 1, 1, p_scope, NULL, 2, horsies_now());
+    version, execution_mode, run_limit_scope, hook_target_ids, run_deadline_kind, registered_at, retention_class_id)
+    VALUES (p_id, p_workflow, p_limit, 2, 50, 1, 1, p_scope, NULL, 2, horsies_now(), 3);
 $f$;
 -- a kind 1 edge to a workflow names lowest_target_version: the newest version of the target at the
 -- registration of the edge's version (1 when the target has no version); every other edge names NULL

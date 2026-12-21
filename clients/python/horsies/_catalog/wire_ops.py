@@ -3529,7 +3529,7 @@ type StartWorkflowReqItemRunLimit = StartWorkflowReqItemRunLimitWhole | StartWor
 class StartWorkflowReqItem:
     input: bytes
     priority: int | None = None
-    retention: StartWorkflowReqItemRetention
+    retention: StartWorkflowReqItemRetention | None = None
     due: StartWorkflowReqItemDue
     deadline: StartWorkflowReqItemDeadline
     key: StartWorkflowReqItemKey | None = None
@@ -3758,7 +3758,7 @@ type StartWorkflowBatchReqItemsItemRunLimit = StartWorkflowBatchReqItemsItemRunL
 class StartWorkflowBatchReqItemsItem:
     input: bytes
     priority: int | None = None
-    retention: StartWorkflowBatchReqItemsItemRetention
+    retention: StartWorkflowBatchReqItemsItemRetention | None = None
     due: StartWorkflowBatchReqItemsItemDue
     deadline: StartWorkflowBatchReqItemsItemDeadline
     key: StartWorkflowBatchReqItemsItemKey | None = None
@@ -4219,7 +4219,7 @@ type SignalOrStartWorkflowReqItemRunLimit = SignalOrStartWorkflowReqItemRunLimit
 class SignalOrStartWorkflowReqItem:
     input: bytes
     priority: int | None = None
-    retention: SignalOrStartWorkflowReqItemRetention
+    retention: SignalOrStartWorkflowReqItemRetention | None = None
     due: SignalOrStartWorkflowReqItemDue
     deadline: SignalOrStartWorkflowReqItemDeadline
     key: SignalOrStartWorkflowReqItemKey | None = None
@@ -6837,7 +6837,7 @@ type StartWorkflowInCallerReqCallItemRunLimit = StartWorkflowInCallerReqCallItem
 class StartWorkflowInCallerReqCallItem:
     input: bytes
     priority: int | None = None
-    retention: StartWorkflowInCallerReqCallItemRetention
+    retention: StartWorkflowInCallerReqCallItemRetention | None = None
     due: StartWorkflowInCallerReqCallItemDue
     deadline: StartWorkflowInCallerReqCallItemDeadline
     key: StartWorkflowInCallerReqCallItemKey | None = None
@@ -7309,7 +7309,7 @@ type StartWorkflowBatchInCallerReqCallItemsItemRunLimit = StartWorkflowBatchInCa
 class StartWorkflowBatchInCallerReqCallItemsItem:
     input: bytes
     priority: int | None = None
-    retention: StartWorkflowBatchInCallerReqCallItemsItemRetention
+    retention: StartWorkflowBatchInCallerReqCallItemsItemRetention | None = None
     due: StartWorkflowBatchInCallerReqCallItemsItemDue
     deadline: StartWorkflowBatchInCallerReqCallItemsItemDeadline
     key: StartWorkflowBatchInCallerReqCallItemsItemKey | None = None
@@ -8701,7 +8701,7 @@ type SignalOrStartWorkflowInCallerReqCallItemRunLimit = SignalOrStartWorkflowInC
 class SignalOrStartWorkflowInCallerReqCallItem:
     input: bytes
     priority: int | None = None
-    retention: SignalOrStartWorkflowInCallerReqCallItemRetention
+    retention: SignalOrStartWorkflowInCallerReqCallItemRetention | None = None
     due: SignalOrStartWorkflowInCallerReqCallItemDue
     deadline: SignalOrStartWorkflowInCallerReqCallItemDeadline
     key: SignalOrStartWorkflowInCallerReqCallItemKey | None = None
@@ -12284,7 +12284,7 @@ class CreateScheduleReq:
     pattern: object
     timezone: str
     catch_up: int
-    retention: CreateScheduleReqRetention
+    retention: CreateScheduleReqRetention | None = None
     reason: str
 
 
@@ -12331,7 +12331,7 @@ class ChangeScheduleReq:
     pattern: object
     timezone: str
     catch_up: int
-    retention: ChangeScheduleReqRetention
+    retention: ChangeScheduleReqRetention | None = None
     reason: str
 
 
@@ -15628,7 +15628,8 @@ def _enc_StartWorkflowReqItem(val: StartWorkflowReqItem, enc: WireEncoder) -> di
     obj['input'] = enc.slot(val.input)
     if (v := val.priority) is not None:
         obj['priority'] = v
-    obj['retention'] = _enc_StartWorkflowReqItemRetention(val.retention, enc)
+    if (v := val.retention) is not None:
+        obj['retention'] = _enc_StartWorkflowReqItemRetention(v, enc)
     obj['due'] = _enc_StartWorkflowReqItemDue(val.due, enc)
     obj['deadline'] = _enc_StartWorkflowReqItemDeadline(val.deadline, enc)
     if (v := val.key) is not None:
@@ -16081,7 +16082,8 @@ def _enc_StartWorkflowBatchReqItemsItem(val: StartWorkflowBatchReqItemsItem, enc
     obj['input'] = enc.slot(val.input)
     if (v := val.priority) is not None:
         obj['priority'] = v
-    obj['retention'] = _enc_StartWorkflowBatchReqItemsItemRetention(val.retention, enc)
+    if (v := val.retention) is not None:
+        obj['retention'] = _enc_StartWorkflowBatchReqItemsItemRetention(v, enc)
     obj['due'] = _enc_StartWorkflowBatchReqItemsItemDue(val.due, enc)
     obj['deadline'] = _enc_StartWorkflowBatchReqItemsItemDeadline(val.deadline, enc)
     if (v := val.key) is not None:
@@ -17037,7 +17039,8 @@ def _enc_SignalOrStartWorkflowReqItem(val: SignalOrStartWorkflowReqItem, enc: Wi
     obj['input'] = enc.slot(val.input)
     if (v := val.priority) is not None:
         obj['priority'] = v
-    obj['retention'] = _enc_SignalOrStartWorkflowReqItemRetention(val.retention, enc)
+    if (v := val.retention) is not None:
+        obj['retention'] = _enc_SignalOrStartWorkflowReqItemRetention(v, enc)
     obj['due'] = _enc_SignalOrStartWorkflowReqItemDue(val.due, enc)
     obj['deadline'] = _enc_SignalOrStartWorkflowReqItemDeadline(val.deadline, enc)
     if (v := val.key) is not None:
@@ -22413,7 +22416,8 @@ def _enc_StartWorkflowInCallerReqCallItem(val: StartWorkflowInCallerReqCallItem,
     obj['input'] = enc.slot(val.input)
     if (v := val.priority) is not None:
         obj['priority'] = v
-    obj['retention'] = _enc_StartWorkflowInCallerReqCallItemRetention(val.retention, enc)
+    if (v := val.retention) is not None:
+        obj['retention'] = _enc_StartWorkflowInCallerReqCallItemRetention(v, enc)
     obj['due'] = _enc_StartWorkflowInCallerReqCallItemDue(val.due, enc)
     obj['deadline'] = _enc_StartWorkflowInCallerReqCallItemDeadline(val.deadline, enc)
     if (v := val.key) is not None:
@@ -23289,7 +23293,8 @@ def _enc_StartWorkflowBatchInCallerReqCallItemsItem(val: StartWorkflowBatchInCal
     obj['input'] = enc.slot(val.input)
     if (v := val.priority) is not None:
         obj['priority'] = v
-    obj['retention'] = _enc_StartWorkflowBatchInCallerReqCallItemsItemRetention(val.retention, enc)
+    if (v := val.retention) is not None:
+        obj['retention'] = _enc_StartWorkflowBatchInCallerReqCallItemsItemRetention(v, enc)
     obj['due'] = _enc_StartWorkflowBatchInCallerReqCallItemsItemDue(val.due, enc)
     obj['deadline'] = _enc_StartWorkflowBatchInCallerReqCallItemsItemDeadline(val.deadline, enc)
     if (v := val.key) is not None:
@@ -25916,7 +25921,8 @@ def _enc_SignalOrStartWorkflowInCallerReqCallItem(val: SignalOrStartWorkflowInCa
     obj['input'] = enc.slot(val.input)
     if (v := val.priority) is not None:
         obj['priority'] = v
-    obj['retention'] = _enc_SignalOrStartWorkflowInCallerReqCallItemRetention(val.retention, enc)
+    if (v := val.retention) is not None:
+        obj['retention'] = _enc_SignalOrStartWorkflowInCallerReqCallItemRetention(v, enc)
     obj['due'] = _enc_SignalOrStartWorkflowInCallerReqCallItemDue(val.due, enc)
     obj['deadline'] = _enc_SignalOrStartWorkflowInCallerReqCallItemDeadline(val.deadline, enc)
     if (v := val.key) is not None:
@@ -34746,7 +34752,8 @@ def _enc_CreateScheduleReq(val: CreateScheduleReq, enc: WireEncoder) -> dict[str
     obj['pattern'] = val.pattern
     obj['timezone'] = val.timezone
     obj['catch_up'] = val.catch_up
-    obj['retention'] = _enc_CreateScheduleReqRetention(val.retention, enc)
+    if (v := val.retention) is not None:
+        obj['retention'] = _enc_CreateScheduleReqRetention(v, enc)
     obj['reason'] = val.reason
     return obj
 
@@ -34831,7 +34838,8 @@ def _enc_ChangeScheduleReq(val: ChangeScheduleReq, enc: WireEncoder) -> dict[str
     obj['pattern'] = val.pattern
     obj['timezone'] = val.timezone
     obj['catch_up'] = val.catch_up
-    obj['retention'] = _enc_ChangeScheduleReqRetention(val.retention, enc)
+    if (v := val.retention) is not None:
+        obj['retention'] = _enc_ChangeScheduleReqRetention(v, enc)
     obj['reason'] = val.reason
     return obj
 

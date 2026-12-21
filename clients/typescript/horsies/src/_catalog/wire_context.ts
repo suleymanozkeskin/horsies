@@ -981,7 +981,7 @@ export interface CtxSendReq {
   readonly queueOverride?: string | null | undefined;
   readonly priority: number;
   readonly maxAttempts: number;
-  readonly retention: CtxSendReqRetention;
+  readonly retention?: CtxSendReqRetention | null | undefined;
   readonly plainInput: Uint8Array;
   readonly due: CtxSendReqDue;
   readonly deadline?: CtxSendReqDeadline | null | undefined;
@@ -1225,7 +1225,7 @@ export interface CtxStartReq {
   readonly workflowName: string;
   readonly version?: number | null | undefined;
   readonly priorityOverride?: number | null | undefined;
-  readonly retention: CtxStartReqRetention;
+  readonly retention?: CtxStartReqRetention | null | undefined;
   readonly plainInput: Uint8Array;
   readonly due: CtxStartReqDue;
   readonly deadline: CtxStartReqDeadline;
@@ -1648,7 +1648,7 @@ export interface CtxSignalOrStartReqStart {
   readonly workflowName: string;
   readonly version?: number | null | undefined;
   readonly priorityOverride?: number | null | undefined;
-  readonly retention: CtxSignalOrStartReqStartRetention;
+  readonly retention?: CtxSignalOrStartReqStartRetention | null | undefined;
   readonly plainInput: Uint8Array;
   readonly due: CtxSignalOrStartReqStartDue;
   readonly deadline: CtxSignalOrStartReqStartDeadline;
@@ -7191,7 +7191,12 @@ function encCtxSendReq(val: CtxSendReq, enc: WireEncoder): Record<string, WireJs
 
   obj["priority"] = val.priority;
   obj["max_attempts"] = val.maxAttempts;
-  obj["retention"] = encCtxSendReqRetention(val.retention, enc);
+
+  if (val.retention !== undefined && val.retention !== null) {
+    const vRetention = val.retention;
+    obj["retention"] = encCtxSendReqRetention(vRetention, enc);
+  }
+
   obj["plain_input"] = enc.slot(val.plainInput);
   obj["due"] = encCtxSendReqDue(val.due, enc);
 
@@ -7829,7 +7834,11 @@ function encCtxStartReq(val: CtxStartReq, enc: WireEncoder): Record<string, Wire
     obj["priority_override"] = vPriorityOverride;
   }
 
-  obj["retention"] = encCtxStartReqRetention(val.retention, enc);
+  if (val.retention !== undefined && val.retention !== null) {
+    const vRetention = val.retention;
+    obj["retention"] = encCtxStartReqRetention(vRetention, enc);
+  }
+
   obj["plain_input"] = enc.slot(val.plainInput);
   obj["due"] = encCtxStartReqDue(val.due, enc);
   obj["deadline"] = encCtxStartReqDeadline(val.deadline, enc);
@@ -8960,7 +8969,11 @@ function encCtxSignalOrStartReqStart(val: CtxSignalOrStartReqStart, enc: WireEnc
     obj["priority_override"] = vPriorityOverride;
   }
 
-  obj["retention"] = encCtxSignalOrStartReqStartRetention(val.retention, enc);
+  if (val.retention !== undefined && val.retention !== null) {
+    const vRetention = val.retention;
+    obj["retention"] = encCtxSignalOrStartReqStartRetention(vRetention, enc);
+  }
+
   obj["plain_input"] = enc.slot(val.plainInput);
   obj["due"] = encCtxSignalOrStartReqStartDue(val.due, enc);
   obj["deadline"] = encCtxSignalOrStartReqStartDeadline(val.deadline, enc);

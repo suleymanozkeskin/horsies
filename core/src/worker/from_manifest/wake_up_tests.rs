@@ -74,6 +74,7 @@ pub(super) fn durable_version(name: &str) -> WorkflowVersionDeclaration {
         run_hooks: Vec::new(),
         step_definitions: vec![WaitTarget::Task(ECHO_TASK.to_owned())],
         signals: Vec::new(),
+        retention: Some(RetentionKind::Period { days: 14 }),
     }
 }
 

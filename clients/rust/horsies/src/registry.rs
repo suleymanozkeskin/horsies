@@ -111,6 +111,30 @@ pub(crate) struct WorkflowExecutionData {
     pub(crate) kind: ExecutionKind,
 }
 
+/// Retention of a definition: either explicitly set by the user, or filled from `Definitions::default_retention`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DeclaredRetention {
+    Default(Retention),
+    Set(Retention),
+}
+
+impl DeclaredRetention {
+    /// The retention explicitly set by the user, if any.
+    pub(crate) fn explicit(self) -> Option<Retention> {
+        match self {
+            DeclaredRetention::Default(_) => None,
+            DeclaredRetention::Set(retention) => Some(retention),
+        }
+    }
+
+    /// The effective retention (explicit choice or resolved default).
+    pub(crate) fn resolved(self) -> Retention {
+        match self {
+            DeclaredRetention::Default(retention) | DeclaredRetention::Set(retention) => retention,
+        }
+    }
+}
+
 /// The spec of a queued task.
 #[derive(Debug, Clone)]
 pub(crate) struct TaskSpecData {
@@ -118,8 +142,7 @@ pub(crate) struct TaskSpecData {
     pub(crate) timeout: Duration,
     pub(crate) retry: RetryData,
     pub(crate) retry_set: bool,
-    pub(crate) retention: Retention,
-    pub(crate) retention_set: bool,
+    pub(crate) retention: DeclaredRetention,
     pub(crate) published: Vec<&'static str>,
     pub(crate) run_limit: Option<RunLimitData>,
 }
@@ -163,8 +186,7 @@ pub(crate) enum WaitTargetData {
 pub(crate) struct DurableFunctionSpecData {
     pub(crate) execution: WorkflowExecutionData,
     pub(crate) deadline: Option<Duration>,
-    pub(crate) retention: Retention,
-    pub(crate) retention_set: bool,
+    pub(crate) retention: DeclaredRetention,
     pub(crate) signals: Vec<SignalSpecData>,
     pub(crate) published: Vec<&'static str>,
     pub(crate) end_hooks: Vec<EndHookTargetData>,
@@ -187,8 +209,7 @@ pub(crate) struct DurableFunctionSpecData {
 pub(crate) struct GraphSpecData {
     pub(crate) execution: WorkflowExecutionData,
     pub(crate) deadline: Option<Duration>,
-    pub(crate) retention: Retention,
-    pub(crate) retention_set: bool,
+    pub(crate) retention: DeclaredRetention,
     pub(crate) signals: Vec<SignalSpecData>,
     pub(crate) published: Vec<&'static str>,
     pub(crate) end_hooks: Vec<EndHookTargetData>,
@@ -271,25 +292,22 @@ impl WorkflowEntry {
     }
 
     /// Replaces the retention of the entry.
-    pub(crate) fn set_retention(&mut self, retention: Retention) {
+    pub(crate) fn set_retention(&mut self, retention: DeclaredRetention) {
         match &mut self.kind {
             WorkflowKindEntry::Durable { spec, .. } => spec.retention = retention,
             WorkflowKindEntry::Graph { spec, .. } => spec.retention = retention,
         }
     }
 
-    pub(crate) fn retention(&self) -> Retention {
+    pub(crate) fn declared_retention(&self) -> DeclaredRetention {
         match &self.kind {
             WorkflowKindEntry::Durable { spec, .. } => spec.retention,
             WorkflowKindEntry::Graph { spec, .. } => spec.retention,
         }
     }
 
-    pub(crate) fn retention_set(&self) -> bool {
-        match &self.kind {
-            WorkflowKindEntry::Durable { spec, .. } => spec.retention_set,
-            WorkflowKindEntry::Graph { spec, .. } => spec.retention_set,
-        }
+    pub(crate) fn retention(&self) -> Retention {
+        self.declared_retention().resolved()
     }
 
     pub(crate) fn run_limit(&self) -> Option<&RunLimitData> {
@@ -387,15 +405,14 @@ pub(crate) struct Registry {
     pub(crate) workflows: Vec<WorkflowEntry>,
     pub(crate) schedules: Vec<CodeScheduleEntry>,
     /// The retention of a definition that names none.
-    pub(crate) default_retention: Retention,
-    pub(crate) default_retention_set: bool,
+    pub(crate) default_retention: DeclaredRetention,
 }
 
 /// Lightweight, body-free call metadata for a task (shared with `Client`, `NoWaitApp`, and `WorkflowContext`).
 #[derive(Debug, Clone)]
 pub(crate) struct TaskCallSpec {
     pub(crate) name: &'static str,
-    pub(crate) retention: Retention,
+    pub(crate) retention: DeclaredRetention,
     pub(crate) run_limit: Option<RunLimitData>,
     pub(crate) max_attempts: u32,
     pub(crate) timeout: Duration,
@@ -421,7 +438,7 @@ pub(crate) struct WorkflowCallSpec {
     pub(crate) version: u16,
     /// The deadline of the version (`None`: the version has no deadline).
     pub(crate) deadline: Option<Duration>,
-    pub(crate) retention: Retention,
+    pub(crate) retention: DeclaredRetention,
     pub(crate) run_limit: Option<RunLimitData>,
 }
 
@@ -486,14 +503,14 @@ impl CallSpecs {
 
     pub(crate) fn task_retention(&self, name: &str) -> Retention {
         self.task(name)
-            .map(|spec| spec.retention)
+            .map(|spec| spec.retention.resolved())
             .unwrap_or_else(Retention::forever)
     }
 
     pub(crate) fn workflow_retention(&self, name: &str, version: u16) -> Retention {
         self.workflow(name, version)
             .or_else(|| self.latest_workflow(name))
-            .map(|spec| spec.retention)
+            .map(|spec| spec.retention.resolved())
             .unwrap_or_else(Retention::forever)
     }
 }
@@ -524,8 +541,7 @@ impl Registry {
             database_steps: Vec::new(),
             workflows: Vec::new(),
             schedules: Vec::new(),
-            default_retention: Retention::days(7),
-            default_retention_set: false,
+            default_retention: DeclaredRetention::Default(Retention::days(7)),
         }
     }
 
@@ -533,7 +549,7 @@ impl Registry {
         let mut days: Vec<u32> = self
             .tasks
             .iter()
-            .filter_map(|entry| entry.spec.retention.period_days())
+            .filter_map(|entry| entry.spec.retention.resolved().period_days())
             .chain(
                 self.workflows
                     .iter()
@@ -618,7 +634,7 @@ impl Registry {
                 name: entry.name,
                 version: entry.version,
                 deadline: entry.deadline(),
-                retention: entry.retention(),
+                retention: entry.declared_retention(),
                 run_limit: entry.run_limit().cloned(),
             })
             .collect();

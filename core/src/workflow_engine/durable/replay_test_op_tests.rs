@@ -119,6 +119,7 @@ fn definitions() -> Arc<crate::worker::from_manifest::AppDefinitions> {
         run_hooks: Vec::new(),
         step_definitions: Vec::new(),
         signals: Vec::new(),
+        retention: None,
     }];
     Arc::new(definitions)
 }

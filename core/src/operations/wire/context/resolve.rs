@@ -90,7 +90,62 @@ async fn resolve_retention_id(
     }
 }
 
-async fn resolve_retention_wire(
+async fn resolve_task_send_retention_id(
+    context: &DurableContext,
+    task_name: &str,
+    retention: Option<RetentionWire>,
+    call: StepCallKind,
+) -> Result<i16, DurableBodyError> {
+    if let Some(retention) = retention {
+        return resolve_retention_id(context, RetentionFamily::Task, retention, call).await;
+    }
+    let pool = context.pool();
+    let log = context.statement_log();
+    match context
+        .registry_cache()
+        .resolve_task_default_retention_id(&pool, log, task_name)
+        .await?
+    {
+        Ok(id) => Ok(id),
+        Err(deploy_code) => Err(DurableBodyError::Quarantine(
+            QuarantineDetail::StepStartDeploymentProblem {
+                step_seq: context.next_step_seq(),
+                call,
+                deploy_code,
+            },
+        )),
+    }
+}
+
+async fn resolve_workflow_start_retention_id(
+    context: &DurableContext,
+    workflow_name: &str,
+    version: Option<i16>,
+    retention: Option<RetentionWire>,
+    call: StepCallKind,
+) -> Result<i16, DurableBodyError> {
+    if let Some(retention) = retention {
+        return resolve_retention_id(context, RetentionFamily::Workflow, retention, call).await;
+    }
+    let pool = context.pool();
+    let log = context.statement_log();
+    match context
+        .registry_cache()
+        .resolve_workflow_default_retention_id(&pool, log, workflow_name, version)
+        .await?
+    {
+        Some(id) => Ok(id),
+        None => Err(DurableBodyError::Quarantine(
+            QuarantineDetail::StepStartDeploymentProblem {
+                step_seq: context.next_step_seq(),
+                call,
+                deploy_code: DeployCode::WorkflowVersionNotRegistered,
+            },
+        )),
+    }
+}
+
+pub(super) async fn resolve_retention_wire(
     context: &DurableContext,
     retention_class_id: i16,
 ) -> Result<RetentionWire, DurableBodyError> {
@@ -318,18 +373,29 @@ pub(crate) async fn resolve_wire_call(
     context: &DurableContext,
     call: WireContextCall,
 ) -> Result<ContextCall, DurableBodyError> {
-    let wf = RetentionFamily::Workflow;
-    let task = RetentionFamily::Task;
     match call {
         WireContextCall::Direct(call) => Ok(call),
         WireContextCall::Send(c) => {
-            let id = resolve_retention_id(context, task, c.retention, StepCallKind::Send).await?;
+            let id = resolve_task_send_retention_id(
+                context,
+                &c.task_name.0,
+                c.retention,
+                StepCallKind::Send,
+            )
+            .await?;
             Ok(ContextCall::Send(
                 c.into_item(id, context.workflow_run_id()),
             ))
         }
         WireContextCall::Start(c) => {
-            let id = resolve_retention_id(context, wf, c.retention, StepCallKind::Start).await?;
+            let id = resolve_workflow_start_retention_id(
+                context,
+                &c.workflow_name.0,
+                c.version.map(|v| v.0),
+                c.retention,
+                StepCallKind::Start,
+            )
+            .await?;
             Ok(ContextCall::Start(
                 c.into_item(id, context.workflow_run_id()),
             ))
@@ -340,9 +406,14 @@ pub(crate) async fn resolve_wire_call(
             Ok(ContextCall::Signal(c.into_target_request(target)))
         }
         WireContextCall::SignalOrStart(c) => {
-            let id =
-                resolve_retention_id(context, wf, c.start.retention, StepCallKind::SignalOrStart)
-                    .await?;
+            let id = resolve_workflow_start_retention_id(
+                context,
+                &c.start.workflow_name.0,
+                c.start.version.map(|v| v.0),
+                c.start.retention,
+                StepCallKind::SignalOrStart,
+            )
+            .await?;
             Ok(ContextCall::SignalOrStart(
                 c.into_request(id, context.workflow_run_id()),
             ))

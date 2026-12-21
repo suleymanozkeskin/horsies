@@ -906,6 +906,7 @@ mod tests {
                         queue_name: "alpha".to_owned(),
                         execution_mode: ExecutionMode::Isolated,
                         run_limit: None,
+                        retention: Some(RetentionKind::Period { days: 7 }),
                     },
                     options: TaskOptionsSpec::new(options_digest, options_bytes),
                     published_value_names: Vec::new(),

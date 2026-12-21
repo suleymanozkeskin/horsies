@@ -4081,6 +4081,7 @@ mod tests {
                     run_hooks: vec![],
                     step_definitions: vec![],
                     signals: vec![],
+                    retention: Some(RetentionKind::Period { days: 14 }),
                 },
                 WorkflowVersionDeclaration {
                     workflow_name: "reads.durable".to_owned(),
@@ -4098,6 +4099,7 @@ mod tests {
                     run_hooks: vec![],
                     step_definitions: vec![],
                     signals: vec![],
+                    retention: Some(RetentionKind::Period { days: 14 }),
                 },
             ],
             code_schedules: vec![],

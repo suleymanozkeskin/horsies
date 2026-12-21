@@ -748,3 +748,37 @@ async fn a_send_of_a_database_step_task_is_refused_task_not_queued_before_retent
         "TASK_NOT_QUEUED"
     );
 }
+
+#[tokio::test]
+async fn a_send_with_no_retention_uses_the_registered_task_class_and_explicit_overrides_it() {
+    let fixture = TaskSendFixture::new().await;
+    sql::query(
+        "UPDATE horsies.horsies_task_names SET retention_class_id = $1 WHERE name = 'plain_task'",
+    )
+    .bind(fixture.period_30d_class)
+    .execute(&fixture.pool)
+    .await
+    .expect("set registered default class");
+    let client = client_on(fixture.pool.url());
+    let input = b"{}";
+    let mut item_default = task_item(whole(input));
+    item_default["retention"] = Value::Null;
+    let (answer, _) = answered(call(&client, "send_task", send_args(item_default), input).await);
+    let stored_default: i16 =
+        sql::query_scalar("SELECT retention_class_id FROM horsies.horsies_task_runs WHERE id = $1")
+            .bind(run_of(&answer["item"]))
+            .fetch_one(&fixture.pool)
+            .await
+            .expect("read retention class");
+    assert_eq!(stored_default, fixture.period_30d_class);
+    let mut item_explicit = task_item(whole(input));
+    item_explicit["retention"] = json!({ "kind": "forever" });
+    let (answer, _) = answered(call(&client, "send_task", send_args(item_explicit), input).await);
+    let stored_explicit: i16 =
+        sql::query_scalar("SELECT retention_class_id FROM horsies.horsies_task_runs WHERE id = $1")
+            .bind(run_of(&answer["item"]))
+            .fetch_one(&fixture.pool)
+            .await
+            .expect("read retention class");
+    assert_eq!(stored_explicit, fixture.forever_class);
+}

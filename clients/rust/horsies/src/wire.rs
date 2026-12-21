@@ -573,7 +573,7 @@ pub(crate) fn task_target_and_item<In: 'static, T, E>(
     let input = input_member(name_of_call, call.encoded_input())?;
     let (retention, run_limit) = match entry {
         Some(entry) => (
-            options.retention.unwrap_or(entry.retention),
+            options.retention.or_else(|| entry.retention.explicit()),
             run_limit_wire_of(
                 name_of_call,
                 "task",
@@ -581,12 +581,7 @@ pub(crate) fn task_target_and_item<In: 'static, T, E>(
                 call.input() as &dyn Any,
             )?,
         ),
-        None => (
-            options
-                .retention
-                .unwrap_or(crate::definitions::Retention::forever()),
-            None,
-        ),
+        None => (options.retention, None),
     };
     let priority: Option<TaskPriority> = options
         .priority
@@ -596,7 +591,9 @@ pub(crate) fn task_target_and_item<In: 'static, T, E>(
         .queue
         .map(|queue| text(name_of_call, "queue", queue.name()))
         .transpose()?;
-    let retention = retention_wire(name_of_call, retention)?;
+    let retention = retention
+        .map(|retention| retention_wire(name_of_call, retention))
+        .transpose()?;
     let target = TaskTarget {
         name: registered_name(name_of_call, "task", call.task_name())?,
     };
@@ -604,7 +601,7 @@ pub(crate) fn task_target_and_item<In: 'static, T, E>(
         input,
         priority,
         queue,
-        retention: Some(retention),
+        retention,
         due: due_wire(name_of_call, options.delay)?,
         deadline: options
             .deadline
@@ -686,7 +683,7 @@ pub(crate) fn workflow_target_and_item<S: StartCall>(
     let input = input_member(name_of_call, parts.encoded_input)?;
     let (retention, run_limit) = match entry {
         Some(entry) => (
-            options.retention.unwrap_or(entry.retention),
+            options.retention.or_else(|| entry.retention.explicit()),
             run_limit_wire_of(
                 name_of_call,
                 "workflow",
@@ -694,19 +691,16 @@ pub(crate) fn workflow_target_and_item<S: StartCall>(
                 parts.input,
             )?,
         ),
-        None => (
-            options
-                .retention
-                .unwrap_or(crate::definitions::Retention::forever()),
-            None,
-        ),
+        None => (options.retention, None),
     };
     let priority: Option<WakeUpPriority> = options
         .priority
         .map(|priority| int(name_of_call, "priority", i64::from(priority)))
         .transpose()?;
     let version: WorkflowVersion = int(name_of_call, "version", i64::from(parts.version))?;
-    let retention = retention_wire(name_of_call, retention)?;
+    let retention = retention
+        .map(|retention| retention_wire(name_of_call, retention))
+        .transpose()?;
     let target = WorkflowTarget {
         name: registered_name(name_of_call, "workflow", parts.name)?,
         version,
@@ -1068,7 +1062,7 @@ mod tests {
         CallSpecs {
             tasks: vec![TaskCallSpec {
                 name: "charge",
-                retention: Retention::days(14),
+                retention: crate::registry::DeclaredRetention::Set(Retention::days(14)),
                 run_limit: Some(crate::registry::RunLimitData {
                     name: "gateway",
                     initial_max_open: 2,
@@ -1087,7 +1081,7 @@ mod tests {
                 name: "order",
                 version: 2,
                 deadline: Some(Duration::from_secs(120)),
-                retention: Retention::days(30),
+                retention: crate::registry::DeclaredRetention::Set(Retention::days(30)),
                 run_limit: None,
             }],
             stored_value_limit: crate::registry::StoredValueLimit::Bytes(1 << 20),
@@ -1130,12 +1124,23 @@ mod tests {
     }
 
     #[test]
-    fn a_task_send_for_a_task_that_no_definition_lists_has_no_limit_and_keeps_its_retention_forever()
-     {
+    fn a_task_send_for_a_task_that_no_definition_lists_has_no_limit_and_no_retention() {
         let call = TaskCall::<Payment, (), crate::definitions::NoError>::new("unlisted", payment());
         let (_, item) = task_target_and_item(&specs(), &call, None, CALL).expect("built");
-        assert!(matches!(item.retention, Some(RetentionWire::Forever)));
+        assert!(item.retention.is_none());
         assert!(item.run_limit.is_none());
+    }
+
+    #[test]
+    fn a_task_send_with_no_retention_set_on_definition_or_call_sends_none() {
+        let mut s = specs();
+        s.tasks[0].retention = crate::registry::DeclaredRetention::Default(Retention::days(14));
+        let (_, item) = task_target_and_item(&s, &charge(), None, CALL).expect("built");
+        assert!(item.retention.is_none());
+        let (_, item) =
+            task_target_and_item(&s, &charge().retention(Retention::forever()), None, CALL)
+                .expect("built");
+        assert!(matches!(item.retention, Some(RetentionWire::Forever)));
     }
 
     #[test]
@@ -1192,7 +1197,10 @@ mod tests {
             request.item.deadline.0,
             WorkflowStartDeadline::OfVersion
         ));
-        assert!(matches!(request.item.retention, RetentionWire::Days(_)));
+        assert!(matches!(
+            request.item.retention,
+            Some(RetentionWire::Days(_))
+        ));
         let chosen = order_call()
             .deadline(RunDeadline::After(Duration::from_secs(10)))
             .priority(3);

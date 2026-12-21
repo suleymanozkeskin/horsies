@@ -439,13 +439,14 @@ async fn register_unserved_mode_task(fx: &TaskSendFixture) {
     sql::query(
         "INSERT INTO horsies.horsies_task_names ( \
              task_name_id, options_id, registered_by, queue_id, kind, execution_mode, \
-             name, run_limit_id, run_limit_scope \
-         ) VALUES ($1, $2, $3, $4, 1, 2, 'unserved_mode_task', NULL, NULL)",
+             name, run_limit_id, run_limit_scope, retention_class_id \
+         ) VALUES ($1, $2, $3, $4, 1, 2, 'unserved_mode_task', NULL, NULL, $5)",
     )
     .bind(task_name_id)
     .bind(options_id)
     .bind(fx.ids.worker_id)
     .bind(fx.ids.queues["secondary"])
+    .bind(fx.period_14d_class)
     .execute(&fx.pool)
     .await
     .unwrap();

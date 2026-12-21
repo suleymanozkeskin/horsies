@@ -83,7 +83,7 @@ describe("the facts that the core gives a durable body", () => {
       },
     } as never;
 
-    const ctx = createWorkflowContext(fakeCore, { workflowName: "orders.process", defaultRetention: Retention.days(7) });
+    const ctx = createWorkflowContext(fakeCore, { workflowName: "orders.process" });
 
     assert.throws(() => ctx.newSegment(other, { orderId: "o-1" }), HorsiesDefect);
     assert.equal(nativeCalls, 0);

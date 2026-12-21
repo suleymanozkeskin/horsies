@@ -32,10 +32,11 @@ use crate::operations::wire::families::sends::requests::{
     StartWorkflowRequest, TaskItem, TaskTarget, WorkflowItem, WorkflowTarget,
 };
 use crate::operations::wire::families::sends::resolve::{
-    build_site, holding_class_of_workflow_calls, id_source, mint_failure, require_batch_retentions,
-    require_retention, retention_class_id, retention_class_ids, send_config, start_config,
-    task_rerun_source, task_send_defaults, workflow_definition, workflow_location, IdSource,
-    TaskSendDefaults,
+    build_site, holding_class_of_workflow_calls, id_source, mint_failure,
+    resolve_task_retention_classes, resolve_workflow_retention_classes, retention_class_id,
+    send_config, start_config, task_default_retention_class_id, task_rerun_source,
+    task_send_defaults, workflow_default_retention_class_id, workflow_definition,
+    workflow_location, IdSource, TaskSendDefaults,
 };
 use crate::operations::wire::families::sends::values::TraceWire;
 use crate::operations::wire::operation::{BuildContext, BuildFailure};
@@ -145,7 +146,7 @@ pub(crate) fn workflow_start_item(
 }
 
 /// A wire integer whose type bounds it inside `i16`.
-pub(super) fn narrow(value: i64) -> i16 {
+pub(crate) fn narrow(value: i64) -> i16 {
     match i16::try_from(value) {
         Ok(narrowed) => narrowed,
         Err(_) => crate::refusal::HorsiesDefect {
@@ -184,9 +185,15 @@ pub(crate) async fn task_send(
         .collect();
     let defaults =
         task_send_defaults(context.connected, call, request.task.name.as_str(), &queues).await?;
-    let retention = require_retention(call, request.item.retention, "args.item.retention")?;
-    let class =
-        retention_class_id(context.connected, call, RetentionFamily::Task, retention).await?;
+    let class = match request.item.retention {
+        Some(retention) => {
+            retention_class_id(context.connected, call, RetentionFamily::Task, retention).await?
+        }
+        None => task_default_retention_class_id(
+            request.task.name.as_str(),
+            defaults.retention_class_id,
+        )?,
+    };
     let run = item_id(ids, request.item.run.map(|run| run.uuid()), call)?;
     let item = task_send_item(
         &request.task,
@@ -217,9 +224,15 @@ pub(crate) async fn task_send_batch(
         .collect();
     let defaults =
         task_send_defaults(context.connected, call, request.task.name.as_str(), &queues).await?;
-    let retentions = require_batch_retentions(call, request.items.0.iter().map(|i| i.retention))?;
-    let classes =
-        retention_class_ids(context.connected, call, RetentionFamily::Task, &retentions).await?;
+    let retentions: Vec<_> = request.items.0.iter().map(|item| item.retention).collect();
+    let classes = resolve_task_retention_classes(
+        context.connected,
+        call,
+        request.task.name.as_str(),
+        defaults.retention_class_id,
+        &retentions,
+    )
+    .await?;
     let mut items = Vec::with_capacity(classes.len());
     for (item, class) in request.items.0.into_iter().zip(classes) {
         let run = item_id(ids, item.run.map(|run| run.uuid()), call)?;
@@ -265,13 +278,26 @@ async fn start_of(
 ) -> Result<PreparedWorkflowStart, BuildFailure> {
     let call = contract.call;
     let ids = id_source(context, call).await?;
-    let class = retention_class_id(
-        context.connected,
-        call,
-        RetentionFamily::Workflow,
-        item.retention,
-    )
-    .await?;
+    let class = match item.retention {
+        Some(retention) => {
+            retention_class_id(
+                context.connected,
+                call,
+                RetentionFamily::Workflow,
+                retention,
+            )
+            .await?
+        }
+        None => {
+            workflow_default_retention_class_id(
+                context.connected,
+                call,
+                workflow.name.as_str(),
+                narrow(workflow.version.0),
+            )
+            .await?
+        }
+    };
     let run = item_id(ids, item.run.map(|run| run.uuid()), call)?;
     let item = workflow_start_item(
         &workflow,
@@ -297,10 +323,11 @@ pub(crate) async fn workflow_start_batch(
     let call = contract.call;
     let ids = id_source(context, call).await?;
     let retentions: Vec<_> = request.items.0.iter().map(|item| item.retention).collect();
-    let classes = retention_class_ids(
+    let classes = resolve_workflow_retention_classes(
         context.connected,
         call,
-        RetentionFamily::Workflow,
+        request.workflow.name.as_str(),
+        narrow(request.workflow.version.0),
         &retentions,
     )
     .await?;

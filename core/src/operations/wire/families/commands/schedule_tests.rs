@@ -265,3 +265,52 @@ async fn a_pattern_given_as_five_field_crontab_text_creates_the_schedule() {
     let record = refused(fixture.call("create_schedule", bad, INPUT).await);
     assert_eq!(invalid_call_of(&record), ("TEXT_FORM_MALFORMED", "pattern"));
 }
+
+#[tokio::test]
+async fn a_schedule_without_retention_uses_its_targets_registered_class() {
+    let fixture = WireFixture::new().await;
+    let mut create_args = definition("wire.default_ret");
+    create_args["retention"] = Value::Null;
+    let (created, _) = answered(fixture.call("create_schedule", create_args, INPUT).await);
+    assert_eq!(created["effect"], "APPLIED");
+    let stored: i16 = sql::query_scalar(
+        "SELECT d.retention_class_id FROM horsies.horsies_schedule_definitions d \
+         JOIN horsies.horsies_schedule_names n ON n.schedule_name_id = d.schedule_name_id \
+         WHERE n.name = 'wire.default_ret'",
+    )
+    .fetch_one(&fixture.fx.pool)
+    .await
+    .expect("the definition is stored");
+    let task_class: i16 = sql::query_scalar(
+        "SELECT retention_class_id FROM horsies.horsies_task_names WHERE name = 'plain_task'",
+    )
+    .fetch_one(&fixture.fx.pool)
+    .await
+    .expect("the task retention class");
+    assert_eq!(stored, task_class);
+
+    let mut change_args = definition("wire.default_ret");
+    change_args["retention"] = Value::Null;
+    change_args["catch_up"] = json!(5);
+    let (changed, _) = answered(fixture.call("change_schedule", change_args, INPUT).await);
+    assert_eq!(changed["effect"], "APPLIED");
+}
+
+#[tokio::test]
+async fn a_schedule_without_retention_refuses_an_unregistered_target() {
+    let fixture = WireFixture::new().await;
+    let mut task_args = definition("wire.missing_task");
+    task_args["retention"] = Value::Null;
+    task_args["target"] =
+        json!({"kind": "task", "name": "no_such_task", "priority": null, "deadline_after": null});
+    let record = refused(fixture.call("create_schedule", task_args, INPUT).await);
+    assert_eq!(record["class"], "Deploy");
+    assert_eq!(record["code"], "TASK_NOT_REGISTERED");
+
+    let mut wf_args = definition("wire.missing_wf");
+    wf_args["retention"] = Value::Null;
+    wf_args["target"] = json!({"kind": "workflow", "name": "no_such_wf", "version": 1});
+    let record = refused(fixture.call("create_schedule", wf_args, INPUT).await);
+    assert_eq!(record["class"], "Deploy");
+    assert_eq!(record["code"], "WORKFLOW_VERSION_NOT_REGISTERED");
+}

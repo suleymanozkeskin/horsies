@@ -282,6 +282,7 @@ fn version_one() -> WorkflowVersionDeclaration {
         run_hooks: Vec::new(),
         step_definitions: Vec::new(),
         signals: Vec::new(),
+        retention: Some(RetentionKind::Period { days: 14 }),
     }
 }
 

@@ -241,9 +241,7 @@ fn declared_task(entry: &TaskEntry) -> DeclaredTask {
             run_limit: spec.run_limit.as_ref().map(binding_of),
             cancel_grace: declared_cancel_grace(&spec.execution),
             on_stop_request: declared_on_stop_request(&spec.execution),
-            retention: spec
-                .retention_set
-                .then(|| declared_retention(spec.retention)),
+            retention: spec.retention.explicit().map(declared_retention),
         },
         timeout_micros: DeclaredNumber::microseconds_of(spec.timeout),
         retry: if spec.retry_set {
@@ -870,8 +868,9 @@ fn declared_workflow_version(
         execution_mode: execution_mode_of(execution.kind),
         run_limit: entry.run_limit().map(binding_of),
         retention: entry
-            .retention_set()
-            .then(|| declared_retention(entry.retention())),
+            .declared_retention()
+            .explicit()
+            .map(declared_retention),
         run_deadline: match entry.deadline() {
             Some(duration) => {
                 DeclaredRunDeadline::AfterDueMicros(DeclaredNumber::microseconds_of(duration))
@@ -938,7 +937,7 @@ fn declared_schedule_target(
                     DeclaredTargetRetention::Resolved(declared_retention(retention))
                 }
                 (None, Some(target_entry)) => DeclaredTargetRetention::Resolved(
-                    declared_retention(target_entry.spec.retention),
+                    declared_retention(target_entry.spec.retention.resolved()),
                 ),
                 (None, None) => DeclaredTargetRetention::TargetNotListed,
             };
@@ -1126,7 +1125,7 @@ fn retention_classes(
 ) -> Vec<DeclaredRetentionClass> {
     let mut classes: Vec<DeclaredRetentionClass> = Vec::new();
     for entry in &registry.tasks {
-        let retention = declared_retention(entry.spec.retention);
+        let retention = declared_retention(entry.spec.retention.resolved());
         push_retention_class(&mut classes, RetentionFamily::Task, retention);
     }
     for entry in &registry.workflows {
@@ -1349,8 +1348,9 @@ pub(crate) fn compile(
         queues: declared_queues(registry),
         retention_classes: retention_classes(registry, &code_schedules),
         default_retention: registry
-            .default_retention_set
-            .then(|| declared_retention(registry.default_retention)),
+            .default_retention
+            .explicit()
+            .map(declared_retention),
         error_codes: declared.error_codes,
         run_limits,
         tasks: declared.tasks,

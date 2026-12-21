@@ -883,6 +883,133 @@ mod tests {
         .await;
         again.expect("a second scope opens on the same database");
     }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn signal_or_start_takes_receiver_retention_from_core_answer() {
+        use crate::context::{RunStop, WorkflowContext};
+        use crate::definitions::{DurableFunction, DurableFunctionSpec, Once, Retention, Signal};
+        use crate::outcomes::SignaledOrStarted;
+        use horsies_core::operations::wire::families::sends::values::RetentionWire;
+
+        const SOS_PING: Signal<String, ()> = Signal::new("sos_ret_ping", 8);
+
+        struct SosReceiver;
+
+        #[crate::workflow]
+        impl DurableFunction for SosReceiver {
+            const NAME: &'static str = "testing_sos_receiver";
+            const VERSION: u16 = 1;
+            type Input = u32;
+            type Output = u32;
+            type Error = NoError;
+            fn spec() -> DurableFunctionSpec<Self> {
+                DurableFunctionSpec::new(Execution::Shared, Duration::from_secs(120))
+                    .signal(SOS_PING)
+            }
+            async fn run(_ctx: WorkflowContext, input: u32) -> Result<u32, RunStop<NoError>> {
+                Ok(input)
+            }
+        }
+
+        struct SosCaller;
+
+        static SEEN: std::sync::OnceLock<(RetentionWire, RetentionWire)> =
+            std::sync::OnceLock::new();
+
+        #[crate::workflow]
+        impl DurableFunction for SosCaller {
+            const NAME: &'static str = "testing_sos_caller";
+            const VERSION: u16 = 1;
+            type Input = u32;
+            type Output = u32;
+            type Error = NoError;
+            fn spec() -> DurableFunctionSpec<Self> {
+                DurableFunctionSpec::new(Execution::Shared, Duration::from_secs(120))
+                    .waits_on(SosReceiver::definition())
+            }
+            async fn run(ctx: WorkflowContext, input: u32) -> Result<u32, RunStop<NoError>> {
+                let key = || Once::keep(format!("sos-ret-{input}"), Duration::from_secs(60));
+                let first = ctx
+                    .signal_or_start(
+                        SosReceiver::call(input),
+                        key(),
+                        SOS_PING.with("a".to_owned()),
+                    )
+                    .await
+                    .expect("first signal_or_start");
+                let SignaledOrStarted::StartedWithSignal(started) = first else {
+                    panic!("expected StartedWithSignal, got {first:?}");
+                };
+                let second = ctx
+                    .signal_or_start(
+                        SosReceiver::call(input).retention(Retention::forever()),
+                        key(),
+                        SOS_PING.with("b".to_owned()),
+                    )
+                    .await
+                    .expect("second signal_or_start");
+                let SignaledOrStarted::SignaledOpenRun(open) = second else {
+                    panic!("expected SignaledOpenRun, got {second:?}");
+                };
+                let _ = SEEN.set((
+                    started.sent.receiver_retention,
+                    open.sent.receiver_retention,
+                ));
+                Ok(input)
+            }
+        }
+
+        // Registers the `Forever` workflow retention class so the second call's explicit
+        // `.retention(Retention::forever())` passes class lookup and reaches the open 30d run.
+        struct SosForeverHolder;
+
+        #[crate::workflow]
+        impl DurableFunction for SosForeverHolder {
+            const NAME: &'static str = "testing_sos_forever_holder";
+            const VERSION: u16 = 1;
+            type Input = u32;
+            type Output = u32;
+            type Error = NoError;
+            fn spec() -> DurableFunctionSpec<Self> {
+                DurableFunctionSpec::new(Execution::Shared, Duration::from_secs(120))
+                    .retention(Retention::forever())
+            }
+            async fn run(_ctx: WorkflowContext, input: u32) -> Result<u32, RunStop<NoError>> {
+                Ok(input)
+            }
+        }
+
+        let database = ScratchDatabase::create("sos_ret_core");
+        let defs = Definitions::new()
+            .durable_function::<SosReceiver>()
+            .durable_function::<SosCaller>()
+            .durable_function::<SosForeverHolder>()
+            .default_retention(Retention::days(30));
+        let answered: Result<(), TestRuntimeReason> =
+            TestRuntime::run(defs, TestSettings::new(database.url.clone()), async |rt| {
+                let started = match rt.app().start(SosCaller::call(1)).await {
+                    crate::StartOutcome::Started(started) => started,
+                    other => panic!("SosCaller start failed: {other:?}"),
+                };
+                rt.run_until_idle(100).await.expect("the engine goes idle");
+                let state = rt.app().state(&started.run).await;
+                assert!(SEEN.get().is_some(), "SosCaller state: {state:?}");
+                Ok(())
+            })
+            .await;
+        answered.expect("the scope answers the body");
+        let (started_ret, open_ret) = *SEEN.get().expect("caller recorded receiver retentions");
+        let expected = crate::wire::retention_wire(CallName::SignalOrStart, Retention::days(30))
+            .expect("30 days retention wire");
+        assert_eq!(
+            started_ret, expected,
+            "started receiver retention must come from core (30d)"
+        );
+        assert_eq!(
+            open_ret, expected,
+            "open receiver retention must come from core (30d), not call's Forever"
+        );
+    }
 }
 
 #[cfg(test)]

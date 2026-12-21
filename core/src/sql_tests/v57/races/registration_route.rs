@@ -25,7 +25,8 @@ use crate::broker::enqueue_task::{
 };
 use crate::broker::registries::{
     register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration,
-    RegistrationRequest, TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement, WorkerIdentity,
+    RegistrationRequest, RetentionClassDeclaration, RetentionFamily, RetentionKind,
+    TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement, WorkerIdentity,
 };
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig};
 use crate::core::task::SendOnce;
@@ -48,7 +49,10 @@ fn moving_deploy() -> RegistrationRequest {
             capabilities: vec![1, 2, 3],
         },
         prefetch_buffer: 0,
-        retention_classes: vec![],
+        retention_classes: vec![RetentionClassDeclaration {
+            family: RetentionFamily::Task,
+            kind: RetentionKind::Period { days: 14 },
+        }],
         error_codes: vec![],
         queues: vec![QueueDeclaration {
             name: "secondary".to_owned(),
@@ -63,6 +67,7 @@ fn moving_deploy() -> RegistrationRequest {
                 queue_name: "secondary".to_owned(),
                 execution_mode: ExecutionMode::Isolated,
                 run_limit: None,
+                retention: Some(RetentionKind::Period { days: 14 }),
             },
             options: TaskOptionsSpec::from_encoded(b"opts:plain_task:next".to_vec()),
             published_value_names: vec![],

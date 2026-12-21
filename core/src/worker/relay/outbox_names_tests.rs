@@ -281,6 +281,135 @@ async fn a_names_form_outbox_send_of_an_unknown_task_is_refused_at_apply_and_rea
 }
 
 #[tokio::test]
+async fn an_outbox_task_send_with_no_retention_takes_the_registered_task_class() {
+    if !in_own_process() {
+        return;
+    }
+    let fx = TaskSendFixture::new().await;
+    let app = AppOutboxFixture::new().await;
+    let client = client_with_definitions(
+        UNREACHABLE_HORSIES,
+        app.manifest.clone(),
+        outbox_definitions(),
+    );
+    sql::query(
+        "UPDATE horsies.horsies_task_names SET retention_class_id = $1 WHERE name = 'plain_task'",
+    )
+    .bind(fx.period_30d_class)
+    .execute(&fx.pool)
+    .await
+    .expect("set the registered task retention class");
+    let input = b"{}";
+    let mut item = task_item(whole(input));
+    item["retention"] = Value::Null;
+    let call = json!({ "task": task("plain_task"), "item": item });
+    let (record, answer) = app
+        .call_wire(&client, "send_task_in_caller", call, input)
+        .await;
+    assert_eq!(answer["kind"], "queued", "{answer}");
+    let report = relay_app_outbox(
+        &fx.core,
+        &app.pool,
+        &app.outbox,
+        StatementLog::Off,
+        None,
+        None,
+        RELAY_BATCH,
+    )
+    .await
+    .expect("the relay applies the task send");
+    assert_eq!((report.applied, report.refused), (1, 0));
+    let stored_class: i16 =
+        sql::query_scalar("SELECT retention_class_id FROM horsies.horsies_task_runs WHERE id = $1")
+            .bind(record.command_id)
+            .fetch_one(&fx.pool)
+            .await
+            .expect("read the task run retention class");
+    assert_eq!(stored_class, fx.period_30d_class);
+    app.close().await;
+}
+
+#[tokio::test]
+async fn an_outbox_workflow_start_with_no_retention_takes_the_registered_version_class() {
+    if !in_own_process() {
+        return;
+    }
+    let durable = WorkflowSpecConfig {
+        form: WorkflowForm::DurableFunction,
+        ..WorkflowSpecConfig::graph(DURABLE)
+    }
+    .with_signal("approval", 4);
+    let class_30_below = crate::broker::registries::RetentionKind::Period { days: 30 };
+    let h = GraphTestHarness::new(
+        HarnessConfig::default()
+            .with_workflow(durable)
+            .with_workflow_class_below(class_30_below),
+    )
+    .await;
+    let app = AppOutboxFixture::new().await;
+    let client = client_with_definitions(
+        UNREACHABLE_HORSIES,
+        app.manifest.clone(),
+        durable_definitions(),
+    );
+    let class_30: i16 =
+        h.db.client()
+            .query_one(
+                "SELECT retention_class_id FROM horsies.horsies_retention_classes \
+             WHERE family = 2 AND kind = 1 AND period_days = 30",
+                &[],
+            )
+            .await
+            .expect("read the 30-day workflow retention class")
+            .get(0);
+    h.db.client()
+        .execute(
+            "UPDATE horsies.horsies_workflow_versions v \
+             SET retention_class_id = $1 \
+             FROM horsies.horsies_workflows w \
+             WHERE w.workflow_id = v.workflow_id AND w.name = $2 AND v.version = 1",
+            &[&class_30, &DURABLE],
+        )
+        .await
+        .expect("set the registered version retention class");
+    let input = b"{}";
+    let mut item = workflow_item(whole(input));
+    item["retention"] = Value::Null;
+    let start = json!({
+        "workflow": durable_target(),
+        "item": item,
+    });
+    let (record, answer) = app
+        .call_wire(&client, "start_workflow_in_caller", start, input)
+        .await;
+    assert_eq!(answer["kind"], "app_outbox", "{answer}");
+    let report = relay_app_outbox(
+        &h.pool,
+        &app.pool,
+        &app.outbox,
+        StatementLog::Off,
+        None,
+        None,
+        RELAY_BATCH,
+    )
+    .await
+    .expect("the relay applies the workflow start");
+    assert_eq!((report.applied, report.refused), (1, 0));
+    let stored_class: i16 =
+        h.db.client()
+            .query_one(
+                "SELECT retention_class_id FROM horsies.horsies_workflow_runs WHERE id = $1",
+                &[&record.command_id],
+            )
+            .await
+            .expect("read the workflow run retention class")
+            .get(0);
+    assert_eq!(stored_class, class_30);
+    app.close().await;
+    h.teardown().await;
+}
+
+#[tokio::test]
 async fn names_form_outbox_task_send_batch_and_rerun_resolve_names_and_apply() {
     if !in_own_process() {
         return;
