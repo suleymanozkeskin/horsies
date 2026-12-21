@@ -108,8 +108,8 @@ fn worker_config(url: String, app_url: String) -> Config {
 
 fn main() {
     if std::env::args().any(|arg| arg == "--horsies-child") {
-        let url = std::env::var("HORSIES_ITEM_123_MAIN_URL").expect("main url env");
-        let app_url = std::env::var("HORSIES_ITEM_123_APP_URL").expect("app url env");
+        let url = std::env::var("HORSIES_ID_ONLY_RERUN_MAIN_URL").expect("main url env");
+        let app_url = std::env::var("HORSIES_ID_ONLY_RERUN_APP_URL").expect("app url env");
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -185,8 +185,8 @@ async fn run_test() {
             // Set env vars for the child processes spawned by `worker_client.serve()`.
             // SAFETY: set before spawning `serve` and read only by child processes.
             unsafe {
-                std::env::set_var("HORSIES_ITEM_123_MAIN_URL", &url);
-                std::env::set_var("HORSIES_ITEM_123_APP_URL", &app_url);
+                std::env::set_var("HORSIES_ID_ONLY_RERUN_MAIN_URL", &url);
+                std::env::set_var("HORSIES_ID_ONLY_RERUN_APP_URL", &app_url);
             }
             let worker_client = Client::create(defs(), worker_config(url.clone(), app_url.clone()))
                 .expect("worker client valid");

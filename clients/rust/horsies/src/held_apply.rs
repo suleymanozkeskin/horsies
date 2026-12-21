@@ -35,10 +35,12 @@ pub enum AppliedOrRefused {
 /// A run ref that a held call answers with.
 pub trait HeldRun: Sized + Clone + Send + Sync + 'static {
     /// The ref of the run `id`: of the definition of `template`, or, with no template (a call read back by
-    /// `DeferredCall::parse`), of `definition`, the definition that the held call records for its runs.
+    /// `DeferredCall::parse`), of `definition`, the definition that the held call records for its runs. A workflow
+    /// rerun answer carries `located_form`, the form of the located source run.
     fn made<'a>(
         template: Option<&'a Self>,
         definition: &'a RunDefinition,
+        located_form: Option<WorkflowForm>,
         id: RunId,
     ) -> Boxed<'a, Self>;
 }
@@ -95,6 +97,7 @@ impl<In: 'static, T: 'static, E: 'static> HeldRun for TaskRunRef<In, T, E> {
     fn made<'a>(
         template: Option<&'a Self>,
         definition: &'a RunDefinition,
+        _located_form: Option<WorkflowForm>,
         id: RunId,
     ) -> Boxed<'a, Self> {
         Box::pin(async move {
@@ -110,49 +113,47 @@ impl<In: 'static, T: 'static, E: 'static> HeldRun for TaskRunRef<In, T, E> {
     }
 }
 
-/// The ref of a run of the form `wanted`, which the held call records for its runs.
+/// The ref of a run of the form `wanted`, which the held call records for its runs, or the located form from the
+/// core's applied answer.
 fn recorded_workflow(
     definition: &RunDefinition,
+    located_form: Option<WorkflowForm>,
     id: &RunId,
     wanted: WorkflowForm,
 ) -> (WorkflowRunId, Option<(String, u16)>) {
-    match definition {
-        RunDefinition::WorkflowById { form } => {
-            if *form != wanted {
-                crate::link::defect(
-                    "call_answer".to_owned(),
-                    format!(
-                        "the held call of the run {id} records the form {form:?}, not {wanted:?}"
-                    ),
-                );
-            }
-            (workflow_run_id_of(id), None)
-        }
+    let (name_version, recorded_form) = match definition {
+        RunDefinition::WorkflowById { form } => (None, *form),
         other => {
             let (name, version, form) = workflow_of(other, id);
-            if form != wanted {
-                crate::link::defect(
-                    "call_answer".to_owned(),
-                    format!(
-                        "the held call of the run {id} records the form {form:?}, not {wanted:?}"
-                    ),
-                );
-            }
-            (workflow_run_id_of(id), Some((name, version)))
+            (Some((name, version)), form)
         }
+    };
+    let form = located_form.unwrap_or(recorded_form);
+    if form != wanted {
+        crate::link::defect(
+            "call_answer".to_owned(),
+            format!("the run {id} has the form {form:?}, not {wanted:?}"),
+        );
     }
+    (workflow_run_id_of(id), name_version)
 }
 
 impl<In: 'static, T: 'static, E: 'static> HeldRun for DurableRunRef<In, T, E> {
     fn made<'a>(
         template: Option<&'a Self>,
         definition: &'a RunDefinition,
+        located_form: Option<WorkflowForm>,
         id: RunId,
     ) -> Boxed<'a, Self> {
         Box::pin(async move {
             match template {
                 Some(template) => template.with_run_id(&id),
-                None => match recorded_workflow(definition, &id, WorkflowForm::DurableFunction) {
+                None => match recorded_workflow(
+                    definition,
+                    located_form,
+                    &id,
+                    WorkflowForm::DurableFunction,
+                ) {
                     (run, Some((name, version))) => DurableRunRef::of_parts(run, name, version),
                     (run, None) => DurableRunRef::of_id_any(run),
                 },
@@ -165,12 +166,14 @@ impl<In: 'static, T: 'static> HeldRun for GraphRunRef<In, T> {
     fn made<'a>(
         template: Option<&'a Self>,
         definition: &'a RunDefinition,
+        located_form: Option<WorkflowForm>,
         id: RunId,
     ) -> Boxed<'a, Self> {
         Box::pin(async move {
             match template {
                 Some(template) => template.with_run_id(&id),
-                None => match recorded_workflow(definition, &id, WorkflowForm::Graph) {
+                None => match recorded_workflow(definition, located_form, &id, WorkflowForm::Graph)
+                {
                     (run, Some((name, version))) => GraphRunRef::of_parts(run, name, version),
                     (run, None) => GraphRunRef::of_id_any(run),
                 },
@@ -183,6 +186,7 @@ impl HeldRun for EncodedWorkflowRunRef {
     fn made<'a>(
         template: Option<&'a Self>,
         definition: &'a RunDefinition,
+        located_form: Option<WorkflowForm>,
         id: RunId,
     ) -> Boxed<'a, Self> {
         Box::pin(async move {
@@ -196,7 +200,7 @@ impl HeldRun for EncodedWorkflowRunRef {
                 None => match definition {
                     RunDefinition::WorkflowById { form } => {
                         let run = workflow_run_id_of(&id);
-                        match form {
+                        match located_form.unwrap_or(*form) {
                             WorkflowForm::DurableFunction => {
                                 EncodedWorkflowRunRef::DurableFunction(DurableRunRef::of_id(run))
                             }
@@ -207,6 +211,7 @@ impl HeldRun for EncodedWorkflowRunRef {
                     }
                     other => {
                         let (name, version, form) = workflow_of(other, &id);
+                        let form = located_form.unwrap_or(form);
                         let run = workflow_run_id_of(&id);
                         match form {
                             WorkflowForm::DurableFunction => {
@@ -281,7 +286,7 @@ async fn one<R: HeldRun>(
     call: &str,
 ) -> R {
     match ids.first() {
-        Some(id) => R::made(template, definition, id.clone()).await,
+        Some(id) => R::made(template, definition, None, id.clone()).await,
         None => crate::link::defect(
             call.to_owned(),
             "a Maybe answer of a held call has no run".to_owned(),
@@ -296,7 +301,7 @@ async fn many<R: HeldRun>(
 ) -> Vec<R> {
     let mut runs = Vec::with_capacity(ids.len());
     for id in ids {
-        runs.push(R::made(template, definition, id.clone()).await);
+        runs.push(R::made(template, definition, None, id.clone()).await);
     }
     runs
 }
@@ -312,7 +317,11 @@ pub(crate) struct Decode<'a, R> {
 
 impl<R: HeldRun> Decode<'_, R> {
     async fn run(&self, id: RunId) -> R {
-        R::made(self.template, self.definition, id).await
+        R::made(self.template, self.definition, None, id).await
+    }
+
+    async fn run_with_form(&self, id: RunId, located_form: Option<WorkflowForm>) -> R {
+        R::made(self.template, self.definition, located_form, id).await
     }
 
     pub(crate) async fn send(
@@ -502,30 +511,37 @@ impl<R: HeldRun> Decode<'_, R> {
         }
     }
 
-    /// The new run of an applied rerun, and whether the key named an earlier rerun.
-    fn rerun_of(applied: &AppliedCommandOutcome, keyed: bool) -> (RunId, bool) {
+    /// The new run of an applied rerun, whether the key named an earlier rerun, and the located workflow form.
+    fn rerun_of(
+        applied: &AppliedCommandOutcome,
+        keyed: bool,
+    ) -> (RunId, bool, Option<WorkflowForm>) {
         match (applied, keyed) {
             (
                 AppliedCommandOutcome::TaskRerunApplied {
                     new_task_run_id, ..
                 },
                 _,
-            ) => (task_id(*new_task_run_id), false),
+            ) => (task_id(*new_task_run_id), false, None),
             (
                 AppliedCommandOutcome::WorkflowRerunApplied {
-                    workflow_run_id, ..
+                    workflow_run_id,
+                    form,
+                    ..
                 },
                 _,
-            ) => (workflow_id(*workflow_run_id), false),
+            ) => (workflow_id(*workflow_run_id), false, Some(*form)),
             (AppliedCommandOutcome::TaskKeyReplayed { task_run_id, .. }, true) => {
-                (task_id(*task_run_id), true)
+                (task_id(*task_run_id), true, None)
             }
             (
-                AppliedCommandOutcome::WorkflowKeyReplayed {
-                    workflow_run_id, ..
+                AppliedCommandOutcome::WorkflowRerunKeyReplayed {
+                    workflow_run_id,
+                    form,
+                    ..
                 },
                 true,
-            ) => (workflow_id(*workflow_run_id), true),
+            ) => (workflow_id(*workflow_run_id), true, Some(*form)),
             (other, _) => unexpected("call_answer", other),
         }
     }
@@ -536,9 +552,9 @@ impl<R: HeldRun> Decode<'_, R> {
     ) -> RerunOutcome<R, HeldRerunReason, OutcomeUnknowable> {
         match applied {
             AppliedOrRefused::Applied(applied) => {
-                let (id, already_rerun) = Self::rerun_of(&applied, false);
+                let (id, already_rerun, form) = Self::rerun_of(&applied, false);
                 RerunOutcome::Rerun(Rerun {
-                    run: self.run(id).await,
+                    run: self.run_with_form(id, form).await,
                     already_rerun,
                 })
             }
@@ -562,9 +578,9 @@ impl<R: HeldRun> Decode<'_, R> {
     ) -> KeyedRerunOutcome<R, HeldRerunReason, OutcomeUnknowable> {
         match applied {
             AppliedOrRefused::Applied(applied) => {
-                let (id, already_rerun) = Self::rerun_of(&applied, true);
+                let (id, already_rerun, form) = Self::rerun_of(&applied, true);
                 KeyedRerunOutcome::Rerun(Rerun {
-                    run: self.run(id).await,
+                    run: self.run_with_form(id, form).await,
                     already_rerun,
                 })
             }
@@ -942,7 +958,7 @@ mod tests {
     #[tokio::test]
     async fn a_task_run_read_back_with_no_template_has_the_recorded_task_name() {
         let made =
-            <TaskRunRef<(), (), ()> as HeldRun>::made(None, &a_definition(), run_id(5)).await;
+            <TaskRunRef<(), (), ()> as HeldRun>::made(None, &a_definition(), None, run_id(5)).await;
         assert_eq!(made.task_name(), crate::RefFact::Known("billing.charge"));
         assert_eq!(made.id().to_string(), run_id(5).to_string());
     }
@@ -950,9 +966,13 @@ mod tests {
     #[tokio::test]
     async fn a_durable_run_read_back_with_no_template_has_the_recorded_name_and_version() {
         let definition = a_workflow_definition(WorkflowForm::DurableFunction);
-        let made =
-            <DurableRunRef<(), (), ()> as HeldRun>::made(None, &definition, workflow_run_id(6))
-                .await;
+        let made = <DurableRunRef<(), (), ()> as HeldRun>::made(
+            None,
+            &definition,
+            None,
+            workflow_run_id(6),
+        )
+        .await;
         assert_eq!(
             made.workflow_name(),
             crate::RefFact::Known("billing.invoice")
@@ -964,7 +984,8 @@ mod tests {
     async fn a_graph_run_read_back_with_no_template_has_the_recorded_name_and_version() {
         let definition = a_workflow_definition(WorkflowForm::Graph);
         let made =
-            <GraphRunRef<(), ()> as HeldRun>::made(None, &definition, workflow_run_id(7)).await;
+            <GraphRunRef<(), ()> as HeldRun>::made(None, &definition, None, workflow_run_id(7))
+                .await;
         assert_eq!(
             made.workflow_name(),
             crate::RefFact::Known("billing.invoice")
@@ -979,9 +1000,13 @@ mod tests {
             (WorkflowForm::DurableFunction, false),
         ] {
             let definition = a_workflow_definition(form);
-            let made =
-                <EncodedWorkflowRunRef as HeldRun>::made(None, &definition, workflow_run_id(8))
-                    .await;
+            let made = <EncodedWorkflowRunRef as HeldRun>::made(
+                None,
+                &definition,
+                None,
+                workflow_run_id(8),
+            )
+            .await;
             match made {
                 EncodedWorkflowRunRef::Graph(graph) => {
                     assert!(is_graph);
@@ -1007,7 +1032,8 @@ mod tests {
     async fn a_graph_ref_of_a_held_call_that_records_a_durable_function_is_a_defect() {
         let caught = tokio::spawn(async move {
             let definition = a_workflow_definition(WorkflowForm::DurableFunction);
-            <GraphRunRef<(), ()> as HeldRun>::made(None, &definition, workflow_run_id(9)).await
+            <GraphRunRef<(), ()> as HeldRun>::made(None, &definition, None, workflow_run_id(9))
+                .await
         })
         .await
         .expect_err("a defect");
@@ -1015,10 +1041,6 @@ mod tests {
             .into_panic()
             .downcast::<crate::HorsiesDefect>()
             .expect("a HorsiesDefect");
-        assert!(
-            defect.cause.contains("records the form"),
-            "{}",
-            defect.cause
-        );
+        assert!(defect.cause.contains("has the form"), "{}", defect.cause);
     }
 }
