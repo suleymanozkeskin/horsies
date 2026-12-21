@@ -225,7 +225,7 @@ first run: COMPLETED
 
 ## `app.ops.health()`
 
-The report has `workers` and `checks`. A worker is `WORKER_FACTS` (a snapshot) or `WORKER_WITHOUT_SNAPSHOT` (registered, no snapshot yet).
+The report has `workers` and `checks`. A worker is `WORKER_FACTS` (a snapshot) or `WORKER_WITHOUT_SNAPSHOT` (registered, no snapshot yet; this covers its first boot until its partition coverage pass returns).
 
 | Field of `WORKER_FACTS` | Meaning |
 |-------------------------|---------|
@@ -243,12 +243,14 @@ A check has a `name`, a `status` (`PASSING` or `FAILING`) and a `detail`. The or
 | Check | Fails when |
 |-------|------------|
 | `SCHEMA` | The schema of the database is not the schema of this build. |
-| `FUTURE_ID_RANGES` | A retention class has fewer id ranges ahead than it needs. |
+| `FUTURE_ID_RANGES` | A retention class has fewer id ranges ahead than it needs. This is the readiness check for sends. |
 | `FEED_READER_LAG` | A registered feed reader is close to the end of its `maxLag`. |
 | `FEED_SEQUENCER_LAG` | Event groups are pending and the oldest has waited too long. |
 | `PINNED_RANGES` | Many id ranges are pinned by old open runs. |
 | `TASK_BODY_MISSING` | A live worker released tasks because it holds no body for them. |
 | `ENDING_RUNS` | A workflow run has been ending for too long. |
+
+`FUTURE_ID_RANGES` is the readiness check for sends. A send or start during a worker's first boot is refused with `ID_RANGE_NOT_OPEN` (a `TransientError` with retry `LATER`), and a fire by hand with `ID_RANGE_CLOSED`. Both clear when the worker's coverage pass ends; repeat the call after the check passes.
 
 ## `app.ops.checkLive()`
 

@@ -30,6 +30,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::child_exits::Dispatched;
 use crate::broker::core_rows::StatementLog;
+use crate::core::config::worker_profile::WorkerProfile;
 use crate::core::history::purge::read_pinned_ranges;
 use crate::db::{CorePool, OversizedEvictions};
 use crate::telemetry::worker::{PinnedReading, WorkerTelemetry};
@@ -39,8 +40,9 @@ use crate::worker::liveness::LivenessState;
 use crate::worker::metrics_endpoint::WorkerEndpoint;
 use crate::worker::worker::WorkerCoordinator;
 use crate::worker::worker_state::{
-    collect_resource_metrics, is_valid_profile_name, ChildrenRss, ClassCounts,
-    HandlerChildSnapshotState, ParentRss, ResourceMetrics, TelemetryState, WorkerStateSnapshot,
+    collect_resource_metrics, is_valid_profile_name, write_worker_state_snapshot, ChildrenRss,
+    ClassCounts, HandlerChildSnapshotState, ParentRss, ResourceMetrics, TelemetryState,
+    WorkerStateSnapshot,
 };
 
 /// What the snapshot loop of a worker holds.
@@ -88,6 +90,66 @@ pub(super) struct StaticFacts {
     /// The profile name when it fits the column, else none.
     pub(super) profile_name: Option<String>,
     pub(super) queue_ids: Vec<i16>,
+}
+
+/// The seats that `profile` declares, by execution mode: one per isolated
+/// child and the seats of each shared child. Pure.
+pub(super) fn declared_seats_of(profile: &WorkerProfile) -> ClassCounts {
+    ClassCounts {
+        isolated: profile.isolated.child_count(),
+        shared_async: profile.shared_async.seat_count(),
+        shared_thread: profile.shared_thread.seat_count(),
+    }
+}
+
+/// Writes the first snapshot of a worker after its first coverage pass: its
+/// profile's seats are declared, no child process has started yet and no
+/// work is held. A failed write is logged; the snapshot loop writes again.
+pub(super) async fn write_first_snapshot(
+    pool: &CorePool,
+    log: StatementLog,
+    worker_id: i32,
+    facts: &StaticFacts,
+    profile: &WorkerProfile,
+    telemetry_state: TelemetryState,
+    handler_child_state: HandlerChildSnapshotState,
+) {
+    let board = BoardFacts {
+        seats: declared_seats_of(profile),
+        seats_down: ClassCounts::default(),
+        children: Vec::new(),
+    };
+    let held = HeldWork {
+        attempts: ClassCounts::default(),
+        wake_ups: 0,
+    };
+    let snapshot = snapshot_of(
+        worker_id,
+        facts,
+        &board,
+        held,
+        parent_resource_metrics(facts.pid),
+        ServiceStates {
+            telemetry: telemetry_state,
+            handler_child: handler_child_state,
+        },
+    );
+    if let Err(error) = write_worker_state_snapshot(pool, log, &snapshot).await {
+        tracing::warn!(
+            worker_id = snapshot.worker_id,
+            %error,
+            "the worker state snapshot was not written ({error}); the next interval writes again"
+        );
+    }
+}
+
+/// The resource readings of the worker parent process `pid`, with no child
+/// processes started yet.
+fn parent_resource_metrics(pid: i32) -> ResourceMetrics {
+    match (System::new(), u32::try_from(pid)) {
+        (Ok(mut system), Ok(pid)) => collect_resource_metrics(&mut system, Pid::from_u32(pid), &[]),
+        (Err(_), _) | (Ok(_), Err(_)) => ResourceMetrics::default(),
+    }
 }
 
 impl StaticFacts {

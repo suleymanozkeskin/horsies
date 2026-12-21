@@ -51,6 +51,17 @@ pub async fn ensure_partition_coverage(
     coverage::ensure_partition_coverage(pool, log, options).await
 }
 
+/// Runs one partition coverage pass for worker boot on `pool`, waiting up to
+/// the pool's boot work deadline (`worker_parent_work_deadline`) when another
+/// worker holds a DDL lock, then re-reading the relation's attach state.
+pub async fn ensure_partition_coverage_at_boot(
+    pool: &CorePool,
+    log: StatementLog,
+    options: &CoverageOptions,
+) -> Result<CoveragePassReport, HistoryError> {
+    coverage::ensure_partition_coverage_at_boot(pool, log, options).await
+}
+
 #[cfg(test)]
 /// Admits one or more `range_id` values inside `tx` via
 /// `horsies_id_range_admit($1::integer[])`, returning any ranges not in

@@ -224,6 +224,10 @@ pub struct CoveragePassReport {
     /// pass left to another worker because that worker held the DDL lock of the
     /// relation. The next pass tries them again.
     pub units_held_by_another_worker: usize,
+    /// Number of DDL units whose boot wait for another worker's DDL lock
+    /// reached the boot work deadline before the holder released it. The next
+    /// pass tries them again.
+    pub units_wait_timed_out: usize,
     /// The units that failed; the pass went on with the others.
     pub failures: Vec<PartitionUnitFailure>,
 }
@@ -238,6 +242,9 @@ pub enum LeafCreation {
     /// Another session holds the DDL lock of the relation; this call wrote
     /// nothing.
     HeldByAnotherWorker,
+    /// At boot, waiting for another session's DDL lock reached the boot work
+    /// deadline; this call wrote nothing.
+    WaitTimedOut,
 }
 
 /// What one call of the feed leaf creation did.
@@ -248,6 +255,9 @@ pub struct FeedLeavesEnsured {
     /// The call stopped because another session holds the DDL lock of the
     /// feed events table.
     pub stopped_by_another_worker: bool,
+    /// The call stopped because the boot wait for another session's DDL lock
+    /// reached the boot work deadline.
+    pub wait_timed_out: bool,
 }
 
 /// Outcome of attempting to close one candidate range.

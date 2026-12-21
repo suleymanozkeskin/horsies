@@ -32,6 +32,17 @@ pub async fn ensure_partition_coverage(
     manager::ensure_partition_coverage(pool, log, options).await
 }
 
+/// Runs one partition coverage pass for worker boot, waiting up to the pool's
+/// boot work deadline when another worker holds a DDL lock, then re-reading
+/// the relation's attach state.
+pub async fn ensure_partition_coverage_at_boot(
+    pool: &CorePool,
+    log: StatementLog,
+    options: &CoverageOptions,
+) -> Result<CoveragePassReport, HistoryError> {
+    manager::ensure_partition_coverage_at_boot(pool, log, options).await
+}
+
 #[cfg(test)]
 /// Runs the one-time 32-page `ANALYZE` pass on attached open and forever leaves.
 pub async fn analyze_grown_open_leaves(

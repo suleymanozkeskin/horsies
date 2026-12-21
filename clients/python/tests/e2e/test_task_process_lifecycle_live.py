@@ -8,6 +8,7 @@ import pathlib
 import signal
 import subprocess
 import time
+from collections.abc import Sequence
 from datetime import timedelta
 from typing import Any
 
@@ -16,6 +17,7 @@ import pytest
 
 import horsies
 from tests.e2e import task_behaviour_apps as apps
+from tests.e2e.test_python_fixes_live import _wait_for_id_ranges_ahead
 from tests.e2e.test_six_programs_live_worker import (
     _producer,
     _running_worker,
@@ -195,6 +197,29 @@ async def test_a_worker_without_a_claim_ahead_never_holds_more_claimed_tasks_tha
     assert most_claimed_not_running <= 1, most_claimed_not_running
 
 
+async def _until_concurrent(
+    app: horsies.AsyncHorsies,
+    runs: Sequence[horsies.AnyTaskRunRef],
+    *,
+    at_least: int,
+    seconds: float = 40,
+) -> None:
+    """Wait until at least `at_least` runs in `runs` are in `RUNNING` state at the same time."""
+    deadline = time.monotonic() + seconds
+    best = 0
+    while time.monotonic() < deadline:
+        running = 0
+        for run in runs:
+            state = await _state_code(app, run)
+            if isinstance(state, horsies.TaskRunOpen) and state.code is horsies.TaskRunStateCode.RUNNING:
+                running += 1
+        best = max(best, running)
+        if running >= at_least:
+            return
+        await asyncio.sleep(0.05)
+    raise AssertionError(f'at most {best} of {len(runs)} runs were RUNNING at once within {seconds}s')
+
+
 @pytest.mark.e2e
 @pytest.mark.asyncio
 async def test_two_worker_processes_run_tasks_at_the_same_time_and_every_task_succeeds(db_url: str) -> None:
@@ -202,15 +227,13 @@ async def test_two_worker_processes_run_tasks_at_the_same_time_and_every_task_su
         async with _running_worker(_locator('live_main_app'), db_url):
             async with _producer(apps.LIVE_DEFS, db_url) as app:
                 await _wait_for_live_worker(app)
-                await asyncio.sleep(2.0)
-                started = time.monotonic()
+                await _wait_for_id_ranges_ahead(app)
                 runs = [await _sent(app, apps.short_isolated, 1.5) for _ in range(6)]
+                await _until_concurrent(app, runs, at_least=2, seconds=40)
                 outs = [await _end(app, run, seconds=40) for run in runs]
-                elapsed = time.monotonic() - started
     assert all(isinstance(out, horsies.Completed) for out in outs), outs
     pids = {out.value for out in outs if isinstance(out, horsies.Completed)}
     assert len(pids) >= 2, f'every task ran in one child process: {pids}'
-    assert elapsed < 6 * 1.5 - 1.0, f'{elapsed:.1f}s: the tasks ran one after the other'
 
 
 @pytest.mark.e2e
