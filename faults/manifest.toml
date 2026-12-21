@@ -2593,9 +2593,9 @@ runner = "cargo"
 id = "horsies --exact a_serialization_failure_in_a_caller_transaction_send_is_refused_for_a_restart_and_the_restart_sends"
 requires = ["postgres-createdb"]
 kind = "LINK"
-cargo_features = ["sqlx"]
+cargo_features = ["sqlx", "tokio-postgres"]
 cargo_target = "caller_transaction_serialization_e2e"
-note = "A send inside a SERIALIZABLE caller transaction through the sqlx adapter that meets SQLSTATE 40001 is refused with CallerTransactionFailed(DatabaseTransactionConflict) and retry AFTER_CALLER_TRANSACTION_RESTART; the refused send wrote nothing and the restarted transaction sends."
+note = "A send inside a SERIALIZABLE caller transaction through the sqlx and tokio-postgres adapters that meets SQLSTATE 40001 is refused with CallerTransactionFailed(DatabaseTransactionConflict) and retry AFTER_CALLER_TRANSACTION_RESTART; the detail names the server message, the refused send wrote nothing and the restarted transaction sends."
 
 [[entry]]
 cell = "send-in/logic"
