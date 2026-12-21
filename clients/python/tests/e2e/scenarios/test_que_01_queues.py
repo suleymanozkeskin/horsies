@@ -363,7 +363,8 @@ async def test_que_01_a_retry_joins_the_claim_order_at_its_new_due_time(scenario
         assert second_end == horsies.Completed(qc.Claimed(key='b')), second_end
         starts = ledger.body_starts(scenario.url, 'claim_order')
         order = [(start.key, start.attempt) for start in starts]
-        assert order == [('a', 1), ('b', 1), ('a', 2)], order  # guarantee: R5
+        # guarantee: R5
+        assert order == [('a', 1), ('b', 1), ('a', 2)], order
         inv.check_effects_once(scenario.url, {'claim_order': {'a', 'b'}})
         inv.check_body_starts(scenario.url, {('claim_order', 'a'): 2, ('claim_order', 'b'): 1})
         worker_exit = worker.terminate()
@@ -399,7 +400,8 @@ async def test_que_01_a_claimed_task_of_a_killed_child_runs_once_with_no_lost_at
         assert worker.alive(), 'the worker parent died with its isolated child'
         attempts = await inv.attempts(app, quick.run)
         assert len(attempts) == 1 and isinstance(attempts[0], horsies.AttemptEnded), attempts
-        assert isinstance(attempts[0].end, horsies.AttemptCompleted), attempts  # guarantee: R8
+        # guarantee: R8
+        assert isinstance(attempts[0].end, horsies.AttemptCompleted), attempts
         quick_starts = ledger.body_starts(scenario.url, 'quick')
         assert [(s.key, s.attempt) for s in quick_starts] == [('q', 1)], quick_starts
         inv.check_effects_once(scenario.url, {'quick': {'q'}})
@@ -451,7 +453,8 @@ async def test_que_01_a_stale_release_does_not_touch_a_reclaimed_and_completed_r
         assert exit_code == expected_exit, (exit_code, w1.log_tail())
         assert w1.leaked_children() == [], f'W1 left child processes: {w1.leaked_children()}'
         assert await app.state(quick.run) == state_before, 'the stale release changed the re-claimed row'
-        assert await inv.attempts(app, quick.run) == attempts_before, 'the stale release changed its attempt'  # guarantee: R9
+        # guarantee: R9
+        assert await inv.attempts(app, quick.run) == attempts_before, 'the stale release changed its attempt'
         assert ledger.effects(scenario.url) == effects_before, 'the stale release applied an effect'
         assert ledger.body_starts(scenario.url) == starts_before, 'the stale release started a body'
         ledger.open_gate(scenario.url, qc.hold_gate('h'))

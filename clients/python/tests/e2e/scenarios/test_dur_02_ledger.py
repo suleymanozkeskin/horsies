@@ -233,9 +233,9 @@ async def test_dur_02_inline_steps_follow_their_retry_policies_through_two_worke
             assert len(starts) == count, f'{body}: {len(starts)} starts, expected {count}: {starts}'
         for body in ('compute_fee', 'quote_fx', 'check_limits', 'stamp'):
             inv.check_tokens_grow(scenario.url, body)
-        # D10p: each step keeps one operation key across its retries and across the wake-up that replays it.
         for body in ('compute_fee', 'quote_fx', 'check_limits', 'stamp'):
-            assert inv.check_operation_key_stable(scenario.url, body, ENTRY), body  # guarantee: D10p
+            # guarantee: D10p
+            assert inv.check_operation_key_stable(scenario.url, body, ENTRY), body
         # compute_fee and quote_fx apply the effects `fee` and `fx` (the program's names).
         await check_attempts_match_ledger(app, scenario.url, task_runs, {'compute_fee': 'fee', 'quote_fx': 'fx'})
 

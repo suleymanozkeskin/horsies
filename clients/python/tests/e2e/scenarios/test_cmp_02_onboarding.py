@@ -246,6 +246,7 @@ async def test_cmp_02_onboarding_three_levels_deep_survives_a_worker_kill(scenar
         await inv.check_origin(app, provision, horsies.SentByRun(run=root.id, step=3))
         for name, run in services.items():
             node = await app.step(provision, f'svc_{name}', prog.configure_service)
+            # guarantee: W4
             assert isinstance(node, horsies.Found)
             await inv.check_origin(app, run, horsies.SentByRun(run=provision.id, step=node.value.facts.number))
             await inv.check_origin(app, migrates[name], horsies.SentByRun(run=run.id, step=4))
@@ -323,14 +324,15 @@ async def test_cmp_02_a_pause_at_depth_three_parks_the_tree_and_its_running_step
             await wait_state(
                 app, run, horsies.WorkflowRunPaused(pause_reason=horsies.PauseReason.PARENT),
                 f'{name} paused by its parent',
-            )  # guarantee: W4
+            )
         ledger.open_gate(scenario.url, MIGRATE_GATE)
         await wait_effects(scenario.url, 'migrate_up', keys, what='migrate_up effects applied while paused')
         await wait_migrate_steps_ended(app, migrates, prog)
 
+        # guarantee: G20
         assert not any(s.body == 'verify' for s in ledger.body_starts(scenario.url)), (
             'verify started while the tree was paused'
-        )  # guarantee: G20
+        )
         state = await app.state(root)
         assert isinstance(state, horsies.Found) and state.value.state == horsies.WorkflowRunPaused(
             pause_reason=horsies.PauseReason.OPERATOR
@@ -415,16 +417,18 @@ async def test_cmp_02_root_cancel_at_depth_three_during_the_drain_survives_a_kil
             *((f'migrate {name}', run) for name, run in migrates.items()),
         ):
             child_end = await app.wait(run, max_wait=END_BOUND)
+            # guarantee: W3
             assert isinstance(child_end, horsies.NotCompleted) and isinstance(child_end.reason, horsies.Cancelled), (
                 name, child_end,
             )
             await inv.check_workflow_not_completed(
                 app, run, horsies.RunEndKind.CANCELLED, horsies.Cancelled, horsies.CancelCause.CANCELLED_BY_PARENT
-            )  # guarantee: W3
+            )
 
+        # guarantee: G9
         assert not any(s.body == 'verify' for s in ledger.body_starts(scenario.url)), (
             'verify started after the root cancel'
-        )  # guarantee: G9
+        )
         inv.check_effects_once(
             scenario.url,
             {'validate': {'t3'}, 'dns': {'t3'}, 'schema': keys, 'seed': keys},
@@ -450,7 +454,8 @@ async def test_cmp_02_root_cancel_at_depth_three_during_the_drain_survives_a_kil
             ):
                 assert facts[0].worker == killed_worker and end.ended_by is horsies.EndedBy.RECOVERY, (name, facts[0])
                 lost_steps += 1
-        assert lost_steps == len(migrates), f'the killed migrate_up attempts read {lost_steps} losses, expected {len(migrates)}'  # guarantee: RR4
+        # guarantee: RR4
+        assert lost_steps == len(migrates), f'the killed migrate_up attempts read {lost_steps} losses, expected {len(migrates)}'
         for run in (root, provision, *services.values(), *migrates.values()):
             events = await inv.history(app, run)
             assert not any(isinstance(event, horsies.WorkflowRunQuarantinedEvent) for _, event in events), (
