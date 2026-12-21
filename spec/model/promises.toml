@@ -5,49 +5,49 @@
 id = "B07"
 area = "Bug seams"
 status = "planned"
-promise = "Seam: every task end code family ends the run (bug B07)."
+promise = "Every task end code family ends the run."
 
 [[promises]]
 id = "B08"
 area = "Bug seams"
 status = "planned"
-promise = "Seam: a blocked shared loop names its culprit (bug B08)."
+promise = "A blocked shared loop names its culprit."
 
 [[promises]]
 id = "B10"
 area = "Bug seams"
 status = "planned"
-promise = "Seam: a task claim takes the free seats of each mode (bug B10)."
+promise = "A task claim takes the free seats of each mode."
 
 [[promises]]
 id = "B12"
 area = "Bug seams"
 status = "planned"
-promise = "Seam: an any-of member that has not ended reads NodeNotEnded (bug B12)."
+promise = "An any-of member that has not ended reads NodeNotEnded."
 
 [[promises]]
 id = "B23"
 area = "Bug seams"
 status = "planned"
-promise = "Seam: a killed worker's attempt ends within the death span and a few beats (bug B23)."
+promise = "A killed worker's attempt ends within the death span and a few beats."
 
 [[promises]]
 id = "B25"
 area = "Bug seams"
 status = "planned"
-promise = "Seam: the parent decodes a child graph's EndJoinNotMet counts (bugs B25, B26)."
+promise = "The parent decodes a child graph's EndJoinNotMet counts."
 
 [[promises]]
 id = "B49"
 area = "Bug seams"
 status = "planned"
-promise = "Seam: a completed inline or database step stores its result (bug B49)."
+promise = "A completed inline or database step stores its result."
 
 [[promises]]
 id = "B62"
 area = "Bug seams"
 status = "planned"
-promise = "Seam: the steps read of a durable run with recorded answers (bug B62)."
+promise = "The steps read of a durable run returns its recorded answers."
 
 [[promises]]
 id = "C01p"
@@ -2926,7 +2926,7 @@ promise = "A child never changes its mode. A profile sets the number of children
 id = "X11p"
 area = "Contract contradictions"
 status = "retired"
-promise = "Blocked child graphs, cancel modes and nested action stacks are built in the shared phase."
+promise = "Blocked child graphs, cancel modes and nested action stacks are part of the shared run."
 reason = "The contradiction about where child graphs, cancel modes and nested action stacks are built is resolved; the behaviours ship in 0.9.0 and are proven elsewhere."
 
 [[promises]]
