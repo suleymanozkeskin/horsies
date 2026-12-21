@@ -2440,3 +2440,81 @@ fn an_unknown_write_status_and_an_applied_status_without_an_end_time_are_shape_e
         }
     }
 }
+
+async fn due_of(fx: &TaskSendFixture, routes: &[ClaimRouteInput], held: &[Uuid]) -> bool {
+    has_due_unclaimed_attempt(&fx.core, StatementLog::Off, routes, &[], held)
+        .await
+        .expect("due check")
+}
+
+/// A due attempt of a task run that the claiming worker still holds is not
+/// an unclaimed attempt: the due check and the claim skip the same held set
+/// (one predicate, one source). The same entry stays due for a worker that
+/// holds another run.
+#[tokio::test]
+async fn a_due_attempt_of_a_run_the_worker_holds_is_not_counted_as_unclaimed() {
+    let fx = TaskSendFixture::new().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let queue_id = fx.ids.queues["default"];
+    let route_id = route_id_for(&client, queue_id, 1).await;
+    let task_run_id = send_plain(&fx, "plain_task", br#"{"x":1}"#).await;
+    let routes = vec![ClaimRouteInput {
+        route_id,
+        queue_id,
+        queue_priority: 50,
+        execution_mode: ExecutionMode::Isolated,
+    }];
+
+    assert!(
+        !due_of(&fx, &routes, &[task_run_id]).await,
+        "the held run is skipped"
+    );
+    assert!(
+        due_of(&fx, &routes, &[Uuid::new_v4()]).await,
+        "another held run hides nothing"
+    );
+    assert!(
+        due_of(&fx, &routes, &[]).await,
+        "with no held run the attempt is due"
+    );
+
+    let held_claim = claim_attempts(
+        &fx.core,
+        StatementLog::Off,
+        &ClaimAttemptsRequest {
+            worker_id: fx.ids.worker_id,
+            routes: routes.clone(),
+            limit: ClaimLimit::from_constant(1),
+            lease: Duration::from_secs(60),
+            skipped_task_name_ids: SkippedTaskNameIds::none(),
+            runs_held_by_worker: vec![task_run_id],
+        },
+    )
+    .await
+    .expect("claim pass with a held run");
+    assert!(
+        held_claim.claimed.is_empty(),
+        "the claim skips the held run"
+    );
+    assert!(
+        !due_of(&fx, &routes, &[task_run_id]).await,
+        "the entry stayed due and skipped"
+    );
+
+    let free_claim = claim_attempts(
+        &fx.core,
+        StatementLog::Off,
+        &ClaimAttemptsRequest {
+            worker_id: fx.ids.worker_id,
+            routes,
+            limit: ClaimLimit::from_constant(1),
+            lease: Duration::from_secs(60),
+            skipped_task_name_ids: SkippedTaskNameIds::none(),
+            runs_held_by_worker: Vec::new(),
+        },
+    )
+    .await
+    .expect("claim pass with no held run");
+    assert_eq!(free_claim.claimed.len(), 1);
+    assert_eq!(free_claim.claimed[0].task_run_id, task_run_id);
+}

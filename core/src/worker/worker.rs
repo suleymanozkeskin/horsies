@@ -680,10 +680,13 @@ impl WorkerCoordinator {
 
     /// Whether at least one due, unclaimed attempt of the routes that `modes`
     /// names is ready to claim (ignoring currently skipped task names, paused
-    /// queues, parked rows, and expired deadlines).
+    /// queues, parked rows, expired deadlines, and the task runs that
+    /// `runs_held_by_worker` names: the runs whose earlier attempt this worker
+    /// still holds).
     pub async fn has_due_unclaimed_attempt(
         &self,
         modes: ClaimedModes<'_>,
+        runs_held_by_worker: &[Uuid],
     ) -> Result<bool, WorkerCoordinatorError> {
         let routes: Vec<ClaimRouteInput> = self
             .routes
@@ -702,10 +705,14 @@ impl WorkerCoordinator {
                 .unwrap_or_else(PoisonError::into_inner);
             skips.current(now_tokio)
         };
-        Ok(
-            has_due_unclaimed_attempt(&self.main_pool, self.log, &routes, skipped.as_slice())
-                .await?,
+        Ok(has_due_unclaimed_attempt(
+            &self.main_pool,
+            self.log,
+            &routes,
+            skipped.as_slice(),
+            runs_held_by_worker,
         )
+        .await?)
     }
 
     /// Begins the attempts `attempts`, claimed ahead of the free seats,

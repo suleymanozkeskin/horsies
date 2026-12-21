@@ -29,7 +29,8 @@ use std::collections::{BTreeSet, HashMap};
 use uuid::Uuid;
 
 use super::take_sql::{
-    CLAIM_ATTEMPTS_CAPPED, CLAIM_ATTEMPTS_SIMPLE, CLAIM_WAKE_UPS_CAPPED, CLAIM_WAKE_UPS_SIMPLE,
+    not_held_by_worker, CLAIM_ATTEMPTS_CAPPED, CLAIM_ATTEMPTS_SIMPLE, CLAIM_WAKE_UPS_CAPPED,
+    CLAIM_WAKE_UPS_SIMPLE,
 };
 use super::{
     commit_or_error, duration_to_micros_i64, release_attempt_without_drain, ClaimAttemptsOutcome,
@@ -1013,11 +1014,12 @@ pub(crate) async fn claim_attempts(
 }
 
 /// Whether any due, unclaimed, unparked attempt of the given routes is ready
-/// to claim right now (same eligibility predicates as `CLAIM_ATTEMPTS_SIMPLE`,
+/// to claim right now (the eligibility predicates of `CLAIM_ATTEMPTS_SIMPLE`,
 /// minus permit pools and worker liveness).
 static HAS_DUE_UNCLAIMED_ATTEMPT: TypedStatement = TypedStatement::new(
     "claims_has_due_unclaimed_attempt",
-    "SELECT EXISTS ( \
+    concat!(
+        "SELECT EXISTS ( \
          SELECT 1 \
          FROM unnest($1::int4[], $2::int2[]) AS r(route_id, queue_id) \
          JOIN horsies.horsies_route_priorities rp \
@@ -1037,22 +1039,30 @@ static HAS_DUE_UNCLAIMED_ATTEMPT: TypedStatement = TypedStatement::new(
                AND e.due_at <= horsies.horsies_now() \
                AND (e.deadline IS NULL OR e.deadline > horsies.horsies_now()) \
                AND NOT coalesce(e.task_name_id = ANY($3::int4[]), false) \
+             ",
+        not_held_by_worker!("4"),
+        " \
          ) \
      ) AS has_due",
+    ),
     &[
         ParameterType::Int4Array,
         ParameterType::Int2Array,
         ParameterType::Int4Array,
+        ParameterType::UuidArray,
     ],
 );
 
 /// Whether at least one due attempt of `routes` (not in `skipped_task_name_ids`,
-/// not paused, not parked, not past deadline) is still unclaimed.
+/// not paused, not parked, not past deadline, and not in `runs_held_by_worker`,
+/// the task runs whose earlier attempt the claiming worker still holds) is
+/// still unclaimed.
 pub(crate) async fn has_due_unclaimed_attempt(
     pool: &CorePool,
     log: StatementLog,
     routes: &[ClaimRouteInput],
     skipped_task_name_ids: &[i32],
+    runs_held_by_worker: &[Uuid],
 ) -> Result<bool, BrokerError> {
     if routes.is_empty() {
         return Ok(false);
@@ -1066,6 +1076,7 @@ pub(crate) async fn has_due_unclaimed_attempt(
         .value(&route_ids)
         .value(&queue_ids)
         .value(&skipped_task_name_ids)
+        .value(&runs_held_by_worker)
         .finish();
     let rows = query_on(&mut conn, log, &bound, deadline).await?;
     let row = one_row(rows, &HAS_DUE_UNCLAIMED_ATTEMPT)?;
