@@ -14,6 +14,7 @@ import {
   defineSignal,
   defineTask,
   h,
+  ignore,
   implement,
   ok,
 } from "horsies";
@@ -114,16 +115,18 @@ describe("send and start default retention lives in the core", () => {
         const sentExplicit = assertOk(await rt.app.send(defaultTask, { n: 2 }, { retention: Retention.forever() }));
         const startedDefault = assertOk(await rt.app.start(defaultWorkflow, { n: 3 }));
         const startedExplicit = assertOk(await rt.app.start(defaultWorkflow, { n: 4 }, { retention: Retention.forever() }));
-        assertOk(
-          await rt.app.schedules.create({
-            name: "ts.sr.default.sched",
-            target: defaultTask,
-            input: { n: 5 },
-            pattern: SchedulePattern.interval(Duration.hours(1)),
-            timezone: "UTC",
-            catchUp: 1,
-            reason: "default retention",
-          }),
+        ignore(
+          assertOk(
+            await rt.app.schedules.create({
+              name: "ts.sr.default.sched",
+              target: defaultTask,
+              input: { n: 5 },
+              pattern: SchedulePattern.interval(Duration.hours(1)),
+              timezone: "UTC",
+              catchUp: 1,
+              reason: "default retention",
+            }),
+          ),
         );
 
         // SAFETY: opaque run ids built by this package carry their backing UUID in `_uuid`.
@@ -218,7 +221,7 @@ describe("send and start default retention lives in the core", () => {
       const rt = assertOk(await TestRuntime.create(defs, { url: dbUrl }));
 
       try {
-        assertOk(await rt.app.start(caller, { n: 1 }));
+        ignore(assertOk(await rt.app.start(caller, { n: 1 })));
         assertOk(await rt.runUntilIdle({ maxSteps: 100 }));
         assert.equal(seen.started?._kind, "PERIOD");
         assert.equal(seen.started?._days, 30);
