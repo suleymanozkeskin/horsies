@@ -24,7 +24,6 @@ import assert from "node:assert/strict";
 import { Client } from "pg";
 
 import {
-  Definitions,
   Duration,
   Retry,
   defineDatabaseStepTask,
@@ -54,6 +53,7 @@ import {
   factsOf,
   mixedWorker,
   type Mode,
+  scenarioDefinitions,
 } from "./common.ts";
 
 export const LINGER = Duration.seconds(3);
@@ -626,7 +626,7 @@ export function program(mode: Mode): Program {
     });
   });
 
-  const definitions = Definitions({
+  const definitions = scenarioDefinitions({
     tasks: [
       computeFeeBody,
       quoteFxBody,

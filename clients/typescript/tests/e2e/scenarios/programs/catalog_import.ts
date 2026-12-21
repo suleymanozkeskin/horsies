@@ -14,7 +14,6 @@
 
 import {
   AllOf,
-  Definitions,
   Retry,
   defineDurableFunction,
   defineGraph,
@@ -40,6 +39,7 @@ import {
   membersOf,
   type Mode,
   type WorkerProfileOptions,
+  scenarioDefinitions,
 } from "./common.ts";
 
 export const BUILD_VARIABLE = "HORSIES_E2E_CMP05_BUILD";
@@ -388,7 +388,7 @@ export function program(mode: Mode): Program {
     throw new Error(`rebuild_index: an end that no child of it has: ${JSON.stringify(results)}`);
   });
 
-  const definitions = Definitions({
+  const definitions = scenarioDefinitions({
     tasks: [normalizeBody, shardBody, collectBody, reportBody],
     workflows: [importCatalogBody, rebuildIndexBody, normalizeItemBody, shardIndexBody],
   });

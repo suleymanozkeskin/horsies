@@ -38,6 +38,7 @@ const FAILED_STEP_FLOW = defineDurableFunction({
   execution: "SHARED_ASYNC",
   deadline: Duration.minutes(5),
   retention: Retention.days(1),
+  waitsOn: [FAILED_STEP_TASK],
 });
 
 const DEFINITIONS = Definitions({

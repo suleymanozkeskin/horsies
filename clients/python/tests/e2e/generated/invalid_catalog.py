@@ -165,6 +165,7 @@ NOT_MET_CHECK_CODES: Final[dict[str, str]] = {
     'RUN_LIMIT_KEY_OF_ANOTHER_INPUT': NOT_BUILT + '; a limit key function that reads another input type',
     'RECORD_UNION_MEMBERS_OVERLAP': NOT_BUILT + '; a union of two records of one shape in a declared type (the palette types hold no record union)',
     'TEXT_NOT_UTF8': NOT_BUILT + '; a definition text with a lone surrogate (the palette names are ASCII)',
+    'WAIT_TARGETS_NOT_DECLARED': NOT_BUILT + '; an unnameable step or child call without waits_on (the palette bodies name every target directly)',
 }
 RUST_ONLY_CODES: Final[dict[str, str]] = {
     'BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND': RUST_ONLY,

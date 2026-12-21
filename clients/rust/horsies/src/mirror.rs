@@ -2179,6 +2179,9 @@ pub(crate) fn check_problem_code_to_core(
         CheckProblemCode::ScheduleLimitKeyInvalid => {
             Some(horsies_core::check::CheckProblemCode::ScheduleLimitKeyInvalid)
         }
+        CheckProblemCode::WaitTargetsNotDeclared => {
+            Some(horsies_core::check::CheckProblemCode::WaitTargetsNotDeclared)
+        }
     }
 }
 
@@ -2624,6 +2627,9 @@ pub(crate) fn check_problem_code_of_core(
         }
         horsies_core::check::CheckProblemCode::ScheduleLimitKeyInvalid => {
             Some(CheckProblemCode::ScheduleLimitKeyInvalid)
+        }
+        horsies_core::check::CheckProblemCode::WaitTargetsNotDeclared => {
+            Some(CheckProblemCode::WaitTargetsNotDeclared)
         }
     }
 }

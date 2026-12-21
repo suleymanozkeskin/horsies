@@ -8,7 +8,6 @@
 // at once, the others stand at the gate `probe_hold` (never opened: only a stop ends them).
 
 import {
-  Definitions,
   Duration,
   Retry,
   RunLimit,
@@ -37,6 +36,7 @@ import {
   factsOf,
   type Mode,
   type WorkerProfileOptions,
+  scenarioDefinitions,
 } from "./common.ts";
 
 export const LIMIT_NAME = "dur03_pricing";
@@ -298,7 +298,7 @@ export function program(mode: Mode): Program {
     });
   });
 
-  const definitions = Definitions({ tasks: [priceBody, probeBody], workflows: [repriceBody] });
+  const definitions = scenarioDefinitions({ tasks: [priceBody, probeBody], workflows: [repriceBody] });
 
   const result: Program = {
     mode,

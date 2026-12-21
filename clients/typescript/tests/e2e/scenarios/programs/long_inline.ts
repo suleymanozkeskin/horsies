@@ -7,7 +7,6 @@
 // `INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT`, and the body goes on with that fact.
 
 import {
-  Definitions,
   Duration,
   Retry,
   defineDurableFunction,
@@ -39,6 +38,7 @@ import {
   sharedExecutionOf,
   type Mode,
   type WorkerProfileOptions,
+  scenarioDefinitions,
 } from "./common.ts";
 
 export const WAKE_UP_TIME_LIMIT = Duration.seconds(3);
@@ -181,7 +181,7 @@ export function program(mode: Mode): Program {
 
   const result: Program = {
     mode,
-    definitions: Definitions({ tasks: taskBodies, workflows: workflowBodies }),
+    definitions: scenarioDefinitions({ tasks: taskBodies, workflows: workflowBodies }),
     longInline,
     nap,
   };

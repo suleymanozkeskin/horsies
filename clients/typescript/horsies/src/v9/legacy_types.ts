@@ -633,7 +633,7 @@ export interface DurableFunctionDeclaration<I, O, X extends AnyErrorDefinition> 
   readonly maxStepsPerSegment?: number | undefined;
   /** The wait edges (for the run-limit cycle check) are derived from a scan of the body; `waitsOn` names a target that
    * the scan cannot see. */
-  readonly waitsOn?: readonly (AnyTaskDefinition | AnyWorkflowDefinition)[] | undefined;
+  readonly waitsOn?: readonly (AnyTaskDefinition | DatabaseStepTaskDefinition<unknown, unknown, unknown> | AnyWorkflowDefinition)[] | undefined;
 }
 /** Declares a durable function. 6 required members. `execution` places its wake-ups. Give the body with
  * `implement(definition, async (ctx, input) => ...)`. */

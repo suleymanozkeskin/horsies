@@ -1,7 +1,6 @@
 // Scenario FLT-05: a rolling restart under a durable run.
 
 import {
-  Definitions,
   Duration,
   Retry,
   defineDurableFunction,
@@ -28,6 +27,7 @@ import {
   factsOf,
   type Mode,
   type WorkerProfileOptions,
+  scenarioDefinitions,
 } from "./common.ts";
 
 export const WORKFLOW_DEADLINE = Duration.minutes(15);
@@ -163,7 +163,7 @@ export function program(mode: Mode): Program {
 
   const result: Program = {
     mode,
-    definitions: Definitions({ tasks: taskBodies, workflows: workflowBodies }),
+    definitions: scenarioDefinitions({ tasks: taskBodies, workflows: workflowBodies }),
     onboardingBatch,
     quick,
     held,

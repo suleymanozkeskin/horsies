@@ -110,10 +110,17 @@ async fn create_refuses_a_limited_durable_function_that_runs_an_unlimited_one_th
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn create_accepts_a_durable_parent_with_no_limit_that_runs_a_limited_child_without_naming_it()
-{
+async fn create_refuses_an_unnameable_child_without_waits_on_and_accepts_it_with_waits_on() {
     assert_eq!(
         create_answer("dynamic_parent", programs::dynamic_parent()).await,
+        [CheckProblemCode::WaitTargetsNotDeclared]
+    );
+    assert_eq!(
+        create_answer(
+            "dynamic_parent_with_waits_on",
+            programs::dynamic_parent_with_waits_on()
+        )
+        .await,
         []
     );
 }

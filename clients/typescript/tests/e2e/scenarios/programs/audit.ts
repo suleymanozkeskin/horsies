@@ -13,7 +13,6 @@
 
 import {
   AllOf,
-  Definitions,
   Duration,
   Retry,
   defineDurableFunction,
@@ -42,6 +41,7 @@ import {
   membersOf,
   type Mode,
   type WorkerProfileOptions,
+  scenarioDefinitions,
 } from "./common.ts";
 
 export const HOLD_WINDOW = Duration.minutes(5);
@@ -383,7 +383,7 @@ export function program(mode: Mode): Program {
     },
   });
 
-  const definitions = Definitions({
+  const definitions = scenarioDefinitions({
     tasks: [okWorkBody, badWorkBody, explodeBody, tallyBody],
     workflows: [
       auditBody,

@@ -5,7 +5,6 @@
 // the process-loss codes, so an attempt lost with its worker retries on the next worker.
 
 import {
-  Definitions,
   Duration,
   Retry,
   defineDurableFunction,
@@ -29,6 +28,7 @@ import {
   factsOf,
   type Mode,
   type WorkerProfileOptions,
+  scenarioDefinitions,
 } from "./common.ts";
 
 export const IMPORT_GATE = "import";
@@ -137,7 +137,7 @@ export function program(mode: Mode): Program {
 
   const result: Program = {
     mode,
-    definitions: Definitions({ tasks: [importItemBody], workflows: [batchImportBody] }),
+    definitions: scenarioDefinitions({ tasks: [importItemBody], workflows: [batchImportBody] }),
     batchImport,
     importItem,
   };

@@ -52,14 +52,14 @@ describe("body scan wiring", () => {
     assert.deepEqual(hostProblems(), []);
   });
 
-  it("a parser that fails on the source gives BODY_SOURCE_NOT_AVAILABLE as a finding, not a throw", () => {
+  it("a parser that fails on the source gives BODY_SOURCE_NOT_AVAILABLE and WAIT_TARGETS_NOT_DECLARED, not a throw", () => {
     const problems = hostProblems({
       parseProgram: () => {
         throw new SyntaxError("cannot parse");
       },
     });
 
-    assert.deepEqual(problems.map((p) => p.code), ["BODY_SOURCE_NOT_AVAILABLE"]);
+    assert.deepEqual(problems.map((p) => p.code), ["BODY_SOURCE_NOT_AVAILABLE", "WAIT_TARGETS_NOT_DECLARED"]);
   });
 
   it("check scans the durable bodies with acorn: a body that reads the clock fails the check", () => {

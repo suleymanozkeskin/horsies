@@ -1,11 +1,10 @@
 // The wait targets of a durable function: the definitions whose runs a run of it may wait for.
 //
 // A wait target is a promise that the core keeps: a step whose target is not listed is refused at run time, and
-// the cycle check of the run limits reads the listed targets. A target that is listed and never called can refuse a
-// program that has no cycle; a target that is called and not listed refuses the step. So the list is what the body
-// can call: the `waitsOn` of the definition, and for each call site that the scan saw, the target that it names.
-// A call site whose target the client cannot name from the source text lists every definition of its kind. A body
-// that the scan could not read, or that passes its context on, lists every definition.
+// the cycle check of the run limits reads the listed targets. The list is strictly what the definition declares in
+// `waitsOn` plus the targets that the body scan can name at call sites. An unnameable call, an unreadable body, or a
+// context passed on never expands to every definition in the build; `check` and `create` refuse it with
+// `WAIT_TARGETS_NOT_DECLARED` unless `waitsOn` declares the possible targets.
 
 import type { ContextTargetCall } from "../check/body_scan.ts";
 
@@ -46,17 +45,13 @@ function targetsOf(kind: WaitTargetDto["kind"], candidates: readonly TargetCandi
   return candidates.map((candidate) => ({ kind, name: candidate.name }));
 }
 
-/** The candidates that a call site names, or `fallback` when its target is not one of `candidates`. Pure. */
-function targetsOfCall(
-  kind: WaitTargetDto["kind"],
+function matchCall(
   candidates: readonly TargetCandidate[],
-  fallback: readonly TargetCandidate[],
   call: ContextTargetCall,
-): WaitTargetDto[] {
+): readonly TargetCandidate[] {
   const named = call.target === undefined ? undefined : identifierForm(call.target.slice(call.target.lastIndexOf(".") + 1));
-  const matched = candidates.filter((candidate) => candidate.identifierForm === named);
 
-  return targetsOf(kind, matched.length > 0 ? matched : fallback);
+  return named === undefined ? [] : candidates.filter((candidate) => candidate.identifierForm === named);
 }
 
 function dedupe(targets: readonly WaitTargetDto[]): WaitTargetDto[] {
@@ -78,15 +73,14 @@ function dedupe(targets: readonly WaitTargetDto[]): WaitTargetDto[] {
 function targetsOfScannedCalls(
   calls: readonly ContextTargetCall[],
   candidates: TargetCandidates,
-  workflowsOtherThanSelf: readonly TargetCandidate[],
 ): WaitTargetDto[] {
   return calls.flatMap((call): WaitTargetDto[] => {
     if (TASK_METHODS.has(call.method)) {
-      return targetsOfCall("TASK", candidates.tasks, candidates.tasks, call);
+      return targetsOf("TASK", matchCall(candidates.tasks, call));
     }
 
     if (CHILD_METHODS.has(call.method)) {
-      return targetsOfCall("WORKFLOW", candidates.workflows, workflowsOtherThanSelf, call);
+      return targetsOf("WORKFLOW", matchCall(candidates.workflows, call));
     }
 
     return [];
@@ -94,8 +88,35 @@ function targetsOfScannedCalls(
 }
 
 /**
- * The step targets of a durable function named `self`. A workflow that is the function itself is listed only for a
- * call site that names it, or by `declared`. Pure.
+ * Explains why a body has wait targets that the scan cannot name from call sites, or `undefined` when every call site
+ * was named. Pure.
+ */
+export function unresolvedTargetReason(sites: SeenCallSites, candidates: TargetCandidates): string | undefined {
+  switch (sites.kind) {
+    case "NOT_SCANNED":
+      return "the body could not be scanned, so its step and child targets cannot be named; declare the possible targets in waitsOn";
+    case "SCANNED": {
+      if (sites.contextUse === "PASSED_ON") {
+        return "the body passes its context on, so its step and child targets cannot be named; declare the possible targets in waitsOn";
+      }
+
+      for (const call of sites.calls) {
+        if (TASK_METHODS.has(call.method) && matchCall(candidates.tasks, call).length === 0) {
+          return `the body calls ${call.method} with an unnameable task target (${call.target ?? "expression"}); name the task directly or declare the possible targets in waitsOn`;
+        }
+
+        if (CHILD_METHODS.has(call.method) && matchCall(candidates.workflows, call).length === 0) {
+          return `the body calls ${call.method} with an unnameable workflow target (${call.target ?? "expression"}); name the workflow directly or declare the possible targets in waitsOn`;
+        }
+      }
+
+      return undefined;
+    }
+  }
+}
+
+/**
+ * The step targets of a durable function: what `waitsOn` declares plus the targets that scanned call sites name. Pure.
  */
 export function durableStepTargets(input: {
   readonly declared: readonly WaitTargetDto[];
@@ -103,21 +124,13 @@ export function durableStepTargets(input: {
   readonly candidates: TargetCandidates;
   readonly self: string;
 }): WaitTargetDto[] {
-  const workflowsOtherThanSelf = input.candidates.workflows.filter((candidate) => candidate.name !== input.self);
-  const everything = [...targetsOf("TASK", input.candidates.tasks), ...targetsOf("WORKFLOW", workflowsOtherThanSelf)];
-
   switch (input.sites.kind) {
     case "NOT_SCANNED":
-      return dedupe([...input.declared, ...everything]);
+      return dedupe([...input.declared]);
     case "SCANNED": {
-      const named = targetsOfScannedCalls(input.sites.calls, input.candidates, workflowsOtherThanSelf);
+      const named = targetsOfScannedCalls(input.sites.calls, input.candidates);
 
-      switch (input.sites.contextUse) {
-        case "PASSED_ON":
-          return dedupe([...input.declared, ...named, ...everything]);
-        case "METHOD_CALLS_ONLY":
-          return dedupe([...input.declared, ...named]);
-      }
+      return dedupe([...input.declared, ...named]);
     }
   }
 }

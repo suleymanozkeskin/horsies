@@ -2,7 +2,6 @@
 
 import {
   ChangeOf,
-  Definitions,
   Duration,
   Retry,
   defineDurableFunction,
@@ -24,6 +23,7 @@ import {
   executionOf,
   type Mode,
   type WorkerProfileOptions,
+  scenarioDefinitions,
 } from "./common.ts";
 import { gatedTask, type Done, type Label } from "./gated.ts";
 
@@ -181,7 +181,7 @@ export function program(mode: Mode): Program {
     return err(NoOffer({ item: value.label }));
   });
 
-  const definitions = Definitions({
+  const definitions = scenarioDefinitions({
     tasks: [price.body, hold.body],
     workflows: [sellerBody, buyerBody],
   });

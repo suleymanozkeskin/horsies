@@ -127,6 +127,7 @@ describe("body scan: how the body uses its context", () => {
   it("is METHOD_CALLS_ONLY when the context is only the object of member calls", () => {
     assert.equal(contextUseOf("async (ctx, input) => { await ctx.runStep(task, input); await ctx.sleep(d); }"), "METHOD_CALLS_ONLY");
     assert.equal(contextUseOf("async (ctx) => { await ctx.record(schema, () => Math.random()); }"), "METHOD_CALLS_ONLY");
+    assert.equal(contextUseOf("async () => { return 1; }"), "METHOD_CALLS_ONLY");
   });
 
   it("is PASSED_ON when the context is an argument, is assigned, is a computed member, or is destructured", () => {

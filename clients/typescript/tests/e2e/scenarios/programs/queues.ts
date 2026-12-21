@@ -20,7 +20,6 @@ import {
   AllOf,
   Cap,
   Deadline,
-  Definitions,
   Duration,
   Queue,
   Retry,
@@ -51,6 +50,7 @@ import {
   factsOf,
   type Mode,
   type WorkerProfileOptions,
+  scenarioDefinitions,
 } from "./common.ts";
 
 export const BULK_CAP = 2;
@@ -334,7 +334,7 @@ export function program(mode: Mode): Program {
     return ok({ label: value.label, detail: ends.join(",") });
   });
 
-  const definitions = Definitions({
+  const definitions = scenarioDefinitions({
     tasks: [blocker.body, urgentStep.body, reportTask.body, bulkStep.body, holdUrgent.body, holdBulk.body],
     workflows: [reportGraphBody, sweepBody, rushBody, pauseWatchBody, cappedFanBody, clusterFanBody],
   });

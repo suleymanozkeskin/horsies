@@ -8,7 +8,6 @@
 
 import {
   AllOf,
-  Definitions,
   Duration,
   Retry,
   defineDurableFunction,
@@ -33,6 +32,7 @@ import {
   factsOf,
   type Mode,
   type WorkerProfileOptions,
+  scenarioDefinitions,
 } from "./common.ts";
 
 export const PAID_WINDOW = Duration.minutes(5);
@@ -160,7 +160,7 @@ export function program(): Program {
   });
 
   cached = {
-    definitions: Definitions({
+    definitions: scenarioDefinitions({
       tasks: [confirm.body, receipt.body, ship.body, invoiceLine.body],
       workflows: [fulfilBody, invoiceBody],
     }),

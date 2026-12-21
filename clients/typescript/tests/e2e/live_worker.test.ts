@@ -233,6 +233,7 @@ describe("live worker e2e (app.serve, child hosts, execution profiles, drainWork
         execution: "SHARED_ASYNC", queue: wfQueue,
         deadline: Duration.minutes(5),
         retention: Retention.days(7),
+        waitsOn: [doubleTask],
       });
 
       const graphWf = defineGraph({
@@ -353,6 +354,7 @@ const durableWf = defineDurableFunction({
   execution: "SHARED_ASYNC", queue: wfQueue,
   deadline: Duration.minutes(5),
   retention: Retention.days(7),
+  waitsOn: [doubleTask],
 });
 
 const graphWf = defineGraph({
@@ -650,6 +652,7 @@ process.exit(0);
         execution: "ISOLATED", queue: isoWfQ,
         deadline: Duration.minutes(5),
         retention: Retention.days(7),
+        waitsOn: [isoTask],
       });
 
       const isoDefs = Definitions({
@@ -706,6 +709,7 @@ const isoWf = defineDurableFunction({
   execution: "ISOLATED", queue: isoWfQ,
   deadline: Duration.minutes(5),
   retention: Retention.days(7),
+  waitsOn: [isoTask],
 });
 
 const isoDefs = Definitions({

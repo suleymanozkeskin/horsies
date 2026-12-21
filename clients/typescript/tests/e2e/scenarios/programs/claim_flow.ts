@@ -1,7 +1,6 @@
 // Scenario VER-02: a claims flow and four deploys of it.
 
 import {
-  Definitions,
   Duration,
   Queue,
   Retry,
@@ -25,6 +24,7 @@ import {
   factsOf,
   type Mode,
   type WorkerProfileOptions,
+  scenarioDefinitions,
 } from "./common.ts";
 
 export const BUILD_VARIABLE = "HORSIES_E2E_VER02_BUILD";
@@ -240,7 +240,7 @@ export function program(mode: Mode, build: number): Program {
     throw new Error(`claim ${value.claimId}: pay ended ${JSON.stringify(paid)}`);
   });
 
-  const definitions = Definitions({
+  const definitions = scenarioDefinitions({
     tasks: [intakeBody, assessBody, reviewBody, payBody],
     workflows: [claimBody],
   });

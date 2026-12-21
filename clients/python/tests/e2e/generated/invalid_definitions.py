@@ -925,7 +925,11 @@ def _schedule_and_finding_mutations() -> tuple[DefinitionMutation, ...]:
             check_refuses('GRAPH_CHECK_INPUT_DOES_NOT_ENCODE'),
         ),
         _m('body_discards_an_outcome', body_discards_an_outcome, Passes(frozenset({'OUTCOME_DISCARDED_WITHOUT_IGNORE'}))),
-        _m('body_without_a_source', body_without_a_source, Passes(frozenset({'BODY_SOURCE_NOT_AVAILABLE'}))),
+        _m(
+            'body_without_a_source',
+            body_without_a_source,
+            check_refuses('BODY_SOURCE_NOT_AVAILABLE', 'WAIT_TARGETS_NOT_DECLARED'),
+        ),
     )
 
 

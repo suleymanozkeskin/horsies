@@ -418,7 +418,7 @@ impl Graph for WrappedOrder {
 
 A child outcome adds `EndJoinNotMet` when the child is a graph whose end join was not met (`GraphChildEndReason`, `GraphNodeEndReason`).
 A run that waits for a run of the same definition in a cycle is refused at `check` (`GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR`, `RUN_LIMIT_WAIT_CYCLE`).
-Declare `.waits_on(Definition::definition())` in a spec to state what it waits for when the engine cannot see it.
+A body with a step or child call whose target the engine cannot name, an unreadable body, or a context passed on must declare its possible targets with `.waits_on(Definition::definition())`; `check` refuses it otherwise (`WAIT_TARGETS_NOT_DECLARED`). The wait edges are the named call sites plus `waits_on`.
 List every child, step and hook target in `Definitions` (`DEFINITION_NOT_LISTED`).
 
 ## Start, command and wait

@@ -6,7 +6,9 @@
 //! - `limit_cycle`: durable function A (limit A) runs B (limit B), and B runs A.
 //! - `limit_cycle_through_unlimited`: durable function A (limit A) runs U (no limit), and U runs A.
 //!
-//! - `dynamic_parent`: a durable parent whose body runs a child through a function, so no call names it.
+//! - `dynamic_parent`: a durable parent whose body runs a child through a function without `waits_on`.
+//! - `dynamic_parent_with_waits_on`: the same body declaring `waits_on(LimitedChild::definition())`.
+//! - `dynamic_task_parent`: a durable parent whose body runs a task through a function with `waits_on(WeTask::definition())`.
 //!
 //! The file is included by the unit tests of the crate and by the end-to-end test; it names the crate as `horsies`.
 
@@ -15,7 +17,7 @@ use std::time::Duration;
 use horsies::{
     AllOf, AttemptStop, Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec,
     Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, NoError, Queue, Retention, RunDeadline,
-    RunLimit, RunStop, Task, TaskSpec, WhenFull, WorkflowContext,
+    RunLimit, RunStop, Task, TaskCall, TaskSpec, WhenFull, WorkflowContext,
 };
 
 const QUEUE: Queue = Queue::new("we_q", 1);
@@ -240,11 +242,112 @@ impl DurableFunction for DynamicParent {
     }
 }
 
+struct UnrelatedTask;
+
+impl Task for UnrelatedTask {
+    const NAME: &'static str = "we_unrelated_task";
+    type Input = i64;
+    type Output = i64;
+    type Error = NoError;
+
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, Duration::from_secs(30))
+            .queue(QUEUE)
+            .retention(Retention::days(1))
+    }
+
+    async fn run(_attempt: horsies::Attempt, input: i64) -> Result<i64, AttemptStop<NoError>> {
+        Ok(input)
+    }
+}
+
+struct DynamicParentWithWaitsOn;
+
+#[horsies::workflow]
+impl DurableFunction for DynamicParentWithWaitsOn {
+    const NAME: &'static str = "we_dynamic_parent_declared";
+    const VERSION: u16 = 1;
+    type Input = i64;
+    type Output = i64;
+    type Error = NoError;
+
+    fn spec() -> DurableFunctionSpec<Self> {
+        DurableFunctionSpec::new(Execution::Shared, RunDeadline::NoDeadline)
+            .queue(QUEUE)
+            .retention(Retention::days(1))
+            .waits_on(LimitedChild::definition())
+    }
+
+    async fn run(ctx: WorkflowContext, input: i64) -> Result<i64, RunStop<NoError>> {
+        match ctx.run_child(chosen_child(input)).await {
+            Ok(value) => Ok(value),
+            Err(_refused) => Ok(-1),
+        }
+    }
+}
+
 pub fn dynamic_parent() -> Definitions {
     Definitions::new()
         .task::<WeTask>()
         .durable_function::<DynamicParent>()
         .durable_function::<LimitedChild>()
+}
+
+pub fn dynamic_parent_with_waits_on() -> Definitions {
+    Definitions::new()
+        .task::<WeTask>()
+        .durable_function::<DynamicParentWithWaitsOn>()
+        .durable_function::<LimitedChild>()
+}
+
+pub fn dynamic_parent_with_waits_on_and_unrelated_task() -> Definitions {
+    Definitions::new()
+        .task::<WeTask>()
+        .task::<UnrelatedTask>()
+        .durable_function::<DynamicParentWithWaitsOn>()
+        .durable_function::<LimitedChild>()
+}
+
+fn chosen_task(input: i64) -> TaskCall<i64, i64, NoError> {
+    WeTask::call(input)
+}
+
+struct DynamicTaskParent;
+
+#[horsies::workflow]
+impl DurableFunction for DynamicTaskParent {
+    const NAME: &'static str = "we_dynamic_task_parent";
+    const VERSION: u16 = 1;
+    type Input = i64;
+    type Output = i64;
+    type Error = NoError;
+
+    fn spec() -> DurableFunctionSpec<Self> {
+        DurableFunctionSpec::new(Execution::Shared, RunDeadline::NoDeadline)
+            .queue(QUEUE)
+            .retention(Retention::days(1))
+            .waits_on(WeTask::definition())
+    }
+
+    async fn run(ctx: WorkflowContext, input: i64) -> Result<i64, RunStop<NoError>> {
+        match ctx.run_step(chosen_task(input)).await {
+            Ok(value) => Ok(value),
+            Err(_refused) => Ok(-1),
+        }
+    }
+}
+
+pub fn dynamic_task_parent_with_waits_on() -> Definitions {
+    Definitions::new()
+        .task::<WeTask>()
+        .durable_function::<DynamicTaskParent>()
+}
+
+pub fn dynamic_task_parent_with_waits_on_and_unrelated_task() -> Definitions {
+    Definitions::new()
+        .task::<WeTask>()
+        .task::<UnrelatedTask>()
+        .durable_function::<DynamicTaskParent>()
 }
 
 pub fn unlimited_durable_parent() -> Definitions {

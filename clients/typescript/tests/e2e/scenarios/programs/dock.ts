@@ -12,7 +12,6 @@
 
 import {
   AllOf,
-  Definitions,
   Duration,
   RunLimit,
   defineDurableFunction,
@@ -38,6 +37,7 @@ import {
   factsOf,
   type Mode,
   type WorkerProfileOptions,
+  scenarioDefinitions,
 } from "./common.ts";
 
 export const DOCK_NAME = "lim02_dock";
@@ -336,7 +336,7 @@ export function program(mode: Mode): Program {
     },
   });
 
-  const definitions = Definitions({
+  const definitions = scenarioDefinitions({
     tasks: [unloadBody, logSessionBody, doorHoldBody, coolDownBody],
     workflows: [dockSessionBody, doorSessionBody, dockParentBody, dockGraphBody],
   });

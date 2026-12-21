@@ -199,6 +199,12 @@ export const CHECK_RULES: readonly CheckRule[] = [
     replacement: { kind: "REPLACE_WITH", text: "give the members a required literal field with different values, or make their required fields differ" },
     floors: { kind: "NO_FLOOR_LIST" },
   },
+  {
+    code: CheckProblemCode.WAIT_TARGETS_NOT_DECLARED,
+    text: "A durable body has an unnameable step or child call, an unreadable body, or passes its context on, without declaring its possible targets in waits_on.",
+    replacement: { kind: "REPLACE_WITH", text: "name every step or child target directly at the call site, or declare the possible targets in waits_on" },
+    floors: { kind: "NO_FLOOR_LIST" },
+  },
 ];
 
 export function ruleOf(code: CheckProblemCode): CheckRule | undefined {

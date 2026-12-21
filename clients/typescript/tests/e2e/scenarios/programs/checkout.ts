@@ -6,7 +6,6 @@
 
 import {
   AllOf,
-  Definitions,
   Duration,
   defineDurableFunction,
   defineGraph,
@@ -30,6 +29,7 @@ import {
   factsOf,
   type Mode,
   type WorkerProfileOptions,
+  scenarioDefinitions,
 } from "./common.ts";
 
 export const WORKFLOW_DEADLINE = Duration.minutes(10);
@@ -138,7 +138,7 @@ export function program(mode: Mode): Program {
     throw new Error(`checkout: step ended ${JSON.stringify(step)}`);
   });
 
-  const definitions = Definitions({
+  const definitions = scenarioDefinitions({
     tasks: [charge.body, fulfilNode.body, checkoutStep.body],
     workflows: [fulfilBody, checkoutBody],
   });

@@ -57,6 +57,7 @@ pub enum ClientCheckCode {
     ScheduleOptionNotForTarget,
     TextNotUtf8,
     RecordUnionMembersOverlap,
+    WaitTargetsNotDeclared,
 }
 
 /// Why a code is not a client check code.
@@ -72,7 +73,7 @@ pub enum ClientCheckCodeRefused {
 
 impl ClientCheckCode {
     /// Every client check code, in the order of the catalog.
-    pub const ALL: [ClientCheckCode; 33] = [
+    pub const ALL: [ClientCheckCode; 34] = [
         ClientCheckCode::NodeValueUsedOutsideInput,
         ClientCheckCode::NodeOfAnotherBuilder,
         ClientCheckCode::GraphBuilderReadsClock,
@@ -106,6 +107,7 @@ impl ClientCheckCode {
         ClientCheckCode::ScheduleOptionNotForTarget,
         ClientCheckCode::TextNotUtf8,
         ClientCheckCode::RecordUnionMembersOverlap,
+        ClientCheckCode::WaitTargetsNotDeclared,
     ];
 
     /// The member of the closed catalog of check problem codes. Pure.
@@ -174,6 +176,7 @@ impl ClientCheckCode {
             ClientCheckCode::RecordUnionMembersOverlap => {
                 CheckProblemCode::RecordUnionMembersOverlap
             }
+            ClientCheckCode::WaitTargetsNotDeclared => CheckProblemCode::WaitTargetsNotDeclared,
         }
     }
 
@@ -215,7 +218,8 @@ impl ClientCheckCode {
             | ClientCheckCode::DeclaredErrorIsFinal
             | ClientCheckCode::ScheduleOptionNotForTarget
             | ClientCheckCode::TextNotUtf8
-            | ClientCheckCode::RecordUnionMembersOverlap => CheckSeverity::Problem,
+            | ClientCheckCode::RecordUnionMembersOverlap
+            | ClientCheckCode::WaitTargetsNotDeclared => CheckSeverity::Problem,
         }
     }
 

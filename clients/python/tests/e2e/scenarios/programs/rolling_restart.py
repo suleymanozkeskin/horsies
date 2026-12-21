@@ -127,7 +127,13 @@ def program(mode: Mode) -> Program:
 
     if mode.blocking:
 
-        @horsies.durable_function('flt05_onboarding_batch', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+        @horsies.durable_function(
+            'flt05_onboarding_batch',
+            version=1,
+            execution=execution,
+            deadline=WORKFLOW_DEADLINE,
+            waits_on=(quick, held),
+        )
         def onboarding_batch(ctx: horsies.WorkflowContext, value: BatchIn) -> horsies.WorkflowResult[BatchDone]:
             done: list[str] = []
             for key in STEP_ORDER:
@@ -140,7 +146,13 @@ def program(mode: Mode) -> Program:
 
     else:
 
-        @horsies.durable_function('flt05_onboarding_batch', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+        @horsies.durable_function(
+            'flt05_onboarding_batch',
+            version=1,
+            execution=execution,
+            deadline=WORKFLOW_DEADLINE,
+            waits_on=(quick, held),
+        )
         async def onboarding_batch(
             ctx: horsies.AsyncWorkflowContext, value: BatchIn
         ) -> horsies.WorkflowResult[BatchDone]:

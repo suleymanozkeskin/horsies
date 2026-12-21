@@ -7,7 +7,6 @@
 
 import {
   AllOf,
-  Definitions,
   Duration,
   Retry,
   defineDatabaseStepTask,
@@ -36,6 +35,7 @@ import {
   RETRY_DELAY,
   factsOf,
   membersOf,
+  scenarioDefinitions,
 } from "./common.ts";
 import {
   ApprovalExpired,
@@ -463,7 +463,7 @@ export function program(): Program {
   });
 
   cached = {
-    definitions: Definitions({
+    definitions: scenarioDefinitions({
       tasks: [priceBody, reserveBody, packBody, sealBody, shipBody, summarizeBody, recordOrderRowBody],
       workflows: [batchBody, orderBody, packOrderBody],
     }),

@@ -2,7 +2,6 @@
 
 import {
   AllOf,
-  Definitions,
   Duration,
   Retry,
   defineGraph,
@@ -26,6 +25,7 @@ import {
   factsOf,
   type Mode,
   type WorkerProfileOptions,
+  scenarioDefinitions,
 } from "./common.ts";
 import { gatedTask, type Done, type Label } from "./gated.ts";
 
@@ -186,7 +186,7 @@ export function program(mode: Mode): Program {
     },
   });
 
-  const definitions = Definitions({
+  const definitions = scenarioDefinitions({
     tasks: [submit.body, payBody, bookBody, auditBody],
     workflows: [expenseApprovalBody],
   });

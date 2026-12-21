@@ -2,7 +2,6 @@
 
 import {
   AllOf,
-  Definitions,
   Retry,
   defineDurableFunction,
   defineGraph,
@@ -26,6 +25,7 @@ import {
   factsOf,
   type Mode,
   type WorkerProfileOptions,
+  scenarioDefinitions,
 } from "./common.ts";
 import { gatedTask, type Done, type Label } from "./gated.ts";
 
@@ -211,7 +211,7 @@ export function program(mode: Mode): Program {
     return ok({ label: value.label });
   });
 
-  const definitions = Definitions({
+  const definitions = scenarioDefinitions({
     tasks: [payout.body, closeBody],
     workflows: [batchBody, childDurableBody, childGraphBody],
   });

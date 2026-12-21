@@ -10,7 +10,6 @@
 // `cooperative: false` they never look at it (the stubborn program of the bug test).
 
 import {
-  Definitions,
   Duration,
   defineDurableFunction,
   defineSignal,
@@ -26,6 +25,7 @@ import {
   executionOf,
   type Mode,
   type WorkerProfileOptions,
+  scenarioDefinitions,
 } from "./common.ts";
 import { gatedTask, type Done, type Label } from "./gated.ts";
 
@@ -154,7 +154,7 @@ export function program(mode: Mode, options: { readonly cooperative?: boolean } 
     throw new Error(`${value.label}: settle ended ${JSON.stringify(settled)}`);
   });
 
-  const definitions = Definitions({
+  const definitions = scenarioDefinitions({
     tasks: [assess.body, verifyStep.body, settle.body],
     workflows: [claimBody, verifyBody],
   });

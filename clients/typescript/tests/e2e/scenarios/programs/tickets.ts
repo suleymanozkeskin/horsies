@@ -6,7 +6,6 @@
 // harness sends more replies. The run returns the transcript: the four reply texts in the order that it took them.
 
 import {
-  Definitions,
   Duration,
   Retry,
   defineDurableFunction,
@@ -31,6 +30,7 @@ import {
   factsOf,
   type Mode,
   type WorkerProfileOptions,
+  scenarioDefinitions,
 } from "./common.ts";
 
 export const REPLIES_PER_TICKET = 4;
@@ -187,7 +187,7 @@ export function program(mode: Mode): Program {
     return ok({ ticketId: value.ticketId, texts });
   });
 
-  const definitions = Definitions({
+  const definitions = scenarioDefinitions({
     tasks: [openBody, logBody],
     workflows: [ticketBody],
   });

@@ -6,7 +6,6 @@
 
 import {
   AllOf,
-  Definitions,
   Duration,
   Retry,
   defineDurableFunction,
@@ -34,6 +33,7 @@ import {
   factsOf,
   type Mode,
   type WorkerProfileOptions,
+  scenarioDefinitions,
 } from "./common.ts";
 
 export const SIGNAL_WINDOW = Duration.minutes(5);
@@ -197,7 +197,7 @@ export function program(mode: Mode): Program {
     },
   });
 
-  const definitions = Definitions({
+  const definitions = scenarioDefinitions({
     tasks: [billBody, recordBody],
     workflows: [sessionBody, sessionGraphBody],
   });

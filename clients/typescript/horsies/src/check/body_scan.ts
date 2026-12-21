@@ -380,14 +380,18 @@ export function scanBody(input: BodyScanInput, parse: ParseProgram): BodyScanOut
   }
 
   const declared = declaredNames(parsed.fn);
+  const params = nodesOf(field(parsed.fn, "params"));
   const contextName = firstParameterName(parsed.fn);
   const groups = input.bodyKind === "GRAPH_BUILDER" ? BUILDER_RULES : DURABLE_BODY_RULES;
   const findings: BodyFinding[] = [];
   const stepCalls: ContextTargetCall[] = [];
   const inlineStepCalls: ContextTargetCall[] = [];
   // The parameter that names the context is the declaration, not a use of it.
-  const memberObjects = new WeakSet<AstNode>(nodesOf(field(parsed.fn, "params")).slice(0, 1));
-  let contextUse: BodyCallFacts["contextUse"] = contextName === undefined ? "PASSED_ON" : "METHOD_CALLS_ONLY";
+  const memberObjects = new WeakSet<AstNode>(params.slice(0, 1));
+  // A body with no parameter cannot use the context; a parameter that is not a plain name (a destructuring or a
+  // pattern) may pass the context on where the scan cannot follow it.
+  let contextUse: BodyCallFacts["contextUse"] =
+    contextName === undefined && params.length > 0 ? "PASSED_ON" : "METHOD_CALLS_ONLY";
 
   const report = (code: BodyFindingCode, node: AstNode, construct: string): void => {
     findings.push({ code, position: positionOf(node, parsed.shift), construct });

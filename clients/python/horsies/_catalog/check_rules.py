@@ -224,6 +224,12 @@ CHECK_RULES: Final[tuple[CheckRule, ...]] = (
         replacement='give the members a required literal field with different values, or make their required fields differ',
         floors='NO_FLOOR_LIST',
     ),
+    CheckRule(
+        code=CheckProblemCode.WAIT_TARGETS_NOT_DECLARED,
+        text='A durable body has an unnameable step or child call, an unreadable body, or passes its context on, without declaring its possible targets in waits_on.',
+        replacement='name every step or child target directly at the call site, or declare the possible targets in waits_on',
+        floors='NO_FLOOR_LIST',
+    ),
 )
 
 
