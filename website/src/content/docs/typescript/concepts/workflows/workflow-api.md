@@ -326,7 +326,7 @@ failing [lint, unit]: END_JOIN_NOT_MET
 | `execution` | `"SHARED_ASYNC"`, `"SHARED_THREAD"` or `"ISOLATED"`: the kind of seat that runs the wake-ups of the run, and the builder with them. The tasks of the nodes have their own `execution`. |
 | `deadline` | A `Duration`, or `null` as a written choice for no deadline. A run that is open at its deadline ends `DEADLINE_PASSED`. |
 | `signals` | The signals that the graph receives. A graph takes only signals with no reply. |
-| `queue`, `retention`, `published`, `endHooks`, `runLimit`, `waitsOn` | As for a durable function. |
+| `queue`, `retention`, `published`, `endHooks`, `runLimit`, `waitsOn` | As for a durable function. `waitsOn` names possible step and child targets that the body scan cannot see; an unnameable durable body without it is refused with `WAIT_TARGETS_NOT_DECLARED`. |
 
 The body has two parts:
 

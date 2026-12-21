@@ -225,7 +225,7 @@ first run: COMPLETED
 
 ## `app.ops.health()`
 
-The report has `workers` and `checks`. A worker is `WORKER_FACTS` (a snapshot) or `WORKER_WITHOUT_SNAPSHOT` (registered, no snapshot yet; this covers its first boot until its partition coverage pass returns).
+The report has `workers` and `checks`. A worker is `WORKER_FACTS` (a snapshot) or `WORKER_WITHOUT_SNAPSHOT` (registered, not yet reported and no snapshot yet; this covers its first boot until its partition coverage pass returns).
 
 | Field of `WORKER_FACTS` | Meaning |
 |-------------------------|---------|

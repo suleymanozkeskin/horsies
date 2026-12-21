@@ -53,6 +53,7 @@ A worker describes its child processes with `SharedAsyncProcesses`, `SharedThrea
 - A write that makes a run claimable owes a notice on the doorbell of its claim route: a send, a retry, a workflow start, an armed wake-up, a queue resume. The notice is `NOTIFY` on `horsies_route_<route id>`. After the commit, the notice reaches the workers that serve the route.
 - A worker keeps one listener for all its routes. A notice that arrives wakes one claim turn. A burst of notices wakes the loop once.
 - A lost notice does not lose a run. The claim loop also claims on a safety poll every 5 seconds, and after a reconnect of the listener.
+- A task doorbell pre-empts a lingering wake-up only when a due attempt of its budget is still unclaimed. A doorbell that arrives after the claim that already seated the attempt does not suspend the wake-up whose step runs; the claim check excludes the runs that the worker holds.
 - A claim takes a lease on the run. A worker that stops renewing the leases of its runs loses them: see Liveness below.
 
 ## Liveness and Recovery

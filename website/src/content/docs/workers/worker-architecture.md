@@ -46,6 +46,8 @@ User code never runs in the worker process. A crash, an out-of-memory kill or a 
 3. **Run.** The child runs the body. The calls of the attempt go through the worker process.
 4. **End.** The worker writes the end of the attempt, in groups of up to 64 ends per transaction, and the retry, if the policy has one.
 
+After a child exits, the worker reads the result frames that the child already wrote until the reader ends or the drain deadline passes (5 s), counted once from the observed exit. A result frame from a finished attempt is not read as a lost channel under load; a helper that keeps the socket open still reports the child's death at the latest at the drain deadline.
+
 A task-only child holds no database connection. A child that serves workflow wake-ups holds one connection for the wake-up transaction and `database_step_connections` connections for database steps.
 
 ## Where the Time Limits Live
@@ -59,6 +61,8 @@ A task-only child holds no database connection. A child that serves workflow wak
 | `shutdown_wait_limit` | 300 s | The longest wait of a stopping worker for its running work. |
 
 See [Heartbeats & Recovery](/horsies/workers/heartbeats-recovery/) for what these times do.
+
+Workflows also have a wake-up time limit (`WorkflowPolicy::wake_up_time_limit`, default 60 s). A wake-up that overruns it is charged to its own code: an overrun that fires inside an inline step stays charged to the step's code through the step's end write, so the step ends with `INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT` and the wake-up with `TIME_LIMIT_ALONE_IN_OWN_CODE` or `TIME_LIMIT_ON_SHARED_SEAT`, never `TIME_LIMIT_IN_DATABASE_CALL`. Repeated attributed overruns count toward `wake_up_crash_limit`; only time inside a horsies database call is not charged.
 
 ## Stop the Worker
 
@@ -208,7 +212,7 @@ check PINNED_RANGES: PASSING
 check ENDING_RUNS: PASSING
 ```
 
-A `WorkerFacts` also holds the memory and CPU of the worker and its children, the queues that it serves, the `tasks_without_body` that it claimed and released, and the state of its telemetry. A worker that has registered and not yet written a snapshot appears as `WorkerWithoutSnapshot`; this covers its first boot until its partition coverage pass returns. `FUTURE_ID_RANGES` is the readiness check for sends: a send during that first boot is refused with `ID_RANGE_NOT_OPEN` (a `TransientError` with retry `LATER`), and a fire by hand with `ID_RANGE_CLOSED`. Both clear when the worker's coverage pass ends; repeat the call after the check passes.
+A `WorkerFacts` also holds the memory and CPU of the worker and its children, the queues that it serves, the `tasks_without_body` that it claimed and released, and the state of its telemetry. A worker that has registered and not yet written a snapshot reads as not yet reported (`WorkerWithoutSnapshot`); this covers its first boot until its partition coverage pass returns. `FUTURE_ID_RANGES` is the readiness check for sends: a send during that first boot is refused with `ID_RANGE_NOT_OPEN` (a `TransientError` with retry `LATER`), and a fire by hand with `ID_RANGE_CLOSED`. Both clear when the worker's coverage pass ends; repeat the call after the check passes.
 
 ## Next Steps
 

@@ -324,9 +324,9 @@ When you only have a run id (for example from a log line or another service), bu
 
 Id-only refs are accepted by the calls that act on an existing run, and the core locates the run by id on the database:
 
-- **Read and wait:** `app.state`, `app.wait`, `ctx.waitFirst`, `ctx.waitAll`
+- **Reads and waits:** `app.state`, `app.input`, `app.attempts`, `app.steps`, `app.history`, `app.published`, `app.wait`, `app.waitChange`, `app.waitPublished`, `app.waitOutput`, and the context forms `ctx.state`, `ctx.published`, `ctx.waitFirst`, `ctx.waitAll`
 - **Signal and end request:** `app.signal`, `ctx.signal`, `app.requestEnd`, `ctx.requestEnd`
-- **Commands and cancel:** `app.pause`, `app.resume`, `app.unblock`, `app.fail`, `app.cancel`, and their context forms
+- **Commands and cancel:** `app.pause`, `app.resume`, `app.unblock`, `app.fail`, `app.cancel`, `app.moveToVersion`, and their context forms
 - **Rerun:** `app.rerun`, `app.rerunKeyed`, and caller-transaction `tx.rerun` / `tx.rerunKeyed` (both on the horsies database and in an app outbox, where the relay locates the run by id and keeps the workflow form from the ref's type)
 
 Inside a durable function, location-bearing calls send `not_known` as the target retention so the core resolves the run's real retention class. Replays of recorded reads check the journal before locating the target.

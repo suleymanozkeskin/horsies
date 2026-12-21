@@ -289,6 +289,29 @@ Replay needs a body that makes the same calls in the same order, given the same 
 
 `horsies check` scans the body for direct reads of a clock, randomness, files and the network. See [Versions and Patches](#versions-and-patches) for a code change that keeps open runs valid.
 
+## Declare Wait Targets
+
+The wait edges of a durable function version are the tasks and child workflows that its body names at step and child call sites, plus the targets declared in `waits_on`. `waits_on=(task_or_workflow, ...)` on `@horsies.durable_function` declares possible step or child targets that the body scan cannot name: a call through a helper or a variable, a body the scan cannot read, or a context passed to another function. `@horsies.graph` accepts `waits_on` too.
+
+`horsies check` and `AsyncHorsies.create` refuse a durable body with an unnameable step or child call, an unreadable body, or a context passed on, when it declares no `waits_on`, with the problem `WAIT_TARGETS_NOT_DECLARED`. Name every possible target in `waits_on`, or name each target directly at its call site. The wait edges stay the same when the build adds an unrelated task or workflow, so the next deploy does not refuse the version with `VERSION_DEFINITION_CONFLICT`.
+
+<!-- check: skip partial -- shows a step chosen by a helper and its declared wait target -->
+```python
+@horsies.durable_function(
+    "settle_order",
+    version=1,
+    execution=Execution.SHARED,
+    deadline=timedelta(hours=1),
+    waits_on=(charge_card, refund_card),
+)
+async def settle_order(ctx: AsyncWorkflowContext, order: Order) -> WorkflowResult[Receipt, OrderError]:
+    picked = pick_card_task(order)
+    outcome = await ctx.run_step(picked, order)
+    if isinstance(outcome, Completed):
+        return Ok(Receipt(order.order_id))
+    return Err(OrderRefused(order_id=order.order_id))
+```
+
 ## The Calls of the Context
 
 | Call | What it does |

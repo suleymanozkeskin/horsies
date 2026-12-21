@@ -32,6 +32,14 @@ a name, a detail and `HealthCheckStatus::Passing` or `Failing`. The named checks
 `FutureIdRanges`, `FeedReaderLag` and `TaskBodyMissing`. A worker state is `WorkerStateCode::Live`,
 `DrainRequested` or `DeclaredDead`.
 
+A worker writes its first snapshot only after its first partition coverage pass; until then it reads as not yet
+reported and its entry is `WorkerEntry::WithoutSnapshot { id, state, started_at, last_beat_at }` instead of
+`WorkerEntry::Reported`, and its beats continue while the pass runs. `FUTURE_ID_RANGES` is the readiness check for sends: a send or start during that
+first boot is refused with `ID_RANGE_NOT_OPEN` (a transient error with retry `Later`), and a fire by hand with
+`ID_RANGE_CLOSED`. Both clear when the coverage pass ends; repeat the call after the check passes. Before any worker
+has registered a retention class, `FUTURE_ID_RANGES` passes with zero classes ahead and a send is refused with
+`RETENTION_CLASS_NOT_REGISTERED`.
+
 ## Database Time and Workers
 
 - `app.ops().database_time().await` gives the database clock as a `Timestamp`. Use it to pin a run-list snapshot while

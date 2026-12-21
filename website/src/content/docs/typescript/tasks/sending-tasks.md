@@ -223,7 +223,7 @@ Each call takes these options. Each item of a batch takes the same options.
 | `delay` | A `Duration` from now, or a `Date`. The run is not claimable before then. |
 | `deadline` | `Deadline.firstAttempt({ startBy })`: only the first attempt must begin by then. `Deadline.everyAttempt({ startBy })`: every attempt, retries included, must begin by then. `startBy` is a `Duration` from the due time or a `Date`. A run that cannot begin in time ends with a `DEADLINE_PASSED_*` code. |
 | `priority` | 1 to 100. 1 is the highest. The default is the priority of the queue. |
-| `retention` | A `Retention` that replaces the retention of the task for this run. |
+| `retention` | A `Retention` for this run. Absent: the call carries none and the core uses the retention class of the registered task definition. |
 | `queue` | A `Queue` that replaces the queue of the task for this run. |
 
 A call keeps repeating a lost write, always with the same run id, for the `giveUpAfter` time of `Horsies.create` (default 5 seconds). Then it gives `NOT_SENT` or `MAYBE_SENT`.

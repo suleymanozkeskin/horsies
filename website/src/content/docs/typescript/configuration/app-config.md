@@ -216,6 +216,8 @@ initech: sent
 
 `Retention.days(count)` keeps the record of an ended run for 1 to 18,250 whole days. `Retention.forever()` keeps it for ever. A definition names its own with `retention:`. `Definitions({ defaultRetention })` sets the value for a definition that names none. The default is 7 days.
 
+The core resolves the retention of a run. A send or start with no `retention` option carries none; the core takes the registered class of the definition: its `retention`, else the `defaultRetention` of `Definitions`. A call that names `retention` uses that class for the run. The class must be registered: a registration or call that names a class with no registered worker returns `RETENTION_CLASS_NOT_REGISTERED`. A schedule with no `retention` uses the class of its target. When a worker registers an existing workflow name and version with another declared `retention`, new runs of that version use the new class; open runs keep the class they started with.
+
 ## Cluster Settings
 
 `worker.cluster` holds the settings that every process of the cluster shares. Each worker registers them.
