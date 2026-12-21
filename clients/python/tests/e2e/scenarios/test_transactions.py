@@ -15,7 +15,14 @@ from tests.conftest import create_temp_database, drop_temp_database
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
-from tests.e2e.scenarios.harness import live_worker_id, open_app, wait_for_workers, wait_until, when_range_open
+from tests.e2e.scenarios.harness import (
+    IDLE_IN_TRANSACTION_SESSION_TIMEOUT,
+    live_worker_id,
+    open_app,
+    wait_for_workers,
+    wait_until,
+    when_range_open,
+)
 from tests.e2e.scenarios.helpers_a import check_fresh_app_reads
 from tests.e2e.scenarios.programs import intake, storefront
 from tests.e2e.scenarios.programs.intake import OrderRef, Paid
@@ -276,7 +283,9 @@ async def test_txn_02_storefront_on_its_own_database(scenario: Scenario) -> None
     """The outbox of a separate app database: a poll relay delivers durable starts, a LISTEN relay delivers task sends
     and signals, and a worker killed after an apply and before its delete loses no effect and causes no second run."""
     prog = storefront.program()
-    app_admin_url, app_db_name, app_db_url = create_temp_database()
+    app_admin_url, app_db_name, app_db_url = create_temp_database(
+        idle_in_transaction_timeout=IDLE_IN_TRANSACTION_SESSION_TIMEOUT
+    )
     poll: Any = None
     listen: Any = None
     try:

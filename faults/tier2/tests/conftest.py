@@ -25,6 +25,7 @@ from faults.tier1.app import instance
 from faults.tier1.app.config import ProfileTiming, build_app_config, load_profile_timing
 from faults.tier1.harness.db import (
     ensure_external_tables,
+    set_current_database_idle_timeout,
     wait_for_app_connection,
     wait_postgres,
 )
@@ -286,6 +287,7 @@ class Tier2FaultEnv:
 
     async def install_schema_fresh(self) -> None:
         """Install the Horsies schema on the active primary by starting one worker, then stop it."""
+        set_current_database_idle_timeout(self.primary_direct_db_url)
         self.docker.ensure_running_fresh('worker')
         try:
             await asyncio.to_thread(
@@ -310,6 +312,7 @@ class Tier2FaultEnv:
 
         self.docker.ensure_running_fresh('pg-primary')
         wait_postgres(self.primary_direct_db_url, timeout_s=POSTGRES_READY_TIMEOUT_S)
+        set_current_database_idle_timeout(self.primary_direct_db_url)
 
         self.docker.ensure_running_fresh('pg-standby')
         wait_postgres(self.standby_direct_db_url, timeout_s=STANDBY_READY_TIMEOUT_S)
@@ -809,6 +812,7 @@ async def tier2_env() -> AsyncGenerator[Tier2FaultEnv, None]:
 
     toxiproxy.wait_ready(timeout_s=TOXIPROXY_READY_TIMEOUT_S)
     wait_postgres(primary_direct_db_url, timeout_s=POSTGRES_READY_TIMEOUT_S)
+    set_current_database_idle_timeout(primary_direct_db_url)
     wait_postgres(standby_direct_db_url, timeout_s=STANDBY_READY_TIMEOUT_S)
     wait_sync_standby_ready(
         primary_direct_db_url,

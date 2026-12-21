@@ -58,6 +58,7 @@ services:
       - fault_shared:/fault-shared
       - ./postgres/primary-entrypoint.sh:/etc/tier2-postgres/primary-entrypoint.sh:ro
       - ./postgres/primary-init.sh:/docker-entrypoint-initdb.d/01-replication.sh:ro
+      - ./postgres/idle-timeout-init.sql:/docker-entrypoint-initdb.d/02-idle-timeout.sql:ro
     networks:
       - fault_net
 
@@ -345,6 +346,7 @@ services:
       - pg_faketime_data:/var/lib/postgresql/data
       - fault_shared:/fault-shared
       - ./postgres/faketime-entrypoint.sh:/etc/tier2-postgres/faketime-entrypoint.sh:ro
+      - ./postgres/idle-timeout-init.sql:/docker-entrypoint-initdb.d/02-idle-timeout.sql:ro
     networks:
       - fault_net
 

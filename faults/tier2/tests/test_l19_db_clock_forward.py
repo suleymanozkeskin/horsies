@@ -41,6 +41,7 @@ from faults.tier1.harness.db import (
     ensure_external_tables,
     fetch_external_write_summary,
     fetch_worker_beat_state,
+    set_current_database_idle_timeout,
     wait_postgres,
 )
 from faults.tier1.harness.docker_ctl import ChildProcState
@@ -479,6 +480,7 @@ async def test_l19_db_clock_forward(tier2_env: Tier2FaultEnv) -> None:
 
             await asyncio.to_thread(tier2_env.docker.ensure_running_fresh, 'pg-faketime')
             await asyncio.to_thread(wait_postgres, faketime_db_url, timeout_s=POSTGRES_READY_TIMEOUT_S)
+            await asyncio.to_thread(set_current_database_idle_timeout, faketime_db_url)
             pg_start_state = await asyncio.to_thread(tier2_env.docker.inspect, 'pg-faketime')
             pg_start_postmaster = await asyncio.to_thread(fetch_pg_postmaster_start_time, faketime_db_url)
 

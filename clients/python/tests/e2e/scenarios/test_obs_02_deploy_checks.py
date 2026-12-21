@@ -91,6 +91,13 @@ async def test_obs_02_check_live_names_what_a_deploy_would_break_and_the_command
         # The test server has settings of its own that the live check names (they have the subject `server`); they are
         # the same in every check of this scenario. Every other problem belongs to the program.
         baseline = server_problems(await app.ops.check_live())
+        idle_codes = (
+            horsies.CheckProblemCode.IDLE_TRANSACTION_TIMEOUT_OFF,
+            horsies.CheckProblemCode.IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT,
+        )
+        assert not [problem for problem in baseline if problem[0] in idle_codes], baseline
+        worker_check = await run_check(url, SHARED_WORKER_BUILD)
+        assert not [code for code in idle_codes if code.value in worker_check.stderr], worker_check.stderr
         runs: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         for label in (P1, P2):
             started = await when_range_open(lambda label=label: app.start(permit_review, Permit(permit_id=label)))

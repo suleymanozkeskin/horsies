@@ -21,9 +21,18 @@ from enum import Enum
 from typing import Any, Final
 
 import psycopg
+from psycopg import sql
 from psycopg.rows import dict_row
 
 from faults.tier1.harness.caller_tx import BackendRow
+
+IDLE_IN_TRANSACTION_SESSION_TIMEOUT: Final = '30s'
+"""The `idle_in_transaction_session_timeout` of each fault database.
+
+The source is the default worker `wake_up_time_limit` of 60 s (the fault workers declare no override;
+`DEFAULT_WAKE_UP_TIME_LIMIT_MICROS` of `core/src/core/defaults.rs`). `check_live` requires the timeout strictly below
+that limit (`IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT`). The server setting stays untouched; the harness
+sets this value per database with `ALTER DATABASE ... SET`."""
 
 POSTGRES_CONNECT_TIMEOUT_S: Final = 3
 POSTGRES_READY_POLL_S: Final = 0.3
@@ -89,6 +98,32 @@ CREATE TABLE IF NOT EXISTS fault_send_in_orders (
     created_at timestamp with time zone NOT NULL DEFAULT now()
 );
 """
+
+
+def set_database_idle_timeout(admin_db_url: str, db_name: str) -> None:
+    """Set the fault harness idle-in-transaction timeout on the database `db_name` through `admin_db_url`."""
+    with psycopg.connect(admin_db_url, autocommit=True) as conn:
+        conn.execute(
+            sql.SQL('ALTER DATABASE {} SET idle_in_transaction_session_timeout = {}').format(
+                sql.Identifier(db_name),
+                sql.Literal(IDLE_IN_TRANSACTION_SESSION_TIMEOUT),
+            )
+        )
+
+
+def set_current_database_idle_timeout(db_url: str) -> None:
+    """Set the fault harness idle-in-transaction timeout on the database that `db_url` names."""
+    with psycopg.connect(db_url, autocommit=True) as conn:
+        row = conn.execute('SELECT current_database()').fetchone()
+        if row is None:
+            raise RuntimeError('current_database() returned no row')
+        db_name = str(row[0])
+        conn.execute(
+            sql.SQL('ALTER DATABASE {} SET idle_in_transaction_session_timeout = {}').format(
+                sql.Identifier(db_name),
+                sql.Literal(IDLE_IN_TRANSACTION_SESSION_TIMEOUT),
+            )
+        )
 
 
 def wait_postgres(db_url: str, *, timeout_s: float = 45.0) -> None:
