@@ -1502,6 +1502,143 @@ async fn durable_inline_step_replays_once_and_emits_code_22_on_wake_up_time_limi
     let _events = crate::feed::support::assert_pending_events_known(fx.db.url()).await;
 }
 
+/// When the wake-up time limit fires inside an inline step body, committing the
+/// step end must keep `WakeUpPhase::InlineStep` instead of switching to
+/// `WakeUpPhase::HorsiesDbCall`. Otherwise the host's deadline sleep racing
+/// against the step's end write misattributes the wake-up as unblamed
+/// `TimeLimitInDatabaseCall` instead of `TimeLimitAloneInOwnCode` on an
+/// isolated seat or `TimeLimitOnSharedSeat` on a shared seat.
+#[tokio::test]
+async fn inline_step_time_limit_keeps_inline_phase_during_end_write() {
+    use crate::worker::executor::protocol::WakeUpPhase;
+    use crate::worker::executor::wake_up_host::{
+        resolve_wake_up_time_limit_code, WakeUpPhaseTracker, WakeUpSeatKind,
+    };
+
+    let fx = DurableFixture::new().await;
+    let run_id = fx.start_parent(b"{}").await;
+    let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let phase = WakeUpPhaseTracker::new(WakeUpPhase::ReplayOrUserCode);
+    let body_started = Arc::new(tokio::sync::Notify::new());
+    let body_started_in = Arc::clone(&body_started);
+    let tight_opts = DurableRunOptions {
+        wake_up_time_limit: Duration::from_millis(120),
+        phase: phase.clone(),
+        ..DurableRunOptions::for_test_url(fx.db.url())
+    };
+    let pool = Arc::clone(&fx.pool);
+
+    let turn = tokio::spawn(async move {
+        run_durable_wake_up(pool, StatementLog::Off, &begun, &tight_opts, |ctx| {
+            let body_started_in = Arc::clone(&body_started_in);
+            Box::pin(async move {
+                let _ = ctx
+                    .inline_step(
+                        "work.inline",
+                        b"\"slow\"".to_vec(),
+                        InlineStepConfig::default(),
+                        &[],
+                        move |_| {
+                            let body_started_in = Arc::clone(&body_started_in);
+                            async move {
+                                body_started_in.notify_one();
+                                tokio::time::sleep(Duration::from_secs(5)).await;
+                                Ok(b"\"too-late\"".to_vec())
+                            }
+                        },
+                    )
+                    .await?;
+                Ok(DurableBodyResult::Completed(b"ok".to_vec()))
+            })
+        })
+        .await
+    });
+
+    // Wait until the inline body is running under WakeUpPhase::InlineStep, then
+    // lock the workflow run row on a separate connection so the step's
+    // `finish_inline_failure_tx` blocks deterministically on Postgres.
+    body_started.notified().await;
+    let lock_client = fx.db.client();
+    lock_client.batch_execute("BEGIN").await.unwrap();
+    let _locked = lock_client
+        .query_one(
+            "SELECT id FROM horsies.horsies_workflow_runs WHERE id = $1 FOR UPDATE",
+            &[&run_id],
+        )
+        .await
+        .unwrap();
+
+    // Wait until `finish_inline_failure_tx` is blocked on our row lock.
+    let (observer, observer_conn) = tokio_postgres::connect(fx.db.url(), tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    let observer_task = tokio::spawn(async move {
+        let _ = observer_conn.await;
+    });
+    let mut blocked = false;
+    let wait_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while tokio::time::Instant::now() < wait_deadline {
+        let count: i64 = observer
+            .query_one(
+                "SELECT count(*) FROM pg_stat_activity \
+                 WHERE wait_event_type = 'Lock' \
+                   AND query LIKE '%FOR UPDATE%' \
+                   AND datname = current_database()",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        if count > 0 {
+            blocked = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    let phase_during_end = phase.current();
+    lock_client.batch_execute("ROLLBACK").await.unwrap();
+    drop(observer);
+    let _ = observer_task.await;
+
+    let report = turn.await.unwrap().unwrap();
+    assert!(
+        blocked,
+        "finish_inline_failure_tx never blocked on the workflow run row lock"
+    );
+    assert!(matches!(
+        report.outcome,
+        DurableTurnOutcome::WakeUpTimeLimit { .. }
+    ));
+    assert_eq!(phase_during_end, WakeUpPhase::InlineStep);
+    assert_eq!(
+        resolve_wake_up_time_limit_code(WakeUpSeatKind::Alone, phase_during_end, true),
+        SeatEndCode::TimeLimitAloneInOwnCode
+    );
+    assert_eq!(
+        resolve_wake_up_time_limit_code(WakeUpSeatKind::Shared, phase_during_end, true),
+        SeatEndCode::TimeLimitOnSharedSeat
+    );
+
+    let code22_row = lock_client
+        .query_one(
+            "SELECT e.ended_how, ec.code \
+             FROM horsies.horsies_task_runs r \
+             JOIN horsies.horsies_task_run_ends e \
+               ON e.task_run_id = r.id AND e.retention_class_id = r.retention_class_id \
+             JOIN horsies.horsies_error_codes ec ON ec.error_code_id = e.error_code_id \
+             WHERE r.workflow_run_id = $1 AND r.step_seq = 1",
+            &[&run_id],
+        )
+        .await
+        .unwrap();
+    assert_eq!(code22_row.get::<_, Option<i16>>("ended_how"), Some(22));
+    assert_eq!(
+        code22_row.get::<_, String>("code"),
+        BuiltInCode::InlineStepStoppedByWakeUpTimeLimit.as_str()
+    );
+}
+
 #[tokio::test]
 async fn a_database_step_pokes_the_notice_pump_when_it_commits() {
     let fx = DurableFixture::new().await;

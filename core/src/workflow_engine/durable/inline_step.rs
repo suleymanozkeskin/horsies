@@ -475,16 +475,25 @@ where
 
         // 2. Run body under WakeUpPhase::InlineStep bounded by wake-up remaining time
         //    and optional per-attempt timeout.
+        /// Where the wake-up time limit fired for an inline step.
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum LimitFiredAt {
+            /// Before the inline body started, during `begin_inline_attempt_tx`
+            /// (a Horsies DB call).
+            BeforeBody,
+            /// While the inline body ran under `WakeUpPhase::InlineStep`.
+            InBody,
+        }
         enum BodyRunOutcome {
             Ok(Vec<u8>),
             Err(InlineStepBodyError),
             StepTimedOut,
-            WakeUpTimeLimitHit,
+            WakeUpTimeLimitHit(LimitFiredAt),
         }
 
         let wake_up_rem = wake_up_deadline.saturating_duration_since(Instant::now());
         let body_outcome = if cancel.is_cancelled() || wake_up_rem.is_zero() {
-            BodyRunOutcome::WakeUpTimeLimitHit
+            BodyRunOutcome::WakeUpTimeLimitHit(LimitFiredAt::BeforeBody)
         } else {
             let _inline_phase = phase.enter(WakeUpPhase::InlineStep);
             let inline_signal = crate::worker::executor::child_host::RunCancelSignal::new();
@@ -534,13 +543,13 @@ where
                         let _ = inline_signal.fire(
                             crate::worker::executor::child_host::CancelCause::WakeUpTimeLimit,
                         );
-                        BodyRunOutcome::WakeUpTimeLimitHit
+                        BodyRunOutcome::WakeUpTimeLimitHit(LimitFiredAt::InBody)
                     }
                     () = &mut wake_sleep => {
                         let _ = inline_signal.fire(
                             crate::worker::executor::child_host::CancelCause::WakeUpTimeLimit,
                         );
-                        BodyRunOutcome::WakeUpTimeLimitHit
+                        BodyRunOutcome::WakeUpTimeLimitHit(LimitFiredAt::InBody)
                     }
                     res = &mut fut => match res {
                         Ok(out) => BodyRunOutcome::Ok(out),
@@ -560,13 +569,13 @@ where
                         let _ = inline_signal.fire(
                             crate::worker::executor::child_host::CancelCause::WakeUpTimeLimit,
                         );
-                        BodyRunOutcome::WakeUpTimeLimitHit
+                        BodyRunOutcome::WakeUpTimeLimitHit(LimitFiredAt::InBody)
                     }
                     () = &mut wake_sleep => {
                         let _ = inline_signal.fire(
                             crate::worker::executor::child_host::CancelCause::WakeUpTimeLimit,
                         );
-                        BodyRunOutcome::WakeUpTimeLimitHit
+                        BodyRunOutcome::WakeUpTimeLimitHit(LimitFiredAt::InBody)
                     }
                     res = &mut fut => match res {
                         Ok(out) => BodyRunOutcome::Ok(out),
@@ -577,7 +586,18 @@ where
         };
 
         // 3. Commit fenced attempt end through `horsies_end_task_run_batch` + step CAS.
-        let _db_phase = phase.enter(WakeUpPhase::HorsiesDbCall);
+        // Keep `WakeUpPhase::InlineStep` when the wake-up limit fired inside the
+        // inline body, so the host's deadline timer racing this commit attributes
+        // the end to the inline step (`TimeLimitAloneInOwnCode` or
+        // `TimeLimitOnSharedSeat`), not to a Horsies DB call (`TimeLimitInDatabaseCall`).
+        let end_phase = match body_outcome {
+            BodyRunOutcome::WakeUpTimeLimitHit(LimitFiredAt::InBody) => WakeUpPhase::InlineStep,
+            BodyRunOutcome::WakeUpTimeLimitHit(LimitFiredAt::BeforeBody)
+            | BodyRunOutcome::Ok(_)
+            | BodyRunOutcome::Err(_)
+            | BodyRunOutcome::StepTimedOut => WakeUpPhase::HorsiesDbCall,
+        };
+        let _end_phase = phase.enter(end_phase);
         match body_outcome {
             BodyRunOutcome::Ok(plain_output) => {
                 match encode_stored_bytes(
@@ -731,7 +751,7 @@ where
                 .await?;
                 Ok(res)
             }
-            BodyRunOutcome::WakeUpTimeLimitHit => {
+            BodyRunOutcome::WakeUpTimeLimitHit(_) => {
                 // Code 22: INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT!
                 let msg =
                     "inline step stopped because enclosing wake-up reached WAKE_UP_TIME_LIMIT";
