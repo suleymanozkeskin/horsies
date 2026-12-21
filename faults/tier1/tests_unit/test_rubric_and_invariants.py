@@ -7441,6 +7441,51 @@ def test_l5_stacked_fault_row_markers_resolve_and_hook_records_all() -> None:
             assert rid in markers, f'missing @pytest.mark.fault_row({rid!r})'
 
 
+def test_l1_lock_has_a_shared_async_seat_for_every_parked_task() -> None:
+    from faults.tier1.app.config import WORKER_SHARED_ASYNC_COUNT, WORKER_SHARED_ASYNC_SEATS
+    from faults.tier1.tests.test_l01_db_outage_at_finalize import BATCH_SIZE
+
+    assert WORKER_SHARED_ASYNC_COUNT * WORKER_SHARED_ASYNC_SEATS >= BATCH_SIZE + 1
+
+
+def test_record_client_with_invariants_skips_the_python_database(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from faults.tier1.app.config import load_profile_timing
+    from faults.tier1.tests import conftest as conftest_mod
+    from faults.tier1.tests.conftest import FaultEnv
+
+    reporter = BaselineReporter(out_dir=tmp_path, profile='fast')
+    env = FaultEnv(
+        docker=_StubDocker(),  # type: ignore[arg-type] -- test stub for record-only check
+        toxiproxy=None,  # type: ignore[arg-type] -- record-only check does not use toxiproxy
+        direct_db_url='postgresql://unused/unused',
+        producer_proxy_db_url='postgresql://unused/unused',
+        timing=load_profile_timing('fast'),
+        reporter=reporter,
+        shared_dir=tmp_path / 'shared',
+        assert_all_green=False,
+    )
+
+    async def _unexpected(*_args: Any, **_kwargs: Any) -> InvariantReport:
+        raise AssertionError('client row must not query the Python database')
+
+    monkeypatch.setattr(conftest_mod, 'check_all_invariants', _unexpected)
+    ok = _make_record(Verdict.GREEN, fault_proof='client_row=True')
+    report = asyncio.run(env.record_client_with_invariants(ok, violations=[]))
+    assert report.ok
+    assert reporter._rows['L1'].verdict is Verdict.GREEN
+
+    bad = _make_record(Verdict.GREEN, fault_proof='client_row=True')
+    bad.row = 'L37-rust-L3-claim'
+    with pytest.raises(AssertionError, match='violated shared invariants'):
+        asyncio.run(
+            env.record_client_with_invariants(bad, violations=['[rust] INV-1 duplicate end']),
+        )
+    assert reporter._rows['L37-rust-L3-claim'].verdict is Verdict.RED
+
+
 def test_l1_lock_extract_error_code_str_reads_task_error_code() -> None:
     from horsies import BuiltInCode
 
