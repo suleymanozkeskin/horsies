@@ -25,6 +25,7 @@ import {
   defineTask,
   err,
   h,
+  ignore,
   implement,
   ok,
   type TaskDefinition,
@@ -629,7 +630,7 @@ describe("cluster on live workers", () => {
       const firstPid = first.child.pid ?? -1;
 
       await waitForWorkers(client, 1);
-      const blocker = await untilSent(() => client.send(TOKEN, { path: file, token: "blocker", seconds: 120 }));
+      ignore(await untilSent(() => client.send(TOKEN, { path: file, token: "blocker", seconds: 120 })));
       await until(() => lines(file).some((line) => line.startsWith("blocker:")), "the blocker runs");
       const ahead = await untilSent(() => client.send(TOKEN, { path: file, token: "ahead", seconds: 0.2 }));
 
@@ -662,7 +663,6 @@ describe("cluster on live workers", () => {
 
       assert.equal(aheadRuns.length, 1, `the body ran twice: ${JSON.stringify(aheadRuns)}`);
       assert.notEqual(workers[workers.length - 1], firstWorker, JSON.stringify(workers));
-      void blocker;
     });
   }, TEST_TIMEOUT_MS);
 
