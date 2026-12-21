@@ -1,0 +1,4 @@
+tier1/out
+tier2/out
+**/__pycache__
+*.pyc

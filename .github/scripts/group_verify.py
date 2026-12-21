@@ -789,8 +789,15 @@ class FaultTestFunction:
         return f'{self.rel_path}::{self.func_name}'
 
 
-# The Tier 2 file whose rows need the libfaketime PostgreSQL image (pg-faketime).
-FAKETIME_FAULT_FILE = 'faults/tier2/tests/test_l19_db_clock_forward.py'
+# The Tier 2 files whose rows need the libfaketime PostgreSQL image (pg-faketime).
+FAKETIME_FAULT_FILES = frozenset(
+    {
+        'faults/tier2/tests/test_l8_clock_skew.py',
+        'faults/tier2/tests/test_l12_partition_lapse.py',
+        'faults/tier2/tests/test_l19_db_clock_forward.py',
+        'faults/tier2/tests/test_l42_db_clock_backward.py',
+    },
+)
 
 
 @dataclass(frozen=True)
@@ -813,8 +820,8 @@ class FaultMatrixEntry:
 
     @property
     def needs_faketime(self) -> bool:
-        """True when a target is in the L19 DB clock-jump file, which builds pg-faketime."""
-        return any(target.split('::', 1)[0] == FAKETIME_FAULT_FILE for target in self.targets)
+        """True when a target is one of the libfaketime DB clock-jump / skew files."""
+        return any(target.split('::', 1)[0] in FAKETIME_FAULT_FILES for target in self.targets)
 
     @property
     def key(self) -> str:
