@@ -144,7 +144,7 @@ async fn resolve_workflow_start_retention_id(
     }
 }
 
-async fn resolve_retention_wire(
+pub(super) async fn resolve_retention_wire(
     context: &DurableContext,
     retention_class_id: i16,
 ) -> Result<RetentionWire, DurableBodyError> {
