@@ -49,6 +49,7 @@ fn from_warehouse(error: WarehouseError) -> SalesReportError {
 
 pub struct BuildSalesReport;
 
+#[horsies::task]
 impl Task for BuildSalesReport {
     const NAME: &'static str = "analytics.build_sales_report";
     type Input = SalesReportInput;

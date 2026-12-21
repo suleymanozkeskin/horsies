@@ -47,6 +47,7 @@ fn anticheat_error(error: GameServiceError) -> AntiCheatError {
 
 pub struct GrantMatchReward;
 
+#[horsies::task]
 impl Task for GrantMatchReward {
     const NAME: &'static str = "game.grant_match_reward";
     type Input = MatchRewardInput;
@@ -76,6 +77,7 @@ impl Task for GrantMatchReward {
 
 pub struct RunAntiCheatScan;
 
+#[horsies::task]
 impl BlockingTask for RunAntiCheatScan {
     const NAME: &'static str = "game.run_anticheat_scan";
     type Input = AntiCheatInput;

@@ -44,6 +44,7 @@ fn partner_task_spec<D: Task<Error = RoutingTaskError>>() -> TaskSpec<D> {
 
 pub struct ClearCustoms;
 
+#[horsies::task]
 impl Task for ClearCustoms {
     const NAME: &'static str = "logistics.clear_customs";
     type Input = CustomsClearanceInput;
@@ -63,6 +64,7 @@ impl Task for ClearCustoms {
 
 pub struct BookCarrier;
 
+#[horsies::task]
 impl Task for BookCarrier {
     const NAME: &'static str = "logistics.book_carrier";
     type Input = CarrierBookingInput;
@@ -82,6 +84,7 @@ impl Task for BookCarrier {
 
 pub struct DispatchToHub;
 
+#[horsies::task]
 impl Task for DispatchToHub {
     const NAME: &'static str = "logistics.dispatch_to_hub";
     type Input = HubDispatchInput;
