@@ -1,6 +1,10 @@
 # Rust build output of the root Cargo workspace
 /target/
 
+# Build output of the specification's own Rust crate and TypeScript typecheck dependencies
+spec/rust/target/
+spec/typescript/node_modules/
+
 # Python-generated files
 __pycache__/
 *.py[oc]
@@ -22,7 +26,7 @@ wheels/
 .mypy_cache
 .ruff_cache
 
-pyrightconfig.json
+/pyrightconfig.json
 
 # logs
 /logs/

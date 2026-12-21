@@ -1,0 +1,1041 @@
+# horsies API v10, Python projection: reasons, their codes, and `reason.retry`.
+# A reason says why a call did not happen, or why it may have happened. An outcome is not a reason: no class is a
+# base of both. Every reason has `code`, `retry`, `subject` and `detail`; each class narrows `code` and `retry`.
+# A coded reason class (TransientError, DeployError, InvalidCall, SystemFailure, Cancelled, DeadlinePassed) is
+# generic over the exact codes of one call (`_codes.pyi`); alone it takes every code of its catalog.
+
+from dataclasses import dataclass
+from datetime import datetime
+from enum import Enum, StrEnum
+from typing import Literal, final
+
+from ._codes import ApplyRefusedDeploy, ApplyRefusedInvalid
+from ._runs import (
+    EncodedValue, FeedPosition, QuarantineId, RunEndKind, TaskRunId, TaskRunStateCode, WorkflowRunId, WorkflowRunStateCode,
+)
+
+class HorsiesDefect(Exception):
+    """A defect of the code or an unrecoverable failure: it raises at once and is never a reason. Examples: a second
+    `ctx.reply` to one signal, a value over its size limit in a progress write, the app called inside a worker child
+    process, a blocking client on an event loop thread, corrupt stored bytes."""
+    subject: str
+    cause: str
+
+class RetryCondition(StrEnum):
+    """What must change before a second try of the same call can work. Closed."""
+    # The code catalogs and RetryCondition are StrEnum; every other enum stays a plain Enum, so a closed choice never
+    # passes where the API takes text.
+    AFTER_CALL_CHANGE = "AFTER_CALL_CHANGE"
+    """The same call is refused again. Change the call or its input."""
+    NEVER = "NEVER"
+    """The target is gone for good, or the run ended. A second try never helps."""
+    AFTER_DEPLOYMENT_CHANGE = "AFTER_DEPLOYMENT_CHANGE"
+    """The same call can work after a deployment change (registration, grant, schema, setting, build)."""
+    LATER = "LATER"
+    """Nothing was written. The same call later can work with no other change."""
+    AFTER_TARGET_STATE_CHANGE = "AFTER_TARGET_STATE_CHANGE"
+    """Nothing was written. The state of the target refuses the call now."""
+    ONLY_AS_REPEAT = "ONLY_AS_REPEAT"
+    """The write may have happened and the call had no key. Only `app.repeat(maybe)` is safe (the same run id)."""
+    SAME_CALL_AGAIN = "SAME_CALL_AGAIN"
+    """The write may have happened and the call had a key (a key, a dedup key, a schedule name, a command). The same
+    call again is safe."""
+    RECONCILE_BY_IDS = "RECONCILE_BY_IDS"
+    """No call can tell whether the first call committed. Reconcile by the run ids."""
+    AFTER_CALLER_TRANSACTION_RESTART = "AFTER_CALLER_TRANSACTION_RESTART"
+    """The caller transaction can only roll back. Run the whole transaction again."""
+
+class TransientCode(StrEnum):
+    """The codes of `TransientError`: the database could not serve the call, and no try can have written."""
+    DATABASE_UNREACHABLE = "DATABASE_UNREACHABLE"
+    DATABASE_CONNECTION_LOST = "DATABASE_CONNECTION_LOST"
+    DATABASE_POOL_WAIT_TIMED_OUT = "DATABASE_POOL_WAIT_TIMED_OUT"
+    DATABASE_CONNECTION_LIMIT_REACHED = "DATABASE_CONNECTION_LIMIT_REACHED"
+    DATABASE_SERVER_RESOURCES_EXHAUSTED = "DATABASE_SERVER_RESOURCES_EXHAUSTED"
+    DATABASE_SERVER_OUT_OF_MEMORY = "DATABASE_SERVER_OUT_OF_MEMORY"
+    DATABASE_TRANSACTION_CONFLICT = "DATABASE_TRANSACTION_CONFLICT"
+    DATABASE_TRANSACTION_ROLLED_BACK = "DATABASE_TRANSACTION_ROLLED_BACK"
+    DATABASE_LOCK_WAIT_TIMED_OUT = "DATABASE_LOCK_WAIT_TIMED_OUT"
+    DATABASE_STATEMENT_TIMED_OUT = "DATABASE_STATEMENT_TIMED_OUT"
+    DATABASE_SERVER_UNAVAILABLE = "DATABASE_SERVER_UNAVAILABLE"
+    DATABASE_STATEMENT_COMPLETION_UNKNOWN = "DATABASE_STATEMENT_COMPLETION_UNKNOWN"
+    ID_RANGE_NOT_OPEN = "ID_RANGE_NOT_OPEN"
+    KEY_MOVED_DURING_CALL = "KEY_MOVED_DURING_CALL"
+    APP_DATABASE_UNREACHABLE = "APP_DATABASE_UNREACHABLE"
+    DATABASE_SERVER_INTERNAL_ERROR = "DATABASE_SERVER_INTERNAL_ERROR"
+    DATABASE_CONNECTION_EXCEPTION = "DATABASE_CONNECTION_EXCEPTION"
+    DATABASE_CONNECTION_REJECTED = "DATABASE_CONNECTION_REJECTED"
+    DATABASE_CONNECTION_CLOSED = "DATABASE_CONNECTION_CLOSED"
+    DATABASE_CONNECTION_DISCARDED = "DATABASE_CONNECTION_DISCARDED"
+    DATABASE_PROTOCOL_VIOLATION = "DATABASE_PROTOCOL_VIOLATION"
+    DATABASE_IDLE_IN_TRANSACTION_SESSION_TIMEOUT = "DATABASE_IDLE_IN_TRANSACTION_SESSION_TIMEOUT"
+    DATABASE_TRANSACTION_RESOLUTION_UNKNOWN = "DATABASE_TRANSACTION_RESOLUTION_UNKNOWN"
+    DATABASE_DEADLOCK_DETECTED = "DATABASE_DEADLOCK_DETECTED"
+    DATABASE_TRANSACTION_INTEGRITY_VIOLATION = "DATABASE_TRANSACTION_INTEGRITY_VIOLATION"
+    DATABASE_SERVER_ADMIN_SHUTDOWN = "DATABASE_SERVER_ADMIN_SHUTDOWN"
+    DATABASE_SERVER_CRASH_SHUTDOWN = "DATABASE_SERVER_CRASH_SHUTDOWN"
+    DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE = "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE"
+    DATABASE_OBJECT_IN_USE = "DATABASE_OBJECT_IN_USE"
+    DATABASE_STORAGE_FAILED = "DATABASE_STORAGE_FAILED"
+
+class DeployCode(StrEnum):
+    """The codes of `DeployError`: the call is valid, and the deployment is not ready."""
+    DATABASE_SERVER_DISK_FULL = "DATABASE_SERVER_DISK_FULL"
+    DATABASE_AUTHENTICATION_REFUSED = "DATABASE_AUTHENTICATION_REFUSED"
+    DATABASE_PERMISSION_DENIED = "DATABASE_PERMISSION_DENIED"
+    DATABASE_SCHEMA_OBJECT_MISSING = "DATABASE_SCHEMA_OBJECT_MISSING"
+    DATABASE_SCHEMA_NEWER_THAN_CLIENT = "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
+    DATABASE_SCHEMA_OLDER_THAN_CLIENT = "DATABASE_SCHEMA_OLDER_THAN_CLIENT"
+    SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS = "SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS"
+    DATABASE_SCHEMA_NOT_OWN_CHAIN = "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+    DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT = "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT"
+    DATABASE_OF_OTHER_CLIENT_FAMILY = "DATABASE_OF_OTHER_CLIENT_FAMILY"
+    DATABASE_READ_ONLY = "DATABASE_READ_ONLY"
+    DATABASE_CONFIGURATION_LIMIT_REACHED = "DATABASE_CONFIGURATION_LIMIT_REACHED"
+    DATABASE_DROPPED = "DATABASE_DROPPED"
+    TASK_NOT_REGISTERED = "TASK_NOT_REGISTERED"
+    WORKFLOW_VERSION_NOT_REGISTERED = "WORKFLOW_VERSION_NOT_REGISTERED"
+    NAME_NEVER_REGISTERED = "NAME_NEVER_REGISTERED"
+    QUEUE_NOT_REGISTERED = "QUEUE_NOT_REGISTERED"
+    QUEUE_NOT_SERVED_FOR_TASK_MODE = "QUEUE_NOT_SERVED_FOR_TASK_MODE"
+    RETENTION_CLASS_NOT_REGISTERED = "RETENTION_CLASS_NOT_REGISTERED"
+    RUN_LIMIT_NOT_REGISTERED = "RUN_LIMIT_NOT_REGISTERED"
+    RUN_LIMIT_OF_DEFINITION_DIFFERS = "RUN_LIMIT_OF_DEFINITION_DIFFERS"
+    SCHEDULE_NOT_REGISTERED = "SCHEDULE_NOT_REGISTERED"
+    SCHEDULE_TARGET_NOT_REGISTERED = "SCHEDULE_TARGET_NOT_REGISTERED"
+    CLUSTER_SETTINGS_NOT_REGISTERED = "CLUSTER_SETTINGS_NOT_REGISTERED"
+    SENDS_AND_STARTS_TURNED_OFF = "SENDS_AND_STARTS_TURNED_OFF"
+    CLIENT_CLOCK_SKEW_TOO_LARGE = "CLIENT_CLOCK_SKEW_TOO_LARGE"
+    VALUE_OVER_REGISTERED_LIMIT = "VALUE_OVER_REGISTERED_LIMIT"
+    BATCH_TOO_LARGE = "BATCH_TOO_LARGE"
+    CALLER_CONNECTION_OTHER_DATABASE = "CALLER_CONNECTION_OTHER_DATABASE"
+    APP_DATABASE_READ_REFUSED = "APP_DATABASE_READ_REFUSED"
+    RUN_VALUE_UNREADABLE = "RUN_VALUE_UNREADABLE"
+    RUN_ERROR_CODE_UNKNOWN = "RUN_ERROR_CODE_UNKNOWN"
+    VALUE_CODEC_REFUSED = "VALUE_CODEC_REFUSED"
+    END_HOOK_TARGET_MAXIMUM_REACHED = "END_HOOK_TARGET_MAXIMUM_REACHED"
+    DATABASE_CONNECTION_SETTINGS_UNREADABLE = "DATABASE_CONNECTION_SETTINGS_UNREADABLE"
+    RUN_LIMIT_DEFINITION_CONFLICT = "RUN_LIMIT_DEFINITION_CONFLICT"
+    TASK_RUN_LIMIT_CONFLICT = "TASK_RUN_LIMIT_CONFLICT"
+    WORKFLOW_FORM_CONFLICT = "WORKFLOW_FORM_CONFLICT"
+    VERSION_DEFINITION_CONFLICT = "VERSION_DEFINITION_CONFLICT"
+    SCHEDULE_NAME_OWNED_BY_DATA = "SCHEDULE_NAME_OWNED_BY_DATA"
+    WORKER_HOST_NAME_INVALID = "WORKER_HOST_NAME_INVALID"
+    REGISTRY_ID_RANGE_EXHAUSTED = "REGISTRY_ID_RANGE_EXHAUSTED"
+    WORKER_PLACEMENT_NOT_ON_LINUX = "WORKER_PLACEMENT_NOT_ON_LINUX"
+    WORKER_ALLOWED_CPUS_UNREADABLE = "WORKER_ALLOWED_CPUS_UNREADABLE"
+    WORKER_TOO_FEW_CORES_FOR_OWN_CORE = "WORKER_TOO_FEW_CORES_FOR_OWN_CORE"
+    WORKER_CPU_TOPOLOGY_UNREADABLE = "WORKER_CPU_TOPOLOGY_UNREADABLE"
+    WORKER_THREADS_UNLISTED = "WORKER_THREADS_UNLISTED"
+    WORKER_THREADS_ABOVE_MAXIMUM = "WORKER_THREADS_ABOVE_MAXIMUM"
+    WORKER_THREAD_CPUS_REFUSED = "WORKER_THREAD_CPUS_REFUSED"
+    CHILD_START_HOOK_FAILED = "CHILD_START_HOOK_FAILED"
+    CHILD_BOOT_ATTEMPTS_EXHAUSTED = "CHILD_BOOT_ATTEMPTS_EXHAUSTED"
+    CHILD_SLOT_DEFECTS_REPEATED = "CHILD_SLOT_DEFECTS_REPEATED"
+    CHILD_BASELINE_OVER_LIMIT = "CHILD_BASELINE_OVER_LIMIT"
+    SESSION_URL_KEEPS_NO_SESSION_STATE = "SESSION_URL_KEEPS_NO_SESSION_STATE"
+    APP_DATABASE_RELAY_LISTEN_NOT_DELIVERED = "APP_DATABASE_RELAY_LISTEN_NOT_DELIVERED"
+    LISTENER_SUBSCRIPTION_LIMIT_REACHED = "LISTENER_SUBSCRIPTION_LIMIT_REACHED"
+    DATABASE_DATA_CORRUPTED = "DATABASE_DATA_CORRUPTED"
+    APP_DATABASE_IS_HORSIES_DATABASE = "APP_DATABASE_IS_HORSIES_DATABASE"
+    APP_DATABASE_OUTBOX_SCHEMA_OLD = "APP_DATABASE_OUTBOX_SCHEMA_OLD"
+    DATABASE_AUTHORIZATION_SPECIFICATION_INVALID = "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID"
+    DATABASE_TABLE_MISSING = "DATABASE_TABLE_MISSING"
+    DATABASE_COLUMN_MISSING = "DATABASE_COLUMN_MISSING"
+    DATABASE_FUNCTION_MISSING = "DATABASE_FUNCTION_MISSING"
+    DATABASE_SCHEMA_MISSING = "DATABASE_SCHEMA_MISSING"
+    DATABASE_INSTALLATION_NOT_RECORDED = "DATABASE_INSTALLATION_NOT_RECORDED"
+    DATABASE_INSTALLATION_TABLE_MISSING = "DATABASE_INSTALLATION_TABLE_MISSING"
+    WORKER_STOPPED_DURING_CHECK = "WORKER_STOPPED_DURING_CHECK"
+    DATABASE_SERVER_VERSION_UNSUPPORTED = "DATABASE_SERVER_VERSION_UNSUPPORTED"
+    WAKE_UP_ROUTE_NOT_REGISTERED = "WAKE_UP_ROUTE_NOT_REGISTERED"
+    TASK_NOT_QUEUED = "TASK_NOT_QUEUED"
+
+class CallerTransactionCode(StrEnum):
+    """The causes of `CallerTransactionFailed` that are neither a transient nor a deployment code."""
+    TRANSACTION_ALREADY_ABORTED = "TRANSACTION_ALREADY_ABORTED"
+    """The caller's transaction was aborted before this call (SQLSTATE 25P02): a statement or a call before it failed."""
+
+class InvalidCallCode(StrEnum):
+    """The codes of `InvalidCall`: an argument failed the check at the boundary."""
+    INPUT_REFUSED = "INPUT_REFUSED"
+    PAYLOAD_REFUSED = "PAYLOAD_REFUSED"
+    VALUE_TOO_LARGE = "VALUE_TOO_LARGE"
+    DEADLINE_NOT_AFTER_DUE_TIME = "DEADLINE_NOT_AFTER_DUE_TIME"
+    DUE_TIME_OVER_MAXIMUM = "DUE_TIME_OVER_MAXIMUM"
+    COUNT_OUT_OF_RANGE = "COUNT_OUT_OF_RANGE"
+    TEXT_SIZE_OUT_OF_RANGE = "TEXT_SIZE_OUT_OF_RANGE"
+    DURATION_OUT_OF_RANGE = "DURATION_OUT_OF_RANGE"
+    BYTE_SIZE_OUT_OF_RANGE = "BYTE_SIZE_OUT_OF_RANGE"
+    TIME_ZONE_MISSING = "TIME_ZONE_MISSING"
+    NAME_INVALID = "NAME_INVALID"
+    TEXT_FORM_MALFORMED = "TEXT_FORM_MALFORMED"
+    TEXT_OF_ANOTHER_KIND = "TEXT_OF_ANOTHER_KIND"
+    TEXT_FROM_NEWER_FORMAT = "TEXT_FROM_NEWER_FORMAT"
+    TEXT_OF_ANOTHER_DEFINITION = "TEXT_OF_ANOTHER_DEFINITION"
+    SIGNAL_NOT_DECLARED = "SIGNAL_NOT_DECLARED"
+    PUBLISHED_VALUE_NOT_DECLARED = "PUBLISHED_VALUE_NOT_DECLARED"
+    NOT_A_FIRE_TIME_OF_PATTERN = "NOT_A_FIRE_TIME_OF_PATTERN"
+    WORKER_CONFIG_MISSING = "WORKER_CONFIG_MISSING"
+    WORKER_ENTRY_NOT_RERUNNABLE = "WORKER_ENTRY_NOT_RERUNNABLE"
+    TEST_DATABASE_IS_PRODUCTION = "TEST_DATABASE_IS_PRODUCTION"
+    TEST_DATABASE_IN_USE = "TEST_DATABASE_IN_USE"
+    DURATION_OVER_MAXIMUM = "DURATION_OVER_MAXIMUM"
+    STEP_OF_ANOTHER_DEFINITION = "STEP_OF_ANOTHER_DEFINITION"
+    NODE_ID_ON_DURABLE_FUNCTION_RUN = "NODE_ID_ON_DURABLE_FUNCTION_RUN"
+    APP_DATABASE_NOT_IN_CONFIG = "APP_DATABASE_NOT_IN_CONFIG"
+    CURSOR_OF_ANOTHER_LIST = "CURSOR_OF_ANOTHER_LIST"
+    KEY_REPEATED_IN_BATCH = "KEY_REPEATED_IN_BATCH"
+    BATCH_ITEM_OF_ANOTHER_DEFINITION = "BATCH_ITEM_OF_ANOTHER_DEFINITION"
+    CALL_OF_ANOTHER_DATABASE = "CALL_OF_ANOTHER_DATABASE"
+    FEED_START_POSITION_OUT_OF_RANGE = "FEED_START_POSITION_OUT_OF_RANGE"
+    RUN_LIMIT_HAS_NO_KEY_FIELD = "RUN_LIMIT_HAS_NO_KEY_FIELD"
+    RUN_LIMIT_NOT_KEYED_BY_CREATING_RUN = "RUN_LIMIT_NOT_KEYED_BY_CREATING_RUN"
+    STEP_NOT_IN_SEGMENT = "STEP_NOT_IN_SEGMENT"
+    RUN_LIMIT_KEY_MISSING = "RUN_LIMIT_KEY_MISSING"
+    ERROR_CODE_TEXT_INVALID = "ERROR_CODE_TEXT_INVALID"
+    END_HOOK_TARGET_NOT_QUEUED_TASK = "END_HOOK_TARGET_NOT_QUEUED_TASK"
+    RUN_LIMIT_KEY_ON_END_HOOK_TARGET = "RUN_LIMIT_KEY_ON_END_HOOK_TARGET"
+    WAIT_NEEDS_UNTIL = "WAIT_NEEDS_UNTIL"
+    WAIT_ALL_SIGNAL_NOT_EARLY = "WAIT_ALL_SIGNAL_NOT_EARLY"
+    TIME_BEFORE_MINIMUM = "TIME_BEFORE_MINIMUM"
+    TIME_NOT_WHOLE_MICROSECONDS = "TIME_NOT_WHOLE_MICROSECONDS"
+    CALLER_TRANSACTION_NOT_OPEN = "CALLER_TRANSACTION_NOT_OPEN"
+    TEXT_NOT_UTF8 = "TEXT_NOT_UTF8"
+    DURATION_NOT_WHOLE_MICROSECONDS = "DURATION_NOT_WHOLE_MICROSECONDS"
+    SIGNAL_NAME_RESERVED = "SIGNAL_NAME_RESERVED"
+    WINDOW_ENDS_BEFORE_START = "WINDOW_ENDS_BEFORE_START"
+    BATCH_EMPTY = "BATCH_EMPTY"
+    QUEUE_NAME_INVALID = "QUEUE_NAME_INVALID"
+    CALL_STORAGE_MISMATCH = "CALL_STORAGE_MISMATCH"
+    INPUT_NOT_JSON = "INPUT_NOT_JSON"
+    ID_GENERATION_FAILED = "ID_GENERATION_FAILED"
+
+class ReasonCode(StrEnum):
+    """The code of each reason that has exactly one code."""
+    INVALID_CONFIG = "INVALID_CONFIG"
+    LOST_REPLY = "LOST_REPLY"
+    OUTCOME_UNKNOWABLE = "OUTCOME_UNKNOWABLE"
+    CALLER_TRANSACTION_FAILED = "CALLER_TRANSACTION_FAILED"
+    APPLY_REFUSED = "APPLY_REFUSED"
+    RUN_LIMIT_FULL = "RUN_LIMIT_FULL"
+    RUN_NOT_FOUND = "RUN_NOT_FOUND"
+    RUN_DROPPED_BY_RETENTION = "RUN_DROPPED_BY_RETENTION"
+    RUN_NOT_FOUND_MAY_STILL_COMMIT = "RUN_NOT_FOUND_MAY_STILL_COMMIT"
+    RUN_OF_ANOTHER_DEFINITION = "RUN_OF_ANOTHER_DEFINITION"
+    RUN_ALREADY_ENDED = "RUN_ALREADY_ENDED"
+    SIGNAL_REFUSED_WORKFLOW_RUN_ENDING = "SIGNAL_REFUSED_WORKFLOW_RUN_ENDING"
+    SIGNAL_BUFFER_FULL = "SIGNAL_BUFFER_FULL"
+    SIGNAL_DEDUP_KEY_CONFLICT = "SIGNAL_DEDUP_KEY_CONFLICT"
+    COMMAND_NOT_ALLOWED_IN_STATE = "COMMAND_NOT_ALLOWED_IN_STATE"
+    CANCEL_REFUSED_TASK_RUNNING = "CANCEL_REFUSED_TASK_RUNNING"
+    TASK_RUN_IS_STEP_OF_WORKFLOW_RUN = "TASK_RUN_IS_STEP_OF_WORKFLOW_RUN"
+    COMMAND_ON_OWN_RUN = "COMMAND_ON_OWN_RUN"
+    NOT_QUARANTINED = "NOT_QUARANTINED"
+    QUARANTINE_NOT_CURRENT = "QUARANTINE_NOT_CURRENT"
+    VERSION_MOVE_CHANGES_RUN_LIMIT = "VERSION_MOVE_CHANGES_RUN_LIMIT"
+    VERSION_MOVE_DROPS_BUFFERED_SIGNAL = "VERSION_MOVE_DROPS_BUFFERED_SIGNAL"
+    VALUE_ERASED = "VALUE_ERASED"
+    ID_RANGE_CLOSED = "ID_RANGE_CLOSED"
+    BATCH_ITEM_REFUSED = "BATCH_ITEM_REFUSED"
+    BATCH_ITEM_KEY_CONFLICT = "BATCH_ITEM_KEY_CONFLICT"
+    BATCH_ITEM_RUN_LIMIT_FULL = "BATCH_ITEM_RUN_LIMIT_FULL"
+    REPEAT_REFUSED_FIRST_CALL_NOT_COMMITTED = "REPEAT_REFUSED_FIRST_CALL_NOT_COMMITTED"
+    RERUN_SOURCE_IS_CHILD = "RERUN_SOURCE_IS_CHILD"
+    RERUN_REFUSED_SOURCE_COMPLETED = "RERUN_REFUSED_SOURCE_COMPLETED"
+    RERUN_REFUSED_SOURCE_NOT_ENDED = "RERUN_REFUSED_SOURCE_NOT_ENDED"
+    KEY_RUN_ENDING = "KEY_RUN_ENDING"
+    KEY_RUN_ENDED_INSIDE_WINDOW = "KEY_RUN_ENDED_INSIDE_WINDOW"
+    KEY_RUN_ENDED_KEY_KEPT_FOREVER = "KEY_RUN_ENDED_KEY_KEPT_FOREVER"
+    TOKEN_OF_ANOTHER_RUN = "TOKEN_OF_ANOTHER_RUN"
+    WAIT_TARGET_RUNS_INSIDE_WAKE_UP = "WAIT_TARGET_RUNS_INSIDE_WAKE_UP"
+    NEW_SEGMENT_WITH_OPEN_STEPS = "NEW_SEGMENT_WITH_OPEN_STEPS"
+    FIRE_TIME_TAKEN_BY_ANOTHER_RUN = "FIRE_TIME_TAKEN_BY_ANOTHER_RUN"
+    SCHEDULE_OWNED_BY_CODE = "SCHEDULE_OWNED_BY_CODE"
+    SCHEDULE_WAS_REMOVED = "SCHEDULE_WAS_REMOVED"
+    STEP_NOT_IN_GRAPH = "STEP_NOT_IN_GRAPH"
+    STEP_NOT_RECORDED_YET = "STEP_NOT_RECORDED_YET"
+    GRAPH_NOT_BUILT_YET = "GRAPH_NOT_BUILT_YET"
+    FEED_GAP = "FEED_GAP"
+    FEED_READER_NOT_REGISTERED = "FEED_READER_NOT_REGISTERED"
+    FEED_POSITION_AHEAD_OF_READER = "FEED_POSITION_AHEAD_OF_READER"
+    WORKER_NOT_FOUND = "WORKER_NOT_FOUND"
+    WORKER_ALREADY_DECLARED_DEAD = "WORKER_ALREADY_DECLARED_DEAD"
+    STEP_LIMIT_REACHED = "STEP_LIMIT_REACHED"
+    END_JOIN_NOT_MET = "END_JOIN_NOT_MET"
+    NODE_SKIPPED = "NODE_SKIPPED"
+    CHILD_STEP_RELEASED = "CHILD_STEP_RELEASED"
+    COMMAND_ID_REUSED = "COMMAND_ID_REUSED"
+
+class BuiltInCode(StrEnum):
+    """Failure codes that horsies writes (never declared by user code)."""
+    UNHANDLED_EXCEPTION = "UNHANDLED_EXCEPTION"
+    RETURN_TYPE_MISMATCH = "RETURN_TYPE_MISMATCH"
+    RETURN_NOT_A_TASK_RESULT = "RETURN_NOT_A_TASK_RESULT"
+    STORED_INPUT_UNREADABLE = "STORED_INPUT_UNREADABLE"
+    RESULT_TOO_LARGE = "RESULT_TOO_LARGE"
+    TASK_TIMEOUT = "TASK_TIMEOUT"
+    TASK_STUCK = "TASK_STUCK"
+    INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT = "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT"
+    ATTEMPT_CRASHED_ITS_CHILD_PROCESS = "ATTEMPT_CRASHED_ITS_CHILD_PROCESS"
+    ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS = "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS"
+    ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED = "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED"
+    ATTEMPT_LOST_WITH_WORKER = "ATTEMPT_LOST_WITH_WORKER"
+    ATTEMPT_LOST_AT_WORKER_SHUTDOWN = "ATTEMPT_LOST_AT_WORKER_SHUTDOWN"
+    ATTEMPT_LOST_SEAT_LEASE_EXPIRED = "ATTEMPT_LOST_SEAT_LEASE_EXPIRED"
+    ATTEMPT_LOST_SEAT_DEFECT = "ATTEMPT_LOST_SEAT_DEFECT"
+    NEIGHBOUR_BLOCKED_LOOP = "NEIGHBOUR_BLOCKED_LOOP"
+    NEIGHBOUR_STUCK = "NEIGHBOUR_STUCK"
+    TASK_BLOCKED_EVENT_LOOP = "TASK_BLOCKED_EVENT_LOOP"
+    STEP_INPUT_REFUSED = "STEP_INPUT_REFUSED"
+    RUN_LIMIT_FULL = "RUN_LIMIT_FULL"
+    CHILD_DEPTH_LIMIT_REACHED = "CHILD_DEPTH_LIMIT_REACHED"
+    SIGNAL_WAIT_TIMED_OUT = "SIGNAL_WAIT_TIMED_OUT"
+    UNHANDLED_FAILED_OUTCOME = "UNHANDLED_FAILED_OUTCOME"
+    """The body returned while a failed outcome of one of its calls was never looked at. No retry takes it unless `Retry.on` lists it."""
+    FAILED_OUTCOME_RETURNED = "FAILED_OUTCOME_RETURNED"
+    """The body returned the failed outcome of one of its calls; `detail` names the call. No retry takes it unless `Retry.on` lists it."""
+    UNHANDLED_MAYBE_OUTCOME = "UNHANDLED_MAYBE_OUTCOME"
+    """The body returned while a Maybe outcome of one of its calls was never looked at (the write may have happened). No retry takes it, and `create` refuses a `Retry.on` that names it (`RETRY_ON_UNHANDLED_MAYBE_OUTCOME`)."""
+    TASK_EXCEPTION = "TASK_EXCEPTION"
+    WORKER_CRASHED = "WORKER_CRASHED"
+    DATABASE_ERROR = "DATABASE_ERROR"
+    WORKER_RESOLUTION_ERROR = "WORKER_RESOLUTION_ERROR"
+    WORKER_SERIALIZATION_ERROR = "WORKER_SERIALIZATION_ERROR"
+    RESULT_DESERIALIZATION_ERROR = "RESULT_DESERIALIZATION_ERROR"
+    RUN_ENQUEUE_FAILED = "RUN_ENQUEUE_FAILED"
+    CHILD_GRAPH_LOAD_FAILED = "CHILD_GRAPH_LOAD_FAILED"
+    RUN_RECOVERY_LIMIT_REACHED = "RUN_RECOVERY_LIMIT_REACHED"
+    CHILD_GRAPH_DEPTH_LIMIT_REACHED = "CHILD_GRAPH_DEPTH_LIMIT_REACHED"
+    TASK_BLOCKED_LOOP = "TASK_BLOCKED_LOOP"
+    RUN_START_INCOMPLETE = "RUN_START_INCOMPLETE"
+    START_REFUSED = "START_REFUSED"
+    GRAPH_CONTEXT_MISSING_ID = "GRAPH_CONTEXT_MISSING_ID"
+    NODE_NOT_IN_CONTEXT = "NODE_NOT_IN_CONTEXT"
+    NO_TYPE_AVAILABLE = "NO_TYPE_AVAILABLE"
+    WAIT_TIMEOUT = "WAIT_TIMEOUT"
+    TASK_NOT_FOUND = "TASK_NOT_FOUND"
+    RUN_NOT_FOUND = "RUN_NOT_FOUND"
+    NODE_NOT_FOUND = "NODE_NOT_FOUND"
+    RESULT_NOT_AVAILABLE = "RESULT_NOT_AVAILABLE"
+    RESULT_NOT_READY = "RESULT_NOT_READY"
+    ASYNC_CONTEXT = "ASYNC_CONTEXT"
+    INVALID_INPUT = "INVALID_INPUT"
+    WAIT_INSIDE_TASK = "WAIT_INSIDE_TASK"
+    UNKNOWN_CUSTOM_CODE = "UNKNOWN_CUSTOM_CODE"
+    TASK_CANCELLED = "TASK_CANCELLED"
+    TASK_EXPIRED = "TASK_EXPIRED"
+    RUN_EXPIRED = "RUN_EXPIRED"
+    RUN_FAILED = "RUN_FAILED"
+    RUN_CANCELLED = "RUN_CANCELLED"
+    CHILD_RUN_FAILED = "CHILD_RUN_FAILED"
+    RUN_SUCCESS_CASE_NOT_MET = "RUN_SUCCESS_CASE_NOT_MET"
+    RUN_OUTPUT_SKIPPED = "RUN_OUTPUT_SKIPPED"
+    VALUE_TOO_LARGE_TO_RECORD = "VALUE_TOO_LARGE_TO_RECORD"
+    VALUE_TOO_LARGE_TO_PUBLISH = "VALUE_TOO_LARGE_TO_PUBLISH"
+
+class WorkflowFailureCause(StrEnum):
+    """Why a workflow run failed when its code returned no declared error."""
+    FAILED_BY_OPERATOR = "FAILED_BY_OPERATOR"
+    FAILED_BY_RUN = "FAILED_BY_RUN"
+    END_JOIN_NOT_MET = "END_JOIN_NOT_MET"
+
+class CancelCause(StrEnum):
+    """Why a run ended cancelled."""
+    TASK_RUN_CANCELLED_BY_OPERATOR = "TASK_RUN_CANCELLED_BY_OPERATOR"
+    CANCELLED_BY_WORKFLOW_ENDING = "CANCELLED_BY_WORKFLOW_ENDING"
+    STOPPED_BY_WORKFLOW_CODE = "STOPPED_BY_WORKFLOW_CODE"
+    CANCELLED_BY_OPERATOR = "CANCELLED_BY_OPERATOR"
+    CANCELLED_BY_RUN = "CANCELLED_BY_RUN"
+    CANCELLED_BY_PARENT = "CANCELLED_BY_PARENT"
+    END_REQUEST_ACCEPTED_BY_CODE = "END_REQUEST_ACCEPTED_BY_CODE"
+    END_WINDOW_PASSED = "END_WINDOW_PASSED"
+    END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE = "END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE"
+    END_WINDOW_PASSED_WHILE_QUEUE_PAUSED = "END_WINDOW_PASSED_WHILE_QUEUE_PAUSED"
+    REFUSED_BY_RUN_LIMIT = "REFUSED_BY_RUN_LIMIT"
+
+class DeadlineCause(StrEnum):
+    """Where a run waited when its deadline passed."""
+    DEADLINE_PASSED_BEFORE_ATTEMPT = "DEADLINE_PASSED_BEFORE_ATTEMPT"
+    DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE = "DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE"
+    DEADLINE_PASSED_WHILE_QUEUE_PAUSED = "DEADLINE_PASSED_WHILE_QUEUE_PAUSED"
+    WORKFLOW_RUN_DEADLINE_PASSED = "WORKFLOW_RUN_DEADLINE_PASSED"
+    WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE = "WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE"
+    WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED = "WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED"
+
+class QuarantineReason(StrEnum):
+    """Why the engine quarantined a workflow run."""
+    WORKFLOW_CODE_RAISED = "WORKFLOW_CODE_RAISED"
+    JOURNAL_MISMATCH = "JOURNAL_MISMATCH"
+    STEP_INPUT_CHANGED = "STEP_INPUT_CHANGED"
+    WAKE_UP_CRASH_LIMIT_REACHED = "WAKE_UP_CRASH_LIMIT_REACHED"
+    STEP_NOT_IN_DEFINITIONS = "STEP_NOT_IN_DEFINITIONS"
+    SENT_RUN_NOT_IN_DEFINITIONS = "SENT_RUN_NOT_IN_DEFINITIONS"
+    OBSERVED_RUN_NOT_IN_DEFINITIONS = "OBSERVED_RUN_NOT_IN_DEFINITIONS"
+    SEGMENT_FULL = "SEGMENT_FULL"
+    RECORD_UNREADABLE = "RECORD_UNREADABLE"
+    GRAPH_BUILDER_NOT_ON_WORKER = "GRAPH_BUILDER_NOT_ON_WORKER"
+    GRAPH_BUILD_REFUSED = "GRAPH_BUILD_REFUSED"
+    WAKE_UP_END_NOT_RECORDED = "WAKE_UP_END_NOT_RECORDED"
+    END_HOOK_TARGET_NOT_IN_DEFINITIONS = "END_HOOK_TARGET_NOT_IN_DEFINITIONS"
+    NEW_SEGMENT_VERSION_NOT_REGISTERED = "NEW_SEGMENT_VERSION_NOT_REGISTERED"
+    DURABLE_SUSPEND_SWALLOWED = "DURABLE_SUSPEND_SWALLOWED"
+    STEP_START_DEPLOYMENT_PROBLEM = "STEP_START_DEPLOYMENT_PROBLEM"
+class CallName(Enum):
+    """The call named by a reason subject, or targeted by `TestRuntime.lose_next_reply`. A refusal of `create` or
+    `check` names `CREATE` or `CHECK`."""
+    SEND = "SEND"
+    SEND_BATCH = "SEND_BATCH"
+    START = "START"
+    START_BATCH = "START_BATCH"
+    SIGNAL = "SIGNAL"
+    SIGNAL_OR_START = "SIGNAL_OR_START"
+    RERUN = "RERUN"
+    REPEAT = "REPEAT"
+    RUN_FOR_KEY = "RUN_FOR_KEY"
+    CALL_ANSWER = "CALL_ANSWER"
+    WAIT = "WAIT"
+    WAIT_CHANGE = "WAIT_CHANGE"
+    WAIT_PUBLISHED = "WAIT_PUBLISHED"
+    WAIT_REPLY = "WAIT_REPLY"
+    WAIT_OUTPUT = "WAIT_OUTPUT"
+    STATE = "STATE"
+    INPUT = "INPUT"
+    PUBLISHED = "PUBLISHED"
+    ATTEMPTS = "ATTEMPTS"
+    STEPS = "STEPS"
+    STEP = "STEP"
+    END_HOOKS = "END_HOOKS"
+    HISTORY = "HISTORY"
+    CANCEL_RUN = "CANCEL_RUN"
+    PAUSE_WORKFLOW_RUN = "PAUSE_WORKFLOW_RUN"
+    RESUME_WORKFLOW_RUN = "RESUME_WORKFLOW_RUN"
+    UNBLOCK_WORKFLOW_RUN = "UNBLOCK_WORKFLOW_RUN"
+    FAIL_WORKFLOW_RUN = "FAIL_WORKFLOW_RUN"
+    REQUEST_WORKFLOW_END = "REQUEST_WORKFLOW_END"
+    MOVE_WORKFLOW_TO_VERSION = "MOVE_WORKFLOW_TO_VERSION"
+    PUBLISH = "PUBLISH"
+    READ_PUBLISHED = "READ_PUBLISHED"
+    WRITE_OUTPUT = "WRITE_OUTPUT"
+    REPLY = "REPLY"
+    CREATE_SCHEDULE = "CREATE_SCHEDULE"
+    CHANGE_SCHEDULE = "CHANGE_SCHEDULE"
+    REMOVE_SCHEDULE = "REMOVE_SCHEDULE"
+    PAUSE_SCHEDULE = "PAUSE_SCHEDULE"
+    RESUME_SCHEDULE = "RESUME_SCHEDULE"
+    FIRE_SCHEDULE = "FIRE_SCHEDULE"
+    SCHEDULE_STATE = "SCHEDULE_STATE"
+    SCHEDULE_FIRES = "SCHEDULE_FIRES"
+    QUEUE_STATE = "QUEUE_STATE"
+    PAUSE_QUEUE = "PAUSE_QUEUE"
+    RESUME_QUEUE = "RESUME_QUEUE"
+    SET_MAX_OPEN = "SET_MAX_OPEN"
+    LIMIT_STATE = "LIMIT_STATE"
+    LIMIT_RUNS = "LIMIT_RUNS"
+    REGISTER_FEED_READER = "REGISTER_FEED_READER"
+    UNREGISTER_FEED_READER = "UNREGISTER_FEED_READER"
+    READ_FEED = "READ_FEED"
+    FEED_POSITION = "FEED_POSITION"
+    LIST_RUNS = "LIST_RUNS"
+    HEALTH = "HEALTH"
+    DRAIN_WORKER = "DRAIN_WORKER"
+    REGISTERED_WORKFLOW = "REGISTERED_WORKFLOW"
+    DATABASE_TIME = "DATABASE_TIME"
+    CHECK_LIVE = "CHECK_LIVE"
+    REPLAY_TEST = "REPLAY_TEST"
+    INSTALL_OUTBOX = "INSTALL_OUTBOX"
+    SERVE = "SERVE"
+    CREATE = "CREATE"
+    CHECK = "CHECK"
+    PARSE = "PARSE"
+    TEST_RUNTIME = "TEST_RUNTIME"
+
+class NameKind(Enum):
+    TASK = "TASK"
+    WORKFLOW = "WORKFLOW"
+    SCHEDULE = "SCHEDULE"
+    QUEUE = "QUEUE"
+    RUN_LIMIT = "RUN_LIMIT"
+
+@final
+@dataclass(frozen=True)
+class NamedTarget:
+    """A target named by its registered name (a task, workflow, schedule, queue or run limit)."""
+    kind: NameKind
+    name: str
+
+@final
+@dataclass(frozen=True)
+class SchemaVersions:
+    """The schema versions that a schema reason names (`DATABASE_SCHEMA_NEWER_THAN_CLIENT` and the like)."""
+    found: int
+    build: int
+    oldest_served: int | None
+
+@final
+@dataclass(frozen=True)
+class ReasonSubject:
+    """What the reason is about: the call and its target (`None` when the call names no target)."""
+    call: CallName
+    target: TaskRunId | WorkflowRunId | NamedTarget | SchemaVersions | None
+
+type AnyCode = (
+    TransientCode | DeployCode | CallerTransactionCode | InvalidCallCode | ReasonCode | BuiltInCode | WorkflowFailureCause | CancelCause
+    | DeadlineCause
+)
+"""The code of any reason. Each reason class narrows it to its own closed list."""
+
+# --- The base, and one private base per retry value
+
+class Reason:
+    """Base of every reason (subclassed only by horsies). `match reason.retry` answers "what must change before a
+    second try can work" for every reason of every call."""
+    @property
+    def code(self) -> AnyCode: ...
+    @property
+    def retry(self) -> RetryCondition: ...
+    @property
+    def subject(self) -> ReasonSubject: ...
+    @property
+    def detail(self) -> str | None:
+        """Text for a log line. `None` when the core gave no message (a `SystemFailure` that carries none)."""
+
+class _ReasonWithDetail(Reason):
+    """A reason whose `detail` is always text. Only `SystemFailure` can lack one (the core gave no message)."""
+    @property
+    def detail(self) -> str: ...
+
+class _RetryNeverNoMessage(Reason):
+    @property
+    def retry(self) -> Literal[RetryCondition.NEVER]: ...
+
+class _RetryAfterCallChange(_ReasonWithDetail):
+    @property
+    def retry(self) -> Literal[RetryCondition.AFTER_CALL_CHANGE]: ...
+
+class _RetryNever(_ReasonWithDetail):
+    @property
+    def retry(self) -> Literal[RetryCondition.NEVER]: ...
+
+class _RetryAfterDeploymentChange(_ReasonWithDetail):
+    @property
+    def retry(self) -> Literal[RetryCondition.AFTER_DEPLOYMENT_CHANGE]: ...
+
+class _RetryLater(_ReasonWithDetail):
+    @property
+    def retry(self) -> Literal[RetryCondition.LATER]: ...
+
+class _RetryAfterTargetStateChange(_ReasonWithDetail):
+    @property
+    def retry(self) -> Literal[RetryCondition.AFTER_TARGET_STATE_CHANGE]: ...
+
+class _RetryReconcileByIds(_ReasonWithDetail):
+    @property
+    def retry(self) -> Literal[RetryCondition.RECONCILE_BY_IDS]: ...
+
+class _RetryAfterCallerTransactionRestart(_ReasonWithDetail):
+    @property
+    def retry(self) -> Literal[RetryCondition.AFTER_CALLER_TRANSACTION_RESTART]: ...
+
+# --- Coded reason classes: generic over the exact codes of one call
+
+@final
+class TransientError[C: TransientCode = TransientCode](_RetryLater):
+    """The database could not serve the call within `give_up_after`, and no try can have written."""
+    @property
+    def code(self) -> C: ...
+
+@final
+class DeployError[C: DeployCode = DeployCode](_RetryAfterDeploymentChange):
+    """The call is valid, and the deployment is not ready. Nothing was written."""
+    @property
+    def code(self) -> C: ...
+
+@final
+class InvalidCall[C: InvalidCallCode = InvalidCallCode](_RetryAfterCallChange):
+    """An argument failed the check at the boundary. Nothing was written. `field` names the argument."""
+    @property
+    def code(self) -> C: ...
+    @property
+    def field(self) -> str: ...
+
+# --- "It may have happened"
+
+type _LostReplyRetry = Literal[RetryCondition.SAME_CALL_AGAIN, RetryCondition.ONLY_AS_REPEAT]
+
+@final
+class LostReply[Y: _LostReplyRetry = _LostReplyRetry](_ReasonWithDetail):
+    """The reply of a write was lost after every repeat inside `give_up_after`; the write may have happened.
+    `retry` follows the key of the call: `SAME_CALL_AGAIN` with a key, `ONLY_AS_REPEAT` without one."""
+    @property
+    def code(self) -> Literal[ReasonCode.LOST_REPLY]: ...
+    @property
+    def retry(self) -> Y: ...
+
+type LostReplyOnlyAsRepeat = LostReply[Literal[RetryCondition.ONLY_AS_REPEAT]]
+"""The lost reply of a write with no key: only `app.repeat(maybe)` repairs it, with the same run id."""
+type LostReplyCallAgain = LostReply[Literal[RetryCondition.SAME_CALL_AGAIN]]
+"""The lost reply of a write with a key: the same call again is safe."""
+
+@final
+class OutcomeUnknowable(_RetryReconcileByIds):
+    """Only from `app.repeat` and `app.call_answer`: retention removed the record of the first call, so no call can
+    tell whether it committed. Reconcile by `run_ids`."""
+    @property
+    def code(self) -> Literal[ReasonCode.OUTCOME_UNKNOWABLE]: ...
+    @property
+    def run_ids(self) -> tuple[TaskRunId | WorkflowRunId, ...]: ...
+
+type MaybeReason = LostReply | OutcomeUnknowable
+"""The reasons of a `Maybe...` outcome."""
+
+# --- Reasons with one code
+
+@final
+class CallerTransactionFailed[C: TransientCode | DeployCode | CallerTransactionCode = TransientCode | DeployCode | CallerTransactionCode](
+    _RetryAfterCallerTransactionRestart
+):
+    """A statement failed on the caller connection, or the caller's transaction was aborted before the call
+    (`TRANSACTION_ALREADY_ABORTED`); the caller transaction can only roll back. `cause` names why: a transient or a
+    deployment fault on the caller connection is a cause here, never a `TransientError` of the call (the same call
+    in the same transaction cannot work)."""
+    @property
+    def code(self) -> Literal[ReasonCode.CALLER_TRANSACTION_FAILED]: ...
+    @property
+    def cause(self) -> C: ...
+
+@final
+class ApplyRefused(_RetryAfterDeploymentChange):
+    """The caller transaction committed a held call, and its apply was refused. The call never applies."""
+    @property
+    def code(self) -> Literal[ReasonCode.APPLY_REFUSED]: ...
+    @property
+    def cause(self) -> DeployError[ApplyRefusedDeploy] | InvalidCall[ApplyRefusedInvalid]: ...
+
+@final
+class RunLimitFull(_RetryAfterTargetStateChange):
+    """The limit key of the run has no free place, and the limit uses `WhenFull.REFUSE`. Nothing was written."""
+    @property
+    def code(self) -> Literal[ReasonCode.RUN_LIMIT_FULL]: ...
+    @property
+    def limit(self) -> str: ...
+    @property
+    def max_open(self) -> int: ...
+
+@final
+class RunNotFound(_RetryNever):
+    """No run has this id, and its id window is closed: the run never committed and never will."""
+    @property
+    def code(self) -> Literal[ReasonCode.RUN_NOT_FOUND]: ...
+
+@final
+class RunDroppedByRetention(_RetryNever):
+    """Retention dropped the id window; if the run existed, its record is gone."""
+    @property
+    def code(self) -> Literal[ReasonCode.RUN_DROPPED_BY_RETENTION]: ...
+
+@final
+class RunNotFoundMayStillCommit(_RetryAfterTargetStateChange):
+    """No run has this id yet, and its id window is still open."""
+    @property
+    def code(self) -> Literal[ReasonCode.RUN_NOT_FOUND_MAY_STILL_COMMIT]: ...
+
+@final
+class RunOfAnotherDefinition(_RetryAfterCallChange):
+    """The typed ref names a run of another definition (`found`)."""
+    @property
+    def code(self) -> Literal[ReasonCode.RUN_OF_ANOTHER_DEFINITION]: ...
+    @property
+    def found(self) -> NamedTarget: ...
+
+@final
+class RunAlreadyEnded(_RetryNever):
+    """The run has ended. The one name for an ended run, for commands and signals alike."""
+    @property
+    def code(self) -> Literal[ReasonCode.RUN_ALREADY_ENDED]: ...
+    @property
+    def end(self) -> RunEndKind: ...
+    @property
+    def ended_at(self) -> datetime: ...
+
+@final
+class SignalRefusedWorkflowRunEnding(_RetryNever):
+    """The workflow run is ending and will never read this signal."""
+    @property
+    def code(self) -> Literal[ReasonCode.SIGNAL_REFUSED_WORKFLOW_RUN_ENDING]: ...
+
+@final
+class SignalBufferFull(_RetryAfterTargetStateChange):
+    """The buffer of the run for this signal name is full. Nothing was written."""
+    @property
+    def code(self) -> Literal[ReasonCode.SIGNAL_BUFFER_FULL]: ...
+    @property
+    def buffer_limit(self) -> int: ...
+
+@final
+class SignalDedupKeyConflict(_RetryAfterCallChange):
+    """The run holds a signal with this dedup key and another payload."""
+    @property
+    def code(self) -> Literal[ReasonCode.SIGNAL_DEDUP_KEY_CONFLICT]: ...
+    @property
+    def first_sent_at(self) -> datetime: ...
+
+@final
+class CommandNotAllowedInState(_RetryAfterTargetStateChange):
+    """The current `state` of the run does not allow the command. Nothing was written."""
+    @property
+    def code(self) -> Literal[ReasonCode.COMMAND_NOT_ALLOWED_IN_STATE]: ...
+    @property
+    def state(self) -> TaskRunStateCode | WorkflowRunStateCode: ...
+
+@final
+class CancelRefusedTaskRunning(_RetryAfterTargetStateChange):
+    """The task body runs and the scope is `CancelScope.ONLY_IF_NOT_RUNNING`. Nothing changed."""
+    @property
+    def code(self) -> Literal[ReasonCode.CANCEL_REFUSED_TASK_RUNNING]: ...
+
+@final
+class TaskRunIsStepOfWorkflowRun(_RetryAfterCallChange):
+    """The task run is a step of `workflow_run`; command the workflow run."""
+    @property
+    def code(self) -> Literal[ReasonCode.TASK_RUN_IS_STEP_OF_WORKFLOW_RUN]: ...
+    @property
+    def workflow_run(self) -> WorkflowRunId: ...
+
+@final
+class CommandOnOwnRun(_RetryAfterCallChange):
+    """A run cannot command itself; return or end from its body."""
+    @property
+    def code(self) -> Literal[ReasonCode.COMMAND_ON_OWN_RUN]: ...
+
+@final
+class CommandIdReused(_RetryAfterCallChange):
+    """The command id was used for another command. A command id belongs to one command."""
+    @property
+    def code(self) -> Literal[ReasonCode.COMMAND_ID_REUSED]: ...
+
+@final
+class NotQuarantined(_RetryNever):
+    """`unblock`: the run is not quarantined now."""
+    @property
+    def code(self) -> Literal[ReasonCode.NOT_QUARANTINED]: ...
+
+@final
+class QuarantineNotCurrent(_RetryNever):
+    """`unblock`: the quarantine id is no longer current (`current` is the current id, or `None`)."""
+    @property
+    def code(self) -> Literal[ReasonCode.QUARANTINE_NOT_CURRENT]: ...
+    @property
+    def current(self) -> QuarantineId | None: ...
+
+@final
+class VersionMoveChangesRunLimit(_RetryAfterCallChange):
+    """`move_to_version`: the target version declares another run limit."""
+    @property
+    def code(self) -> Literal[ReasonCode.VERSION_MOVE_CHANGES_RUN_LIMIT]: ...
+
+@final
+class VersionMoveDropsBufferedSignal(_RetryAfterCallChange):
+    """`move_to_version`: the run buffers `signal`, which the target version does not declare."""
+    @property
+    def code(self) -> Literal[ReasonCode.VERSION_MOVE_DROPS_BUFFERED_SIGNAL]: ...
+    @property
+    def signal(self) -> str: ...
+
+@final
+class ValueErased(_RetryNever):
+    """The stored value was erased (its codec key was destroyed)."""
+    @property
+    def code(self) -> Literal[ReasonCode.VALUE_ERASED]: ...
+
+@final
+class IdRangeClosed(_RetryNever):
+    """The id window of this call is closed for new writes."""
+    @property
+    def code(self) -> Literal[ReasonCode.ID_RANGE_CLOSED]: ...
+
+@final
+class BatchItemRefused(_RetryAfterCallChange):
+    """Batch item `item` (from 0) failed its check (`cause`), so the batch wrote nothing."""
+    @property
+    def code(self) -> Literal[ReasonCode.BATCH_ITEM_REFUSED]: ...
+    @property
+    def item(self) -> int: ...
+    @property
+    def cause(self) -> InvalidCall: ...
+
+@final
+class BatchItemKeyConflict(_RetryAfterCallChange):
+    """The key of batch item `item` (from 0) names a run of another request (`existing`), so the batch wrote
+    nothing."""
+    # A sibling of BatchItemRefused; KeyConflict is an outcome, never a reason inside BatchItemRefused.cause.
+    @property
+    def code(self) -> Literal[ReasonCode.BATCH_ITEM_KEY_CONFLICT]: ...
+    @property
+    def item(self) -> int: ...
+    @property
+    def existing(self) -> TaskRunId | WorkflowRunId: ...
+
+@final
+class BatchItemRunLimitFull(_RetryAfterTargetStateChange):
+    """Batch item `item` (from 0) met a full `REFUSE` run limit (`limit`), so the batch wrote nothing."""
+    @property
+    def code(self) -> Literal[ReasonCode.BATCH_ITEM_RUN_LIMIT_FULL]: ...
+    @property
+    def item(self) -> int: ...
+    @property
+    def limit(self) -> str: ...
+
+@final
+class RepeatRefusedFirstCallNotCommitted(_RetryNever):
+    """`app.repeat`: the first call did not commit and its id window is closed. Make a new call."""
+    @property
+    def code(self) -> Literal[ReasonCode.REPEAT_REFUSED_FIRST_CALL_NOT_COMMITTED]: ...
+
+@final
+class RerunSourceIsChild(_RetryAfterCallChange):
+    """`rerun`: the source is a child workflow run; rerun its `root`."""
+    @property
+    def code(self) -> Literal[ReasonCode.RERUN_SOURCE_IS_CHILD]: ...
+    @property
+    def root(self) -> WorkflowRunId: ...
+
+@final
+class RerunRefusedSourceCompleted(_RetryNever):
+    """`rerun`: the source run completed; only a failed, cancelled or deadline-passed run can be rerun."""
+    @property
+    def code(self) -> Literal[ReasonCode.RERUN_REFUSED_SOURCE_COMPLETED]: ...
+
+@final
+class RerunRefusedSourceNotEnded(_RetryAfterTargetStateChange):
+    """`rerun`: the source run has not ended yet."""
+    @property
+    def code(self) -> Literal[ReasonCode.RERUN_REFUSED_SOURCE_NOT_ENDED]: ...
+
+@final
+class KeyRunEnding(_RetryAfterTargetStateChange):
+    """`signal_or_start`: the run of the key (`run`) is ending."""
+    @property
+    def code(self) -> Literal[ReasonCode.KEY_RUN_ENDING]: ...
+    @property
+    def run(self) -> WorkflowRunId: ...
+
+@final
+class KeyRunEndedInsideWindow(_RetryAfterTargetStateChange):
+    """`signal_or_start`: the key names `ended_run`; a new run can start after `window_ends_at`."""
+    @property
+    def code(self) -> Literal[ReasonCode.KEY_RUN_ENDED_INSIDE_WINDOW]: ...
+    @property
+    def ended_run(self) -> WorkflowRunId: ...
+    @property
+    def window_ends_at(self) -> datetime: ...
+
+@final
+class KeyRunEndedKeyKeptForever(_RetryAfterCallChange):
+    """`signal_or_start`: `Once.forever(key)` keeps the key, and the key names `ended_run`. Only another key can
+    start a run."""
+    @property
+    def code(self) -> Literal[ReasonCode.KEY_RUN_ENDED_KEY_KEPT_FOREVER]: ...
+    @property
+    def ended_run(self) -> WorkflowRunId: ...
+
+@final
+class TokenOfAnotherRun(_RetryAfterCallChange):
+    """The `ChangeToken` belongs to another run."""
+    @property
+    def code(self) -> Literal[ReasonCode.TOKEN_OF_ANOTHER_RUN]: ...
+
+@final
+class WaitTargetRunsInsideWakeUp(_RetryAfterCallChange):
+    """`ChangeOf`: the target task run is an inline or database step that runs inside a wake-up."""
+    @property
+    def code(self) -> Literal[ReasonCode.WAIT_TARGET_RUNS_INSIDE_WAKE_UP]: ...
+
+@final
+class NewSegmentWithOpenSteps(_RetryAfterCallChange):
+    """`new_segment`: `open_steps` steps or children are still open."""
+    @property
+    def code(self) -> Literal[ReasonCode.NEW_SEGMENT_WITH_OPEN_STEPS]: ...
+    @property
+    def open_steps(self) -> int: ...
+
+@final
+class FireTimeTakenByAnotherRun(_RetryAfterCallChange):
+    """`schedules.fire`: another run (`run`) holds this fire time."""
+    @property
+    def code(self) -> Literal[ReasonCode.FIRE_TIME_TAKEN_BY_ANOTHER_RUN]: ...
+    @property
+    def run(self) -> TaskRunId | WorkflowRunId: ...
+
+@final
+class ScheduleOwnedByCode(_RetryAfterCallChange):
+    """`schedules.change`, `remove`: the schedule is owned by code (`Definitions.schedules`); change it in code."""
+    @property
+    def code(self) -> Literal[ReasonCode.SCHEDULE_OWNED_BY_CODE]: ...
+
+@final
+class ScheduleWasRemoved(_RetryNever):
+    """The schedule was removed and will never fire again."""
+    @property
+    def code(self) -> Literal[ReasonCode.SCHEDULE_WAS_REMOVED]: ...
+
+@final
+class StepNotInGraph(_RetryNever):
+    """The built graph of the run has no node with this id."""
+    @property
+    def code(self) -> Literal[ReasonCode.STEP_NOT_IN_GRAPH]: ...
+
+@final
+class StepNotRecordedYet(_RetryAfterTargetStateChange):
+    """The durable function has not recorded a step with this number yet."""
+    @property
+    def code(self) -> Literal[ReasonCode.STEP_NOT_RECORDED_YET]: ...
+
+@final
+class GraphNotBuiltYet(_RetryAfterTargetStateChange):
+    """The graph waits for its first wake-up to build its nodes."""
+    @property
+    def code(self) -> Literal[ReasonCode.GRAPH_NOT_BUILT_YET]: ...
+
+@final
+class FeedGap(_RetryNever):
+    """`feed.read`: retention dropped unread events; resume from `lowest_position`."""
+    @property
+    def code(self) -> Literal[ReasonCode.FEED_GAP]: ...
+    @property
+    def lowest_position(self) -> FeedPosition: ...
+
+@final
+class FeedReaderNotRegistered(_RetryAfterTargetStateChange):
+    """No feed reader has this name."""
+    @property
+    def code(self) -> Literal[ReasonCode.FEED_READER_NOT_REGISTERED]: ...
+
+@final
+class FeedPositionAheadOfReader(_RetryAfterCallChange):
+    """`feed.read`: `after` is ahead of the highest acknowledged position of the reader."""
+    @property
+    def code(self) -> Literal[ReasonCode.FEED_POSITION_AHEAD_OF_READER]: ...
+
+@final
+class WorkerNotFound(_RetryNever):
+    """No worker has this id."""
+    @property
+    def code(self) -> Literal[ReasonCode.WORKER_NOT_FOUND]: ...
+
+@final
+class WorkerAlreadyDeclaredDead(_RetryNever):
+    """The worker was declared dead at `dead_at`; recovery took over its work."""
+    @property
+    def code(self) -> Literal[ReasonCode.WORKER_ALREADY_DECLARED_DEAD]: ...
+    @property
+    def dead_at(self) -> datetime: ...
+
+@final
+class StepLimitReached(_RetryAfterCallChange):
+    """Test runtime: `run_until_idle` ran `steps` steps and work is still due."""
+    @property
+    def code(self) -> Literal[ReasonCode.STEP_LIMIT_REACHED]: ...
+    @property
+    def steps(self) -> int: ...
+
+# --- The reasons of NotCompleted: a step, a node or a run ended with no output and no declared error
+
+@final
+@dataclass(frozen=True)
+class ReturnedDeclaredError:
+    """A declared error that a body returned, left encoded: its code and its encoded data."""
+    code: str
+    data: EncodedValue
+
+@final
+@dataclass(frozen=True)
+class FailedOutcome:
+    """A failed outcome that a body returned: the reason code of the failed outcome (never FAILED_OUTCOME_RETURNED)
+    and the text of the reason."""
+    code: AnyCode
+    detail: str | None
+
+@final
+@dataclass(frozen=True)
+class FailedOutcomeWithCause:
+    """A failed outcome whose own code is FAILED_OUTCOME_RETURNED: its text and the nested returned outcome."""
+    detail: str | None
+    cause: ReturnedOutcome
+
+type ReturnedOutcome = ReturnedDeclaredError | FailedOutcome | FailedOutcomeWithCause
+"""The outcome that a body returned in a FAILED_OUTCOME_RETURNED end."""
+
+@final
+class SystemFailure[C: BuiltInCode | WorkflowFailureCause = BuiltInCode | WorkflowFailureCause](_RetryNeverNoMessage):
+    """The run failed with a horsies cause (a built-in code, or a workflow failure cause). Its code is never
+    `FAILED_OUTCOME_RETURNED`: that code is `FailedOutcomeReturned`."""
+    @property
+    def code(self) -> C: ...
+    @property
+    def ended_at(self) -> datetime: ...
+
+@final
+class FailedOutcomeReturned(_RetryNeverNoMessage):
+    """The body returned the failed outcome of one of its calls. Its fixed code is `FAILED_OUTCOME_RETURNED` and
+    `cause` is the typed returned outcome. No other reason has this field."""
+    @property
+    def code(self) -> Literal[BuiltInCode.FAILED_OUTCOME_RETURNED]: ...
+    @property
+    def ended_at(self) -> datetime: ...
+    @property
+    def cause(self) -> ReturnedOutcome: ...
+
+@final
+class Cancelled[C: CancelCause = CancelCause](_RetryNever):
+    """The run ended cancelled. Work done before stays done; horsies undoes nothing."""
+    @property
+    def code(self) -> C: ...
+    @property
+    def ended_at(self) -> datetime: ...
+
+@final
+class DeadlinePassed[C: DeadlineCause = DeadlineCause](_RetryNever):
+    """The deadline of the run passed before it ended."""
+    @property
+    def code(self) -> C: ...
+    @property
+    def ended_at(self) -> datetime: ...
+
+@final
+class EndJoinNotMet(_RetryNever):
+    """Graph run: every node ended and `completes_when` did not hold. `not_completed` lists up to 100 needed node
+    ids; `total` counts them all."""
+    @property
+    def code(self) -> Literal[ReasonCode.END_JOIN_NOT_MET]: ...
+    @property
+    def not_completed(self) -> tuple[str, ...]: ...
+    @property
+    def total(self) -> int: ...
+    @property
+    def ended_at(self) -> datetime: ...
+
+@final
+class NodeSkipped(_RetryNever):
+    """Graph node: the node never ran because its `waits_for` join could no longer hold."""
+    @property
+    def code(self) -> Literal[ReasonCode.NODE_SKIPPED]: ...
+    @property
+    def node(self) -> str: ...
+
+@final
+class ChildStepReleased(_RetryNever):
+    """Child workflow step: the parent run ended and released the child run (`ChildAtParentEnd.KEEP_RUNNING`), which
+    keeps running."""
+    @property
+    def code(self) -> Literal[ReasonCode.CHILD_STEP_RELEASED]: ...
+    @property
+    def child(self) -> WorkflowRunId: ...
+    @property
+    def released_at(self) -> datetime: ...
+
+type RunEndReason = (
+    SystemFailure | FailedOutcomeReturned | Cancelled | DeadlinePassed | EndJoinNotMet | NodeSkipped | ChildStepReleased
+)
+"""The reasons that `NotCompleted` can carry."""
+

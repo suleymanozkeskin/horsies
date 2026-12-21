@@ -1,0 +1,372 @@
+# horsies API v10: reads and waits (capability rows RD-*, WT-*). A read gives Found(value) or a named answer, or
+# NotRead(reason). A wait gives the end of the run, StillOpen (or the wait's own "nothing yet" answer), or NotRead.
+# `@declared` stands for the declared errors E of the run's definition: they come as themselves.
+# `READ` in a reason list: RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition.
+
+[reason_group]
+READ = ["RunNotFound", "RunDroppedByRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition"]
+
+[[call]]
+id = "app.state.task"
+capability = ["RD-1"]
+surfaces = ["app", "no_wait_app"]
+name = "state"
+family = "read"
+targets = ["task"]
+blocking = true
+inputs = [{ name = "run", type = "TaskRunRef" }]
+outcomes = ["Found", { name = "NotRead", reasons = ["@READ", "InvalidCall", "DeployError", "TransientError"] }]
+codes = ["read_state"]
+
+[[call]]
+id = "app.state.workflow"
+capability = ["RD-2"]
+surfaces = ["app", "no_wait_app"]
+name = "state"
+family = "read"
+targets = ["durable", "graph"]
+blocking = true
+inputs = [{ name = "run", type = "DurableRunRef or GraphRunRef" }]
+outcomes = ["Found", { name = "NotRead", reasons = ["@READ", "InvalidCall", "DeployError", "TransientError"] }]
+codes = ["read_state"]
+
+[[call]]
+id = "app.workflow_run"
+capability = ["RD-16", "RD-18"]
+surfaces = ["app", "no_wait_app"]
+name = "workflow_run"
+family = "read"
+blocking = true
+inputs = [{ name = "id", type = "WorkflowRunId" }]
+outcomes = ["Found", { name = "NotRead", reasons = ["RunNotFound", "RunDroppedByRetention", "RunNotFoundMayStillCommit", "DeployError", "TransientError"] }]
+codes = ["read_by_id"]
+note = "new row RD-18: the ref of the form that the run has, from its id alone (the two forms have distinct ref types)"
+
+[[call]]
+id = "run_ref.of_id"
+capability = ["RD-16"]
+surfaces = ["task_run_ref", "durable_run_ref", "graph_run_ref"]
+name = "of_id"
+family = "value"
+inputs = [{ name = "id", type = "TaskRunId or WorkflowRunId" }]
+returns = "a ref of the named form with its values left encoded; no definition check (a ref from an id names its form)"
+
+[[call]]
+id = "app.input"
+capability = ["RD-3"]
+surfaces = ["app"]
+name = "input"
+family = "read"
+targets = ["task", "durable", "graph"]
+blocking = true
+inputs = [{ name = "run", type = "a run ref" }]
+outcomes = ["Found", { name = "NotRead", reasons = ["@READ", "ValueErased", "InvalidCall", "DeployError", "TransientError"] }]
+codes = ["read_value"]
+
+[[call]]
+id = "app.published"
+capability = ["RD-4"]
+surfaces = ["app", "no_wait_app"]
+name = "published"
+family = "read"
+targets = ["task", "durable", "graph"]
+blocking = true
+inputs = [{ name = "run", type = "a run ref" }, { name = "published", type = "PublishedValue[V]" }]
+outcomes = ["Published", "NotPublishedYet", { name = "NotRead", reasons = ["@READ", "ValueErased", "InvalidCall", "DeployError", "TransientError"] }]
+codes = ["read_published"]
+
+[[call]]
+id = "app.steps.durable"
+capability = ["RD-5"]
+surfaces = ["app"]
+name = "steps"
+family = "read"
+targets = ["durable"]
+blocking = true
+inputs = [{ name = "run", type = "DurableRunRef" }, { name = "page_size", type = "count", bound = "1..1,000" }, { name = "after", type = "PageCursor", default = "none" }]
+outcomes = ["Found", { name = "NotRead", reasons = ["@READ", "InvalidCall", "DeployError", "TransientError"] }]
+codes = ["read_pages"]
+
+[[call]]
+id = "app.steps.graph"
+capability = ["RD-5"]
+surfaces = ["app"]
+name = "steps"
+family = "read"
+targets = ["graph"]
+blocking = true
+inputs = [{ name = "run", type = "GraphRunRef" }, { name = "page_size", type = "count", bound = "1..1,000" }, { name = "after", type = "PageCursor", default = "none" }]
+outcomes = ["Found", { name = "NotRead", reasons = ["GraphNotBuiltYet", "@READ", "InvalidCall", "DeployError", "TransientError"] }]
+codes = ["read_pages"]
+
+[[call]]
+id = "app.step.durable"
+capability = ["RD-6"]
+surfaces = ["app"]
+name = "step"
+family = "read"
+targets = ["durable"]
+blocking = true
+inputs = [{ name = "run", type = "DurableRunRef" }, { name = "step", type = "step number", bound = "1..2,147,483,647" }, { name = "definition", type = "Task, DatabaseStepTask, DurableFunction or Graph" }]
+outcomes = ["Found", { name = "NotRead", reasons = ["StepNotRecordedYet", "@READ", "ValueErased", "InvalidCall", "DeployError", "TransientError"] }]
+codes = ["read_step"]
+
+[[call]]
+id = "app.step.graph"
+capability = ["RD-6"]
+surfaces = ["app"]
+name = "step"
+family = "read"
+targets = ["graph"]
+blocking = true
+inputs = [{ name = "run", type = "GraphRunRef" }, { name = "step", type = "node id", bound = "1..255 bytes" }, { name = "definition", type = "Task, DurableFunction or Graph" }]
+outcomes = ["Found", { name = "NotRead", reasons = ["StepNotInGraph", "GraphNotBuiltYet", "@READ", "ValueErased", "InvalidCall", "DeployError", "TransientError"] }]
+codes = ["read_step"]
+
+# The end reasons inside the Found value of app.step (a StepState): the `NotCompleted` of its outcome, by the kind of
+# the definition that the read names. Each has the exact code sets of its profiles, in all three languages.
+# A task step or a graph node (`node_end`) can also be a skipped
+# node; a child (`child_end`) can also be skipped and, at the end of its parent, released. One set per definition kind,
+# not per run form: a durable-function read and a graph read of a definition kind give the same set.
+[found_value.step_task]
+calls = ["app.step.durable", "app.step.graph"]
+definition = "Task or DatabaseStepTask"
+reasons = ["SystemFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed", "NodeSkipped"]
+codes = ["node_end"]
+
+[found_value.step_durable_function]
+calls = ["app.step.durable", "app.step.graph"]
+definition = "DurableFunction"
+reasons = ["SystemFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed", "NodeSkipped", "ChildStepReleased"]
+codes = ["child_end"]
+
+[found_value.step_graph]
+calls = ["app.step.durable", "app.step.graph"]
+definition = "Graph"
+reasons = ["SystemFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed", "EndJoinNotMet", "NodeSkipped", "ChildStepReleased"]
+codes = ["child_end"]
+
+[[call]]
+id = "app.attempts"
+capability = ["RD-7"]
+surfaces = ["app"]
+name = "attempts"
+family = "read"
+targets = ["task"]
+blocking = true
+inputs = [{ name = "run", type = "TaskRunRef" }]
+outcomes = ["Found", { name = "NotRead", reasons = ["@READ", "InvalidCall", "DeployError", "TransientError"] }]
+codes = ["read_state"]
+
+[[call]]
+id = "app.end_hooks.run"
+capability = ["RD-8"]
+surfaces = ["app"]
+name = "end_hooks"
+family = "read"
+targets = ["durable", "graph"]
+blocking = true
+inputs = [{ name = "run", type = "DurableRunRef or GraphRunRef" }, { name = "step", type = "none", default = "none" }]
+outcomes = ["Found", "SubjectNotEnded", { name = "NotRead", reasons = ["@READ", "InvalidCall", "DeployError", "TransientError"] }]
+codes = ["read_state"]
+
+[[call]]
+id = "app.end_hooks.durable_step"
+capability = ["RD-8"]
+surfaces = ["app"]
+name = "end_hooks"
+family = "read"
+targets = ["durable"]
+blocking = true
+inputs = [{ name = "run", type = "DurableRunRef" }, { name = "step", type = "step number" }]
+outcomes = ["Found", "SubjectNotEnded", { name = "NotRead", reasons = ["StepNotRecordedYet", "@READ", "InvalidCall", "DeployError", "TransientError"] }]
+codes = ["read_end_hooks"]
+
+[[call]]
+id = "app.end_hooks.graph_node"
+capability = ["RD-8"]
+surfaces = ["app"]
+name = "end_hooks"
+family = "read"
+targets = ["graph"]
+blocking = true
+inputs = [{ name = "run", type = "GraphRunRef" }, { name = "step", type = "node id" }]
+outcomes = ["Found", "SubjectNotEnded", { name = "NotRead", reasons = ["StepNotInGraph", "GraphNotBuiltYet", "@READ", "InvalidCall", "DeployError", "TransientError"] }]
+codes = ["read_end_hooks"]
+
+[[call]]
+id = "app.history"
+capability = ["RD-9"]
+surfaces = ["app"]
+name = "history"
+family = "read"
+targets = ["durable", "graph"]
+blocking = true
+inputs = [{ name = "run", type = "DurableRunRef or GraphRunRef" }, { name = "page_size", type = "count", bound = "1..1,000" }, { name = "after", type = "PageCursor", default = "none" }]
+outcomes = ["Found", { name = "NotRead", reasons = ["@READ", "InvalidCall", "DeployError", "TransientError"] }]
+codes = ["read_pages"]
+
+[[call]]
+id = "ops.list_runs"
+capability = ["RD-10", "RD-11", "RD-12", "RD-14", "RD-15", "CMD-9"]
+surfaces = ["ops"]
+name = "list_runs"
+family = "read"
+blocking = true
+inputs = [{ name = "filter", type = "RunFilter" }, { name = "page_size", type = "count", bound = "1..1,000" }, { name = "after", type = "PageCursor", default = "none" }]
+outcomes = ["Found", { name = "NotRead", reasons = ["InvalidCall", "DeployError", "TransientError"] }]
+codes = ["list_runs"]
+
+[[call]]
+id = "app.wait.task"
+capability = ["WT-1"]
+surfaces = ["app"]
+name = "wait"
+family = "wait"
+targets = ["task"]
+blocking = true
+inputs = [{ name = "run", type = "TaskRunRef[In, T, E]" }, { name = "max_wait", type = "duration", bound = ">= 0, no maximum; 0 reads the current answer once (zero is a length, not a sentinel)" }]
+outcomes = [
+  "Completed", "@declared",
+  { name = "NotCompleted", reasons = ["SystemFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed"] },
+  "StillOpen",
+  { name = "NotRead", reasons = ["@READ", "ValueErased", "InvalidCall", "DeployError", "TransientError"] },
+]
+codes = ["wait_run", "task_run_end"]
+
+[[call]]
+id = "app.wait.durable"
+capability = ["WT-2"]
+surfaces = ["app"]
+name = "wait"
+family = "wait"
+targets = ["durable"]
+blocking = true
+inputs = [{ name = "run", type = "DurableRunRef[In, T, E]" }, { name = "max_wait", type = "duration", bound = ">= 0, no maximum; 0 reads the current answer once (zero is a length, not a sentinel)" }]
+outcomes = [
+  "Completed", "@declared",
+  { name = "NotCompleted", reasons = ["SystemFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed"] },
+  "StillOpen",
+  { name = "NotRead", reasons = ["@READ", "ValueErased", "InvalidCall", "DeployError", "TransientError"] },
+]
+codes = ["wait_run", "workflow_run_end"]
+
+[[call]]
+id = "app.wait.graph"
+capability = ["WT-2"]
+surfaces = ["app"]
+name = "wait"
+family = "wait"
+targets = ["graph"]
+blocking = true
+inputs = [{ name = "run", type = "GraphRunRef[In, T]" }, { name = "max_wait", type = "duration", bound = ">= 0, no maximum; 0 reads the current answer once (zero is a length, not a sentinel)" }]
+outcomes = [
+  "Completed",
+  { name = "NotCompleted", reasons = ["SystemFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed", "EndJoinNotMet"] },
+  "StillOpen",
+  { name = "NotRead", reasons = ["@READ", "ValueErased", "InvalidCall", "DeployError", "TransientError"] },
+]
+codes = ["wait_run", "workflow_run_end"]
+
+[[call]]
+id = "app.wait_change"
+capability = ["WT-3"]
+surfaces = ["app"]
+name = "wait_change"
+family = "wait"
+targets = ["durable", "graph"]
+blocking = true
+inputs = [{ name = "run", type = "DurableRunRef or GraphRunRef" }, { name = "after", type = "none", default = "none" }, { name = "max_wait", type = "duration", bound = ">= 0, no maximum; 0 reads the current answer once (zero is a length, not a sentinel)" }]
+outcomes = ["Seen", "NoChangeYet", { name = "NotRead", reasons = ["@READ", "InvalidCall", "DeployError", "TransientError"] }]
+codes = ["wait_change"]
+
+[[call]]
+id = "app.wait_change.after_token"
+capability = ["WT-3"]
+surfaces = ["app"]
+name = "wait_change"
+family = "wait"
+targets = ["durable", "graph"]
+blocking = true
+inputs = [{ name = "run", type = "DurableRunRef or GraphRunRef" }, { name = "after", type = "ChangeToken" }, { name = "max_wait", type = "duration", bound = ">= 0, no maximum; 0 reads the current answer once (zero is a length, not a sentinel)" }]
+outcomes = ["Seen", "NoChangeYet", { name = "NotRead", reasons = ["TokenOfAnotherRun", "@READ", "InvalidCall", "DeployError", "TransientError"] }]
+codes = ["wait_change"]
+
+[[call]]
+id = "app.wait_reply"
+capability = ["WT-4"]
+surfaces = ["app"]
+name = "wait_reply"
+family = "wait"
+blocking = true
+inputs = [{ name = "sent", type = "SignalAwaitingReply[R]" }, { name = "max_wait", type = "duration", bound = ">= 0, no maximum; 0 reads the current answer once (zero is a length, not a sentinel)" }]
+outcomes = ["Replied", "ReplyNotComing", "StillOpen", { name = "NotRead", reasons = ["RunDroppedByRetention", "ValueErased", "InvalidCall", "DeployError", "TransientError"] }]
+codes = ["wait_reply"]
+
+[[call]]
+id = "app.wait_published"
+capability = ["WT-5"]
+surfaces = ["app"]
+name = "wait_published"
+family = "wait"
+targets = ["task", "durable", "graph"]
+blocking = true
+inputs = [{ name = "run", type = "a run ref" }, { name = "published", type = "PublishedValue[V]" }, { name = "after", type = "none", default = "none" }, { name = "max_wait", type = "duration", bound = ">= 0, no maximum; 0 reads the current answer once (zero is a length, not a sentinel)" }]
+outcomes = ["Seen", "NoNewValueYet", { name = "NotRead", reasons = ["@READ", "ValueErased", "InvalidCall", "DeployError", "TransientError"] }]
+codes = ["wait_published"]
+
+[[call]]
+id = "app.wait_published.after_token"
+capability = ["WT-5"]
+surfaces = ["app"]
+name = "wait_published"
+family = "wait"
+targets = ["task", "durable", "graph"]
+blocking = true
+inputs = [{ name = "run", type = "a run ref" }, { name = "published", type = "PublishedValue[V]" }, { name = "after", type = "ChangeToken" }, { name = "max_wait", type = "duration", bound = ">= 0, no maximum; 0 reads the current answer once (zero is a length, not a sentinel)" }]
+outcomes = ["Seen", "NoNewValueYet", { name = "NotRead", reasons = ["TokenOfAnotherRun", "@READ", "ValueErased", "InvalidCall", "DeployError", "TransientError"] }]
+codes = ["wait_published"]
+
+[[call]]
+id = "app.wait_output"
+capability = ["WT-6"]
+surfaces = ["app"]
+name = "wait_output"
+family = "wait"
+targets = ["task"]
+blocking = true
+inputs = [{ name = "run", type = "TaskRunRef" }, { name = "after", type = "OutputPosition", default = "none (chunk 1 of the newest attempt)" }, { name = "max_wait", type = "duration", bound = ">= 0, no maximum; 0 reads the current answer once (zero is a length, not a sentinel)" }]
+outcomes = ["OutputRead", "OutputDone", "NoOutputYet", { name = "NotRead", reasons = ["@READ", "ValueErased", "InvalidCall", "DeployError", "TransientError"] }]
+codes = ["wait_output"]
+
+[[call]]
+id = "run_ref.id"
+capability = ["DEF-37"]
+surfaces = ["task_run_ref", "durable_run_ref", "graph_run_ref"]
+name = "id"
+family = "value"
+returns = "TaskRunId or WorkflowRunId"
+
+[[call]]
+id = "run_ref.task_name"
+capability = ["DEF-37"]
+surfaces = ["task_run_ref"]
+name = "task_name"
+family = "value"
+returns = "text or NotKnown"
+
+[[call]]
+id = "run_ref.workflow_name"
+capability = ["DEF-37"]
+surfaces = ["durable_run_ref", "graph_run_ref"]
+name = "workflow_name"
+family = "value"
+returns = "text or NotKnown"
+
+[[call]]
+id = "run_ref.workflow_version"
+capability = ["DEF-37"]
+surfaces = ["durable_run_ref", "graph_run_ref"]
+name = "workflow_version"
+family = "value"
+returns = "version number or NotKnown"

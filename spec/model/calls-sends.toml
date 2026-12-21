@@ -1,0 +1,458 @@
+# horsies API v10: sends, starts, signals, reruns and repeats (capability rows SND-*).
+# Each [[call]]: `id` (surface.name[.target]), `capability` (rows of capability-table.md), `surfaces`, `name`,
+# `family`, `target` (the overload of a target kind), `blocking` (a blocking form in Python and Rust), `inputs`,
+# `outcomes` (a name, or a table with `reasons`), `codes` (profiles of catalog.toml), `lost_reply` (the retry value of
+# LostReply: a value, or a table that follows a key input).
+# The library repeats a lost write and retries a passing fault inside give_up_after (5 s by default), always with the
+# same run id. Only after that does a write give Not... (no try can have written) or Maybe... (one may have).
+
+[input_group.send_options]
+inputs = [
+  { name = "deadline", type = "Deadline", default = "none", bound = "start_by after the due time" },
+  { name = "delay", type = "duration or time", default = "none", bound = "due time at most the maximum due time" },
+  { name = "priority", type = "count", default = "the queue's", bound = "1..100" },
+  { name = "retention", type = "Retention", default = "not set (core uses the registered task's retention class, or the app's registered default_retention)", bound = "a class that a registered task declares" },
+  { name = "queue", type = "Queue", default = "the task's", bound = "a registered queue" },
+]
+
+[input_group.start_options]
+inputs = [
+  { name = "deadline", type = "duration", default = "the version's", bound = "> 0" },
+  { name = "delay", type = "duration or time", default = "none", bound = "due time at most the maximum due time" },
+  { name = "priority", type = "count", default = "the queue's", bound = "1..100" },
+  { name = "retention", type = "Retention", default = "not set (core uses the registered version's retention class, or the app's registered default_retention)", bound = "a class that a registered workflow declares" },
+]
+
+[[call]]
+id = "app.send"
+capability = ["SND-1", "SND-2", "SND-3", "SND-5", "SND-6", "SND-18"]
+surfaces = ["app", "no_wait_app"]
+name = "send"
+family = "write"
+blocking = true
+inputs = [{ name = "task", type = "Task[In, T, E]" }, { name = "input", type = "In" }, "@send_options"]
+outcomes = [
+  "Sent",
+  { name = "NotSent", reasons = ["InvalidCall", "RunLimitFull", "DeployError", "TransientError"] },
+  { name = "MaybeSent", reasons = ["LostReply"] },
+]
+lost_reply = "ONLY_AS_REPEAT"
+codes = ["send"]
+
+[[call]]
+id = "app.send_keyed"
+capability = ["SND-4"]
+surfaces = ["app", "no_wait_app"]
+name = "send_keyed"
+family = "write"
+blocking = true
+inputs = [
+  { name = "task", type = "Task[In, T, E]" }, { name = "input", type = "In" },
+  { name = "key", type = "Once", bound = "key text 1..255 bytes; keep >= 0" }, "@send_options",
+]
+outcomes = [
+  "Sent", "KeyConflict",
+  { name = "NotSent", reasons = ["InvalidCall", "RunLimitFull", "DeployError", "TransientError"] },
+  { name = "MaybeSent", reasons = ["LostReply"] },
+]
+lost_reply = "SAME_CALL_AGAIN"
+codes = ["send_keyed"]
+
+[[call]]
+id = "app.send_batch"
+capability = ["SND-8"]
+surfaces = ["app", "no_wait_app"]
+name = "send_batch"
+family = "write"
+blocking = true
+inputs = [
+  { name = "task", type = "Task[In, T, E]" },
+  { name = "items", type = "list of SendItem[In]", bound = "1..1,000 items" },
+]
+outcomes = [
+  "BatchSent",
+  { name = "NotSent", reasons = ["BatchItemRefused", "BatchItemRunLimitFull", "InvalidCall", "DeployError", "TransientError"] },
+  { name = "MaybeBatchSent", reasons = ["LostReply"] },
+]
+lost_reply = "ONLY_AS_REPEAT"
+codes = ["send_batch"]
+
+[[call]]
+id = "app.send_batch_keyed"
+capability = ["SND-8"]
+surfaces = ["app", "no_wait_app"]
+name = "send_batch_keyed"
+family = "write"
+blocking = true
+inputs = [
+  { name = "task", type = "Task[In, T, E]" },
+  { name = "items", type = "list of KeyedSendItem[In]", bound = "1..1,000 items" },
+]
+outcomes = [
+  "BatchSent",
+  { name = "NotSent", reasons = ["BatchItemRefused", "BatchItemKeyConflict", "BatchItemRunLimitFull", "InvalidCall", "DeployError", "TransientError"] },
+  { name = "MaybeBatchSent", reasons = ["LostReply"] },
+]
+lost_reply = "SAME_CALL_AGAIN"
+codes = ["send_batch_keyed"]
+
+[[call]]
+id = "app.start"
+capability = ["SND-7"]
+surfaces = ["app", "no_wait_app"]
+name = "start"
+family = "write"
+targets = ["durable", "graph"]
+blocking = true
+inputs = [{ name = "workflow", type = "DurableFunction[In, T, E] or Graph[In, T]" }, { name = "input", type = "In" }, "@start_options"]
+outcomes = [
+  "Started",
+  { name = "NotStarted", reasons = ["InvalidCall", "RunLimitFull", "DeployError", "TransientError"] },
+  { name = "MaybeStarted", reasons = ["LostReply"] },
+]
+lost_reply = "ONLY_AS_REPEAT"
+codes = ["start"]
+
+[[call]]
+id = "app.start_keyed"
+capability = ["SND-7"]
+surfaces = ["app", "no_wait_app"]
+name = "start_keyed"
+family = "write"
+targets = ["durable", "graph"]
+blocking = true
+inputs = [
+  { name = "workflow", type = "DurableFunction[In, T, E] or Graph[In, T]" }, { name = "input", type = "In" },
+  { name = "key", type = "Once" }, "@start_options",
+]
+outcomes = [
+  "Started", "KeyConflict",
+  { name = "NotStarted", reasons = ["InvalidCall", "RunLimitFull", "DeployError", "TransientError"] },
+  { name = "MaybeStarted", reasons = ["LostReply"] },
+]
+lost_reply = "SAME_CALL_AGAIN"
+codes = ["start_keyed"]
+
+[[call]]
+id = "app.start_batch"
+capability = ["SND-9"]
+surfaces = ["app", "no_wait_app"]
+name = "start_batch"
+family = "write"
+targets = ["durable", "graph"]
+blocking = true
+inputs = [
+  { name = "workflow", type = "DurableFunction[In, T, E] or Graph[In, T]" },
+  { name = "items", type = "list of StartItem[In]", bound = "1..1,000 items" },
+]
+outcomes = [
+  "BatchStarted",
+  { name = "NotStarted", reasons = ["BatchItemRefused", "BatchItemRunLimitFull", "InvalidCall", "DeployError", "TransientError"] },
+  { name = "MaybeBatchStarted", reasons = ["LostReply"] },
+]
+lost_reply = "ONLY_AS_REPEAT"
+codes = ["start_batch"]
+
+[[call]]
+id = "app.start_batch_keyed"
+capability = ["SND-9"]
+surfaces = ["app", "no_wait_app"]
+name = "start_batch_keyed"
+family = "write"
+targets = ["durable", "graph"]
+blocking = true
+inputs = [
+  { name = "workflow", type = "DurableFunction[In, T, E] or Graph[In, T]" },
+  { name = "items", type = "list of KeyedStartItem[In]", bound = "1..1,000 items" },
+]
+outcomes = [
+  "BatchStarted",
+  { name = "NotStarted", reasons = ["BatchItemRefused", "BatchItemKeyConflict", "BatchItemRunLimitFull", "InvalidCall", "DeployError", "TransientError"] },
+  { name = "MaybeBatchStarted", reasons = ["LostReply"] },
+]
+lost_reply = "SAME_CALL_AGAIN"
+codes = ["start_batch_keyed"]
+
+[[call]]
+id = "app.signal"
+capability = ["SND-10", "DEF-24"]
+surfaces = ["app", "no_wait_app"]
+name = "signal"
+family = "write"
+targets = ["workflow"]
+blocking = true
+inputs = [
+  { name = "run", type = "DurableRunRef or GraphRunRef (a signal with a reply type: DurableRunRef only)" },
+  { name = "payload", type = "a payload of a declared Signal" },
+  { name = "match_key", type = "text", default = "none", bound = "1..255 bytes" },
+  { name = "dedup_key", type = "text", default = "none", bound = "1..255 bytes" },
+]
+outcomes = [
+  "Signaled",
+  { name = "NotSignaled", reasons = ["RunNotFound", "RunDroppedByRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition", "RunAlreadyEnded", "SignalRefusedWorkflowRunEnding", "SignalBufferFull", "SignalDedupKeyConflict", "InvalidCall", "DeployError", "TransientError"] },
+  { name = "MaybeSignaled", reasons = ["LostReply"] },
+]
+lost_reply = { key_input = "dedup_key", with_key = "SAME_CALL_AGAIN", without_key = "ONLY_AS_REPEAT" }
+codes = ["signal"]
+
+[[call]]
+id = "app.signal_or_start"
+capability = ["SND-11"]
+surfaces = ["app", "no_wait_app"]
+name = "signal_or_start"
+family = "write"
+targets = ["durable", "graph"]
+blocking = true
+inputs = [
+  { name = "workflow", type = "DurableFunction[In, T, E] or Graph[In, T] (a reply signal: DurableFunction only)" },
+  { name = "input", type = "In" }, { name = "payload", type = "a payload of a declared Signal" },
+  { name = "key", type = "Once" }, { name = "match_key", type = "text", default = "none" },
+  { name = "dedup_key", type = "text", default = "none" },
+]
+outcomes = [
+  "SignaledOpenRun", "StartedWithSignal", "KeyConflict",
+  { name = "NotSignaledOrStarted", reasons = ["KeyRunEnding", "KeyRunEndedInsideWindow", "KeyRunEndedKeyKeptForever", "RunLimitFull", "SignalBufferFull", "SignalDedupKeyConflict", "InvalidCall", "DeployError", "TransientError"] },
+  { name = "MaybeSignaledOrStarted", reasons = ["LostReply"] },
+]
+lost_reply = { key_input = "dedup_key", with_key = "SAME_CALL_AGAIN", without_key = "ONLY_AS_REPEAT" }
+codes = ["signal_or_start"]
+
+[[call]]
+id = "app.rerun.task"
+capability = ["SND-13"]
+surfaces = ["app"]
+name = "rerun"
+family = "write"
+targets = ["task"]
+blocking = true
+inputs = [{ name = "source", type = "TaskRunRef[In, T, E]" }, { name = "reason", type = "text", bound = "1..1,024 bytes" }]
+outcomes = [
+  "Rerun",
+  { name = "NotRerun", reasons = ["RerunRefusedSourceCompleted", "RerunRefusedSourceNotEnded", "RunLimitFull", "RunNotFound", "RunDroppedByRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition", "InvalidCall", "DeployError", "TransientError"] },
+  { name = "MaybeRerun", reasons = ["LostReply"] },
+]
+lost_reply = "ONLY_AS_REPEAT"
+codes = ["rerun_task"]
+
+[[call]]
+id = "app.rerun.workflow"
+capability = ["SND-14"]
+surfaces = ["app"]
+name = "rerun"
+family = "write"
+targets = ["durable", "graph"]
+blocking = true
+inputs = [{ name = "source", type = "DurableRunRef or GraphRunRef" }, { name = "reason", type = "text", bound = "1..1,024 bytes" }]
+outcomes = [
+  "Rerun",
+  { name = "NotRerun", reasons = ["RerunRefusedSourceCompleted", "RerunRefusedSourceNotEnded", "RerunSourceIsChild", "RunLimitFull", "RunNotFound", "RunDroppedByRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition", "InvalidCall", "DeployError", "TransientError"] },
+  { name = "MaybeRerun", reasons = ["LostReply"] },
+]
+lost_reply = "ONLY_AS_REPEAT"
+codes = ["rerun_workflow"]
+
+[[call]]
+id = "app.rerun_keyed.task"
+capability = ["SND-13"]
+surfaces = ["app"]
+name = "rerun_keyed"
+family = "write"
+targets = ["task"]
+blocking = true
+inputs = [{ name = "source", type = "TaskRunRef[In, T, E]" }, { name = "reason", type = "text" }, { name = "key", type = "Once" }]
+outcomes = [
+  "Rerun", "KeyConflict",
+  { name = "NotRerun", reasons = ["RerunRefusedSourceCompleted", "RerunRefusedSourceNotEnded", "RunLimitFull", "RunNotFound", "RunDroppedByRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition", "InvalidCall", "DeployError", "TransientError"] },
+  { name = "MaybeRerun", reasons = ["LostReply"] },
+]
+lost_reply = "SAME_CALL_AGAIN"
+codes = ["rerun_task_keyed"]
+
+[[call]]
+id = "app.rerun_keyed.workflow"
+capability = ["SND-14"]
+surfaces = ["app"]
+name = "rerun_keyed"
+family = "write"
+targets = ["durable", "graph"]
+blocking = true
+inputs = [{ name = "source", type = "DurableRunRef or GraphRunRef" }, { name = "reason", type = "text" }, { name = "key", type = "Once" }]
+outcomes = [
+  "Rerun", "KeyConflict",
+  { name = "NotRerun", reasons = ["RerunRefusedSourceCompleted", "RerunRefusedSourceNotEnded", "RerunSourceIsChild", "RunLimitFull", "RunNotFound", "RunDroppedByRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition", "InvalidCall", "DeployError", "TransientError"] },
+  { name = "MaybeRerun", reasons = ["LostReply"] },
+]
+lost_reply = "SAME_CALL_AGAIN"
+codes = ["rerun_workflow_keyed"]
+
+# app.repeat repairs a lost write that had no key, with the same run id: it answers the first call if it committed,
+# else it applies the same request now. A lost write with a key (retry SAME_CALL_AGAIN) is repaired by
+# the same call again, so repeat takes only a Maybe whose LostReply says ONLY_AS_REPEAT ("With a
+# key, the program simply sends again. Without a key, it uses app.repeat(maybe)."). A lost command, schedule, queue,
+# limit, feed or drain write is repaired by the same call again (SAME_CALL_AGAIN).
+
+[[call]]
+id = "app.repeat.send"
+capability = ["SND-15"]
+surfaces = ["app", "no_wait_app"]
+name = "repeat"
+family = "write"
+blocking = true
+repeat_of = "MaybeSent"
+inputs = [{ name = "maybe", type = "MaybeSent with LostReply ONLY_AS_REPEAT" }]
+outcomes = [
+  "Sent",
+  { name = "NotSent", reasons = ["RepeatRefusedFirstCallNotCommitted", "RunLimitFull", "DeployError", "TransientError"] },
+  { name = "MaybeSent", reasons = ["LostReply", "OutcomeUnknowable"] },
+]
+lost_reply = "ONLY_AS_REPEAT"
+codes = ["repeat_send"]
+
+[[call]]
+id = "app.repeat.send_batch"
+capability = ["SND-15"]
+surfaces = ["app", "no_wait_app"]
+name = "repeat"
+family = "write"
+blocking = true
+repeat_of = "MaybeBatchSent"
+inputs = [{ name = "maybe", type = "MaybeBatchSent with LostReply ONLY_AS_REPEAT" }]
+outcomes = [
+  "BatchSent",
+  { name = "NotSent", reasons = ["RepeatRefusedFirstCallNotCommitted", "BatchItemRunLimitFull", "DeployError", "TransientError"] },
+  { name = "MaybeBatchSent", reasons = ["LostReply", "OutcomeUnknowable"] },
+]
+lost_reply = "ONLY_AS_REPEAT"
+codes = ["repeat_send_batch"]
+
+[[call]]
+id = "app.repeat.start"
+capability = ["SND-15"]
+surfaces = ["app", "no_wait_app"]
+name = "repeat"
+family = "write"
+blocking = true
+repeat_of = "MaybeStarted"
+inputs = [{ name = "maybe", type = "MaybeStarted with LostReply ONLY_AS_REPEAT" }]
+outcomes = [
+  "Started",
+  { name = "NotStarted", reasons = ["RepeatRefusedFirstCallNotCommitted", "RunLimitFull", "DeployError", "TransientError"] },
+  { name = "MaybeStarted", reasons = ["LostReply", "OutcomeUnknowable"] },
+]
+lost_reply = "ONLY_AS_REPEAT"
+codes = ["repeat_start"]
+
+[[call]]
+id = "app.repeat.start_batch"
+capability = ["SND-15"]
+surfaces = ["app", "no_wait_app"]
+name = "repeat"
+family = "write"
+blocking = true
+repeat_of = "MaybeBatchStarted"
+inputs = [{ name = "maybe", type = "MaybeBatchStarted with LostReply ONLY_AS_REPEAT" }]
+outcomes = [
+  "BatchStarted",
+  { name = "NotStarted", reasons = ["RepeatRefusedFirstCallNotCommitted", "BatchItemRunLimitFull", "DeployError", "TransientError"] },
+  { name = "MaybeBatchStarted", reasons = ["LostReply", "OutcomeUnknowable"] },
+]
+lost_reply = "ONLY_AS_REPEAT"
+codes = ["repeat_start_batch"]
+
+[[call]]
+id = "app.repeat.signal"
+capability = ["SND-15"]
+surfaces = ["app", "no_wait_app"]
+name = "repeat"
+family = "write"
+blocking = true
+repeat_of = "MaybeSignaled"
+inputs = [{ name = "maybe", type = "MaybeSignaled with LostReply ONLY_AS_REPEAT" }]
+outcomes = [
+  "Signaled",
+  { name = "NotSignaled", reasons = ["RepeatRefusedFirstCallNotCommitted", "RunNotFound", "RunDroppedByRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition", "RunAlreadyEnded", "SignalRefusedWorkflowRunEnding", "SignalBufferFull", "SignalDedupKeyConflict", "DeployError", "TransientError"] },
+  { name = "MaybeSignaled", reasons = ["LostReply", "OutcomeUnknowable"] },
+]
+lost_reply = "ONLY_AS_REPEAT"
+codes = ["repeat_signal"]
+
+[[call]]
+id = "app.repeat.rerun_task"
+capability = ["SND-15"]
+surfaces = ["app"]
+name = "repeat"
+family = "write"
+targets = ["task"]
+blocking = true
+repeat_of = "MaybeRerun"
+inputs = [{ name = "maybe", type = "MaybeRerun of a task run, with LostReply ONLY_AS_REPEAT" }]
+outcomes = [
+  "Rerun",
+  { name = "NotRerun", reasons = ["RepeatRefusedFirstCallNotCommitted", "RerunRefusedSourceCompleted", "RerunRefusedSourceNotEnded", "RunLimitFull", "RunNotFound", "RunDroppedByRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition", "DeployError", "TransientError"] },
+  { name = "MaybeRerun", reasons = ["LostReply", "OutcomeUnknowable"] },
+]
+lost_reply = "ONLY_AS_REPEAT"
+codes = ["repeat_rerun_task"]
+
+[[call]]
+id = "app.repeat.rerun_workflow"
+capability = ["SND-15"]
+surfaces = ["app"]
+name = "repeat"
+family = "write"
+targets = ["durable", "graph"]
+blocking = true
+repeat_of = "MaybeRerun"
+inputs = [{ name = "maybe", type = "MaybeRerun of a workflow run, with LostReply ONLY_AS_REPEAT" }]
+outcomes = [
+  "Rerun",
+  { name = "NotRerun", reasons = ["RepeatRefusedFirstCallNotCommitted", "RerunRefusedSourceCompleted", "RerunRefusedSourceNotEnded", "RerunSourceIsChild", "RunLimitFull", "RunNotFound", "RunDroppedByRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition", "DeployError", "TransientError"] },
+  { name = "MaybeRerun", reasons = ["LostReply", "OutcomeUnknowable"] },
+]
+lost_reply = "ONLY_AS_REPEAT"
+codes = ["repeat_rerun_workflow"]
+
+[[call]]
+id = "task.parse_lost_send"
+capability = ["SND-16"]
+surfaces = ["task"]
+name = "parse_lost_send"
+family = "work_or_fail"
+inputs = [{ name = "text", type = "text", bound = "a to_text() of a MaybeSent of this task" }]
+outcomes = ["Ok", { name = "Err", reasons = ["InvalidCall"] }]
+codes = ["parse_lost"]
+
+[[call]]
+id = "durable_function.parse_lost_start"
+capability = ["SND-16"]
+surfaces = ["durable_function", "graph"]
+name = "parse_lost_start"
+family = "work_or_fail"
+inputs = [{ name = "text", type = "text", bound = "a to_text() of a MaybeStarted of this workflow" }]
+outcomes = ["Ok", { name = "Err", reasons = ["InvalidCall"] }]
+codes = ["parse_lost"]
+
+[[call]]
+id = "module.parse_lost_call"
+capability = ["SND-16"]
+surfaces = ["module"]
+name = "parse_lost_call"
+family = "work_or_fail"
+inputs = [{ name = "text", type = "text", bound = "a to_text() of any Maybe outcome that app.repeat takes" }]
+outcomes = ["Ok", { name = "Err", reasons = ["InvalidCall"] }]
+codes = ["parse"]
+
+[[call]]
+id = "app.run_for_key"
+capability = ["SND-12", "SND-17"]
+surfaces = ["app"]
+name = "run_for_key"
+family = "read"
+targets = ["task", "durable", "graph"]
+blocking = true
+inputs = [{ name = "definition", type = "Task, DurableFunction or Graph" }, { name = "key", type = "text", bound = "1..255 bytes" }]
+outcomes = [
+  "Found", "NoRunForKey",
+  { name = "NotRead", reasons = ["InvalidCall", "DeployError", "TransientError"] },
+]
+codes = ["run_for_key"]

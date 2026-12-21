@@ -1,0 +1,16 @@
+# horsies API v10: the Python projection's own forms of the model (tools/check_parity.py --language python reads it).
+# The keys are those of forms-rust.toml. The surface names of Python are in surfaces.toml (async and blocking twins).
+
+[[form]]
+call = "app.close"
+kind = "scope"
+names = ["close", "__aenter__", "__aexit__"]
+text = "close() and `async with app:` (`with app:` on the blocking twin)"
+source = "close() and `async with app:` are the Python scope form (`with app:` on the blocking twin)"
+
+[[form]]
+call = "test_runtime.close"
+kind = "scope"
+names = ["close", "__aenter__", "__aexit__"]
+text = "close() and `async with runtime:`"
+source = "close() and `async with runtime:` are the Python scope form"

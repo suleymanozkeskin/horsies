@@ -1,0 +1,19 @@
+# horsies API v10, Rust: the standard programs and acme-billing, type-checked against the
+# v10 crate (../../rust/horsies). Only `cargo check --offline` runs; the third-party crates are the local stand-ins of
+# ../../rust/stubs. The lints are the program template of the docs: a dropped outcome and an unused binding fail the
+# build.
+[workspace]
+resolver = "3"
+members = ["acme-billing", "standard"]
+
+[workspace.dependencies]
+horsies = { path = "../../rust/horsies", features = ["tokio-postgres"] }
+serde = { path = "../../rust/stubs/serde", features = ["derive"] }
+chrono = { path = "../../rust/stubs/chrono" }
+chrono-tz = { path = "../../rust/stubs/chrono-tz" }
+tokio = { path = "../../rust/stubs/tokio", features = ["macros", "rt-multi-thread"] }
+tokio-postgres = { path = "../../rust/stubs/tokio-postgres" }
+
+[workspace.lints.rust]
+unused_must_use = "deny"
+unused_variables = "deny"

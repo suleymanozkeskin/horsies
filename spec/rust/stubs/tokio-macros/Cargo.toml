@@ -1,0 +1,9 @@
+[package]
+name = "tokio-macros"
+version = "2.0.0"
+edition = "2024"
+publish = false
+description = "Stand-in for tokio-macros: #[tokio::main] and #[tokio::test]. No crates.io."
+
+[lib]
+proc-macro = true

@@ -1,0 +1,9 @@
+[package]
+name = "uuid"
+version = "1.0.0"
+edition = "2024"
+publish = false
+description = "Stand-in for uuid: the Uuid value only. No crates.io."
+
+[dependencies]
+serde = { path = "../serde" }

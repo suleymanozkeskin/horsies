@@ -1,0 +1,1310 @@
+//! Definitions: tasks, durable functions, graphs, their specs, their calls, and the values that they declare.
+//!
+//! A definition is a type that implements [`Task`] or [`BlockingTask`], [`DatabaseStepTask`] or
+//! [`BlockingDatabaseStepTask`], [`DurableFunction`] or [`BlockingDurableFunction`], or [`Graph`]. Its name and types
+//! are trait items; its spec holds the rest. A definition asks only for decisions: the spec's `new` takes the
+//! execution word and the timeout (a workflow: the deadline; the version is a trait constant). The trait says async
+//! or blocking. The queue, the retry (none: at most one attempt), the retention and the cancel grace are builder
+//! calls with defaults, and `horsies::check` prints every default that a definition uses.
+
+use std::future::Future;
+use std::marker::PhantomData;
+use std::time::Duration;
+
+use chrono_tz::Tz;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+use crate::blocking_forms;
+use crate::client::CallerTransaction;
+use crate::context::{
+    AttemptStop,
+    Attempt, EndRequested, GraphRunEndHookInput, RunEndHookInput, RunStop, SignalReceived, WaitMember,
+    WorkflowContext,
+};
+use crate::graph::{GraphBuilder, GraphEnd};
+use crate::outcomes::{MaybeSent, MaybeStarted};
+use crate::code_sets::*;
+use crate::reasons::*;
+use crate::runs::{DurableRunRef, GraphRunRef, RunRef, TaskRunId, TaskRunRef, Timestamp, WorkflowRef, WorkflowRunId};
+use crate::sealed::Sealed;
+
+/// A value that crosses the wire: an input, an output, a payload, a reply, a published value.
+pub trait Value: Serialize + DeserializeOwned + Send + Sync + 'static {}
+
+impl<V: Serialize + DeserializeOwned + Send + Sync + 'static> Value for V {}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Values that definitions use
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// A cap on claimed or running work: unlimited, or at most `n` (`n >= 1`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Cap {
+    Unlimited,
+    AtMost(u32),
+}
+
+/// A queue: where runs wait to be claimed. `priority` 1 is the highest (1 to 100). `cap`: the most task attempts and
+/// workflow wake-ups of this queue claimed or running at once (no call: `Cap::Unlimited`). A definition that names no
+/// queue uses [`Queue::DEFAULT`]; `horsies::check` prints it.
+#[derive(Debug, Clone, Copy)]
+pub struct Queue {
+    name: &'static str,
+    priority: u8,
+    cap: Cap,
+}
+
+impl Queue {
+    /// The queue of a definition that names none: name `default`, priority 50, no cap.
+    pub const DEFAULT: Queue = Queue { name: "default", priority: 50, cap: Cap::Unlimited };
+
+    pub const fn new(name: &'static str, priority: u8) -> Queue {
+        Queue { name, priority, cap: Cap::Unlimited }
+    }
+    pub const fn cap(self, cap: Cap) -> Queue {
+        Queue { cap, ..self }
+    }
+    pub fn name(&self) -> &'static str {
+        self.name
+    }
+}
+
+/// How long the record of an ended run is kept: whole days (1 to 18,250), or forever.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Retention {
+    kept: RetentionLength,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RetentionLength {
+    Days(u32),
+    Forever,
+}
+
+impl Retention {
+    pub const fn days(count: u32) -> Retention {
+        Retention { kept: RetentionLength::Days(count) }
+    }
+    pub const fn forever() -> Retention {
+        Retention { kept: RetentionLength::Forever }
+    }
+}
+
+/// Where the runs of a definition run: one required word, with no default. The trait (`Task` or `BlockingTask`,
+/// `DurableFunction` or `BlockingDurableFunction`) says whether the body is async or blocking.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Execution {
+    /// A seat of a shared child process: an async seat for an async body, a thread seat for a blocking body.
+    Shared,
+    /// A child process of its own for each attempt or wake-up.
+    Isolated,
+}
+
+/// The execution mode of a seat, as the registry and the worker facts name it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ExecutionKind {
+    Isolated,
+    SharedAsync,
+    SharedThread,
+}
+
+/// The execution modes that the Rust client runs.
+pub const SUPPORTED_EXECUTION_KINDS: &[ExecutionKind] =
+    &[ExecutionKind::Isolated, ExecutionKind::SharedAsync, ExecutionKind::SharedThread];
+
+/// What an isolated task body does at a stop request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OnStopRequest {
+    /// The child process is killed after the cancel grace.
+    KillAfterGrace,
+    /// The body reads `attempt.stop_request()` and stops itself; no kill.
+    LeaveToBody,
+}
+
+/// The latest end of a workflow run: a length from its start, or no deadline (named, so "none" is a choice).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunDeadline {
+    After(Duration),
+    NoDeadline,
+}
+
+impl From<Duration> for RunDeadline {
+    fn from(length: Duration) -> RunDeadline {
+        RunDeadline::After(length)
+    }
+}
+
+/// The closed error enum of a task or a durable function: `#[derive(HorsiesError)]` with
+/// `#[horsies(code = "CODE")]` on each variant (the enum also derives `Serialize` and `Deserialize`). No declared
+/// error: [`NoError`].
+pub trait HorsiesError: Serialize + DeserializeOwned + Send + Sync + 'static {
+    /// Every code of the enum, in variant order.
+    const CODES: &'static [&'static str];
+    fn code(&self) -> &'static str;
+}
+
+/// The error type of a definition that declares no error. An enum with no variants: `Result<T, NoError>` is always
+/// `Ok`, and `StepError<NoError>` is always `NotCompleted`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoError {}
+
+impl HorsiesError for NoError {
+    const CODES: &'static [&'static str] = &[];
+    fn code(&self) -> &'static str {
+        match *self {}
+    }
+}
+
+impl serde::Serialize for NoError {}
+impl<'de> serde::Deserialize<'de> for NoError {}
+
+/// A declared code of the error enum `E` (`ChargeError::GATEWAY_TIMEOUT`, written by the derive).
+#[derive(Debug)]
+pub struct ErrorCode<E> {
+    text: &'static str,
+    error: PhantomData<fn() -> E>,
+}
+
+impl<E> ErrorCode<E> {
+    /// Used by `#[derive(HorsiesError)]`.
+    #[doc(hidden)]
+    pub const fn declared(text: &'static str) -> ErrorCode<E> {
+        ErrorCode { text, error: PhantomData }
+    }
+    pub fn text(&self) -> &'static str {
+        self.text
+    }
+}
+
+impl<E> Clone for ErrorCode<E> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<E> Copy for ErrorCode<E> {}
+
+/// The failure codes that horsies writes for task runs, attempts and steps. A retry policy names the codes that
+/// retry. A passed deadline is no failure: its codes are a `DeadlineCause`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BuiltInCode {
+    /// A panic in a task body.
+    UnhandledException,
+    ReturnTypeMismatch,
+    ReturnNotATaskResult,
+    StoredInputUnreadable,
+    ResultTooLarge,
+    TaskTimeout,
+    TaskStuck,
+    InlineStepStoppedByWakeUpTimeLimit,
+    AttemptCrashedItsChildProcess,
+    AttemptLostWithSharedChildProcess,
+    AttemptLostWhenReusedChildProcessDied,
+    AttemptLostWithWorker,
+    AttemptLostAtWorkerShutdown,
+    AttemptLostSeatLeaseExpired,
+    AttemptLostSeatDefect,
+    NeighbourBlockedLoop,
+    NeighbourStuck,
+    TaskBlockedEventLoop,
+    StepInputRefused,
+    /// A step or a child start met a full `WhenFull::Refuse` run limit.
+    RunLimitFull,
+    /// Child workflow nesting passed the maximum depth (32).
+    ChildDepthLimitReached,
+    /// A graph signal wait node reached `until` before a matching signal arrived.
+    SignalWaitTimedOut,
+    /// A body returned with a failed outcome that its code never looked at (Python and TypeScript bodies; the Rust
+    /// compiler refuses such a body). Never retried unless `Retry::on_built_in` names it.
+    UnhandledFailedOutcome,
+    /// A body returned the failed outcome of one of its calls (in Rust: `?` on a `ctx` call, through [`RunStop`]).
+    /// Never retried unless `Retry::on_built_in` names it.
+    FailedOutcomeReturned,
+    /// A body returned while a Maybe outcome of one of its calls was never looked at (Python and TypeScript bodies;
+    /// the Rust compiler refuses such a body: every write that can end in a Maybe is a `#[must_use]` outcome enum).
+    /// No retry takes it, and `create` refuses a `Retry::on_built_in` that names it (`RetryOnUnhandledMaybeOutcome`).
+    UnhandledMaybeOutcome,
+    TaskException,
+    WorkerCrashed,
+    DatabaseError,
+    WorkerResolutionError,
+    WorkerSerializationError,
+    ResultDeserializationError,
+    RunEnqueueFailed,
+    ChildGraphLoadFailed,
+    RunRecoveryLimitReached,
+    ChildGraphDepthLimitReached,
+    TaskBlockedLoop,
+    RunStartIncomplete,
+    StartRefused,
+    GraphContextMissingId,
+    NodeNotInContext,
+    NoTypeAvailable,
+    WaitTimeout,
+    TaskNotFound,
+    RunNotFound,
+    NodeNotFound,
+    ResultNotAvailable,
+    ResultNotReady,
+    AsyncContext,
+    InvalidInput,
+    WaitInsideTask,
+    UnknownCustomCode,
+    TaskCancelled,
+    TaskExpired,
+    RunExpired,
+    RunFailed,
+    RunCancelled,
+    ChildRunFailed,
+    RunSuccessCaseNotMet,
+    RunOutputSkipped,
+    ValueTooLargeToRecord,
+    ValueTooLargeToPublish,
+}
+
+code_text!(BuiltInCode);
+
+impl serde::Serialize for BuiltInCode {}
+impl<'de> serde::Deserialize<'de> for BuiltInCode {}
+
+/// The codes of an attempt that a process loss ended and that the attempt did not cause.
+pub const PROCESS_LOSS_CODES: &[BuiltInCode] = &[
+    BuiltInCode::AttemptLostWithSharedChildProcess,
+    BuiltInCode::AttemptLostWhenReusedChildProcessDied,
+    BuiltInCode::AttemptLostWithWorker,
+    BuiltInCode::AttemptLostAtWorkerShutdown,
+    BuiltInCode::AttemptLostSeatLeaseExpired,
+    BuiltInCode::AttemptLostSeatDefect,
+    BuiltInCode::NeighbourBlockedLoop,
+    BuiltInCode::NeighbourStuck,
+];
+
+/// A retry policy of a task whose error enum is `E`. A spec with no `retry(..)` runs at most one attempt
+/// (`Retry::none()`). An exponential or fixed policy names at least one code with `on` or `on_built_in`
+/// (`horsies::check`: `RetryPolicyHasNoCodes`).
+#[derive(Debug, Clone)]
+pub struct Retry<E> {
+    on_errors: Vec<ErrorCode<E>>,
+    on_built_in: Vec<BuiltInCode>,
+}
+
+impl<E: HorsiesError> Retry<E> {
+    /// `max_attempts` 2 to 32,767 counts every attempt; the delay before attempt n is `base` x 2^(n-2), capped at
+    /// `max_delay` (at least 1 s).
+    pub fn exponential(max_attempts: u32, base: Duration, max_delay: Duration) -> Retry<E> {
+        unimplemented!("API v10 design crate")
+    }
+    /// `max_attempts` 2 to 32,767; the same `delay` (at least 1 s) before every retry.
+    pub fn fixed(max_attempts: u32, delay: Duration) -> Retry<E> {
+        unimplemented!("API v10 design crate")
+    }
+    /// No retry: the first failed attempt ends the task run. The default of a spec with no `retry(..)`.
+    pub fn none() -> Retry<E> {
+        unimplemented!("API v10 design crate")
+    }
+    /// Symmetric jitter (`±pct%`, 0 to 100) on the delays. No call: no jitter.
+    pub fn jitter_pct(self, pct: u32) -> Retry<E> {
+        unimplemented!("API v10 design crate")
+    }
+    /// A declared code that retries. Each call adds one code to the list.
+    pub fn on(self, code: ErrorCode<E>) -> Retry<E> {
+        unimplemented!("API v10 design crate")
+    }
+    /// Built-in codes that retry (`UnhandledFailedOutcome` and `FailedOutcomeReturned` only when listed here;
+    /// `UnhandledMaybeOutcome` never: `create` refuses a policy that names it, `RetryOnUnhandledMaybeOutcome`). Each
+    /// call adds its codes to the list (`.on_built_in(PROCESS_LOSS_CODES).on_built_in(&[BuiltInCode::FailedOutcomeReturned])`).
+    pub fn on_built_in(self, codes: &[BuiltInCode]) -> Retry<E> {
+        unimplemented!("API v10 design crate")
+    }
+}
+
+/// A duration or an instant. Each use states what a duration counts from.
+pub trait TimeBound: Sealed {}
+
+impl Sealed for Duration {}
+impl TimeBound for Duration {}
+impl Sealed for Timestamp {}
+impl TimeBound for Timestamp {}
+
+/// The latest time at which an attempt may begin. A `Duration` counts from the run's due time.
+#[derive(Debug, Clone)]
+pub struct Deadline {
+    every_attempt: bool,
+}
+
+impl Deadline {
+    /// Only the first attempt must begin by `start_by`.
+    pub fn first_attempt_start_by(start_by: impl TimeBound) -> Deadline {
+        unimplemented!("API v10 design crate")
+    }
+    /// Every attempt, retries too, must begin by `start_by`.
+    pub fn every_attempt_start_by(start_by: impl TimeBound) -> Deadline {
+        unimplemented!("API v10 design crate")
+    }
+}
+
+/// An idempotency key: while the key's run is open, and for `keep` after its end (or forever), the same request
+/// gives that run (`already_sent`) and another request gives `KeyConflict`.
+#[derive(Debug, Clone)]
+pub struct Once {
+    key: String,
+    keep: Option<Duration>,
+}
+
+impl Once {
+    /// Keeps the key for `length` (0 or more) after its run ends.
+    pub fn keep(key: impl Into<String>, length: Duration) -> Once {
+        unimplemented!("API v10 design crate")
+    }
+    /// Keeps the key with no end after its run ends.
+    pub fn forever(key: impl Into<String>) -> Once {
+        unimplemented!("API v10 design crate")
+    }
+}
+
+/// A named value that a run publishes for readers outside the run; readers see the latest one.
+#[derive(Debug)]
+pub struct PublishedValue<V> {
+    name: &'static str,
+    value: PhantomData<fn(V) -> V>,
+}
+
+impl<V> PublishedValue<V> {
+    pub const fn new(name: &'static str) -> PublishedValue<V> {
+        PublishedValue { name, value: PhantomData }
+    }
+    pub fn name(&self) -> &'static str {
+        self.name
+    }
+}
+
+impl<V> Clone for PublishedValue<V> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<V> Copy for PublishedValue<V> {}
+
+/// What a new run does when its limit key has no free place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WhenFull {
+    /// The run waits for a place, in arrival order, bounded by its deadline.
+    Wait,
+    /// The send or start gives `NotSent` / `NotStarted` with `RunLimitFull`; nothing is written.
+    Refuse,
+}
+
+/// A bound on the open runs that name this limit. `initial_max_open` (1 to 10,000) is the first value only; the
+/// live value is in the database. A place taken at time t is free again at the run's end, and not before
+/// t + `place_reuse_delay` when set. A workflow with a `WhenFull::Wait` limit declares a finite deadline
+/// (`LimitedWorkflowWithoutDeadline`).
+#[derive(Debug, Clone, Copy)]
+pub struct RunLimit {
+    name: &'static str,
+    initial_max_open: u32,
+    when_full: WhenFull,
+    place_reuse_delay: Option<Duration>,
+}
+
+impl RunLimit {
+    pub const fn new(name: &'static str, initial_max_open: u32, when_full: WhenFull) -> RunLimit {
+        RunLimit { name, initial_max_open, when_full, place_reuse_delay: None }
+    }
+    /// A place is free again no earlier than this length after it was taken (above 0, whole microseconds).
+    pub const fn place_reuse_delay(self, delay: Duration) -> RunLimit {
+        RunLimit { place_reuse_delay: Some(delay), ..self }
+    }
+    pub fn name(&self) -> &'static str {
+        self.name
+    }
+    /// The limit applies per text key computed from the run's input when the run is made. `field` names the
+    /// top-level input field that `key` reads (1 to 255 bytes).
+    pub fn per_key<In>(
+        self,
+        field: &'static str,
+        key: impl Fn(&In) -> String + Send + Sync + 'static,
+    ) -> KeyedRunLimit<In> {
+        unimplemented!("API v10 design crate")
+    }
+    /// The limit applies per integer key computed from the run's input. `field` as for `per_key`.
+    pub fn per_key_int<In>(
+        self,
+        field: &'static str,
+        key: impl Fn(&In) -> i64 + Send + Sync + 'static,
+    ) -> KeyedRunLimit<In> {
+        unimplemented!("API v10 design crate")
+    }
+    /// The limit applies per creating run (top-level, scheduled and rerun runs share `LimitKey::CreatedByNoRun`).
+    pub fn per_creating_run<In>(self) -> KeyedRunLimit<In> {
+        unimplemented!("API v10 design crate")
+    }
+}
+
+/// A run limit applied per key.
+#[derive(Debug, Clone, Copy)]
+pub struct KeyedRunLimit<In> {
+    limit: RunLimit,
+    input: PhantomData<fn(&In)>,
+}
+
+/// A run limit as a spec takes it: the whole limit, or one key per run.
+pub trait RunLimitScope<In>: Sealed {}
+
+impl Sealed for RunLimit {}
+impl<In> RunLimitScope<In> for RunLimit {}
+impl<In> Sealed for KeyedRunLimit<In> {}
+impl<In> RunLimitScope<In> for KeyedRunLimit<In> {}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Signals, the end request, patches, definition values
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// A signal: its name, its payload type `P`, its reply type `R` (`Infallible`: no reply) and how many signals of it
+/// may wait in one run's buffer (1 to 10,000). `reply` and `wait_reply` take only a reply type that crosses the wire,
+/// so neither compiles for a signal with no reply.
+#[derive(Debug)]
+pub struct Signal<P, R> {
+    name: &'static str,
+    buffer_limit: u32,
+    types: PhantomData<fn(P, R) -> (P, R)>,
+}
+
+impl<P, R> Signal<P, R> {
+    pub const fn new(name: &'static str, buffer_limit: u32) -> Signal<P, R> {
+        Signal { name, buffer_limit, types: PhantomData }
+    }
+    pub fn name(&self) -> &'static str {
+        self.name
+    }
+    /// A send of this signal with `payload`.
+    pub fn with(&self, payload: P) -> SignalCall<P, R> {
+        unimplemented!("API v10 design crate")
+    }
+    /// A wait member: the next signal of this name sent without a `match_key`.
+    pub fn arrival(&self) -> WaitMember<SignalReceived<P, R>> {
+        unimplemented!("API v10 design crate")
+    }
+    /// A wait member: the next signal of this name with this match key.
+    pub fn arrival_matching(&self, match_key: &str) -> WaitMember<SignalReceived<P, R>> {
+        unimplemented!("API v10 design crate")
+    }
+}
+
+impl<P, R> Clone for Signal<P, R> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<P, R> Copy for Signal<P, R> {}
+
+/// One signal to send. `match_key`: only a wait with this key takes it. `dedup_key`: a second signal with this key
+/// and payload is `SignalDelivery::Duplicate`, so the same call again is safe (no call: no dedup). `K` says how a
+/// lost reply of the signal is repaired: [`RepairByRepeat`] with no dedup key (`app.repeat`), [`RepairBySameCall`]
+/// after `dedup_key` (the same call again; its `MaybeSignaled` is not `Repeatable`).
+// A signal with a dedup key is a keyed write, so its maybe is typed by the key.
+#[derive(Debug)]
+pub struct SignalCall<P, R, K = RepairByRepeat> {
+    name: &'static str,
+    payload: P,
+    match_key: Option<String>,
+    dedup_key: Option<String>,
+    types: PhantomData<fn() -> (R, K)>,
+}
+
+/// A copy of the call, so a lost keyed write can be repaired by the same call again.
+impl<P, R, K> Clone for SignalCall<P, R, K>
+where
+    P: Clone,
+{
+    fn clone(&self) -> SignalCall<P, R, K> {
+        unimplemented!("API v10 design crate")
+    }
+}
+
+impl<P, R, K: LostReplyRepair> SignalCall<P, R, K> {
+    pub fn match_key(self, key: impl Into<String>) -> SignalCall<P, R, K> {
+        unimplemented!("API v10 design crate")
+    }
+}
+
+impl<P, R> SignalCall<P, R, RepairByRepeat> {
+    /// The same signal with a dedup key: a lost reply is repaired by the same call again.
+    pub fn dedup_key(self, key: impl Into<String>) -> SignalCall<P, R, RepairBySameCall> {
+        unimplemented!("API v10 design crate")
+    }
+}
+
+/// The built-in end request of a durable-function run. It is not a [`Signal`], so a graph cannot declare or wait for
+/// it.
+#[derive(Debug, Clone, Copy)]
+pub struct EndRequest;
+
+impl EndRequest {
+    pub fn arrival() -> WaitMember<EndRequested> {
+        unimplemented!("API v10 design crate")
+    }
+}
+
+/// A named branch of a durable function's code: old runs take the old branch, new runs the new one.
+#[derive(Debug, Clone, Copy)]
+pub struct Patch {
+    name: &'static str,
+}
+
+impl Patch {
+    pub const fn new(name: &'static str) -> Patch {
+        Patch { name }
+    }
+    pub fn name(&self) -> &'static str {
+        self.name
+    }
+}
+
+/// A definition as a value, typed by the ref of its runs (`R`): for a key read, a step read, an end hook, `waits_on`
+/// and a run list filter. Made by `D::definition()`.
+#[derive(Debug)]
+pub struct DefinitionRef<R> {
+    name: &'static str,
+    version: Option<u16>,
+    runs: PhantomData<fn() -> R>,
+}
+
+impl<R> Clone for DefinitionRef<R> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<R> Copy for DefinitionRef<R> {}
+
+/// What `#[horsies::workflow]` records about a durable body or a graph builder: the patches it reads, the step
+/// targets it names and the builder call sites. Only the attribute writes it.
+#[derive(Debug, Clone, Copy)]
+pub struct BodyFacts {
+    _written_by_the_attribute: (),
+}
+
+impl BodyFacts {
+    #[doc(hidden)]
+    pub const fn written_by_workflow_attribute() -> BodyFacts {
+        BodyFacts { _written_by_the_attribute: () }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Tasks
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// A task with an `async fn` body (a shared async seat or an isolated child process). The impl takes
+/// `#[horsies::task]`, which writes `TASK_ATTRIBUTE` and denies `unused_must_use` on `run`. Its timeout is 1 s to
+/// 49.7 days; a length in a definition is whole microseconds, at most 100,000 years.
+pub trait Task: Sized + Send + Sync + 'static {
+    const NAME: &'static str;
+    type Input: Value;
+    type Output: Value;
+    /// The closed error enum (`#[derive(HorsiesError)]`), or [`NoError`].
+    type Error: HorsiesError;
+    /// Written by `#[horsies::task]`.
+    #[doc(hidden)]
+    const TASK_ATTRIBUTE: ();
+    fn spec() -> TaskSpec<Self>;
+    fn run(
+        attempt: Attempt,
+        input: Self::Input,
+    ) -> impl Future<Output = Result<Self::Output, AttemptStop<Self::Error>>> + Send;
+    /// A call of this task with `input`, for a send, a step, a graph node or a schedule.
+    fn call(input: Self::Input) -> TaskCall<Self::Input, Self::Output, Self::Error> {
+        unimplemented!("API v10 design crate")
+    }
+    /// A call of this task for `run_inline_step`. It has no `deadline` and no `priority`.
+    fn inline_call(input: Self::Input) -> InlineStepCall<Self::Input, Self::Output, Self::Error> {
+        unimplemented!("API v10 design crate")
+    }
+    fn ref_of(id: TaskRunId) -> TaskRunRef<Self::Input, Self::Output, Self::Error> {
+        unimplemented!("API v10 design crate")
+    }
+    fn definition() -> DefinitionRef<TaskRunRef<Self::Input, Self::Output, Self::Error>> {
+        unimplemented!("API v10 design crate")
+    }
+    /// Reads a stored `MaybeSent` of a send of this task (`maybe.to_text()`), typed for `repeat`.
+    fn parse_lost_send(text: &str) -> Result<MaybeSent<TaskRunRef<Self::Input, Self::Output, Self::Error>>, InvalidCall<ParseLostInvalid>> {
+        unimplemented!("API v10 design crate")
+    }
+}
+
+/// A task with a blocking `fn` body (a shared thread seat or an isolated child process). The impl takes
+/// `#[horsies::task]`. The same items as [`Task`].
+pub trait BlockingTask: Sized + Send + Sync + 'static {
+    const NAME: &'static str;
+    type Input: Value;
+    type Output: Value;
+    type Error: HorsiesError;
+    /// Written by `#[horsies::task]`.
+    #[doc(hidden)]
+    const TASK_ATTRIBUTE: ();
+    fn spec() -> BlockingTaskSpec<Self>;
+    fn run(attempt: blocking_forms::Attempt, input: Self::Input) -> Result<Self::Output, AttemptStop<Self::Error>>;
+    fn call(input: Self::Input) -> TaskCall<Self::Input, Self::Output, Self::Error> {
+        unimplemented!("API v10 design crate")
+    }
+    fn inline_call(input: Self::Input) -> InlineStepCall<Self::Input, Self::Output, Self::Error> {
+        unimplemented!("API v10 design crate")
+    }
+    fn ref_of(id: TaskRunId) -> TaskRunRef<Self::Input, Self::Output, Self::Error> {
+        unimplemented!("API v10 design crate")
+    }
+    fn definition() -> DefinitionRef<TaskRunRef<Self::Input, Self::Output, Self::Error>> {
+        unimplemented!("API v10 design crate")
+    }
+    fn parse_lost_send(text: &str) -> Result<MaybeSent<TaskRunRef<Self::Input, Self::Output, Self::Error>>, InvalidCall<ParseLostInvalid>> {
+        unimplemented!("API v10 design crate")
+    }
+}
+
+/// A call of one task with its input and its run options. Only a task's `call` makes it.
+#[derive(Debug)]
+pub struct TaskCall<In, T, E> {
+    task_name: &'static str,
+    input: In,
+    types: PhantomData<fn() -> (T, E)>,
+}
+
+/// A copy of the call, so a lost keyed write can be repaired by the same call again.
+impl<In, T, E> Clone for TaskCall<In, T, E>
+where
+    In: Clone,
+{
+    fn clone(&self) -> TaskCall<In, T, E> {
+        unimplemented!("API v10 design crate")
+    }
+}
+
+impl<In, T, E> TaskCall<In, T, E> {
+    /// The deadline of the task run (no call: no deadline). Refused on schedules (use `Schedule::deadline_after`).
+    pub fn deadline(self, deadline: Deadline) -> TaskCall<In, T, E> {
+        unimplemented!("API v10 design crate")
+    }
+    /// The run is due after this delay or at this time (no call: due now). Standalone sends only.
+    pub fn delay(self, until: impl TimeBound) -> TaskCall<In, T, E> {
+        unimplemented!("API v10 design crate")
+    }
+    /// The priority of the run, 1 (highest) to 100 (no call: the queue's priority).
+    pub fn priority(self, priority: u8) -> TaskCall<In, T, E> {
+        unimplemented!("API v10 design crate")
+    }
+    /// The queue of this send (no call: the task's queue). Standalone sends only; a queue that no registered task
+    /// declares gives `DeployError` `QueueNotRegistered`.
+    pub fn queue(self, queue: Queue) -> TaskCall<In, T, E> {
+        unimplemented!("API v10 design crate")
+    }
+    /// The retention of the run (no call: the task's retention). Standalone sends only; a class that no registered
+    /// task declares gives `DeployError` `RetentionClassNotRegistered`.
+    pub fn retention(self, retention: Retention) -> TaskCall<In, T, E> {
+        unimplemented!("API v10 design crate")
+    }
+}
+
+/// A call of one task as an inline step. It has no `deadline` and no `priority` method: an inline step runs in the
+/// wake-up's seat, with no queue and no claim wait, so a call that sets either does not compile.
+#[derive(Debug)]
+pub struct InlineStepCall<In, T, E> {
+    task_name: &'static str,
+    input: In,
+    types: PhantomData<fn() -> (T, E)>,
+}
+
+/// The spec of a task with an `async fn` body. Required: the execution word and the timeout.
+#[derive(Debug)]
+pub struct TaskSpec<D> {
+    definition: PhantomData<fn() -> D>,
+}
+
+impl<D: Task> TaskSpec<D> {
+    /// `timeout`: 1 s to 49.7 days, the longest one attempt may run.
+    pub fn new(execution: Execution, timeout: Duration) -> TaskSpec<D> {
+        unimplemented!("API v10 design crate")
+    }
+    /// No call: the default queue.
+    pub fn queue(self, queue: Queue) -> TaskSpec<D> {
+        unimplemented!("API v10 design crate")
+    }
+    /// No call: no retry, at most one attempt.
+    pub fn retry(self, retry: Retry<D::Error>) -> TaskSpec<D> {
+        unimplemented!("API v10 design crate")
+    }
+    /// No call: the default retention of the app (`Definitions::default_retention`).
+    pub fn retention(self, retention: Retention) -> TaskSpec<D> {
+        unimplemented!("API v10 design crate")
+    }
+    /// After a stop request, how long the body has to reach a cancel point before its child process drains (above
+    /// 0, no maximum). No call: 5 seconds.
+    pub fn cancel_grace(self, grace: Duration) -> TaskSpec<D> {
+        unimplemented!("API v10 design crate")
+    }
+    /// What an isolated body does at a stop request. No call: `OnStopRequest::KillAfterGrace`.
+    pub fn on_stop_request(self, on_stop_request: OnStopRequest) -> TaskSpec<D> {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn publish<V: Value>(self, value: PublishedValue<V>) -> TaskSpec<D> {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn run_limit(self, limit: impl RunLimitScope<D::Input>) -> TaskSpec<D> {
+        unimplemented!("API v10 design crate")
+    }
+}
+
+/// The spec of a task with a blocking `fn` body. The same parts as [`TaskSpec`]. A thread seat cannot be
+/// cancelled: a cancel grace on a shared blocking task is a check problem (`CancelGraceOnBlockingSharedTask`).
+// A blocking definition has its own spec type, so `new` is one name for both forms (not
+// `TaskDefinitionSpec::new_blocking`).
+#[derive(Debug)]
+pub struct BlockingTaskSpec<D> {
+    definition: PhantomData<fn() -> D>,
+}
+
+impl<D: BlockingTask> BlockingTaskSpec<D> {
+    pub fn new(execution: Execution, timeout: Duration) -> BlockingTaskSpec<D> {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn queue(self, queue: Queue) -> BlockingTaskSpec<D> {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn retry(self, retry: Retry<D::Error>) -> BlockingTaskSpec<D> {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn retention(self, retention: Retention) -> BlockingTaskSpec<D> {
+        unimplemented!("API v10 design crate")
+    }
+    /// Isolated execution only (a thread seat cannot be cancelled). No call: 5 seconds.
+    pub fn cancel_grace(self, grace: Duration) -> BlockingTaskSpec<D> {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn on_stop_request(self, on_stop_request: OnStopRequest) -> BlockingTaskSpec<D> {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn publish<V: Value>(self, value: PublishedValue<V>) -> BlockingTaskSpec<D> {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn run_limit(self, limit: impl RunLimitScope<D::Input>) -> BlockingTaskSpec<D> {
+        unimplemented!("API v10 design crate")
+    }
+}
+
+/// A task whose body reads and writes application tables in the step transaction of the horsies database, exactly
+/// once (`run_database_step`). Its body gets the step's [`CallerTransaction`] on a [`StepConnection`](crate::StepConnection).
+pub trait DatabaseStepTask: Sized + Send + Sync + 'static {
+    const NAME: &'static str;
+    type Input: Value;
+    type Output: Value;
+    type Error: HorsiesError;
+    fn spec() -> DatabaseStepSpec<Self>;
+    fn run(
+        tx: &mut CallerTransaction<'_>,
+        input: Self::Input,
+    ) -> impl Future<Output = Result<Self::Output, Self::Error>> + Send;
+    fn call(input: Self::Input) -> DatabaseStepCall<Self::Input, Self::Output, Self::Error> {
+        unimplemented!("API v10 design crate")
+    }
+    fn definition() -> DefinitionRef<TaskRunRef<Self::Input, Self::Output, Self::Error>> {
+        unimplemented!("API v10 design crate")
+    }
+}
+
+/// A database step task with a blocking `fn` body.
+pub trait BlockingDatabaseStepTask: Sized + Send + Sync + 'static {
+    const NAME: &'static str;
+    type Input: Value;
+    type Output: Value;
+    type Error: HorsiesError;
+    fn spec() -> BlockingDatabaseStepSpec<Self>;
+    fn run(
+        tx: &mut blocking_forms::CallerTransaction<'_>,
+        input: Self::Input,
+    ) -> Result<Self::Output, Self::Error>;
+    fn call(input: Self::Input) -> DatabaseStepCall<Self::Input, Self::Output, Self::Error> {
+        unimplemented!("API v10 design crate")
+    }
+    fn definition() -> DefinitionRef<TaskRunRef<Self::Input, Self::Output, Self::Error>> {
+        unimplemented!("API v10 design crate")
+    }
+}
+
+/// A call of a database step task. Only `DatabaseStepTask::call` and `BlockingDatabaseStepTask::call` make it.
+#[derive(Debug)]
+pub struct DatabaseStepCall<In, T, E> {
+    task_name: &'static str,
+    input: In,
+    types: PhantomData<fn() -> (T, E)>,
+}
+
+/// The spec of a database step task. Required: `timeout`, below the wake-up time limit. Its retention follows the
+/// workflow run.
+#[derive(Debug)]
+pub struct DatabaseStepSpec<D> {
+    definition: PhantomData<fn() -> D>,
+}
+
+impl<D: DatabaseStepTask> DatabaseStepSpec<D> {
+    pub fn new(timeout: Duration) -> DatabaseStepSpec<D> {
+        unimplemented!("API v10 design crate")
+    }
+    /// A retry rolls back to a savepoint on a declared error or a timeout. No call: no retry.
+    pub fn retry(self, retry: Retry<D::Error>) -> DatabaseStepSpec<D> {
+        unimplemented!("API v10 design crate")
+    }
+}
+
+/// The spec of a blocking database step task.
+#[derive(Debug)]
+pub struct BlockingDatabaseStepSpec<D> {
+    definition: PhantomData<fn() -> D>,
+}
+
+impl<D: BlockingDatabaseStepTask> BlockingDatabaseStepSpec<D> {
+    pub fn new(timeout: Duration) -> BlockingDatabaseStepSpec<D> {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn retry(self, retry: Retry<D::Error>) -> BlockingDatabaseStepSpec<D> {
+        unimplemented!("API v10 design crate")
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Durable functions
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// A durable function with an `async fn` body. Its body returns `Result<Output, RunStop<Error>>`, so `?` works.
+/// `VERSION`: 1 to 32,767. The impl takes `#[horsies::workflow]`, which writes `BODY_FACTS` and scans the body.
+pub trait DurableFunction: Sized + Send + Sync + 'static {
+    const NAME: &'static str;
+    const VERSION: u16;
+    type Input: Value;
+    type Output: Value;
+    type Error: HorsiesError;
+    /// Written by `#[horsies::workflow]`.
+    #[doc(hidden)]
+    const BODY_FACTS: BodyFacts;
+    fn spec() -> DurableFunctionSpec<Self>;
+    fn run(
+        ctx: WorkflowContext,
+        input: Self::Input,
+    ) -> impl Future<Output = Result<Self::Output, RunStop<Self::Error>>> + Send;
+    fn call(input: Self::Input) -> DurableFunctionCall<Self::Input, Self::Output, Self::Error> {
+        unimplemented!("API v10 design crate")
+    }
+    fn ref_of(id: WorkflowRunId) -> DurableRunRef<Self::Input, Self::Output, Self::Error> {
+        unimplemented!("API v10 design crate")
+    }
+    fn definition() -> DefinitionRef<DurableRunRef<Self::Input, Self::Output, Self::Error>> {
+        unimplemented!("API v10 design crate")
+    }
+    /// Reads a stored `MaybeStarted` of a start of this function, typed for `repeat`.
+    fn parse_lost_start(
+        text: &str,
+    ) -> Result<MaybeStarted<DurableRunRef<Self::Input, Self::Output, Self::Error>>, InvalidCall<ParseLostInvalid>> {
+        unimplemented!("API v10 design crate")
+    }
+}
+
+/// A durable function with a blocking `fn` body. The same items as [`DurableFunction`].
+pub trait BlockingDurableFunction: Sized + Send + Sync + 'static {
+    const NAME: &'static str;
+    const VERSION: u16;
+    type Input: Value;
+    type Output: Value;
+    type Error: HorsiesError;
+    /// Written by `#[horsies::workflow]`.
+    #[doc(hidden)]
+    const BODY_FACTS: BodyFacts;
+    fn spec() -> BlockingDurableFunctionSpec<Self>;
+    fn run(ctx: blocking_forms::WorkflowContext, input: Self::Input) -> Result<Self::Output, RunStop<Self::Error>>;
+    fn call(input: Self::Input) -> DurableFunctionCall<Self::Input, Self::Output, Self::Error> {
+        unimplemented!("API v10 design crate")
+    }
+    fn ref_of(id: WorkflowRunId) -> DurableRunRef<Self::Input, Self::Output, Self::Error> {
+        unimplemented!("API v10 design crate")
+    }
+    fn definition() -> DefinitionRef<DurableRunRef<Self::Input, Self::Output, Self::Error>> {
+        unimplemented!("API v10 design crate")
+    }
+    fn parse_lost_start(
+        text: &str,
+    ) -> Result<MaybeStarted<DurableRunRef<Self::Input, Self::Output, Self::Error>>, InvalidCall<ParseLostInvalid>> {
+        unimplemented!("API v10 design crate")
+    }
+}
+
+/// A call of one durable function with its input and its run options. Only `call` makes it.
+#[derive(Debug)]
+pub struct DurableFunctionCall<In, T, E> {
+    workflow_name: &'static str,
+    workflow_version: u16,
+    input: In,
+    types: PhantomData<fn() -> (T, E)>,
+}
+
+/// A copy of the call, so a lost keyed write can be repaired by the same call again.
+impl<In, T, E> Clone for DurableFunctionCall<In, T, E>
+where
+    In: Clone,
+{
+    fn clone(&self) -> DurableFunctionCall<In, T, E> {
+        unimplemented!("API v10 design crate")
+    }
+}
+
+/// A call of one graph with its input and its run options. Only `Graph::call` makes it.
+#[derive(Debug)]
+pub struct GraphCall<In, T> {
+    workflow_name: &'static str,
+    workflow_version: u16,
+    input: In,
+    types: PhantomData<fn() -> T>,
+}
+
+/// A copy of the call, so a lost keyed write can be repaired by the same call again.
+impl<In, T> Clone for GraphCall<In, T>
+where
+    In: Clone,
+{
+    fn clone(&self) -> GraphCall<In, T> {
+        unimplemented!("API v10 design crate")
+    }
+}
+
+macro_rules! workflow_call_options {
+    ($name:ident < $($param:ident),* >) => {
+        impl<$($param),*> $name<$($param),*> {
+            /// The run deadline of this run (no call: the version's deadline). Refused on schedules.
+            pub fn deadline(self, deadline: RunDeadline) -> $name<$($param),*> {
+                unimplemented!("API v10 design crate")
+            }
+            /// The run begins after this delay or at this time (no call: now). Standalone starts only.
+            pub fn delay(self, until: impl TimeBound) -> $name<$($param),*> {
+                unimplemented!("API v10 design crate")
+            }
+            /// The priority of the run's wake-ups (no call: the queue's priority). Refused on schedules.
+            pub fn priority(self, priority: u8) -> $name<$($param),*> {
+                unimplemented!("API v10 design crate")
+            }
+            /// The retention of the run (no call: the version's retention). Standalone starts only.
+            pub fn retention(self, retention: Retention) -> $name<$($param),*> {
+                unimplemented!("API v10 design crate")
+            }
+        }
+    };
+}
+
+workflow_call_options!(DurableFunctionCall<In, T, E>);
+workflow_call_options!(GraphCall<In, T>);
+
+/// A call that starts a workflow run: a durable-function call or a graph call. `Run` is the ref type of its run.
+pub trait StartCall: Sealed {
+    type Run: RunRef;
+}
+
+impl<In, T, E> Sealed for DurableFunctionCall<In, T, E> {}
+impl<In: Value, T: Value, E: HorsiesError> StartCall for DurableFunctionCall<In, T, E> {
+    type Run = DurableRunRef<In, T, E>;
+}
+impl<In, T> Sealed for GraphCall<In, T> {}
+impl<In: Value, T: Value> StartCall for GraphCall<In, T> {
+    type Run = GraphRunRef<In, T>;
+}
+
+/// A task or a workflow that starts when a workflow run or a step ends, with the end as its input (checked by the
+/// compiler). It runs for every end. A hook that cannot start records `WorkflowRunEvent::EndHookNotStarted`; the end
+/// of the subject goes on.
+#[derive(Debug)]
+pub struct EndHook<I> {
+    target: &'static str,
+    input: PhantomData<fn(I)>,
+}
+
+impl<I> EndHook<I> {
+    /// A task end hook. `deadline`: `Some(d)` (above 0, no maximum) or `None` (no deadline).
+    pub fn task<T, E>(target: DefinitionRef<TaskRunRef<I, T, E>>, deadline: Option<Duration>) -> EndHook<I> {
+        unimplemented!("API v10 design crate")
+    }
+    /// A workflow end hook: a durable function or a graph (bounded by its own run deadline; no hook deadline).
+    pub fn workflow<R: WorkflowRef<Input = I>>(target: DefinitionRef<R>) -> EndHook<I> {
+        unimplemented!("API v10 design crate")
+    }
+}
+
+/// The spec of a durable function. Required: the execution word and the deadline. Default:
+/// `max_steps_per_segment` 1,000.
+#[derive(Debug)]
+pub struct DurableFunctionSpec<D> {
+    definition: PhantomData<fn() -> D>,
+}
+
+/// The spec of a blocking durable function. The same parts as [`DurableFunctionSpec`].
+#[derive(Debug)]
+pub struct BlockingDurableFunctionSpec<D> {
+    definition: PhantomData<fn() -> D>,
+}
+
+macro_rules! durable_function_spec {
+    ($spec:ident, $definition:ident) => {
+        impl<D: $definition> $spec<D> {
+            /// `deadline`: the run ends `DeadlinePassed` after it, or `RunDeadline::NoDeadline`.
+            pub fn new(execution: Execution, deadline: impl Into<RunDeadline>) -> $spec<D> {
+                unimplemented!("API v10 design crate")
+            }
+            /// No call: the default queue.
+            pub fn queue(self, queue: Queue) -> $spec<D> {
+                unimplemented!("API v10 design crate")
+            }
+            /// No call: the default retention of the app.
+            pub fn retention(self, retention: Retention) -> $spec<D> {
+                unimplemented!("API v10 design crate")
+            }
+            pub fn signal<P: Value, R: Send + 'static>(self, signal: Signal<P, R>) -> $spec<D> {
+                unimplemented!("API v10 design crate")
+            }
+            pub fn publish<V: Value>(self, value: PublishedValue<V>) -> $spec<D> {
+                unimplemented!("API v10 design crate")
+            }
+            pub fn end_hook(self, hook: EndHook<RunEndHookInput<D::Input, D::Output, D::Error>>) -> $spec<D> {
+                unimplemented!("API v10 design crate")
+            }
+            pub fn run_limit(self, limit: impl RunLimitScope<D::Input>) -> $spec<D> {
+                unimplemented!("API v10 design crate")
+            }
+            pub fn patch(self, patch: Patch) -> $spec<D> {
+                unimplemented!("API v10 design crate")
+            }
+            /// Steps per segment before the run rolls over with `new_segment` (1 to 10,000). No call: 1,000.
+            pub fn max_steps_per_segment(self, steps: u32) -> $spec<D> {
+                unimplemented!("API v10 design crate")
+            }
+            /// Declares a definition that the body waits on through dynamic dispatch, for the run-limit cycle check.
+            pub fn waits_on<R>(self, definition: DefinitionRef<R>) -> $spec<D> {
+                unimplemented!("API v10 design crate")
+            }
+        }
+    };
+}
+
+durable_function_spec!(DurableFunctionSpec, DurableFunction);
+durable_function_spec!(BlockingDurableFunctionSpec, BlockingDurableFunction);
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Graphs
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// A graph: nodes built from the run's input at its first wake-up. It declares no error and takes no end request (a
+/// graceful stop is a cancel with `RunningSteps::LetRunningStepsFinish`). `VERSION`: 1 to 32,767. The impl takes
+/// `#[horsies::workflow]`.
+pub trait Graph: Sized + Send + Sync + 'static {
+    const NAME: &'static str;
+    const VERSION: u16;
+    type Input: Value;
+    type Output: Value;
+    /// Written by `#[horsies::workflow]`.
+    #[doc(hidden)]
+    const BODY_FACTS: BodyFacts;
+    fn spec() -> GraphSpec<Self>;
+    fn build(g: &mut GraphBuilder, input: Self::Input) -> GraphEnd<Self::Output>;
+    fn call(input: Self::Input) -> GraphCall<Self::Input, Self::Output> {
+        unimplemented!("API v10 design crate")
+    }
+    fn ref_of(id: WorkflowRunId) -> GraphRunRef<Self::Input, Self::Output> {
+        unimplemented!("API v10 design crate")
+    }
+    fn definition() -> DefinitionRef<GraphRunRef<Self::Input, Self::Output>> {
+        unimplemented!("API v10 design crate")
+    }
+    /// Reads a stored `MaybeStarted` of a start of this graph, typed for `repeat`.
+    fn parse_lost_start(text: &str) -> Result<MaybeStarted<GraphRunRef<Self::Input, Self::Output>>, InvalidCall<ParseLostInvalid>> {
+        unimplemented!("API v10 design crate")
+    }
+}
+
+/// The spec of a graph. Required: the execution word, the deadline and a first check input (1 to 100 in all):
+/// `horsies::check` builds the graph from each check input to check its nodes, joins and end.
+#[derive(Debug)]
+pub struct GraphSpec<D> {
+    definition: PhantomData<fn() -> D>,
+}
+
+impl<D: Graph> GraphSpec<D> {
+    pub fn new(execution: Execution, deadline: impl Into<RunDeadline>, check_input: D::Input) -> GraphSpec<D> {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn queue(self, queue: Queue) -> GraphSpec<D> {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn retention(self, retention: Retention) -> GraphSpec<D> {
+        unimplemented!("API v10 design crate")
+    }
+    /// One more input that `horsies::check` builds the graph from.
+    pub fn check_input(self, input: D::Input) -> GraphSpec<D> {
+        unimplemented!("API v10 design crate")
+    }
+    /// A graph signal takes no reply (`Infallible`).
+    pub fn signal<P: Value>(self, signal: Signal<P, std::convert::Infallible>) -> GraphSpec<D> {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn publish<V: Value>(self, value: PublishedValue<V>) -> GraphSpec<D> {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn end_hook(self, hook: EndHook<GraphRunEndHookInput<D::Input, D::Output>>) -> GraphSpec<D> {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn run_limit(self, limit: impl RunLimitScope<D::Input>) -> GraphSpec<D> {
+        unimplemented!("API v10 design crate")
+    }
+    /// Declares a definition that nodes wait on and `horsies::check` cannot see, for the run-limit cycle check.
+    pub fn waits_on<R>(self, definition: DefinitionRef<R>) -> GraphSpec<D> {
+        unimplemented!("API v10 design crate")
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Schedules and the registry
+// ---------------------------------------------------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Weekday {
+    Monday,
+    Tuesday,
+    Wednesday,
+    Thursday,
+    Friday,
+    Saturday,
+    Sunday,
+}
+
+/// When a schedule fires, in its time zone.
+#[derive(Debug, Clone)]
+pub struct SchedulePattern {
+    text: String,
+}
+
+impl SchedulePattern {
+    /// Every day at `hour` (0..=23) and `minute` (0..=59).
+    pub fn daily(hour: u8, minute: u8) -> SchedulePattern {
+        unimplemented!("API v10 design crate")
+    }
+    /// Every `every` (1 second or more), counted from the schedule's first registration or from the last change of
+    /// its pattern or time zone.
+    pub fn interval(every: Duration) -> SchedulePattern {
+        unimplemented!("API v10 design crate")
+    }
+    /// Every hour at `minute` (0..=59) and `second` (0..=59).
+    pub fn hourly(minute: u8, second: u8) -> SchedulePattern {
+        unimplemented!("API v10 design crate")
+    }
+    /// On each weekday in `days` (not empty) at `hour` and `minute`.
+    pub fn weekly(days: &[Weekday], hour: u8, minute: u8) -> SchedulePattern {
+        unimplemented!("API v10 design crate")
+    }
+    /// Monthly on `day` (1..=31; a shorter month skips the days it does not have) at `hour` and `minute`.
+    pub fn monthly(day: u8, hour: u8, minute: u8) -> SchedulePattern {
+        unimplemented!("API v10 design crate")
+    }
+    /// A cron expression, at most 255 bytes; `horsies::check` and the call refuse a malformed or longer one.
+    pub fn cron(expression: &str) -> SchedulePattern {
+        unimplemented!("API v10 design crate")
+    }
+    /// The fire times in `[start, end)` in `timezone`, at most `limit` (1 to 10,000).
+    pub fn fire_times(
+        &self,
+        timezone: Tz,
+        start: Timestamp,
+        end: Timestamp,
+        limit: u32,
+    ) -> Result<Vec<Timestamp>, InvalidCall<FireTimesInvalid>> {
+        unimplemented!("API v10 design crate")
+    }
+}
+
+/// What a schedule fires: a task call, a durable-function call or a graph call, with its stored input. A `delay` on
+/// the call is refused (`horsies::check`, or `InvalidCall`). A database step call is not a target.
+pub trait ScheduleTarget: Sealed {}
+
+impl<In, T, E> Sealed for TaskCall<In, T, E> {}
+impl<In, T, E> ScheduleTarget for TaskCall<In, T, E> {}
+impl<In, T, E> ScheduleTarget for DurableFunctionCall<In, T, E> {}
+impl<In, T> ScheduleTarget for GraphCall<In, T> {}
+
+/// A schedule: the same value for a code schedule (`Definitions::schedule`) and a data schedule
+/// (`app.schedules().create`). `catch_up`: after downtime, how many of the newest missed fire times fire (1 to
+/// 2,147,483,647).
+#[derive(Debug)]
+pub struct Schedule {
+    name: String,
+}
+
+impl Schedule {
+    pub fn new(
+        name: impl Into<String>,
+        target: impl ScheduleTarget,
+        pattern: SchedulePattern,
+        timezone: Tz,
+        catch_up: u32,
+    ) -> Schedule {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    /// The retention of the fired runs (no call: the target's retention).
+    pub fn retention(self, retention: Retention) -> Schedule {
+        unimplemented!("API v10 design crate")
+    }
+    /// Task targets only: the attempt deadline after each fire (above 0, no maximum).
+    pub fn deadline_after(self, deadline_after: Duration) -> Schedule {
+        unimplemented!("API v10 design crate")
+    }
+    /// Task targets only: priority 1 (highest) to 100.
+    pub fn priority(self, priority: u8) -> Schedule {
+        unimplemented!("API v10 design crate")
+    }
+}
+
+/// The registry of an app: every task, workflow and code schedule, and the retention default of the app (bounded
+/// list sizes: `DefinitionListAboveMaximum`).
+#[derive(Debug)]
+pub struct Definitions {
+    names: Vec<&'static str>,
+}
+
+impl Definitions {
+    pub fn new() -> Definitions {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn task<D: Task>(self) -> Definitions {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn blocking_task<D: BlockingTask>(self) -> Definitions {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn database_step_task<D: DatabaseStepTask>(self) -> Definitions {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn blocking_database_step_task<D: BlockingDatabaseStepTask>(self) -> Definitions {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn durable_function<D: DurableFunction>(self) -> Definitions {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn blocking_durable_function<D: BlockingDurableFunction>(self) -> Definitions {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn graph<D: Graph>(self) -> Definitions {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn schedule(self, schedule: Schedule) -> Definitions {
+        unimplemented!("API v10 design crate")
+    }
+    /// The retention of a definition that names none. No call: `Retention::days(7)`. `horsies::check` prints it.
+    pub fn default_retention(self, retention: Retention) -> Definitions {
+        unimplemented!("API v10 design crate")
+    }
+}

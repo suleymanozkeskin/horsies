@@ -1,0 +1,18 @@
+[package]
+name = "q06-crm-export"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+publish = false
+description = "Held-out program q06 (CRM export with stop and cleanup) on the horsies API v10 Rust crate. Type-checked only."
+
+[workspace]
+
+[dependencies]
+horsies = { path = "../../../../rust/horsies", features = ["tokio-postgres"] }
+serde = { path = "../../../../rust/stubs/serde", features = ["derive"] }
+chrono = { path = "../../../../rust/stubs/chrono" }
+
+[lints.rust]
+unused_must_use = "deny"
+unused_variables = "deny"

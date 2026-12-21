@@ -1,0 +1,6 @@
+[package]
+name = "chrono-tz"
+version = "0.10.0"
+edition = "2024"
+publish = false
+description = "Stand-in for chrono-tz: a few time zones. No crates.io."

@@ -1,0 +1,18 @@
+[package]
+name = "q20-logistics-routing"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+publish = false
+description = "Held-out program q20 (logistics routing: a patched v1 and a clean v2, deploy checks, bulk unblock, version moves) on the horsies API v10 Rust crate. Type-checked only."
+
+# A held-out program is its own workspace.
+[workspace]
+
+[dependencies]
+horsies = { path = "../../../../rust/horsies", features = ["tokio-postgres"] }
+serde = { path = "../../../../rust/stubs/serde", features = ["derive"] }
+
+[lints.rust]
+unused_must_use = "deny"
+unused_variables = "deny"

@@ -1,0 +1,4 @@
+{
+  "extends": "../../../typescript/tsconfig.base.json",
+  "files": ["n2-no-shared-arm.ts"]
+}

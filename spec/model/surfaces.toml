@@ -1,0 +1,127 @@
+# horsies API v10: the surfaces (the objects a call is made on), with the name of each in the language projections.
+# `blocking` names the blocking twin of an async surface (Python, Rust). TypeScript has async surfaces only.
+# TypeScript and Rust surface names are in forms-typescript.toml and forms-rust.toml.
+
+[surface.app]
+meaning = "The app: sends, starts, signals, reads, waits, commands, repeats, caller transactions, sub-surfaces, serve."
+python = { async = "AsyncHorsies", blocking = "Horsies" }
+inherits = "no_wait_app"
+
+[surface.no_wait_app]
+meaning = "The calls that do not wait for another run: attempt.app in a task body. The app has every one of them."
+python = { async = "AsyncNoWaitApp", blocking = "NoWaitApp" }
+
+[surface.caller_transaction]
+meaning = "Calls written in an open caller transaction on the horsies database."
+python = { async = "AsyncCallerTransaction", blocking = "CallerTransaction" }
+
+[surface.outbox_transaction]
+meaning = "Calls written in an open caller transaction on a separate app database (every call is held)."
+python = { async = "AsyncOutboxTransaction", blocking = "OutboxTransaction" }
+
+[surface.schedules]
+python = { async = "AsyncSchedules", blocking = "Schedules" }
+
+[surface.queues]
+python = { async = "AsyncQueues", blocking = "Queues" }
+
+[surface.limits]
+python = { async = "AsyncLimits", blocking = "Limits" }
+
+[surface.feed]
+python = { async = "AsyncFeed", blocking = "Feed" }
+
+[surface.ops]
+python = { async = "AsyncOps", blocking = "Ops" }
+
+[surface.attempt]
+meaning = "One attempt of a task run, as its body sees it."
+python = { async = "AsyncAttempt", blocking = "Attempt" }
+
+[surface.output_writer]
+python = { async = "AsyncOutputWriter", blocking = "OutputWriter" }
+
+[surface.workflow_context]
+meaning = "The context of a durable body. Every call is recorded and replayed."
+python = { async = "AsyncWorkflowContext", blocking = "WorkflowContext" }
+
+[surface.change_of]
+meaning = "Wait members that observe another run inside ctx.wait_first and ctx.wait_all."
+python = { plain = "ChangeOf" }
+
+[surface.graph_builder]
+python = { plain = "GraphBuilder" }
+
+[surface.test_runtime]
+python = { plain = "TestRuntime" }
+
+[surface.test_clock]
+python = { plain = "TestClock" }
+
+[surface.module]
+meaning = "Functions of the package."
+python = { plain = "horsies" }
+
+[surface.task_run_id]
+python = { plain = "TaskRunId" }
+
+[surface.workflow_run_id]
+python = { plain = "WorkflowRunId" }
+
+[surface.quarantine_id]
+python = { plain = "QuarantineId" }
+
+[surface.worker_id]
+python = { plain = "WorkerId" }
+
+[surface.feed_position]
+python = { plain = "FeedPosition" }
+
+[surface.change_token]
+python = { plain = "ChangeToken" }
+
+[surface.page_cursor]
+python = { plain = "PageCursor" }
+
+[surface.deferred_call]
+python = { plain = "DeferredCall" }
+
+[surface.task]
+meaning = "A task definition value."
+python = { plain = "Task" }
+
+[surface.durable_function]
+python = { plain = "DurableFunction" }
+
+[surface.graph]
+python = { plain = "Graph" }
+
+[surface.schedule_pattern]
+python = { plain = "SchedulePattern" }
+
+[surface.lost_call]
+meaning = "The Maybe outcomes of a repeatable write: their stored text."
+python = { plain = "MaybeSent MaybeStarted MaybeSignaled MaybeSignaledOrStarted MaybeRerun" }
+
+[surface.work_node]
+meaning = "A graph node that runs a task or a child workflow."
+python = { plain = "WorkNode" }
+
+[surface.graph_child_node]
+meaning = "A graph node that runs a child graph."
+python = { plain = "GraphChildNode" }
+
+[surface.task_run_ref]
+meaning = "A typed ref to a task run (data only)."
+python = { plain = "TaskRunRef" }
+
+[surface.durable_run_ref]
+meaning = "A typed ref to a durable-function run (data only)."
+python = { plain = "DurableRunRef" }
+
+[surface.graph_run_ref]
+meaning = "A typed ref to a graph run (data only)."
+python = { plain = "GraphRunRef" }
+
+[surface.cli]
+meaning = "The Rust host command-line entry module (Python and TypeScript expose the same commands as package executables)."
