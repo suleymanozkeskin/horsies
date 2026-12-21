@@ -609,34 +609,39 @@ impl BlockingTask for KeeperThread {
 }
 
 fn definitions() -> Definitions {
-    Definitions::new()
-        .task::<BigStrAsync>()
-        .task::<BigRowsAsync>()
-        .task::<BigRowsAtAsync>()
-        .task::<BigWrapperAsync>()
-        .task::<BigTaggedAsync>()
-        .task::<BigIntsAsync>()
-        .task::<BigPageAsync>()
-        .task::<InStrAsync>()
-        .task::<ShortAsync>()
-        .blocking_task::<BigStrThread>()
-        .blocking_task::<BigRowsThread>()
-        .blocking_task::<BigRowsAtThread>()
-        .blocking_task::<BigWrapperThread>()
-        .blocking_task::<BigTaggedThread>()
-        .blocking_task::<BigIntsThread>()
-        .blocking_task::<BigPageThread>()
-        .blocking_task::<BigStrIsolated>()
-        .blocking_task::<BigRowsIsolated>()
-        .blocking_task::<BigRowsAtIsolated>()
-        .blocking_task::<BigWrapperIsolated>()
-        .blocking_task::<BigTaggedIsolated>()
-        .blocking_task::<BigIntsIsolated>()
-        .blocking_task::<BigPageIsolated>()
-        .blocking_task::<InStrThread>()
-        .blocking_task::<InStrIsolated>()
-        .blocking_task::<ShortThread>()
-        .blocking_task::<KeeperThread>()
+    let definitions = Definitions::new();
+    match mode().as_str() {
+        "thread" => definitions
+            .blocking_task::<BigStrThread>()
+            .blocking_task::<BigRowsThread>()
+            .blocking_task::<BigRowsAtThread>()
+            .blocking_task::<BigWrapperThread>()
+            .blocking_task::<BigTaggedThread>()
+            .blocking_task::<BigIntsThread>()
+            .blocking_task::<BigPageThread>()
+            .blocking_task::<InStrThread>()
+            .blocking_task::<ShortThread>()
+            .blocking_task::<KeeperThread>(),
+        "isolated" => definitions
+            .blocking_task::<BigStrIsolated>()
+            .blocking_task::<BigRowsIsolated>()
+            .blocking_task::<BigRowsAtIsolated>()
+            .blocking_task::<BigWrapperIsolated>()
+            .blocking_task::<BigTaggedIsolated>()
+            .blocking_task::<BigIntsIsolated>()
+            .blocking_task::<BigPageIsolated>()
+            .blocking_task::<InStrIsolated>(),
+        _ => definitions
+            .task::<BigStrAsync>()
+            .task::<BigRowsAsync>()
+            .task::<BigRowsAtAsync>()
+            .task::<BigWrapperAsync>()
+            .task::<BigTaggedAsync>()
+            .task::<BigIntsAsync>()
+            .task::<BigPageAsync>()
+            .task::<InStrAsync>()
+            .task::<ShortAsync>(),
+    }
 }
 
 fn worker_settings() -> Worker {

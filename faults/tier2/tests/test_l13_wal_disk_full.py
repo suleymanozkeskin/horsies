@@ -24,7 +24,11 @@ import horsies
 from faults.tier1.app import instance
 from faults.tier1.app.instance import app, fault_echo
 from faults.tier1.harness.compat_api import Succeeded, is_ok, send_task
-from faults.tier1.harness.db import ensure_external_tables, wait_postgres
+from faults.tier1.harness.db import (
+    ensure_external_tables,
+    set_current_database_idle_timeout,
+    wait_postgres,
+)
 from faults.tier1.harness.invariants import ExitExpectation
 from faults.tier1.harness.public_api import db_uuid_of, wait_task_detail
 from faults.tier1.harness.report import RowRecord
@@ -234,6 +238,7 @@ async def _run_data_disk_subrow(
                 await asyncio.to_thread(tier2_env.docker.ensure_stopped, svc)
             await asyncio.to_thread(tier2_env.docker.ensure_running_fresh, DATA_FULL_SERVICE)
             await asyncio.to_thread(wait_postgres, data_db_url, timeout_s=POSTGRES_READY_TIMEOUT_S)
+            await asyncio.to_thread(set_current_database_idle_timeout, data_db_url)
             repointed = await asyncio.to_thread(
                 tier2_env.repoint_proxies,
                 CLIENT_PROXIES,
@@ -370,6 +375,7 @@ async def test_l13_wal_disk_full(tier2_env: Tier2FaultEnv) -> None:
             if not pg_state.running:
                 raise RuntimeError('pg-wal container is not running; it must be started before the row')
             await asyncio.to_thread(wait_postgres, wal_db_url, timeout_s=POSTGRES_READY_TIMEOUT_S)
+            await asyncio.to_thread(set_current_database_idle_timeout, wal_db_url)
             await asyncio.to_thread(_remove_named_file, tier2_env, BALLAST_PATH)
             await asyncio.to_thread(_reset_pgwal_schema, wal_db_url)
             await asyncio.to_thread(_reclaim_wal_space, wal_db_url)

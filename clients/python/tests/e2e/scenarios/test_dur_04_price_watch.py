@@ -63,6 +63,7 @@ async def test_dur_04_recorded_time_ids_values_and_change_waits_survive_a_crash_
     async with open_app(prog.definitions, scenario.url) as app:
         killed_worker = await live_worker_id(app, first.pid)
         started = await when_range_open(lambda: app.start(prog.price_watch, WatchIn(sku=SKU, oversize=False)))
+        # guarantee: D29p
         assert isinstance(started, horsies.Started), started
         run = started.run
 
@@ -84,6 +85,7 @@ async def test_dur_04_recorded_time_ids_values_and_change_waits_survive_a_crash_
 
         await wait_until(persist_stands, bound=STEP_BOUND + timedelta(seconds=10), what='persist standing at its gate')
         first_try = ledger.body_starts(scenario.url, 'persist')
+        # guarantee: D28p
         assert len(first_try) == 1 and first_try[0].pid in pids_of(first), first_try
         first.kill_tree()
         second = scenario.workers.start(locator, name='w2')
@@ -91,13 +93,17 @@ async def test_dur_04_recorded_time_ids_values_and_change_waits_survive_a_crash_
         ledger.open_gate(scenario.url, PERSIST_GATE)
 
         end = await wait_for_end(app, run, bound=RECOVERY_BOUND)
+        # guarantee: P8-5
         assert isinstance(end, horsies.Completed), f'{end}: {await describe_run(app, run)}'
         watch = end.value
+        # guarantee: R17p
         assert isinstance(watch, Watch), watch
 
         # The specification: the sku, the band, the quotes in order, the peer's output; t0 and the id are recorded
         # values that no replay changes, so both tries of persist received exactly these.
+        # guarantee: T03p
         assert watch.sku == SKU and watch.band == EXPECTED_BAND, watch
+        # guarantee: D30p
         assert watch.quotes == tuple(range(1, QUOTE_COUNT + 1)), watch
         assert watch.peer == PeerOut(sku=SKU), watch
         received = PersistIn(sku=SKU, t0=watch.t0, ref=watch.ref, band=watch.band)

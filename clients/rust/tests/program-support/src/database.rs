@@ -20,6 +20,15 @@ const LABEL_BYTES_MAXIMUM: usize = 20;
 /// The database that the create and the drop connect to.
 const MAINTENANCE_DATABASE: &str = "postgres";
 
+/// The `idle_in_transaction_session_timeout` of every scratch database: 2 s.
+///
+/// The source is the smallest scenario wake-up time limit, 3 s in
+/// `clients/rust/tests/e2e/src/programs/long_inline.rs` (`WAKE_UP_TIME_LIMIT`, the catalog's 3 s);
+/// `check_live` requires this timeout strictly below that limit
+/// (`IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT`). The test server setting stays untouched:
+/// each created database gets the value with `ALTER DATABASE ... SET`.
+pub const IDLE_IN_TRANSACTION_SESSION_TIMEOUT: &str = "2s";
+
 static DATABASE_COUNT: AtomicU32 = AtomicU32::new(0);
 
 /// An empty database on the test server. Dropping the value drops the database, with its open sessions.
@@ -120,6 +129,17 @@ impl ScratchDatabase {
         let name = format!("{}{label}_{}_{count}", prefix()?, std::process::id());
         let url = url_with_database(&server_url, &name)?;
         run_on_server(&server_url, &format!("CREATE DATABASE {name}")).await?;
+        let setting = format!(
+            "ALTER DATABASE {name} SET idle_in_transaction_session_timeout = '{IDLE_IN_TRANSACTION_SESSION_TIMEOUT}'"
+        );
+        if let Err(error) = run_on_server(&server_url, &setting).await {
+            let _dropped = run_on_server(
+                &server_url,
+                &format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"),
+            )
+            .await;
+            return Err(error);
+        }
         Ok(ScratchDatabase {
             name,
             url,

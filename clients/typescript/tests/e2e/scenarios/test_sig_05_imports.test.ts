@@ -44,6 +44,7 @@ async function startWorkflow(
 ): Promise<any> {
   const started = await harness.whenRangeOpen(() => (app.start as any).call(app, workflow, input) as Promise<any>);
 
+  // guarantee: P8-7
   assert.equal(started.kind, "STARTED", JSON.stringify(started));
 
   return started.run;
@@ -61,6 +62,7 @@ async function childrenOf(
   for (const role of ROLES) {
     const number = CHILD_STEP_NUMBER[role];
 
+    // guarantee: D36p
     assert.ok(number !== undefined, `no step number of ${role}`);
     found[role] = await helpers.childRun(app, root, number, definition as { ref(id: never): any }, {
       what: `the run of ${job}:${role}`,
@@ -102,6 +104,7 @@ describe("SIG-05 end requests reach durable parents with every kind of open chil
           for (const [job, root] of roots) {
             const requested = await app.requestEnd(root, { window: WINDOW, reason: `${job}: shut down` });
 
+            // guarantee: R32p
             assert.equal(requested.kind, "END_REQUEST_RECORDED", JSON.stringify(requested));
 
             if (requested.kind === "END_REQUEST_RECORDED") {
@@ -111,6 +114,7 @@ describe("SIG-05 end requests reach durable parents with every kind of open chil
 
           const jdRoot = roots.get("JD");
 
+          // guarantee: D18p
           assert.ok(jdRoot !== undefined, "no JD root");
 
           const again = await app.requestEnd(jdRoot, {
@@ -120,9 +124,11 @@ describe("SIG-05 end requests reach durable parents with every kind of open chil
 
           const firstWindow = windows.get("JD");
 
+          // guarantee: D16p
           assert.equal(again.kind, "EARLIER_END_REQUEST_KEPT", JSON.stringify(again));
 
           if (again.kind === "EARLIER_END_REQUEST_KEPT") {
+            // guarantee: X07p
             assert.ok(
               firstWindow !== undefined && again.windowEndsAt.getTime() === firstWindow.getTime(),
               JSON.stringify(again),

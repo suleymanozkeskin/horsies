@@ -118,6 +118,8 @@ async fn signal(app: &Client, run: &FulfilOrderRef, order_id: &str, delivery: Si
         .await;
     match sent {
         SignalOutcome::Signaled(signaled) => {
+            // guarantee: W1
+            // guarantee: W2
             assert_eq!(signaled.delivery, delivery, "signal to {order_id}");
         }
         other => panic!("signal to {order_id}: {other:?}"),
@@ -223,6 +225,8 @@ async fn scenario(plan: Plan) {
     // outcome_everywhere: the root, each order, and o3's child graph.
     let report = expected_report();
     match end {
+        // guarantee: RR1
+        // guarantee: W8
         Ok(actual) => assert_eq!(actual, report, "fulfil_batch end"),
         Err(failure) => panic!("fulfil_batch end: {failure}"),
     }
@@ -248,6 +252,8 @@ async fn scenario(plan: Plan) {
             )
             .await
             .expect("the order node");
+        // guarantee: D01p
+        // guarantee: RR4
         assert!(
             matches!(node.outcome, Some(Ok(ref actual)) if *actual == shipped),
             "{order_id}: node outcome {:?}",
@@ -268,6 +274,8 @@ async fn scenario(plan: Plan) {
         .step(&root, "order_o3", program::fulfil_order_definition())
         .await
         .expect("the o3 node");
+    // guarantee: D26p
+    // guarantee: D62p
     assert!(
         matches!(
             node.outcome,
@@ -281,6 +289,8 @@ async fn scenario(plan: Plan) {
         .unwrap_or_else(|| panic!("o3 made no child graph"));
     let o3_graph = program::pack_order_ref(workflow_id(o3_graph_id, "o3 child graph"));
     let o3_end = app.wait(&o3_graph, std::time::Duration::ZERO).await;
+    // guarantee: D64p
+    // guarantee: G06p
     assert!(
         matches!(
             o3_end,
@@ -327,6 +337,7 @@ async fn scenario(plan: Plan) {
         let lost =
             invariants::check_lost_then_retried(&facts, &killed_worker, &format!("pack {key}"));
         if gated_at_kill.contains(key) {
+            // guarantee: G07p
             assert_eq!(
                 lost, 1,
                 "pack {key} stood at the gate at the kill and lost {lost} attempts"
@@ -364,6 +375,7 @@ async fn scenario(plan: Plan) {
     // No signal is left unconsumed and no run holds an open step at the end.
     for (order_id, run) in &orders {
         for step in invariants::steps(&app, run).await {
+            // guarantee: G17
             assert!(
                 !matches!(step, StepFacts::Open(_)),
                 "{order_id}: an open step at the end: {step}"

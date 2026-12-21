@@ -71,6 +71,7 @@ describe("DUR-03 a per-creating-run limit paces forty steps through a worker kil
             app.start(prog.reprice, { skus: SKU_COUNT, gated: GATED_SKUS })
           );
 
+          // guarantee: D15p
           assert.equal(started.kind, "STARTED", JSON.stringify(started));
 
           if (started.kind !== "STARTED") {
@@ -84,6 +85,7 @@ describe("DUR-03 a per-creating-run limit paces forty steps through a worker kil
             async () => {
               const firstWorker = workers[0];
 
+              // guarantee: D17p
               assert.ok(firstWorker !== undefined, "no first worker");
               const firstPids = pidsOf(firstWorker);
               const held = (await ledger.bodyStarts(url, "price")).some((start) => firstPids.has(start.pid));
@@ -113,7 +115,9 @@ describe("DUR-03 a per-creating-run limit paces forty steps through a worker kil
                 pageSize: invariants.PAGE_SIZE,
               });
 
+              // guarantee: D57p
               assert.equal(held.kind, "FOUND", JSON.stringify(held));
+              // guarantee: D13p
               assert.equal(waiting.kind, "FOUND", JSON.stringify(waiting));
 
               if (held.kind !== "FOUND" || waiting.kind !== "FOUND") {
@@ -134,9 +138,11 @@ describe("DUR-03 a per-creating-run limit paces forty steps through a worker kil
             { bound: harness.STEP_BOUND, what: "four places held, thirty-six runs waiting" },
           );
 
+          // guarantee: D16p
           assert.equal(stands, LIMIT_MAX_OPEN, `${String(stands)} price bodies started under a limit of ${String(LIMIT_MAX_OPEN)}`);
           const atGate = await ledger.bodyStarts(url, "price");
 
+          // guarantee: D05p
           assert.deepEqual(
             new Set(atGate.map((start) => start.key)),
             new Set(["0", "1", "2", "3"]),
@@ -146,6 +152,7 @@ describe("DUR-03 a per-creating-run limit paces forty steps through a worker kil
           // Kill W1: the bodies that it held at the kill retry on W2 or W3.
           const victim = workers[0];
 
+          // guarantee: R2
           assert.ok(victim !== undefined, "no first worker");
           const victimPids = pidsOf(victim);
 

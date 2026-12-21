@@ -55,11 +55,13 @@ async def test_ver_04_a_built_graph_keeps_its_nodes_across_a_deploy_and_an_unbui
         return scenario.workers.start(locator, name=name, env={BUILD_VARIABLE: str(build)})
 
     report_graph = report.monthly_report
+    # guarantee: G16p
     assert report_graph is not None, 'build 1 has the monthly_report graph'
     async with open_app(report.definitions, url) as app, open_app(builds[NO_REPORT_BUILD].definitions, url) as app_no_report:
         w1 = worker('build1', THREE_SECTIONS_BUILD)
         build1_id = await live_worker_id(app, w1.pid)
         started = await when_range_open(lambda: app.start(report_graph, Month(month=M1)))
+        # guarantee: G24
         assert isinstance(started, horsies.Started), started
         m1 = started.run
 
@@ -68,6 +70,7 @@ async def test_ver_04_a_built_graph_keeps_its_nodes_across_a_deploy_and_an_unbui
             return nodes or None
 
         first_nodes = await wait_until(built, bound=STEP_BOUND, what='M1 built by build 1')
+        # guarantee: C22p
         assert first_nodes == ['approval', 'section_1', 'section_2', 'section_3', 'assemble'], first_nodes
 
         # build 2 builds four sections from the same input. M1 was built by build 1: it keeps its three sections, and

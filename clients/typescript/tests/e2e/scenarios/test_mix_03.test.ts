@@ -116,6 +116,7 @@ async function approve(
 ): Promise<void> {
   const sent = await app.signal(order, Approved, { approver: APPROVER }, { matchKey: dispatchId });
 
+  // guarantee: X1
   assert.equal(sent.kind, "SIGNALED", `signal to ${dispatchId}: ${JSON.stringify(sent)}`);
 }
 
@@ -160,6 +161,7 @@ async function checkCompletedDispatch(
 ): Promise<H.GraphRunRef<PackIn, Packed>> {
   const prog = program();
 
+  // guarantee: X7
   assert.deepEqual(end, { kind: "COMPLETED", value: expectedReport(dispatchId) }, JSON.stringify(end));
   await invariants.checkWorkflowEnd(app, root, "COMPLETED", end);
   const shipment = { kind: "COMPLETED", value: { orderId: dispatchId, approver: APPROVER } };
@@ -167,12 +169,14 @@ async function checkCompletedDispatch(
   await invariants.checkWorkflowEnd(app, order, "COMPLETED", shipment);
   const node = await app.step(root, "order", prog.fulfil);
 
+  // guarantee: W3
   assert.equal(node.kind, "FOUND", JSON.stringify(node));
 
   if (node.kind !== "FOUND") {
     throw new Error(JSON.stringify(node));
   }
 
+  // guarantee: R32p
   assert.deepEqual(node.value.outcome, shipment, JSON.stringify(node.value));
   const { graph } = await packRuns(app, order);
   const packed = { kind: "COMPLETED", value: { orderId: dispatchId, items: [...DISPATCH_ITEMS] } };
@@ -232,6 +236,7 @@ async function runBlockedDispatchEvent(
 
     const graph = await checkCompletedDispatch(app, root, order, dispatchId, end);
 
+    // guarantee: C16
     assert.deepEqual(
       culpritEnd,
       { kind: "COMPLETED", value: { orderId: dispatchId } },
@@ -257,7 +262,9 @@ async function runBlockedDispatchEvent(
     for (const item of DISPATCH_ITEMS) {
       const run = runs[item];
 
+      // guarantee: D60p
       assert.ok(run !== undefined, `missing pack ${item} run`);
+      // guarantee: RR4
       assert.equal(
         (await invariants.attempts(app, run)).length,
         1,

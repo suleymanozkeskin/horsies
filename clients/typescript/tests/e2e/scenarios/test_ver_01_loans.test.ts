@@ -60,14 +60,18 @@ describe("VER-01 a patch keeps old runs on the old path and new runs on the new 
             // replayTest of build 2, run in a process that is no worker, answers clean: it tested both open runs.
             const replay = await appNew.ops.replayTest({ maxRuns: 100 });
 
+            // guarantee: D43p
             assert.equal(replay.kind, "REPLAY_CLEAN", JSON.stringify(replay));
 
             if (replay.kind !== "REPLAY_CLEAN") {
               throw new Error(`replayTest was not clean: ${JSON.stringify(replay)}`);
             }
 
+            // guarantee: C25p
             assert.equal(replay.report.tested, OLD_LOANS.length, JSON.stringify(replay.report));
+            // guarantee: C27p
             assert.equal(replay.report.notTested, 0, JSON.stringify(replay.report));
+            // guarantee: D30p
             assert.deepEqual(replay.report.couldNotTest, [], JSON.stringify(replay.report));
 
             // The deploy: build 1 drains, build 2 starts; the third loan begins on build 2.
@@ -94,6 +98,7 @@ describe("VER-01 a patch keeps old runs on the old path and new runs on the new 
                 { matchKey: loan },
               );
 
+              // guarantee: D57p
               assert.equal(sent.kind, "SIGNALED", `${loan}: ${JSON.stringify(sent)}`);
             }
 

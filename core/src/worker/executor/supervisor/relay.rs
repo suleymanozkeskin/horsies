@@ -206,7 +206,7 @@ pub fn admit_run(
         Ok(attempt) => held.with_admission(admissions.admit(facts.occupant, attempt)),
         Err(refused) => {
             tracing::error!(
-                task_id = %task_id,
+                task_run_id = %task_id,
                 attempt = facts.attempt.get(),
                 refused = %refused,
                 "the claim of a run is outside the range of a fence; its relayed calls are not run",
@@ -303,7 +303,7 @@ impl<L: ReplyLine> ChannelRelay<L> {
     fn answer_not_admitted(&self, call: &AttemptCallFrame) {
         tracing::warn!(
             pid = self.pid,
-            task_id = %call.occupant.task_id(),
+            task_run_id = %call.occupant.task_id(),
             // The worker holds no run for this call, and the frame names no attempt.
             attempt = tracing::field::Empty,
             call_id = call.call_id.get(),
@@ -347,7 +347,7 @@ impl<L: ReplyLine> RunningCall<L> {
         if self.admitted.ended.load(Ordering::SeqCst) {
             tracing::warn!(
                 pid = self.pid,
-                task_id = %task_id,
+                task_run_id = %task_id,
                 attempt = self.admitted.attempt.fence.attempt,
                 call_id = call_id.get(),
                 "the run of a relayed call ended before its reply; the reply is dropped",
@@ -358,7 +358,7 @@ impl<L: ReplyLine> RunningCall<L> {
         if let Err(not_sent) = self.line.send(frame).await {
             tracing::warn!(
                 pid = self.pid,
-                task_id = %task_id,
+                task_run_id = %task_id,
                 attempt = self.admitted.attempt.fence.attempt,
                 call_id = call_id.get(),
                 not_sent = ?not_sent,
@@ -426,7 +426,7 @@ impl WorkerAttemptCalls {
             Ok(reply) => AttemptReply::Reply(reply),
             Err(panicked) => {
                 tracing::error!(
-                    task_id = %attempt.fence.task_run_id,
+                    task_run_id = %attempt.fence.task_run_id,
                     attempt = attempt.fence.attempt,
                     defect = %panicked.0,
                     "a relayed call ended in a defect; the child gets a parent defect",

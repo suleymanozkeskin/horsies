@@ -37,6 +37,7 @@ async function startPipeline(
       : app.start(prog.pipeline, { label }, { deadline })
   );
 
+  // guarantee: W3
   assert.equal(started.kind, "STARTED", JSON.stringify(started));
 
   if (started.kind !== "STARTED") {
@@ -87,6 +88,7 @@ async function waitState(
     async () => {
       const read = await app.state(run);
 
+      // guarantee: W4
       assert.equal(read.kind, "FOUND", JSON.stringify(read));
 
       return read.kind === "FOUND" && wanted(read.value.state) ? true : undefined;
@@ -104,8 +106,11 @@ async function checkChildrenCancelled(app: H.Horsies, tree: Tree): Promise<void>
 async function checkPublishNeverRan(app: H.Horsies, prog: Program, tree: Tree): Promise<void> {
   const skipped = (await invariants.steps(app, tree.root)).filter((step) => step.node === "publish");
 
+  // guarantee: G6
   assert.equal(skipped.length, 1, `${tree.label}: publish node ${JSON.stringify(skipped)}`);
+  // guarantee: G7
   assert.equal(skipped[0]?.state, "SKIPPED", `${tree.label}: publish node ${JSON.stringify(skipped)}`);
+  // guarantee: G9
   assert.equal(
     await invariants.stepRunId(app, tree.root, "publish", prog.publish),
     undefined,
@@ -113,6 +118,7 @@ async function checkPublishNeverRan(app: H.Horsies, prog: Program, tree: Tree): 
   );
   const found = await app.step(tree.root, "publish", prog.publish);
 
+  // guarantee: G20
   assert.equal(found.kind, "FOUND", JSON.stringify(found));
 
   if (found.kind === "FOUND") {
@@ -120,7 +126,9 @@ async function checkPublishNeverRan(app: H.Horsies, prog: Program, tree: Tree): 
       | { readonly kind?: string; readonly reason?: { readonly kind?: string } }
       | undefined;
 
+    // guarantee: G21
     assert.equal(outcome?.kind, "NOT_COMPLETED", JSON.stringify(found));
+    // guarantee: R31p
     assert.equal(outcome?.reason?.kind, "NODE_SKIPPED", JSON.stringify(found));
   }
 }
@@ -135,6 +143,7 @@ async function checkLineage(app: H.Horsies, url: string, prog: Program, tree: Tr
   for (const [parent, child, node, definition] of pairs) {
     const step = await (app.step as any).call(app, parent, node, definition);
 
+    // guarantee: R42p
     assert.equal(step.kind, "FOUND", JSON.stringify(step));
     await invariants.checkOrigin(app, child, {
       kind: "SENT_BY_RUN",
@@ -161,10 +170,12 @@ async function checkLineage(app: H.Horsies, url: string, prog: Program, tree: Tr
   for (const [parent, nodeId, definition, body] of taskSpecs) {
     const step = await (app.step as any).call(app, parent, nodeId, definition);
 
+    // guarantee: R36p
     assert.equal(step.kind, "FOUND", `${tree.label} ${String(nodeId)}: ${JSON.stringify(step)}`);
     const facts = step.value.facts as H.StepFacts;
 
     if (facts.state === "SKIPPED") {
+      // guarantee: G4
       assert.equal(
         await invariants.stepRunId(app, parent, nodeId, definition),
         undefined,
@@ -173,6 +184,7 @@ async function checkLineage(app: H.Horsies, url: string, prog: Program, tree: Tr
       continue;
     }
 
+    // guarantee: G8
     assert.ok(
       facts.state === "ENDED" && facts.run.kind === "RUN",
       `${tree.label} ${String(nodeId)}: ${JSON.stringify(facts)}`,
@@ -226,10 +238,12 @@ async function stoppedRun(
       reason: "stop",
     });
 
+    // guarantee: R38p
     assert.equal(applied.kind, "APPLIED", `${label}: cancel ${JSON.stringify(applied)}`);
   } else if (command === "fail") {
     const applied = await app.fail(tree.root, { runningSteps: "STOP_RUNNING_STEPS", reason: "fail" });
 
+    // guarantee: X01p
     assert.equal(applied.kind, "APPLIED", `${label}: fail ${JSON.stringify(applied)}`);
   }
 
@@ -245,6 +259,7 @@ async function letFinishRun(app: H.Horsies, prog: Program, url: string, tree: Tr
     reason: "let finish",
   });
 
+  // guarantee: X06p
   assert.equal(applied.kind, "APPLIED", `${tree.label}: cancel ${JSON.stringify(applied)}`);
   await waitState(
     app,

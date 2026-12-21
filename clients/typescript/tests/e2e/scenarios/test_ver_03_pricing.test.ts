@@ -51,10 +51,12 @@ describe("VER-03 workers serve the versions they register, a move replays first 
 
         const v2Kinds = (await invariants.history(app, v2Run)).map((entry) => entry.event.kind);
 
+        // guarantee: P8-10
         assert.deepEqual(v2Kinds, ["WORKFLOW_RUN_STARTED_EVENT"], "worker A claimed the run of version 2");
 
         const quoteStarts = await ledger.bodyStarts(url, "quote");
 
+        // guarantee: D40p
         assert.ok(
           quoteStarts.every((start) => start.key === "P"),
           `a quote body started for another run: ${JSON.stringify(quoteStarts)}`,
@@ -68,7 +70,9 @@ describe("VER-03 workers serve the versions they register, a move replays first 
         const v2Workers = invariants.eventsOf(await invariants.history(app, v2Run), "WAKE_UP_ENDED_EVENT")
           .map((event) => event.worker);
 
+        // guarantee: D41p
         assert.ok(v2Workers.length > 0, "V2 had no wake-up");
+        // guarantee: D42p
         assert.ok(
           v2Workers.every((workerId) => invariants.isSameId(workerId, bId)),
           `V2 workers: ${JSON.stringify(v2Workers.map((workerId) => workerId.toText()))}`,
@@ -79,7 +83,9 @@ describe("VER-03 workers serve the versions they register, a move replays first 
 
         const pFirst = helpersH.must(pWorkers[0], "P had no wake-up");
 
+        // guarantee: R50p
         assert.ok(invariants.isSameId(pFirst, aId), "P first wake-up is not on worker A");
+        // guarantee: E08p
         assert.ok(
           pWorkers.every((workerId) => invariants.isSameId(workerId, aId) || invariants.isSameId(workerId, bId)),
           `P workers: ${JSON.stringify(pWorkers.map((workerId) => workerId.toText()))}`,

@@ -57,6 +57,7 @@ async def test_a_worker_behind_a_transaction_pooler_with_a_direct_session_url_ru
     producer = horsies.AsyncHorsies.create(
         apps.DEFINITIONS, database=horsies.Database(url=through_pooler, pooler_session_url=db_url)
     )
+    # guarantee: O20p
     assert isinstance(producer, horsies.Ok), producer
     async with _running_worker(_APP, through_pooler, extra_env={'DATABASE_URL_SESSION': db_url}):
         async with producer.value as app:

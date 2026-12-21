@@ -369,6 +369,7 @@ async fn scenario(mode: Mode) {
 
     let end = wait_for_end(&app, &root, END_BOUND).await;
     match end {
+        // guarantee: W2
         Ok(tally) => assert_eq!(tally, spec_tally(), "the tally of the audit"),
         Err(failure) => {
             panic!(
@@ -384,6 +385,7 @@ async fn scenario(mode: Mode) {
         CommandOutcome::NotApplied(WorkflowCommandReason::RunAlreadyEnded(_)) => {}
         other => panic!("a second cancel of g_ok: {other:?}"),
     }
+    // guarantee: G3
     assert_eq!(
         child("g_ok").history_len(&app).await,
         events_before,
@@ -398,6 +400,7 @@ async fn scenario(mode: Mode) {
             None => EndedAs::Completed,
             Some(code) => EndedAs::NotCompleted(code),
         };
+        // guarantee: G06p
         assert_eq!(
             run.wait_as(&app).await,
             expected,
@@ -406,10 +409,12 @@ async fn scenario(mode: Mode) {
         );
         match run.state_end(&app).await {
             horsies::WorkflowRunStatus::Ended(ended) => {
+                // guarantee: G07p
                 assert_eq!(ended.end, spec.end, "{}: state end", spec.name)
             }
             other => panic!("{}: state {other}", spec.name),
         }
+        // guarantee: R48p
         assert_eq!(
             run.end_event_kind(&app).await,
             spec.end,
@@ -421,9 +426,11 @@ async fn scenario(mode: Mode) {
             None => EndedAs::Completed,
             Some(code) => EndedAs::NotCompleted(code),
         };
+        // guarantee: R52p
         assert_eq!(node_ended, expected_node, "{}: node outcome", spec.name);
         match &facts {
             StepFacts::Ended(ended) => {
+                // guarantee: B25
                 assert_eq!(ended.end, spec.end, "{}: node facts {facts}", spec.name)
             }
             other => panic!("{}: node facts {other}", spec.name),
@@ -440,11 +447,13 @@ async fn scenario(mode: Mode) {
         Ok(state) => match state.outcome {
             Some(Err(StepError::NotCompleted(not_completed))) => match not_completed.reason {
                 horsies::GraphChildStepEndReason::EndJoinNotMet(unmet) => {
+                    // guarantee: E8
                     assert_eq!(
                         unmet.not_completed,
                         vec!["seal".to_owned()],
                         "the nodes that the end join needed"
                     );
+                    // guarantee: W9
                     assert_eq!(unmet.total, 1);
                 }
                 other => panic!("the end of g_join in the audit: {other:?}"),
@@ -455,6 +464,7 @@ async fn scenario(mode: Mode) {
     }
     let fresh = producer(program::definitions(mode), &url).expect("the fresh producer");
     let root_text = invariants::read_text(&app, &root).await;
+    // guarantee: W12
     assert_eq!(
         invariants::read_text(&fresh, &root).await,
         root_text,

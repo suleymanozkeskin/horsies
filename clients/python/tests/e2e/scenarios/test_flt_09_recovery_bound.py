@@ -29,6 +29,7 @@ END_AFTER_KILL_BOUND: Final = DEATH_WATCH_BOUND + MACHINE_SLACK
 
 async def beat_of(app: horsies.AsyncHorsies, worker: horsies.WorkerId) -> datetime:
     health = await app.ops.health()
+    # guarantee: B23
     assert isinstance(health, horsies.Found), health
     for facts in health.value.workers:
         if isinstance(facts, horsies.WorkerFacts) and facts.id == worker:
@@ -50,6 +51,7 @@ async def test_flt_09_the_attempt_of_a_killed_worker_ends_within_the_death_span_
         run = await send_task(app, prog.hold, Label(label=LABEL))
         await wait_body_starts(scenario.url, BOUND_STAGE, LABEL, 1)
         attempts = await inv.attempts(app, run)
+        # guarantee: L2
         assert len(attempts) == 1 and isinstance(attempts[0], horsies.AttemptOpen), attempts
         owner = next(w for w in (first, second) if ids[w.pid] == attempts[0].worker)
         survivor = second if owner is first else first

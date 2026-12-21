@@ -121,7 +121,9 @@ async fn scenario() {
     )
     .await;
     let v2_history = invariants::history(&app, &v2_run).await;
+    // guarantee: P8-10
     assert_eq!(v2_history.len(), 1, "{v2_history:?}");
+    // guarantee: D40p
     assert!(
         matches!(&v2_history[0].event, WorkflowRunEvent::Started { .. }),
         "worker A claimed the run of version 2: {v2_history:?}"
@@ -129,6 +131,7 @@ async fn scenario() {
     let quote_starts = ledger::body_starts(&url, Some("quote"))
         .await
         .expect("read quote starts");
+    // guarantee: D41p
     assert!(
         quote_starts.iter().all(|start| start.key == "P"),
         "{quote_starts:?}"
@@ -162,6 +165,7 @@ async fn scenario() {
             _ => None,
         })
         .collect();
+    // guarantee: D42p
     assert_eq!(v2_workers, HashSet::from([b_id.clone()]));
     let p_workers: Vec<horsies::WorkerId> = invariants::history(&app, &p_run)
         .await
@@ -171,6 +175,7 @@ async fn scenario() {
             _ => None,
         })
         .collect();
+    // guarantee: R50p
     assert!(
         p_workers
             .iter()
@@ -181,6 +186,7 @@ async fn scenario() {
 
     // move: recorded now; the version of the run changes when the next wake-up replays on version 2.
     match app.move_to_version(&p_run, 2, "P moves to version 2").await {
+        // guarantee: E08p
         VersionMoveOutcome::VersionMoveRecorded(recorded) => assert_eq!(recorded.version, 2),
         other => panic!("move P: {other:?}"),
     }

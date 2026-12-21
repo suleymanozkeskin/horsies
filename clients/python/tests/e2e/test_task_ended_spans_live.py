@@ -185,6 +185,7 @@ async def test_an_isolated_task_killed_at_its_timeout_gets_one_worker_made_span_
                 spans = await _spans_named(collector, 'lv_hold_isolated')
     finally:
         server.shutdown()
+    # guarantee: O5
     assert _failure_code(out) is horsies.BuiltInCode.TASK_TIMEOUT
     assert len(spans) == 1, spans
     span = spans[0]

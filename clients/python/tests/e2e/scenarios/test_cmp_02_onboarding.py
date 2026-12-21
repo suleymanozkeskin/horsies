@@ -91,6 +91,7 @@ async def test_cmp_02_onboarding_three_levels_deep_survives_a_worker_kill(scenar
     async with open_app(prog.definitions, scenario.url) as app:
         killed_worker = await live_worker_id(app, first.pid)
         started = await when_range_open(lambda: app.start(prog.onboard_tenant, TENANT))
+        # guarantee: W1
         assert isinstance(started, horsies.Started), started
         root = started.run
 
@@ -118,12 +119,14 @@ async def test_cmp_02_onboarding_three_levels_deep_survives_a_worker_kill(scenar
         killed_pids = {p.pid for p in first.descendants()} | {first.pid}
         first.kill_tree()
         at_kill = {(s.body, s.key) for s in ledger.body_starts(scenario.url) if s.pid in killed_pids}
+        # guarantee: W11
         assert {('schema', 't1:db'), ('schema', 't1:cache'), ('seed', 't1:db'), ('seed', 't1:cache')} <= at_kill
 
         second = scenario.workers.start(locator, name='w2')
         await live_worker_id(app, second.pid)
         ledger.open_gate(scenario.url, SERVICE_GATE)
         end = await app.wait(root, max_wait=END_BOUND)
+        # guarantee: D02p
         assert end == EXPECTED_ROOT, end
 
         # outcome_everywhere: every run of the tree reads its end through its own wait and state, and the parent's step.
@@ -133,13 +136,16 @@ async def test_cmp_02_onboarding_three_levels_deep_survives_a_worker_kill(scenar
         await inv.check_workflow_end(app, root, horsies.RunEndKind.COMPLETED, EXPECTED_ROOT)
         await inv.check_workflow_end(app, provision, horsies.RunEndKind.COMPLETED, EXPECTED_PROVISION)
         root_node = await app.step(root, 3, prog.provision)
+        # guarantee: D57p
         assert isinstance(root_node, horsies.Found) and root_node.value.outcome == EXPECTED_PROVISION, root_node
         for name in TENANT.services:
             await inv.check_workflow_end(app, services[name], horsies.RunEndKind.COMPLETED, expected_service(name))
             await inv.check_workflow_end(app, migrates[name], horsies.RunEndKind.COMPLETED, expected_migrate(name))
             node = await app.step(provision, f'svc_{name}', prog.configure_service)
+            # guarantee: T08p
             assert isinstance(node, horsies.Found) and node.value.outcome == expected_service(name), node
             step = await app.step(services[name], 4, prog.migrate)
+            # guarantee: W8
             assert isinstance(step, horsies.Found) and step.value.outcome == expected_migrate(name), step
         await check_fresh_app_reads(
             prog.definitions, scenario.url,
@@ -150,7 +156,9 @@ async def test_cmp_02_onboarding_three_levels_deep_survives_a_worker_kill(scenar
 
         # The published phase and the tenant row (the database step wrote it in its step transaction, once).
         phase = await app.published(root, PHASE)
+        # guarantee: D15p
         assert phase == horsies.Published(PHASE_PROVISIONED), phase
+        # guarantee: D21p
         assert tenant_rows(scenario.url) == ['t1']
 
         # effects_once, bodies_bounded, no_overlap.
@@ -166,6 +174,7 @@ async def test_cmp_02_onboarding_three_levels_deep_survives_a_worker_kill(scenar
         for step in await inv.steps(app, root):
             if isinstance(step, horsies.StepEnded) and step.kind in (horsies.StepKind.INLINE_TASK, horsies.StepKind.TASK):
                 found = await app.step(root, step.number, prog.validate_tenant if step.kind is horsies.StepKind.INLINE_TASK else prog.notify_owner)
+                # guarantee: D28p
                 assert isinstance(found, horsies.Found), found
                 made = await inv.step_run_id(app, root, step.number, prog.validate_tenant if step.kind is horsies.StepKind.INLINE_TASK else prog.notify_owner)
                 assert made is not None, step

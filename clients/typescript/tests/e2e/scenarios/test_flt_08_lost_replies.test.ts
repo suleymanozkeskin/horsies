@@ -32,6 +32,7 @@ async function withTestRuntime<T>(
   try {
     const created = await H.TestRuntime.create(prog.definitions, { url, ...options });
 
+    // guarantee: P8-11
     assert.equal(created.kind, "OK", JSON.stringify(created));
 
     if (created.kind !== "OK") {
@@ -60,6 +61,7 @@ async function driveUntilEnded(rt: H.TestRuntime, runs: readonly invariants.AnyW
   for (let round = 0; round < DRIVE_ROUNDS; round += 1) {
     const idle = await rt.runUntilIdle({ maxSteps: IDLE_STEPS });
 
+    // guarantee: S4
     assert.equal(idle.kind, "OK", JSON.stringify(idle));
     openRuns = [];
 
@@ -77,6 +79,7 @@ async function driveUntilEnded(rt: H.TestRuntime, runs: readonly invariants.AnyW
 
     const advanced = await rt.clock.advance(CLOCK_ADVANCE);
 
+    // guarantee: P8-8
     assert.equal(advanced.kind, "OK", JSON.stringify(advanced));
   }
 

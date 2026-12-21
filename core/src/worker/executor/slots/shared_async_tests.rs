@@ -8,8 +8,9 @@
 use super::scripted::seat_end_of;
 use crate::catalog::SeatEndCode;
 use std::collections::HashMap;
+use std::io::{self, Write};
 use std::num::{NonZeroU64, NonZeroUsize};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tokio::sync::oneshot::error::TryRecvError;
@@ -734,6 +735,72 @@ async fn a_run_that_timed_out_in_its_child_ends_at_its_timeout_beside_a_neighbou
     assert_eq!(answer_of(neighbour_answer).await, reported(2));
     assert_eq!(tickets(&dir), 1);
     stop_shared(pool, spawner).await;
+}
+
+/// The JSON log line of the timeout names the task run in `task_run_id`.
+#[tokio::test]
+async fn the_timeout_json_log_line_carries_the_task_run_id() {
+    #[derive(Clone, Default)]
+    struct JsonLogBuffer(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for JsonLogBuffer {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0
+                .lock()
+                .expect("the buffer lock")
+                .extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let dir = TestDir::new();
+    let late = shared_task(1);
+    let late_run = run_ref(&late, 1);
+    let actions = vec![(
+        &late,
+        send(&[
+            ChildFrame::DeadlineFired(late_run),
+            shared_timed_out(late_run),
+        ]),
+    )];
+    let script = children(&dir, 1, &actions, 1);
+    let spawner = Spawner::start().unwrap();
+    let buffer = JsonLogBuffer::default();
+    let subscriber = crate::telemetry::logs::LogSubscriber::new(
+        crate::telemetry::logs::LogFormat::Json,
+        tracing::Level::INFO,
+        buffer.clone(),
+    );
+    let guard = tracing::subscriber::set_default(subscriber);
+    let (pool, _board) = async_pool(
+        &spawner,
+        1,
+        shared_config(shell(&script), shared_async_init(1)),
+    );
+    let answer = answer_of(submit_shared(&pool, &late, short_work())).await;
+    stop_shared(pool, spawner).await;
+    drop(guard);
+
+    assert_eq!(
+        answer,
+        timed_out_in_child(
+            RetryPlacement::SameClass,
+            TimeoutCancel::Ended(CancelEnd::ReturnedAfterSignal)
+        )
+    );
+    let text = String::from_utf8(buffer.0.lock().expect("the buffer lock").clone())
+        .expect("the log lines are UTF-8");
+    let line = text
+        .lines()
+        .map(|text| serde_json::from_str::<serde_json::Value>(text).expect("a JSON log line"))
+        .find(|value| value["message"] == "a task reached its timeout_micros")
+        .expect("the timeout log line");
+    assert_eq!(line["task_run_id"], late.task_id.to_string());
+    assert_eq!(line["attempt"], 1);
 }
 
 /// Python `TestDeadline::test_a_refusal_has_no_deadline_in_the_child` (the

@@ -31,17 +31,20 @@ async def drive_until_ended(rt: horsies.TestRuntime, runs: Sequence[horsies.AnyW
     open_runs: list[horsies.AnyWorkflowRunRef] = list(runs)
     for _ in range(DRIVE_ROUNDS):
         idle = await rt.run_until_idle(max_steps=IDLE_STEPS)
+        # guarantee: P8-11
         assert isinstance(idle, horsies.Ok), idle
         open_runs = [r for r in runs if isinstance(await rt.app.wait(r, max_wait=timedelta(0)), horsies.StillOpen)]
         if not open_runs:
             return
         advanced = await rt.clock.advance(CLOCK_ADVANCE)
+        # guarantee: S4
         assert isinstance(advanced, horsies.Ok), advanced
     raise AssertionError(f'runs not ended after {DRIVE_ROUNDS} rounds: {[r.id for r in open_runs]}')
 
 
 async def listed_task_runs(app: horsies.AsyncHorsies) -> set[horsies.TaskRunId]:
     found = await app.ops.list_runs(horsies.RunFilter.task_runs(), page_size=LIST_PAGE)
+    # guarantee: P8-8
     assert isinstance(found, horsies.Found), found
     return {row.run for row in found.value.items if isinstance(row.run, horsies.TaskRunId)}
 

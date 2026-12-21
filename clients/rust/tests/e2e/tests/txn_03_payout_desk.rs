@@ -147,11 +147,14 @@ async fn scenario_after_install(
         CallAnswer::Resolved(KeyedSendOutcome::Sent(sent)) => sent,
         other => panic!("{what}: {other:?}"),
     };
+    // guarantee: O16p
     assert!(!sent.already_sent, "{what}: {sent:?}");
+    // guarantee: O17p
     assert_eq!(sent.run.id(), held_send.run.id(), "{what}: {sent:?}");
     let source = sent.run;
     match wait_for_task_end(app, &source, STEP_BOUND).await {
         Err(WaitError::Failed(PayoutRefused::PayoutRefused { reference })) => {
+            // guarantee: O18p
             assert_eq!(reference, REFERENCE)
         }
         other => panic!("the source end: {other:?}"),
@@ -172,6 +175,7 @@ async fn scenario_after_install(
         CallAnswer::Resolved(KeyedRerunOutcome::Rerun(rerun)) => rerun,
         other => panic!("{what}: {other:?}"),
     };
+    // guarantee: S4
     assert!(!rerun.already_rerun, "{what}: {rerun:?}");
     assert_eq!(rerun.run.id(), held_rerun.run.id(), "{what}: {rerun:?}");
     let paid = Paid {

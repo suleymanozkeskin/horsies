@@ -118,6 +118,7 @@ async fn scenario(mode: Mode) {
         "the poison run quarantined",
     )
     .await;
+    // guarantee: D60p
     assert_eq!(
         held.reason,
         QuarantineReason::WakeUpCrashLimitReached,
@@ -128,13 +129,16 @@ async fn scenario(mode: Mode) {
     let poison_wake_ups = wake_ups(&app, &poison).await;
     let ends: Vec<WakeUpEndCode> = poison_wake_ups.iter().map(|wake| wake.ended_how).collect();
     let counted = ends.iter().filter(|code| **code == CERTAIN_CULPRIT).count();
+    // guarantee: G19
     assert_eq!(counted, WAKE_UP_CRASH_LIMIT, "wake-up ends {ends:?}");
+    // guarantee: R14
     assert!(
         ends.iter()
             .all(|code| *code == CERTAIN_CULPRIT || is_uncertain(*code)),
         "wake-up ends {ends:?}"
     );
     for pair in ends.windows(2) {
+        // guarantee: D58p
         assert!(
             !is_uncertain(pair[0]) || pair[1] == CERTAIN_CULPRIT,
             "the wake-up after an uncertain loss does not run alone in a fresh child: {ends:?}"

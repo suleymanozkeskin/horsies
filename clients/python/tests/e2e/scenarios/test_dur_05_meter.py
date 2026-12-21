@@ -66,6 +66,7 @@ async def test_dur_05_a_meter_rolls_into_a_new_segment_on_version_2_through_a_ki
     async with open_app(prog.definitions, scenario.url) as app:
         killed_worker = await live_worker_id(app, first.pid)
         started = await when_range_open(lambda: app.start(prog.meter_v1, MeterIn(customer=CUSTOMER, billed=0, cents=0)))
+        # guarantee: D45p
         assert isinstance(started, horsies.Started), started
         run = started.run
 
@@ -73,14 +74,18 @@ async def test_dur_05_a_meter_rolls_into_a_new_segment_on_version_2_through_a_ki
         deliveries: list[horsies.SignalDelivery] = []
         for number, cents in CENTS_OF_USAGE.items():
             sent = await app.signal(run, Usage(usage_id=f'u{number}', cents=cents), dedup_key=f'u{number}')
+            # guarantee: D46p
             assert isinstance(sent, horsies.Signaled), sent
             deliveries.append(sent.sent.delivery)
+            # guarantee: D47p
             assert sent.sent.delivery in (horsies.SignalDelivery.DELIVERED, horsies.SignalDelivery.BUFFERED), sent
         for number in REPEATED_KEYS:
             again = await app.signal(
                 run, Usage(usage_id=f'u{number}', cents=CENTS_OF_USAGE[number]), dedup_key=f'u{number}'
             )
+            # guarantee: D49p
             assert isinstance(again, horsies.Signaled), again
+            # guarantee: D50p
             assert again.sent.delivery is horsies.SignalDelivery.DUPLICATE, again
 
         # Version 1 bills its usages, then stands in the inline step before the roll: kill the worker there.
@@ -94,12 +99,16 @@ async def test_dur_05_a_meter_rolls_into_a_new_segment_on_version_2_through_a_ki
                 f'{failure}: {await describe_run(app, run)}; bills {[e.key for e in ledger.effects(scenario.url)]}'
             ) from failure
         first_try = ledger.body_starts(scenario.url, 'checkpoint')
+        # guarantee: D51p
         assert len(first_try) == 1 and first_try[0].pid in pids_of(first), first_try
         billed_before_roll = {e.key for e in ledger.effects(scenario.url) if e.effect == 'bill'}
+        # guarantee: R33p
         assert billed_before_roll == {f'u{n}' for n in range(1, USAGES_IN_FIRST_SEGMENT + 1)}, billed_before_roll
         run_id_before_roll = run.id
         before_roll = await inv.history(app, run)
+        # guarantee: D03p
         assert before_roll and all(e.run == run_id_before_roll for _, e in before_roll), before_roll
+        # guarantee: D48p
         assert len(inv.events_of(before_roll, horsies.WorkflowRunStartedEvent)) == 1, before_roll
         first.kill_tree()
         second = scenario.workers.start(locator, name='w2')
@@ -107,6 +116,7 @@ async def test_dur_05_a_meter_rolls_into_a_new_segment_on_version_2_through_a_ki
         ledger.open_gate(scenario.url, ROLL_GATE)
 
         end = await wait_for_end(app, run, bound=RECOVERY_BOUND)
+        # guarantee: D53p
         assert end == horsies.Completed(MeterOut(customer=CUSTOMER, usages=TOTAL_USAGES, cents=EXPECTED_TOTAL_CENTS)), (
             f'{end}: {await describe_run(app, run)}'
         )
@@ -115,6 +125,7 @@ async def test_dur_05_a_meter_rolls_into_a_new_segment_on_version_2_through_a_ki
         await inv.check_workflow_end(app, run, horsies.RunEndKind.COMPLETED, end)
         await check_fresh_app_reads(prog.definitions, scenario.url, [(run, end)])
         state = await app.state(run)
+        # guarantee: X02p
         assert isinstance(state, horsies.Found) and state.value.workflow_version == 2, state
         assert state.value.workflow_name == prog.meter_v2.name
 

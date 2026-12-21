@@ -102,6 +102,7 @@ async fn cmp_07_a_recursive_family_unwinds_typed_at_the_depth_limit_and_an_end_h
         other => panic!("the start of walk: {other:?}"),
     };
     let ended = wait_ended(&app, &deep).await;
+    // guarantee: W5
     assert!(
         matches!(ended, Err(WaitError::NotCompleted(_))),
         "deep: {ended:?}"
@@ -118,6 +119,7 @@ async fn cmp_07_a_recursive_family_unwinds_typed_at_the_depth_limit_and_an_end_h
         let child = workflow_id(child, "walk child");
         walk_runs.push(program::walk_ref(child));
     }
+    // guarantee: R28p
     assert_eq!(walk_runs.len(), TREE_DEPTH_LIMIT + 1);
     let last = walk_runs.last().expect("a walk run");
     assert!(

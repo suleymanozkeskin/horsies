@@ -66,6 +66,7 @@ describe("VER-04 a built graph keeps its nodes across a deploy and an unbuilt on
               { bound: helpersH.STEP_BOUND, what: "M1 built by build 1" },
             );
 
+            // guarantee: G16p
             assert.deepEqual(
               firstNodes,
               ["approval", "section_1", "section_2", "section_3", "assemble"],
@@ -85,11 +86,13 @@ describe("VER-04 a built graph keeps its nodes across a deploy and an unbuilt on
               { bound: helpersH.STEP_BOUND, what: "M3 built by build 2" },
             );
 
+            // guarantee: G24
             assert.deepEqual(
               m3Nodes,
               ["approval", "section_1", "section_2", "section_3", "section_4", "assemble"],
               JSON.stringify(m3Nodes),
             );
+            // guarantee: C22p
             assert.deepEqual(await nodesOf(app, m1), firstNodes);
 
             for (const [month, run] of [[M1, m1], [M3, m3]] as const) {

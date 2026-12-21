@@ -112,6 +112,7 @@ async fn scenario(mode: Mode) {
     };
     let end_g1 = app.wait(&g1, STEP_BOUND).await;
     match &end_g1 {
+        // guarantee: R18p
         Ok(WaitAnswer::Completed(value)) => assert_eq!(
             value,
             &Dispatched {
@@ -122,6 +123,7 @@ async fn scenario(mode: Mode) {
     }
     let end_g2 = app.wait(&g2, STEP_BOUND).await;
     match &end_g2 {
+        // guarantee: R19p
         Err(WaitError::NotCompleted(failure)) => assert!(
             matches!(failure.reason, horsies::GraphRunEndReason::EndJoinNotMet(_)),
             "g2 end: {:?}",
@@ -197,6 +199,7 @@ async fn scenario(mode: Mode) {
     }
     let end_o1 = app.wait(&o1, STEP_BOUND).await;
     match &end_o1 {
+        // guarantee: R24p
         Ok(WaitAnswer::Completed(value)) => assert_eq!(
             value,
             &Receipt {
@@ -250,12 +253,14 @@ async fn scenario(mode: Mode) {
     let cancelled = app
         .cancel(&o2, RunningSteps::StopRunningSteps, "cancel o2")
         .await;
+    // guarantee: R27p
     assert!(
         matches!(cancelled, CommandOutcome::Applied { .. }),
         "the o2 cancel: {cancelled:?}"
     );
     let end_o2 = app.wait(&o2, STEP_BOUND).await;
     match &end_o2 {
+        // guarantee: R28p
         Err(WaitError::NotCompleted(failure)) => assert!(
             matches!(failure.reason, horsies::DurableRunEndReason::Cancelled(_)),
             "o2 end: {:?}",
@@ -273,6 +278,7 @@ async fn scenario(mode: Mode) {
         let ref_ = program::audit_trail_ref(workflow_hook_id(&runs[0], "audit_trail"));
         let audited = app.wait(&ref_, STEP_BOUND).await;
         match audited {
+            // guarantee: D36p
             Ok(WaitAnswer::Completed(value)) => assert_eq!(
                 value,
                 Audited {
@@ -286,6 +292,7 @@ async fn scenario(mode: Mode) {
         let ref_ = program::notify_graph_end_ref(task_hook_id(&runs[0], "notify_graph_end"));
         let done = app.wait(&ref_, STEP_BOUND).await;
         match done {
+            // guarantee: D66p
             Ok(WaitAnswer::Completed(value)) => assert_eq!(
                 value,
                 HookDone {
@@ -299,6 +306,7 @@ async fn scenario(mode: Mode) {
         let ref_ = program::notify_charge_ref(task_hook_id(&runs[0], "notify_charge"));
         let done = app.wait(&ref_, STEP_BOUND).await;
         match done {
+            // guarantee: R56p
             Ok(WaitAnswer::Completed(value)) => assert_eq!(
                 value,
                 HookDone {

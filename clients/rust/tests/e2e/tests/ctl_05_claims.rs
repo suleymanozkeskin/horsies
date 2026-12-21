@@ -191,6 +191,7 @@ async fn drive_claim_one(app: &Client, mode: Mode, cooperative: bool, url: &str)
         .state(&child)
         .await
         .unwrap_or_else(|reason| panic!("C1: child state: {reason}"));
+    // guarantee: R34p
     assert!(
         matches!(
             &child_state.state,
@@ -199,6 +200,7 @@ async fn drive_claim_one(app: &Client, mode: Mode, cooperative: bool, url: &str)
         "C1: the child of a paused run: {child_state:?}"
     );
     let child_steps = step_facts(app, &run, StepKind::Child).await;
+    // guarantee: R36p
     assert!(
         child_steps.len() == 1 && matches!(child_steps[0], StepFacts::Open(_)),
         "C1: child step while paused: {child_steps:?}"
@@ -207,6 +209,7 @@ async fn drive_claim_one(app: &Client, mode: Mode, cooperative: bool, url: &str)
         .state(&run)
         .await
         .unwrap_or_else(|reason| panic!("C1: state: {reason}"));
+    // guarantee: R37p
     assert!(
         matches!(
             &state.state,
@@ -214,6 +217,7 @@ async fn drive_claim_one(app: &Client, mode: Mode, cooperative: bool, url: &str)
         ),
         "C1: {state:?}"
     );
+    // guarantee: G20
     assert!(
         invariants::ledger_starts(url, Some("settle"))
             .await
@@ -295,6 +299,7 @@ fn cause_position(events: &[HistoryRow], cause: StateChangeCause) -> usize {
             _ => None,
         })
         .collect();
+    // guarantee: G6
     assert_eq!(
         found.len(),
         1,

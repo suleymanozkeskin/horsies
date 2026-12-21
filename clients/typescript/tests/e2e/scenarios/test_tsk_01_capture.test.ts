@@ -70,10 +70,13 @@ async function checkAttempts(
   // Each superseded attempt carries its declared code, and each retry waited its backoff.
   const facts = await invariants.attempts(app, run);
 
+  // guarantee: R1
   assert.equal(facts.length, ATTEMPTS[caseName], `${caseName}: ${String(facts.length)} attempts: ${JSON.stringify(facts)}`);
+  // guarantee: R3
   assert.ok(facts.every((attempt) => attempt.kind === "ENDED"), JSON.stringify(facts));
   // The body reads the fencing token twice in each attempt and raises if the two reads differ; no attempt may end
   // with the UNHANDLED_EXCEPTION that such a mismatch would cause.
+  // guarantee: R4
   assert.ok(
     !facts.some(
       (attempt) =>
@@ -87,10 +90,13 @@ async function checkAttempts(
   for (let index = 0; index < busyAttempts; index += 1) {
     const attempt: H.AttemptFacts | undefined = facts[index];
 
+    // guarantee: C11
     assert.ok(attempt !== undefined && attempt.kind === "ENDED", JSON.stringify(attempt));
 
     if (attempt !== undefined && attempt.kind === "ENDED") {
+      // guarantee: C12
       assert.equal(attempt.end.kind, "ATTEMPT_FAILED", JSON.stringify({ caseName, number: index + 1, attempt }));
+      // guarantee: C13
       assert.equal(
         attempt.end.kind === "ATTEMPT_FAILED" ? attempt.end.error.code : undefined,
         BUSY_CODE,
@@ -103,12 +109,15 @@ async function checkAttempts(
     const previous: H.AttemptFacts | undefined = facts[number - 2];
     const current: H.AttemptFacts | undefined = facts[number - 1];
 
+    // guarantee: C19
     assert.ok(previous !== undefined && previous.kind === "ENDED", JSON.stringify(previous));
+    // guarantee: T01p
     assert.ok(current !== undefined && current.kind === "ENDED", JSON.stringify(current));
 
     if (previous !== undefined && current !== undefined && previous.kind === "ENDED" && current.kind === "ENDED") {
       const waitedMs: number = current.claimedAt.getTime() - previous.end.endedAt.getTime();
 
+      // guarantee: T02p
       assert.ok(
         waitedMs >= harness.durationMs(delayBefore(number)),
         `${caseName}: attempt ${String(number)} began ${String(waitedMs)} ms after attempt ${String(number - 1)}`,
@@ -118,10 +127,13 @@ async function checkAttempts(
 
   const last = facts[facts.length - 1];
 
+  // guarantee: E19p
   assert.ok(last !== undefined && last.kind === "ENDED", JSON.stringify(last));
 
   if (last !== undefined && last.kind === "ENDED" && caseName === "not_listed") {
+    // guarantee: E7
     assert.equal(last.end.kind, "ATTEMPT_FAILED", JSON.stringify({ caseName, last }));
+    // guarantee: C3
     assert.equal(
       last.end.kind === "ATTEMPT_FAILED" ? last.end.error.code : undefined,
       "TSK01_CARD_DECLINED",

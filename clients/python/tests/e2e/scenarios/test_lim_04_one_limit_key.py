@@ -35,6 +35,7 @@ async def runs_at(
 ) -> list[str]:
     """The ids of the runs that hold or wait for a place of the key `key`, in list order, as text."""
     found = await app.limits.list_runs(TENANT_NAME, role=role, key=key, page_size=inv.PAGE_SIZE)
+    # guarantee: R08p
     assert isinstance(found, horsies.Found), found
     return [str(item.run) for item in found.value.items]
 
@@ -73,11 +74,13 @@ async def test_lim_04_a_send_a_durable_step_a_graph_node_and_a_recorded_send_of_
 
         # limit_where per_key|caller_send: the sent run takes the one place of its key.
         sent = await when_range_open(lambda: app.send(prog.work, WorkIn(tenant=KEY, ref='sent')))
+        # guarantee: R09p
         assert isinstance(sent, horsies.Sent), sent
         await wait_began(scenario.url, 'sent', 'the sent run at its gate')
 
         # limit_where per_key|durable_step, |graph_node_after_build, |recorded_send: the same key value waits.
         step_flow = await app.start(prog.step_flow, WorkIn(tenant=KEY, ref='step'))
+        # guarantee: R10p
         assert isinstance(step_flow, horsies.Started), step_flow
         await wait_waiting(app, 1, 'the durable step waits for the place of the key')
         graph = await app.start(prog.keyed_graph, WorkIn(tenant=KEY, ref='graph'))

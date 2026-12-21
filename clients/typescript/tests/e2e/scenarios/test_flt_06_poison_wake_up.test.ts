@@ -45,6 +45,7 @@ describe("FLT-06 poison wake-up", () => {
           const poison = await helpersH.startWorkflow(app, prog.poison, { label: POISON_LABEL });
           const held = await helpersH.waitQuarantined(app, poison, { what: "the poison run quarantined" });
 
+          // guarantee: D60p
           assert.equal(held.reason, "WAKE_UP_CRASH_LIMIT_REACHED", JSON.stringify(held));
 
           // crash_traceable: the limit counts the wake-ups that were certain culprits; each names this worker and SIGKILL.
@@ -57,11 +58,13 @@ describe("FLT-06 poison wake-up", () => {
             counted.set(code, (counted.get(code) ?? 0) + 1);
           }
 
+          // guarantee: G19
           assert.equal(
             counted.get(CERTAIN_CULPRIT) ?? 0,
             WAKE_UP_CRASH_LIMIT,
             `wake-up ends ${JSON.stringify(ends)}`,
           );
+          // guarantee: R14
           assert.ok(
             ends.every((code) => code === CERTAIN_CULPRIT || UNCERTAIN_ENDS.has(code)),
             `wake-up ends ${JSON.stringify(ends)}`,
@@ -71,6 +74,7 @@ describe("FLT-06 poison wake-up", () => {
             const earlier = helpersH.must(ends[index], `missing wake-up ${String(index)}`);
             const later = helpersH.must(ends[index + 1], `missing wake-up ${String(index + 1)}`);
 
+            // guarantee: D58p
             assert.ok(
               !UNCERTAIN_ENDS.has(earlier) || later === CERTAIN_CULPRIT,
               `the wake-up after an uncertain loss does not run alone in a fresh child: ${JSON.stringify(ends)}`,

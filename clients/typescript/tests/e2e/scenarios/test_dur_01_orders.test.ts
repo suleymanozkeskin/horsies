@@ -54,6 +54,7 @@ async function signalPayment(app: H.Horsies, run: invariants.AnyDurableRunRef, o
   });
   const sent = await app.signal(run, PaymentConfirmed, { paymentId: `pay-${orderId}` }, { matchKey: orderId });
 
+  // guarantee: D01p
   assert.equal(sent.kind, "SIGNALED", `signal to ${orderId}: ${JSON.stringify(sent)}`);
 
   if (sent.kind !== "SIGNALED") {
@@ -66,6 +67,7 @@ async function signalPayment(app: H.Horsies, run: invariants.AnyDurableRunRef, o
 async function readAck(app: H.Horsies, handle: H.SignalAwaitingReply<AnyAck>, orderId: string): Promise<AnyAck> {
   const replied = await app.waitReply(handle, { maxWait: harness.STEP_BOUND });
 
+  // guarantee: D21p
   assert.equal(replied.kind, "REPLIED", `order ${orderId}: reply read ${JSON.stringify(replied)}`);
 
   if (replied.kind !== "REPLIED") {
@@ -80,11 +82,14 @@ function lostAttemptIsRecovered(
   worker: H.WorkerId,
   subject: string,
 ): void {
+  // guarantee: D22p
   assert.equal(facts.length, 1, `${subject}: ${String(facts.length)} attempts, expected one: ${JSON.stringify(facts)}`);
 
   const attempt = facts[0];
 
+  // guarantee: D05p
   assert.ok(attempt !== undefined, `${subject}: no attempt`);
+  // guarantee: R14p
   assert.equal(attempt.kind, "ENDED", `${subject}: ${JSON.stringify(attempt)}`);
 
   if (attempt.kind !== "ENDED") {
@@ -93,13 +98,17 @@ function lostAttemptIsRecovered(
 
   const end = attempt.end;
 
+  // guarantee: D24p
   assert.equal(end.kind, "ATTEMPT_ENDED_BY_HORSIES", `${subject}: ${JSON.stringify(end)}`);
 
   if (end.kind === "ATTEMPT_ENDED_BY_HORSIES") {
+    // guarantee: D25p
     assert.equal(end.code, "ATTEMPT_LOST_WITH_WORKER", `${subject}: ${JSON.stringify(end)}`);
+    // guarantee: D36p
     assert.equal(end.endedBy, "RECOVERY", `${subject}: ${JSON.stringify(end)}`);
   }
 
+  // guarantee: P8-2
   assert.equal(attempt.worker.toText(), worker.toText(), `${subject}: lost on ${attempt.worker.toText()}, the killed worker is ${worker.toText()}`);
 }
 
@@ -117,6 +126,7 @@ describe("DUR-01 orders pay, cool off and ship through a kill with compensation"
           for (const [orderId, order] of Object.entries(ORDERS)) {
             const started = await harness.whenRangeOpen(() => app.start(prog.processOrder, order));
 
+            // guarantee: RR4
             assert.equal(started.kind, "STARTED", JSON.stringify(started));
 
             if (started.kind !== "STARTED") {

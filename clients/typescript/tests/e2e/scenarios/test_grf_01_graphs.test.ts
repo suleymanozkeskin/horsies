@@ -125,6 +125,7 @@ function isEndJoinNotMet(outcome: unknown): boolean {
 async function readNode(app: H.Horsies, run: H.GraphRunRef<InvoiceIn, unknown>, node: string, definition: any): Promise<any> {
   const found = await (app.step as any)(run, node, definition) as { readonly kind: string; readonly value?: any };
 
+  // guarantee: G1
   assert.equal(found.kind, "FOUND", `node ${node}: ${JSON.stringify(found)}`);
 
   if (found.kind !== "FOUND" || found.value === undefined) {
@@ -148,22 +149,28 @@ async function checkOpenGraph(
   // pending without a run (a join does not begin before its parents ended).
   const waited = await invariants.waitWorkflow(app, run, OPEN_PROBE);
 
+  // guarantee: G2
   assert.equal(waited.kind, "STILL_OPEN", `a wait on an open graph read ${JSON.stringify(waited)}`);
+  // guarantee: G3
   assert.equal(waited.state, "ACTIVE", JSON.stringify(waited));
   const state = await app.state(run);
 
+  // guarantee: G4
   assert.equal(state.kind, "FOUND", JSON.stringify(state));
 
   if (state.kind === "FOUND") {
+    // guarantee: G11
     assert.equal(state.value.state.kind, "OPEN", JSON.stringify(state));
 
     if (state.value.state.kind === "OPEN") {
+      // guarantee: E7
       assert.equal(state.value.state.code, String(waited.state), JSON.stringify(state));
     }
   }
 
   const steps = await invariants.steps(app, run);
 
+  // guarantee: G17
   assert.deepEqual(
     steps.map((step) => step.node ?? "").sort(),
     [...ALL_DAG_NODES].sort(),

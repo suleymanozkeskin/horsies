@@ -50,6 +50,7 @@ from faults.tier1.app.config import (
 )
 from faults.tier1.app.instance import fault_echo
 from faults.tier1.harness.db import (
+    set_database_idle_timeout,
     PostgresProbeResult,
     ensure_external_tables,
     install_ddl_guard,
@@ -547,6 +548,7 @@ def _ensure_database_exists(admin_db_url: str, db_name: str) -> None:
             cur.execute('SELECT 1 FROM pg_database WHERE datname = %s', (db_name,))
             if cur.fetchone() is None:
                 cur.execute(f'CREATE DATABASE "{db_name}" OWNER horsies')
+    set_database_idle_timeout(admin_db_url, db_name)
 
 
 def _truncate_client_db_if_initialized(db_url: str) -> None:
@@ -791,11 +793,7 @@ async def _verify_and_record_l15(
             )
         finally:
             env.docker.ensure_stopped(spec.client_ctl_service)
-    await env.verify_and_record(
-        record,
-        expected_task_ids=[],
-        extra_violations=extra_violations,
-    )
+    await env.record_client_with_invariants(record, violations=extra_violations)
 
 
 async def _run_l15_cold_row(env: FaultEnv, client_key: str) -> None:

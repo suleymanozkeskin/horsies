@@ -150,6 +150,7 @@ async fn check_completed_dispatch(
     dispatch_id: &str,
     end: &Report,
 ) -> PackOrderRef {
+    // guarantee: X1
     assert_eq!(end, &expected_report(dispatch_id));
     invariants::check_workflow_end(
         app,
@@ -175,6 +176,7 @@ async fn check_completed_dispatch(
         .expect("node order");
     let node_number = node.facts.number();
     match node.outcome {
+        // guarantee: X7
         Some(Ok(value)) => assert_eq!(value, shipment),
         Some(Err(other)) => panic!("node order outcome: {other:?}"),
         None => panic!("node order has no outcome"),
@@ -242,6 +244,7 @@ async fn mix_03_the_kill_of_an_isolated_pack_child_leaves_the_thread_durable_wai
     }
     let victim = start_pid(&url, "pack", &format!("{dispatch_id}:a"), 1).await;
     let other = start_pid(&url, "pack", &format!("{dispatch_id}:b"), 1).await;
+    // guarantee: W3
     assert_ne!(victim, other, "two isolated pack bodies ran in one process");
     mix::kill_child(scenario.workers.get(worker), victim);
     let _retry = mix::wait_body_starts(&url, "pack", &format!("{dispatch_id}:a"), 2).await;
@@ -278,14 +281,18 @@ async fn mix_03_the_kill_of_an_isolated_pack_child_leaves_the_thread_durable_wai
     .collect();
     invariants::check_body_starts(&url, &expected_starts).await;
     let attempts = invariants::attempts(&app, &runs["a"]).await;
+    // guarantee: R32p
     assert_eq!(attempts.len(), 2, "{attempts:?}");
     let lost = ended_attempt(&attempts[0], "pack a");
+    // guarantee: C16
     assert_eq!(
         end_code(&lost),
         BuiltInCode::AttemptCrashedItsChildProcess,
         "{lost:?}"
     );
+    // guarantee: D60p
     assert_eq!(lost.worker, worker_id, "the loss is on {}", lost.worker);
+    // guarantee: RR4
     assert_eq!(
         invariants::attempts(&app, &runs["b"]).await.len(),
         1,

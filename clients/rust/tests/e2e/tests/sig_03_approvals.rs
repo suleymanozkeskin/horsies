@@ -28,6 +28,7 @@ async fn node_facts(app: &horsies::Client, run: &program::ExpenseRef, node: &str
         .into_iter()
         .filter(|step| step.node() == Some(node))
         .collect();
+    // guarantee: G03p
     assert_eq!(facts.len(), 1, "{node}: {facts:?}");
     facts.into_iter().next().expect("one node fact")
 }
@@ -73,6 +74,7 @@ async fn scenario(mode: Mode) {
         .await;
     match sent {
         SignalOutcome::Signaled(signaled) => {
+            // guarantee: G05p
             assert_eq!(signaled.delivery, SignalDelivery::Buffered)
         }
         other => panic!("first manager approval: {other:?}"),
@@ -88,6 +90,7 @@ async fn scenario(mode: Mode) {
         .await;
     match again {
         SignalOutcome::Signaled(signaled) => {
+            // guarantee: G01p
             assert_eq!(signaled.delivery, SignalDelivery::Duplicate)
         }
         other => panic!("duplicate manager approval: {other:?}"),
@@ -104,6 +107,7 @@ async fn scenario(mode: Mode) {
         .await;
     match other {
         SignalOutcome::Signaled(signaled) => {
+            // guarantee: G02p
             assert_eq!(signaled.delivery, SignalDelivery::Buffered)
         }
         other => panic!("other-key manager approval: {other:?}"),
@@ -130,6 +134,7 @@ async fn scenario(mode: Mode) {
         .await;
     match first_finance {
         SignalOutcome::Signaled(signaled) => {
+            // guarantee: R14p
             assert_eq!(signaled.delivery, SignalDelivery::Buffered)
         }
         other => panic!("first finance approval: {other:?}"),
@@ -144,6 +149,7 @@ async fn scenario(mode: Mode) {
         .await;
     match full {
         SignalOutcome::NotSignaled(reason) => {
+            // guarantee: R15p
             assert!(
                 matches!(reason, SignalReason::SignalBufferFull(_)),
                 "{reason:?}"
@@ -162,6 +168,7 @@ async fn scenario(mode: Mode) {
         approver: "manager-a".to_owned(),
     };
     match end {
+        // guarantee: E06p
         Ok(actual) => assert_eq!(actual, expected, "expense_approval end"),
         Err(failure) => panic!("expense_approval end: {failure}"),
     }

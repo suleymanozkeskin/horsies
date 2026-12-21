@@ -31,12 +31,21 @@ def _replace_db_name(url: str, db_name: str) -> str:
     return urllib.parse.urlunparse(parsed._replace(path=f'/{db_name}'))
 
 
-def create_temp_database() -> tuple[str, str, str]:
-    """Create a fresh temporary database with the configured prefix and return `(admin_url, db_name, db_url)`."""
+def create_temp_database(*, idle_in_transaction_timeout: str | None = None) -> tuple[str, str, str]:
+    """Create a fresh temporary database with the configured prefix and return `(admin_url, db_name, db_url)`.
+
+    When `idle_in_transaction_timeout` is given, set it on the new database with `ALTER DATABASE ... SET` (the
+    server-level setting stays untouched)."""
     admin_url, prefix = _admin_url_and_prefix()
     db_name = f'{prefix}{uuid.uuid4().hex[:12]}'
     with psycopg.connect(admin_url, autocommit=True) as conn:
         conn.execute(sql.SQL('CREATE DATABASE {}').format(sql.Identifier(db_name)))
+        if idle_in_transaction_timeout is not None:
+            conn.execute(
+                sql.SQL('ALTER DATABASE {} SET idle_in_transaction_session_timeout = {}').format(
+                    sql.Identifier(db_name), sql.Literal(idle_in_transaction_timeout)
+                )
+            )
     return admin_url, db_name, _replace_db_name(admin_url, db_name)
 
 

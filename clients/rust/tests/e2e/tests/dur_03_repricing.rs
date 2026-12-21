@@ -135,6 +135,7 @@ async fn scenario(mode: Mode) {
         "four places held, thirty-six runs waiting",
     )
     .await;
+    // guarantee: D15p
     assert_eq!(
         stands, LIMIT_MAX_OPEN as usize,
         "{stands} price bodies started under a limit of {LIMIT_MAX_OPEN}"
@@ -145,6 +146,7 @@ async fn scenario(mode: Mode) {
         .into_iter()
         .map(str::to_owned)
         .collect();
+    // guarantee: D17p
     assert_eq!(
         gate_keys, expected_gate_keys,
         "places go in arrival order: {at_gate:?}"
@@ -187,6 +189,7 @@ async fn scenario(mode: Mode) {
         .find(|(name, _)| *name == victim_name)
         .map(|(_, handle)| *handle)
         .expect("the victim handle");
+    // guarantee: D57p
     assert!(
         held_by[victim_name] >= 1,
         "no worker holds a body: {held_by:?}"
@@ -203,6 +206,7 @@ async fn scenario(mode: Mode) {
         .get(victim_handle)
         .kill_tree()
         .expect("the kill of the victim worker");
+    // guarantee: D13p
     assert!(
         !scenario
             .workers
@@ -227,6 +231,7 @@ async fn scenario(mode: Mode) {
         stopped: PROBE_REGIONS - PROBES_NEEDED,
     };
     match end {
+        // guarantee: D16p
         Ok(actual) => assert_eq!(actual, expected_end),
         Err(failure) => panic!("reprice end: {failure}"),
     }
@@ -238,6 +243,7 @@ async fn scenario(mode: Mode) {
     )
     .await;
     let fresh = producer(program::definitions(mode), &url).expect("the fresh app");
+    // guarantee: D05p
     assert_eq!(
         invariants::read_text(&fresh, &run).await,
         completed_text(&expected_end),
@@ -252,6 +258,7 @@ async fn scenario(mode: Mode) {
         .filter(|step| step.kind() == StepKind::Task)
         .map(StepFacts::number)
         .collect();
+    // guarantee: R2
     assert_eq!(
         task_numbers.len(),
         (SKU_COUNT + PROBE_REGIONS) as usize,

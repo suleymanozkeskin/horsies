@@ -33,6 +33,7 @@ describe("product bugs of CTL-05 and HOK-01", () => {
         await helpers.waitForEnd(app, run, { bound: harness.STEP_BOUND });
         const events = await invariants.history(app, run);
 
+        // guarantee: R34p
         assert.ok(
           invariants.eventsOf(events, "SIGNAL_NOT_CONSUMED_AT_END_EVENT").length > 0,
           "the unconsumed Evidence is reported at the end",
@@ -69,16 +70,19 @@ describe("product bugs of CTL-05 and HOK-01", () => {
           helpers.waitForEnd(app, c3, { bound: harness.STEP_BOUND }),
         ]);
 
+        // guarantee: R36p
         assert.equal(
           (endC1 as { readonly kind: string }).kind,
           "COMPLETED",
           `the resumed claim did not end: ${JSON.stringify(endC1)}`,
         );
+        // guarantee: R37p
         assert.equal(
           (endC2 as { readonly kind: string }).kind,
           "NOT_COMPLETED",
           `the expired claim did not end: ${JSON.stringify(endC2)}`,
         );
+        // guarantee: G20
         assert.equal(
           (endC3 as { readonly kind: string }).kind,
           "NOT_COMPLETED",
@@ -102,6 +106,7 @@ describe("product bugs of CTL-05 and HOK-01", () => {
         await harness.waitForWorkers(app, 1);
         const first = await harness.whenRangeOpen(() => app.start(prog.orderFlow, { orderId: "o1" }));
 
+        // guarantee: R18p
         assert.equal(first.kind, "STARTED", JSON.stringify(first));
 
         if (first.kind !== "STARTED") {
@@ -111,6 +116,7 @@ describe("product bugs of CTL-05 and HOK-01", () => {
         await helpersL.waitWaitOpen(app, first.run, "o1: the Release wait open");
         const released = await app.signal(first.run, Release, { reason: "paid" }, { matchKey: "o1" });
 
+        // guarantee: R19p
         assert.equal(released.kind, "SIGNALED", JSON.stringify(released));
         await invariants.waitWorkflow(app, first.run, harness.STEP_BOUND);
 
@@ -125,6 +131,7 @@ describe("product bugs of CTL-05 and HOK-01", () => {
 
         const second = await harness.whenRangeOpen(() => app.start(prog.orderFlow, { orderId: "o2" }));
 
+        // guarantee: R24p
         assert.equal(second.kind, "STARTED", JSON.stringify(second));
 
         if (second.kind !== "STARTED") {
@@ -138,6 +145,7 @@ describe("product bugs of CTL-05 and HOK-01", () => {
           reason: "cancel",
         });
 
+        // guarantee: R27p
         assert.equal(cancelled.kind, "APPLIED", JSON.stringify(cancelled));
         await invariants.waitWorkflow(app, second.run, harness.STEP_BOUND);
 
@@ -147,6 +155,7 @@ describe("product bugs of CTL-05 and HOK-01", () => {
             "END_HOOK_NOT_STARTED_EVENT",
           );
 
+          // guarantee: R28p
           assert.deepEqual(
             refused.map((event) => [event.step, event.hook, event.code]),
             [[undefined, 2, "RUN_LIMIT_FULL"]],

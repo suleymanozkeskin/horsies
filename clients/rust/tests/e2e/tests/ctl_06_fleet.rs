@@ -137,6 +137,7 @@ async fn check_cancelled_by_reads(
     match app.wait(run, Duration::ZERO).await {
         Err(WaitError::NotCompleted(not_completed)) => match &not_completed.reason {
             DurableRunEndReason::Cancelled(cancelled) => {
+                // guarantee: P8-6
                 assert_eq!(cancelled.code, cause, "{}: {cancelled:?}", run.id())
             }
             other => panic!("{}: reason {other:?}", run.id()),
@@ -148,6 +149,7 @@ async fn check_cancelled_by_reads(
         .await
         .unwrap_or_else(|reason| panic!("state of {}: {reason}", run.id()));
     match state.state {
+        // guarantee: B62
         WorkflowRunStatus::Ended(ended) => assert_eq!(
             ended.end,
             RunEndKind::Cancelled,
@@ -255,6 +257,7 @@ async fn run_fleet(mode: Mode, supervisor_signals: bool, inline_checkpoint: bool
     )
     .await;
     wait_state_paused_run(&app, &sweeper, "the sweeper paused by the supervisor").await;
+    // guarantee: D04p
     assert!(
         !invariants::ledger_starts(&url, Some("tidy"))
             .await
@@ -289,6 +292,7 @@ async fn run_fleet(mode: Mode, supervisor_signals: bool, inline_checkpoint: bool
     };
     let end = wait_for_end(&app, &root, RECOVERY_BOUND).await;
     match end {
+        // guarantee: R41p
         Ok(actual) => assert_eq!(actual, expected, "supervisor end"),
         Err(failure) => panic!("supervisor end: {failure}"),
     }

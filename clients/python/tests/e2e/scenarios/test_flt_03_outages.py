@@ -91,6 +91,7 @@ async def region_runs(app: horsies.AsyncHorsies, prog: Program, root: horsies.An
     facts = await wait_until(region_steps, bound=STEP_BOUND, what='the task step and the two child steps of the region')
     tasks = [s for s in facts if s.kind is horsies.StepKind.TASK]
     children = [s for s in facts if s.kind is horsies.StepKind.CHILD]
+    # guarantee: L4
     assert len(tasks) == 1 and len(children) == 2, f'region steps: {facts}'
     runs[REGION_A_KEY] = prog.sync.ref(inv.task_run_id_of_step(tasks[0]))
     runs['d_leaf'] = prog.leaf_durable.ref(inv.workflow_run_id_of_step(children[0]))
@@ -151,11 +152,14 @@ async def test_flt_03_outages_a_short_one_loses_nothing_and_a_long_one_stops_eve
             await asyncio.sleep(SHORT_OUTAGE.total_seconds())  # the fault's duration, not a wait for a state
             outage.end()
             await wait_for_beat_after(app, first.pid, datetime.now(UTC))
+            # guarantee: L5
             assert first.alive(), f'the worker stopped in an outage of {SHORT_OUTAGE}: {first.log_tail()}'
             for key, run in first_wave.items():
                 facts = await inv.attempts(app, run)
+                # guarantee: RR5
                 assert len(facts) == 1 and isinstance(facts[0], horsies.AttemptOpen), f'{key} after the short outage: {facts}'
                 state = await app.state(run)
+                # guarantee: W8
                 assert isinstance(state, horsies.Found) and isinstance(state.value.state, horsies.TaskRunOpen), (
                     f'{key} after the short outage: {state}'
                 )
@@ -169,9 +173,11 @@ async def test_flt_03_outages_a_short_one_loses_nothing_and_a_long_one_stops_eve
                 return first.process.poll()
 
             exit_code = await wait_until(stopped, bound=LONG_OUTAGE, what='the worker to stop itself in the long outage')
+            # guarantee: D01p
             assert exit_code == SELF_STOPPED_BY_LIVENESS_EXIT, f'worker exit code {exit_code}: {first.log_tail()}'
             await asyncio.sleep(max(0.0, LONG_OUTAGE.total_seconds() - (time.monotonic() - began)))  # the fault's duration
             outage.end()
+            # guarantee: C21
             assert first.leaked_children() == [], 'child processes of the stopped worker are still running'
             second = scenario.workers.start(locator, name='w2')
             await live_worker_id(app, second.pid)

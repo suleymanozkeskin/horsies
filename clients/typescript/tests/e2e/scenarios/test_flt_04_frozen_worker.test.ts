@@ -120,28 +120,36 @@ async function checkStepAttempts(
   for (const [key, run] of stepRuns) {
     const facts = await invariants.attempts(app, run);
 
+    // guarantee: L3
     assert.equal(facts.length, 2, `${key}: ${JSON.stringify(facts)}`);
     const first = facts[0];
     const second = facts[1];
 
+    // guarantee: L16
     assert.ok(first !== undefined && second !== undefined, `${key}: missing attempt`);
 
     if (first === undefined || second === undefined) {
       continue;
     }
 
+    // guarantee: RR5
     assert.equal(first.kind, "ENDED", `${key}: ${JSON.stringify(first)}`);
+    // guarantee: C20
     assert.equal(second.kind, "ENDED", `${key}: ${JSON.stringify(second)}`);
 
     if (first.kind !== "ENDED" || second.kind !== "ENDED") {
       continue;
     }
 
+    // guarantee: E1
     assert.ok(invariants.isSameId(first.worker, options.w1), `${key}: ${JSON.stringify(first)}`);
+    // guarantee: L1
     assert.equal(first.end.kind, "ATTEMPT_ENDED_BY_HORSIES", `${key}: ${JSON.stringify(first.end)}`);
 
     if (first.end.kind === "ATTEMPT_ENDED_BY_HORSIES") {
+      // guarantee: L6
       assert.equal(first.end.code, "ATTEMPT_LOST_WITH_WORKER", `${key}: ${JSON.stringify(first.end)}`);
+      // guarantee: L9
       assert.equal(first.end.endedBy, "RECOVERY", `${key}: ${JSON.stringify(first.end)}`);
     }
 

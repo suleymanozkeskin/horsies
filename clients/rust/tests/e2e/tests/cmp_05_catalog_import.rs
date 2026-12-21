@@ -187,6 +187,7 @@ where
         Err(reason) => panic!("state of {}: {reason}", parent.id()),
     };
     match &state.state {
+        // guarantee: R44p
         WorkflowRunStatus::Open(open) => assert_eq!(
             open.code,
             WorkflowRunOpenCode::Active,
@@ -317,6 +318,7 @@ async fn scenario(mode: Mode) {
             .quarantine(&app)
             .await
             .unwrap_or_else(|| panic!("{name}: no quarantine"));
+        // guarantee: R45p
         assert_eq!(
             quarantine.reason, reason,
             "{name}: quarantine {:?}, expected {reason:?}",
@@ -349,6 +351,7 @@ async fn scenario(mode: Mode) {
         .iter()
         .map(|(name, _)| children[name].id().clone())
         .collect();
+    // guarantee: R49p
     assert_eq!(listed_ids, expected_ids, "{:?}", listed.items);
     check_parent_open(&app, &import_run).await;
     check_parent_open(&app, &rebuild_run).await;
@@ -362,6 +365,7 @@ async fn scenario(mode: Mode) {
             Child::Graph(run) => invariants::steps(&app, run).await,
             Child::Durable(run) => invariants::steps(&app, run).await,
         };
+        // guarantee: W10
         assert!(
             child_steps.is_empty(),
             "{name}: a step ran before the unblock: {child_steps:?}"
@@ -405,10 +409,12 @@ async fn scenario(mode: Mode) {
     let import_end = wait_for_end(&app, &import_run, END_BOUND).await;
     let rebuild_end = wait_for_end(&app, &rebuild_run, END_BOUND).await;
     match import_end {
+        // guarantee: G10p
         Ok(actual) => assert_eq!(actual, expected_import()),
         other => panic!("import_catalog end: {other:?}"),
     }
     match rebuild_end {
+        // guarantee: D34p
         Ok(actual) => assert_eq!(actual, expected_rebuild()),
         other => panic!("rebuild_index end: {other:?}"),
     }
@@ -444,22 +450,26 @@ async fn scenario(mode: Mode) {
         sku: "X2".to_owned(),
         text: "normalized:X2".to_owned(),
     };
+    // guarantee: R41p
     assert!(
         matches!(node.outcome, Some(Ok(ref found)) if *found == expected_x2),
         "{node:?}"
     );
     let fresh = producer(program::definitions(mode), &url).expect("the fresh producer");
+    // guarantee: R47p
     assert_eq!(
         invariants::read_text(&fresh, &import_run).await,
         completed_text(&expected_import()),
         "a fresh app read import_catalog"
     );
+    // guarantee: G11p
     assert_eq!(
         invariants::read_text(&fresh, &rebuild_run).await,
         completed_text(&expected_rebuild()),
         "a fresh app read rebuild_index"
     );
     for (name, child) in &children {
+        // guarantee: G09p
         assert_eq!(
             child.read_text(&fresh).await,
             expected_child_text(name),
@@ -487,6 +497,7 @@ async fn scenario(mode: Mode) {
                 _ => None,
             })
             .collect();
+        // guarantee: R01p
         assert_eq!(
             quarantined,
             vec![(reason, ids[name].clone())],

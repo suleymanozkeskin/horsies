@@ -78,6 +78,7 @@ async function holders(
     ...(key === undefined ? {} : { key }),
   });
 
+  // guarantee: R08p
   assert.equal(found.kind, "FOUND", JSON.stringify(found));
 
   if (found.kind !== "FOUND") {
@@ -135,6 +136,7 @@ function deadlineCode(outcome: unknown): string {
       }
     | undefined;
 
+  // guarantee: R09p
   assert.equal(value?.kind, "NOT_COMPLETED", JSON.stringify(outcome));
 
   return String(value?.reason?.code);
@@ -147,7 +149,9 @@ async function placeOf(app: H.Horsies, run: invariants.AnyWorkflowRunRef | invar
 
   const state = await readState.call(app, run);
 
+  // guarantee: R10p
   assert.equal(state.kind, "FOUND", JSON.stringify(state));
+  // guarantee: R12p
   assert.notEqual(state.value, undefined, JSON.stringify(state));
 
   if (state.value === undefined) {
@@ -166,6 +170,7 @@ async function runDock(app: H.Horsies, prog: Program, url: string): Promise<void
       app.send(prog.unload, { ref: `u${String(number)}` })
     );
 
+    // guarantee: C11
     assert.equal(sent.kind, "SENT", JSON.stringify(sent));
 
     if (sent.kind !== "SENT") {
@@ -177,6 +182,7 @@ async function runDock(app: H.Horsies, prog: Program, url: string): Promise<void
 
   const [u1, u2, u3, u4, u5] = unloads;
 
+  // guarantee: R33p
   assert.ok(u1 !== undefined && u2 !== undefined && u3 !== undefined && u4 !== undefined && u5 !== undefined, "missing unloads");
   await waitPlaces(app, DOCK_NAME, {
     holding: [u1, u2],

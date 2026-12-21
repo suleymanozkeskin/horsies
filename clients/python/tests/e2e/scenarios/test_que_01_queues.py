@@ -61,10 +61,13 @@ async def queue_of(
     app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, number: int, definition: horsies.Task[object, object, object]
 ) -> str:
     made = await inv.step_run_id(app, run, number, definition)
+    # guarantee: C2
     assert made is not None, f'{run.id} step {number} made no run'
     state = await app.state(definition.ref(made))
+    # guarantee: C4
     assert isinstance(state, horsies.Found), state
     queue = state.value.queue
+    # guarantee: D62p
     assert isinstance(queue, horsies.OnQueue), queue
     return str(queue.name)
 
@@ -83,6 +86,7 @@ async def test_que_01_queues_claim_by_priority_pause_past_a_deadline_and_cap_wak
         # queue_priority, step_priority, child_queue_binding: the one task seat is held; every step is queued; then the
         # seat is freed and claims in order.
         blocker = await when_range_open(lambda: app.send(prog.tasks['blocker'], StepIn(key='blocker', gate=BLOCKER_GATE)))
+        # guarantee: C11
         assert isinstance(blocker, horsies.Sent), blocker
 
         async def blocker_holds() -> bool | None:
@@ -91,6 +95,7 @@ async def test_que_01_queues_claim_by_priority_pause_past_a_deadline_and_cap_wak
         await wait_until(blocker_holds, bound=STEP_BOUND, what='the blocker holding the only task seat')
         sweep = await app.start(prog.sweep, RunIn(label='sweep'))
         rush = await app.start(prog.rush, RunIn(label='rush'))
+        # guarantee: D12p
         assert isinstance(sweep, horsies.Started) and isinstance(rush, horsies.Started), (sweep, rush)
 
         async def everything_queued() -> bool | None:

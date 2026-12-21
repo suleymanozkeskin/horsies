@@ -87,7 +87,9 @@ async fn run_scenario() {
     // check_live of the build that the runs were made on: nothing beyond the server's own settings. Of the build that
     // drops their version, their signal and the tasks that they wait on: one problem for each, with its subject.
     let same_build = app.ops().check_live().await.expect("same build check_live");
+    // guarantee: K9
     assert_eq!(server_problems(&same_build), baseline);
+    // guarantee: C18p
     assert_eq!(program_problem_rows(&same_build), Vec::<CheckRow>::new());
 
     let dropping = app_notice
@@ -95,6 +97,7 @@ async fn run_scenario() {
         .check_live()
         .await
         .expect("dropping build check_live");
+    // guarantee: C20p
     assert_eq!(server_problems(&dropping), baseline);
     let removed = program_problem_rows(&dropping);
     let workflow_version = format!("workflow {} version 1", PERMIT_WORKFLOW);
@@ -125,6 +128,7 @@ async fn run_scenario() {
             waits_on,
         ),
     ];
+    // guarantee: C21p
     assert_eq!(removed, expected_removed);
 
     // GAP: the CLI `horsies check --live` commands of the Python scenario do not exist in this crate. The same
@@ -138,6 +142,7 @@ async fn run_scenario() {
     );
     match scheme {
         Ok(_) => panic!("the driver-scheme URL was accepted"),
+        // guarantee: K10
         Err(invalid) => assert!(
             invalid
                 .detail

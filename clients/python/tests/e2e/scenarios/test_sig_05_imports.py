@@ -67,9 +67,11 @@ async def test_sig_05_end_requests_reach_durable_parents_with_every_kind_of_open
         windows: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         for job, root in roots.items():
             requested = await app.request_end(root, window=WINDOW, reason=f'{job}: shut down')
+            # guarantee: P8-7
             assert isinstance(requested, horsies.EndRequestRecorded), requested
             windows[job] = requested.window_ends_at
         again = await app.request_end(roots['JD'], window=timedelta(minutes=5), reason='JD: a later request')
+        # guarantee: D36p
         assert isinstance(again, horsies.EarlierEndRequestKept) and again.window_ends_at == windows['JD'], again
 
         for job, root in roots.items():
@@ -94,15 +96,19 @@ async def test_sig_05_end_requests_reach_durable_parents_with_every_kind_of_open
             )
             fresh_reads.append((root, await app.wait(root, max_wait=timedelta(0))))
             events = await inv.history(app, root)
+            # guarantee: R32p
             assert len(inv.events_of(events, horsies.EndRequestedEvent)) == 1, f'{job}: end requests recorded'
+            # guarantee: D18p
             assert (await inv.state_causes(app, root)).count(ending_cause) == 1, job
             if job == 'JA':
                 flush_steps = [
                     s for s in await inv.steps(app, root)
                     if isinstance(s, horsies.StepEnded) and s.kind is horsies.StepKind.TASK
                 ]
+                # guarantee: D16p
                 assert len(flush_steps) == 1, f'{job}: flush steps {flush_steps}'
                 flush_step = await app.step(root, flush_steps[0].number, prog.flush)
+                # guarantee: X07p
                 assert isinstance(flush_step, horsies.Found) and isinstance(flush_step.value.outcome, horsies.Completed), flush_step
                 ended_at = next(at for at, e in events if isinstance(e, horsies.WorkflowRunEndedEvent))
                 assert flush_steps[0].recorded_at <= ended_at, (flush_steps[0].recorded_at, ended_at)

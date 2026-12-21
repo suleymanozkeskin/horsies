@@ -5,6 +5,7 @@
 //! - `workflow_run_id`, `step_seq`, `wake_up_generation`: the workflow run, the
 //!   step and the wake-up that the line is about;
 //! - `task_run_id`, `attempt`: the task run and its attempt;
+//! - `worker_id`: the worker that the line is about;
 //! - `trace_id`, `span_id`: the trace that the row of the run stores.
 //!
 //! A log call of the core sets a field with the name of the field above
@@ -53,7 +54,7 @@ pub enum LogFormat {
 }
 
 /// The keys of a JSON line, in order.
-pub const JSON_KEYS: [&str; 13] = [
+pub const JSON_KEYS: [&str; 14] = [
     "ts",
     "level",
     "logger",
@@ -64,6 +65,7 @@ pub const JSON_KEYS: [&str; 13] = [
     "wake_up_generation",
     "task_run_id",
     "attempt",
+    "worker_id",
     "trace_id",
     "span_id",
     "exc",
@@ -71,12 +73,13 @@ pub const JSON_KEYS: [&str; 13] = [
 
 /// The field names that carry the correlation of a line, in the order of
 /// the lines.
-pub const CORRELATION_FIELDS: [&str; 7] = [
+pub const CORRELATION_FIELDS: [&str; 8] = [
     "workflow_run_id",
     "step_seq",
     "wake_up_generation",
     "task_run_id",
     "attempt",
+    "worker_id",
     "trace_id",
     "span_id",
 ];
@@ -100,6 +103,7 @@ pub struct Correlation {
     pub wake_up_generation: Correlated<i64>,
     pub task_run_id: Correlated<Uuid>,
     pub attempt: Correlated<i64>,
+    pub worker_id: Correlated<i64>,
     /// The trace id as the log field text (32 hex digits).
     pub trace_id: Correlated<String>,
     pub span_id: Correlated<String>,
@@ -114,6 +118,7 @@ impl Correlation {
             wake_up_generation: Correlated::Absent,
             task_run_id: Correlated::Absent,
             attempt: Correlated::Absent,
+            worker_id: Correlated::Absent,
             trace_id: Correlated::Absent,
             span_id: Correlated::Absent,
         }
@@ -202,6 +207,7 @@ pub fn render_json(record: &LogRecord, process: u32) -> String {
         json_value(&correlation.wake_up_generation, number),
         json_value(&correlation.task_run_id, id_text),
         json_value(&correlation.attempt, number),
+        json_value(&correlation.worker_id, number),
         json_value(&correlation.trace_id, text),
         json_value(&correlation.span_id, text),
         "null".to_owned(),
@@ -257,6 +263,7 @@ pub fn render_text(record: &LogRecord) -> String {
         ),
         text_field("task_run_id", &correlation.task_run_id, id_text),
         text_field("attempt", &correlation.attempt, number),
+        text_field("worker_id", &correlation.worker_id, number),
         text_field("trace_id", &correlation.trace_id, text),
         text_field("span_id", &correlation.span_id, text),
     ];
@@ -382,6 +389,7 @@ impl EventFields {
             wake_up_generation: self.number("wake_up_generation"),
             task_run_id: self.uuid("task_run_id"),
             attempt: self.number("attempt"),
+            worker_id: self.number("worker_id"),
             trace_id: self.text("trace_id"),
             span_id: self.text("span_id"),
         }

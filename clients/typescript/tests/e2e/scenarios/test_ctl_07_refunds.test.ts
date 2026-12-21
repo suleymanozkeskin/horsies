@@ -38,6 +38,7 @@ function outcomeReasonKind(outcome: unknown): string | undefined {
 }
 
 function rerunOk<R>(outcome: { readonly kind: string; readonly run?: R }): R {
+  // guarantee: E11
   assert.equal(outcome.kind, "RERUN", JSON.stringify(outcome));
 
   if (outcome.kind !== "RERUN" || outcome.run === undefined) {
@@ -58,6 +59,7 @@ async function runSources(
   if (options.withTask) {
     const sent = await harness.whenRangeOpen(() => app.send(prog.refundTask, { label: TASK }));
 
+    // guarantee: E12
     assert.equal(sent.kind, "SENT", JSON.stringify(sent));
 
     if (sent.kind !== "SENT") {
@@ -67,6 +69,7 @@ async function runSources(
     const task = sent.run;
 
     runs.task = task;
+    // guarantee: T08p
     assert.deepEqual(
       await helpers.waitForEnd(app, task, { bound: harness.STEP_BOUND }),
       { kind: "REFUND_DECLINED", label: TASK },
@@ -85,6 +88,7 @@ async function runSources(
     // A rerun of an open run is refused.
     const openRefused = await app.rerun(flow, { reason: "the flow is open" });
 
+    // guarantee: S4
     assert.equal(openRefused.kind, "NOT_RERUN", JSON.stringify(openRefused));
 
     if (openRefused.kind === "NOT_RERUN") {

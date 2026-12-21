@@ -100,6 +100,7 @@ async fn run_sources(
         };
         match wait_task_end(app, &ref_run).await {
             Err(WaitError::Failed(RefundDeclined::RefundDeclined { label })) => {
+                // guarantee: E11
                 assert_eq!(label, TASK)
             }
             other => panic!("refund task source end: {other:?}"),
@@ -140,6 +141,7 @@ async fn run_sources(
         }
         let graph_end = wait_for_end(app, &graph_run, STEP_BOUND).await;
         match graph_end {
+            // guarantee: E12
             Err(WaitError::NotCompleted(not_completed)) => assert!(
                 matches!(not_completed.reason, GraphRunEndReason::EndJoinNotMet(_)),
                 "graph source end: {:?}",
@@ -149,6 +151,7 @@ async fn run_sources(
         }
         let flow_end = wait_for_end(app, &flow_run, STEP_BOUND).await;
         match flow_end {
+            // guarantee: T08p
             Err(WaitError::NotCompleted(not_completed)) => assert!(
                 matches!(&not_completed.reason, DurableRunEndReason::Cancelled(_)),
                 "flow source end: {:?}",
@@ -172,6 +175,7 @@ async fn check_ended<W: WorkflowRef>(app: &horsies::Client, run: &W, end: RunEnd
         .unwrap_or_else(|reason| panic!("state of {}: {reason}", run.id()));
     match state.state {
         WorkflowRunStatus::Ended(ref ended) => {
+            // guarantee: S4
             assert_eq!(ended.end, end, "{}: state {}", run.id(), state.state)
         }
         other => panic!("{}: state {other}", run.id()),

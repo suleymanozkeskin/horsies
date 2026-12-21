@@ -32,6 +32,7 @@ def _locator(name: str) -> str:
 
 async def _fires_of(app: horsies.AsyncHorsies, name: str) -> tuple[horsies.Fire, ...]:
     found = await app.schedules.fires(name, page_size=100)
+    # guarantee: SC1
     assert isinstance(found, horsies.Found), found
     return tuple(found.value.items)
 
@@ -65,8 +66,10 @@ async def _timeline_of(db_url: str, app_name: str, graph: horsies.Graph[Num, app
         async with _producer(apps.LIVE_DEFS, db_url) as app:
             await _wait_for_live_worker(app)
             started = await _start_ready(app, graph, Num(n=100))
+            # guarantee: SC6
             assert isinstance(started, horsies.Started), started
             end = await app.wait(started.run, max_wait=timedelta(seconds=60))
+    # guarantee: SC7
     assert isinstance(end, horsies.Completed), end
     return end.value
 
@@ -75,8 +78,10 @@ async def _timeline_of(db_url: str, app_name: str, graph: horsies.Graph[Num, app
 @pytest.mark.asyncio
 async def test_branches_of_a_fan_out_run_at_the_same_time_and_each_starts_after_the_root_has_ended(db_url: str) -> None:
     timeline = await _timeline_of(db_url, 'flow_parallel_app', apps.fan_out_shared)
+    # guarantee: SC11
     assert len(timeline.branches) == 3
     for branch in timeline.branches:
+        # guarantee: SC12
         assert branch.start >= timeline.root.end, (timeline.root, branch)
     assert max(b.start for b in timeline.branches) < min(b.end for b in timeline.branches), timeline.branches
 

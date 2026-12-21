@@ -70,6 +70,7 @@ fn full_record() -> LogRecord {
             wake_up_generation: Correlated::Present(7),
             task_run_id: Correlated::Present(task_id()),
             attempt: Correlated::Present(2),
+            worker_id: Correlated::Present(3),
             trace_id: Correlated::Absent,
             span_id: Correlated::Absent,
         },
@@ -107,6 +108,7 @@ fn a_json_line_has_the_same_keys_in_the_same_order_with_or_without_correlation()
                 "wake_up_generation",
                 "task_run_id",
                 "attempt",
+                "worker_id",
                 "trace_id",
                 "span_id",
                 "exc",
@@ -123,6 +125,7 @@ fn a_json_line_holds_each_correlation_field_with_its_value() {
     assert_eq!(value["wake_up_generation"], 7);
     assert_eq!(value["task_run_id"], task_id().to_string());
     assert_eq!(value["attempt"], 2);
+    assert_eq!(value["worker_id"], 3);
     assert_eq!(value["trace_id"], serde_json::Value::Null);
     assert_eq!(value["level"], "WARNING");
     assert_eq!(value["process"], 4242);
@@ -143,6 +146,7 @@ fn a_json_line_without_correlation_has_null_in_each_context_key() {
         "wake_up_generation",
         "task_run_id",
         "attempt",
+        "worker_id",
         "trace_id",
         "span_id",
         "exc",
@@ -169,7 +173,7 @@ fn a_text_line_shows_each_present_field_and_no_absent_one() {
         line,
         format!(
             "2026-12-12T09:30:00.000000+00:00 WARNING horsies_core::worker the end was not \
-             written workflow_run_id={} step_seq=4 wake_up_generation=7 task_run_id={} attempt=2",
+             written workflow_run_id={} step_seq=4 wake_up_generation=7 task_run_id={} attempt=2 worker_id=3",
             run_id(),
             task_id()
         )
@@ -211,6 +215,7 @@ fn a_core_log_call_with_the_correlation_fields_gives_them_in_json_and_text() {
             wake_up_generation = 7_i64,
             task_run_id = %task_id(),
             attempt = 2_i16,
+            worker_id = 3_i32,
             trace_id = "4bf92f3577b34da6a3ce929d0e0e4736",
             span_id = "00f067aa0ba902b7",
             "the end of the attempt was not written ({})",
@@ -225,6 +230,7 @@ fn a_core_log_call_with_the_correlation_fields_gives_them_in_json_and_text() {
     assert_eq!(value["wake_up_generation"], 7);
     assert_eq!(value["task_run_id"], task_id().to_string());
     assert_eq!(value["attempt"], 2);
+    assert_eq!(value["worker_id"], 3);
     assert_eq!(value["trace_id"], "4bf92f3577b34da6a3ce929d0e0e4736");
     assert_eq!(value["span_id"], "00f067aa0ba902b7");
     assert_eq!(
@@ -239,6 +245,7 @@ fn a_core_log_call_with_the_correlation_fields_gives_them_in_json_and_text() {
         "wake_up_generation",
         "task_run_id",
         "attempt",
+        "worker_id",
         "trace_id",
         "span_id",
     ] {

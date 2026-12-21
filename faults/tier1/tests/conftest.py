@@ -33,6 +33,7 @@ from faults.tier1.harness.db import (
     ensure_external_tables,
     ensure_hog_backends_cleared,
     reset_server_tcp_keepalives,
+    set_current_database_idle_timeout,
     truncate_all,
     wait_for_app_connection,
     wait_postgres,
@@ -45,6 +46,7 @@ from faults.tier1.harness.invariants import (
     KeyedSendCheck,
     WorkerExitObservation,
     check_all_invariants,
+    check_worker_exits,
 )
 from faults.tier1.harness.public_api import wait_worker_state_published
 from faults.tier1.harness.report import (
@@ -677,6 +679,26 @@ class FaultEnv:
         self.record_with_invariants(records, inv)
         return inv
 
+    async def record_client_with_invariants(
+        self,
+        record: RowRecord,
+        *,
+        violations: Sequence[str] = (),
+        final_exit_expectation: ExitExpectation = ExitExpectation.CLEAN_OR_FAIL_CLOSED,
+    ) -> InvariantReport:
+        """Record a client-family row from its own database and worker-exit facts.
+
+        The shared Python database is not queried: a batch can run a client row
+        before any Python worker installed its schema.
+        """
+        self._collect_final_worker_exits(default_expectation=final_exit_expectation)
+        inv = InvariantReport(
+            checked_worker_exit_count=len(self.worker_exits),
+            violations=[*violations, *check_worker_exits(self.worker_exits)],
+        )
+        self.record_each_with_invariants([(record, inv)])
+        return inv
+
     def record_with_invariants(
         self,
         records: Sequence[RowRecord],
@@ -849,6 +871,7 @@ async def fault_env() -> AsyncGenerator[FaultEnv, None]:
 
     _ensure_postgres_unpaused(docker, phase='session_setup')
     wait_postgres(direct_db_url, timeout_s=POSTGRES_READY_TIMEOUT_S)
+    set_current_database_idle_timeout(direct_db_url)
     toxiproxy.wait_ready(timeout_s=TOXIPROXY_READY_TIMEOUT_S)
     toxiproxy.reset_all()
     toxiproxy.ensure_proxy('worker-pg', listen='0.0.0.0:15432', upstream='postgres:5432')

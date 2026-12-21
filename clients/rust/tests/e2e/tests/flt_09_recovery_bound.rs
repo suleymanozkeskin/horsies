@@ -79,7 +79,9 @@ async fn flt_09_the_attempt_of_a_killed_worker_ends_within_the_death_span_and_a_
     };
     wait_body_starts(&url, BOUND_STAGE, LABEL, 1).await;
     let attempts = invariants::attempts(&app, &run).await;
+    // guarantee: B23
     assert_eq!(attempts.len(), 1, "attempts: {attempts:?}");
+    // guarantee: L2
     assert!(
         matches!(attempts[0], AttemptFacts::Open(_)),
         "attempts: {attempts:?}"

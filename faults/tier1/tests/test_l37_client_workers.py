@@ -52,6 +52,7 @@ from faults.tier1.app.config import (
     validate_session_url_for_profile,
 )
 from faults.tier1.harness.db import (
+    set_database_idle_timeout,
     ensure_external_tables,
     fetch_external_write_summary,
     fetch_live_finalizing_at_set,
@@ -309,6 +310,7 @@ def _ensure_database_exists(admin_db_url: str, db_name: str) -> None:
             cur.execute('SELECT 1 FROM pg_database WHERE datname = %s', (db_name,))
             if cur.fetchone() is None:
                 cur.execute(f'CREATE DATABASE "{db_name}" OWNER horsies')
+    set_database_idle_timeout(admin_db_url, db_name)
 
 
 def _truncate_client_db_if_initialized(db_url: str) -> None:
@@ -561,11 +563,7 @@ async def _finalize_client_row(
         expected_task_ids=expected_task_ids,
         public_details_by_id=public_details,
     )
-    await env.verify_and_record(
-        record,
-        expected_task_ids=[],
-        extra_violations=violations,
-    )
+    await env.record_client_with_invariants(record, violations=violations)
 
 
 def _verify_reset_toxic_active(env: FaultEnv, *, toxic_name: str) -> bool:

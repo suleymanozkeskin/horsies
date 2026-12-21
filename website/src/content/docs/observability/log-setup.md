@@ -27,6 +27,7 @@ CORRELATION_FIELDS = (
     "wake_up_generation",
     "task_run_id",
     "attempt",
+    "worker_id",
     "trace_id",
     "span_id",
 )
@@ -175,8 +176,8 @@ completed with 7
 The worker writes its records to stderr. The start of the worker writes other records before these two lines. The first line is a record of the core. The second is the record of the task body, from the task child. The ids and the times differ in each run:
 
 ```text
-{"ts": "2026-12-18 15:25:56,765", "level": "INFO", "logger": "horsies.worker", "message": "worker child processes ready: 1/1", "process": 54475, "workflow_run_id": null, "step_seq": null, "wake_up_generation": null, "task_run_id": null, "attempt": null, "trace_id": null, "span_id": null}
-{"ts": "2026-12-18 15:26:05,529", "level": "INFO", "logger": "billing", "message": "charging invoice 7", "process": 54567, "workflow_run_id": null, "step_seq": null, "wake_up_generation": null, "task_run_id": "tr_AQEBoomLujVwAJySBpDMJO7hmq4M-A", "attempt": 1, "trace_id": null, "span_id": null}
+{"ts": "2026-12-18 15:25:56,765", "level": "INFO", "logger": "horsies.worker", "message": "worker child processes ready: 1/1", "process": 54475, "workflow_run_id": null, "step_seq": null, "wake_up_generation": null, "task_run_id": null, "attempt": null, "worker_id": null, "trace_id": null, "span_id": null}
+{"ts": "2026-12-18 15:26:05,529", "level": "INFO", "logger": "billing", "message": "charging invoice 7", "process": 54567, "workflow_run_id": null, "step_seq": null, "wake_up_generation": null, "task_run_id": "tr_AQEBoomLujVwAJySBpDMJO7hmq4M-A", "attempt": 1, "worker_id": null, "trace_id": null, "span_id": null}
 ```
 
 - `process` is the process id. It tells the worker parent from a task child.

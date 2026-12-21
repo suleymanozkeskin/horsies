@@ -57,6 +57,7 @@ function definitionOf(prog: Program, child: string): H.DurableFunctionDefinition
 function specOf(name: string): readonly [H.RunEndKind, string] {
   const spec = SPEC[name];
 
+  // guarantee: W2
   assert.ok(spec !== undefined, `no specification for child ${name}`);
 
   if (spec === undefined) {
@@ -69,6 +70,7 @@ function specOf(name: string): readonly [H.RunEndKind, string] {
 function stepNumberOf(name: string): number {
   const step = CHILD_STEP.get(name);
 
+  // guarantee: R48p
   assert.ok(step !== undefined, `no step number for child ${name}`);
 
   if (step === undefined) {
@@ -95,7 +97,9 @@ async function readStep(
     readonly value?: H.StepState<unknown, unknown, any>;
   };
 
+  // guarantee: D18p
   assert.equal(outcome.kind, "FOUND", JSON.stringify(outcome));
+  // guarantee: W8
   assert.notEqual(outcome.value, undefined, JSON.stringify(outcome));
 
   if (outcome.value === undefined) {
@@ -131,6 +135,7 @@ async function runSettlement(scenario: harness.Scenario, mode: Mode): Promise<vo
     const killedWorker = await helpersH.liveWorkerId(app, first.pid);
     const started = await harness.whenRangeOpen(() => app.start(prog.settleAccounts, { batchId: BATCH_ID }));
 
+    // guarantee: D13p
     assert.equal(started.kind, "STARTED", JSON.stringify(started));
 
     if (started.kind !== "STARTED") {
@@ -156,6 +161,7 @@ async function runSettlement(scenario: harness.Scenario, mode: Mode): Promise<vo
       async () => {
         const a4 = children.get("a4");
 
+        // guarantee: D57p
         assert.ok(a4 !== undefined, "missing child a4");
 
         if (a4 === undefined) {
@@ -179,6 +185,7 @@ async function runSettlement(scenario: harness.Scenario, mode: Mode): Promise<vo
         .map((start) => [start.key, start.pid] as const),
     );
 
+    // guarantee: R52p
     assert.ok(
       ledgerAtKill.size === 2 && ledgerAtKill.has("l1") && ledgerAtKill.has("l2"),
       `l1 and l2 must stand at their gates at the kill: ${JSON.stringify(Object.fromEntries(ledgerAtKill))}`,

@@ -29,9 +29,11 @@ const EB = "EB";
 async function nodeFacts(app: H.Horsies, run: invariants.AnyWorkflowRunRef, node: string): Promise<H.StepFacts> {
   const facts = (await invariants.steps(app, run)).filter((step) => step.node === node);
 
+  // guarantee: G03p
   assert.equal(facts.length, 1, `${node}: ${JSON.stringify(facts)}`);
   const only = facts[0];
 
+  // guarantee: G05p
   assert.ok(only !== undefined, `${node}: no facts`);
 
   return only;
@@ -49,6 +51,7 @@ describe("SIG-03 signal wait nodes take buffered signals by match key and time o
           await harness.waitForWorkers(app, 1);
           const started = await harness.whenRangeOpen(() => app.start(prog.expenseApproval, { expenseId: E1 }));
 
+          // guarantee: G01p
           assert.equal(started.kind, "STARTED", JSON.stringify(started));
 
           if (started.kind !== "STARTED") {
@@ -61,17 +64,21 @@ describe("SIG-03 signal wait nodes take buffered signals by match key and time o
           const approval = { approver: "manager-a" };
           const sent = await app.signal(run, ManagerApproval, approval, { matchKey: E1, dedupKey: "m1" });
 
+          // guarantee: G02p
           assert.equal(sent.kind, "SIGNALED", JSON.stringify(sent));
 
           if (sent.kind === "SIGNALED") {
+            // guarantee: R14p
             assert.equal(sent.sent.delivery, "BUFFERED", JSON.stringify(sent));
           }
 
           const again = await app.signal(run, ManagerApproval, approval, { matchKey: E1, dedupKey: "m1" });
 
+          // guarantee: R15p
           assert.equal(again.kind, "SIGNALED", JSON.stringify(again));
 
           if (again.kind === "SIGNALED") {
+            // guarantee: E06p
             assert.equal(again.sent.delivery, "DUPLICATE", JSON.stringify(again));
           }
 

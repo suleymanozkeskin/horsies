@@ -988,7 +988,7 @@ impl WorkerChildren {
             Ok(route) => route,
             Err(unserved) => {
                 tracing::error!(
-                    task_id = %task.task_id,
+                    task_run_id = %task.task_id,
                     attempt = task.retry.attempt().get(),
                     trace_id = task.trace_id.log_field(),
                     "{unserved}; the attempt goes back to the queue"

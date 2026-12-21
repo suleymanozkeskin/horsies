@@ -56,10 +56,13 @@ function endedStepRun(
     readonly value?: { readonly facts?: H.StepFacts };
   };
 
+  // guarantee: D29p
   assert.equal(read.kind, "FOUND", `${subject}: ${JSON.stringify(found)}`);
   const facts = read.value?.facts;
 
+  // guarantee: D28p
   assert.ok(facts !== undefined && facts.state === "ENDED", `${subject}: ${JSON.stringify(facts)}`);
+  // guarantee: P8-5
   assert.equal(facts.run.kind, "RUN", `${subject}: ${JSON.stringify(facts.run)}`);
 
   if (facts.run.kind !== "RUN") {
@@ -84,6 +87,7 @@ describe("DUR-04 recorded time ids values and change waits survive a crash and a
             app.start(prog.priceWatch, { sku: SKU, oversize: false })
           );
 
+          // guarantee: R17p
           assert.equal(started.kind, "STARTED", JSON.stringify(started));
 
           if (started.kind !== "STARTED") {
@@ -136,7 +140,9 @@ describe("DUR-04 recorded time ids values and change waits survive a crash and a
           const firstTry = await ledger.bodyStarts(url, "persist");
           const firstPids = pidsOf(first);
 
+          // guarantee: T03p
           assert.equal(firstTry.length, 1, JSON.stringify(firstTry));
+          // guarantee: D30p
           assert.ok(firstTry[0] !== undefined && firstPids.has(firstTry[0].pid), JSON.stringify(firstTry));
           await first.killTree();
           const second = workers.start(locator, { name: "w2" });

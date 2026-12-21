@@ -67,6 +67,7 @@ QUARANTINED: Final = {
 
 async def quarantine_of(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef) -> horsies.Quarantine | None:
     state = await app.state(run)
+    # guarantee: R44p
     assert isinstance(state, horsies.Found), state
     held = state.value.state
     return held.quarantine if isinstance(held, horsies.WorkflowRunQuarantined) else None
@@ -84,8 +85,10 @@ async def test_cmp_05_children_quarantined_by_a_deploy_bug_hold_their_parents_un
     async with open_app(prog.definitions, scenario.url) as app:
         await live_worker_id(app, first.pid)
         imported = await when_range_open(lambda: app.start(prog.import_catalog, Catalog(CATALOG_ID, SKUS, SHARDS)))
+        # guarantee: R45p
         assert isinstance(imported, horsies.Started), imported
         rebuilt = await when_range_open(lambda: app.start(prog.rebuild_index, Rebuild(REBUILD_ID, 'X4', SHARDS)))
+        # guarantee: R49p
         assert isinstance(rebuilt, horsies.Started), rebuilt
         import_run, rebuild_run = imported.run, rebuilt.run
 
@@ -108,21 +111,29 @@ async def test_cmp_05_children_quarantined_by_a_deploy_bug_hold_their_parents_un
         ids: dict[str, horsies.QuarantineId] = {}
         for name, reason in QUARANTINED.items():
             held = await quarantine_of(app, children[name])
+            # guarantee: W10
             assert held is not None and held.reason is reason, f'{name}: quarantine {held}, expected {reason}'
             ids[name] = held.id
 
         # The quarantined list names exactly those five runs; the parents stay open; no step of a quarantined child ran.
         listed = await app.ops.list_runs(horsies.RunFilter.quarantined(), page_size=inv.PAGE_SIZE)
+        # guarantee: G10p
         assert isinstance(listed, horsies.Found), listed
+        # guarantee: D34p
         assert {row.run for row in listed.value.items} == {children[name].id for name in QUARANTINED}, listed.value.items
         for parent in (import_run, rebuild_run):
             state = await app.state(parent)
+            # guarantee: R41p
             assert isinstance(state, horsies.Found) and isinstance(state.value.state, horsies.WorkflowRunOpen), state
+            # guarantee: R47p
             assert state.value.state.code is horsies.WorkflowRunStateCode.ACTIVE, state
+            # guarantee: G11p
             assert isinstance(await app.wait(parent, max_wait=timedelta(0)), horsies.StillOpen)
         inv.check_effects_once(scenario.url, {'normalize': {'A1'}})
+        # guarantee: G09p
         assert {s.key for s in ledger.body_starts(scenario.url)} == {'A1'}, ledger.body_starts(scenario.url)
         for name in QUARANTINED:
+            # guarantee: R01p
             assert await inv.steps(app, children[name]) == [], f'{name}: a step ran before the unblock'
 
         # Deploy build 2; unblock each child with its current id; a second unblock with the old id is refused: the run is
