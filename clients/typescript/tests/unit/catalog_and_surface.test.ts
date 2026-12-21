@@ -40,7 +40,7 @@ const HORSIES_ROOT = path.join(TS_ROOT, "horsies");
 
 const FROZEN_DTS_PATH = path.resolve(
   TS_ROOT,
-  "../../../../roadmap/durable-execution/redesign/api/v10/typescript/horsies.d.ts",
+  "../../spec/typescript/horsies.d.ts",
 );
 
 function parseFrozenRuntimeExports(source: string): string[] {

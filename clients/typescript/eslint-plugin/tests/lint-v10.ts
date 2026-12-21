@@ -12,7 +12,7 @@ import { ESLint } from "eslint";
 import { lintConfig } from "../lint-config.ts";
 
 const TS_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-const V10_ROOT = path.resolve(TS_ROOT, "../../../../roadmap/durable-execution/redesign/api/v10");
+const V10_ROOT = path.resolve(TS_ROOT, "../../spec");
 
 function collect(target: string): string[] {
   if (!statSync(target).isDirectory()) {

@@ -1,7 +1,8 @@
 """Runs the v10 parity checker on the real client sources instead of the projection stubs.
 
-Usage: python tools/check_parity_real.py <api/v10 directory> [--verbose]
-The checker of `api/v10/tools/check_parity.py` reads `*.pyi` files with `ast`; this wrapper copies the `*.py` files of
+Usage: python tools/check_parity_real.py [spec directory] [--verbose]
+With no directory argument, reads `spec/` at the repository root.
+The checker of `spec/tools/check_parity.py` reads `*.pyi` files with `ast`; this wrapper copies the `*.py` files of
 `clients/python/horsies` to a scratch folder as `*.pyi` and points the checker at it. Exit codes are the checker's own: 0 no difference, 1 differences.
 """
 
@@ -72,10 +73,13 @@ def _as_property(member: ast.stmt) -> ast.stmt:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) < 2:
-        print(__doc__)
-        return 2
-    api_dir = Path(argv[1]).resolve()
+    default_spec = Path(__file__).resolve().parents[3] / 'spec'
+    if len(argv) >= 2 and not argv[1].startswith('--'):
+        api_dir = Path(argv[1]).resolve()
+        checker_args = argv[2:]
+    else:
+        api_dir = default_spec.resolve()
+        checker_args = argv[1:]
     checker_path = api_dir / 'tools' / 'check_parity.py'
     spec = importlib.util.spec_from_file_location('check_parity', checker_path)
     if spec is None or spec.loader is None:
@@ -89,7 +93,7 @@ def main(argv: list[str]) -> int:
         for source in sorted(PACKAGE.glob('*.py')):
             (Path(scratch) / (source.stem + '.pyi')).write_text(stub_form(source.read_text()))
         module.PYTHON_PACKAGE = Path(scratch)
-        sys.argv = ['check_parity.py', '--language', 'python', *argv[2:]]
+        sys.argv = ['check_parity.py', '--language', 'python', *checker_args]
         return int(module.main())
 
 

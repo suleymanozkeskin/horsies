@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const TS_ROOT = path.resolve(HERE, "../..");
-const V10_ROOT = path.resolve(TS_ROOT, "../../../../roadmap/durable-execution/redesign/api/v10");
+const V10_ROOT = path.resolve(TS_ROOT, "../../spec");
 
 describe("v10 model parity of the real client", () => {
   it("the parity checker of api/v10 finds no difference on the entry of the client", () => {

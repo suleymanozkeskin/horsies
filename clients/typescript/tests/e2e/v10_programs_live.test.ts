@@ -31,12 +31,9 @@ import { withTempDatabase } from "../support/pg.ts";
 
 const TEST_TIMEOUT_MS = 120_000;
 
-const PROGRAMS_ROOT = [
-  path.resolve(import.meta.dirname, "../../../../../../roadmap/durable-execution/redesign/api/v10/programs/typescript"),
-  path.resolve(import.meta.dirname, "../../../../roadmap/durable-execution/redesign/api/v10/programs/typescript"),
-].find((candidate) => existsSync(candidate));
+const PROGRAMS_ROOT = path.resolve(import.meta.dirname, "../../../../spec/programs/typescript");
 
-assert.ok(PROGRAMS_ROOT !== undefined, "could not locate frozen api/v10/programs/typescript");
+assert.ok(existsSync(PROGRAMS_ROOT), `could not locate spec/programs/typescript at ${PROGRAMS_ROOT}`);
 
 const PRELOAD_URL = pathToFileURL(path.resolve(import.meta.dirname, "../support/v10_programs_preload.ts")).href;
 const CHILD_HOST_URL = pathToFileURL(path.resolve(import.meta.dirname, "../../horsies/src/v9/child_host.ts")).href;

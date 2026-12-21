@@ -12,7 +12,7 @@ const TSC_BIN = path.join(TS_ROOT, "tests/node_modules/.bin/tsc");
 const HORSIES_TSCONFIG = path.join(TS_ROOT, "horsies/tsconfig.json");
 const HORSIES_ENTRY = path.join(TS_ROOT, "horsies/src/index.ts");
 const NODE_TYPES_ROOT = path.join(TS_ROOT, "node_modules/@types");
-const FROZEN_V10_ROOT = path.resolve(TS_ROOT, "../../../../roadmap/durable-execution/redesign/api/v10");
+const FROZEN_V10_ROOT = path.resolve(TS_ROOT, "../../spec");
 const PG_DECLARATIONS = path.join(FROZEN_V10_ROOT, "typescript/pg.d.ts");
 
 function collectTsFiles(dir: string): string[] {

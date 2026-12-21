@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { lintFiles } from "./lint-v10.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const V10_ROOT = path.resolve(HERE, "../../../../../../roadmap/durable-execution/redesign/api/v10");
+const V10_ROOT = path.resolve(HERE, "../../../../spec");
 const PROGRAMS = path.join(V10_ROOT, "programs/typescript");
 
 function tsFilesUnder(dir: string): string[] {
