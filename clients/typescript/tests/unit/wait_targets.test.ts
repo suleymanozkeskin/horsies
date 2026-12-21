@@ -97,6 +97,7 @@ describe("the step targets of a durable function", () => {
 
 describe("WAIT_TARGETS_NOT_DECLARED in check", () => {
   const queue = Queue("wt_q", { priority: 1 });
+
   const targetTask = defineTask({
     name: "wt_target_task",
     input: h.int(),
@@ -108,6 +109,7 @@ describe("WAIT_TARGETS_NOT_DECLARED in check", () => {
     retry: Retry.none(),
     retention: Retention.days(1),
   });
+
   const unrelatedTask = defineTask({
     name: "wt_unrelated_task",
     input: h.int(),
@@ -119,6 +121,7 @@ describe("WAIT_TARGETS_NOT_DECLARED in check", () => {
     retry: Retry.none(),
     retention: Retention.days(1),
   });
+
   const pickTask = () => targetTask;
 
   const undeclaredFlow = defineDurableFunction({
@@ -131,6 +134,7 @@ describe("WAIT_TARGETS_NOT_DECLARED in check", () => {
     deadline: Duration.minutes(5),
     retention: Retention.days(1),
   });
+
   const declaredFlow = defineDurableFunction({
     name: "wt_declared",
     version: 1,
@@ -150,10 +154,12 @@ describe("WAIT_TARGETS_NOT_DECLARED in check", () => {
         implement(undeclaredFlow, async (ctx, x) => {
           const picked = pickTask();
           const res = await ctx.runStep(picked, x);
+
           return res.kind === "COMPLETED" ? ok(res.value) : ok(-1);
         }),
       ],
     });
+
     const checked = check(defs);
     assert.equal(checked.kind, "ERR");
     assert.ok(checked.error.problems.some((p) => p.code === "WAIT_TARGETS_NOT_DECLARED"));
@@ -163,12 +169,15 @@ describe("WAIT_TARGETS_NOT_DECLARED in check", () => {
     const body = async (ctx: Parameters<Parameters<typeof implement<typeof declaredFlow>>[1]>[0], x: number) => {
       const picked = pickTask();
       const res = await ctx.runStep(picked, x);
+
       return res.kind === "COMPLETED" ? ok(res.value) : ok(-1);
     };
+
     const base = Definitions({
       tasks: [implement(targetTask, async (_attempt, x) => ok(x))],
       workflows: [implement(declaredFlow, body)],
     });
+
     const withUnrelated = Definitions({
       tasks: [
         implement(targetTask, async (_attempt, x) => ok(x)),
@@ -176,8 +185,10 @@ describe("WAIT_TARGETS_NOT_DECLARED in check", () => {
       ],
       workflows: [implement(declaredFlow, body)],
     });
+
     assert.equal(check(base).kind, "OK");
     assert.equal(check(withUnrelated).kind, "OK");
+
     const edgesOf = (definitions: Definitions): readonly unknown[] | undefined => {
       // SAFETY: the bundle is the JSON object that the serializer writes.
       const bundle = JSON.parse(serializeDefinitions(definitions, { parseProgram: parseWithAcorn }).bundleJson) as {
@@ -185,8 +196,10 @@ describe("WAIT_TARGETS_NOT_DECLARED in check", () => {
           readonly workflow_versions: readonly { readonly step_definitions: readonly unknown[] }[];
         };
       };
+
       return bundle.definitions.workflow_versions[0]?.step_definitions;
     };
+
     const baseEdges = edgesOf(base);
     const extraEdges = edgesOf(withUnrelated);
     assert.deepEqual(baseEdges, [{ kind: "TASK", name: "wt_target_task" }]);

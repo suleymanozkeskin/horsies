@@ -753,10 +753,12 @@ export function serializeDefinitions(
               contextUse: bodyScan.facts.contextUse,
             }
           : { kind: "NOT_SCANNED" as const };
+
       const candidates = {
         tasks: allTaskTargets.map((t) => ({ name: t.name, identifierForm: t.norm })),
         workflows: allWorkflowTargets.map((w) => ({ name: w.name, identifierForm: w.norm })),
       };
+
       const unresolvedReason = bodyScan !== undefined ? unresolvedTargetReason(sites, candidates) : undefined;
 
       if (unresolvedReason !== undefined && explicitWaits.length === 0) {

@@ -244,6 +244,7 @@ impl DurableFunction for DynamicParent {
 
 struct UnrelatedTask;
 
+#[horsies::task]
 impl Task for UnrelatedTask {
     const NAME: &'static str = "we_unrelated_task";
     type Input = i64;

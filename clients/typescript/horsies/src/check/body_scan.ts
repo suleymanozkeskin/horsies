@@ -388,6 +388,7 @@ export function scanBody(input: BodyScanInput, parse: ParseProgram): BodyScanOut
   const inlineStepCalls: ContextTargetCall[] = [];
   // The parameter that names the context is the declaration, not a use of it.
   const memberObjects = new WeakSet<AstNode>(params.slice(0, 1));
+
   // A body with no parameter cannot use the context; a parameter that is not a plain name (a destructuring or a
   // pattern) may pass the context on where the scan cannot follow it.
   let contextUse: BodyCallFacts["contextUse"] =

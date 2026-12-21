@@ -54,10 +54,13 @@ class CuttableTcpProxy {
   private server: net.Server | undefined;
   private boundPort = 0;
 
-  constructor(
-    private readonly upstreamHost: string,
-    private readonly upstreamPort: number,
-  ) {}
+  private readonly upstreamHost: string;
+  private readonly upstreamPort: number;
+
+  constructor(upstreamHost: string, upstreamPort: number) {
+    this.upstreamHost = upstreamHost;
+    this.upstreamPort = upstreamPort;
+  }
 
   get port(): number {
     return this.boundPort;

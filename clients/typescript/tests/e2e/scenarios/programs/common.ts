@@ -190,12 +190,15 @@ const CHILD_METHODS: ReadonlySet<string> = new Set(["runChild", "startChild"]);
  */
 export function scenarioDefinitions(input: Parameters<typeof Definitions>[0]): DefinitionsType {
   const definitions = Definitions(input);
+
   type NamedDefinition = {
     readonly name: string;
   };
+
   type MutableDurable = {
     readonly _waitsOn: unknown[];
   };
+
   const internal = definitions as unknown as {
     readonly _tasks: readonly { readonly _definition: NamedDefinition }[];
     readonly _workflows: readonly {
@@ -204,8 +207,10 @@ export function scenarioDefinitions(input: Parameters<typeof Definitions>[0]): D
       readonly _durableBody?: ((ctx: unknown, input: unknown) => Promise<unknown>) | undefined;
     }[];
   };
+
   const taskTargets = internal._tasks.map((task) => task._definition);
   const workflowTargets = internal._workflows.map((workflow) => workflow._definition);
+
   const candidates: TargetCandidates = {
     tasks: taskTargets.map((definition) => ({ name: definition.name, identifierForm: identifierForm(definition.name) })),
     workflows: workflowTargets.map((definition) => ({
@@ -221,6 +226,7 @@ export function scenarioDefinitions(input: Parameters<typeof Definitions>[0]): D
 
     const bodySource = workflow._durableBody?.toString() ?? "";
     const outcome = scanBody({ source: bodySource, bodyKind: "DURABLE_BODY" }, parseWithAcorn);
+
     const sites: SeenCallSites = outcome.kind === "SCANNED"
       ? {
           kind: "SCANNED",
@@ -236,10 +242,13 @@ export function scenarioDefinitions(input: Parameters<typeof Definitions>[0]): D
     const addAllTasks = sites.kind === "NOT_SCANNED"
       || sites.contextUse === "PASSED_ON"
       || sites.calls.some((call) => STEP_METHODS.has(call.method) && !namedIn(call, candidates.tasks));
+
     const addAllWorkflows = sites.kind === "NOT_SCANNED"
       || sites.contextUse === "PASSED_ON"
       || sites.calls.some((call) => CHILD_METHODS.has(call.method) && !namedIn(call, candidates.workflows));
+
     const waits = workflow._definition._waitsOn;
+
     const extra = [
       ...(addAllTasks ? taskTargets : []),
       ...(addAllWorkflows
