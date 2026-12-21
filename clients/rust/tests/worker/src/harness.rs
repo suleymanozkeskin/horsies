@@ -108,10 +108,35 @@ impl Suite {
         )
     }
 
+    /// Spawn a process of the test worker with extra environment pairs.
+    pub fn spawn_with_env(
+        &self,
+        label: &str,
+        args: &[&str],
+        extra: &[(&str, &str)],
+    ) -> TestProcess {
+        let mut env: Vec<(&str, String)> = self.process_env();
+        for (name, value) in extra {
+            env.push((name, (*value).to_owned()));
+        }
+        TestProcess::spawn(label, Path::new(&self.binary), args, &env)
+    }
+
     /// Start a worker of `profile` and wait until it installs the schema (if needed),
     /// starts its children, and runs a readiness task of its execution class.
     pub async fn worker(&self, profile: Profile) -> TestProcess {
         let mut worker = self.spawn_worker(profile);
+        self.wait_ready(&mut worker, profile).await;
+        worker
+    }
+
+    /// Start a worker of `profile` with extra environment pairs and wait until it is ready.
+    pub async fn worker_with_env(&self, profile: Profile, extra: &[(&str, &str)]) -> TestProcess {
+        let mut worker = self.spawn_with_env(
+            &format!("worker {}", profile.name()),
+            &["worker", "--profile", profile.name()],
+            extra,
+        );
         self.wait_ready(&mut worker, profile).await;
         worker
     }
